@@ -358,6 +358,8 @@ export interface GameConfigReadReply {
   readonly revision: string;
   readonly requireStopped: boolean;
   readonly running: boolean;
+  /** Only `true`: a line of the file runs another file, which can override these values. */
+  readonly runsOtherFiles?: true;
   readonly fields: readonly GameConfigReadField[];
 }
 
@@ -493,7 +495,7 @@ const MESSAGES: Record<RefusalCode, string> = {
   "unsupported-format":
     "The agent has no reader for this file's format. Apply the newest plan with an OpsCrew that supports it.",
   "unsupported-content":
-    "The file holds content its format's reader doesn't accept (such as a comment in JSON, or a line that is neither a section, a comment nor key=value), or a field to add has no place in it: its parent object or its section is missing, or an array is on its path. Fix the file by hand, then read it again.",
+    "The file holds content its format's reader doesn't accept (such as a comment in JSON, an anchor in YAML, a DOCTYPE in XML, a table made by code in Lua, or a line that isn't a setting, a comment or a section), or a field to add has no place in it: its parent object, block or section is missing, or an array is on its path. Fix the file by hand, then read it again.",
   ambiguous:
     "A granted field appears more than once in the file, or again with other letter case, so the agent can't tell which one the game reads. Remove the extra one by hand, then read the file again.",
   "not-granted":
@@ -842,6 +844,7 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
       revision: revisionOf(current.bytes),
       requireStopped: entry.requireStopped === true,
       running: state.running,
+      ...(adapter.runsOtherFiles?.(doc) === true ? { runsOtherFiles: true } : {}),
       fields,
     };
   }

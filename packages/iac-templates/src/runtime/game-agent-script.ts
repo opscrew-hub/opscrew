@@ -1,4 +1,8 @@
-import { GAME_RCON_PASSWORD_MIN_LENGTH, type GameServerAgent } from "@opscrew/plan-schema";
+import {
+  GAME_RCON_PASSWORD_MIN_LENGTH,
+  type GameConfigFormat,
+  type GameServerAgent,
+} from "@opscrew/plan-schema";
 import { GAME_CONFIG_SCRIPT, GAME_CONTROLS_SCRIPT, GAME_QUERY_SCRIPT } from "@opscrew/server-agent";
 import { CONSOLE_RELAY_PIPE, CONSOLE_RELAY_REPLY } from "./console-relay-script";
 
@@ -216,7 +220,19 @@ export const GAME_CONFIG_PATCH = `
  */
 export const GAME_CONFIG_CAPABILITY = {
   protocol: 1,
-  formats: { json: 1, ini: 1, properties: 1, keyvalue: 1 },
+  formats: {
+    json: 1,
+    ini: 1,
+    properties: 1,
+    keyvalue: 1,
+    cvars: 1,
+    xml: 1,
+    yaml: 1,
+    armacfg: 1,
+    sii: 1,
+    toml: 1,
+    lua: 1,
+  } satisfies Record<GameConfigFormat, number>,
 } as const;
 
 /** Typed mode's modules: the fragment loads Node's built-ins with `require`. */

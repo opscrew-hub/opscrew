@@ -571,7 +571,7 @@ export function gameAgentTypedConfigLine(plan: Pick<DeployPlan, "gameServer">): 
     return `${entry.path} (${entry.format})${stopped}: ${grant}`;
   });
   return (
-    `Typed game config grants (ADR 0043, 2026-12-16 amendment): config-edit reads the granted fields ` +
+    `Typed game config grants (ADR 0043, 2026-12-16 and 2026-12-24 amendments): config-edit reads the granted fields ` +
     `of these files and changes only the read-write ones, within their types and limits, and can ` +
     `undo its last change to each: ${files.join("; ")}.`
   );

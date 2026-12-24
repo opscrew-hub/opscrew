@@ -33,7 +33,19 @@ export interface DesiredNativeAgent {
  */
 const typedConfigSchema = z.strictObject({
   path: z.string().min(1),
-  format: z.enum(["json", "ini", "properties", "keyvalue"]),
+  format: z.enum([
+    "json",
+    "ini",
+    "properties",
+    "keyvalue",
+    "cvars",
+    "xml",
+    "yaml",
+    "armacfg",
+    "sii",
+    "toml",
+    "lua",
+  ]),
   fields: z
     .array(
       z.object({
@@ -335,10 +347,16 @@ exit "$rc"
 `;
 }
 
+/**
+ * The longest agent script: with typed config grants, controls, RCON and the query it is over
+ * 300 KiB. It must fit, with the bounds, the update helper's 1 MiB runtime folder.
+ */
+const MAX_SCRIPT_CHARACTERS = 524288;
+
 function content(app: string, serverScript: string, agent: DesiredNativeAgent) {
   AppNameSchema.parse(app);
   z.string().regex(LINUXGSM_SERVER_SCRIPT_RE).parse(serverScript);
-  z.string().min(1).max(262144).parse(agent.script);
+  z.string().min(1).max(MAX_SCRIPT_CHARACTERS).parse(agent.script);
   z.string().min(1).max(65536).parse(agent.boundsJson);
   const bounds = parseBounds(agent.boundsJson);
   if (

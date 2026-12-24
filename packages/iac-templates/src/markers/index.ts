@@ -33,7 +33,7 @@ export const TEMPLATE_REVISIONS = {
   "bitbucket-deploy": 12,
   "deploy-steps": 18,
   "check-script": 8,
-  "linuxgsm-ports": 1,
+  "linuxgsm-ports": 2,
 } as const satisfies Record<string, number>;
 
 /** A template id of {@link TEMPLATE_REVISIONS}. */

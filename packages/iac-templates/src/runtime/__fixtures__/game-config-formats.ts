@@ -60,16 +60,16 @@ export const FORMAT_FILES: readonly FormatFile[] = [
     "xml/sdtdserver.xml",
     "xml",
     [
-      string("/ServerSettings/property[@name='ServerName']/@value"),
-      integer("/ServerSettings/property[@name='ServerMaxPlayerCount']/@value"),
+      string("/ServerSettings/property[@name=ServerName]/@value"),
+      integer("/ServerSettings/property[@name=ServerMaxPlayerCount]/@value"),
     ],
     {
-      "/ServerSettings/property[@name='ServerName']/@value": [
+      "/ServerSettings/property[@name=ServerName]/@value": [
         "Fast & easy",
         'value="OpsCrew fixture server"',
         'value="Fast &amp; easy"',
       ],
-      "/ServerSettings/property[@name='ServerMaxPlayerCount']/@value": [
+      "/ServerSettings/property[@name=ServerMaxPlayerCount]/@value": [
         16,
         'value="8"',
         'value="16"',

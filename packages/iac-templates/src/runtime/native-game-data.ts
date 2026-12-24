@@ -1,3 +1,8 @@
+import {
+  GAME_CONFIG_FORMAT_EXTENSIONS,
+  GAME_CONFIG_FORMATS,
+  gameConfigTakesBooleanText,
+} from "@opscrew/plan-schema";
 import { GAME_BACKUP_PIN, GAME_CONFIG_EDIT_CHECKS, GAME_CONFIG_PATCH } from "./game-agent-script";
 
 /** A key must name exactly one plain assignment, never a comment, section or escape. */
@@ -6,22 +11,21 @@ export const NATIVE_CONFIG_KEY = /^[A-Za-z0-9_.-]{1,128}$/;
 /** The game user's recovery folder for typed edits, beside `serverfiles` (spec FR-8934). */
 export const NATIVE_CONFIG_RECOVERY_DIR = ".opscrew-config-recovery";
 
+/** Each format's extensions, and the formats whose booleans take no spellings: plan-schema's. */
+const TYPED_FORMATS = `
+const CONFIG_FORMATS = ${JSON.stringify(GAME_CONFIG_FORMAT_EXTENSIONS)};
+const OWN_BOOLEANS = ${JSON.stringify(GAME_CONFIG_FORMATS.filter((format) => !gameConfigTakesBooleanText(format)))};`;
+
 /**
  * Checks of a typed `writableConfigs` entry and its fields, the same limits as plan-schema's
  * (spec FR-8901 to FR-8904). Only in typed mode.
  */
-const TYPED_BOUNDS = String.raw`
-const CONFIG_FORMATS = {
-  json: /\.json$/i,
-  ini: /\.(?:ini|cfg|conf)$/i,
-  properties: /\.properties$/i,
-  keyvalue: /\.(?:properties|ini|cfg|conf|txt)$/i,
-};
+const TYPED_BOUNDS = String.raw`${TYPED_FORMATS}
 const CONFIG_POINTER = /^(?:\/[\x20\x21\x23-\x5b\x5d-\x7e]*){1,8}$/;
-const CONFIG_TEXT = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+const CONFIG_TEXT = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]|\p{Cs}/u;
 const typedEntry = (cfg) => Object.hasOwn(cfg, "fields");
 
-function validTypedField(f) {
+function validTypedField(f, format) {
   const int = (n) => Number.isSafeInteger(n);
   const finite = (n) => typeof n === "number" && Number.isFinite(n);
   const text = (t, max) => typeof t === "string" && t.length >= 1 && t.length <= max && !CONFIG_TEXT.test(t);
@@ -33,17 +37,19 @@ function validTypedField(f) {
   }
   if (f.type === "integer") return int(f.min) && int(f.max) && f.min <= f.max;
   if (f.type === "number") return finite(f.min) && finite(f.max) && f.min <= f.max;
-  return f.type === "boolean" && (f.text === undefined || (Array.isArray(f.text) && f.text.length === 2 &&
+  return f.type === "boolean" && (f.text === undefined || (!OWN_BOOLEANS.includes(format) &&
+    Array.isArray(f.text) && f.text.length === 2 &&
     f.text[0] !== f.text[1] && f.text.every((t) => typeof t === "string" && /^[A-Za-z0-9_.-]{1,32}$/.test(t))));
 }
 
 // The manifest spells out every field's access (plan-schema's parsed output): none is assumed.
 function validTypedConfig(cfg) {
   return Object.keys(cfg).every((key) => ["path", "format", "fields", "requireStopped"].includes(key)) &&
-    Object.hasOwn(CONFIG_FORMATS, cfg.format) && CONFIG_FORMATS[cfg.format].test(cfg.path) &&
+    Object.hasOwn(CONFIG_FORMATS, cfg.format) &&
+    CONFIG_FORMATS[cfg.format].some((extension) => cfg.path.toLowerCase().endsWith(extension)) &&
     (cfg.requireStopped === undefined || typeof cfg.requireStopped === "boolean") &&
     Array.isArray(cfg.fields) && cfg.fields.length >= 1 && cfg.fields.length <= 50 &&
-    cfg.fields.every(validTypedField) && new Set(cfg.fields.map((f) => f.pointer)).size === cfg.fields.length;
+    cfg.fields.every((f) => validTypedField(f, cfg.format)) && new Set(cfg.fields.map((f) => f.pointer)).size === cfg.fields.length;
 }
 `;
 

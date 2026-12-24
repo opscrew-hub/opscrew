@@ -109,7 +109,8 @@ function typedResult(cfg, request, running, response, token) {
     return {
       reply: {
         ok: true, op, file: cfg.path, format: cfg.format, adapter, revision: reply.revision,
-        requireStopped: cfg.requireStopped === true, running, fields,
+        requireStopped: cfg.requireStopped === true, running,
+        ...(cfg.format === "cvars" && reply.runsOtherFiles === true ? { runsOtherFiles: true } : {}), fields,
       },
       audit: { ...base, outcome: "ok" },
     };
