@@ -86,6 +86,11 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (Omit<
       minHealthIntervalSeconds: 3,
       sourceFiltering: true,
     },
+    controllerToken: {
+      envVars: ["OPSCREW_CONTROLLER_DIGITALOCEAN_TOKEN"],
+      place: "team",
+      setup: "Make a team for them alone, and in it a token with custom scopes: create, read and delete for droplet, ssh_key, firewall and tag, and read for account, regions, sizes and image.",
+    },
     volume: {
       minGb: 1,
       maxGb: 16384,

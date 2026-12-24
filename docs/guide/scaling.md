@@ -638,8 +638,17 @@ out of the plan altogether, where the command says when a copy may still run.
 With `poolMode: on-demand`, OpsCrew creates a server when the load rises and deletes it when the load
 falls, for web copies, for workers or for both. You pay for a created server only while it exists.
 Servers can be created at [Hetzner Cloud](hetzner.md#servers-on-demand),
-[Scaleway](scaleway.md#servers-on-demand) and [OVHcloud](ovhcloud.md#servers-on-demand). Your app itself
-may run at another provider, or on a server of your own with a public address.
+[DigitalOcean](digitalocean.md#servers-on-demand), [Scaleway](scaleway.md#servers-on-demand) and
+[OVHcloud](ovhcloud.md#servers-on-demand). Your app itself may run at another provider, or on a server of
+your own with a public address.
+
+**Why not at every provider:** the credential that creates these servers stays on your app's server, so
+OpsCrew needs proof that it reaches nothing else of yours.
+
+- **UpCloud:** its way to hold a token to some servers is a sub-account. By UpCloud's documentation a
+  sub-account may change its own details, which include its rights and its password, and nothing says that
+  it is refused.
+- **Linode, Vultr and Kamatera:** a token there can't be held to a part of your account.
 
 `poolMode: kept`, the default, never creates or deletes a server. The bounds, thresholds and alerts
 work as in the two sections above, and both modes check the same things before they install.
@@ -684,12 +693,15 @@ work as in the two sections above, and both modes check the same things before t
    | Provider | What to make | What to set |
    | --- | --- | --- |
    | [Hetzner](hetzner.md#servers-on-demand) | A project, and a **Read & Write** token in it | `OPSCREW_CONTROLLER_HCLOUD_TOKEN` |
+   | [DigitalOcean](digitalocean.md#servers-on-demand) | A team, and a token in it with **custom scopes** | `OPSCREW_CONTROLLER_DIGITALOCEAN_TOKEN` |
    | [Scaleway](scaleway.md#servers-on-demand) | A project, and an API key that has **InstancesFullAccess** on it and nothing else | `OPSCREW_CONTROLLER_SCW_SECRET_KEY`, `OPSCREW_CONTROLLER_SCW_PROJECT_ID` |
    | [OVHcloud](ovhcloud.md#servers-on-demand) | A Public Cloud project, and a service account whose policy names that project and nothing else | `OPSCREW_CONTROLLER_OVH_CLIENT_ID`, `OPSCREW_CONTROLLER_OVH_CLIENT_SECRET`, `OPSCREW_CONTROLLER_OVH_PROJECT_ID` |
 
    ```bash
    npx opscrew credentials set OPSCREW_CONTROLLER_HCLOUD_TOKEN   # and each other variable
    ```
+
+   At DigitalOcean a **team** takes the place of the project, also in the rest of this page.
 
    Do you want this for a second app or environment too? Then don't store the token: see
    [Two environments, two tokens](#two-environments-two-tokens).
@@ -779,7 +791,7 @@ In another shell, store the token before the run with `npx opscrew credentials s
   servers are priced in another one, the approval names the exchange rate it used.
 - **A provider may bill whole hours.** At Hetzner and Scaleway a server that runs for ten minutes costs
   one hour. So a server that isn't needed any more stays until that hour is nearly over, ready for the
-  next rise, and is deleted then. OVHcloud bills by the second, so there it doesn't stay.
+  next rise, and is deleted then. DigitalOcean and OVHcloud bill by the second, so there it doesn't stay.
 - **The cap binds OpsCrew, not the token.** Anyone with root on `app` or in its `docker` group (the
   deploy runner too) can create anything that token allows. Set a limit or a spending alert for that
   project at the provider.

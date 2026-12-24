@@ -12,9 +12,9 @@
  * carries it is listed, used or deleted. A provider puts the app's and the environment's names next
  * to it where it can, for people and so that `probe` can say whose servers it found.
  *
- * **What each provider needs from this contract.** Hetzner, Scaleway and OVHcloud are built. The
- * others are what `specs/100-worker-autoscaling/research.md` and `specs/035-providers-first-wave/research.md`
- * found in their documentation, for T10012; their live tests may correct it.
+ * **What each provider needs from this contract.** Hetzner, Scaleway, OVHcloud and DigitalOcean are
+ * built. IONOS is what `specs/100-worker-autoscaling/research.md` and
+ * `specs/035-providers-first-wave/research.md` found in its documentation, for T10012.
  *
  * - **Hetzner Cloud**
  *   - Credential: one token, which Hetzner binds to one project. No project id.
@@ -38,17 +38,11 @@
  *     create of the server stops there. Address and disk are part of the server.
  *   - Price: the public catalogue. Billed by the second.
  *   - Gone: `DELETING`, then off the list.
- * - **UpCloud**
- *   - Credential: a sub-account's token, or its name and password. No project id.
- *   - Mark: the id in a label, on the server and its storage.
- *   - Comes with a server: a storage that is kept unless the delete asks for it too; the address
- *     goes with the server. An SSH key is required, so the package makes one and forgets it.
- *   - Price: `GET /price`. A started hour is billed whole.
- *   - Gone: it must be stopped before it is deleted, then off the list.
  * - **DigitalOcean**
  *   - Credential: one token, of a team that has only the pool. No project id.
- *   - Mark: the id in a tag.
- *   - Comes with a server: nothing apart.
+ *   - Mark: the id in a tag, and as a part of the server's name: the tags come after the server.
+ *   - Comes with a server: an SSH key that follows from its name. DigitalOcean takes a key only once
+ *     in a team, so a second create of the server stops there. Address and disk are part of the server.
  *   - Price: `GET /v2/sizes`. Billed by the second.
  *   - Gone: off the list.
  * - **IONOS Cloud**
@@ -59,6 +53,10 @@
  *     volume needs an SSH key or a password, so the package makes one and forgets it.
  *   - Price: no API has it. Billed by the minute.
  *   - Gone: its request is `DONE`, and the server and the volume are off the list.
+ *
+ * UpCloud has no pool. What would hold a token to one is a sub-account, and by its documentation a
+ * sub-account may modify its own details, the rights and the password among them
+ * (https://developers.upcloud.com/1.3/3-accounts/).
  *
  * So the contract holds: several credential values by name, an id the package puts where its
  * provider has room for it, addresses and disks as resources of their own, a create of several calls

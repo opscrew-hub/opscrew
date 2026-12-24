@@ -4,6 +4,7 @@ import { DIGITALOCEAN_CREDENTIALS, digitaloceanConnector } from "./connector";
 import { LOAD_BALANCER_MODULE_FILES } from "./generated/load-balancer-module";
 import { MODULE_FILES } from "./generated/module";
 import { VOLUME_MODULE_FILES } from "./generated/volume-module";
+import { digitaloceanServerPool } from "./pool";
 import { SECOPS } from "./secops";
 import {
   BACKUP_PERCENT,
@@ -74,6 +75,7 @@ export const definition: BuiltInCloudProviderDefinition = {
     apiPattern: /api\.digitalocean\.com|digitalocean_/i,
   },
   connector: (deps) => digitaloceanConnector(deps),
+  serverPool: digitaloceanServerPool,
   regions: {
     locations: {
       "eu-central": ["fra1", "ams3"],

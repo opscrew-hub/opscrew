@@ -14,15 +14,19 @@ import {
   escapeRegExp,
   inBatches,
   isPoolRefusal,
+  keyWithoutServer,
+  NAME_HELD_MS,
   OpsCrewError,
   OutsidePool,
   PoolClient,
   type PoolRefusalWords,
   PoolRequestError,
   publicKeyOfNobody,
+  quietly,
   Redactor,
   realSleep,
   requireAsked,
+  serverMayExist,
   stillDeleting,
 } from "@opscrew/core";
 import { z } from "zod";
@@ -51,9 +55,6 @@ const NOT_YET = [
 ];
 /** The code this file gives a refusal that names the IAM right that is missing. */
 const NOT_GRANTED = "IAM right missing";
-
-/** How long the name of a server whose create got no clear answer stays taken. */
-const NAME_HELD_MS = 15 * 60_000;
 
 /** The wait between two looks at a security group that is being made, and how many there are. */
 const GROUP_WAIT_MS = 3_000;
@@ -413,19 +414,12 @@ export function ovhcloudServerPool(options: ServerPoolOptions): ServerPoolApi {
       if (keyPart(standing.publicKey) === keyPart(publicKey)) return;
       if (isOld(standing)) {
         await deleteKey(name);
-        throw new OpsCrewError(
-          "PROVIDER_ERROR",
-          `An earlier create of the server ${name} at OVHcloud left its SSH key without a server. OpsCrew deleted the key.`,
-          { hint: "The name is free again in about a minute: try again then." },
-        );
+        throw keyWithoutServer("OVHcloud", name);
       }
-      throw new OpsCrewError(
-        "PROVIDER_ERROR",
-        `OVHcloud may have made the server ${name} already, but doesn't show it yet, so OpsCrew makes no second one.`,
-        {
-          hint: `Its SSH key ${fullName(name)} was made at ${standing.createdAt}. A quarter of an hour after that, OpsCrew takes it that there is no server.`,
-        },
-      );
+      throw serverMayExist("OVHcloud", name, {
+        name: standing.name,
+        madeAt: standing.createdAt,
+      });
     }
   }
 
@@ -776,15 +770,6 @@ function chunks<T>(items: readonly T[], size: number): T[][] {
   return Array.from({ length: Math.ceil(items.length / size) }, (_, i) =>
     items.slice(i * size, (i + 1) * size),
   );
-}
-
-/** Runs what may as well stay undone: a refusal or a lost answer changes nothing. */
-async function quietly(run: () => Promise<unknown>): Promise<void> {
-  try {
-    await run();
-  } catch (error) {
-    if (!(error instanceof PoolRequestError)) throw error;
-  }
 }
 
 /** Every page of a list. OVHcloud gives the place of the next one in a header. */

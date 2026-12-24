@@ -5,7 +5,7 @@
  * besides the pool.
  */
 
-import { generateKeyPairSync } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import type {
   CreatedServer,
   CreateServerRequest,
@@ -34,6 +34,12 @@ const REQUEST_TIMEOUT_MS = 20_000;
 /** How often something is looked for after a lost answer, and the wait before each look. */
 const LOOKS = 3;
 const LOOK_DELAY_MS = 5_000;
+
+/**
+ * How long a server may take to show up on the list after a create that got no clear answer. Where a
+ * provider gives a server's SSH key only once, that key keeps the server's name for as long.
+ */
+export const NAME_HELD_MS = 15 * 60_000;
 
 /** How many things of others a probe names. It names all that carry this app's names. */
 const MAX_NAMED = 10;
@@ -327,14 +333,36 @@ export class DeleteSteps {
   }
 }
 
+/** Runs what may as well stay undone: a refusal or a lost answer changes nothing. */
+export async function quietly(run: () => Promise<unknown>): Promise<void> {
+  try {
+    await run();
+  } catch (error) {
+    if (!(error instanceof PoolRequestError)) throw error;
+  }
+}
+
 /**
  * A new SSH public key in OpenSSH's format, whose private half is gone once this returns: for a
  * provider that wants a key on every server, where nobody is to sign in with one.
  */
 export function publicKeyOfNobody(comment: string): string {
   const { x = "" } = generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" });
+  return openSshLine(Buffer.from(x, "base64url"), comment);
+}
+
+/**
+ * The one SSH public key of a `name`, in OpenSSH's format: for a provider that takes each key only
+ * once. It is a hash and was never made from a private key, so nobody has one that fits.
+ */
+export function publicKeyOfName(name: string): string {
+  return openSshLine(createHash("sha256").update(`opscrew pool ${name}`).digest(), name);
+}
+
+/** An Ed25519 public key as a line of an `authorized_keys` file. */
+function openSshLine(key: Buffer, comment: string): string {
   const type = "ssh-ed25519";
-  const parts = [Buffer.from(type), Buffer.from(x, "base64url")].flatMap((part) => {
+  const parts = [Buffer.from(type), key].flatMap((part) => {
     const length = Buffer.alloc(4);
     length.writeUInt32BE(part.length);
     return [length, part];
@@ -354,6 +382,36 @@ export function requireAsked(
     "PROVIDER_ERROR",
     `The pool already has a server ${name} at ${provider}, a ${created.serverType} in ${created.location}, not a ${serverType} in ${location}.`,
     { hint: "It has to be deleted before one of another type or location is created." },
+  );
+}
+
+/**
+ * The stop of a create while an earlier one of the same server, which left its SSH key, may still
+ * bring that server. `madeAt` is when that key was made, where OpsCrew can still tell.
+ */
+export function serverMayExist(
+  provider: string,
+  name: string,
+  key: { name: string; madeAt: string | undefined },
+): OpsCrewError {
+  return new OpsCrewError(
+    "PROVIDER_ERROR",
+    `${provider} may have made the server ${name} already, but doesn't show it yet, so OpsCrew makes no second one.`,
+    {
+      hint:
+        key.madeAt === undefined
+          ? `Look in ${provider}'s control panel. If the server isn't there, delete the SSH key ${key.name}, then try again.`
+          : `Its SSH key ${key.name} was made at ${key.madeAt}. A quarter of an hour after that, OpsCrew takes it that there is no server.`,
+    },
+  );
+}
+
+/** The stop after deleting the SSH key of an earlier create that never brought its server. */
+export function keyWithoutServer(provider: string, name: string): OpsCrewError {
+  return new OpsCrewError(
+    "PROVIDER_ERROR",
+    `An earlier create of the server ${name} at ${provider} left its SSH key without a server. OpsCrew deleted the key.`,
+    { hint: "The name is free again in about a minute: try again then." },
   );
 }
 
