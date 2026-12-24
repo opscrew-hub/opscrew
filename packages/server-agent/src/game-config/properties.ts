@@ -148,7 +148,11 @@ function parseProperties(bytes: Uint8Array): PropertiesDoc | ConfigRefusal {
     }
     if (continues(content)) content = content.slice(0, -1);
     items += 2;
-    for (let at = 0; at < content.length; at++) if (content[at] === "\\") items++;
+    for (let at = 0; at < content.length; at++) {
+      if (content[at] !== "\\") continue;
+      items++;
+      at++;
+    }
     if (items > MAX_CONFIG_ITEMS) return { code: "too-large" };
     const { rawKey, valueStart, separated } = splitEntry(content);
     const key = loadConvert(rawKey);

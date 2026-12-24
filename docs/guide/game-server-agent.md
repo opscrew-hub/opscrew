@@ -816,7 +816,8 @@ list, a table written on one line or a text over several lines stays as it is, a
 `invalid`. The whole file is refused with `unsupported-content` when it holds something the agent
 can't place exactly:
 
-- **JSON:** comments and trailing commas (JSONC, JSON5).
+- **JSON:** comments and trailing commas (JSONC, JSON5), or more than 200 objects and lists inside each
+  other.
 - **YAML:** anchors, aliases, tags, merge keys (`<<`), directives, a second document, a tab in the
   indentation, or children at uneven indentation. Two values that YAML refuses but SCP: Secret
   Laboratory writes only read as `invalid`: `::`, and a text that starts with `%`, each alone on its
@@ -824,14 +825,16 @@ can't place exactly:
 - **XML:** a DOCTYPE, an entity the file defines itself, a processing instruction other than the
   first line, an encoding other than UTF-8, or tags that don't match.
 - **`armacfg`:** a preprocessor line (`#include`, `#define`), or a setting or class with no `;`.
-- **INI:** a section header right after a line that ends in `\`, or inside a `{ }` that is still open.
+- **INI:** a section header right after a line that ends in `\`, inside a `{ }` that is still open, or
+  after a `//` in one.
 - **Lua:** anything but tables of plain values, such as a function, a calculation or a condition. A
   call on one line with plain values in it, such as `Vector3( 1, 2, 3 )`, only reads as `invalid`.
 - **TOML:** a line that isn't TOML.
 
-INI values follow the same rules as the other formats: the agent edits a value that surely ends on its
-own line. A key on or right after a line that ends in `\`, or in a `{ }` over several lines, reads as
-`invalid`. A new value in an `.ini` file, typed or through `allowedKeys`, can't end in `\`, hold `{`
+INI values follow the same rules as the other formats. A key reads as `invalid` on or right after a
+line that ends in `\`, in a `{ }` over several lines, anywhere after a `//` in an open `{`, on a line
+with `=` or `[` after a `|`, and from a `|` before a `[` to the next section header. A key that also
+stands behind a `|` reads as `ambiguous`. A new value in an `.ini` file, typed or through `allowedKeys`, can't end in `\`, hold `{`
 or `}`, or have `=` or `[` after a `|`.
 
 Files a shell reads, such as LinuxGSM's own configs, can't be granted in any format.
@@ -1062,7 +1065,7 @@ restart is needed. It never holds a value.
 | `path-escape` | The path leaves the folder it starts in, passes through a link, or names a file LinuxGSM or the system reads, or with `root: home` one that is no game's settings. | Make every folder on the way a real folder, or remove the entry from the plan. |
 | `not-regular-file` | The file is a link, a folder or a pipe, or has another hard link. | Make it a plain file, then try again. |
 | `owner-mismatch` | The agent may not open or write the file as its owner; the reply names the owner. | Make the file belong to the user the agent writes as, then try again. |
-| `too-large` | The file is over 1 MiB, or has more than about 8,000 settings or 16,000 lines. | Make it smaller by hand, then try again. |
+| `too-large` | The file is over 1 MiB, or has more than about 8,000 settings, 16,000 lines or 16,000 escapes such as `\n`. | Make it smaller by hand, then try again. |
 | `game-running` | The file is `requireStopped` and the game runs. | Stop the game, then try again. |
 | `busy` | Another change is in progress. In Docker: a patch, a rollback or a `game-update`. On bare metal: any changing action (`start`, `stop`, `restart`, a console command, a legacy `config-edit`, `world-backup`, `game-update` or another patch or rollback), or four requests already running, which refuses a read too. | Try again when it ends. |
 | `changed-during-write` | The game changed the file while the agent wrote it. Nothing was written. | Read it again, then repeat the change. |
