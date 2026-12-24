@@ -39,16 +39,25 @@ import {
   gatherManagedValues,
   hasManagedValues,
   type ManagedStore,
+  type ManagedValue,
   managedBuildInputs,
   managedValuesText,
+  recordManagedValues,
+  requireListedVariables,
   storeManagedValues,
   tooLong,
 } from "../provision/managed-values";
 import { managedCloudVariableInputs } from "../provision/publish";
+import { type RunningCompute, runningVariables } from "../provision/running-variables";
 import type { ProvisionServices } from "../provision/types";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
-import { previousOutputs, provisionCommand, stateAddresses } from "../shared/managed-cloud";
+import {
+  beforeChanges,
+  previousOutputs,
+  provisionCommand,
+  stateAddresses,
+} from "../shared/managed-cloud";
 import {
   appRecord,
   type ManagedDnsRecord,
@@ -114,6 +123,26 @@ export interface AzureProvisionResult {
 
 /** Where the app's values go. */
 const STORE = "Azure Key Vault";
+
+/** What can run the app and say which variables it has. */
+const COMPUTES: readonly RunningCompute[] = [
+  {
+    computeKind: "container-apps",
+    address: "azurerm_container_app.app",
+    title: "the app's Container App",
+    // Not with the deploy workflow in the repository, which may still set it.
+    removal: "in the Azure portal, with a new revision of the Container App",
+  },
+  {
+    computeKind: "app-service",
+    address: "azurerm_linux_web_app.app",
+    title: "the app's App Service web app",
+    removal: "on the web app's Environment variables page in the Azure portal",
+  },
+];
+
+/** Where the user set the variables of an app that OpsCrew 0.2.17 put on a server. */
+const SERVER_SETTINGS = "the app's server, with its /opt/opscrew/compose.yml";
 
 /** The cache of OpsCrew 0.2.17 in the infrastructure's state, whose outputs said nothing of it. */
 const EARLIER_CACHE = "azurerm_managed_redis.app";
@@ -257,6 +286,11 @@ export async function runAzureProvision(
         })
       : connector;
   const before = await previousOutputs(options.engine, infraDir, deps.env);
+  const runsAt = typeof before.app_fqdn === "string" ? before.app_fqdn : "";
+  // OpsCrew 0.2.17 gave a server no name at Azure, and its app no settings.
+  const earlierServer = /^\d+(?:\.\d+){3}$/.test(runsAt);
+  // Its web app had no part of its own in the name, so the apply makes another one.
+  const earlierWebApp = /\.azurewebsites\.net$/.test(runsAt) && !/-[0-9a-f]{8}\./.test(runsAt);
   const held = (await stateAddresses(options.engine, infraDir, deps.env)) ?? [];
   /** `outputs`, with where the cache of 0.2.17 is while the state has it. */
   const withCache = (outputs: Record<string, unknown>) =>
@@ -267,20 +301,62 @@ export async function runAzureProvision(
           cache_port: 10_000,
         }
       : outputs;
-  const values = await gatherManagedValues(deps, {
-    plan,
-    plugin,
-    connector: vaultOf(before),
-    outputs: withCache(before),
-    region: target.region,
-    appUrl: ({ app_fqdn: host }) =>
-      typeof host === "string" && host !== "" ? `https://${host}` : undefined,
-    planOnly: options.planOnly === true,
-    refuses: (list) => tooLong(list, 25 * 1024, STORE, `Shorten it, then run \`${again}\` again.`),
-    ...(options.valueServices === undefined ? {} : { services: options.valueServices }),
-    ...(options.secrets === undefined ? {} : { secrets: options.secrets }),
-    again,
-  });
+  const vault = vaultOf(before);
+  // While the app moves to another compute, the old one is still what it runs on.
+  const there = COMPUTES.filter(({ address }) => held.includes(address));
+  const runs = there.find((one) => one.computeKind !== target.compute) ?? there[0];
+  /** A deploy only adds to the settings of a web app that stays, so none of the others get lost. */
+  const adds =
+    runs?.computeKind === "app-service" && target.compute === "app-service" && !earlierWebApp;
+  const listed = new Set(plan.app.env.map(({ name }) => name));
+  const running = await beforeChanges(deps, () =>
+    runningVariables(deps, {
+      plan,
+      connector: adds
+        ? {
+            runningVariables: async (input) =>
+              (await vault.runningVariables?.(input))?.filter(({ name }) => listed.has(name)),
+          }
+        : vault,
+      engine: options.engine,
+      region: target.region,
+      runs,
+      again,
+    }),
+  );
+  if (earlierServer) {
+    await requireListedVariables(deps, { plan, replaced: SERVER_SETTINGS, again });
+  }
+  /** What only the running app has: the apply can delete that app before the store has it. */
+  let moved: readonly ManagedValue[] = [];
+  const values = await beforeChanges(deps, () =>
+    gatherManagedValues(deps, {
+      plan,
+      plugin,
+      connector: {
+        storedSecrets: vault.storedSecrets,
+        readCachePassword: vault.readCachePassword,
+        earlierSecrets: async (input) => {
+          moved = (await vault.earlierSecrets?.(input)) ?? [];
+          return moved;
+        },
+      },
+      outputs: withCache(before),
+      ...(runs === undefined ? {} : { runs: { computeKind: runs.computeKind } }),
+      running,
+      unread: async () => earlierServer,
+      ...(earlierServer ? { replaced: SERVER_SETTINGS } : {}),
+      region: target.region,
+      appUrl: ({ app_fqdn: host }) =>
+        typeof host === "string" && host !== "" ? `https://${host}` : undefined,
+      planOnly: options.planOnly === true,
+      refuses: (list) =>
+        tooLong(list, 25 * 1024, STORE, `Shorten it, then run \`${again}\` again.`),
+      ...(options.valueServices === undefined ? {} : { services: options.valueServices }),
+      ...(options.secrets === undefined ? {} : { secrets: options.secrets }),
+      again,
+    }),
+  );
 
   const domain = plan.dns.domain;
   const bindable =
@@ -465,6 +541,16 @@ export async function runAzureProvision(
       allowDestroy: planSummary.hasDestroy,
     });
 
+    if (!binding && moved.length > 0) {
+      const names = new Set(moved.map(({ name }) => name));
+      const { values: written } = await values.changes(earlier);
+      // On this computer, beside OpsCrew's other secrets: a run that stops halfway can go on.
+      await recordManagedValues(
+        deps,
+        plan,
+        written.filter(({ name }) => names.has(name)),
+      );
+    }
     deps.reporter.step("Applying approved Azure plan");
     const applyResult = await options.engine.apply(
       infraDir,
