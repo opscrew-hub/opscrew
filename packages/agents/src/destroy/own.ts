@@ -374,11 +374,19 @@ function createdWords(created: CreatedTarget, name: string): CreatedWords {
 
 /**
  * What deleting the created server deletes with it, for the warning before the typed name; for a
- * server OpsCrew adopted, that it stays on its disk until the server is cancelled.
+ * server OpsCrew adopted, that it stays on its disk until the server is cancelled. Only what is on
+ * that server: with `deleteData`, the data on the user's own extra servers is named after it.
  */
-function createdDataLoss(plan: DeployPlan, vm: CreatedWords): string {
+export function createdDataLoss(plan: DeployPlan, vm: CreatedWords, deleteData: boolean): string {
+  const here = createdServerLoss(plan, vm);
+  const extra = deleteData ? extraDataLoss(plan) : undefined;
+  return extra === undefined ? here : `${here} ${extra}`;
+}
+
+/** {@link createdDataLoss} of the created server alone. */
+function createdServerLoss(plan: DeployPlan, vm: CreatedWords): string {
   const lost = [
-    ...serverData(plan),
+    ...serverData({ ...plan, services: servicesOn(plan, APP_SERVER) }),
     `everything the app stored in ${appDirs(plan.app.name).data} and in its Docker volumes`,
   ];
   if (vm.released) {
@@ -1175,8 +1183,10 @@ export async function destroyOwnServer(
   const dataWarning =
     vm !== undefined
       ? gone
-        ? undefined
-        : createdDataLoss(plan, vm)
+        ? deleteData === true
+          ? extraDataLoss(plan)
+          : undefined
+        : createdDataLoss(plan, vm, deleteData === true)
       : deleteData && facts !== undefined && hasData
         ? dataLoss(plan, facts)
         : deleteData && removeApp

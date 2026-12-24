@@ -78,12 +78,13 @@ export function extraOwnServers(plan: DeployPlan): string[] {
 
 /**
  * The data the plan's services keep on the extra servers the user owns, which only
- * `--delete-data` deletes, in words: `the MariaDB database on server data`.
+ * `--delete-data` deletes, in words: `the MariaDB database on server data with any snapshots of it
+ * there`.
  */
 export function extraOwnData(plan: DeployPlan): string[] {
   return extraOwnServers(plan).flatMap((name) =>
     serverData({ services: servicesOn(plan, name), storage: undefined }).map(
-      (item) => `${item} on server ${name}`,
+      (item) => `${item} on server ${name} with any snapshots of it there`,
     ),
   );
 }
@@ -355,10 +356,15 @@ function goes(provider: string): string {
     : "is cancelled, billed to the end of its term";
 }
 
-/** ` with the PostgreSQL database on it`: the data of the services on `server`, or nothing. */
+/**
+ * ` with the PostgreSQL database on it and any snapshots of it there`: the data of the services on
+ * `server`, or nothing.
+ */
 function dataOn(plan: DeployPlan, server: string): string {
   const data = serverData({ services: servicesOn(plan, server), storage: undefined });
-  return data.length === 0 ? "" : ` with ${listText(data)} on it`;
+  return data.length === 0
+    ? ""
+    : ` with ${listText(data)} on it and any snapshots of ${data.length === 1 ? "it" : "them"} there`;
 }
 
 /** A server OpsCrew created that the teardown deletes, and whether it gets a snapshot first. */
