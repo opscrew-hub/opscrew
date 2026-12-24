@@ -9,6 +9,7 @@ import { findExecutable, type OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { writePromotion } from "../promote/record";
 import { generatedValuesFile } from "../shared/app-secrets";
 import {
   createProject,
@@ -17,12 +18,13 @@ import {
   FakeGitHub,
   FakeRunnerGitHub,
   fakeSharedCloudflare,
+  previewTestPlan,
   projectRunner,
   readyRemote,
   ScriptedApprovalHandler,
   testPlan,
 } from "../testing";
-import { lostServerNotes, remakesLostServer } from "./lost-guard";
+import { infraConfirmPhrase, lostServerNotes, remakesLostServer } from "./lost-guard";
 import { runProvision } from "./run";
 import type { ProvisionServices } from "./types";
 
@@ -134,6 +136,45 @@ describe("remakesLostServer", () => {
   });
 });
 
+describe("infraConfirmPhrase", () => {
+  /** What a given-up extra server left goes with the same plan. */
+  const LEFT = {
+    address: "module.server_worker1.hcloud_firewall.this",
+    type: "hcloud_firewall",
+    name: "this",
+    provider: "registry.opentofu.org/hetznercloud/hcloud",
+    action: "delete" as const,
+  };
+
+  it("always asks for the app's name when an empty server takes a lost one's place", () => {
+    const plan = planWith(DEPLOYED);
+    expect(infraConfirmPhrase(plan, CREATES)).toBe("shop");
+    expect(infraConfirmPhrase(plan, { changes: [...CREATES.changes, LEFT] })).toBe(
+      "shop shop-worker1",
+    );
+    // Said once, also when the plan deletes something else of the app.
+    const other = { ...LEFT, address: "module.server.hcloud_firewall.this" };
+    expect(infraConfirmPhrase(plan, { changes: [...CREATES.changes, LEFT, other] })).toBe(
+      "shop shop-worker1",
+    );
+  });
+
+  it("asks for what it did before in any other plan", () => {
+    const plan = planWith(DEPLOYED);
+    expect(infraConfirmPhrase(plan, { changes: [LEFT] })).toBe("shop-worker1");
+    expect(infraConfirmPhrase(testPlan(), { changes: [...CREATES.changes, LEFT] })).toBe(
+      "shop-worker1",
+    );
+  });
+});
+
+/** Takes only promotions, and is on a server whose first deploy nobody recorded. */
+const promoted = (deployment: Partial<DeployPlan["deployment"]> = {}): DeployPlan =>
+  DeployPlanSchema.parse({
+    ...planWith(deployment),
+    environment: { deploySource: { from: "promote", source: "staging" } },
+  });
+
 describe("lostServerNotes", () => {
   it("names the restore a database that was moved in place needs, and what starts empty", () => {
     const [note] = lostServerNotes(migrated(), CREATES, " --env staging");
@@ -149,6 +190,29 @@ describe("lostServerNotes", () => {
     );
     expect(other).toContain("`opscrew restore <id> --from offsite --key-file <file>`");
     expect(lostServerNotes(testPlan(), CREATES, "")).toEqual([]);
+  });
+
+  it("goes on for previews and an environment nothing was promoted to, and says what starts empty", () => {
+    const previews = previewTestPlan();
+    expect(remakesLostServer(previews, CREATES)).toBe(true);
+    const [preview] = lostServerNotes(previews, CREATES, " --env preview");
+    expect(preview).toContain("The server shop-preview ran on is gone");
+    expect(preview).toContain("next push");
+    const [never] = lostServerNotes(promoted(), CREATES, "", { promoted: false });
+    expect(never).toContain("nothing was promoted to it");
+    expect(never).toContain("`opscrew promote`");
+  });
+
+  it("stops where a promotion is on record, here or in the plan", () => {
+    for (const [plan, facts] of [
+      [promoted(), { promoted: true }],
+      [promoted(DEPLOYED), { promoted: false }],
+      [promoted({ placement: { db: "app" } }), { promoted: false }],
+      // One that follows a branch has no promotion to look for.
+      [planWith({}), { promoted: false }],
+    ] as const) {
+      expect(() => lostServerNotes(plan, CREATES, "", facts)).toThrow("is gone from Hetzner Cloud");
+    }
   });
 });
 
@@ -183,6 +247,46 @@ describe.skipIf(!findExecutable("git"))("opscrew provision after the app's serve
     expect(asked).toMatchObject({ confirmPhrase: "shop" });
     expect(asked?.details).toContain("What was on it starts empty: db");
     expect(engine.applied).toHaveLength(1);
+  });
+
+  it("goes on for an environment nothing was promoted to, once the app's name is typed", async () => {
+    const { deps, handler, engine, services } = await setup(promoted());
+    await runProvision(deps, { services }).catch(() => undefined);
+    const asked = handler.requests.find((r) => r.kind === "iac-apply");
+    expect(asked).toMatchObject({ confirmPhrase: "shop" });
+    expect(asked?.details).toContain("nothing was promoted to it");
+    expect(engine.applied).toHaveLength(1);
+  });
+
+  it("stops for one whose promotion this computer recorded", async () => {
+    const { deps, engine, services } = await setup(promoted());
+    await writePromotion(deps.paths, {
+      digest: `sha256:${"ab".repeat(32)}`,
+      source: "staging",
+      runUrl: "https://github.com/acme/shop/actions/runs/1",
+      at: "2026-10-12T09:00:00.000Z",
+      services: ["web"],
+    });
+    const error = (await runProvision(deps, { services }).catch((e: unknown) => e)) as OpsCrewError;
+    expect(error.message).toContain("The server shop ran on is gone");
+    expect(engine.applied).toEqual([]);
+  });
+
+  it("asks for the app's name beside the lost extra server's whose rest the plan deletes", async () => {
+    const { deps, handler, engine, services } = await setup(promoted());
+    engine.scenario.changes = [
+      ...CREATES.changes,
+      {
+        address: "module.server_worker1.hcloud_firewall.this",
+        type: "hcloud_firewall",
+        name: "this",
+        provider: "registry.opentofu.org/hetznercloud/hcloud",
+        action: "delete",
+      },
+    ];
+    await runProvision(deps, { services }).catch(() => undefined);
+    const asked = handler.requests.find((r) => r.kind === "iac-apply");
+    expect(asked).toMatchObject({ confirmPhrase: "shop shop-worker1", allowDestroy: true });
   });
 
   it.each([true, false])(

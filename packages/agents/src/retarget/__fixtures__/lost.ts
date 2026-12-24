@@ -73,10 +73,11 @@ export interface LostWorldOptions extends Pick<MoveHarnessOptions, "dns" | "inte
    */
   db?: "lost" | "promoted";
   /**
-   * OpsCrew also created the server `worker1` at Hetzner, and its provider deleted that one too. The
-   * user took it out of the plan already, as `opscrew provision --server-lost worker1` asks.
+   * OpsCrew also created the server `worker1` (at Hetzner, or the provider named), and its provider
+   * deleted that one too. The user took it out of the plan already, as `opscrew provision
+   * --server-lost worker1` asks.
    */
-  worker?: boolean;
+  worker?: boolean | CloudProvider;
   /** Changes the plan the app was deployed with. */
   change?: (plan: PlanWithoutNetwork) => PlanWithoutNetwork;
 }
@@ -90,6 +91,7 @@ export interface LostWorldOptions extends Pick<MoveHarnessOptions, "dns" | "inte
 export async function lostWorld(options: LostWorldOptions = {}) {
   const from = options.from ?? "own";
   const promoted = options.db === "promoted";
+  const worker = options.worker !== undefined && options.worker !== false;
   const h = await moveHarness({
     ...(options.dns !== undefined ? { dns: options.dns } : {}),
     ...(options.interactive !== undefined ? { interactive: options.interactive } : {}),
@@ -143,11 +145,11 @@ export async function lostWorld(options: LostWorldOptions = {}) {
   await updateServerAddresses(h.paths, (current) => ({
     ...current,
     deployment: address,
-    ...(promoted || options.worker === true
+    ...(promoted || worker
       ? {
           servers: {
             ...(promoted ? { data: { ipv4: DATA_IPV4 } } : {}),
-            ...(options.worker === true ? { worker1: { ipv4: WORKER_IPV4 } } : {}),
+            ...(worker ? { worker1: { ipv4: WORKER_IPV4 } } : {}),
           },
         }
       : {}),
@@ -206,8 +208,9 @@ export async function lostWorld(options: LostWorldOptions = {}) {
     h.engine.gone.add(created.id);
     await publishInfrastructure(h, plan);
   }
-  if (options.worker === true) {
-    h.engine.extras = [{ name: "worker1", provider: "hetzner", gone: true }];
+  if (worker) {
+    const provider = typeof options.worker === "string" ? options.worker : "hetzner";
+    h.engine.addExtra({ name: "worker1", provider, gone: true });
     if (created === undefined) await publishInfrastructure(h, plan);
   }
   h.engine.stateFile = tfstateFile(h.paths);

@@ -488,6 +488,40 @@ describe.skipIf(!findExecutable("git"))(
       });
     });
 
+    it("asks for the app's name too when an empty server takes a lost one's place", async () => {
+      const deployed = testPlan({ deployed: true, userSecret: false });
+      const plan = DeployPlanSchema.parse({
+        ...deployed,
+        environment: { deploySource: { from: "promote", source: "staging" } },
+      });
+      const changes = [
+        change("this", "hcloud_server", "create"),
+        {
+          ...change("this", "hcloud_firewall", "delete"),
+          address: "module.server_worker1.hcloud_firewall.this",
+        },
+      ];
+      const answered = (confirmation: string) =>
+        connect({
+          plan,
+          engine: new FakeEngine({ changes }),
+          elicit: () => ({ action: "accept", content: { confirmation } }),
+        });
+      const partial = await answered("shop-worker1");
+      const planned = await partial.call("opscrew_plan");
+      expect(textOf(planned)).toContain('type "shop shop-worker1"');
+      expect(textOf(planned)).toContain("a new, empty server in place of the one that is gone");
+      const planHash = dataOf(planned).planHash as string;
+      const refused = await partial.call("opscrew_apply", { planHash });
+      expect(textOf(refused)).toContain("confirmation phrase did not match");
+      expect(partial.engine.applied).toEqual([]);
+
+      const both = await answered("shop shop-worker1");
+      const hash = dataOf(await both.call("opscrew_plan")).planHash as string;
+      const applied = await both.call("opscrew_apply", { planHash: hash });
+      expect(both.engine.applied, textOf(applied)).toHaveLength(1);
+    });
+
     it("refuses without elicitation support and never applies on the model's say-so", async () => {
       const h = await connect();
       const planHash = dataOf(await h.call("opscrew_plan")).planHash as string;

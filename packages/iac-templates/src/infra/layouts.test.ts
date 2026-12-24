@@ -6,6 +6,7 @@ import { DIRECTIONS, SNAPSHOT_DIRECTIONS, testTarget } from "../__fixtures__/lay
 import { CF_RANGES, testCloudflare, testContext, testPlan } from "../__fixtures__/plans";
 import { renderDeployment } from "../render";
 import type { InfraLayout, RenderedFile, ServerModule } from "../types";
+import { sideTarget } from "./__fixtures__/sides";
 import {
   MOVE_LAYOUTS as LAYOUT_NAMES,
   type MoveLayoutName as LayoutName,
@@ -14,6 +15,7 @@ import {
   renderInfra,
   tfvars,
 } from "./index";
+import { sharedResources } from "./servers";
 
 /** The folder of a provider's server module under `modules/`. */
 const moduleDir = (provider: CloudProvider) => cloudProvider(provider).terraform.module.name;
@@ -542,5 +544,79 @@ describe("the layout of a move off a server that is lost (105)", () => {
       }
       expect(checkDialect(files.filter((f) => f.path.endsWith(".tf")))).toEqual([]);
     }
+  });
+});
+
+describe("a deploy key the root still holds for servers that were given up (105)", () => {
+  /** Each provider whose servers share a key (and a tag) of the root, and one to move from. */
+  const SHARING = CLOUD_IDS.filter((id) => sharedResources(id).length > 0).map(
+    (id) => [id, CLOUD_IDS.find((other) => other !== id) as CloudProvider] as const,
+  );
+  const kept = (layout: InfraLayout, to: CloudProvider) =>
+    renderInfra(
+      movePlan(to),
+      testContext({
+        cloudflare: testCloudflare(),
+        cloudflareRanges: CF_RANGES,
+        layout: { ...layout, keptShared: to },
+      }),
+    );
+  const mainOf = (files: readonly RenderedFile[]) => content(files, "/prod/main.tf");
+  const atRoot = (main: string) =>
+    [...main.matchAll(/^resource "(\w+)" "(\w+)"/gm)].map((m) => `${m[1]}.${m[2]}`);
+  const moves = (main: string) =>
+    [...main.matchAll(/^moved \{\n {2}from = (\S+)\n {2}to {3}= (\S+)\n\}$/gm)].map(
+      (m) => `${m[1]} -> ${m[2]}`,
+    );
+
+  it("covers the five providers whose servers share one", () => {
+    expect(SHARING.map(([id]) => id).sort()).toEqual([
+      "contabo",
+      "digitalocean",
+      "hetzner",
+      "ovhcloud",
+      "vultr",
+    ]);
+  });
+
+  it.each(SHARING)(
+    "%s: the new server takes it while both sides are there, and no plan makes a second one",
+    (to, from) => {
+      for (const name of ["rename", "both", "switched", "abort-remove", "abort-rename"] as const) {
+        const files = kept(layoutFor(name, from, to), to);
+        const main = mainOf(files);
+        expect(atRoot(main), name).toEqual(sharedResources(to));
+        const server = moduleBlock(main, "server");
+        const borrows = name === "both" || name === "switched";
+        expect(server?.includes("ssh_key_id") ?? false, name).toBe(borrows);
+        // Every variable the root's own resources read is declared.
+        const declared = content(files, "/prod/variables.tf");
+        for (const [, used] of main.matchAll(/var\.(\w+)/g)) {
+          expect(declared, name).toContain(`variable "${used}"`);
+        }
+        expect(checkDialect(files.filter((f) => f.path.endsWith(".tf")))).toEqual([]);
+      }
+    },
+  );
+
+  it.each(SHARING)("%s: it moves into the new server's module at the end", (to, from) => {
+    const into = sharedResources(to).map((each) => `${each} -> module.server.${each}[0]`);
+    const lost = lostLayout(testTarget(from), testTarget(to));
+    for (const layout of [layoutFor("finish", from, to), lost]) {
+      const main = mainOf(kept(layout, to));
+      expect(moves(main)).toEqual(into);
+      expect(atRoot(main)).toEqual([]);
+      expect(moduleBlock(main, "server")).not.toContain("ssh_key_id");
+    }
+  });
+
+  it.each(SHARING)("%s: its variables are there without any server module", (to) => {
+    const files = kept(moveLayout("abort-remove", sideTarget("own"), testTarget(to)), to);
+    const declared = content(files, "/prod/variables.tf");
+    expect(atRoot(mainOf(files))).toEqual(sharedResources(to));
+    for (const [, used] of mainOf(files).matchAll(/var\.(\w+)/g)) {
+      expect(declared).toContain(`variable "${used}"`);
+    }
+    expect(content(files, "/prod/terraform.tfvars.json")).toContain("deploy_ssh_public_key");
   });
 });

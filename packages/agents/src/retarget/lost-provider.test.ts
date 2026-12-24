@@ -1,8 +1,16 @@
 /** What of each provider's server module a plan without the lost server may delete (feature 105). */
+import { sharedResources } from "@opscrew/iac-templates";
 import { type CloudProvider, isCloudProvider } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
-import { isLeftoverResource, isServerOf, isServerResource, leftBy } from "./lost-provider";
+import { targetOf } from "../testing";
+import {
+  isLeftoverResource,
+  isServerOf,
+  isServerResource,
+  leftBy,
+  sharedUnused,
+} from "./lost-provider";
 
 /** The resources of a provider's module, as a plan or the state names them. */
 const resourcesOf = (provider: (typeof CLOUD_PROVIDERS)[number]) =>
@@ -57,5 +65,38 @@ describe("what a lost server leaves at its provider", () => {
     expect(change("hcloud_firewall", "server_worker1", "update")).toBeUndefined();
     expect(change("hcloud_firewall", "server_worker10")).toBeUndefined();
     expect(change("hcloud_firewall", "server")).toBeUndefined();
+  });
+});
+
+describe("the keys servers share in the root module", () => {
+  const IDS = CLOUD_PROVIDERS.map(({ id }) => id).filter(isCloudProvider);
+  const plan = (target: CloudProvider | "own", ...extras: CloudProvider[]) => ({
+    target: targetOf(target),
+    servers: extras.map((id, i) => ({ name: `s${i}`, target: targetOf(id) as never })),
+  });
+  const of = (...ids: CloudProvider[]) => ids.flatMap(sharedResources).sort();
+
+  it("are known at every provider that has one, and are leftovers", () => {
+    expect(of(...IDS)).toEqual([
+      "contabo_secret.deploy",
+      "contabo_tag.app",
+      "digitalocean_ssh_key.deploy",
+      "digitalocean_tag.app",
+      "hcloud_ssh_key.deploy",
+      "ovh_cloud_ssh_key.deploy",
+      "vultr_ssh_key.deploy",
+    ]);
+    for (const address of of(...IDS)) {
+      const type = address.split(".")[0] as string;
+      expect(isLeftoverResource({ address, type }), address).toBe(true);
+    }
+  });
+
+  it("may go once no server left in the plan uses that provider", () => {
+    expect([...sharedUnused(plan("own"))].sort()).toEqual(of(...IDS));
+    const others = IDS.filter((id) => id !== "vultr");
+    expect([...sharedUnused(plan("own", "vultr"))].sort()).toEqual(of(...others));
+    // The new server's provider: its key moves into that server's module, never out.
+    expect([...sharedUnused(plan("vultr"))].sort()).toEqual(of(...others));
   });
 });

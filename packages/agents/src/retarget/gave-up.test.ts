@@ -5,6 +5,7 @@
  * that reaches for it throws and is listed in `touched`; only the look for it may ask, and finds
  * silence.
  */
+import type { AppServer } from "@opscrew/contracts";
 import { findExecutable } from "@opscrew/core";
 import { readArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -83,6 +84,12 @@ function dies(h: MoveHarness, own: RetargetServices = h.services, listed = false
   };
   return {
     touched,
+    services,
+    /** The old side runs again, and answers everything as before. */
+    back() {
+      Object.assign(h.deps, { streams, runner, fetch });
+      h.engine.gone.delete(id);
+    },
     finish: (more: GiveUpOptions = LOST) =>
       finishRetarget(h.deps, { services, confirm: h.confirm, ...more }),
     abort: (more: GiveUpOptions = LOST) =>
@@ -101,6 +108,84 @@ const servesOnCopy = (h: MoveHarness, db = "orders before the move") => {
   expect(h.hosts.host(NEW_AT).marker).toBeUndefined();
   expect(h.hosts.host(OLD_IPV4).app).toBe(false);
 };
+
+/**
+ * Both sides of `h`'s move are gone: the old one first (`dies`), then the new one, a server at
+ * DigitalOcean unless `created` is false. Nothing may reach for the new one either.
+ */
+function bothDie(h: MoveHarness, own: RetargetServices = h.services, created = true) {
+  const old = dies(h, own);
+  const { streams, runner, fetch } = h.deps;
+  const reach = (what: string): never => {
+    old.touched.push(`new: ${what}`);
+    throw new Error(`${what}: the new side was asked`);
+  };
+  const names = (args: readonly string[]) => args.some((arg) => arg.includes(NEW_AT));
+  h.deps.streams = {
+    open: (command, args, options) => {
+      if (names(args)) reach("its Docker");
+      return (streams ?? h.hosts.streams).open(command, args, options);
+    },
+  };
+  h.deps.runner = new ScriptedRunner(async (command, args, options) => {
+    if (["ssh", "scp", "ssh-keyscan"].includes(command) && names(args)) reach(command);
+    return runner.run(command, args, options);
+  });
+  h.deps.fetch = async (input, init) => {
+    if (new URL(String(input)).hostname === NEW_AT) reach("its HTTP");
+    return fetch(input, init);
+  };
+  if (created) h.engine.gone.add(NEW_SERVERS.digitalocean.id);
+  /** What DigitalOcean lists. */
+  const listed: AppServer[] = [];
+  const droplets = old.services.servers?.digitalocean;
+  const host = old.services.own?.host;
+  const services: RetargetServices = {
+    ...old.services,
+    remote: (ip) =>
+      ip === NEW_AT
+        ? { host: ip, run: async () => reach("ssh as deploy") }
+        : (old.services.remote ?? h.hosts.remote)(ip),
+    ...(droplets === undefined
+      ? {}
+      : {
+          servers: {
+            ...old.services.servers,
+            digitalocean: { ...droplets, findAppServers: async () => listed },
+          },
+        }),
+    ...(host === undefined || created
+      ? {}
+      : {
+          own: {
+            ...old.services.own,
+            host: {
+              inspect: async () => reach("its host adapter"),
+              apply: async () => reach("its host adapter"),
+            } as unknown as typeof host,
+          },
+        }),
+  };
+  return {
+    touched: old.touched,
+    listed,
+    services,
+    abort: (more: GiveUpOptions = LOST) =>
+      abortRetarget(h.deps, { services, confirm: h.confirm, ...more }),
+    move: (more: GiveUpOptions = LOST) => runRetarget(h.deps, { services, ...more }),
+  };
+}
+
+/** Notes whether the new side's app still ran whenever the old one was started. */
+function watchBoth(h: MoveHarness): boolean[] {
+  const beside: boolean[] = [];
+  const before = h.hosts.fail;
+  h.hosts.fail = (ip, op) => {
+    if (ip === OLD_IPV4 && op === "start app") beside.push(h.hosts.host(NEW_AT).app);
+    return before?.(ip, op);
+  };
+  return beside;
+}
 
 /** A move that broke off right after `step`. */
 async function stoppedAfter(step: string): Promise<MoveHarness> {
@@ -270,6 +355,79 @@ describe.skipIf(!findExecutable("git"))("a complete copy whose old app never sta
     expect(old.touched).toEqual([]);
   });
 
+  /** The old side dies, and the start on the whole copy stops half way. */
+  const halfStarted = {
+    "its health check failed": async (h: MoveHarness) => {
+      h.hosts.fail = (ip, op) =>
+        ip === NEW_AT && op === "health"
+          ? { exitCode: 1, stdout: "", stderr: "connection refused" }
+          : undefined;
+    },
+    "the run ended right after the app started": async (h: MoveHarness) => {
+      let started = false;
+      h.hosts.fail = (ip, op) => {
+        if (ip !== NEW_AT) return undefined;
+        if (started) return new Error("interrupted");
+        started = op === "start app";
+        return undefined;
+      };
+    },
+  };
+
+  it.each(
+    Object.entries(halfStarted).flatMap(([what, half]) =>
+      (["run", "abort"] as const).map((how) => [what, how, half] as const),
+    ),
+  )(
+    "never runs both apps when the old server comes back: %s, then a plain %s",
+    async (what, how, half) => {
+      const h = await stoppedAfter("migrated");
+      const old = dies(h);
+      await caught(old.abort({}));
+      await half(h);
+      const error = await old.move().then(
+        () => undefined,
+        (e: unknown) => e as Error & { hint?: string },
+      );
+      expect(error).toBeDefined();
+      expect(await moveOnDisk(h)).toMatchObject({ step: "deployed" });
+      if (what === "its health check failed") {
+        // It doesn't serve half checked: it waits for the next run.
+        expect(h.hosts.host(NEW_AT)).toMatchObject({ app: false, marker: "waiting" });
+        // And the way on when that server is gone too.
+        expect(error?.hint).toContain("`opscrew retarget --abort --server-lost app`");
+      }
+      old.back();
+      h.hosts.fail = undefined;
+      const beside = watchBoth(h);
+      if (how === "abort") {
+        const done = await abortRetarget(h.deps, { services: h.services, confirm: h.confirm });
+        expect(done).toMatchObject({ step: "aborted", done: true });
+        expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+      } else {
+        expect(await run(h)).toMatchObject({ step: "switched", done: true });
+        servesOnCopy(h);
+        // The old side was not given up after all: another loss asks the user again.
+        expect((await readServerAddresses(h.paths)).retarget?.gaveUp).toBeUndefined();
+      }
+      expect(beside).toEqual([false]);
+    },
+  );
+
+  it("holds the new app also when a run ended right after the move went back a step", async () => {
+    const h = await stoppedAfter("migrated");
+    expect(h.hosts.host(NEW_AT).app).toBe(true);
+    crashOn(h, "retarget deployed");
+    await expect(
+      abortRetarget(h.deps, { services: h.services, confirm: h.confirm }),
+    ).rejects.toThrow("interrupted");
+    expect(await moveOnDisk(h)).toMatchObject({ step: "deployed" });
+    const beside = watchBoth(h);
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect(beside).toEqual([false]);
+    servesOnCopy(h);
+  });
+
   it("is copied again when the old app did start, whatever broke off then", async () => {
     const h = await stoppedAfter("migrated");
     // The old app starts and takes an order, and the run ends before it can record that.
@@ -317,6 +475,148 @@ describe.skipIf(!findExecutable("git"))("a complete copy whose old app never sta
       expect(old.touched).toEqual([]);
     },
   );
+});
+
+describe.skipIf(!findExecutable("git"))("a move whose servers both die after the copy", () => {
+  it("is undone once the user knows that the copy is lost, and deletes only what was left", async () => {
+    const h = await stoppedAfter("migrated");
+    const both = bothDie(h);
+    const undone = await both.abort();
+    expect(undone).toMatchObject({ step: "aborted", done: true });
+    expect(undone.next.join("\n")).toContain("`opscrew retarget --to <target> --server-lost app`");
+    expect(words(h)).toHaveLength(1);
+    expect(words(h)[0]).toMatchObject({ allowDestroy: true, confirmPhrase: "app" });
+    expect(words(h)[0]?.details).toContain(
+      "The copy of shop's data on the new Droplet on DigitalOcean is lost",
+    );
+    expect(words(h)[0]?.details).toContain("lists no Droplet shop");
+    expect(h.engine.state.servers).toMatchObject({ server: { id: OLD_IDS.hetzner } });
+    expect(Object.keys(h.engine.state.servers)).toEqual(["server"]);
+    const deleted = h.events.flatMap((e) => (e.type === "apply" ? e.deletes : []));
+    expect(deleted).toContain("module.server.digitalocean_firewall.this");
+    expect(deleted.filter((each) => each.includes("_droplet."))).toEqual([]);
+    expect((await planOf(h)).retarget).toBeUndefined();
+    expect((await planOf(h)).target.provider).toBe("hetzner");
+    expect((await readServerAddresses(h.paths)).retarget).toBeUndefined();
+    expectGated(h.events, true);
+    expect(both.touched).toEqual([]);
+  });
+
+  it("is undone too after a start on the whole copy that found no server", async () => {
+    const h = await stoppedAfter("migrated");
+    await caught(dies(h).abort({}));
+    const both = bothDie(h);
+    const error = await caught(both.move());
+    expect(error.hint).toContain("`opscrew retarget --abort --server-lost app`");
+    both.touched.length = 0;
+    expect(await both.abort()).toMatchObject({ step: "aborted", done: true });
+    expect(both.touched).toEqual([]);
+  });
+
+  it.each(["started", "new-removed", "secrets-restored"])(
+    "goes on after it broke off (%s), without asking the user again",
+    async (step) => {
+      const h = await stoppedAfter("migrated");
+      const both = bothDie(h);
+      crashOn(h, `retarget abort ${step}`);
+      await expect(both.abort()).rejects.toThrow("interrupted");
+      expect(await both.abort()).toMatchObject({ step: "aborted", done: true });
+      expect(words(h)).toHaveLength(1);
+      expect(Object.keys(h.engine.state.servers)).toEqual(["server"]);
+      expect(both.touched).toEqual([]);
+    },
+  );
+
+  it("is not undone while the new server is still listed: it has the last copy", async () => {
+    const h = await stoppedAfter("migrated");
+    const both = bothDie(h);
+    both.listed.push({ id: NEW_SERVERS.digitalocean.id, name: "shop", status: "off" });
+    const before = await planOf(h);
+    const error = await caught(both.abort());
+    expect(error.message).toContain("The new side has all of the app's data already");
+    expect(error.message).toContain("still lists your Droplet shop");
+    expect(error.hint).toContain("`opscrew retarget --server-lost app`");
+    expect(error.hint).toContain("run the same command again");
+    expect(`${error.message} ${error.hint}`).not.toContain("old Droplet");
+    // `--confirm-off app` is no word against what the provider says.
+    await caught(both.abort({ ...LOST, confirmOff: "app" }));
+    expect(await planOf(h)).toEqual(before);
+    expect(words(h)).toEqual([]);
+    expect(both.touched).toEqual([]);
+  });
+
+  it("is not undone while the old server runs: it still has the data", async () => {
+    const h = await stoppedAfter("migrated");
+    const both = bothDie(h);
+    const hetzner = both.services.servers?.hetzner;
+    if (hetzner === undefined) throw new Error("no hetzner");
+    hetzner.findAppServers = async () => [{ id: OLD_IDS.hetzner, name: "shop", status: "off" }];
+    const error = await caught(both.abort());
+    expect(error.message).toContain("The old server on Hetzner Cloud is not lost.");
+    expect(error.hint).toContain("Run `opscrew retarget --abort` without --server-lost");
+    expect(words(h)).toEqual([]);
+  });
+
+  it("only forgets a new side that was the user's own server, and says how to clear it", async () => {
+    const h = await pairHarness("hetzner", "own", { step: "migrated" });
+    const both = bothDie(h, h.services, false);
+    const undone = await both.abort();
+    expect(undone).toMatchObject({ step: "aborted", done: true });
+    expect(words(h)[0]?.details).toContain("The copy of shop's data on your new server is lost");
+    expect(words(h)[0]?.details).toContain("docker ps -aq");
+    expect((await planOf(h)).target.provider).toBe("hetzner");
+    expect((await readServerAddresses(h.paths)).own).toBeUndefined();
+    expect(h.handler.requests.map((each) => each.kind)).not.toContain("host-apply");
+    expect(both.touched).toEqual([]);
+  });
+});
+
+describe.skipIf(!findExecutable("git"))("a whole copy, seen from another computer", () => {
+  /** What only the computer that ran the window has on record. */
+  const elsewhere = (h: MoveHarness) =>
+    updateServerAddresses(h.paths, ({ retarget, ...current }) => {
+      const { copied: _copied, window: _window, ...move } = retarget ?? {};
+      return { ...current, retarget: move };
+    });
+
+  it("isn't called incomplete: OpsCrew can't tell, and names the computer that ran the move", async () => {
+    const h = await stoppedAfter("migrated");
+    await caught(dies(h).abort({}));
+    await elsewhere(h);
+    const old = dies(h);
+    const error = await caught(old.move());
+    expect(error.message).toContain("OpsCrew can't tell from this computer");
+    expect(error.message).not.toContain("not copied in full");
+    expect(error.hint).toMatch(
+      /^Run `opscrew retarget --server-lost app` on the computer that ran the move/,
+    );
+    expect(error.hint).toContain("deletes that copy");
+    // The hint after a step that needed the old side says the same.
+    const plain = await caught(old.move({}));
+    expect(plain.hint).toContain("on the computer that ran the move");
+    old.touched.length = 0;
+    // The abort goes, and its approval doesn't call the copy a first one.
+    expect(await old.abort()).toMatchObject({ step: "aborted", done: true });
+    expect(words(h)[0]?.details).toContain("OpsCrew can't tell from this computer");
+    expect(old.touched).toEqual([]);
+  });
+
+  it("is called what it is on the computer that ran the window", async () => {
+    const h = await moveHarness();
+    crashOn(h, "maintenance window");
+    await expect(run(h)).rejects.toThrow("interrupted");
+    const error = await caught(dies(h).move());
+    expect(error.message).toContain("was not copied in full yet");
+    await elsewhere(h);
+    expect((await caught(dies(h).move())).message).toContain("OpsCrew can't tell");
+  });
+
+  it("is on record as soon as the window ends, also when another computer went back a step", async () => {
+    const h = await stoppedAfter("migrated");
+    const { retarget } = await readServerAddresses(h.paths);
+    expect(retarget?.copied).toBe((await moveOnDisk(h))?.oldAppStoppedAt);
+    expect(retarget?.window).toBe(retarget?.copied);
+  });
 });
 
 describe.skipIf(!findExecutable("git"))("an ordinary move whose server dies in the window", () => {

@@ -15,11 +15,13 @@ import { finishRetarget } from "./finish";
 import type { RetargetOptions } from "./types";
 
 const git = findExecutable("git");
-/** What `worker1` left at its provider, none of which holds data. */
-const LEFT = [
-  "module.server_worker1.hcloud_firewall.this",
-  "module.server_worker1.hcloud_ssh_key.deploy",
-];
+/** What `worker1` left at Hetzner in a module of its own, which holds no data. */
+const LEFT = ["module.server_worker1.hcloud_firewall.this"];
+/** The key it shared, which the root itself holds where the app's own server isn't at Hetzner. */
+const ROOT_KEY = "hcloud_ssh_key.deploy";
+/** What the root holds for extra servers at DigitalOcean. */
+const DO_ROOT = ["digitalocean_ssh_key.deploy", "digitalocean_tag.app"];
+const inServer = (addresses: readonly string[]) => addresses.map((each) => `module.server.${each}`);
 const ITSELF = "module.server_worker1.hcloud_server.this";
 
 const deletes = (h: Pick<MoveHarness, "events">) =>
@@ -28,6 +30,11 @@ const workers = (h: Pick<MoveHarness, "events">) =>
   deletes(h)
     .filter((address) => address.startsWith("module.server_worker1."))
     .sort();
+/** The shared resources of a provider that a plan deleted, or made, in the root or in a module. */
+const shared = (h: Pick<MoveHarness, "events">, what: "deletes" | "creates") =>
+  h.events
+    .flatMap((e) => (e.type === "apply" ? e[what] : []))
+    .filter((address) => /(?:_ssh_key\.deploy|_tag\.app)(?:\[0\])?$/.test(address));
 
 /** The same server set up anew by the user, at the address of the lost one. */
 function anew(w: LostWorld): RetargetOptions {
@@ -69,7 +76,10 @@ describe.skipIf(!git)("the app's server and worker1 are both lost", () => {
       expect(workers(w)).toEqual(LEFT);
       const [create] = w.requests("iac-apply");
       expect(create).toMatchObject({ allowDestroy: true, confirmPhrase: APP });
-      for (const address of LEFT) expect(create?.details).toContain(address);
+      // The key is the app's server's own at Hetzner, and in the root beside any other.
+      const left = from === "own" ? [...LEFT, ROOT_KEY] : LEFT;
+      expect(deletes(w).includes(ROOT_KEY)).toBe(from === "own");
+      for (const address of left) expect(create?.details).toContain(address);
       expect(create?.details).toContain("what server worker1 left");
       expect(w.hosts.host(w.newServer.ipv4)).toMatchObject({ app: true });
       expectGated(w.events);
@@ -77,12 +87,63 @@ describe.skipIf(!git)("the app's server and worker1 are both lost", () => {
     },
   );
 
+  it.each(["hetzner", "own"] as const)(
+    "worker1 was at the new server's provider (the app's server: %s): its key goes to the new server",
+    async (from) => {
+      const w = await lostWorld({ from, worker: "digitalocean" });
+      await w.giveUpWorker();
+      expect(w.engine.serverResources()).toEqual(expect.arrayContaining(DO_ROOT));
+      expect(await w.settle()).toMatchObject({ step: "switched", done: true });
+      expect(workers(w)).toEqual(["module.server_worker1.digitalocean_firewall.this"]);
+      // DigitalOcean refuses the same key twice: no plan makes a second one, nor deletes the first.
+      expect(shared(w, "creates")).toEqual([]);
+      expect(shared(w, "deletes").filter((each) => each.includes("digitalocean"))).toEqual([]);
+      const held = w.engine.serverResources();
+      expect(held).toEqual(expect.arrayContaining(inServer(DO_ROOT)));
+      for (const address of DO_ROOT) expect(held).not.toContain(address);
+      expectGated(w.events);
+    },
+  );
+
+  it("a plan that would delete the new server's key and make it again is refused", async () => {
+    const w = await lostWorld({ worker: "digitalocean" });
+    await w.giveUpWorker();
+    const plain = w.engine.tamper;
+    w.engine.tamper = (effect) => {
+      plain?.(effect);
+      // As if the root's key had not been moved.
+      const address = DO_ROOT[0] as string;
+      effect.moved = [];
+      effect.changes.push({
+        address,
+        type: "digitalocean_ssh_key",
+        name: "deploy",
+        provider: "registry.opentofu.org/digitalocean/digitalocean",
+        action: "delete",
+      });
+    };
+    await expect(w.move(w.lose)).rejects.toThrow(/may still exist/);
+    expect(w.engine.applied).toEqual([]);
+  });
+
+  it("without the token of worker1's provider its key leaves the records, and the user reads so", async () => {
+    const w = await lostWorld({ worker: true });
+    await w.giveUpWorker();
+    delete w.deps.env.HCLOUD_TOKEN;
+    expect(await w.settle()).toMatchObject({ step: "switched", done: true });
+    expect(deletes(w)).toEqual([]);
+    expect(w.engine.serverResources().filter((each) => each.includes("hcloud"))).toEqual([]);
+    expect(w.reporter.text()).toMatch(/hcloud_ssh_key.*delete it there/);
+  });
+
   it("its rest goes with the switch when the new side is the user's own server", async () => {
     const w = await lostWorld({ worker: true });
     await w.giveUpWorker();
     expect(await w.settle(anew(w))).toMatchObject({ step: "switched", done: true });
     expect(workers(w)).toEqual(LEFT);
+    expect(deletes(w)).toContain(ROOT_KEY);
     expect(w.requests("iac-apply")[0]?.details).toContain("what server worker1 left");
+    expect(w.requests("iac-apply")[0]?.details).toContain(ROOT_KEY);
     expectGated(w.events);
   });
 
@@ -138,8 +199,8 @@ describe.skipIf(!git)("the app's server and worker1 are both lost", () => {
 
 describe.skipIf(!git)("worker1 is given up while the app moves off a server that runs", () => {
   /** The user gave `worker1` up, and no provision took its rest out of the state since. */
-  const givenUp = async (h: MoveHarness) => {
-    h.engine.extras = [{ name: "worker1", provider: "hetzner", gone: true }];
+  const givenUp = async (h: MoveHarness, provider: "hetzner" | "digitalocean" = "hetzner") => {
+    h.engine.addExtra({ name: "worker1", provider, gone: true });
     Object.assign(h.engine, { stateResources: async () => h.engine.serverResources() });
     await updateServerAddresses(h.paths, (current) => ({ ...current, lostServers: ["worker1"] }));
   };
@@ -159,6 +220,41 @@ describe.skipIf(!git)("worker1 is given up while the app moves off a server that
       expectGated(h.events);
     },
   );
+
+  it.each([undefined, "renamed", "created", "deployed", "switched"])(
+    "its key goes to the new server when it was at the same provider (given up after: %s)",
+    async (step) => {
+      const h = await moveHarness();
+      if (step === undefined) await givenUp(h, "digitalocean");
+      else {
+        crashAfter(h, step);
+        await expect(run(h)).rejects.toThrow("interrupted");
+        await givenUp(h, "digitalocean");
+      }
+      expect(await run(h)).toMatchObject({ step: "switched", done: true });
+      // Until the move ends the root holds it, and the new server takes it from there.
+      expect(h.engine.serverResources()).toEqual(expect.arrayContaining(DO_ROOT));
+      const done = await finishRetarget(h.deps, { services: h.services, confirm: h.confirm });
+      expect(done).toMatchObject({ done: true });
+      const held = h.engine.serverResources();
+      expect(held).toEqual(expect.arrayContaining(inServer(DO_ROOT)));
+      for (const address of DO_ROOT) expect(held).not.toContain(address);
+      expect(shared(h, "deletes").filter((each) => each.includes("digitalocean"))).toEqual([]);
+      expectGated(h.events);
+    },
+  );
+
+  it("an abort leaves that key for the next provision, whose approval deletes it", async () => {
+    const h = await moveHarness();
+    crashAfter(h, "created");
+    await expect(run(h)).rejects.toThrow("interrupted");
+    await givenUp(h, "digitalocean");
+    const done = await abortRetarget(h.deps, { services: h.services, confirm: h.confirm });
+    expect(done).toMatchObject({ done: true });
+    expect(h.engine.state.servers.server).toMatchObject({ provider: "hetzner" });
+    expect(h.engine.serverResources()).toEqual(expect.arrayContaining(DO_ROOT));
+    expectGated(h.events);
+  });
 
   it.each(["finish", "abort"] as const)(
     "%s leaves it to the user, who reads what may still be there",
