@@ -1,6 +1,6 @@
 import { dialStdioTransport, dockerClient, volumeCarrier } from "@opscrew/connector-docker";
 import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL } from "@opscrew/connector-portainer";
-import { appDirs } from "@opscrew/connector-ssh-host";
+import { appDirs, cryptMountPoint } from "@opscrew/connector-ssh-host";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import {
   durationText,
@@ -458,6 +458,7 @@ async function dataMounts(
   const { plan } = session;
   const app = plan.app.name;
   const root = dataRoot(session);
+  const encrypted = `${cryptMountPoint(app)}/`;
   const services = new Set(servicesOn(plan, APP_SERVER).map((service) => service.name));
   const left = new Set(oldPrimaries(plan).map(({ name }) => name));
   const projects = [app, ...(monitoring ? [MONITORING_PROJECT] : [])];
@@ -473,6 +474,20 @@ async function dataMounts(
       const owner =
         project === MONITORING_PROJECT ? "monitoring" : services.has(service) ? service : "app";
       for (const mount of container.mounts) {
+        // This computer's plan can still be the one without encryption, before its pull request is
+        // merged or in another checkout: leaving the data out would move the app without it.
+        if (
+          (mount.type === "bind" && mount.source.startsWith(encrypted)) ||
+          (project === app && mount.name?.startsWith(`${app}_crypt_`) === true)
+        ) {
+          throw new OpsCrewError(
+            "PHASE_PRECONDITION",
+            `${app}'s data on the server is in its encrypted volume, which this command can't copy, and the plan in this folder doesn't say so.`,
+            {
+              hint: "Update this folder to the version that turned encryption on (merge its pull request first), then turn encryption off there before you move the app.",
+            },
+          );
+        }
         const source: SideSource | undefined =
           mount.type === "volume" && mount.name !== undefined
             ? { kind: "volume", name: mount.name }

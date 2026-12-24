@@ -742,11 +742,12 @@ describe("provisionUptime --plan-only", () => {
     const plan = uptimePlan("cloudflare");
     await writeArtifact("plan", s.deps.paths.files.plan, plan);
     // Planned without asking: a plan-only run gives the address with OPSCREW_CHECK_WEBHOOK.
-    const hash = await provisionUptime(s.deps, await s.plan(plan, false), {
+    const shown = await provisionUptime(s.deps, await s.plan(plan, false), {
       command: "opscrew provision",
       phase: "provision",
       planOnly: true,
     });
+    const hash = shown.uptimePlanHash;
     expect(hash).toMatch(/^[0-9a-f]{64}$/);
     const text = s.deps.reporter.text();
     expect(text).toContain(
@@ -754,6 +755,8 @@ describe("provisionUptime --plan-only", () => {
     );
     const host = /uptime-report plan ([0-9a-f]{64})\. In a script, approve it too/.exec(text)?.[1];
     expect(host).toBeDefined();
+    // Both reach the result, so no client can miss the server's.
+    expect(shown.uptimeReportPlanHash).toBe(host);
     expect(s.handler.requests).toEqual([]);
     expect(s.uptime.writes()).toEqual([]);
     expect(s.server.applies).toEqual([]);

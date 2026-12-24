@@ -66,7 +66,7 @@ import {
   CLOUDFLARE_DEPLOY_SECRETS_NEW,
   renderCloudflareWorkersWorkflow,
 } from "./cloudflare-workers";
-import { cryptUnlockStep } from "./crypt-unlock";
+import { composeTakeOver, cryptDataMovedStep, cryptUnlockStep } from "./crypt-unlock";
 import { deployJobName } from "./deploy-job";
 import {
   deployedStep,
@@ -1448,7 +1448,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
   ];
   // The app's folder: OpsCrew's own servers (cloud-init) have only /srv/apps before the first deploy.
   const dir = appDir(plan);
-  const held = OVER_SSH(heldProbe(dir));
+  const held = OVER_SSH(heldProbe(plan, dir));
   const paused = OVER_SSH(pausedProbe(dir));
   const connect = [
     ...(tunnelHost === undefined ? [] : installCloudflaredStep(machine)),
@@ -1468,6 +1468,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
     sshOpts,
     ...(upload.held ? [...heldCheck(plan, held), ...pauseCheck(plan, paused)] : []),
     `    ${OVER_SSH(`mkdir -p ${dir}`)}`,
+    ...composeTakeOver(plan, dir, OVER_SSH).map((line) => `    ${line}`),
     `    scp -r "\${ssh_opts[@]}" ${upload.files.join(" ")} "deploy@\${HOST}:${dir}/"`,
     ...(linuxGsmOf(plan) === undefined ? [keepValuesLine(dir, OVER_SSH)] : []),
     ...envFileWrites(upload.envFiles, dir, OVER_SSH),
@@ -2278,7 +2279,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
   const local = plan.environment?.runner === "local";
   const dir = local ? `    dir="$OPSCREW_APPS_DIR/${app}"` : `    dir=${appDir(plan)}`;
   const tls = local ? `    tls="$OPSCREW_EDGE_DIR/tls/${app}"` : `    tls=${EDGE_DIR}/tls/${app}`;
-  const held = heldProbe('"$dir"');
+  const held = heldProbe(plan, '"$dir"');
   const paused = pausedProbe('"$dir"');
   const setup = [
     `- id: ${UPLOAD_STEP}`,
@@ -2300,6 +2301,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
     dir,
     ...(upload.held ? [...heldCheck(plan, held), ...pauseCheck(plan, paused)] : []),
     '    mkdir -p "$dir"',
+    ...composeTakeOver(plan, '"$dir"', HERE).map((line) => `    ${line}`),
     `    cp -r ${upload.files.join(" ")} "$dir"/`,
     ...(linuxGsmOf(plan) === undefined ? [keepValuesLine('"$dir"', HERE)] : []),
     ...envFileWrites(upload.envFiles, '"$dir"', HERE),
@@ -2664,6 +2666,7 @@ function renderVpsFiles(
     ...copyPrepullSteps(plan, ctx, copies),
     ...(early ? [] : connect),
     ...cryptUnlockStep(plan, { inPlace: own, env: reach.env, prelude: reach.prelude }),
+    ...cryptDataMovedStep(plan, reach),
     ...setup,
     ...(others.length > 0 ? othersStep(plan, ctx, reach, others) : []),
     ...startStep(plan, ctx, edgeFiles, reach, others),
@@ -2801,6 +2804,7 @@ function linuxGsmWorkflow(
             env: reach.env,
             prelude: reach.prelude,
           }),
+          ...cryptDataMovedStep(plan, reach),
           ...setup,
         ]
       : hasRemoteServices(plan)

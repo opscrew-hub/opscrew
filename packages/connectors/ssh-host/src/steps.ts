@@ -124,6 +124,7 @@ import {
   cryptUnitPath,
   cryptUnlockedMarker,
 } from "./crypt-files";
+import { removeMountPoint } from "./crypt-move";
 import {
   DATA_VOLUME_FSTAB_OPTIONS,
   DATA_VOLUME_GROW_SLACK,
@@ -3265,8 +3266,7 @@ if [ "$DELETE_DATA" = true ] && [ "$RUN_AS_LOGIN" != true ] && { [ -f "$CRYPT_CO
     if [ -d "$_d" ]; then _other_crypt=yes; break; fi
   done
   if [ "$_other_crypt" = no ]; then rm -f "$CRYPT_TMPFILES"; fi
-  chattr -i "$CRYPT_MOUNT" >/dev/null 2>&1 || true
-  rmdir "$CRYPT_MOUNT" >/dev/null 2>&1 || true
+${removeMountPoint("CRYPT_MOUNT").replace(/^/gm, "  ")}
   if [ -f /home/deploy/.ssh/authorized_keys ]; then
     _aktmp=$(mktemp /home/deploy/.ssh/.authorized_keys.opscrew.XXXXXX)
     grep -v "opscrew-unlock $APP check" /home/deploy/.ssh/authorized_keys > "$_aktmp" || true

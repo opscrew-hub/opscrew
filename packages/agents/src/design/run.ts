@@ -1489,6 +1489,7 @@ async function priceOptions(
             move: previous?.move,
             swap: ownServer?.swap,
             unencryptedSwap: previous?.dataEncryption?.unencryptedSwap,
+            postgresDataGenerations: previous?.deployment.postgresDataGenerations,
           });
           return designDataEncryption({
             provider: requirements.provider,
@@ -1911,6 +1912,7 @@ async function design(
       move: previous?.move,
       swap: options.ownServer?.swap,
       unencryptedSwap: previous?.dataEncryption?.unencryptedSwap,
+      postgresDataGenerations: previous?.deployment.postgresDataGenerations,
     });
   }
 

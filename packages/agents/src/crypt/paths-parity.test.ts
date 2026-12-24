@@ -15,6 +15,8 @@ describe("encryption path constants parity between ssh-host and iac-templates (0
     expect(iacTemplates.UNLOCKED_DIR).toBe(sshHost.UNLOCKED_DIR);
     expect(iacTemplates.CRYPT_LOG).toBe(sshHost.CRYPT_LOG);
     expect(iacTemplates.CRYPT_MARKER_FILE).toBe(sshHost.CRYPT_MARKER_FILE);
+    expect(iacTemplates.CRYPT_MOVE_FILE).toBe(sshHost.CRYPT_MOVE_FILE);
+    expect(iacTemplates.CRYPT_MOVE_FILE).toBe(".crypt-move");
     expect(iacTemplates.CRYPT_TMPFILES_LINE).toBe(sshHost.CRYPT_TMPFILES_LINE);
     expect(iacTemplates.cryptMountPoint("shop")).toBe(sshHost.cryptMountPoint("shop"));
     expect(iacTemplates.cryptUnlockedMarker("shop")).toBe(sshHost.cryptUnlockedMarker("shop"));

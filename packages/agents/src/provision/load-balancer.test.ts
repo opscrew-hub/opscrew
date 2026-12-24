@@ -458,6 +458,48 @@ describe.skipIf(!findExecutable("git"))(
       expect(afterRun2.deployment.loadBalancer?.stage).toBe("active");
     });
 
+    it("shows the private network's host plans in a plan-only run, which applies none of them", async () => {
+      const ctx = await setupLbProvision(
+        lbPlan({
+          kind: "provider",
+          deploymentLb: {
+            id: "8801",
+            stage: "active",
+            certificateId: "cert-99",
+            certificateName: "shop-lb-origin",
+            serverPrivateIps: { app: "10.10.1.10", web2: "10.10.1.11" },
+          },
+        }),
+        { noInfraChanges: true },
+      );
+      const options = { services: ctx.services, push: false, secrets: false };
+      const filterHashes = (from: number) =>
+        ctx.serverHost.applies
+          .slice(from)
+          .filter(({ plan }) =>
+            plan.steps.some((step) => step.params.interface === LB_PRIVATE_INTERFACE),
+          )
+          .map(({ options: { approvedHash } }) => approvedHash);
+      // This run also records the servers' addresses and host keys, which a plan-only run needs.
+      await runProvision(ctx.deps, options);
+      expect(filterHashes(0)).toHaveLength(2);
+
+      const before = {
+        applies: ctx.serverHost.applies.length,
+        requests: ctx.handler.requests.length,
+      };
+      const planned = await runProvision(ctx.deps, { ...options, planOnly: true });
+      expect(ctx.serverHost.applies).toHaveLength(before.applies);
+      expect(
+        ctx.handler.requests.slice(before.requests).filter(({ kind }) => kind !== "repo-write"),
+      ).toEqual([]);
+
+      await runProvision(ctx.deps, options);
+      const asked = filterHashes(before.applies);
+      expect(asked).toHaveLength(2);
+      expect(planned.serverHostPlanHashes).toEqual(expect.arrayContaining(asked));
+    });
+
     it("refuses DNS cutover on Run 2 when a target is unhealthy or HTTPS probe fails, keeping stage prepare", async () => {
       const unhealthy = await setupLbProvision(
         lbPlan({
@@ -823,6 +865,16 @@ describe.skipIf(!findExecutable("git"))(
         },
       );
 
+      // A plan-only run names the deletion's own hash, never as the infrastructure plan's.
+      const planned = await runProvision(ctx.deps, {
+        services: ctx.services,
+        planOnly: true,
+        push: false,
+        secrets: false,
+      });
+      expect(planned.loadBalancerCertificatePlanHash).toMatch(/^[0-9a-f]{64}$/);
+      expect(planned.loadBalancerCertificatePlanHash).not.toBe(planned.planHash);
+
       // Refusing the cert-delete approval leaves the certificate untouched and keeps deployment.loadBalancer recorded.
       const refused = await runProvision(ctx.deps, {
         services: ctx.services,
@@ -841,6 +893,7 @@ describe.skipIf(!findExecutable("git"))(
       allowCertDelete = true;
       const approved = await runProvision(ctx.deps, {
         services: ctx.services,
+        approveHashes: [planned.loadBalancerCertificatePlanHash ?? ""],
         push: false,
         secrets: false,
       });

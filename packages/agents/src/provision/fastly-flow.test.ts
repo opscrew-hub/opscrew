@@ -139,6 +139,10 @@ function fakeFastlyAndBunnyApi() {
   return {
     fetch,
     calls,
+    /** As if the client certificate had been taken off the backend. */
+    uninstall: () => {
+      installedClientCert = null;
+    },
     getInstalled: () => ({
       clientCert: installedClientCert,
       clientKey: installedClientKey,
@@ -255,6 +259,34 @@ describe.skipIf(!findExecutable("git"))(
       expect(printed).not.toContain(BUNNY_KEY);
       expect(printed).not.toContain(values.ORIGIN_PULL_KEY as string);
       expect(printed).not.toContain(values.ORIGIN_TLS_KEY as string);
+
+      // 6. Nothing left: a plan-only run shows no plan for the client certificate.
+      const branch = await project.git(project.root, "rev-parse", "--abbrev-ref", "HEAD");
+      await project.git(project.root, "checkout", "-q", "main");
+      await project.git(project.root, "merge", "-q", "--no-edit", branch);
+      await project.git(project.root, "push", "-q", "origin", "main");
+      const steady = new FakeEngine({ changes: [], outputs: engine.outputs });
+      steady.applied.push(...engine.applied);
+      const later: ProvisionServices = { ...services, engine: async () => steady };
+      const settled = await runProvision(deps, { services: later, planOnly: true });
+      expect(settled.originMtlsPlanHash).toBeUndefined();
+
+      // 7. Taken off: the plan-only run shows the plan and changes nothing at Fastly; the run that
+      // applies asks for the same hash.
+      api.uninstall();
+      const writes = () => api.calls.filter((call) => /clone|update|activate/.test(call)).length;
+      const before = { writes: writes(), requests: handler.requests.length };
+      const planned = await runProvision(deps, { services: later, planOnly: true });
+      expect(planned.originMtlsPlanHash).toMatch(/^[0-9a-f]{64}$/);
+      expect(writes()).toBe(before.writes);
+      expect(handler.requests.slice(before.requests).map((request) => request.kind)).not.toContain(
+        "iac-apply",
+      );
+      await runProvision(deps, { services: later });
+      expect(writes()).toBe(before.writes + 3);
+      expect(
+        handler.requests.filter((request) => request.planHash === planned.originMtlsPlanHash),
+      ).toHaveLength(1);
     });
   },
 );

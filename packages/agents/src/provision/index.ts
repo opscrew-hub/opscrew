@@ -47,8 +47,6 @@ export { remakesLostServer } from "./lost-guard";
 export {
   mailReplaceLines,
   mailServerRest,
-  type PendingMailPlan,
-  pendingMailPlans,
 } from "./mail-outcome";
 export {
   applyOwnHostPlan,
@@ -63,6 +61,13 @@ export {
   removeOldAccessMode,
 } from "./own";
 export {
+  notCheckedText,
+  type PendingPlan,
+  type PlanField,
+  pendingPlans,
+  restText,
+} from "./pending-plans";
+export {
   approveLaterHint,
   changesNothing,
   describePlan,
@@ -76,6 +81,7 @@ export {
 export { maskBySensitivity, maskSensitivePlanJson } from "./plan-json";
 export { REGISTRY_TOKEN_VAR, REPOSITORY_TOKEN_VAR, stackPlanFile } from "./portainer";
 export { isPostgresExtensionEnableRequest } from "./postgres-enable-extension";
+export { loginsNeedSecrets } from "./postgres-logins";
 export { PostgresRecoveryError } from "./postgres-rebuild-activate";
 export { isPostgresRehearsalRequest } from "./postgres-rebuild-execute";
 export {
@@ -140,6 +146,7 @@ export {
   storageEngineEnv,
   storageKeyFile,
   storageLogin,
+  storageOrderPlanFile,
   storageStateFile,
 } from "./storage";
 export type {

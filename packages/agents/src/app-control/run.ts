@@ -11,7 +11,14 @@ import {
   readAppControl,
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
-import { describeHold, errorText, listText, OpsCrewError, parseHold } from "@opscrew/core";
+import {
+  describeHold,
+  errorText,
+  HOLD_STOPS,
+  listText,
+  OpsCrewError,
+  parseHold,
+} from "@opscrew/core";
 import {
   APP_SERVER,
   createdCopies,
@@ -177,6 +184,7 @@ export async function controlApp(
         what: `${verb} the app`,
         environment,
         flags,
+        midMove: true,
       });
     }
     let facts: AppControlFacts;
@@ -197,8 +205,10 @@ export async function controlApp(
         { hint: "Wait for it to finish, then try again." },
       );
     }
-    if (facts.held !== undefined) {
-      const { who, end } = describeHold(parseHold(facts.held), flags);
+    const hold = facts.held === undefined ? undefined : parseHold(facts.held);
+    // The containers that are there may start under some holds: see core's table.
+    if (hold !== undefined && (HOLD_STOPS[hold.by] as readonly string[]).includes("app-control")) {
+      const { who, end } = describeHold(hold, flags);
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
         `${who} holds the app on server ${serverName}. ${NOTHING_CHANGED}`,

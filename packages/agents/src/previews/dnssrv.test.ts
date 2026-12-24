@@ -191,7 +191,7 @@ describe("PR preview environments on OpsCrew Managed DNS (#203)", () => {
     });
 
     expect(outcome.applied).toBe(true);
-    expect(outcome.tlsApproval).toBeDefined();
+    expect(outcome.tls?.approval).toBeDefined();
     expect(applies).toHaveLength(2);
 
     // 1. Root-owned dnssrv-acme-tls step first.

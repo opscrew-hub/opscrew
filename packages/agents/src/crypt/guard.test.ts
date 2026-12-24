@@ -9,6 +9,7 @@ import {
   isDataEncrypted,
   readUnlockedState,
   refuseEncryptedMove,
+  requireNoUnfinishedMove,
   requireUnlocked,
   requireUnlockedHost,
 } from "./guard";
@@ -103,6 +104,37 @@ describe("crypt guards (T8115)", () => {
       code: "PHASE_PRECONDITION",
       hint: expect.stringContaining("opscrew unlock"),
     });
+  });
+
+  it("refuses while a move of the data into or out of the volume is unfinished (#536)", async () => {
+    const answers = (stdout: string) => ({
+      host: "198.51.100.10",
+      local: false,
+      run: async () => ({ exitCode: 0, stdout, stderr: "" }),
+    });
+    const options = { what: "restore a snapshot", environment: "staging", flags: " --env staging" };
+    const refused = {
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("unfinished"),
+      hint: expect.stringContaining("`opscrew provision --env staging`"),
+    };
+    const plan = encryptedPlan();
+    await expect(requireUnlocked(plan, answers("moving\n"), options)).rejects.toMatchObject(
+      refused,
+    );
+    await expect(requireUnlockedHost(plan, answers("moving\n"), options)).rejects.toMatchObject(
+      refused,
+    );
+    // Starting and stopping the app touches no data.
+    await requireUnlocked(plan, answers("moving\n"), { ...options, midMove: true });
+
+    // The move out goes on after the plan has no encryption any more.
+    const plain = testPlan({ deployed: true });
+    await expect(
+      requireNoUnfinishedMove(plain, answers("moving\n"), options),
+    ).rejects.toMatchObject(refused);
+    await requireNoUnfinishedMove(plain, answers("none\n"), options);
+    await requireNoUnfinishedMove(plain, { ...answers("moving\n"), local: true }, options);
   });
 
   it("refuses retarget and service move on encrypted environments with the way round", async () => {

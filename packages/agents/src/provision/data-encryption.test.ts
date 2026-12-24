@@ -28,7 +28,9 @@ import {
   DATA_ENCRYPTION_SOPS_KEPT_NOTE,
   DATA_KEY_SECRET_NAME,
   ensureDataKey,
+  ensureUnlockKey,
   headerBackupPath,
+  keepsUnlockKey,
   provisionDataEncryption,
   readDataKey,
   removeDataEncryption,
@@ -38,6 +40,8 @@ import {
 } from "./data-encryption";
 
 const FIXED_KEY_BYTES = Buffer.alloc(32, 0x42);
+/** What the workflow of the plan renders; the move only puts it in the app's folder. */
+const SCRIPT = "# snapshot.sh\n";
 const FIXED_KEY_B64 = FIXED_KEY_BYTES.toString("base64");
 const FIXED_KEY_HEX = FIXED_KEY_BYTES.toString("hex");
 const SAMPLE_HEADER_B64 = Buffer.from("LUKS2-HEADER-BACKUP-BYTES").toString("base64");
@@ -343,6 +347,7 @@ describe("provision/data-encryption (081, T8114)", () => {
           },
         ],
         composeYaml: "services:\n  web:\n    image: ghcr.io/acme/shop:1\n",
+        snapshotScript: SCRIPT,
       },
     });
 
@@ -358,6 +363,7 @@ describe("provision/data-encryption (081, T8114)", () => {
     const deps = await createTestPhaseDeps({ approvalHandler: approver.handler });
     const plan = encryptedPlan();
     await ensureDataKey(deps, { randomBytes: () => FIXED_KEY_BYTES });
+    await ensureUnlockKey(deps);
     const { remote, commands } = makeFakeRemote("backing=file\nbackingPresent=yes\nmounted=yes\n");
     const github = makeFakeGitHub();
     github.environments.set(
@@ -390,6 +396,7 @@ describe("provision/data-encryption (081, T8114)", () => {
         },
       ],
       composeYaml: "services:\n  web:\n    image: ghcr.io/acme/shop:1\n",
+      snapshotScript: SCRIPT,
       command: "opscrew provision",
       phase: "provision",
     });
@@ -406,6 +413,7 @@ describe("provision/data-encryption (081, T8114)", () => {
     expect(github.environments.get("production")?.has(DATA_KEY_SECRET_NAME)).toBe(false);
     expect(github.environments.get("production")?.has(UNLOCK_SSH_KEY_SECRET_NAME)).toBe(false);
     expect((await readDataKey(deps))?.key).toBe(FIXED_KEY_B64);
+    expect(await keepsUnlockKey(deps)).toBe(false);
   });
 
   it("lists the encrypted container and key on destroy and deletes both GitHub environment secrets", async () => {
@@ -470,6 +478,7 @@ describe("provision/data-encryption (081, T8114)", () => {
         serverKind: "created",
         items: [],
         composeYaml: "services:\n  web:\n    image: ghcr.io/acme/shop:1\n",
+        snapshotScript: SCRIPT,
         command: "opscrew provision",
         phase: "provision",
       }),

@@ -75,6 +75,8 @@ export interface PoolRemovalInput {
    * word, so {@link settleEmptiedPool} looks after it.
    */
   appGoesNext?: boolean | undefined;
+  /** With `--plan-only`: what OpsCrew couldn't look at or show is kept here for the run's result. */
+  notChecked?: string[] | undefined;
   services?:
     | (Pick<ProvisionServices, "remote" | "serverPool" | "sleep"> & {
         own?: { host?: Partial<HostAdapterApi> | undefined } | undefined;
@@ -174,6 +176,9 @@ async function planRemoval(deps: PhaseDeps, input: PoolRemovalInput): Promise<Re
     // OpsCrew never puts a pool on a server whose access isn't public.
     const asks = plan.target.provider !== "own" || plan.target.access === "public";
     if (hasDeployment(plan) && asks) {
+      input.notChecked?.push(
+        `Whether another computer gave ${plan.app.name} servers on demand, which may still cost money (the server app couldn't be asked)`,
+      );
       deps.reporter.warn(
         `OpsCrew couldn't ask the server app of ${plan.app.name} whether another computer gave it servers on demand, and this computer has no record of any. If it had some, they may still exist and cost money: look at the pool's project in its provider's console.`,
       );
@@ -284,7 +289,15 @@ async function planOnApp(
   const recipe = facts.pool?.recipes?.[app];
   if (program && known === undefined && what === "left") {
     // Without its recipe OpsCrew can't tell, so it changes nothing.
-    if (recipe === undefined) return undefined;
+    if (recipe === undefined) {
+      input.notChecked?.push(
+        `Which servers on demand ${app} has, which may still cost money (what the server app has of them couldn't be read)`,
+      );
+      deps.reporter.warn(
+        `The server app of ${app} has the program for servers on demand, but OpsCrew couldn't read which servers it makes, so it left them as they are. They may still exist and cost money: look at the pool's project in its provider's console, then run \`${command}\` again.`,
+      );
+      return undefined;
+    }
     const { provider, location, slots } = recipe;
     if (!poolLeavesPlan({ provider, location, names: slots }, plan)) return undefined;
   }
@@ -365,7 +378,8 @@ async function carryOut(
 
 /**
  * Shows what {@link removeCreatedServers} would do, for `--plan-only`, and returns what a script needs
- * to approve it; undefined when there is nothing to approve. It never stops the run.
+ * to approve it; undefined when there is nothing to approve. It never stops the run: what it can't
+ * show goes to the input's `notChecked` too.
  */
 export async function previewCreatedServers(
   deps: PhaseDeps,
@@ -390,6 +404,9 @@ export async function previewCreatedServers(
     return { hash: deletion.hash, confirm: deletion.confirmPhrase };
   } catch (error) {
     if (!isUserFacingError(error)) throw error;
+    input.notChecked?.push(
+      deps.redactor.redact(`The deletion of the servers on demand (${errorText(error)})`),
+    );
     deps.reporter.warn(
       deps.redactor.redact(
         `The servers on demand of ${input.plan.app.name} go first, and OpsCrew can't show that plan now. ${errorText(error)}${error.hint === undefined ? "" : ` ${error.hint}`}`,
