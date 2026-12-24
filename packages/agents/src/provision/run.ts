@@ -120,6 +120,7 @@ import {
   requireServerForPreviews,
   staleSharedEdge,
 } from "../previews/setup";
+import { readPendingPromotion, readPromotion } from "../promote/record";
 import { planProvider, providerProfile, vpsConnector } from "../providers";
 import { promotionRecorded } from "../replica/stay-paused";
 import { readPendingStorageRotation } from "../rotate/storage";
@@ -289,7 +290,7 @@ import {
   verifyReadyToDestroyLoadBalancer,
   withLoadBalancerRecord,
 } from "./load-balancer";
-import { heldData, lostServerNotes, remakesLostServer } from "./lost-guard";
+import { heldData, infraConfirmPhrase, lostServerNotes, remakesLostServer } from "./lost-guard";
 import { provisionMailServer } from "./mail-server";
 import { managedCloudflareZone } from "./managed-dns";
 import { MANAGED_PLAN_SUFFIXES } from "./managed-plan";
@@ -394,7 +395,6 @@ import {
   liftRemovedProtection,
   readyExtraServers,
   recordExtraServers,
-  removalConfirmPhrase,
   removalNotes,
   removedCloudServers,
   removedOwnServers,
@@ -1872,6 +1872,14 @@ async function provisionFlow(
   const cancel = { deps, plan, services, command, phase };
   let applied: Awaited<ReturnType<typeof planAndApply>>;
   let infraApprovalRecorded = false;
+  /** What a plan that puts an empty server in the place of a lost one says, or why it stops. */
+  const lostNotes = async (saved: SavedPlan): Promise<string[]> =>
+    remakesLostServer(plan, saved)
+      ? lostServerNotes(plan, saved, flags, {
+          promoted: (await readPromotion(deps.paths)) !== undefined,
+          pending: (await readPendingPromotion(deps.paths)) !== undefined,
+        })
+      : [];
   try {
     applied = await planAndApply(deps, {
       engine,
@@ -1904,7 +1912,7 @@ async function provisionFlow(
         // The server is still there, so what couldn't be read of it stops this run as before.
         if (runnerUnread !== undefined && !remakesLostServer(plan, saved)) throw runnerUnread.error;
         return [
-          ...lostServerNotes(plan, saved, flags),
+          ...(await lostNotes(saved)),
           ...first.hooks.approvalNotes(saved),
           ...warnClosed(saved),
           ...(nativeToDockerNote === undefined ? [] : [nativeToDockerNote]),
@@ -1928,7 +1936,7 @@ async function provisionFlow(
         // emptied pool's list is read after it (7c-2), when no program makes any more.
         const emptied = (await readPoolRecord(deps.paths))?.emptied === true;
         if (replacesAppServer(plan, saved) && !emptied) {
-          const given = `${rerun} --approve ${saved.planHash}${removalConfirmPhrase(plan, saved)
+          const given = `${rerun} --approve ${saved.planHash}${infraConfirmPhrase(plan, saved)
             .split(" ")
             .map((name) => ` --confirm ${name}`)
             .join("")}`;
@@ -1965,7 +1973,7 @@ async function provisionFlow(
       // A server the plan cancels stays billed until its term ends: no cost change is claimed.
       withoutCostDelta: (saved) => cancelledByPlan(plan, saved).length > 0,
       failedNote: (saved) => cancelFailedNote(plan, saved),
-      confirmPhrase: (saved) => removalConfirmPhrase(plan, saved),
+      confirmPhrase: (saved) => infraConfirmPhrase(plan, saved),
       needsName: (saved) => remakesLostServer(plan, saved),
       ...(approveHash !== undefined ? { approvePlanHash: approveHash } : {}),
       ...(options.planOnly ? { planOnly: true } : {}),
@@ -1984,7 +1992,7 @@ async function provisionFlow(
     throw runnerUnread.error;
   }
   if (options.planOnly === true && applied.plan !== undefined) {
-    for (const note of lostServerNotes(plan, applied.plan, flags)) deps.reporter.warn(note);
+    for (const note of await lostNotes(applied.plan)) deps.reporter.warn(note);
     warnClosed(applied.plan);
   }
   // Applied, or nothing left to apply: no apply of this environment stopped halfway any more.

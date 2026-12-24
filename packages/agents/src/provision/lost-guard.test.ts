@@ -208,6 +208,8 @@ describe("lostServerNotes", () => {
       [promoted(), { promoted: true }],
       [promoted(DEPLOYED), { promoted: false }],
       [promoted({ placement: { db: "app" } }), { promoted: false }],
+      // Its deploy run may have succeeded since.
+      [promoted(), { promoted: false, pending: true }],
       // One that follows a branch has no promotion to look for.
       [planWith({}), { promoted: false }],
     ] as const) {

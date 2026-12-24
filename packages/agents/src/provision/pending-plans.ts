@@ -8,9 +8,8 @@ import { type ProjectPaths, writeFileAtomic } from "@opscrew/core";
 import { type DeployPlan, isServerlessProvider } from "@opscrew/plan-schema";
 import { savedLocalPlanChanges } from "../localhost/plan";
 import { readSavedPlanChanges, type SavedPlanKind } from "../shared/saved-plan";
-import { remakesLostServer } from "./lost-guard";
+import { infraConfirmPhrase, remakesLostServer } from "./lost-guard";
 import { changesNothing, findSavedPlan } from "./plan-apply";
-import { removalConfirmPhrase } from "./servers";
 import type { ProvisionResult, SavedPlan } from "./types";
 
 /**
@@ -188,12 +187,13 @@ function confirmOf(
     return { confirm: typed.phrase.split(" "), ...(typed.deletes ? { deletes: true } : {}) };
   }
   if (plan === undefined) return { confirm: [] };
-  // The extra servers it deletes by their names at the provider (`<app>-<server>`).
-  if (field === "planHash" && saved?.hasDestroy)
-    return { confirm: removalConfirmPhrase(plan, saved).split(" "), deletes: true };
-  // An empty server in place of a lost one (feature 105): nothing is deleted, but its data is gone.
-  if (field === "planHash" && saved !== undefined && remakesLostServer(plan, saved))
-    return { confirm: [plan.app.name] };
+  // The extra servers it deletes by their names at the provider (`<app>-<server>`), and the app's
+  // for an empty server in place of a lost one (feature 105), which deletes nothing.
+  if (field === "planHash" && saved !== undefined) {
+    if (saved.hasDestroy)
+      return { confirm: infraConfirmPhrase(plan, saved).split(" "), deletes: true };
+    if (remakesLostServer(plan, saved)) return { confirm: [plan.app.name] };
+  }
   const deletes =
     saved?.hasDestroy === true ||
     field === "homeRecordsPlanHash" ||
