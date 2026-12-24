@@ -1394,7 +1394,7 @@ describe("a provision that runs again changes no value (#540)", () => {
 
   /** The app on `runs`, whose variables have a value of their own at `from`. */
   async function app(
-    runs: "ecs-fargate" | "cloud-run",
+    runs: "ecs-fargate" | "cloud-run" | "container-apps" | "app-service",
     kind: keyof typeof APPS,
     from: "opscrew" | "the service" | "the store",
   ) {
@@ -1437,7 +1437,7 @@ describe("a provision that runs again changes no value (#540)", () => {
   };
 
   it.each(
-    (["ecs-fargate", "cloud-run"] as const).flatMap((runs) =>
+    (["ecs-fargate", "cloud-run", "container-apps", "app-service"] as const).flatMap((runs) =>
       (["node", "laravel"] as const).flatMap((kind) =>
         (["opscrew", "the service", "the store"] as const).flatMap((from) =>
           (["nothing", "a refused store write", "a failed apply"] as const).map(
@@ -1482,6 +1482,8 @@ describe("a provision that runs again changes no value (#540)", () => {
     ["ecs-fargate", "node", "AUTH_SECRET"],
     ["ecs-fargate", "laravel", "APP_KEY"],
     ["cloud-run", "node", "AUTH_SECRET"],
+    ["container-apps", "node", "AUTH_SECRET"],
+    ["app-service", "laravel", "APP_KEY"],
   ] as const)("on %s: a %s app's %s that was rotated stays", async (runs, kind, name) => {
     const { deps, engine, store, stays, provision } = await app(runs, kind, "the service");
     await provision();
@@ -1495,7 +1497,7 @@ describe("a provision that runs again changes no value (#540)", () => {
     }
   });
 
-  it.each(["ecs-fargate", "cloud-run"] as const)(
+  it.each(["ecs-fargate", "cloud-run", "container-apps", "app-service"] as const)(
     "on %s: what the service has wins over this computer's while the store has none",
     async (runs) => {
       const { deps, store, set, provision } = await app(runs, "node", "the service");
@@ -2658,14 +2660,46 @@ describe("a value the running app has, wherever its values move (#540)", () => {
     },
   );
 
+  /** The state's address of what runs the app on Azure, by compute. */
+  const AZURE_ADDRESSES: Readonly<Record<string, string>> = {
+    "container-apps": "azurerm_container_app.app",
+    "app-service": "azurerm_linux_web_app.app",
+    "vm-compose": "azurerm_linux_virtual_machine.app",
+  };
+
   it.each([
-    ["cloud-run", "compute-engine"],
-    ["compute-engine", "cloud-run"],
-  ] as const)("stays on Google Cloud from %s to %s: both read one store", async (from, to) => {
+    ["gcp", "cloud-run", "compute-engine"],
+    ["gcp", "compute-engine", "cloud-run"],
+    ["azure", "container-apps", "app-service"],
+    ["azure", "container-apps", "vm-compose"],
+    ["azure", "app-service", "container-apps"],
+    ["azure", "app-service", "vm-compose"],
+    ["azure", "vm-compose", "container-apps"],
+    ["azure", "vm-compose", "app-service"],
+  ] as const)("stays on %s from %s to %s: both read one store", async (id, from, to) => {
     for (const who of ["the store", "another computer", "this computer"]) {
-      const made = await project("gcp", { setFlags: [`compute=${from}`] });
+      const made = await project(id, { setFlags: [`compute=${from}`] });
       const { deps, engine, store, provision } = made;
       await provision();
+      if (id === "azure") {
+        const { cloud } = made;
+        /** The state has the app on `compute`, whose variables are the vault's. */
+        const runsOn = async (compute: string) => {
+          const [type = "", name = ""] = AZURE_ADDRESSES[compute]?.split(".") ?? [];
+          const app = { mode: "managed", type, name, instances: [{ attributes: {} }] };
+          await writeManagedState(deps, made.plan, { resources: [app] });
+          engine.resources = [`${type}.${name}`];
+        };
+        cloud.runningVariables = async () =>
+          [...store.values.keys()].map((name) => ({ name, state: "stored" as const }));
+        cloud.earlierSecrets = async () => [];
+        await runsOn(from);
+        const { apply } = engine;
+        engine.apply = async (...input) => {
+          await runsOn(to);
+          return apply(...input);
+        };
+      }
       const { APP_SECRET: _app, ...env } = deps.env;
       Object.assign(deps, { env });
       delete made.env.APP_SECRET;

@@ -17,17 +17,25 @@ import {
   writeManagedState,
 } from "./testing/managed-cloud";
 
-type Cloud = "aws" | "gcp";
+type Cloud = "aws" | "azure" | "gcp";
 type Action = ResourceChange["action"];
 
-const DATABASE = { aws: "aws_db_instance.app", gcp: "google_sql_database_instance.app" } as const;
+const DATABASE = {
+  aws: "aws_db_instance.app",
+  azure: "azurerm_postgresql_flexible_server.app",
+  gcp: "google_sql_database_instance.app",
+} as const;
 const CACHE = {
   aws: "aws_elasticache_replication_group.app",
   gcp: "google_memorystore_instance.cache",
 } as const;
 const BUCKET = { aws: "aws_s3_bucket.uploads", gcp: "google_storage_bucket.app" } as const;
 const SERVER = { aws: "aws_instance.app", gcp: "google_compute_instance.app" } as const;
-const SERVICE = { aws: "aws_ecs_service.app", gcp: "google_cloud_run_v2_service.app" } as const;
+const SERVICE = {
+  aws: "aws_ecs_service.app",
+  azure: "azurerm_container_app.app",
+  gcp: "google_cloud_run_v2_service.app",
+} as const;
 const NAMES = { aws: "AWS", gcp: "Google Cloud" } as const;
 
 const change = (address: string, action: Action): ResourceChange => {
@@ -44,6 +52,7 @@ const held = (address: string, attributes: Record<string, unknown> = {}) => {
 /** What the state has of a PostgreSQL database that OpsCrew made. */
 const POSTGRES = {
   aws: held(DATABASE.aws, { engine: "postgres", storage_encrypted: true }),
+  azure: held(DATABASE.azure, { name: "opscrew-shop-api-prod-0a1b2c3d-db" }),
   gcp: held(DATABASE.gcp, { database_version: "POSTGRES_16" }),
 };
 
@@ -54,6 +63,8 @@ const OUTPUTS = {
   database_user: "opscrew",
   database_instance: "shop-api-prod-db",
   app_endpoint: "app.example.net",
+  app_fqdn: "app.example.net",
+  key_vault_uri: "https://shop.vault.example/",
 };
 
 /** An app that `opscrew provision` deployed, with its cloud's store and database. */
@@ -92,13 +103,17 @@ async function deployed(id: Cloud, options: ManagedCloudProjectOptions = {}) {
   engine.pending = [change(DATABASE[id], "create")];
   await provision();
   await writeManagedState(deps, made.plan, { resources: [POSTGRES[id], held(SERVICE[id])] });
+  if (id === "azure") {
+    engine.resources = [DATABASE.azure, SERVICE.azure];
+    made.cloud.runningVariables = async () => [];
+  }
   const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
   /** The last approval's text for the infrastructure. */
   const approval = () => requests.filter(({ kind }) => kind === "iac-apply").at(-1)?.details ?? "";
   return { ...made, store, passwords, failing, provision, approval };
 }
 
-describe.each(["aws", "gcp"] as const)("a database made anew on %s (#540)", (id) => {
+describe.each(["aws", "azure", "gcp"] as const)("a database made anew on %s (#540)", (id) => {
   it.each(["replace", "create"] as const)("gets its password (%s)", async (action) => {
     const { engine, store, passwords, provision, approval } = await deployed(id);
     expect(passwords).toHaveLength(1);
@@ -237,6 +252,40 @@ describe.each(["aws", "gcp"] as const)("what a plan on %s deletes (#540)", (id) 
   });
 });
 
+describe("what a plan on azure deletes (#540)", () => {
+  const PARTS = [
+    [DATABASE.azure, "Its database is deleted"],
+    ["azapi_resource.cache", "Its cache is deleted"],
+    ["azurerm_storage_account.app", "Its storage account is deleted"],
+    [SERVICE.azure, "Its Container App is deleted"],
+  ] as const;
+
+  it.each(["delete", "replace"] as const)(
+    "names each part once, in the approval and in a plan alone (%s)",
+    async (action) => {
+      const { deps, engine, provision, approval } = await deployed("azure");
+      engine.pending = PARTS.map(([address]) => change(address, action));
+      const before = deps.reporter.text().length;
+      await provision({ planOnly: true });
+      const alone = deps.reporter.text().slice(before);
+      await provision();
+      for (const text of [alone, approval()]) {
+        for (const [, says] of PARTS) expect(text.split(says)).toHaveLength(2);
+        // The other clouds' words for the same.
+        expect(text).not.toMatch(/deletes the app's/);
+        expect(text.match(/with all its data|without its data/g)).toHaveLength(1);
+      }
+    },
+  );
+
+  it("says nothing while no data goes", async () => {
+    const { engine, provision, approval } = await deployed("azure");
+    engine.pending = [change(DATABASE.azure, "update"), change("example_policy.app", "delete")];
+    await provision();
+    expect(approval()).not.toMatch(/ is deleted|deletes the app's/);
+  });
+});
+
 describe("a design that changes what is deployed (#540)", () => {
   /** What `opscrew design` says of the data, run twice before any provision. */
   async function twice(id: Cloud, setFlags: readonly string[], resources?: unknown[]) {
@@ -260,6 +309,15 @@ describe("a design that changes what is deployed (#540)", () => {
     // Back to what it has: nothing is lost any more.
     const back = await run(["database.service=rds-postgres"]);
     expect(back.shown).not.toContain("deletes the app's database");
+  });
+
+  it("says each time that Azure deletes the database for one of another kind", async () => {
+    const { first, second, run } = await twice("azure", ["database.service=flexible-mysql"]);
+    for (const { shown } of [first, second]) {
+      expect(shown.split("Its database is deleted and made anew without its data")).toHaveLength(2);
+    }
+    const back = await run(["database.service=flexible-postgres"]);
+    expect(back.shown).not.toContain("Its database is deleted");
   });
 
   it("says each time that AWS deletes one without encryption for one with it", async () => {
@@ -297,6 +355,8 @@ describe("a design that changes what is deployed (#540)", () => {
 
   it.each([
     ["aws", "ecs-fargate", "ec2-compose"],
+    ["azure", "container-apps", "app-service"],
+    ["azure", "container-apps", "vm-compose"],
     ["gcp", "cloud-run", "compute-engine"],
   ] as const)("says each time that an app on %s moves from %s to %s", async (id, from, to) => {
     const { first, second, run } = await twice(id, [`compute=${to}`]);
@@ -361,7 +421,61 @@ describe("a design that changes what is deployed (#540)", () => {
     await runDesign(deps, { setFlags: ["database.diskGb=200"] });
   });
 
-  it.each(["aws", "gcp"] as const)(
+  it.each([
+    ["flexible-postgres", "flexible-mysql", 45],
+    ["flexible-mysql", "flexible-postgres", 32],
+  ] as const)(
+    "gives a new %s on Azure the disk asked for, and refuses another for one that is there",
+    async (service, other, others) => {
+      const flags = [`database.service=${service}`, "database.storageGb=64"];
+      const { deps, plan } = await deployed("azure", { setFlags: flags });
+      const file = join(deps.paths.root, plan.infra.dir, "database.tf");
+      const mysql = service === "flexible-mysql";
+      expect(await readFile(file, "utf8")).toMatch(
+        mysql ? /size_gb\s+= 64\n/ : /storage_mb\s+= 65536\n/,
+      );
+      const holds = (gb: number) => {
+        const disk = mysql ? { storage: [{ size_gb: gb }] } : { storage_mb: gb * 1024 };
+        const type = mysql ? "azurerm_mysql_flexible_server" : "azurerm_postgresql_flexible_server";
+        const attributes = {
+          name: "opscrew-shop-api-prod-0a1b2c3d-db",
+          geo_redundant_backup_enabled: false,
+          ...disk,
+        };
+        return writeManagedState(deps, plan, {
+          resources: [held(`${type}.app`, attributes), held(SERVICE.azure)],
+        });
+      };
+      await holds(64);
+      const larger = "database.storageGb=128";
+      const before = await readFile(deps.paths.files.plan, "utf8");
+      await expect(runDesign(deps, { setFlags: [larger] })).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringMatching(
+          /at Azure had 64 GB at the last apply; if you enlarged it since, leave out the `--set`/,
+        ),
+        hint: expect.stringMatching(/Azure portal \(Compute \+ storage\).*can't make it smaller/s),
+      });
+      expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
+      const config = async (...setFlags: string[]) => {
+        const { target } = (await runDesign(deps, { setFlags })).plan;
+        return target.provider === "azure" ? target.components.database?.config : undefined;
+      };
+      // Its user, or Azure, made it larger since: OpsCrew takes that size.
+      await holds(256);
+      expect(await config()).toMatchObject({ storageGb: 256 });
+      expect(await config("database.storageGb=256")).toMatchObject({ storageGb: 256 });
+      // One that is made anew has the disk asked for, for whatever reason it is.
+      expect(await config("database.geoRedundantBackup=true", larger)).toMatchObject({
+        storageGb: 128,
+      });
+      await config("database.geoRedundantBackup=false");
+      const kind = [`database.service=${other}`, `database.storageGb=${others}`];
+      expect(await config(...kind)).toMatchObject({ storageGb: others });
+    },
+  );
+
+  it.each(["aws", "azure", "gcp"] as const)(
     "leaves open on %s what the user opened with a reason, until the user closes it",
     async (id) => {
       const { deps, plan } = await deployed(id);
@@ -384,12 +498,15 @@ describe("a design that changes what is deployed (#540)", () => {
     },
   );
 
-  it("says that a server goes with its disk", async () => {
-    const { deps, plan } = await deployed("aws", { setFlags: ["compute=ec2-compose"] });
-    await writeManagedState(deps, plan, { resources: [POSTGRES.aws, held(SERVER.aws)] });
-    await runDesign(deps, { setFlags: ["compute=ecs-fargate"] });
+  it.each([
+    ["aws", "ec2-compose", "ecs-fargate", SERVER.aws],
+    ["azure", "vm-compose", "container-apps", "azurerm_linux_virtual_machine.app"],
+  ] as const)("says on %s that a server goes with its disk", async (id, from, to, server) => {
+    const { deps, plan } = await deployed(id, { setFlags: [`compute=${from}`] });
+    await writeManagedState(deps, plan, { resources: [POSTGRES[id], held(server)] });
+    await runDesign(deps, { setFlags: [`compute=${to}`] });
     expect(deps.reporter.text()).toMatch(
-      /moves from ec2-compose to ecs-fargate.*everything on its disk/,
+      new RegExp(`moves from ${from} to ${to}.*everything on its disk`),
     );
   });
 });

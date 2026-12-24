@@ -402,6 +402,16 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
         ),
       ).toEqual(["replace"]);
 
+      // Nor does a plan with a larger one than the server has.
+      const now = await readArtifact("plan", deps.paths.files.plan);
+      if (now.target.provider !== "azure") throw new Error("not Azure's plan");
+      const { database, ...others } = now.target.components;
+      if (database === undefined) throw new Error("no database");
+      const wanted = { ...database, config: { ...database.config, storageGb: 256 } };
+      const components = { ...others, database: wanted };
+      const larger = await again({ ...now, target: { ...now.target, components } });
+      expect(larger.planSummary.changes).toEqual([]);
+
       const { planSummary } = await again();
       expect(differences(planSummary.planJson)).toEqual([]);
       expect(planSummary.changes).toEqual([]);
