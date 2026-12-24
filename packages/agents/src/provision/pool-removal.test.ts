@@ -35,6 +35,7 @@ import {
   FakeServerPool,
   NO_ANSWER,
   NO_PROGRAM,
+  POOL_ID,
   POOL_RECORD,
   recordedApp,
 } from "../testing/created-servers";
@@ -55,20 +56,17 @@ const PROGRAM: Partial<CommandResult> = { stdout: "pool_program:yes\n" };
 /** The record while the program on a silent `app` may still make servers. */
 const EMPTIED: PoolRecord = { ...POOL_RECORD, emptied: true };
 
-/** The record once a plan with the try of a server was applied. */
-const TRIED: PoolRecord = { ...POOL_RECORD, tried: true };
-
 /** The hash of a rotation's plan. */
 const ROTATION = "b".repeat(64);
 const PAUSED = { reason: "rotation", since: "2026-12-24T08:00:00.000Z", hash: ROTATION } as const;
 
 /** `app` with the program and the recipe of `location` with web-9 and job-9. */
-const installed = (location = "nbg1") =>
+const installed = (location = "nbg1", poolId = POOL_ID) =>
   parseAutoscaleFacts(
     [
       `pool ${poolDropInPath("shop")} 644 root ${"a".repeat(64)}`,
       "pool-token shop",
-      `pool-recipe shop hetzner ${location} web-9 job-9`,
+      `pool-recipe shop ${poolId} hetzner ${location} web-9 job-9`,
     ].join("\n"),
   );
 
@@ -78,6 +76,8 @@ async function world(
     record?: PoolRecord | null;
     fails?: string;
     location?: string;
+    /** The id in the recipe on `app`. */
+    poolId?: string;
     /** What the read-only look finds on `app` (default: {@link installed}). */
     facts?: string;
     approve?: boolean;
@@ -115,11 +115,11 @@ async function world(
     ...(options.paused === undefined ? {} : { paused: options.paused }),
     inspect: async () =>
       options.facts === undefined
-        ? installed(options.location)
+        ? installed(options.location, options.poolId)
         : parseAutoscaleFacts(options.facts),
     services: {
       remote: app.remote,
-      ...(options.noToken === true ? {} : { serverPool: pool }),
+      ...(options.noToken === true ? {} : { serverPool: pool.open }),
       sleep: async () => undefined,
       own: {
         host: {
@@ -425,36 +425,36 @@ describe("removeCreatedServers", () => {
     expect(await moved.run(withCreatedCopies(PLAN))).toHaveLength(1);
   });
 
-  // Another project of the user can have servers with the same labels (T10008).
-  it("leaves what the provider lists when nothing here ever asked for it, and names it", async () => {
-    const facts = [
-      `pool ${poolDropInPath("shop")} 644 root ${"a".repeat(64)}`,
-      "pool-token shop",
-      "pool-recipe shop hetzner nbg1 web-9 job-9",
-      "pool-listed shop web-9/41",
-    ].join("\n");
-    // Also when a try from this very app ended with an empty list.
-    const later = { facts: `${facts}\npool-rehearsed shop hetzner nbg1`, record: TRIED };
-    for (const options of [{ facts }, later]) {
-      for (const what of ["left", "everything"] as const) {
-        const w = await world(options);
-        expect(await w.run(PLAN, what)).toHaveLength(1);
-        expect(w.applied[0]?.steps[0]?.params).toMatchObject({ leaves: true });
-        const [request] = w.handler.requests;
-        expect(request?.title).toContain("Remove the program that makes shop's servers on demand");
-        expect(request?.details).toMatch(/has web-9 \(id 41\) with the labels of shop.*leaves it/s);
-        expect(request?.details).not.toMatch(/is deleted at the provider/);
-        expect(request?.allowDestroy).not.toBe(true);
-        expect(await readPoolFile(w.deps.paths)).toBe("gone");
-      }
+  // Another project of the user can have servers with the same names and labels (T10008).
+  it("deletes from this computer only what has the pool's own id", async () => {
+    for (const what of ["left", "everything"] as const) {
+      const w = await world({ app: NO_PROGRAM });
+      w.pool.others = createdServer("web-9", 41);
+      expect(await w.run(PLAN, what)).toHaveLength(1);
+      expect(w.pool.deleted).toEqual(["web-9"]);
+      expect(w.pool.others).toHaveLength(2);
+      expect(w.handler.requests[0]?.details).toContain("server web-9 (cx23, nbg1, id 1)");
+      expect(w.handler.requests[0]?.details).not.toContain("id 41");
     }
-    // From before app was lost and made anew, once this computer tried one of these names.
-    const own = await world({ facts, record: TRIED });
-    await own.run(PLAN);
-    expect(own.applied[0]?.steps[0]?.params).toMatchObject({ earlier: "web-9/41" });
-    expect(own.handler.requests).toMatchObject([
-      { allowDestroy: true, details: expect.stringContaining("web-9 (id 41)") },
-    ]);
+  });
+
+  it("stops before it asks when the program on app is another pool's than the record's", async () => {
+    const OTHER = "f0e1d2c3b4a5";
+    for (const what of ["left", "everything"] as const) {
+      const w = await world({ poolId: OTHER });
+      await expect(w.run(PLAN, what)).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringMatching(
+          new RegExp(`${POOL_ID} here, and ${OTHER} on app.*Nothing was changed`, "s"),
+        ),
+        hint: expect.stringMatching(/other computer.*delete \.opscrew\/pool\.json/s),
+      });
+      expect([w.applied, w.handler.requests, w.pool.deleted]).toEqual([[], [], []]);
+      expect(await readPoolRecord(w.deps.paths)).toEqual(POOL_RECORD);
+      // A computer without a record of its own goes by app's.
+      const without = await world({ poolId: OTHER, record: null });
+      expect(await without.run(PLAN, what)).toHaveLength(1);
+    }
   });
 
   it("asks an app without a pool one question, and changes nothing", async () => {
@@ -477,11 +477,16 @@ describe("removeCreatedServers", () => {
     await w.run(withCreatedCopies(PLAN), "everything");
     expect(w.applied).toHaveLength(1);
 
+    // With app's id lost too, OpsCrew can't tell whose they are: the user deletes them.
     const plan = withCreatedCopies(PLAN, { installed: true });
     const lost = await world({ record: null, app: NO_ANSWER });
-    await lost.run(plan, "everything");
-    expect(lost.pool.deleted).toEqual(["web-9"]);
-    // The next run looks again, and the user's word ends it.
+    await expect(lost.run(plan, "everything")).rejects.toMatchObject({
+      message: expect.stringMatching(/server web-9 \(id 1\).*Nothing was deleted/s),
+    });
+    expect([lost.pool.deleted, lost.handler.requests]).toEqual([[], []]);
+    lost.pool.resources = [];
+    // The program on it may still make some, so the next run looks again, and the user's word ends it.
+    expect(await lost.run(plan, "everything")).toHaveLength(1);
     expect(await lost.run(plan, "everything")).toHaveLength(1);
     expect(await readPoolFile(lost.deps.paths)).toBe("gone");
     // From then on neither the provider nor the token is needed.
@@ -797,7 +802,7 @@ describe.skipIf(!findExecutable("git"))("provision", () => {
     pool.keeps.add("2");
     const services = {
       ...s.services,
-      serverPool: pool,
+      serverPool: pool.open,
       remote: (host: string): RemoteExec => ({
         host,
         run: async (command) => ({

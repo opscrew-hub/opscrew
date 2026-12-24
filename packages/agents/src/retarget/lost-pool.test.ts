@@ -16,6 +16,7 @@ import {
   FakeServerPool,
   freshFacts,
   OLD_IPV4,
+  POOL_ID,
   POOL_RECORD,
   testPlan,
 } from "../testing";
@@ -46,7 +47,7 @@ const TOKEN = "OPSCREW_CONTROLLER_HCLOUD_TOKEN";
 async function world(options: LostWorldOptions = {}) {
   const w = await lostWorld(options);
   const pool = new FakeServerPool([...createdServer("web-9", 1), ...createdServer("job-9", 11)]);
-  w.services.serverPool = pool;
+  w.services.serverPool = pool.open;
   await writePoolRecord(w.paths, POOL_RECORD);
   /** What had been created when each server on demand went. */
   const createdBefore: number[] = [];
@@ -102,6 +103,17 @@ describe.skipIf(!git)("the servers on demand of a lost server", () => {
     expect(approvals(w)[0]?.details).not.toContain("still runs somewhere");
     expect([...w.pool.deleted].sort()).toEqual(["job-9", "web-9"]);
     expect(await readPoolFile(w.paths)).toBe("gone");
+  });
+
+  // Another project of the user can have an app with the same name and environment.
+  it("are told by the pool's id from others with the same names, which stay", async () => {
+    const w = await world({ from: "hetzner" });
+    w.pool.others = createdServer("web-9", 41);
+    expect(await w.settle()).toMatchObject({ step: "switched", done: true });
+    expect(new Set(w.pool.opened)).toEqual(new Set([POOL_ID]));
+    expect(approvals(w)[0]?.details).toContain("server web-9 (cx23, nbg1, id 1)");
+    expect(approvals(w)[0]?.details).not.toContain("id 41");
+    expect(w.pool.others).toHaveLength(2);
   });
 
   it("stay when the approval isn't given, and a script approves both by its one hash", async () => {
@@ -263,13 +275,21 @@ describe("a plan with a pool", () => {
   const plan = withCreatedCopies(testPlan({ deployed: true }), { installed: true });
   const how = { proof: "silent", command: "opscrew retarget", flags: " --env prod" } as const;
 
-  it("is no reason to refuse, and names servers another computer had made", async () => {
+  it("is no reason to refuse, and stops for servers another computer had made", async () => {
     const deps = await createTestPhaseDeps({ env: { [TOKEN]: fakeSecret("hcloud-token") } });
     expect(() => refuseUnsupportedLost(plan, "app", "")).not.toThrow();
     const pool = new FakeServerPool(createdServer("web-9", 1));
-    const planned = await planLostPool(deps, plan, { ...how, services: { serverPool: pool } });
-    expect(planned?.lines.join("\n")).toContain("server web-9 (cx23, nbg1, id 1)");
+    const services = { serverPool: pool.open };
+    // The pool's id was lost with app, and only that computer's record still has it.
+    const error = await caught(planLostPool(deps, plan, { ...how, services }));
+    expect(error.message).toMatch(/server web-9 \(id 1\).*Nothing was deleted/s);
+    expect(error.hint).toMatch(/computer that set.*delete them there yourself/s);
+    // Once none is left there, the user's word is enough.
+    pool.resources = [];
+    const planned = await planLostPool(deps, plan, { ...how, services });
+    expect(planned?.lines.join("\n")).toContain("Typing app confirms");
     expect(planned?.lines.join("\n")).toContain("`opscrew provision --env prod` after `--finish`");
+    expect(pool.deleted).toEqual([]);
     // One that was never installed has made none.
     const fresh = withCreatedCopies(testPlan({ deployed: true }));
     expect(await planLostPool(deps, fresh, { ...how, services: {} })).toBeUndefined();
@@ -298,8 +318,9 @@ describe("a plan with a pool", () => {
 
   it("goes only by an approval that allowed deleting", async () => {
     const deps = await createTestPhaseDeps();
+    await writePoolRecord(deps.paths, POOL_RECORD);
     const pool = new FakeServerPool(createdServer("web-9", 1));
-    const services = { serverPool: pool, sleep: async () => undefined };
+    const services = { serverPool: pool.open, sleep: async () => undefined };
     const planned = await planLostPool(deps, plan, { ...how, services });
     const details = planned?.lines.join("\n") ?? "";
     const bound = { details };

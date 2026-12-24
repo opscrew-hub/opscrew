@@ -16,6 +16,7 @@ import {
   FakeServerPool,
   NO_ANSWER,
   NO_PROGRAM,
+  POOL_ID,
   POOL_RECORD,
   recordedApp,
 } from "../testing/created-servers";
@@ -66,7 +67,7 @@ async function world(
       sleep: async (ms) => {
         slept.push(ms);
       },
-      ...(options.ownClient === true ? {} : { serverPool: pool }),
+      ...(options.ownClient === true ? {} : { serverPool: pool.open }),
     },
   };
   return { deps, handler, app, pool, input, slept };
@@ -112,15 +113,39 @@ describe("deleteCreatedServersFromHere", () => {
     expect(said).not.toContain(POOL_TOKEN);
   });
 
-  it("says when this computer has no record that OpsCrew made them", async () => {
-    for (const tried of [false, true]) {
-      const w = await world();
-      const record = { ...POOL_RECORD, ...(tried ? { tried: true as const } : {}) };
-      await deleteCreatedServersFromHere(w.deps, { ...w.input, record });
-      const caution = /no record that OpsCrew made them.*check the ids at Hetzner Cloud first/s;
-      expect(caution.test(w.handler.requests[0]?.details ?? "")).toBe(!tried);
-      expect(await readPoolFile(w.deps.paths)).toEqual({ ...record, emptied: true });
-    }
+  // Another project of the user can have an app with the same name and environment.
+  it("neither names nor deletes a server without the pool's id, whatever it is called", async () => {
+    const w = await world({ resources: createdServer("web-9", 1) });
+    w.pool.others = [...createdServer("web-9", 41), ...createdServer("job-9", 51)];
+    await deleteCreatedServersFromHere(w.deps, w.input);
+    expect(new Set(w.pool.opened)).toEqual(new Set([POOL_ID]));
+    expect(w.pool.deleted).toEqual(["web-9"]);
+    expect(w.pool.others).toHaveLength(4);
+    const details = w.handler.requests[0]?.details ?? "";
+    expect(details).toContain("server web-9 (cx23, nbg1, id 1)");
+    expect(details).not.toMatch(/id 41|id 51/);
+  });
+
+  it("deletes nothing without the pool's id, and names what the user has to look at", async () => {
+    // Only the plan says that there was a pool: another computer made it, and app is lost with its id.
+    const { poolId: _id, ...record } = POOL_RECORD;
+    const w = await world({ resources: createdServer("web-9", 41) });
+    const error = await caught(deleteCreatedServersFromHere(w.deps, { ...w.input, record }));
+    expect(error).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(
+        /doesn't know the id of shop's pool.*server web-9 \(id 41\).*Nothing was deleted/s,
+      ),
+      hint: expect.stringMatching(/computer that set.*delete them there yourself.*`opscrew provi/s),
+    });
+    expect([w.pool.deleted, w.handler.requests]).toEqual([[], []]);
+    // An empty project is the user's word, as ever.
+    w.pool.resources = [];
+    await deleteCreatedServersFromHere(w.deps, { ...w.input, record });
+    expect(w.handler.requests).toMatchObject([
+      { title: "Confirm that shop's servers on demand are gone", confirmPhrase: "shop-prod" },
+    ]);
+    expect(await readPoolFile(w.deps.paths)).toEqual({ ...record, emptied: true });
   });
 
   it("forgets the pool once app was seen without the program, or was deleted", async () => {

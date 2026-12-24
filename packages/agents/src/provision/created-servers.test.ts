@@ -40,7 +40,7 @@ import {
   ScriptedApprovalHandler,
   testKeyPair,
 } from "../testing";
-import { createdServer, FakeServerPool, POOL_RECORD } from "../testing/created-servers";
+import { createdServer, FakeServerPool, POOL_ID, POOL_RECORD } from "../testing/created-servers";
 import { withCreatedCopies } from "../testing/on-demand";
 import {
   applyAutoscaleController,
@@ -120,7 +120,7 @@ describe("what a server the pool creates starts with", () => {
     expect(controlledCopies(plan)).toEqual([]);
     const desired = desiredAutoscaleOf(plan, {
       copyKeySha256: "a".repeat(64),
-      pool: { copyPublicKey: COPY_KEY, endpoints: ENDPOINTS },
+      pool: { poolId: POOL_ID, copyPublicKey: COPY_KEY, endpoints: ENDPOINTS },
     });
     expect(desired && "copies" in desired ? desired.copies : []).toEqual([
       { name: "web-9", address: expect.any(String), sshPort: 22 },
@@ -192,7 +192,15 @@ describe("installing the pool", () => {
    * An app whose servers stand, for one `provision` after the other: each applied step changes `on`,
    * what `app` has by now.
    */
-  async function world(o: { env?: Record<string, string>; resources?: PoolResource[] } = {}) {
+  async function world(
+    o: {
+      env?: Record<string, string>;
+      /** What the pool's project has with the id {@link POOL_ID}. */
+      resources?: PoolResource[];
+      /** What it has with this app's names and labels, and without the id. */
+      others?: PoolResource[];
+    } = {},
+  ) {
     const project = await createProject();
     const requests: ApprovalRequest[] = [];
     let decline: string | undefined;
@@ -220,6 +228,8 @@ describe("installing the pool", () => {
     const on = {
       token: false,
       program: undefined as DeployPlan | undefined,
+      /** The pool's own id in its recipe. */
+      poolId: POOL_ID,
       /** Its files, once its step ran. */
       files: {} as ReturnType<typeof programFiles> | Record<string, never>,
       keys: undefined as Record<string, string> | undefined,
@@ -229,14 +239,14 @@ describe("installing the pool", () => {
       scaling: false,
       /** The controller of an earlier plan, whose copies ran on servers that stay. */
       kept: false,
-      /** Whether it was ever asked for a server, and what it listed at the provider. */
-      asked: false,
+      /** What it listed at the provider. */
       slots: "",
     };
     const pool = new FakeServerPool(o.resources ?? []);
-    const place = (plan: DeployPlan) => {
+    pool.others = o.others ?? [];
+    const recipe = (plan: DeployPlan) => {
       const { provider, location } = plan.scaling?.pool ?? { provider: "", location: "" };
-      return { provider, location, slots: NAMES(plan) };
+      return { poolId: on.poolId, provider, location, slots: NAMES(plan) };
     };
     const facts = () =>
       ({
@@ -254,8 +264,7 @@ describe("installing the pool", () => {
           tokens: on.token ? ["shop"] : [],
           releases: on.release ? ["shop"] : [],
           rehearsed: on.rehearsed ? { shop: "hetzner nbg1" } : {},
-          recipes: on.program === undefined ? {} : { shop: place(on.program) },
-          asked: on.asked ? ["shop"] : [],
+          recipes: on.program === undefined ? {} : { shop: recipe(on.program) },
           listed: {
             shop: [...on.slots.matchAll(/^(\S+) ready (\d+) /gm)].map(([, name, id]) => ({
               name,
@@ -266,12 +275,11 @@ describe("installing the pool", () => {
       }) as unknown as AutoscaleFacts;
     const answer = (command: string): string => {
       if (command.includes("==opscrew-pool:")) {
-        const { slots, ...at } = on.program === undefined ? { slots: [] } : place(on.program);
-        const recipe = JSON.stringify({ ...at, slots: slots.map((name) => ({ name })) });
-        const said = on.program === undefined ? ["", ""] : ["yes", recipe];
-        return `==opscrew-pool:program\n${said[0]}\n==opscrew-pool:recipe\n${said[1]}\n==opscrew-pool:asked\n${on.asked ? "yes" : ""}\n==opscrew-pool:slots\n${on.slots}==opscrew-pool:end\n`;
+        const { slots, ...at } = on.program === undefined ? { slots: [] } : recipe(on.program);
+        const json = JSON.stringify({ ...at, slots: slots.map((name) => ({ name })) });
+        const said = on.program === undefined ? ["", ""] : ["yes", json];
+        return `==opscrew-pool:program\n${said[0]}\n==opscrew-pool:recipe\n${said[1]}\n==opscrew-pool:slots\n${on.slots}==opscrew-pool:end\n`;
       }
-      if (command.includes("pool.slots")) return on.slots;
       const name = /# opscrew-host: ([a-z.-]+)/.exec(command)?.[1];
       if (name === "privilege") return "docker\n";
       const there = name === "autoscale-pool.check" ? on.token : on.program !== undefined;
@@ -325,7 +333,7 @@ describe("installing the pool", () => {
       const next: string[] = [];
       const running = applyAutoscaleController(deps, {
         plan,
-        services: { serverPool: pool },
+        services: { serverPool: pool.open },
         phase: "provision",
         command: "opscrew provision",
         next,
@@ -382,6 +390,7 @@ describe("installing the pool", () => {
               }
               if (step.id === "pool") {
                 on.program = plan;
+                on.poolId = JSON.parse(String(step.params.recipe)).poolId;
                 on.keys ??= run.keys ?? KEYS;
                 on.files = programFiles(step, on.keys);
               }
@@ -561,52 +570,119 @@ describe("installing the pool", () => {
     expect((await w.install(linked)).error?.code).toBe("CREDENTIALS_MISSING");
   });
 
-  it("refuses servers of another project with the same names, and touches nothing", async () => {
-    const w = await world({ resources: createdServer("web-9", 41) });
-    const { error, trail, requests } = await w.install(poolPlan());
-    expect(error?.message).toContain("server web-9 (cx23, nbg1, id 41)");
-    expect([trail, requests, w.pool.deleted]).toEqual([[], [], []]);
-  });
+  // Two setups of this app can have the same names and labels: the id alone tells their servers apart.
+  describe("the pool's own id", () => {
+    const OTHER = "f0e1d2c3b4a5";
+    const ID = /^[0-9a-f]{12}$/;
+    const LISTED = "slots 1 2 - 1766484000\nweb-9 ready 41 used 1766484000 1766484000 - 0\nend\n";
 
-  // The first run puts the names on record, and the program lists the project from then on.
-  it("refuses one that turns up between the two runs, before it asks for the try", async () => {
-    const w = await world();
-    const first = await w.install(poolPlan());
-    w.pool.resources = createdServer("web-9", 41);
-    w.on.slots = "slots 1 2 - 1766484000\nweb-9 ready 41 used 1766484000 1766484000 - 0\nend\n";
-    w.on.release = true;
-    const { error, trail, requests } = await w.install(first.plan);
-    expect(error?.message).toContain("server web-9 (cx23, nbg1, id 41)");
-    expect([trail, requests, w.pool.deleted]).toEqual([[], [], []]);
-  });
+    it("is one from the first plan that is shown to the recipe on app and the record", async () => {
+      const w = await world();
+      const shown = await w.install(poolPlan(), { planOnly: true });
+      const id = /The pool's own id is ([0-9a-f]{12}):/.exec(shown.said)?.[1] ?? "";
+      expect(id).toMatch(ID);
+      // It counts only once it is approved, and a plan that is shown again is the same one.
+      expect(await readPoolRecord(w.deps.paths)).toBeUndefined();
+      const refused = await w.install(poolPlan(), { decline: "creates servers on demand" });
+      expect(refused.requests[0]?.details).toContain(id);
+      const first = await w.install(poolPlan());
+      expect(first.requests[0]?.planHash).toBe(refused.requests[0]?.planHash);
+      expect([w.on.poolId, (await readPoolRecord(w.deps.paths))?.poolId]).toEqual([id, id]);
+      expect((await w.install(first.plan)).trail).toEqual([]);
+      // Every call to the provider went by it.
+      expect(new Set(w.pool.opened)).toEqual(new Set([id]));
+      const other = await world();
+      await other.install(poolPlan());
+      expect(other.on.poolId).toMatch(ID);
+      expect(other.on.poolId).not.toBe(id);
+    });
 
-  const LISTED = "slots 1 2 - 1766484000\nweb-9 ready 41 used 1766484000 1766484000 - 0\nend\n";
+    it("comes from app on a computer that has no record of the pool", async () => {
+      const w = await world({ resources: createdServer("web-9", 41) });
+      const linked = withSlotKeys(poolPlan(), KEYS);
+      Object.assign(w.on, { token: true, program: linked, keys: KEYS, poolId: OTHER });
+      w.pool.poolId = OTHER;
+      const { error } = await w.install(linked);
+      expect(error).toBeUndefined();
+      expect([w.on.poolId, (await readPoolRecord(w.deps.paths))?.poolId]).toEqual([OTHER, OTHER]);
+    });
 
-  it("refuses one that turns up after the try worked, though this computer's record has it", async () => {
-    const w = await world({ resources: createdServer("web-9", 41) });
-    const linked = withSlotKeys(poolPlan(), KEYS);
-    await writePoolRecord(w.deps.paths, { ...POOL_RECORD, tried: true });
-    // The list was empty after that try, and nothing asked for a server since.
-    const there = { token: true, program: linked, keys: KEYS, release: true, slots: LISTED };
-    Object.assign(w.on, there, { rehearsed: true });
-    const { error, trail, requests } = await w.install(linked);
-    expect(error?.message).toContain("server web-9 (cx23, nbg1, id 41)");
-    expect([trail, requests]).toEqual([[], []]);
-  });
+    it("stops everything while the record and app have different ones, and names both", async () => {
+      for (const env of [undefined, {}]) {
+        const w = await world(env === undefined ? {} : { env });
+        await writePoolRecord(w.deps.paths, POOL_RECORD);
+        const linked = withSlotKeys(poolPlan(), KEYS);
+        const there = { token: true, program: linked, keys: KEYS, release: true };
+        Object.assign(w.on, there, { poolId: OTHER });
+        const { error, trail, requests } = await w.install(linked);
+        expect(error).toMatchObject({
+          code: "PHASE_PRECONDITION",
+          message: expect.stringMatching(
+            new RegExp(`${POOL_ID} here, and ${OTHER} on app.*Nothing was changed`, "s"),
+          ),
+          hint: expect.stringMatching(/other computer.*delete \.opscrew\/pool\.json/s),
+        });
+        expect([trail, requests, w.pool.deleted]).toEqual([[], [], []]);
+        expect(await readPoolRecord(w.deps.paths)).toEqual(POOL_RECORD);
+      }
+    });
 
-  it("deletes those from before app was made anew, once an approval named them by their ids", async () => {
-    const w = await world({ resources: createdServer("web-9", 41) });
-    await writePoolRecord(w.deps.paths, { ...POOL_RECORD, tried: true });
-    const first = await w.install(poolPlan());
-    expect(first.error).toBeUndefined();
-    expect(first.next.join()).toMatch(/server web-9 \(cx23, nbg1, id 41\).*until then they cost/s);
-    Object.assign(w.on, { slots: LISTED, release: true });
-    const { error, requests, plans } = await w.install(first.plan);
-    expect(error).toBeUndefined();
-    expect(requests).toHaveLength(1);
-    expect(requests[0]?.details).toMatch(/First it deletes.*web-9 \(id 41\)/s);
-    const step = plans.flatMap((p) => p.steps).find(({ id }) => id === "pool-rehearsal");
-    expect(step?.params).toMatchObject({ earlier: "web-9/41" });
+    it("isn't on servers with the same app, environment and names: named, never touched", async () => {
+      const others = createdServer("web-9", 41);
+      // Without any id, and with another pool's.
+      for (const place of [{ others }, { resources: others }]) {
+        const w = await world(place);
+        const { error, trail, requests } = await w.install(poolPlan());
+        expect(error).toMatchObject({
+          code: "PHASE_PRECONDITION",
+          message: expect.stringMatching(/server web-9 \(id 41\).*without the id.*Nothing was/s),
+          hint: expect.stringMatching(/delete them yourself.*https:\/\/console\.hetzner/s),
+        });
+        expect([trail, requests, w.pool.deleted]).toEqual([[], [], []]);
+        expect(await readPoolRecord(w.deps.paths)).toBeUndefined();
+      }
+    });
+
+    it("isn't on one that turns up later either, before the try and after it", async () => {
+      for (const rehearsed of [false, true]) {
+        const w = await world();
+        const first = await w.install(poolPlan());
+        w.pool.others = createdServer("web-9", 41);
+        Object.assign(w.on, { release: true, rehearsed });
+        const { error, trail, requests } = await w.install(first.plan);
+        expect(error?.message).toContain("server web-9 (id 41)");
+        expect([trail, requests, w.pool.deleted]).toEqual([[], [], []]);
+      }
+    });
+
+    // `app` was lost and is made anew: nothing there knows its servers any more, and they cost money.
+    it("finds those from before app was made anew, which an approval names before they go", async () => {
+      const w = await world({ resources: createdServer("web-9", 41) });
+      await writePoolRecord(w.deps.paths, POOL_RECORD);
+      const first = await w.install(poolPlan());
+      expect(first.error).toBeUndefined();
+      expect(w.on.poolId).toBe(POOL_ID);
+      expect(first.next.join()).toMatch(
+        /server web-9 \(cx23, nbg1, id 41\).*until then they cost/s,
+      );
+      Object.assign(w.on, { slots: LISTED, release: true });
+      const { error, requests, trail } = await w.install(first.plan);
+      expect(error).toBeUndefined();
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.details).toMatch(/First it deletes.*web-9 \(id 41\)/s);
+      expect(trail).toEqual(["app: pool-rehearsal", "app: autoscale"]);
+    });
+
+    it("is a new one when record and app are both lost, and the old servers are the user's to delete", async () => {
+      const w = await world({ resources: createdServer("web-9", 41) });
+      const lost = await w.install(poolPlan());
+      expect(lost.error?.message).toContain("server web-9 (id 41)");
+      expect([lost.trail, lost.requests, w.pool.deleted]).toEqual([[], [], []]);
+      w.pool.resources = [];
+      expect((await w.install(poolPlan())).error).toBeUndefined();
+      expect(w.on.poolId).toMatch(ID);
+      expect(w.on.poolId).not.toBe(POOL_ID);
+    });
   });
 
   it("refuses to replace the token on app by one of another project", async () => {
@@ -652,11 +728,9 @@ describe("installing the pool", () => {
       const w = await world();
       const linked = withSlotKeys(poolPlan(), KEYS);
       expect((await w.install(linked)).error).toBeUndefined();
-      expect(await readPoolRecord(w.deps.paths)).not.toHaveProperty("tried");
       w.on.release = true;
       const cut = await w.install(linked, { cut: { step: "pool-rehearsal" } });
-      // From right before it on, these names can be this app's, whatever happens to app.
-      expect((await readPoolRecord(w.deps.paths))?.tried).toBe(true);
+      expect((await readPoolRecord(w.deps.paths))?.poolId).toBe(w.on.poolId);
       expect(cut.error?.message).toContain("connection to the server was lost");
       expect(cut.error?.hint).toMatch(/web-9.*for a whole month.*console\.hetzner\.cloud/s);
       expect(w.on.scaling).toBe(false);
@@ -718,8 +792,9 @@ describe("installing the pool", () => {
     w.on.release = true;
     const half = await w.install(plan, { decline: "autoscaling controller" });
     expect(half.error?.code).toBe("APPROVAL_REFUSED");
-    expect(await readPoolRecord(w.deps.paths)).toEqual(record);
-    const pool = desiredPoolOf(plan, { copyPublicKey: COPY_KEY, endpoints: ENDPOINTS });
+    const { poolId } = w.on;
+    expect(await readPoolRecord(w.deps.paths)).toEqual({ ...record, poolId });
+    const pool = desiredPoolOf(plan, { poolId, copyPublicKey: COPY_KEY, endpoints: ENDPOINTS });
     expect((await readApprovedControllerHashes(w.deps.paths)).pool).toBe(
       sha256Hex(poolRecipeText("shop", "prod", pool as DesiredPool)),
     );

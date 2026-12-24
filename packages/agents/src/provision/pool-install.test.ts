@@ -1,12 +1,12 @@
 // Feature 100 (T10008): what `provision` asks of a pool's credential and its project before it changes
-// anything (ADR 0042, amendment of 2026-12-23, points 5, 13 and 16).
+// anything (ADR 0042, amendment of 2026-12-23, points 5, 13 and 16; the pool's id: plan.md, point 13).
 import type { PoolResource, RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { writePoolRecord } from "../shared/pool-record";
 import { createTestPhaseDeps, testPlan } from "../testing";
-import { createdServer, FakeServerPool, POOL_RECORD } from "../testing/created-servers";
+import { createdServer, FakeServerPool, POOL_ID, POOL_RECORD } from "../testing/created-servers";
 import { withCreatedCopies } from "../testing/on-demand";
 import { preparePool, rehearsalError } from "./pool-install";
 
@@ -15,75 +15,57 @@ const ENV = { OPSCREW_CONTROLLER_HCLOUD_TOKEN: TOKEN };
 const PLAN = withCreatedCopies(testPlan());
 const COMMAND = "opscrew provision";
 
-/** A line of `pool.slots` with the server the program listed there. */
-const slot = (name: string, id: number, state = "ready") =>
-  `${name} ${state} ${id} used 1766484000 1766484000 - 0`;
-
-/**
- * What `app` says of the program there: its recipe, as `pool.json` has it, whether it was ever asked for
- * a server, and what it has listed.
- */
+/** What `app` says of the program there: its recipe, as `pool.json` has it, and what it has listed. */
 function program(
-  place: {
-    provider?: string;
-    location?: string;
-    names?: string[];
-    asked?: boolean;
-    slots?: string[];
-  } = {},
+  o: { poolId?: string; provider?: string; location?: string; names?: string[] } = {},
 ): string {
   const recipe = {
     schemaVersion: 1,
     controller: "pool",
     app: "shop",
     environment: "prod",
-    provider: place.provider ?? "hetzner",
-    location: place.location ?? "nbg1",
+    poolId: o.poolId ?? POOL_ID,
+    provider: o.provider ?? "hetzner",
+    location: o.location ?? "nbg1",
     startedHours: true,
     apiPrices: true,
-    slots: (place.names ?? ["web-9", "job-9"]).map((name) => ({
+    slots: (o.names ?? ["web-9", "job-9"]).map((name) => ({
       name,
       serverType: "cx23",
       hourlyPrice: { amount: 0.01, currency: "EUR" },
     })),
   };
-  const slots = ["slots 1 2 - 1766484000", ...(place.slots ?? [slot("web-9", 41)]), "end"];
   return [
     "==opscrew-pool:program",
     "yes",
     "==opscrew-pool:recipe",
     JSON.stringify(recipe),
-    "==opscrew-pool:asked",
-    place.asked === false ? "" : "yes",
     "==opscrew-pool:slots",
-    ...slots,
+    "slots 1 2 - 1766484000",
+    "web-9 ready 41 used 1766484000 1766484000 - 0",
+    "end",
     "==opscrew-pool:end",
     "",
   ].join("\n");
 }
 const NOTHING =
-  "==opscrew-pool:program\n==opscrew-pool:recipe\n==opscrew-pool:asked\n==opscrew-pool:slots\n==opscrew-pool:end\n";
+  "==opscrew-pool:program\n==opscrew-pool:recipe\n==opscrew-pool:slots\n==opscrew-pool:end\n";
+/** Another pool's id. */
+const OTHER = "f0e1d2c3b4a5";
 
 async function prepare(
   o: {
     env?: Record<string, string>;
+    /** What the project has with the id {@link POOL_ID}. */
     resources?: readonly PoolResource[];
     pool?: FakeServerPool;
     /** What `app` answers; null while it can't be reached, undefined while there is none. */
     app?: string | null;
     record?: boolean;
-    /** The record says that a plan with the try of a server was applied. */
-    tried?: boolean;
   } = {},
 ) {
   const deps = await createTestPhaseDeps({ env: o.env ?? ENV });
-  if (o.record === true || o.tried === true) {
-    await writePoolRecord(deps.paths, {
-      ...POOL_RECORD,
-      ...(o.tried === true ? { tried: true } : {}),
-    });
-  }
-  const asked: string[] = [];
+  if (o.record === true) await writePoolRecord(deps.paths, POOL_RECORD);
   const pool = o.pool ?? new FakeServerPool(o.resources ?? []);
   const { app } = o;
   const remote: RemoteExec | undefined =
@@ -91,23 +73,21 @@ async function prepare(
       ? undefined
       : {
           host: "203.0.113.10",
-          run: async (command) => {
-            asked.push(command);
-            return app === null
+          run: async () =>
+            app === null
               ? { exitCode: 255, stdout: "", stderr: "ssh: Connection refused" }
-              : { exitCode: 0, stdout: app, stderr: "" };
-          },
+              : { exitCode: 0, stdout: app, stderr: "" },
         };
   const result = await preparePool(deps, {
     plan: PLAN,
     command: COMMAND,
     remote: async () => remote,
-    pool,
+    pool: pool.open,
   }).then(
     (prepared) => ({ prepared, error: undefined }),
     (error: unknown) => ({ prepared: undefined, error: error as OpsCrewError }),
   );
-  return { ...result, pool, asked, deps, said: deps.reporter.text() };
+  return { ...result, pool, deps, said: deps.reporter.text() };
 }
 
 describe("preparing an app's pool", () => {
@@ -182,93 +162,66 @@ describe("preparing an app's pool", () => {
     });
   });
 
+  it("goes by the id on this computer's record, else by app's, else by a new one", async () => {
+    const own = createdServer("web-9", 41);
+    // With the record, whatever became of app: lost, silent, or made anew without the program.
+    for (const app of [undefined, null, NOTHING, program()]) {
+      const { prepared, error } = await prepare({ app, resources: own, record: true });
+      expect(error).toBeUndefined();
+      expect(prepared).toMatchObject({
+        poolId: POOL_ID,
+        listed: expect.stringMatching(/^server web-9 \(cx23, nbg1, id 41\) and address of web-9/),
+      });
+    }
+    const theirs = new FakeServerPool(own);
+    theirs.poolId = OTHER;
+    const app = program({ poolId: OTHER });
+    expect((await prepare({ app, pool: theirs })).prepared?.poolId).toBe(OTHER);
+    expect((await prepare({ env: {}, app })).prepared).toMatchObject({ poolId: OTHER });
+
+    const fresh = await prepare();
+    expect(fresh.prepared?.poolId).toMatch(/^[0-9a-f]{12}$/);
+    expect(fresh.prepared).not.toHaveProperty("listed");
+    expect(fresh.pool.opened).toEqual([fresh.prepared?.poolId]);
+  });
+
+  it("stops when the two have different ids, before it asks the provider", async () => {
+    for (const env of [ENV, {}]) {
+      const { error, pool } = await prepare({ env, record: true, app: program({ poolId: OTHER }) });
+      expect(error).toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringMatching(new RegExp(`${POOL_ID} here, and ${OTHER} on app`)),
+        hint: expect.stringMatching(/other computer.*delete \.opscrew\/pool\.json/s),
+      });
+      expect(pool.opened).toEqual([]);
+    }
+  });
+
   // Two projects whose app and environment have the same names have the same labels: the program of
   // each would take the other's servers for its own.
-  it("refuses servers with this app's labels that nothing here knows of, and names them", async () => {
-    const resources = createdServer("web-9", 41);
-    for (const app of [undefined, NOTHING]) {
-      const { error, pool } = await prepare({ app, resources });
+  it("refuses servers with this app's names and labels but without its id, and names them", async () => {
+    for (const o of [{}, { app: NOTHING }, { app: program(), record: true }]) {
+      const pool = new FakeServerPool([]);
+      pool.others = createdServer("web-9", 41);
+      const { error } = await prepare({ ...o, pool });
       expect(error).toMatchObject({
         code: "PHASE_PRECONDITION",
         message: expect.stringMatching(
-          /server web-9 \(cx23, nbg1, id 41\) and address of web-9 \(id 42\).*shop \(prod\).*Nothing was changed/s,
+          /server web-9 \(id 41\), address web-9 \(id 42\).*shop \(prod\).*Nothing was changed/s,
         ),
-        hint: expect.stringMatching(/same name.*project of its own.*delete them/s),
+        hint: expect.stringMatching(/delete them yourself.*project of its own/s),
       });
       expect(pool.deleted).toEqual([]);
     }
   });
 
-  // The names are on record, and the program lists the project every minute, long before the first server
-  // is asked for: a server that turns up in between is another project's.
-  it("never takes a server for this app's because the plan has its name", async () => {
-    const resources = createdServer("web-9", 41);
-    for (const app of [undefined, NOTHING, program({ asked: false })]) {
-      const { error, pool } = await prepare({ app, resources, record: true });
-      expect(error).toMatchObject({
-        code: "PHASE_PRECONDITION",
-        message: expect.stringContaining("server web-9 (cx23, nbg1, id 41)"),
-      });
-      expect(pool.deleted).toEqual([]);
-    }
-  });
-
-  // `app` was lost and is made anew: nothing there knows its servers any more, and they cost money.
-  it("goes on with those from before app was made anew, once this computer tried one", async () => {
-    const resources = createdServer("web-9", 41);
-    for (const app of [undefined, null, NOTHING, program({ asked: false })]) {
-      const { prepared, error } = await prepare({ app, resources, tried: true });
-      expect(error).toBeUndefined();
-      expect(prepared?.earlier).toMatch(/^server web-9 \(cx23, nbg1, id 41\) and address/);
-    }
-    // Without the token here, by what the program on app has listed.
-    const app = program({ asked: false });
-    expect((await prepare({ env: {}, app, tried: true })).prepared?.earlier).toBe(
-      "server web-9 (id 41)",
-    );
-    expect((await prepare({ env: {}, app, record: true })).error).toMatchObject({
-      code: "PHASE_PRECONDITION",
-      message: expect.stringContaining("server web-9 (id 41)"),
-    });
-    // The program knows its own.
-    expect((await prepare({ app: program(), resources })).prepared).not.toHaveProperty("earlier");
-    // A name that this computer never had is another project's in any case.
-    const other = await prepare({ resources: createdServer("web-7", 61), tried: true });
-    expect(other.error?.message).toContain("server web-7 (cx23, nbg1, id 61)");
-  });
-
-  it("changes nothing while the program's record of its servers can't be read", async () => {
-    const resources = createdServer("web-9", 41);
-    const app = program().replace("end\n", "");
-    expect((await prepare({ resources, app, tried: true })).error).toMatchObject({
-      code: "COMMAND_FAILED",
-      message: expect.stringMatching(/web-9.*can't be read.*Nothing was changed/s),
-    });
-    // A server on its way has no id yet.
-    const slots = ["web-9 unsure - new 1766484000 1766484000 1766484300 1"];
-    expect((await prepare({ resources, app: program({ slots }) })).error).toBeUndefined();
-  });
-
-  it("goes on with the servers that the program on app made, and names any other by its id", async () => {
-    const own = createdServer("web-9", 41);
-    expect((await prepare({ resources: own, app: program() })).error).toBeUndefined();
-    const resources = [...own, ...createdServer("job-9", 51)];
-    const { error } = await prepare({ resources, app: program(), record: true });
-    expect(error).toMatchObject({
-      code: "PHASE_PRECONDITION",
-      message: expect.stringContaining("server job-9 (cx23, nbg1, id 51)"),
-    });
-    expect(error?.message).not.toContain("web-9");
-    // Not when that program is for another place.
-    const elsewhere = await prepare({ resources: own, app: program({ provider: "contabo" }) });
-    expect(elsewhere.error?.code).toBe("PHASE_PRECONDITION");
-  });
-
-  it("says that app couldn't be asked rather than call its servers another project's", async () => {
+  it("says that app couldn't be asked when nothing here knows the pool's id", async () => {
     const { error } = await prepare({ resources: createdServer("web-9", 41), app: null });
     expect(error).toMatchObject({
-      code: "COMMAND_FAILED",
-      message: expect.stringMatching(/web-9.*app couldn't be asked.*Nothing was changed/s),
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(
+        /web-9 \(id 41\).*couldn't ask app.*Connection refused.*Nothing was changed/s,
+      ),
     });
     expect((await prepare({ app: null })).error).toBeUndefined();
   });

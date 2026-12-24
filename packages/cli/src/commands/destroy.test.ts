@@ -207,7 +207,7 @@ describe.skipIf(!GIT)("opscrew destroy", () => {
       const pool = new FakeServerPool(createdServer("web-9", 1));
       let remote: DestroyServices["remote"];
       const world = await setup({
-        services: { serverPool: pool, remote: (host) => remote?.(host) as RemoteExec },
+        services: { serverPool: pool.open, remote: (host) => remote?.(host) as RemoteExec },
       });
       const { paths } = world;
       const app = await recordedApp(paths, on === "silent" ? NO_ANSWER : NO_PROGRAM);

@@ -1267,7 +1267,7 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
       const s = await setup({
         plan: testPlan({ deployed: true }),
         engine: new FakeEngine({ changes }),
-        services: { remote, serverPool: pool },
+        services: { remote, serverPool: pool.open },
         answer: (request) => approve || !request.title.includes("servers on demand"),
       });
       await writePoolRecord(s.deps.paths, POOL_RECORD);
@@ -1352,7 +1352,7 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
       const s = await setup({
         plan: testPlan({ deployed: true }),
         engine: new FakeEngine({ changes: [] }),
-        services: { remote, serverPool: pool },
+        services: { remote, serverPool: pool.open },
       });
       await writePoolRecord(s.deps.paths, POOL_RECORD);
       return { ...s, pool, app };
@@ -1472,7 +1472,7 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
     );
     const token = fakeSecret("hcloud-token", "pool");
     const stopped = async (env: Record<string, string>, pool: FakeServerPool, message: string) => {
-      const s = await setup({ plan, env, services: { serverPool: pool } });
+      const s = await setup({ plan, env, services: { serverPool: pool.open } });
       await expect(runProvision(s.deps, { services: s.services })).rejects.toMatchObject({
         message: expect.stringContaining(message),
       });
@@ -1484,11 +1484,10 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
       expect(open).toContainEqual(expect.stringContaining(message));
     };
     await stopped({}, new FakeServerPool([]), "token of their own at Hetzner Cloud");
-    await stopped(
-      { OPSCREW_CONTROLLER_HCLOUD_TOKEN: token },
-      new FakeServerPool(createdServer("web-9", 41)),
-      "server web-9",
-    );
+    // Nothing here has its id, so OpsCrew never takes it for its own because of its names.
+    const theirs = new FakeServerPool([]);
+    theirs.others = createdServer("web-9", 41);
+    await stopped({ OPSCREW_CONTROLLER_HCLOUD_TOKEN: token }, theirs, "server web-9 (id 41)");
   });
 
   it("explains which token is missing and where to create it", async () => {
