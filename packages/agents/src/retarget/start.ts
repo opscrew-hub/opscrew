@@ -15,6 +15,7 @@ import {
   type AppBuild,
   type CloudDeployTarget,
   type DeployPlan,
+  DeployPlanSchema,
   type DeployTarget,
   type DesignOption,
   isCloudProvider,
@@ -187,6 +188,35 @@ function portainerNoNetwork(plan: DeployPlan): OpsCrewError {
     `${plan.app.name} ${listText(what)}, which need a server, so it does not move to your Portainer. Nothing was changed.`,
     {
       hint: `Move it to a server instead (\`${RUN_COMMAND} --to <${SERVER_TARGETS.join("|")}>\`).`,
+    },
+  );
+}
+
+/**
+ * Stops when the plan's rules refuse the move's plan (`moving`): the app has what its new side
+ * can't take. The plan is fine where the app runs now, so the text names the new side, each part
+ * the rules name and what they say to do about it. Said before the move asks, approves or deletes.
+ */
+function requireTakenPlan(
+  moving: DeployPlan,
+  { lost, flags }: { lost: boolean; flags: string },
+): void {
+  const parsed = DeployPlanSchema.safeParse(moving);
+  if (parsed.success) return;
+  const refusals = parsed.error.issues.map(
+    ({ path, message }) => `  - ${path.map(String).join(".") || "the plan"} ${message}`,
+  );
+  // A lost server runs no provision any more.
+  const applied = lost ? "" : `, run \`opscrew provision${flags}\``;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    [
+      `${moving.app.name} can't move to ${placeWords(moving.target)} with all that opscrew/plan.yaml has. There:`,
+      ...new Set(refusals),
+      "Nothing was changed.",
+    ].join("\n"),
+    {
+      hint: `Take what is named above out of opscrew/plan.yaml${applied}, then run the same command again. Or move the app to another place (\`--to\`).`,
     },
   );
 }
@@ -1351,6 +1381,7 @@ export async function startMove(
         : { scaling: withoutPoolKeys(plan.scaling) }),
       retarget,
     };
+    requireTakenPlan(moving, { lost: isLost, flags });
     // Both buckets' keys, before any change: the new one's is asked once in a terminal.
     const moved =
       moves === undefined
