@@ -268,7 +268,7 @@ const STOP_WORDS: Record<OutcomeCode, string> = {
   pressure:
     "Programs on the server waited for memory for several seconds, so OpsCrew stopped the benchmark.",
   killed:
-    "The kernel ended a program on the server for lack of memory, and it wasn't the benchmark's, so OpsCrew stopped the benchmark.",
+    "The kernel ended a program on the server for lack of memory, so OpsCrew stopped the benchmark.",
   disk: "The server's free disk fell below 2 GB, so OpsCrew stopped the benchmark.",
   app: "A container on the server that was healthy stopped answering, so OpsCrew stopped the benchmark.",
   asked: "The benchmark was stopped before it was through.",

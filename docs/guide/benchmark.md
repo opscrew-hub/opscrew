@@ -45,7 +45,8 @@ measured until then.
 - **It stops by itself** when less than 200 MB of memory or 2 GB of disk is free, when programs wait
   for memory, when the kernel ends another program for lack of memory, or when an app that was
   healthy stops answering; the report names the app. A throwaway copy that reaches its own memory
-  limit loses only its own test.
+  limit loses only its own test. OpsCrew reads in the kernel's log which it was. When the whole
+  server was out of memory, or the log doesn't tell, the benchmark stops.
 - **A test that doesn't fit is left out,** and the plan says which one and why. Below 1 GB of memory
   only the CPU, the disk and the network are tested.
 - **Other work on the server waits or refuses.** A deploy waits until the benchmark ends, an app's

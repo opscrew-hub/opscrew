@@ -176,31 +176,72 @@ apps_answer() {
     if ! systemctl is-active --quiet "$unit"; then app=\${unit#opscrew-gamesrv-}; end_run app "\${app%.service}"; return 1; fi
   done
 }
-# Whether the kernel ended programs only in the run's own containers since the last look. Docker
-# tells whose memory ran out a moment later; a program outside Docker's containers is in no event.
-own_kill() {
-  [ "$MODE" = docker ] || return 1
-  for try in 1 2 3; do
-    sleep 1 &
-    wait $!
-    whose=$(timeout 10 docker events --since "$LOOKED" --until "$(date +%s)" --filter type=container --filter event=oom \\
-      --format '{{index .Actor.Attributes "${BENCHMARK_LABEL}"}}.' 2>/dev/null) || return 1
-    [ -z "$whose" ] || break
-  done
-  [ -n "$whose" ] && ! printf '%s\\n' "$whose" | grep -qvxF "$RUN."
-}
-# Ends the run after a kill, but for one in its own container: that costs only the test at work.
-no_kill() {
+oom_kills() { # sets \`kills\`: how many programs the kernel ended for lack of memory since it started
   kills=0
   while read -r key value; do
     if [ "$key" = oom_kill ]; then kills=$value; break; fi
   done < /proc/vmstat
-  [ "$kills" -gt "$KILLS" ] || return 0
-  # The next look also asks for what is killed while this one does.
-  counted=$(date +%s)
-  if ! own_kill; then end_run killed; return 1; fi
+}
+# The number of the last record in the kernel's log, then how many programs the records after $SEEN
+# say it ended, or \`other\` when one of them wasn't over the limit of a container of the run's own.
+# Each record is \`<level>,<number>,<time>,<flags>;<text>\`; a program's own have a level above 7.
+kernel_kills() {
+  timeout 10 dd if=/dev/kmsg iflag=nonblock bs=8192 2>/dev/null |
+    awk -v seen="$SEEN" -v own="$(grep -hs . "$DIR"/ids/* | tr '\\n' ' ')" '
+      BEGIN { count = split(own, id, " "); for (i = 1; i <= count; i++) mine[id[i]] = 1 }
+      !/^[0-9]+,[0-9]+,/ { next }
+      { split($0, head, ","); last = head[2]; text = substr($0, index($0, ";") + 1) }
+      last + 0 <= seen + 0 || head[1] + 0 > 7 { next }
+      text ~ /^oom-kill:constraint=/ {
+        group = ""; pid = ""
+        count = split(text, field, ",")
+        for (i = 2; i <= count; i++) {
+          if (group == "" && field[i] ~ /^oom_memcg=/) group = substr(field[i], 11)
+          if (field[i] ~ /^pid=/) pid = substr(field[i], 5)
+        }
+        sub(/.*\\//, "", group); sub(/^docker-/, "", group); sub(/\\.scope$/, "", group)
+        spent[pid] = field[1] == "oom-kill:constraint=CONSTRAINT_MEMCG" && group in mine
+      }
+      match(text, /Killed process [0-9]+/) {
+        pid = substr(text, RSTART + 15, RLENGTH - 15)
+        if (spent[pid]) ended++; else other = 1
+        delete spent[pid]
+      }
+      END { if (last != "") print last, other ? "other" : ended + 0 }'
+}
+# From here on, what the kernel ends counts.
+begin_kills() {
+  oom_kills
   KILLS=$kills
-  LOOKED=$counted
+  SEEN=0
+  SEEN=$(kernel_kills)
+  SEEN=\${SEEN%% *}
+}
+# Whether every program the kernel ended since the last look was over the limit of a container of
+# the run's own: its log has to say so of as many as it counted. A server without any memory left
+# isn't that, whoever is ended, nor is a log that can't be read or has lost a line.
+own_kills() {
+  [ "$MODE" = docker ] && [ -n "$SEEN" ] || return 1
+  for try in 1 2 3 4 5; do
+    set -- $(kernel_kills)
+    [ "\${2:-other}" != other ] || return 1
+    oom_kills
+    if [ "$2" = $((kills - KILLS)) ]; then
+      KILLS=$kills
+      SEEN=$1
+      return 0
+    fi
+    # The line comes after the count.
+    sleep 1 &
+    wait $!
+  done
+  return 1
+}
+# Ends the run after a kill, but for one in its own container: that costs only the test at work.
+no_kill() {
+  oom_kills
+  [ "$kills" -gt "$KILLS" ] || return 0
+  if ! own_kills; then end_run killed; return 1; fi
   SPENT=1
 }
 guard() {
@@ -290,7 +331,8 @@ drop_image() { # <pinned image>: removes one the run brought, once no later test
 # One container that ends by itself. ENV_FILE and CAPS may hold more flags.
 load() { # <limit> <memory MB> <cpus> <network> <image> <shell script>
   limit=$1; memory=$2; cpus=$3; net=$4; ref=$5
-  watched $((limit + 10)) docker run --rm --pull never --name "opscrew-benchmark-$RUN-load" --label "$LABEL=$RUN" \\
+  IDS=$((IDS + 1))
+  watched $((limit + 10)) docker run --rm --pull never --name "opscrew-benchmark-$RUN-load" --label "$LABEL=$RUN" --cidfile "$DIR/ids/$IDS" \\
     --network "$net" ${limits('"$memory"', '"$cpus"', 1000, 1024)} \\
     --cap-drop ALL $CAPS $ENV_FILE --log-driver none -v "$DIR/tools:/t$TOOLS_MODE" -v "$WORK:/work" \\
     --entrypoint sh "$ref" -c 'if command -v timeout > /dev/null 2>&1; then exec timeout "$1" sh -c "$2"; fi; exec sh -c "$2"' sh "$limit" "$6"
@@ -424,7 +466,8 @@ function serviceTest(n: number, test: BenchmarkServiceTest, plan: BenchmarkPlan)
     `( umask 077; printf '%s\\n' ${words(env.length === 0 ? [""] : env)} | sed -f "$DIR/secret/replace" > "$DIR/secret/server" )`,
     "name=opscrew-benchmark-$RUN-server",
     "SPENT=''",
-    `docker run -d --pull never --name "$name" --label "$LABEL=$RUN" --network none --hostname ${q(server.hostname)} --add-host ${q(`${server.hostname}:127.0.0.1`)} ${limits(String(server.memoryMb), String(cores), 900, 4096)} --cap-drop ALL ${server.capabilities.map((c) => `--cap-add ${c} `).join("")}${server.openFiles === undefined ? "" : `--ulimit nofile=${server.openFiles}:${server.openFiles} `}--log-opt max-size=2m --env-file "$DIR/secret/server" ${mounts.join(" ")} ${server.entrypoint === undefined ? "" : `--entrypoint ${q(server.entrypoint[0] ?? "")} `}${q(server.image)} ${words([...(server.entrypoint?.slice(1) ?? []), ...(server.command ?? [])])} > /dev/null 2> "$DIR/err" || { log "failed ${test.id} start 1 1 $(tail -c 1500 "$DIR/err" | base64 | tr -d '\\n')"; return 0; }`,
+    "IDS=$((IDS + 1))",
+    `docker run -d --pull never --name "$name" --label "$LABEL=$RUN" --cidfile "$DIR/ids/$IDS" --network none --hostname ${q(server.hostname)} --add-host ${q(`${server.hostname}:127.0.0.1`)} ${limits(String(server.memoryMb), String(cores), 900, 4096)} --cap-drop ALL ${server.capabilities.map((c) => `--cap-add ${c} `).join("")}${server.openFiles === undefined ? "" : `--ulimit nofile=${server.openFiles}:${server.openFiles} `}--log-opt max-size=2m --env-file "$DIR/secret/server" ${mounts.join(" ")} ${server.entrypoint === undefined ? "" : `--entrypoint ${q(server.entrypoint[0] ?? "")} `}${q(server.image)} ${words([...(server.entrypoint?.slice(1) ?? []), ...(server.command ?? [])])} > /dev/null 2> "$DIR/err" || { log "failed ${test.id} start 1 1 $(tail -c 1500 "$DIR/err" | base64 | tr -d '\\n')"; return 0; }`,
     "server=container:$name",
     `end=$(($(date +%s) + ${test.readySeconds})); began=$(date +%s); up=''`,
     'while [ -z "$up" ]; do',
@@ -467,7 +510,8 @@ function internetTest(test: Extract<BenchmarkTest, { kind: "internet" }>): strin
   const { client } = test;
   return [
     `( set -e; mkdir -p "$DIR/tools/ndt7"; printf '%s' ${q(INTERNET_SCRIPT)} > "$DIR/tools/ndt7/run.mjs" )`,
-    `if watched 60 docker run --rm --pull never --name "opscrew-benchmark-$RUN-load" --label "$LABEL=$RUN" --network bridge ${limits("256", "1", 1000, 256)} --cap-drop ALL --log-driver none -v "$DIR/tools:/t" --entrypoint sh "$TOOLS_IMAGE" -c ${q(`${TOOL_ENVIRONMENT}set -e
+    "IDS=$((IDS + 1))",
+    `if watched 60 docker run --rm --pull never --name "opscrew-benchmark-$RUN-load" --label "$LABEL=$RUN" --cidfile "$DIR/ids/$IDS" --network bridge ${limits("256", "1", 1000, 256)} --cap-drop ALL --log-driver none -v "$DIR/tools:/t" --entrypoint sh "$TOOLS_IMAGE" -c ${q(`${TOOL_ENVIRONMENT}set -e
 curl -fsSL --retry 2 --max-time 45 --cacert "$T/ca.pem" -o "$T/ndt7/client.tgz" '${client.url}'
 [ "$(sha256sum "$T/ndt7/client.tgz" | cut -d' ' -f1)" = '${client.sha256}' ]
 tar --no-same-owner -xzf "$T/ndt7/client.tgz" -C "$T/ndt7"`)}; then :; else log "skipped ${test.id} tool ndt7"; return 0; fi`,
@@ -555,15 +599,13 @@ finished() {
   log measured
   exit 0
 }
-ENDING='' MISSING='' CAPS='' ENV_FILE='' LOCKS='' TOOLS_MODE=:ro PRESSED=0 SICK=0 TICK=0 KILLS=0 SPENT='' RUNNING_UNITS=''
+ENDING='' MISSING='' CAPS='' ENV_FILE='' LOCKS='' TOOLS_MODE=:ro PRESSED=0 SICK=0 TICK=0 KILLS=0 SEEN='' IDS=0 SPENT='' RUNNING_UNITS=''
 trap 'end_run asked; exit 0' TERM INT HUP
 for unit in $UNITS; do
   if systemctl is-active --quiet "$unit"; then RUNNING_UNITS="$RUNNING_UNITS $unit"; fi
 done
-while read -r key value; do
-  if [ "$key" = oom_kill ]; then KILLS=$value; fi
-done < /proc/vmstat
-LOOKED=$(date +%s)
+mkdir "$DIR/ids"
+begin_kills
 # The app's own start lock: a deploy waits for it, and every timer and command of OpsCrew's that
 # would touch the app leaves it alone. The kernel lets go of it however the run ends.
 for app in $APPS; do
