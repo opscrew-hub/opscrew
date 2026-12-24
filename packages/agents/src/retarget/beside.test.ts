@@ -227,6 +227,18 @@ const REFUSALS: readonly Refusal[] = [
     says: `"wiki" is served with DNS only, so the server answers everyone on ports 80 and 443, and shop is served behind Cloudflare's proxy`,
   },
   {
+    what: "a firewall that an earlier website left at Cloudflare's addresses (108)",
+    first: { bot: true, proxied: false, limits: ["applied", "planned"] },
+    says: `shop is served with DNS only, and the firewall of the server of "${FIRST}" lets only Cloudflare's addresses reach ports 80 and 443, so its visitors couldn't reach it there.`,
+    hint: "run `opscrew design`, then `opscrew provision`: its plan then has no target.sharedWeb, and the firewall lets everyone reach ports 80 and 443. Then run `opscrew retarget --to own` again.",
+  },
+  {
+    what: "a firewall that the first app's next provision opens again (108)",
+    first: { bot: true, proxied: false, limits: ["applied"] },
+    says: "so its visitors couldn't reach it there.",
+    hint: "run `opscrew provision`: its plan no longer has target.sharedWeb, and the firewall then lets everyone reach ports 80 and 443. Then run `opscrew retarget --to own` again.",
+  },
+  {
     what: "Beszel, which watches the whole server",
     change: async (h) =>
       editPlan(h, (plan) => ({
