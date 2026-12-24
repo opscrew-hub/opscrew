@@ -286,6 +286,7 @@ else
     scale_again
     left=$(awk 'NR > 1 && $0 != "end" && $2 != "none" && $2 != "waiting" { printf "%s%s", sep, $1; sep = ", " }' "$SLOTS_FILE" 2>/dev/null) || left=''
     why=$(sed -n 's/^[0-9]* [^ ]* [^ ]* //p' "$ctrl/pool.trouble" 2>/dev/null | head -n 2 | tr '\\n' ' ') || why=''
+    why=\${why% }
     if [ -z "$why" ]; then
       why=$(grep '"controller":"pool"' "$ctrl/actions.log" 2>/dev/null | tail -n 1 | sed -n '/"alertOwner":true/s/^.*"reason":"\\(.*\\)","holder":.*$/\\1/p') || why=''
     fi

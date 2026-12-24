@@ -18,14 +18,19 @@ import {
   toPosixRelative,
   writeFileAtomic,
 } from "@opscrew/core";
-import { POOL_HOURS_A_MONTH, type PoolFields, poolServers } from "@opscrew/plan-schema";
+import {
+  CloudProviderSchema,
+  POOL_HOURS_A_MONTH,
+  type PoolFields,
+  poolServers,
+} from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 
 const PoolRecordSchema = z.object({
   version: z.literal(1),
-  provider: z.string().min(1),
+  provider: CloudProviderSchema,
   location: z.string().min(1),
   servers: z
     .array(

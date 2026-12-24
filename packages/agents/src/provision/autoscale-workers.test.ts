@@ -27,7 +27,7 @@ import {
   KEPT_START_SCRIPT,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { autoscaleDesignLines, checkPoolSize } from "../design/scaling";
 import { containerDifferences } from "../drift/host";
 import { evaluateAutoscaleDecision } from "../scaling";
@@ -243,6 +243,10 @@ describe("the worker recipe", () => {
 });
 
 describe("installing it", () => {
+  afterEach(() => {
+    accepted.onDemand = false;
+  });
+
   const install = async (
     plan: DeployPlan,
     workflow = `${ACTIVE_WORKERS_NOTICE_PREFIX}\n`,
@@ -306,11 +310,14 @@ describe("installing it", () => {
   it("has a pool on record with its recipe's hash once it is approved (T10021)", async () => {
     const plan = withCreatedCopies(
       { ...testPlan(), cost: workersPlan().cost },
-      { installed: true },
+      { worker: false, installed: true },
     );
     accepted.onDemand = true;
     const { deps } = await install(plan, BOTH_NOTICES);
-    expect(await readPoolRecord(deps.paths)).toEqual(POOL_RECORD);
+    expect(await readPoolRecord(deps.paths)).toEqual({
+      ...POOL_RECORD,
+      servers: POOL_RECORD.servers.slice(0, 1),
+    });
     const pool = desiredPoolOf(plan);
     if (pool === undefined) throw new Error("no pool");
     expect((await readApprovedControllerHashes(deps.paths)).pool).toBe(

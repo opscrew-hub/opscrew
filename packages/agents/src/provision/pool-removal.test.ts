@@ -6,9 +6,11 @@ import {
   parseAutoscaleFacts,
   poolDropInPath,
 } from "@opscrew/connector-ssh-host";
-import type { CommandResult } from "@opscrew/contracts";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import type { CommandResult, RemoteExec } from "@opscrew/contracts";
+import { findExecutable } from "@opscrew/core";
+import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { ownProject, provisionOwn } from "../drift/__fixtures__/own-project";
 import {
   clearPoolRecord,
   type PoolRecord,
@@ -27,6 +29,7 @@ import {
 } from "../testing/created-servers";
 import { withCreatedCopies } from "../testing/on-demand";
 import { createdServersLine, removeCreatedServers } from "./pool-removal";
+import { runProvision } from "./run";
 
 const PLAN = testPlan({ deployed: true });
 const PROGRAM: Partial<CommandResult> = { stdout: "pool_program:yes\n" };
@@ -178,6 +181,40 @@ describe("removeCreatedServers", () => {
     const lists = lost.pool.lists;
     expect(await lost.run(plan, "everything")).toEqual([]);
     expect(lost.pool.lists).toBe(lists);
+  });
+});
+
+describe.skipIf(!findExecutable("git"))("provision", () => {
+  it("doesn't go on over servers that left the plan, and finishes once they are gone", async () => {
+    const s = await ownProject();
+    await provisionOwn(s);
+    await writePoolRecord(s.deps.paths, POOL_RECORD);
+    const pool = new FakeServerPool(createdServer("web-9", 1));
+    pool.keeps.add("2");
+    const services = {
+      ...s.services,
+      serverPool: pool,
+      remote: (host: string): RemoteExec => ({
+        host,
+        run: async (command) => ({
+          exitCode: 0,
+          stdout: command.includes("pool_program") ? "pool_program:no\n" : "",
+          stderr: "",
+        }),
+      }),
+    };
+    await expect(runProvision(s.deps, { services })).rejects.toMatchObject({
+      message: expect.stringContaining("address of web-9 (id 2)"),
+      hint: expect.stringContaining("Then run `opscrew provision"),
+    });
+    expect(await readPoolRecord(s.deps.paths)).toEqual(POOL_RECORD);
+
+    pool.keeps.clear();
+    await runProvision(s.deps, { services });
+    expect(await readPoolFile(s.deps.paths)).toBe("gone");
+    const { approvals } = await readArtifact("plan", s.deps.paths.files.plan);
+    const deletion = s.handler.requests.findLast((r) => r.title.includes("servers on demand"));
+    expect(approvals.map((approval) => approval.planHash)).toContain(deletion?.planHash);
   });
 });
 
