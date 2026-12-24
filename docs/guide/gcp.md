@@ -111,9 +111,10 @@ OpsCrew connects the app to the Cloud SQL database and the Memorystore cache of 
 - **An app that already has a database or a Redis keeps it.** When the app's `DATABASE_URL` or
   `REDIS_URL` (or `DB_HOST`, `REDIS_HOST`) is set to one that OpsCrew didn't connect it to, it stays,
   and the approval names it. `npx opscrew design --set database.connect=true` (or `cache.connect=true`)
-  moves the app to the plan's, which starts empty: data, jobs and sessions aren't copied. On a
-  Compute Engine server that OpsCrew 0.2.17 or older made, OpsCrew can't see where the variable
-  points, so `provision` stops before it plans anything and asks you to name it.
+  moves the app to the plan's, which starts empty: data, jobs and sessions aren't copied.
+  `database.connect=false` takes that choice back. On a Compute Engine server that OpsCrew 0.2.17 or
+  older made, OpsCrew can't see where the variable points, so `provision` stops before it plans
+  anything and asks you to name it.
 - **Migrations:** OpsCrew doesn't run them on Google Cloud. Run them in the app's start command,
   before the app itself.
 
@@ -149,8 +150,18 @@ too: the running version still names the deleted secret, and a new instance of i
 Manager: the running app needs them until the next deploy, and another app may read them. Delete them
 after that deploy. Its cache could only be used with Google's own sign-in, so `provision` makes a new
 one that any Redis client can use, and leaves the old one (its name starts with `valkey-`) in your
-project, where it **still costs**: delete it in the console after the deploy. On a Compute Engine
-server, give the values again.
+project, where it **still costs**: delete it in the console after the deploy.
+
+**Variables you set outside OpsCrew** (in the console, with `gcloud`, on the server) go with the next
+deploy, which sets only those in `opscrew/plan.yaml`:
+
+- **Cloud Run:** `provision` copies the value of each one the plan lists to Secret Manager. If the
+  plan doesn't list one, `provision` stops and names it. Run `npx opscrew design`, which lists what
+  the app's code reads, or add it to `app.env` yourself. If the app needs it no longer, remove it from
+  the service.
+- **A Compute Engine server that OpsCrew 0.2.17 or older made:** OpsCrew can't read
+  `/opt/opscrew/compose.yml` there, and the next deploy replaces it. `provision` stops until the plan
+  lists what the code reads, and asks for the values again.
 
 ## 4. Guardrails & security checks
 

@@ -120,9 +120,10 @@ variables.
 - **An app that already has a database or a Redis keeps it.** When the app's `DATABASE_URL` or
   `REDIS_URL` (or `DB_HOST`, `REDIS_HOST`) is set to one that OpsCrew didn't connect it to, it stays,
   and the approval names it. `npx opscrew design --set database.connect=true` (or `cache.connect=true`)
-  moves the app to the plan's, which starts empty: data, jobs and sessions aren't copied. When
-  OpsCrew can't see where the variable points, on EC2 + Compose from a computer that never deployed
-  the app, say, `provision` stops before it plans anything and asks you to name it.
+  moves the app to the plan's, which starts empty: data, jobs and sessions aren't copied.
+  `database.connect=false` takes that choice back. When OpsCrew can't see where the variable points,
+  on EC2 + Compose from a computer that never deployed the app, say, `provision` stops before it
+  plans anything and asks you to name it.
 - **Migrations:** OpsCrew doesn't run them on AWS. Run them in the app's start command, before the
   app itself.
 
@@ -582,6 +583,15 @@ compute receives them in its own way:
 | Lambda | Design picks Lambda by itself only for an app that reads no variable. Lambda can't fill environment variables from a store, and values there would be readable to anyone who can read the function's settings. So the function reads its secrets itself when it starts, with an AWS SDK call or AWS's Parameters and Secrets Lambda extension. Its environment says where: `OPSCREW_SSM_PARAMETER_PATH` (add `/<NAME>`) or `OPSCREW_SECRETS_MANAGER_SECRET_ID`. Only the function's role can read them. |
 | Lightsail Containers | A Lightsail deployment takes its environment as values. The deploy job reads them with the deploy role, which can read only the app's secrets, hides them in the job's log and deletes its copy afterwards. Lightsail keeps them in the deployment, where anyone who can read your container service's deployments can see them. |
 | EC2 + Compose | As on OpsCrew's servers: not through SSM or Secrets Manager. Provision takes the values as above and stores them in the GitHub Actions secret `OPSCREW_APP_ENV`; each deploy writes them to the app's environment file on the instance, readable only by the `deploy` user (see section 5). |
+
+**Variables you set outside OpsCrew,** in the AWS console or with its command line, go with the next
+deploy, which sets only those in `opscrew/plan.yaml`. On ECS and Lightsail, `provision` copies the
+value of each one the plan lists to the store. If the plan doesn't list one, `provision` stops and
+names it: run `npx opscrew design`, which lists what the app's code reads, or add it to `app.env`
+yourself. On Lambda, `provision` stops for each one, because the apply would remove it from the
+function and OpsCrew can't give it back as a variable: put its value in the store and have the app
+read it there. To see them, OpsCrew's credentials need `ecs:DescribeTaskDefinition`,
+`lightsail:GetContainerServices` or `lambda:GetFunctionConfiguration`.
 
 **What the store takes:** Parameter Store takes values up to 4 KB, without `{{` in them. Secrets
 Manager takes any text, up to 64 KB for all of the app's values together. OpsCrew checks this before it
