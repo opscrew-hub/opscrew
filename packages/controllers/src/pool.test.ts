@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
-  NEW_POOL_SLOTS,
+  newPoolSlots,
   type PoolRecipe,
   parsePoolSlots,
   parsePoolWanted,
   poolSlotsText,
   poolWantedText,
 } from "./pool";
-import { NOON, RECIPE, refusal, World } from "./pool.test-world";
+import { BOOT, NOON, RECIPE, refusal, World } from "./pool.test-world";
 
 const NEW = (name: string) => ({ name, word: "new" }) as const;
 
@@ -30,10 +30,16 @@ describe("the pool's files", () => {
       { name: "w-2", word: "new" as const },
       { name: "w-3", word: "gone" as const },
     ];
-    expect(parsePoolWanted(poolWantedText(names))?.names).toEqual(
-      new Map(names.map((item) => [item.name, item])),
-    );
-    expect(parsePoolWanted("remove 1\nend\n")).toEqual({ remove: true, names: new Map() });
+    expect(parsePoolWanted(poolWantedText(BOOT, names))).toEqual({
+      boot: BOOT,
+      remove: false,
+      names: new Map(names.map((item) => [item.name, item])),
+    });
+    expect(parsePoolWanted(`remove 1 ${BOOT}\nend\n`)).toEqual({
+      boot: BOOT,
+      remove: true,
+      names: new Map(),
+    });
     const slot = {
       name: "web-2",
       state: "ready" as const,
@@ -44,12 +50,23 @@ describe("the pool's files", () => {
       until: undefined,
       fails: 0,
     };
-    expect(parsePoolSlots(poolSlotsText(3, [slot]))).toEqual({ listed: 3, slots: [slot] });
-    expect(parsePoolSlots(NEW_POOL_SLOTS)).toEqual({ listed: 0, slots: [] });
+    for (const more of [
+      { boot: BOOT, readAt: NOON + 120 },
+      { boot: "-", readAt: undefined },
+    ]) {
+      const record = { ...more, listed: 3, slots: [slot] };
+      expect(parsePoolSlots(poolSlotsText(record))).toEqual(record);
+    }
+    expect(parsePoolSlots(newPoolSlots(BOOT))).toEqual({
+      boot: BOOT,
+      listed: 0,
+      readAt: undefined,
+      slots: [],
+    });
   });
 
   it("takes a file that is missing, empty, cut short or edited for one that says nothing", () => {
-    const wanted = poolWantedText([
+    const wanted = poolWantedText(BOOT, [
       { name: "web-2", word: "used" },
       { name: "web-3", word: "used" },
     ]);
@@ -64,14 +81,23 @@ describe("the pool's files", () => {
       wanted.replace("web-3", "web-2"),
       wanted.replace("wanted 1", "wanted 2"),
       `${wanted}web-4 used\n`,
-      "remove 1\nweb-2 used\nend\n",
+      `remove 1 ${BOOT}\nweb-2 used\nend\n`,
+      // One of an OpsCrew that didn't write which start of the server it is from.
+      "wanted 1\nweb-2 used\nend\n",
+      "remove 1\nend\n",
     ]) {
       expect([text, parsePoolWanted(text)]).toEqual([text, undefined]);
     }
-    expect(parsePoolWanted("wanted 1\nend\n")?.names.size).toBe(0);
-    const slots = "slots 1 1\nweb-2 ready 12 used 1 2 - 0\nend\n";
+    expect(parsePoolWanted(`wanted 1 ${BOOT}\nend\n`)?.names.size).toBe(0);
+    const slots = `slots 1 1 ${BOOT} ${NOON}\nweb-2 ready 12 used 1 2 - 0\nend\n`;
     expect(parsePoolSlots(slots)?.slots).toHaveLength(1);
-    for (const text of [undefined, "", slots.slice(0, 30), slots.replace("ready", "well")]) {
+    for (const text of [
+      undefined,
+      "",
+      slots.slice(0, -10),
+      slots.replace("ready", "well"),
+      slots.replace(` ${BOOT} ${NOON}`, ""),
+    ]) {
       expect([text, parsePoolSlots(text)]).toEqual([text, undefined]);
     }
   });
@@ -221,7 +247,7 @@ describe("what a pool that goes leaves", () => {
     const world = await ready(new World(), "web-2", "w-2");
     world.server("web-9", { ready: true });
     world.addition("web-3");
-    world.wanted = "remove 1\nend\n";
+    world.wanted = `remove 1 ${BOOT}\nend\n`;
     await world.run();
     expect(world.took().sort()).toEqual([
       "delete w-2",
@@ -639,6 +665,34 @@ describe("a provider that can't be trusted", () => {
     expect(world.troubles).toEqual(["other:web-2"]);
   });
 
+  it("never takes one that it didn't ask for for a create that came to nothing", async () => {
+    const world = new World().want();
+    await world.minutes(2);
+    expect(world.state("web-2")).toBe("none");
+    // Somebody else's, or this program's before its files were changed: a copy may run there.
+    world.server("web-2");
+    world.serving.add("web-2");
+    world.boots = undefined;
+    world.want("web-2");
+    await world.minutes(90);
+    expect(world.took()).toEqual([]);
+    expect(world.state("web-2")).toBe("down");
+  });
+
+  it("says whether one that is off stays: only while a copy may have work there", async () => {
+    const world = await ready(new World(), "web-2", "web-3");
+    for (const server of world.servers()) server.ready = false;
+    world.boots = undefined;
+    world.want("web-2");
+    await world.minutes(1);
+    const said = (name: string) =>
+      world.last?.troubles.find((t) => t.key === `down:${name}`)?.reason;
+    expect(said("web-2")).toContain("keeps it, as a copy may have work there");
+    expect(said("web-3")).toContain("deletes it at the end of its paid hour");
+    await world.minutes(60);
+    expect(world.took()).toEqual(["delete web-3"]);
+  });
+
   it("keeps a server outside the recipe unless it knows that nothing runs there", async () => {
     const world = await ready(new World(), "web-2", "web-3");
     world.want("web-2");
@@ -650,6 +704,29 @@ describe("a provider that can't be trusted", () => {
     await world.minutes(120);
     expect(world.took()).toEqual(["delete web-3"]);
     expect(world.troubles).toEqual(["stranger:web-2"]);
+  });
+
+  it("says that the address of a server outside the recipe still costs money", async () => {
+    const world = await ready(new World(), "web-2");
+    world.recipe = { ...world.recipe, slots: RECIPE.slots.filter((s) => s.name !== "web-2") };
+    world.want();
+    await world.minutes(1);
+    expect(world.troubles).toEqual(["stranger:web-2"]);
+    // Deleted at the provider, as the alert says, but not what belongs to it.
+    world.resources = [];
+    world.addition("web-2");
+    for (let minute = 0; minute < 130; minute += 1) {
+      await world.minutes(1);
+      if (minute > 0) expect(world.troubles).toEqual(["stranger:web-2"]);
+    }
+    expect(world.took()).toEqual([]);
+    const [said] = world.last?.troubles ?? [];
+    expect(said?.reason).toContain("an address");
+    expect(said?.reason).toContain("costs money");
+    expect(world.last?.refused).toBe(true);
+    world.resources = [];
+    await world.minutes(5);
+    expect(world.troubles).toEqual([]);
   });
 });
 
@@ -696,6 +773,141 @@ describe("files that are lost", () => {
     await world.minutes(120);
     expect(world.took()).toEqual([]);
     expect(world.state("web-2")).toBe("down");
+  });
+});
+
+describe("a restart of app, which may have been put back from an image", () => {
+  it.each([
+    ["before it was asked for", 3, true],
+    ["before it was asked for", 3, false],
+    ["before it was asked for", 120, true],
+    ["before it was asked for", 120, false],
+    ["while it was made", 3, true],
+    ["while it was made", 3, false],
+    ["while it was made", 120, true],
+    ["while it was made", 120, false],
+  ])(
+    "deletes no server when the image is from %s, ready for %i minutes since (it runs: %s)",
+    async (when, minutes, runs) => {
+      const world = new World().want();
+      await world.minutes(3);
+      if (when === "while it was made") world.want(NEW("web-2"));
+      await world.run();
+      const image = world.image();
+      await ready(world, "web-2");
+      world.serving.add("web-2");
+      await world.minutes(minutes);
+      if (!runs) for (const server of world.servers()) server.ready = false;
+      world.boots = undefined;
+
+      world.restart(image);
+      // The controller hasn't looked yet.
+      await world.minutes(130);
+      expect(world.took()).toEqual([]);
+      expect(world.troubles).toContain("wanted");
+      // It has: the copy runs, or doesn't say.
+      world.want("web-2");
+      await world.minutes(130);
+      expect(world.took()).toEqual([]);
+      expect(world.state("web-2")).toBe(runs ? "ready" : "down");
+      expect(world.troubles).toEqual(runs ? [] : ["down:web-2"]);
+    },
+  );
+
+  it("goes on after a short restart, without the hour that a lost record costs", async () => {
+    const world = new World().want();
+    await world.minutes(5);
+    world.want(NEW("web-2"));
+    world.now += 120;
+    world.restart();
+    // What the controller asked for before doesn't count: it looks again first.
+    await world.minutes(2);
+    expect(world.took()).toEqual([]);
+    world.want(NEW("web-2"));
+    await world.minutes(1);
+    expect(world.took()).toEqual(["create web-2"]);
+  });
+
+  it("keeps a wait for the end of a paid hour, and a server on its way, over a short restart", async () => {
+    const world = await ready(new World(), "web-2");
+    world.want();
+    while (world.servers().length > 0) await world.minutes(1);
+    const until = world.now + 4 * 60;
+    world.took();
+    world.restart();
+    while (world.now < until) {
+      await world.minutes(1);
+      world.want(NEW("web-2"));
+    }
+    expect(world.took()).toEqual([]);
+    await world.minutes(4);
+    expect(world.took()).toEqual(["create web-2"]);
+    world.restart();
+    world.want(NEW("web-2"));
+    await world.minutes(3);
+    expect(world.state("web-2")).toBe("ready");
+    expect(world.took()).toEqual([]);
+  });
+
+  it.each([
+    ["app was off for longer", 20, undefined],
+    ["the program never ran before it", 0, newPoolSlots(BOOT)],
+    ["the record doesn't say which start it is from", 0, "slots 1 0\nend\n"],
+  ])("waits for an hour at most when %s", async (_what, minutesOff, slots) => {
+    const world = new World().want();
+    await world.minutes(5);
+    world.now += minutesOff * 60;
+    world.restart(slots === undefined ? undefined : { wanted: world.wanted, slots });
+    await world.minutes(1);
+    world.want(NEW("web-2"));
+    await world.minutes(58);
+    expect(world.took()).toEqual([]);
+    await world.minutes(4);
+    expect(world.took()).toEqual(["create web-2"]);
+  });
+
+  it("takes no server away on the word of an earlier start", async () => {
+    const world = await ready(new World(), "web-2");
+    world.wanted = `remove 1 ${world.bootId}\nend\n`;
+    world.restart();
+    await world.minutes(5);
+    expect(world.took()).toEqual([]);
+    expect(world.troubles).toContain("wanted");
+    world.wanted = `remove 1 ${world.bootId}\nend\n`;
+    await world.minutes(1);
+    expect(world.took()).toEqual(["delete web-2"]);
+  });
+
+  it("works all the same where nothing names a start", async () => {
+    const world = new World();
+    world.bootId = "-";
+    world.slots = newPoolSlots("-");
+    await ready(world, "web-2");
+    world.want();
+    await world.minutes(65);
+    expect(world.took()).toEqual(["delete web-2"]);
+    // A file that names one is still from another start.
+    world.server("web-3", { ready: true });
+    world.serving.add("web-3");
+    world.wanted = poolWantedText(BOOT, []);
+    await world.minutes(65);
+    expect(world.took()).toEqual([]);
+  });
+});
+
+describe("the world of these tests", () => {
+  it("fails a run in which the program does what it never may, though it catches the error", async () => {
+    const world = await ready(new World({ startedHours: false }), "web-2");
+    world.serving.add("web-2");
+    world.want();
+    await expect(world.minutes(10)).rejects.toThrow("deleted web-2, whose copy serves");
+    const two = new World().want(NEW("web-2"));
+    // Made by somebody after the list.
+    two.api.hourlyPrice = async () => {
+      two.server("web-2");
+      return RECIPE.slots[0]?.hourlyPrice;
+    };
+    await expect(two.run()).rejects.toThrow("made two servers web-2");
   });
 });
 

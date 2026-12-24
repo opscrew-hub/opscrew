@@ -428,9 +428,9 @@ describe("controlApp on servers and localhost (T7903)", () => {
       });
     };
     await expect(
-      withPool("slots 1 2\nweb-2 ready 12 used 1 2 - 0\nweb-3 spare 13 used 1 2 - 0\nend"),
+      withPool("slots 1 2 - 5\nweb-2 ready 12 used 1 2 - 0\nweb-3 spare 13 used 1 2 - 0\nend"),
     ).rejects.toThrow(/on-demand autoscaling pool has active copies \(web-2\)/);
-    await expect(withPool("slots 1 2\nweb-2 rea")).rejects.toThrow(
+    await expect(withPool("slots 1 2 - 5\nweb-2 rea")).rejects.toThrow(
       /can't read which servers on demand/,
     );
 

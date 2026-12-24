@@ -8,8 +8,8 @@ import { fakeSecret, tempDir } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { buildPoolScript, poolProviderFolders } from "../scripts/gen-pool-bundle";
 import { POOL_SCRIPT, POOL_SHA256 } from "./generated/pool-bundle";
-import { NEW_POOL_SLOTS } from "./pool";
-import { RECIPE } from "./pool.test-world";
+import { newPoolSlots } from "./pool";
+import { BOOT, RECIPE } from "./pool.test-world";
 import { poolProgramInput } from "./pool-program";
 
 describe("the pool program's bundle", () => {
@@ -55,8 +55,9 @@ describe("the pool program's bundle", () => {
     const input = poolProgramInput({
       recipe,
       recipeSha256: sha256Hex("another"),
+      boot: BOOT,
       wanted: undefined,
-      slots: NEW_POOL_SLOTS,
+      slots: newPoolSlots(BOOT),
       run: "r1",
       credential: JSON.stringify({ TOKEN: fakeSecret("hcloud-token") }),
       firstBoot: {},
