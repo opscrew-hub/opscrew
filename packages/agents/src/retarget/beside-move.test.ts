@@ -8,7 +8,7 @@
 import { readFile } from "node:fs/promises";
 import { findExecutable } from "@opscrew/core";
 import { IMAGES } from "@opscrew/iac-templates";
-import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import { DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { sharedAccessWarning } from "../design/own";
 import { BEFORE } from "../provision/__fixtures__/second-app";
@@ -37,6 +37,7 @@ import {
 import { abortRetarget } from "./abort";
 import { finishRetarget } from "./finish";
 import { runRetarget } from "./run";
+import { switchStep } from "./switch";
 
 /** The `-i` key files of the ssh calls of `h`'s runner, from call `from` on. */
 function keyFiles(h: BesideStart | BesidePair, from = 0): string[] {
@@ -322,6 +323,50 @@ describe.skipIf(!findExecutable("git"))("a website's move beside a bot (108)", (
     expect(result.next.join("\n")).not.toContain("ports 80 and 443");
   });
 });
+
+describe.skipIf(!findExecutable("git"))(
+  "the stop before the switch of a site its first app's firewall keeps away (108)",
+  () => {
+    it("off a lost server: doesn't offer --abort, which such a move refuses", async () => {
+      const h = await besidePair("digitalocean");
+      await writeArtifact("plan", h.first.paths.files.plan, limitedBot(["applied", "planned"]));
+      const { retarget } = h.session.plan;
+      const lost = { confirmedAt: "2026-11-01T00:00:00.000Z", proof: "deleted" };
+      const direct = { ...h.session.plan.dns, proxied: false };
+      const stopped = async () => {
+        const error = await switchStep(h.session, {}).catch((e: unknown) => e);
+        expect(error).toMatchObject({ code: "PHASE_PRECONDITION" });
+        return error as { message: string; hint: string };
+      };
+      h.session.plan = DeployPlanSchema.parse({ ...h.session.plan, dns: direct });
+      expect((await stopped()).hint).toContain("Or undo the move with `opscrew retarget --abort`.");
+      h.session.plan = DeployPlanSchema.parse({
+        ...h.session.plan,
+        retarget: { ...retarget, lost },
+      });
+      const { hint } = await stopped();
+      expect(hint).toMatch(/Then run `opscrew retarget` again\.$/);
+      expect(hint).not.toContain("--abort");
+    });
+
+    it("names Fastly when its addresses alone reach the server", async () => {
+      const h = await besidePair("digitalocean");
+      const { plan } = h.first;
+      await writeArtifact(
+        "plan",
+        h.first.paths.files.plan,
+        DeployPlanSchema.parse({
+          ...plan,
+          dns: { ...plan.dns, provider: "bunny", edge: "fastly", proxied: true },
+          security: { ...plan.security, httpAllowedFrom: "edge" },
+        }),
+      );
+      await expect(switchStep(h.session, {})).rejects.toMatchObject({
+        message: `OpsCrew didn't switch ${APP} to the server of "${FIRST}": its firewall lets only Fastly's addresses reach ports 80 and 443, and this site isn't behind Fastly's proxy, so its visitors couldn't reach it there.`,
+      });
+    });
+  },
+);
 
 /** The old sides the step tests move from (Hetzner's whole move is above). */
 const PAIR_SIDES: readonly OldSide[] = ["digitalocean", "own", "portainer", "shared"];

@@ -3,7 +3,8 @@
  * 16.): from every old side retarget moves from, the new side is an own target naming the first
  * app, set up as its second app; design's second-app checks refuse before any change.
  */
-import { readFile, rm } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import { edgeMemoryMb } from "@opscrew/iac-templates";
 import {
@@ -189,6 +190,33 @@ async function editPlan(h: BesideStart, edit: (plan: DeployPlan) => object): Pro
   h.plan = plan;
 }
 
+/**
+ * `blog`'s plan changed by `edit`, and in its folder the files a provision rendered for the web
+ * ports (`web`), which one that is waiting, declined or failed leaves there too.
+ */
+async function redesignFirst(
+  h: BesideStart,
+  edit: (plan: DeployPlan) => object,
+  web?: string[],
+): Promise<void> {
+  const plan = DeployPlanSchema.parse(edit(h.first.plan));
+  await writeArtifact("plan", h.first.paths.files.plan, plan);
+  if (web === undefined) return;
+  const dir = join(h.first.ref.root, plan.infra.dir);
+  await mkdir(dir, { recursive: true });
+  const file = join(dir, "terraform.tfvars.json");
+  await writeFile(file, `${JSON.stringify({ http_allowed_cidrs: web })}\n`);
+}
+
+/** `blog` in front of whose website `edge` is. */
+const behindEdge = (edge: "bunny" | "fastly") => (plan: DeployPlan) => ({
+  ...plan,
+  dns: { ...plan.dns, provider: "bunny", ...(edge === "bunny" ? {} : { edge }), proxied: true },
+  security: { ...plan.security, httpAllowedFrom: "edge" },
+});
+
+const UNKNOWN_FIREWALL = `OpsCrew doesn't know whom the firewall of the server of "${FIRST}" lets reach ports 80 and 443`;
+
 const REFUSALS: readonly Refusal[] = [
   {
     what: "a first app that is not provisioned on this computer",
@@ -251,6 +279,31 @@ const REFUSALS: readonly Refusal[] = [
     },
     says: `the firewall of the server of "${FIRST}" lets only Fastly's addresses reach ports 80 and 443, and shop isn't behind Fastly's proxy.`,
     hint: `Serve "${FIRST}" behind Cloudflare's proxy too, or give this site a server of its own.`,
+  },
+  {
+    what: "a first app that left Cloudflare's proxy in files no apply followed (108)",
+    first: { proxied: false },
+    change: async (h) => redesignFirst(h, (plan) => plan, ["0.0.0.0/0", "::/0"]),
+    says: UNKNOWN_FIREWALL,
+    hint: "run `opscrew provision`: its last run left no record of it, and the firewall then lets everyone reach ports 80 and 443. Then run `opscrew retarget --to own` again.",
+  },
+  {
+    what: "a first app that left Fastly for Cloudflare and is only designed (108)",
+    change: async (h) => redesignFirst(h, (plan) => plan, ["151.101.0.0/16"]),
+    says: UNKNOWN_FIREWALL,
+    hint: "run `opscrew provision`: its last run left no record of it, and the firewall then lets only Cloudflare's addresses reach ports 80 and 443. Then run `opscrew retarget --to own` again.",
+  },
+  {
+    what: "a site with DNS only beside a first app behind Bunny.net (108)",
+    first: { proxied: false },
+    change: async (h) => redesignFirst(h, behindEdge("bunny")),
+    says: `"${FIRST}" is served behind Bunny.net's proxy, and shop is served with DNS only: the apps on one server are served the same way`,
+  },
+  {
+    what: "a site with DNS only beside a first app behind Fastly (108)",
+    first: { proxied: false },
+    change: async (h) => redesignFirst(h, behindEdge("fastly")),
+    says: `"${FIRST}" is served behind Fastly's proxy, so its server's firewall lets web traffic in only from Fastly, and shop is served with DNS only`,
   },
   {
     what: "Beszel, which watches the whole server",

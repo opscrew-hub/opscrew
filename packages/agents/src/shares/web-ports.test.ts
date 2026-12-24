@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { inventoryPlan, secondAppProject } from "../provision/__fixtures__/second-app";
+import { provisionedPlanSha256 } from "../provision/publish";
 import { readOwnServer, recordOwnServer } from "../shared";
 import { ED25519_FINGERPRINT, testPlan } from "../testing";
 import { botPlan } from "./__fixtures__/first-apps";
@@ -317,6 +318,30 @@ describe("siteWebPorts (108, FR-10805, FR-10807)", () => {
       });
     }
     expect((await siteWebPorts(s.deps, SITES.tunnel))?.notice).toBeUndefined();
+  });
+
+  it("beside a proxied first app whose firewall is open on purpose: names the setting that closes it", async () => {
+    const s = await secondAppProject();
+    const plan = ownSite(true);
+    const first = DeployPlanSchema.parse({
+      ...plan,
+      security: { ...plan.security, httpAllowedFrom: "any" },
+    });
+    const version = "0.2.17";
+    const deployment = {
+      ...first.deployment,
+      provisionedBy: version,
+      provisionedPlanSha256: provisionedPlanSha256(first, version),
+    };
+    await writeArtifact("plan", s.shared.first.files.plan, { ...first, deployment });
+    const step =
+      "set security.httpAllowedFrom: edge in its plan and run `opscrew provision`: the firewall then lets only Cloudflare's addresses reach ports 80 and 443. Or give this site a server of its own.";
+    expect((await siteWebPorts(s.deps, SITES.cloudflare))?.notice).toEqual({
+      kind: "past",
+      message: FOLDER.past,
+      step: `In the folder of "shop" (${s.shared.ref.root}), ${step}`,
+      reported: `In the project of "shop", ${step}`,
+    });
   });
 
   it("is about a second app's website only", async () => {
