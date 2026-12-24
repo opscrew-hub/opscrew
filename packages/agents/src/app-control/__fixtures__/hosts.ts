@@ -1,12 +1,24 @@
 /** Fake servers for the tests of `opscrew start`, `stop` and `restart`. */
-import type { AppControlContainer, StoppedMarker } from "@opscrew/connector-ssh-host";
+import type {
+  AppControlContainer,
+  ClosedMarker,
+  StoppedMarker,
+} from "@opscrew/connector-ssh-host";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
+import { sha256Hex } from "@opscrew/core";
 import { noOtherApps } from "../../testing";
 
 /** What one fake server has, and how it ends what it is asked. */
 export interface FakeServerState {
   containers: AppControlContainer[];
   marker?: StoppedMarker | "unreadable";
+  /** `.maintenance`, and the page the proxy shows (feature 107). */
+  closed?: ClosedMarker | "unreadable";
+  closedPage?: string;
+  /** Its app's site or OpsCrew's programs there don't know a closed app. */
+  old?: "site" | "programs";
+  /** Ends the step of `opscrew maintenance` whose script has this text, before it does anything. */
+  failStep?: { has: string; answer: CommandResult };
   locked?: boolean;
   held?: string;
   activeCopies?: string[];
@@ -22,20 +34,20 @@ export interface FakeServerState {
   stopAll?: CommandResult[];
 }
 
+/** One marker file, as `readAppControl` prints it. */
+function markerLines(marker: object | "unreadable" | undefined): string[] {
+  if (marker === undefined) return ["absent"];
+  return marker === "unreadable" ? [marker] : ["present", JSON.stringify(marker)];
+}
+
 /** The answer to `readAppControl`. */
 function readOutput(state: FakeServerState): string {
   const lines = ["===CONTAINERS==="];
   for (const c of state.containers) {
     lines.push(`${c.id}|${c.service}|${c.state}|${c.startedAt}|${c.image}`);
   }
-  lines.push("===MARKER===");
-  if (state.marker === undefined) {
-    lines.push("absent");
-  } else if (state.marker === "unreadable") {
-    lines.push("unreadable");
-  } else {
-    lines.push("present", JSON.stringify(state.marker));
-  }
+  lines.push("===MARKER===", ...markerLines(state.marker));
+  lines.push("===CLOSED===", ...markerLines(state.closed));
   lines.push("===LOCK===", state.locked ? "held" : "free");
   lines.push("===HELD===", state.held ? `held ${state.held}` : "none");
   lines.push("===ACTIVE_COPIES===");
@@ -61,14 +73,38 @@ function readOutput(state: FakeServerState): string {
   return lines.join("\n");
 }
 
+/** What one step of `opscrew maintenance` does to the fake server. */
+function maintain(state: FakeServerState, command: string, input: string | undefined): void {
+  const set = (services: string, to: string) => {
+    const named = services.split(" ");
+    state.containers = state.containers.map((c) =>
+      named.includes(c.service) ? { ...c, state: to } : c,
+    );
+  };
+  const started = /^docker compose up -d --no-deps ([a-z0-9 -]+)$/m.exec(command)?.[1];
+  const stopped = /^docker compose stop ([a-z0-9 -]+)$/m.exec(command)?.[1];
+  if (started !== undefined) set(started, "running");
+  else if (stopped !== undefined) set(stopped, "exited");
+  const marker = /^printf '%s\\n' '(\{"closedAt".*\})' > "\$_marker"$/m.exec(command)?.[1];
+  if (marker !== undefined) {
+    state.closed = JSON.parse(marker.replaceAll("'\\''", "'")) as ClosedMarker;
+    if (input !== undefined) state.closedPage = sha256Hex(input);
+  }
+  if (/^rm -f \.maintenance/m.test(command)) {
+    state.closed = undefined;
+    state.closedPage = undefined;
+  }
+}
+
 /** The app's servers by address, and what each was asked, in order. */
 export function makeFakeHostFactory(servers: Record<string, FakeServerState>) {
-  const executed: { host: string; kind: "read" | "apply" | "other"; command: string }[] = [];
+  const executed: { host: string; kind: "read" | "apply" | "step" | "other"; command: string }[] =
+    [];
   const remote = (host: string): RemoteExec => {
     const state = servers[host];
     return {
       host,
-      async run(command): Promise<CommandResult> {
+      async run(command, options): Promise<CommandResult> {
         if (state?.unreachable) {
           return { exitCode: 255, stdout: "", stderr: "ssh: connect timed out", timedOut: false };
         }
@@ -118,6 +154,20 @@ export function makeFakeHostFactory(servers: Record<string, FakeServerState>) {
             }
           }
           return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
+        }
+        if (command.includes("maintenance.read")) {
+          const page = state?.closedPage === undefined ? "" : `page ${state.closedPage}\n`;
+          const old = state?.old === "programs" ? "old /usr/local/lib/opscrew/autoscale.sh\n" : "";
+          const site = `site ${state?.old === "site" ? "old" : "ready"}\n`;
+          return { exitCode: 0, stdout: `${old}${site}${page}end\n`, stderr: "" };
+        }
+        if (command.includes("maintenance.step")) {
+          executed.push({ host, kind: "step", command });
+          if (state?.failStep !== undefined && command.includes(state.failStep.has)) {
+            return state.failStep.answer;
+          }
+          if (state !== undefined) maintain(state, command, options?.input);
+          return { exitCode: 0, stdout: "", stderr: "" };
         }
         executed.push({ host, kind: "other", command });
         const said = state?.stopAll;

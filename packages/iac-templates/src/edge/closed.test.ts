@@ -37,7 +37,7 @@ describe("the page of a closed app (107)", () => {
     for (const plan of [
       testPlan(),
       testPlan({ provider: "own", access: "public" }),
-      testPlan({ provider: "own", access: "tunnel" }),
+      testPlan({ provider: "own", access: "tunnel", domain: "example.com" }),
       homePlan(),
     ]) {
       expect(canClose(plan), plan.target.provider).toBe(true);
@@ -62,7 +62,12 @@ describe("the page of a closed app (107)", () => {
   });
 
   it("leaves the site of an app that can't close as it was", () => {
-    expect(renderCaddyfile(localhostPlan(), testContext()).content).not.toContain("closed");
+    expect(
+      renderCaddyfile(localhostPlan(), {
+        ...testContext(),
+        localhost: { hostname: "shop.localhost" },
+      }).content,
+    ).not.toContain("closed");
   });
 
   it("asks for no password while the app is closed, on Caddy, which asks before the page", () => {

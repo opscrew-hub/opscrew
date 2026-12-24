@@ -292,6 +292,7 @@ describe.skipIf(!runDocker)("a closed app's page in Docker (107)", () => {
         expect(reply.status, what).toBe(503);
         expect(reply.headers["retry-after"], what).toBe(String(CLOSED_RETRY_AFTER_SECONDS));
         expect(reply.headers["cache-control"], what).toBe("no-store");
+        expect(reply.headers["x-opscrew-maintenance"], what).toBe("on");
         expect(reply.headers["content-type"], what).toBe("text/html; charset=utf-8");
         expect(reply.body, what).toBe(page);
       };

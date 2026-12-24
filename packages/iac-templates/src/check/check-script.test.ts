@@ -413,6 +413,24 @@ describe("check.mjs", () => {
     );
   });
 
+  it("opens nothing for an app closed for maintenance, and says that it is closed", async () => {
+    const world = new World();
+    const headers = { "x-opscrew-maintenance": "on", "retry-after": "300" };
+    world.answer("example.com", { status: 503, body: "<h1>Closed</h1>", headers });
+    expect(await run(env(), world.io())).toBe(0);
+    expect(world.sleeps).toEqual([]);
+    expect(world.open()).toEqual([]);
+    expect(world.logs).toContain(
+      "example.com: example-app (prod) is closed for maintenance and shows its page; skipping site-down alert.",
+    );
+
+    // Behind a load balancer the health check is answered with 200 while the app is closed.
+    world.answer("example.com", { status: 200, body: "", headers });
+    expect(await run(env(), world.io())).toBe(0);
+    expect(world.open()).toEqual([]);
+    expect(world.logs.filter((line) => line.includes("is closed for maintenance"))).toHaveLength(2);
+  });
+
   it("reports a certificate with 10 days left, and leaves it alone while the host can't be reached", async () => {
     const world = new World();
     world.certDays.set("example.com", 10);

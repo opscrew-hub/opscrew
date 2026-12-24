@@ -88,8 +88,8 @@ class FakeKv implements UptimeKv {
   }
 }
 
-/** What a hostname answers: a status, or a thrown error. */
-type Answer = number | Error;
+/** What a hostname answers: a status, the page of a closed app, or a thrown error. */
+type Answer = number | "closed" | Error;
 
 interface Post {
   url: string;
@@ -193,6 +193,9 @@ class World {
     this.inFlight--;
     const answer = this.answers.get(hostname) ?? 200;
     if (answer instanceof Error) throw answer;
+    if (answer === "closed") {
+      return new Response("closed", { status: 503, headers: { "X-OpsCrew-Maintenance": "on" } });
+    }
     const body = [204, 205, 304].includes(answer) ? null : `the app's answer ${IN_BODY}`;
     return new Response(body, { status: answer });
   }) as typeof fetch;
@@ -254,6 +257,62 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+describe("an app closed for maintenance (feature 107)", () => {
+  it("says once that it is closed and once that it is open again, never that it is down", async () => {
+    const world = new World();
+    world.answer("closed");
+    for (let i = 0; i < 4; i++) await world.run();
+    expect(world.posts.map((post) => post.headers.title)).toEqual([
+      "OpsCrew uptime check: shop (prod) is closed for maintenance",
+    ]);
+    expect(world.posts[0]?.body).toBe(
+      "OpsCrew uptime check: shop (prod) is closed for maintenance on shop.example.com and shows its maintenance page there.",
+    );
+    expect(world.state()?.hosts["shop.example.com"]).toEqual({
+      status: "closed",
+      since: "2026-11-25T10:00:00Z",
+      reason: "closed for maintenance",
+    });
+    expect(logs.at(-1)).toContain("0 up, 0 suspect, 0 down, 1 closed.");
+
+    world.answer(200);
+    await world.run();
+    expect(world.posts.map((post) => post.headers.title)).toEqual([
+      "OpsCrew uptime check: shop (prod) is closed for maintenance",
+      "OpsCrew uptime check: shop (prod) is open again",
+    ]);
+    expect(world.posts[1]?.body).toContain("is open again on shop.example.com, after 20 minutes.");
+    expect(world.state()).toBeUndefined();
+  });
+
+  it("an app that was down is closed from then on, and one that fails after it is suspect first", async () => {
+    const world = new World();
+    world.answer(502);
+    await world.run();
+    await world.run();
+    world.answer("closed");
+    await world.run();
+    expect(world.state()?.hosts["shop.example.com"]?.status).toBe("closed");
+    world.answer(502);
+    await world.run();
+    expect(world.state()?.hosts["shop.example.com"]?.status).toBe("suspect");
+    expect(world.posts).toHaveLength(2);
+    await world.run();
+    expect(world.posts.at(-1)?.headers.title).toContain("is down");
+  });
+
+  it("a closed app whose message can't be posted is tried again", async () => {
+    const world = new World();
+    world.answer("closed");
+    world.webhookStatus = 500;
+    await world.run();
+    expect(world.state()).toBeUndefined();
+    world.webhookStatus = 200;
+    await world.run();
+    expect(world.state()?.hosts["shop.example.com"]?.status).toBe("closed");
+  });
 });
 
 describe("runUptime's transitions", () => {
