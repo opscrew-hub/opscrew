@@ -819,7 +819,7 @@ describe("typed config grants (feature 089)", () => {
     expect(typed).toContain(GAME_CONFIG_SCRIPT.trimEnd());
     expect(typed).toContain('const RECOVERY_ROOT = "/game-config-recovery";');
     expect(typed).toContain(
-      'const CONFIG_CAPABILITY = {"protocol":1,"formats":{"json":1,"ini":1,"properties":1,"keyvalue":1}};',
+      'const CONFIG_CAPABILITY = {"protocol":1,"formats":{"json":1,"ini":1,"properties":1,"keyvalue":1,"cvars":1,"xml":1,"yaml":1,"armacfg":1,"sii":1,"toml":1,"lua":1}};',
     );
     expect(typed).toContain("actions: bounds.allowedActions, config: CONFIG_CAPABILITY }");
     const legacy = script(legacyPlan());
@@ -830,7 +830,7 @@ describe("typed config grants (feature 089)", () => {
   it("lists every typed file with its read-write fields in the approval note, the disclosure unchanged", () => {
     const line = gameAgentTypedConfigLine(typedPlan());
     expect(line).toBe(
-      "Typed game config grants (ADR 0043, 2026-12-16 amendment): config-edit reads the granted fields of these files and changes only the read-write ones, within their types and limits, and can undo its last change to each: " +
+      "Typed game config grants (ADR 0043, 2026-12-16 and 2026-12-24 amendments): config-edit reads the granted fields of these files and changes only the read-write ones, within their types and limits, and can undo its last change to each: " +
         "serverfiles/armarserver_config.json (json): owners may change /game/name, /game/maxPlayers, /game/visible, /game/gameProperties/disableThirdPerson; 1 field more read-only; " +
         "ShooterGame/Saved/Config/LinuxServer/GameUserSettings.ini (ini) (changed only while the game is stopped): 1 field, all read-only.",
     );
@@ -849,6 +849,33 @@ describe("typed config grants (feature 089)", () => {
     expect(
       gameAgentTypedConfigLine(gamePlan({ ...TYPED_AGENT, allowedActions: ["status"] })),
     ).toBeUndefined();
+  });
+
+  it("shows a file in the game user's home folder with its full path (FR-8965)", () => {
+    const plan = DeployPlanSchema.parse({
+      ...noWebProcessPlan({ provider: "own" }),
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "ets2server" },
+        agent: {
+          enabled: true,
+          console: "linuxgsm",
+          allowedActions: ["status", "config-edit"],
+          writableConfigs: [
+            {
+              root: "home",
+              path: ".local/share/Euro Truck Simulator 2/server_config.sii",
+              format: "sii",
+              fields: [{ pointer: "/server_config/max_players", type: "integer", min: 1, max: 8 }],
+            },
+          ],
+        },
+      },
+    });
+    const full = `/srv/gamesrv/${plan.app.name}/.local/share/Euro Truck Simulator 2/server_config.sii (sii): owners may change /server_config/max_players`;
+    expect(gameAgentTypedConfigLine(plan)).toContain(full);
+    expect(gameAgentApprovalNote(plan)).toContain(full);
+    expect(buildGameAgentBounds(plan)?.writableConfigs[0]).toMatchObject({ root: "home" });
   });
 
   describe("natively", () => {

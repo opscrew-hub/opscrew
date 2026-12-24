@@ -35,6 +35,9 @@ import { POOL_SLOTS_FILE } from "./pool-files";
 import { shellQuote } from "./shell";
 import { AppNameSchema, ServerNameSchema, ServiceNameSchema, Sha256Schema } from "./types";
 
+/** How much of the app's hold is read: far more than the names of any app's services. */
+export const HOLD_READ_BYTES = 65_536;
+
 /** Marker file in the app's folder while the whole app is stopped on purpose (FR-7912). */
 export const STOPPED_MARKER = ".stopped";
 
@@ -239,7 +242,7 @@ export function renderReadAppControlScript(app: string): string {
     "fi",
     'printf "%s\\n" "===HELD==="',
     `if ${holdTest("$APP_DIR")}; then`,
-    `  _holder=$(head -c 256 "$APP_DIR/${HOLD_FILE}" 2>/dev/null | tr "\\r\\n" "  " || true)`,
+    `  _holder=$(head -c ${HOLD_READ_BYTES} "$APP_DIR/${HOLD_FILE}" 2>/dev/null | tr "\\r\\n" "  " || true)`,
     '  printf "held %s\\n" "$_holder"',
     "else",
     '  printf "%s\\n" "none"',
@@ -380,9 +383,10 @@ export function parseReadAppControlOutput(stdout: string): AppControlFacts {
   if (heldLine === "held") {
     held = "restore";
   } else if (heldLine.startsWith("held ")) {
-    const rest = heldLine.slice("held ".length).trim();
-    const { by } = parseHold(rest);
-    held = by === "restore" || by === "unknown" ? by : rest;
+    const read = heldLine.slice("held ".length);
+    // Cut at the limit, its last word may be half a name.
+    const rest = (read.length < HOLD_READ_BYTES ? read : read.replace(/\S*$/, "")).trim();
+    held = rest === "" ? "restore" : parseHold(rest).by === "unknown" ? "unknown" : rest;
   }
 
   const activeHead = sections.ACTIVE_COPIES[0]?.trim() ?? "absent";

@@ -271,7 +271,9 @@ game:
   `game.agent: { enabled: false }`.
 
 Paths in `game.writableConfigs` and `game.agent` start in the game's `serverfiles` folder, so a
-path that begins with `serverfiles/` is refused.
+path that begins with `serverfiles/` is refused. A typed file with `root: home` starts in the game
+user's home folder instead: see
+[Files in the home folder](game-server-agent.md#files-in-the-home-folder).
 
 | Field | What it declares |
 |---|---|

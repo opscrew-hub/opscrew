@@ -1316,8 +1316,13 @@ describe("runDesign", () => {
           { pointer: "/bindPort", type: "integer", min: 1, max: 65535, access: "read" },
         ],
       };
+      const VELOCITY = {
+        path: "velocity.toml",
+        format: "toml",
+        fields: [{ pointer: "/show-max-players", type: "integer", min: 1, max: 500 }],
+      };
       const LEGACY = { path: "server.properties", allowedKeys: ["motd"] };
-      const LINE = "Typed game config grants (ADR 0043, 2026-12-16 amendment)";
+      const LINE = "Typed game config grants (ADR 0043, 2026-12-16 and 2026-12-24 amendments)";
 
       /** The summary of a design whose plan.yaml grants `writableConfigs`. */
       async function summary(writableConfigs: unknown[]): Promise<string> {
@@ -1338,10 +1343,10 @@ describe("runDesign", () => {
       }
 
       it("lists every typed file with its read-write fields on a line of its own", async () => {
-        const text = await summary([ARMA, LEGACY]);
+        const text = await summary([ARMA, VELOCITY, LEGACY]);
         const line = text.split("\n").find((candidate) => candidate.includes(LINE));
         expect(line).toContain(
-          "serverfiles/armarserver_config.json (json): owners may change /game/name, /game/maxPlayers; 1 field more read-only.",
+          "serverfiles/armarserver_config.json (json): owners may change /game/name, /game/maxPlayers; 1 field more read-only; velocity.toml (toml): owners may change /show-max-players.",
         );
         // The disclosure stays its own line, as before.
         expect(line).not.toContain("can alter the agent");

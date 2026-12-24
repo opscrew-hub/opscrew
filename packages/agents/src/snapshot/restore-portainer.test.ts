@@ -80,12 +80,15 @@ function breaking(world: PortainerWorld, ...texts: string[]): () => void {
   };
 }
 
-/** A world with {@link ID} in it, its Kafka the pin a snapshot by hand records. */
+/** A snapshot from before the test clock's time, so from before every restore in these tests. */
+const OLD = "20261006T190000Z";
+
+/** A world with {@link OLD} in it, its Kafka the pin a snapshot by hand records. */
 async function stored() {
   const world = await portainerWorld(plan());
   world.probe.version = RUNNING;
   Object.assign(container(world, "kafka") ?? {}, { image: IMAGES.kafka.ref });
-  world.store(ID, record({ kafka: IMAGES.kafka.ref }));
+  world.store(OLD, { ...record({ kafka: IMAGES.kafka.ref }), id: OLD });
   const restore = (id: string, only?: string) =>
     restoreSnapshot(world.deps, id, {
       services: world.services,
@@ -98,12 +101,12 @@ describe.skipIf(!SH_AVAILABLE)("what OpsCrew stopped in the user's Portainer (#5
   it("starts the app after a restore that succeeds, when an earlier one that failed twice stopped it", async () => {
     const { world, restore } = await stored();
     const mend = breaking(world, "pg_restore");
-    const failed = await failure(restore(ID));
+    const failed = await failure(restore(OLD));
     expect(failed.message).toContain("the app was not started");
     expect(container(world, "app")?.state).toBe("exited");
     mend();
 
-    await restore(ID);
+    await restore(OLD);
 
     expect(container(world, "app")?.state).toBe("running");
     expect(container(world, "kafka")?.state).toBe("running");
@@ -118,11 +121,11 @@ describe.skipIf(!SH_AVAILABLE)("what OpsCrew stopped in the user's Portainer (#5
   it("starts a service that a failed put-back left stopped", async () => {
     const { world, restore } = await stored();
     const mend = breaking(world, "find /var/lib/kafka/data");
-    await failure(restore(ID));
+    await failure(restore(OLD));
     expect(container(world, "kafka")?.state).toBe("exited");
     mend();
 
-    await restore(ID);
+    await restore(OLD);
 
     expect(container(world, "kafka")?.state).toBe("running");
     expect(container(world, "app")?.state).toBe("running");
@@ -132,7 +135,7 @@ describe.skipIf(!SH_AVAILABLE)("what OpsCrew stopped in the user's Portainer (#5
     const { world, restore } = await stored();
     Object.assign(container(world, "app") ?? {}, { state: "exited" });
 
-    await restore(ID);
+    await restore(OLD);
 
     expect(container(world, "app")?.state).toBe("exited");
     expect(world.deps.reporter.text()).toMatch(
@@ -143,12 +146,12 @@ describe.skipIf(!SH_AVAILABLE)("what OpsCrew stopped in the user's Portainer (#5
   it("leaves the app stopped when the user started and stopped it after OpsCrew's stop", async () => {
     const { world, restore } = await stored();
     const mend = breaking(world, "pg_restore");
-    await failure(restore(ID));
+    await failure(restore(OLD));
     mend();
     // Started by hand, then stopped by hand.
     Object.assign(container(world, "app") ?? {}, { startedAt: "2026-10-20T00:00:00Z" });
 
-    await restore(ID);
+    await restore(OLD);
 
     expect(container(world, "app")?.state).toBe("exited");
     expect(world.deps.reporter.text()).toContain("no record of stopping it");
@@ -157,10 +160,10 @@ describe.skipIf(!SH_AVAILABLE)("what OpsCrew stopped in the user's Portainer (#5
   it("keeps the app stopped after --only while another part is still partly changed", async () => {
     const { world, restore } = await stored();
     const mend = breaking(world, "pg_restore");
-    await failure(restore(ID));
+    await failure(restore(OLD));
     mend();
 
-    await restore(ID, "db");
+    await restore(OLD, "db");
 
     expect(container(world, "app")?.state).toBe("exited");
     const text = world.deps.reporter.text();
@@ -168,21 +171,21 @@ describe.skipIf(!SH_AVAILABLE)("what OpsCrew stopped in the user's Portainer (#5
     expect(text).toMatch(new RegExp(`opscrew restore ${SAVED}( --env staging)? --only kafka`));
     expect(text).toMatch(new RegExp(`opscrew restore ${SAVED}( --env staging)? --only sqlite`));
 
-    await restore(ID, "kafka");
+    await restore(OLD, "kafka");
     expect(container(world, "app")?.state).toBe("exited");
-    await restore(ID, "sqlite");
+    await restore(OLD, "sqlite");
     expect(container(world, "app")?.state).toBe("running");
   });
 
   it("never starts the app on data an earlier restore left partly changed", async () => {
     const { world, restore } = await stored();
     const mend = breaking(world, "find /var/lib/kafka/data");
-    await failure(restore(ID));
+    await failure(restore(OLD));
     mend();
     // This time only the snapshot itself can't be put back; the copy from just before can.
-    const again = breaking(world, `/snapshots/${ID}/sqlite.tar`);
+    const again = breaking(world, `/snapshots/${OLD}/sqlite.tar`);
 
-    const failed = await failure(restore(ID));
+    const failed = await failure(restore(OLD));
 
     expect(failed.message).toContain("and the app stays stopped: nothing changed.");
     expect(failed.message).toContain("An earlier restore left db, kafka and sqlite partly changed");
@@ -197,11 +200,31 @@ describe.skipIf(!SH_AVAILABLE)("what OpsCrew stopped in the user's Portainer (#5
     expect(container(world, "kafka")?.state).toBe("running");
   });
 
+  it("does not count a copy taken after the failed restore, which may hold partly changed data", async () => {
+    const { world, restore } = await stored();
+    const mend = breaking(world, "pg_restore");
+    await failure(restore(OLD));
+    mend();
+    const again = breaking(world, `/snapshots/${OLD}/db.dump`);
+    await failure(restore(OLD));
+    again();
+
+    // The second restore's copy: of the data as the first one left it.
+    await restore("20261011T120001Z");
+
+    expect(container(world, "app")?.state).toBe("exited");
+    expect(world.deps.reporter.text()).toContain(
+      "The app stays stopped. The snapshot 20261011T120001Z was taken after an earlier restore failed, so it may hold partly changed data too.",
+    );
+    await restore(SAVED);
+    expect(container(world, "app")?.state).toBe("running");
+  });
+
   it("names the first restore's copy when a second one fails twice too", async () => {
     const { world, restore } = await stored();
     breaking(world, "pg_restore");
-    await failure(restore(ID));
-    const failed = await failure(restore(ID));
+    await failure(restore(OLD));
+    const failed = await failure(restore(OLD));
     expect(failed.message).toContain("the snapshot 20261011T120001Z");
     expect(failed.message).toContain("holds what an earlier restore left partly changed");
     expect(failed.hint).toMatch(new RegExp(`opscrew restore ${SAVED}( --env staging)?\``));
@@ -225,8 +248,9 @@ describe.skipIf(!SH_AVAILABLE)("what OpsCrew stopped in the user's Portainer (#5
       binds: [`${STACK}_cache_data:/data`],
     };
     world.docker.containers.set(id, cache);
-    world.store(ID, {
+    world.store(OLD, {
       ...record(),
+      id: OLD,
       services: [{ name: "cache", kind: "valkey", file: "cache.rdb", size: 4 }],
     });
     // A copy asks Valkey itself, so it fails while it doesn't run.
@@ -236,7 +260,7 @@ describe.skipIf(!SH_AVAILABLE)("what OpsCrew stopped in the user's Portainer (#5
         ? { exitCode: 1 }
         : start?.(each);
     const mend = breaking(world, "appendonlydir");
-    const restore = () => restoreSnapshot(world.deps, ID, { services: world.services });
+    const restore = () => restoreSnapshot(world.deps, OLD, { services: world.services });
     await failure(restore());
     expect(cache.state).toBe("exited");
     mend();
@@ -250,8 +274,8 @@ describe.skipIf(!SH_AVAILABLE)("what OpsCrew stopped in the user's Portainer (#5
   it("does not say an app the user stopped runs again when a restore fails", async () => {
     const { world, restore } = await stored();
     Object.assign(container(world, "app") ?? {}, { state: "exited" });
-    breaking(world, `/snapshots/${ID}/db.dump`);
-    const failed = await failure(restore(ID));
+    breaking(world, `/snapshots/${OLD}/db.dump`);
+    const failed = await failure(restore(OLD));
     expect(failed.message).toContain("and the app stays stopped, as it was: nothing changed.");
     expect(container(world, "app")?.state).toBe("exited");
   });

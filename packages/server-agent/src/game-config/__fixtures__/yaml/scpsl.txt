@@ -1,0 +1,21 @@
+# Made for OpsCrew's tests, in the shape of SCP: Secret Laboratory's config_gameplay.txt.
+#Server name, and where it listens
+server_name: OpsCrew fixture server
+ipv4_bind_ip: 0.0.0.0
+ipv6_bind_ip: ::
+max_players: 20
+
+#Teams, one digit each
+team_respawn_queue: 401431403144144
+friendly_fire: false
+wait_seconds: -1
+item_limits:
+ - adrenaline: 2
+ - medkit: 3
+allowed_groups: []
+
+#Messages, where %nick stands for the player
+pd_exit_message: %nick has left the fixture
+ban_message: %nick has been sent away, with "none" as the reason
+kick_message: %nick% has been moved # by a moderator
+idle_enabled: true

@@ -40,6 +40,7 @@ import {
   GameServerRuntimeSchema,
   type GameServerWritableConfig,
   GameServerWritableConfigSchema,
+  gameConfigRoot,
   LinuxGsmConfigSchema,
   nativeGameRootIssue,
 } from "./game-server";
@@ -434,10 +435,11 @@ function checkNativeGamePaths(
     if (message !== undefined) ctx.addIssue({ code: "custom", path, message });
   };
   for (const [index, entry] of (game.writableConfigs ?? []).entries()) {
-    check(entry.path, ["writableConfigs", index, "path"]);
+    if (gameConfigRoot(entry) === "data") check(entry.path, ["writableConfigs", index, "path"]);
   }
   if (game.agent === undefined || !("allowedActions" in game.agent)) return;
   for (const [index, entry] of (game.agent.writableConfigs ?? []).entries()) {
+    if (gameConfigRoot(entry) === "home") continue;
     check(entry.path, ["agent", "writableConfigs", index, "path"]);
   }
   check(game.agent.worldDir, ["agent", "worldDir"]);

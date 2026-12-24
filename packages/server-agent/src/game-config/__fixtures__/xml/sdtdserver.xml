@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<ServerSettings>
+	<!-- Made for OpsCrew's tests, in the shape of 7 Days to Die's settings. -->
+	<property name="ServerName"				value="OpsCrew fixture server"/>	<!-- The name players see -->
+	<property name="ServerPassword"			value="{{FAKE:generic-password:sdtd}}"/>
+	<property name="ServerPort"				value="26900"/>
+	<property name="ServerMaxPlayerCount"	value="8"/>
+	<property name="EACEnabled" value='true' />
+
+	<property name="ServerLoginConfirmationText" value="" />
+	<!-- <property name="GameName" value="Old"/> -->
+	<property name="GameName" value="My &amp; your &quot;game&quot;"/>
+</ServerSettings>

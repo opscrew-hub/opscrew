@@ -396,6 +396,16 @@ export function heldText(again: AppAgain): string {
   return again.held === undefined ? "" : ` ${again.held}`;
 }
 
+/**
+ * True when the snapshot `about` holds data from before the restore that failed after taking the
+ * copy `saved`: that copy, or an older snapshot. One taken since may hold the partly changed data.
+ */
+function fromBefore(about: BucketAbout["about"], saved: string): boolean {
+  // A snapshot by hand is named by its time, as `saved` is; one before a release by its version.
+  const when = /^\d{8}T\d{6}Z$/.test(about.id) ? about.id : snapshotIdAt(new Date(about.taken));
+  return about.id === saved || when < saved;
+}
+
 /** True when `mark`'s way out is the restore of the snapshot `id`. */
 function leadsOut(mark: RestoredMark, id: string): boolean {
   return new RegExp(`^opscrew restore ${id}( |$)`).test(mark.wayOut);
@@ -529,6 +539,12 @@ export async function restoreInPortainer(
   const stopped = await readStopped(place, containers);
   // Parts whose data from just before is itself what an earlier restore left.
   const earlier = new Map(stopped.parts);
+  // Those this snapshot does not mend, since it was taken after that restore failed.
+  const { about } = record;
+  const unmended = parts.filter(({ name }) => {
+    const first = earlier.get(name);
+    return first !== undefined && !fromBefore(about, first);
+  });
   const app = appContainers(plan, containers);
   // A rollback that did not end keeps its app stopped, until the restore that is its way out.
   const mark =
@@ -567,7 +583,7 @@ export async function restoreInPortainer(
     });
   try {
     await change();
-    await putBack(run, place, parts, id, ran, stopped);
+    await putBack(run, place, parts, id, unmended.length > 0 ? before : ran, stopped);
   } catch (error) {
     const said = error instanceof Error ? error.message : String(error);
     try {
@@ -594,7 +610,7 @@ export async function restoreInPortainer(
       { hint: "Fix what it names, then try again." },
     );
   }
-  for (const part of parts) stopped.parts.delete(part.name);
+  for (const part of parts) if (!unmended.includes(part)) stopped.parts.delete(part.name);
   const { started, held } = await startApp();
   await audit("restored");
   // The whole snapshot of the version that runs is back: a stuck rollback's mark goes (D19).
@@ -609,7 +625,11 @@ export async function restoreInPortainer(
     }`,
   );
   if (held !== undefined) {
-    deps.reporter.warn(`The app stays stopped. ${held}`);
+    const since =
+      unmended.length === 0
+        ? ""
+        : ` The snapshot ${id} was taken after an earlier restore failed, so it may hold partly changed data too.`;
+    deps.reporter.warn(`The app stays stopped.${since} ${held}`);
   } else if (others.length > 0 && !settled) {
     const names = [...imagesOf(others).keys()];
     const one = names.length === 1;

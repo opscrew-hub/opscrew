@@ -1,0 +1,35 @@
+# Made for OpsCrew's tests, in the shape of spigot.yml.
+config-version: 12
+settings:
+  debug: false
+  save-user-cache-on-stop-only: false
+  bungeecord: false
+  user-cache-size: 1000
+  restart-script: ./start.sh
+  attribute:
+    maxHealth:
+      max: 2048.0
+messages:
+  whitelist: You are not whitelisted on this server!
+  unknown-command: Unknown command. Type "/help" for help.
+  server-full: The server is full!
+  restart: 'Server isn''t up'
+world-settings:
+  default:
+    view-distance: default
+    mob-spawn-range: 8
+    entity-activation-range:
+      animals: 32
+      wake-up-inactive:
+        animals-max-per-tick: 4
+    merge-radius:
+      item: 2.5
+    hopper-amount: 1
+    enable-zombie-pigmen-portal-spawns: true
+players:
+  disable-saving: false
+commands:
+  spam-exclusions:
+  - /skill
+  log: true
+  tab-complete: 0

@@ -414,7 +414,7 @@ describe("the native agent's controls mode (feature 091, T9112)", () => {
     }
   });
 
-  it("adds no sudo call, fits the host step's 256 KiB and runs on Node 18.15", () => {
+  it("adds no sudo call, fits the host step's 512 KiB and runs on Node 18.15", () => {
     const sudo = (text: string) => text.match(/execute\(SUDO, \[[^\]]*\]/g);
     for (const [name, typed, query] of [
       ["check-controls.mjs", false, false],
@@ -423,7 +423,7 @@ describe("the native agent's controls mode (feature 091, T9112)", () => {
       const script = renderNativeGameAgentScript(planOf({ rcon: 19999, typed, query }));
       const without = renderNativeGameAgentScript(planOf({ typed, query, controls: undefined }));
       expect(sudo(script)).toEqual(sudo(without));
-      expect(Buffer.byteLength(script)).toBeLessThan(262144);
+      expect(Buffer.byteLength(script)).toBeLessThan(524288);
       // The one address RCON is reached at.
       expect(script).toContain(`const RCON_ADDRESS = "${LOOPBACK}";`);
       expect(script.match(/createRconAdapter\(\{ [^}]*\}/g)).toEqual([

@@ -185,11 +185,19 @@ Data is restored under the version it was taken with:
   app stays stopped and no version runs on data that doesn't match. The message names each
   server's copy from just before (`opscrew restore <id>`). Once the cause is fixed, restore it:
   that starts the app again.
-- **In your Portainer,** any later restore that succeeds starts what OpsCrew stopped. After one with
-  `--only`, the app starts once every service the failed restore left partly changed is back; until
-  then the message names the ones left. What you stopped yourself stays stopped, and OpsCrew says
-  so: `opscrew restart` starts everything in the app's stack again. (`opscrew start` doesn't: the
-  stack itself still counts as running.)
+  - **OpsCrew keeps the list of services left like that** on the app's server. The app starts once
+    each of them is back, from the named copy or from a snapshot older than the failed restore. A
+    copy taken since then may hold partly changed data, so it doesn't count.
+  - **Another restore in between** (one that fails, or `--only <another service>`) leaves the app
+    stopped. It says which services still have to go back, and with which command.
+  - **After a restore by an older OpsCrew version** the list is missing. Restore a snapshot of
+    everything from before that restore, or, if you know the data is whole, run
+    `sh snapshot.sh resume` as the deploy user in the app's folder on its server.
+- **In your Portainer** the same rules hold: OpsCrew keeps the list in the app's snapshots volume,
+  with the containers it stopped itself. A later restore that succeeds starts those, and a later
+  snapshot starts a service that an earlier one left stopped. What you stopped yourself stays
+  stopped, and OpsCrew says so: `opscrew restart` starts everything in the app's stack again.
+  (`opscrew start` doesn't: the stack itself still counts as running.)
 
 ## What a release snapshot gives you
 

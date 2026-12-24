@@ -131,7 +131,7 @@ has no `sudo`, so OpsCrew reboots it through the cloud provider's API instead:
 npx opscrew reboot
 ```
 
-OpsCrew checks that no deploy or move is running, reads the server's boot ID and looks for other
+OpsCrew checks that no deploy, move or restore is running and that no restore was left unfinished, reads the server's boot ID and looks for other
 apps on the server (read-only over SSH), and shows the reboot plan with its SHA-256 hash for your
 approval. It then shuts the server down gracefully, as its power button would, waits until the
 provider reports it off (up to 5 minutes) and starts it again. It never forces the power off. Once

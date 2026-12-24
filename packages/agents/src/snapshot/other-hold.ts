@@ -32,16 +32,33 @@ export function refuseOtherHold(text: string | undefined, flags: string): void {
   });
 }
 
-/** What {@link HOLD_FILE} says on `app`, or `undefined` when nothing holds the app. */
-async function readHold(run: SnapshotRun, app: ScriptHost): Promise<string | undefined> {
+/** What {@link HOLD_FILE} says, and when it was last written (`20261107T120000Z`), if it is known. */
+export interface ReadHold {
+  text: string;
+  since?: string;
+}
+
+/** Everything {@link HOLD_FILE} says on `app`, or `undefined` when nothing holds the app. */
+export async function readHold(run: SnapshotRun, app: ScriptHost): Promise<string | undefined> {
+  return (await readHoldFile(run, app))?.text;
+}
+
+/** {@link readHold} with the time of the hold. */
+export async function readHoldFile(
+  run: SnapshotRun,
+  app: ScriptHost,
+): Promise<ReadHold | undefined> {
   const read = await app.run(
-    `if ${holdTest()}; then echo "held $(head -n 1 ${HOLD_FILE})"; fi`,
+    `if ${holdTest()}; then echo "since $(date -u -r ${HOLD_FILE} +%Y%m%dT%H%M%SZ 2> /dev/null)"; echo "held $(cat ${HOLD_FILE})"; fi`,
     READ_TIMEOUT_MS,
   );
   if (read.exitCode !== 0 || read.timedOut === true) {
     throw hostFailure(run, app, read, "see whether something else holds the app");
   }
-  return /^held ?(.*)$/m.exec(read.stdout)?.[1];
+  const text = /^held ?([\s\S]*)$/m.exec(read.stdout)?.[1]?.trim();
+  if (text === undefined) return undefined;
+  const since = /^since (\d{8}T\d{6}Z)$/m.exec(read.stdout)?.[1];
+  return { text, ...(since === undefined ? {} : { since }) };
 }
 
 /** {@link refuseOtherHold} on what the app's server (`app`), or this computer, says now. */

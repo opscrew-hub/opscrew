@@ -21,6 +21,7 @@ import {
   parseReadAppControlOutput,
   readAppControl,
   renderApplyAppControlScript,
+  renderReadAppControlScript,
   STOPPED_MARKER,
   StoppedMarkerSchema,
 } from "./app-control";
@@ -303,11 +304,22 @@ describe("input validation before any remote command (T7901)", () => {
     ["held ", "restore"],
     ["held promotion 2026-12-23T10:00:00.000Z ", "promotion 2026-12-23T10:00:00.000Z"],
     ["held move m1", "move m1"],
+    ["held restore data:db=20261107T120000Z ", "restore data:db=20261107T120000Z"],
     ["held somebody else", "unknown"],
     ["none", undefined],
   ])("reads who holds the app from %j", (line, held) => {
     const facts = parseReadAppControlOutput(`===HELD===\n${line}\n===END===\n`);
     expect(facts.held).toBe(held);
+  });
+
+  it("reads every name in the hold, and none that was cut in half", () => {
+    const names = Array.from({ length: 40 }, (_, i) => `data:service-${i}=20261107T120000Z`);
+    const all = `restore ${names.join(" ")}`;
+    expect(parseReadAppControlOutput(`===HELD===\nheld ${all} \n===END===\n`).held).toBe(all);
+    const long = `restore ${"data:db=20261107T120000Z ".repeat(3000)}`.slice(0, 65_536);
+    const held = parseReadAppControlOutput(`===HELD===\nheld ${long}\n===END===\n`).held ?? "";
+    expect(new Set(held.split(" "))).toEqual(new Set(["restore", "data:db=20261107T120000Z"]));
+    expect(renderReadAppControlScript("shop")).toContain("head -c 65536 ");
   });
 
   it("parses unreadable markers without echoing their text, and parses controller versions", () => {

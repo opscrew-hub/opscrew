@@ -18,7 +18,7 @@ export {
  * refresh); the deploy steps and the check script render with their workflow and share one id each.
  */
 export const TEMPLATE_REVISIONS = {
-  "gha-deploy": 13,
+  "gha-deploy": 14,
   "gha-preview": 1,
   "gha-check": 2,
   "gha-outside-check": 1,
@@ -28,12 +28,12 @@ export const TEMPLATE_REVISIONS = {
   "gha-hosting": 1,
   "gha-sftp": 1,
   "gitlab-deploy": 12,
-  "forgejo-gitea-deploy": 16,
+  "forgejo-gitea-deploy": 17,
   "azure-pipelines-deploy": 12,
   "bitbucket-deploy": 12,
-  "deploy-steps": 18,
+  "deploy-steps": 19,
   "check-script": 9,
-  "linuxgsm-ports": 1,
+  "linuxgsm-ports": 2,
 } as const satisfies Record<string, number>;
 
 /** A template id of {@link TEMPLATE_REVISIONS}. */
