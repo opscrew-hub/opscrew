@@ -7,7 +7,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ApprovalRequest } from "@opscrew/contracts";
-import { findExecutable, NodeCommandRunner } from "@opscrew/core";
+import { findExecutable, NodeCommandRunner, OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
@@ -24,6 +24,7 @@ import {
   portainerServices,
   RSA,
   targetOf,
+  testPlan,
 } from "../testing";
 import { caught, crashOn, expectGated, trail } from "./__fixtures__/assert";
 import {
@@ -41,6 +42,7 @@ import {
 } from "./__fixtures__/lost";
 import { NEW_IPV4, PORTAINER } from "./__fixtures__/pairs";
 import { isServerLostRequest, refuseUnsupportedLost } from "./lost";
+import { dataLines } from "./lost-source";
 import { appliesOf, peersOf } from "./network.fakes";
 import type { RetargetOptions } from "./types";
 
@@ -141,6 +143,17 @@ describe.skipIf(!git)("an app whose own server is lost with its data", () => {
     expect(await finish(w)).toMatchObject({ done: true });
     expectGated(w.events);
     expect(w.touched).toEqual([]);
+  });
+
+  it.each([false, true])("says that its self-hosted Gitea is gone too (kept data: %s)", (kept) => {
+    const deployed = testPlan({ deployed: true });
+    const plan = {
+      ...deployed,
+      gitea: { enabled: true } as DeployPlan["gitea"],
+      ...(kept ? {} : { services: [] }),
+    };
+    const lines = dataLines(plan, { empty: kept ? ["db"] : [] }, "");
+    expect(lines.join("\n")).toContain("Your self-hosted Gitea was on that server too");
   });
 
   it("names each part it has no source for, and changes nothing", async () => {
@@ -543,6 +556,37 @@ describe.skipIf(!git)("going back, and an old server that comes back", () => {
 
     expect(await finish(w, async () => true)).toMatchObject({ done: true });
     expect(w.ownHost.applies.map(({ plan }) => plan.purpose)).toEqual(["teardown"]);
+  });
+
+  it("names the way out at --finish when that server answers and refuses the login", async () => {
+    const w = await lostWorld();
+    await w.settle();
+    comeBack(w);
+    w.ownHost.inspect = async () => {
+      throw new OpsCrewError("COMMAND_FAILED", "Permission denied (publickey).");
+    };
+    const error = await caught(finish(w, async () => true));
+    expect(error.message).toContain("Permission denied");
+    expect(error.hint).toContain("switch that server off");
+    expect(error.hint).toContain("`opscrew retarget --finish`");
+    expect(error.hint).not.toContain("--server-lost");
+    // Off again, it is forgotten.
+    w.old.back = false;
+    w.ports.delete(SSH);
+    expect(await finish(w)).toMatchObject({ step: "finished", done: true });
+  });
+
+  it("never takes the new server for the old one once the user's own DNS leads to it", async () => {
+    const w = await lostWorld({ dns: "other" });
+    crashOn(w, "point deploy secrets");
+    await broken(w, w.lose);
+    expect((await planOf(w)).retarget?.step).toBe("created");
+    // The user changed the records when OpsCrew showed the address, and the app answers there.
+    w.manual.ip = w.newServer.ipv4;
+    Object.assign(w.hosts.host(w.newServer.ipv4), { app: true, caddy: true });
+    await w.move();
+    expect(w.reporter.text()).not.toContain("answers again");
+    expect(w.touched).toEqual([]);
   });
 
   it("finishes and removes nothing when it can't tell whether the server is gone", async () => {

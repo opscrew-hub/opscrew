@@ -225,6 +225,33 @@ describe.skipIf(!findExecutable("git"))("opscrew provision after the app's serve
     expect(handler.requests.filter((r) => r.kind === "iac-apply")).toEqual([]);
   });
 
+  it.each([
+    { planOnly: true, changes: true },
+    { planOnly: true, changes: false },
+    { planOnly: false, changes: false },
+  ])(
+    "says so too where the plan asks for no approval (plan only: $planOnly, changes: $changes)",
+    async ({ planOnly, changes }) => {
+      const { deps, engine, services } = await setup(
+        DeployPlanSchema.parse({ ...planWith(DEPLOYED), environment: { runner: "server" } }),
+      );
+      engine.scenario.changes = !changes
+        ? []
+        : CREATES.changes.map((server) => ({
+            ...server,
+            address: "module.server.hcloud_firewall.this",
+            type: "hcloud_firewall",
+            action: "update" as const,
+          }));
+      const error = await runProvision(deps, {
+        services: { ...services, runnerGitHub: new FakeRunnerGitHub() },
+        planOnly,
+      }).catch((e: unknown) => e);
+      expect(error).toMatchObject({ message: "OpsCrew could not read the runner on the server." });
+      expect(engine.applied).toEqual([]);
+    },
+  );
+
   it("asks nothing more of an app that was never deployed", async () => {
     const { deps, handler, engine, services } = await setup(planWith({}));
     await runProvision(deps, { services });

@@ -1,5 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import type { ApprovalRequest, AppServer, CommandResult } from "@opscrew/contracts";
+import { tfstateFile } from "@opscrew/core";
 import { DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
 import {
   type CloudProvider,
@@ -181,7 +182,10 @@ export async function lostWorld(options: LostWorldOptions = {}) {
   } else {
     h.engine.gone.add(created.id);
   }
-  Object.assign(h.engine, { stateResources: async () => h.engine.serverResources() });
+  h.engine.stateFile = tfstateFile(h.paths);
+  Object.assign(h.engine, {
+    stateResources: async (file: string) => h.engine.serverResources(file),
+  });
   /** What the old server's provider lists of it, or the error of its API. */
   const provider = { lists: [] as AppServer[] | Error };
 

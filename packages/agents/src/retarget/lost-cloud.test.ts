@@ -4,10 +4,10 @@
  * no server, volume or snapshot. And the ways on from "can't tell": `--confirm-off app`, and the
  * user's own server set up anew at the same address.
  */
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { findExecutable, OpsCrewError } from "@opscrew/core";
+import { findExecutable, OpsCrewError, tfstateFile } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import { readServerAddresses, updateServerAddresses } from "../shared";
 import { ED25519, freshFacts, NEW_SERVERS, OLD_IPV4 } from "../testing";
@@ -253,6 +253,141 @@ describe.skipIf(!git)("a lost server that OpsCrew created", () => {
     expect(error.message).toContain("Your old server is gone");
     expect(await w.settle({})).toMatchObject({ done: true });
     expect(w.engine.state.servers.server?.id).toBe(NEW_SERVERS.hetzner.id);
+  });
+});
+
+describe.skipIf(!git)("what shows that a created server is deleted", () => {
+  const proofOf = async (w: LostWorld) => (await planOf(w)).retarget?.lost?.proof;
+
+  it("is never an empty list alone: a server found by its id is there, renamed and off", async () => {
+    const w = await lostWorld({ from: "hetzner" });
+    // Someone renamed it and took its labels off, so the list doesn't have it.
+    w.engine.gone.clear();
+    const before = await snapshot(w);
+    const error = await caught(w.move(w.lose));
+    expect(error.message).toContain("is not lost");
+    expect(error.message).toContain(`still finds your server by its id (${w.server.id})`);
+    expect(error.hint).toContain("delete the server there and run the same command again");
+    expect(error.hint).not.toContain("--confirm-off");
+    expect(w.handler.requests).toEqual([]);
+    await expectUntouched(w, before);
+    w.engine.gone.add(w.server.id);
+    expect(await w.settle()).toMatchObject({ done: true });
+    expect(await proofOf(w)).toBe("deleted");
+  });
+
+  it("is looked for by its id again before the new one is planned", async () => {
+    const w = await lostWorld({ from: "hetzner" });
+    w.handler.answer = (request) => {
+      if (isServerLostRequest(request)) w.engine.gone.clear();
+      return true;
+    };
+    const error = await caught(w.move(w.lose));
+    expect(error.message).toContain("is not lost");
+    expect(error.message).toContain("Nothing was created.");
+    expect(error.hint).toContain("--abort");
+    expect(w.engine.applied).toEqual([]);
+    // The state still has it, as nothing took it out.
+    expect(w.engine.serverResources()).toContain("module.server.hcloud_server.this");
+    expect(await abort(w)).toMatchObject({ done: true });
+  });
+
+  it("is not a token that sees nothing of the app there: only silence counts then", async () => {
+    const w = await lostWorld({ from: "hetzner" });
+    w.engine.unseen = true;
+    expect(await w.settle()).toMatchObject({ step: "switched", done: true });
+    expect(await proofOf(w)).toBe("silent");
+    const details = firstApproval(w)?.details ?? "";
+    expect(details).toContain("finds nothing else of the app there either");
+    expect(details).toContain("ever switched on again");
+    expect(details).not.toContain("so it is deleted");
+    // So the later runs ask again, and the user reads what to do if it comes back.
+    const asked = w.asked.length;
+    const done = await finish(w);
+    expect(w.asked.length).toBeGreaterThan(asked);
+    expect(done.next.join("\n")).toContain("ever switched on again");
+    expect(w.touched).toEqual([]);
+  });
+
+  it("is only silence where nothing else of the app is left at the provider", async () => {
+    const w = await lostWorld({ from: "upcloud" });
+    expect(await w.settle()).toMatchObject({ done: true });
+    expect(await proofOf(w)).toBe("silent");
+  });
+
+  it("refuses when it can't look, and goes on by the user's word", async () => {
+    const w = await lostWorld({ from: "hetzner" });
+    w.engine.failLook = new OpsCrewError("ENGINE_FAILED", "The plan failed: HTTP 503.");
+    const before = await snapshot(w);
+    const error = await caught(w.move(w.lose));
+    expect(error.message).toContain("can't tell whether");
+    expect(error.message).toContain("HTTP 503");
+    expect(error.hint).toContain("--confirm-off app");
+    await expectUntouched(w, before);
+    expect(await w.settle({ ...w.lose, confirmOff: "app" })).toMatchObject({ done: true });
+    expect(await proofOf(w)).toBe("silent");
+    expect(firstApproval(w)?.details).toContain("You say that it is gone");
+  });
+});
+
+describe.skipIf(!git)("a new server at the lost one's provider", () => {
+  it("is told apart where a server's id is its name, also when its create stopped part way", async () => {
+    const w = await lostWorld({ from: "kamatera" });
+    const outputs = w.engine.state.outputs as { servers: Record<string, { id: string }> };
+    if (outputs.servers.kamatera !== undefined) outputs.servers.kamatera.id = "shop";
+    const kamatera = w.services.servers?.kamatera;
+    if (kamatera !== undefined) {
+      const { findAppServers } = kamatera;
+      kamatera.findAppServers = async (...args) =>
+        (await findAppServers(...args)).map((server) => ({ ...server, id: server.name }));
+    }
+    w.engine.failApply = () => {
+      w.engine.failApply = undefined;
+      w.engine.create("server", "kamatera");
+      return "Error: timeout while waiting for the server";
+    };
+    await broken(w, { ...w.lose, to: "kamatera" });
+    // It is billed: an abort that left it there would be the end of it.
+    expect((await caught(abort(w))).message).toContain("Your old server is gone");
+    expect(await w.settle({})).toMatchObject({ step: "switched", done: true });
+    expect(await finish(w)).toMatchObject({ done: true });
+    expect(w.reporter.text()).not.toContain("still exists. ");
+    expect(applies(w).flatMap((each) => each.deletes)).toEqual([]);
+    expect(w.touched).toEqual([]);
+  });
+
+  it("is never an old server someone restored there under a new id", async () => {
+    const w = await lostWorld({ from: "hetzner" });
+    w.handler.answer = (request) => {
+      if (isServerLostRequest(request)) {
+        w.provider.lists = [{ id: "777", name: "shop", status: "running" }];
+      }
+      return true;
+    };
+    const error = await caught(w.move({ ...w.lose, to: "hetzner" }));
+    expect(error.message).toContain("still lists your server shop (id 777");
+    expect(error.message).toContain("Nothing was created.");
+    expect(await abort(w)).toMatchObject({ step: "aborted", done: true });
+    expect(w.engine.applied).toEqual([]);
+  });
+});
+
+describe.skipIf(!git)("OpsCrew's state of the lost server", () => {
+  it("is as it was after an abort when nothing was created", async () => {
+    const w = await lostWorld({ from: "hetzner" });
+    const held = w.engine.serverResources();
+    const text = readFileSync(tfstateFile(w.paths), "utf8");
+    w.handler.answer = (request) => request.kind !== "iac-apply";
+    await broken(w, w.lose);
+    expect(w.engine.serverResources()).not.toContain("module.server.hcloud_server.this");
+    expect(await abort(w)).toMatchObject({ step: "aborted", done: true });
+    expect(w.engine.serverResources()).toEqual(held);
+    expect(readFileSync(tfstateFile(w.paths), "utf8")).toBe(text);
+    expect(readdirSync(w.paths.stateDir).filter((name) => name.includes("lost"))).toEqual([]);
+    w.handler.answer = () => true;
+    expect(await w.settle()).toMatchObject({ done: true });
+    expect(await finish(w)).toMatchObject({ done: true });
+    expect(readdirSync(w.paths.stateDir).filter((name) => name.includes("lost"))).toEqual([]);
   });
 });
 

@@ -4,10 +4,15 @@
  * what the world's `starts` says. SC-10502: each row of the plan's table of failures runs the
  * command again.
  */
+import { existsSync } from "node:fs";
 import { access, rm } from "node:fs/promises";
+import { join } from "node:path";
 import { generateAgeIdentity } from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { environmentPaths } from "../environments/paths";
+import { inEnvironment } from "../promote/__fixtures__/world";
+import { writePromotion } from "../promote/record";
 import { SH_AVAILABLE } from "../snapshot/__fixtures__/server";
 import { BUILT_IMAGE } from "../testing";
 import { caught, crashAfter, crashOn } from "./__fixtures__/assert";
@@ -192,6 +197,44 @@ describe.skipIf(!SH_AVAILABLE)("what stops before anything is created", () => {
       /8 days old, and copies are kept for 10 days.*snapshots\.offsite\.days/,
     );
     await expectUntouched(w, before);
+  });
+
+  it("a part another copy has, without asking the user to start it empty", async () => {
+    const w = await copiesWorld({ change: withFiles });
+    w.put(OLDER);
+    w.put(NEWEST, { data: { files: "the files" } });
+    const before = await snapshot(w);
+    const asked: string[] = [];
+    const nameEmpty = async ({ owner }: { owner: string }) => {
+      asked.push(owner);
+      return true;
+    };
+    const error = await broken(w, { ...w.lose, nameEmpty });
+    expect(asked).toEqual([]);
+    expect(error).toContain(`The copy ${NEWEST}`);
+    expect(error).toMatch(new RegExp(`${OLDER}.* has (?:it|db)`));
+    expect(error).toContain(`--restore ${OLDER}`);
+    expect(error).toContain("--empty db");
+    await expectUntouched(w, before);
+    await w.begin({ restore: OLDER, nameEmpty });
+    expect(asked).toEqual([]);
+    expect(await w.go()).toMatchObject({ done: true });
+    expectBack(w, `db of ${OLDER}`);
+  });
+
+  it("asks for a part that no copy has", async () => {
+    const w = await copiesWorld({ change: withFiles });
+    w.put(OLDER, { data: { files: "older files" } });
+    w.put(NEWEST, { data: { files: "the files" } });
+    const asked: string[] = [];
+    await w.begin({
+      nameEmpty: async ({ owner }) => {
+        asked.push(owner);
+        return true;
+      },
+    });
+    expect(asked).toEqual(["db"]);
+    expect((await planOf(w)).retarget).toMatchObject({ empty: ["db"], lost: { restore: NEWEST } });
   });
 
   it("--restore and --key-file where no server is lost", async () => {
@@ -556,6 +599,97 @@ describe.skipIf(!SH_AVAILABLE)("another source, until the data is back", () => {
     expect(w.restored).toEqual([]);
     expect(newHost(w)).toMatchObject({ app: true });
     expect(newHost(w).marker).toBeUndefined();
+  });
+});
+
+describe.skipIf(!SH_AVAILABLE)("every part named empty after all", () => {
+  it("starts the app when the first deploy ran already, held for its data", async () => {
+    const w = await world();
+    await w.begin();
+    // The deploy brought the services up, and this computer went off before it was recorded.
+    const deployed = join(w.paths.stateDir, "retarget-deployed.json");
+    w.hosts.fail = () => (existsSync(deployed) ? new Error("interrupted") : undefined);
+    await broken(w, { identity: w.key.identity });
+    w.hosts.fail = undefined;
+    expect(existsSync(deployed)).toBe(true);
+    expect((await planOf(w)).retarget?.step).toBe("created");
+    expect(w.starts).toEqual([]);
+    expect(await w.go({ empty: ["db"] })).toMatchObject({ step: "switched", done: true });
+    expect(w.starts).toEqual(["empty"]);
+    expect(newHost(w)).toMatchObject({ app: true, caddy: true });
+  });
+
+  it("starts the app from another computer too, on nothing an earlier run put back", async () => {
+    const w = await world({ change: withFiles });
+    await w.begin();
+    // The database is back, and the second part fails; then every part is to start empty.
+    w.breaks = (command) =>
+      w.restored.length > 0 && command.includes("'restore'") ? NO_ANSWER : undefined;
+    await broken(w, { identity: w.key.identity });
+    w.breaks = undefined;
+    const append = w.audit.append.bind(w.audit);
+    let armed = true;
+    w.audit.append = async (entry) => {
+      const kept = await append(entry);
+      if (armed && entry.action === "retarget data source") {
+        armed = false;
+        // Approved and recorded there; it goes off before it touches the server.
+        w.breaks = () => new Error("interrupted");
+      }
+      return kept;
+    };
+    await broken(w, { identity: w.key.identity, empty: ["db", "app"] });
+    expect(armed).toBe(false);
+    expect(w.starts).toEqual([]);
+    w.breaks = undefined;
+    await rmRecord(w);
+    expect(await w.go()).toMatchObject({ step: "switched", done: true });
+    expect(w.starts).toEqual(["empty"]);
+    expect(newHost(w)).toMatchObject({ app: true });
+    expect(w.held()).toBe(false);
+  });
+});
+
+describe.skipIf(!SH_AVAILABLE)("the version the new server starts with", () => {
+  const digest = (of: string) => `sha256:${of.repeat(64)}`;
+  const promoted = (at: string) => ({
+    digest: digest("a"),
+    source: "staging",
+    runUrl: "https://github.com/acme/shop/actions/runs/7",
+    at,
+    services: ["db"],
+  });
+
+  it.each([
+    [
+      "the copy's, when it was made after this computer's last promotion",
+      "2026-10-01T10:00:00.000Z",
+      "b",
+    ],
+    ["the promotion's, when it came after the copy", "2026-10-13T10:00:00.000Z", "a"],
+  ])("is %s", async (_what, at, runs) => {
+    const w = await copiesWorld({
+      change: (plan) => ({
+        ...plan,
+        environment: DeployPlanSchema.parse({
+          ...plan,
+          environment: { deploySource: { from: "promote", source: "staging" } },
+        }).environment,
+      }),
+    });
+    await writeArtifact(
+      "plan",
+      environmentPaths(w.paths, "staging").files.plan,
+      inEnvironment(w.plan, "staging"),
+    );
+    for (const of of ["a", "b"]) {
+      w.github.registry.build(digest(of), { runId: 501, commit: "1".repeat(40) });
+    }
+    w.put(NEWEST, { version: digest("b") });
+    await writePromotion(w.paths, promoted(at));
+    w.handler.answer = () => false;
+    await broken(w, w.lose);
+    expect(lostAsks(w)[0]?.details).toContain(digest(runs));
   });
 });
 

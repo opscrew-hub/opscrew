@@ -73,7 +73,7 @@ export function trail(events: readonly MoveEvent[]): string[] {
       }
       case "remote":
         // Read-only checks are left out.
-        return ["ready?", "health", "verify dump", "deployed?", "services up?", "services?"].includes(
+        return ["ready?", "health", "verify dump", "deployed?", "services up?", "services?", "marker?"].includes(
           e.op,
         ) || /^verify .+ dump$|^.+ ready\?$/.test(e.op)
           ? []
