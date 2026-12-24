@@ -60,6 +60,14 @@
     The status query during a run is the one that shows what players would feel; simulated players aren't
     built, because each game has its own protocol.
 
+12. **Internet speed by M-Lab's NDT 7** (FR-10619; a contributor's idea of a free service, 2026-12-24). Its
+    [developer terms](https://www.measurementlab.net/develop/) let any tool use it, commercial ones too,
+    without a key, when the user agreed to it first. Its official Go client runs in a throwaway container,
+    pinned like the other tools; T10602 confirms its licence and how it's published. M-Lab asks for at
+    most 4 tests a day, so OpsCrew runs one per benchmark and refuses a fifth in a day. Not used:
+    Speedtest's command (its site couldn't be read; its licence is for personal use as far as we know),
+    Cloudflare's (no terms for other tools found) and LibreSpeed's public servers (no terms found).
+
 ## Tests
 
 Fakes for the commands. Everything the server runs is also run for real in a Docker-gated test (a Debian

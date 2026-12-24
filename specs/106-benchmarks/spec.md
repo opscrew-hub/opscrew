@@ -41,6 +41,11 @@ database, and end in figures without a meaning.
     the disk, memory and CPU figures for them and says so;
   - **game, radio and bot:** how late the CPU wakes a waiting program, and for a running game how fast it
     answers its own status query, idle and while one other core is busy.
+- **FR-10619:** The internet speed (download, upload, delay) is measured only when the user asks for it
+  (`--internet`, or its own question in the interview, no by default). Before that OpsCrew says that the
+  test is M-Lab's, that M-Lab publishes the result with the server's public IP address and that this can't
+  be undone, how much traffic it can use, with a link to M-Lab's privacy policy. The run's plan names it.
+  Without it the report says that the internet speed wasn't measured.
 - **FR-10603:** A test that the available memory or disk can't hold is left out or made smaller, and the
   report says so. Below 1 GB of memory only CPU, disk and network tests run.
 
@@ -103,7 +108,7 @@ database, and end in figures without a meaning.
 
 ## Not in this feature
 
-- Network speed to the outside: it needs a second machine and may cost traffic. The report says so.
+- Simulated players: each game has its own protocol.
 - Changing a game's, a database's or a web server's own configuration.
 - Comparing servers of different users, or publishing results.
 - A benchmark that runs on a schedule.
