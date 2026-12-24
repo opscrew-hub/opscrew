@@ -1069,7 +1069,9 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
       plan: { ...plan, services: [] },
       privateKeys,
     });
-    await runProvision(s.deps, { services: s.services });
+    await runProvision(s.deps, {
+      services: { ...s.services, own: { host: s.hosts.adapter } },
+    });
     const iac = s.handler.requests.filter((r) => r.kind === "iac-apply");
     expect(iac.map((r) => r.title)).toEqual([
       "Lift delete protection on shop-data",
@@ -1197,7 +1199,20 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
         },
       }));
 
-      await runProvision(s.deps, { services: s.services });
+      // The game's own step goes to the game host, the removal to the user's server.
+      const on = (host: string) => (host === SERVER_IPV4 ? s.hosts.adapter : own);
+      await runProvision(s.deps, {
+        services: {
+          ...s.services,
+          own: {
+            host: {
+              inspect: (remote) => on(remote.host).inspect(remote),
+              apply: (remote, hostPlan, options) =>
+                on(remote.host).apply(remote, hostPlan, options),
+            },
+          },
+        },
+      });
 
       const removal = s.handler.requests.filter(
         (r) => r.kind === "host-apply" && r.title.includes("server old"),
