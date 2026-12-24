@@ -223,8 +223,10 @@ record. The game's own world isn't in this snapshot: the agent's
   afterwards.
 - **Don't start the game yourself** until the restore ends. With a service on another server, the
   agent refuses to start, restart or update the game meanwhile. With every service on the game's own
-  server it doesn't, so leave those buttons in the dashboard alone. A reboot of the game's server
-  during a restore starts the game again.
+  server it doesn't, so leave those buttons in the dashboard alone.
+- **A reboot of the game's server** doesn't start a game that OpsCrew stopped for a restore until
+  the data is back. A game that you stopped yourself before the restore starts at boot as usual, so
+  don't reboot the server until the restore has ended. `npx opscrew reboot` refuses until then.
 
 ### What isn't possible yet
 
