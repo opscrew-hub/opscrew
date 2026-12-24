@@ -986,11 +986,14 @@ describe.skipIf(GIT === undefined)("opscrew provision", () => {
       project = await deployProject(lost.plan);
       await writeStagingPlan(project.root, lost.plan);
       const first = context(project, { engine: engine() });
-      expect(await run(first.ctx, "provision", "--plan-only", "--yes"), first.ctx.errors).toBe(0);
+      expect(
+        await run(first.ctx, "provision", "--env", "prod", "--plan-only", "--yes"),
+        first.ctx.errors,
+      ).toBe(0);
       const hash = printedHash(first.ctx.output);
       expect(first.ctx.output).toContain("--confirm shop --confirm shop-worker1");
 
-      const approve = ["provision", "--approve", hash, "--yes"];
+      const approve = ["provision", "--env", "prod", "--approve", hash, "--yes"];
       const partial = context(project, { engine: engine() });
       expect(await run(partial.ctx, ...approve, "--confirm", "shop-worker1")).toBe(1);
       expect(partial.ctx.errors).toContain(

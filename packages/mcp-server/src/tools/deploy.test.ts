@@ -512,17 +512,18 @@ describe.skipIf(!findExecutable("git"))(
         return h;
       };
       const partial = await answered("shop-worker1");
-      const planned = await partial.call("opscrew_plan");
+      const planned = await partial.call("opscrew_plan", { environment: "prod" });
       expect(textOf(planned)).toContain('type "shop shop-worker1"');
       expect(textOf(planned)).toContain("a new, empty server in place of the one that is gone");
       const planHash = dataOf(planned).planHash as string;
-      const refused = await partial.call("opscrew_apply", { planHash });
+      const refused = await partial.call("opscrew_apply", { planHash, environment: "prod" });
       expect(textOf(refused)).toContain("confirmation phrase did not match");
       expect(partial.engine.applied).toEqual([]);
 
       const both = await answered("shop shop-worker1");
-      const hash = dataOf(await both.call("opscrew_plan")).planHash as string;
-      const applied = await both.call("opscrew_apply", { planHash: hash });
+      const hash = dataOf(await both.call("opscrew_plan", { environment: "prod" }))
+        .planHash as string;
+      const applied = await both.call("opscrew_apply", { planHash: hash, environment: "prod" });
       expect(both.engine.applied, textOf(applied)).toHaveLength(1);
     });
 
