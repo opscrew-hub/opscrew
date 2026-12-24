@@ -58,12 +58,38 @@ const LISTS: Record<string, [string, string]> = {
   "/v2/spaces/keys": ["keys", "spaces_key:read"],
   "/v2/domains": ["domains", "domain:read"],
 };
-/** The scopes that the guide asks for, and those that the control panel may add to them. */
+/** What a pool has no use for: the scope that reads it, the path, and what OpsCrew calls it. */
+const NEEDLESS: [string, string, string][] = [
+  ["project:read", "/v2/projects", "projects"],
+  ["nfs:read", "/v2/nfs", "NFS shares"],
+  ["microvm:read", "/v2/microvms", "MicroVMs"],
+  ["sandbox:read", "/v2/sandboxes", "sandboxes"],
+  ["sandbox_templates:read", "/v2/sandboxes/templates", "sandbox templates"],
+  ["sandbox_workspaces:read", "/v2/sandboxes/workspaces", "sandbox workspaces"],
+  ["agent_harness_session:read", "/v2/harness-runtime/sessions", "AI agent sessions"],
+  ["action_gateway:read", "/v2/action-gateway/endpoints", "Action Gateway endpoints"],
+  ["dedicated_inference:read", "/v2/dedicated-inferences", "AI model deployments"],
+  ["addon:read", "/v2/add-ons/saas", "marketplace add-ons"],
+  ["byoip_prefix:read", "/v2/byoip_prefixes", "IP prefixes"],
+  [
+    "partner_network_connect:read",
+    "/v2/partner_network_connect/attachments",
+    "partner network connections",
+  ],
+  ["security:read", "/v2/security/secrets", "security products"],
+  ["insights:read", "/v2/insights/dashboards", "Insights dashboards"],
+];
+for (const [scope, path] of NEEDLESS) LISTS[path] = ["things", scope];
+
+/** The scopes that the guide asks for. */
 const SCOPES = [
   "account:read",
+  "actions:read",
   "regions:read",
   "sizes:read",
   "image:read",
+  "snapshot:read",
+  "vpc:read",
   ...["create", "read", "delete"].flatMap((action) =>
     ["droplet", "ssh_key", "firewall", "tag"].map((what) => `${what}:${action}`),
   ),
@@ -742,9 +768,9 @@ describe("probe", () => {
     expect(await pool.probe({ DIGITALOCEAN_ACCESS_TOKEN: ownToken })).toEqual({ ok: true });
   });
 
-  it("passes with the read scopes that DigitalOcean adds, as long as there is nothing", async () => {
+  it("passes with more read scopes that go with Droplets, as long as there is nothing", async () => {
     const { ocean } = withApp();
-    const more = ["snapshot:read", "vpc:read", "block_storage:read", "reserved_ip:read"];
+    const more = ["load_balancer:read", "block_storage:read", "reserved_ip:read"];
     ocean.tokens[poolToken] = { team: POOL_TEAM, scopes: [...SCOPES, ...more] };
     ocean.add("/v2/vpcs", { id: "vpc-1", name: "default-fra1", default: true });
     expect(await setup({ ocean }).pool.probe(PROVISIONING)).toEqual({ ok: true });
@@ -765,15 +791,21 @@ describe("probe", () => {
     const { ocean } = withApp();
     ocean.tokens[poolToken] = { team: POOL_TEAM, scopes: ["all"] };
     const reason = await reasonOf(setup({ ocean }));
-    expect(reason).toContain("billing");
-    expect(reason).toContain("Spaces keys");
+    expect(reason).toMatch(/also reads billing, Spaces keys, .* and \d+ more\. /);
     expect(reason).toContain("custom scopes");
+    expect(reason).toContain("actions, regions, sizes, image, snapshot and vpc");
   });
 
   it("refuses one that may read databases, though there are none", async () => {
     const { ocean } = withApp();
     ocean.tokens[poolToken] = { team: POOL_TEAM, scopes: [...SCOPES, "database:read"] };
     expect(await reasonOf(setup({ ocean }))).toContain("databases");
+  });
+
+  it.each(NEEDLESS)("refuses one with %s, though nothing is at %s", async (scope, _path, named) => {
+    const { ocean } = withApp();
+    ocean.tokens[poolToken] = { team: POOL_TEAM, scopes: [...SCOPES, scope] };
+    expect(await reasonOf(setup({ ocean }))).toContain(`it also reads ${named}. `);
   });
 
   it.each<[string, Item, string, string]>([
@@ -871,6 +903,7 @@ describe("probe", () => {
     ["that it isn't there", () => refusal(404, "not_found"), true],
     ["that the token may not", forbidden, true],
     ["a 403 of something else", () => new Response("blocked", { status: 403 }), false],
+    ["a 404 of something else", () => refusal(404, "no_such_route"), false],
     ["a failure", () => refusal(500, "server_error"), false],
     ["a rate limit", () => refusal(429, "too_many_requests"), false],
   ])("takes %s about the app's Droplet as DigitalOcean means it", async (_what, answer, ok) => {

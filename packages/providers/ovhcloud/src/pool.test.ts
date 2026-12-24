@@ -779,6 +779,39 @@ describe("delete", () => {
     expect(ovh.names("securityGroup")).toEqual(["default"]);
   });
 
+  it.each<[string, (ovh: FakeOvhcloud) => unknown]>([
+    [
+      "another server stands",
+      (ovh) => {
+        const { targetSpec } = ovh.addServer(`${PREFIX}-web-3`);
+        targetSpec.sshKeyName = null;
+      },
+    ],
+    ["another server may still come", (ovh) => ovh.addKey("web-3")],
+  ])("keeps the pool's group while %s", async (_what, arrange) => {
+    const { pool, ovh, changes } = setup();
+    ovh.add("securityGroup", { targetSpec: { name: PREFIX }, resourceStatus: "READY" });
+    arrange(ovh);
+    expect(await pool.delete("web-2")).toEqual([]);
+    expect(changes()).toEqual([]);
+  });
+
+  it("deletes the group with a server that is gone at once, whose key is still listed", async () => {
+    const ovh = new FakeOvhcloud();
+    const { id } = ovh.addCopy("web-2");
+    ovh.add("securityGroup", { targetSpec: { name: PREFIX }, resourceStatus: "READY" });
+    const gone = () => {
+      ovh.list("compute/instance").length = 0;
+      return json(200, {});
+    };
+    const { pool } = setup({ ovh, faults: { [`DELETE ${SERVERS}/${id}`]: [gone] } });
+    expect(await pool.delete("web-2")).toEqual([]);
+    expect(ovh.names("sshKey")).toHaveLength(1);
+    ovh.settle();
+    expect(ovh.names("sshKey")).toEqual([]);
+    expect(ovh.names("securityGroup")).toEqual([]);
+  });
+
   it("deletes a key that a create left long ago", async () => {
     const { pool, ovh } = setup();
     ovh.addKey("web-2");
@@ -944,6 +977,18 @@ describe("probe", () => {
     expect(reason).toContain("project Shop (id ");
   });
 
+  it("refuses one that lists another project, though IAM's list leaves that out", async () => {
+    const { ovh } = withApp();
+    const projects = [
+      { id: POOL_PROJECT, name: "Pool" },
+      { id: "third", name: "Blog" },
+    ];
+    const faults = { "GET /v2/publicCloud/project": [json(200, projects)] };
+    expect(await reasonOf(setup({ ovh, faults }))).toContain(
+      "reaches more than the servers of this pool: project Blog (id third). ",
+    );
+  });
+
   it("refuses one that reads the app's server, whatever IAM says about it", async () => {
     const { ovh, app } = withApp();
     ovh.resources = ovh.resources.filter((one) => one.urn !== OWN_URN);
@@ -1038,6 +1083,7 @@ describe("probe", () => {
 
   it.each<[string, Response, boolean]>([
     ["that it isn't there", refusal(404, "Client::NotFound::ProjectDoesNotExist"), true],
+    ["a 404 of something else", refusal(404, "Http::RouteNotFound"), false],
     ["a refusal without the right", refusal(403, "Client::Forbidden"), false],
     ["a failure", refusal(500, "Server::Error"), false],
     ["a rate limit", refusal(429, "Client::TooManyRequests"), false],
