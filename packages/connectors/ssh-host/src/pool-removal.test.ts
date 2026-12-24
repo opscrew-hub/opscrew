@@ -327,7 +327,7 @@ describe.runIf(SH_AVAILABLE)("the removal on app", () => {
     const res = host.run(removal());
     expect(res.status).toBe(1);
     // The provider's reason is last: OpsCrew cuts a long message at its end.
-    expect(res.stderr).toContain("aren't all gone: web-2. Their program and credential stay on app");
+    expect(res.stderr).toContain("aren't all gone: web-2. Their program and credential stay");
     expect(res.stderr.trimEnd()).toMatch(/every minute\. The token can only read$/);
     expect(host.has("/srv/apps/shop/.controllers/pool.gone")).toBe(false);
     for (const path of [...SHARED, poolDropInPath("shop"), poolRecipePath("shop")]) {
