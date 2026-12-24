@@ -35,6 +35,9 @@ An app can also be a **native LinuxGSM game**, first or second. The steps are th
 at the end that opens the game's ports: see
 [Several games on one server](game-server-agent.md#several-games-on-one-server).
 
+The first app can be a **bot, a worker or a game**, without a website, and the second app its
+website or panel. See [A website beside a bot or a game](#a-website-beside-a-bot-or-a-game).
+
 ## Step by step
 
 1. **Set up the first app as usual**, on a server OpsCrew creates, and provision it **on this
@@ -227,10 +230,13 @@ Before anything is written, design stops, saying what to change, when:
 - **the name** of the second app is already taken on the server, by the first app or another app
   there, or is read there as another app's preview (`shop-pr-3`);
 - **a hostname** of the second app is already served there;
-- **the way of serving differs.** All apps on a server are served the same way: behind
+- **the way of serving differs.** All websites on a server are served the same way: behind
   [Cloudflare's proxy](origin-protection.md), or DNS only. When `shop` is behind Cloudflare's proxy,
-  its server's firewall lets web traffic in only from Cloudflare, so `blog` is served behind it too,
-  and its domain must be on your Cloudflare account. When `shop` is DNS only, so is `blog`;
+  its server's firewall lets web traffic in only from Cloudflare (unless you
+  [opened it on purpose](#when-the-firewall-is-open-on-purpose)), so `blog` is served behind it too,
+  and its domain must be on your Cloudflare account. When `shop` is DNS only, so is `blog`. An app
+  with public ports counts too: its players or callers use the server's own address. An app with
+  neither a website nor public ports, such as a bot, fits beside both;
 - **a domain is more than one level below its zone** beside a proxied first app:
   `blog.example.com` works, `www.blog.example.com` doesn't, because Cloudflare's free certificate
   covers only one level. Use a name one level deep, or give the app a server of its own;
@@ -244,8 +250,6 @@ Before anything is written, design stops, saying what to change, when:
   hand in the plan (`app.memoryMb`, or a worker's or a service's) that no longer fits is refused
   before any change;
 - **the app needs a server-wide kernel setting**, which only the first app's server setup may change;
-- **a website joins an app without one.** When the first app is a game or another app with no website,
-  its server keeps the web ports closed, so a website needs another server;
 - **a game joins a website behind Cloudflare's proxy.** A game's players connect straight to the
   server, so the website must be DNS only;
 - **a native game doesn't fit:** its `diskGb` and 10 GB more must be free on the server's disk, and
@@ -299,6 +303,130 @@ Design reads the other apps' ports from the server and lists them in the first a
   that port, don't approve the plan: run design first, once the server can be reached.
 
 Run the same two commands after you remove an app that had ports, to close them.
+
+## A website beside a bot or a game
+
+A server OpsCrew creates has ports 80 and 443 open from the start, also when its app is a bot, a
+worker or a game. Nothing answers there until a website runs. So a website can join such a server
+later, with the [same steps](#step-by-step), or [from the facts](#from-github-actions-or-without-the-first-apps-folder).
+The first website's deploy also starts the server's [reverse proxy](reverse-proxy.md), and design
+counts the proxy's memory. The first app keeps running throughout.
+
+How the website is served depends on what already runs there:
+
+| On the server | The new website |
+|---|---|
+| Only apps without a website and without public ports, such as a Discord bot | Behind Cloudflare's proxy when its domain is on Cloudflare, else DNS only |
+| An app with [public ports](public-ports.md), such as a game | DNS only. Players connect to the server's own address, so Cloudflare's proxy can't hide it. Design says so |
+| Another website | The same way as that website |
+
+### The last step for a website behind Cloudflare
+
+The cloud provider's firewall belongs to the first app, and it still lets everyone reach ports 80
+and 443. Until that changes, visitors can also reach the website past Cloudflare's proxy. So after
+the website's provision, **before its first deploy**, go to the first app's folder and run:
+
+```bash
+npx opscrew design
+npx opscrew provision
+```
+
+Design finds the website on the server and sets `target.sharedWeb: cloudflare` in the first app's
+plan. You never write it yourself. The first app's provision then limits ports 80 and 443 to
+Cloudflare's addresses.
+
+- Design says so, the website's `provision` ends with this step, and its `status`, `verify` and
+  `secure` repeat it until the first app's provision has changed the firewall. After its design
+  alone the ports are still open, so they then name only `opscrew provision`.
+- When the website was set up from the server's facts, its commands know the firewall as it was when
+  you exported them. If you took the step after that, export the facts again and run the website's
+  interview with them.
+- If the first app's plan can't be read, the website's commands say so and go on.
+- If the first app's plan disagrees with the websites on the server, the first app's provision stops
+  before any change, names the website and says to run design.
+- If OpsCrew can't reach the server to check, provision warns and goes on, or stops, as it does for
+  [public ports](#ports-other-than-the-webs).
+- When the first app gets a website of its own later, design serves it the same way as the websites
+  already there. Until the first app's next provision, its firewall stays as it was. The website's
+  commands name that provision when the firewall doesn't fit the website, or when OpsCrew
+  [doesn't know whom it lets in](#when-opscrew-doesnt-know-whom-the-firewall-lets-in).
+- When the website [moves there](retarget.md#moving-onto-another-apps-server) with its data, the
+  move's summary and its last lines say this step too. Take it once the move has switched.
+
+After you remove the last website behind Cloudflare, `destroy` says that the first app's plan still
+limits the ports. The bot or the game doesn't need them. But a later website that isn't behind
+Cloudflare's proxy needs the step below first.
+
+### When a website can't be reached
+
+Once ports 80 and 443 are limited to Cloudflare, a website with DNS only can't be reached there, and
+its certificate can't be issued. This happens when such a website joins after one behind Cloudflare
+left, or when you switch the only website to DNS only. The website's design, `provision`, `status`,
+`verify` and `secure` say so. After the website's provision, run the same two commands in the first
+app's folder:
+
+```bash
+npx opscrew design
+npx opscrew provision
+```
+
+Design sees how the website is served and removes `target.sharedWeb`, and provision opens the ports
+to everyone.
+
+`npx opscrew retarget` doesn't move a website with DNS only onto a server whose firewall was last
+provisioned that way. It stops before any change and names these commands. Run them first, then
+start the move again. It looks once more before it switches the website over.
+
+### When OpsCrew doesn't know whom the firewall lets in
+
+Each `provision` of the first app that finishes records in its plan whom it opened ports 80 and 443
+to (`deployment.webPortsOpenTo` in `opscrew/plan.yaml`). The website's commands go by that record,
+never by what the first app's plan or files ask for: a provision you didn't approve, or one that
+failed, leaves those behind too.
+
+OpsCrew doesn't know it, and doesn't guess, when:
+
+- the first app was last provisioned by an OpsCrew that didn't record it yet, and its plan changed
+  since then;
+- the first app's last provision stopped halfway;
+- the server's facts were exported in one of these states.
+
+The website's design, `provision`, `status`, `verify` and `secure` then say that they can't tell
+whether visitors reach the website, and go on. `retarget` doesn't move a website there, and stops
+before the switch if it finds out later. In the first app's folder, run:
+
+```bash
+npx opscrew provision
+```
+
+If you use the server's facts, export them there again and run the website's interview with them.
+
+Two things OpsCrew can't see from the website's side: a provision that stopped halfway on another
+computer or in GitHub Actions, and rules someone changed in the provider's console. `npx opscrew
+drift` in the first app's folder shows such changes.
+
+### When the firewall is open on purpose
+
+A first app behind Cloudflare's proxy can keep ports 80 and 443 open to everyone, with
+`security.httpAllowedFrom: any` in its plan. A website beside it can then be reached past
+Cloudflare's proxy too, and its design, `provision`, `status`, `verify` and `secure` say so. To close
+that way, set `security.httpAllowedFrom: edge` in the first app's plan and run
+`npx opscrew provision` there, or give the website a server of its own.
+
+### Other providers and your own server
+
+The step is only for Cloudflare. A first app's website behind [Bunny.net](bunny.md) or
+[Gcore](gcore.md) keeps ports 80 and 443 open, one behind [Fastly](fastly.md) opens them to Fastly's
+addresses only, and the server's reverse proxy checks that each request came through that provider,
+as their guides describe.
+
+A website behind Cloudflare's proxy doesn't fit beside such a first app. Beside Bunny.net or Gcore,
+visitors can also reach it past Cloudflare's proxy. Beside Fastly they can't reach it at all, and
+`retarget` doesn't move a website there. The website's commands say so: serve both apps behind
+Cloudflare's proxy, or give the website a server of its own.
+
+On a [server of yours](own-server.md#several-apps-on-one-server) there is no last step: the
+website's own provision sets the server's firewall.
 
 ## What the first app can no longer do
 
@@ -392,7 +520,8 @@ Its plan removes `blog`'s containers, its folders, its record, its deploy key li
 records. Every other key line, the first app, the proxy and the server's setup stay as they are.
 A native game's service, agent and rules in the server's own firewall go with it. If the app had
 [ports of its own](#ports-other-than-the-webs), the last lines say how to close them in the cloud
-provider's firewall.
+provider's firewall. If it was the last website behind Cloudflare beside a first app without one,
+they say how to [open the web ports again](#the-last-step-for-a-website-behind-cloudflare).
 Without `--delete-data`, its data is kept on the server, and the first app's commands above still
 stop for it until you delete it with `npx opscrew destroy --delete-data`, or go on past it with
 `--skip-other-apps-check`.

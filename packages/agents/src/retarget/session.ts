@@ -72,6 +72,7 @@ import {
   writePlan,
   writeRenderedFiles,
 } from "../shared";
+import { withAppliedWebPorts } from "../shared/provisioned-plan";
 import { oldSideTarget } from "./layouts";
 import {
   loadMoveServers,
@@ -669,7 +670,7 @@ export function moveOf(session: Pick<MoveSession, "plan">): Retarget {
 
 /**
  * The plan after an applied infrastructure plan: the approval copied into `approvals` and the
- * apply recorded in `deployment` (`lastPlanHash`, `lastApplyAt`).
+ * apply recorded in `deployment` (`lastPlanHash`, `lastApplyAt`, `webPortsOpenTo`).
  */
 export function withApply(
   plan: DeployPlan,
@@ -679,7 +680,11 @@ export function withApply(
   const { approval } = applied;
   return {
     approvals: approval ? [...plan.approvals, approvalEntry(approval)] : plan.approvals,
-    deployment: { ...plan.deployment, lastPlanHash: applied.planHash, lastApplyAt: at },
+    deployment: {
+      ...withAppliedWebPorts(plan.deployment, plan),
+      lastPlanHash: applied.planHash,
+      lastApplyAt: at,
+    },
   };
 }
 

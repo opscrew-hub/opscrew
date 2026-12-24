@@ -121,11 +121,13 @@ export { keepNewerPins } from "./pins-carry";
 export * from "./portainer-host";
 export * from "./portainer-target";
 export {
+  sharesWebFromCloudflare,
   thirdPartyEdgeId,
   usesCompactEdgeCidrs,
   usesOriginMtls,
   usesSharedOriginHeader,
   webOnlyFromCloudflare,
+  webPortsOpenTo,
 } from "./predicates";
 export * from "./previews";
 export { PREVIOUS_VALUES, previousValueVariables } from "./previous-values";

@@ -65,6 +65,7 @@ import { isCloudHost, managedCloudName } from "../shared/managed-cloud";
 import { runPhase } from "../shared/phase-status";
 import { readExistingServerFirewalls } from "../shared/server-firewall";
 import { hasExtraServers } from "../shared/servers";
+import { sharedWebPortsCheck, siteWebPorts } from "../shares/web-ports";
 import {
   proxyCertificateHosts,
   proxyRenewalAdvice,
@@ -317,7 +318,7 @@ async function checkServer(
   const second = own?.firstApp !== undefined;
   const [expected, services, password] = await Promise.all([
     second
-      ? []
+      ? sharedWebPortsCheck((await siteWebPorts(deps, plan))?.notice)
       : own === undefined
         ? probeExpectedPorts(host, plan, { connect, timeoutMs })
         : probeOwnServerPorts(probeHost, plan, {

@@ -316,6 +316,21 @@ describe("the runbook's shared rows", () => {
     expect(webOnlyFromCloudflare({ ...only, dns: { ...only.dns, proxied: false } })).toBe(false);
   });
 
+  it("says when another app's website limits a bot's server to Cloudflare (108)", () => {
+    const base = plan({ postgres: false });
+    const bot = (target: Record<string, unknown>): DeployPlan =>
+      DeployPlanSchema.parse({
+        ...base,
+        app: { name: "shop", healthCheck: { kind: "process" }, env: [] },
+        deploy: { ...base.deploy, strategy: "recreate" },
+        target: { ...base.target, ...target },
+      });
+    const limited =
+      "- The server's firewall accepts ports 80 and 443 only from Cloudflare's IP ranges (`target.sharedWeb` in";
+    expect(renderRunbook(bot({ sharedWeb: "cloudflare" }), deployed).content).toContain(limited);
+    expect(renderRunbook(bot({}), deployed).content).not.toContain("target.sharedWeb");
+  });
+
   describe("the proxy, its certificates and the recovery copy", () => {
     /** The plan with `target.edge` set. */
     const onEdge = (p: DeployPlan, edge: EdgeProxy): DeployPlan =>

@@ -108,10 +108,13 @@ export function planBeforeMove(plan: DeployPlan): DeployPlan {
   const { from } = moveOf({ plan });
   const { retarget: _move, ...rest } = plan;
   const { build: _moved, ...unbuilt } = rest.app;
+  // Whom the web ports are open to was recorded for the new side.
+  const { webPortsOpenTo: _web, ...deployment } = rest.deployment;
   return {
     ...rest,
     app: from.build === undefined ? unbuilt : { ...unbuilt, build: from.build },
     target: oldSideTarget({ from }),
+    deployment,
     deploy: from.deploy,
     ...(from.objectStorage !== undefined
       ? { storage: { ...rest.storage, objectStorage: from.objectStorage } }
