@@ -6,7 +6,7 @@
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { ManagedCloudConnector, ResourceChange } from "@opscrew/contracts";
-import { readArtifact } from "@opscrew/plan-schema";
+import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { runDesign } from "./design";
 import type { ScriptedApprovalHandler } from "./testing/deps";
@@ -360,6 +360,29 @@ describe("a design that changes what is deployed (#540)", () => {
     expect((await runDesign(deps, {})).plan.target).toMatchObject({ choices: [flag] });
     await runDesign(deps, { setFlags: ["database.diskGb=200"] });
   });
+
+  it.each(["aws", "gcp"] as const)(
+    "leaves open on %s what the user opened with a reason, until the user closes it",
+    async (id) => {
+      const { deps, plan } = await deployed(id);
+      const { plan: file } = deps.paths.files;
+      const { guardrails } = plan.target as { guardrails: Record<string, boolean> };
+      const opened = {
+        guardrails: { ...guardrails, privateDatabase: false },
+        exceptions: [{ guardrail: "privateDatabase", reason: "A reporting tool reads it." }],
+      };
+      const target = { ...plan.target, ...opened };
+      await writeArtifact("plan", file, { ...plan, target } as unknown as typeof plan);
+      const first = await runDesign(deps, {});
+      expect(first.plan.target).toMatchObject(opened);
+      expect((await runDesign(deps, {})).plan.target).toEqual(first.plan.target);
+      const other = await runDesign(deps, { optionId: `${id}-production-ha` });
+      expect(other.plan.target).toMatchObject(opened);
+      const flag = "guardrails.privateDatabase=true";
+      const closed = await runDesign(deps, { setFlags: [flag] });
+      expect(closed.plan.target).toMatchObject({ guardrails: { privateDatabase: true } });
+    },
+  );
 
   it("says that a server goes with its disk", async () => {
     const { deps, plan } = await deployed("aws", { setFlags: ["compute=ec2-compose"] });
