@@ -216,7 +216,7 @@ export type SharedWeb = z.output<typeof SharedWebSchema>;
 export function checkSharedWeb(
   plan: {
     readonly app: { readonly port?: number | undefined };
-    readonly target: { readonly sharedWeb?: SharedWeb | undefined };
+    readonly target: { readonly provider: string; readonly sharedWeb?: SharedWeb | undefined };
   },
   ctx: z.RefinementCtx,
 ): void {
