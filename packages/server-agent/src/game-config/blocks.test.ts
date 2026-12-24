@@ -293,7 +293,7 @@ describe("miniyaml", () => {
     );
   });
 
-  it("adds a missing name to its block, as deep as the block's own, but never a block", () => {
+  it("adds a missing name to its block, as deep as the block's own, but no deeper block", () => {
     expect(patch("miniyaml", text, { "/Server/MapPool": "x" })).toBe(
       text.replace("JoinChatDelay: 5000\n", "JoinChatDelay: 5000\n\tMapPool: x\n"),
     );
@@ -303,8 +303,77 @@ describe("miniyaml", () => {
       "A:\n\te: 2\n    B:\n        c: 1\n        d: 1",
     );
     expect(patch("miniyaml", "A", { "/A/b": 1 })).toBe("A\n\tb: 1");
-    expect(patch("miniyaml", text, { "/Nothing/Here": 1 })).toBe("unsupported-content");
-    expect(patch("miniyaml", text, { "/Server/Name/Here": 1 })).toBe("unsupported-content");
+    for (const pointer of ["/Server/Name/Here", "/Nothing/Here/Deep", "/Server/New/Here"]) {
+      expect(patch("miniyaml", text, { [pointer]: 1 }), pointer).toBe("unsupported-content");
+    }
+  });
+
+  describe("a missing top-level block (FR-8990)", () => {
+    const set = { "/Server/Name": "Room #1", "/Server/ListenPort": 1234 };
+    const block = "Server:\n\tName: Room \\#1\n\tListenPort: 1234\n";
+    const spaced = block.replaceAll("\t", "    ");
+
+    it.each([
+      ["an empty file", "", block],
+      ["a file of one blank line", "\n", `\n${block}`],
+      ["other blocks", "Game:\n\tScale: 1\n", `Game:\n\tScale: 1\n\n${block}`],
+      ["a last blank line", "Game:\n\tScale: 1\n\n", `Game:\n\tScale: 1\n\n${block}`],
+      ["no final newline", "Game:\n\tScale: 1", `Game:\n\tScale: 1\n\n${block.slice(0, -1)}`],
+      [
+        "a last line of blanks",
+        "Game:\n\tScale: 1\n\t",
+        `Game:\n\tScale: 1\n\t\n${block.slice(0, -1)}`,
+      ],
+      ["four spaces", "Game:\n    Scale: 1\n", `Game:\n    Scale: 1\n\n${spaced}`],
+      ["tabs and spaces", "A:\n\tb: 1\nC:\n    d: 1\n", `A:\n\tb: 1\nC:\n    d: 1\n\n${block}`],
+      ["a commented-out block", "#Server:\n#\tName: x\n", `#Server:\n#\tName: x\n\n${block}`],
+      ["a last comment", "A:\n\tb: 1\n# end", `A:\n\tb: 1\n# end\n\n${block.slice(0, -1)}`],
+      ["a last nested comment", "A:\n\tb: 1\n\t# end\n", `A:\n\tb: 1\n\t# end\n\n${block}`],
+      ["the name deeper down", "A:\n\tServer:\n\t\tb: 1\n", `A:\n\tServer:\n\t\tb: 1\n\n${block}`],
+      ["the name in other letter case", "server:\n\tName: x\n", `server:\n\tName: x\n\n${block}`],
+    ])("goes at the end of %s, once for all its settings", (_, before, after) => {
+      expect(patch("miniyaml", before, set)).toBe(after);
+      expect(patch("miniyaml", `\ufeff${before}`, set)).toBe(`\ufeff${after}`);
+      expect(read("miniyaml", after, "/Server/Name")).toBe("Room #1");
+      expect(read("miniyaml", after, "/Server/ListenPort")).toBe("1234");
+      if (!before.includes("\n")) return;
+      const windows = (one: string) => one.replaceAll("\n", "\r\n");
+      expect(patch("miniyaml", windows(before), set)).toBe(windows(after));
+    });
+
+    it("goes after what the same patch adds elsewhere, whatever its order", () => {
+      const all = { "/Server/Name": "x", "/New/a": 1, "/Game/Other": 2, "/Server/Port": 3 };
+      expect(patch("miniyaml", "Game:\n\tScale: 1", all)).toBe(
+        "Game:\n\tScale: 1\n\tOther: 2\n\nServer:\n\tName: x\n\tPort: 3\n\nNew:\n\ta: 1",
+      );
+      expect(patch("miniyaml", "Game:\n\tScale:", { "/Server/Name": "x", "/Game/Scale": 2 })).toBe(
+        "Game:\n\tScale: 2\n\nServer:\n\tName: x",
+      );
+    });
+
+    it("isn't made for a name the file has another way", () => {
+      const twice = "Server:\n\tPort: 1\nServer:\n\tName: x\n";
+      expect(read("miniyaml", twice, "/Server/Name")).toEqual(ambiguous);
+      expect(patch("miniyaml", twice, { "/Server/Name": "y" })).toBe("ambiguous");
+      expect(patch("miniyaml", "Server: x\n", { "/Server/Name": "y" })).toBe("unsupported-content");
+      // One that is there and empty gets the setting where it stands.
+      expect(patch("miniyaml", "Server:\nA: 1\n", { "/Server/Name": "y" })).toBe(
+        "Server:\n\tName: y\nA: 1\n",
+      );
+    });
+
+    it("holds no value that ends its place, and none that may only be read", () => {
+      for (const value of ["", "x\ny: 1", "\\ x", "x\ty", "\u2028"]) {
+        expect(patch("miniyaml", "", { "/Server/Name": value }), value).toBe("invalid-value");
+      }
+      for (const value of ["#", "a: b", "\\", "Server:", "{", '"', " x "]) {
+        const out = patch("miniyaml", "A: 1\n", { "/Server/Name": value });
+        expect(read("miniyaml", out, "/Server/Name"), value).toBe(value);
+      }
+      const field = { ...string("/Server/Name"), access: "read" } as const;
+      expect(patch("miniyaml", "", { "/Server/Name": "x" }, [field])).toBe("read-only");
+      expect(patch("miniyaml", "", { "/Server/Name": "x" }, [])).toBe("not-granted");
+    });
   });
 
   it("gives a name its value where it stands", () => {

@@ -191,7 +191,6 @@ describe("a settings file that isn't there", () => {
       ["toml", "a.toml"],
       ["armacfg", "a.cfg"],
       ["unturned", "a.txt"],
-      ["miniyaml", "a.yaml"],
     ] as const) {
       const one = await game({ format, path, fields: [text("/server/title")] });
       writeFileSync(one.at, "");
@@ -199,6 +198,31 @@ describe("a settings file that isn't there", () => {
       const result = await one.ask("patch", { revision, set: { "/server/title": "x" } });
       expect(code(result), format).toBe("unsupported-content");
       expect(one.get(), format).toBe("");
+    }
+  });
+
+  it("adds a missing top-level miniyaml block, and a rollback takes it away (FR-8990)", async () => {
+    const fields = [text("/Server/Name"), count("/Server/Port"), text("/Server/Deep/Name")];
+    for (const before of ["", "Game:\r\n    Scale: 1 # x", "#Server:\n\n"]) {
+      const one = await game({ format: "miniyaml", path: "settings.yaml", fields });
+      writeFileSync(one.at, before);
+      const revision = await revisionOf(one);
+      const deep = await one.ask("patch", { revision, set: { "/Server/Deep/Name": "x" } });
+      expect(code(deep)).toBe("unsupported-content");
+      expect(one.get()).toBe(before);
+      const set = { "/Server/Name": "x y", "/Server/Port": 8 };
+      const patched = ok(await one.ask("patch", { revision, set }));
+      expect(patched.changed).toEqual(Object.keys(set));
+      expect(one.get().startsWith(before)).toBe(true);
+      expect(one.get().match(/^Server:/gm)).toHaveLength(1);
+      expect(ok(await one.ask("read")).fields).toMatchObject([
+        { value: "x y" },
+        { value: 8 },
+        { state: "missing" },
+      ]);
+      const back = ok(await one.ask("rollback", { revision: patched.revision }));
+      expect(back.revision).toBe(revision);
+      expect(one.get()).toBe(before);
     }
   });
 

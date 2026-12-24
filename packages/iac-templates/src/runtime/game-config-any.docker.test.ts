@@ -7,6 +7,7 @@
  * - Insurgency: Sandstorm's `Game.ini`, empty until someone fills it, and The Front's
  *   `ServerConfig_.ini`, which isn't there: a change adds the section, or the file, and a rollback
  *   takes it away again. Behind a folder that is a link, nothing is read or made.
+ * - OpenRA's `settings.yaml`, empty or without the setting's top-level block: a change adds the block.
  *
  * It pulls the pinned images, so it runs only with OPSCREW_DOCKER_TESTS=1. It removes its
  * containers and temp folders, pass or fail, and the images it pulled.
@@ -80,12 +81,22 @@ const FIRST = [
   shape("yaml/spigot.yml", "yaml"),
   shape("assignments/arma3.cfg", "armacfg"),
 ];
+/** A setting in a block that OpenRA's file doesn't have. */
+const NEW_BLOCK = "/Extra/Name";
+const OPENRA_FILE = shape("blocks/openra.yaml", "miniyaml");
+const OPENRA: Shape = {
+  ...OPENRA_FILE,
+  fields: [
+    ...OPENRA_FILE.fields,
+    { pointer: NEW_BLOCK, type: "string", maxLength: 64, access: "read-write" },
+  ],
+};
 const SECOND = [
   shape("assignments/server_config.sii", "sii"),
   shape("assignments/velocity.toml", "toml"),
   shape("assignments/jc2.lua", "lua"),
   shape("blocks/unturned.txt", "unturned"),
-  shape("blocks/openra.yaml", "miniyaml"),
+  OPENRA,
 ];
 
 const players = (pointer: string) => ({ pointer, type: "integer", min: 1, max: 100 });
@@ -271,6 +282,30 @@ describe.skipIf(reason !== undefined).each(RUNTIMES)("any game through %s (089)"
         const back = await game.ask("rollback", SANDSTORM.path, { revision: patch.revision });
         expect(back).toMatchObject({ ok: true, revision: read.revision });
         expect(bytesOf(container, `${folder}/${SANDSTORM.path}`)).toBe("");
+      });
+
+      it("adds the top-level block to OpenRA's file, empty or not, and takes it away again", async () => {
+        const { container, folder } = game.rt;
+        const file = `${folder}/${OPENRA.path}`;
+        for (const [before, after] of [
+          ["", "Extra:\n\tName: Friday night\n"],
+          ["Game:\n    Scale: 1", "Game:\n    Scale: 1\n\nExtra:\n    Name: Friday night"],
+        ] as const) {
+          const encoded = Buffer.from(before).toString("base64");
+          sh(container, "0", `printf %s '${encoded}' | base64 -d > ${file}`);
+          const read = await game.ask("read", OPENRA.path, { pointers: [NEW_BLOCK] });
+          expect(read).toMatchObject({ ok: true, fields: [{ state: "missing" }] });
+          const patch = await game.ask("patch", OPENRA.path, {
+            revision: read.revision,
+            set: { [NEW_BLOCK]: "Friday night" },
+          });
+          expect(patch).toMatchObject({ ok: true, changed: [NEW_BLOCK] });
+          expect(bytesOf(container, file)).toBe(after);
+          expect(ownerOf(container, file)).toBe(`${game.rt.owner}:644`);
+          const back = await game.ask("rollback", OPENRA.path, { revision: patch.revision });
+          expect(back).toMatchObject({ ok: true, revision: read.revision });
+          expect(bytesOf(container, file)).toBe(before);
+        }
       });
 
       it("creates a file that isn't there, as the game's user, and removes it again", async () => {

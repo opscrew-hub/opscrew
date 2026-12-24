@@ -853,6 +853,20 @@ describe("typed config grants (feature 089)", () => {
     expect(gameAgentTypedConfigLine(plan)).toContain(
       "owners may change /Rules/Lives. Where one of these files (other than json, xml, lua and sii) isn't there, a change creates it with only the settings it sets; where an ini file has no section for a setting, a change adds it.",
     );
+    const openra = gamePlan({
+      ...TYPED_AGENT,
+      writableConfigs: [
+        {
+          path: "Support/settings.yaml",
+          format: "miniyaml",
+          fields: [{ pointer: "/Server/Name", type: "string", maxLength: 64 }],
+        },
+      ],
+    });
+    expect(gameAgentTypedConfigLine(openra)).toContain(
+      "has no section for a setting, a change adds it; so it does where a miniyaml file has no top-level block for a setting directly in it.",
+    );
+    expect(gameAgentTypedConfigLine(plan)).not.toContain("miniyaml");
     const note = gameAgentApprovalNote(typedPlan()) ?? "";
     expect(note).toContain(`a new hash-approved host plan). ${line} `);
     expect(note).toContain(gameAgentBoundsHash(typedPlan()));
