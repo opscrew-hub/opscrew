@@ -775,6 +775,7 @@ export {
   POOL_GONE_FILE,
   poolControllerStep,
   poolDropInPath,
+  poolDropInText,
   poolRecipePath,
   poolRecipeText,
   poolTimer,

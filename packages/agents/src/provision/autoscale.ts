@@ -1169,6 +1169,15 @@ export async function applyAutoscaleController(
         input.later,
         "The server does not exist yet, so the bounded autoscaling controller host plan will be shown and approved once the server is created.",
       );
+      // The credential of its servers on demand waits for no server.
+      if (enabled) {
+        await preparePool(deps, {
+          plan,
+          command: input.command,
+          remote: async () => undefined,
+          pool: input.services.serverPool,
+        });
+      }
       return [];
     }
     throw new OpsCrewError(
