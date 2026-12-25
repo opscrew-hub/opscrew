@@ -740,7 +740,7 @@ describe.skipIf(!BASH_AVAILABLE)(
         const harness = promotable();
         harness.write(`/state/${failure}`, "1");
         await expect(readCanaryStatus(shellRemote(harness), "shop")).rejects.toThrow(
-          /could not read canary status/,
+          /Docker could not say/,
         );
         for (const plan of [
           planOf("set", DIGEST_A),
