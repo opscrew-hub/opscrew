@@ -1,0 +1,228 @@
+import { randomBytes } from "node:crypto";
+import { EventEmitter } from "node:events";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { sha256Hex } from "@opscrew/core";
+import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { nativePlan } from "../workflow/__fixtures__/native-servers";
+import { renderGameAgentBounds } from "./game-agent";
+import { renderNativeGameAgentScript } from "./native-game-agent-script";
+import { GAME_START_SCRIPT_MINUTES, gameLastStartPath } from "./native-game-start-script";
+
+const NOW = Date.parse("2026-12-25T10:00:00.700Z");
+const RECORD = gameLastStartPath("bot");
+const SCRIPT = "scripts/install-mods.sh";
+
+/** The same game with and without a start script. */
+function plan(startScript: boolean): DeployPlan {
+  const base = nativePlan();
+  return DeployPlanSchema.parse({
+    ...base,
+    gameServer: {
+      runtime: "linuxgsm",
+      linuxgsm: {
+        serverScript: "armarserver",
+        ...(startScript ? { startScript: { path: SCRIPT, files: ["mods.txt"] } } : {}),
+      },
+      agent: {
+        enabled: true,
+        console: "linuxgsm",
+        allowedActions: ["status", "start", "stop", "restart", "world-backup", "game-update"],
+        worldDir: "world",
+        backupLimits: { dir: "copies", minFreeDiskMb: 100, maxCount: 1 },
+        updateLimits: {
+          requireBackupFirst: true,
+          minIntervalSeconds: 600,
+          minFreeDiskMb: 100,
+          buildMarkerPath: "version.txt",
+        },
+      },
+    },
+  });
+}
+
+const dir = mkdtempSync(join(tmpdir(), "opscrew-start-script-agent-"));
+let createAgent: (input: object) => () => void;
+beforeAll(async () => {
+  const script = renderNativeGameAgentScript(plan(true));
+  const main = script.indexOf("// Start the approved service or one of its fixed helpers.");
+  const file = join(dir, "agent.mjs");
+  writeFileSync(file, `${script.slice(0, main)}export { createAgent };\n`);
+  ({ createAgent } = await import(pathToFileURL(file).href));
+});
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+const record = (outcome: string, extra = "", started = "2026-12-25T10:00:00Z") =>
+  `outcome=${outcome}\nscript=${SCRIPT}\nstarted=${started}\n${extra}`;
+
+/** Asks the agent for one action; `answers` are the replies of the commands it runs, in order. */
+async function ask(
+  action: string,
+  last: string | undefined,
+  answers: { code: number; stdout: string }[],
+) {
+  const token = `opscrew_game_agent_${randomBytes(32).toString("base64url")}`;
+  const bounds = renderGameAgentBounds(plan(true))?.content ?? "";
+  const files: Record<string, string | undefined> = {
+    bounds,
+    credentials: `OPSCREW_GAME_AGENT_URL=wss://dashboard.example.com/game-agent\nOPSCREW_GAME_AGENT_TOKEN=${token}\n`,
+    [RECORD]: last?.replaceAll("{{TOKEN}}", token),
+  };
+  const execute = vi.fn(async (_file: string, _args: string[], _timeout: number) => {
+    const answer = answers.shift();
+    if (answer === undefined) throw new Error("one command too many");
+    return answer;
+  });
+  const audit = vi.fn();
+  const sockets: Socket[] = [];
+  class Socket extends EventEmitter {
+    bufferedAmount = 0;
+    frames: Record<string, unknown>[] = [];
+    terminate = vi.fn();
+    constructor() {
+      super();
+      sockets.push(this);
+    }
+    send(raw: string) {
+      this.frames.push(JSON.parse(raw));
+    }
+  }
+  createAgent({
+    env: {
+      OPSCREW_GAME_APP: "bot",
+      OPSCREW_GAME_USER: "gamesrv-bot",
+      OPSCREW_GAME_BOUNDS_FILE: "bounds",
+      OPSCREW_GAME_BOUNDS_SHA256: sha256Hex(bounds),
+      OPSCREW_GAME_CREDENTIALS_FILE: "credentials",
+      OPSCREW_GAME_AUDIT_LOG: "audit",
+    },
+    read: (file: string, own: boolean) => {
+      // Root's record is read as root's: never as a file of the agent's own user.
+      expect(own).toBe(file === "credentials");
+      const text = files[file];
+      if (text === undefined) throw new Error("no such file");
+      return text;
+    },
+    audit,
+    execute,
+    WebSocket: Socket,
+    now: () => NOW,
+    readKernel: () => {
+      throw new Error("no such file");
+    },
+  })();
+  const [socket] = sockets;
+  socket?.emit("open");
+  await socket?.listeners("message")[0]?.(
+    Buffer.from(JSON.stringify({ requestId: "r-1", action })),
+    false,
+  );
+  return {
+    reply: socket?.frames.at(-1),
+    execute,
+    audit: audit.mock.calls.map(([, e]) => e),
+    token,
+  };
+}
+const failed = { code: 1, stdout: "" };
+
+describe("the native agent of a game with a start script (#609)", () => {
+  it("is the same script as before for every other game, and the bounds never change", () => {
+    const without = renderNativeGameAgentScript(plan(false));
+    expect(without).toBe(renderNativeGameAgentScript());
+    expect(without).not.toMatch(/startScript|last-start/);
+    expect(renderNativeGameAgentScript(plan(true))).not.toBe(without);
+    expect(renderGameAgentBounds(plan(true))).toEqual(renderGameAgentBounds(plan(false)));
+  });
+
+  it.each([
+    ["start", 60_000 + GAME_START_SCRIPT_MINUTES * 60_000],
+    ["restart", 125_000 + GAME_START_SCRIPT_MINUTES * 60_000],
+    ["stop", 60_000],
+  ])("waits long enough when it asks systemd to %s", async (action, timeout) => {
+    const { reply, execute } = await ask(action, undefined, [{ code: 0, stdout: "" }]);
+    expect(reply).toEqual({ type: "result", requestId: "r-1", ok: true, status: 204 });
+    expect(execute.mock.calls[0]?.[2]).toBe(timeout);
+  });
+
+  it("says why the game didn't start: the script, its exit code and its masked last lines", async () => {
+    const last = record(
+      "failed",
+      "ended=2026-12-25T10:01:00Z\nexit=9\n\ndownloading\npassword=hunter2\nwith {{TOKEN}}\n",
+    );
+    const { reply, audit, token } = await ask("restart", last, [failed]);
+    expect(reply).toMatchObject({
+      ok: false,
+      error: `The game was not started: its start script ${SCRIPT} failed with exit code 9. Fix what its last lines name, then start the game again.`,
+      startScript: {
+        state: "failed",
+        script: SCRIPT,
+        exitCode: 9,
+        startedAt: "2026-12-25T10:00:00Z",
+        endedAt: "2026-12-25T10:01:00Z",
+      },
+    });
+    expect((reply?.startScript as { lines: string[] }).lines[0]).toBe("downloading");
+    expect(JSON.stringify(reply)).not.toContain("hunter2");
+    expect(JSON.stringify(reply)).not.toContain(token);
+    expect(audit.at(-1)).toMatchObject({
+      outcome: "failed",
+      startScript: "failed",
+      startScriptExit: 9,
+    });
+    expect(JSON.stringify(audit)).not.toContain("downloading");
+  });
+
+  it.each([
+    ["changed", "differs from the one approved for this server. Run opscrew provision"],
+    ["missing-file", "Run the deploy workflow"],
+    ["no-release", "Run the deploy workflow"],
+    ["game-running", "already runs outside its service"],
+  ])("names the next step when the server refused the script: %s", async (reason, text) => {
+    const { reply } = await ask("start", record("refused", `reason=${reason}\n`), [failed]);
+    expect(reply?.error).toContain(text);
+    expect(reply?.startScript).toMatchObject({ state: "refused", reason });
+  });
+
+  it("doesn't blame the script for another failure", async () => {
+    const usual = "The game action failed. Check the game service on the server.";
+    const old = record("failed", "exit=9\n", "2026-12-25T09:59:59Z");
+    for (const last of [old, record("ok", "exit=0\n"), undefined, "nonsense"]) {
+      const { reply } = await ask("start", last, [failed]);
+      expect(reply).toEqual({ type: "result", requestId: "r-1", ok: false, error: usual });
+    }
+    expect((await ask("stop", record("failed", "exit=9\n"), [failed])).reply).not.toHaveProperty(
+      "startScript",
+    );
+  });
+
+  it("waits longer for an update, and keeps its backup's id when the start then fails", async () => {
+    const backupId = "2026-12-25T10-00-00-000Z-0123456789abcdef";
+    const { reply, execute } = await ask("game-update", record("timeout", "exit=124\n"), [
+      { code: 1, stdout: `${JSON.stringify({ ok: true, backupId, buildBefore: "1" })}\n` },
+    ]);
+    expect(execute.mock.calls[0]?.[2]).toBe((150 + GAME_START_SCRIPT_MINUTES) * 60_000);
+    expect(reply?.error).toContain(`ran longer than ${GAME_START_SCRIPT_MINUTES} minutes`);
+    expect(reply?.startScript).toMatchObject({ state: "timeout", exitCode: 124 });
+  });
+
+  it("shows the last run in a status reply, and one that never finished as interrupted", async () => {
+    const status = async (state: string, last: string | undefined) =>
+      (await ask("status", last, [{ code: 3, stdout: `${state}\n` }])).reply;
+    expect(await status("activating", record("running"))).toMatchObject({
+      status: "activating",
+      startScript: { state: "running", script: SCRIPT },
+    });
+    expect(await status("failed", record("running"))).toMatchObject({
+      startScript: { state: "interrupted" },
+    });
+    expect(await status("failed", record("refused", "reason=changed\n"))).toMatchObject({
+      status: "failed",
+      startScript: { state: "refused", reason: "changed" },
+    });
+    expect(await status("inactive", undefined)).not.toHaveProperty("startScript");
+  });
+});

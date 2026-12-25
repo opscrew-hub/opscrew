@@ -798,7 +798,7 @@ ${query ? QUERY_STATUS : ""}${controls ? CONTROLS_STATUS : ""}        if (result
           result = { ...result, at: new Date(now()).toISOString(), ...(startedAt ? { startedAt } : {}) };
 ${start ? START_SCRIPT_STATUS : ""}        }
       } else if (action === "start" || action === "stop" || action === "restart") {
-${start ? "        const since = now();\n" : ""}        const changed = await execute(SUDO, ["-n", SYSTEMCTL, action, unit], ${start ? "(" : ""}action === "restart" ? 125000 : 60000${start ? `)${wait}` : ""});
+${start ? "        const since = now();\n" : ""}        const changed = await execute(SUDO, ["-n", SYSTEMCTL, action, unit], ${start ? "(" : ""}action === "restart" ? 125000 : 60000${start ? `) + (action === "stop" ? 0 : ${GAME_START_SCRIPT_MINUTES} * 60000)` : ""});
         if (changed.code === 0) result = { ok: true, status: 204 };
 ${start ? '        else if (action !== "stop") result = withStartScript(result, entry, since, token);\n' : ""}      } else if (action === "config-edit" || action === "world-backup") {
         const data = action === "config-edit" ? { action, path: request.path, updates: request.updates }
