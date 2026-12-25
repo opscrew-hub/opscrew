@@ -18,7 +18,7 @@ import {
   planLinuxGsm,
   renderLinuxGsmUnit,
 } from "./linuxgsm";
-import { APT_FUNCTIONS, buildScript, FAIL_FUNCTION } from "./shell";
+import { APT_FUNCTIONS, buildScript } from "./shell";
 import {
   startScriptHelperPath,
   startScriptLines,
@@ -174,6 +174,37 @@ const provision = (script: string, list: string) => {
   ok(step(`${lines.read}${lines.apply}`), lines.payload);
   ok(step(lines.verify));
   expect(ok(step(`ok=1\n${lines.check}echo "ok=$ok"`))).toBe("ok=1");
+};
+/**
+ * Puts the step's own check and its commands from `from` on into the container, for
+ * {@link cutAfter}: the game itself, which the step installs before, is there. `checks` are the
+ * parts of its check that hold with this stand-in for the game.
+ */
+const prepareStep = (apply: string, from: string, checks: readonly string[]) => {
+  const at = apply.indexOf(from);
+  expect(at).toBeGreaterThan(0);
+  const variables = apply.match(/^[A-Z][A-Z0-9_]*='.*'$/gm)?.join("\n");
+  const read = /^start_helper_b64=''\n[\s\S]*?\n {2}fail .*$/m.exec(apply)?.[0] ?? "";
+  const head = `set -eu\n${variables}\n${APT_FUNCTIONS}\n${read}\n`;
+  ok("printf '#!/bin/sh\\n' > /usr/local/bin/visudo && chmod 755 /usr/local/bin/visudo");
+  ok("cat > /tmp/check.sh", `set -eu\n${variables}\nok=1\n${checks.join("\n")}\necho "ok=$ok"\n`);
+  // bash, whose DEBUG trap ends the step before its command number CUT + 1.
+  ok(
+    "cat > /tmp/step.sh",
+    `${head}n=0\ntrap 'n=$((n + 1)); [ "$n" -le "$CUT" ] || exit 99' DEBUG\n${apply.slice(at)}\n`,
+  );
+};
+/** Runs the step up to its command number `cut`: whether it ended, and what its check says then. */
+const cutAfter = (cut: number, payload = "") => {
+  const done = sh(`CUT=${cut} bash /tmp/step.sh`, payload);
+  expect([0, 99], `${cut}: ${done.stderr}`).toContain(done.exitCode);
+  return { ended: done.exitCode === 0, answer: checkStep() };
+};
+const checkStep = () => ok("sh /tmp/check.sh").split("\n").at(-1) ?? "";
+const unitCheckOf = (check: string) => {
+  const found = /^if \[ -f "\$UNIT_PATH" \][\s\S]*?\nfi$/m.exec(check)?.[0] ?? "";
+  expect(found).toContain("ok=0");
+  return `${found}\n${/^if .*NeedDaemonReload.*$/m.exec(check)?.[0] ?? ""}`;
 };
 const start = () => sh(`systemctl start ${UNIT}`);
 const stop = () => ok(`systemctl stop ${UNIT}`);
@@ -394,21 +425,9 @@ pgrep -u ${USER} -x sleep`);
     }).steps;
     if (step === undefined) throw new Error("no step");
     const { apply, check } = linuxGsmStepScripts(step);
-    // The step from where it writes the unit on, with its own variables. The game itself is there.
-    const from = apply.indexOf('tmp_unit="$UNIT_PATH.tmp.$$"');
-    expect(from).toBeGreaterThan(0);
-    const head = `set -eu\n${apply.match(/^[A-Z][A-Z0-9_]*='.*'$/gm)?.join("\n")}\n${FAIL_FUNCTION}\n`;
-    const unitCheck = /^if \[ -f "\$UNIT_PATH" \][\s\S]*?\nfi$/m.exec(check)?.[0];
-    const helperCheck = /^\[ ! -e "\$START_HELPER" \].*$/m.exec(check)?.[0];
-    expect(unitCheck).toContain("ok=0");
+    const helperCheck = /^\[ ! -e "\$START_HELPER" \].*$/m.exec(check)?.[0] ?? "";
     expect(helperCheck).toContain("ok=0");
-    ok("printf '#!/bin/sh\\n' > /usr/local/bin/visudo && chmod 755 /usr/local/bin/visudo");
-    ok("cat > /tmp/check.sh", `${head}ok=1\n${unitCheck}\n${helperCheck}\necho "ok=$ok"\n`);
-    // bash, whose DEBUG trap ends the step before its command number CUT + 1.
-    ok(
-      "cat > /tmp/removal.sh",
-      `${head}n=0\ntrap 'n=$((n + 1)); [ "$n" -le "$CUT" ] || exit 99' DEBUG\n${apply.slice(from)}\n`,
-    );
+    prepareStep(apply, 'tmp_unit="$UNIT_PATH.tmp.$$"', [unitCheckOf(check), helperCheck]);
     const unit = renderLinuxGsmUnit({ app: APP, serverScript: "armarserver", startScript: true });
     const answers: string[] = [];
     for (let cut = 0; ; cut += 1) {
@@ -421,18 +440,76 @@ pgrep -u ${USER} -x sleep`);
         `cat > ${linuxGsmUnitPath(APP)} && systemctl enable ${UNIT} && systemctl daemon-reload`,
         unit,
       );
-      const done = sh(`CUT=${cut} bash /tmp/removal.sh`);
-      expect([0, 99], `${cut}: ${done.stderr}`).toContain(done.exitCode);
-      const answer = ok("sh /tmp/check.sh").split("\n").at(-1) ?? "";
+      const { ended, answer } = cutAfter(cut);
       answers.push(answer);
       if (answer === "ok=1") {
         const started = start();
         expect(started.exitCode, `cut after ${cut} commands: ${started.stderr}`).toBe(0);
       }
-      if (done.exitCode === 0) break;
+      if (ended) break;
     }
     expect(answers[0]).toBe("ok=0");
     expect(answers.at(-1)).toBe("ok=1");
     expect(sh(`ls ${startScriptHelperPath(APP)} ${STATE}`).stdout).toBe("");
+  }, 600_000);
+
+  it("runs the first start script at the next start, or runs again, wherever its install is cut off", () => {
+    ok(`rm -rf /tmp/plan && mkdir -p /tmp/plan/scripts && cat > /tmp/plan/${SCRIPT}`, APPROVED);
+    const release = Buffer.from(
+      ok(`cd /tmp/plan && printf one > ${LIST} && tar -cf - ${SCRIPT} ${LIST} | base64 -w 0`),
+      "base64",
+    );
+    const [step] = planLinuxGsm({
+      enabled: true,
+      app: APP,
+      serverScript: "armarserver",
+      linuxgsmUrl: `https://raw.githubusercontent.com/GameServerManagers/LinuxGSM/${"9".repeat(40)}/linuxgsm.sh`,
+      linuxgsmSha256: "a".repeat(64),
+      startScript: { path: SCRIPT, files: [LIST], sha256: sha256Hex(APPROVED), release },
+    }).steps;
+    if (step === undefined) throw new Error("no step");
+    const { apply, check, payload = "" } = linuxGsmStepScripts(step);
+    const scriptCheck = /^start_script_ok\(\) \{[\s\S]*?\|\| ok=0$/m.exec(check)?.[0] ?? "";
+    expect(scriptCheck).toContain("deployed");
+    prepareStep(apply, "start_failure() {", [unitCheckOf(check), scriptCheck]);
+    // A game that runs without a start script, as an earlier plan left it.
+    const plain = renderLinuxGsmUnit({ app: APP, serverScript: "armarserver" });
+    const invocation = () => ok(`systemctl show -p InvocationID --value ${UNIT}`);
+    const answers: string[] = [];
+    for (let cut = 0; ; cut += 1) {
+      expect(cut).toBeLessThan(100);
+      stop();
+      ok(
+        `rm -rf ${startScriptHelperPath(APP)} ${STATE} ${RELEASE}
+cat > ${linuxGsmUnitPath(APP)} && systemctl enable ${UNIT} && systemctl daemon-reload
+systemctl reset-failed ${UNIT} 2>/dev/null || true
+systemctl start ${UNIT}`,
+        plain,
+      );
+      const before = invocation();
+      const { ended, answer } = cutAfter(cut, payload);
+      answers.push(answer);
+      expect(invocation(), `cut after ${cut} commands`).toBe(before);
+      if (answer === "ok=1") {
+        stop();
+        const started = start();
+        expect(started.exitCode, `cut after ${cut} commands: ${started.stderr}`).toBe(0);
+        const last = sh(`cat ${STATE}/last-start`).stdout;
+        expect(last, `cut after ${cut} commands`).toMatch(/^outcome=ok\n/);
+      }
+      if (ended) break;
+    }
+    expect(answers[0]).toBe("ok=0");
+    expect(answers.at(-1)).toBe("ok=1");
+
+    // A drop-in something else wrote without a reload: the step runs again, and the game goes on.
+    const running = invocation();
+    const dropIn = `${linuxGsmUnitPath(APP)}.d`;
+    ok(`mkdir -p ${dropIn} && printf '[Service]\\nNice=1\\n' > ${dropIn}/other.conf`);
+    expect(checkStep()).toBe("ok=0");
+    expect(cutAfter(1_000, payload)).toEqual({ ended: true, answer: "ok=1" });
+    expect(invocation()).toBe(running);
+    expect(sh(`systemctl is-active ${UNIT}`).stdout.trim()).toBe("active");
+    ok(`rm -r ${dropIn} && systemctl daemon-reload`);
   }, 600_000);
 });
