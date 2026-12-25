@@ -461,7 +461,7 @@ ALTER DATABASE app CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;`,
       expect(events(live)).toBe(has);
       const then = Number(orders());
       await until(() => Number(orders()) > then);
-      expect(sql(live, "SELECT COUNT(*) FROM orders WHERE note = 'order 1!';", "app")).toBe("1");
+      expect(sql(live, "SELECT COUNT(*) FROM orders WHERE note LIKE 'order %';", "app")).toBe("25");
       run("finish", { DATA_RUN: "snap-1" });
     };
     afterAll(() => {
