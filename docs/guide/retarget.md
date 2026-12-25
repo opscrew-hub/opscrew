@@ -787,7 +787,9 @@ offers a snapshot first), so back up your data first and restore it on the new t
   that. A move already in progress is undone first, with `npx opscrew retarget --abort`. When the
   move had stopped the app by then, `--abort` (or a failed window or switch) starts only its databases
   and other services there and names the restore: run it once the move is undone, then
-  `npx opscrew restart`, which starts the app.
+  `npx opscrew restart`, which starts the app. When OpsCrew can't read whether the data is whole, the
+  app stays stopped too, and `--abort` still finishes: run `npx opscrew status` once Portainer
+  answers, then the restore it names, if any, and `npx opscrew restart`.
 - **A move within one cloud provider,** unless [the old server is lost](#when-the-old-server-is-lost).
   For another size, see
   [Advice on size, cost and upkeep](advise.md#applying-a-proposal). For another location, back up

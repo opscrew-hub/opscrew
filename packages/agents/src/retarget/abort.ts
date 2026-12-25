@@ -527,7 +527,7 @@ async function abort(
     step: "aborted",
     done: true,
     next: [
-      ...(held === undefined ? [] : [`To put the data back, ${held.way}`]),
+      ...(held === undefined ? [] : [held.next]),
       ...(files === undefined
         ? lost
           ? []

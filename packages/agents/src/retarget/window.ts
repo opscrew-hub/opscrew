@@ -1469,7 +1469,8 @@ function startByHand(session: MoveBase, closed: boolean): string {
  *
  * Data that an earlier restore left partly changed there keeps the app stopped (#571): only the
  * services start, for that restore, and the mark stays. That stops the move with the way out, unless
- * `onHeld` takes it: `--abort` goes on, and says what is left to do.
+ * `onHeld` takes it: `--abort` goes on, and says what is left to do. The same when OpsCrew can't read
+ * whether it is: nobody is told to start the app by hand then.
  *
  * An app that `opscrew maintenance on` closed there stays stopped (107): only its services start, and
  * the mark goes, so `opscrew maintenance off` opens it. Returns whether it is closed. A server that
@@ -1505,33 +1506,30 @@ export async function restartOldApp(
   let what = closed ? "the app's services" : "the app";
   const old = moveSide(session, "old");
   let failure: unknown;
+  let unread: { reason: string } | undefined;
   // Asked before a service starts, which changes what it says. Unknown data starts no app either.
   let changed: Awaited<ReturnType<NonNullable<typeof old.partlyChanged>>>;
-  let readable = true;
   try {
     changed = await old.partlyChanged?.(session);
   } catch (error) {
-    failure = error;
-    readable = false;
+    unread = { reason: failureReason(error) };
   }
   if (closed === undefined) {
     failure ??= new OpsCrewError("COMMAND_FAILED", closedUnknown(words));
   } else {
     deps.reporter.step(
-      `Starting ${changed === undefined ? what : "the app's services"} on ${words} again`,
+      `Starting ${changed === undefined && unread === undefined ? what : "the app's services"} on ${words} again`,
     );
     try {
       await old.startServices(session, statefulServices(session.plan));
     } catch (error) {
       failure ??= error;
     }
-    if (changed !== undefined) {
-      const held = await heldApp(session, { words, changed, failure });
+    const data = changed ?? unread;
+    if (data !== undefined) {
+      const held = await heldApp(session, { words, data, failure });
       if (onHeld === undefined) {
-        const { command } = abortWords(session.plan, held.flags);
-        throw new OpsCrewError("PHASE_PRECONDITION", `${before}${held.said}`, {
-          hint: `OpsCrew restores nothing while the app moves: undo the move with \`${command}\` first, then ${held.way}`,
-        });
+        throw new OpsCrewError("PHASE_PRECONDITION", `${before}${held.said}`, { hint: held.hint });
       }
       deps.reporter.warn(held.said);
       onHeld(held);
@@ -1539,7 +1537,7 @@ export async function restartOldApp(
     }
     // The app starts even when a service didn't: it may serve without it. The failure is said.
     try {
-      if (!closed && readable) await old.startApp(session);
+      if (!closed) await old.startApp(session);
     } catch (error) {
       if (error instanceof AppClosedError) {
         // Closed since that look.
@@ -1590,45 +1588,63 @@ export async function restartOldApp(
   return closed === true;
 }
 
-/** The old side's app, left stopped on data that a restore left partly changed (#571). */
+/**
+ * The old side's app, left stopped on data that a restore left partly changed, or may have (#571).
+ */
 export interface HeldApp {
-  /** What is wrong, as a sentence. */
+  /** What is wrong, as sentences. */
   said: string;
-  /** How to put the data back and start the app, once the move is undone. */
-  way: string;
-  /** The environment's flags for a command. */
-  flags: string;
+  /** What to do about it while the move goes on. */
+  hint: string;
+  /** What to do about it once the move is undone. */
+  next: string;
 }
 
-/** {@link restartOldApp} on partly changed data: the services were started, and the app was not. */
+/**
+ * {@link restartOldApp} on partly changed data, or data OpsCrew can't tell that of: the services were
+ * started, and the app was not.
+ */
 async function heldApp(
   session: MoveBase,
   held: {
     words: string;
-    changed: { what: string; commands: string; older: string; keep: string };
+    /** What is partly changed, or why OpsCrew can't tell. */
+    data: { what: string; commands: string; older: string; keep: string } | { reason: string };
     /** Why a service did not start. */
     failure: unknown;
   },
 ): Promise<HeldApp> {
   const { root, environment, app } = session.deps.paths;
-  const { words, failure } = held;
-  const { what, commands, older, keep } = held.changed;
+  const { words, data, failure } = held;
   const flags = await commandFlags(root, environment, app);
   await auditMove(session, {
     kind: "remote-exec",
     action: "start app",
     target: words,
     decision: "refused",
-    detail: "a restore left data on the old side partly changed, so only its services were started",
+    detail:
+      "reason" in data
+        ? `OpsCrew could not read whether a restore left data on the old side partly changed, so only its services were started: ${data.reason}`
+        : "a restore left data on the old side partly changed, so only its services were started",
   });
   const services =
     failure === undefined
       ? "Its databases and other services were started."
       : `Not all of its services started either: ${failureReason(failure).replace(/\.$/, "")}.`;
+  const abort = abortWords(session.plan, flags).command;
+  if ("reason" in data) {
+    return {
+      said: `OpsCrew can't tell whether an earlier restore left the app's data on ${words} partly changed, so it did not start the app there again: ${data.reason.replace(/\.$/, "")}. ${services} Your app is offline until it runs again.`,
+      hint: `Don't start the app by hand: its data may be partly changed. Once ${words} answers, run \`${RUN_COMMAND}${flags}\` (or \`${abort}\`); OpsCrew looks at the data again first.`,
+      next: `The app's data may be partly changed, so don't start the app by hand yet. Once ${words} answers, run \`opscrew status${flags}\`: it names the restore to run when the data is partly changed. After that, or when the data is whole, start the app with \`opscrew restart${flags}\`.`,
+    };
+  }
+  const { what, commands, older, keep } = data;
+  const way = `run ${commands}, then \`opscrew restart${flags}\` to start the app. ${older} ${keep}`;
   return {
     said: `OpsCrew did not start the app on ${words} again: ${what}. ${services} Your app is offline until that data is back.`,
-    way: `run ${commands}, then \`opscrew restart${flags}\` to start the app. ${older} ${keep}`,
-    flags,
+    hint: `OpsCrew restores nothing while the app moves: undo the move with \`${abort}\` first, then ${way}`,
+    next: `To put the data back, ${way}`,
   };
 }
 
