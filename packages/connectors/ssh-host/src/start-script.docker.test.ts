@@ -171,7 +171,7 @@ echo secret > /root/key`);
     expect(facts).not.toMatch(/INVOCATION_ID|JOURNAL_STREAM/);
     // systemd ended what the script left running, before the game started.
     expect(file(`${HOME}/leftovers`)).toBe("");
-    expect(ok("runuser -u deploy -- cat " + `${STATE}/last-start`)).toMatch(/^outcome=ok\n/);
+    expect(ok(`runuser -u deploy -- cat ${STATE}/last-start`)).toMatch(/^outcome=ok\n/);
     expect(sh(`runuser -u ${USER} -- cat ${STATE}/last-start`).exitCode).not.toBe(0);
     expect(ok(`journalctl -u ${UNIT} -o cat`)).toContain("installing one");
     // A second start of a running game runs nothing.
