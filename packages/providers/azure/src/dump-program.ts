@@ -73,6 +73,8 @@ async function bring() {
   const plain = createHash("sha256");
   let offset = 0;
   let decipher;
+  const out = createWriteStream(file + ".part", { mode: 0o600 });
+  const closed = new Promise((resolve) => out.once("close", resolve));
   await pipeline(
     Readable.fromWeb(answer.body),
     async function* (chunks) {
@@ -101,8 +103,12 @@ async function bring() {
         throw stopped("other-file");
       }
     },
-    createWriteStream(file + ".part", { mode: 0o600 }),
-  );
+    out,
+  ).catch(async (error) => {
+    // Its file may still be about to open: nothing is left behind once it is closed.
+    await closed;
+    throw error;
+  });
   if (env.DATA_SHA256 && plain.digest("hex") !== env.DATA_SHA256) throw stopped("other-file");
   renameSync(file + ".part", file);
 }

@@ -14,6 +14,7 @@ import {
   abort,
   CLOUD_ADDRESS,
   CLOUDS,
+  type CloudHarness,
   cloudHarness,
   finish,
   old,

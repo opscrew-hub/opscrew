@@ -4,6 +4,7 @@ import { Readable } from "node:stream";
 import type { DockerClient } from "@opscrew/connector-docker";
 import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL } from "@opscrew/connector-portainer";
 import {
+  type ErrorCode,
   isUserFacingError,
   listText,
   OpsCrewError,
@@ -1780,7 +1781,7 @@ export function asOpsCrewError(error: unknown): OpsCrewError {
   // A provider's package has an error class of its own, with a code and a hint like ours.
   if (isUserFacingError(error)) {
     const { code, message, hint } = error;
-    return new OpsCrewError(code, message, {
+    return new OpsCrewError(code as ErrorCode, message, {
       ...(hint === undefined ? {} : { hint }),
       cause: error,
     });
