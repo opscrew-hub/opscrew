@@ -55,6 +55,14 @@ describe.each(MANAGED_CLOUDS)("opscrew snapshot delete on %s", (id) => {
       outcome: "already gone",
     });
     expect(listed).toBe(2);
+    // A cloud may go on listing one as deleted.
+    const marked = await deployed(id, {
+      deleteSnapshot: async () => "already gone",
+      listSnapshots: async () => [{ ...own, status: "DELETED" }],
+    });
+    expect(
+      await deleteSnapshot(marked.deps, "backup-1", { services: marked.services }),
+    ).toMatchObject({ outcome: "already gone" });
     const there = await deployed(id, { deleteSnapshot: async () => "already gone" });
     await expect(
       deleteSnapshot(there.deps, "backup-1", { services: there.services }),

@@ -277,7 +277,9 @@ export async function deleteCloudSnapshot(run: SnapshotRun, id: string): Promise
   await requireSameAccount(deps, plugin, connector, account);
   deps.reporter.step(`Deleting the snapshot ${id} ${where}`);
   const outcome = await deleteSnapshot({ region, service, instance, snapshotId: id });
-  if (outcome === "already gone" && (await backupsOf(at)).some((one) => one.id === id)) {
+  const listed = ({ id: its, status }: ManagedCloudSnapshotEntry) =>
+    its === id && !/^deleted$/i.test(status);
+  if (outcome === "already gone" && (await backupsOf(at)).some(listed)) {
     throw new OpsCrewError(
       "COMMAND_FAILED",
       `${cloud} answered that it has no snapshot ${id}, and still lists it, so OpsCrew can't tell whether it is deleted.`,
