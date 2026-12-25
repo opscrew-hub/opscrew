@@ -48,7 +48,7 @@ https://github.com/user-attachments/assets/fdc8e119-b5ca-4db2-8d8d-fbdfdefa5ec2
 ### Cloud servers and managed clouds
 
 - Cloud server providers, built in: <!-- opscrew:generated readme-clouds -->[Hetzner Cloud](https://docs.opscrew.dev/hetzner/), [DigitalOcean](https://docs.opscrew.dev/digitalocean/), [Contabo](https://docs.opscrew.dev/contabo/), [OVHcloud](https://docs.opscrew.dev/ovhcloud/), [Kamatera](https://docs.opscrew.dev/kamatera/), [Akamai Cloud (Linode)](https://docs.opscrew.dev/linode/), [Vultr](https://docs.opscrew.dev/vultr/), [Scaleway](https://docs.opscrew.dev/scaleway/), [UpCloud](https://docs.opscrew.dev/upcloud/), [IONOS Cloud](https://docs.opscrew.dev/ionos/), [netcup](https://docs.opscrew.dev/netcup/), [Proxmox VE](https://docs.opscrew.dev/proxmox/), and [OVHcloud VPS](https://docs.opscrew.dev/ovhcloudvps/)<!-- /opscrew:generated -->.
-- [AWS](https://docs.opscrew.dev/aws/), [Google Cloud](https://docs.opscrew.dev/gcp/) and [Microsoft Azure](https://docs.opscrew.dev/azure/), through official provider plugins (`npx opscrew plugin add aws`, `gcp` or `azure`) that design with each cloud's managed services. On AWS that means Lambda web functions, Lightsail containers, ECS on Fargate or EC2, EC2 with Docker Compose, RDS, ElastiCache Valkey, S3 with CloudFront and CloudWatch.
+- [AWS](https://docs.opscrew.dev/aws/), [Google Cloud](https://docs.opscrew.dev/gcp/) and [Microsoft Azure](https://docs.opscrew.dev/azure/), built in, with nothing to install, and designed with each cloud's managed services. On AWS that means ECS on Fargate or EC2, EC2 with Docker Compose, Lightsail containers or Lambda web functions, with RDS, ElastiCache for Valkey, CloudFront and CloudWatch.
 - Servers you run yourself: [a VPS you already own](https://docs.opscrew.dev/own-server/), [a computer at home](https://docs.opscrew.dev/home-hosting/), [an existing Portainer](https://docs.opscrew.dev/portainer-target/) (or a [Portainer OpsCrew installs](https://docs.opscrew.dev/portainer/)), and [your own computer's Docker](https://docs.opscrew.dev/localhost/).
 - Serverless, static and shared hosting: [Cloudflare](https://docs.opscrew.dev/cloudflare-hosting/), [GitHub Pages](https://docs.opscrew.dev/github-pages/), and [cPanel, Plesk, DirectAdmin or SFTP-only](https://docs.opscrew.dev/hosting-accounts/) hosting accounts.
 - `npx opscrew providers --json` prints the providers, regions, server sizes and built-in prices as JSON.
@@ -231,7 +231,7 @@ Yes. `npx opscrew scan`, `init`, `interview`, `design`, `provision`, `verify`, `
 Nothing breaks. The OpenTofu or Terraform files, the Docker and Caddy or nginx configuration and the CI/CD workflows are plain files in your repository, and the infrastructure is on your own cloud account.
 
 **Does OpsCrew work with GitLab, Gitea, Bitbucket or AWS, Google Cloud and Azure?**  
-Yes. GitHub, GitLab (cloud and self-managed), Gitea, Forgejo, Bitbucket Cloud and Azure DevOps (Services and Server) are supported directly, and AWS, Google Cloud and Azure through official provider plugins (`npx opscrew plugin add aws|gcp|azure`).
+Yes. GitHub, GitLab (cloud and self-managed), Gitea, Forgejo, Bitbucket Cloud and Azure DevOps (Services and Server) are supported directly, and so are AWS, Google Cloud and Azure.
 
 **Is OpsCrew a self-hosted PaaS like Coolify or Dokploy?**  
 No. Instead of running a management server all the time, OpsCrew writes standard infrastructure as code and CI/CD workflows into your Git repository, and deploys with `kamal-proxy` behind Caddy or nginx.

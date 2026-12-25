@@ -61,10 +61,10 @@ function renderVariant(variant: (typeof VARIANTS)[number], createOidcProvider: b
     facts: {
       appKind: variant.appKind ?? "fullstack",
       languages: ["typescript"],
-      services: [
-        { kind: "postgres", evidence: ["pg"] },
-        { kind: "s3", evidence: ["S3_BUCKET"] },
-      ],
+      // Lambda and Lightsail can't reach a database in the app's network.
+      services: variant.sets.some((set) => /=(lambda|lightsail)-/.test(set))
+        ? []
+        : [{ kind: "postgres", evidence: ["pg"] }],
       cronJobs: [],
     },
     requirements,

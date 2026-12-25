@@ -12,6 +12,7 @@ import {
   exists,
   isUserFacingError,
   listText,
+  loadManagedProviderPlugin,
   OpsCrewError,
   plural,
   readTextIfExists,
@@ -49,15 +50,17 @@ import {
   isCloudProvider,
   isCloudTarget,
   isHostingTarget,
+  isManagedCloudTarget,
   isServerlessProvider,
   linuxGsmOf,
+  type ProjectFacts,
   readArtifact,
   rendersServerFirewall,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
 import { closedPublicPorts } from "@opscrew/secops";
 import { z } from "zod";
-import { runAwsProvision } from "../aws";
+import { type AwsProvisionResult, runAwsProvision } from "../aws";
 import {
   readyEc2ComposeHost,
   requireCloudflareDnsToken,
@@ -191,6 +194,8 @@ import {
 } from "../shared/deploy-pause";
 import { gitHubOnlySettingWarnings, repositoryOf } from "../shared/git-platform";
 import { hostPlanFile } from "../shared/host-plan";
+import { placedEngine, requireOwnPlace } from "../shared/managed-place";
+import { cacheTlsNote, managedAppServices } from "../shared/managed-services";
 import {
   appMemoryMb,
   memoryHeadroom,
@@ -304,6 +309,7 @@ import { heldData, infraConfirmPhrase, lostServerNotes, remakesLostServer } from
 import { provisionMailServer } from "./mail-server";
 import { managedCloudflareZone } from "./managed-dns";
 import { MANAGED_PLAN_SUFFIXES } from "./managed-plan";
+import { managedCacheConnected } from "./managed-values";
 import { monitoringHostPlans } from "./monitoring";
 import { markMeshNodesFiltered } from "./network";
 import { checkOffsiteWriteOnServers } from "./offsite-check";
@@ -4159,7 +4165,12 @@ export async function publishManagedCloudDeployment(
   plan: DeployPlan,
   renderedFiles: readonly string[],
   options: Pick<RunProvisionOptions, "push" | "services">,
-  stored: { target?: ManagedGitHubTarget | null; secretsStored?: boolean } = {},
+  stored: {
+    target?: ManagedGitHubTarget | null;
+    secretsStored?: boolean;
+    /** What the app still needs in its own code, for the pull request. */
+    appNote?: string | undefined;
+  } = {},
 ): Promise<Partial<Pick<ProvisionResult, "branch" | "base" | "prUrl" | "published" | "pushed">>> {
   const publishTarget =
     stored.target === undefined
@@ -4176,6 +4187,7 @@ export async function publishManagedCloudDeployment(
     phase: "provision",
     branch: undefined,
     dependabot: undefined,
+    appNote: stored.appNote,
   });
   return {
     branch: published.branch,
@@ -4184,6 +4196,24 @@ export async function publishManagedCloudDeployment(
     published: published.published,
     pushed: published.pushed,
   };
+}
+
+/** What an app that got the cloud's cache still needs for it ({@link cacheTlsNote}), if anything. */
+async function managedCacheNote(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  facts: ProjectFacts | undefined,
+): Promise<string | undefined> {
+  const { target } = plan;
+  if (facts === undefined || !isManagedCloudTarget(target)) return undefined;
+  if (!(await managedCacheConnected(deps))) return undefined;
+  const plugin = await loadManagedProviderPlugin(target.provider, {
+    homeDir: deps.paths.homeDir,
+    runner: deps.runner,
+    env: deps.env,
+    reporter: deps.reporter,
+  });
+  return cacheTlsNote(managedAppServices(plugin, target), facts);
 }
 
 /**
@@ -4198,6 +4228,15 @@ async function provisionManagedCloud(
   options: RunProvisionOptions,
 ): Promise<ProvisionResult> {
   let plan = designed;
+  const chosen = await chooseEngine(deps, plan.infra.engine, options.services?.engine);
+  await requireOwnPlace(deps, plan, { command: "provision", engine: chosen });
+  // OpsCrew 0.2.17 and older designed a further app here without its key, which the names of its
+  // GitHub variables and secrets need: without it they are the first app's.
+  const key = deps.paths.app;
+  if (key !== undefined && plan.app.key === undefined) {
+    plan = { ...plan, app: { ...plan.app, key } };
+    if (options.planOnly !== true) await writePlanIfChanged(deps, plan);
+  }
   const arch = await readArtifact("architecture", deps.paths.files.architecture).catch(
     () => undefined,
   );
@@ -4214,7 +4253,7 @@ async function provisionManagedCloud(
   }
   const githubRepo = owner && repo ? `${owner}/${repo}` : `owner/${plan.app.name}`;
   const zone = await managedCloudflareZone(deps, plan, options.services ?? {});
-  const engine = await chooseEngine(deps, plan.infra.engine, options.services?.engine);
+  const engine = placedEngine(deps, plan, chosen);
   const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   // An ec2-compose host deploys as OpsCrew's servers do (#87): where its deploy secrets live (a
   // GitHub environment, created when missing, or repository secrets) is settled before anything is
@@ -4248,18 +4287,20 @@ async function provisionManagedCloud(
     ...(options.planOnly === true ? { planOnly: true } : {}),
     // A hash that names the cloud's saved plan applies it instead of planning again.
     ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
+    valueServices: options.services ?? {},
   };
   const result =
     plan.target.provider === "aws"
-      ? await runAwsProvision(deps, { ...common, ...awsSecrets(deps, plan) })
+      ? await runAwsProvision(deps, common)
       : plan.target.provider === "azure"
         ? await runAzureProvision(deps, common)
-        : await runGcpProvision(deps, { ...common, ...gcpSecrets(deps, plan) });
+        : await runGcpProvision(deps, common);
   // Then its SSH host key is pinned, its address recorded for the commands that reach it later
   // (status, logs, verify), and the deploy secrets stored in GitHub, before the pull request.
   const serverHost =
     "serverHost" in result && typeof result.serverHost === "string" ? result.serverHost : undefined;
   const serverCreated = "serverCreated" in result && result.serverCreated === true;
+  const { appEnvironment: environment } = result as Pick<AwsProvisionResult, "appEnvironment">;
   let stored: { target?: ManagedGitHubTarget | null; secretsStored?: boolean } =
     github === undefined ? {} : { target: github };
   if (serverHost !== undefined && options.planOnly !== true) {
@@ -4296,6 +4337,7 @@ async function provisionManagedCloud(
                 host: reach.host,
                 knownHosts: reach.knownHosts,
                 services,
+                ...(environment === undefined ? {} : { environment }),
                 ...(cloudfrontOriginKvsArn !== undefined ? { cloudfrontOriginKvsArn } : {}),
               });
             },
@@ -4306,7 +4348,10 @@ async function provisionManagedCloud(
   }
   const pr =
     options.planOnly !== true
-      ? await publishManagedCloudDeployment(deps, plan, result.renderedFiles, options, stored)
+      ? await publishManagedCloudDeployment(deps, plan, result.renderedFiles, options, {
+          ...stored,
+          appNote: await managedCacheNote(deps, plan, arch?.facts),
+        })
       : {};
   return {
     applied: result.applied,
@@ -4315,40 +4360,6 @@ async function provisionManagedCloud(
     ...(result.dnsPlanHash === undefined ? {} : { cloudflarePlanHash: result.dnsPlanHash }),
     ...pr,
   };
-}
-
-/**
- * The app's secret values in the environment, by name: a secret of `app.env` without a value
- * there is left out, and the store keeps any value written before.
- */
-function envSecretValues(deps: PhaseDeps, plan: DeployPlan): { name: string; value: string }[] {
-  return plan.app.env
-    .filter((e) => e.secret)
-    .flatMap((e) => {
-      const value = deps.env[e.name];
-      return value !== undefined && value.length > 0 ? [{ name: e.name, value }] : [];
-    });
-}
-
-/** The app's secret values in the environment, for AWS Systems Manager or Secrets Manager. */
-function awsSecrets(
-  deps: PhaseDeps,
-  plan: DeployPlan,
-): { secrets?: { name: string; value: string }[] } {
-  const secrets = envSecretValues(deps, plan);
-  return secrets.length > 0 ? { secrets } : {};
-}
-
-/** The app's secret values in the environment, for Google Secret Manager. */
-function gcpSecrets(
-  deps: PhaseDeps,
-  plan: DeployPlan,
-): { secrets?: { store: "secret-manager"; name: string; value: string }[] } {
-  const secrets = envSecretValues(deps, plan).map((s) => ({
-    store: "secret-manager" as const,
-    ...s,
-  }));
-  return secrets.length > 0 ? { secrets } : {};
 }
 
 /**

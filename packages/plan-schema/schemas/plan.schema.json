@@ -1363,6 +1363,13 @@
                 "additionalProperties": false
               }
             },
+            "choices": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[^=\\s]+=.+$"
+              }
+            },
             "createOidcProvider": {
               "type": "boolean"
             },
@@ -1606,6 +1613,13 @@
                 "additionalProperties": false
               }
             },
+            "choices": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[^=\\s]+=.+$"
+              }
+            },
             "observability": {
               "default": {
                 "logsRetentionDays": 30,
@@ -1838,6 +1852,13 @@
                 },
                 "required": ["guardrail", "reason"],
                 "additionalProperties": false
+              }
+            },
+            "choices": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[^=\\s]+=.+$"
               }
             },
             "observability": {

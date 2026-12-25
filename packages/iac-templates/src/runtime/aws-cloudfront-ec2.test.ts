@@ -101,6 +101,28 @@ describe("renderCaddyfile & edge for AWS ec2-compose behind CloudFront (T3415)",
     expect(workflowText).toContain("Dockerfile.caddy");
   });
 
+  it("says that the earlier version coming back leaves the database as it is (#540)", async () => {
+    const { app, ...plan } = await makeEc2CloudFrontPlan(false);
+    const { releaseCommand: _none, ...without } = app;
+    const said = (more: { releaseCommand?: string }) =>
+      renderWorkflowFiles(
+        { ...plan, app: { ...without, ...more } },
+        {
+          opscrewVersion: "0.2.17",
+          github: { owner: "acme", repo: "shop" },
+          deploySshPublicKey: "ssh-ed25519 AAAA test@opscrew",
+        },
+      )
+        .map((file) => file.content)
+        .join("\n");
+    expect(said({})).toContain(
+      "OpsCrew restored the previous version. If the new version changed the database, that stays.",
+    );
+    expect(said({ releaseCommand: "npm run migrate" })).toContain(
+      "OpsCrew restored the previous version. The release command already ran: what it changed in the database stays.",
+    );
+  });
+
   it("uses DNS-01 (route53) and pinned xcaddy route53 module when keepCloudflareDns is false", async () => {
     const plan = await makeEc2CloudFrontPlan(false);
     expect(caddyDnsModule(plan)).toBe("github.com/caddy-dns/route53");

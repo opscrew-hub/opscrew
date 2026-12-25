@@ -7,6 +7,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type {
   IacEngine,
+  ManagedCloudAppServices,
   ManagedCloudConnector,
   ManagedCloudProviderId,
   PlanSummary,
@@ -29,6 +30,8 @@ import { runAzureProvision } from "../azure/provision";
 import { runGcpDesign } from "../gcp/design";
 import { loadGcpPlugin } from "../gcp/loader";
 import { runGcpProvision } from "../gcp/provision";
+import type { ProvisionServices } from "../provision/types";
+import { placedEngine, requireOwnPlace } from "../shared/managed-place";
 import { createTestPhaseDeps, type TestPhaseDeps, type TestPhaseDepsOptions } from "./deps";
 
 /** The managed clouds, for a test per cloud. */
@@ -213,6 +216,32 @@ export function withAppSecret(plan: DeployPlan): DeployPlan {
   return { ...plan, app: { ...plan.app, env: [...env, secret] } };
 }
 
+/**
+ * `opscrew provision` of `plan` on `id` as the command runs it: it checks where the app runs, then
+ * gathers the app's values.
+ */
+export async function provisionWithValues(
+  id: ManagedCloudProviderId,
+  deps: TestPhaseDeps,
+  input: {
+    plan: DeployPlan;
+    engine: IacEngine;
+    planOnly?: boolean;
+    services?: Pick<ProvisionServices, "askEnv" | "askEnvBatch">;
+  },
+) {
+  const { services = {}, ...rest } = input;
+  const { plan } = input;
+  await requireOwnPlace(deps, plan, { command: "provision", engine: input.engine });
+  const engine = placedEngine(deps, plan, input.engine);
+  const options = { ...rest, engine, githubRepo: "acme/shop", valueServices: services };
+  return id === "aws"
+    ? runAwsProvision(deps, options)
+    : id === "azure"
+      ? runAzureProvision(deps, options)
+      : runGcpProvision(deps, options);
+}
+
 /** `opscrew provision` of `plan` on `id`, with the values it writes to the cloud's store. */
 export async function provisionManagedCloud(
   id: ManagedCloudProviderId,
@@ -234,14 +263,18 @@ export async function provisionManagedCloud(
   return runGcpProvision(deps, { ...common, secrets: values });
 }
 
-/** The state `opscrew provision` leaves beside the plan's infrastructure files. */
+/** The state `opscrew provision` leaves beside the plan's infrastructure files, with `holds`. */
 export async function writeManagedState(
   deps: Pick<TestPhaseDeps, "paths">,
   plan: Pick<DeployPlan, "infra">,
+  holds: { outputs?: Record<string, unknown>; resources?: unknown[] } = {},
 ): Promise<void> {
   const dir = join(deps.paths.root, plan.infra.dir);
   await mkdir(dir, { recursive: true });
-  await writeFile(join(dir, "terraform.tfstate"), '{"version":4,"resources":[{}]}\n');
+  const { outputs = {}, resources = [{}] } = holds;
+  const values = Object.entries(outputs).map(([name, value]) => [name, { value, type: "string" }]);
+  const state = { version: 4, outputs: Object.fromEntries(values), resources };
+  await writeFile(join(dir, "terraform.tfstate"), `${JSON.stringify(state)}\n`);
 }
 
 export interface ManagedCloudProjectOptions extends TestPhaseDepsOptions {
@@ -253,6 +286,10 @@ export interface ManagedCloudProjectOptions extends TestPhaseDepsOptions {
   cloud?: Partial<ManagedCloudConnector>;
   /** The engine's outputs. */
   outputs?: Record<string, unknown>;
+  /** The database and cache the cloud's package connects the app to. */
+  appServices?: ManagedCloudAppServices;
+  /** What `opscrew analyze` found, over the test's app. */
+  facts?: Partial<Architecture["facts"]>;
   /** False: designed, never provisioned. */
   deployed?: false;
 }
@@ -280,9 +317,21 @@ export async function managedCloudProject(
   id: ManagedCloudProviderId,
   options: ManagedCloudProjectOptions = {},
 ): Promise<ManagedCloudProject> {
-  const { setFlags, edit, cloud: answers, outputs, deployed, ...rest } = options;
+  const {
+    setFlags,
+    edit,
+    cloud: answers,
+    outputs,
+    deployed,
+    appServices,
+    facts,
+    ...rest
+  } = options;
   const deps = await createTestPhaseDeps(rest);
-  await writeArtifact("architecture", deps.paths.files.architecture, ARCHITECTURE);
+  await writeArtifact("architecture", deps.paths.files.architecture, {
+    ...ARCHITECTURE,
+    facts: { ...ARCHITECTURE.facts, ...facts },
+  });
   await writeArtifact("requirements", deps.paths.files.requirements, {
     ...REQUIREMENTS,
     provider: id,
@@ -297,6 +346,7 @@ export async function managedCloudProject(
         : await loadGcpPlugin(deps, loaded);
   registerBundledManagedProvider({
     ...plugin,
+    ...(appServices === undefined ? {} : { appServices: () => appServices }),
     createConnector: ({ env }) => {
       cloud.envs.push(env);
       return cloud;
@@ -324,7 +374,7 @@ export async function managedCloudProject(
     await writeManagedState(deps, plan);
     if (id === "gcp") {
       const secrets = plan.app.env.filter((variable) => variable.secret);
-      engine.resources = secrets.map(({ name }) => `google_secret_manager_secret.app["${name}"]`);
+      engine.resources = secrets.map(({ name }) => `google_secret_manager_secret.env["${name}"]`);
     }
   }
   engine.planned.length = 0;

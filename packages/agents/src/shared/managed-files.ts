@@ -13,6 +13,7 @@ import { listText } from "@opscrew/core";
  */
 export const AWS_RENDERED_FILES = [
   "acm.tf",
+  "cache.tf",
   "cloud-init.yaml",
   "cloudfront.tf",
   "compute.tf",
@@ -49,6 +50,7 @@ export const GCP_RENDERED_FILES = [
   "cache.tf",
   "compute.tf",
   "database.tf",
+  "earlier.tf",
   "edge.tf",
   "iam.tf",
   "network.tf",

@@ -87,6 +87,22 @@ describe("opscrew_interview_questions provider default", () => {
   });
 });
 
+describe("AWS, Azure and Google Cloud in opscrew_interview_questions (#540)", () => {
+  it("are offered with nothing to install, and never as the default", async () => {
+    const { data } = await questions({});
+    const provider = data.questions.find((q) => q.id === "provider") as {
+      default?: unknown;
+      options?: { value: string; hint?: string }[];
+    };
+    for (const id of ["aws", "azure", "gcp"]) {
+      const option = provider.options?.find(({ value }) => value === id);
+      expect(option, id).toBeDefined();
+      expect(option?.hint ?? "").not.toContain("plugin");
+      expect(provider.default).not.toBe(id);
+    }
+  });
+});
+
 const ANSWERS = {
   expectedMonthlyUsers: "<1k",
   budgetMonthly: "10 EUR",

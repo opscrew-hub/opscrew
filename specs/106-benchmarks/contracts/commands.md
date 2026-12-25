@@ -211,6 +211,15 @@ stopped run measured until then comes from `--fetch <runId>`.
    `--for`, `--internet` and `--server-name`.
 3. When that job was cut off: `opscrew benchmark --json --fetch <runId>` in another one.
 
+With `--no-wait` step 2 ends once the run is at work, and step 3 gets the report after `latestEnd`.
+`--previous` is refused there: compare when the report is read. A run that is already over when its start
+is checked prints its `opscrew-benchmark-report` instead, with exit 1 unless it completed. When the server
+doesn't confirm that the run is at work, after three tries, the command follows it to its end.
+
+**One id, one run.** Every plan proposes a new `runId`. A job that is retried asks `--fetch <runId>` first and
+starts only when that finds nothing: a start repeated from another computer with the id of a finished run is
+refused, and when that start fails halfway its cleanup removes the finished run's report.
+
 **The login.** On a server OpsCrew created, the benchmark logs in as the user `deploy` with the app's own
 deploy key and the host key pinned at provisioning, and becomes root there through Docker, as OpsCrew's
 other commands on such a server do. `opscrew secrets restore` restores that key and the server's address

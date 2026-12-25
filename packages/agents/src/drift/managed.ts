@@ -37,7 +37,10 @@ export function ignoredByCode(
     for (const block of file.content.matchAll(
       /^resource "([^"]+)" "([^"]+)" \{\n([\s\S]*?)^\}/gm,
     )) {
-      const list = /^\s*ignore_changes\s*=\s*\[(.*)\]\s*$/m.exec(block[3] ?? "")?.[1];
+      // On one line or several; a path in it can have a position or key of its own (`[0]`).
+      const list = /^\s*ignore_changes\s*=\s*\[((?:[^[\]]|\[[^[\]]*\])*)\]/m.exec(
+        block[3] ?? "",
+      )?.[1];
       if (list === undefined) continue;
       const paths = withoutKeys(list)
         .split(",")

@@ -151,6 +151,11 @@ export const AzureTargetSchema = z
     })),
     /** Explicit exceptions required whenever any guardrail in `guardrails` is set to `false`. */
     exceptions: z.array(AzureGuardrailExceptionSchema).default(() => []),
+    /**
+     * What `opscrew design --set` chose beside `pins`, as `<path>=<value>`; each later design gives
+     * it again. Absent: nothing.
+     */
+    choices: z.array(z.string().regex(/^[^=\s]+=.+$/)).optional(),
     /** Observability layers and retention settings. */
     observability: AzureObservabilitySchema.default(() => ({
       logsRetentionDays: 30,

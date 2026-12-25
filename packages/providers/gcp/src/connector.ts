@@ -16,6 +16,7 @@ import type {
   ManagedCloudScalingSummary,
   ManagedCloudSnapshotEntry,
   ManagedCloudStatusSummary,
+  ManagedRunningVariable,
 } from "@opscrew/contracts";
 
 export class GcpProviderError extends Error {
@@ -52,6 +53,11 @@ export function gcpServiceName(appName: string, environment: string): string {
 /** Canonical Cloud SQL instance identifier matching `database.tf`. */
 export function gcpDbInstanceName(appName: string, environment: string): string {
   return `${gcpServiceName(appName, environment)}-db`.slice(0, 63);
+}
+
+/** The id of an app variable's secret: its app and environment, as a project may hold several. */
+export function gcpSecretId(appName: string, environment: string, name: string): string {
+  return `opscrew_${appName}_${environment}_${name}`.replace(/[^a-zA-Z0-9_-]/g, "_");
 }
 
 function readCredentials(env: Readonly<Record<string, string | undefined>>): GcpCredentials {
@@ -98,6 +104,8 @@ const MAX_PAGES = 20;
 const DRILL_POLL_INTERVAL_MS = 15_000;
 /** Default 180 polls x 15s = 45 minutes (covers realistic 10-30 min Cloud SQL clones). */
 const DEFAULT_MAX_DRILL_POLLS = 180;
+/** A change of a database's user: seconds, or as long as another change of the instance takes. */
+const USER_POLL_INTERVAL_MS = 5_000;
 
 /**
  * Since when every hour up to now had at least `most` copies, from each hour's lowest count (any
@@ -149,6 +157,96 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     }
     return { status: res.status, json, text, projectId: creds.projectId };
   }
+
+  /** The error for an answer of Google Cloud's that isn't what `what` needs. */
+  const refused = (
+    what: string,
+    res: { status: number; text: string; projectId?: string },
+    permission?: string,
+  ) =>
+    new GcpProviderError(
+      "COMMAND_FAILED",
+      deps.redactor.redact(
+        `${what} (HTTP ${res.status}): ${answered(res.text)}${authExpiryHint(res.status)}`,
+      ),
+      // An API that is turned off is a 403, too.
+      permission === undefined ||
+        res.status !== 403 ||
+        /SERVICE_DISABLED|has not been used/.test(res.text)
+        ? undefined
+        : {
+            hint: `The account you signed in with in this terminal may not do that: it needs the permission ${permission}. Give it a role that has it, on the IAM page of the project ${res.projectId ?? "the app is in"} in the Google Cloud console, then run the command again.`,
+          },
+    );
+  const succeeded = (res: { status: number }) => res.status >= 200 && res.status < 300;
+  const secretUrl = (id: string) =>
+    `https://secretmanager.googleapis.com/v1/projects/{projectId}/secrets/${encodeURIComponent(id)}`;
+  const serviceUrl = (input: { appName: string; environment: string; region: string }) =>
+    `https://run.googleapis.com/v2/projects/{projectId}/locations/${encodeURIComponent(input.region)}/services/${encodeURIComponent(gcpServiceName(input.appName, input.environment))}`;
+
+  /** A variable of the Cloud Run service: its own value, or the secret it reads. */
+  type ServiceVariable = { name: string; value?: string; secret?: string };
+  const serviceVariables = async (input: {
+    appName: string;
+    environment: string;
+    region: string;
+  }): Promise<ServiceVariable[] | undefined> => {
+    const service = await gcpFetch("GET", serviceUrl(input));
+    if (service.status === 404) return undefined;
+    if (!succeeded(service)) {
+      throw refused("Cloud Run didn't show the app's settings", service, "run.services.get");
+    }
+    const template = isObject(service.json) ? service.json.template : undefined;
+    const [container] =
+      isObject(template) && Array.isArray(template.containers) ? template.containers : [];
+    const env = isObject(container) && Array.isArray(container.env) ? container.env : [];
+    return env.filter(isObject).flatMap(({ name, value, valueSource }): ServiceVariable[] => {
+      if (typeof name !== "string") return [];
+      const ref = isObject(valueSource) ? valueSource.secretKeyRef : undefined;
+      const secret = isObject(ref)
+        ? String(ref.secret ?? "")
+            .split("/")
+            .at(-1)
+        : undefined;
+      if (secret) return [{ name, secret }];
+      return typeof value === "string" && value !== "" ? [{ name, value }] : [];
+    });
+  };
+
+  /** Whether the secret `id` has a value. */
+  const hasValue = async (id: string): Promise<boolean> => {
+    const res = await gcpFetch("GET", `${secretUrl(id)}/versions/latest`);
+    if (res.status === 404) return false;
+    if (!succeeded(res)) {
+      throw refused(
+        `Secret Manager didn't say whether it has ${id}`,
+        res,
+        "secretmanager.versions.get",
+      );
+    }
+    return isObject(res.json) && res.json.state === "ENABLED";
+  };
+  /** The value of the secret `id`, which the variable `name` is for; `undefined` without one. */
+  const secretValue = async (id: string, name: string): Promise<string | undefined> => {
+    const res = await gcpFetch("GET", `${secretUrl(id)}/versions/latest:access`);
+    if (res.status === 404) return undefined;
+    const payload = isObject(res.json) ? res.json.payload : undefined;
+    if (!succeeded(res) || !isObject(payload) || typeof payload.data !== "string") {
+      // Never the answer itself: it may hold the value.
+      const told =
+        res.status === 403
+          ? res
+          : { ...res, text: "its answer isn't shown, as it may hold the value" };
+      throw refused(
+        `Secret Manager didn't give the value of ${id}, for the app's ${name}`,
+        told,
+        "secretmanager.versions.access",
+      );
+    }
+    const value = Buffer.from(payload.data, "base64").toString("utf8");
+    if (value !== "") deps.redactor.addLiteral(value, name);
+    return value;
+  };
 
   return {
     async verifyCredentials() {
@@ -208,10 +306,7 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
         };
       }
 
-      const res = await gcpFetch(
-        "GET",
-        `https://run.googleapis.com/v2/projects/{projectId}/locations/${encodeURIComponent(input.region)}/services/${encodeURIComponent(name)}`,
-      );
+      const res = await gcpFetch("GET", serviceUrl(input));
       const uri = isObject(res.json) && typeof res.json.uri === "string" ? res.json.uri : undefined;
       const terminal =
         isObject(res.json) && isObject(res.json.terminalCondition)
@@ -347,7 +442,7 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       const written: string[] = [];
       try {
         for (const item of prepared) {
-          const url = `https://secretmanager.googleapis.com/v1/projects/{projectId}/secrets/${encodeURIComponent(item.secretId)}:addVersion`;
+          const url = `${secretUrl(item.secretId)}:addVersion`;
           const res = await gcpFetch("POST", url, {
             payload: { data: Buffer.from(item.value, "utf8").toString("base64") },
           });
@@ -373,6 +468,100 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
         throw Object.assign(own, { written });
       }
       return { written };
+    },
+
+    async storedSecrets({ appName, environment, names }): Promise<readonly string[]> {
+      const stored: string[] = [];
+      for (const name of names) {
+        if (await hasValue(gcpSecretId(appName, environment, name))) stored.push(name);
+      }
+      return stored;
+    },
+
+    async runningVariables(input) {
+      const { appName, environment, settings, former } = input;
+      const variables = await serviceVariables(input);
+      if (variables === undefined) return undefined;
+      const found: ManagedRunningVariable[] = [];
+      for (const { name, value, secret } of variables) {
+        const id = gcpSecretId(appName, environment, name);
+        if (secret === id) continue;
+        if (Object.hasOwn(settings, name)) {
+          if (value !== settings[name]) found.push({ name, state: "differs" });
+        } else if (value !== undefined && former[name]?.includes(value)) {
+          found.push({ name, state: "former" });
+        } else if (!(await hasValue(id))) {
+          found.push({ name, state: "only-there" });
+        } else {
+          if (value !== undefined) deps.redactor.addLiteral(value, name);
+          const there = secret === undefined ? value : await secretValue(secret, name);
+          const same = there === (await secretValue(id, name));
+          found.push({ name, state: same ? "stored" : "differs" });
+        }
+      }
+      return found;
+    },
+
+    async earlierSecrets(input) {
+      const found: { name: string; value: string }[] = [];
+      for (const { name, value: own, secret: id } of (await serviceVariables(input)) ?? []) {
+        if (!input.names.includes(name)) continue;
+        if (own !== undefined) deps.redactor.addLiteral(own, name);
+        if (id === gcpSecretId(input.appName, input.environment, name)) continue;
+        const value = id === undefined ? own : await secretValue(id, name);
+        if (value !== undefined) found.push({ name, value });
+      }
+      return found;
+    },
+
+    async setDatabasePassword(input): Promise<void> {
+      deps.redactor.addLiteral(input.password, "database-password");
+      const base = `https://sqladmin.googleapis.com/v1/projects/{projectId}`;
+      const users = `${base}/instances/${encodeURIComponent(input.instance)}/users`;
+      const listed = await gcpFetch("GET", users);
+      if (!succeeded(listed)) {
+        throw refused(`Cloud SQL didn't list the users of ${input.instance}`, listed);
+      }
+      const items =
+        isObject(listed.json) && Array.isArray(listed.json.items) ? listed.json.items : [];
+      const user = items.filter(isObject).find(({ name }) => name === input.user);
+      const body = { name: input.user, password: input.password };
+      const change = () => {
+        if (user === undefined) return gcpFetch("POST", users, body);
+        const query = new URLSearchParams({ name: input.user });
+        // MySQL's users have a host each; PostgreSQL's have none.
+        if (typeof user.host === "string" && user.host !== "") query.set("host", user.host);
+        return gcpFetch("PUT", `${users}?${query}`, body);
+      };
+      const late = () =>
+        new GcpProviderError(
+          "PROVIDER_ERROR",
+          `Cloud SQL didn't finish the change of ${input.instance} in time.`,
+        );
+      let res = await change();
+      // 409: the instance is busy with another change.
+      for (let attempt = 0; res.status === 409; attempt++) {
+        if (attempt >= maxPolls) throw late();
+        await sleep(USER_POLL_INTERVAL_MS);
+        res = await change();
+      }
+      if (!succeeded(res)) throw refused(`Cloud SQL didn't set the password of ${input.user}`, res);
+      const operation = isObject(res.json) ? String(res.json.name ?? "") : "";
+      for (let attempt = 0; attempt < maxPolls; attempt++) {
+        const poll = await gcpFetch("GET", `${base}/operations/${encodeURIComponent(operation)}`);
+        if (!succeeded(poll)) {
+          throw refused(`Cloud SQL didn't say whether it set the password of ${input.user}`, poll);
+        }
+        if (isObject(poll.json) && poll.json.status === "DONE") {
+          if (poll.json.error === undefined) return;
+          throw refused(`Cloud SQL didn't set the password of ${input.user}`, {
+            status: poll.status,
+            text: JSON.stringify(poll.json.error),
+          });
+        }
+        await sleep(USER_POLL_INTERVAL_MS);
+      }
+      throw late();
     },
 
     async listSnapshots(input): Promise<readonly ManagedCloudSnapshotEntry[]> {

@@ -88,6 +88,22 @@ export interface ManagedCloudSecretWrite {
   readonly description?: string;
 }
 
+/**
+ * The managed database and cache OpsCrew connects the app to (issue #540): it sets the database
+ * user's password itself after the apply and writes the addresses to the cloud's secret store. The
+ * rendered infrastructure then has these outputs, none of them secret: `database_host`,
+ * `database_port`, `database_name`, `database_user`, `database_instance` (what
+ * `setDatabasePassword` takes), `cache_host`, `cache_port`, and `opscrew_after_apply`, the sentence
+ * that says OpsCrew sets the password, so the approved plan's hash covers it.
+ */
+export interface ManagedCloudAppServices {
+  readonly database?: { readonly engine: "postgres" | "mysql" };
+  readonly cache?: {
+    /** Whether the cache is reached over TLS, with a certificate the app's image trusts. */
+    readonly tls: boolean;
+  };
+}
+
 /** Live status summary returned by a managed-cloud connector (read-only). */
 export interface ManagedCloudStatusSummary {
   readonly healthy: boolean;
@@ -163,6 +179,27 @@ export interface ManagedCloudConnectorDeps {
   readonly warn?: (message: string) => void;
 }
 
+/** Where an app runs at its cloud now, which may be another compute than its plan's. */
+export interface ManagedRunningApp {
+  readonly region: string;
+  readonly appName: string;
+  readonly environment: string;
+  /** The compute that runs it, as the provider's design names it (`cloud-run`). */
+  readonly computeKind?: string;
+  /** Its workers, where each is a service of its own. */
+  readonly workers?: readonly string[];
+}
+
+/** One variable the running app has on its compute, compared with what OpsCrew has for it. */
+export interface ManagedRunningVariable {
+  readonly name: string;
+  /**
+   * `only-there`: OpsCrew neither sets nor stores one. `differs`: OpsCrew sets or stores another
+   * value. `stored`: the store has the same value. `former`: a value OpsCrew set for an earlier plan.
+   */
+  readonly state: "only-there" | "differs" | "stored" | "former";
+}
+
 /**
  * Typed cloud API adapter created by a managed-cloud plugin.
  * Read-only methods run freely; mutating methods are called ONLY by core after plan-hash approval.
@@ -223,6 +260,67 @@ export interface ManagedCloudConnector {
   readSecret?(input: {
     readonly region: string;
     readonly name: string;
+  }): Promise<string | undefined>;
+  /**
+   * Which of the app's variables `names` have a value in the store, never a value. Read-only.
+   * Without it OpsCrew can't tell, and says which values it was not given. Optional.
+   */
+  storedSecrets?(input: {
+    readonly region: string;
+    readonly appName: string;
+    readonly environment: string;
+    readonly names: readonly string[];
+  }): Promise<readonly string[]>;
+  /**
+   * The app's values in the store that keeps each by itself, whoever wrote them, each registered with
+   * the redactor: for an app whose values move from there. Read-only. Optional.
+   */
+  storedValues?(
+    input: ManagedRunningApp,
+  ): Promise<readonly { readonly name: string; readonly value: string }[]>;
+  /**
+   * The values of `names` that the running app has on its compute itself, or still reads from where
+   * an earlier OpsCrew kept them, each registered with the redactor: the store has none of them.
+   * Read-only. Optional.
+   */
+  earlierSecrets?(
+    input: ManagedRunningApp & { readonly names: readonly string[] },
+  ): Promise<readonly { readonly name: string; readonly value: string }[]>;
+  /**
+   * The variables the running app has on its compute, whoever set them, compared here with what
+   * OpsCrew sets and stores: names, never a value. Without an empty one, one with the value of
+   * `settings`, and one that reads its value from where OpsCrew keeps it. `undefined` when the
+   * cloud has no such app there, which is never "nothing set". Read-only. Optional.
+   */
+  runningVariables?(
+    input: ManagedRunningApp & {
+      /** What OpsCrew sets itself now, as plain values. */
+      readonly settings: Readonly<Record<string, string>>;
+      /** The values OpsCrew sets for other plans, by name. */
+      readonly former: Readonly<Record<string, readonly string[]>>;
+      /** The one secret with all of the app's values (a JSON object), where the design has one. */
+      readonly bundle?: string;
+    },
+  ): Promise<readonly ManagedRunningVariable[] | undefined>;
+  /**
+   * Sets the password of the database's user and waits until the cloud has it; the same call again
+   * changes nothing. A cloud that changes this password on its own stops doing so. Called only
+   * after an approval that names it. Optional.
+   */
+  setDatabasePassword?(input: {
+    readonly region: string;
+    /** The outputs `database_instance` and `database_user`. */
+    readonly instance: string;
+    readonly user: string;
+    readonly password: string;
+  }): Promise<void>;
+  /**
+   * The password of a cache that has one of its own, registered with the redactor. Read-only.
+   * Optional: without it the app signs in to the cache with none.
+   */
+  readCachePassword?(input: {
+    readonly region: string;
+    readonly instance: string;
   }): Promise<string | undefined>;
   /**
    * The newest image in one of the app's container repositories, as `repository@sha256:…`, for a
@@ -306,6 +404,11 @@ export interface ManagedCloudProviderDefinition {
     }[];
     readonly warnings: readonly string[];
   };
+  /**
+   * The managed database and cache of `target` that OpsCrew connects the app to. Pure. Absent, or
+   * without one of them: the user gives the app its address. Optional.
+   */
+  readonly appServices?: (input: { readonly target: unknown }) => ManagedCloudAppServices;
   /** Pure vendored OpenTofu/Terraform HCL renderer. */
   readonly renderHcl?: (input: {
     readonly appName: string;
@@ -382,6 +485,11 @@ export interface ManagedCloudProviderDefinition {
      * that has none yet. Absent or false: the deploy role uses the account's existing one.
      */
     readonly createOidcProvider?: boolean;
+    /**
+     * The addresses the infrastructure's state holds, so that the files let go of what this version
+     * no longer makes without deleting it. Absent: not known, or no state yet.
+     */
+    readonly stateResources?: readonly string[];
   }) => readonly ManagedCloudRenderedFile[];
   /** Pure keyless OIDC GitHub Actions deploy workflow renderer. */
   readonly renderWorkflow?: (input: {
@@ -393,6 +501,10 @@ export interface ManagedCloudProviderDefinition {
     readonly containerPort?: number;
     /** The app's health route (the plan's `app.healthPath`). */
     readonly healthPath?: string;
+    /** The Dockerfile's path from the repository's root. Absent: `Dockerfile`. */
+    readonly dockerfile?: string;
+    /** Values the image's build reads and a browser gets anyway (`NEXT_PUBLIC_…`), by name. */
+    readonly buildArgs?: Readonly<Record<string, string>>;
     /** The app's secret environment variables (names only), as `renderHcl`'s `secretNames`. */
     readonly secretNames?: readonly string[];
     /** The app's enabled workers, as `renderHcl`'s `workers`. */
@@ -405,10 +517,17 @@ export interface ManagedCloudProviderDefinition {
     /** The web container's stop grace, as `renderHcl`'s `stopGraceSeconds`. */
     readonly stopGraceSeconds?: number;
     readonly imageRegistry?: "ghcr" | "ecr" | "acr" | "artifact-registry";
+    /**
+     * The GitHub variables the workflow signs in with, by name, where they aren't the usual ones:
+     * every environment but the first app's prod has names of its own.
+     */
     readonly roleArnVar?: string;
     readonly clientIdVar?: string;
     readonly tenantIdVar?: string;
     readonly subscriptionIdVar?: string;
+    readonly wifProviderVar?: string;
+    readonly deployServiceAccountVar?: string;
+    readonly projectIdVar?: string;
   }) => ManagedCloudRenderedFile;
   /**
    * The deploy workflow's template id and revision, written into its OpsCrew marker line
