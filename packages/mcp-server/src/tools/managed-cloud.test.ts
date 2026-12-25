@@ -167,17 +167,22 @@ describe.each(MANAGED_CLOUDS)("the MCP tools on %s", (id) => {
     expect(there).toEqual([]);
   });
 
-  it("opscrew_restore and opscrew_rollback are refused plainly, asking nothing", async () => {
+  it("opscrew_restore changes nothing for a backup the cloud doesn't have", async () => {
+    const { cloud: servers } = fakeDatabaseServers();
+    const { call, dialogs, engine } = await connect(id, { cloud: servers });
+    Object.assign(engine.outputs, DATA_TASK_OUTPUTS);
+    const { isError, text } = await call("opscrew_restore", { id: "20261011T110000Z" });
+    expect(isError).toBe(true);
+    expect(text).toContain(`no snapshot 20261011T110000Z on ${name}. Nothing was changed.`);
+    expect(dialogs).toEqual([]);
+  });
+
+  it("opscrew_rollback is refused plainly, asking nothing", async () => {
     const { call, cloud, dialogs } = await connect(id);
-    const refused = [
-      await call("opscrew_restore", { id: "20261011T110000Z" }),
-      await call("opscrew_rollback"),
-    ];
-    for (const { isError, text } of refused) {
-      expect(isError).toBe(true);
-      expect(text).toContain(`on ${name}. Nothing was changed.`);
-    }
-    expect(refused[1]?.text).toContain("git revert");
+    const { isError, text } = await call("opscrew_rollback");
+    expect(isError).toBe(true);
+    expect(text).toContain(`on ${name}. Nothing was changed.`);
+    expect(text).toContain("git revert");
     expect(dialogs).toEqual([]);
     expect(cloud.calls).toEqual([]);
   });

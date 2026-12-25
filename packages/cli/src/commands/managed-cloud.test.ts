@@ -40,7 +40,6 @@ describe.each(MANAGED_CLOUDS)("the commands on %s", (id) => {
   });
 
   it.each([
-    ["restore", "20261011T110000Z"],
     ["restore", "--server", "123456"],
     ["snapshot", "--server"],
     ["snapshot", "schedule", "off"],

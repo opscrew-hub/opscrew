@@ -53,7 +53,7 @@ export function registerRestoreTool(
           .boolean()
           .optional()
           .describe(
-            "Restore into a throwaway copy; data stays. On AWS, Azure and Google Cloud the copy is a paid database server, up to hours.",
+            "Restore into a throwaway copy; data stays. On AWS, Azure and Google Cloud a drill and a restore each make a paid database server, up to hours.",
           ),
       }),
       annotations: {
@@ -94,7 +94,7 @@ export function registerRestoreTool(
             }
             return { text: report.summary, data };
           }
-          const restored = await restoreSnapshot(phase, id ?? "", {});
+          const restored = await restoreSnapshot(phase, id ?? "", options);
           const saved = Object.values(restored.saved);
           return {
             text: [
