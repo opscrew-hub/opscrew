@@ -5,7 +5,7 @@
  * schedule is how long the cloud keeps its daily ones. `./cloud-drill` drills one.
  */
 import type { ManagedCloudSnapshotEntry } from "@opscrew/contracts";
-import { listText, OpsCrewError, plural } from "@opscrew/core";
+import { errorText, listText, OpsCrewError, plural } from "@opscrew/core";
 import { type DeployPlan, isManagedCloudTarget } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import { awsDatabase, runAwsSnapshotList, runAwsSnapshotTake } from "../aws/operations";
@@ -42,7 +42,8 @@ export function snapshotsAtCloud(run: Pick<SnapshotRun, "plan">): boolean {
 }
 
 /** A backup's state that isn't a finished one, as the clouds word it. */
-export const UNFINISHED = /creat|progress|queue|pending|running|fail|delet/i;
+export const UNFINISHED =
+  /creat|progress|queue|pending|running|fail|delet|skipped|overdue|unspecified/i;
 
 /** The kind of the database `service` is, as a snapshot's part names it. */
 export const engineOf = (service: string) => (service.includes("mysql") ? "mysql" : "postgres");
@@ -174,6 +175,25 @@ export async function takeCloudSnapshot(
   };
 }
 
+/** Writes to the audit log. What was done stays done, so a log that can't be written is a warning. */
+export async function audited(run: SnapshotRun, action: string, target: string, detail: string) {
+  const { deps } = run;
+  await deps.audit
+    .append({
+      kind: "provider-call",
+      actor: "opscrew",
+      action,
+      target,
+      decision: "approved",
+      detail: deps.redactor.redact(detail),
+    })
+    .catch((error: unknown) => {
+      deps.reporter.warn(
+        `OpsCrew could not write "${action}" in its audit log: ${deps.redactor.redact(errorText(error))}`,
+      );
+    });
+}
+
 /** The days in `count`, for a user. */
 const days = (count: number) => plural(count, "day");
 
@@ -195,15 +215,26 @@ export async function deleteCloudSnapshot(run: SnapshotRun, id: string): Promise
   const account = await requireManagedAccount(deps, plugin, connector);
   const backup = (await backupsOf(at)).find((one) => one.id === id);
   if (backup === undefined) throw noSuchBackup(run, id);
-  if (backup.automatic === true) {
+  const kept = async () => {
     const { keepsDays } = await readDatabase({ region, service, instance });
     const until = new Date(Date.parse(backup.createdAt) + keepsDays * 86_400_000);
+    return { keepsDays, until: formatUtc(until.toISOString()) };
+  };
+  if (backup.automatic === true) {
+    const { keepsDays, until } = await kept();
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `The snapshot ${id} is one of ${cloud}'s own daily backups, which OpsCrew leaves to ${cloud}: it keeps each for ${days(keepsDays)}, this one until about ${formatUtc(until.toISOString())}. ${NOTHING_CHANGED}`,
+      `The snapshot ${id} is one of ${cloud}'s own daily backups, which OpsCrew leaves to ${cloud}: it keeps each for ${days(keepsDays)}, this one until about ${until}. ${NOTHING_CHANGED}`,
       {
         hint: `\`opscrew snapshot schedule on --keep <days>${flags}\` changes how long. \`opscrew snapshot delete\` deletes the ones taken by hand.`,
       },
+    );
+  }
+  if (service === "flexible-mysql") {
+    // Its API has no deletion of a backup but in preview versions.
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Azure can't delete a single backup of a MySQL database: it keeps ${id} until about ${(await kept()).until}, then deletes it by itself. ${NOTHING_CHANGED}`,
     );
   }
   const where = place(plan);
@@ -230,14 +261,14 @@ export async function deleteCloudSnapshot(run: SnapshotRun, id: string): Promise
   await requireSameAccount(deps, plugin, connector, account);
   deps.reporter.step(`Deleting the snapshot ${id} ${where}`);
   const outcome = await deleteSnapshot({ region, service, instance, snapshotId: id });
-  await deps.audit.append({
-    kind: "provider-call",
-    actor: "opscrew",
-    action: "delete a snapshot",
-    target: `${cloud} database ${instance}`,
-    decision: "approved",
-    detail: `${id}: ${outcome}`,
-  });
+  if (outcome === "already gone" && (await backupsOf(at)).some((one) => one.id === id)) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `${cloud} answered that it has no snapshot ${id}, and still lists it, so OpsCrew can't tell whether it is deleted.`,
+      { hint: `Look again in a few minutes with \`opscrew snapshot list${flags}\`.` },
+    );
+  }
+  await audited(run, "delete a snapshot", `${cloud} database ${instance}`, `${id}: ${outcome}`);
   if (outcome === "deleted") {
     deps.reporter.success(`Deleted the snapshot ${id} of ${environment} ${where}.`);
   } else {
@@ -296,7 +327,8 @@ export async function scheduleCloudSnapshots(
   }
   const { database } = target.components;
   const set = database?.config.backupRetentionDays;
-  const now = typeof set === "number" ? set : KEEPS_DEFAULT;
+  // The infrastructure files have the default for days the cloud doesn't take, too.
+  const now = typeof set === "number" && set >= least && set <= most ? set : KEEPS_DEFAULT;
   const others = [
     ...(options.every === undefined || options.every === "daily"
       ? []
@@ -349,10 +381,18 @@ export async function scheduleCloudSnapshots(
     lines: [
       `Daily backups of ${environment}'s database at ${cloud} (${KEEPS_SETTING} in ${planFile(plan)}): each kept for ${days(now)} → ${days(keep)}.`,
       ...lines,
-      ...(keep < now
-        ? [`Once that is set, ${cloud} deletes its daily backups older than ${days(keep)}.`]
-        : []),
-      "The snapshots taken by hand don't change.",
+      ...(target.provider === "azure"
+        ? [
+            keep < now
+              ? `Once that is set, Azure deletes every backup older than ${days(keep)}, the snapshots you took by hand too: it keeps both kinds equally long.`
+              : "Azure keeps the snapshots you took by hand equally long, so theirs changes too.",
+          ]
+        : [
+            ...(keep < now
+              ? [`Once that is set, ${cloud} deletes its daily backups older than ${days(keep)}.`]
+              : []),
+            "The snapshots taken by hand don't change.",
+          ]),
       provisionLine(run, `have ${cloud} keep them that long`),
     ],
   };

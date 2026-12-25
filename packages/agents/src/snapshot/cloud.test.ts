@@ -38,6 +38,45 @@ async function deployed(
 describe.each(MANAGED_CLOUDS)("opscrew snapshot delete on %s", (id) => {
   const { name, region, database } = CLOUD_FACTS[id];
 
+  it("lists again before it says that one was already gone", async () => {
+    let listed = 0;
+    const own = {
+      id: "backup-1",
+      service: database,
+      engine: "postgres" as const,
+      createdAt: "2026-10-10T03:00:00.000Z",
+      status: "available",
+    };
+    const gone = await deployed(id, {
+      deleteSnapshot: async () => "already gone",
+      listSnapshots: async () => (++listed === 1 ? [own] : []),
+    });
+    expect(await deleteSnapshot(gone.deps, "backup-1", { services: gone.services })).toMatchObject({
+      outcome: "already gone",
+    });
+    expect(listed).toBe(2);
+    const there = await deployed(id, { deleteSnapshot: async () => "already gone" });
+    await expect(
+      deleteSnapshot(there.deps, "backup-1", { services: there.services }),
+    ).rejects.toMatchObject({
+      message: expect.stringContaining("still lists it"),
+      hint: expect.stringContaining("opscrew snapshot list"),
+    });
+  });
+
+  it("stays a success when the audit log can't be written after it", async () => {
+    const { deps, services } = await deployed(id);
+    const append = deps.audit.append.bind(deps.audit);
+    deps.audit.append = async (entry) => {
+      if (entry.action === "delete a snapshot") throw new Error("the disk is full");
+      return append(entry);
+    };
+    expect(await deleteSnapshot(deps, "backup-1", { services })).toMatchObject({
+      outcome: "deleted",
+    });
+    expect(deps.reporter.text()).toMatch(/could not write "delete a snapshot".*the disk is full/);
+  });
+
   it("deletes one taken by hand after its id is typed", async () => {
     const { deps, services, requests, cloud, methods } = await deployed(id);
     expect(await deleteSnapshot(deps, "backup-1", { services })).toEqual({
@@ -105,6 +144,31 @@ describe.each(MANAGED_CLOUDS)("opscrew snapshot delete on %s", (id) => {
   });
 });
 
+it("refuses to delete one of MySQL's on Azure, and says until when it is kept", async () => {
+  const { deps, services, requests, methods } = await deployed(
+    "azure",
+    {
+      listSnapshots: async () => [
+        {
+          id: "customer_backup-1",
+          service: "flexible-mysql",
+          engine: "mysql",
+          createdAt: "2026-10-10T03:00:00.000Z",
+          status: "FULL",
+        },
+      ],
+    },
+    { facts: { services: [{ kind: "mysql", evidence: ["DATABASE_URL"] }] } },
+  );
+  await expect(deleteSnapshot(deps, "customer_backup-1", { services })).rejects.toMatchObject({
+    code: "PHASE_PRECONDITION",
+    message:
+      "Azure can't delete a single backup of a MySQL database: it keeps customer_backup-1 until about 2026-10-17 03:00 UTC, then deletes it by itself. Nothing was changed.",
+  });
+  expect(requests()).toEqual([]);
+  expect(methods()).not.toContain("deleteSnapshot");
+});
+
 const planOf = (deps: { paths: { files: { plan: string } } }) =>
   readArtifact("plan", deps.paths.files.plan) as Promise<DeployPlan>;
 const keeps = (plan: DeployPlan) =>
@@ -137,6 +201,23 @@ describe.each(MANAGED_CLOUDS)("opscrew snapshot schedule on %s", (id) => {
     );
     expect(requests()).toEqual([]);
     expect(methods()).toEqual([]);
+  });
+
+  it("says what happens to the snapshots taken by hand", async () => {
+    const { deps } = await deployed(id);
+    const longer = (await snapshotScheduleOn(deps, { keep: 14 })).lines.join("\n");
+    const shorter = (await snapshotScheduleOn(deps, { keep: 8 })).lines.join("\n");
+    if (id === "azure") {
+      expect(longer).toContain("Azure keeps the snapshots you took by hand equally long");
+      expect(shorter).toContain(
+        "Azure deletes every backup older than 8 days, the snapshots you took by hand too",
+      );
+      expect(shorter).not.toContain("don't change");
+    } else {
+      for (const said of [longer, shorter]) {
+        expect(said).toContain("The snapshots taken by hand don't change.");
+      }
+    }
   });
 
   it("without --keep, or with the same days, says what is so and leaves the plan's bytes", async () => {
@@ -176,6 +257,18 @@ describe.each(MANAGED_CLOUDS)("opscrew snapshot schedule on %s", (id) => {
       hint: expect.stringContaining("schedule on --keep"),
     });
   });
+});
+
+it("a plan of AWS's with days that RDS doesn't take says what is kept", async () => {
+  const edit = (plan: DeployPlan) => {
+    const target = structuredClone(plan.target) as {
+      components: { database: { config: Record<string, unknown> } };
+    };
+    target.components.database.config.backupRetentionDays = 90;
+    return { ...plan, target } as unknown as DeployPlan;
+  };
+  const { deps } = await deployed("aws", {}, { edit });
+  expect((await snapshotScheduleOn(deps, {})).lines[0]).toContain("for 7 days");
 });
 
 it("needs AWS's daily backups on before it changes how long they are kept", async () => {
