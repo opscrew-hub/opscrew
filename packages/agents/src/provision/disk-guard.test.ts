@@ -1,7 +1,7 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ComputeCatalog, FetchLike, ResourceChange } from "@opscrew/contracts";
+import type { ApprovalKind, ComputeCatalog, FetchLike, ResourceChange } from "@opscrew/contracts";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import {
@@ -117,6 +117,27 @@ describe("requireNoSmallerDisk", () => {
     );
     expect(error.hint).toContain("opscrew provision");
   });
+
+  it.each(CLOUD_TARGET_PROVIDER_IDS)(
+    "refuses a smaller disk by the files at %s",
+    async (provider) => {
+      const { location } = cloudProvider(provider).samples;
+      const plan = deployedPlan("small", undefined, provider);
+      const at = { ...plan, target: { ...plan.target, location } } as DeployPlan;
+      const root = await rootWith(at, { location, server_type: "large" });
+      const size = (id: string, diskGb: number) =>
+        offer({ id, vcpus: 2, memoryGb: 4, diskGb, price: 5, provider, location });
+      const error = await refusal(
+        requireNoSmallerDisk({
+          root,
+          plan: at,
+          ...catalogs(new MemoryCatalog([size("small", 40), size("large", 80)])),
+          command: "opscrew provision",
+        }),
+      );
+      expect(error.message).toContain("can't move from large (80 GB disk) to small (40 GB)");
+    },
+  );
 
   it("refuses an extra server's smaller disk and names every one", async () => {
     const plan = deployedPlan("cx23", [extra("db", "nbg1", "cx33"), extra("jobs", "nbg1", "cx23")]);
@@ -409,17 +430,12 @@ describe("refuseFixedResize", () => {
     };
   };
 
-  it.each(fixed)("refuses another type at %s and keeps what the files said", async (provider) => {
+  it.each(fixed)("refuses another type at %s by what the files said", async (provider) => {
     const { samples } = cloudProvider(provider);
     const { location, serverType } = samples;
     const plan = deployedPlan(serverType, undefined, provider);
-    const was = { location, server_type: "old-type" };
-    const root = await rootWith(plan, was);
-    const file = join(root, plan.infra.dir, "terraform.tfvars.json");
-    const before = await tfvarsText(root, plan);
-    // The run wrote the new type before its plan was made.
-    await writeFile(file, JSON.stringify({ location, server_type: serverType }));
-    const input = { root, plan, command, before };
+    const root = await rootWith(plan, { location, server_type: "old-type" });
+    const input = { plan, command, before: await tfvarsText(root, plan) };
 
     const error = await refusal(
       refuseFixedResize({ ...input, planned: plans(provider, "update") }),
@@ -430,7 +446,7 @@ describe("refuseFixedResize", () => {
     );
     expect(error.hint).toContain("Set target.serverType back to old-type");
     expect(error.hint).toContain(resizeWaysText(provider));
-    expect(JSON.parse(await readFile(file, "utf8"))).toEqual(was);
+    expect(error.hint).toContain(ONLY_PLANNED);
 
     // A lost server made again, a replaced one, and a plan that leaves the server alone go on.
     for (const action of ["create", "replace", "delete"] as const) {
@@ -446,6 +462,32 @@ describe("refuseFixedResize", () => {
     await refuseFixedResize({ ...input, ...update, before: elsewhere });
   });
 
+  it.each(fixed)("goes by the plan alone at %s where it names the type", async (provider) => {
+    const { samples, terraform } = cloudProvider(provider);
+    const { location, serverType } = samples;
+    const plan = deployedPlan(serverType, undefined, provider);
+    const root = await rootWith(plan, { location, server_type: "old-type" });
+    const { changes } = plans(provider, "update");
+    const named = (from: string) => ({
+      changes,
+      planJson: {
+        variables: { server_type: { value: serverType } },
+        resource_changes: [
+          {
+            address: `module.server.${terraform.serverResourceType}.this`,
+            change: { before: { size: from }, after: { size: serverType } },
+          },
+        ],
+      },
+    });
+    const input = { plan, command, before: await tfvarsText(root, plan) };
+    // Upgraded in the provider's console, plan.yaml set to match, another change beside it.
+    await refuseFixedResize({ ...input, planned: named(serverType) });
+    const error = await refusal(refuseFixedResize({ ...input, planned: named("running-type") }));
+    expect(error.message).toContain("Server app is a running-type");
+    expect(error.hint).not.toContain(ONLY_PLANNED);
+  });
+
   it("refuses it for an own server OpsCrew created too", async () => {
     const creator = CLOUD_PROVIDERS.find(
       ({ id, offering }) => setsUpByHostPlan(id) && !offering.resize,
@@ -457,7 +499,7 @@ describe("refuseFixedResize", () => {
       deployment: APPLIED,
     } as DeployPlan;
     const root = await rootWith(plan, { app_name: "shop", server_type: "old-type" });
-    const input = { root, plan, command, before: await tfvarsText(root, plan) };
+    const input = { plan, command, before: await tfvarsText(root, plan) };
     const { message } = await refusal(
       refuseFixedResize({ ...input, planned: plans(provider, "update") }),
     );
@@ -485,7 +527,7 @@ describe("refuseFixedResize", () => {
       db_location: location,
       db_server_type: "old-type",
     });
-    const input = { root, plan, command, before: await tfvarsText(root, plan) };
+    const input = { plan, command, before: await tfvarsText(root, plan) };
     await refuseFixedResize({ ...input, planned: plans("hetzner", "update") });
     const { message } = await refusal(
       refuseFixedResize({ ...input, planned: plans(provider, "update", "server_db") }),
@@ -637,19 +679,19 @@ describe.skipIf(!findExecutable("git"))("provision with a smaller disk", () => {
     expect(shrinks.applied).toEqual([]);
   });
 
-  it("refuses another size where the provider can't change it in place, in every run until it is set back", async () => {
+  /** A deployed app at a provider that can't resize in place and whose plan hides the type. */
+  async function fixedSizeProject(files: Record<string, string>, declines?: ApprovalKind) {
     const provider = "kamatera";
-    const { credentials, samples, terraform } = cloudProvider(provider);
+    const { credentials, terraform } = cloudProvider(provider);
     const plan = {
       ...testPlan({ provider, backups: false }),
       deployment: APPLIED,
     } as DeployPlan;
     const project = await createProject(plan);
     roots.push(project.root, project.bare);
-    const tfvarsFile = join(project.root, plan.infra.dir, "terraform.tfvars.json");
-    const tfvars = `${JSON.stringify({ location: samples.location, server_type: "old-type" })}\n`;
-    await mkdir(join(project.root, plan.infra.dir), { recursive: true });
-    await writeFile(tfvarsFile, tfvars);
+    const dir = join(project.root, plan.infra.dir);
+    await mkdir(dir, { recursive: true });
+    for (const [name, text] of Object.entries(files)) await writeFile(join(dir, name), text);
     const engine = new FakeEngine({
       changes: [
         {
@@ -662,7 +704,7 @@ describe.skipIf(!findExecutable("git"))("provision with a smaller disk", () => {
       ],
       planJson: planJsonFor(),
     });
-    const handler = new ScriptedApprovalHandler(() => true);
+    const handler = new ScriptedApprovalHandler((request) => request.kind !== declines);
     const deps = await createTestPhaseDeps({
       root: project.root,
       env: {
@@ -675,27 +717,93 @@ describe.skipIf(!findExecutable("git"))("provision with a smaller disk", () => {
       runner: projectRunner(),
       approvalHandler: handler,
     });
+    const run = (planOnly = false) =>
+      runProvision(deps, {
+        planOnly,
+        skipOtherAppsCheck: true,
+        push: false,
+        secrets: false,
+        services: {
+          engine: async () => engine,
+          provider: { configured: true, verify: async () => ({ ok: true, message: "ok" }) },
+          github: new FakeGitHub(),
+        },
+      });
+    /** Every file of the infrastructure (the root's and its modules'), by path. */
+    const infrastructure = async (): Promise<Record<string, string>> => {
+      const parent = join(dir, "..");
+      const entries = await readdir(parent, { recursive: true, withFileTypes: true });
+      const found: Record<string, string> = {};
+      for (const entry of entries.filter((e) => e.isFile())) {
+        const path = join(entry.parentPath, entry.name);
+        found[path.slice(parent.length + 1).replaceAll("\\", "/")] = await readFile(path, "utf8");
+      }
+      return found;
+    };
+    return { deps, engine, handler, infrastructure, plan, provider, run };
+  }
+
+  const { location } = cloudProvider("kamatera").samples;
+  /** The last run's files, which a run that added a server would write anew. */
+  const LAST_RUN = {
+    "terraform.tfvars.json": `${JSON.stringify({ location, server_type: "old-type" })}\n`,
+    "main.tf": "# the last run's main.tf\n",
+    "variables.tf": "# the last run's variables.tf\n",
+  };
+
+  it("refuses another size where the provider can't change it in place, in every run until it is set back", async () => {
+    const { deps, engine, handler, infrastructure, provider, run } =
+      await fixedSizeProject(LAST_RUN);
+    const before = await infrastructure();
     for (const planOnly of [true, true, false]) {
-      const error = await refusal(
-        runProvision(deps, {
-          planOnly,
-          skipOtherAppsCheck: true,
-          push: false,
-          secrets: false,
-          services: {
-            engine: async () => engine,
-            provider: { configured: true, verify: async () => ({ ok: true, message: "ok" }) },
-            github: new FakeGitHub(),
-          },
-        }),
-      );
+      const error = await refusal(run(planOnly));
       expect(error.message).toContain(`Server app is a old-type`);
       expect(error.message).toContain(noResizeText(provider));
       expect(error.message).toContain("OpsCrew applied nothing of this infrastructure plan.");
-      await expect(readFile(tfvarsFile, "utf8")).resolves.toBe(tfvars);
+      // The whole root goes back: main.tf without its variables' values fits no command.
+      expect(await infrastructure()).toEqual(before);
     }
+    // Nor can its hash be approved: the plan's own files are gone.
+    expect(deps.reporter.text()).not.toContain("Saved the plan");
     expect(handler.requests.filter((request) => request.kind === "iac-apply")).toEqual([]);
     expect(engine.applied).toEqual([]);
+  });
+
+  it.each(["init", "validate", "plan"] as const)(
+    "keeps the last run's files when the engine's %s fails, so the next run still refuses",
+    async (step) => {
+      const { engine, infrastructure, run } = await fixedSizeProject(LAST_RUN);
+      const before = await infrastructure();
+      const fails = async () => {
+        throw new OpsCrewError("ENGINE_FAILED", `${step} failed`);
+      };
+      Object.assign(engine, { [step]: fails });
+      const failed = await refusal(run());
+      expect(failed.message).toContain(`${step} failed`);
+      expect(await infrastructure()).toEqual(before);
+      Reflect.deleteProperty(engine, step);
+      const { message } = await refusal(run());
+      expect(message).toContain("Server app is a old-type");
+      expect(engine.applied).toEqual([]);
+    },
+  );
+
+  it("keeps this run's files when there were none, and once its plan passed the look", async () => {
+    const first = await fixedSizeProject({});
+    first.engine.init = async () => {
+      throw new OpsCrewError("ENGINE_FAILED", "init failed");
+    };
+    await refusal(first.run());
+    expect(Object.keys(await first.infrastructure())).toContain("prod/main.tf");
+
+    const { serverType } = (await fixedSizeProject({})).plan.target as { serverType: string };
+    const same = `${JSON.stringify({ location, server_type: serverType })}\n`;
+    const declined = await fixedSizeProject(
+      { ...LAST_RUN, "terraform.tfvars.json": same },
+      "iac-apply",
+    );
+    expect((await refusal(declined.run())).code).toBe("APPROVAL_REFUSED");
+    expect((await declined.infrastructure())["prod/main.tf"]).not.toBe(LAST_RUN["main.tf"]);
   });
 });
 
