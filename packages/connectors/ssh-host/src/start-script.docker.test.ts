@@ -259,7 +259,7 @@ pgrep -u ${USER} -x sleep`);
     const began = Date.now();
     stop();
     expect(Date.now() - began).toBeLessThan(40_000);
-    expect(sh(`systemctl is-active ${UNIT}`).stdout.trim()).toMatch(/^(?:inactive|failed)$/);
+    expect(sh(`systemctl is-active ${UNIT}`).stdout.trim()).toBe("inactive");
     ok("for i in $(seq 10); do [ -s /tmp/started ] && break; sleep 1; done");
     expect(file("/tmp/started")).not.toBe("0");
     expect(file(`${HOME}/starts`)).toBe(starts);

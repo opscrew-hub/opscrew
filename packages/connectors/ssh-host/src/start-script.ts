@@ -252,7 +252,16 @@ for socket in "$home/.tmux/tmux-$(id -u "$user")/${serverScript}"-*; do
     refuse game-running "it already runs outside its service, so its start script $script did not run. Stop that game, then start it again."
   fi
 done
-trap "trap '' HUP INT TERM; end_leftovers; rm -rf -- '$run'; record stopped; exit 143" HUP INT TERM
+# A stop of the unit is no failure of it: systemd then starts nothing after this. Any other signal is.
+stopped() {
+  trap '' HUP INT TERM
+  end_leftovers
+  rm -rf -- "$run"
+  record stopped
+  [ "$(timeout 5 systemctl is-active '${linuxGsmUnit(app)}' 2>/dev/null)" != deactivating ] || exit 0
+  exit 143
+}
+trap stopped HUP INT TERM
 record running || refuse server "OpsCrew's helper could not write in $state. Check the server's free disk space, then start it again."
 
 # From here on only root's copies count: the deploy and the game can't change them.
