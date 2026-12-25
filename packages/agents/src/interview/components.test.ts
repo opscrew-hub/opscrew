@@ -161,7 +161,7 @@ describe("the object storage questions (FR-1316a)", () => {
     // And one of an app that may run already, or that its own values name.
     const [runs] = buildComponentQuestions(s3(), aws, new Map(), true);
     expect(runs?.default).toBe(true);
-    expect(runs?.help).toMatch(/new.*empty.*right after.*provision.*copy.*then deploy/i);
+    expect(runs?.help).toMatch(/new.*empty.*right after.*provision.*copy.*then deploy.*once more.*without overwriting/i);
     expect(runs?.help).not.toMatch(/from the next deploy/i);
     const minio = s3();
     minio.objectStorage = { client: "minio", presignedUploads: false, variables: [] };

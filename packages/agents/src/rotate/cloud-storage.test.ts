@@ -25,7 +25,7 @@ async function app(options: ManagedCloudProjectOptions = {}) {
     keys: ["GOOG1OLD"],
     stored: { AWS_ACCESS_KEY_ID: "GOOG1OLD", AWS_SECRET_ACCESS_KEY: "old" },
   });
-  const deploys: { fail?: boolean; done: string[] } = { done: [] };
+  const deploys: { fail?: boolean; done: string[]; meanwhile?: () => void } = { done: [] };
   const made = await managedCloudProject("gcp", {
     outputs,
     facts: FACTS,
@@ -49,6 +49,7 @@ async function app(options: ManagedCloudProjectOptions = {}) {
         await accepted?.();
         fake.done.push("deployed");
         deploys.done.push(fake.store.get("AWS_ACCESS_KEY_ID") ?? "");
+        deploys.meanwhile?.();
         return { runId: 7, url: run.htmlUrl };
       },
       waitForWorkflowRun: async () => ({
@@ -227,14 +228,36 @@ describe("109 opscrew rotate storage on Google Cloud", () => {
     });
 
     it("deletes nothing when the app has another key after the deploy", async () => {
-      const { rotate, fake } = await app();
-      fake.meanwhile.stored = async () => {
-        fake.meanwhile = {};
-        fake.rotated("GOOG1THEIRS");
-      };
+      const { rotate, fake, deploys } = await app();
+      deploys.meanwhile = () => fake.rotated("GOOG1THEIRS");
       await expect(rotate()).rejects.toThrow(/another.*changed/i);
       expect(ids(fake)).toEqual(["GOOG1OLD", "GOOG1KEY1", "GOOG1THEIRS"]);
     });
+
+    // Finding 21: a run that slept until its lock had ended writes over what another one stored.
+    it.each([
+      ["and deleted this one's key", ["GOOG1KEY1"], "GOOG1KEY1"],
+      ["and the store names it", [], "GOOG1THEIRS"],
+      ["whose secret may be beside this one's id", [], "GOOG1KEY1"],
+    ])(
+      "stops before the deploy when another run stored a key meanwhile, %s",
+      async (_what, removes, id) => {
+        const { rotate, fake, deploys } = await app();
+        fake.meanwhile.stored = async () => {
+          fake.rotated("GOOG1THEIRS", removes);
+          fake.store.set("AWS_ACCESS_KEY_ID", id);
+        };
+        const error = await rotate().catch((one: Error & { hint?: string }) => one);
+        expect(error).toMatchObject({
+          message: expect.stringMatching(/another.*changed.*new copies of the app may not reach/i),
+          hint: expect.stringContaining("opscrew rotate storage"),
+        });
+        expect(String(error)).not.toMatch(/still (?:works|have)/);
+        expect(deploys.done).toEqual([]);
+        expect(ids(fake)).toContain("GOOG1OLD");
+        expect(ids(fake)).toContain("GOOG1THEIRS");
+      },
+    );
 
     it("stores nothing for an app that a destroy took meanwhile, nor says that its key works", async () => {
       const { rotate, fake } = await app();
@@ -248,6 +271,63 @@ describe("109 opscrew rotate storage on Google Cloud", () => {
       expect(error).toBeInstanceOf(Error);
       expect(String(error)).not.toMatch(/still works/);
       expect([...fake.store]).toEqual([]);
+    });
+  });
+
+  // Finding 22: Google's list may not have a key that it just made.
+  it("waits for Google to list the new key", async () => {
+    const { rotate, fake, waits } = await app();
+    fake.meanwhile.make = async () => {
+      fake.unlisted = 2;
+    };
+    await rotate();
+    expect(ids(fake)).toEqual(["GOOG1KEY1"]);
+    expect(fake.secrets).toHaveLength(1);
+    expect(waits.filter((ms) => ms < 60_000).length).toBe(2);
+  });
+
+  it("stops after some seconds when Google doesn't list it, and leaves nothing behind", async () => {
+    const { rotate, fake, deploys, waits } = await app();
+    fake.meanwhile.make = async () => {
+      fake.unlisted = 100;
+    };
+    await expect(rotate()).rejects.toThrow(/another.*changed/i);
+    const waited = waits.filter((ms) => ms < 60_000).reduce((sum, ms) => sum + ms, 0);
+    expect(waited).toBeGreaterThan(2_000);
+    expect(waited).toBeLessThan(15_000);
+    expect(ids(fake)).toEqual(["GOOG1OLD"]);
+    expect(fake.store.get("AWS_ACCESS_KEY_ID")).toBe("GOOG1OLD");
+    expect(deploys.done).toEqual([]);
+  });
+
+  it("deletes no key that the app's store names", async () => {
+    const { rotate, fake } = await app();
+    fake.meanwhile.make = async () => {
+      fake.unlisted = 100;
+      fake.store.set("AWS_ACCESS_KEY_ID", "GOOG1KEY1");
+    };
+    await expect(rotate()).rejects.toThrow(/another.*changed/i);
+    expect(ids(fake)).toContain("GOOG1KEY1");
+  });
+
+  // Finding 27.
+  it("goes on when an unfinished key can't be deleted, and names it", async () => {
+    const { rotate, fake, deps, deploys } = await app();
+    fake.keys.push({ id: "GOOG1HALF", createdAt: "2026-12-01T00:00:30Z", active: true });
+    fake.undeletable = { GOOG1HALF: "Google said no" };
+    await rotate();
+    expect(deploys.done).toEqual(["GOOG1KEY1"]);
+    expect(ids(fake)).not.toContain("GOOG1OLD");
+    expect(deps.reporter.text()).toMatch(/GOOG1HALF.*Google said no.*opscrew rotate storage/);
+    expect(JSON.stringify(deps.audit.entries)).not.toMatch(/Deleted the key GOOG1HALF/);
+  });
+
+  // Finding 28.
+  it("says until when a run that was stopped keeps the keys", async () => {
+    const { rotate, fake } = await app();
+    fake.locked = true;
+    await expect(rotate()).rejects.toMatchObject({
+      hint: expect.stringMatching(/finish.*stopped.*Ctrl-C.*wait until then.*rotate storage/),
     });
   });
 
