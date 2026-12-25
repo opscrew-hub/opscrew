@@ -1,0 +1,167 @@
+/** What the data task's two scripts share (feature 104, plan.md decision 1). See `index.ts`. */
+
+/** The first word of each line the data task prints for OpsCrew. */
+export const DATA_TASK_MARK = "opscrew-data";
+
+/**
+ * The start of both scripts: their folder, what they print, and how they stop. Nothing they print
+ * holds a value of the user's: counts, fixed words, and the first line of an error, from which the
+ * password and the data that PostgreSQL and MySQL quote in it are taken before it is cut.
+ */
+export const PRELUDE = String.raw`set -u
+umask 077
+LC_ALL=C
+export LC_ALL
+work=$(mktemp -d) || exit 1
+trap 'rm -rf "$work"' EXIT
+trap 'exit 143' TERM INT
+step=start
+# Whether the app reaches its database now.
+app=in
+: "\${DATA_JOB:=}" "\${DATA_HOST:=}" "\${DATA_PORT:=}" "\${DATA_USER:=}" "\${DATA_NAME:=}" "\${DATA_RUN:=}"
+: "\${DATA_SOURCE_HOST:=}" "\${DATA_SOURCE_PORT:=$DATA_PORT}" "\${DATA_WAY:=beside}" "\${DATA_OWNERS:=keep}"
+: "\${DATA_DISK_BYTES:=}" "\${DATA_SOURCE_BYTES:=}" "\${DATA_FILE:=}" "\${DATA_SHA256:=}" "\${DATA_DIR:=/data}"
+: "\${DATA_PASSWORD:=}"
+export DATA_PASSWORD
+
+say() { printf '${DATA_TASK_MARK} %s\n' "$*"; }
+
+# The first error in $1, on one line, without the password (as it is, in an address, in SQL) and
+# without the values the servers quote; cut last, so no part of a secret is left at the end.
+redacted() {
+  awk '
+    function without(text, secret,   done, at) {
+      if (secret == "") return text
+      done = ""
+      while ((at = index(text, secret)) > 0) {
+        done = done substr(text, 1, at - 1) "(hidden)"
+        text = substr(text, at + length(secret))
+      }
+      return done text
+    }
+    function encoded(text, hex,   i, c, out) {
+      out = ""
+      for (i = 1; i <= length(text); i++) {
+        c = substr(text, i, 1)
+        out = out (c ~ /[A-Za-z0-9._~-]/ ? c : "%" sprintf(hex, code[c]))
+      }
+      return out
+    }
+    BEGIN { for (i = 1; i < 256; i++) code[sprintf("%c", i)] = i }
+    first == "" { first = $0 }
+    found == "" && /ERROR|FATAL|error:|Error:|fatal:/ { found = $0 }
+    END {
+      text = found == "" ? first : found
+      secret = ENVIRON["DATA_PASSWORD"]
+      quoted = secret
+      gsub(/\047/, "\047\047", quoted)
+      slashed = secret
+      gsub(/\\/, "\\\\\\\\", slashed)
+      gsub(/\047/, "\\\047", slashed)
+      text = without(text, encoded(secret, "%02X"))
+      text = without(text, encoded(secret, "%02x"))
+      text = without(text, slashed)
+      text = without(text, quoted)
+      text = without(text, secret)
+      sub(/: ".*/, "", text)
+      gsub(/entry \047.*\047 for key/, "entry for key", text)
+      gsub(/value: \047.*\047 for/, "value for", text)
+      gsub(/[^ -~]/, "?", text)
+      print substr(text, 1, 300)
+    }' "$1"
+}
+
+# The fixed word for the error in $1.
+reason() {
+  case "$(cat "$1")" in
+    *"Account is locked"*) echo locked ;;
+    *"password authentication failed"* | *"Access denied for user"*) echo login ;;
+    *"could not translate host"* | *"Connection refused"* | *"timeout expired"* | *"Can't connect to"* | *"Unknown MySQL server host"* | *"could not connect"* | *"No route to host"*) echo unreachable ;;
+    *"No space left"* | *"disk full"* | *"is full"*) echo no-space ;;
+    *"server version mismatch"*) echo newer-engine ;;
+    *"permission denied"* | *"command denied"* | *"must be owner"* | *"you need (at least one of)"* | *"Access denied; "*) echo permission ;;
+    *) echo error ;;
+  esac
+}
+
+# Stops with the word $1, and the text of the error in the file $2 when there is one.
+fail() {
+  text=
+  if [ -n "\${2:-}" ] && [ -s "$2" ]; then text=" text=$(redacted "$2")"; fi
+  say "failed job=$DATA_JOB step=$step reason=$1 app=$app\${3:+ $3}$text"
+  exit 1
+}
+
+# Stops with the error in $1.
+broke() {
+  why=$(reason "$1")
+  # A run that was cut left the app's own user locked out.
+  [ "$why" != locked ] || app=out
+  fail "$why" "$1"
+}
+
+plain() { case "$1" in "" | *[!A-Za-z0-9_-]*) return 1 ;; esac; }
+whole() { case "$1" in "" | *[!0-9]*) return 1 ;; esac; }
+host() { case "$1" in "" | -* | *[!A-Za-z0-9.:_-]*) return 1 ;; esac; }
+
+need() { "$1" "$2" || fail "bad-$3"; }
+
+need host "$DATA_HOST" host
+need whole "$DATA_PORT" port
+need plain "$DATA_USER" user
+need plain "$DATA_NAME" name
+[ -n "$DATA_PASSWORD" ] || fail no-login
+case "$DATA_JOB" in
+  check) ;;
+  copy | finish | undo | load) need plain "$DATA_RUN" run ;;
+  dump) ;;
+  *) fail bad-job ;;
+esac
+case "$DATA_JOB" in
+  copy)
+    need host "$DATA_SOURCE_HOST" source-host
+    need whole "$DATA_SOURCE_PORT" source-port
+    need whole "$DATA_DISK_BYTES" disk
+    [ "$DATA_SOURCE_HOST:$DATA_SOURCE_PORT" != "$DATA_HOST:$DATA_PORT" ] || fail same-database
+    ;;
+  load)
+    need whole "$DATA_DISK_BYTES" disk
+    need whole "$DATA_SOURCE_BYTES" source-bytes
+    ;;
+esac
+case "$DATA_JOB" in
+  load | dump)
+    case "$DATA_FILE" in "" | .* | *[!A-Za-z0-9._-]*) fail bad-file ;; esac
+    file="$DATA_DIR/$DATA_FILE"
+    ;;
+esac
+case "$DATA_WAY" in beside | in-place) ;; *) fail bad-way ;; esac
+case "$DATA_OWNERS" in keep | drop) ;; *) fail bad-owners ;; esac
+
+# The tables and rows in the counts file $1, as "tables=<n> rows=<n>".
+totals() { awk '{ rows += $2 } END { printf "tables=%d rows=%.0f", NR, rows }' "$1"; }
+
+# Whether two counts files are the same. MySQL's image has no cmp.
+same() { [ "$(sha256sum < "$1")" = "$(sha256sum < "$2")" ]; }
+
+# $1 bytes with room for the indexes and logs that a load writes besides.
+roomy() { awk -v bytes="$1" 'BEGIN { printf "%.0f", bytes * 1.25 + 268435456 }'; }
+more() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a > b) }'; }
+
+# Whether the file is the one the caller names, before anything is changed.
+same_file() {
+  step=file
+  [ -s "$file" ] || fail no-file
+  [ -z "$DATA_SHA256" ] || [ "$(sha256sum < "$file" | cut -d " " -f 1)" = "$DATA_SHA256" ] || fail other-file
+}
+
+wrote_file() {
+  say "file bytes=$(wc -c < "$file" | tr -d " ") sha256=$(sha256sum < "$file" | cut -d " " -f 1)"
+}
+
+# Stops a dump that wouldn't fit beside its script: $1 is the database's size.
+fits() {
+  free=$(df -Pk "$DATA_DIR" 2> /dev/null | awk 'NR == 2 { printf "%.0f", $4 * 1024 }')
+  if [ -n "$free" ] && more "$1" "$free"; then fail no-space "" "needs=$1 free=$free"; fi
+}
+`.replaceAll("\\${", "${");

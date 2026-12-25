@@ -52,6 +52,7 @@ export type {
 } from "./catalog/types";
 export * from "./check";
 export * from "./compiled";
+export * from "./data-task";
 export * from "./dependabot";
 export * from "./docker";
 export * from "./drill";

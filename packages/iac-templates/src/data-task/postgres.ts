@@ -1,0 +1,384 @@
+import { PRELUDE } from "./common";
+
+/**
+ * The data task on PostgreSQL. A copy or a load goes into a database of its own in the live
+ * instance, which takes the live one's name only once it is whole (plan.md decision 3), so the
+ * names say how far a run came, and `opscrew:<run>:<state>` in its comment says whose it is:
+ *
+ * - `opscrew_data_new`: being loaded, or `ready`;
+ * - `opscrew_data_old`: what the app had, until `finish` drops it or `undo` puts it back;
+ * - `opscrew_data_base`: with `in-place`, the empty one a cut run left, for its owner and settings.
+ */
+export const POSTGRES_SCRIPT = `${PRELUDE}${String.raw`
+export PGPASSWORD="$DATA_PASSWORD" PGUSER="$DATA_USER" PGCONNECT_TIMEOUT=15 PGAPPNAME=opscrew-data-task
+export PGSSLMODE="\${PGSSLMODE:-require}" PGREQUIREAUTH="!password"
+# Over what the database itself sets, which a load copies too.
+export PGOPTIONS="-c statement_timeout=0 -c lock_timeout=0 -c idle_in_transaction_session_timeout=0 -c default_transaction_read_only=off -c client_min_messages=warning"
+new=opscrew_data_new
+old=opscrew_data_old
+base=opscrew_data_base
+err="$work/err"
+: > "$err"
+
+# SQL from stdin on the database $1 of the live instance, or of the one a copy comes from.
+conn() { printf "dbname='%s'" "$(printf %s "$1" | sed "s/[\\\\']/\\\\&/g")"; }
+sql() { psql -X -q -At -F " " -v ON_ERROR_STOP=1 -v db="$DATA_NAME" -v run="$DATA_RUN" -v way="$DATA_WAY" "$@" 2> "$err"; }
+live() { sql -h "$DATA_HOST" -p "$DATA_PORT" -d "$(conn "$1")"; }
+origin() { sql -h "$DATA_SOURCE_HOST" -p "$DATA_SOURCE_PORT" -d "$(conn "$1")"; }
+
+# Every table's rows, but those of an extension's own tables, which come with the extension.
+cat > "$work/counts.sql" << 'SQL'
+SET row_security = off;
+SELECT format('SELECT %L, count(*) FROM ONLY %I.%I;', md5(format('%I.%I', n.nspname, c.relname)), n.nspname, c.relname)
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind = 'r' AND c.relpersistence <> 't'
+  AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
+\gexec
+SQL
+# $1: live or origin; $2: the database; $3: the file for its counts.
+counts() {
+  "$1" "$2" < "$work/counts.sql" > "$3.all" || broke "$err"
+  sort "$3.all" > "$3"
+}
+size() { "$1" "$2" << 'SQL'
+SELECT pg_database_size(current_database());
+SQL
+}
+version() { "$1" "$2" << 'SQL'
+SELECT current_setting('server_version_num')::int / 10000;
+SQL
+}
+extensions() { "$1" "$2" << 'SQL'
+SELECT extname FROM pg_extension ORDER BY 1;
+SQL
+}
+
+# "<the live one: open or closed> <new's comment> <old> <base> <live's comment>", "-" without one.
+state() { live postgres << 'SQL'
+SELECT coalesce((SELECT CASE WHEN datallowconn THEN 'open' ELSE 'closed' END FROM pg_database WHERE datname = :'db'), '-'),
+  coalesce((SELECT coalesce(substring(shobj_description(oid, 'pg_database') FROM '^opscrew:[A-Za-z0-9_-]+:[a-z]+$'), 'none') FROM pg_database WHERE datname = 'opscrew_data_new'), '-'),
+  coalesce((SELECT 'old' FROM pg_database WHERE datname = 'opscrew_data_old'), '-'),
+  coalesce((SELECT 'base' FROM pg_database WHERE datname = 'opscrew_data_base'), '-'),
+  coalesce((SELECT substring(shobj_description(oid, 'pg_database') FROM '^opscrew:[A-Za-z0-9_-]+:[a-z]+$') FROM pg_database WHERE datname = :'db'), '-');
+SQL
+}
+look() {
+  step=look
+  found=$(state) || broke "$err"
+  set -- $found
+  is_live=$1 is_new=$2 is_old=$3 is_base=$4 live_is=$5
+  [ "$is_live" = open ] || app=out
+}
+
+# Makes the new, empty database as $1 is: encoding, locale, owner, rights and settings.
+make_new() {
+  step=make
+  live postgres << 'SQL' > /dev/null || broke "$err"
+DROP DATABASE IF EXISTS opscrew_data_new WITH (FORCE);
+SQL
+  live postgres << SQL > /dev/null || broke "$err"
+\set like '$1'
+$(cat "$work/new.sql")
+SQL
+}
+cat > "$work/new.sql" << 'SQL'
+SELECT format('CREATE DATABASE opscrew_data_new TEMPLATE template0 OWNER %I ENCODING %L LC_COLLATE %L LC_CTYPE %L%s',
+  pg_get_userbyid(d.datdba), pg_encoding_to_char(d.encoding), d.datcollate, d.datctype,
+  CASE j ->> 'datlocprovider'
+    WHEN 'i' THEN format(' LOCALE_PROVIDER icu ICU_LOCALE %L', coalesce(j ->> 'datlocale', j ->> 'daticulocale'))
+      || coalesce(format(' ICU_RULES %L', j ->> 'daticurules'), '')
+    WHEN 'b' THEN format(' LOCALE_PROVIDER builtin BUILTIN_LOCALE %L', j ->> 'datlocale')
+    ELSE '' END)
+FROM pg_database d, to_jsonb(d) j WHERE d.datname = :'like'
+\gexec
+SELECT format('COMMENT ON DATABASE opscrew_data_new IS %L', 'opscrew:' || :'run' || ':loading')
+\gexec
+SELECT 'REVOKE ALL ON DATABASE opscrew_data_new FROM PUBLIC' FROM pg_database WHERE datname = :'like' AND datacl IS NOT NULL
+\gexec
+SELECT format('GRANT %s ON DATABASE opscrew_data_new TO %s%s', a.privilege_type,
+  CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END,
+  CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+FROM pg_database d, aclexplode(d.datacl) a WHERE d.datname = :'like'
+\gexec
+SELECT format('BEGIN; SELECT set_config(%L, %L, false); %s SET %s FROM CURRENT; COMMIT; RESET %s;', s.name, s.value,
+  CASE s.setrole WHEN 0 THEN 'ALTER DATABASE opscrew_data_new' ELSE format('ALTER ROLE %I IN DATABASE opscrew_data_new', pg_get_userbyid(s.setrole)) END, s.name, s.name)
+FROM (SELECT r.setrole, split_part(c, '=', 1) AS name, substr(c, strpos(c, '=') + 1) AS value
+  FROM pg_db_role_setting r JOIN pg_database d ON d.oid = r.setdatabase, unnest(r.setconfig) c
+  WHERE d.datname = :'like') s
+WHERE s.name ~ '^[A-Za-z0-9_.]+$'
+\gexec
+SQL
+comment_new() { live postgres << SQL > /dev/null || broke "$err"
+COMMENT ON DATABASE $new IS 'opscrew:$DATA_RUN:$1';
+SQL
+}
+
+# What of the archive $1 is loaded: all but the extensions' comments, which only the server's own
+# login may set, and which come with each extension.
+listed() {
+  pg_restore -l "$1" > "$work/toc" 2> "$err" || broke "$err"
+  grep -vE '^[0-9]+; [0-9]+ [0-9]+ COMMENT - EXTENSION ' "$work/toc" > "$work/list"
+}
+owners() { [ "$DATA_OWNERS" = keep ] || echo "--no-owner --no-privileges"; }
+# SQL from stdin into the new database. pg_dump and pg_restore 17 set a time limit that older servers
+# don't know, always in their first lines.
+fill() {
+  sed '1,60{/^SET transaction_timeout = 0;$/d;}' | live "$new" > /dev/null
+}
+# Runs the producer in $@ into the new database; the producer's errors count as the load's own.
+through() {
+  rm -f "$work/made"
+  { "$@" 2> "$work/made.err" && : > "$work/made"; } | fill || { [ ! -s "$err" ] || broke "$err"; broke "$work/made.err"; }
+  [ -e "$work/made" ] || broke "$work/made.err"
+}
+
+# What has to hold before anything is changed: $1 is the source's version, $2 its size; its
+# extensions are in $work/extensions.
+may_load() {
+  step=versions
+  to=$(version live postgres) || broke "$err"
+  [ "$to" -ge "$1" ] || fail newer-engine
+  step=extensions
+  live postgres << 'SQL' | sort > "$work/offered"
+SELECT name FROM pg_available_extensions;
+SQL
+  [ -s "$work/offered" ] || broke "$err"
+  lacks=$(sort "$work/extensions" | comm -23 - "$work/offered" | head -n 1 | tr -cd 'A-Za-z0-9_-')
+  [ -z "$lacks" ] || fail no-extension "" "extension=$lacks"
+  step=space
+  held=$(live postgres << 'SQL'
+SELECT coalesce(sum(pg_database_size(datname)), 0) FROM pg_database
+WHERE has_database_privilege(datname, 'CONNECT') AND datname <> 'opscrew_data_new' AND NOT (:'way' = 'in-place' AND datname = :'db');
+SQL
+) || broke "$err"
+  needs=$(awk -v a="$held" -v b="$(roomy "$2")" 'BEGIN { printf "%.0f", a + b }')
+  ! more "$needs" "$DATA_DISK_BYTES" || fail no-space "" "needs=$needs disk=$DATA_DISK_BYTES"
+}
+
+# Makes the new database, and with in-place drops the live one first.
+begin() {
+  like="$DATA_NAME"
+  if [ "$is_live" = - ]; then
+    # A cut run of in-place: what it made has the app's owner and settings.
+    [ "$is_base" = base ] || live postgres << 'SQL' > /dev/null || broke "$err"
+ALTER DATABASE opscrew_data_new RENAME TO opscrew_data_base;
+SQL
+    like="$base"
+  fi
+  make_new "$like"
+  if [ "$DATA_WAY" = in-place ]; then
+    step=drop
+    app=out
+    live postgres << 'SQL' > /dev/null || broke "$err"
+DROP DATABASE IF EXISTS :"db" WITH (FORCE);
+DROP DATABASE IF EXISTS opscrew_data_base WITH (FORCE);
+SQL
+  fi
+}
+
+analyzed() {
+  step=analyze
+  live "$new" << 'SQL' > /dev/null || broke "$err"
+ANALYZE;
+SQL
+}
+
+open_live() { live postgres << 'SQL' > /dev/null
+SELECT format('ALTER DATABASE %I WITH ALLOW_CONNECTIONS true', :'db') FROM pg_database WHERE datname = :'db'
+\gexec
+SQL
+}
+
+# Names the live database $2, and $1 as the live one. The app is away between the first line and the
+# last, and both names change at once or not at all.
+trade() {
+  tries=0
+  while :; do
+    if live postgres << SQL > /dev/null
+SELECT format('ALTER DATABASE %I WITH ALLOW_CONNECTIONS false', :'db') FROM pg_database WHERE datname = :'db'
+\gexec
+SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+WHERE datname = :'db' AND backend_type = 'client backend' AND pg_has_role(usesysid, 'MEMBER');
+BEGIN;
+SELECT format('ALTER DATABASE %I RENAME TO $2', :'db') FROM pg_database WHERE datname = :'db'
+\gexec
+ALTER DATABASE $1 RENAME TO :"db";
+COMMIT;
+SQL
+    then break; fi
+    cp "$err" "$work/trade.err"
+    open_live || app=out
+    tries=$((tries + 1))
+    [ "$tries" -lt 3 ] || broke "$work/trade.err"
+    sleep 2
+  done
+}
+swap() {
+  step=swap
+  trade "$new" "$old"
+  app=in
+}
+
+# Goes on from where a run stopped: returns 1 when there is still something to load.
+resumed() {
+  look
+  if [ "$is_old" = old ] || { [ "$is_new" = - ] && [ "$live_is" = "opscrew:$DATA_RUN:ready" ]; }; then
+    [ "$live_is" = "opscrew:$DATA_RUN:ready" ] || fail other-run
+    return 0
+  fi
+  if [ "$is_new" = "opscrew:$DATA_RUN:ready" ]; then
+    swap
+    return 0
+  fi
+  [ "$is_live" != - ] || [ "$is_new" != - ] || [ "$is_base" != - ] || fail no-database
+  # Closed by a run that stopped before the names changed.
+  if [ "$is_live" = closed ]; then
+    open_live || broke "$err"
+    app=in
+  fi
+  return 1
+}
+
+finished() {
+  counts live "$DATA_NAME" "$work/now"
+  say "count of=live $(totals "$work/now")"
+  say "done job=$DATA_JOB $(totals "$work/now")"
+}
+
+job_check() {
+  step=read
+  live postgres << 'SQL' > "$work/names" || broke "$err"
+SELECT datname FROM pg_database
+WHERE datallowconn AND NOT datistemplate AND has_database_privilege(datname, 'CONNECT') AND datname !~ '^opscrew_data_'
+  AND datname NOT IN ('postgres', 'rdsadmin', 'cloudsqladmin', 'azure_maintenance', 'azure_sys');
+SQL
+  grep -qxF -e "$DATA_NAME" "$work/names" || fail no-database
+  databases=0
+  : > "$work/every"
+  while IFS= read -r name; do
+    # Reads every row whole; the counts alone may come from an index.
+    pg_dump -h "$DATA_HOST" -p "$DATA_PORT" -Fc -Z0 -d "$(conn "$name")" 2> "$err" > /dev/null || broke "$err"
+    counts live "$name" "$work/one"
+    cat "$work/one" >> "$work/every"
+    databases=$((databases + 1))
+    shown=$name
+    plain "$name" || shown=other
+    say "count of=live database=$shown $(totals "$work/one")"
+  done < "$work/names"
+  say "done job=check databases=$databases $(totals "$work/every")"
+}
+
+job_copy() {
+  if resumed; then finished; return; fi
+  step=source
+  bytes=$(size origin "$DATA_NAME") || broke "$err"
+  counts origin "$DATA_NAME" "$work/before"
+  say "count of=source $(totals "$work/before") bytes=$bytes"
+  extensions origin "$DATA_NAME" > "$work/extensions" || broke "$err"
+  from=$(version origin "$DATA_NAME") || broke "$err"
+  may_load "$from" "$bytes"
+  step=schema
+  pg_dump -h "$DATA_SOURCE_HOST" -p "$DATA_SOURCE_PORT" -Fc --section=pre-data --section=post-data -f "$work/schema" "$DATA_NAME" 2> "$err" || broke "$err"
+  listed "$work/schema"
+  begin
+  step=load
+  say "step load"
+  through pg_restore -f - --section=pre-data $(owners) -L "$work/list" "$work/schema"
+  through pg_dump -h "$DATA_SOURCE_HOST" -p "$DATA_SOURCE_PORT" --section=data $(owners) "$DATA_NAME"
+  through pg_restore -f - --section=post-data $(owners) -L "$work/list" "$work/schema"
+  step=compare
+  counts live "$new" "$work/after"
+  same "$work/before" "$work/after" || fail other-counts "" "$(totals "$work/after")"
+  analyzed
+  comment_new ready
+  swap
+  finished
+}
+
+job_load() {
+  if resumed; then finished; return; fi
+  same_file
+  listed "$file"
+  sed -nE 's/^[0-9]+; [0-9]+ [0-9]+ EXTENSION - ([^ ]+).*/\1/p' "$work/list" > "$work/extensions"
+  from=$(sed -nE 's/^; +Dumped from database version: ([0-9]+).*/\1/p' "$work/toc")
+  need whole "$from" file
+  tables=$(awk '$4 == "TABLE" && $5 != "DATA" && $5 != "ATTACH" { n++ } END { print n + 0 }' "$work/list")
+  may_load "$from" "$DATA_SOURCE_BYTES"
+  begin
+  step=load
+  say "step load"
+  through pg_restore -f - --section=pre-data $(owners) -L "$work/list" "$file"
+  through pg_restore -f - --section=data $(owners) "$file"
+  through pg_restore -f - --section=post-data $(owners) -L "$work/list" "$file"
+  step=compare
+  has=$(live "$new" << 'SQL'
+SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind IN ('r', 'p') AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e');
+SQL
+) || broke "$err"
+  [ "$has" -ge "$tables" ] || fail other-counts "" "tables=$has"
+  analyzed
+  comment_new ready
+  swap
+  finished
+}
+
+job_dump() {
+  step=source
+  bytes=$(size live "$DATA_NAME") || broke "$err"
+  counts live "$DATA_NAME" "$work/before"
+  say "count of=live $(totals "$work/before") bytes=$bytes"
+  step=space
+  fits "$bytes"
+  step=dump
+  pg_dump -h "$DATA_HOST" -p "$DATA_PORT" -Fc "$DATA_NAME" 2> "$err" > "$file" || broke "$err"
+  # Read back: a full disk or bucket may say so only when the file is closed.
+  pg_restore -l "$file" > /dev/null 2> "$err" || broke "$err"
+  wrote_file
+  say "done job=dump $(totals "$work/before") bytes=$bytes"
+}
+
+job_finish() {
+  look
+  step=finish
+  [ "$is_live" != - ] || fail no-database
+  case "$live_is" in
+    "opscrew:$DATA_RUN:ready") ;;
+    opscrew:*) fail other-run ;;
+  esac
+  live postgres << 'SQL' > /dev/null || broke "$err"
+SELECT format('COMMENT ON DATABASE %I IS %L', :'db', (SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = 'opscrew_data_old'))
+FROM pg_database WHERE datname = :'db' AND shobj_description(oid, 'pg_database') LIKE 'opscrew:%'
+\gexec
+DROP DATABASE IF EXISTS opscrew_data_old WITH (FORCE);
+SQL
+  say "done job=finish"
+}
+
+job_undo() {
+  look
+  step=undo
+  if [ "$is_old" = old ]; then
+    live postgres << 'SQL' > /dev/null || broke "$err"
+DROP DATABASE IF EXISTS opscrew_data_new WITH (FORCE);
+SQL
+    trade "$old" "$new"
+  elif [ "$is_live" = - ]; then
+    fail no-way-back
+  elif [ "$live_is" = "opscrew:$DATA_RUN:ready" ]; then
+    # In place, whole: what the app had is gone.
+    fail no-way-back
+  fi
+  open_live || { app=out; broke "$err"; }
+  app=in
+  live postgres << 'SQL' > /dev/null || broke "$err"
+DROP DATABASE IF EXISTS opscrew_data_new WITH (FORCE);
+SQL
+  say "done job=undo"
+}
+
+say "start job=$DATA_JOB"
+"job_$DATA_JOB"
+`.replaceAll("\\${", "${")}`;
