@@ -161,8 +161,14 @@ usual ones, such as `prisma migrate deploy`; set another in
   `awk` can't take them out: then the run shows nothing of it and says so. On
   Cloud Run all of it is in the console, under the job's run that the deploy names, and on a server in
   `/opt/opscrew/release.log`.
+- **What it can't take out:** it knows a secret as it is and with the escapes of JSON, and the longer texts
+  inside a secret that is JSON. It doesn't recognise one in another form, such as Base64, so don't have
+  the command print secrets. A line longer than 1000 characters is cut, and says so.
 - **Never two at once:** a deploy waits for the one before it, also for a release command that a
   cancelled run left.
+- **When you cancel the run** during the command, the command goes on to its end, and the new version
+  isn't started. The next deploy waits for that end, for up to 35 minutes, and else changes nothing
+  and says so. On Cloud Run and on a server, the command is stopped after its 30 minutes.
 - **The version before keeps running meanwhile,** its workers too, on the changed database. So a
   migration has to work with both: add first, and take away in a later deploy. See
   [Migrations and the previous version](when-a-deploy-fails.md#migrations-and-the-previous-version).
@@ -170,8 +176,8 @@ usual ones, such as `prisma migrate deploy`; set another in
   release command, which undoes no migration: the database stays as the newer version made it.
 - **An app from before this** gets it with its next `design` and `provision`, whose approval names the
   command. If the app's start command runs the migrations too, take them out of there.
-- **On Cloud Run your own account needs the role Logs Configuration Writer**
-  (`roles/logging.configWriter`), or Owner, for `provision`: it makes a view of the logs with only this
+- **On Cloud Run your own account needs the role Logging Admin** (`roles/logging.admin`), or Owner, for
+  `provision`: it makes a view of the logs with only this
   job's lines, the one thing of the logs that the deploy may read.
 
 ### The data task
