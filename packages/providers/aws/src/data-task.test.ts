@@ -85,6 +85,14 @@ describe("the data task's infrastructure on AWS (feature 104)", () => {
     const login =
       "arn:${local.partition}:ssm:${var.aws_region}:${local.account_id}:parameter/opscrew-data/${var.app_name}/${var.environment}/password";
     expect(hcl).toContain(`{ name = "DATA_PASSWORD", valueFrom = "${login}" }`);
+    // IAM takes 64 characters, and the longest name of an app and its environment leaves too few.
+    expect(hcl).toContain(
+      'data_task_role   = length(local.data_task_name) <= 59 ? local.data_task_name : "${substr(local.data_task_name, 0, 48)}-${substr(sha256(local.data_task_name), 0, 10)}"',
+    );
+    expect(hcl.match(/^ {2}name = .*role.*$/gm)).toEqual([
+      '  name = "${local.data_task_role}-exec"',
+      "  name = local.data_task_role",
+    ]);
     const execution = block(hcl, 'resource "aws_iam_role_policy" "data_task_execution"');
     expect(execution.match(/Resource = .*/g)).toEqual([
       `Resource = "${login}"`,
@@ -138,6 +146,9 @@ function cloud(input: {
   /** Tasks that ran before, as DescribeTasks shows them. */
   there?: Record<string, unknown>[];
   run?: Record<string, unknown>;
+  /** Whether AWS refuses this call. */
+  refuse?: (name: string) => boolean;
+  sleep?: () => void;
 }) {
   const password = `made-${Math.random().toString(36).slice(2)}`;
   const calls: { name: string; body: Record<string, unknown> }[] = [];
@@ -176,7 +187,7 @@ function cloud(input: {
       .at(-1);
     const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
     calls.push({ name: name ?? "", body });
-    const answer = answers[name ?? ""]?.(body);
+    const answer = input.refuse?.(name ?? "") ? undefined : answers[name ?? ""]?.(body);
     return answer === undefined
       ? new Response('{"__type":"AccessDenied"}', { status: 400 })
       : new Response(JSON.stringify(answer));
@@ -189,7 +200,7 @@ function cloud(input: {
       redact: (text) => literals.reduce((all, one) => all.replaceAll(one, "[hidden]"), text),
       redactDeep: (value) => value,
     },
-    sleep: async () => {},
+    sleep: async () => input.sleep?.(),
     warn: (message) => warnings.push(message),
   });
   const run = (extra: Record<string, unknown> = {}) =>
@@ -262,6 +273,56 @@ describe("a run of the data task on AWS (feature 104)", () => {
     await expect(other.run()).rejects.toThrow("still runs at AWS, so nothing was started");
     // The other one's login stays for it.
     expect(other.names()).toEqual(["ListTasks", "DescribeTasks"]);
+  });
+
+  it("deletes the login as soon as the container that needs it runs", async () => {
+    const data = (lastStatus: string) => ({
+      lastStatus: "RUNNING",
+      containers: [
+        { name: "fetch", lastStatus: "STOPPED", exitCode: 0 },
+        { name: "data", lastStatus },
+      ],
+    });
+    const aws = cloud({
+      states: [{ lastStatus: "PENDING" }, data("PENDING"), data("RUNNING"), data("RUNNING"), DONE],
+      logs: SAID,
+    });
+    await aws.run();
+    const names = aws.names();
+    expect(names.filter((name) => name === "DeleteParameter")).toHaveLength(1);
+    // Two answers before it, two after it.
+    const at = names.indexOf("DeleteParameter");
+    expect(names.slice(0, at).filter((name) => name === "DescribeTasks")).toHaveLength(3);
+    expect(names.slice(at).filter((name) => name === "DescribeTasks")).toHaveLength(2);
+    // Refused once, it goes at the end after all.
+    let refusals = 1;
+    const later = cloud({
+      states: [data("RUNNING"), DONE],
+      logs: SAID,
+      refuse: (name) => name === "DeleteParameter" && refusals-- > 0,
+    });
+    await later.run();
+    expect(later.names().filter((name) => name === "DeleteParameter")).toHaveLength(2);
+    expect(later.warnings).toEqual([]);
+  });
+
+  it("waits for every database's line of a check", async () => {
+    const all = [
+      "opscrew-data count of=live database=a tables=1 rows=1",
+      "opscrew-data done job=check databases=2 tables=2 rows=2",
+    ];
+    const logs = { "data/data/0123abcd": all };
+    let waits = 0;
+    const aws = cloud({
+      states: [DONE],
+      logs,
+      sleep: () => {
+        waits += 1;
+        all.push("opscrew-data count of=live database=b tables=1 rows=1");
+      },
+    });
+    expect((await aws.run({ variables: { DATA_JOB: "check" } }))?.lines).toHaveLength(3);
+    expect(waits).toBe(1);
   });
 
   it("says why a task failed or never ran, without the password", async () => {
