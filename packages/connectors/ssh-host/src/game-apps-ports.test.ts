@@ -277,9 +277,10 @@ describe("a native game's RCON port in the server's firewall (#600)", () => {
     linuxGsmPorts: ["27015/tcp"],
     rconPort: "27015/tcp",
   });
-  const ufwOf = async (rule?: string) => {
+  const ufwOf = async (rule?: string, change: (fake: FakeHost) => void = () => {}) => {
     const fake = new FakeHost();
     if (rule !== undefined) fake.ufwRules.push({ rule, comment: "mine" });
+    change(fake);
     return planHost(await inspectHost(fake), withRcon, "opscrew provision");
   };
 
@@ -292,7 +293,16 @@ describe("a native game's RCON port in the server's firewall (#600)", () => {
   });
 
   it("blocks while the user's own rule lets every address reach it", async () => {
-    for (const rule of ["allow 27015/tcp", "allow 27015", "allow 27000:27100/tcp"]) {
+    for (const rule of [
+      "allow 27015/tcp",
+      "allow 27015",
+      "allow 27000:27100/tcp",
+      "allow in on eth0 to any port 27015 proto tcp",
+      "allow in on eth0",
+      "allow from 0.0.0.0/0",
+      "allow from ::/0 to any port 27015",
+      "allow to 203.0.113.10 port 27015",
+    ]) {
       const plan = await ufwOf(rule);
       expect(plan.steps.find((step) => step.id === "ufw")?.state, rule).toBe("blocked");
       const finding = plan.findings.find((entry) => entry.code === "public-port-conflict");
@@ -300,7 +310,53 @@ describe("a native game's RCON port in the server's firewall (#600)", () => {
       expect(finding?.message, rule).toContain(rule);
       expect(finding?.hint, rule).toContain(`sudo ufw delete ${rule}`);
     }
-    expect((await ufwOf("allow 27015/udp")).findings).toEqual([]);
+    for (const rule of [
+      "allow 27015/udp",
+      "allow from 198.51.100.0/24 to any port 27015",
+      "allow in on lo",
+      "allow in on wg0 to any port 27015 proto tcp",
+      "allow from 0.0.0.0/0 to any port 2222",
+    ]) {
+      expect((await ufwOf(rule)).findings, rule).toEqual([]);
+    }
+  });
+
+  it("only says so when a rule's profile doesn't show its ports", async () => {
+    const plan = await ufwOf("allow Minecraft");
+    expect(plan.findings).toEqual([]);
+    const reason = plan.steps.find((step) => step.id === "ufw")?.reason;
+    expect(reason).toContain("can't tell which ports this rule opens: allow Minecraft");
+    const ssh = await ufwOf("allow OpenSSH");
+    expect(ssh.steps.find((step) => step.id === "ufw")?.reason).not.toContain("can't tell");
+  });
+
+  it("stops where ufw leaves IPv6 open and the game listens there, and else says so", async () => {
+    const ipv6 = "2: eth0    inet6 2a01:4f8:1:2::1/64 scope global \\       valid_lft forever";
+    const reasonOf = (plan: Awaited<ReturnType<typeof ufwOf>>) =>
+      plan.steps.find((step) => step.id === "ufw")?.reason ?? "";
+    const quiet = await ufwOf(undefined, (fake) => {
+      fake.ufwIpv6 = "no";
+      fake.addresses.push(ipv6);
+    });
+    expect(quiet.findings).toEqual([]);
+    expect(reasonOf(quiet)).toContain("ufw doesn't filter IPv6");
+    const open = await ufwOf(undefined, (fake) => {
+      fake.ufwIpv6 = "no";
+      fake.addresses.push(ipv6);
+      fake.listeners.push({ proto: "tcp", address: "*", port: 27015, process: "srcds_linux" });
+    });
+    expect(open.findings.map((finding) => finding.message).join()).toContain("over IPv6 too");
+    // Without a public IPv6 address, or with IPv6 filtered, there is nothing to say.
+    for (const change of [
+      (fake: FakeHost) => {
+        fake.ufwIpv6 = "no";
+      },
+      (fake: FakeHost) => {
+        fake.addresses.push(ipv6);
+      },
+    ]) {
+      expect(reasonOf(await ufwOf(undefined, change))).not.toContain("IPv6=");
+    }
   });
 
   it("refuses a second game with the same RCON port", async () => {

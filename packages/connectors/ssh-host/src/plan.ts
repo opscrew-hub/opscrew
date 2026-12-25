@@ -158,6 +158,7 @@ import {
   publishesHostPort,
   publishesPort,
   ufwRuleCovers,
+  ufwRuleExposes,
   WEB_FILTER_PORTS,
 } from "./parse";
 import { PLATFORM_RUNNER_KINDS } from "./platform-runner";
@@ -1458,16 +1459,43 @@ function ufwStep({ facts, desired, own, others, found, findings }: SetupContext)
       "One or more declared public ports conflict with ports already used on this server.",
     );
   }
+  const rconNotes: string[] = [];
   if (desired.rconPort !== undefined) {
     const [port, proto] = desired.rconPort.split("/") as [string, "tcp" | "udp"];
-    const open = covering(Number(port), proto).filter((coverage) => !coverage.limitedSource);
+    const networks = facts.wireguardInterfaces;
+    const exposes = (rule: string) => ufwRuleExposes(rule, Number(port), proto, networks);
     // OpsCrew's own rule for a port the plan no longer has goes in this step.
-    const rules = open
-      .map((coverage) => coverage.rule)
+    const rules = facts.firewall.ufwRules
+      .map(({ rule }) => rule)
       .filter((rule) => !stalePublicPorts.some((spec) => rule === `allow ${spec}`));
-    if (rules.length > 0) {
-      found.push(findings.rconPortOpen(desired.rconPort, rules));
+    const open = rules.filter((rule) => exposes(rule) === "open");
+    if (open.length > 0) {
+      found.push(findings.rconPortOpen(desired.rconPort, open));
       return step("ufw", TITLES.ufw, "blocked", params, "RCON's port is open to everyone.");
+    }
+    const unknown = rules.filter((rule) => exposes(rule) === "unknown");
+    if (unknown.length > 0) {
+      rconNotes.push(
+        `OpsCrew can't tell which ports ${unknown.length === 1 ? "this rule opens" : "these rules open"}: ${unknown.join("; ")}. Make sure that ${desired.rconPort}, where the game's RCON answers, isn't among them ("sudo ufw app info <name>" lists a profile's ports).`,
+      );
+    }
+    // Without IPV6=yes ufw filters IPv4 alone, so nothing closes the port over IPv6.
+    const ipv6 = facts.addresses.some((one) => one.family === "ipv6" && one.public);
+    if (facts.firewall.ufwIpv6 === false && ipv6) {
+      const listens = facts.listeners.some(
+        (one) =>
+          one.port === Number(port) &&
+          one.proto === proto &&
+          (one.address === "*" || one.address.startsWith("[")) &&
+          !isLoopback(one.address),
+      );
+      if (listens) {
+        found.push(findings.rconPortOpenOverIpv6(desired.rconPort));
+        return step("ufw", TITLES.ufw, "blocked", params, "RCON's port is open over IPv6.");
+      }
+      rconNotes.push(
+        `This server has a public IPv6 address, and ufw doesn't filter IPv6 (IPV6=no in /etc/default/ufw), so nothing there would close ${desired.rconPort}, where the game's RCON answers. Set IPV6=yes there and run "sudo ufw reload".`,
+      );
     }
   }
   // The apps with a website share one access mode (see conflicts): web rules no app needs go.
@@ -1487,7 +1515,7 @@ function ufwStep({ facts, desired, own, others, found, findings }: SetupContext)
         kept === undefined ? title : `${title}. ${kept}`,
         "in-place",
         params,
-        "Already set.",
+        ["Already set.", ...rconNotes].join(" "),
       );
     }
   }
@@ -1536,7 +1564,7 @@ function ufwStep({ facts, desired, own, others, found, findings }: SetupContext)
     what,
     "change",
     params,
-    `${lead} Rules are marked "${UFW_SSH_COMMENT}"/"${UFW_WEB_COMMENT}" so only OpsCrew's own rules are ever removed.${extra}${notes.length > 0 ? ` ${notes.join(" ")}` : ""}`,
+    `${lead} Rules are marked "${UFW_SSH_COMMENT}"/"${UFW_WEB_COMMENT}" so only OpsCrew's own rules are ever removed.${extra}${[...notes, ...rconNotes].map((note) => ` ${note}`).join("")}`,
   );
 }
 
