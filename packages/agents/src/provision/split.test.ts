@@ -1220,7 +1220,7 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
       const { facts } = own;
       own.facts = { ...facts, tuning: { ...freshTuning(), unknown: ["net.core.busy_poll"] } };
       await expect(runProvision(s.deps, { services })).rejects.toThrow(
-        /can't take server old out yet, so it changed nothing on it\..*net\.core\.busy_poll/,
+        /can't take server old out yet, so it removed nothing from it\..*net\.core\.busy_poll/,
       );
       expect(own.applies).toEqual([]);
       own.facts = facts;

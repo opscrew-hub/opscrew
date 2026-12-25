@@ -139,8 +139,10 @@ Removing the app then leaves the server's settings:
 - **`npx opscrew destroy`** removes the app and says how to finish. On an extra server of yours it
   stops before that server's first change instead: update OpsCrew, then run it again.
 - **A move away from the server, or an app on another app's server:** no command puts the settings
-  back later. The values from before are in `/etc/opscrew/tuning/state` on that server, to put back
-  by hand.
+  back later. Delete `/etc/opscrew/tuning/apps/<app>` on that server. When another OpsCrew app runs
+  there, an updated OpsCrew then puts back what no app there asks for, the next time it provisions
+  one. When none does, put the values back by hand: those from before are in
+  `/etc/opscrew/tuning/state`.
 
 ## Undoing it
 

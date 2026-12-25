@@ -2043,7 +2043,7 @@ export async function removeExtraOwnServer(
   if (newer !== undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `OpsCrew can't take server ${name} out yet, so it changed nothing on it. ${newer.message}`,
+      `OpsCrew can't take server ${name} out yet, so it removed nothing from it. ${newer.message}`,
       { hint: newer.hint },
     );
   }

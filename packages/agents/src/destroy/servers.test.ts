@@ -432,7 +432,7 @@ describe.skipIf(!findExecutable("git"))("runDestroy with extra servers (US2 #6, 
     await expect(run()).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
       message: expect.stringMatching(
-        /can't remove shop from server data yet, so it changed nothing on it\..*net\.core\.busy_poll/,
+        /can't remove shop from server data yet, so it removed nothing from it\..*net\.core\.busy_poll/,
       ),
       hint: expect.stringContaining("Update OpsCrew"),
     });

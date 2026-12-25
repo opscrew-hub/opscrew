@@ -113,9 +113,12 @@ export function tuningAfterMove(
 
 /**
  * The way on for a server that keeps tuning only a newer OpsCrew knows, once no command of this
- * project reaches it any more: after a move, or for an app on another app's server.
+ * project reaches it any more: after a move, or for an app on another app's server. The values and
+ * the files that set them are shared there, so the app's own wishes go first and by themselves.
  */
-export const TUNING_BY_HAND = `The values from before OpsCrew are in ${TUNING_DIR}/state on that server, to put back by hand. A restart sets OpsCrew's again as long as ${TUNING_SYSCTL_FILE} and ${TUNING_UNIT} are there.`;
+export function tuningByHand(app: string): string {
+  return `Delete ${TUNING_DIR}/apps/${app} on that server. When another OpsCrew app runs there, an updated OpsCrew then puts back what no app there asks for, the next time it provisions one. When none does, put the values back by hand: the ones from before OpsCrew are in ${TUNING_DIR}/state, and a restart sets OpsCrew's again as long as ${TUNING_SYSCTL_FILE} and ${TUNING_UNIT} are there.`;
+}
 
 /**
  * What stops the app's removal from an extra server of the user's: tuning that only a newer OpsCrew

@@ -205,7 +205,7 @@ describe("a second app's destroy", () => {
       .text()
       .split("\n")
       .find((line) => line.includes("net.core.busy_poll"));
-    expect(said).toContain("in /etc/opscrew/tuning/state on that server, to put back by hand");
+    expect(said).toContain("Delete /etc/opscrew/tuning/apps/inventory on that server");
     expect(said).not.toContain("opscrew destroy");
   });
 
