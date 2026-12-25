@@ -1740,7 +1740,8 @@ describe("Azure apply result ok=false fails closed (issue #87)", () => {
     request.mockClear();
     const apply = engine.apply.bind(engine);
     engine.apply = async (...args: Parameters<typeof apply>) => {
-      expect(cloudflare.records()).toEqual([]);
+      // The second one binds the new domain, whose records are there by then.
+      if (engine.applyCalls === 0) expect(cloudflare.records()).toEqual([]);
       return apply(...args);
     };
     await run(false);
