@@ -557,6 +557,16 @@ describe.skipIf(process.platform === "win32").each(HOSTS)(
       const calls = (await world.servers.app?.calls()) ?? [];
       expect(calls.some((call) => /^(restore|delete|drill) /.test(call))).toBe(true);
     });
+
+    it("says how to get a script that drills its images, when the server has an older one", async () => {
+      const world = await stored();
+      const script = (await world.servers.app?.read("snapshot.sh")) ?? "";
+      await world.servers.app?.write("snapshot.sh", `${script}\n# ghcr.io/*@sha256:*)\n`);
+      const error = await caught(drillSnapshot(world.deps, ID, { services: world.services }));
+      expect(error.message).toContain("run only images from GitHub's registry");
+      expect(error.hint).toContain("opscrew provision");
+      expect(world.handler.requests).toEqual([]);
+    });
   },
 );
 

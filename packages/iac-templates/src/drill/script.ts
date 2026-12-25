@@ -578,7 +578,7 @@ export function drillCommand(plan: DeployPlan): string[] {
     `    ${image.glob}@sha256:*${local ? ` | opscrew-local/${plan.app.name}:*` : ""}) ;;`,
     "    *) drill_finish failed files ;;",
     "  esac",
-    '  case "${_drill_image#ghcr.io/}" in *[!a-z0-9._/@:-]*) drill_finish failed files ;; esac',
+    `  case "\${_drill_image#${image.start}}" in *[!a-z0-9._/@:-]*) drill_finish failed files ;; esac`,
     // The copy's generated values: new ones, made here by the preview server's own fill.
     "  (",
     `    : > ${secrets}`,

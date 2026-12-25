@@ -27,6 +27,7 @@ import { drillDataRoot } from "../runtime/data-root";
 import { GAME_AGENT_BACKUP_PREFIX, GAME_AGENT_DATA_PREFIX } from "../runtime/game-agent";
 import { runtimeDir } from "../runtime-dir";
 import type { RenderedFile } from "../types";
+import { escapeRegex, forgeHosts } from "../workflow/forgejo-gitea";
 import { DIGEST_REF_PATTERN, planFilePath } from "../workflow/shared";
 import { CRYPT_HEADER_PART, type RestoreProject } from "../workflow/snapshots";
 
@@ -53,13 +54,21 @@ export function localBuildImage(plan: Pick<DeployPlan, "app">, hex: string): str
 
 /**
  * The shape of the images a drill of `plan` runs, without `@sha256:<hex>`: a basic regular
- * expression for `sed` and a pattern for `case`. GitHub's pipeline always pushes to GHCR; another
- * Git host's pushes to that host's registry or to the user's own, which may have a port.
+ * expression for `sed`, a pattern for `case` and the start that says nothing more. GitHub's pipeline
+ * always pushes to GHCR and Forgejo's and Gitea's to their instance, whose workflow carries the same
+ * script. GitLab's, Azure DevOps' and Bitbucket's may push to a registry of the user's.
  */
-export function drillImageShape(plan: Pick<DeployPlan, "cicd">): { sed: string; glob: string } {
-  return plan.cicd.provider === "github-actions"
-    ? { sed: "ghcr\\.io/[a-z0-9._/-]*", glob: "ghcr.io/*" }
-    : { sed: "[a-z0-9][a-z0-9.:-]*/[a-z0-9._/-]*", glob: "[a-z0-9]*/*" };
+export function drillImageShape(plan: Pick<DeployPlan, "cicd">): {
+  sed: string;
+  glob: string;
+  start: string;
+} {
+  const { provider } = plan.cicd;
+  if (provider !== "github-actions" && !onForge(plan)) {
+    return { sed: "[a-z0-9][a-z0-9.:-]*/[a-z0-9._/-]*", glob: "[a-z0-9]*/*", start: "" };
+  }
+  const host = provider === "github-actions" ? "ghcr.io" : forgeHosts(plan).registryHost;
+  return { sed: `${escapeRegex(host)}/[a-z0-9._/-]*`, glob: `${host}/*`, start: `${host}/` };
 }
 
 /** An image pinned by its digest in any registry. */

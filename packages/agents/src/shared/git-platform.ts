@@ -76,7 +76,9 @@ export async function appImageName(deps: GitPlatformDeps, plan: DeployPlan): Pro
     return ghcrImageFor(`${owner}/${repo}`, plan.app.key);
   }
   const { platform, remote } = await requirePlanRemote(deps, plan);
-  return platform.containerImage(remote, plan.app.key, plan.cicd.registryHost);
+  // The instance as the plan names it: an SSH remote doesn't give the port of its registry.
+  const registryHost = onForge(plan) ? forgeHosts(plan).registryHost : plan.cicd.registryHost;
+  return platform.containerImage(remote, plan.app.key, registryHost);
 }
 
 /** Whether `remote` is on `host`, whose https port an SSH address doesn't give. */

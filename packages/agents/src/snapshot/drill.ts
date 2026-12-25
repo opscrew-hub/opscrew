@@ -134,6 +134,10 @@ async function probe(
   const command = [
     `${scriptCommand(["list"])} || exit $?`,
     `grep -q snapshot_cmd_drill ${SNAPSHOT_SCRIPT} || echo no-drill`,
+    // Scripts from before #587 run images from GHCR only.
+    ...(plan.cicd.provider === "github-actions"
+      ? []
+      : [`if grep -qF 'ghcr.io/*@sha256:*' ${SNAPSHOT_SCRIPT}; then echo ghcr-only; fi`]),
     ...(version
       ? [
           `c="$(docker ps -q --filter label=com.docker.compose.project=${project} --filter label=com.docker.compose.service=app 2> /dev/null | head -n 1)"`,
@@ -152,6 +156,15 @@ async function probe(
       `The app's ${SNAPSHOT_SCRIPT} ${host.where} is from before restore drills, so OpsCrew can't run one there yet. ${NOTHING_CHANGED}`,
       {
         hint: `Deploy the app again (push to ${run.plan.cicd.branch}, or run \`opscrew provision${run.flags}\`), which uploads the new one, then try again.`,
+      },
+    );
+  }
+  if (/^ghcr-only$/m.test(result.stdout)) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The app's ${SNAPSHOT_SCRIPT} ${host.where} is from an older OpsCrew, whose restore drills run only images from GitHub's registry. ${NOTHING_CHANGED}`,
+      {
+        hint: `Run \`opscrew provision${run.flags}\`, which updates the deploy pipeline, and let it deploy the app: that uploads the new script. Then try again.`,
       },
     );
   }
