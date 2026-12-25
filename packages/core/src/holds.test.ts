@@ -7,6 +7,8 @@ import {
   APP_MARKERS,
   APP_WAITS_FNS,
   type AppMarker,
+  CLOSED_FILE,
+  closedTest,
   describeHold,
   HOLD_FILE,
   HOLD_STOPS,
@@ -72,6 +74,10 @@ describe("the markers' table", () => {
     ]);
   });
 
+  it("lets a deploy go on while the app is closed, and nothing else", () => {
+    expect(APP_MARKERS.closed.stops).toEqual(["controllers", "copy-command", "app-control"]);
+  });
+
   it("lets the app start and stop while only its encryption waits for its deploy", () => {
     const { encryption, ...others } = HOLD_STOPS;
     expect(encryption).toEqual(["controllers", "copy-command", "deploys"]);
@@ -96,6 +102,7 @@ describe("the rendered checks", () => {
     ["a hold it does not know", HOLD_FILE, "somebody else\n"],
     ["a move whose data is not here yet", ".move.waiting", ""],
     ["opscrew stop", ".stopped", "{}"],
+    ["opscrew maintenance on", CLOSED_FILE, "{}"],
     ["paused deploys", ".controllers/paused", "{}"],
   ])("makes a controller wait for %s", (_what, file, text) => {
     put(file, text);
@@ -117,6 +124,20 @@ describe("the rendered checks", () => {
       // The controllers wait for that one too.
       expect(sh(WAITS)).toBe(true);
     }
+  });
+
+  it("counts a closed app as stopped, and tells it from one that opscrew stop stopped", () => {
+    put(".stopped", "{}");
+    expect(sh('app_stopped "$APP"')).toBe(true);
+    expect(sh('app_closed "$APP"')).toBe(false);
+    rmSync(join(root, "app", ".stopped"));
+    put(CLOSED_FILE, "{}");
+    expect(sh('app_stopped "$APP"')).toBe(true);
+    expect(sh('app_closed "$APP"')).toBe(true);
+    // The hold is another thing: a restore takes its own beside it.
+    expect(sh('app_held "$APP"')).toBe(false);
+    expect(sh(closedTest())).toBe(true);
+    expect(sh(closedTest("$APP"))).toBe(true);
   });
 
   it("goes on once a move copied the data", () => {

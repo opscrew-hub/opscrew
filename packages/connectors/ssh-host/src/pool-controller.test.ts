@@ -276,7 +276,7 @@ describe.runIf(SH_AVAILABLE)("the script of the program for servers on demand", 
     },
   );
 
-  it.each([".stopped", ".controllers/paused"])(
+  it.each([".stopped", ".maintenance", ".controllers/paused"])(
     "keeps no server for a first copy that can't start now: %s",
     async (marker) => {
       const app = await App.create();
@@ -305,6 +305,10 @@ describe.runIf(SH_AVAILABLE)("the script of the program for servers on demand", 
     app.write("apps/shop/.stopped", "{}");
     app.run(0, [says([])]);
     expect(app.got(1, "wanted")).toBe(wanted);
+    // A closed app starts no copy, whoever else holds it.
+    app.write("apps/shop/.maintenance", "{}");
+    app.run(60, [says([])]);
+    expect(app.got(1, "wanted")).toBe(wantedFile("web-3 used"));
   });
 
   it("writes what comes next before the round that does it, and reads the files again", async () => {

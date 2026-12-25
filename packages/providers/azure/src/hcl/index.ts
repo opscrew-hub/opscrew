@@ -6,11 +6,13 @@
  * - Separate `deploy` (CI/CD OIDC) and `runtime` (app) User-Assigned Managed Identities so CI never
  *   gets Key Vault secret read access; current OpsCrew principal receives `Key Vault Secrets Officer`
  * - Exact wildcard-free GitHub OIDC `azurerm_federated_identity_credential` (`user_assigned_identity_id`)
- * - Container Apps Consumption `workload_profile` + `lifecycle { ignore_changes }` on live image
- * - Dedicated renderers for `container-apps`, `app-service`, and `vm-compose` (with cloud-init,
- *   Docker + `/opt/opscrew/compose.yml`, public IP, and valid Ed25519 placeholder key)
- * - Private PostgreSQL/MySQL Flexible Server with AAD admin, automatic GP SKU upgrade for HA, and
- *   private endpoints + RBAC for Azure Managed Redis and Blob Storage
+ * - Container Apps Consumption `workload_profile` + `lifecycle { ignore_changes }` on what each deploy
+ *   sets: the image, the environment and the references to the Key Vault's secrets
+ * - The app's own container registry, read with its managed identity (issue #540)
+ * - Dedicated renderers for `container-apps`, `app-service`, and `vm-compose` (a public IP with a
+ *   name at Azure, web ports only; each deploy sets up Docker Compose there, `../server.ts`)
+ * - Private PostgreSQL/MySQL Flexible Server with AAD admin and a password login, automatic GP SKU
+ *   upgrade for HA, and private endpoints + RBAC for Azure Managed Redis and Blob Storage
  * - Complete Azure Front Door origin group + origin + route when `azure-front-door` is selected
  * - `asuid_validation_records` (`sensitive = true`) for both Container Apps and App Service
  * - The domain's binding and managed certificate on Container Apps or App Service
@@ -21,12 +23,30 @@ import type { AzureTarget } from "@opscrew/plan-schema";
 import {
   AzureProviderError,
   azureAppResourceName,
-  azureDbServerName,
-  azureKeyVaultName,
   azureResourceGroupName,
+  azureRuntimeIdentityName,
+  azureServerAddressName,
+  azureUniqueNames,
 } from "../connector";
+import { azurePostgresExtensions } from "../extensions";
+import { azureDatabaseTls, hasOwnRegistry } from "../services";
+import {
+  azureCacheSize,
+  azureContainerAppSize,
+  azureDatabaseSize,
+  azureServicePlanSku,
+  azureStorageReplication,
+  azureVmSize,
+  checkAzureDatabaseDisk,
+} from "../sizes";
 
 export const AZURE_PROVIDER_VERSION = "~> 5.0";
+
+/** The database's administrator, whose password OpsCrew sets, and the database it makes. */
+const DATABASE_USER = "opscrew";
+const DATABASE_NAME = "app";
+/** Azure Managed Redis's one port. */
+const CACHE_PORT = 10000;
 
 export interface RenderAzureHclContext {
   readonly appName: string;
@@ -77,27 +97,143 @@ export function azureGithubOidcSubject(github: RenderAzureHclContext["github"]):
   return `repo:${github.owner}/${github.repo}:ref:refs/heads/${github.branch ?? "main"}`;
 }
 
-/** Sanitizes an Azure Storage Account name (3-24 lowercase alphanumerics, no hyphens). */
-export function azureStorageAccountName(appName: string, environment: string): string {
-  const cleaned = `st${appName}${environment}`.toLowerCase().replace(/[^a-z0-9]/g, "");
-  return cleaned.slice(0, 24).padEnd(3, "0");
+const DEFAULT_PORT = 3000;
+
+/** The registry of Microsoft's sample images. */
+const SAMPLE_REGISTRY = "mcr.microsoft.com";
+
+/**
+ * What answers until the first deploy: a sample that listens on the port in `ASPNETCORE_HTTP_PORTS`,
+ * so on the app's own. It doesn't run as root, which port 80 can need; the other listens only there.
+ */
+function sampleImage(port: number): string {
+  return `${SAMPLE_REGISTRY}/${port === 80 ? "azuredocs/containerapps-helloworld:latest" : "dotnet/samples:aspnetapp"}`;
 }
 
-function renderVersionsTf(): string {
+/** The names that the subscription is part of, as the files work them out. */
+const uniqueNames = (ctx: RenderAzureHclContext) =>
+  azureUniqueNames(ctx.appName, ctx.environment, "${local.unique}");
+
+/** The subnets the app gets, with the setting that gives each its range in an existing network. */
+const SUBNETS = {
+  app: {
+    variable: "app_subnet_cidr",
+    setting: "appSubnetCidr",
+    range: "10.42.0.0/23",
+    what: "The range of the app's own subnet.",
+  },
+  db: {
+    variable: "db_subnet_cidr",
+    setting: "dbSubnetCidr",
+    range: "10.42.10.0/24",
+    what: "The range of the subnet that only the database server is in.",
+  },
+  pe: {
+    variable: "pe_subnet_cidr",
+    setting: "privateEndpointSubnetCidr",
+    range: "10.42.12.0/24",
+    what: "The range of the subnet with the private addresses of the storage and the cache.",
+  },
+} as const;
+
+/**
+ * What Azure uses inside a Container Apps environment, so its subnet can't have any of it.
+ * https://learn.microsoft.com/azure/container-apps/custom-virtual-networks#subnet-address-range-restrictions
+ */
+const CONTAINER_APPS_RANGES = [
+  "169.254.0.0/16",
+  "172.30.0.0/16",
+  "172.31.0.0/16",
+  "192.0.2.0/24",
+  "100.100.0.0/17",
+  "100.100.128.0/19",
+  "100.100.160.0/19",
+  "100.100.192.0/19",
+];
+
+const RANGE = /^(?:\d{1,3}\.){3}\d{1,3}\/(?:1\d|2\d)$/;
+
+/** The range the plan gives a subnet: its own only in a network that was there before the app. */
+function subnetRange(ctx: RenderAzureHclContext, subnet: (typeof SUBNETS)[keyof typeof SUBNETS]) {
+  const given = ctx.target.components.network?.config[subnet.setting];
+  if (ctx.target.pins.existingVnetId === undefined || given === undefined) return subnet.range;
+  if (typeof given !== "string" || !RANGE.test(given)) {
+    throw new AzureProviderError(
+      "INVALID_INPUT",
+      `network.${subnet.setting} is ${String(given)}, which is no range of addresses for a subnet. Write one such as ${subnet.range}, inside your network and free there, then run opscrew design again.`,
+    );
+  }
+  return given;
+}
+
+/** The Azure services the target's resources belong to: a new subscription has few of them on. */
+function resourceProviders(target: AzureTarget): string[] {
+  const { database, cache, storage, edge } = target.components;
+  const compute = {
+    "container-apps": "Microsoft.App",
+    "app-service": "Microsoft.Web",
+    "vm-compose": "Microsoft.Compute",
+  }[target.compute];
+  return [
+    compute,
+    ...(cache === undefined ? [] : ["Microsoft.Cache"]),
+    ...(edge?.service === "azure-front-door" ? ["Microsoft.Cdn"] : []),
+    ...(hasOwnRegistry(target) ? ["Microsoft.ContainerRegistry"] : []),
+    ...(database === undefined
+      ? []
+      : [
+          database.service === "flexible-mysql"
+            ? "Microsoft.DBforMySQL"
+            : "Microsoft.DBforPostgreSQL",
+        ]),
+    // What an App Service app writes goes to the logs through it.
+    ...(target.compute === "app-service" ? ["Microsoft.Insights"] : []),
+    "Microsoft.KeyVault",
+    "Microsoft.ManagedIdentity",
+    "Microsoft.Network",
+    "Microsoft.OperationalInsights",
+    ...(storage === undefined ? [] : ["Microsoft.Storage"]),
+  ].sort();
+}
+
+function renderVersionsTf(ctx: RenderAzureHclContext): string {
+  const database = ctx.target.components.database !== undefined;
+  const cache = ctx.target.components.cache !== undefined;
+  const random = database
+    ? `
+    random = {
+      source  = "hashicorp/random"
+      version = "~> 3.7"
+    }`
+    : "";
+  const azapi = cache
+    ? `
+    azapi = {
+      source  = "Azure/azapi"
+      version = "~> 2.4"
+    }`
+    : "";
   return `# Generated by OpsCrew (@opscrew/provider-azure, Feature 038)
 terraform {
-  required_version = ">= 1.6.0"
+  required_version = ">= ${database ? "1.11.0" : "1.6.0"}"
 
-  required_providers {
+  required_providers {${azapi}
     azurerm = {
       source  = "hashicorp/azurerm"
       version = ${hclString(AZURE_PROVIDER_VERSION)}
-    }
+    }${random}
   }
 }
 
 provider "azurerm" {
   storage_use_azuread = true
+
+  # Turned on in the subscription when they aren't yet.
+  resource_providers_to_register = [
+${resourceProviders(ctx.target)
+  .map((name) => `    ${hclString(name)},`)
+  .join("\n")}
+  ]
 
   features {
     key_vault {
@@ -105,11 +241,17 @@ provider "azurerm" {
     }
   }
 }
-`;
+${
+  cache
+    ? `
+provider "azapi" {}
+`
+    : ""
+}`;
 }
 
 function renderVariablesTf(ctx: RenderAzureHclContext): string {
-  const port = ctx.containerPort ?? 3000;
+  const port = ctx.containerPort ?? DEFAULT_PORT;
   return `variable "app_name" {
   type        = string
   description = "Application name."
@@ -130,14 +272,8 @@ variable "location" {
 
 variable "container_image" {
   type        = string
-  description = "Initial bootstrap image; live updates are pushed by GitHub Actions OIDC."
-  default     = "mcr.microsoft.com/azuredocs/containerapps-helloworld:latest"
-}
-
-variable "container_registry_url" {
-  type        = string
-  description = "Container registry host (e.g., https://ghcr.io)."
-  default     = "https://ghcr.io"
+  description = "The image before the first deploy, which then sets the app's own (GitHub Actions OIDC)."
+  default     = ${hclString(sampleImage(port))}
 }
 
 variable "container_port" {
@@ -146,27 +282,19 @@ variable "container_port" {
   default     = ${port}
 }
 
-variable "app_subnet_cidr" {
+${Object.values(SUBNETS)
+  .map(
+    (subnet) => `variable "${subnet.variable}" {
   type        = string
-  description = "CIDR block for the application subnet (override when pinning existingVnetId)."
-  default     = "10.42.0.0/23"
+  description = ${hclString(subnet.what)}
+  default     = ${hclString(subnetRange(ctx, subnet))}
 }
-
-variable "db_subnet_cidr" {
-  type        = string
-  description = "CIDR block for the delegated database subnet."
-  default     = "10.42.10.0/24"
-}
-
-variable "pe_subnet_cidr" {
-  type        = string
-  description = "CIDR block for private endpoints (Blob Storage, Azure Managed Redis)."
-  default     = "10.42.12.0/24"
-}
-
+`,
+  )
+  .join("\n")}
 variable "ssh_public_key" {
   type        = string
-  description = "SSH public key for vm-compose targets (replace before applying vm-compose)."
+  description = "The key Azure wants for a new vm-compose server. Port 22 is closed, and nobody has this key's other half: OpsCrew deploys through Azure's Run Command."
   default     = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl opscrew-placeholder"
 }
 `;
@@ -178,6 +306,13 @@ function renderMainTf(ctx: RenderAzureHclContext): string {
   const retention = ctx.target.observability.logsRetentionDays;
 
   return `data "azurerm_client_config" "current" {}
+
+# No two Azure customers can share the names of a Key Vault, a database server, a registry, a storage
+# account or a web app, so each has this part: the subscription, the app and the environment. The
+# deploy workflow works out the same.
+locals {
+  unique = substr(sha256("${"$"}{lower(data.azurerm_client_config.current.subscription_id)}/${hclString(`${ctx.appName}/${ctx.environment}`).slice(1, -1)}"), 0, 8)
+}
 
 resource "azurerm_resource_group" "app" {
   name     = ${hclString(rgName)}
@@ -198,6 +333,85 @@ resource "azurerm_log_analytics_workspace" "app" {
   sku                 = "PerGB2018"
   retention_in_days   = ${retention}
 }
+${hasOwnRegistry(ctx.target) ? renderRegistry(ctx) : ""}`;
+}
+
+/** The app's own registry, which the deploy pushes to and the app reads, each with its identity. */
+function renderRegistry(ctx: RenderAzureHclContext): string {
+  return `
+resource "azurerm_container_registry" "app" {
+  name                = "${uniqueNames(ctx).registry}"
+  location            = azurerm_resource_group.app.location
+  resource_group_name = azurerm_resource_group.app.name
+  sku                 = "Basic"
+  admin_enabled       = false
+}
+`;
+}
+
+/** Whether the app has something behind a private endpoint. */
+const hasPrivateEndpoints = (target: AzureTarget) =>
+  target.components.storage !== undefined || target.components.cache !== undefined;
+
+/**
+ * What a plan checks of a network that was there before the app: a subnet's range outside it, or
+ * over another's, is refused before the approval, not in the middle of an apply.
+ */
+function renderNetworkCheck(
+  subnets: readonly (keyof typeof SUBNETS)[],
+  names: readonly string[],
+  containerApps: boolean,
+) {
+  const same = (a: string, b: string, length: string) =>
+    `cidrhost("${"$"}{split("/", ${a})[0]}/${"$"}{${length}}", 0) == cidrhost("${"$"}{split("/", ${b})[0]}/${"$"}{${length}}", 0)`;
+  const settings = subnets.map(
+    (one) => [`"network.${SUBNETS[one].setting}"`, SUBNETS[one].variable] as const,
+  );
+  const width = Math.max(...settings.map(([setting]) => setting.length));
+  const length = (range: string) => `tonumber(split("/", ${range})[1])`;
+  const app = `var.${SUBNETS.app.variable}`;
+  const refused = `network.${SUBNETS.app.setting} (${"$"}{${app}})`;
+  const forContainerApps = containerApps
+    ? `
+    [
+      for range in [${CONTAINER_APPS_RANGES.map(hclString).join(", ")}] : "${refused} overlaps ${"$"}{range}, which Azure keeps for Container Apps"
+      if ${same(app, "range", `min(${length(app)}, ${length("range")})`)}
+    ],
+    ${length(app)} <= 27 ? [] : ["${refused} is too small: Container Apps needs a /27 or larger"],`
+    : "";
+  return `
+data "azurerm_subnet" "others" {
+  for_each = setsubtract(data.azurerm_virtual_network.existing.subnets, [${names.map(hclString).join(", ")}])
+
+  name                 = each.value
+  virtual_network_name = local.vnet_name
+  resource_group_name  = local.vnet_rg_name
+}
+
+locals {
+  own_ranges = {
+${settings.map(([setting, variable]) => `    ${setting.padEnd(width)} = var.${variable}`).join("\n")}
+  }
+  network_ranges = [for range in data.azurerm_virtual_network.existing.address_space : range if !strcontains(range, ":")]
+  taken_ranges = flatten([
+    for name, subnet in data.azurerm_subnet.others : [
+      for range in subnet.address_prefixes : { by = "the subnet ${"$"}{name}", range = range } if !strcontains(range, ":")
+    ]
+  ])
+  range_problems = concat(
+    [
+      for setting, own in local.own_ranges : "${"$"}{setting} (${"$"}{own}) is outside the network's ${"$"}{join(", ", local.network_ranges)}"
+      if !anytrue([for range in local.network_ranges : ${length("range")} <= ${length("own")} && ${same("own", "range", length("range"))}])
+    ],
+    flatten([
+      for setting, own in local.own_ranges : [
+        for taken in concat(local.taken_ranges, [for other, range in local.own_ranges : { by = other, range = range } if other != setting]) :
+        "${"$"}{setting} (${"$"}{own}) overlaps ${"$"}{taken.by} (${"$"}{taken.range})"
+        if ${same("own", "taken.range", `min(${length("own")}, ${length("taken.range")})`)}
+      ]
+    ]),${forContainerApps}
+  )
+}
 `;
 }
 
@@ -207,9 +421,38 @@ function renderNetworkTf(ctx: RenderAzureHclContext): string {
   const publicDb = ctx.target.guardrails.privateDatabase === false;
   const needsPrivateDbSubnet = hasDb && !publicDb;
   const isMysql = ctx.target.components.database?.service === "flexible-mysql";
-  const hasPrivateEndpoints =
-    ctx.target.components.storage !== undefined || ctx.target.components.cache !== undefined;
+  const privateEndpoints = hasPrivateEndpoints(ctx.target);
   const natEnabled = ctx.target.components.network?.config.natGateway === true;
+  // Several apps can be in a network that was there before them.
+  const subnetName = (subnet: keyof typeof SUBNETS) =>
+    `snet-${subnet}${existingVnetId === undefined ? "" : `-${ctx.appName}-${ctx.environment}`}`;
+  const subnets = (["app", "db", "pe"] as const).filter(
+    (one) => one === "app" || (one === "db" ? needsPrivateDbSubnet : privateEndpoints),
+  );
+  const networkCheck =
+    existingVnetId === undefined
+      ? ""
+      : renderNetworkCheck(
+          subnets,
+          subnets.map(subnetName),
+          ctx.target.compute === "container-apps",
+        );
+  const refusal =
+    existingVnetId === undefined
+      ? ""
+      : `
+
+  lifecycle {
+    precondition {
+      condition     = data.azurerm_virtual_network.existing.location == azurerm_resource_group.app.location
+      error_message = "The network ${"$"}{local.vnet_name} is in ${"$"}{data.azurerm_virtual_network.existing.location}, and Azure puts an app only in a network of its own region (${"$"}{var.location}). Run opscrew design again with --set region=${"$"}{data.azurerm_virtual_network.existing.location}, or with a network in ${"$"}{var.location}. Nothing was changed."
+    }
+
+    precondition {
+      condition     = length(local.range_problems) == 0
+      error_message = "The app doesn't fit in the network ${"$"}{local.vnet_name} like this: ${"$"}{join("; ", local.range_problems)}. Run opscrew design again with a free range of that network for each subnet: ${subnets.map((one) => `--set network.${SUBNETS[one].setting}=<range>`).join(" ")}. Nothing was changed."
+    }
+  }`;
   const vnetName = `vnet-opscrew-${ctx.appName}-${ctx.environment}`.slice(0, 64);
 
   const vnetBlock =
@@ -223,6 +466,13 @@ function renderNetworkTf(ctx: RenderAzureHclContext): string {
 data "azurerm_virtual_network" "existing" {
   name                = local.vnet_name
   resource_group_name = local.vnet_rg_name
+
+  lifecycle {
+    precondition {
+      condition     = lower(local.existing_vnet_parts[2]) == lower(data.azurerm_client_config.current.subscription_id)
+      error_message = "The network ${"$"}{local.vnet_name} is in the Azure subscription ${"$"}{local.existing_vnet_parts[2]}, and OpsCrew works in ${"$"}{data.azurerm_client_config.current.subscription_id}. Run opscrew provision with AZURE_SUBSCRIPTION_ID set to the network's subscription, or run opscrew design again with --set pins.existingVnetId=<id> of a network in this one. Nothing was changed."
+    }
+  }
 }
 
 locals {
@@ -276,13 +526,36 @@ resource "azurerm_subnet_network_security_group_association" "app" {
 `
       : "";
 
+  // Caddy on the server gets its certificates over it, and leads plain HTTP to HTTPS.
+  const httpRule =
+    ctx.target.compute === "vm-compose"
+      ? `
+
+  security_rule {
+    name                       = "AllowHttpInbound"
+    priority                   = 110
+    direction                  = "Inbound"
+    access                     = "Allow"
+    protocol                   = "Tcp"
+    source_port_range          = "*"
+    destination_port_range     = "80"
+    source_address_prefix      = "Internet"
+    destination_address_prefix = "*"
+  }`
+      : "";
+
   const dbBlock = needsPrivateDbSubnet
     ? `
 resource "azurerm_subnet" "db" {
-  name                 = "snet-db"
+  name                 = ${hclString(subnetName("db"))}
   resource_group_name  = local.active_vnet_rg
   virtual_network_name = local.active_vnet_name
   address_prefixes     = [var.db_subnet_cidr]
+
+  # Azure adds this one itself, for the server's backups: without it here, every plan would undo it.
+  service_endpoint {
+    service = "Microsoft.Storage"
+  }
 
   delegation {
     name = "db-delegation"
@@ -306,10 +579,10 @@ resource "azurerm_private_dns_zone_virtual_network_link" "db" {
 `
     : "";
 
-  const peBlock = hasPrivateEndpoints
+  const peBlock = privateEndpoints
     ? `
 resource "azurerm_subnet" "private_endpoints" {
-  name                              = "snet-pe"
+  name                              = ${hclString(subnetName("pe"))}
   resource_group_name               = local.active_vnet_rg
   virtual_network_name              = local.active_vnet_name
   address_prefixes                  = [var.pe_subnet_cidr]
@@ -347,12 +620,12 @@ resource "azurerm_subnet_nat_gateway_association" "app" {
 `
     : "";
 
-  return `${vnetBlock}
+  return `${vnetBlock}${networkCheck}
 resource "azurerm_subnet" "app" {
-  name                 = "snet-app"
+  name                 = ${hclString(subnetName("app"))}
   resource_group_name  = local.active_vnet_rg
   virtual_network_name = local.active_vnet_name
-  address_prefixes     = [var.app_subnet_cidr]${appSubnetDelegation}
+  address_prefixes     = [var.app_subnet_cidr]${appSubnetDelegation}${refusal}
 }
 
 resource "azurerm_network_security_group" "app" {
@@ -370,7 +643,7 @@ resource "azurerm_network_security_group" "app" {
     destination_port_range     = "443"
     source_address_prefix      = "Internet"
     destination_address_prefix = "*"
-  }
+  }${httpRule}
 }
 ${nsgAssoc}${dbBlock}${peBlock}${natBlock}`;
 }
@@ -392,7 +665,7 @@ resource "azurerm_user_assigned_identity" "deploy" {
 }
 
 resource "azurerm_user_assigned_identity" "runtime" {
-  name                = ${hclString(`id-opscrew-runtime-${ctx.appName}-${ctx.environment}`)}
+  name                = ${hclString(azureRuntimeIdentityName(ctx.appName, ctx.environment))}
   location            = azurerm_resource_group.app.location
   resource_group_name = azurerm_resource_group.app.name
 }
@@ -416,7 +689,24 @@ resource "azurerm_role_assignment" "deploy_assign_runtime_id" {
   role_definition_name = "Managed Identity Operator"
   principal_id         = azurerm_user_assigned_identity.deploy.principal_id
 }
-`;
+${
+  hasOwnRegistry(ctx.target)
+    ? `
+# The deploy pushes the app's image, and the app may only read it.
+resource "azurerm_role_assignment" "deploy_registry_push" {
+  scope                = azurerm_container_registry.app.id
+  role_definition_name = "AcrPush"
+  principal_id         = azurerm_user_assigned_identity.deploy.principal_id
+}
+
+resource "azurerm_role_assignment" "runtime_registry_pull" {
+  scope                = azurerm_container_registry.app.id
+  role_definition_name = "AcrPull"
+  principal_id         = azurerm_user_assigned_identity.runtime.principal_id
+}
+`
+    : ""
+}`;
 }
 
 function renderComputeTf(ctx: RenderAzureHclContext): string {
@@ -424,7 +714,7 @@ function renderComputeTf(ctx: RenderAzureHclContext): string {
   const computeCfg = ctx.target.components.compute?.config ?? {};
 
   if (ctx.target.compute === "app-service") {
-    const sku = typeof computeCfg.sku === "string" ? computeCfg.sku : "B1";
+    const sku = azureServicePlanSku(computeCfg);
     return `resource "azurerm_service_plan" "app" {
   name                = ${hclString(`asp-${name}`)}
   location            = azurerm_resource_group.app.location
@@ -434,27 +724,69 @@ function renderComputeTf(ctx: RenderAzureHclContext): string {
 }
 
 resource "azurerm_linux_web_app" "app" {
-  name                      = ${hclString(name)}
+  name                      = "${uniqueNames(ctx).webApp}"
   location                  = azurerm_resource_group.app.location
   resource_group_name       = azurerm_resource_group.app.name
   service_plan_id           = azurerm_service_plan.app.id
   https_only                = true
   virtual_network_subnet_id = azurerm_subnet.app.id
 
+  # Nobody signs in to it with a password: a deploy has its own identity.
+  ftp_publish_basic_authentication_enabled       = false
+  webdeploy_publish_basic_authentication_enabled = false
+
+  # Who reads the secrets that the app's settings refer to.
+  key_vault_reference_identity_id = azurerm_user_assigned_identity.runtime.id
+
+  # The sample's port. Each deploy sets the app's own settings.
+  app_settings = {
+    ASPNETCORE_HTTP_PORTS = var.container_port
+    WEBSITES_PORT         = var.container_port
+  }
+
   identity {
     type         = "UserAssigned"
     identity_ids = [azurerm_user_assigned_identity.runtime.id]
   }
 
-  site_config {
+  site_config {${
+    hasOwnRegistry(ctx.target)
+      ? `
+    container_registry_use_managed_identity       = true
+    container_registry_managed_identity_client_id = azurerm_user_assigned_identity.runtime.client_id
+`
+      : ""
+  }${
+    hasPrivateEndpoints(ctx.target)
+      ? `
+    # A Linux app reaches a private endpoint only with this.
+    vnet_route_all_enabled = true
+`
+      : ""
+  }
     application_stack {
-      docker_image_name   = var.container_image
-      docker_registry_url = var.container_registry_url
+      docker_image_name   = trimprefix(var.container_image, "${SAMPLE_REGISTRY}/")
+      docker_registry_url = "https://${SAMPLE_REGISTRY}"
     }
   }
 
   lifecycle {
-    ignore_changes = [site_config[0].application_stack[0].docker_image_name]
+    ignore_changes = [app_settings, connection_string, site_config[0].application_stack]
+  }
+}
+
+# What the app writes, and what Azure says of starting it, where OpsCrew's logs command reads them.
+resource "azurerm_monitor_diagnostic_setting" "app" {
+  name                       = "opscrew-logs"
+  target_resource_id         = azurerm_linux_web_app.app.id
+  log_analytics_workspace_id = azurerm_log_analytics_workspace.app.id
+
+  enabled_log {
+    category = "AppServiceConsoleLogs"
+  }
+
+  enabled_log {
+    category = "AppServicePlatformLogs"
   }
 }
 
@@ -465,32 +797,16 @@ locals {
   }
 
   if (ctx.target.compute === "vm-compose") {
-    const size = typeof computeCfg.vmSize === "string" ? computeCfg.vmSize : "Standard_B2ats_v2";
-    const cloudInit = `#cloud-config
-package_update: true
-packages:
-  - docker.io
-  - docker-compose-v2
-write_files:
-  - path: /opt/opscrew/compose.yml
-    permissions: "0644"
-    content: |
-      services:
-        app:
-          image: \${OPSCREW_IMAGE:-mcr.microsoft.com/azuredocs/containerapps-helloworld:latest}
-          restart: unless-stopped
-          ports:
-            - "443:${ctx.containerPort ?? 3000}"
-runcmd:
-  - systemctl enable --now docker
-  - mkdir -p /opt/opscrew
-`;
-    return `resource "azurerm_public_ip" "app" {
-  name                = ${hclString(`pip-${name}`)}
+    const size = azureVmSize(computeCfg);
+    return `# The server's name at Azure, which its certificate needs: unique in the region, so the subscription
+# is part of it.
+resource "azurerm_public_ip" "app" {
+  name                = ${hclString(azureServerAddressName(ctx.appName, ctx.environment))}
   location            = azurerm_resource_group.app.location
   resource_group_name = azurerm_resource_group.app.name
   allocation_method   = "Static"
   sku                 = "Standard"
+  domain_name_label   = "${name}-${"$"}{local.unique}"
 }
 
 resource "azurerm_network_interface" "app" {
@@ -511,6 +827,8 @@ resource "azurerm_network_interface_security_group_association" "app" {
   network_security_group_id = azurerm_network_security_group.app.id
 }
 
+# Each deploy installs Docker when it isn't there, and starts the app. The app's data is in the
+# managed services, never on this server.
 resource "azurerm_linux_virtual_machine" "app" {
   name                            = ${hclString(name)}
   resource_group_name             = azurerm_resource_group.app.name
@@ -519,7 +837,6 @@ resource "azurerm_linux_virtual_machine" "app" {
   admin_username                  = "deploy"
   disable_password_authentication = true
   network_interface_ids           = [azurerm_network_interface.app.id]
-  custom_data                     = base64encode(${hclString(cloudInit)})
 
   identity {
     type         = "UserAssigned"
@@ -542,21 +859,28 @@ resource "azurerm_linux_virtual_machine" "app" {
     sku       = "server"
     version   = "latest"
   }
+
+  # Azure turns these on by itself where they are a subscription's default, and a server keeps what
+  # it was made with: undoing them would make it again.
+  lifecycle {
+    ignore_changes = [secure_boot_enabled, vtpm_enabled]
+  }
 }
 
 locals {
-  app_fqdn = azurerm_public_ip.app.ip_address
+  app_fqdn = azurerm_public_ip.app.fqdn
 }
 `;
   }
 
   // Default: Azure Container Apps Consumption (with workload_profile for VNet delegation compatibility)
-  const minReplicas = typeof computeCfg.minReplicas === "number" ? computeCfg.minReplicas : 0;
-  const maxReplicas = typeof computeCfg.maxReplicas === "number" ? computeCfg.maxReplicas : 3;
-  const cpu = typeof computeCfg.cpu === "number" ? computeCfg.cpu : 0.5;
-  const memoryGb = typeof computeCfg.memoryGb === "number" ? computeCfg.memoryGb : 1;
-  const zoneRedundant = computeCfg.zoneRedundant === true;
-  const envBlocks = checkedAzureAppEnv(ctx)
+  const { minReplicas, maxReplicas, cpu, memoryGb, zoneRedundant } =
+    azureContainerAppSize(computeCfg);
+  const envBlocks = [
+    // The sample's port: each deploy replaces the environment.
+    ["ASPNETCORE_HTTP_PORTS", String(ctx.containerPort ?? DEFAULT_PORT)] as const,
+    ...checkedAzureAppEnv(ctx),
+  ]
     .map(
       ([envName, value]) => `
       env {
@@ -577,6 +901,7 @@ locals {
   name                       = ${hclString(`cae-${name}`)}
   location                   = azurerm_resource_group.app.location
   resource_group_name        = azurerm_resource_group.app.name
+  logs_destination           = "log-analytics"
   log_analytics_workspace_id = azurerm_log_analytics_workspace.app.id
   infrastructure_subnet_id   = azurerm_subnet.app.id
   zone_redundancy_enabled    = ${zoneRedundant ? "true" : "false"}
@@ -592,13 +917,23 @@ resource "azurerm_container_app" "app" {
   container_app_environment_id = azurerm_container_app_environment.app.id
   resource_group_name          = azurerm_resource_group.app.name
   revision_mode                = "Single"
+  max_inactive_revisions       = 100
   workload_profile_name        = "Consumption"
 
   identity {
     type         = "UserAssigned"
     identity_ids = [azurerm_user_assigned_identity.runtime.id]
   }
-
+${
+  hasOwnRegistry(ctx.target)
+    ? `
+  registry {
+    server   = azurerm_container_registry.app.login_server
+    identity = azurerm_user_assigned_identity.runtime.id
+  }
+`
+    : ""
+}
   template {
     min_replicas = ${minReplicas}
     max_replicas = ${maxReplicas}
@@ -608,6 +943,28 @@ ${grace === undefined ? "" : `    termination_grace_period_seconds = ${grace}\n`
       image  = var.container_image
       cpu    = ${cpu}
       memory = ${hclString(`${memoryGb}Gi`)}${envBlocks}
+
+      # Azure sends visitors to a new version, and stops the old one, once these find that it
+      # listens. The values are those that Azure's portal gives an app; Azure adds none by itself.
+      # An HTTP check would refuse an app that answers "not found" or "sign in first".
+      startup_probe {
+        transport               = "TCP"
+        port                    = var.container_port
+        initial_delay           = 1
+        interval_seconds        = 1
+        timeout                 = 3
+        failure_count_threshold = 240
+      }
+
+      readiness_probe {
+        transport               = "TCP"
+        port                    = var.container_port
+        initial_delay           = 3
+        interval_seconds        = 5
+        timeout                 = 5
+        success_count_threshold = 1
+        failure_count_threshold = 48
+      }
     }
   }
 
@@ -621,10 +978,17 @@ ${grace === undefined ? "" : `    termination_grace_period_seconds = ${grace}\n`
     }
   }
 
+  # Each deploy sets these: the image, the settings and the references to the Key Vault's secrets.
   lifecycle {
-    ignore_changes = [template[0].container[0].image]
+    ignore_changes = [secret, template[0].container[0].env, template[0].container[0].image]
   }
-}
+${
+  hasOwnRegistry(ctx.target)
+    ? `
+  depends_on = [azurerm_role_assignment.runtime_registry_pull]
+`
+    : ""
+}}
 
 locals {
   app_fqdn = azurerm_container_app.app.ingress[0].fqdn
@@ -635,39 +999,58 @@ locals {
 function renderDatabaseTf(ctx: RenderAzureHclContext): string | undefined {
   const db = ctx.target.components.database;
   if (db === undefined) return undefined;
-  const serverName = azureDbServerName(ctx.appName, ctx.environment);
+  const mysql = db.service === "flexible-mysql";
+  const serverName = uniqueNames(ctx).database;
+  const extensions = azurePostgresExtensions(ctx.target);
+  const requireTls = azureDatabaseTls(ctx.target);
   const publicAccess = ctx.target.guardrails.privateDatabase === false;
-  const zoneRedundant = db.config.zoneRedundant === true;
-  const geoRedundant =
-    db.config.geoRedundantBackup === true ||
-    (db.config.geoRedundantBackup !== false && zoneRedundant);
-  let sku = typeof db.config.sku === "string" ? db.config.sku : "B_Standard_B1ms";
-  // Azure does not support ZoneRedundant HA on Burstable (`B_*`) SKUs; auto-upgrade to GP tier.
-  if (zoneRedundant && sku.startsWith("B_")) {
-    sku = "GP_Standard_D2ds_v5";
-  }
-  const retention =
-    typeof db.config.backupRetentionDays === "number" ? db.config.backupRetentionDays : 7;
+  checkAzureDatabaseDisk(ctx.target);
+  const {
+    sku,
+    zoneRedundant,
+    geoRedundantBackup: geoRedundant,
+    backupRetentionDays: retention,
+    storageGb,
+  } = azureDatabaseSize(db.service, db.config);
 
+  const publicNetwork = mysql
+    ? `public_network_access             = "${publicAccess ? "Enabled" : "Disabled"}"`
+    : `public_network_access_enabled     = ${publicAccess ? "true" : "false"}`;
   const privateNetAttrs = publicAccess
-    ? `  public_network_access_enabled = true`
-    : `  delegated_subnet_id           = azurerm_subnet.db.id
-  private_dns_zone_id           = azurerm_private_dns_zone.db.id
-  public_network_access_enabled = false`;
+    ? `  ${publicNetwork}`
+    : `  delegated_subnet_id               = azurerm_subnet.db.id
+  private_dns_zone_id               = azurerm_private_dns_zone.db.id
+  ${publicNetwork}`;
   const privateDeps = publicAccess
     ? ""
     : `\n  depends_on = [azurerm_private_dns_zone_virtual_network_link.db]\n`;
 
-  if (db.service === "flexible-mysql") {
-    return `resource "azurerm_mysql_flexible_server" "app" {
-  name                         = ${hclString(serverName)}
-  resource_group_name          = azurerm_resource_group.app.name
-  location                     = azurerm_resource_group.app.location
-  sku_name                     = ${hclString(sku)}
-  version                      = "8.0.21"
+  const firstPassword = `# The login OpsCrew connects the app with. This value is in neither the plan nor the state, and
+# OpsCrew sets a password of its own after the apply.
+ephemeral "random_password" "database" {
+  length      = 32
+  special     = false
+  min_lower   = 1
+  min_numeric = 1
+  min_upper   = 1
+}
+
+`;
+  const login = `  administrator_login               = ${hclString(DATABASE_USER)}
+  administrator_password_wo         = ephemeral.random_password.database.result
+  administrator_password_wo_version = 1`;
+
+  if (mysql) {
+    return `${firstPassword}resource "azurerm_mysql_flexible_server" "app" {
+  name                              = "${serverName}"
+  resource_group_name               = azurerm_resource_group.app.name
+  location                          = azurerm_resource_group.app.location
+  sku_name                          = ${hclString(sku)}
+  version                           = "8.4"
+${login}
 ${privateNetAttrs}
-  backup_retention_days        = ${retention}
-  geo_redundant_backup_enabled = ${geoRedundant ? "true" : "false"}
+  backup_retention_days             = ${retention}
+  geo_redundant_backup_enabled      = ${geoRedundant ? "true" : "false"}
 
   identity {
     type         = "UserAssigned"
@@ -675,16 +1058,23 @@ ${privateNetAttrs}
   }
 
   storage {
-    size_gb = 32
+    size_gb = ${storageGb}
   }
 ${
   zoneRedundant
     ? `
   high_availability {
     mode = "ZoneRedundant"
-  }`
+  }
+`
     : ""
-}${privateDeps}}
+}
+  # These are Azure's and yours once the server is there: its disk grows by itself, and a smaller one
+  # or an older version would make the server anew, without its data.
+  lifecycle {
+    ignore_changes = [maintenance_window, storage, version]
+  }
+${privateDeps}}
 
 resource "azurerm_mysql_flexible_server_active_directory_administrator" "runtime" {
   server_id   = azurerm_mysql_flexible_server.app.id
@@ -693,23 +1083,44 @@ resource "azurerm_mysql_flexible_server_active_directory_administrator" "runtime
   object_id   = azurerm_user_assigned_identity.runtime.principal_id
   tenant_id   = data.azurerm_client_config.current.tenant_id
 }
-`;
+
+resource "azurerm_mysql_flexible_database" "app" {
+  name                = ${hclString(DATABASE_NAME)}
+  resource_group_name = azurerm_resource_group.app.name
+  server_name         = azurerm_mysql_flexible_server.app.name
+  charset             = "utf8mb4"
+  collation           = "utf8mb4_0900_ai_ci"
+}
+${
+  requireTls === undefined
+    ? ""
+    : `
+# ON refuses connections without TLS. Azure takes a change of it without a restart.
+resource "azurerm_mysql_flexible_server_configuration" "tls" {
+  name                = "require_secure_transport"
+  resource_group_name = azurerm_resource_group.app.name
+  server_name         = azurerm_mysql_flexible_server.app.name
+  value               = "${requireTls ? "ON" : "OFF"}"
+}
+`
+}`;
   }
 
-  return `resource "azurerm_postgresql_flexible_server" "app" {
-  name                         = ${hclString(serverName)}
-  resource_group_name          = azurerm_resource_group.app.name
-  location                     = azurerm_resource_group.app.location
-  version                      = "16"
-  sku_name                     = ${hclString(sku)}
-  storage_mb                   = 32768
+  return `${firstPassword}resource "azurerm_postgresql_flexible_server" "app" {
+  name                              = "${serverName}"
+  resource_group_name               = azurerm_resource_group.app.name
+  location                          = azurerm_resource_group.app.location
+  version                           = "16"
+  sku_name                          = ${hclString(sku)}
+  storage_mb                        = ${storageGb * 1024}
+${login}
 ${privateNetAttrs}
-  backup_retention_days        = ${retention}
-  geo_redundant_backup_enabled = ${geoRedundant ? "true" : "false"}
+  backup_retention_days             = ${retention}
+  geo_redundant_backup_enabled      = ${geoRedundant ? "true" : "false"}
 
   authentication {
     active_directory_auth_enabled = true
-    password_auth_enabled         = false
+    password_auth_enabled         = true
     tenant_id                     = data.azurerm_client_config.current.tenant_id
   }
 ${
@@ -717,9 +1128,17 @@ ${
     ? `
   high_availability {
     mode = "ZoneRedundant"
-  }`
+  }
+`
     : ""
-}${privateDeps}}
+}
+  # These are Azure's and yours once the server is there. A smaller disk or an older version would
+  # make the server anew, without its data. Azure picks the zone, swaps it with the standby's when
+  # that takes over, and refuses to take a server out of it.
+  lifecycle {
+    ignore_changes = [auto_grow_enabled, maintenance_window, storage_mb, version, zone${zoneRedundant ? ", high_availability[0].standby_availability_zone" : ""}]
+  }
+${privateDeps}}
 
 resource "azurerm_postgresql_flexible_server_active_directory_administrator" "runtime" {
   server_name         = azurerm_postgresql_flexible_server.app.name
@@ -729,30 +1148,86 @@ resource "azurerm_postgresql_flexible_server_active_directory_administrator" "ru
   principal_name      = azurerm_user_assigned_identity.runtime.name
   principal_type      = "ServicePrincipal"
 }
-`;
+
+resource "azurerm_postgresql_flexible_server_database" "app" {
+  name      = ${hclString(DATABASE_NAME)}
+  server_id = azurerm_postgresql_flexible_server.app.id
+  charset   = "UTF8"
+  collation = "en_US.utf8"
+}
+${
+  extensions.length === 0
+    ? ""
+    : `
+# What the app's migrations may turn on with CREATE EXTENSION.
+resource "azurerm_postgresql_flexible_server_configuration" "extensions" {
+  name      = "azure.extensions"
+  server_id = azurerm_postgresql_flexible_server.app.id
+  value     = ${hclString(extensions.map((one) => one.toUpperCase()).join(","))}
+}
+`
+}${
+  requireTls === undefined
+    ? ""
+    : `
+# "on" refuses connections without TLS. Azure takes a change of it without a restart.
+resource "azurerm_postgresql_flexible_server_configuration" "tls" {
+  name      = "require_secure_transport"
+  server_id = azurerm_postgresql_flexible_server.app.id
+  value     = "${requireTls ? "on" : "off"}"
+}
+`
+}`;
 }
 
+/**
+ * The cache with its access keys, which any Redis client signs in with. Through azapi: azurerm
+ * writes the keys of a cache that has them into the state.
+ */
 function renderCacheTf(ctx: RenderAzureHclContext): string | undefined {
   const cache = ctx.target.components.cache;
   if (cache === undefined) return undefined;
-  const sku = typeof cache.config.sku === "string" ? cache.config.sku : "Balanced_B0";
-  const ha = cache.config.highAvailability === true;
+  const { sku, highAvailability: ha } = azureCacheSize(cache.config);
+  const name = `amr-${ctx.appName}-${ctx.environment}`.slice(0, 50).replace(/-+$/, "");
+  return `# Azure Managed Redis, reached only through its private endpoint. OpsCrew reads its access key after
+# the apply: it is in neither the plan nor the state.
+resource "azapi_resource" "cache" {
+  type      = "Microsoft.Cache/redisEnterprise@2025-07-01"
+  name      = "${name}-${"$"}{local.unique}"
+  parent_id = azurerm_resource_group.app.id
+  location  = azurerm_resource_group.app.location
 
-  return `# Azure Managed Redis (replaces retiring Azure Cache for Redis) + Private Endpoint
-resource "azurerm_managed_redis" "app" {
-  name                      = ${hclString(`amr-${ctx.appName}-${ctx.environment}`.slice(0, 63))}
-  resource_group_name       = azurerm_resource_group.app.name
-  location                  = azurerm_resource_group.app.location
-  sku_name                  = ${hclString(sku)}
-  high_availability_enabled = ${ha ? "true" : "false"}
-  public_network_access     = "Disabled"
-
-  default_database {
-    access_keys_authentication_enabled = false
-    client_protocol                    = "Encrypted"
-    clustering_policy                  = "OSSCluster"
-    eviction_policy                    = "VolatileLRU"
+  body = {
+    sku = {
+      name = ${hclString(sku)}
+    }
+    properties = {
+      highAvailability    = ${ha ? '"Enabled"' : '"Disabled"'}
+      minimumTlsVersion   = "1.2"
+      publicNetworkAccess = "Disabled"
+    }
   }
+
+  response_export_values = ["properties.hostName"]
+}
+
+# One endpoint without sharding, which every Redis client can use.
+resource "azapi_resource" "cache_database" {
+  type      = "Microsoft.Cache/redisEnterprise/databases@2025-07-01"
+  name      = "default"
+  parent_id = azapi_resource.cache.id
+
+  body = {
+    properties = {
+      accessKeysAuthentication = "Enabled"
+      clientProtocol           = "Encrypted"
+      clusteringPolicy         = "NoCluster"
+      evictionPolicy           = "VolatileLRU"
+      port                     = ${CACHE_PORT}
+    }
+  }
+
+  response_export_values = []
 }
 
 resource "azurerm_private_endpoint" "cache" {
@@ -763,10 +1238,39 @@ resource "azurerm_private_endpoint" "cache" {
 
   private_service_connection {
     name                           = "psc-managed-redis"
-    private_connection_resource_id = azurerm_managed_redis.app.id
+    private_connection_resource_id = azapi_resource.cache.id
     subresource_names              = ["redisEnterprise"]
     is_manual_connection           = false
   }
+}
+${renderPrivateName("cache", "${azapi_resource.cache.name}.${azurerm_resource_group.app.location}.redis.azure.net")}`;
+}
+
+/**
+ * `host`, the name of what the private endpoint `of` leads to, at that endpoint's address for
+ * everything in the network. The zone is for this one name: a network takes only one zone of a
+ * name, so two apps can be in one network, and a zone of the whole service (`privatelink.…`) would
+ * hide the names of every other account or cache there.
+ */
+function renderPrivateName(of: string, host: string): string {
+  return `
+# Inside the network, this one name leads to the private address.
+resource "azurerm_private_dns_zone" "${of}" {
+  name                = "${host}"
+  resource_group_name = azurerm_resource_group.app.name
+}
+
+resource "azurerm_private_dns_zone_virtual_network_link" "${of}" {
+  name                = "link-vnet"
+  private_dns_zone_id = azurerm_private_dns_zone.${of}.id
+  virtual_network_id  = local.active_vnet_id
+}
+
+resource "azurerm_private_dns_a_record" "${of}" {
+  name                = "@"
+  private_dns_zone_id = azurerm_private_dns_zone.${of}.id
+  ttl                 = 300
+  records             = [azurerm_private_endpoint.${of}.private_service_connection[0].private_ip_address]
 }
 `;
 }
@@ -774,11 +1278,11 @@ resource "azurerm_private_endpoint" "cache" {
 function renderStorageTf(ctx: RenderAzureHclContext): string | undefined {
   const storage = ctx.target.components.storage;
   if (storage === undefined) return undefined;
-  const repl = storage.config.replication === "GRS" ? "GRS" : "LRS";
+  const repl = azureStorageReplication(storage.config);
   const publicAccess = ctx.target.guardrails.privateStorage === false;
 
   return `resource "azurerm_storage_account" "app" {
-  name                            = ${hclString(azureStorageAccountName(ctx.appName, ctx.environment))}
+  name                            = "${uniqueNames(ctx).storage}"
   resource_group_name             = azurerm_resource_group.app.name
   location                        = azurerm_resource_group.app.location
   account_tier                    = "Standard"
@@ -803,7 +1307,7 @@ resource "azurerm_private_endpoint" "storage_blob" {
     is_manual_connection           = false
   }
 }
-
+${renderPrivateName("storage_blob", "${azurerm_storage_account.app.name}.blob.core.windows.net")}
 resource "azurerm_role_assignment" "runtime_storage_blob" {
   scope                = azurerm_storage_account.app.id
   role_definition_name = "Storage Blob Data Contributor"
@@ -813,10 +1317,9 @@ resource "azurerm_role_assignment" "runtime_storage_blob" {
 }
 
 function renderSecretsTf(ctx: RenderAzureHclContext): string {
-  const kvName = azureKeyVaultName(ctx.appName, ctx.environment);
   return `# Key Vault shell ONLY — zero Key Vault secret resources so secret values never enter .tfstate.
 resource "azurerm_key_vault" "app" {
-  name                       = ${hclString(kvName)}
+  name                       = "${uniqueNames(ctx).vault}"
   location                   = azurerm_resource_group.app.location
   resource_group_name        = azurerm_resource_group.app.name
   tenant_id                  = data.azurerm_client_config.current.tenant_id
@@ -996,7 +1499,84 @@ output "static_ip" {
   value       = azurerm_container_app_environment.app.static_ip_address
 }
 `
+      : ctx.target.compute === "vm-compose"
+        ? `
+output "static_ip" {
+  description = "The server's IP: the A record of the domain points at it."
+  value       = azurerm_public_ip.app.ip_address
+}
+`
+        : "";
+
+  const engine =
+    ctx.target.components.database?.service === "flexible-mysql" ? "mysql" : "postgresql";
+  const databaseOutputs =
+    ctx.target.components.database === undefined
+      ? ""
+      : `
+output "database_host" {
+  value = azurerm_${engine}_flexible_server.app.fqdn
+}
+
+output "database_port" {
+  value = ${engine === "mysql" ? 3306 : 5432}
+}
+
+output "database_name" {
+  value = azurerm_${engine}_flexible_${engine === "mysql" ? "" : "server_"}database.app.name
+}
+
+output "database_user" {
+  value = azurerm_${engine}_flexible_server.app.administrator_login
+}
+
+output "database_instance" {
+  value = "${"$"}{azurerm_resource_group.app.name}/${engine}/${uniqueNames(ctx).database}"
+}
+
+output "opscrew_after_apply" {
+  value = "OpsCrew sets a password of its own for the database's user ${DATABASE_USER}, then writes the app's values to its Key Vault."
+}
+`;
+  const cacheOutputs =
+    ctx.target.components.cache !== undefined
+      ? `
+output "cache_host" {
+  value = azapi_resource.cache.output.properties.hostName
+}
+
+output "cache_port" {
+  value = ${CACHE_PORT}
+}
+
+# Only with its database is there a key to read.
+output "cache_instance" {
+  value      = "${"$"}{azurerm_resource_group.app.name}/${"$"}{azapi_resource.cache.name}"
+  depends_on = [azapi_resource.cache_database]
+}
+`
       : "";
+  const storageOutputs =
+    ctx.target.components.storage !== undefined
+      ? `
+output "storage_url" {
+  description = "Where the app finds its storage, with Azure's own SDK."
+  value       = azurerm_storage_account.app.primary_blob_endpoint
+}
+
+output "runtime_client_id" {
+  description = "The client id of the identity the app signs in to its storage with."
+  value       = azurerm_user_assigned_identity.runtime.client_id
+}
+`
+      : "";
+  const registryOutput = hasOwnRegistry(ctx.target)
+    ? `
+output "container_registry" {
+  value = azurerm_container_registry.app.login_server
+}
+`
+    : "";
 
   return `output "resource_group_name" {
   value = azurerm_resource_group.app.name
@@ -1017,7 +1597,7 @@ output "key_vault_uri" {
 output "log_analytics_workspace_id" {
   value = azurerm_log_analytics_workspace.app.workspace_id
 }
-${staticIpOutput}${asuidOutput}`;
+${registryOutput}${databaseOutputs}${cacheOutputs}${storageOutputs}${staticIpOutput}${asuidOutput}`;
 }
 
 /** A name a shell and Container Apps take for an environment variable. */
@@ -1065,7 +1645,7 @@ export function checkedAzureAppEnv(
 export function renderAzureHcl(ctx: RenderAzureHclContext): readonly ManagedCloudRenderedFile[] {
   checkedAzureAppEnv(ctx);
   const files: ManagedCloudRenderedFile[] = [
-    { path: "versions.tf", content: renderVersionsTf(), kind: "iac" },
+    { path: "versions.tf", content: renderVersionsTf(ctx), kind: "iac" },
     { path: "variables.tf", content: renderVariablesTf(ctx), kind: "iac" },
     { path: "main.tf", content: renderMainTf(ctx), kind: "iac" },
     { path: "network.tf", content: renderNetworkTf(ctx), kind: "iac" },

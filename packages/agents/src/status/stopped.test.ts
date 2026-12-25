@@ -7,6 +7,7 @@ import { networked, splitPlan } from "../network/__fixtures__/plans";
 import { recordPortainerConnection, recordServerAddress, updateServerAddresses } from "../shared";
 import { FakeHold } from "../shared/__fixtures__/app-hold";
 import { takeHold } from "../shared/app-hold";
+import { CLOSED_READ_PAGE, CLOSED_READ_PRESENT } from "../shared/closed";
 import {
   createTestPhaseDeps,
   fakeCertificate,
@@ -183,6 +184,61 @@ describe("status/stopped (T7910)", () => {
     expect(out).not.toContain("The app: stopped");
     expect(out).not.toContain("Site check:");
     expect(out).toContain("The worker (mailer): stopped");
+  });
+
+  it("says that the app is closed for maintenance: since when, why, and where not yet (107)", async () => {
+    const base = networked(splitPlan()).plan;
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, servers: ["data"] },
+      deployment: { ...base.deployment, firstDeployAt: "2026-10-12T09:00:00.000Z" },
+    });
+    const deps = await createTestPhaseDeps();
+    await updateServerAddresses(deps.paths, (current) => ({
+      ...current,
+      deployment: { ipv4: SERVER_IPV4 },
+      servers: { data: { ipv4: "203.0.113.20" } },
+    }));
+    const marker = JSON.stringify({
+      closedAt: "2026-12-24T10:00:00Z",
+      runId: "local-0123456789ab",
+      reason: "The move",
+      services: ["app"],
+    });
+    const report = (app: string, data: string) =>
+      appStoppedReport(deps, plan, {
+        services: {
+          remote: (host) => ({
+            host,
+            run: async () => ({
+              exitCode: 0,
+              stdout: `${STOPPED_READ_ABSENT}\n${host === SERVER_IPV4 ? app : data}`,
+              stderr: "",
+            }),
+          }),
+        },
+      });
+    const closed = `\n${CLOSED_READ_PRESENT}\n${marker}\n`;
+    const both = await report(closed, closed);
+    expect(both.status).toEqual({ kind: "absent" });
+    expect(both.closed).toEqual({
+      since: "2026-12-24T10:00:00Z",
+      reason: "The move",
+      servers: ["app", "data"],
+    });
+    expect(both.lines[0]).toBe(
+      "The app: closed for maintenance (since 2026-12-24 10:00 UTC) on app and data: The move. Visitors get its maintenance page, and a deploy leaves it closed. Open it with `opscrew maintenance off`.",
+    );
+
+    const part = await report(closed, "");
+    expect(part.closed).toMatchObject({ servers: ["app"], open: ["data"] });
+    expect(part.lines.join("\n")).toContain("It is not closed on data");
+    // Only the page is left of an `off` that stopped at its last step.
+    expect((await report(`\n${CLOSED_READ_PAGE}\n`, "")).closed).toEqual({
+      servers: ["app"],
+      open: ["data"],
+    });
+    expect((await report("", "")).closed).toBeUndefined();
   });
 
   it("reports an unreadable marker without ever quoting its raw text", () => {

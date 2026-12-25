@@ -35,6 +35,39 @@ server {
 	add_header X-Frame-Options "SAMEORIGIN" always;
 	add_header Referrer-Policy "strict-origin-when-cross-origin" always;
 	add_header Alt-Svc 'h3=":443"; ma=2592000' always;
+	# While this app is closed (opscrew maintenance on): its page.
+	error_page 554 =503 /opscrew-closed-page;
+	set $opscrew_closed 0;
+	if (-f /etc/nginx/sites/blog.closed) {
+		set $opscrew_closed 1;
+	}
+	if ($uri = /opscrew-closed-page) {
+		set $opscrew_closed 0;
+	}
+	if ($opscrew_closed) {
+		return 554;
+	}
+	location = /opscrew-closed-page {
+		internal;
+		auth_basic off;
+		add_header Retry-After "300" always;
+		add_header Cache-Control "no-store" always;
+		add_header X-OpsCrew-Maintenance "on" always;
+		default_type "text/html; charset=utf-8";
+		types { }
+		if_modified_since off;
+		max_ranges 0;
+		root /etc/nginx/sites;
+		try_files /blog.closed @opscrew_closed;
+	}
+	location @opscrew_closed {
+		auth_basic off;
+		add_header Retry-After "300" always;
+		add_header Cache-Control "no-store" always;
+		add_header X-OpsCrew-Maintenance "on" always;
+		default_type "text/html; charset=utf-8";
+		return 503 "<!doctype html><html lang=\\"en\\"><head><meta charset=\\"utf-8\\"><meta name=\\"viewport\\" content=\\"width=device-width,initial-scale=1\\"><title>Closed for maintenance</title></head><body><h1>Closed for maintenance</h1><p>This site is closed for planned maintenance. It will be back soon. Please try again later.</p></body></html>";
+	}
 	client_max_body_size 100m;
 	proxy_http_version 1.1;
 	proxy_set_header Host $host;
@@ -73,6 +106,39 @@ server {
 	add_header X-Content-Type-Options "nosniff" always;
 	add_header X-Frame-Options "SAMEORIGIN" always;
 	add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+	# While this app is closed (opscrew maintenance on): its page.
+	error_page 554 =503 /opscrew-closed-page;
+	set $opscrew_closed 0;
+	if (-f /etc/nginx/sites/blog.closed) {
+		set $opscrew_closed 1;
+	}
+	if ($uri ~ ^(/opscrew-closed-page$|/\\.well-known/acme-challenge/)) {
+		set $opscrew_closed 0;
+	}
+	if ($opscrew_closed) {
+		return 554;
+	}
+	location = /opscrew-closed-page {
+		internal;
+		auth_basic off;
+		add_header Retry-After "300" always;
+		add_header Cache-Control "no-store" always;
+		add_header X-OpsCrew-Maintenance "on" always;
+		default_type "text/html; charset=utf-8";
+		types { }
+		if_modified_since off;
+		max_ranges 0;
+		root /etc/nginx/sites;
+		try_files /blog.closed @opscrew_closed;
+	}
+	location @opscrew_closed {
+		auth_basic off;
+		add_header Retry-After "300" always;
+		add_header Cache-Control "no-store" always;
+		add_header X-OpsCrew-Maintenance "on" always;
+		default_type "text/html; charset=utf-8";
+		return 503 "<!doctype html><html lang=\\"en\\"><head><meta charset=\\"utf-8\\"><meta name=\\"viewport\\" content=\\"width=device-width,initial-scale=1\\"><title>Closed for maintenance</title></head><body><h1>Closed for maintenance</h1><p>This site is closed for planned maintenance. It will be back soon. Please try again later.</p></body></html>";
+	}
 	client_max_body_size 100m;
 	proxy_http_version 1.1;
 	proxy_set_header Host $host;
@@ -127,6 +193,39 @@ server {
 	add_header X-Frame-Options "SAMEORIGIN" always;
 	add_header Referrer-Policy "strict-origin-when-cross-origin" always;
 	add_header Alt-Svc 'h3=":443"; ma=2592000' always;
+	# While this app is closed (opscrew maintenance on): its page.
+	error_page 554 =503 /opscrew-closed-page;
+	set $opscrew_closed 0;
+	if (-f /etc/nginx/sites/shop.closed) {
+		set $opscrew_closed 1;
+	}
+	if ($uri = /opscrew-closed-page) {
+		set $opscrew_closed 0;
+	}
+	if ($opscrew_closed) {
+		return 554;
+	}
+	location = /opscrew-closed-page {
+		internal;
+		auth_basic off;
+		add_header Retry-After "300" always;
+		add_header Cache-Control "no-store" always;
+		add_header X-OpsCrew-Maintenance "on" always;
+		default_type "text/html; charset=utf-8";
+		types { }
+		if_modified_since off;
+		max_ranges 0;
+		root /etc/nginx/sites;
+		try_files /shop.closed @opscrew_closed;
+	}
+	location @opscrew_closed {
+		auth_basic off;
+		add_header Retry-After "300" always;
+		add_header Cache-Control "no-store" always;
+		add_header X-OpsCrew-Maintenance "on" always;
+		default_type "text/html; charset=utf-8";
+		return 503 "<!doctype html><html lang=\\"en\\"><head><meta charset=\\"utf-8\\"><meta name=\\"viewport\\" content=\\"width=device-width,initial-scale=1\\"><title>Closed for maintenance</title></head><body><h1>Closed for maintenance</h1><p>This site is closed for planned maintenance. It will be back soon. Please try again later.</p></body></html>";
+	}
 	client_max_body_size 100m;
 	proxy_http_version 1.1;
 	proxy_set_header Host $host;
@@ -154,6 +253,39 @@ server {
 	ssl_certificate_key /etc/nginx/tls/shop/origin.key;
 	ssl_verify_client on;
 	ssl_client_certificate /etc/nginx/tls/shop/pull.pem;
+	# While this app is closed (opscrew maintenance on): its page.
+	error_page 554 =503 /opscrew-closed-page;
+	set $opscrew_closed 0;
+	if (-f /etc/nginx/sites/shop.closed) {
+		set $opscrew_closed 1;
+	}
+	if ($uri = /opscrew-closed-page) {
+		set $opscrew_closed 0;
+	}
+	if ($opscrew_closed) {
+		return 554;
+	}
+	location = /opscrew-closed-page {
+		internal;
+		auth_basic off;
+		add_header Retry-After "300" always;
+		add_header Cache-Control "no-store" always;
+		add_header X-OpsCrew-Maintenance "on" always;
+		default_type "text/html; charset=utf-8";
+		types { }
+		if_modified_since off;
+		max_ranges 0;
+		root /etc/nginx/sites;
+		try_files /shop.closed @opscrew_closed;
+	}
+	location @opscrew_closed {
+		auth_basic off;
+		add_header Retry-After "300" always;
+		add_header Cache-Control "no-store" always;
+		add_header X-OpsCrew-Maintenance "on" always;
+		default_type "text/html; charset=utf-8";
+		return 503 "<!doctype html><html lang=\\"en\\"><head><meta charset=\\"utf-8\\"><meta name=\\"viewport\\" content=\\"width=device-width,initial-scale=1\\"><title>Closed for maintenance</title></head><body><h1>Closed for maintenance</h1><p>This site is closed for planned maintenance. It will be back soon. Please try again later.</p></body></html>";
+	}
 	return 308 https://example.com$request_uri;
 }
 ",
@@ -394,6 +526,39 @@ server {
 	add_header X-Frame-Options "SAMEORIGIN" always;
 	add_header Referrer-Policy "strict-origin-when-cross-origin" always;
 	add_header Alt-Svc 'h3=":443"; ma=2592000' always;
+	# While this app is closed (opscrew maintenance on): its page.
+	error_page 554 =503 /opscrew-closed-page;
+	set $opscrew_closed 0;
+	if (-f /etc/nginx/sites/blog.closed) {
+		set $opscrew_closed 1;
+	}
+	if ($uri = /opscrew-closed-page) {
+		set $opscrew_closed 0;
+	}
+	if ($opscrew_closed) {
+		return 554;
+	}
+	location = /opscrew-closed-page {
+		internal;
+		auth_basic off;
+		add_header Retry-After "300" always;
+		add_header Cache-Control "no-store" always;
+		add_header X-OpsCrew-Maintenance "on" always;
+		default_type "text/html; charset=utf-8";
+		types { }
+		if_modified_since off;
+		max_ranges 0;
+		root /etc/nginx/sites;
+		try_files /blog.closed @opscrew_closed;
+	}
+	location @opscrew_closed {
+		auth_basic off;
+		add_header Retry-After "300" always;
+		add_header Cache-Control "no-store" always;
+		add_header X-OpsCrew-Maintenance "on" always;
+		default_type "text/html; charset=utf-8";
+		return 503 "<!doctype html><html lang=\\"en\\"><head><meta charset=\\"utf-8\\"><meta name=\\"viewport\\" content=\\"width=device-width,initial-scale=1\\"><title>Closed for maintenance</title></head><body><h1>Closed for maintenance</h1><p>This site is closed for planned maintenance. It will be back soon. Please try again later.</p></body></html>";
+	}
 	client_max_body_size 100m;
 	proxy_http_version 1.1;
 	proxy_set_header Host $host;
@@ -432,6 +597,39 @@ server {
 	add_header X-Content-Type-Options "nosniff" always;
 	add_header X-Frame-Options "SAMEORIGIN" always;
 	add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+	# While this app is closed (opscrew maintenance on): its page.
+	error_page 554 =503 /opscrew-closed-page;
+	set $opscrew_closed 0;
+	if (-f /etc/nginx/sites/blog.closed) {
+		set $opscrew_closed 1;
+	}
+	if ($uri ~ ^(/opscrew-closed-page$|/\\.well-known/acme-challenge/)) {
+		set $opscrew_closed 0;
+	}
+	if ($opscrew_closed) {
+		return 554;
+	}
+	location = /opscrew-closed-page {
+		internal;
+		auth_basic off;
+		add_header Retry-After "300" always;
+		add_header Cache-Control "no-store" always;
+		add_header X-OpsCrew-Maintenance "on" always;
+		default_type "text/html; charset=utf-8";
+		types { }
+		if_modified_since off;
+		max_ranges 0;
+		root /etc/nginx/sites;
+		try_files /blog.closed @opscrew_closed;
+	}
+	location @opscrew_closed {
+		auth_basic off;
+		add_header Retry-After "300" always;
+		add_header Cache-Control "no-store" always;
+		add_header X-OpsCrew-Maintenance "on" always;
+		default_type "text/html; charset=utf-8";
+		return 503 "<!doctype html><html lang=\\"en\\"><head><meta charset=\\"utf-8\\"><meta name=\\"viewport\\" content=\\"width=device-width,initial-scale=1\\"><title>Closed for maintenance</title></head><body><h1>Closed for maintenance</h1><p>This site is closed for planned maintenance. It will be back soon. Please try again later.</p></body></html>";
+	}
 	client_max_body_size 100m;
 	proxy_http_version 1.1;
 	proxy_set_header Host $host;
@@ -481,6 +679,39 @@ server {
 	add_header X-Frame-Options "SAMEORIGIN" always;
 	add_header Referrer-Policy "strict-origin-when-cross-origin" always;
 	add_header Alt-Svc 'h3=":443"; ma=2592000' always;
+	# While this app is closed (opscrew maintenance on): its page.
+	error_page 554 =503 /opscrew-closed-page;
+	set $opscrew_closed 0;
+	if (-f /etc/nginx/sites/shop.closed) {
+		set $opscrew_closed 1;
+	}
+	if ($uri = /opscrew-closed-page) {
+		set $opscrew_closed 0;
+	}
+	if ($opscrew_closed) {
+		return 554;
+	}
+	location = /opscrew-closed-page {
+		internal;
+		auth_basic off;
+		add_header Retry-After "300" always;
+		add_header Cache-Control "no-store" always;
+		add_header X-OpsCrew-Maintenance "on" always;
+		default_type "text/html; charset=utf-8";
+		types { }
+		if_modified_since off;
+		max_ranges 0;
+		root /etc/nginx/sites;
+		try_files /shop.closed @opscrew_closed;
+	}
+	location @opscrew_closed {
+		auth_basic off;
+		add_header Retry-After "300" always;
+		add_header Cache-Control "no-store" always;
+		add_header X-OpsCrew-Maintenance "on" always;
+		default_type "text/html; charset=utf-8";
+		return 503 "<!doctype html><html lang=\\"en\\"><head><meta charset=\\"utf-8\\"><meta name=\\"viewport\\" content=\\"width=device-width,initial-scale=1\\"><title>Closed for maintenance</title></head><body><h1>Closed for maintenance</h1><p>This site is closed for planned maintenance. It will be back soon. Please try again later.</p></body></html>";
+	}
 	client_max_body_size 100m;
 	proxy_http_version 1.1;
 	proxy_set_header Host $host;
@@ -508,6 +739,39 @@ server {
 	ssl_certificate_key /etc/nginx/tls/shop/origin.key;
 	ssl_verify_client on;
 	ssl_client_certificate /etc/nginx/tls/shop/pull.pem;
+	# While this app is closed (opscrew maintenance on): its page.
+	error_page 554 =503 /opscrew-closed-page;
+	set $opscrew_closed 0;
+	if (-f /etc/nginx/sites/shop.closed) {
+		set $opscrew_closed 1;
+	}
+	if ($uri = /opscrew-closed-page) {
+		set $opscrew_closed 0;
+	}
+	if ($opscrew_closed) {
+		return 554;
+	}
+	location = /opscrew-closed-page {
+		internal;
+		auth_basic off;
+		add_header Retry-After "300" always;
+		add_header Cache-Control "no-store" always;
+		add_header X-OpsCrew-Maintenance "on" always;
+		default_type "text/html; charset=utf-8";
+		types { }
+		if_modified_since off;
+		max_ranges 0;
+		root /etc/nginx/sites;
+		try_files /shop.closed @opscrew_closed;
+	}
+	location @opscrew_closed {
+		auth_basic off;
+		add_header Retry-After "300" always;
+		add_header Cache-Control "no-store" always;
+		add_header X-OpsCrew-Maintenance "on" always;
+		default_type "text/html; charset=utf-8";
+		return 503 "<!doctype html><html lang=\\"en\\"><head><meta charset=\\"utf-8\\"><meta name=\\"viewport\\" content=\\"width=device-width,initial-scale=1\\"><title>Closed for maintenance</title></head><body><h1>Closed for maintenance</h1><p>This site is closed for planned maintenance. It will be back soon. Please try again later.</p></body></html>";
+	}
 	return 308 https://example.com$request_uri;
 }
 ",

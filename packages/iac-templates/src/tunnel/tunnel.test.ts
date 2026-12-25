@@ -4,6 +4,7 @@ import { parse } from "yaml";
 import { homePlan, testContext, testPlan } from "../__fixtures__/plans";
 import { BESZEL_SUBDOMAIN, observabilityPlan } from "../addons/__fixtures__/plans";
 import { renderEdgeCompose } from "../edge";
+import { withoutClosed } from "../edge/__fixtures__/closed";
 import { IMAGES } from "../pins";
 import { renderCaddyfile, renderCompose, renderTunnelConnectorCompose } from "../runtime";
 import {
@@ -92,7 +93,7 @@ describe("runtime files in tunnel mode", () => {
     ).content;
     expect(caddyfile).toContain("\nhttp://example.com {\n");
     // www only redirects, to HTTPS (Cloudflare serves it).
-    expect(caddyfile).toContain(
+    expect(withoutClosed(caddyfile)).toContain(
       "\nhttp://www.example.com {\n\tredir https://example.com{uri} 308\n}",
     );
     expect(caddyfile).not.toContain("email ops@example.com");

@@ -258,6 +258,22 @@ describe.skipIf(!findExecutable("git"))("startMove: every refusal comes before a
     expect(h.events).toEqual([]);
   });
 
+  it("refuses to move an app that is closed for maintenance (107)", async () => {
+    const h = await moveHarness();
+    h.hosts.host(OLD_IPV4).closed = true;
+    const before = await snapshot(h);
+    const error = await refused(h, {});
+    expect(error).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("The app is closed for maintenance"),
+      hint: expect.stringContaining("opscrew maintenance off"),
+    });
+    expect(await snapshot(h)).toBe(before);
+    expect(h.events.map((event) => (event.type === "remote" ? event.op : event.type))).toEqual([
+      "closed?",
+    ]);
+  });
+
   it("refuses this computer, a move between two Portainers and the same own server", async () => {
     const h = await moveHarness();
     const { region: _region, ...answers } = await readArtifact(
@@ -366,7 +382,8 @@ describe.skipIf(!findExecutable("git"))("startMove: every refusal comes before a
       message: expect.stringContaining("is an Edge agent environment"),
     });
     expect(portainer.mutations()).toEqual([]);
-    expect(h.events.filter((e) => e.type === "remote")).toEqual([]);
+    // Only a look whether the app is closed for maintenance.
+    expect(h.events.flatMap((e) => (e.type === "remote" ? [e.op] : []))).toEqual(["closed?"]);
     // Only the old server's moves-only rename in the infrastructure state was applied.
     expect(
       h.events.filter((e) => e.type === "apply").map((e) => [e.creates, e.updates, e.deletes]),

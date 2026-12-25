@@ -95,6 +95,21 @@ describe("declaredForTarget (066 T6604)", () => {
     ]);
   });
 
+  it("keeps the declared workers where the cloud runs them, and reports the cron jobs (#540)", () => {
+    const worker = { name: "mailer", command: "node m.js" };
+    const cron = { name: "report", schedule: "@daily", command: "node r.js" };
+    const of = (processes: DeclaredApp["processes"]) =>
+      declaredForTarget({ schemaVersion: 1, processes }, "managed-cloud", "AWS", "d.yaml", {
+        workers: true,
+      });
+    expect(of({ workers: [worker], cron: [cron] })).toEqual({
+      declared: { schemaVersion: 1, processes: { workers: [worker] } },
+      notUsed: ["processes.cron from d.yaml is not used on AWS."],
+    });
+    expect(of({ workers: [worker] }).notUsed).toEqual([]);
+    expect(of({ cron: [cron] }).declared).toBeUndefined();
+  });
+
   it("strips processes, services, storage and image-only fields on serverless targets", () => {
     const result = declaredForTarget(
       FULL,

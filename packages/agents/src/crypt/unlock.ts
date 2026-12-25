@@ -34,6 +34,7 @@ import { commandFlags } from "../environments/choice";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { type DataEncryptionKey, readDataKey, registerDataKey } from "../provision/data-encryption";
 import type { ProvisionServices } from "../provision/types";
+import { parseClosedReading } from "../shared/closed";
 import { refuseOnCloud } from "../shared/managed-cloud";
 import { hasDeployment } from "../shared/server-address";
 import { READ_TIMEOUT_MS } from "../snapshot/hosts";
@@ -230,13 +231,22 @@ async function readBootId(remote: RemoteExec): Promise<string | undefined> {
   }
 }
 
-async function readStopped(remote: RemoteExec, app: string): Promise<ServerStoppedReading> {
+async function readStopped(
+  remote: RemoteExec,
+  app: string,
+): Promise<{ stopped: ServerStoppedReading; closed: boolean }> {
   try {
     const res = await remote.run(stoppedReadCommand(app), { timeoutMs: READ_TIMEOUT_MS });
-    return res.exitCode === 0 ? parseStoppedReadOutput(res.stdout) : { kind: "absent" };
+    if (res.exitCode === 0) {
+      return {
+        stopped: parseStoppedReadOutput(res.stdout),
+        closed: parseClosedReading(res.stdout) !== undefined,
+      };
+    }
   } catch {
-    return { kind: "absent" };
+    // Not read: the unlock script looks at the markers itself.
   }
+  return { stopped: { kind: "absent" }, closed: false };
 }
 
 async function readCryptFacts(remote: RemoteExec, app: string): Promise<CryptFacts> {
@@ -307,7 +317,7 @@ export async function unlockData(
 
   if (!enabled && !facts.backingPresent) throw notEnabled();
 
-  const stopped = await readStopped(remote, plan.app.name);
+  const { stopped, closed } = await readStopped(remote, plan.app.name);
   // Under a promotion's marker the app runs on; its hold says whether anything is started.
   const appStopped = stopped.kind === "stopped" && stopped.by === undefined;
 
@@ -344,7 +354,7 @@ export async function unlockData(
       backing,
       keyId: dataKey.keyId,
       bootId: bootId ?? null,
-      startsApp: !appStopped,
+      startsApp: !appStopped && !closed,
     }),
   );
 
@@ -354,7 +364,9 @@ export async function unlockData(
     `- Key ID: ${dataKey.keyId} (sent only on standard input to \`opscrew-unlock ${plan.app.name} user\`; never written to disk or logs)`,
     appStopped
       ? `- Starts: mounts the encrypted data only (the app is stopped since ${formatUtc(stopped.since)} and stays stopped).`
-      : `- Starts: opens and mounts the encrypted data, then starts \`opscrew-crypt-${plan.app.name}.service\` and the app's containers, unless a restore, a rotation, a move or a promotion holds the app.`,
+      : closed
+        ? "- Starts: opens and mounts the encrypted data, then starts the app's databases, caches and queues. The app is closed for maintenance and stays closed."
+        : `- Starts: opens and mounts the encrypted data, then starts \`opscrew-crypt-${plan.app.name}.service\` and the app's containers, unless a restore, a rotation, a move or a promotion holds the app.`,
     bootId !== undefined
       ? `- Boot ID: ${bootId}. This approval works once for this boot: after a restart its hash no longer matches.`
       : "- OpsCrew could not read the server's boot ID over SSH, so only a terminal can approve this unlock: --approve does not work for it.",
@@ -401,6 +413,10 @@ export async function unlockData(
   } else if (appStopped) {
     deps.reporter.success(
       `Unlocked the encrypted data for ${environment} (the app stays stopped).`,
+    );
+  } else if (closed) {
+    deps.reporter.success(
+      `Unlocked the encrypted data for ${environment} (the app stays closed for maintenance).`,
     );
   } else {
     deps.reporter.success(`Unlocked the encrypted data for ${environment} and started the app.`);

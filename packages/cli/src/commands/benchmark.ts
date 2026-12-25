@@ -6,12 +6,14 @@ import {
   type BenchmarkOptions,
   type BenchmarkReport,
   type BenchmarkResult,
+  type BenchmarkStarted,
   benchmarkServer,
   describeFacts,
   endBenchmark,
   fetchBenchmark,
   INTERNET_TERMS,
   INTERNET_TESTS_A_DAY,
+  launchBenchmark,
   offerBenchmark,
   type PhaseDeps,
   parseJobs,
@@ -42,6 +44,8 @@ interface BenchmarkFlags extends AppEnvFlags {
   check?: boolean;
   planOnly?: boolean;
   approve?: string[];
+  /** `--no-wait`: end once the run is at work on the server. */
+  wait?: boolean;
   runId?: string;
   fetch?: string;
   stop?: string | true;
@@ -91,6 +95,26 @@ function checkFlags(flags: BenchmarkFlags, hashes: readonly string[]): void {
   only(flags.internet === true, "--internet");
   only(flags.runId !== undefined, "--run-id");
   only(flags.previous !== undefined, "--previous");
+  if (flags.wait === false) {
+    if (mode !== undefined) {
+      throw invalid(
+        `--no-wait doesn't go with ${mode}.`,
+        `Leave --no-wait out, or leave ${mode} out.`,
+      );
+    }
+    if (hashes.length === 0) {
+      throw invalid(
+        "--no-wait needs the hash of the plan you approve.",
+        "Run it with --plan-only first, then with --approve <hash> --no-wait.",
+      );
+    }
+    if (flags.previous !== undefined) {
+      throw invalid(
+        "--previous doesn't go with --no-wait: only a run you wait for is compared with that file.",
+        "Leave --previous or --no-wait out.",
+      );
+    }
+  }
   if (flags.json !== true) return;
   if (mode === "--check") {
     throw invalid(
@@ -152,19 +176,52 @@ function printReport(
   for (const detail of details) ctx.reporter.warn(detail);
 }
 
+/** What `--no-wait` prints; `again` is the command for this server. */
+function printStarted(
+  ctx: CliContext,
+  json: boolean,
+  started: BenchmarkStarted,
+  again: string,
+): void {
+  if (json) {
+    printJson(ctx, { ...document(ctx, "started"), ...started });
+    return;
+  }
+  const { runId } = started;
+  const time = (at: string) => `${at.slice(11, 16)} UTC`;
+  ctx.stdout(
+    `${[
+      `The benchmark ${runId} is at work on the server. It goes on without this computer and removes everything it brought at its end.`,
+      `It should end at about ${time(started.endsAt)}, and at ${time(started.latestEnd)} at the latest.`,
+      `Its report, once it ended and within a day: \`${again} --fetch ${runId}\``,
+      `To stop it: \`${again} --stop ${runId}\``,
+    ].join("\n")}\n`,
+  );
+}
+
 /** Follows a run of this computer that was cut off, else plans one, asks and runs it. */
-async function measure(
+const measure = (
   ctx: CliContext,
   deps: PhaseDeps,
   options: BenchmarkOptions,
-): Promise<BenchmarkResult> {
+): Promise<BenchmarkResult> =>
+  withStop(
+    ctx,
+    options,
+    async (running) =>
+      (await resumeBenchmark(deps, running)) ??
+      (await runBenchmark(deps, await offerBenchmark(deps, running), running)),
+  );
+
+/** Does `work` with `options` that Ctrl+C reaches. */
+async function withStop<T>(
+  ctx: CliContext,
+  options: BenchmarkOptions,
+  work: (options: BenchmarkOptions) => Promise<T>,
+): Promise<T> {
   const stop = stopSignal(ctx);
   try {
-    const running: BenchmarkOptions = { ...options, signal: stop.signal };
-    return (
-      (await resumeBenchmark(deps, running)) ??
-      (await runBenchmark(deps, await offerBenchmark(deps, running), running))
-    );
+    return await work({ ...options, signal: stop.signal });
   } finally {
     stop.release();
   }
@@ -310,7 +367,22 @@ async function run(ctx: CliContext, flags: BenchmarkFlags): Promise<void> {
     return;
   }
 
-  const result = await measure(ctx, deps, options);
+  if (flags.wait === false) {
+    // An earlier run of this computer isn't followed first: that would wait for it.
+    const launched = await withStop(ctx, options, async (running) =>
+      launchBenchmark(deps, await offerBenchmark(deps, running), running),
+    );
+    if ("started" in launched) {
+      printStarted(ctx, json, launched.started, again);
+      return;
+    }
+    return conclude(ctx, json, launched, flag);
+  }
+  conclude(ctx, json, await measure(ctx, deps, options), flag);
+}
+
+/** Prints the report of a run that is over; one that did not complete ends with exit code 1. */
+function conclude(ctx: CliContext, json: boolean, result: BenchmarkResult, flag: string): void {
   printReport(ctx, json, result, flag);
   if (result.report.outcome !== "completed") throw new CliExit(REFUSED_EXIT_CODE);
 }
@@ -344,6 +416,10 @@ export function register(program: Command, ctx: CliContext): void {
     .option("--check", "Only look at the server and say what is there; run nothing")
     .option("--plan-only", "Show the plan and its SHA-256 hash without running anything")
     .option("--approve <hash>", "Run the plan with this SHA-256 hash without asking", collect)
+    .option(
+      "--no-wait",
+      "With --approve: end once the benchmark is at work on the server; --fetch gets its report",
+    )
     .option("--run-id <id>", "The run's id, as the plan proposed it (12 characters 0-9, a-f)")
     .option("--fetch <id>", "Print the report of the finished run with this id")
     .option("--stop [id]", "Stop the benchmark at work, or only this one, and remove what is left")
@@ -353,7 +429,7 @@ export function register(program: Command, ctx: CliContext): void {
     )
     .option("--internet-terms", "Print what --internet does and publishes; run nothing")
     .option("--previous <file>", "Compare with this earlier report (JSON) of the same server")
-    .option("--json", "Print the plan, the report or the error as JSON");
+    .option("--json", "Print the plan, the start, the report or the error as JSON");
   addEnvOption(command).action(async (flags: BenchmarkFlags) => {
     await runPhaseCommand(ctx, async () => {
       try {

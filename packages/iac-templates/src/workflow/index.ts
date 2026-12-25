@@ -1,6 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are bash, Compose and GitHub Actions syntax, not JavaScript templates.
 
-import { NOT_DEPLOYED_REASONS, OpsCrewError } from "@opscrew/core";
+import { closedTest, NOT_DEPLOYED_REASONS, OpsCrewError } from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
 import {
   APP_SERVER,
@@ -29,6 +29,8 @@ import {
   basicAuthShellRender,
   basicAuthSiteFor,
   caddyDnsModule,
+  canClose,
+  closedPageName,
   EDGE_DIR,
   edgeProxy,
   type LocalhostSite,
@@ -102,6 +104,7 @@ import { renderGitLabPipeline } from "./gitlab";
 import { afterDeployJobs, deployJob, jobsBeforeDeploy } from "./jobs";
 import { linuxGsmCheckScript } from "./linuxgsm";
 import { moveLongRuns, runsFromFile, STEP_SCRIPTS_FOLDER } from "./long-runs";
+import { closedPagePath } from "./maintenance";
 import { inFolder, pushPaths } from "./paths";
 import { unpaused } from "./pause";
 import {
@@ -169,8 +172,10 @@ import {
   appEnvWrite,
   appFolder,
   appHoldCommands,
+  CLOSED_NOTICE_PREFIX,
   CONTROLLERS_DIR,
   canaryRollbackCommands,
+  closedMarkerRead,
   copyServerPrepullCommands,
   copyServerRollbackCommands,
   copyServerSwitchCommands,
@@ -734,7 +739,7 @@ function basicAuthUpload(plan: DeployPlan, dir: string, on: On): string[] {
   if (site === undefined) return [];
   const file = BASIC_AUTH_FILE[proxy];
   const missing = basicAuthMissing(plan);
-  const render = basicAuthShellRender(proxy, site);
+  const render = basicAuthShellRender(proxy, site, [], canClose(plan) ? plan.app.name : undefined);
   return [
     `    IFS=: read -r _ba_user _ba_hash <<< "\${${DEPLOY_SECRETS.basicAuth}:-}"`,
     `    ${basicAuthShellCheck(`echo "${missing}"; exit 1`)}`,
@@ -921,6 +926,9 @@ function scriptShell(reach: Reach, ctx: RuntimeContext): string {
 /** The health step's condition: this run started the app here, not held by or moving in a move. */
 const APP_STARTED = "steps.start.outputs.waiting != 'true' && steps.start.outputs.moved != 'true'";
 
+/** Also the health step's: a closed app (107) shows its page; the start scripts checked the version. */
+const NOT_CLOSED = " && steps.start.outputs.closed != 'true'";
+
 /**
  * The health step of a Docker game server without a web process, under the web apps' name and
  * condition, so a reader of the run can tell a started game from one that waits for a move's data
@@ -948,7 +956,8 @@ function dockerGameHealthStep(plan: DeployPlan): string[] {
  * ({@link MOVE_COPIED_NOTICE}), `moved` is. Either skips the health check, which would find no
  * app, or the server the app moves from: the move checks the app on the server itself. A Docker
  * game server without a web process sets only `waiting`: on copied data it starts and is checked
- * here ({@link dockerGameHealthStep}).
+ * here ({@link dockerGameHealthStep}). When `opscrew maintenance on` keeps the app closed, `closed` is
+ * `true` and only the health check from outside is left out: the new version runs, but isn't open.
  */
 function startStep(
   plan: DeployPlan,
@@ -1034,6 +1043,11 @@ function startStep(
           // The move can still go back: until it settles, the version isn't live (#509).
           ...(said ? [`      ${inSummary(sayNotDeployed(plan, NOT_DEPLOYED_REASONS.move))}`] : []),
           "    fi",
+          ...(canClose(plan)
+            ? [
+                `    if grep ${shellQuote(`^${CLOSED_NOTICE_PREFIX}`)} "$RUNNER_TEMP/opscrew-start.out" >> "$GITHUB_STEP_SUMMARY"; then echo "closed=true" >> "$GITHUB_OUTPUT"; fi`,
+              ]
+            : []),
           ...(hasRemoteAppCopies(plan) &&
           !usesManagedLoadBalancer(plan) &&
           (plan.app.servers?.length ?? 0) > 0
@@ -2219,6 +2233,69 @@ function scaledCopyWorkers(plan: DeployPlan): boolean {
   return appCopyServers(plan).some((name) => scaledWorkers(plan, name).length > 0);
 }
 
+/** The temp files with what a copy's step read on the app's server: all of it, and a closed app's page. */
+const CLOSED_TEMP = "opscrew-closed.out";
+const CLOSED_PAGE_TEMP = "opscrew-closed.html";
+
+/** The servers with a web copy behind a provider's load balancer, where visitors come in directly. */
+function balancedCopies(plan: DeployPlan): readonly string[] {
+  return usesManagedLoadBalancer(plan) ? (plan.app.servers ?? []) : [];
+}
+
+/**
+ * The start of a copy's step in an app that can be closed (107): right before it changes the copy, it
+ * asks the app's server whether `opscrew maintenance on` keeps the app closed, for `$COPY_MARKER`
+ * (`closedLikeApp`) and the page of a web copy behind a load balancer. Not the start step's answer:
+ * `opscrew maintenance off` may have opened every server since. A server that can't be asked fails the
+ * step, so the deploy rolls back, and nothing is guessed. `$HOST` is the copy's from there on.
+ */
+function askWhetherClosed(plan: DeployPlan, name: string, reach: Reach): string[] {
+  const page = balancedCopies(plan).includes(name)
+    ? [
+        `  cat ${closedPagePath()} 2> /dev/null || cat "$EDGE_DIR"/sites/${closedPageName(plan.app.name)} 2> /dev/null || true`,
+      ]
+    : [];
+  const temp = (file: string) => `"$RUNNER_TEMP/${file}"`;
+  return [
+    ...reach.prelude,
+    "    asked=0",
+    `    ${reach.sh} -s > ${temp(CLOSED_TEMP)} <<'REMOTE' || asked=$?`,
+    ...remote([
+      ...SCRIPT_ROOTS,
+      `cd ${appFolder(plan)} || exit 1`,
+      `if ${closedTest()}; then`,
+      `  marker="$(${closedMarkerRead()} 2> /dev/null || true)"`,
+      `  echo "\${marker:-unread}"`,
+      ...page,
+      "else",
+      "  echo open",
+      "fi",
+    ]),
+    `    COPY_MARKER="$(head -n 1 ${temp(CLOSED_TEMP)})"`,
+    '    if (( asked )) || [[ -z "$COPY_MARKER" ]]; then',
+    `      echo ${shellQuote(`::error::OpsCrew could not ask the app's server whether the app is closed for maintenance, so it changed nothing on the server ${name}. Check that the app's server is on and answers over SSH, then run this deploy again.`)}`,
+    "      exit 1",
+    "    fi",
+    '    if [[ ! "$COPY_MARKER" =~ ^[A-Za-z0-9:/-]+$ ]]; then COPY_MARKER=unread; fi',
+    ...(page.length === 0
+      ? []
+      : [`    tail -n +2 ${temp(CLOSED_TEMP)} > ${temp(CLOSED_PAGE_TEMP)}`]),
+    '    HOST="$COPY_HOST"',
+  ];
+}
+
+/** Puts a closed app's page on a web copy behind a load balancer that joined the app since. */
+function copyClosedPage(plan: DeployPlan): string[] {
+  const page = `${appDir(plan)}/${closedPagePath()}`;
+  const temp = `"$RUNNER_TEMP/${CLOSED_PAGE_TEMP}"`;
+  const put = `if [ -s ${page} ]; then exit 0; fi; mkdir -p "$(dirname ${page})" && cat > ${page}.new && chmod 644 ${page}.new && mv -f ${page}.new ${page}`;
+  return [
+    `    if [[ "$COPY_MARKER" != open && -s ${temp} ]]; then`,
+    `      ${OVER_SSH(put)} < ${temp}`,
+    "    fi",
+  ];
+}
+
 /**
  * Serial 1-by-1 rolling deploy steps across all copy servers (`appCopyServers`: web copies first
  * in `plan.app.servers` order, then worker-only copies), run after `APP_SERVER`'s `start` step
@@ -2227,6 +2304,7 @@ function scaledCopyWorkers(plan: DeployPlan): boolean {
 function copySwitchSteps(
   plan: DeployPlan,
   ctx: RuntimeContext,
+  reach: Reach,
   copies: readonly string[],
 ): string[] {
   if (copies.length === 0) return [];
@@ -2240,11 +2318,13 @@ function copySwitchSteps(
     const edgeCopy = isWebCopy && !usesManagedLoadBalancer(plan);
     const canaryWeb = canary && isWebCopy;
     const scaled = scaledWorkers(plan, name).length > 0;
+    const closes = canClose(plan);
     const words = [
       '"$IMAGE"',
       ...(edgeCopy ? ['"$COPY_MODE"'] : canaryWeb ? ['"$MODE"'] : []),
       // Before the percent, which is empty in a normal deploy and then no word of the remote shell.
       ...(scaled ? ['"$COPY_WORKERS"'] : []),
+      ...(closes ? ['"$COPY_MARKER"'] : []),
       ...(canaryWeb ? ['"$CANARY_PERCENT"'] : []),
     ].join(" ");
     return [
@@ -2254,7 +2334,9 @@ function copySwitchSteps(
         ? `  if: ${APP_STARTED} && inputs.${CANARY_INPUTS.mode} != 'canary'`
         : `  if: ${APP_STARTED}`,
       "  env:",
-      `    HOST: ${extraServerHost(plan, server)}`,
+      ...(closes
+        ? [...reach.env, `    COPY_HOST: ${extraServerHost(plan, server)}`]
+        : [`    HOST: ${extraServerHost(plan, server)}`]),
       `    IMAGE: ${imageOutput(plan, "image")}`,
       ...(canaryWeb
         ? [modeEnv(plan), `    CANARY_PERCENT: \${{ inputs.${CANARY_INPUTS.percent} }}`]
@@ -2269,6 +2351,7 @@ function copySwitchSteps(
       "  run: |",
       "    set -euo pipefail",
       ...block(CHECK_IMAGE, 4),
+      ...(closes ? askWhetherClosed(plan, name, reach) : []),
       `    ssh_opts=(-i ${serversFile("key")} -o UserKnownHostsFile=${serversFile("known_hosts")} -F ${serversFile("config")} ${SSH_OPTS_BASE}${portOption(port)})`,
       ...(edgeCopy
         ? [
@@ -2279,6 +2362,7 @@ function copySwitchSteps(
       ...(scaled
         ? ['    if [[ ! "$COPY_WORKERS" =~ ^[a-z0-9:,/-]+$ ]]; then COPY_WORKERS=none; fi']
         : []),
+      ...(closes && balancedCopies(plan).includes(name) ? copyClosedPage(plan) : []),
       `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- ${words} <<'REMOTE'`,
       ...remote(copyServerSwitchCommands(plan, name)),
     ];
@@ -2747,14 +2831,14 @@ function renderVpsFiles(
     ...setup,
     ...(others.length > 0 ? othersStep(plan, ctx, reach, others) : []),
     ...startStep(plan, ctx, edgeFiles, reach, others),
-    ...copySwitchSteps(plan, ctx, copies),
+    ...copySwitchSteps(plan, ctx, reach, copies),
     ...(webProcessOf(plan) === undefined
       ? dockerGameHealthStep(plan)
       : [
           "- id: health",
           "  name: Check that the app is healthy",
           // A move to the server started only the app's services: the app starts after the copy.
-          `  if: ${APP_STARTED}`,
+          `  if: ${APP_STARTED}${canClose(plan) ? NOT_CLOSED : ""}`,
           "  env:",
           `    URL: ${healthUrl(plan, local)}`,
           ...(homeDnsOnly(plan) && onRunnerMachine(plan)

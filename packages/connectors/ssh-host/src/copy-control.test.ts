@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync } from "node:fs";
+import { chmodSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { FakeHost } from "./__fixtures__/fake-host";
@@ -489,6 +489,9 @@ describe.skipIf(!BASH_AVAILABLE)("a web copy while something else is at work the
         harness.write("/srv/apps/shop/.snapshots/.held", hold);
         expect(run(command)).toEqual(busy);
       }
+      rmSync(harness.native("/srv/apps/shop/.snapshots/.held"));
+      harness.write("/srv/apps/shop/.maintenance", "{}\n");
+      expect(run(command)).toEqual(busy);
       expect(harness.read("/state/docker-actions.log")).toBeUndefined();
     } finally {
       harness.dispose();

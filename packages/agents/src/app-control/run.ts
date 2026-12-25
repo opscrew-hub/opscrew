@@ -26,6 +26,7 @@ import { requireNoGameMigration } from "../game-migrate";
 import { moveShell } from "../move/shells";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { provisionedElsewhereHint, requireNoLeftPool } from "../shared";
+import { closedRefusal } from "../shared/closed";
 import { createdCopiesOf, stopCreatedCopies } from "../shared/created-copies";
 import { holdUnit } from "../shared/hold-unit";
 import { refuseMailServer } from "../shared/mail-server";
@@ -216,6 +217,7 @@ export async function controlApp(
         { hint: end },
       );
     }
+    if (facts.closed !== undefined) throw closedRefusal(`${verb} the app`, flags);
     factsByServer.set(serverName, facts);
   }
 

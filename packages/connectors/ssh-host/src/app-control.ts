@@ -19,6 +19,8 @@
 import type { RemoteExec } from "@opscrew/contracts";
 import { bootIdOf, parsePoolSlots } from "@opscrew/controllers";
 import {
+  CLOSED_FILE,
+  closedTest,
   HOLD_FILE,
   holdTest,
   OpsCrewError,
@@ -76,6 +78,27 @@ export const StoppedMarkerSchema = z.strictObject({
 });
 export type StoppedMarker = z.infer<typeof StoppedMarkerSchema>;
 
+/** The longest reason `opscrew maintenance on --reason` takes, in characters. */
+export const MAX_CLOSED_REASON = 200;
+
+/** Contents of {@link CLOSED_FILE} in the app's folder on each of its servers (feature 107). */
+export const ClosedMarkerSchema = z.strictObject({
+  closedAt: UtcSecondSchema,
+  runId: AppControlRunIdSchema,
+  reason: z
+    .string()
+    .min(1)
+    .refine((text) => [...text].length <= MAX_CLOSED_REASON, {
+      message: `must be at most ${MAX_CLOSED_REASON} characters`,
+    })
+    // The reason is one line of text: no control characters, line breaks included.
+    .refine((text) => !/\p{Cc}|\p{Zl}|\p{Zp}/u.test(text), { message: "must be one line of text" })
+    .optional(),
+  /** What closing stopped on this server: after a restart, unlocking its encrypted data starts the rest. */
+  services: z.array(ServiceNameSchema).optional(),
+});
+export type ClosedMarker = z.infer<typeof ClosedMarkerSchema>;
+
 /** One non-one-off container of the app's Compose project read from `docker inspect`. */
 export const AppControlContainerSchema = z.strictObject({
   id: z.string().regex(/^[A-Za-z0-9_.:-]+$/),
@@ -90,6 +113,8 @@ export type AppControlContainer = z.infer<typeof AppControlContainerSchema>;
 export const AppControlFactsSchema = z.strictObject({
   containers: z.array(AppControlContainerSchema),
   marker: z.union([StoppedMarkerSchema, z.literal("unreadable")]).optional(),
+  /** `opscrew maintenance on` closed the app (feature 107). */
+  closed: z.union([ClosedMarkerSchema, z.literal("unreadable")]).optional(),
   locked: z.boolean(),
   held: z.string().optional(),
   activeCopies: z.array(ServerNameSchema).optional(),
@@ -174,7 +199,7 @@ function assertServiceName(service: string): string {
  *   on `awk` interval expressions;
  * - `_list_containers` lists non-one-off project containers sorted under `LC_ALL=C`.
  */
-const CONTAINER_HELPERS = [
+export const CONTAINER_HELPERS = [
   "_valid_service() {",
   '  case "$1" in',
   '    "" | [!a-z0-9]* | *[!a-z0-9_.-]*) return 1 ;;',
@@ -200,6 +225,26 @@ const CONTAINER_HELPERS = [
   "}",
 ].join("\n");
 
+/** The lines that print a marker file of the app's folder: absent, unreadable, or present and its text. */
+function printMarker(file: string): string[] {
+  return [
+    `if [ -L "$APP_DIR/${file}" ]; then`,
+    '  printf "%s\\n" "unreadable"',
+    `elif [ -f "$APP_DIR/${file}" ]; then`,
+    `  _bytes=$(wc -c < "$APP_DIR/${file}" | tr -d '[:space:]')`,
+    `  if [ "$_bytes" -le ${MAX_MARKER_BYTES} ]; then`,
+    '    printf "%s\\n" "present"',
+    `    cat "$APP_DIR/${file}"`,
+    '    printf "\\n"',
+    "  else",
+    '    printf "%s\\n" "unreadable"',
+    "  fi",
+    "else",
+    '  printf "%s\\n" "absent"',
+    "fi",
+  ];
+}
+
 /** Renders the fixed, read-only shell script for {@link readAppControl}. */
 export function renderReadAppControlScript(app: string): string {
   const safeApp = assertAppName(app);
@@ -216,20 +261,9 @@ export function renderReadAppControlScript(app: string): string {
     'printf "%s\\n" "===CONTAINERS==="',
     "_list_containers",
     'printf "%s\\n" "===MARKER==="',
-    `if [ -L "$APP_DIR/${STOPPED_MARKER}" ]; then`,
-    '  printf "%s\\n" "unreadable"',
-    `elif [ -f "$APP_DIR/${STOPPED_MARKER}" ]; then`,
-    `  _bytes=$(wc -c < "$APP_DIR/${STOPPED_MARKER}" | tr -d '[:space:]')`,
-    `  if [ "$_bytes" -le ${MAX_MARKER_BYTES} ]; then`,
-    '    printf "%s\\n" "present"',
-    `    cat "$APP_DIR/${STOPPED_MARKER}"`,
-    '    printf "\\n"',
-    "  else",
-    '    printf "%s\\n" "unreadable"',
-    "  fi",
-    "else",
-    '  printf "%s\\n" "absent"',
-    "fi",
+    ...printMarker(STOPPED_MARKER),
+    'printf "%s\\n" "===CLOSED==="',
+    ...printMarker(CLOSED_FILE),
     'printf "%s\\n" "===LOCK==="',
     'if [ -f "$APP_DIR/.start.lock" ] && command -v flock > /dev/null 2>&1; then',
     '  if (exec 7< "$APP_DIR/.start.lock" && flock -n 7) 2>/dev/null; then',
@@ -285,6 +319,7 @@ export function renderReadAppControlScript(app: string): string {
 const SECTIONS = [
   "CONTAINERS",
   "MARKER",
+  "CLOSED",
   "LOCK",
   "HELD",
   "ACTIVE_COPIES",
@@ -300,6 +335,7 @@ function splitSections(stdout: string): Record<SectionName, string[]> {
   const out: Record<SectionName, string[]> = {
     CONTAINERS: [],
     MARKER: [],
+    CLOSED: [],
     LOCK: [],
     HELD: [],
     ACTIVE_COPIES: [],
@@ -347,6 +383,21 @@ function parseServerNames(lines: readonly string[]): string[] {
   return result;
 }
 
+/** What {@link printMarker} printed, read with the marker's schema. */
+function parseMarker<T>(
+  lines: readonly string[],
+  schema: z.ZodType<T>,
+): T | "unreadable" | undefined {
+  const head = lines[0]?.trim() ?? "absent";
+  if (head !== "present") return head === "unreadable" ? "unreadable" : undefined;
+  try {
+    const parsed = schema.safeParse(JSON.parse(lines.slice(1).join("\n").trim()));
+    return parsed.success ? parsed.data : "unreadable";
+  } catch {
+    return "unreadable";
+  }
+}
+
 /** Parses and zod-validates {@link renderReadAppControlScript}'s stdout. */
 export function parseReadAppControlOutput(stdout: string): AppControlFacts {
   const sections = splitSections(stdout);
@@ -361,20 +412,8 @@ export function parseReadAppControlOutput(stdout: string): AppControlFacts {
     if (parsed.success) containers.push(parsed.data);
   }
 
-  let marker: StoppedMarker | "unreadable" | undefined;
-  const markerHead = sections.MARKER[0]?.trim() ?? "absent";
-  if (markerHead === "unreadable") {
-    marker = "unreadable";
-  } else if (markerHead === "present") {
-    const rawJson = sections.MARKER.slice(1).join("\n").trim();
-    try {
-      const decoded: unknown = JSON.parse(rawJson);
-      const parsed = StoppedMarkerSchema.safeParse(decoded);
-      marker = parsed.success ? parsed.data : "unreadable";
-    } catch {
-      marker = "unreadable";
-    }
-  }
+  const marker = parseMarker(sections.MARKER, StoppedMarkerSchema);
+  const closed = parseMarker(sections.CLOSED, ClosedMarkerSchema);
 
   const locked = sections.LOCK[0]?.trim() === "held";
 
@@ -429,6 +468,7 @@ export function parseReadAppControlOutput(stdout: string): AppControlFacts {
   return AppControlFactsSchema.parse({
     containers,
     ...(marker !== undefined ? { marker } : {}),
+    ...(closed !== undefined ? { closed } : {}),
     locked,
     ...(held !== undefined ? { held } : {}),
     ...(activeCopies !== undefined ? { activeCopies } : {}),
@@ -590,6 +630,7 @@ export function renderApplyAppControlScript(input: ApplyAppControlInput): string
     'cd "$APP_DIR"',
     lockLine,
     `if ${otherHoldTest()}; then exit 76; fi`,
+    `if ${closedTest()}; then exit 79; fi`,
     CONTAINER_HELPERS,
     "_actual=$(_list_containers | _sha256_stdin)",
     'if [ "$_actual" != "$EXPECTED" ]; then exit 77; fi',
@@ -631,6 +672,13 @@ export async function applyAppControl(
       "PHASE_PRECONDITION",
       "A restore, a credential rotation, a move or a database promotion holds the app; nothing else was changed on this server.",
       { hint: "Finish or undo it first, then try again." },
+    );
+  }
+  if (result.exitCode === 79) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "The app is closed for maintenance; nothing else was changed on this server.",
+      { hint: "Open it with `opscrew maintenance off` first." },
     );
   }
   if (result.exitCode === 77) {

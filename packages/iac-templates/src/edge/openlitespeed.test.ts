@@ -557,6 +557,7 @@ describe("the app's site files on OpenLiteSpeed, as renderEdgeSite writes them",
       origin: ["example.com", "www.example.com"],
       redirects: ["www.example.com"],
       beforeCertificate: false,
+      closedApp: "shop",
     });
     for (const file of files) {
       const name = file.path.split("/").pop() as string;

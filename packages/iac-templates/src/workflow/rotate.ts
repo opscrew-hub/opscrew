@@ -11,6 +11,7 @@ import {
 } from "@opscrew/plan-schema";
 import { POSTGRES_OWNER_SECRET, POSTGRES_RUNTIME_SECRET } from "../catalog";
 import type { RotationCommand, RotationMode, RotationStep } from "../catalog/types";
+import { canClose } from "../edge";
 import { writeCompanionEnvFilesScript } from "../runtime/companions";
 import { hasSupportingServices } from "../runtime/linuxgsm";
 import { shellQuote } from "../runtime/services";
@@ -29,6 +30,7 @@ import { SNAPSHOT_GENERATIONS, SNAPSHOTS_DIR } from "./snapshots";
 import {
   appFolder,
   approvalExpiry,
+  closedExit,
   EDGE_FUNCTION,
   heldStop,
   idleWorkerFunctions,
@@ -41,6 +43,8 @@ import {
   scaledWorkers,
   serverWords,
   startProcesses,
+  stayClosed,
+  staysClosed,
   switchApp,
   switchCopyApp,
   writeEnvKeepingExisting,
@@ -313,6 +317,7 @@ function appSwitch(plan: DeployPlan, values: "new" | "old", server: string = APP
       ? "so OpsCrew removed it, and the copy that ran keeps serving"
       : "so OpsCrew removed it, and the app is not serving now";
   const isWeb = server === APP_SERVER || (plan.app.servers?.includes(server) ?? false);
+  const onExit = ["rot_exit", ...closedExit(plan, server)];
   const webSwitch =
     server === APP_SERVER
       ? switchApp(
@@ -321,7 +326,7 @@ function appSwitch(plan: DeployPlan, values: "new" | "old", server: string = APP
           [
             `echo ${shellQuote(`The app's new copy did not pass its health check with the ${values} values (kamal-proxy's reason is above), ${kept}.`)} >&2`,
           ],
-          ["rot_exit"],
+          onExit,
           { writeEnv: WRITE_ENV_KEEPING_IDS },
         )
       : isWeb
@@ -332,11 +337,12 @@ function appSwitch(plan: DeployPlan, values: "new" | "old", server: string = APP
             [
               `echo ${shellQuote(`The app's new copy on ${serverWords(server)} did not pass its health check with the ${values} values (kamal-proxy's reason is above), ${kept}.`)} >&2`,
             ],
-            ["rot_exit"],
+            onExit,
           )
         : [];
   const envCompanions = server === APP_SERVER ? companionsWithEnv(plan) : [];
   return [
+    ...staysClosed(plan, server, onExit),
     "APP_IMAGE=\"$(sed -n 's/^APP_IMAGE=//p' .env)\"",
     "export APP_IMAGE",
     "OPSCREW_PRIVATE_IPV4=\"${OPSCREW_PRIVATE_IPV4:-$(sed -n 's/^OPSCREW_PRIVATE_IPV4=//p' .env 2> /dev/null | head -n 1)}\"",
@@ -350,7 +356,9 @@ function appSwitch(plan: DeployPlan, values: "new" | "old", server: string = APP
         `${said(`The %s container did not keep running after it started with the ${values} values.`)} "$service" >&2`,
       ],
       scaledWorkers(plan, server).length > 0,
+      canClose(plan),
     ),
+    ...stayClosed(plan, server, false),
     ...(envCompanions.length > 0 ? [recreateCompanions(envCompanions)] : []),
   ];
 }

@@ -277,6 +277,21 @@ describe.skipIf(!SH_OK)("after a deploy or a rotation", () => {
   );
 
   it(
+    "starts no copy of a closed app, also not for a rotation, a promotion or a deploy",
+    () => {
+      const fleet = running({ "web-8": "app" });
+      fleet.release("2");
+      fleet.app.write("/srv/apps/shop/.maintenance", "{}\n");
+      for (const by of ["", "1", "runs"]) {
+        const calls = fleet.calls(() => fleet.run(["bring-all"], { OPSCREW_CREATED_HELD: by }));
+        expect(calls.filter((c) => c.includes("use"))).toEqual([]);
+      }
+      expect(digit(fleet, "web-8")).toBe("1");
+    },
+    SLOW,
+  );
+
+  it(
     "leaves every copy, its requests and its server alone in the controller's runs during a promotion",
     () => {
       const fleet = running({ "web-8": "app", "web-9": "app", "job-8": "mailer" });
