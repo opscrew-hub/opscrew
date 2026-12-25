@@ -90,6 +90,19 @@ allowed); when GitLab refuses, provision stops before it stores any secret and s
 `.gitlab/opscrew-cloud.yml` holds the jobs of OpsCrew's dashboard: in a pipeline it starts with
 the `cloud_job` input, every OpsCrew deploy job skips.
 
+### A game server's agent
+
+For a game in a container with [OpsCrew's agent](game-server-agent.md), add two variables under
+**Settings > CI/CD > Variables**:
+
+- `OPSCREW_GAME_AGENT_URL`, the dashboard's address (`wss://…`);
+- `OPSCREW_GAME_AGENT_TOKEN`, the agent's token, with visibility **Masked**. For another environment
+  its name has the environment's, such as `OPSCREW_STAGING_GAME_AGENT_TOKEN`.
+
+Set each one's **Environments** to the app's own GitLab environment (`production` for prod). Type
+**Variable** or **File** both work. Turn on **Protect variable** only when the deploy branch is
+protected, since a deploy from another branch wouldn't get the value and the agent would stand by.
+
 ## Pipeline inputs
 
 `.gitlab-ci.yml` declares these [pipeline inputs](https://docs.gitlab.com/ci/inputs/). A
@@ -127,6 +140,22 @@ and the label job tags the image `opscrew-<env>`.
 `opscrew rollback` doesn't start this pipeline yet: it stops before anything happens and names the
 pipeline and its inputs.
 
+## Commands that wait for a running deploy
+
+Restart, start, stop, maintenance, reboot, snapshots and restores stop while a deploy is queued or
+running. OpsCrew asks GitLab for that, with the token above. Without a token, or when GitLab doesn't
+answer or lists no run of the pipeline, the command goes on and its plan or approval says that
+OpsCrew can't see whether a deploy runs: let a running one end first.
+
+Any pipeline of the deploy branch counts, also one that waits for somebody's click.
+
+On the app's server, a deploy, a restart, maintenance, a data snapshot and a restore of one take the
+same lock, so two never change the app at once. `opscrew reboot`, `opscrew snapshot --server --stop`
+and the restore of a whole server take none. They look at that lock first, whatever GitLab says, and
+again right before the change, and stop while a deploy holds it. If the server doesn't answer, the
+approval says so. When GitLab couldn't say either, a script is refused: run the command in a
+terminal.
+
 ## What works only on GitHub
 
 - **Signed images and deploy tags:** `supplyChain.sign` and `cicd.deployTags` do nothing. The
@@ -138,6 +167,9 @@ pipeline and its inputs.
 - **`opscrew rollback` and `opscrew promote`:** they stop before anything happens. A rollback is the
   pipeline above; OpsCrew's GitLab pipeline promotes no image, so merge the version you want into
   the environment's branch.
+- **`opscrew rotate <name>`:** it stops before anything happens. It has to replace the deploy secrets and pause
+  the deploys, which OpsCrew does only on GitHub. Give the app a new value of one of its own secrets
+  with `npx opscrew values set <name>`.
 - **The check from outside a [server at home](home-hosting.md):** `opscrew verify` skips it and says
   how to check with your phone.
 

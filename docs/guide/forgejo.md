@@ -121,6 +121,28 @@ environment's images, from the commit in `tag`. For this:
   repository, and the runner must be registered with that same `https://` address: the image
   records it.
 
+## Commands that wait for a running deploy
+
+Restart, start, stop, maintenance, reboot, snapshots and restores stop while a deploy is queued or
+running. OpsCrew asks Forgejo for that, with the token above. Without a token, or when Forgejo
+doesn't answer or lists no run of the pipeline, the command goes on and its plan or approval says
+that OpsCrew can't see whether a deploy runs: let a running one end first.
+
+An older Forgejo lists only the jobs that a runner has taken, so a deploy that still waits for a
+runner isn't seen there.
+
+On the app's server, a deploy, a restart, maintenance, a data snapshot and a restore of one take the
+same lock, so two never change the app at once. `opscrew reboot`, `opscrew snapshot --server --stop`
+and the restore of a whole server take none. They look at that lock first, whatever Forgejo says,
+and again right before the change, and stop while a deploy holds it. If the server doesn't answer,
+the approval says so. When Forgejo couldn't say either, a script is refused: run the command in a
+terminal.
+
+With [extra servers](split-placement.md), a deploy also updates the services on each of them. That
+step takes the app's lock on that server while it works there, and waits first when a snapshot or a
+restore holds it, as on the app's server. No lock is held between a deploy's steps, so without an
+answer from Forgejo, let a running deploy end before you reboot or restore one of these servers.
+
 ## What works only on GitHub
 
 - **Signed images:** `supplyChain.sign` is refused. The signature needs GitHub's own identity.
@@ -128,6 +150,9 @@ environment's images, from the commit in `tag`. For this:
 - **Deploy tags:** `cicd.deployTags` is refused.
 - **`opscrew rollback` and `opscrew promote`:** they stop before anything happens and name the
   workflow to start by hand ([above](#roll-back-or-promote)).
+- **`opscrew rotate <name>`:** it stops before anything happens. It has to replace the deploy secrets and pause
+  the deploys, which OpsCrew does only on GitHub. Give the app a new value of one of its own secrets
+  with `npx opscrew values set <name>`. `opscrew rotate controller-token` works here too.
 - **The [scheduled check](alerts.md) in Actions:** it isn't added to your repository, and design,
   provision and status say so. With the app's DNS on Cloudflare,
   [a Worker in your Cloudflare account](alerts.md#in-your-cloudflare-account-instead-of-github-actions)

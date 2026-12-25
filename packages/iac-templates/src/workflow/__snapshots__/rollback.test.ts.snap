@@ -216,12 +216,16 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
           part_take() {
             case "$1" in
               db)
-                snapshot_run "$2" rw db 'umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && pg_dump -h db -U app -Fc -f /snapshot/db.dump app'
+                snapshot_run "$2" rw db 'umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && pg_dump -h db -U app -Fc -f /snapshot/db.dump app' || return 1
                 ;;
               *) return 1 ;;
             esac
           }
           part_restore() {
+            if [ ! -s .snapshots/"$2"/"$(part_file "$1")" ]; then
+              printf 'OpsCrew: the snapshot %s has no usable copy of %s (its file is missing or empty), so its data was not touched.\\n' "$2" "$1" >> .snapshots/snapshot.log
+              return 1
+            fi
             case "$1" in
               db)
                 snapshot_run "$2" ro db 'umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && psql -X -q -h db -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app" && pg_restore -h db -U app -d app --no-owner --single-transaction /snapshot/db.dump'
@@ -550,6 +554,10 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
               snapshot_start "$1"
             }
             part_restore() {
+              if [ ! -s .snapshots/"$2"/"$(part_file "$1")" ]; then
+                printf 'OpsCrew: the snapshot %s has no usable copy of %s (its file is missing or empty), so its data was not touched.\\n' "$2" "$1" >> "$_drill_dir"/restore.log
+                return 1
+              fi
               case "$1" in
                 db)
                   snapshot_run "$2" ro db 'umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && psql -X -q -h db -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app" && pg_restore -h db -U app -d app --no-owner --single-transaction /snapshot/db.dump'
@@ -1816,12 +1824,16 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
           part_take() {
             case "$1" in
               db)
-                snapshot_run "$2" rw db 'umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && pg_dump -h db -U app -Fc -f /snapshot/db.dump app'
+                snapshot_run "$2" rw db 'umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && pg_dump -h db -U app -Fc -f /snapshot/db.dump app' || return 1
                 ;;
               *) return 1 ;;
             esac
           }
           part_restore() {
+            if [ ! -s .snapshots/"$2"/"$(part_file "$1")" ]; then
+              printf 'OpsCrew: the snapshot %s has no usable copy of %s (its file is missing or empty), so its data was not touched.\\n' "$2" "$1" >> .snapshots/snapshot.log
+              return 1
+            fi
             case "$1" in
               db)
                 snapshot_run "$2" ro db 'umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && psql -X -q -h db -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app" && pg_restore -h db -U app -d app --no-owner --single-transaction /snapshot/db.dump'
@@ -2150,6 +2162,10 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
               snapshot_start "$1"
             }
             part_restore() {
+              if [ ! -s .snapshots/"$2"/"$(part_file "$1")" ]; then
+                printf 'OpsCrew: the snapshot %s has no usable copy of %s (its file is missing or empty), so its data was not touched.\\n' "$2" "$1" >> "$_drill_dir"/restore.log
+                return 1
+              fi
               case "$1" in
                 db)
                   snapshot_run "$2" ro db 'umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && psql -X -q -h db -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app" && pg_restore -h db -U app -d app --no-owner --single-transaction /snapshot/db.dump'
@@ -3459,15 +3475,19 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
           part_take() {
             case "$1" in
               db)
-                snapshot_run "$2" rw db 'umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && pg_dump -h db -U app -Fc -f /snapshot/db.dump app'
+                snapshot_run "$2" rw db 'umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && pg_dump -h db -U app -Fc -f /snapshot/db.dump app' || return 1
                 ;;
               cache)
-                snapshot_run "$2" rw cache 'umask 077 && export REDISCLI_AUTH="$VALKEY_PASSWORD" && valkey-cli -h cache --rdb /snapshot/cache.rdb'
+                snapshot_run "$2" rw cache 'umask 077 && export REDISCLI_AUTH="$VALKEY_PASSWORD" && valkey-cli -h cache --rdb /snapshot/cache.rdb' || return 1
                 ;;
               *) return 1 ;;
             esac
           }
           part_restore() {
+            if [ ! -s .snapshots/"$2"/"$(part_file "$1")" ]; then
+              printf 'OpsCrew: the snapshot %s has no usable copy of %s (its file is missing or empty), so its data was not touched.\\n' "$2" "$1" >> .snapshots/snapshot.log
+              return 1
+            fi
             case "$1" in
               db)
                 snapshot_run "$2" ro db 'umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && psql -X -q -h db -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app" && pg_restore -h db -U app -d app --no-owner --single-transaction /snapshot/db.dump'
@@ -3815,6 +3835,10 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
               snapshot_start "$1"
             }
             part_restore() {
+              if [ ! -s .snapshots/"$2"/"$(part_file "$1")" ]; then
+                printf 'OpsCrew: the snapshot %s has no usable copy of %s (its file is missing or empty), so its data was not touched.\\n' "$2" "$1" >> "$_drill_dir"/restore.log
+                return 1
+              fi
               case "$1" in
                 db)
                   snapshot_run "$2" ro db 'umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && psql -X -q -h db -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app" && pg_restore -h db -U app -d app --no-owner --single-transaction /snapshot/db.dump'

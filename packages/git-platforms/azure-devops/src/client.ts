@@ -316,9 +316,9 @@ function buildStatus(status?: string, result?: string | null): GitPlatformPipeli
     case "postponed":
       return "queued";
     case "inProgress":
-      return "running";
+    // Its steps may still be at work until it is `completed`.
     case "cancelling":
-      return "cancelled";
+      return "running";
     case "completed":
       return resultStatus(result);
     default:
@@ -330,9 +330,8 @@ function buildStatus(status?: string, result?: string | null): GitPlatformPipeli
 function runStatus(state?: string, result?: string | null): GitPlatformPipelineRun["status"] {
   switch (state) {
     case "inProgress":
-      return "running";
     case "canceling":
-      return "cancelled";
+      return "running";
     case "completed":
       return resultStatus(result);
     default:

@@ -89,6 +89,7 @@ function stackContainer(
     binds: target === undefined ? [] : [`${volume}:${target}`],
     mounts: [],
     state: "running",
+    startedAt: "2026-10-01T00:00:00Z",
     exitCode: 0,
     stdout: "",
     stderr: "",
@@ -135,6 +136,48 @@ function finish(
   };
   collect(join(root, id), id);
   return { run: { exitCode: 0 }, finished };
+}
+
+/** The mark of what OpsCrew stopped, in the snapshots volume. */
+export const STOPPED = ".stopped-by-opscrew";
+
+/** The mark that keeps versions off the data, which the stack's guard reads. */
+export const RESTORED = ".restored";
+
+/** The volume's own files that {@link playMarks} runs a script on. */
+const MARKS = [STOPPED, RESTORED, ".running"];
+
+/** Runs a script that reads, writes or removes {@link MARKS} under `sh`, on a copy of them. */
+function playMarks(script: string, files: Map<string, FakeFile>): FakeRun {
+  const root = mkdtempSync(join(tmpdir(), "opscrew-snapshots-volume-")).replace(/\\/g, "/");
+  for (const name of MARKS) {
+    const before = files.get(name)?.data;
+    if (before !== undefined) writeFileSync(join(root, name), before);
+  }
+  const run = spawnSync("sh", ["-c", script.replaceAll("/snapshots", root)], { encoding: "utf8" });
+  for (const name of MARKS) files.delete(name);
+  for (const name of readdirSync(root)) files.set(name, file(readFileSync(join(root, name))));
+  return { exitCode: run.status ?? 1, stdout: run.stdout, stderr: run.stderr };
+}
+
+/**
+ * A Docker with only the app of `plan`'s stack, as `app` says, and its snapshots volume, which holds
+ * `marks` by name; `files` are that volume's. Its scripts that read or write the marks run.
+ */
+export function markedDocker(
+  plan: DeployPlan,
+  marks: Record<string, string>,
+  app: Partial<FakeContainer>,
+): { docker: FakeDocker; files: Map<string, FakeFile> } {
+  const docker = new FakeDocker();
+  const stack = portainerStackName(plan);
+  Object.assign(stackContainer(docker, stack, "app", undefined, "ghcr.io/acme/shop@sha256:1"), app);
+  const { files } = docker.addVolume(
+    portainerSnapshotsVolume(plan),
+    Object.fromEntries(Object.entries(marks).map(([name, text]) => [name, file(text)])),
+  );
+  docker.onStart = (container) => playMarks(container.cmd[2] ?? "", files);
+  return { docker, files };
 }
 
 /** Removes `folder` and everything in it from `files`. */
@@ -242,6 +285,12 @@ export async function portainerWorld(
     world.ran.push({ ...container });
     const script = container.cmd[2] ?? "";
     const volume = files();
+    if (
+      [STOPPED, RESTORED].some((name) => script.includes(`/snapshots/${name}`)) ||
+      script.startsWith("cat /snapshots/.running")
+    ) {
+      return SH_AVAILABLE ? playMarks(script, volume) : { exitCode: 0 };
+    }
     if (script.includes('cat "$d"/about.json')) {
       const ids = [...volume.keys()].filter(
         (path) => path !== "" && !path.includes("/") && !/\.(partial|taking)$/.test(path),

@@ -25,6 +25,7 @@ import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { refusedBeforeChange } from "../previews/host";
 import { moveInProgress } from "../provision/guard";
+import { failingWhenUnreachable } from "../shared/remote";
 import {
   type BenchmarkServer,
   type BenchmarkServices,
@@ -204,9 +205,12 @@ export async function offerBenchmark(
   return { server, choice, file, text: planText(file, choice.plan) };
 }
 
-/** Refuses a login that can't become root, before the user approves a run that couldn't start. */
+/**
+ * Refuses a login that can't become root, before the user approves a run that couldn't start.
+ * @throws OpsCrewError `COMMAND_FAILED` for a server out of reach.
+ */
 async function requireRoot(server: BenchmarkServer): Promise<void> {
-  const privilege = await probePrivilege(server.remote);
+  const privilege = await probePrivilege(failingWhenUnreachable(server.remote));
   if (privilege === "root" || privilege === "sudo") return;
   if (privilege === "docker" && server.rootImage !== undefined) return;
   throw refusedBeforeChange(
@@ -324,6 +328,8 @@ async function follow(
   }
 }
 
+type StopOptions = Omit<NonNullable<Parameters<typeof stopBenchmark>[1]>, "rootImage">;
+
 /**
  * The root calls of one command. The image that a login becomes root in through Docker comes with
  * the first of them, and again with each one after a run's end removed it.
@@ -334,7 +340,7 @@ interface RootCalls {
   /** Before a root call. */
   before(): Promise<void>;
   /** {@link stopBenchmark}, which may tell that a run of another computer brought the image. */
-  stop(options: { run?: string; forget?: string }): Promise<BenchmarkRemoval>;
+  stop(options: StopOptions): Promise<BenchmarkRemoval>;
 }
 
 /** Does `work`, then removes the image its root calls run in when a benchmark brought it. */
@@ -344,7 +350,7 @@ async function asRootOn<T>(
   work: (root: RootCalls) => Promise<T>,
 ): Promise<T> {
   if (rootImage === undefined) {
-    const stop = (options: { run?: string; forget?: string }) => stopBenchmark(remote, options);
+    const stop = (options: StopOptions) => stopBenchmark(remote, options);
     return work({ brought: false, before: async () => {}, stop });
   }
   const note = { server: name, host: hostKey(remote.host), image: rootImage };
@@ -535,9 +541,7 @@ async function begin<T>(
   const store = await readBenchmarkStore(deps.paths);
   const { runId } = file;
   // `--no-wait` doesn't follow an earlier run first, so its record comes back when nothing starts.
-  // It may have this very id, when the same command is given again.
   const earlier = store.pending.filter((run) => run.server === server.name);
-  const again = earlier.some((run) => run.runId === runId);
   // Kept before the start: a computer that goes away right after it finds the run again.
   await writeBenchmarkStore(deps.paths, {
     ...store,
@@ -569,6 +573,7 @@ async function begin<T>(
     decision: "approved",
     detail: `${runId}, plan ${hash}`,
   });
+  const mark = randomBytes(6).toString("hex");
   deps.reporter.step("Starting the benchmark: its tools come first (about a minute)");
   return asRootOn(deps, server, async (root) => {
     let started: Awaited<ReturnType<typeof startBenchmark>>;
@@ -577,6 +582,7 @@ async function begin<T>(
       started = await startBenchmark(server.remote, {
         plan,
         run: runId,
+        mark,
         approvedHash: hash,
         note: noteOf(choice),
         ...(server.rootImage === undefined ? {} : { rootImage: server.rootImage }),
@@ -584,13 +590,17 @@ async function begin<T>(
         dropRootImage: root.brought,
       });
     } catch (error) {
-      // A start that was cut off may have got further than its answer. A report under this id may
-      // be the earlier run's, which nobody read yet.
-      const removal = await root
-        .stop({ run: runId, ...(again ? {} : { forget: runId }) })
-        .catch(() => undefined);
-      if (removal?.clean === true) await forgetRun();
-      throw error;
+      // A start that was cut off may have got further than its answer.
+      const removal = await root.stop({ run: runId, undo: mark }).catch(() => undefined);
+      if (removal?.undone === true || removal?.used === true) await forgetRun();
+      const flags = await flagsOf(deps, options.server);
+      if (removal?.other !== undefined) {
+        throw besideBenchmark(removal.other, "start another one", deps.clock.now(), flags);
+      }
+      if (removal?.used === true) {
+        throw await refusalOf(deps, { why: "used", report: false }, runId, options);
+      }
+      throw removal?.undone === true ? error : cutStart(error, runId, flags, removal);
     }
     if (!started.started) {
       await forgetRun();
@@ -598,6 +608,35 @@ async function begin<T>(
     }
     return work(root);
   });
+}
+
+/**
+ * The error of a start whose answer was lost, when it isn't undone: a test had begun, or there is no
+ * `removal` because the server didn't answer. The same command again would be refused.
+ */
+function cutStart(
+  error: unknown,
+  runId: string,
+  flags: string,
+  removal: BenchmarkRemoval | undefined,
+): unknown {
+  const known = error instanceof OpsCrewError;
+  if (known && error.code !== "COMMAND_FAILED") return error;
+  const message = known ? error.message : "OpsCrew could not start the benchmark on the server.";
+  const fetch = `\`opscrew benchmark --fetch ${runId}${flags}\``;
+  return new OpsCrewError(
+    "COMMAND_FAILED",
+    removal !== undefined
+      ? `${message} The benchmark ${runId} had begun, so OpsCrew stopped it${removal.clean ? " and removed what it brought" : `. Something of it is still there: ${removal.left.join(", ")}`}.`
+      : `${message} The benchmark ${runId} may have begun: then it goes on there and removes everything at its end.`,
+    {
+      hint:
+        removal !== undefined
+          ? `${removal.clean ? "" : `Remove it with \`opscrew benchmark --stop${flags}\`. `}Fetch what it measured with ${fetch}, or start a new one with \`opscrew benchmark${flags}\`.`
+          : `Once the server answers, ${fetch} says whether it began, and gives its report when it is through.`,
+      cause: error,
+    },
+  );
 }
 
 async function refusalOf(
@@ -635,14 +674,24 @@ async function refusalOf(
         { what: "app-command", app: refusal.app },
         "Wait until it ends, then try again.",
       );
-    case "used":
+    case "used": {
+      const { reports } = await readBenchmarkStore(deps.paths);
+      const here = reports.some((report) => report.runId === runId);
+      if (!refusal.report && !here) {
+        return new OpsCrewError(
+          "INVALID_INPUT",
+          `There was a benchmark with the run id ${runId} already, and its report is no longer on the server. Nothing was changed.`,
+          { hint: "An id is for one run: run the benchmark without --run-id for a new one." },
+        );
+      }
       return new OpsCrewError(
         "INVALID_INPUT",
-        `There was a benchmark with the run id ${runId} already, and its report waits on the server. Nothing was changed.`,
+        `There was a benchmark with the run id ${runId} already, and its report ${here ? "is on this computer" : "waits on the server"}. Nothing was changed.`,
         {
           hint: `Fetch it with \`opscrew benchmark --fetch ${runId}${flags}\`, or run the benchmark without --run-id.`,
         },
       );
+    }
   }
 }
 
@@ -685,8 +734,8 @@ export async function resumeBenchmark(
 
 /**
  * The report of the finished run `runId`, from this computer or from the server (FR-10621).
- * @throws ServerBusyError while the run is still at work, and OpsCrewError `PHASE_PRECONDITION` when
- * the server has nothing of it any more.
+ * @throws ServerBusyError while the run is still at work, and OpsCrewError
+ * `BENCHMARK_REPORT_MISSING` when the server has nothing of it any more.
  */
 export async function fetchBenchmark(
   deps: PhaseDeps,
@@ -708,10 +757,12 @@ export async function fetchBenchmark(
   }
   const flags = await flagsOf(deps, options.server);
   if (first.state === "gone") {
-    throw refusedBeforeChange(
-      "PHASE_PRECONDITION",
-      `The server has no report of a benchmark ${runId}.`,
-      `A report waits there for a day, until it is fetched or the server restarts. Run \`opscrew benchmark${flags}\` for a new one.`,
+    throw new OpsCrewError(
+      "BENCHMARK_REPORT_MISSING",
+      `The server has no report of a benchmark ${runId}. Nothing was changed.`,
+      {
+        hint: `A report waits there for a day, until it is fetched or the server restarts. Run \`opscrew benchmark${flags}\` for a new one.`,
+      },
     );
   }
   if (first.state === "working") {
@@ -744,6 +795,7 @@ export async function endBenchmark(
   options: BenchmarkOptions = {},
 ): Promise<BenchmarkEnd> {
   const server = await benchmarkServer(deps, options.server, options.services);
+  await requireRoot(server);
   const running = await runningBenchmark(server.remote);
   deps.reporter.step("Stopping the benchmark on the server and removing what it brought");
   const removal = await asRootOn(deps, server, (root) =>

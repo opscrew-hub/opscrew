@@ -42,6 +42,8 @@ export type OtherApps =
        * counts as an app that runs there.
        */
       unreadable: string[];
+      /** Whether a private network of OpsCrew's is on the server; absent when it couldn't be read. */
+      onPrivateNetwork?: boolean;
     }
   | {
       reached: false;
@@ -100,6 +102,7 @@ export async function otherAppsOnServer(
     reached: true,
     apps: readableRecords(facts.apps),
     unreadable: facts.apps.filter((app) => app.record === null).map((app) => app.name),
+    ...(facts.network !== null ? { onPrivateNetwork: facts.network.interfaces.length > 0 } : {}),
   };
 }
 

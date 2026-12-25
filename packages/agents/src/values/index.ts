@@ -5,7 +5,7 @@
  * No value is ever shown, logged, audited or written into the plan.
  */
 import { posix } from "node:path";
-import { listText, OpsCrewError } from "@opscrew/core";
+import { listText, OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
   DEPLOY_SECRETS,
   deploySecretName,
@@ -33,6 +33,7 @@ import { ghcrReadCredential } from "../localhost/image";
 import type { GitHubSetup } from "../provision/credentials";
 import { type GitPlatformSetup, warnIfUnmaskedSecret } from "../provision/git-platform";
 import { requireNoMoveInProgress } from "../provision/guard";
+import { appSetUp, requireKnownValues, requireNewestValues } from "../provision/known-values";
 import {
   copyEnvSecrets,
   deleteSecretAt,
@@ -60,6 +61,7 @@ import { refuseMailServer } from "../shared/mail-server";
 import { isCloudHost, managedCloudName, refuseOnCloud } from "../shared/managed-cloud";
 import { writePlanIfChanged } from "../shared/plan-file";
 import { mayGoBack, releaseText, runningRelease } from "../shared/running-release";
+import { type DatedRepository, keptSecretDate, readSecretDates } from "../shared/secret-dates";
 import { hasDeployment } from "../shared/server-address";
 import { bucketKeyVariable, type RecordedValues, readAppValues, writeAppValues } from "./record";
 
@@ -376,6 +378,25 @@ async function serverSecrets(
   return changes;
 }
 
+/**
+ * The secrets of a server's environment that GitHub may not have with `values`, by the values this
+ * computer stored: an earlier change was cut after OpsCrew recorded it and before GitHub had them
+ * all. One without a kept date counts, since nothing says that GitHub has it.
+ */
+async function unsentSecrets(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+  github: Pick<GitHubSetup, "owner" | "repo">,
+  values: RecordedValues,
+): Promise<SecretChange[]> {
+  const dates = await readSecretDates(deps.paths);
+  const all = await serverSecrets(deps, plan, { app: {}, build: {} }, values);
+  return all.filter((secret) => {
+    const kept = keptSecretDate(dates, github, secret);
+    return kept?.sha256 !== sha256Hex(secret.value ?? "");
+  });
+}
+
 /** A site's secrets: one repository secret per variable, set or deleted. */
 function siteSecrets(
   plan: DeployPlan,
@@ -491,7 +512,8 @@ export async function changeAppValues(
       | "deleteEnvironmentSecret"
       | "dispatchWorkflow"
       | "taggedDigest"
-    >;
+    > &
+      DatedRepository["api"];
   },
   services: Pick<ProvisionServices, "remote"> = {},
 ): Promise<ChangedValues> {
@@ -508,15 +530,18 @@ export async function changeAppValues(
   const { environment } = deps.paths;
   const repository = `${github.owner}/${github.repo}`;
   const next = record === undefined ? undefined : changedRecord(plan, record, values, names.unset);
-  const secrets =
-    kind === "site"
+  const after = next === undefined ? undefined : withBucketKey(plan, next, checked.storage);
+  let secrets =
+    kind === "site" || after === undefined
       ? siteSecrets(plan, values, names.unset)
       : await serverSecrets(
           deps,
           plan,
           withBucketKey(plan, record as RecordedValues, checked.storage),
-          withBucketKey(plan, next as RecordedValues, checked.storage),
+          after,
         );
+  if (secrets.length === 0 && after !== undefined)
+    secrets = await unsentSecrets(deps, plan, github, after);
   const nextPlan = changedPlan(plan, names);
   const added = nextPlan.app.env.filter((v) => variableOf(plan, v.name) === undefined);
   const removed = plan.app.env.filter((v) => names.unset.includes(v.name));
@@ -538,6 +563,12 @@ export async function changeAppValues(
   if (valuesOnly && names.redeploy === true) {
     await requireLabelledRelease(deps, plan, github, services);
   }
+  await requireNewestValues(deps, plan, github, {
+    again: `opscrew values set${flags}`,
+    // On a server the secret holds the other values too, from this computer's record.
+    sets: [...names.set, ...names.unset],
+    writes: secrets,
+  });
   const deploys = valuesOnly
     ? "rolls out the new values with the image the server runs, or builds a new one if the code changed since"
     : "deploys the app with them";
@@ -577,6 +608,8 @@ export async function changeAppValues(
       { hint: "Run the command again when you are ready." },
     );
   }
+  // The record first: were it cut after GitHub got them, the next provision would undo the change.
+  if (next !== undefined) await writeAppValues(deps, plan, next);
   const at = { api: github.api, owner: github.owner, repo: github.repo };
   for (const secret of secrets) {
     const place: SecretPlace =
@@ -586,7 +619,6 @@ export async function changeAppValues(
     if (secret.value === undefined) await deleteSecretAt(deps, at, place);
     else await setSecretAt(deps, at, place, secret.value);
   }
-  if (next !== undefined) await writeAppValues(deps, plan, next);
   if (planChanged) await writePlanIfChanged(deps, nextPlan);
   const changed = listText([...setNames, ...names.unset]);
   deps.reporter.success(`Changed ${changed} in ${environment}.`);
@@ -674,6 +706,16 @@ export async function changePlatformAppValues(
       `The ${environment} environment has these values already; nothing was changed.`,
     );
     return { plan, planChanged: false };
+  }
+  // The secret holds the app's other values too, from this computer's record (#580).
+  if (kind !== "site") {
+    await requireKnownValues(deps, plan, {
+      again: `opscrew values set${flags}`,
+      host: setup.platform.displayName,
+      sets: [...names.set, ...names.unset],
+      writes: secrets.map(({ name }) => name),
+      there: () => appSetUp(plan, { gitPlatform: setup }),
+    });
   }
   const branch = workflowBranch(plan, setup.defaultBranch);
   const capability = await setup.client.environmentCapability(setup.remote, { branch });

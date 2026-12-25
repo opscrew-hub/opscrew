@@ -160,7 +160,7 @@ export function ghcrReadCredential(
 export async function githubRegistry(
   deps: Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor" | "fetch" | "version">,
 ): Promise<LocalRegistry> {
-  const { owner, repo } = await githubCoordinates(await requireGitRepo(deps));
+  const { owner, repo } = await githubCoordinates(await requireGitRepo(deps), deps.env);
   const client = await githubClientFromToken(deps);
   if (client === undefined) {
     throw new OpsCrewError(

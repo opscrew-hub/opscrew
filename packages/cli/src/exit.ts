@@ -33,6 +33,7 @@ const REFUSED_CODES: ReadonlySet<ErrorCode> = new Set<ErrorCode>([
   "PHASE_PRECONDITION",
   "DOCKERFILE_NOT_COMMITTED",
   "ARTIFACT_MISSING",
+  "BENCHMARK_REPORT_MISSING",
 ]);
 
 /**

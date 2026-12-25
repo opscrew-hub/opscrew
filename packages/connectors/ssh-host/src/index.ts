@@ -160,6 +160,7 @@ export {
 } from "./benchmark";
 export {
   BENCHMARK_DIR,
+  BENCHMARK_IDS_KEPT,
   BENCHMARK_LABEL,
   BENCHMARK_UNIT,
   type BenchmarkContainerFact,
@@ -934,6 +935,7 @@ export {
   type SwarmStackEntry,
   SwarmStackEntrySchema,
   swarmPlanHash,
+  swarmServiceEnv,
   swarmStackFilePath,
   swarmStackName,
 } from "./swarm";

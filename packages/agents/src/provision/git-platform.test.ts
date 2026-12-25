@@ -1614,6 +1614,26 @@ describe("Actions-style secret delivery on GitLab and Forgejo/Gitea (#126 C2)", 
       ].join("\n");
       expect(visible).not.toContain(recoveryIdentity);
       expect(visible).not.toContain(stripe);
+
+      // A computer that never stored them: what it has may be older ones than the app's (#580).
+      const before = new Map(storedSecrets);
+      await rm(deps.paths.files.deploySecrets);
+      handler.requests.length = 0;
+      await expect(
+        runProvision(deps, {
+          services: {
+            otherApps: { inspect: noOtherApps },
+            engine: async () => new FakeEngine(),
+            provider: { configured: true, verify: async () => ({ ok: true, message: "ok" }) },
+            tcpConnect: async () => true,
+            remote: readyRemote,
+            sleep: async () => undefined,
+            sharedCloudflare: fakeSharedCloudflare(zone),
+          },
+        }),
+      ).rejects.toThrow(/values in Forgejo.*SESSION_SECRET.*Nothing was changed/s);
+      expect(handler.requests).toEqual([]);
+      expect(storedSecrets).toEqual(before);
     },
   );
 
@@ -1761,6 +1781,10 @@ describe("Actions-style secret delivery on GitLab and Forgejo/Gitea (#126 C2)", 
       sealedSecrets: sink,
     });
     await writeAppValues(deps, plan, { app: { STRIPE_SECRET_KEY: "old" }, build: {} });
+    await writeFile(
+      deps.paths.files.deploySecrets,
+      JSON.stringify({ repo: "acme/shop", names: ["OPSCREW_APP_ENV"] }),
+    );
 
     // 1. GitLab (protected branch -> protected: true; unprotected branch -> protected: false + note)
     const gitlabCalls: Array<{ name: string; value: string; options: unknown }> = [];
@@ -1846,6 +1870,10 @@ describe("Actions-style secret delivery on GitLab and Forgejo/Gitea (#126 C2)", 
       app: { STRIPE_SECRET_KEY: "old" },
       build: {},
     });
+    await writeFile(
+      forgejoDeps.paths.files.deploySecrets,
+      JSON.stringify({ repo: "alice/shop", names: ["OPSCREW_APP_ENV"] }),
+    );
     const forgejoCalls: Array<{ name: string; value: string; options: unknown }> = [];
     const forgejoClient = {
       environmentCapability: async () => ({ available: false, protectedAvailable: false }),

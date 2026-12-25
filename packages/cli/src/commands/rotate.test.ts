@@ -229,6 +229,32 @@ describe("opscrew rotate", () => {
     expect(secrets.output).not.toMatch(/^\s+rotate\b/m);
   });
 
+  it.each([["db"], ["deploy-key"], ["--all"]])(
+    "refuses %s for a repository on GitLab before any change, and names what works there",
+    async (name) => {
+      const base = testPlan({ deployed: true, userSecret: false });
+      const p = await setup(
+        DeployPlanSchema.parse({
+          ...base,
+          supplyChain: { ...base.supplyChain, sign: false },
+          cicd: {
+            provider: "gitlab-ci",
+            registry: "gitlab-registry",
+            workflowPath: ".gitlab-ci.yml",
+            branch: "main",
+            deployTags: { enabled: false },
+          },
+        }),
+      );
+      const approvals = new ApproveAll();
+      const { ctx } = context(p, new FakeSops(), { approvals });
+      expect(await run(ctx, "rotate", name)).not.toBe(0);
+      expect(ctx.errors).toContain("this one is on GitLab. Nothing was changed.");
+      expect(ctx.errors).toContain("opscrew values set <name>");
+      expect(approvals.requests).toEqual([]);
+    },
+  );
+
   it("lists every credential with how it rotates and its date, as text and JSON, recording nothing", async () => {
     const base = testPlan({ deployed: true, userSecret: false });
     const p = await setup(
@@ -959,6 +985,24 @@ describe("opscrew rotate", () => {
           expect(siteGitHub.secrets.size).toBe(0);
           const home = resolveProjectPaths(p.root, { env: p.env }).projectHomeDir;
           expect((await readdir(home)).filter((file) => file.endsWith(".next"))).toEqual([]);
+        },
+      );
+
+      it.each(["storage-links", "storage-sftp"])(
+        "starts no rotation of %s when GitHub got the app's settings from elsewhere since (#580)",
+        async (name) => {
+          const { p, sops, services, siteGitHub } = await setupStorageRotation();
+          const home = resolveProjectPaths(p.root, { env: p.env }).projectHomeDir;
+          const kept = { updatedAt: "2026-10-10T13:00:00Z", sha256: "a".repeat(64) };
+          await writeFile(
+            path.join(home, "secret_dates.json"),
+            JSON.stringify({ "acme/shop": { OPSCREW_APP_ENV: kept } }),
+          );
+          await siteGitHub.setActionsSecret("acme", "shop", "OPSCREW_APP_ENV", "NEWER=1\n");
+          const { ctx } = context(p, sops, { services });
+          expect(await run(ctx, "rotate", name)).not.toBe(0);
+          expect(ctx.errors).toContain("OPSCREW_APP_ENV in GitHub was stored again");
+          expect(siteGitHub.secrets.get("OPSCREW_APP_ENV")).toBe("NEWER=1\n");
         },
       );
 

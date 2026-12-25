@@ -68,7 +68,13 @@ import { drillInPortainer } from "./drill-portainer";
 import { type DrillTarget, drillReport, drillSteps } from "./drill-report";
 import { dataHosts, hostFailure, READ_TIMEOUT_MS, type ScriptHost, scriptCommand } from "./hosts";
 import { partWords, typedApprovalRefused } from "./restore-checks";
-import { requireNoDeployOrMove, type SnapshotRun, snapshotRun, snapshotTarget } from "./run";
+import {
+  requireNoDeployOrMove,
+  type SnapshotRun,
+  snapshotRun,
+  snapshotTarget,
+  unseenDeployLines,
+} from "./run";
 import { type About, KIND_WORDS, requireSnapshotId } from "./store";
 import type { DrillReport, DrillRequest, DrillSnapshotOptions } from "./types";
 
@@ -128,6 +134,10 @@ async function probe(
   const command = [
     `${scriptCommand(["list"])} || exit $?`,
     `grep -q snapshot_cmd_drill ${SNAPSHOT_SCRIPT} || echo no-drill`,
+    // Scripts from before #587 run images from GHCR only.
+    ...(plan.cicd.provider === "github-actions"
+      ? []
+      : [`if grep -qF 'ghcr.io/*@sha256:*' ${SNAPSHOT_SCRIPT}; then echo ghcr-only; fi`]),
     ...(version
       ? [
           `c="$(docker ps -q --filter label=com.docker.compose.project=${project} --filter label=com.docker.compose.service=app 2> /dev/null | head -n 1)"`,
@@ -146,6 +156,15 @@ async function probe(
       `The app's ${SNAPSHOT_SCRIPT} ${host.where} is from before restore drills, so OpsCrew can't run one there yet. ${NOTHING_CHANGED}`,
       {
         hint: `Deploy the app again (push to ${run.plan.cicd.branch}, or run \`opscrew provision${run.flags}\`), which uploads the new one, then try again.`,
+      },
+    );
+  }
+  if (/^ghcr-only$/m.test(result.stdout)) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The app's ${SNAPSHOT_SCRIPT} ${host.where} is from an older OpsCrew, whose restore drills run only images from GitHub's registry. ${NOTHING_CHANGED}`,
+      {
+        hint: `Run \`opscrew provision${run.flags}\`, which updates the deploy pipeline, and let it deploy the app: that uploads the new script. Then try again.`,
       },
     );
   }
@@ -254,6 +273,7 @@ async function approveDrill(
     common.health,
     ...common.values,
     `Its bounds, which ${SNAPSHOT_SCRIPT} keeps itself: only the names ${name} and .drill/, never production's containers, volumes or .env; skipped while a deploy, a snapshot or a restore runs, or with too little disk or memory; at most ${DRILL_LIMIT_SECONDS / 60} minutes, then the copy is removed.`,
+    ...unseenDeployLines(run),
     `Typing ${name} approves it. OpsCrew then leaves a one-time approval in the app's folder ${host.where}, valid for ${APPROVAL_SECONDS / 60} minutes, which the drill uses once.`,
     `Drill hash: ${hash}`,
   ];
@@ -461,6 +481,12 @@ async function drillOn(
     where: host.where,
     target,
     app: plan.app.name,
+    // A self-managed GitLab's registry may have any address; only the plan can say it.
+    ...(plan.cicd.provider === "gitlab-ci" &&
+    plan.cicd.registryHost === undefined &&
+    !image.startsWith("registry.gitlab.com/")
+      ? { guessedImage: image.replace(/@.*$/, "") }
+      : {}),
   });
   const remove = drillCommandText(flags, { remove: true });
   if (record.removal === "kept") {
@@ -519,6 +545,7 @@ async function storageDrillOn(
     details: [
       `Restores ${storagePart} from snapshot ${about.id} into the throwaway Compose project ${project} on storage server ${serverName} (internal network only, no published ports), verifies it, and removes the copy.`,
       "Production's live files and containers are not touched.",
+      ...unseenDeployLines(run),
       `Typing ${project} approves it.`,
       `Drill hash: ${hash}`,
     ].join("\n"),

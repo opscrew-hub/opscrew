@@ -293,6 +293,31 @@ export function serviceSecrets(service: PlanService): GeneratedSecret[] {
 }
 
 /**
+ * The variable of `service`'s own environment that holds each of its {@link serviceSecrets}, after
+ * the text `before` (Neo4j's `NEO4J_AUTH` is `neo4j/<password>`); none for a secret nothing reads
+ * (Kafka's and Redpanda's without the login).
+ */
+export function secretVariables(
+  plan: DeployPlan,
+  service: PlanService,
+): { secret: string; variable: string; before: string }[] {
+  const mark = (name: string) => `{${name}}`;
+  const environment = Object.entries(
+    serviceSpec(service.kind).environment(renderContext(plan, service, mark)),
+  );
+  return serviceSecrets(service).flatMap(({ name }) =>
+    environment
+      .filter(([, text]) => text.includes(mark(name)))
+      .slice(0, 1)
+      .map(([variable, text]) => ({
+        secret: name,
+        variable,
+        before: text.slice(0, text.indexOf(mark(name))),
+      })),
+  );
+}
+
+/**
  * How `service`'s generated secrets rotate: its entry's rotation, and with `logins: separate` a
  * PostgreSQL's two logins' too, after its `password` (047); each of {@link serviceSecrets} once,
  * but a standby's `replicator-password`, which is not rotated (057, plan 23.).

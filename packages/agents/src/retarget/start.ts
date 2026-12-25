@@ -55,6 +55,7 @@ import { refusedBeforeChange } from "../previews/host";
 import { providerProfile, VPS_PROVIDERS, vpsConnector } from "../providers";
 import { forgetDeploySecretsServer, readRequirements, requireStorageKey } from "../provision";
 import { requireNoCloudflareMove } from "../provision/guard";
+import { requireKnownValues, requireNewestValues } from "../provision/known-values";
 import type { LargerApproval } from "../provision/pool-from-here";
 import {
   boundHostAdapter,
@@ -143,6 +144,7 @@ import {
   untilSwitched,
 } from "./texts";
 import type { MoveData, MoveTargetId, RetargetOptions, RetargetSummary } from "./types";
+import { requireWholeData } from "./whole-data";
 import { copiedWhole, mountWords } from "./window";
 
 /**
@@ -1312,6 +1314,7 @@ export async function startMove(
   const isLost = options.serverLost !== undefined;
   const { root, environment, app: appKey } = deps.paths;
   const flags = await commandFlags(root, environment, appKey);
+  const moveAgain = `${RUN_COMMAND} --to ${to}${flags}`;
   if (!isLost) requireNoSharedFirewall(plan, `${RUN_COMMAND} --to ${to}`, flags);
   if (to === from.provider) {
     if (to === "portainer") throw isLost ? lostBetweenPortainers() : betweenPortainers();
@@ -1376,6 +1379,15 @@ export async function startMove(
       }),
     };
   }
+
+  const sets = isLost
+    ? []
+    : await requireKnownValues(deps, plan, {
+        again: moveAgain,
+        there: () => true,
+        // Its stacks are in this computer's record of the Portainer, or the move stopped above.
+        ...(from.provider === "portainer" ? { known: true as const } : {}),
+      });
 
   // From here the old side's connection is set aside, and the new side's takes its slot: a stop
   // before the move is recorded puts it back, so nothing is changed.
@@ -1468,12 +1480,17 @@ export async function startMove(
         ? { approvePlanHash: options.approvePlanHash }
         : {}),
     });
+    if (!isLost) {
+      await requireNewestValues(deps, plan, session.github, { again: moveAgain, sets });
+    }
     if (options.confirmOff !== undefined) session.confirmedOff = true;
     if (options.identity !== undefined) session.identity = options.identity;
     const copy = lost?.data.copy;
     if (copy !== undefined) session.copyVersion = { version: copy.version, taken: copy.taken };
     const old = moveSide(session, "old");
     const fresh = moveSide(session, "new");
+    // Data a restore left partly changed is not copied. A lost side is never read.
+    if (lost === undefined) await requireWholeData(session, old, "start");
     // The new Portainer's record and token, before any change.
     if (fresh.kind === "portainer") await (await fresh.docker(session)).close();
     // The version the new side starts with, when it is the one that runs now.

@@ -20,6 +20,7 @@ import {
   type AppEnvironment,
   addressVariable,
   fixedProductionValue,
+  type GeneratedValues,
   parseDotenv,
   publicSplitSetting,
 } from "./app-env";
@@ -334,6 +335,23 @@ export async function changeGenerated(
     );
   }
   await writeFileAtomic(file, `${JSON.stringify(edit(parsed.data))}\n`);
+}
+
+/**
+ * `made`, a run's generated values, with the passwords `before` has of services that left the plan:
+ * their data stays where the app runs, so one that comes back needs the password it had (#580).
+ */
+export function withLeftPasswords(
+  made: GeneratedValues,
+  before: GeneratedValues | undefined,
+): GeneratedValues {
+  const dbPassword = made.dbPassword ?? before?.dbPassword;
+  const services = { ...before?.services, ...made.services };
+  return {
+    ...made,
+    ...(dbPassword === undefined ? {} : { dbPassword }),
+    ...(Object.keys(services).length === 0 ? {} : { services }),
+  };
 }
 
 /**

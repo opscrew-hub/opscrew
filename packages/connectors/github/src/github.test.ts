@@ -247,6 +247,30 @@ describe("GitHubClient", () => {
     }
   });
 
+  it("says when GitHub last got a secret, and nothing where there is none (#580)", async () => {
+    const at = "2026-10-11T13:00:01Z";
+    const { fetch } = fakeFetch({
+      "GET /repos/acme/shop/actions/secrets/OPSCREW_APP_ENV": {
+        status: 200,
+        body: { name: "OPSCREW_APP_ENV", created_at: "2026-10-01T00:00:00Z", updated_at: at },
+      },
+      "GET /repos/acme/shop/actions/secrets/OPSCREW_GONE": {
+        status: 404,
+        body: { message: "Not Found" },
+      },
+      "GET /repos/acme/shop/environments/staging/secrets/OPSCREW_APP_ENV": {
+        status: 200,
+        body: { name: "OPSCREW_APP_ENV", created_at: "2026-10-01T00:00:00Z", updated_at: at },
+      },
+    });
+    const client = new GitHubClient({ token: TOKEN, fetch });
+    expect(await client.actionsSecretUpdatedAt("acme", "shop", "OPSCREW_APP_ENV")).toBe(at);
+    expect(await client.actionsSecretUpdatedAt("acme", "shop", "OPSCREW_GONE")).toBeUndefined();
+    expect(
+      await client.environmentSecretUpdatedAt("acme", "shop", "staging", "OPSCREW_APP_ENV"),
+    ).toBe(at);
+  });
+
   it("names Secrets: Read when GitHub refuses to say whether a secret exists (403)", async () => {
     const { fetch } = fakeFetch({
       "GET /repos/acme/shop/actions/secrets/OPSCREW_CHECK_WEBHOOK": {

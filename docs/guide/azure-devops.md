@@ -158,6 +158,17 @@ the deploy branch builds the image on the agent, pushes it to your registry, dep
 your server, and checks the site. Deploys and rollbacks tag the running image `opscrew-<env>` in
 your registry (prod's is `opscrew-prod`), and the one before it `opscrew-<env>-previous`.
 
+### A game server's agent
+
+For a game in a container with [OpsCrew's agent](game-server-agent.md), add two variables to the
+group `opscrew-<repo>-<environment>` under **Pipelines > Library**:
+
+- `OPSCREW_GAME_AGENT_URL`, the dashboard's address (`wss://…`);
+- `OPSCREW_GAME_AGENT_TOKEN`, the agent's token, with the lock icon on so that it's secret. For
+  another environment its name has the environment's, such as `OPSCREW_STAGING_GAME_AGENT_TOKEN`.
+
+The next deploy brings them to the server. A later `opscrew provision` keeps both.
+
 ### Other settings worth turning on
 
 OpsCrew changes no other project setting. Under **Project settings > Pipelines > Settings**,
@@ -210,6 +221,20 @@ when the server already runs that image, or when the registry no longer keeps it
 doesn't start this pipeline in this release, as on GitLab: it stops before anything happens and
 names the pipeline and its parameters. Roll back from Azure DevOps or the dashboard.
 
+## Commands that wait for a running deploy
+
+Restart, start, stop, maintenance, reboot, snapshots and restores stop while a deploy is queued or
+running. OpsCrew asks Azure DevOps for that, with the token above. Without a token, or when Azure
+DevOps doesn't answer or lists no run of the pipeline, the command goes on and its plan or approval
+says that OpsCrew can't see whether a deploy runs: let a running one end first.
+
+On the app's server, a deploy, a restart, maintenance, a data snapshot and a restore of one take the
+same lock, so two never change the app at once. `opscrew reboot`, `opscrew snapshot --server --stop`
+and the restore of a whole server take none. They look at that lock first, whatever Azure DevOps
+says, and again right before the change, and stop while a deploy holds it. If the server doesn't
+answer, the approval says so. When Azure DevOps couldn't say either, a script is refused: run the
+command in a terminal.
+
 ## What this release doesn't do
 
 - **What works only on GitHub:**
@@ -220,6 +245,9 @@ names the pipeline and its parameters. Roll back from Azure DevOps or the dashbo
     [a Worker in your Cloudflare account](alerts.md#in-your-cloudflare-account-instead-of-github-actions)
     checks the app instead.
   - `opscrew promote` stops before anything happens: this pipeline promotes no image.
+  - `opscrew rotate <name>` stops before anything happens: it has to replace the deploy secrets and pause the
+    deploys, which OpsCrew does only on GitHub. Give the app a new value of one of its own secrets with
+    `npx opscrew values set <name>`.
   - `opscrew verify` skips the check from outside a [server at home](home-hosting.md) and says how to
     check with your phone.
 - **No previews.** Azure Repos pipelines can't start on a pull request from the pipeline file (that

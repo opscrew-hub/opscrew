@@ -141,7 +141,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
             echo "::error::The step for the server data was given no running version or mode it can use, so nothing changed there; re-run the workflow."
             exit 1
           fi
-          ssh_opts=(-i "$RUNNER_TEMP/opscrew-servers/key" -o UserKnownHostsFile="$RUNNER_TEMP/opscrew-servers/known_hosts" -F "$RUNNER_TEMP/opscrew-servers/config" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
+          ssh_opts=(-i "$RUNNER_TEMP/opscrew-servers/key" -o UserKnownHostsFile="$RUNNER_TEMP/opscrew-servers/known_hosts" -F "$RUNNER_TEMP/opscrew-servers/config" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30)
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/shop'
           scp "\${ssh_opts[@]}" opscrew/runtime/servers/data/compose.yaml "deploy@\${HOST}:/srv/apps/shop/compose.yaml"
           printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/db.env'
@@ -250,15 +250,19 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           part_take() {
             case "$1" in
               db)
-                snapshot_run "$2" rw db 'umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && pg_dump -h db -U app -Fc -f /snapshot/db.dump app'
+                snapshot_run "$2" rw db 'umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && pg_dump -h db -U app -Fc -f /snapshot/db.dump app' || return 1
                 ;;
               docs)
-                snapshot_run "$2" rw docs 'umask 077 && printf "password: '\\''%s'\\''\\n" "$MONGO_INITDB_ROOT_PASSWORD" > /tmp/opscrew-mongo.yaml && mongodump --host docs --username app --authenticationDatabase admin --config /tmp/opscrew-mongo.yaml --db app --archive=/snapshot/docs.dump --gzip'
+                snapshot_run "$2" rw docs 'umask 077 && printf "password: '\\''%s'\\''\\n" "$MONGO_INITDB_ROOT_PASSWORD" > /tmp/opscrew-mongo.yaml && mongodump --host docs --username app --authenticationDatabase admin --config /tmp/opscrew-mongo.yaml --db app --archive=/snapshot/docs.dump --gzip' || return 1
                 ;;
               *) return 1 ;;
             esac
           }
           part_restore() {
+            if [ ! -s .snapshots/"$2"/"$(part_file "$1")" ]; then
+              printf 'OpsCrew: the snapshot %s has no usable copy of %s (its file is missing or empty), so its data was not touched.\\n' "$2" "$1" >> .snapshots/snapshot.log
+              return 1
+            fi
             case "$1" in
               db)
                 snapshot_run "$2" ro db 'umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && psql -X -q -h db -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app" && pg_restore -h db -U app -d app --no-owner --single-transaction /snapshot/db.dump'
@@ -569,6 +573,8 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
           set -eu
           cd "$APPS_DIR"/shop
+          exec 7> .start.lock
+          flock -n 7 || { echo 'A snapshot, a restore or another change of the app is at work on the server data: this deploy waits until it ends.'; flock 7; }
           rm -f .database.changed
           target="\${1:-}"
           MODE="\${2:-}"
@@ -607,7 +613,8 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
               if [ -z "$(docker compose ps -aq "$part")" ]; then skip="$skip --skip $part"; fi
             done
             snap=0
-            sh ./snapshot.sh take release --version "sha256:\${running##*@sha256:}" $skip > /dev/null || snap=$?
+            OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
+            snapshot_cmd_take release --version "sha256:\${running##*@sha256:}" $skip > /dev/null || snap=$?
             case "$snap" in
               0) echo 'OpsCrew took a snapshot of the data on the server data before this release: a rollback to the previous version can restore it.' ;;
               2) printf '::warning::The disk that holds %s on the server data has less than 1 GiB or 10%% free, so OpsCrew takes no snapshot of the data there this time, and a rollback can'\\''t restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in opscrew/plan.yaml).\\n' "$APPS_DIR"/shop ;;
@@ -659,7 +666,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
             echo "::error::The step for the server box-2 was given no running version or mode it can use, so nothing changed there; re-run the workflow."
             exit 1
           fi
-          ssh_opts=(-i "$RUNNER_TEMP/opscrew-servers/key" -o UserKnownHostsFile="$RUNNER_TEMP/opscrew-servers/known_hosts" -F "$RUNNER_TEMP/opscrew-servers/config" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
+          ssh_opts=(-i "$RUNNER_TEMP/opscrew-servers/key" -o UserKnownHostsFile="$RUNNER_TEMP/opscrew-servers/known_hosts" -F "$RUNNER_TEMP/opscrew-servers/config" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30)
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/shop/services'
           scp "\${ssh_opts[@]}" opscrew/runtime/servers/box-2/compose.yaml "deploy@\${HOST}:/srv/apps/shop/compose.yaml"
           scp -r "\${ssh_opts[@]}" opscrew/runtime/services/orders "deploy@\${HOST}:/srv/apps/shop/services/"
@@ -759,12 +766,16 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           part_take() {
             case "$1" in
               orders)
-                snapshot_run "$2" rw orders 'umask 077 && export MYSQL_PWD="$MYSQL_ROOT_PASSWORD" && mysqldump -h orders -u root --single-transaction --routines --events --triggers --no-tablespaces app > /snapshot/orders.dump'
+                snapshot_run "$2" rw orders 'umask 077 && export MYSQL_PWD="$MYSQL_ROOT_PASSWORD" && mysqldump -h orders -u root --single-transaction --routines --events --triggers --no-tablespaces app > /snapshot/orders.dump' || return 1
                 ;;
               *) return 1 ;;
             esac
           }
           part_restore() {
+            if [ ! -s .snapshots/"$2"/"$(part_file "$1")" ]; then
+              printf 'OpsCrew: the snapshot %s has no usable copy of %s (its file is missing or empty), so its data was not touched.\\n' "$2" "$1" >> .snapshots/snapshot.log
+              return 1
+            fi
             case "$1" in
               orders)
                 snapshot_run "$2" ro orders 'umask 077 && export MYSQL_PWD="$MYSQL_ROOT_PASSWORD" && mysql -h orders -u root -e "DROP DATABASE IF EXISTS app; CREATE DATABASE app" && mysql -h orders -u root app < /snapshot/orders.dump'
@@ -1072,6 +1083,8 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
           set -eu
           cd "$APPS_DIR"/shop
+          exec 7> .start.lock
+          flock -n 7 || { echo 'A snapshot, a restore or another change of the app is at work on the server box-2: this deploy waits until it ends.'; flock 7; }
           rm -f .database.changed
           target="\${1:-}"
           MODE="\${2:-}"
@@ -1110,7 +1123,8 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
               if [ -z "$(docker compose ps -aq "$part")" ]; then skip="$skip --skip $part"; fi
             done
             snap=0
-            sh ./snapshot.sh take release --version "sha256:\${running##*@sha256:}" $skip > /dev/null || snap=$?
+            OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
+            snapshot_cmd_take release --version "sha256:\${running##*@sha256:}" $skip > /dev/null || snap=$?
             case "$snap" in
               0) echo 'OpsCrew took a snapshot of the data on the server box-2 before this release: a rollback to the previous version can restore it.' ;;
               2) printf '::warning::The disk that holds %s on the server box-2 has less than 1 GiB or 10%% free, so OpsCrew takes no snapshot of the data there this time, and a rollback can'\\''t restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in opscrew/plan.yaml).\\n' "$APPS_DIR"/shop ;;
@@ -1246,12 +1260,16 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           part_take() {
             case "$1" in
               cache)
-                snapshot_run "$2" rw cache 'umask 077 && export REDISCLI_AUTH="$VALKEY_PASSWORD" && valkey-cli -h cache --rdb /snapshot/cache.rdb'
+                snapshot_run "$2" rw cache 'umask 077 && export REDISCLI_AUTH="$VALKEY_PASSWORD" && valkey-cli -h cache --rdb /snapshot/cache.rdb' || return 1
                 ;;
               *) return 1 ;;
             esac
           }
           part_restore() {
+            if [ ! -s .snapshots/"$2"/"$(part_file "$1")" ]; then
+              printf 'OpsCrew: the snapshot %s has no usable copy of %s (its file is missing or empty), so its data was not touched.\\n' "$2" "$1" >> .snapshots/snapshot.log
+              return 1
+            fi
             case "$1" in
               cache)
                 docker compose stop -t 120 cache >> .snapshots/snapshot.log 2>&1 || return 1
@@ -1583,6 +1601,10 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
               snapshot_start "$1"
             }
             part_restore() {
+              if [ ! -s .snapshots/"$2"/"$(part_file "$1")" ]; then
+                printf 'OpsCrew: the snapshot %s has no usable copy of %s (its file is missing or empty), so its data was not touched.\\n' "$2" "$1" >> "$_drill_dir"/restore.log
+                return 1
+              fi
               case "$1" in
                 cache)
                   docker compose -p shop-drill -f "$_drill_dir"/compose.yaml stop -t 120 cache >> "$_drill_dir"/restore.log 2>&1 || return 1
@@ -2029,7 +2051,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           }
           OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
           exec 7> .start.lock
-          flock -w 900 7 || { echo '::error::A snapshot on the server data kept the app'\\''s start lock there for 15 minutes, so the rollback changed nothing there. Run opscrew rollback again.' >&2; exit 1; }
+          flock -w 900 7 || { echo '::error::A deploy, a snapshot or a restore on the server data kept the app'\\''s start lock there for 15 minutes, so the rollback changed nothing there. Let it end, then run opscrew rollback again.' >&2; exit 1; }
           mark() {
             (umask 077; printf 'target=%s\\nsaved=%s\\nchanged=%s\\nchoice=%s\\n' "$target" "$running" "$1" "$2" > .database.changed)
           }
@@ -2152,7 +2174,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           }
           OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
           exec 7> .start.lock
-          flock -w 900 7 || { echo '::error::A snapshot on the server box-2 kept the app'\\''s start lock there for 15 minutes, so the rollback changed nothing there. Run opscrew rollback again.' >&2; exit 1; }
+          flock -w 900 7 || { echo '::error::A deploy, a snapshot or a restore on the server box-2 kept the app'\\''s start lock there for 15 minutes, so the rollback changed nothing there. Let it end, then run opscrew rollback again.' >&2; exit 1; }
           mark() {
             (umask 077; printf 'target=%s\\nsaved=%s\\nchanged=%s\\nchoice=%s\\n' "$target" "$running" "$1" "$2" > .database.changed)
           }
@@ -2915,7 +2937,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           }
           OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
           exec 7> .start.lock
-          flock -w 900 7 || { echo '::error::A snapshot on the server data kept the app'\\''s start lock there for 15 minutes, so the rollback changed nothing there. Run opscrew rollback again.' >&2; exit 1; }
+          flock -w 900 7 || { echo '::error::A deploy, a snapshot or a restore on the server data kept the app'\\''s start lock there for 15 minutes, so the rollback changed nothing there. Let it end, then run opscrew rollback again.' >&2; exit 1; }
           mark() {
             (umask 077; printf 'target=%s\\nsaved=%s\\nchanged=%s\\nchoice=%s\\n' "$target" "$running" "$1" "$2" > .database.changed)
           }
@@ -3038,7 +3060,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           }
           OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
           exec 7> .start.lock
-          flock -w 900 7 || { echo '::error::A snapshot on the server box-2 kept the app'\\''s start lock there for 15 minutes, so the rollback changed nothing there. Run opscrew rollback again.' >&2; exit 1; }
+          flock -w 900 7 || { echo '::error::A deploy, a snapshot or a restore on the server box-2 kept the app'\\''s start lock there for 15 minutes, so the rollback changed nothing there. Let it end, then run opscrew rollback again.' >&2; exit 1; }
           mark() {
             (umask 077; printf 'target=%s\\nsaved=%s\\nchanged=%s\\nchoice=%s\\n' "$target" "$running" "$1" "$2" > .database.changed)
           }

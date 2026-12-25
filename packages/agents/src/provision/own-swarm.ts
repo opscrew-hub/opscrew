@@ -1,13 +1,18 @@
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import {
   applySwarmPlan,
   inspectSwarmHost,
   planSwarmDeploy,
   type SwarmHostPlan,
   swarmPlanHash,
+  swarmServiceEnv,
 } from "@opscrew/connector-ssh-host";
 import { OpsCrewError, readTextIfExists, toPosixRelative, writeFileAtomic } from "@opscrew/core";
-import { PORTAINER_STACK_VARIABLES, portainerSecretVariables } from "@opscrew/iac-templates";
+import {
+  PORTAINER_STACK_VARIABLES,
+  portainerSecretVariables,
+  secretVariables,
+} from "@opscrew/iac-templates";
 import type { DeployPlan, Requirements } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
@@ -17,14 +22,19 @@ import {
   recordOwnSwarmPin,
   requireOwnSwarmStack,
   resolveOwnSwarmNode,
+  runningStackValues,
 } from "../own/swarm";
-import { assembleAppEnv, randomPassword, readValidJson } from "../shared";
+import { assembleAppEnv, type GeneratedValues, randomPassword, readValidJson } from "../shared";
 import {
+  changeGenerated,
   GeneratedValuesSchema,
   generatedValuesFile,
   registerAppSecrets,
+  withLeftPasswords,
 } from "../shared/app-secrets";
 import { connectOwnServer } from "../shared/own-server";
+import { readAppValues } from "../values/record";
+import { type GeneratedValue, keptGeneratedValues, requireSameValues } from "./known-values";
 import type { ProvisionOptions, ProvisionResult } from "./types";
 
 function swarmPlanFile(deps: Pick<PhaseDeps, "paths">, hash: string): string {
@@ -34,11 +44,14 @@ function swarmPlanFile(deps: Pick<PhaseDeps, "paths">, hash: string): string {
 async function assembleOwnSwarmValues(
   deps: PhaseDeps,
   plan: DeployPlan,
-  options: { registerSecrets: boolean },
+  /** The generated values the app runs with that this computer keeps none of. */
+  running: GeneratedValues,
 ): Promise<{
   app: Record<string, string>;
   appNames: string[];
   opscrew: Record<string, string | undefined>;
+  /** What is kept on this computer for the next deploy. */
+  generated: GeneratedValues;
 }> {
   if (plan.target.provider === "own" && plan.target.access === "tunnel") {
     const token = deps.env.CLOUDFLARE_TUNNEL_TOKEN?.trim();
@@ -55,30 +68,43 @@ async function assembleOwnSwarmValues(
 
   const envFile = deps.env.OPSCREW_APP_ENV_FILE?.trim();
   const dotenvText =
-    envFile !== undefined && envFile !== "" ? ((await readTextIfExists(envFile)) ?? "") : "";
+    envFile !== undefined && envFile !== ""
+      ? ((await readTextIfExists(isAbsolute(envFile) ? envFile : join(deps.paths.root, envFile))) ??
+        "")
+      : "";
   const generatedFile = generatedValuesFile(deps);
   const previous = await readValidJson(generatedFile, GeneratedValuesSchema);
+  // The app's record has a generated value that a values file gave where the app ran before; the
+  // user's own come from the values file alone here, and one that lacks some still stops.
+  const recorded = await readAppValues(deps);
+  const generatedOnes = new Set(
+    plan.app.env.filter(({ source }) => source === "generated").map(({ name }) => name),
+  );
+  const kept = Object.fromEntries(
+    Object.entries({ ...recorded?.app, ...recorded?.build }).filter(([name]) =>
+      generatedOnes.has(name),
+    ),
+  );
   const environment = await assembleAppEnv({
     plan,
     dotenvText,
     password: () => randomPassword(32),
-    ...(previous !== undefined
-      ? {
-          previous: {
-            ...(previous.dbPassword !== undefined ? { dbPassword: previous.dbPassword } : {}),
-            ...(previous.env !== undefined ? { env: previous.env } : {}),
-            ...(previous.services !== undefined ? { services: previous.services } : {}),
-          },
-        }
-      : {}),
+    kept,
+    previous: {
+      ...running,
+      ...(previous?.dbPassword !== undefined ? { dbPassword: previous.dbPassword } : {}),
+      env: { ...running.env, ...previous?.env },
+      services: Object.fromEntries(
+        [
+          ...new Set([
+            ...Object.keys(running.services ?? {}),
+            ...Object.keys(previous?.services ?? {}),
+          ]),
+        ].map((name) => [name, { ...running.services?.[name], ...previous?.services?.[name] }]),
+      ),
+    },
   });
-  if (options.registerSecrets) {
-    await registerAppSecrets(deps, plan, environment);
-  } else {
-    for (const [key, value] of Object.entries(environment.values.app)) {
-      if (value) deps.redactor.addLiteral(value, key);
-    }
-  }
+  await registerAppSecrets(deps, plan, environment);
 
   const opscrew: Record<string, string | undefined> = {};
   const { db, services } = environment.values;
@@ -94,17 +120,81 @@ async function assembleOwnSwarmValues(
     if (token) deps.redactor.addLiteral(token, "CLOUDFLARE_TUNNEL_TOKEN");
     opscrew[PORTAINER_STACK_VARIABLES.tunnelToken] = token;
   }
-  if (!options.registerSecrets) {
-    for (const [key, value] of Object.entries(opscrew)) {
-      if (value) deps.redactor.addLiteral(value, key);
-    }
-  }
-
   return {
     app: environment.values.app,
     appNames: plan.app.env.map((e) => e.name),
     opscrew,
+    generated: environment.generated,
   };
+}
+
+/**
+ * The generated values the running stack has and `generated_values.json` here doesn't: an earlier
+ * OpsCrew kept none, and this may be another computer (#580). They win over the record of the app's
+ * values, which is from where the app ran before. Stops, or asks in a terminal, when the stack
+ * has another value than this computer, or when nothing says what it has.
+ */
+export async function valuesOfRunningStack(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  input: {
+    /** The values of the stack's variables that its services run with. */
+    running: ReadonlyMap<string, string>;
+    /** The environment of each service the stack runs, by its name in the plan. */
+    services: ReadonlyMap<string, ReadonlyMap<string, string>>;
+    again: string;
+    planOnly: boolean;
+  },
+): Promise<GeneratedValues> {
+  const { running, services } = input;
+  const variables = portainerSecretVariables(plan);
+  const nameOf = ({ variable, service, secret }: GeneratedValue) =>
+    variable ??
+    variables.find((one) => one.service === service && one.secret === secret)?.variable ??
+    "";
+  const keptOf = await keptGeneratedValues(deps, plan, { recorded: false });
+  const adopted: GeneratedValues = {};
+  for (const { name, source } of plan.app.env) {
+    const value = running.get(name);
+    if (source !== "generated" || value === undefined) continue;
+    if (keptOf({ variable: name }) === undefined) adopted.env = { ...adopted.env, [name]: value };
+  }
+  for (const { service, secret, variable } of variables) {
+    const value = running.get(variable);
+    if (value === undefined || keptOf({ service, secret }) !== undefined) continue;
+    if (variable === PORTAINER_STACK_VARIABLES.dbPassword) adopted.dbPassword = value;
+    else {
+      adopted.services = {
+        ...adopted.services,
+        [service]: { ...adopted.services?.[service], [secret]: value },
+      };
+    }
+  }
+  await requireSameValues(deps, plan, {
+    again: input.again,
+    planOnly: input.planOnly,
+    where: "on your Docker Swarm",
+    fileInTerminal: true,
+    copied: false,
+    seen: (one) => {
+      const [value, kept] = [running.get(nameOf(one)), keptOf(one)];
+      // Taken over from the stack, or compared with it.
+      if (value !== undefined) return kept === undefined || value === kept ? "same" : "other";
+      // Nothing says what runs.
+      if (services.size === 0) return "there";
+      const service = plan.services.find(({ name }) => name === one.service);
+      const text = (service === undefined ? [] : secretVariables(plan, service))
+        .filter(({ secret }) => secret === one.secret)
+        .map(({ variable }) => services.get(one.service ?? "")?.get(variable))
+        .find((has) => has);
+      // New in the plan: its service, or the login it turns on.
+      if (text === undefined) return "none";
+      // In a form OpsCrew doesn't write.
+      if (kept === undefined) return "there";
+      return text.includes(kept) ? "same" : "other";
+    },
+  });
+  return adopted;
 }
 
 function formatSwarmPlanDetails(plan: SwarmHostPlan, multiManagerNote?: string): string {
@@ -192,9 +282,23 @@ export async function provisionOwnSwarm(
     );
   }
 
-  // Validate required env keys (including CLOUDFLARE_TUNNEL_TOKEN) BEFORE saving/approval.
-  const dryValues = await assembleOwnSwarmValues(deps, plan, { registerSecrets: false });
-  ownSwarmStackEnv(rendered, dryValues);
+  // Required env keys (including CLOUDFLARE_TUNNEL_TOKEN) are validated BEFORE saving/approval, and
+  // a stack that runs keeps its values.
+  let running: GeneratedValues = {};
+  if (swarmPlan.replacingExisting) {
+    const { stackName } = swarmPlan;
+    const services = await swarmServiceEnv(session.remote, stackName);
+    running = await valuesOfRunningStack(deps, plan, {
+      running: runningStackValues(rendered, stackName, services),
+      services: new Map(
+        [...services].map(([name, env]) => [name.slice(stackName.length + 1), env]),
+      ),
+      again: rerun,
+      planOnly: options.planOnly === true,
+    });
+  }
+  const values = await assembleOwnSwarmValues(deps, plan, running);
+  const env = ownSwarmStackEnv(rendered, values);
 
   const hash = swarmPlanHash(swarmPlan);
   const savedFile = swarmPlanFile(deps, hash);
@@ -235,8 +339,11 @@ export async function provisionOwnSwarm(
     );
   }
 
-  const values = await assembleOwnSwarmValues(deps, plan, { registerSecrets: true });
-  const env = ownSwarmStackEnv(rendered, values);
+  // The next deploy sends the same values, also after an apply that is cut (#580).
+  await changeGenerated(deps, (kept) => ({
+    ...kept,
+    ...withLeftPasswords(values.generated, kept),
+  }));
 
   // Record the L1 cluster+node pin immediately after approval and before apply, so even a partial
   // failure preserves ownership and prevents silent data-node drift on retry.

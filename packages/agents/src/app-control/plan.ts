@@ -83,6 +83,8 @@ export interface AppControlHashInput {
     readonly provider: string;
     readonly stackId?: number;
     readonly stackStatus?: number;
+    /** The parts whose partly changed data keeps the app from starting with the stack (#571). */
+    readonly held?: readonly string[];
   };
   readonly service?: string;
   readonly servers: readonly {
@@ -107,12 +109,16 @@ export interface AppControlRequestInput {
     readonly otherApps?: readonly string[];
   }[];
   readonly stack?: { readonly id: number; readonly name: string; readonly status: number };
+  /** Why the app, its workers and cron don't start with the Portainer stack (#571). */
+  readonly held?: string;
   readonly parkedCopies?: readonly string[];
   readonly parkedWorkers?: readonly string[];
   readonly staleControllers?: readonly string[];
   readonly markerOnly?: boolean;
   /** The servers created on demand whose copies stop (100). */
   readonly created?: readonly string[];
+  /** The sentence that OpsCrew can't see whether a deploy runs. */
+  readonly unseenDeploy?: string;
 }
 
 const CACHE_KINDS: ReadonlySet<string> = new Set(["valkey", "redis", "dragonfly"]);
@@ -556,6 +562,7 @@ export function appControlHash(input: AppControlHashInput): string {
       provider: input.target.provider,
       ...(input.target.stackId !== undefined ? { stackId: input.target.stackId } : {}),
       ...(input.target.stackStatus !== undefined ? { stackStatus: input.target.stackStatus } : {}),
+      ...(input.target.held !== undefined ? { held: input.target.held } : {}),
     },
     selection: input.service ?? null,
     servers: input.servers.map((server) => ({
@@ -619,6 +626,7 @@ export function appControlRequest(input: AppControlRequestInput): ApprovalReques
           : `status ${input.stack.status}`;
     lines.push(`Portainer stack: ${input.stack.name} (id ${input.stack.id}, ${statusLabel}).`);
   }
+  if (input.held !== undefined) lines.push(input.held);
 
   let totalContainers = 0;
   for (const server of input.servers) {
@@ -668,6 +676,8 @@ export function appControlRequest(input: AppControlRequestInput): ApprovalReques
       `Warning: older controller scripts (${listText([...input.staleControllers])}) ignore the stopped marker; run \`opscrew provision\` first so the controller skips a stopped app.`,
     );
   }
+
+  if (input.unseenDeploy !== undefined) lines.push(input.unseenDeploy);
 
   const serverCount = input.servers.length;
   const serverNoun = serverCount === 1 ? "server" : "servers";

@@ -49,7 +49,8 @@ its way and left the app stopped on some of its servers, `off` starts the databa
 GitHub doesn't answer, `off` can't check whether a deploy runs: it says so in the plan and goes on
 once you approve it. Let a running deploy end first: while it changes the servers, `off` may stop with
 the app still closed, or a server may stay closed or close again. Run `off` again after the deploy.
-`on` waits until GitHub answers.
+`on` waits until GitHub answers. For a repository on another host, such as [GitLab](gitlab.md), both
+ask that host, and go on with the same sentence in the plan when it can't say.
 
 When two people run `on` or `off` at the same time, only the first goes on. The other stops and says
 that the app was closed or opened meanwhile.

@@ -30,6 +30,7 @@ import {
 import { hostListing, mergeListings, type PlaceListing, portainerPlaceListing } from "./list";
 import {
   type PortainerPlace,
+  partlyChanged,
   portainerPlace,
   portainerProbe,
   portainerTake,
@@ -43,6 +44,7 @@ import {
   type SnapshotRun,
   snapshotRun,
   snapshotTarget,
+  unseenDeployLines,
 } from "./run";
 import { SNAPSHOT_ID, snapshotIdAt, versionLine } from "./store";
 import type { SnapshotService, TakenSnapshot, TakeSnapshotOptions } from "./types";
@@ -151,6 +153,7 @@ async function approveSummary(
       place.take.map((part) => partLine(part, place.where, sizes.get(part.name))),
     ),
     ...(skip.size === 0 ? [] : [`Left out (--skip): ${listText([...skip])}.`]),
+    ...unseenDeployLines(run),
   ];
   deps.reporter.info(lines.join("\n"));
   const stopped = places.flatMap((place) => place.take.filter((part) => !part.online));
@@ -390,7 +393,17 @@ async function takeInPortainer(
   const sizes = await stopOnlySizes(portainer, place.take);
   const approved = await approveSummary(run, [place], skip, sizes);
   deps.reporter.step("Taking the snapshot in your Portainer");
-  await portainerTake(run, portainer, { id, version: read.version, parts: place.take });
+  const { partly } = await portainerTake(run, portainer, {
+    id,
+    version: read.version,
+    parts: place.take,
+  });
+  if (partly.size > 0) {
+    const { what, commands, older } = partlyChanged(run, partly);
+    deps.reporter.warn(
+      `${what}, so this snapshot holds partly changed data. To put back the data from just before that restore, run ${commands}. ${older}`,
+    );
+  }
   await audited(run, { target: "portainer", id, parts: place.take, approved });
   return {
     id,

@@ -2,7 +2,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { RemoteExec } from "@opscrew/contracts";
-import { resolveProjectPaths } from "@opscrew/core";
+import { type OpsCrewError, resolveProjectPaths } from "@opscrew/core";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { inEnvironment } from "../advise/__fixtures__/environment";
@@ -160,11 +160,25 @@ describe("a benchmark", () => {
 
   it("refuses an id that ran already, with the command that fetches its report", async () => {
     const { server, run } = await world();
-    server.refuses = { line: "used", exitCode: 77 };
-    await expect(run()).rejects.toMatchObject({
+    server.refuses = { line: "used report", exitCode: 77 };
+    const fetches = {
       message: expect.stringContaining(RUN),
       hint: expect.stringContaining(`\`opscrew benchmark --fetch ${RUN} --env staging\``),
+    };
+    await expect(run()).rejects.toMatchObject(fetches);
+    // Its report was read: another computer has it, or this one.
+    server.refuses = { line: "used", exitCode: 77 };
+    const error = await run().catch((thrown: unknown) => thrown);
+    expect(error).toMatchObject({
+      code: "INVALID_INPUT",
+      message: expect.stringMatching(/no longer on the server/),
+      hint: expect.stringContaining("without --run-id"),
     });
+    expect((error as OpsCrewError).hint).not.toContain("--fetch");
+    server.refuses = undefined;
+    await run();
+    server.refuses = { line: "used", exitCode: 77 };
+    await expect(run()).rejects.toMatchObject(fetches);
   });
 
   it("keeps the run of each server until its report is fetched", async () => {
@@ -279,6 +293,66 @@ describe("a benchmark", () => {
     });
     expect(server.calls.slice(-2)).toEqual(["benchmark-start", "benchmark-stop"]);
     expect((await readBenchmarkStore(deps.paths)).pending).toEqual([]);
+  });
+
+  it("undoes a start whose answer was lost only while no test has begun", async () => {
+    const { deps, server, options, run } = await world();
+    server.cutStart = / tools /;
+    // None of these asked M-Lab, so the day's four are still there.
+    for (let n = 0; n < 5; n++) {
+      await expect(run({ internet: true })).rejects.toMatchObject({
+        hint: expect.stringContaining("try again"),
+      });
+      expect(server.working).toBeUndefined();
+      expect(server.logs.size).toBe(0);
+      expect((await readBenchmarkStore(deps.paths)).pending).toEqual([]);
+    }
+    server.cutStart = / end /;
+    const error = await run({ internet: true }).catch((thrown: unknown) => thrown);
+    expect(error).toMatchObject({
+      code: "COMMAND_FAILED",
+      message: expect.stringContaining(`The benchmark ${RUN} had begun, so OpsCrew stopped it`),
+      hint: expect.stringContaining(`\`opscrew benchmark --fetch ${RUN} --env staging\``),
+    });
+    expect((error as OpsCrewError).hint).not.toContain("try again");
+    expect(server.working).toBeUndefined();
+    expect((await readBenchmarkStore(deps.paths)).pending).toEqual([{ runId: RUN, server: "app" }]);
+    expect((await fetchBenchmark(deps, RUN, options)).report).toMatchObject({
+      outcome: "stopped",
+      reason: { code: "asked" },
+    });
+    // That one counts.
+    for (let n = 0; n < 3; n++) await run({ internet: true }).catch(() => {});
+    await expect(offerBenchmark(deps, { ...options, internet: true })).rejects.toThrow(/4 times/);
+  });
+
+  it("says that an id ran before when the answer to its second start was lost", async () => {
+    const { deps, server, run } = await world();
+    server.usedIds.add(RUN);
+    server.refuses = { line: "", exitCode: 255 };
+    // None of these asked M-Lab, so the day's four are still there.
+    for (let n = 0; n < 5; n++) {
+      const error = await run({ internet: true }).catch((thrown: unknown) => thrown);
+      expect(error).toMatchObject({
+        code: "INVALID_INPUT",
+        message: expect.stringContaining("its report is no longer on the server"),
+        hint: expect.stringContaining("without --run-id"),
+      });
+      expect((await readBenchmarkStore(deps.paths)).pending).toEqual([]);
+    }
+  });
+
+  it("tells how to go on when the server stays silent after the start", async () => {
+    const { deps, server, options } = await world();
+    const offer = await offerBenchmark(deps, options);
+    server.silent = 100;
+    const error = await runBenchmark(deps, offer, options).catch((thrown: unknown) => thrown);
+    expect(error).toMatchObject({
+      code: "COMMAND_FAILED",
+      hint: expect.stringContaining(`--fetch ${RUN}`),
+    });
+    expect((error as OpsCrewError).hint).not.toContain("try again");
+    expect((await readBenchmarkStore(deps.paths)).pending).toHaveLength(1);
   });
 
   it("removes the image it became root in, unless the server had it", async () => {
@@ -492,7 +566,7 @@ describe("a benchmark nobody waits for", () => {
     // It is through, and nobody fetched its report yet.
     server.working = undefined;
     const pending = [{ runId: RUN, server: "app" }];
-    server.refuses = { line: "used", exitCode: 77 };
+    server.refuses = { line: "used report", exitCode: 77 };
     await expect(launch()).rejects.toMatchObject({
       hint: expect.stringContaining(`--fetch ${RUN}`),
     });
@@ -573,6 +647,23 @@ describe("the user's own server", () => {
     expect((await offer("sudo")).file.tests.length).toBeGreaterThan(0);
     expect((await offer("root")).file.tests.length).toBeGreaterThan(0);
   });
+
+  it("says that the server is out of reach, not that its login may not become root", async () => {
+    const { deps, server, options } = await world();
+    server.closed = true;
+    const commands = [
+      () => offerBenchmark(deps, options),
+      () => endBenchmark(deps, undefined, options),
+    ];
+    for (const command of commands) {
+      const error = await command().catch((thrown: unknown) => thrown);
+      expect(error).toMatchObject({
+        code: "COMMAND_FAILED",
+        hint: expect.stringContaining("reachable over SSH"),
+      });
+      expect((error as OpsCrewError).message).not.toMatch(/root|sudo/);
+    }
+  });
 });
 
 describe("a run started on another computer", () => {
@@ -599,9 +690,37 @@ describe("a run started on another computer", () => {
     expect(server.logs.size).toBe(0);
     expect((await fetchBenchmark(deps, RUN, options)).report).toEqual(report);
     await expect(fetchBenchmark(first.deps, RUN, options)).rejects.toMatchObject({
-      code: "PHASE_PRECONDITION",
-      message: expect.stringContaining("has no report"),
+      code: "BENCHMARK_REPORT_MISSING",
+      // The hosted dashboard reads this very sentence as well as the code.
+      message: expect.stringContaining(`The server has no report of a benchmark ${RUN}.`),
     });
+  });
+
+  it("keeps its report when the same id is started here and that start is cut off", async () => {
+    const first = await world();
+    const { server, options } = first;
+    await launchBenchmark(first.deps, await offerBenchmark(first.deps, options), options);
+    server.working = undefined;
+    const { deps } = await world();
+    const offer = await offerBenchmark(deps, options);
+    server.silent = 1;
+    await expect(launchBenchmark(deps, offer, options)).rejects.toMatchObject({
+      code: "COMMAND_FAILED",
+    });
+    expect((await fetchBenchmark(deps, RUN, options)).report.outcome).toBe("completed");
+  });
+
+  it("goes on when a second job with the same id has its start cut off", async () => {
+    const first = await world();
+    const { server, options } = first;
+    const { deps } = await world();
+    const offer = await offerBenchmark(deps, options);
+    await launchBenchmark(first.deps, await offerBenchmark(first.deps, options), options);
+    server.silent = 1;
+    const error = await busy(launchBenchmark(deps, offer, options));
+    expect(error.running).toMatchObject({ what: "benchmark", runId: RUN });
+    expect(server.working?.run).toBe(RUN);
+    expect((await readBenchmarkStore(deps.paths)).pending).toEqual([]);
   });
 
   it("is reported as cut off when it died without its last words", async () => {

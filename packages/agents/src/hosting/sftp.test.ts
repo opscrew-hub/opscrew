@@ -1,6 +1,6 @@
 // Feature 027 (T2714): an app on an SFTP-only host, through the fake SFTP host: provision, status,
 // rollback and destroy, and Plesk's files over SFTP.
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -667,6 +667,41 @@ async function project(host: FakeSftpHost) {
 }
 
 describe("provision on an SFTP-only host", () => {
+  it.each(["no record", "an older one"])(
+    "stops before any change when the account has other generated values than this computer (%s, #580)",
+    async (kept) => {
+      const host = new FakeSftpHost();
+      const s = await project(host);
+      const values = () => host.text("opscrew/shared/.env");
+      const secret = { name: "SESSION_SECRET", secret: true, source: "generated" as const };
+      const file = join(s.root, "opscrew", "plan.yaml");
+      const plan = await readArtifact("plan", file);
+      await writeArtifact("plan", file, {
+        ...plan,
+        app: { ...plan.app, env: [...plan.app.env, secret] },
+      });
+      const first = await s.run();
+      expect(first.error).toBeUndefined();
+      await s.merge();
+      const before = values();
+      expect(before).toContain("SESSION_SECRET=");
+      const generated = join(first.deps.paths.projectHomeDir, "generated_values.json");
+      if (kept === "no record") {
+        for (const name of ["generated_values.json", "app_values.json"]) {
+          await rm(join(first.deps.paths.projectHomeDir, name), { force: true });
+        }
+      } else {
+        const now = JSON.parse(await readFile(generated, "utf8"));
+        now.env.SESSION_SECRET = "an-older-one";
+        await writeFile(generated, JSON.stringify(now));
+      }
+      const { error, handler } = await s.run();
+      expect(error).toMatchObject({ message: expect.stringContaining("SESSION_SECRET") });
+      expect((error as Error).message).toContain("Nothing was changed");
+      expect(handler.requests).toEqual([]);
+      expect(values()).toBe(before);
+    },
+  );
   it("makes the app's folder, its settings and GitHub Actions' key, then opens the pull request", async () => {
     const host = new FakeSftpHost();
     host.write(".ssh/authorized_keys", `${USERS_KEY}\n`, 0o600);

@@ -187,3 +187,18 @@ export function remoteInvocation(
   }
   return { command: stdinBootstrap(bytes), input: command + (input ?? "") };
 }
+
+/**
+ * `remote`, throwing when ssh itself fails (exit code 255): the privilege probe would otherwise
+ * read a server it could not reach as one whose login cannot become root.
+ */
+export function failingWhenUnreachable(remote: RemoteExec): RemoteExec {
+  return {
+    host: remote.host,
+    async run(command, options) {
+      const result = await remote.run(command, options);
+      if (result.exitCode === 255) throw new Error("ssh could not reach the server.");
+      return result;
+    },
+  };
+}

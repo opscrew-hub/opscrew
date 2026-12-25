@@ -76,3 +76,22 @@ clouds' packages under `packages/providers`, and `packages/iac-templates` for th
   definition. Its output is counts and fixed words. An error text is redacted before it is cut.
 - The throwaway copy keeps production's data and logins. It has its own network rule with no way in
   except the data task, and no public address.
+
+## Decided while building (T10401, 2026-12-25)
+
+- **Azure dumps and loads only during a move.** OpsCrew's policy refuses a storage account that is
+  open to the internet, and a private one needs a private endpoint that costs about $7 a month. So
+  the data task there has `check`, `copy`, `finish` and `undo`, which restores and drills need. A
+  move (T10405, T10406) makes a throwaway account with a private endpoint for its window, names it
+  and its price in the plan, and deletes both after the load. The policy stays as it is.
+- **Azure App Service and VM + Compose get the task on request.** It needs a Container Apps
+  environment of its own there, about $22 a month, so it exists only with
+  `--set network.dataSubnetCidr=…`. A restore or drill without it says so, with the price. On
+  Container Apps it runs in the app's environment and costs nothing while idle.
+- **AWS: a release that changes the task's script or image asks for the typed confirmation,** since
+  a new task definition replaces the old one. The rule for destroys isn't loosened for it.
+- **AWS without a NAT gateway: the task has a public address for outgoing traffic only,** with no
+  rule that lets anything in. The guide says so.
+- **The login reaches the task when a run starts and is deleted after it,** so whoever can start the
+  task without OpsCrew (on Google Cloud the deploy identity can) gets one without a login.
+- **Two more jobs, `finish` and `undo`,** for the way back of decision 3.

@@ -6,7 +6,13 @@
  */
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, upperFirst } from "@opscrew/core";
-import { appDir, SNAPSHOT_SCRIPT, shellQuote, snapshotParts } from "@opscrew/iac-templates";
+import {
+  appDir,
+  PUT_BACK,
+  SNAPSHOT_SCRIPT,
+  shellQuote,
+  snapshotParts,
+} from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import { computer, localShell, requireShell } from "../localhost/services";
 import { serverWords } from "../shared/server-address";
@@ -46,9 +52,12 @@ function asDeploy(command: string): string {
   return `if [ "$(id -u)" = 0 ]; then runuser -u deploy -- sh -c ${quoted}; else sh -c ${quoted}; fi`;
 }
 
-/** `sh snapshot.sh <args>`, stopping with {@link NO_SCRIPT} when the deploy has not uploaded it. */
-export function scriptCommand(args: readonly string[]): string {
-  return `[ -f ${SNAPSHOT_SCRIPT} ] || exit ${NO_SCRIPT}; sh ${SNAPSHOT_SCRIPT} ${args.map(shellQuote).join(" ")}`;
+/**
+ * `sh snapshot.sh <args>`, stopping with {@link NO_SCRIPT} when the deploy has not uploaded it.
+ * `putBack`: a restore of the copy taken just before ({@link PUT_BACK}).
+ */
+export function scriptCommand(args: readonly string[], putBack = false): string {
+  return `[ -f ${SNAPSHOT_SCRIPT} ] || exit ${NO_SCRIPT}; ${putBack ? `${PUT_BACK} ` : ""}sh ${SNAPSHOT_SCRIPT} ${args.map(shellQuote).join(" ")}`;
 }
 
 /** The servers with data, whose `snapshot.sh` the deploy uploads: the app's first. */

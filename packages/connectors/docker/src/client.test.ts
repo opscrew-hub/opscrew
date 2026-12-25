@@ -134,6 +134,26 @@ describe("dockerClient: containers", () => {
     expect(listed[0]).not.toHaveProperty("health");
   });
 
+  it("reads when a container last started, which each start changes and a stop does not", async () => {
+    const fake = new FakeDocker();
+    fake.images.add(IMAGE);
+    const docker = dockerClient(fake);
+    fake.onStart = () => Object.assign({ exitCode: 0 }, { state: "running" });
+    const id = await docker.createContainer({ image: IMAGE });
+    await docker.startContainer(id);
+    const first = await docker.startedAt(id);
+    expect(first).toBe(fake.containers.get(id)?.startedAt);
+    await docker.stopContainer(id);
+    expect(await docker.startedAt(id)).toBe(first);
+    await docker.startContainer(id);
+    expect(await docker.startedAt(id)).not.toBe(first);
+    expect(fake.calls.at(-1)).toBe(`GET /containers/${id}/json`);
+
+    await expect(docker.startedAt("missing")).rejects.toMatchObject({ status: 404 });
+    const unknown = dockerClient(answering(200, JSON.stringify({ State: {} })));
+    await expect(unknown.startedAt(id)).rejects.toMatchObject({ code: "PROVIDER_ERROR" });
+  });
+
   it("reports each container's mounts: named volumes, bound folders and others", async () => {
     const fake = new FakeDocker();
     fake.images.add(IMAGE);

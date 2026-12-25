@@ -6,7 +6,7 @@ exports[`Compiled/JVM apps on Railpack, Buildpacks or own Dockerfile render byte
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "c8a04523ee435cae72ec281f02e920eea60dd42a066ee52ba4c3c3fe346b2616 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "4a3c4f6659710ca3f2ef82dd517ee222118551a0dab497d90a03ff0f15a343ab 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "d6f065942b4ad1d7a833549ba445ab77dc1d569e0b3faaab14483c14d1ec627d 644",
   "opscrew/runtime/compose.yaml": "1c3ddcce396bcbffe664c6bb675ceef738d5f2ba62501d39486b8b4a43d674d1",
   "opscrew/runtime/edge/sites/shop.caddy": "20e8a255de61411f5c2d989216e61a87131411d83ec2fe81f273ca5c11bb1cd9",
 }
@@ -18,7 +18,7 @@ exports[`Compiled/JVM apps on Railpack, Buildpacks or own Dockerfile render byte
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "33b261ce9af28ae7a4e0e6abab2a19d012618d7b5090082f3178a4828201107c 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "4a3c4f6659710ca3f2ef82dd517ee222118551a0dab497d90a03ff0f15a343ab 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "d6f065942b4ad1d7a833549ba445ab77dc1d569e0b3faaab14483c14d1ec627d 644",
   "opscrew/runtime/compose.yaml": "06e9f4f45857c06d59f5500055727ff4481e7a561322ee542fc2836ba2341c02",
   "opscrew/runtime/edge/sites/shop.caddy": "20e8a255de61411f5c2d989216e61a87131411d83ec2fe81f273ca5c11bb1cd9",
 }
@@ -30,7 +30,7 @@ exports[`Compiled/JVM apps on Railpack, Buildpacks or own Dockerfile render byte
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "5d289612df1cd8a3fb9a606a8681c5a607e6df891437da1b681be4f3ea4a19b3 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "4a3c4f6659710ca3f2ef82dd517ee222118551a0dab497d90a03ff0f15a343ab 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "d6f065942b4ad1d7a833549ba445ab77dc1d569e0b3faaab14483c14d1ec627d 644",
   "opscrew/runtime/compose.yaml": "9523ba5006fd7d28ccb6a893367483f44fdfc31ed0eb3148d363a4d7991ed8be",
   "opscrew/runtime/edge/sites/shop.caddy": "20e8a255de61411f5c2d989216e61a87131411d83ec2fe81f273ca5c11bb1cd9",
 }
@@ -42,7 +42,7 @@ exports[`Compiled/JVM apps on Railpack, Buildpacks or own Dockerfile render byte
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "c8a04523ee435cae72ec281f02e920eea60dd42a066ee52ba4c3c3fe346b2616 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "4a3c4f6659710ca3f2ef82dd517ee222118551a0dab497d90a03ff0f15a343ab 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "d6f065942b4ad1d7a833549ba445ab77dc1d569e0b3faaab14483c14d1ec627d 644",
   "opscrew/runtime/compose.yaml": "1c3ddcce396bcbffe664c6bb675ceef738d5f2ba62501d39486b8b4a43d674d1",
   "opscrew/runtime/edge/sites/shop.caddy": "20e8a255de61411f5c2d989216e61a87131411d83ec2fe81f273ca5c11bb1cd9",
 }
@@ -54,7 +54,7 @@ exports[`Compiled/JVM apps on Railpack, Buildpacks or own Dockerfile render byte
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "33b261ce9af28ae7a4e0e6abab2a19d012618d7b5090082f3178a4828201107c 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "4a3c4f6659710ca3f2ef82dd517ee222118551a0dab497d90a03ff0f15a343ab 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "d6f065942b4ad1d7a833549ba445ab77dc1d569e0b3faaab14483c14d1ec627d 644",
   "opscrew/runtime/compose.yaml": "06e9f4f45857c06d59f5500055727ff4481e7a561322ee542fc2836ba2341c02",
   "opscrew/runtime/edge/sites/shop.caddy": "20e8a255de61411f5c2d989216e61a87131411d83ec2fe81f273ca5c11bb1cd9",
 }
@@ -66,7 +66,7 @@ exports[`Compiled/JVM apps on Railpack, Buildpacks or own Dockerfile render byte
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "5d289612df1cd8a3fb9a606a8681c5a607e6df891437da1b681be4f3ea4a19b3 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "4a3c4f6659710ca3f2ef82dd517ee222118551a0dab497d90a03ff0f15a343ab 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "d6f065942b4ad1d7a833549ba445ab77dc1d569e0b3faaab14483c14d1ec627d 644",
   "opscrew/runtime/compose.yaml": "9523ba5006fd7d28ccb6a893367483f44fdfc31ed0eb3148d363a4d7991ed8be",
   "opscrew/runtime/edge/sites/shop.caddy": "20e8a255de61411f5c2d989216e61a87131411d83ec2fe81f273ca5c11bb1cd9",
 }
@@ -78,7 +78,7 @@ exports[`Compiled/JVM apps on Railpack, Buildpacks or own Dockerfile render byte
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "c8a04523ee435cae72ec281f02e920eea60dd42a066ee52ba4c3c3fe346b2616 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "4a3c4f6659710ca3f2ef82dd517ee222118551a0dab497d90a03ff0f15a343ab 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "d6f065942b4ad1d7a833549ba445ab77dc1d569e0b3faaab14483c14d1ec627d 644",
   "opscrew/runtime/compose.yaml": "1c3ddcce396bcbffe664c6bb675ceef738d5f2ba62501d39486b8b4a43d674d1",
   "opscrew/runtime/edge/sites/shop.caddy": "20e8a255de61411f5c2d989216e61a87131411d83ec2fe81f273ca5c11bb1cd9",
 }
@@ -90,7 +90,7 @@ exports[`Compiled/JVM apps on Railpack, Buildpacks or own Dockerfile render byte
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "33b261ce9af28ae7a4e0e6abab2a19d012618d7b5090082f3178a4828201107c 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "4a3c4f6659710ca3f2ef82dd517ee222118551a0dab497d90a03ff0f15a343ab 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "d6f065942b4ad1d7a833549ba445ab77dc1d569e0b3faaab14483c14d1ec627d 644",
   "opscrew/runtime/compose.yaml": "06e9f4f45857c06d59f5500055727ff4481e7a561322ee542fc2836ba2341c02",
   "opscrew/runtime/edge/sites/shop.caddy": "20e8a255de61411f5c2d989216e61a87131411d83ec2fe81f273ca5c11bb1cd9",
 }
@@ -110,7 +110,7 @@ exports[`Compiled/JVM apps on Railpack, Buildpacks or own Dockerfile render byte
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "33b261ce9af28ae7a4e0e6abab2a19d012618d7b5090082f3178a4828201107c 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "4a3c4f6659710ca3f2ef82dd517ee222118551a0dab497d90a03ff0f15a343ab 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "d6f065942b4ad1d7a833549ba445ab77dc1d569e0b3faaab14483c14d1ec627d 644",
   "opscrew/runtime/compose.yaml": "06e9f4f45857c06d59f5500055727ff4481e7a561322ee542fc2836ba2341c02",
   "opscrew/runtime/edge/sites/shop.caddy": "20e8a255de61411f5c2d989216e61a87131411d83ec2fe81f273ca5c11bb1cd9",
 }
@@ -122,7 +122,7 @@ exports[`Compiled/JVM apps on Railpack, Buildpacks or own Dockerfile render byte
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "51844a3b40d4f9b1b0c814f05844a735cf333d3f0e28e416f5cdb277c1628a3e 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "4389283a24dd12beaaf2d085dd3d52046acb50ab7127558a2fe7fd503eb751ac 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "ecf30252701dd4eb79dc72d73db5e599a8c706eb98e21de31f30fff5f76997ea 644",
   "opscrew/runtime/compose.yaml": "89697d1b2a2be52f3a99bfcc34cb481ce4cc1467c0aa90934f355d7c31e8241b",
   "opscrew/runtime/edge/sites/shop.caddy": "20e8a255de61411f5c2d989216e61a87131411d83ec2fe81f273ca5c11bb1cd9",
 }
@@ -134,7 +134,7 @@ exports[`Compiled/JVM apps on Railpack, Buildpacks or own Dockerfile render byte
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "5d289612df1cd8a3fb9a606a8681c5a607e6df891437da1b681be4f3ea4a19b3 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "4a3c4f6659710ca3f2ef82dd517ee222118551a0dab497d90a03ff0f15a343ab 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "d6f065942b4ad1d7a833549ba445ab77dc1d569e0b3faaab14483c14d1ec627d 644",
   "opscrew/runtime/compose.yaml": "9523ba5006fd7d28ccb6a893367483f44fdfc31ed0eb3148d363a4d7991ed8be",
   "opscrew/runtime/edge/sites/shop.caddy": "20e8a255de61411f5c2d989216e61a87131411d83ec2fe81f273ca5c11bb1cd9",
 }
@@ -146,7 +146,7 @@ exports[`Compiled/JVM apps on Railpack, Buildpacks or own Dockerfile render byte
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "32901e7f92f33e7d13e67c08629af9558ea0cca21bee45a7a4ee04e4dcb5e79d 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "a3e228b2835eab25b28d3ed811b09be716521904f725a87f80dd7cc2ba9a81e1 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "1e9734c87516a052762c46a8924a701da74c1124383868a31793f01e58073f33 644",
   "opscrew/runtime/compose.yaml": "d558c5c1991024c8b58b584f0ddcd6fa7adf46843a201b99889db445eb6e67cd",
   "opscrew/runtime/crontab": "20e5f6741db73d7115953e3c3728ca0b3fb78fd4aa8152a46872bf620a1271d0",
   "opscrew/runtime/edge/sites/shop.caddy": "20e8a255de61411f5c2d989216e61a87131411d83ec2fe81f273ca5c11bb1cd9",
@@ -159,7 +159,7 @@ exports[`Compiled/JVM apps on Railpack, Buildpacks or own Dockerfile render byte
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "5d289612df1cd8a3fb9a606a8681c5a607e6df891437da1b681be4f3ea4a19b3 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "4a3c4f6659710ca3f2ef82dd517ee222118551a0dab497d90a03ff0f15a343ab 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "d6f065942b4ad1d7a833549ba445ab77dc1d569e0b3faaab14483c14d1ec627d 644",
   "opscrew/runtime/compose.yaml": "9523ba5006fd7d28ccb6a893367483f44fdfc31ed0eb3148d363a4d7991ed8be",
   "opscrew/runtime/edge/sites/shop.caddy": "20e8a255de61411f5c2d989216e61a87131411d83ec2fe81f273ca5c11bb1cd9",
 }

@@ -325,6 +325,66 @@ export async function inspectSwarmHost(remote: RemoteExec): Promise<SwarmHostFac
   return parseSwarmInspectOutput(result.stdout);
 }
 
+/** One line of {@link swarmServiceEnv}'s script: a service's name and its `NAME=value` entries. */
+const SwarmServiceEnvSchema = z.object({
+  name: z.string().min(1),
+  env: z.array(z.string()).nullable(),
+});
+
+/**
+ * The environment of each service of the stack `stack`, by service name (`<stack>_<service>`),
+ * strictly read-only. It holds the app's secrets: compare them, never show or record them
+ * elsewhere than in the app's private values.
+ */
+export async function swarmServiceEnv(
+  remote: RemoteExec,
+  stack: string,
+): Promise<Map<string, Map<string, string>>> {
+  const script = buildScript(
+    "swarm-service-env",
+    { STACK: stack },
+    `
+ids="$(docker service ls --quiet --filter "label=com.docker.stack.namespace=$STACK")"
+[ -n "$ids" ] || exit 0
+docker service inspect --format '{"name":{{json .Spec.Name}},"env":{{json .Spec.TaskTemplate.ContainerSpec.Env}}}' $ids
+`,
+  );
+  const result = await remote.run(`sh -c ${shellQuote(script)}`, { timeoutMs: INSPECT_TIMEOUT_MS });
+  if (result.timedOut || result.exitCode !== 0) {
+    // Never the output: it may hold values.
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `Failed to read the settings of the app's Docker Swarm services (${result.timedOut ? "timed out" : `exit code ${result.exitCode}`}). Nothing was changed.`,
+      { hint: "Check SSH connectivity and that the login can run `docker service inspect`." },
+    );
+  }
+  return new Map(
+    result.stdout
+      .split(/\r?\n/)
+      .filter((line) => line.trim() !== "")
+      .map((line) => {
+        const service = parseServiceEnv(line);
+        const pairs = (service.env ?? []).flatMap((entry): [string, string][] => {
+          const at = entry.indexOf("=");
+          return at < 1 ? [] : [[entry.slice(0, at), entry.slice(at + 1)]];
+        });
+        return [service.name, new Map(pairs)];
+      }),
+  );
+}
+
+/** One service of {@link swarmServiceEnv}; an unexpected line stops without being shown. */
+function parseServiceEnv(line: string): z.output<typeof SwarmServiceEnvSchema> {
+  try {
+    return SwarmServiceEnvSchema.parse(JSON.parse(line));
+  } catch {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      "OpsCrew could not read the settings of the app's Docker Swarm services. Nothing was changed.",
+    );
+  }
+}
+
 /** Canonical Swarm stack name for an OpsCrew app (`opscrew-<app>`). */
 export function swarmStackName(app: string): string {
   const parsed = SwarmAppNameSchema.safeParse(app);

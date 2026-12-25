@@ -11,6 +11,7 @@ import {
   PORTAINER_TOKEN,
   type PortainerWorld,
   portainerWorld,
+  STOPPED,
 } from "./__fixtures__/portainer";
 import { SH_AVAILABLE } from "./__fixtures__/server";
 import { everythingShown, RUNNING, stagingPlan } from "./__fixtures__/world";
@@ -142,7 +143,7 @@ describe.skipIf(!SH_AVAILABLE)("a snapshot by hand in the user's Portainer", () 
     expect(about.services).toEqual([
       { name: "db", kind: "postgres", file: "db.dump", size: 15, image: IMAGES.postgres.ref },
       { name: "kafka", kind: "kafka", file: "kafka.tar", size: 17, image: IMAGES.kafka.ref },
-      { name: "sqlite", kind: "sqlite", skipped: true },
+      { name: "sqlite", kind: "sqlite", skipped: true, empty: true },
     ]);
     expect([...world.volume().keys()].some((path) => path.includes(".taking"))).toBe(false);
 
@@ -216,6 +217,26 @@ describe.skipIf(!SH_AVAILABLE)("a snapshot by hand in the user's Portainer", () 
     expect(world.docker.calls).toContain(`POST /containers/${kafka?.id}/start`);
     expect(ranWith(world, "tar -C / -cf")).toBeUndefined();
     expect([...world.volume().keys()].filter((path) => path !== "")).toEqual([]);
+  });
+
+  it("starts a service that an earlier snapshot left stopped, never one the user stopped (#571)", async () => {
+    const world = await portainerWorld(plan());
+    const kafka = world.docker.containers.get(`${STACK}-kafka`.padEnd(64, "0"));
+    if (kafka === undefined) throw new Error("no kafka");
+    // What a snapshot cut between its copy and the start leaves: Kafka stopped, and who stopped it.
+    world.docker.fail("POST", new RegExp(`/containers/${kafka.id}/start`), 500, "cut");
+    await failure(take(world));
+    expect(kafka.state).toBe("exited");
+
+    await take(world);
+    expect(kafka.state).toBe("running");
+    expect(world.volume().has(STOPPED)).toBe(false);
+
+    // The test clock stands still, so the next snapshot gets the same id.
+    world.volume().clear();
+    kafka.state = "exited";
+    await take(world);
+    expect(kafka.state).toBe("exited");
   });
 
   it("waits for a stop-only service to answer its health check again before going on", async () => {

@@ -13,11 +13,11 @@ import {
   localBuildImage,
   type SnapshotPart,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, ghcrImageFor, webProcessOf } from "@opscrew/plan-schema";
+import { type DeployPlan, webProcessOf } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { serviceEnvFiles } from "../provision/secrets";
-import { gitClient, githubCoordinates } from "../shared";
+import { appImageName } from "../shared";
 import { assembleAppEnv, dotenvLine } from "../shared/app-env";
 import { recordOf } from "./restore";
 import { partWords } from "./restore-checks";
@@ -144,8 +144,7 @@ export async function drillImage(
   if (plan.target.provider === "localhost" && plan.target.image === "local-build") {
     return localBuildImage(plan, hex);
   }
-  const { owner, repo } = await githubCoordinates(gitClient(deps));
-  return `${ghcrImageFor(`${owner}/${repo}`, plan.app.key)}@sha256:${hex}`;
+  return `${await appImageName(deps, plan)}@sha256:${hex}`;
 }
 
 /** Restored services of the stop-only kinds, whose copied files keep production's logins. */

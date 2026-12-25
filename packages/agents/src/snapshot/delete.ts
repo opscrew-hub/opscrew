@@ -14,7 +14,7 @@ import { NOTHING_CHANGED } from "../promote/shared";
 import { writePlanIfChanged } from "../shared";
 import { hostFailure, READ_TIMEOUT_MS, type ScriptHost, scriptCommand } from "./hosts";
 import { dataListings, mergeListings } from "./list";
-import { portainerDelete } from "./portainer";
+import { partlyChanged, portainerDelete, readStopped, stackContainers } from "./portainer";
 import { type ProviderSnapshot, providerSnapshots } from "./provider";
 import {
   bucketDelete,
@@ -23,7 +23,13 @@ import {
   offsiteBucket,
   type RestoreServices,
 } from "./restore-offsite";
-import { requireNoDeployOrMove, type SnapshotRun, snapshotRun, snapshotTarget } from "./run";
+import {
+  requireNoDeployOrMove,
+  type SnapshotRun,
+  snapshotRun,
+  snapshotTarget,
+  unseenDeployLines,
+} from "./run";
 import { KIND_WORDS, requireSnapshotId, SERVER_SNAPSHOTS, SNAPSHOT_ID } from "./store";
 import type { DeletedSnapshot, SnapshotCommandOptions, SnapshotEntry } from "./types";
 
@@ -109,6 +115,30 @@ async function deleteAtProvider(found: ProviderSnapshot): Promise<DeletedSnapsho
 }
 
 /**
+ * Refuses to delete the snapshot that holds the data from just before a restore in the user's
+ * Portainer that left it partly changed (#571): nothing else may hold it.
+ */
+async function requireNotNeeded(
+  run: SnapshotRun,
+  listings: Awaited<ReturnType<typeof dataListings>>,
+  id: string,
+): Promise<void> {
+  for (const listed of listings) {
+    if (!("portainer" in listed)) continue;
+    const place = listed.portainer;
+    const { parts } = await readStopped(place, await stackContainers(place));
+    const needed = new Map([...parts].filter(([, copy]) => copy === id));
+    if (needed.size === 0) continue;
+    const { what, commands, older } = partlyChanged(run, needed);
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${what}, and the snapshot ${id} holds that data from just before, so OpsCrew does not delete it yet. ${NOTHING_CHANGED}`,
+      { hint: `Put the data back first: run ${commands}. ${older}` },
+    );
+  }
+}
+
+/**
  * `opscrew snapshot delete <id>` on the environment `deps` belong to: refused while a deploy or a
  * move runs; otherwise finds `id` among its data snapshots, then its providers' whole-server ones,
  * and, with the off-server copy on, in its bucket, and deletes it after the destroy-grade approval.
@@ -132,6 +162,7 @@ export async function deleteSnapshot(
   await requireNoDeployOrMove(run, "delete a snapshot");
   const listings = data ? await dataListings(run) : [];
   const holders = listings.filter((place) => place.listing.abouts.some((about) => about.id === id));
+  await requireNotNeeded(run, listings, id);
   const held = mergeListings(holders).find((entry) => entry.id === id);
   const provider =
     held === undefined && target === "servers"
@@ -158,10 +189,12 @@ export async function deleteSnapshot(
   const approval = await deps.approvals.request({
     kind: "remote-exec",
     title: `Delete the snapshot ${id} of ${environment} ${where}`,
-    details: (entry === undefined
-      ? bucketOnlyLines(id, offBucket ?? "")
-      : deletionLines(entry, provider !== undefined, offBucket)
-    ).join("\n"),
+    details: [
+      ...unseenDeployLines(run),
+      ...(entry === undefined
+        ? bucketOnlyLines(id, offBucket ?? "")
+        : deletionLines(entry, provider !== undefined, offBucket)),
+    ].join("\n"),
     allowDestroy: true,
     confirmPhrase: id,
   });

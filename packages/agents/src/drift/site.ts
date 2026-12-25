@@ -190,7 +190,7 @@ async function pagesDrift(
   const stateKind = await inspectState(deps, statePath);
   deps.reporter.step("Checking your Cloudflare and GitHub access");
   await setupCloudflare(deps, plan, services, { foreignRecords: "report" });
-  const { owner, repo } = await githubCoordinates(gitClient(deps));
+  const { owner, repo } = await githubCoordinates(gitClient(deps), deps.env);
   const github = await githubClientFromToken(deps);
   if (github === undefined) {
     throw missing("GitHub", githubConnector({ token: undefined, fetch: deps.fetch }).credentials);

@@ -3,9 +3,9 @@ import { OpsCrewError, Redactor } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { dockerFrames, fakePortainer } from "./__fixtures__/fake-portainer";
-import { PortainerApiError, portainerClient } from "./client";
+import { answerLost, PortainerApiError, portainerClient } from "./client";
 import { sinceAfter } from "./docker";
-import { PortainerCertificateError } from "./pinned";
+import { PortainerCertificateError, PortainerNoAnswerError } from "./pinned";
 import { valueFingerprint, valueFingerprints } from "./values";
 
 describe("valueFingerprints", () => {
@@ -666,6 +666,44 @@ describe("container reads", () => {
     expect(timeouts["POST start"]).toBe(120_000);
     expect(timeouts["POST exec"]).toBe(30_000);
     expect(sleeps).toEqual([200]);
+  });
+
+  it("gives a stack's start and stop ten minutes: Portainer answers once Compose is done", async () => {
+    const fake = fakePortainer({ stacks: [stack(1)] });
+    const timeouts: Record<string, number> = {};
+    const client = portainerClient(endpoint, fake.tokens.admin, {
+      request: (init) => {
+        timeouts[init.path.split("?")[0]?.split("/").at(-1) ?? ""] = init.timeoutMs;
+        return fake.request(init);
+      },
+    });
+    // What Portainer answers doesn't matter here.
+    await Promise.allSettled([client.stopStack(1, 3), client.startStack(1, 3)]);
+    expect(timeouts).toEqual({ stop: 600_000, start: 600_000 });
+  });
+
+  it("tells an answer that a proxy ended, or that never came, from Portainer's own refusal", async () => {
+    const token = fakeSecret("generic-password", "lost");
+    const caught = async (request: () => Promise<{ status: number; body: string }>) => {
+      const client = portainerClient(endpoint, token, { request });
+      return client.stopStack(1, 3).catch((error: unknown) => error);
+    };
+    for (const status of [502, 503, 504, 524]) {
+      expect(answerLost(await caught(async () => ({ status, body: "<html>" })))).toBe(true);
+    }
+    for (const status of [400, 401, 403, 404, 409, 500]) {
+      expect(answerLost(await caught(async () => ({ status, body: "{}" })))).toBe(false);
+    }
+    // Still told apart once a secret in it is hidden.
+    const silent = await caught(async () => {
+      throw new PortainerNoAnswerError(`No answer to ${token}.`, "Check it.");
+    });
+    expect((silent as Error).message).not.toContain(token);
+    expect(answerLost(silent)).toBe(true);
+    const unreachable = await caught(async () => {
+      throw new OpsCrewError("PROVIDER_ERROR", "Could not reach Portainer.");
+    });
+    expect(answerLost(unreachable)).toBe(false);
   });
 
   it("refuses an exec with plain words: a stopped container, a standard user's token", async () => {

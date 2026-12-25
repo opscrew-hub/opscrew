@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   applyShared,
@@ -188,6 +188,30 @@ async function writeWorkerState(s: Setup): Promise<void> {
 }
 
 describe.skipIf(!findExecutable("git"))("provision on Cloudflare's hosting", () => {
+  it.each(["no record", "an older one"])(
+    "stops before any change when GitHub has other generated values than this computer (%s, #580)",
+    async (kept) => {
+      const base = sitePlan({ env: ["API_KEY"] });
+      const session = { name: "SESSION_SECRET", secret: true, source: "generated" as const };
+      const plan = { ...base, app: { ...base.app, env: [...base.app.env, session] } };
+      const s = await setup({ plan });
+      await runProvision(s.deps, { services: s.services });
+      const secret = "OPSCREW_ENV_SESSION_SECRET";
+      expect(s.github.secrets.get(secret)).toBeDefined();
+      if (kept === "no record") {
+        await rm(s.deps.paths.projectHomeDir, { recursive: true });
+        await rm(s.deps.paths.stateDir, { recursive: true });
+      } else await s.github.setActionsSecret("acme", "shop", secret, "rotated-elsewhere");
+      const before = s.github.secrets.get(secret);
+      s.handler.requests.length = 0;
+      const error = await runProvision(s.deps, { services: s.services }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(OpsCrewError);
+      expect((error as OpsCrewError).message).toMatch(/SESSION_SECRET.*Nothing was changed/s);
+      expect(s.handler.requests).toEqual([]);
+      expect(s.github.secrets.get(secret)).toBe(before);
+    },
+  );
+
   it("a static site: checks, files, the IaC plan, the shared rules, the secrets and the pull request", async () => {
     const s = await setup();
     const result = await runProvision(s.deps, { services: s.services });

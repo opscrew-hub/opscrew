@@ -22,6 +22,7 @@ export {
   releaseVariables,
   SERVICE_SPECS,
   type ServiceUrlKind,
+  secretVariables,
   serviceImageKey,
   serviceImageRef,
   serviceRotation,
@@ -324,6 +325,7 @@ export {
 } from "./workflow/snapshot-script";
 export {
   type PartRestore,
+  PUT_BACK,
   partRestore,
   queueServices,
   type RestoreProject,

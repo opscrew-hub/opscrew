@@ -4,7 +4,7 @@ Starts once #540 is merged. One pull request for T10401 to T10404 and T10408
 (`claude/541-cloud-restore`), one for T10405 and T10406 (`claude/541-cloud-moves`).
 
 - [x] T10400 (lead) `research.md`, `spec.md`, `plan.md` and this file
-- [ ] T10401 The data task
+- [ ] T10401 The data task (built on the branch at `6be3bfb87`, not reviewed yet; plan.md has what was decided)
   - **Owns:** `packages/iac-templates/src/data-task/**`, the clouds' HCL and connectors in
     `packages/providers/{aws,azure,gcp}/src`, `packages/agents/src/shared/data-task.ts`, their tests
   - **Accept:** decision 1; FR-10405, FR-10406; SC-10403. A connector starts a job, waits for it and

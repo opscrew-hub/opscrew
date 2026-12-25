@@ -83,13 +83,14 @@ function mapPipelineStatus(status: string): GitPlatformPipelineRun["status"] {
     case "scheduled":
       return "queued";
     case "running":
+    // Its jobs' scripts may still be at work until it is `canceled`.
+    case "canceling":
       return "running";
     case "success":
       return "success";
     case "failed":
       return "failed";
     case "canceled":
-    case "canceling":
       return "cancelled";
     case "skipped":
       return "skipped";

@@ -21,6 +21,7 @@ import { runtimeDir } from "../runtime-dir";
 import { tunnelMode } from "../tunnel";
 import { composeTakeOver } from "./crypt-unlock";
 import { COMMIT_LABEL, pipelineDeployedLines, sayNotDeployed, saysDeployed } from "./deployed-line";
+import { gameAgentConnectionLines, gameAgentUploadLines, gameAgentVariables } from "./game-agent";
 import { linuxGsmCheckScript } from "./linuxgsm";
 import {
   DEPLOY_SECRETS,
@@ -168,6 +169,33 @@ export function pipelineEnvFiles(plan: DeployPlan): PipelineEnvFile[] {
     });
   }
   return files;
+}
+
+/**
+ * A container game's agent (#589): its address and token into `game-agent.env`, and its folders,
+ * audit file and ids, as GitHub's upload prepares them ({@link gameAgentUploadLines}). Each value
+ * may be a variable or a file (GitLab's File type), whose line end is left out; without one it is
+ * empty, and the agent stands by. On Bitbucket one variable holds both, which `check`, run before
+ * anything reaches the server, has read ({@link gameAgentConnectionLines}).
+ */
+function gameAgentLines(
+  plan: DeployPlan,
+  dir: string,
+  on: (cmd: string) => string,
+): { check: string[]; write: string[] } {
+  const [url, token] = gameAgentVariables(plan);
+  if (url === undefined) return { check: [], write: [] };
+  const write = (read: { url: string; token: string }) =>
+    gameAgentUploadLines(plan, dir, on, read).map((line) => line.trim());
+  if (token === undefined) {
+    return {
+      check: gameAgentConnectionLines(url),
+      write: write({ url: "$_agent_url", token: "$_agent_token" }),
+    };
+  }
+  // Spaced: `$((` would start an arithmetic expansion.
+  const value = (name: string) => `$( (${readVar(name)}) | tr -d '\\r\\n')`;
+  return { check: [], write: write({ url: value(url), token: value(token) }) };
 }
 
 function runtimeUploadPaths(plan: DeployPlan, includeAdditions: boolean): string[] {
@@ -374,6 +402,7 @@ export function serverSteps(
   const initSteps = initStepsFor(plan);
   const startScript = switchCommands(plan, initSteps, edgeFiles, {
     deployedLine: saysDeployed(plan),
+    gameAgent: ctx.gameAgent,
   }).join("\n");
   const targetDir = appDir(plan);
   const targetDockerConfig = dockerConfig(plan);
@@ -389,6 +418,7 @@ export function serverSteps(
     ({ file, variable }) =>
       `(${readVar(variable)}) | ${onTarget(`umask 077 && cat > ${targetDir}/${file}`)}`,
   );
+  const agent = gameAgentLines(plan, targetDir, onTarget);
   const originTlsLines = edgeFiles.originTls ? originTlsWriteLines(plan, onTarget) : [];
   const basicAuthLines = edgeFiles.basicAuth ? basicAuthWriteLines(plan, onTarget) : [];
   const savePreviousLine = onTarget(
@@ -472,6 +502,7 @@ export function serverSteps(
     },
     toServer: ({ before = [], guards, checks, pulled, args, report }) => [
       ...connect(before),
+      ...agent.check,
       ...releaseDbEnvCheckLines(plan),
       ...guards,
       ...checks,
@@ -482,6 +513,7 @@ export function serverSteps(
       ...pulled,
       ...upload,
       ...envWriteLines,
+      ...agent.write,
       ...originTlsLines,
       ...basicAuthLines,
       savePreviousLine,

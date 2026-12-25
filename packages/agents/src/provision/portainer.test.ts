@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
@@ -20,6 +20,7 @@ import { fakeSecret } from "@opscrew/core/testing";
 import {
   DEPLOY_PAUSED_VARIABLE,
   IMAGES,
+  NO_VERSION_MARK,
   renderPortainerStack,
   serviceSpec,
 } from "@opscrew/iac-templates";
@@ -35,6 +36,7 @@ import {
 import { describe, expect, it } from "vitest";
 import { runDns } from "../dns";
 import { swarmPortainer } from "../portainer/__fixtures__/swarm";
+import { keepPendingRotation } from "../rotate/values-pending";
 import { planAndCopyFiles } from "../secrets/__fixtures__/world";
 import { knownRecipients, sopsConfigFile } from "../secrets/store";
 import {
@@ -50,6 +52,8 @@ import {
   tunnelDeletes,
 } from "../shared/__fixtures__/tunnel";
 import { stackFollowsReason } from "../shared/apply-command";
+import { markedDocker, RESTORED, STOPPED } from "../snapshot/__fixtures__/portainer";
+import { SH_AVAILABLE } from "../snapshot/__fixtures__/server";
 import {
   createProject,
   createTestPhaseDeps,
@@ -645,6 +649,73 @@ describe.skipIf(!findExecutable("git"))("opscrew provision for the user's Portai
     );
   });
 
+  it.skipIf(!SH_AVAILABLE).each([
+    ["ran", "running", "2026-10-13T00:00:00Z"],
+    ["didn't run", "exited", "2026-10-01T00:00:00Z"],
+  ] as const)(
+    "notes before the stack changes whether the app %s on data a restore left partly changed (#571)",
+    async (how, state, startedAt) => {
+      const s = await setup({ changes: APP_TUNNEL });
+      await s.run();
+      s.github.openPull = OPEN_PULL;
+      s.engine.scenario.changes = [];
+      s.fake.volumes.push({
+        Name: "opscrew-shop_snapshots",
+        Labels: { "com.docker.compose.project": "opscrew-shop" },
+      });
+      const id = "opscrew-shop-app".padEnd(64, "0");
+      const { docker, files } = markedDocker(
+        portainerPlan(),
+        {
+          [STOPPED]: `part db 20261011T120000Z\napp ${id} 2026-10-01T00:00:00Z\n`,
+          [RESTORED]: `${NO_VERSION_MARK}\nopscrew status\npartly\n`,
+        },
+        { state, startedAt },
+      );
+      s.services.docker = () => docker;
+      const seen: boolean[] = [];
+      const request = s.fake.request;
+      s.fake.request = async (init) => {
+        if (init.method !== "GET" && init.path.startsWith("/api/stacks/")) {
+          seen.push(files.has(STOPPED), files.has(RESTORED));
+        }
+        return request(init);
+      };
+      await writeFile(
+        join(s.root, "production.env"),
+        `STRIPE_SECRET_KEY=${fakeSecret("stripe-live-key", "another")}\n`,
+      );
+      expect(await s.run()).toMatchObject({ stackApplied: true });
+      expect(seen.length).toBeGreaterThan(0);
+      expect(new Set(seen)).toEqual(new Set([how !== "ran"]));
+    },
+  );
+
+  it.skipIf(!SH_AVAILABLE)(
+    "goes on with a warning when it can't read what an earlier restore left (#571)",
+    async () => {
+      const s = await setup({ changes: APP_TUNNEL });
+      await s.run();
+      s.github.openPull = OPEN_PULL;
+      s.engine.scenario.changes = [];
+      s.fake.volumes.push({
+        Name: "opscrew-shop_snapshots",
+        Labels: { "com.docker.compose.project": "opscrew-shop" },
+      });
+      const { docker } = markedDocker(portainerPlan(), {}, {});
+      docker.onStart = () => ({ exitCode: 1 });
+      s.services.docker = () => docker;
+      await writeFile(
+        join(s.root, "production.env"),
+        `STRIPE_SECRET_KEY=${fakeSecret("stripe-live-key", "another")}\n`,
+      );
+      expect(await s.run()).toMatchObject({ stackApplied: true });
+      expect(s.deps.reporter.text()).toContain(
+        "OpsCrew could not check whether the app ran on data that an earlier restore left partly changed",
+      );
+    },
+  );
+
   it("after the merge, a run with nothing to change publishes nothing and says how stored values reach the app", async () => {
     const s = await setup({ changes: APP_TUNNEL });
     await s.run();
@@ -668,6 +739,99 @@ describe.skipIf(!findExecutable("git"))("opscrew provision for the user's Portai
       "OpsCrew stored the deploy secrets in GitHub Actions again. If you changed a value, the running app gets it on its next deploy: run opscrew-deploy.yml on main in GitHub Actions, or push a commit.",
     );
   });
+
+  it("names an unfinished rotation, not other values, while the stack has its old ones (#580)", async () => {
+    const s = await setup({ changes: APP_TUNNEL });
+    await s.run();
+    s.github.openPull = OPEN_PULL;
+    s.engine.scenario.changes = [];
+    const file = join(s.deps.paths.projectHomeDir, "generated_values.json");
+    const values = JSON.parse(await readFile(file, "utf8"));
+    await writeFile(file, JSON.stringify({ ...values, dbPassword: "the-new-one" }));
+    await keepPendingRotation(s.deps, {
+      names: ["db"],
+      services: {},
+      hash: "b".repeat(64),
+      step: "started",
+    });
+    s.handler.requests.length = 0;
+    const error = await s.run().catch((e: unknown) => e as OpsCrewError);
+    expect(error).toMatchObject({
+      message: expect.stringMatching(
+        /The rotation of db in prod is unfinished.*Nothing was changed/s,
+      ),
+      hint: expect.stringContaining("`opscrew rotate db`"),
+    });
+    expect(s.handler.requests).toEqual([]);
+  });
+
+  it("stops when GitHub got the build's values from elsewhere since (#580)", async () => {
+    const base = portainerPlan();
+    const env = [...base.app.env, { name: "VITE_SITE", secret: false, source: "user" as const }];
+    const s = await setup({ plan: { ...base, app: { ...base.app, env } }, changes: APP_TUNNEL });
+    await writeFile(join(s.root, "production.env"), `STRIPE_SECRET_KEY=${STRIPE}\nVITE_SITE=a\n`);
+    await s.run();
+    s.github.openPull = OPEN_PULL;
+    s.engine.scenario.changes = [];
+    await s.github.setActionsSecret("acme", "shop", "OPSCREW_BUILD_ENV", "VITE_SITE=b\n");
+    await writeFile(join(s.root, "production.env"), `STRIPE_SECRET_KEY=${STRIPE}\n`);
+    s.handler.requests.length = 0;
+    const error = await s.run().catch((e: unknown) => e as OpsCrewError);
+    expect((error as OpsCrewError).message).toMatch(/OPSCREW_BUILD_ENV.*Nothing was changed/s);
+    expect(s.handler.requests).toEqual([]);
+    expect(s.github.secrets.get("OPSCREW_BUILD_ENV")).toBe("VITE_SITE=b\n");
+  });
+
+  it.each(["no record", "an older one", "neither record nor connection"])(
+    "stops before any change when the stack has other values than this computer (%s, #580)",
+    async (kept) => {
+      const s = await setup({ changes: APP_TUNNEL });
+      await s.run();
+      s.github.openPull = OPEN_PULL;
+      s.engine.scenario.changes = [];
+      const env = () =>
+        s.fake.stacks
+          .find((stack) => stack.Name === "opscrew-shop")
+          ?.Env.map(({ name, value }) => [name, value]);
+      const before = env();
+      const file = join(s.deps.paths.projectHomeDir, "generated_values.json");
+      if (kept === "an older one") {
+        const values = JSON.parse(await readFile(file, "utf8"));
+        values.env.SESSION_SECRET = "an-older-one";
+        await writeFile(file, JSON.stringify(values));
+      } else {
+        await rm(file);
+        await rm(join(s.deps.paths.projectHomeDir, "app_values.json"), { force: true });
+      }
+      if (kept === "neither record nor connection") {
+        await rm(s.deps.paths.projectHomeDir, { recursive: true });
+        await rm(s.deps.paths.stateDir, { recursive: true });
+        const { target } = await readArtifact("plan", s.deps.paths.files.plan);
+        if (target.provider !== "portainer") throw new Error("not Portainer's plan");
+        await recordPortainerConnection(s.deps.paths, {
+          url: PORTAINER_URL,
+          certFingerprint: CERT.fingerprint,
+          environmentId: 3,
+          environmentName: "local",
+          arch: "amd64",
+          redeploy: target.redeploy,
+          web: target.web,
+        });
+      }
+      const mutations = s.fake.mutations().length;
+      s.handler.requests.length = 0;
+      for (const planOnly of [false, true]) {
+        const error = await s.run({ planOnly }).catch((e: unknown) => e as OpsCrewError);
+        expect(error).toBeInstanceOf(OpsCrewError);
+        const { message } = error as OpsCrewError;
+        expect(message).toContain("Nothing was changed");
+        if (kept !== "neither record nor connection") expect(message).toContain("SESSION_SECRET");
+      }
+      expect(s.fake.mutations()).toHaveLength(mutations);
+      expect(s.handler.requests).toEqual([]);
+      expect(env()).toEqual(before);
+    },
+  );
 
   it("plans an update naming only the key of a rotated secret", async () => {
     const s = await setup({ changes: APP_TUNNEL });

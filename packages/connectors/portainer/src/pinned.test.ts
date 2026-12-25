@@ -10,6 +10,7 @@ import {
   fetchCertificateFingerprint,
   inspectCertificate,
   PortainerCertificateError,
+  PortainerNoAnswerError,
   parsePortainerEndpoint,
   pinnedRequest,
 } from "./pinned";
@@ -234,6 +235,37 @@ describe.skipIf(certificateSupport !== undefined)(
     });
   },
 );
+
+describe("a request whose answer never comes", () => {
+  const post = (port: number, timeoutMs = 5_000) =>
+    pinnedRequest({ url: `http://127.0.0.1:${port}` })({
+      method: "POST",
+      path: "/api/stacks/1/stop?endpointId=3",
+      headers: {},
+      timeoutMs,
+    }).catch((caught: unknown) => caught);
+
+  it("tells one Portainer got, which it may still work on, from one it never did", async () => {
+    const closing = http.createServer(
+      (req) => void req.on("end", () => req.socket.destroy()).resume(),
+    );
+    const silent = http.createServer((req) => void req.resume());
+    const ports: number[] = [];
+    for (const server of [closing, silent]) {
+      servers.push(server);
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      ports.push((server.address() as AddressInfo).port);
+    }
+    expect(await post(ports[0] as number)).toBeInstanceOf(PortainerNoAnswerError);
+    expect(await post(ports[1] as number, 200)).toBeInstanceOf(PortainerNoAnswerError);
+    silent.closeAllConnections();
+    await new Promise<void>((resolve) => void silent.close(() => resolve()));
+    servers.splice(servers.indexOf(silent), 1);
+    const refused = await post(ports[1] as number);
+    expect(refused).toMatchObject({ code: "PROVIDER_ERROR" });
+    expect(refused).not.toBeInstanceOf(PortainerNoAnswerError);
+  });
+});
 
 describe("plain HTTP to this computer", () => {
   it("works for 127.0.0.1 and sends the token only there", async () => {
