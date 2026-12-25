@@ -118,6 +118,7 @@ export async function originCertificateStep(
       intro: [
         "The app's site gets its certificate another way now. The certificate's files stay until the deploy has changed the site; the provision after it removes them. Revoke the ACME token in the OpsCrew dashboard.",
       ],
+      secrets: async () => ({}),
       applying: "Removing the certificate's renewal and its token from the server",
     });
   }

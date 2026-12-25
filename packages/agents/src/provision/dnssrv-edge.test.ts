@@ -6,7 +6,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { HostFactsSchema } from "@opscrew/connector-ssh-host";
-import type { FetchLike } from "@opscrew/contracts";
+import type { ApprovalRequest, FetchLike } from "@opscrew/contracts";
 import { findExecutable } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DeployPlanSchema, readArtifact } from "@opscrew/plan-schema";
@@ -37,6 +37,8 @@ import type { ProvisionServices } from "./types";
 const DOMAIN = "app.example.com";
 const EDGE_HOST = "opscrew-shop.b-cdn.net";
 const EDGE_IP = "198.51.100.20";
+/** What the approval of the second infrastructure plan says. */
+const SECOND = /plan 2 of 2/;
 const HCLOUD = fakeSecret("hcloud-token");
 const BUNNY_KEY = fakeSecret("generic-password", "bunny-key");
 const acmeToken = (digit: string) => ["dnssrv", "acme", `testtoken${digit.repeat(16)}`].join("_");
@@ -83,7 +85,7 @@ function bunnyApi(): FetchLike {
 interface World {
   /** The address the name resolves to while provision waits (default: the edge's). */
   resolves?: () => string;
-  answer?: (title: string, iac: number) => boolean;
+  answer?: (request: ApprovalRequest) => boolean;
   token?: string | null;
 }
 
@@ -93,10 +95,7 @@ async function setup(world: World = {}) {
     join(project.root, "production.env"),
     `STRIPE_SECRET_KEY=${fakeSecret("stripe-live-key")}\n`,
   );
-  let iac = 0;
-  const handler = new ScriptedApprovalHandler((request) =>
-    (world.answer ?? (() => true))(request.title, request.kind === "iac-apply" ? ++iac : 0),
-  );
+  const handler = new ScriptedApprovalHandler(world.answer ?? (() => true));
   const env: Record<string, string | undefined> = {
     ...process.env,
     OPSCREW_HOME: join(project.root, ".home-opscrew"),
@@ -177,13 +176,13 @@ describe.skipIf(!findExecutable("git"))(
       expect(hashes).toHaveLength(2);
       expect(new Set(hashes).size).toBe(2);
       const asked = w.handler.requests.filter((r) => r.kind === "iac-apply");
-      const [first, pointed, second] = asked;
+      const [first, pointed] = asked;
+      const second = asked.find(({ details }) => SECOND.test(details));
       expect(first?.planHash).toBe(hashes[0]);
       expect(pointed?.title).toContain("OpsCrew Managed DNS records");
       // The time without HTTPS is said before the records move, not after.
       expect(pointed?.details).toContain("HTTPS");
       expect(second?.planHash).toBe(hashes[1]);
-      expect(second?.details).toContain("plan 2 of 2");
 
       const { deployment } = await w.plan();
       expect(deployment.edgeNames).toMatchObject({ edge: "bunny", hostnames: [DOMAIN] });
@@ -235,7 +234,7 @@ describe.skipIf(!findExecutable("git"))(
 
     it("keeps the rest of the run when the second plan is refused, and asks again with the next", async () => {
       let refuse = true;
-      const w = await setup({ answer: (_title, iac) => !(refuse && iac === 3) });
+      const w = await setup({ answer: ({ details }) => !(refuse && SECOND.test(details)) });
       await runProvision(w.deps, { services: w.services });
       expect(w.engine.applied).toHaveLength(1);
       expect(w.deps.reporter.text()).toContain("HTTPS isn't ready yet at Bunny.net");
