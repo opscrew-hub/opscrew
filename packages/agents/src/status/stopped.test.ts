@@ -197,7 +197,7 @@ describe("what the containers say wins over the mark of `opscrew stop` (#590)", 
     // Nothing says whether a copy runs.
     const unread = await read({ ...down, poolSlots: "slots 1 1 - 5\nweb-9 rea" }, data);
     expect(unread.stopped).toBeUndefined();
-    expect(unread.lines.join("\n")).toContain("could not read");
+    expect(unread.lines.join("\n")).toContain("could not check that it is still so");
     // What is known already says more.
     const runs = await read(
       { containers: [container("app", "running")], marker: STOP, poolSlots: slots("ready") },
