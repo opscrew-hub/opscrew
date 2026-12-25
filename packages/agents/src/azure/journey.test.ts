@@ -157,6 +157,7 @@ class FakeAzure {
     if (path.includes("/operations/")) {
       return json({ status: ++this.polls % 2 === 1 ? "InProgress" : "Succeeded" });
     }
+    if (path.endsWith("/flexibleServers")) return json({ value: [] });
     if (path.endsWith("/backups")) return json({ value: [] });
     const server = /flexibleServers\/([^/]+)$/.exec(path)?.[1];
     if (server !== undefined && method === "GET") {

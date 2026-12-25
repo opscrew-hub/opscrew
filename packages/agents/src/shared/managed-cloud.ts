@@ -53,7 +53,7 @@ const CONSOLES: Readonly<Record<ManagedCloudProviderId, string>> = {
 };
 
 /** Where each cloud's console keeps the backups of the databases it runs. */
-export const DATABASE_CONSOLE = {
+const DATABASE_CONSOLE = {
   aws: "the RDS console on AWS (Snapshots)",
   azure: "the Azure portal (the database's Backup and restore page)",
   gcp: "the Google Cloud console (Cloud SQL, the instance's Backups page)",
@@ -217,6 +217,25 @@ export async function requireSameAccount(
     `Your credentials now belong to the ${ACCOUNTS[plugin.id]} ${now ?? "(not known)"}, and you approved this change in ${approved}. Nothing was changed.`,
     { hint: "Sign in to the account you mean, then run the command again." },
   );
+}
+
+/** The app's database that its cloud runs, and what reaches it. */
+export interface ManagedDatabaseAt {
+  readonly plugin: Pick<ManagedCloudProviderDefinition, "id" | "credentials">;
+  readonly connector: ManagedCloudConnector;
+  readonly region: string;
+  /** The plan's service (`rds-postgres`). */
+  readonly service: string;
+  /** The cloud's name of the database server. */
+  readonly instance: string;
+}
+
+/** The account that `plugin`'s cloud bills, as an approval names it: `the AWS account 1234`. */
+export function accountText(
+  plugin: Pick<ManagedCloudProviderDefinition, "id">,
+  account: string,
+): string {
+  return `the ${ACCOUNTS[plugin.id]} ${account}`;
 }
 
 /** A backup of the plan's managed database, and what takes it. */

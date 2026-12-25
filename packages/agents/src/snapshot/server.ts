@@ -69,6 +69,7 @@ import {
 } from "../shared";
 import { askClosed, type ServerClosedReading } from "../shared/closed";
 import { codeOf } from "../shared/errors";
+import { refuseOnCloud } from "../shared/managed-cloud";
 import { cloudServerName } from "../shared/servers";
 import { pollUntil } from "../shared/wait";
 import { type OtherAppsServices, requireNoOtherApps } from "../shares/guard";
@@ -519,6 +520,15 @@ async function snapshotWith(
   return snapshotId as string;
 }
 
+/** Refuses a whole-server snapshot at AWS, Azure or Google Cloud (feature 104, FR-10411). */
+function refuseServerDisk({ plan, flags }: SnapshotRun): void {
+  refuseOnCloud(
+    plan,
+    "snapshot or restore the disk of a server",
+    `\`opscrew snapshot${flags}\` backs up the app's database there, and the app itself is deployed again from its image.`,
+  );
+}
+
 /**
  * `opscrew snapshot --server` on the environment `deps` belong to: refused on own servers OpsCrew
  * did not create, Portainer, this computer and while a deploy or a move runs; otherwise shows what
@@ -539,6 +549,7 @@ export async function takeServerSnapshot(
   const run = await snapshotRun(deps, options.services);
   const { environment, flags } = run;
   requireNoGameMigration(run.plan, `opscrew snapshot --server${flags}`, { flags });
+  refuseServerDisk(run);
   const which = options.serverName ?? APP_SERVER;
   const stop = options.stop === true;
   const first = firstAppOf(run);
@@ -768,6 +779,7 @@ export async function restoreServerSnapshot(
   const run = await snapshotRun(deps, options.services);
   const { environment, flags } = run;
   requireNoGameMigration(run.plan, `opscrew restore --server${flags}`, { flags });
+  refuseServerDisk(run);
   const first = firstAppOf(run);
   if (first !== undefined) throw sharedServer(run, first, "opscrew restore --server");
   const providers = snapshotTarget(run) === "servers" ? cloudProviders(run) : [];

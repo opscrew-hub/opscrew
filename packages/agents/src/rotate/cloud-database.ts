@@ -35,6 +35,8 @@ import {
   requireSameAccount,
 } from "../shared/managed-cloud";
 import { managedAddresses, managedAppServices } from "../shared/managed-services";
+import { databaseAt } from "../snapshot/cloud";
+import { requireNoUnfinishedRestore } from "../snapshot/cloud-restore-record";
 import type { CloudRotation } from "./cloud";
 import { forgetCloudCandidates, newCloudValue } from "./cloud-candidates";
 
@@ -107,6 +109,7 @@ export async function rotateCloudDatabase(
   if (database === undefined) {
     throw await noAddress(deps, plan);
   }
+  await requireNoRestore(deps, plan, engine, outputs);
   const facts = await appFacts(deps);
   await requireManagedDatabase(deps, plan, managed, facts);
   const password = await newCloudValue(deps, CLOUD_DATABASE);
@@ -184,12 +187,29 @@ export async function rotateHostDatabase(
   const engine = options.engine ?? (await chooseEngine(deps, plan.infra.engine));
   const outputs = await previousOutputs(engine, resolve(deps.paths.root, plan.infra.dir), deps.env);
   if (managedAddresses(outputs).database === undefined) throw await noAddress(deps, plan);
+  await requireNoRestore(deps, plan, engine, outputs);
   await keepDatabasePassword(deps, database.engine, await newCloudValue(deps, CLOUD_DATABASE));
   await forgetCloudCandidates(deps, [CLOUD_DATABASE]);
   return {
     names: [],
     next: `run \`${await provisionCommand(deps)}\` and approve it: it gives the database its new password and stores it for the deploy. Then run the ${posix.basename(plan.cicd.workflowPath)} workflow in GitHub (or push to ${plan.cicd.branch}) at once: until that deploy the running app can't open a new connection to its database.`,
   };
+}
+
+/** @throws OpsCrewError `PHASE_PRECONDITION` while a restore of the database hasn't ended. */
+async function requireNoRestore(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  engine: IacEngine,
+  outputs: Readonly<Record<string, unknown>>,
+): Promise<void> {
+  await requireNoUnfinishedRestore(
+    deps,
+    plan,
+    "change the database's password",
+    { database: () => databaseAt(deps, plan, engine), outputs: async () => outputs },
+    { strict: true },
+  );
 }
 
 /** What `opscrew analyze` found of the app, if it ran. */

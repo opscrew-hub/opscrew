@@ -102,6 +102,8 @@ export interface ManagedCloudAppServices {
     /** Whether the cache is reached over TLS, with a certificate the app's image trusts. */
     readonly tls: boolean;
   };
+  /** Why this compute can't run the app's release command, and what to do; absent: it can. */
+  readonly releaseCommand?: { readonly refused: string; readonly hint: string };
 }
 
 /** Live status summary returned by a managed-cloud connector (read-only). */
@@ -145,6 +147,8 @@ export interface ManagedCloudLogLine {
 /** A managed database/storage snapshot metadata record. */
 export interface ManagedCloudSnapshotEntry {
   readonly id: string;
+  /** The name OpsCrew gave it, where the cloud gives it an id of its own. */
+  readonly name?: string;
   readonly service: string;
   readonly engine: string;
   readonly createdAt: string;
@@ -154,14 +158,42 @@ export interface ManagedCloudSnapshotEntry {
   readonly automatic?: boolean;
 }
 
-/** Result of an isolated throwaway restore drill (ADR 0034). */
-export interface ManagedCloudRestoreDrillResult {
-  readonly snapshotId: string;
+/** A database that the cloud runs, by the plan's `service` (`rds-postgres`) and the cloud's name. */
+export interface ManagedCloudDatabase {
+  readonly region: string;
   readonly service: string;
-  readonly verified: boolean;
-  readonly durationMs: number;
-  readonly cleanedUp: boolean;
-  readonly detail: string;
+  readonly instance: string;
+}
+
+/** What the cloud says of a database it runs. */
+export interface ManagedCloudDatabaseFacts {
+  /** Its size as the cloud names it (`db.t4g.micro`). */
+  readonly size: string;
+  readonly storageGb: number;
+  /** How many days the cloud keeps its automatic backups; 0 without any. */
+  readonly keepsDays: number;
+  /** What one server of this size and disk costs a month. Absent: OpsCrew has no price for it. */
+  readonly monthlyUsd?: number;
+  /** The version it runs, as the cloud writes it (`17.5`, `POSTGRES_16`). Absent: not said. */
+  readonly version?: string;
+}
+
+/** The database that an app has already, before its infrastructure files are rendered again. */
+export interface ManagedCloudDeployedDatabase {
+  readonly engine: "postgres" | "mysql";
+  /** The version it runs, as the cloud writes it (`17.5`, `POSTGRES_16`). */
+  readonly version: string;
+}
+
+/** What a throwaway copy of a database is marked with (tags, or labels), by name. */
+export type ManagedCloudMarks = Readonly<Record<string, string>>;
+
+/** A throwaway copy of a database, as the cloud lists it. */
+export interface ManagedCloudDatabaseCopy {
+  readonly id: string;
+  readonly marks: ManagedCloudMarks;
+  /** When it was made, where the cloud says. */
+  readonly createdAt?: string;
 }
 
 /** Dependencies injected by core into a managed-cloud connector (never global network/env). */
@@ -211,6 +243,11 @@ export interface ManagedCloudConnector {
     readonly principalArn?: string;
     readonly error?: string;
   }>;
+  /**
+   * When the sign-in in use ends, as an ISO time; `undefined` when the cloud doesn't say. Only for a
+   * cloud whose sign-in can't be renewed while a command runs. Read-only. Optional.
+   */
+  signInEndsAt?(): Promise<string | undefined>;
   /**
    * Whether the account already has GitHub Actions' OIDC identity provider
    * (`token.actions.githubusercontent.com`). Read-only. Throws, naming the missing permission,
@@ -331,6 +368,40 @@ export interface ManagedCloudConnector {
     readonly region: string;
     readonly repository: string;
   }): Promise<string | undefined>;
+  /**
+   * Runs the data task once and waits until it ends, for as long as two hours (feature 104). The
+   * same run again waits for the one that still runs instead of starting another; while a different
+   * one runs, it throws and starts nothing. The task takes the password from the cloud's own store,
+   * where it is only for the run. Called only after an approval that names what the job does, or for
+   * a job that changes nothing (`check`, `dump`). Optional.
+   */
+  runDataTask?(input: ManagedCloudDataTaskRun): Promise<ManagedCloudDataTaskEnd>;
+  /**
+   * The app's file bucket with its old versions, for a cloud whose bucket this computer reaches
+   * (feature 104). `files` is the infrastructure's output `files`, as the provider wrote it. Its
+   * two writes are called only after an approval. Optional: see `putFilesBack`.
+   */
+  fileStore?(input: { readonly region: string; readonly files: unknown }): ManagedCloudFileStore;
+  /**
+   * What core does with a `fileStore`, done in one run inside the app's network, for a cloud whose
+   * storage only that network reaches (feature 104). With `write: false` it only counts; with true it
+   * is called only after an approval that names the counts. Optional.
+   */
+  putFilesBack?(
+    input: ManagedCloudFilesAsk & { readonly region: string; readonly files: unknown },
+  ): Promise<ManagedCloudFilesResult>;
+  /**
+   * The lifecycle rules on the app's file bucket (feature 104). It only reads. `outputs` are the
+   * infrastructure's from its last apply, also from before the bucket kept old versions. A bucket
+   * that is no longer there has none. Optional.
+   */
+  fileRules?(input: {
+    readonly region: string;
+    readonly appName: string;
+    readonly environment: string;
+    readonly target: unknown;
+    readonly outputs: Readonly<Record<string, unknown>>;
+  }): Promise<ManagedCloudFileRules>;
   listSnapshots(input: {
     readonly region: string;
     readonly identifierPrefix: string;
@@ -342,14 +413,234 @@ export interface ManagedCloudConnector {
     readonly instanceId: string;
     readonly snapshotId: string;
   }): Promise<ManagedCloudSnapshotEntry>;
-  runRestoreDrill(input: {
-    readonly region: string;
-    readonly snapshotId: string;
-    readonly service: string;
-    readonly drillInstanceId: string;
-    readonly dbSubnetGroupName?: string;
-    readonly vpcSecurityGroupIds?: readonly string[];
-  }): Promise<ManagedCloudRestoreDrillResult>;
+  /**
+   * Deletes a backup of `instance` that was taken by hand. Called only after an approval that names
+   * it. Optional.
+   */
+  deleteSnapshot?(
+    input: ManagedCloudDatabase & { readonly snapshotId: string },
+  ): Promise<"deleted" | "already gone">;
+  /** What the cloud says of `instance`. Read-only. Optional, as the three below. */
+  readDatabase?(input: ManagedCloudDatabase): Promise<ManagedCloudDatabaseFacts>;
+  /**
+   * The database servers in the place of `instance` that have all of `marks`, or whose name starts
+   * with `namePrefix`, whatever their state; never `instance` itself. It throws when the cloud may
+   * have left one out. Read-only.
+   */
+  listDatabaseCopies?(
+    input: ManagedCloudDatabase & {
+      readonly marks: ManagedCloudMarks;
+      readonly namePrefix?: string;
+    },
+  ): Promise<readonly ManagedCloudDatabaseCopy[]>;
+  /**
+   * Restores a backup of `instance` into a new server `copyId`, marked with `marks` from its first
+   * moment, and waits until it answers, for as long as two hours. The server has the size of
+   * `instance`, no standby and no public address, and is in the network that the data task reaches.
+   * Called only after an approval that names it. When it throws, the server may be there.
+   */
+  makeDatabaseCopy?(
+    input: ManagedCloudDatabase & {
+      readonly snapshotId: string;
+      /** When the backup was taken, as `listSnapshots` says. */
+      readonly takenAt: string;
+      readonly copyId: string;
+      readonly marks: ManagedCloudMarks;
+      /** The infrastructure's output `data_task`, as the provider wrote it. */
+      readonly task: unknown;
+      /**
+       * Told `sent` right before the one request that makes the server, and `refused` when the
+       * cloud answered that it makes none. After `sent` alone, the server may be there.
+       */
+      readonly onRequest?: (what: "sent" | "refused") => void;
+      /** Once aborted, it asks for nothing more and throws after the request under way. */
+      readonly stop?: AbortSignal;
+    },
+  ): Promise<{
+    /** What `setDatabasePassword` takes. */
+    readonly instance: string;
+    readonly host: string;
+    readonly port: string;
+  }>;
+  /**
+   * Asks the cloud once to delete the server `copyId` with its data and its backups, only if it has
+   * all of `marks`; `listDatabaseCopies` shows when it is gone. The cloud refuses it while it still
+   * makes the server.
+   */
+  deleteDatabaseCopy?(
+    input: ManagedCloudDatabase & { readonly copyId: string; readonly marks: ManagedCloudMarks },
+  ): Promise<void>;
+}
+
+/** What the data task runs, from core: the images by digest, and the programs `sh -c` runs in them. */
+export interface ManagedCloudDataTask {
+  /** The database's own programs, and the job (its settings are variables). */
+  readonly image: string;
+  readonly script: string;
+  /**
+   * What takes a dump's file to the task's bucket (`store`), or brings a load's from it (`fetch`,
+   * its first argument), for a cloud that can't mount the bucket.
+   */
+  readonly transferImage: string;
+  readonly transferScript: string;
+}
+
+/**
+ * The app's release command (`app.releaseCommand`, feature 104), which a deploy runs once in the new
+ * image before the new version goes live.
+ */
+export interface ManagedCloudRelease {
+  /** The words the image's own entrypoint gets. */
+  readonly command: readonly string[];
+  /**
+   * What core gives every cloud's deploy for it, in Python: the container's words with its output
+   * clean of the app's secrets, and how to wait for it and show its last lines. The cloud's own
+   * program goes after it.
+   */
+  readonly program: string;
+}
+
+/** One run of the data task. */
+export interface ManagedCloudDataTaskRun {
+  readonly region: string;
+  readonly appName: string;
+  readonly environment: string;
+  /** The infrastructure's output `data_task`, as the provider wrote it. */
+  readonly task: unknown;
+  /** Names this run: at most 60 letters, digits and hyphens. */
+  readonly run: string;
+  /** The job's settings; none is secret. */
+  readonly variables: Readonly<Record<string, string>>;
+  /** The login of the database's user, for `DATA_PASSWORD`. */
+  readonly password: string;
+  /** Starts nothing: only throws when another run is under way, which a run would refuse too. */
+  readonly lookOnly?: boolean;
+  /** Once aborted, it waits no longer, takes the login back and throws. */
+  readonly stop?: AbortSignal;
+}
+
+/** How a run of the data task ended. */
+export interface ManagedCloudDataTaskEnd {
+  /** The lines the task printed, in their order, redacted. */
+  readonly lines: readonly string[];
+  /** What the cloud says of a task that didn't start or was stopped, redacted. */
+  readonly stopped?: string;
+}
+
+/** One version of a file in the app's bucket, or the mark a cloud leaves where one was deleted. */
+export interface ManagedCloudFileVersion {
+  readonly name: string;
+  /** The cloud's own id of the version. */
+  readonly id: string;
+  /** Since when the file was this version (ISO 8601). */
+  readonly at: string;
+  /** Until when, for a cloud that says so of an old version. */
+  readonly until?: string;
+  /** Whether it is what the file is now. */
+  readonly current: boolean;
+  /** Set for a deletion's mark, which has no content. */
+  readonly deletion?: true;
+  readonly bytes: number;
+  /** Two versions with the same one and as many bytes have the same content. */
+  readonly checksum: string;
+  /** Where the cloud keeps the version (S3's storage class), for a copy to go there too. */
+  readonly storageClass?: string;
+}
+
+/** `changed`: something else wrote the file since the caller looked, so it was left as it is. */
+export type ManagedCloudFileWrite = "done" | "changed";
+
+/** What the lifecycle rules on an app's file bucket are. */
+export interface ManagedCloudFileRules {
+  /** One of them isn't OpsCrew's own. */
+  readonly yours: boolean;
+  /**
+   * There is a policy without a rule of the user's, which a new one can't be made beside (Azure): the
+   * infrastructure takes it over when its state doesn't hold it. The name of the storage account.
+   */
+  readonly left?: string;
+  /** After how many days OpsCrew's own rule deletes an old version, where only that tells it (Google). */
+  readonly days?: number;
+}
+
+/** The app's file bucket. Every write keeps what was there as an old version. */
+export interface ManagedCloudFileStore {
+  /** The time now by the cloud's own clock, which dates the versions (ISO 8601). */
+  time(): Promise<string>;
+  /** Every version, those of one file together and the newest of them first or last. */
+  versions(): AsyncIterable<ManagedCloudFileVersion>;
+  /** Copies `version` on top of the file while that is `current` (absent: while there is none). */
+  putBack(
+    version: ManagedCloudFileVersion,
+    current?: ManagedCloudFileVersion,
+  ): Promise<ManagedCloudFileWrite>;
+  /** Deletes the file while it is `current`, which stays as an old version. */
+  remove(current: ManagedCloudFileVersion): Promise<ManagedCloudFileWrite>;
+}
+
+/** The moment files go back to, and what is known of it. */
+export interface ManagedCloudFilesAsk {
+  /** ISO 8601. */
+  readonly moment: string;
+  /**
+   * When the plan looked, by the cloud's clock: a file written after it is left as it is. Absent for
+   * the count that makes the plan, which looks now.
+   */
+  readonly through?: string;
+  /**
+   * Whether the bucket still has every version that was there at the moment, and keeps it for two
+   * hours more. Without it, or after those, a file with no version from then is left as it is: it
+   * may be new, or have lost its old version.
+   */
+  readonly complete: boolean;
+  /**
+   * When the run ended that `moment` was just before, so that this undoes it: the count's `undoes`.
+   * Azure needs it to tell which files that run brought back.
+   */
+  readonly undoes?: string;
+  /** Puts the files back; false only counts. */
+  readonly write: boolean;
+}
+
+/** Files by what putting them back does with each. */
+export interface ManagedCloudFileCounts {
+  /** Gets its earlier content. */
+  readonly change: number;
+  /** Is gone now and comes back. */
+  readonly back: number;
+  /** Wasn't there and is removed. */
+  readonly remove: number;
+}
+
+/** What a count or a run found and did. */
+export interface ManagedCloudFilesResult {
+  readonly found: ManagedCloudFileCounts;
+  /** Has the same content now as then. */
+  readonly same: number;
+  /** Without a version from then, where `complete` is false or the run took over two hours. */
+  readonly unknown: number;
+  /** What the copies add up to. */
+  readonly bytes: number;
+  /** The first of the files found, in the bucket's order. */
+  readonly first: readonly {
+    readonly name: string;
+    readonly what: keyof ManagedCloudFileCounts;
+  }[];
+  readonly done: ManagedCloudFileCounts;
+  /** Written since the plan looked, and left as they are. */
+  readonly newer: number;
+  readonly failed: number;
+  readonly firstFailed: readonly { readonly name: string; readonly why: string }[];
+  /** When it looked by the cloud's clock, or the ask's own `through`. */
+  readonly through: string;
+  /** The moment to put the files back to that undoes this run. Absent when it wrote nothing. */
+  readonly undo?: string;
+  /** When the run that `undo` undoes had made its last write, by the cloud's clock (Azure). */
+  readonly ended?: string;
+  /** The `ended` of the run that this undoes; absent for none that is known (Azure). */
+  readonly undoes?: string;
+  /** Why it ended before the last file, redacted. */
+  readonly stopped?: string;
 }
 
 /** Plain-data definition exported as default / named export by `@opscrew/provider-<id>`. */
@@ -498,6 +789,33 @@ export interface ManagedCloudProviderDefinition {
      * no longer makes without deleting it. Absent: not known, or no state yet.
      */
     readonly stateResources?: readonly string[];
+    /**
+     * What a managed database of the app gets beside it (feature 104): a task that runs only when
+     * the connector's `runDataTask` starts it, with the output `data_task` that says where. Ignored
+     * for an app whose database OpsCrew doesn't make. Absent: no such task.
+     */
+    readonly dataTask?: ManagedCloudDataTask;
+    /**
+     * The app's release command: what its deploys run it in, or the rights they need for it. A
+     * compute that `appServices` says can't run one refuses it. Absent: the app has none.
+     */
+    readonly release?: ManagedCloudRelease;
+    /**
+     * Node's image by its digest, for a cloud whose `putFilesBack` runs in the app's network
+     * (feature 104). Ignored by every other, and for an app without a file bucket.
+     */
+    readonly filesImage?: string;
+    /**
+     * What `fileRules` found, when there is something to do about it. With a rule of the user's
+     * (`yours`), the files leave every rule as it is and add none, and let go of the one
+     * `stateResources` holds. Absent: OpsCrew's own rule ends the old versions.
+     */
+    readonly fileRules?: ManagedCloudFileRules;
+    /**
+     * The database that the app has already: the files keep its version. Absent: it has none, and a
+     * new one gets the version that OpsCrew runs on a server.
+     */
+    readonly deployedDatabase?: ManagedCloudDeployedDatabase;
   }) => readonly ManagedCloudRenderedFile[];
   /** Pure keyless OIDC GitHub Actions deploy workflow renderer. */
   readonly renderWorkflow?: (input: {
@@ -526,6 +844,11 @@ export interface ManagedCloudProviderDefinition {
     readonly appEnv?: Readonly<Record<string, string>>;
     /** The web container's stop grace, as `renderHcl`'s `stopGraceSeconds`. */
     readonly stopGraceSeconds?: number;
+    /**
+     * The app's release command, as `renderHcl`'s `release`. The deploy runs it once, with the
+     * app's identity, network and settings, and stops when it fails. Absent: the app has none.
+     */
+    readonly release?: ManagedCloudRelease;
     readonly imageRegistry?: "ghcr" | "ecr" | "acr" | "artifact-registry";
     /**
      * The GitHub variables the workflow signs in with, by name, where they aren't the usual ones:

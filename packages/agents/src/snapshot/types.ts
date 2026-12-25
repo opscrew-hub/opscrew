@@ -24,6 +24,8 @@ export interface SnapshotServices {
   serverHost?: Pick<NonNullable<ProvisionServices["serverHost"]>, "apply">;
   /** This computer (`target.provider: localhost`). */
   localhost?: LocalhostServices;
+  /** The wait between two looks at a cloud (default: the real one). */
+  sleep?: (ms: number) => Promise<void>;
   /** The engine that reads a cloud's outputs (default: OpenTofu or Terraform on this computer). */
   engine?: ProvisionServices["engine"];
   /** The user's Portainer: its client (default: pinned to the confirmed certificate). */
@@ -96,7 +98,7 @@ export interface TakenSnapshot {
   where: string;
   /** Each service's part, copied or left out. */
   services: SnapshotService[];
-  /** What comes next, for one a cloud keeps, which OpsCrew doesn't restore. */
+  /** What comes next, for one a cloud keeps. */
   next?: string;
 }
 
@@ -130,6 +132,11 @@ export interface DrillRequest {
 
 /** `opscrew restore --drill`'s options. */
 export interface DrillSnapshotOptions extends Omit<DrillRequest, "id"> {
+  /**
+   * Called before a drill makes a database server at a cloud: `signal` then stops the drill, which
+   * removes the server first; `release` ends that. Without it, a stopped run leaves the server.
+   */
+  stop?: () => { readonly signal: AbortSignal; readonly release: () => void };
   services?: SnapshotServices;
 }
 

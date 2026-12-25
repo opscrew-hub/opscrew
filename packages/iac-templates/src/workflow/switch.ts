@@ -114,6 +114,7 @@ import { maskFileScript } from "./env-files";
 import { gameAgentRemoval, gameAgentRestart } from "./game-agent";
 import { TARGET_TIMEOUT_SECONDS } from "./kamal-proxy";
 import { closedPagePlace } from "./maintenance";
+import { hasManagedRelease, managedReleaseCommands } from "./managed-release";
 import { migrationDown, migrationRecord, SCHEMA_DIR } from "./migrations";
 import { hasStandby } from "./pause";
 import { portRepair, storageVolumeCheck } from "./servers";
@@ -3420,10 +3421,14 @@ export function switchCommands(
             : `  echo ${shellQuote(NO_RELEASE)}`,
           "else",
           ...(agent ? ["  progress release running"] : []),
-          `  if ! (umask 077; docker compose run --rm --no-deps -T release < /dev/null > ${releaseLog(plan)} 2>&1); then`,
-          `    echo ${shellMessage(releaseFailed(plan))}`,
-          "    exit 1",
-          "  fi",
+          ...(hasManagedRelease(plan)
+            ? managedReleaseCommands(plan, plan.app.releaseCommand)
+            : [
+                `  if ! (umask 077; docker compose run --rm --no-deps -T release < /dev/null > ${releaseLog(plan)} 2>&1); then`,
+                `    echo ${shellMessage(releaseFailed(plan))}`,
+                "    exit 1",
+                "  fi",
+              ]),
           "  _release_ran=true",
           `  echo ${shellMessage(`The release command finished; its output is in ${releaseLog(plan)} on the server.`)}`,
           ...(data ? migrationRecord(plan) : []).map((line) => `  ${line}`),
