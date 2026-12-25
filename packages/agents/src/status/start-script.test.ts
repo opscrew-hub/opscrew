@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { RemoteExec } from "@opscrew/contracts";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -61,10 +62,12 @@ describe("a native game's start script in opscrew status (#609)", () => {
   });
 
   it("masks a private key whose first line the last lines no longer hold, and cuts after that", async () => {
-    const key = Array.from({ length: 5 }, () => "MIIE".repeat(16)).join("\n");
-    const last = `${key}\n-----END PRIVATE KEY-----\n${"y".repeat(490)} hunter2\n`;
+    const key = Array.from({ length: 5 }, (_, i) =>
+      createHash("sha512").update(`line ${i}`).digest("base64").slice(0, 64),
+    );
+    const last = `${key.join("\n")}\n-----END PRIVATE KEY-----\n${"y".repeat(490)} hunter2\n`;
     const status = await read("failed", record("failed", `exit=1\n\n${last}`));
-    expect(JSON.stringify(status)).not.toContain("MIIE");
+    expect(status?.lines?.slice(0, 5)).toEqual(key.map(() => "[REDACTED:private-key-line]"));
     expect(status?.lines?.at(-1)).toBe(`${"y".repeat(490)} [redacted`);
   });
 
