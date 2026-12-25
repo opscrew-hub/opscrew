@@ -6,7 +6,7 @@ exports[`Python apps without a Python runtime render as before feature 084 (SC-8
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "bdadbd4d2d448cf727dffe7c2304e50dabe0f07d160f2ff6555b9cad2bc1fe75 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "8f14b447f721648ace43d6449ebbc6d59777fa976b0e39cb4f966ae80460f5e9 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "29ce3107076fabf297a4a25408a24184703626589c1fe3fc48bb8bcbc4d3022c 644",
   "opscrew/runtime/compose.yaml": "dc026e6f652ee42cb057f12ea13e19333ec82d4ea83584fb985f01081289863e",
   "opscrew/runtime/edge/sites/shop.caddy": "20e8a255de61411f5c2d989216e61a87131411d83ec2fe81f273ca5c11bb1cd9",
 }
@@ -19,7 +19,7 @@ exports[`Python apps without a Python runtime render as before feature 084 (SC-8
   "Dockerfile": "b3192e71e1f13e0c7f75138f396cb0dc59820ebf0b7218cbbec3fdba1cd6e75a",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "07582cbf5eeb0dc55251895538b0c1723ac3fe15720eabaac6965e064a6520ec 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "b6ddec697a1ff78c3c3c4be59ad53ca6442b0b03d182cb278cfe9872bc798042 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "e2c43cdc0388b1c13be9730197e77328d216ca8692fee8eaadec7411bdb0c2e0 644",
   "opscrew/runtime/compose.yaml": "fbdc9c1183ec7960e5c679db3f01b9561b805bc1b990dd1723227f35ae93cd27",
   "opscrew/runtime/crontab": "2d40bdba74afe5ad5211fc21eacd30ac109c8fdb63a94a9c9f736f10f65c8ebb",
   "opscrew/runtime/edge/sites/shop.caddy": "20e8a255de61411f5c2d989216e61a87131411d83ec2fe81f273ca5c11bb1cd9",
@@ -42,7 +42,7 @@ exports[`Python apps without a Python runtime render as before feature 084 (SC-8
   "Dockerfile": "b3192e71e1f13e0c7f75138f396cb0dc59820ebf0b7218cbbec3fdba1cd6e75a",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "f7277ed709dcb6252fa340fbe69da4bf9e9b19b81a7a2608c067ab9e6db429f4 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "85c6fcd8d0661b8118c78a0665e089344713c38fd4d30e9f92e1d6d99f738834 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "9a620d2298856acbd75fad302a798d395def3cd0cb61bc234ff202413b341f1e 644",
   "opscrew/runtime/compose.yaml": "e4af9827edce25d14e28df7e57241b68c9fa8325efe14422c011a4e70d8f0e85",
   "opscrew/runtime/edge/sites/shop.caddy": "20e8a255de61411f5c2d989216e61a87131411d83ec2fe81f273ca5c11bb1cd9",
 }
@@ -55,7 +55,7 @@ exports[`Python apps without a Python runtime render as before feature 084 (SC-8
   "Dockerfile": "b3192e71e1f13e0c7f75138f396cb0dc59820ebf0b7218cbbec3fdba1cd6e75a",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "f3012bd0eca956fa57379ff143e3634eead27188f01eef9e8a118f686196d7cb 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "8f14b447f721648ace43d6449ebbc6d59777fa976b0e39cb4f966ae80460f5e9 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "29ce3107076fabf297a4a25408a24184703626589c1fe3fc48bb8bcbc4d3022c 644",
   "opscrew/runtime/compose.yaml": "00615d2c198a00b0d12b0e2a0210edb1f379436187ae7ee28263b5cfb996f519",
   "opscrew/runtime/edge/sites/shop.caddy": "20e8a255de61411f5c2d989216e61a87131411d83ec2fe81f273ca5c11bb1cd9",
 }
@@ -67,7 +67,7 @@ exports[`Python apps without a Python runtime render as before feature 084 (SC-8
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "53e19eae45d01808d1cf5c2ef06ebd7de2fcec700e31bc4d737e347a57f7ad2e 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "13b421abab852cfa850ad738dc5f5620c254ab940206b815519b88654e5d6322 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "9f7f038c57cdfc79515c46180bbaa221d380e6666f9237e855e1823d3ed66bb9 644",
   "opscrew/runtime/compose.yaml": "489cadbc18fb4aaeaeaefc132f07d12e61dc02b0452ebfd6c4329b6a265cdf31",
   "opscrew/runtime/edge/sites/shop.caddy": "20e8a255de61411f5c2d989216e61a87131411d83ec2fe81f273ca5c11bb1cd9",
 }
@@ -79,7 +79,7 @@ exports[`Python apps without a Python runtime render as before feature 084 (SC-8
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "a619713915844f40cf883942ca3f66e76966a739af2b92ce83a0d09234dcde81 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "13b421abab852cfa850ad738dc5f5620c254ab940206b815519b88654e5d6322 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "9f7f038c57cdfc79515c46180bbaa221d380e6666f9237e855e1823d3ed66bb9 644",
   "opscrew/runtime/compose.yaml": "d9a0886fc96ad1f2b056f5394327e8bdbe4ae297ed7288efde6ce4c89927126d",
   "opscrew/runtime/edge/sites/shop.caddy": "20e8a255de61411f5c2d989216e61a87131411d83ec2fe81f273ca5c11bb1cd9",
 }
@@ -92,7 +92,7 @@ exports[`Python apps without a Python runtime render as before feature 084 (SC-8
   "Dockerfile": "fdd38612ed2876952c26b1f60a33193279168a8ab04d5dd293ea4e4ac22e3a08",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "7f20a44aeb9984de7454b54e00075d1244de6f730f9206dd9abfcec795973cfe 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "2d0b747f54eea3ddd0430480f5b47c7e211ef97ec2766cfecae955bbcb752a6d 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "06373728680d851ed580953ad6885de22779c50e2206ad10b3f9a8cec6eabc8a 644",
   "opscrew/runtime/compose.yaml": "0e7d39b8aac8ab8480e4692c3d6765d057f397be5294f94e61dccbd6b9c71021",
   "opscrew/runtime/edge/sites/shop.caddy": "20e8a255de61411f5c2d989216e61a87131411d83ec2fe81f273ca5c11bb1cd9",
 }
@@ -104,7 +104,7 @@ exports[`Python apps without a Python runtime render as before feature 084 (SC-8
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "53e19eae45d01808d1cf5c2ef06ebd7de2fcec700e31bc4d737e347a57f7ad2e 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "13b421abab852cfa850ad738dc5f5620c254ab940206b815519b88654e5d6322 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "9f7f038c57cdfc79515c46180bbaa221d380e6666f9237e855e1823d3ed66bb9 644",
   "opscrew/runtime/compose.yaml": "489cadbc18fb4aaeaeaefc132f07d12e61dc02b0452ebfd6c4329b6a265cdf31",
   "opscrew/runtime/edge/sites/shop.caddy": "20e8a255de61411f5c2d989216e61a87131411d83ec2fe81f273ca5c11bb1cd9",
 }
@@ -117,7 +117,7 @@ exports[`Python apps without a Python runtime render as before feature 084 (SC-8
   "Dockerfile": "7b790f002e03da1111323786376a69c346a79aa88b581faad2aac5e962f5e41d",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "6af54a38be11b7bddd88dd79c9a316fee6b4c78858dfd43ab5c0ea2aca9ed845 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "13b421abab852cfa850ad738dc5f5620c254ab940206b815519b88654e5d6322 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "9f7f038c57cdfc79515c46180bbaa221d380e6666f9237e855e1823d3ed66bb9 644",
   "opscrew/runtime/compose.yaml": "9ad4530824a935dd97512d94e281764115fd3ce2d726421caffa00f27fe46df6",
   "opscrew/runtime/edge/sites/shop.caddy": "20e8a255de61411f5c2d989216e61a87131411d83ec2fe81f273ca5c11bb1cd9",
 }
@@ -130,7 +130,7 @@ exports[`Python apps without a Python runtime render as before feature 084 (SC-8
   "Dockerfile": "a6afb862ee036098b82d66a0af9b4d910300b91c614ba591b7577e0c5c1e7339",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "6af54a38be11b7bddd88dd79c9a316fee6b4c78858dfd43ab5c0ea2aca9ed845 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "13b421abab852cfa850ad738dc5f5620c254ab940206b815519b88654e5d6322 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "9f7f038c57cdfc79515c46180bbaa221d380e6666f9237e855e1823d3ed66bb9 644",
   "opscrew/runtime/compose.yaml": "9ad4530824a935dd97512d94e281764115fd3ce2d726421caffa00f27fe46df6",
   "opscrew/runtime/edge/sites/shop.caddy": "20e8a255de61411f5c2d989216e61a87131411d83ec2fe81f273ca5c11bb1cd9",
 }

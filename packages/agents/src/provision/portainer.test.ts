@@ -20,6 +20,7 @@ import { fakeSecret } from "@opscrew/core/testing";
 import {
   DEPLOY_PAUSED_VARIABLE,
   IMAGES,
+  NO_VERSION_MARK,
   renderPortainerStack,
   serviceSpec,
 } from "@opscrew/iac-templates";
@@ -50,6 +51,8 @@ import {
   tunnelDeletes,
 } from "../shared/__fixtures__/tunnel";
 import { stackFollowsReason } from "../shared/apply-command";
+import { markedDocker, RESTORED, STOPPED } from "../snapshot/__fixtures__/portainer";
+import { SH_AVAILABLE } from "../snapshot/__fixtures__/server";
 import {
   createProject,
   createTestPhaseDeps,
@@ -644,6 +647,73 @@ describe.skipIf(!findExecutable("git"))("opscrew provision for the user's Portai
       "Your Portainer is already set up as planned; nothing in it changes.",
     );
   });
+
+  it.skipIf(!SH_AVAILABLE).each([
+    ["ran", "running", "2026-10-13T00:00:00Z"],
+    ["didn't run", "exited", "2026-10-01T00:00:00Z"],
+  ] as const)(
+    "notes before the stack changes whether the app %s on data a restore left partly changed (#571)",
+    async (how, state, startedAt) => {
+      const s = await setup({ changes: APP_TUNNEL });
+      await s.run();
+      s.github.openPull = OPEN_PULL;
+      s.engine.scenario.changes = [];
+      s.fake.volumes.push({
+        Name: "opscrew-shop_snapshots",
+        Labels: { "com.docker.compose.project": "opscrew-shop" },
+      });
+      const id = "opscrew-shop-app".padEnd(64, "0");
+      const { docker, files } = markedDocker(
+        portainerPlan(),
+        {
+          [STOPPED]: `part db 20261011T120000Z\napp ${id} 2026-10-01T00:00:00Z\n`,
+          [RESTORED]: `${NO_VERSION_MARK}\nopscrew status\npartly\n`,
+        },
+        { state, startedAt },
+      );
+      s.services.docker = () => docker;
+      const seen: boolean[] = [];
+      const request = s.fake.request;
+      s.fake.request = async (init) => {
+        if (init.method !== "GET" && init.path.startsWith("/api/stacks/")) {
+          seen.push(files.has(STOPPED), files.has(RESTORED));
+        }
+        return request(init);
+      };
+      await writeFile(
+        join(s.root, "production.env"),
+        `STRIPE_SECRET_KEY=${fakeSecret("stripe-live-key", "another")}\n`,
+      );
+      expect(await s.run()).toMatchObject({ stackApplied: true });
+      expect(seen.length).toBeGreaterThan(0);
+      expect(new Set(seen)).toEqual(new Set([how !== "ran"]));
+    },
+  );
+
+  it.skipIf(!SH_AVAILABLE)(
+    "goes on with a warning when it can't read what an earlier restore left (#571)",
+    async () => {
+      const s = await setup({ changes: APP_TUNNEL });
+      await s.run();
+      s.github.openPull = OPEN_PULL;
+      s.engine.scenario.changes = [];
+      s.fake.volumes.push({
+        Name: "opscrew-shop_snapshots",
+        Labels: { "com.docker.compose.project": "opscrew-shop" },
+      });
+      const { docker } = markedDocker(portainerPlan(), {}, {});
+      docker.onStart = () => ({ exitCode: 1 });
+      s.services.docker = () => docker;
+      await writeFile(
+        join(s.root, "production.env"),
+        `STRIPE_SECRET_KEY=${fakeSecret("stripe-live-key", "another")}\n`,
+      );
+      expect(await s.run()).toMatchObject({ stackApplied: true });
+      expect(s.deps.reporter.text()).toContain(
+        "OpsCrew could not check whether the app ran on data that an earlier restore left partly changed",
+      );
+    },
+  );
 
   it("after the merge, a run with nothing to change publishes nothing and says how stored values reach the app", async () => {
     const s = await setup({ changes: APP_TUNNEL });
