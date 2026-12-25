@@ -21,6 +21,7 @@ import { runtimeDir } from "../runtime-dir";
 import { tunnelMode } from "../tunnel";
 import { composeTakeOver } from "./crypt-unlock";
 import { COMMIT_LABEL, pipelineDeployedLines, sayNotDeployed, saysDeployed } from "./deployed-line";
+import { gameAgentUploadLines, gameAgentVariables } from "./game-agent";
 import { linuxGsmCheckScript } from "./linuxgsm";
 import {
   DEPLOY_SECRETS,
@@ -168,6 +169,22 @@ export function pipelineEnvFiles(plan: DeployPlan): PipelineEnvFile[] {
     });
   }
   return files;
+}
+
+/**
+ * A container game's agent (#589): its address and token into `game-agent.env`, and its folders,
+ * audit file and ids, as GitHub's upload prepares them ({@link gameAgentUploadLines}). Each value
+ * may be a variable or a file (GitLab's File type), whose line end is left out; without one it is
+ * empty, and the agent stands by.
+ */
+function gameAgentLines(plan: DeployPlan, dir: string, on: (cmd: string) => string): string[] {
+  const [url, token] = gameAgentVariables(plan);
+  if (url === undefined || token === undefined) return [];
+  // Spaced: `$((` would start an arithmetic expansion.
+  const value = (name: string) => `$( (${readVar(name)}) | tr -d '\\r\\n')`;
+  return gameAgentUploadLines(plan, dir, on, { url: value(url), token: value(token) }).map((line) =>
+    line.trim(),
+  );
 }
 
 function runtimeUploadPaths(plan: DeployPlan, includeAdditions: boolean): string[] {
@@ -374,6 +391,7 @@ export function serverSteps(
   const initSteps = initStepsFor(plan);
   const startScript = switchCommands(plan, initSteps, edgeFiles, {
     deployedLine: saysDeployed(plan),
+    gameAgent: ctx.gameAgent,
   }).join("\n");
   const targetDir = appDir(plan);
   const targetDockerConfig = dockerConfig(plan);
@@ -389,6 +407,7 @@ export function serverSteps(
     ({ file, variable }) =>
       `(${readVar(variable)}) | ${onTarget(`umask 077 && cat > ${targetDir}/${file}`)}`,
   );
+  const agentLines = gameAgentLines(plan, targetDir, onTarget);
   const originTlsLines = edgeFiles.originTls ? originTlsWriteLines(plan, onTarget) : [];
   const basicAuthLines = edgeFiles.basicAuth ? basicAuthWriteLines(plan, onTarget) : [];
   const savePreviousLine = onTarget(
@@ -482,6 +501,7 @@ export function serverSteps(
       ...pulled,
       ...upload,
       ...envWriteLines,
+      ...agentLines,
       ...originTlsLines,
       ...basicAuthLines,
       savePreviousLine,

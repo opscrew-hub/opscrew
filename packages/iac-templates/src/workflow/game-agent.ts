@@ -136,6 +136,16 @@ export function gameAgentUploadEnv(plan: DeployPlan): string[] {
 }
 
 /**
+ * The variables a pipeline outside GitHub reads for the agent of a game in a container, under the
+ * names GitHub has them: the address's is the same for every environment, the token's has the
+ * environment's prefix. None for every other plan.
+ */
+export function gameAgentVariables(plan: DeployPlan): string[] {
+  if (linuxGsmOf(plan) !== undefined || gameServerAgentOf(plan) === undefined) return [];
+  return [GAME_AGENT_URL_VARIABLE, deploySecretName(plan, GAME_AGENT_TOKEN_SECRET)];
+}
+
+/**
  * The folders the game agent's Compose services bind-mount, relative to the app's folder, which
  * the deploy (and a restore drill, in its own folder) creates as the deploy user before Compose
  * would create them as root: `game-data/<dataDir>`, its `<worldDir>` when set (unless
@@ -182,11 +192,17 @@ export function gameAgentPrivateMkdir(agent: GameServerAgent, prefix = ""): stri
  *   `game-update`), `game-config-recovery/<dataDir>` with mode 0700 (with typed config grants),
  *   and the `game-agent.audit.jsonl` file
  *   (`chmod 0640`) so Docker never creates root-owned directories in their place.
+ * `read` is the shell, inside double quotes, that gives a variable's value: by default the step's
+ * own, which GitHub's `env:` names without the environment's prefix ({@link gameAgentUploadEnv}).
  */
 export function gameAgentUploadLines(
   plan: DeployPlan,
   dir: string,
   on: (command: string) => string,
+  read: { url: string; token: string } = {
+    url: `\${${GAME_AGENT_URL_VARIABLE}:-}`,
+    token: `\${${GAME_AGENT_TOKEN_SECRET}:-}`,
+  },
 ): string[] {
   const agent = gameServerAgentOf(plan);
   if (linuxGsmOf(plan) !== undefined || agent === undefined) return [];
@@ -200,7 +216,7 @@ export function gameAgentUploadLines(
       : `if ${MOVE_HELD_TEST}; then mkdir -p ${gameAgentFolders(agent, { includeWorldDir: false }).join(" ")}; else mkdir -p ${allFolders}; fi${privateMkdir}`;
   const prepare = `${mkdir} && touch ${GAME_AGENT_AUDIT_LOG_FILE} && chmod 0640 ${GAME_AGENT_AUDIT_LOG_FILE}`;
   return [
-    `    printf '${GAME_AGENT_URL_VARIABLE}=%s\\n${GAME_AGENT_TOKEN_SECRET}=%s\\n' "\${${GAME_AGENT_URL_VARIABLE}:-}" "\${${GAME_AGENT_TOKEN_SECRET}:-}" | ${on(`umask 077 && cat > ${dir}/${GAME_AGENT_ENV_FILE}`)}`,
+    `    printf '${GAME_AGENT_URL_VARIABLE}=%s\\n${GAME_AGENT_TOKEN_SECRET}=%s\\n' "${read.url}" "${read.token}" | ${on(`umask 077 && cat > ${dir}/${GAME_AGENT_ENV_FILE}`)}`,
     `    ${on(`cd ${dir} && ${ids} && ${prepare}`)}`,
   ];
 }

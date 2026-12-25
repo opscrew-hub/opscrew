@@ -138,9 +138,10 @@ and again right before the change, and stop while a deploy holds it. If the serv
 the approval says so. When Forgejo couldn't say either, a script is refused: run the command in a
 terminal.
 
-With [extra servers](split-placement.md), a deploy also updates the services on each of them, and
-that step holds no lock there. OpsCrew can't see it on the server, so without an answer from
-Forgejo, let a running deploy end before you reboot or restore one.
+With [extra servers](split-placement.md), a deploy also updates the services on each of them. That
+step takes the app's lock on that server while it works there, and waits first when a snapshot or a
+restore holds it, as on the app's server. No lock is held between a deploy's steps, so without an
+answer from Forgejo, let a running deploy end before you reboot or restore one of these servers.
 
 ## What works only on GitHub
 

@@ -31,8 +31,9 @@ async function lockOn(run: SnapshotRun, server: string): Promise<"busy" | "free"
  * refused; otherwise the approval names it (`unseenDeployLines`), and the `last` look, right before
  * the change, warns of one the approval didn't name.
  *
- * Forgejo's and Gitea's deploy updates the services on the app's other servers without the lock
- * there (`serverCommands`), so a free one says nothing about that step.
+ * Each of a deploy's scripts takes the lock of the server it changes, the app's other servers too
+ * (`serverCommands`), and none is held between two of them, so a free lock doesn't say that no
+ * deploy runs.
  * @throws OpsCrewError `PHASE_PRECONDITION`, before the change; `command` is the one to run again.
  */
 export async function requireNoDeployAtWork(

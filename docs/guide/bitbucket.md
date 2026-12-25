@@ -72,6 +72,19 @@ deployment variable (`secured: true`), masked in logs and unreadable via the UI 
   2. Under **Branches allowed to deploy**, allow only your deploy branch (for example `main`).
   3. Restrict deployment permissions to **Admins only**.
 
+### A game server's agent
+
+For a game in a container with [OpsCrew's agent](game-server-agent.md), add two variables to the
+deployment environment `opscrew-production` under **Repository settings > Deployments**:
+
+- `OPSCREW_GAME_AGENT_URL`, the dashboard's address (`wss://…`);
+- `OPSCREW_GAME_AGENT_TOKEN`, the agent's token, with **Secured** on.
+
+The next deploy brings them to the server. Someone allowed to start a pipeline with variables of
+their own can override both for that run, as with the values above. They could point the agent at
+another address, which then receives its token. Let only people you trust with the game run
+pipelines.
+
 ## Roll back
 
 `opscrew rollback` works only for a repository on GitHub so far. On Bitbucket it stops before

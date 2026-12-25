@@ -573,6 +573,10 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
           set -eu
           cd "$APPS_DIR"/shop
+          if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-deploy}" != rollback ]; then
+            exec 7> .start.lock
+            flock 7
+          fi
           rm -f .database.changed
           target="\${1:-}"
           MODE="\${2:-}"
@@ -611,7 +615,8 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
               if [ -z "$(docker compose ps -aq "$part")" ]; then skip="$skip --skip $part"; fi
             done
             snap=0
-            sh ./snapshot.sh take release --version "sha256:\${running##*@sha256:}" $skip > /dev/null || snap=$?
+            OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
+            snapshot_cmd_take release --version "sha256:\${running##*@sha256:}" $skip > /dev/null || snap=$?
             case "$snap" in
               0) echo 'OpsCrew took a snapshot of the data on the server data before this release: a rollback to the previous version can restore it.' ;;
               2) printf '::warning::The disk that holds %s on the server data has less than 1 GiB or 10%% free, so OpsCrew takes no snapshot of the data there this time, and a rollback can'\\''t restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in opscrew/plan.yaml).\\n' "$APPS_DIR"/shop ;;
@@ -1080,6 +1085,10 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
           set -eu
           cd "$APPS_DIR"/shop
+          if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-deploy}" != rollback ]; then
+            exec 7> .start.lock
+            flock 7
+          fi
           rm -f .database.changed
           target="\${1:-}"
           MODE="\${2:-}"
@@ -1118,7 +1127,8 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
               if [ -z "$(docker compose ps -aq "$part")" ]; then skip="$skip --skip $part"; fi
             done
             snap=0
-            sh ./snapshot.sh take release --version "sha256:\${running##*@sha256:}" $skip > /dev/null || snap=$?
+            OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
+            snapshot_cmd_take release --version "sha256:\${running##*@sha256:}" $skip > /dev/null || snap=$?
             case "$snap" in
               0) echo 'OpsCrew took a snapshot of the data on the server box-2 before this release: a rollback to the previous version can restore it.' ;;
               2) printf '::warning::The disk that holds %s on the server box-2 has less than 1 GiB or 10%% free, so OpsCrew takes no snapshot of the data there this time, and a rollback can'\\''t restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in opscrew/plan.yaml).\\n' "$APPS_DIR"/shop ;;

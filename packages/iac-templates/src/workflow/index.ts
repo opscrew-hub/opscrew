@@ -203,6 +203,7 @@ import {
   scaledWorkers,
   serverCommands,
   serverRollbackCommands,
+  startLock,
   switchCommands,
   VALUES_BEFORE,
   valuesBackCommands,
@@ -1996,7 +1997,8 @@ function runningStep(
  *    then {@link serverCommands} (pull, the server's part of the release snapshot, start and wait,
  *    the published-port repair, the services' one-time setup, the scheduled snapshots' crontab
  *    line) and the standbys' own start rule ({@link standbyStart}); on a server that runs only
- *    standbys, that rule and the crontab line alone. A server among `snapshotting`, which holds
+ *    standbys, that rule and the crontab line alone. Either script holds the app's lock on that
+ *    server while it runs ({@link startLock}). A server among `snapshotting`, which holds
  *    part of the release snapshot ({@link releaseSnapshotServers}), gets the new image, the mode
  *    and the one the app's server runs ({@link outgoingStep}) as its arguments, each checked first.
  */
@@ -2115,6 +2117,7 @@ function extraServerSteps(
                 ...SCRIPT_ROOTS,
                 "set -eu",
                 `cd ${appFolder(plan)}`,
+                ...startLock(plan),
                 ...wakeStoppedLines(plan, server.name),
                 ...standbyStart(plan, server.name),
                 ...snapshotScheduleLines(plan, server.name),
