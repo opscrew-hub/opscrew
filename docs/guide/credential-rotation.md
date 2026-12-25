@@ -271,7 +271,8 @@ is on the server, which OpsCrew replaces through the server's host plan, approve
 
 `dnssrv-acme` is the token that renews the server's certificate behind Bunny.net or Gcore with
 [OpsCrew Managed DNS](managed-dns.md#the-servers-own-certificate). Its only copy is on the server and
-is replaced the same way.
+is replaced the same way. OpsCrew checks only its format: whether it may write its record shows at the
+next renewal.
 
 `controller-token` is the token that makes and deletes an app's
 [servers on demand](scaling.md#on-demand-cloud-pool-autoscaling-version-2). OpsCrew's copy is on the
