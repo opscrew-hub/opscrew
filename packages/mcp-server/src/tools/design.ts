@@ -432,10 +432,24 @@ export function registerDesignTools(
         ...appInput,
         ...environmentInput,
         optionId: z.string().min(1).describe("An option id from opscrew_design_options."),
+        set: z
+          .array(
+            z
+              .string()
+              .regex(
+                /^cicd\.[A-Za-z]+=.+$/,
+                "write each as cicd.<field>=<value>, such as cicd.pool=mine",
+              ),
+          )
+          .max(3)
+          .optional()
+          .describe(
+            "Only when a result asks for it and the user gives the value: cicd.registryHost=<registry address>, cicd.pool=<agent pool>, or cicd.provider=<the CI of origin's Git host> to move an existing plan there.",
+          ),
       }),
       annotations: IDEMPOTENT_WRITE,
     },
-    ({ projectDir, app, environment, optionId }, ctx: CallExtra) =>
+    ({ projectDir, app, environment, optionId, set }, ctx: CallExtra) =>
       runTool(deps, ctx, "opscrew_select_design", projectDir, async (call) => {
         const { appKey, name } = await toolEnvironment(call.projectDir, app, environment, {
           allowNew: true,
@@ -459,6 +473,7 @@ export function registerDesignTools(
         try {
           result = await runDesign(phase, {
             optionId,
+            ...(set === undefined ? {} : { setFlags: set }),
             ...(ownServer === undefined ? {} : { ownServer }),
           });
         } catch (error) {

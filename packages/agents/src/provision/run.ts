@@ -191,7 +191,11 @@ import {
   readableDeployPause,
   rotationPauseRefusal,
 } from "../shared/deploy-pause";
-import { gitHubOnlySettingWarnings, repositoryOf } from "../shared/git-platform";
+import {
+  gitHubOnlySettingWarnings,
+  repositoryOf,
+  requireOriginsPlatform,
+} from "../shared/git-platform";
 import { hostPlanFile } from "../shared/host-plan";
 import { placedEngine, requireOwnPlace } from "../shared/managed-place";
 import { cacheTlsNote, managedAppServices } from "../shared/managed-services";
@@ -830,6 +834,8 @@ async function provisionFlow(
   await requireOwnHostnames(deps.paths, plan);
   requireOwnCopy(deps.paths, await readRepositoryCopy(deps.paths), await readRecord(deps.paths));
   const git = await requireGitRepo(deps);
+  // A plan for another Git host than origin's (#594); a mail server is deployed from none.
+  if (plan.mailServer === undefined) await requireOriginsPlatform(deps, plan);
   // A run that commits stops off the environment's branch before it reaches anything.
   if (!options.planOnly || (options.approveHashes ?? []).length > 0) {
     await requireDeployCheckout(git, plan, phase);

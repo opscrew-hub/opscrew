@@ -518,9 +518,10 @@ describe("what the host can't do is refused at design (#594)", () => {
         host: "203.0.113.10",
         port: 22,
         user: "deploy",
+        agent: true,
         reachable: true,
         serve: "tunnel",
-      } as Parameters<typeof recordOwnServerAnswers>[1]);
+      });
       return deps;
     };
     const gitlab = await own("https://gitlab.com/acme/shop.git");

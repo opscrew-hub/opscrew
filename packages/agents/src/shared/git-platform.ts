@@ -13,6 +13,7 @@ import {
 import { forgeHosts, onForge } from "@opscrew/iac-templates";
 import { type DeployPlan, ghcrImageFor } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { commandFlags } from "../environments/choice";
 import { planFile } from "../runners/words";
 import { gitClient, githubCoordinates } from "./github";
 
@@ -108,6 +109,39 @@ function requireInstanceHost(
   );
 }
 
+/** The one step that moves a plan to the Git host origin is on, `platform`. */
+export function followOriginStep(platform: GitPlatformDefinition, flags: string): string {
+  return `If the project deploys from ${platform.displayName} now, run \`opscrew design${flags} --set cicd.provider=${platform.cicdProvider}\` once: it changes the plan to ${platform.displayName} and keeps the rest.`;
+}
+
+/** Stops (`PHASE_PRECONDITION`) when `platform`, which origin is on, isn't the plan's. */
+async function requireSamePlatform(
+  deps: GitPlatformDeps,
+  plan: Pick<DeployPlan, "app" | "environment" | "cicd">,
+  { platform, remote }: { platform: GitPlatformDefinition; remote: GitPlatformRemote },
+): Promise<void> {
+  const expected = gitPlatformByCicdProvider(plan.cicd.provider);
+  if (platform.id === expected.id) return;
+  const flags = await commandFlags(deps.paths.root, plan.environment?.name ?? "prod", plan.app.key);
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The plan targets ${expected.displayName} (${plan.cicd.provider}), but origin points to ${platform.displayName} (${remote.host}/${remote.fullPath}).`,
+    { hint: `${followOriginStep(platform, flags)} Otherwise: ${expected.texts.remoteFixHint}` },
+  );
+}
+
+/**
+ * Stops provision before it reads a credential when origin is on a known platform other than the
+ * plan's (#594). An origin nobody knows, or none, is the later checks' to refuse.
+ */
+export async function requireOriginsPlatform(
+  deps: GitPlatformDeps,
+  plan: Pick<DeployPlan, "app" | "environment" | "cicd">,
+): Promise<void> {
+  const detected = await detectProjectGitPlatform(deps);
+  if (detected !== undefined) await requireSamePlatform(deps, plan, detected);
+}
+
 /**
  * The platform and the `origin` remote of `plan`'s repository. Stops (`PHASE_PRECONDITION`, before
  * any change) when origin is on another platform than the plan's, then when it is on another
@@ -117,15 +151,8 @@ export async function requirePlanRemote(
   deps: GitPlatformDeps,
   plan: Pick<DeployPlan, "app" | "environment" | "cicd">,
 ): Promise<{ platform: GitPlatformDefinition; remote: GitPlatformRemote }> {
-  const expected = gitPlatformByCicdProvider(plan.cicd.provider);
   const { platform, remote } = await requireGitPlatformRemote(deps);
-  if (platform.id !== expected.id) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `The plan targets ${expected.displayName} (${plan.cicd.provider}), but origin points to ${platform.displayName} (${remote.host}/${remote.fullPath}).`,
-      { hint: expected.texts.remoteFixHint },
-    );
-  }
+  await requireSamePlatform(deps, plan, { platform, remote });
   requireInstanceHost(plan, remote);
   return { platform, remote };
 }

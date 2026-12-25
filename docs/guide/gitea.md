@@ -40,7 +40,10 @@ OpsCrew uses `GITEA_TOKEN` only for `gitea.com` and the host in `GITEA_HOST`.
 
 ## Plan fields
 
-In `opscrew/plan.yaml`:
+When the repository's `origin` is on Gitea, `opscrew design` writes these fields into a new
+`opscrew/plan.yaml` (all but `registryHost`). For your own Gitea, set `GITEA_HOST` in your environment
+first: OpsCrew recognises the host by it, and uses your token only there and on `gitea.com`, whatever
+`cicd.host` says.
 
 ```yaml
 cicd:
@@ -54,6 +57,11 @@ cicd:
   registryHost: registry.example.com
 ```
 
+- **What Gitea can't have is left out or refused with the reason:** signed images, deploy tags,
+  previews, encryption at rest, and every target but a cloud server, a server you already have and
+  this computer.
+- **A plan that exists keeps its platform.** When it still names GitHub and `origin` is on Gitea
+  now, design and provision say so. `npx opscrew design --set cicd.provider=gitea-actions` changes it.
 - **`host`:** the hostname your Gitea is served at over `https://`, with its port when it has one
   (`git.example.com:3000`). The workflow uses the registry and the API there. `opscrew design` fills
   it in from `origin`.

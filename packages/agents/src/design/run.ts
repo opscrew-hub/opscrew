@@ -73,6 +73,7 @@ import {
   infraDirFor,
   isCloudProvider,
   isHostingTarget,
+  isManagedCloudProvider,
   isManagedCloudTarget,
   isServerlessProvider,
   isServerlessTarget,
@@ -271,6 +272,16 @@ import {
   pickGamePortOffset,
   takenPorts,
 } from "./game-ports";
+import {
+  cicdSetFlags,
+  type DesignedGitHost,
+  designGitHost,
+  gitPlatformOf,
+  noImageHere,
+  planOnGitHost,
+  readOrigin,
+  validOnHost,
+} from "./git-host";
 import { designHome, type HomeDesign, homePlan, piStorageWarning, recordHomeDesign } from "./home";
 import { designHosting, type HostingDesignChoice, hostingDeployLine } from "./hosting";
 import { checkJsPlan, jsDockerfileWarning } from "./js-checks";
@@ -420,7 +431,9 @@ export interface RunDesignOptions extends PlacementOptions {
   /**
    * Repeatable `--set <component>.<field>=<value>`: overrides for managed-cloud targets (e.g. AWS),
    * and on the other targets a Python app's runtime and workers (`build.pythonRuntime`,
-   * `build.pythonWorkers`, feature 084).
+   * `build.pythonWorkers`, feature 084). On every target, what only the user knows about the
+   * repository's Git host: `cicd.registryHost`, `cicd.pool`, and `cicd.provider` to move a plan
+   * that exists to the host origin is on (#594).
    */
   setFlags?: readonly string[];
   /**
@@ -740,6 +753,8 @@ export async function previewDesignOptions(
   const prodPlan = deps.paths.environment === "prod" ? undefined : await prodPlanOf(deps);
   const read = await readPlanWithEdits(deps.paths.files.plan).catch(() => undefined);
   const previous = read?.plan;
+  const gitHost = await gitHostFor(deps, inputs, { previous, prod: prodPlan, preview: true });
+  for (const warning of gitHost.warnings) warner(deps, warnings)(warning);
   const source = await unplacedSource(
     deps.paths,
     previous ?? newPlanBasis(inputs.requirements, undefined),
@@ -808,6 +823,7 @@ export async function previewDesignOptions(
   });
   const preview = await priceOptions(deps, inputs, options.catalog, warnings, options.ownServer, {
     previous,
+    gitHost,
     shared: source?.plan,
     // The agent reads an app's containers; a mail server's are mailcow's.
     agent:
@@ -1255,6 +1271,8 @@ interface PlanBasis {
   agent?: boolean;
   /** Whether encryption at rest (`dataEncryption`) is enabled for this design run (feature 081). */
   encryptData?: boolean;
+  /** The Git host the plan deploys from (#594). */
+  gitHost: Pick<DesignedGitHost, "provider" | "imagesOn">;
 }
 
 /** A preview, with the catalogue a server OpsCrew creates was priced from. */
@@ -1283,11 +1301,15 @@ async function priceLocalhost(
   designed: Designed,
   basis: PlanBasis,
 ): Promise<DesignPreview> {
-  const choice = await localhostDesignChoice(
+  const { source, ...computer } = await localhostDesignChoice(
     deps,
     { previous: basis.previous, environment: basis.localhost?.environment ?? basis.previous ?? {} },
     basis.localhost?.services,
   );
+  // Another environment's image is on that host's registry, which this computer doesn't pull from.
+  const { imagesOn } = basis.gitHost;
+  const choice =
+    source === undefined || imagesOn !== undefined ? computer : { ...computer, source };
   const option = buildLocalhostOption({
     facts,
     requirements,
@@ -1548,7 +1570,7 @@ async function priceOptions(
             provider: requirements.provider,
             ...(ownSwarm ? { swarm: true } : {}),
             isPreview: basis.previews !== undefined,
-            cicdProvider: previous?.cicd.provider,
+            cicdProvider: basis.gitHost.provider,
             environment: envForCrypt,
             appKey: previous?.app.key ?? deps.paths.app,
             services: designed.components.services,
@@ -1839,6 +1861,18 @@ async function design(
       { hint: "Run `opscrew design` without encryption." },
     );
   }
+  const name = paths.environment;
+  const cloud = isManagedCloudProvider(inputs.requirements.provider);
+  const prodPlan = name === "prod" || cloud ? undefined : await prodPlanOf(deps);
+  // `--set cicd.registryHost` / `cicd.pool` / `cicd.provider`: the Git host's fields (#594).
+  const { settings: cicdSet, rest: setFlags } = cicdSetFlags(options.setFlags);
+  const gitHost = await gitHostFor(deps, inputs, {
+    previous: recorded,
+    prod: prodPlan,
+    set: cicdSet,
+  });
+  for (const warning of gitHost.warnings) warn(warning);
+  for (const line of gitHost.lines) reporter.info(say(line));
   const { pick: chooseBy, keptRecorded } = await optionChoice(
     deps,
     options,
@@ -1847,13 +1881,21 @@ async function design(
   );
   const managed = await designManagedCloud(deps, inputs, {
     ...chooseBy,
-    ...(options.setFlags === undefined ? {} : { setFlags: options.setFlags }),
+    ...(setFlags === undefined ? {} : { setFlags }),
     ...(options.branch === undefined ? {} : { branch: options.branch }),
     ...(options.environment === undefined ? {} : { environment: options.environment }),
   });
   if (managed !== undefined) {
     const { options: offered, chosen, plan, priceSource, warnings: said, lines } = managed;
-    return { options: offered, chosen, keptRecorded, plan, priceSource, warnings: said, lines };
+    return {
+      options: offered,
+      chosen,
+      keptRecorded,
+      plan,
+      priceSource,
+      warnings: [...warnings, ...said],
+      lines,
+    };
   }
   // `--set build.python*`: a Python app's runtime and workers (084), refused here when malformed.
   // `--set build.elixirVersion` / `build.otpVersion`: an Elixir app's pinned Mix Release versions (087).
@@ -1861,13 +1903,11 @@ async function design(
   // `--set build.rubyRuntime` / `rubyWorkers` / `rubyThreads`: a Ruby app's runtime and tuning (085).
   // `--set build.jsRuntime`: a JavaScript app's runtime (086).
   // The rest go on to the PHP step's reader (083), which refuses any other `build.*` flag.
-  const { settings: pythonSet, rest: afterPython } = pythonSetFlags(options.setFlags);
+  const { settings: pythonSet, rest: afterPython } = pythonSetFlags(setFlags);
   const { settings: elixirSet, rest: afterElixir } = elixirSetFlags(afterPython);
   const { settings: compiledSet, rest: afterCompiled } = compiledSetFlags(afterElixir);
   const { settings: rubySet, rest: afterRuby } = rubySetFlags(afterCompiled);
   const { settings: jsSet, rest: afterJs } = jsSetFlags(afterRuby);
-  const name = paths.environment;
-  const prodPlan = name === "prod" ? undefined : await prodPlanOf(deps);
   // The plan without its placement, which design completes from the user's edits below.
   const read = await readPlanWithEdits(paths.files.plan).catch((error: unknown) => {
     // A placement field that is not valid stops design: the rest of the plan is the user's.
@@ -1877,7 +1917,7 @@ async function design(
     );
     return undefined;
   });
-  const previous = read?.plan;
+  const previous = read === undefined ? undefined : gitHost.previous;
   const baseApp =
     prodPlan?.app.name ??
     (name === "prod" && previous !== undefined
@@ -1949,7 +1989,7 @@ async function design(
     requireDataEncryptionSupported({
       provider: inputs.requirements.provider,
       isPreview: previews !== undefined,
-      cicdProvider: previous?.cicd.provider,
+      cicdProvider: gitHost.provider,
       environment: previous?.environment ?? (name !== "prod" ? { name } : undefined),
       appKey: previous?.app.key ?? paths.app,
       servers: edits.servers,
@@ -2026,6 +2066,7 @@ async function design(
   const sharedPreviews = previews === undefined ? await sharedPreviewsLimit(paths) : undefined;
   const planBasis: PlanBasis = {
     previous,
+    gitHost,
     shared: basis?.plan,
     agent:
       mail === undefined &&
@@ -2541,6 +2582,8 @@ async function design(
   // from its source below.
   const branch = previous?.cicd.branch ?? options.branch ?? fresh.cicd.branch;
   const sharedEdits = prodPlan?.cicd.branch === branch ? prodPlan : previous;
+  /** Said once, though the plan may be made twice (from its source's parts). */
+  let runnerLine: string | undefined;
   /**
    * `designed` named for the environment, with the user's edits ({@link keptEdits}, and the lines
    * saying them) and the previous plan's settings kept, with the variables the user added by hand.
@@ -2550,15 +2593,24 @@ async function design(
     // (the schema's rules), and its seed after them.
     const shaped = (plan: DeployPlan) =>
       previews === undefined ? plan : previewPlan(plan, zone as string, facts, previewDnsProvider);
-    const edited = keptEdits(
-      shaped(
-        name === "prod"
-          ? prodEnvironmentSettings(designed, named, previous === undefined ? baseApp : undefined)
-          : environmentNames(designed, baseApp, name, named, prodPlan),
-      ),
-      previous,
-      edits,
+    const inEnvironment =
+      name === "prod"
+        ? prodEnvironmentSettings(designed, named, previous === undefined ? baseApp : undefined)
+        : environmentNames(
+            designed,
+            baseApp,
+            name,
+            named,
+            // Prod's platform only where this plan is on it too (#594).
+            prodPlan?.cicd.provider === gitHost.provider ? prodPlan : undefined,
+          );
+    const onHost = shaped(
+      gitHost.fields === undefined ? inEnvironment : planOnGitHost(inEnvironment, gitHost.fields),
     );
+    const fitted: { plan: DeployPlan; line?: string } =
+      previous === undefined ? validOnHost(onHost, flags) : { plan: onHost };
+    if (fitted.line !== undefined) runnerLine = fitted.line;
+    const edited = keptEdits(fitted.plan, previous, edits);
     const { plan, added, notes } = previous
       ? keepPlanSettings(edited.plan, previous, requirements, inputs.declared)
       : { plan: withFreshDeclaredGame(edited.plan, inputs.declared), added: [], notes: [] };
@@ -2578,6 +2630,14 @@ async function design(
     declaredLines: ownDeclaredLines,
     added: ownAdded,
   } = ownPlan(fresh);
+  if (runnerLine !== undefined) reporter.info(say(runnerLine));
+  if (
+    gitHost.imagesOn !== undefined &&
+    own.target.provider === "localhost" &&
+    own.target.image === "registry"
+  ) {
+    throw noImageHere(gitHost.imagesOn);
+  }
   // Where the shared parts come from, now that the plan's target (on this computer, where its
   // image comes from) is chosen.
   const source = await unplacedSource(paths, own);
@@ -3442,21 +3502,22 @@ function environmentNames(
   };
 }
 
-/**
- * The git platform `plan` deploys from, which design never derives: `cicd.provider`, its
- * `registry`, a self-managed platform's `host` and `registryHost`, and Azure Pipelines' `pool`.
- */
-function gitPlatformOf(
-  plan: DeployPlan,
-): Pick<DeployPlan["cicd"], "provider" | "registry" | "host" | "registryHost" | "pool"> {
-  const { provider, registry, host, registryHost, pool } = plan.cicd;
-  return {
-    provider,
-    registry,
-    ...(host === undefined ? {} : { host }),
-    ...(registryHost === undefined ? {} : { registryHost }),
-    ...(pool === undefined ? {} : { pool }),
-  };
+/** The Git host of the plan design makes for `inputs` ({@link designGitHost}), from origin. */
+async function gitHostFor(
+  deps: PhaseDeps,
+  { requirements, declared }: DesignInputs,
+  input: Pick<Parameters<typeof designGitHost>[0], "previous" | "prod" | "set" | "preview">,
+): Promise<DesignedGitHost> {
+  const { paths } = deps;
+  return designGitHost({
+    ...input,
+    origin: await readOrigin(deps),
+    env: deps.env,
+    requirements,
+    mail: declared?.mailServer !== undefined,
+    targetName: providerName(requirements.provider),
+    flags: await commandFlags(paths.root, paths.environment, paths.app),
+  });
 }
 
 /**

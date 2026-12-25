@@ -753,7 +753,7 @@ describe("the Forgejo or Gitea instance of a plan (102)", () => {
       code: "PHASE_PRECONDITION",
       message:
         "The plan targets Forgejo (forgejo-actions), but origin points to GitHub (github.com/acme/shop).",
-      hint: gitPlatform("forgejo").texts.remoteFixHint,
+      hint: `If the project deploys from GitHub now, run \`opscrew design --set cicd.provider=github-actions\` once: it changes the plan to GitHub and keeps the rest. Otherwise: ${gitPlatform("forgejo").texts.remoteFixHint}`,
     };
     await expect(setupGitPlatform(deps, plan)).rejects.toMatchObject(refusal);
     await expect(

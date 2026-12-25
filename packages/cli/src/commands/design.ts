@@ -1,4 +1,5 @@
 import {
+  CICD_SET_FIELDS,
   commandFlags,
   designInspectsServer,
   inspectOwnServerForDesign,
@@ -62,7 +63,8 @@ function setHelp(): string {
       ? `${jsFields}, once a JavaScript runtime is available: this release takes none yet`
       : `${jsFields}; e.g. build.jsRuntime=${jsRuntime}`;
   const php = `${PHP_SET_FIELDS.map((field) => `build.${field}`).join(", ")}; e.g. build.phpRuntime=php-fpm`;
-  return `Override a setting; repeatable: a PHP app's build (build.<setting>=<value>, for ${php}), a Python app's build (build.<setting>=<value>, for ${python}), a Ruby app's build (build.<setting>=<value>, for ${ruby}), a JavaScript app's build (build.<setting>=<value>, for ${js}) or a managed-cloud component (e.g. compute.service=ec2-compose)`;
+  const cicd = CICD_SET_FIELDS.map((field) => `cicd.${field}`).join(", ");
+  return `Override a setting; repeatable: a PHP app's build (build.<setting>=<value>, for ${php}), a Python app's build (build.<setting>=<value>, for ${python}), a Ruby app's build (build.<setting>=<value>, for ${ruby}), a JavaScript app's build (build.<setting>=<value>, for ${js}), the repository's Git host when it isn't GitHub (cicd.<setting>=<value>, for ${cicd}; e.g. cicd.registryHost=ghcr.io/acme) or a managed-cloud component (e.g. compute.service=ec2-compose)`;
 }
 
 /**

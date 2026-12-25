@@ -25,8 +25,10 @@ export BITBUCKET_TOKEN="ATCTT..."
 
 ## Container registries
 
-Bitbucket has no universal default container registry, so you must set `cicd.registry` explicitly
-in `opscrew/plan.yaml`:
+When the repository's `origin` is on Bitbucket, `opscrew design` writes the plan's `cicd` block
+(`provider: bitbucket-pipelines`, `workflowPath: bitbucket-pipelines.yml`) with Bitbucket Packages
+as the registry. Choose another one with
+`npx opscrew design --set cicd.registryHost=ghcr.io/<owner>`:
 
 - **Bitbucket Packages (`cicd.registry: bitbucket-packages`, `crg.apkg.io`):** Available on
   org-linked Bitbucket Cloud **Standard** and **Premium** monthly plans (note that Atlassian
@@ -38,10 +40,13 @@ in `opscrew/plan.yaml`:
   3. Bitbucket Pipelines injects short-lived `BITBUCKET_PACKAGES_USERNAME` and
      `BITBUCKET_PACKAGES_TOKEN` automatically per step, so no static registry password is stored.
 - **External registries (`ghcr`, `docker-hub`, or `acr`):** Required on the Bitbucket **Free** plan
-  (50 cloud build minutes/month) or whenever you push to an existing registry. Set `cicd.registry`
-  and `cicd.registryHost` (for example `ghcr.io/<owner>` or `docker.io/<user>`) in
-  `opscrew/plan.yaml` and export `OPSCREW_REGISTRY_USER` and `OPSCREW_REGISTRY_TOKEN` before
+  (50 cloud build minutes/month) or whenever you push to an existing registry. Give design the
+  address, `ghcr.io/<owner>`, `docker.io/<user>` or `<name>.azurecr.io`; it writes `cicd.registry`
+  and `cicd.registryHost`. Then export `OPSCREW_REGISTRY_USER` and `OPSCREW_REGISTRY_TOKEN` before
   `opscrew provision`.
+
+A plan that exists keeps its platform. When it still names GitHub and `origin` is on Bitbucket now,
+design and provision say so. `npx opscrew design --set cicd.provider=bitbucket-pipelines` changes it.
 
 ## Deployment environments, secret exposure, and security
 

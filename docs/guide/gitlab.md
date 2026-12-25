@@ -41,7 +41,8 @@ token.
 
 ## Plan fields
 
-In `opscrew/plan.yaml`:
+When the repository's `origin` is on GitLab, `opscrew design` writes these fields into a new
+`opscrew/plan.yaml` (all but `registryHost`):
 
 ```yaml
 cicd:
@@ -54,12 +55,20 @@ cicd:
   registryHost: registry.gitlab.company.internal
 ```
 
-Set these in the first app's prod plan, with `workflowPath: .gitlab-ci.yml` (or remove the
-`workflowPath` line and OpsCrew fills it in). An environment you add later with `opscrew env add`
-takes the platform from prod's plan and gets its own file,
-`.gitlab/opscrew-deploy-<env>.yml`; a further app's plans need the same `provider` and `registry`,
-and their `workflowPath` is `.gitlab/opscrew-deploy-<app>.yml` (`-<app>-<env>.yml` outside prod).
-A later `opscrew design` keeps the platform a plan names.
+- **Your own GitLab:** set `GITLAB_HOST` to its host in your environment before you design. OpsCrew
+  uses your token only for `gitlab.com` and that host, whatever `cicd.host` says, and design says so
+  when it isn't set.
+- **`registryHost`** is for a registry that isn't at `registry.<host>`. Give it with
+  `npx opscrew design --set cicd.registryHost=<host>`, or write it in the plan.
+- **The first app's prod** gets `workflowPath: .gitlab-ci.yml`. An environment you add with
+  `opscrew env add` gets its own file, `.gitlab/opscrew-deploy-<env>.yml`, and a further app
+  `.gitlab/opscrew-deploy-<app>.yml` (`-<app>-<env>.yml` outside prod).
+- **What GitLab can't have is left out or refused with the reason:** signed images, deploy tags,
+  encryption at rest, and every target but a cloud server, a server you already have and this
+  computer. Behind a Cloudflare Tunnel the deploys run on your server
+  (`environment.runner: server`).
+- **A plan that exists keeps its platform.** When it still names GitHub and `origin` is on GitLab
+  now, design and provision say so. `npx opscrew design --set cicd.provider=gitlab-ci` changes it.
 
 ## One pipeline file per project
 
