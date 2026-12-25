@@ -2626,7 +2626,7 @@ async function design(
     if (fitted.line !== undefined) runnerLine = fitted.line;
     const edited = keptEdits(fitted.plan, previous, edits);
     const { plan, added, notes } = previous
-      ? keepPlanSettings(edited.plan, previous, requirements, inputs.declared)
+      ? keepPlanSettings(edited.plan, previous, requirements, inputs.declared, signals.files)
       : { plan: withFreshDeclaredGame(edited.plan, inputs.declared), added: [], notes: [] };
     const applied = applyDeclared(shaped(plan), inputs.declared, inputs.rawFacts, edits?.app);
     return {
@@ -4600,7 +4600,7 @@ function withRconPassword(
  * ({@link gitPlatformOf}), `app.name`,
  * `app.maxBodyMb`, `app.capAdd` (where the app still runs as a container), `dns.www` (for the same domain), what the user sets on the target
  * ({@link keptTarget}), and the status of code changes that are still the same change (id, kind
- * and path); and the user's edits of the fields design sets from analysis ({@link keptEdits}). On
+ * and path; a Dockerfile that isn't among the repository's `files` is to be written again); and the user's edits of the fields design sets from analysis ({@link keptEdits}). On
  * a server OpsCrew creates, with the domain on Cloudflare in both plans, `dns.proxied` is the
  * user's too.
  * `security.httpAllowedFrom` is re-derived when the DNS proxy setting changed, so a
@@ -4630,6 +4630,7 @@ function keepPlanSettings(
   previous: DeployPlan,
   requirements: Requirements,
   declared: DeclaredApp | undefined,
+  files: readonly string[] | undefined,
 ): { plan: DeployPlan; added: string[]; notes: string[] } {
   const key = (change: DeployPlan["codeChanges"][number]) =>
     `${change.id}\u0000${change.kind}\u0000${change.path}`;
@@ -4743,10 +4744,11 @@ function keepPlanSettings(
       ...(previous.dns.domain === fresh.dns.domain ? { www: previous.dns.www } : {}),
       ...(sameZone ? { zone, ...(registration === undefined ? {} : { registration }) } : {}),
     },
-    codeChanges: fresh.codeChanges.map((change) => ({
-      ...change,
-      status: statuses.get(key(change)) ?? change.status,
-    })),
+    codeChanges: fresh.codeChanges.map((change) =>
+      change.kind === "dockerfile" && files?.includes(change.path) === false
+        ? change
+        : { ...change, status: statuses.get(key(change)) ?? change.status },
+    ),
     infra: previous.infra,
     ...(previous.environment === undefined ? {} : { environment: previous.environment }),
     security:

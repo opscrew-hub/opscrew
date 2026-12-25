@@ -107,6 +107,12 @@ processes:
   the new version. The job doesn't run again before its next time, so make it safe to repeat, or give
   work that takes longer to a worker, which gets its `stopGraceSeconds` to finish.
 
+**When the app gets its first job:** a Dockerfile that OpsCrew wrote before that lacks supercronic, so
+`npx opscrew provision` stops and says so. Delete the Dockerfile and run `npx opscrew analyze`,
+`npx opscrew design` and `npx opscrew adapt`, which writes it again for the plan, or add the line that
+`provision` shows to the end of yours. Merge the change, then run `provision` again. An image from your
+own Dockerfile, Buildpacks or Railpack gets supercronic from the deploy.
+
 ### A plain PHP app's `cron.php`
 
 A [plain PHP app](builders.md#a-plain-php-app) with a `cron.php` at its root or a `bin/cron.php`

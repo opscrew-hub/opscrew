@@ -80,6 +80,7 @@ import {
 import { checkLeftOut, requireCheckSettingsPlace, requireUptimeSettings } from "../check/settings";
 import { planProvisionUptime, provisionUptime } from "../check/uptime";
 import type { PhaseDeps } from "../context";
+import { requireCronInImage } from "../design/cloud-processes";
 import { setupFeeOf } from "../design/cost";
 import { requireNoNativeMove, withRanPlacement } from "../design/moves";
 import { resolveCatalog } from "../design/run";
@@ -527,6 +528,7 @@ async function requireDockerfile(deps: PhaseDeps, git: GitClient, plan: DeployPl
       },
     );
   }
+  await requireCronInImage(deps.paths.root, plan);
 }
 
 /**

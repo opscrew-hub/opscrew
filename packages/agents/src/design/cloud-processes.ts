@@ -298,7 +298,7 @@ function imageFor({
 }
 
 /**
- * Stops a provision whose server would start no job: `opscrew adapt` puts the program that starts
+ * Stops a provision after which no job would start, on any server or in a Portainer: `opscrew adapt` puts the program that starts
  * them into the Dockerfile it writes, and leaves one as it is that it wrote before the app had jobs.
  * Every other image gets the program on top when it is built.
  */
@@ -307,7 +307,7 @@ export async function requireCronInImage(root: string, plan: DeployPlan): Promis
   if (build?.builder !== "generated-dockerfile") return;
   if (!plan.processes.cron.some(({ enabled }) => enabled)) return;
   const text = await readTextIfExists(join(root, dockerfile));
-  if (text === undefined || text.includes("/usr/local/bin/supercronic")) return;
+  if (text === undefined || /^[^#\n]*supercronic/m.test(text)) return;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `${dockerfile} is from before the app had cron jobs: it lacks supercronic, the program that starts them, so none would run. Nothing was changed.`,
