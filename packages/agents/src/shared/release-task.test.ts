@@ -52,6 +52,8 @@ async function app(id: ManagedCloudProviderId, options: ManagedCloudProjectOptio
 }
 
 const NAME = "Run the release command (app.releaseCommand)";
+/** GitHub refuses a workflow with a longer step (#96). */
+const MAX_RUN = 21_000;
 
 /** What goes on in the fake cloud. */
 interface World {
@@ -263,6 +265,7 @@ describe.each(MANAGED_CLOUDS)("the release command on %s", (id) => {
     const release = steps.findIndex(({ name }) => name === NAME);
     expect(at(/[Bb]uild and push/)).toBeLessThan(release);
     expect(at(/^Deploy|^Register/)).toBeGreaterThan(release);
+    for (const { run = "" } of steps) expect(run.length).toBeLessThanOrEqual(MAX_RUN);
     // A step that fails ends the job, unless one of these says otherwise.
     expect(steps[release]).not.toHaveProperty("if");
     expect(steps[release]).not.toHaveProperty("continue-on-error");
@@ -459,6 +462,7 @@ describe.each(SERVERS)("the release command on a server of $id", ({ id, compute 
         ? String(step?.env?.PROGRAM)
         : (/<<'OPSCREW_PROGRAM'\n([\s\S]*?)\nOPSCREW_PROGRAM/.exec(step?.run ?? "")?.[1] ?? "");
     expect(await file("release.tf")).toBeUndefined();
+    for (const { run = "" } of steps) expect(run.length).toBeLessThanOrEqual(MAX_RUN);
     if (python === undefined) return { ...made, program, ran: undefined };
     const args = [IMAGE, "acme-1", JSON.stringify({ APP_SECRET: "app-secret" }), "/health"];
     const ran = await inPython(
