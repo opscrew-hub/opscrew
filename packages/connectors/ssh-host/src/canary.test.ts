@@ -825,5 +825,26 @@ describe.skipIf(!BASH_AVAILABLE)(
       const remote = shellRemote(harness, "root");
       await expect(readCanaryStatus(remote, "shop")).rejects.toThrow(/app-proxy/);
     });
+
+    it("says how to start app-proxy when an abort can't reach it (#611)", async () => {
+      const harness = setup();
+      harness.write("/state/proxy_down", "1");
+      const remote = shellRemote(harness, "root");
+      const plan = planCanaryRollout({
+        app: "shop",
+        server: "app",
+        action: "abort",
+        image: "unknown",
+      });
+      await expect(
+        applyHostPlan(remote, plan, {
+          approvedHash: hostPlanHash(plan),
+          command: "opscrew canary abort",
+          verifyLogin: async () => true,
+        }),
+      ).rejects.toThrow(
+        /docker compose up -d --no-deps app-proxy' in \S*\/srv\/apps\/shop.*then run 'opscrew canary abort' again/s,
+      );
+    });
   },
 );

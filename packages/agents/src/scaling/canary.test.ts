@@ -625,6 +625,56 @@ describe("the canary's image in the plans of set and abort (#605)", () => {
     expect(fake.dispatchedCalls).toHaveLength(2);
   });
 
+  it("deploys nothing when a promoted canary has the running release's image (#611, finding 12)", async () => {
+    const { deps, handler } = await setup();
+    const fake = await github(deps.paths.root);
+    const release = { releaseImage: DIGEST };
+    const statuses: Record<string, CanaryStatus> = {
+      app: runningStatus("shop", release),
+      web2: runningStatus("shop", release),
+    };
+    const { services } = twoServers(statuses);
+    services.github = fake;
+    services.drift = cleanDrift;
+    services.apply = async (remote): Promise<ApplyResult> => {
+      if (statuses[remote.host]?.canaryImage === null) {
+        return { applied: [], skipped: ["canary-rollout"] };
+      }
+      statuses[remote.host] = { ...idleStatus("shop"), ...release, promotedImage: DIGEST };
+      return { applied: ["canary-rollout"], skipped: [] };
+    };
+    const promoted = await runCanary(deps, { action: "promote", services });
+    expect(promoted).toMatchObject({ applied: true, promotedDigest: `sha256:${SHA}` });
+    expect(promoted.deployRunUrl).toBeUndefined();
+    expect(handler.requests).toHaveLength(2);
+    expect((await canaryStatusReport(deps, services)).unfinishedPromotion).toBeUndefined();
+
+    // Again, with and without the image: nothing is left to do.
+    for (const image of [undefined, DIGEST]) {
+      const again = await runCanary(deps, {
+        action: "promote",
+        ...(image === undefined ? {} : { image }),
+        services,
+      });
+      expect(again.applied).toBe(false);
+    }
+    expect(fake.dispatchedCalls).toEqual([]);
+  });
+
+  it("still deploys while one server has another release (#611, finding 12)", async () => {
+    const { deps } = await setup();
+    const fake = await github(deps.paths.root);
+    const { services } = twoServers({
+      app: runningStatus("shop", { releaseImage: DIGEST }),
+      web2: runningStatus("shop", { releaseImage: OTHER }),
+    });
+    await runCanary(deps, {
+      action: "promote",
+      services: { ...services, github: fake, drift: cleanDrift },
+    });
+    expect(fake.dispatchedCalls).toHaveLength(1);
+  });
+
   it("says in the status which promotion is unfinished and what to run (#611, finding 6)", async () => {
     const { deps } = await setup();
     const old = { ...idleStatus("shop"), releaseImage: OTHER };
@@ -664,6 +714,13 @@ describe("the canary's image in the plans of set and abort (#605)", () => {
     expect(await report(old, old)).toBeUndefined();
     expect(await report(runningStatus("shop"), runningStatus("shop"))).toBeUndefined();
     expect(await report(deployed, deployed)).toBeUndefined();
+    // The canary had the running release's image: every server runs it already (finding 12).
+    const same = { ...deployed, promotedImage: DIGEST };
+    expect(await report(same, same)).toBeUndefined();
+    expect(await report(deployed, same)).toBeUndefined();
+    expect(await report(same, runningStatus("shop", { releaseImage: DIGEST }))).toMatchObject({
+      waiting: ["web2"],
+    });
   });
 });
 
