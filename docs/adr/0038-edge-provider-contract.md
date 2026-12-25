@@ -108,7 +108,7 @@ DNS is.
 |---|---|---|---|
 | Name below the apex | CNAME to `<name>.b-cdn.net` | CNAME to the account's `cl-….gcdn.co` | CNAME to the TLS configuration's hostname |
 | Zone apex | ALIAS/ANAME: [no stable anycast IP exists for A records](https://bunny.net/docs/cdn/custom-hostname) | ALIAS: [the resource needs a CNAME](https://docs.gcore.com/cdn/ssl-certificates/configure-lets-encrypt-certificate), and no apex addresses are published | [Anycast A and AAAA](https://www.fastly.com/documentation/guides/full-site-delivery/domains-and-origins/using-fastly-with-apex-domains/), which Fastly prefers to ALIAS |
-| Visitors' certificate | [Only once the name points at Bunny](https://bunny.net/docs/cdn/ssl-setup), and only when asked again | [By HTTP-01, only once the CNAME is there](https://docs.gcore.com/cdn/ssl-certificates/configure-lets-encrypt-certificate); up to 30 minutes for a new resource, and [given up after five failed attempts](https://docs.gcore.com/cdn/troubleshooting/an-ssl-certificate-isn-t-working-how-to-solve-to-issue) | [Before the traffic moves](https://www.fastly.com/documentation/guides/getting-started/domains/securing-domains/setting-up-tls-with-certificates-fastly-manages/), proved by a CNAME at `_acme-challenge.<name>` that must stay for the renewals |
+| Visitors' certificate | [Only once the name points at Bunny](https://bunny.net/docs/cdn/ssl-setup), and only when asked again | [By HTTP-01, only once the CNAME is there](https://docs.gcore.com/cdn/ssl-certificates/configure-lets-encrypt-certificate); up to 30 minutes for a new resource, and [given up after five failed attempts](https://docs.gcore.com/cdn/troubleshooting/an-ssl-certificate-isn-t-working-how-to-solve-to-issue) | [By DNS, before or while the traffic moves](https://www.fastly.com/documentation/guides/getting-started/domains/securing-domains/setting-up-tls-with-certificates-fastly-manages/), proved by a CNAME at `_acme-challenge.<name>` that must stay for the renewals |
 | Issuer a CAA must allow | `letsencrypt.org` | `letsencrypt.org` | `certainly.com` |
 
 The BunnyWay Terraform provider asks for the certificate inside the apply (`tls_enabled`). For a
@@ -135,13 +135,23 @@ second one turns it on.
      delegated where a certificate needs it, no foreign record holds a name, the server's
      certificate token is there.
   2. The infrastructure plan creates the edge, for Bunny without the visitors' certificate.
+     When it deletes an edge, a records plan first points the names at the server, after this
+     plan's approval and before its apply: refused, nothing changes, and no name is ever left at an
+     edge that is gone. `destroy` removes the names first for the same reason. Between that change
+     and the deploy the server still answers only the old edge, and both approvals say so.
   3. The records plan points the names, and writes Fastly's validation records. Its approval says
-     how long HTTPS may fail.
-  4. The server's own certificate comes by DNS-01 (Bunny, Gcore), through a host plan.
-  5. For Bunny, OpsCrew waits up to 10 minutes for the names, then asks for a second infrastructure
-     plan that turns the certificate on. A run that stops before it continues there next time.
+     how long HTTPS may fail, with Fastly too: its certificate comes some minutes after the
+     validation records. Waiting for it before the names move would not help: the server takes only
+     Fastly's traffic by then, so the app is unreachable either way until the deploy.
+  4. The server's own certificate comes by DNS-01, through a host plan (Gcore needs none: see below).
+     The server itself says whether it renews one; this computer's record counts only while the
+     server can't be asked. A plan that makes a new server needs the token before its approval.
+  5. For Bunny, OpsCrew waits up to 10 minutes for the names, after the TTL of the records it
+     replaced, then asks for a second infrastructure plan that turns the certificate on. That plan
+     may only create or update the edge's own resources: anything else waits for the next run's
+     first plan, with all its checks. A run that stops before it continues there next time.
 - **The server's own certificate:** HTTP-01 can't pass an edge that answers the challenge itself,
-  so for `shared-header` edges the server gets it by DNS-01 with an ACME token scoped to
+  so for an edge that checks it (Bunny) the server gets it by DNS-01 with an ACME token scoped to
   `_acme-challenge.<domain>`. With `dns.www` it also covers `*.<domain>`, proved at the same name.
   Fastly's edge uses OpsCrew's own CA and mTLS (D6), so nothing there needs that name, which holds
   Fastly's CNAME. Fastly with `httpAllowedFrom: "any"` has no such certificate and is refused.

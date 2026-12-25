@@ -71,7 +71,7 @@ OpsCrew Managed DNS uses two separate, least-privilege bearer token types:
 | Variable | Token prefix | Where it lives | What it can do |
 |---|---|---|---|
 | `OPSCREW_DNSSRV_TOKEN` | `dnssrv_cli_<uuid>_<64hex>` | Your local machine only (never on servers or in GitHub Actions) | Reads zone status/records and applies hash-approved record plans during `provision`, `retarget`, `drift`, and `destroy`. |
-| `OPSCREW_DNSSRV_ACME_TOKEN` | `dnssrv_acme_<uuid>_<64hex>` | The server only, in a root-owned `0600` file: `/etc/opscrew/dnssrv-acme.env` for previews, `/etc/opscrew/dnssrv-acme-<app>.env` for an app behind Bunny.net or Gcore (delivered over stdin at apply time) | Only needed for previews' wildcard TLS (`*.<preview-domain>`) and for the server's certificate behind [Bunny.net or Gcore](#an-edge-proxy-in-front). Scoped server-side to setting and deleting `_acme-challenge.<hostname>` `TXT` records (`TTL = 60s`). |
+| `OPSCREW_DNSSRV_ACME_TOKEN` | `dnssrv_acme_<uuid>_<64hex>` | The server only, in a root-owned `0600` file: `/etc/opscrew/dnssrv-acme.env` for previews, `/etc/opscrew/dnssrv-acme-<app>.env` for an app behind Bunny.net (delivered over stdin at apply time) | Only needed for previews' wildcard TLS (`*.<preview-domain>`) and for the server's certificate behind [Bunny.net](#an-edge-proxy-in-front). Scoped server-side to setting and deleting `_acme-challenge.<hostname>` `TXT` records (`TTL = 60s`). |
 
 Normal (non-wildcard) apps obtain Let's Encrypt certificates over HTTP-01 via Caddy and do **not**
 need `OPSCREW_DNSSRV_ACME_TOKEN`.
@@ -158,13 +158,19 @@ provision says so before anything is created.
   wrote before. Any other record there, your own `TXT` or `MX` included, stops provision before
   anything is created, and the message names it. If you keep a `CAA` record at a parent name, it must allow the edge's certificate
   authority: `letsencrypt.org` for Bunny.net and Gcore, `certainly.com` for Fastly.
+- **Behind Bunny.net,** a `CNAME` of yours at `_acme-challenge.<domain>` stops provision too:
+  the server proves its own certificate by a `TXT` record there, which can't stand beside it.
 - **The zone's apex** (`example.com`) can't have a `CNAME`. With Fastly it gets `A` and `AAAA` records
   at Fastly's anycast addresses. With Bunny.net and Gcore it gets an `ALIAS`.
 - **The downside of `ALIAS`:** OpsCrew's DNS servers look the edge up, not the visitor's. An edge that
   picks a location by DNS may then serve every visitor from a location near those servers. Provision's
   plan says so. To avoid it, serve the app at `www.` or another subdomain.
 
-When you add or remove the edge, the records plan shows both sides, and each name changes in one step.
+When you add an edge, the records plan shows both sides, and each name changes in one step. When you
+remove the edge or replace it with another, the names go first: once you approve the infrastructure
+plan that deletes the edge, provision shows a records plan that points them at the server, and deletes
+the edge only after that. If you refuse the records plan, nothing changes and the edge keeps serving
+the app. With another edge in its place, a further records plan then points the names at that one.
 A record OpsCrew did not create still stops provision before anything is created.
 
 **With Fastly, one stop can come later.** Fastly's record at `_acme-challenge.<domain>` would also
@@ -178,28 +184,33 @@ and `httpAllowedFrom: any`, and run it to serve the app directly.
 
 ### Without HTTPS for a while
 
-Bunny.net and Gcore get a certificate for your domain only once it points at them:
+Bunny.net and Gcore get a certificate for your domain only once it points at them, and Fastly only
+once it sees the record that proves the domain:
 
 | Edge | When its certificate comes | What you do |
 |---|---|---|
-| Fastly | Fastly proves the domain by a `CNAME` at `_acme-challenge.<domain>`, which OpsCrew writes together with the other records. | Leave that record in place: the renewals need it. |
+| Fastly | Fastly proves the domain by a `CNAME` at `_acme-challenge.<domain>`, which OpsCrew writes right before the other records. The certificate follows usually some minutes later, sometimes up to an hour. | Leave that record in place: the renewals need it. |
 | Bunny.net | Provision waits up to 10 minutes for the name to point at Bunny.net, then shows a second infrastructure plan, which asks for the certificate. | Approve the second plan. |
 | Gcore | Gcore asks Let's Encrypt by itself once the name points at it, usually within 30 minutes. | If it isn't there by then, look in your Gcore account: after five failed attempts Gcore stops, and you start it again there. |
 
 Until then, visitors who already reach the edge get a certificate error. So for an app that people
 use, make the change at a quiet time. Provision says this again in the approval that points the
 names, before it happens. If the run stops before Bunny.net's second plan, or you refuse it, run
-`opscrew provision` again: it goes on there. `opscrew status` and `opscrew verify` say HTTPS isn't
+`opscrew provision` again: it goes on there. The second plan may only change the edge itself. If
+anything else changed in the meantime, provision leaves it to the next run, whose first plan shows it.
+When the run replaced records, it first waits until resolvers have dropped them (5 minutes). `opscrew status` and `opscrew verify` say HTTPS isn't
 ready at the edge until that plan is applied.
 
-Two changes interrupt an app that is already live until the deploy that follows provision:
+Three changes make an app that is already live unreachable until the deploy that follows provision
+has finished. The approvals say so before anything changes:
 
-- **Adding Fastly:** the server's firewall closes to everyone but Fastly, and the server then expects
-  Fastly's client certificate.
+- **Adding Fastly:** applying the infrastructure plan closes the server's firewall to everyone but
+  Fastly, and only the deploy sets the server up for Fastly's client certificate.
 - **Removing an edge:** the names point at the server again, which still accepts only the edge's
   requests.
+- **Replacing an edge with another:** the names point at the server until the new edge exists.
 
-Merge the pull request and let the deploy run right after provision.
+Pick a quiet time, and merge the pull request right after provision, so the deploy runs.
 
 ### The server's own certificate
 
@@ -215,7 +226,12 @@ The edge connects to your server over HTTPS:
 
   Provision installs the renewal on the server through a host plan you approve. With `dns.www` one
   certificate covers `<domain>` and `*.<domain>`, both proved at that one name. Later runs don't need
-  the token. To replace it, set the new one and run `opscrew rotate dnssrv-acme`.
+  the token, on this computer or another: provision asks the server whether it renews the certificate.
+  A plan that puts a new server in the old one's place needs it again, and says so before you approve.
+  To replace the token, set the new one and run `opscrew rotate dnssrv-acme`, which checks only the
+  token's format: whether it may write that record shows at the next renewal. Once you remove the
+  edge, provision removes the renewal and the token from the server, and the certificate's files with
+  the first run after the deploy.
 - **Gcore** doesn't check the certificate, so the server signs its own and needs no token. The connection is
   encrypted, but Gcore wouldn't notice another server in its place:
   [what that means](gcore.md#the-connection-from-gcore-to-your-server).
@@ -264,10 +280,12 @@ before the maintenance window, so a script never stops the app for a switch it h
 Once the server (or, on your own server, the app) is gone, destroy deletes only the OpsCrew-managed
 records written for this deployment: the `A` and `AAAA` records at the addresses it recorded, and
 the `CAA` records beside them, at the domain and at `www.`; behind an edge proxy, the records that
-point at the edge and prove the domain to it. The ACME token goes with the server; revoke it in the
+point at the edge and prove the domain to it. Behind an edge these go first, so no name is left at an
+edge that is gone: if you refuse their removal, or it fails, destroy stops, and the edge, the server
+and the app stay as they are. The ACME token goes with the server; revoke it in the
 dashboard. You approve their removal by typing the
 app's name. Records at another address (for example another deployment that reused the domain) and
-anyone else's records stay untouched. A refused or failed removal leaves the teardown in place and
+anyone else's records stay untouched. Without an edge, a refused or failed removal leaves the teardown in place and
 lists the records under "What remains", for you to delete in the dashboard.
 
 ## Preview environments on OpsCrew Managed DNS

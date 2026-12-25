@@ -16,12 +16,14 @@ import { sha256Hex } from "@opscrew/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { applyHostPlan } from "./apply";
 import {
+  appTlsLookCommand,
   DNSSRV_ACME_ENV_FILE,
   DNSSRV_ACME_HOOK_SCRIPT,
   DNSSRV_TLS_SCRIPT,
   dnssrvAcmeTlsStepScripts,
   dnssrvTlsTimer,
   planDnssrvAcmeTls,
+  readAppTls,
   renderAppTlsScript,
   renderDnssrvTlsScript,
 } from "./dnssrv-acme-tls";
@@ -547,6 +549,43 @@ describe("the app's own names (dnssrv-acme-tls for an app behind an edge, #599)"
     expect(args.flatMap((arg, i) => (args[i - 1] === "-d" ? [arg] : []))).toEqual(names);
     expect(readFileSync(join(root, "edge/tls/.dns01-shop/origin.pem"), "utf8")).toBe("cert\n");
     expect(statSync(join(root, "edge/tls/.dns01-shop/origin.key")).mode & 0o777).toBe(0o600);
-    expect(readFileSync(join(root, "docker"), "utf8").trimEnd().split("\n")).toHaveLength(1);
+    const reloads = readFileSync(join(root, "docker"), "utf8").trimEnd().split("\n");
+    expect(reloads).toHaveLength(1);
+    // Caddy skips a configuration it has already, and with it the new certificate's files.
+    if (proxy === "caddy") expect(reloads[0]).toContain("-H Cache-Control:must-revalidate");
+  });
+
+  it("makes Caddy read the certificate again although its configuration is the same", () => {
+    expect(renderAppTlsScript()).toContain("-H Cache-Control:must-revalidate");
+  });
+
+  it("reads which certificate the server renews, and what is left of one", async () => {
+    const look = (stdout: string, exitCode = 0) =>
+      readAppTls({ host: "server", run: async () => ({ exitCode, stdout, stderr: "" }) }, "shop");
+    const dropIn =
+      "[Service]\nEnvironment=OPSCREW_DOMAIN=shop.example.com\nEnvironment=OPSCREW_DOMAIN_WWW=yes\n";
+    expect(await look(`look=app-tls\n${dropIn}timer=yes\nfiles=yes\ncertificate=yes\n`)).toEqual({
+      renews: { domain: "shop.example.com", www: true },
+      left: true,
+      files: true,
+    });
+    // Without the certificate or the timer nothing is renewed, but something is left.
+    expect(await look(`look=app-tls\n${dropIn}files=yes\n`)).toEqual({ left: true, files: true });
+    expect(await look("look=app-tls\nfiles=yes\ncertificate=yes\n")).toEqual({
+      left: true,
+      files: true,
+    });
+    expect(await look("look=app-tls\n")).toEqual({ left: false, files: false });
+    expect(await look("ready\n")).toBeUndefined();
+    expect(await look("look=app-tls\n", 255)).toBeUndefined();
+  });
+
+  it.skipIf(!HAVE_SH)("the look at the server passes POSIX sh -n", () => {
+    const res = spawnSync("sh", ["-n"], {
+      input: appTlsLookCommand("shop"),
+      encoding: "utf8",
+      timeout: 60_000,
+    });
+    expect(res.status, res.stderr).toBe(0);
   });
 });

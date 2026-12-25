@@ -271,7 +271,8 @@ is on the server, which OpsCrew replaces through the server's host plan, approve
 
 `dnssrv-acme` is the token that renews the server's certificate behind Bunny.net with
 [OpsCrew Managed DNS](managed-dns.md#the-servers-own-certificate). Its only copy is on the server and
-is replaced the same way. With Bunny DNS or Gcore DNS the server has
+is replaced the same way. OpsCrew checks only its format: whether it may write its record shows at the
+next renewal. With Bunny DNS or Gcore DNS the server has
 [another key](bunny.md#the-servers-certificate), which `opscrew rotate` doesn't list: set the new one in
 `OPSCREW_BUNNY_ACME_KEY` or `OPSCREW_GCORE_ACME_TOKEN` and run `npx opscrew provision`.
 

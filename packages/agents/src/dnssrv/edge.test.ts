@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createTestPhaseDeps, ScriptedApprovalHandler, testPlan } from "../testing";
-import { type DnssrvEdge, dnssrvEdgeOf } from "./edge";
+import { type DnssrvEdge, dnssrvEdgeOf, edgesDeleted } from "./edge";
 import { preflightDnssrv, removeDnssrvRecords, syncDnssrvRecords } from "./records";
 import { FakeDnssrv } from "./testing";
 
@@ -114,8 +114,8 @@ describe("an edge in front of OpsCrew Managed DNS (#599)", () => {
       "CNAME _acme-challenge.app.example.com abc.fastly-validations.com",
       "CNAME app.example.com t.sni.global.fastly.net",
     ]);
-    // Fastly proves the name before the traffic moves: no warning about HTTPS.
-    expect(handler.requests[0]?.details).not.toMatch(/HTTPS/);
+    // Fastly proves the name by DNS, but its certificate takes some minutes after that.
+    expect(handler.requests[0]?.details).toMatch(/HTTPS at app\.example\.com: Fastly/);
     dns.add("_acme-challenge.www.app.example.com", "TXT", "someone", "acme");
     await sync(plan("bunny"), BUNNY);
     expect(stored()).toEqual([
@@ -244,6 +244,25 @@ describe("the preflight with an edge (#599)", () => {
     );
   });
 
+  it("stops on a CNAME where the server's certificate needs its TXT record", async () => {
+    const { deps, dns } = await setup();
+    const check = (edge: EdgeId, www = false) =>
+      preflightDnssrv(deps, { client: dns, plan: plan(edge, "app.example.com", www) });
+    // OpsCrew's own, from an edge before this one, goes with the records plan.
+    dns.add("_acme-challenge.app.example.com", "CNAME", "abc.fastly-validations.com");
+    await expect(check("bunny")).resolves.toBeDefined();
+    dns.stored.length = 0;
+    // One certificate covers www. too, proved at the domain's name alone.
+    dns.add("_acme-challenge.www.app.example.com", "CNAME", "other.example.net", "user");
+    await expect(check("bunny", true)).resolves.toBeDefined();
+    dns.add("_acme-challenge.app.example.com", "CNAME", "other.example.net", "user");
+    await expect(check("bunny")).rejects.toThrow(
+      /CNAME record at _acme-challenge\.app\.example\.com .*Nothing was changed/,
+    );
+    // Behind Gcore the server signs its own certificate (#607).
+    await expect(check("gcore")).resolves.toBeDefined();
+  });
+
   it("stops while a zone isn't delegated, where the certificates need it", async () => {
     const { deps, dns } = await setup();
     dns.zones.set("example.com", {
@@ -307,5 +326,27 @@ describe("reading the edge from the infrastructure's outputs (#599)", () => {
         },
       }),
     ).toThrow(/mail\.example\.com/);
+  });
+});
+
+describe("the edges an infrastructure plan deletes (#599)", () => {
+  const change = (type: string, action: "create" | "delete" | "replace" | "update") => ({
+    address: `module.edge.${type}.this`,
+    type,
+    name: "this",
+    provider: "",
+    action,
+  });
+
+  it("names an edge that goes, not one that stays or another module's resources", () => {
+    const changes = [
+      change("bunnynet_pullzone", "delete"),
+      change("gcore_cdn_resource", "create"),
+      { ...change("fastly_service_vcl", "delete"), address: "module.other.fastly_service_vcl.x" },
+    ];
+    expect(edgesDeleted(changes)).toEqual(["bunny"]);
+    // www. turned off deletes a hostname of the edge that stays.
+    expect(edgesDeleted([change("bunnynet_pullzone_hostname", "delete")], "bunny")).toEqual([]);
+    expect(edgesDeleted([change("bunnynet_pullzone", "replace")])).toEqual([]);
   });
 });

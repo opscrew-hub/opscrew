@@ -2,15 +2,125 @@
  * `opscrew destroy` with the domain in OpsCrew Managed DNS (#187), on a server OpsCrew created and
  * on the user's own: after the teardown, the records OpsCrew wrote for this deployment go through
  * their own removal plan. A refusal or failure leaves the teardown standing; what stays is answered
- * for the "What remains" list.
+ * for the "What remains" list. Behind an edge proxy they go before the edge instead
+ * ({@link removeNamesBeforeEdge}), so no name is left at an edge that is gone.
  */
-import { OpsCrewError } from "@opscrew/core";
+import type { ResourceChange } from "@opscrew/contracts";
+import { listText, OpsCrewError } from "@opscrew/core";
+import { edgeProvider } from "@opscrew/edge-providers";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { createDnssrvClient, type DnssrvClient } from "../dnssrv/client";
-import { readDnssrvEdge, recordDnssrvEdge } from "../dnssrv/edge";
+import {
+  type DnssrvEdge,
+  dnssrvEdgeOf,
+  edgesDeleted,
+  readDnssrvEdge,
+  recordDnssrvEdge,
+} from "../dnssrv/edge";
 import { dnssrvTargetDomain, removeDnssrvRecords } from "../dnssrv/records";
 import type { ServerAddress } from "../shared";
+
+/** What {@link removeNamesBeforeEdge} did: the records left, for "What remains". */
+export interface NamesRemoved {
+  left: string[];
+}
+
+/**
+ * `opscrew destroy` behind an edge proxy (#599): the names go before the teardown deletes the edge,
+ * as `changes` show it. Refused or failed, it throws: the edge and the server stay, and the app
+ * keeps working. The edge is read from the state's `outputs`, or else from this computer's record.
+ * Undefined with no edge to delete.
+ */
+export async function removeNamesBeforeEdge(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  input: {
+    client: DnssrvClient | undefined;
+    address: ServerAddress | undefined;
+    changes: readonly ResourceChange[];
+    outputs: () => Promise<Readonly<Record<string, unknown>>>;
+    command: string;
+  },
+): Promise<NamesRemoved | undefined> {
+  if (plan.dns.provider !== "dnssrv" || plan.dns.domain === undefined) return undefined;
+  if (input.changes.length === 0) return undefined;
+  const ids = [
+    ...new Set([
+      ...edgesDeleted(input.changes),
+      ...(plan.dns.edge === undefined ? [] : [plan.dns.edge]),
+    ]),
+  ];
+  const [id] = ids;
+  if (id === undefined) return undefined;
+  const names = listText(ids.map((edge) => edgeProvider(edge).displayName));
+  const stays = `${names} and the server are still there, and the app keeps working.`;
+  try {
+    const at = { ...plan, dns: { ...plan.dns, edge: id as DeployPlan["dns"]["edge"] } };
+    const edge =
+      dnssrvEdgeOf(at, await input.outputs().catch(() => ({}))) ??
+      (await readDnssrvEdge(deps.paths, at));
+    const { left } = await removeDnssrvRecords(deps, {
+      client: input.client ?? createDnssrvClient(deps),
+      plan,
+      command: input.command,
+      phase: "provision",
+      address: input.address,
+      ...(edge === undefined ? {} : { edge }),
+      unchanged: stays,
+    });
+    await recordDnssrvEdge(deps.paths, plan, undefined);
+    return { left: leftRecords(plan, left, { address: input.address, edge }) };
+  } catch (error) {
+    if (!(error instanceof OpsCrewError)) throw error;
+    const said = error.message.replace(
+      /\s*(?:Nothing(?: in OpsCrew Managed DNS)? was changed|The records stay)\./g,
+      "",
+    );
+    throw new OpsCrewError(
+      error.code,
+      `The names of ${plan.app.name} go before ${names} does, and that did not happen: ${said}${said.includes(stays) ? "" : ` ${names} and the server are still there.`}`,
+      {
+        hint: `${error.hint ?? `Run \`${input.command}\` again.`} If the zone is no longer in OpsCrew Managed DNS, set dns.provider to none and dns.proxied to false and remove dns.edge in opscrew/plan.yaml, then run \`${input.command}\` again.`,
+        cause: error,
+      },
+    );
+  }
+}
+
+/** A stop after {@link removeNamesBeforeEdge} and before the server went: it says the names are gone. */
+export function withoutNames(error: unknown): unknown {
+  if (!(error instanceof OpsCrewError)) return error;
+  return new OpsCrewError(
+    error.code,
+    `${error.message} The app's names are already deleted in OpsCrew Managed DNS, so visitors no longer reach it.`,
+    {
+      hint: `${error.hint === undefined ? "" : `${error.hint} `}To keep the app instead, run \`opscrew provision\`, which writes its names again.`,
+      cause: error,
+    },
+  );
+}
+
+/** The "What remains" line of the records {@link removeDnssrvRecords} left. */
+function leftRecords(
+  plan: DeployPlan,
+  left: readonly string[],
+  { address, edge }: { address: ServerAddress | undefined; edge: DnssrvEdge | undefined },
+): string[] {
+  if (left.length === 0) return [];
+  const domain = dnssrvTargetDomain(plan);
+  const label = plan.environment?.previews !== undefined ? `*.${domain}` : domain;
+  if (plan.dns.edge !== undefined && edge === undefined) {
+    return [
+      `records at ${label} in OpsCrew Managed DNS (${left.join("; ")}): OpsCrew has no record of this deployment's edge on this computer, so it left them; delete them in the OpsCrew dashboard if they were this app's`,
+    ];
+  }
+  return [
+    address === undefined
+      ? `records at ${label} in OpsCrew Managed DNS (${left.join("; ")}): OpsCrew has no record of this deployment's address on this computer, so it left them; delete them in the OpsCrew dashboard if they were this app's`
+      : `records at ${label} in OpsCrew Managed DNS that point at another address (${left.join("; ")}): OpsCrew left them, since this deployment did not use that address`,
+  ];
+}
 
 export async function removeDeploymentRecords(
   deps: PhaseDeps,
@@ -33,17 +143,7 @@ export async function removeDeploymentRecords(
       ...(edge === undefined ? {} : { edge }),
     });
     await recordDnssrvEdge(deps.paths, plan, undefined);
-    if (left.length === 0) return [];
-    if (plan.dns.edge !== undefined && edge === undefined) {
-      return [
-        `records at ${label} in OpsCrew Managed DNS (${left.join("; ")}): OpsCrew has no record of this deployment's edge on this computer, so it left them; delete them in the OpsCrew dashboard if they were this app's`,
-      ];
-    }
-    return [
-      address === undefined
-        ? `records at ${label} in OpsCrew Managed DNS (${left.join("; ")}): OpsCrew has no record of this deployment's address on this computer, so it left them; delete them in the OpsCrew dashboard if they were this app's`
-        : `records at ${label} in OpsCrew Managed DNS that point at another address (${left.join("; ")}): OpsCrew left them, since this deployment did not use that address`,
-    ];
+    return leftRecords(plan, left, { address, edge });
   } catch (error) {
     if (!(error instanceof OpsCrewError)) throw error;
     deps.reporter.warn(error.message);

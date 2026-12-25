@@ -21,6 +21,7 @@
  * With `dns` too (#607) the domain's zone is at another DNS provider: the hook is that provider's,
  * and the token (`acmeDns01Token`) one that can change records there.
  */
+import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import { CADDY_RELOAD, EDGE_DIR } from "./constants";
@@ -242,7 +243,11 @@ export function appTlsDir(app: string): string {
   return `${EDGE_DIR}/tls/.dns01-${app}`;
 }
 
-/** {@link renderDnssrvTlsScript} for an app's own names, reloading whichever proxy the edge runs. */
+/**
+ * {@link renderDnssrvTlsScript} for an app's own names, reloading whichever proxy the edge runs.
+ * Caddy skips a configuration that didn't change and keeps the old certificate in memory:
+ * `must-revalidate` makes it load the same one again, and with it the new files.
+ */
 export function renderAppTlsScript(): string {
   const wildcard = renderDnssrvTlsScript();
   const reload = wildcard.slice(wildcard.indexOf("# Reload the shared edge proxy"));
@@ -255,7 +260,7 @@ if command -v docker >/dev/null 2>&1; then
     CID=$(docker ps --filter "label=com.docker.compose.project=opscrew-edge" --filter "label=com.docker.compose.service=$PROXY" -q 2>/dev/null | head -n 1 || true)
     [ -n "$CID" ] || continue
     case "$PROXY" in
-      caddy) docker exec "$CID" ${CADDY_RELOAD} >/dev/null 2>&1 || true ;;
+      caddy) docker exec "$CID" ${CADDY_RELOAD} -H Cache-Control:must-revalidate >/dev/null 2>&1 || true ;;
       nginx) docker exec "$CID" sh -c 'nginx -t -q && nginx -s reload' >/dev/null 2>&1 || true ;;
       openlitespeed) docker exec "$CID" sh /etc/opscrew/reload.sh >/dev/null 2>&1 || true ;;
     esac
@@ -371,6 +376,52 @@ function appTlsDropInText(options: {
   ].join("\n");
 }
 
+/** What {@link readAppTls} found on the server. */
+export interface AppTlsLook {
+  /** The names of the certificate the server has and renews (`dns`: not through Managed DNS). */
+  renews?: { domain: string; www: boolean; dns?: string };
+  /** True while anything of the renewal is there, its certificate's files included. */
+  left: boolean;
+  /** True while the certificate's folder is there. */
+  files: boolean;
+}
+
+/** The read-only look at an app's certificate renewal, which needs no root (#599). */
+export function appTlsLookCommand(app: string): string {
+  AppNameSchema.parse(app);
+  const { dropInDir, tlsDir, unit } = tlsFiles(app, "app");
+  return `echo look=app-tls
+cat '${dropInDir}/config.conf' 2>/dev/null
+if systemctl is-enabled --quiet '${unit}@${app}.timer' 2>/dev/null; then echo timer=yes; fi
+if [ -d '${tlsDir}' ]; then echo files=yes; fi
+if [ -s '${tlsDir}/origin.pem' ]; then echo certificate=yes; fi
+exit 0`;
+}
+
+/** Runs {@link appTlsLookCommand}; undefined when the server can't be asked. */
+export async function readAppTls(remote: RemoteExec, app: string): Promise<AppTlsLook | undefined> {
+  const { exitCode, stdout } = await remote.run(appTlsLookCommand(app), { timeoutMs: 30_000 });
+  const lines = stdout.split(/\r?\n/);
+  if (exitCode !== 0 || !lines.includes("look=app-tls")) return undefined;
+  const domain = /^Environment=OPSCREW_DOMAIN=(\S+)$/m.exec(stdout)?.[1];
+  const has = (line: string) => lines.includes(line);
+  const files = has("files=yes");
+  const dns = /^Environment=OPSCREW_ACME_HOOK=\S+-acme-dns01-(\S+)$/m.exec(stdout)?.[1];
+  return {
+    ...(domain !== undefined && has("timer=yes") && has("certificate=yes")
+      ? {
+          renews: {
+            domain,
+            www: has("Environment=OPSCREW_DOMAIN_WWW=yes"),
+            ...(dns === undefined ? {} : { dns }),
+          },
+        }
+      : {}),
+    left: domain !== undefined || has("timer=yes") || files,
+    files,
+  };
+}
+
 export function dnssrvTlsFileHashes() {
   return {
     tlsScript: sha256Hex(renderDnssrvTlsScript()),
@@ -401,7 +452,10 @@ export const DnssrvAcmeTlsInstallParamsSchema = z.strictObject({
   dropInSha256: Sha256Schema,
   names: z.literal("app").optional(),
   www: z.boolean().optional(),
-  dns: ZoneSchema.optional(),
+  /** A zone at another DNS provider ({@link ZoneSchema}), all three or none (#607). */
+  dnsId: ZoneSchema.shape.id.optional(),
+  dnsZone: ZoneSchema.shape.zone.optional(),
+  dnsZoneId: ZoneSchema.shape.zoneId.optional(),
 });
 
 export const DnssrvAcmeTlsRemoveParamsSchema = z.strictObject({
@@ -543,7 +597,9 @@ function planAppTls(options: PlanDnssrvAcmeTlsOptions): HostPlan {
       app,
       domain,
       www,
-      ...(dns === undefined ? { dnssrvUrl: DnssrvUrlSchema.parse(options.dnssrvUrl) } : { dns }),
+      ...(dns === undefined
+        ? { dnssrvUrl: DnssrvUrlSchema.parse(options.dnssrvUrl) }
+        : { dnsId: dns.id, dnsZone: dns.zone, dnsZoneId: dns.zoneId }),
       ...(acmeEmail !== undefined ? { acmeEmail } : {}),
       tokenSha256: options.tokenSha256,
       hookSha256: sha256Hex(options.hookScript),
@@ -569,7 +625,7 @@ export function dnssrvAcmeTlsStepScripts(step: HostStep): StepScripts {
 /** The step's scripts for an app's own names: the wildcard's with its own files and units (#599). */
 function appScripts(step: HostStep): StepScripts {
   const scripts = tlsStepScripts(step);
-  const elsewhere = step.params.dns !== undefined;
+  const elsewhere = step.params.dnsId !== undefined;
   const own = (text: string) => {
     const named = text.split("opscrew-dnssrv-tls@").join(`${APP_TLS_UNIT}@`);
     // The zone takes the API address's place in the token's file (#607).
@@ -739,17 +795,18 @@ fi`,
     );
   }
   const p = parsed.data;
-  if (p.dns === undefined && p.dnssrvUrl === undefined) {
+  const zone = [p.dnsId, p.dnsZone, p.dnsZoneId].filter((part) => part !== undefined);
+  if (zone.length === 0 ? p.dnssrvUrl === undefined : zone.length !== 3) {
     throw new OpsCrewError(
       "INVALID_INPUT",
       'The host plan\'s "dnssrv-acme-tls" step says neither the zone nor the Managed DNS API.',
     );
   }
-  const files = tlsFiles(p.app, p.names, p.dns?.id);
+  const files = tlsFiles(p.app, p.names, p.dnsId);
   const dropIn = { app: p.app, domain: p.domain, acmeEmail: p.acmeEmail };
   const dropInText =
     p.names === "app"
-      ? appTlsDropInText({ ...dropIn, www: p.www === true, provider: p.dns?.id })
+      ? appTlsDropInText({ ...dropIn, www: p.www === true, provider: p.dnsId })
       : dnssrvTlsDropInText(dropIn);
   const payload = [
     p.hookB64,
@@ -763,7 +820,7 @@ fi`,
     APP: p.app,
     DOMAIN: p.domain,
     ...(p.names === "app" ? { WWW: p.www === true ? "yes" : "no" } : {}),
-    DNSSRV_URL: p.dns === undefined ? (p.dnssrvUrl ?? "") : `${p.dns.zoneId}/${p.dns.zone}`,
+    DNSSRV_URL: p.dnsId === undefined ? (p.dnssrvUrl ?? "") : `${p.dnsZoneId}/${p.dnsZone}`,
     ACME_EMAIL: p.acmeEmail ?? "",
     TOKEN_SHA256: p.tokenSha256,
     HOOK_SHA256: p.hookSha256,
