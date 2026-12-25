@@ -84,6 +84,9 @@ A new plan takes the host `origin` is on by itself. A plan you already have keep
 says what else that host needs or can't do ([GitLab](gitlab.md), [Forgejo](forgejo.md),
 [Gitea](gitea.md), [Azure DevOps](azure-devops.md), [Bitbucket](bitbucket.md)).
 
+- **The order.** On GitLab, move the first app's prod first: its pipeline runs the others. On Forgejo
+  and Gitea, move an environment before the ones promoted from it, which run its image. OpsCrew stops
+  and names the step when the order is wrong.
 - **The old workflow goes.** The change that provision opens also removes that environment's own
   `.github/workflows/opscrew-deploy….yml` (or its preview workflow), if OpsCrew wrote it. Otherwise
   a copy of the repository on GitHub would run it too, and deploy with older settings.

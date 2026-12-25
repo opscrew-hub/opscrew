@@ -51,7 +51,7 @@ cicd:
   branch: main
   # For your own Forgejo (leave it out on codeberg.org):
   host: git.example.com
-  # Only when images go to another registry than Forgejo's own:
+  # Only when your Forgejo's own registry is at another address (host[:port]):
   registryHost: registry.example.com
 ```
 

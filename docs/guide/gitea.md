@@ -53,7 +53,7 @@ cicd:
   branch: main
   # For your own Gitea (leave it out on gitea.com):
   host: git.example.com
-  # Only when images go to another registry than Gitea's own:
+  # Only when your Gitea's own registry is at another address (host[:port]):
   registryHost: registry.example.com
 ```
 

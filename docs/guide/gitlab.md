@@ -58,11 +58,16 @@ cicd:
 - **Your own GitLab:** set `GITLAB_HOST` to its host in your environment before you design. OpsCrew
   uses your token only for `gitlab.com` and that host, whatever `cicd.host` says, and design says so
   when it isn't set.
-- **`registryHost`** is for a registry that isn't at `registry.<host>`. Give it with
-  `npx opscrew design --set cicd.registryHost=<host>`, or write it in the plan.
+- **`registryHost`** is for your GitLab's own registry when it isn't at `registry.<host>`: a host,
+  with its port when it has one. Give it with
+  `npx opscrew design --set cicd.registryHost=registry.example.com:5050`, or write it in the plan.
+  Another registry (GitHub's, Docker Hub) doesn't work: the pipeline signs in with GitLab's token.
 - **The first app's prod** gets `workflowPath: .gitlab-ci.yml`. An environment you add with
   `opscrew env add` gets its own file, `.gitlab/opscrew-deploy-<env>.yml`, and a further app
   `.gitlab/opscrew-deploy-<app>.yml` (`-<app>-<env>.yml` outside prod).
+- **That prod comes first.** GitLab runs the other files only through its `.gitlab-ci.yml`, so design
+  and provision stop for any other environment or app until the first app's prod has a GitLab plan on
+  a server. While that prod is on your computer, they can't be deployed from GitLab yet.
 - **What GitLab can't have is left out or refused with the reason:** signed images, deploy tags,
   encryption at rest, and every target but a cloud server, a server you already have and this
   computer. Behind a Cloudflare Tunnel the deploys run on your server

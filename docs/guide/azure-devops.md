@@ -92,7 +92,9 @@ server, a server you already have and this computer.
 `.azure-pipelines/opscrew-deploy.yml` for the first app's prod,
 `.azure-pipelines/opscrew-deploy-<app>.yml` for a further app and `-<env>.yml` (or
 `-<app>-<env>.yml`) for every other environment. An environment you add later with
-`opscrew env add` takes these fields from prod's plan, and a later `opscrew design` keeps them.
+`opscrew env add` takes these fields from prod's plan, and a later `opscrew design` keeps them. When
+prod isn't on Azure DevOps, or is on your computer, give them there:
+`npx opscrew env add staging --set cicd.registryHost=acmeshop.azurecr.io`.
 
 ### The registry
 
