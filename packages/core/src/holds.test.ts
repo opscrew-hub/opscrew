@@ -156,6 +156,10 @@ describe("the rendered checks", () => {
 
   it("reads a canary from its container, and from kamal-proxy once the container is gone", () => {
     expect(sh(WAITS, 'case "$*" in *service=canary*) echo c1 ;; esac')).toBe(true);
+    // Docker lists a container between two restarts as restarting, not as running (finding 15).
+    expect(sh(WAITS, 'case "$*" in *service=canary*status=restarting*) echo c1 ;; esac')).toBe(
+      true,
+    );
     const proxy = (list: string) =>
       `case "$*" in *service=app-proxy*) echo p1 ;; exec*) echo '${list}' ;; esac`;
     expect(sh(WAITS, proxy('{"a": {"rollout": {"enabled": true, "targets": []}}}'))).toBe(true);

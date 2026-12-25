@@ -577,6 +577,58 @@ describe("the canary's image in the plans of set and abort (#605)", () => {
     expect(handler.requests).toHaveLength(2);
   });
 
+  it("refuses to promote or raise a canary that keeps restarting (#611, finding 15)", async () => {
+    const { deps, handler } = await setup();
+    const fake = await github(deps.paths.root);
+    const cases: Array<[Partial<CanaryStatus>, RegExp]> = [
+      [{ canaryRestarting: true, canaryRestarts: 7 }, /web2 is restarting \(7 restarts\)/],
+      [{ canaryRestarts: 1, canaryUpSeconds: 119 }, /web2 restarted 1 time, .*2 minutes/],
+      [{ canaryRestarts: 1 }, /web2 restarted 1 time/],
+      [{ canaryHealth: "unhealthy" }, /web2 is unhealthy/],
+    ];
+    for (const [web2, message] of cases) {
+      const { applied, services } = twoServers({
+        app: runningStatus("shop"),
+        web2: runningStatus("shop", web2),
+      });
+      const all = { ...services, github: fake, drift: cleanDrift };
+      for (const options of [{ action: "promote" }, { action: "set", percent: 50 }] as const) {
+        await expect(runCanary(deps, { ...options, services: all })).rejects.toMatchObject({
+          code: "PHASE_PRECONDITION",
+          message: expect.stringMatching(message),
+          hint: expect.stringContaining("opscrew canary abort"),
+        });
+      }
+      expect(applied).toEqual([]);
+      // Fewer visitors, or none, always.
+      await runCanary(deps, { action: "set", percent: 10, services: all });
+      await runCanary(deps, { action: "abort", services: all });
+      expect(applied).toHaveLength(4);
+    }
+    expect(handler.requests).toHaveLength(16);
+    expect(fake.dispatchedCalls).toEqual([]);
+  });
+
+  it("goes on with a canary that restarted once and runs since, naming the count (#611, finding 15)", async () => {
+    const { deps } = await setup();
+    const fake = await github(deps.paths.root);
+    const { applied, services } = twoServers({
+      app: runningStatus("shop"),
+      web2: runningStatus("shop", {
+        canaryRestarts: 1,
+        canaryUpSeconds: 120,
+        canaryHealth: "healthy",
+      }),
+    });
+    const all = { ...services, github: fake, drift: cleanDrift };
+    const result = await runCanary(deps, { action: "promote", services: all });
+    expect(result.hostPlans?.map(({ title }) => title)).toEqual([
+      expect.not.stringContaining("restarted"),
+      expect.stringContaining("restarted 1 time"),
+    ]);
+    expect(applied.map((plan) => plan.steps[0]?.params.restarts)).toEqual([undefined, 1]);
+  });
+
   it("says on which servers a canary was there to abort (#611, finding 7)", async () => {
     const { deps } = await setup();
     const { services } = twoServers({ app: idleStatus("shop"), web2: runningStatus("shop") });
@@ -625,7 +677,7 @@ describe("the canary's image in the plans of set and abort (#605)", () => {
     expect(fake.dispatchedCalls).toHaveLength(2);
   });
 
-  it("deploys nothing when a promoted canary has the running release's image (#611, finding 12)", async () => {
+  it("deploys a promoted canary of the running release's image too, for its values (#611, finding 16)", async () => {
     const { deps, handler } = await setup();
     const fake = await github(deps.paths.root);
     const release = { releaseImage: DIGEST };
@@ -645,34 +697,16 @@ describe("the canary's image in the plans of set and abort (#605)", () => {
     };
     const promoted = await runCanary(deps, { action: "promote", services });
     expect(promoted).toMatchObject({ applied: true, promotedDigest: `sha256:${SHA}` });
-    expect(promoted.deployRunUrl).toBeUndefined();
+    expect(promoted.deployStatus).toBeDefined();
     expect(handler.requests).toHaveLength(2);
+    expect(fake.dispatchedCalls).toHaveLength(1);
+    // Status keeps its own rule: every server runs that image, so nothing is unfinished.
     expect((await canaryStatusReport(deps, services)).unfinishedPromotion).toBeUndefined();
 
-    // Again, with and without the image: nothing is left to do.
-    for (const image of [undefined, DIGEST]) {
-      const again = await runCanary(deps, {
-        action: "promote",
-        ...(image === undefined ? {} : { image }),
-        services,
-      });
-      expect(again.applied).toBe(false);
-    }
-    expect(fake.dispatchedCalls).toEqual([]);
-  });
-
-  it("still deploys while one server has another release (#611, finding 12)", async () => {
-    const { deps } = await setup();
-    const fake = await github(deps.paths.root);
-    const { services } = twoServers({
-      app: runningStatus("shop", { releaseImage: DIGEST }),
-      web2: runningStatus("shop", { releaseImage: OTHER }),
-    });
-    await runCanary(deps, {
-      action: "promote",
-      services: { ...services, github: fake, drift: cleanDrift },
-    });
-    expect(fake.dispatchedCalls).toHaveLength(1);
+    // Again: the servers are done, and the deploy starts again.
+    const again = await runCanary(deps, { action: "promote", services });
+    expect(again.applied).toBe(false);
+    expect(fake.dispatchedCalls).toHaveLength(2);
   });
 
   it("says in the status which promotion is unfinished and what to run (#611, finding 6)", async () => {

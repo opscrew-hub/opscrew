@@ -215,6 +215,42 @@ describe("opscrew canary (Feature 058 Wave A)", () => {
     expect(applied).toHaveLength(1);
   });
 
+  it("says that the canary restarts, in the line's present form (#611, finding 15)", async () => {
+    const { cwd, github } = await setup();
+    let state: object = {};
+    const services = {
+      canary: {
+        github,
+        remote: async (server: string): Promise<RemoteExec> => ({
+          host: server,
+          run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+        }),
+        readStatus: async () => ({
+          app: "shop",
+          activeTargets: ["shop-app-1:3000"],
+          rolloutEnabled: true,
+          rolloutPercentage: 10,
+          rolloutTargets: ["shop-canary-1:3000"],
+          canaryContainer: "shop-canary-1",
+          canaryRunning: true,
+          canaryImage: DIGEST,
+          canaryRestarts: 7,
+          ...state,
+        }),
+      },
+    };
+    const first = async () => {
+      const ctx = withServices(createTestContext({ cwd }), services);
+      expect(await main(["node", "opscrew", "canary", "status"], ctx), ctx.errors).toBe(0);
+      return ctx.output.split("\n")[0];
+    };
+    expect(await first()).toBe(`Server app: canary=running image=${DIGEST} restarts=7`);
+    state = { canaryRestarting: true, canaryHealth: "unhealthy" };
+    expect(await first()).toBe(
+      `Server app: canary=restarting image=${DIGEST} restarts=7 health=unhealthy`,
+    );
+  });
+
   it("says that no canary was there after a promotion, and which one is unfinished (#611)", async () => {
     const { cwd, github } = await setup();
     let promoted: { promotedImage?: string } = { promotedImage: DIGEST };

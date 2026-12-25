@@ -81,6 +81,24 @@ describe("a canary's promotion that never finished, in the status (#611, finding
     }
   });
 
+  it("says that a canary restarts, and how often (#611, finding 15)", async () => {
+    const restarting = output(OLD, "", NEW).replace(
+      "|0|/shop-canary-1|2026-12-01T10:00:00Z",
+      "|7|/shop-canary-1|2026-12-01T10:00:00Z|true|2026-12-01T10:05:00Z|unhealthy\n2026-12-01T10:05:01Z",
+    );
+    const { report } = await world({
+      [SERVER_IPV4]: output(OLD, "", NEW),
+      [DATA_IPV4]: restarting,
+    });
+    expect(report.canary).toEqual([
+      { server: "app", state: "running", restarts: 0, image: NEW },
+      { server: "data", state: "restarting", restarts: 7, image: NEW, health: "unhealthy" },
+    ]);
+    expect(report.lines).toEqual([
+      "Canary on server data: restarting (7 restarts), unhealthy. `opscrew canary abort` takes it away.",
+    ]);
+  });
+
   it("says so when a server can't be read, and reads none for a plan without canaries", async () => {
     const { report } = await world({ [SERVER_IPV4]: output(OLD, NEW) });
     expect(report.unfinishedPromotion).toBeUndefined();

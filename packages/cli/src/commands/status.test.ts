@@ -848,6 +848,7 @@ describe("opscrew status and the server's address", () => {
       '{"shop":{"rollout":{"enabled":false,"percentage":0}}}',
       "",
     ].join("\n");
+    let read = canary;
     const services = {
       runner: new ScriptedRunner(),
       provision: {
@@ -856,7 +857,7 @@ describe("opscrew status and the server's address", () => {
           run: async (command) => ({
             exitCode: 0,
             stdout: command.includes("---OPSCREW_CANARY---")
-              ? canary
+              ? read
               : "shop-app-1|running\nshop-db-1|running\n",
             stderr: "",
           }),
@@ -871,11 +872,27 @@ describe("opscrew status and the server's address", () => {
     // The hosted dashboard reads this field.
     const json = withServices(createTestContext({ cwd: dir }), services);
     expect(await main(argv("status", "--json"), json), json.errors).toBe(0);
+    expect(JSON.parse(json.output).canary).toBeUndefined();
     expect(JSON.parse(json.output).unfinishedPromotion).toEqual({
       image: image("2"),
       promoted: ["app"],
       waiting: [],
       command: "opscrew canary promote",
     });
+
+    // A canary Docker keeps restarting (#611, finding 15).
+    const at = "2026-12-01T10:00:00Z";
+    read = canary.replace(
+      "false||0|",
+      `true|${image("2")}|7|/shop-canary-1|${at}|true|${at}|\n${at}`,
+    );
+    const text = withServices(createTestContext({ cwd: dir }), services);
+    expect(await main(argv("status"), text), text.errors).toBe(0);
+    expect(text.output).toContain("Canary on server app: restarting (7 restarts).");
+    const restarting = withServices(createTestContext({ cwd: dir }), services);
+    expect(await main(argv("status", "--json"), restarting), restarting.errors).toBe(0);
+    expect(JSON.parse(restarting.output).canary).toEqual([
+      { server: "app", state: "restarting", restarts: 7, image: image("2") },
+    ]);
   });
 });

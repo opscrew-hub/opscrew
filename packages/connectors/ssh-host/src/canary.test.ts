@@ -88,13 +88,17 @@ if [ "$1" = "inspect" ]; then
   image=$(cat "$S/canary_image" 2>/dev/null || echo "")
   restarts=$(cat "$S/canary_restarts" 2>/dev/null || echo 0)
   name="/shop-canary-1"
+  restarting=$(cat "$S/canary_restarting" 2>/dev/null || echo false)
+  health=$(cat "$S/canary_health" 2>/dev/null || echo "")
+  started=$(cat "$S/canary_started" 2>/dev/null || echo "2026-12-01T10:00:00.123456789Z")
   case "$fmt" in
     "{{.State.Running}}") echo "$running" ;;
     "{{.Config.Image}}") echo "$image" ;;
     "{{.Name}}") echo "$name" ;;
-    "{{.State.Running}}|{{.Config.Image}}|{{.Name}}") echo "$running|$image|$name" ;;
-    "{{.State.Running}}|{{.Config.Image}}|{{.RestartCount}}|{{.Name}}|{{.Created}}")
-      echo "$running|$image|$restarts|$name|2026-12-01T10:00:00.123456789Z" ;;
+    "{{.State.Running}}|{{.Config.Image}}|{{.Name}}|{{.State.Restarting}}|{{.RestartCount}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}")
+      echo "$running|$image|$name|$restarting|$restarts|$health" ;;
+    "{{.State.Running}}|{{.Config.Image}}|{{.RestartCount}}|{{.Name}}|{{.Created}}|{{.State.Restarting}}|{{.State.StartedAt}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}")
+      echo "$running|$image|$restarts|$name|2026-12-01T10:00:00.123456789Z|$restarting|$started|$health" ;;
     *) echo "$name" ;;
   esac
   exit 0
@@ -780,6 +784,85 @@ describe.skipIf(!BASH_AVAILABLE)(
         "canary-rollout",
       ]);
       expect(harness.exists("/state/canary_cid")).toBe(false);
+    });
+
+    /** As planOf, for a canary that had restarted `restarts` times when the plan was made. */
+    const seen = (action: "set" | "promote", restarts: number, percent = 50) =>
+      planCanaryRollout({
+        app: "shop",
+        server: "app",
+        action,
+        image: DIGEST_A,
+        ...(action === "set" ? { percent } : {}),
+        restarts,
+      });
+
+    it.each([
+      [
+        "Docker is restarting it",
+        { canary_restarting: "true", canary_restarts: "7" },
+        /7 restarts/,
+      ],
+      ["it restarted since the plan", { canary_restarts: "3" }, /restarted since its plan/],
+      ["its health check fails", { canary_health: "unhealthy" }, /unhealthy/],
+    ])(
+      "refuses to promote or raise a canary when %s (#611, finding 15)",
+      async (_, state, said) => {
+        const harness = promotable();
+        for (const [file, text] of Object.entries(state)) harness.write(`/state/${file}`, text);
+        for (const action of ["promote", "set"] as const) {
+          const refused = applyPlan(harness, seen(action, 2));
+          await expect(refused).rejects.toThrow(said);
+          await expect(refused).rejects.toThrow(/docker logs --tail 100 shop-canary-1/);
+          await expect(refused).rejects.toThrow(/opscrew canary abort/);
+        }
+        expect(changes(harness)).toEqual([]);
+        expect(harness.exists("/srv/apps/shop/.canary.promoted")).toBe(false);
+      },
+    );
+
+    it.each([
+      ["restarting", { canary_restarting: "true", canary_restarts: "7" }],
+      ["stopped", { canary_running: "false" }],
+    ])("lowers the share of a %s canary, and aborts it (#611, finding 15)", async (_, state) => {
+      const harness = promotable();
+      for (const [file, text] of Object.entries(state)) harness.write(`/state/${file}`, text);
+      expect((await applyPlan(harness, planOf("set", DIGEST_A, 5))).applied).toEqual([
+        "canary-rollout",
+      ]);
+      expect(harness.read("/state/rollout_percent")?.trim()).toBe("5");
+      await applyPlan(harness, planOf("abort", DIGEST_A));
+      expect(harness.exists("/state/canary_cid")).toBe(false);
+    });
+
+    it("promotes a canary that has not restarted since its plan (#611, finding 15)", async () => {
+      const harness = promotable();
+      harness.write("/state/canary_restarts", "2");
+      harness.write("/state/canary_health", "healthy");
+      const plan = seen("promote", 2);
+      expect(plan.steps[0]?.title).toContain("restarted 2 times");
+      expect(hostPlanHash(plan)).not.toBe(hostPlanHash(seen("promote", 1)));
+      expect((await applyPlan(harness, plan)).applied).toEqual(["canary-rollout"]);
+    });
+
+    it("reads whether the canary restarts, since when it runs and its health (#611, finding 15)", async () => {
+      const harness = promotable();
+      harness.write("/state/canary_restarting", "true");
+      harness.write("/state/canary_restarts", "7");
+      harness.write("/state/canary_health", "unhealthy");
+      const status = await readCanaryStatus(shellRemote(harness), "shop");
+      expect(status).toMatchObject({
+        canaryRunning: true,
+        canaryRestarting: true,
+        canaryRestarts: 7,
+        canaryHealth: "unhealthy",
+      });
+      harness.write("/state/canary_restarting", "false");
+      harness.write("/state/canary_started", new Date(Date.now() - 600_000).toISOString());
+      const steady = await readCanaryStatus(shellRemote(harness), "shop");
+      expect(steady.canaryRestarting).toBeUndefined();
+      expect(steady.canaryUpSeconds).toBeGreaterThanOrEqual(595);
+      expect(steady.canaryUpSeconds).toBeLessThan(700);
     });
 
     it("has nothing to abort once the promoted release finished (#611, finding 7)", async () => {

@@ -194,6 +194,17 @@ describe("advise's reads of autoscaling and the canary", () => {
     expect(report).not.toHaveProperty("onDemand");
   });
 
+  it("reads that the canary keeps restarting (#611, finding 15)", async () => {
+    for (const running of ["true", "false"]) {
+      const w = await world({
+        autoscaler: { active: [] },
+        canary: canaryOutput(`${running}|image|7|/shop-canary-1|${ago(6000)}|true|${ago(0)}|`),
+      });
+      const { readings } = await readAdvice(w.deps, w.plan, "", w.options);
+      expect(readings.canary?.trouble).toContain("is restarting (7 restarts)");
+    }
+  });
+
   it("says what it could not read, and proposes nothing on it", async () => {
     const none = await world({ canary: canaryOutput("true|image|0|/shop-canary-1") });
     const report = await runAdvise(none.deps, none.plan, none.options);

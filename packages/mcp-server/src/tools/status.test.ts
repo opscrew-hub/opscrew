@@ -410,6 +410,32 @@ describe("opscrew_status: the app's components (FR-1331)", () => {
     });
   });
 
+  it("says that a canary restarts, as text and data (#611, finding 15)", async () => {
+    const image = `ghcr.io/acme/shop@sha256:${"2".repeat(64)}`;
+    const at = "2026-12-01T10:00:00Z";
+    const canary = [
+      "---OPSCREW_CANARY---",
+      `true|${image}|7|/shop-canary-1|${at}|true|${at}|`,
+      at,
+      "---OPSCREW_RELEASE---",
+      "",
+      "",
+      "---OPSCREW_PROXY_JSON---",
+      '{"shop":{"rollout":{"enabled":true,"percentage":10}}}',
+      "",
+    ].join("\n");
+    const plan = DeployPlanSchema.parse({
+      ...deployedPlan(),
+      scaling: { canary: { enabled: true } },
+    });
+    const running = "shop-app-1|running\nshop-worker-1|running\nshop-db-1|running\n";
+    const { text, data } = await call(plan, running, 0, undefined, { canary });
+    expect(text).toContain("Canary on server app: restarting (7 restarts).");
+    expect(data).toMatchObject({
+      canary: [{ server: "app", state: "restarting", restarts: 7, image }],
+    });
+  });
+
   it("names the last snapshot, as text and data (024 US8)", async () => {
     const id = "20261107T030000Z";
     const about = {
