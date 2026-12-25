@@ -66,7 +66,17 @@ describe.each(CLOUDS)(
       await requireBucketKept(deps, plan, [bucket("data_task")]);
       await expect(requireBucketKept(deps, plan, [bucket("uploads")])).rejects.toMatchObject({
         code: "PHASE_PRECONDITION",
+        hint: expect.stringContaining("opscrew design"),
       });
+    });
+
+    it.skipIf(type === undefined)("names what replaces the app's bucket", async () => {
+      const { deps, plan } = await managedCloudProject(id, { facts: { services: [] } });
+      const one = { type: String(type), name: "uploads", action: "replace" as const };
+      const error = await requireBucketKept(deps, plan, [one]).catch((it: unknown) => it);
+      expect(error).toMatchObject({ hint: expect.stringMatching(/region.*back/) });
+      // It has the bucket already, so neither brings the old one back.
+      expect((error as { hint: string }).hint).not.toMatch(/keeps a bucket|components\.storage/);
     });
   },
 );
