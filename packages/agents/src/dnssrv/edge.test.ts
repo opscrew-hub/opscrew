@@ -173,7 +173,7 @@ describe("an edge in front of OpsCrew Managed DNS (#599)", () => {
     expect(failure?.message).toContain('affects "api.app.example.com"');
     expect(failure?.message).toContain("Fastly");
     expect(failure?.message).not.toContain("OPSCREW_DNSSRV_TOKEN");
-    expect(failure?.hint).toContain("another project");
+    expect(failure?.hint).toContain("the other project");
     expect(failure?.hint).toContain("opscrew provision");
     expect(stored()).toEqual(before);
 
@@ -188,7 +188,7 @@ describe("an edge in front of OpsCrew Managed DNS (#599)", () => {
     ]);
   });
 
-  it("deletes old certificate checks only after the names moved, and skips one it can't read", async () => {
+  it("deletes old certificate checks only after the names moved", async () => {
     const { dns, sync } = await setup();
     await sync(plan("fastly"), FASTLY);
     dns.writes.length = 0;

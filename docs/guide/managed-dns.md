@@ -155,7 +155,8 @@ provision says so before anything is created.
 
 - **A subdomain** (`www.example.com`, `app.example.com`) gets a `CNAME` to the edge's hostname. A
   `CNAME` allows no other record at its name, so OpsCrew writes no `CAA` there and removes the one it
-  wrote before. If you keep a `CAA` record at a parent name, it must allow the edge's certificate
+  wrote before. Any other record there, your own `TXT` or `MX` included, stops provision before
+  anything is created, and the message names it. If you keep a `CAA` record at a parent name, it must allow the edge's certificate
   authority: `letsencrypt.org` for Bunny.net and Gcore, `certainly.com` for Fastly.
 - **The zone's apex** (`example.com`) can't have a `CNAME`. With Fastly it gets `A` and `AAAA` records
   at Fastly's anycast addresses. With Bunny.net and Gcore it gets an `ALIAS`.
@@ -165,6 +166,15 @@ provision says so before anything is created.
 
 When you add or remove the edge, the records plan shows both sides, and each name changes in one step.
 A record OpsCrew did not create still stops provision before anything is created.
+
+**With Fastly, one stop can come later.** Fastly's record at `_acme-challenge.<domain>` would also
+certify every name below your domain, so OpsCrew Managed DNS refuses it while another OpsCrew project
+holds one of them (for `example.com`, say `api.example.com`). That shows only when the record is
+written, after Fastly's service is created. OpsCrew writes this record first, so your names still
+point where they did, but the server already takes web traffic from Fastly only: an app that was live
+there is unreachable until you act. Move the other hostname to this project or detach it there, and
+run `opscrew provision` again: it goes on with the records. Or remove `dns.edge`, set `proxied: false`
+and `httpAllowedFrom: any`, and run it to serve the app directly.
 
 ### Without HTTPS for a while
 

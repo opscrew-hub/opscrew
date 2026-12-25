@@ -122,6 +122,11 @@ second one turns it on.
   addresses, else ALIAS. Without the edge's hostname in the outputs OpsCrew stops; it never writes
   the server's address for a name behind an edge. Each name changes in one call, and the records
   plan shows the old and the new side.
+- **What stands in the way of a CNAME:** any record a write doesn't replace, the user's own TXT or MX
+  included. The preflight lists the name's records and stops on them before the edge exists.
+- **Validation records are written first,** before any name moves. The service refuses one while
+  another project holds a name below it, since it also proves the wildcard; no list shows that
+  beforehand. The names then stay as they were, and the next provision goes on with the records.
 - **ALIAS resolves at the DNS service's own servers,** so an edge that locates visitors by DNS may
   serve them all from near those servers. The plan and the guide say so, with the way around it: a
   subdomain such as `www.`.

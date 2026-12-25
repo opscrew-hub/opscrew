@@ -2,8 +2,9 @@
  * OpsCrew Managed DNS (`dns.provider: "dnssrv"`, #187): the typed client of its record API, as
  * locked on #187. It reads the zone and its records and replaces or deletes the records OpsCrew
  * manages at one hostname (A, AAAA and CAA, or CNAME and ALIAS at an edge proxy); every write is
- * made by a records plan approved by its hash ({@link ./records}). The management token comes from `OPSCREW_DNSSRV_TOKEN` only, is added
- * to the redactor before any call, and never reaches a plan, a file, a log or an audit entry.
+ * made by a records plan approved by its hash ({@link ./records}). The management token comes from
+ * `OPSCREW_DNSSRV_TOKEN` only, is added to the redactor before any call, and never reaches a plan, a
+ * file, a log or an audit entry.
  */
 import type { FetchLike } from "@opscrew/contracts";
 import { OpsCrewError, type Redactor } from "@opscrew/core";
@@ -54,14 +55,17 @@ export type DnssrvRecord = z.infer<typeof RecordSchema>;
 
 /** A refusal from OpsCrew Managed DNS, with its HTTP status and the API's error code. */
 export class DnssrvApiError extends OpsCrewError {
+  /** The service's own words, redacted. */
+  readonly said: string | undefined;
   constructor(
     code: ConstructorParameters<typeof OpsCrewError>[0],
     message: string,
     readonly status: number,
     readonly apiCode: string | undefined,
-    options: { hint: string },
+    options: { hint: string; said?: string | undefined },
   ) {
-    super(code, message, options);
+    super(code, message, { hint: options.hint });
+    this.said = options.said;
   }
 }
 
@@ -123,13 +127,15 @@ const ErrorSchema = z.object({
 export interface DnssrvClient {
   /** The zone (its apex name), its status and its name servers. */
   zone(zone: string): Promise<DnssrvZone>;
-  /** The zone's records, or one hostname's. */
+  /** The zone's records of the types OpsCrew manages, or one hostname's of any type. */
   records(zone: string, hostname?: string): Promise<DnssrvRecord[]>;
   /**
    * Replaces the OpsCrew-managed records of the types in `records` at `hostname`, and in the same
    * step those that can't stand beside them: a CNAME (alone in its call) takes the place of every
    * other one, an ALIAS (alone too) that of A, AAAA and CNAME, and A or AAAA that of CNAME and
-   * ALIAS. Other types are kept. A record OpsCrew did not create there is refused (409).
+   * ALIAS. Refused (409): a record in the way that OpsCrew did not create, and beside a CNAME any
+   * record of another type, the project's own TXT or MX included. Refused (403): a CNAME at
+   * `_acme-challenge.<name>` while another project holds a hostname below that name.
    */
   replace(zone: string, hostname: string, records: readonly DnssrvRecordSet[]): Promise<void>;
   /** Deletes the OpsCrew-managed records of `types` (every type it manages without) at `hostname`. */
@@ -247,7 +253,7 @@ function refusal(
     errorCode: ConstructorParameters<typeof OpsCrewError>[0],
     message: string,
     options: { hint: string },
-  ) => new DnssrvApiError(errorCode, message, status, code, options);
+  ) => new DnssrvApiError(errorCode, message, status, code, { ...options, said });
   if (status === 401) {
     return fail(
       "CREDENTIALS_INVALID",
@@ -267,7 +273,7 @@ function refusal(
         hint:
           code === "project_read_only"
             ? "Reactivate the project in the OpsCrew dashboard (its plan or billing), then run the command again."
-            : `Create a CLI token for ${zone} in the OpsCrew dashboard, set OPSCREW_DNSSRV_TOKEN to it, then run the command again.`,
+            : `Create a CLI token for ${zone} in the OpsCrew dashboard, set OPSCREW_DNSSRV_TOKEN to it, then run the command again.${code === "hostname_not_allowed" ? " If another project holds the hostname, detach it there first." : ""}`,
       },
     );
   }

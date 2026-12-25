@@ -190,10 +190,14 @@ function wantedTypes(plan: DeployPlan): { hostname: string; types: DnssrvRecordT
   ];
 }
 
+/** True for a record a write may replace: OpsCrew's own, of a type it manages. */
+const replaceable = (record: DnssrvRecord) =>
+  record.managedBy === "opscrew" && (TYPES as readonly string[]).includes(record.type);
+
 /**
- * A record OpsCrew did not create that stands in the way at `hostname`: of a type the app needs
- * there, one that carries an address beside the app's, or a CNAME, which can't sit beside any
- * other record (so any record is in the way of a CNAME the app needs).
+ * A record that stands in the way: one OpsCrew did not create, of a type the app needs there, that
+ * carries an address beside the app's or is a CNAME; and where the app needs a CNAME, which can't
+ * sit beside any other record, each one a write doesn't replace, the user's own TXT or MX included.
  */
 function foreignRecord(
   there: readonly DnssrvRecord[],
@@ -201,18 +205,27 @@ function foreignRecord(
 ): DnssrvRecord | undefined {
   const needed: readonly string[] = types;
   const addressed = needed.some((type) => ADDRESS_TYPES.includes(type));
+  if (needed.includes("CNAME")) return there.find((r) => !replaceable(r));
   return there.find(
     (r) =>
       r.managedBy !== "opscrew" &&
       (r.type === "CNAME" ||
-        needed.includes("CNAME") ||
         needed.includes(r.type) ||
         (addressed && ADDRESS_TYPES.includes(r.type))),
   );
 }
 
-/** The stop for a record OpsCrew did not create at a name the app needs. */
+/** The stop for a record in the way ({@link foreignRecord}) at a name the app needs. */
 function foreignStop(hostname: string, record: DnssrvRecord, after: string): OpsCrewError {
+  if (record.managedBy === "opscrew") {
+    return new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The ${record.type} record at ${hostname} (${record.type} ${record.content}) is in the way: the app needs a CNAME there, which allows no other record at its name, so OpsCrew wrote none of its records. ${after}`,
+      {
+        hint: `Delete that record in the OpsCrew dashboard if ${hostname} can do without it, or serve the app at another subdomain (dns.domain), then run the command again.`,
+      },
+    );
+  }
   return new OpsCrewError(
     "PHASE_PRECONDITION",
     `A record at ${hostname} that OpsCrew did not create (${record.type} ${record.content}) holds the name the app needs, so OpsCrew wrote none of its records. ${after}`,
@@ -242,6 +255,41 @@ export async function preflightDnssrv(
     if (foreign !== undefined) throw foreignStop(hostname, foreign, "Nothing was changed.");
   }
   return zone;
+}
+
+const CHALLENGE = "_acme-challenge.";
+
+/** The order of the writes: a certificate's checks, then the app's names, then what is left over. */
+function writeOrder(changes: readonly DnssrvRecordChange[]): string[] {
+  const rank = ({ hostname, change }: DnssrvRecordChange) =>
+    !hostname.startsWith(CHALLENGE) ? 1 : change === "put" ? 0 : 2;
+  return [
+    ...new Set([...changes].sort((a, b) => rank(a) - rank(b)).map(({ hostname }) => hostname)),
+  ];
+}
+
+/**
+ * The service's refusal of an edge's certificate check at `hostname`, in plain words (#599). It
+ * can't be told before the edge exists: another project holds a name below the app's, which the
+ * check would certify too. Written first, so none of the app's names moved. Another error stays.
+ */
+function challengeRefused(plan: DeployPlan, hostname: string, error: unknown): unknown {
+  if (
+    !(error instanceof DnssrvApiError) ||
+    error.apiCode !== "hostname_not_allowed" ||
+    !hostname.startsWith(CHALLENGE)
+  ) {
+    return error;
+  }
+  const host = hostname.slice(CHALLENGE.length);
+  const edge = edgeName(plan);
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `OpsCrew Managed DNS refused the record at ${hostname} that proves ${host} to ${edge}${error.said === undefined ? "" : ` (${error.said})`}. That record would also certify every name below ${host}, so none of them may belong to another project. OpsCrew did not point the app's names at ${edge}: they stay as they were.`,
+    {
+      hint: `In the OpsCrew dashboard, move the hostname below ${host} from the other project to this one or detach it there, then run \`opscrew provision\` again: it goes on with the records. Or remove dns.edge from opscrew/plan.yaml, set dns.proxied to false and security.httpAllowedFrom to any, and run it to serve the app without ${edge}; until one of the two, the server takes web traffic from ${edge} only.`,
+    },
+  );
 }
 
 /** The edge's name as users know it. */
@@ -580,17 +628,21 @@ export async function syncDnssrvRecords(
   const written: string[] = [];
   let failed = false;
   try {
-    for (const hostname of [...new Set(planned.changes.map((c) => c.hostname))]) {
+    for (const hostname of writeOrder(planned.changes)) {
       const here = planned.changes.filter((c) => c.hostname === hostname);
       const puts = here.filter((c) => c.change === "put").map((c) => c.type);
       const deletes = here.filter((c) => c.change === "delete").map((c) => c.type);
       if (puts.length > 0) {
         const wanted = request.wanted.find((w) => w.hostname === hostname)?.records ?? [];
-        await client.replace(
-          planned.zone,
-          hostname,
-          wanted.filter((r) => puts.includes(r.type)),
-        );
+        try {
+          await client.replace(
+            planned.zone,
+            hostname,
+            wanted.filter((r) => puts.includes(r.type)),
+          );
+        } catch (error) {
+          throw challengeRefused(plan, hostname, error);
+        }
       }
       // The put above took the place of the types that can't stand beside its own.
       const gone = replacedTypes(puts);
