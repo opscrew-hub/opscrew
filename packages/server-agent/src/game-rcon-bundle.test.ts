@@ -35,6 +35,7 @@ describe("GAME_RCON_SCRIPT", () => {
     ]);
     const api = (context as unknown as { OpsCrewGameRcon: object }).OpsCrewGameRcon;
     expect(Object.keys(api).sort()).toEqual([
+      "gameLog",
       "maskedAnswer",
       "rconEndpoint",
       "runCommand",
