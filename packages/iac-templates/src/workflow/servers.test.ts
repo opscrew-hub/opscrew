@@ -185,8 +185,8 @@ describe("the deploy job with extra servers", () => {
       return { data: run(DATA), box: run(BOX) };
     };
     const { data, box } = withPorts({ "box-2": 2222, data: 22 });
-    expect(box).toContain("-o ConnectTimeout=20 -o Port=2222)");
-    expect(data).toContain("-o ConnectTimeout=20)");
+    expect(box).toContain("-o ConnectTimeout=20 -o Port=2222 -o ServerAliveInterval=30)");
+    expect(data).toContain("-o ConnectTimeout=20 -o ServerAliveInterval=30)");
     expect(() => withPorts({ "box-2": 70000 })).toThrow(/not a whole number between 1 and 65535/);
   });
 
@@ -507,12 +507,24 @@ describe("a PostgreSQL standby on the app's servers (057, T5711)", () => {
         const run = stepOf(plan, name).run ?? "";
         const script = run.slice(run.lastIndexOf("sh -s"));
         expect(script.split("exec 7> .start.lock")).toHaveLength(2);
-        const lock = script.indexOf("flock 7");
-        expect(lock).toBeGreaterThan(-1);
-        expect(lock).toBeLessThan(script.indexOf("docker compose"));
+        // It says what it waits for before it waits (review of #595).
+        const at = ["flock -n 7", "this deploy waits until it ends", "flock 7;"].map((part) =>
+          script.indexOf(part),
+        );
+        expect(at[0]).toBeGreaterThan(-1);
+        expect([...at].sort((a, b) => a - b)).toEqual(at);
+        expect(at[2]).toBeLessThan(script.indexOf("docker compose"));
+        // The connection of a step that waits shows whether it still lives.
+        expect(run).toMatch(/ssh_opts=\(.* -o ServerAliveInterval=30\)/);
         expect(script).not.toMatch(/sh \.\/snapshot\.sh/);
       }
     }
+  });
+
+  it("names a deploy among what may keep the rollback's step on an extra server waiting", () => {
+    expect(serverRollbackCommands(splitPlan(), "data").join("\n")).toContain(
+      "A deploy, a snapshot or a restore on the server data kept the app",
+    );
   });
 
   it("lists each standby a server publishes, with its pooler's port when it has one", () => {
@@ -982,7 +994,7 @@ describe("the storage volume's check before the rollback and the running record 
       expect(existsSync(marker)).toBe(false);
       const log = readFileSync(`${work}/docker.log`, "utf8").split("\n");
       // The app's lock on that server first, once, before anything there (#592).
-      expect(log.map((line) => line === "flock 7").indexOf(true)).toBe(0);
+      expect(log.map((line) => line === "flock -n 7").indexOf(true)).toBe(0);
       expect(log.filter((line) => line.startsWith("flock"))).toHaveLength(1);
       const startIdx = log.indexOf("docker compose start --wait db docs");
       const snapIdx = log.findIndex((l) => l.startsWith("snapshot take release"));

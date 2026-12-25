@@ -93,6 +93,7 @@ until [ -e /tmp/held ]; do sleep 1; done
 waiting=$!
 sleep 20
 if kill -0 "$waiting" 2>/dev/null; then echo "RESTORE step waits"; fi
+if grep -q "this deploy waits until it ends" /tmp/step.log; then echo "RESTORE step says why"; fi
 [ -n "$(running)" ] || echo "RESTORE database stopped"
 touch /tmp/go
 wait "$waiting"
@@ -161,6 +162,7 @@ describe.skipIf(reason !== undefined)(
         ).toEqual([
           "FIRST started",
           "RESTORE step waits",
+          "RESTORE step says why",
           "RESTORE database stopped",
           "RESTORE step ended 0",
           "RESTORE started after",

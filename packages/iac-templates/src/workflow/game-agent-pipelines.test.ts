@@ -1,7 +1,8 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell and Azure Pipelines syntax, not JavaScript templates.
 // #589: GitLab CI, Azure Pipelines and Bitbucket Pipelines deliver a container game's agent its
 // address, its token and its folders before Compose starts, as GitHub's deploy does.
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeSecret } from "@opscrew/core/testing";
@@ -16,6 +17,8 @@ import { deploySecretName, renderWorkflow } from "./index";
 
 const URL_NAME = "OPSCREW_GAME_AGENT_URL";
 const TOKEN_NAME = "OPSCREW_GAME_AGENT_TOKEN";
+/** Bitbucket's one variable: the address, a space and the token. */
+const CONNECTION_NAME = "OPSCREW_GAME_AGENT_CONNECTION";
 const AGENT = {
   enabled: true,
   dataDir: "d",
@@ -69,6 +72,9 @@ function uploads(plan: DeployPlan, ctx = context()): string[] {
   return found;
 }
 
+/** A made-up token of the form the dashboard gives a game's agent. */
+const gameToken = () => `opscrew_game_agent_${randomBytes(36).toString("base64url")}`;
+
 /** The lines of `script` that write the agent's file and prepare its folders. */
 const agentLines = (script: string) =>
   script
@@ -79,6 +85,8 @@ const agentLines = (script: string) =>
     );
 
 describe.each(PROVIDERS)("a container game's agent from %s (#589)", (provider) => {
+  const oneVariable = provider === "bitbucket-pipelines";
+
   it("gets its file, folders, audit file and ids before the start script, in a deploy and a rollback", () => {
     for (const script of uploads(planOn(provider, { agent: AGENT }))) {
       const start = script.indexOf("START_SCRIPT_TMP=");
@@ -119,7 +127,7 @@ describe.each(PROVIDERS)("a container game's agent from %s (#589)", (provider) =
         // Azure's text holds no `$(name)`, but nothing here is one.
         expect(script).toContain(line);
       }
-      expect(script).not.toContain(TOKEN_NAME);
+      expect(script).not.toMatch(/OPSCREW_GAME_AGENT_(TOKEN|CONNECTION)/);
     }
     expect(renderWorkflow(planOn(provider), context()).content).not.toMatch(
       /game-agent|GAME_AGENT/,
@@ -128,7 +136,7 @@ describe.each(PROVIDERS)("a container game's agent from %s (#589)", (provider) =
 
   describe.skipIf(!shWorks() || process.platform === "win32")("on a fake server", () => {
     /** Runs the agent's lines of the deploy with `env`; what they left on the "server". */
-    const deliver = (plan: DeployPlan, env: Record<string, string>) => {
+    const deliver = (plan: DeployPlan, env: Record<string, string>, status = 0) => {
       const work = mkdtempSync(join(tmpdir(), "opscrew-agent-pipeline-"));
       try {
         write(`${work}/bin/ssh`, "");
@@ -137,7 +145,10 @@ describe.each(PROVIDERS)("a container game's agent from %s (#589)", (provider) =
         const [script = ""] = uploads(plan);
         // The variables Azure left as its macro are emptied before anything reads them.
         const emptied = script.split("\n").filter((line) => line.includes(" in '$('*) "));
-        const lines = [...emptied, ...agentLines(script)].map((line) =>
+        // Bitbucket's look at its one variable.
+        const from = script.indexOf(`_agent="$(`);
+        const look = from < 0 ? [] : [script.slice(from, script.indexOf("\nfi\n", from) + 3)];
+        const lines = [...emptied, ...look, ...agentLines(script)].map((line) =>
           line.replaceAll("/srv/apps/", `${work}/srv/apps/`),
         );
         const result = runSh(
@@ -155,8 +166,14 @@ describe.each(PROVIDERS)("a container game's agent from %s (#589)", (provider) =
             ]),
           ),
         );
-        expect(result.status, result.output).toBe(0);
+        expect(result.status, result.output).toBe(status);
         const app = `${work}/srv/apps/shop`;
+        if (status !== 0) {
+          // Nothing reached the server.
+          expect(existsSync(`${work}/calls.log`)).toBe(false);
+          expect(existsSync(`${app}/game-agent.env`)).toBe(false);
+          return { output: result.output };
+        }
         return {
           output: result.output,
           calls: readFileSync(`${work}/calls.log`, "utf8"),
@@ -172,21 +189,63 @@ describe.each(PROVIDERS)("a container game's agent from %s (#589)", (provider) =
     };
     const url = "wss://dashboard.example.com/game-agent";
 
-    it("holds the values, from a variable or a file, and no call or output shows the token", () => {
-      const token = fakeSecret("hcloud-token");
-      const plan = planOn(provider, { agent: AGENT });
-      for (const env of [{ [TOKEN_NAME]: token }, { [TOKEN_NAME]: "@FILE@", FILE: token }]) {
-        const done = deliver(plan, { [URL_NAME]: url, ...env } as Record<string, string>);
-        expect(done.file).toBe(`${URL_NAME}=${url}\n${TOKEN_NAME}=${token}\n`);
-        expect(done.mode).toBe(0o600);
-        expect(done.calls + done.output).not.toContain(token);
-        expect(done.env).toMatch(
-          /^APP_IMAGE=kept\nOPSCREW_DEPLOY_UID=\d+\nOPSCREW_DEPLOY_GID=\d+\n$/,
-        );
-        expect(done.data).toBe(true);
-        expect(done.audit.isFile()).toBe(true);
-      }
-    });
+    it.skipIf(oneVariable)(
+      "holds the values, from a variable or a file, and no call or output shows the token",
+      () => {
+        const token = fakeSecret("hcloud-token");
+        const plan = planOn(provider, { agent: AGENT });
+        for (const env of [{ [TOKEN_NAME]: token }, { [TOKEN_NAME]: "@FILE@", FILE: token }]) {
+          const done = deliver(plan, { [URL_NAME]: url, ...env } as Record<string, string>);
+          expect(done.file).toBe(`${URL_NAME}=${url}\n${TOKEN_NAME}=${token}\n`);
+          expect(done.mode).toBe(0o600);
+          expect(done.calls + done.output).not.toContain(token);
+          expect(done.env).toMatch(
+            /^APP_IMAGE=kept\nOPSCREW_DEPLOY_UID=\d+\nOPSCREW_DEPLOY_GID=\d+\n$/,
+          );
+          expect(done.data).toBe(true);
+          expect(done.audit.isFile()).toBe(true);
+        }
+      },
+    );
+
+    it.runIf(oneVariable)(
+      "takes the address and the token from one variable, however the space between them was pasted",
+      () => {
+        const token = gameToken();
+        const plan = planOn(provider, { agent: AGENT });
+        for (const value of [`${url} ${token}`, `  ${url}\r\n${token}\n`, `${url} \t ${token} `]) {
+          // The other hosts' two variables say nothing here.
+          const env = { [CONNECTION_NAME]: value, [URL_NAME]: "wss://other.example.com" };
+          const done = deliver(plan, env);
+          expect(done.file).toBe(`${URL_NAME}=${url}\n${TOKEN_NAME}=${token}\n`);
+          expect(done.mode).toBe(0o600);
+          expect(done.calls + done.output).not.toContain(token);
+        }
+      },
+    );
+
+    it.runIf(oneVariable)(
+      "stops before the server on a value of another form, and never shows it",
+      () => {
+        const token = gameToken();
+        const plan = planOn(provider, { agent: AGENT });
+        for (const value of [
+          url,
+          token,
+          `${token} ${url}`,
+          `${url}${token}`,
+          `ws://dashboard.example.com ${token}`,
+          `${url} ${token} more`,
+          `${url} ${token.slice(0, 40)}`,
+          `${url} ${token}'$(id)`,
+        ]) {
+          const { output } = deliver(plan, { [CONNECTION_NAME]: value }, 1);
+          expect(output).toContain(CONNECTION_NAME);
+          expect(output).not.toContain(token.slice(0, 40));
+          expect(output).not.toContain("dashboard.example.com");
+        }
+      },
+    );
 
     it("is empty without the variables, so that the agent stands by", () => {
       // Azure passes a variable its group doesn't have as the macro itself.
@@ -201,6 +260,18 @@ describe.each(PROVIDERS)("a container game's agent from %s (#589)", (provider) =
 });
 
 describe("what each platform needs of its own (#589)", () => {
+  it("reads one variable on Bitbucket, where a run may replace one but not the other, before anything reaches the server", () => {
+    for (const script of uploads(planOn("bitbucket-pipelines", { agent: AGENT }))) {
+      const look = script.indexOf(CONNECTION_NAME);
+      expect(look).toBeGreaterThan(-1);
+      expect(look).toBeLessThan(script.search(/^ssh |\| ssh |docker login/m));
+      expect(script).not.toMatch(/\$\{OPSCREW_GAME_AGENT_(URL|TOKEN)/);
+    }
+    for (const provider of ["gitlab-ci", "azure-pipelines"] as const) {
+      expect(uploads(planOn(provider, { agent: AGENT })).join()).not.toContain(CONNECTION_NAME);
+    }
+  });
+
   it("maps both variables into Azure's deploy and rollback steps, whatever their kind, and no other step", () => {
     const plan = planOn("azure-pipelines", { agent: AGENT }, { name: "staging" });
     const token = deploySecretName(plan, TOKEN_NAME);
