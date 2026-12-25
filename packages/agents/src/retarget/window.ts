@@ -179,7 +179,7 @@ interface MountCopy {
 }
 
 /** A MySQL or MariaDB service of the app's server, which the copy before the window dumps. */
-interface DumpedService {
+export interface DumpedService {
   name: string;
   kind: "mysql" | "mariadb";
 }
@@ -318,7 +318,7 @@ export async function postgresOn(
  * A MySQL or MariaDB service's root login on one side, as {@link postgresOn}: its generated root
  * password (registered with the redactor) and the Compose project there.
  */
-async function mysqlOn(
+export async function mysqlOn(
   session: MoveBase,
   side: MoveSide,
   service: DumpedService,

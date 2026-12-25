@@ -420,7 +420,7 @@ describe.skipIf(!GIT)("opscrew retarget", () => {
     expect((await readArtifact("plan", move.paths.files.plan)).retarget).toBeUndefined();
   });
 
-  it.each(["aws", "azure", "gcp"])("refuses a move to %s plainly (#531)", async (cloud) => {
+  it.each(["azure", "gcp"])("refuses a move to %s plainly (#531)", async (cloud) => {
     move = await moveProject();
     const ctx = move.context();
     expect(await run(ctx, "retarget", "--to", cloud)).toBe(1);

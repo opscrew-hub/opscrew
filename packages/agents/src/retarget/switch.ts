@@ -625,7 +625,7 @@ async function switchDnssrv(
 }
 
 /** Polls `url` until it answers with a 2xx status; false (with the last answer) on timeout. */
-async function waitForUrl(
+export async function waitForUrl(
   fetch: FetchLike,
   url: string,
   waits: { sleep?: (ms: number) => Promise<void>; now?: () => number },
@@ -651,7 +651,7 @@ async function waitForUrl(
 }
 
 /** The system resolver: every address `hostname` resolves to from this computer. */
-async function systemResolve(hostname: string): Promise<string[]> {
+export async function systemResolve(hostname: string): Promise<string[]> {
   return (await lookup(hostname, { all: true })).map((entry) => entry.address);
 }
 

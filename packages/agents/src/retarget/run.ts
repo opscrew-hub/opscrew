@@ -38,6 +38,7 @@ import {
 import { requireNoPostgresRebuild } from "./lost-leftovers";
 import { LOST_NAME } from "./lost-refusals";
 import { changeSources, requireRestoreOptions } from "./lost-restore";
+import { cloudMoveOf, runCloudMove } from "./managed";
 import { type MoveSession, moveBase, moveOf, openSession, warnUnusedApproval } from "./session";
 import { cloudProviders, placeWords, sideWords } from "./sides";
 import { runSiteMove } from "./site";
@@ -264,7 +265,8 @@ async function requireOnGitHub(deps: PhaseDeps, plan: DeployPlan): Promise<void>
  * managed DNS) → the new edge, URL check, old app stopped. Every plan goes through its approval
  * bound to its hash; non-interactive runs stop with the hash (`pendingPlanHash`) and continue
  * with `approvePlanHash`. A site moves between Cloudflare's hosting and GitHub Pages in steps of
- * its own (`runSiteMove`); between a site and a server nothing moves.
+ * its own (`runSiteMove`); between a site and a server nothing moves. A move to a cloud's managed
+ * services has its own steps too (`runCloudMove`).
  */
 export async function runRetarget(
   deps: PhaseDeps,
@@ -369,6 +371,9 @@ export async function runRetarget(
       });
       await refuseBesideBenchmark(deps, plan, "move the app", { services });
     }
+    // To a cloud's managed services in steps of its own, beside the old side (feature 104).
+    const cloud = await cloudMoveOf(deps, plan, options.to);
+    if (cloud !== undefined) return runCloudMove(deps, plan, cloud, options);
     const session =
       plan.retarget === undefined
         ? await startMove(deps, plan, options)

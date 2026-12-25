@@ -34,6 +34,7 @@ import { loadAwsPlugin, resolveAwsConnector } from "../aws/loader";
 import type { PhaseDeps } from "../context";
 import { managedCloudflareZone } from "../provision/managed-dns";
 import { databasePassword } from "../provision/managed-values";
+import type { ManagedCloudVariable } from "../provision/publish";
 import { chooseEngine, readValidJson, writePlan } from "../shared";
 import { managedCloudName, managedDatabase, previousOutputs } from "../shared/managed-cloud";
 import type { ManagedDnsRecord, ManagedDnsZone } from "../shared/managed-dns";
@@ -147,6 +148,8 @@ const RecordSchema = z.strictObject({
   filled: z.boolean().optional(),
   /** The deploy workflow the branch had before, `null` without one. */
   workflow: z.string().nullable().optional(),
+  /** The files that the last provision there wrote, as paths in the repository. */
+  files: z.array(z.string()).optional(),
   /** The domain's records before the switch. */
   before: z.array(SavedRecord).optional(),
 });
@@ -244,8 +247,8 @@ interface CloudPhases {
     input: {
       requirements: Requirements;
       branch: string;
-      optionId?: string;
-      choose?: (options: readonly DesignOption[]) => Promise<string>;
+      appName: string;
+      choose: (options: readonly DesignOption[]) => Promise<string>;
     },
   ): Promise<{ plan: DeployPlan; chosen: DesignOption; warnings: readonly string[] }>;
   provision(
@@ -254,6 +257,7 @@ interface CloudPhases {
   ): Promise<{
     applyResult?: { outputs: Record<string, unknown> };
     heldDnsRecords?: readonly ManagedDnsRecord[];
+    renderedFiles: readonly string[];
   }>;
   destroy(
     deps: PhaseDeps,
@@ -262,7 +266,22 @@ interface CloudPhases {
   plugin(
     deps: PhaseDeps,
   ): Promise<{ plugin: ManagedCloudProviderDefinition; connector: ManagedCloudConnector }>;
+  /** Where the app answers, whatever its domain says. */
+  endpoint(outputs: Record<string, unknown>): string | undefined;
+  /** What the deploy workflow signs in with, by the workflow's input. */
+  signIn(outputs: Record<string, unknown>): Partial<Record<ManagedCloudVariable["input"], string>>;
 }
+
+const textOf = (value: unknown): string | undefined =>
+  typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
+
+const given = <K extends string>(values: Record<K, unknown>): Partial<Record<K, string>> =>
+  Object.fromEntries(
+    Object.entries(values).flatMap(([name, value]) => {
+      const text = textOf(value);
+      return text === undefined ? [] : [[name, text]];
+    }),
+  ) as Partial<Record<K, string>>;
 
 interface ProvisionInput {
   readonly plan: DeployPlan;
@@ -284,6 +303,8 @@ const CLOUDS: Partial<Record<ManagedCloudProviderId, CloudPhases>> = {
       const plugin = await loadAwsPlugin(deps);
       return { plugin, connector: resolveAwsConnector(plugin, deps) };
     },
+    endpoint: ({ app_endpoint }) => textOf(app_endpoint),
+    signIn: ({ deploy_role_arn }) => given({ roleArnVar: deploy_role_arn }),
   },
 };
 
@@ -300,6 +321,10 @@ export function cloudPhases(provider: ManagedCloudProviderId): CloudPhases {
 
 const providerOf = (plan: Pick<DeployPlan, "target">) =>
   plan.target.provider as ManagedCloudProviderId;
+
+/** The phases of the cloud that `side` is at. */
+export const phasesOf = ({ plan }: Pick<CloudSide, "plan">): CloudPhases =>
+  cloudPhases(providerOf(plan));
 
 /** The app's infrastructure folder at the new side, as an absolute path. */
 const dirOf = ({ base, plan }: CloudSide) => join(base.deps.paths.root, plan.infra.dir);
@@ -364,7 +389,7 @@ export async function provisionCloud(
   const zone = await cloudZone(move);
   const engine = await engineOf(move);
   const made = await orStop(base, fresh, (deps) =>
-    cloudPhases(providerOf(plan)).provision(deps, {
+    phasesOf(move).provision(deps, {
       plan,
       engine,
       githubRepo: `${owner}/${repo}`,
@@ -378,8 +403,11 @@ export async function provisionCloud(
   await readMovingPlan(move);
   await writeRepoPlan(base.deps, move.plan, moveOf(base));
   if ("stop" in made) return made;
-  const { applyResult, heldDnsRecords } = made.value;
-  if (heldDnsRecords !== undefined) await noteMove(move, { held: [...heldDnsRecords] });
+  const { applyResult, heldDnsRecords, renderedFiles } = made.value;
+  await noteMove(move, {
+    files: renderedFiles.filter((path) => path !== plan.cicd.workflowPath),
+    ...(heldDnsRecords === undefined ? {} : { held: [...heldDnsRecords] }),
+  });
   return { value: { outputs: applyResult?.outputs ?? (await cloudOutputs(move)) } };
 }
 
@@ -388,9 +416,7 @@ export async function destroyCloud(move: CloudMove): Promise<OrStop<readonly str
   const { base, fresh } = move;
   const plan = await writeMovingPlan(move);
   const engine = await engineOf(move);
-  const gone = await orStop(base, fresh, (deps) =>
-    cloudPhases(providerOf(plan)).destroy(deps, { plan, engine }),
-  );
+  const gone = await orStop(base, fresh, (deps) => phasesOf(move).destroy(deps, { plan, engine }));
   return "stop" in gone ? gone : { value: gone.value.recordsLeft };
 }
 

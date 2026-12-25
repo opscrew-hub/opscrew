@@ -248,7 +248,7 @@ export async function requireState(deps: PhaseDeps, plan: DeployPlan): Promise<v
 }
 
 /** The project's deploy key; stops when it is not on this computer (it is never created here). */
-async function readDeployKey(deps: PhaseDeps, command: string): Promise<DeployKey> {
+export async function readDeployKey(deps: PhaseDeps, command: string): Promise<DeployKey> {
   try {
     await access(deps.paths.files.deployKey);
     await access(deps.paths.files.deployKeyPub);

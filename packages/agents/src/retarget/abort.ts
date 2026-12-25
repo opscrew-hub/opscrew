@@ -42,6 +42,8 @@ import { inPlace, isLostMove, LOST_NAME, noWayBack, requireLostAbort } from "./l
 import { abortLeftovers } from "./lost-provider";
 import { forgetRestoreRecord } from "./lost-source";
 import { putStateBack } from "./lost-state";
+import { inCloudMove } from "./managed";
+import { abortCloudMove } from "./managed-end";
 import { endMoveKey, networkBeforeMove, undoMoveNetwork } from "./network";
 import { clearPending } from "./pending";
 import { applyInfraPlan, type InfraPlanInput, planBounded, prepareInfraPlan } from "./plans";
@@ -590,6 +592,7 @@ export async function abortRetarget(
   if (move === undefined) throw noMove("abort");
   // A site's move between site hosts is undone in steps of its own (plan.md "6.").
   if (isServerlessTarget(plan.target)) return abortSiteMove(deps, plan, options);
+  if (inCloudMove(plan)) return abortCloudMove(deps, plan, options);
   const { root, environment, app } = deps.paths;
   const flags = await commandFlags(root, environment, app);
   const gone = givesUp(await byItsData(deps, move), "abort", options, flags);

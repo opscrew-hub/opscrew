@@ -11,6 +11,7 @@ import type {
   CloudProvider,
   DeployTarget,
   DesignOption,
+  ManagedCloudProvider,
   Retarget,
   ServerlessProvider,
 } from "@opscrew/plan-schema";
@@ -21,6 +22,7 @@ import type { ImageReads } from "../promote/types";
 import type { GitHubApi, ProvisionServices } from "../provision";
 import type { ServerAddress, SharesReference } from "../shared";
 import type { LostProbe } from "./lost-check";
+import type { CloudProbe } from "./managed-probe";
 
 /** The GitHub calls a move needs: the deploy secrets plus running the deploy workflow. */
 export interface RetargetGitHubApi
@@ -101,6 +103,10 @@ export interface RetargetServices
   resolve?: (hostname: string) => Promise<string[]>;
   /** Asks a server that may be lost, from this computer (default: `defaultLostProbe`). */
   lostProbe?: LostProbe;
+  /** Asks the app at a managed cloud's own address (default: `askApp`). */
+  cloudProbe?: CloudProbe;
+  /** CNAME lookups in public DNS, for a certificate's records (default `node:dns/promises`). */
+  resolveCname?: (name: string) => Promise<string[]>;
   sleep?: (ms: number) => Promise<void>;
   /** Monotonic milliseconds for wait loops. */
   now?: () => number;
@@ -108,6 +114,9 @@ export interface RetargetServices
 
 /** The targets a move goes to: a cloud provider, the user's own server, the user's Portainer. */
 export type MoveTargetId = CloudProvider | "own" | "portainer";
+
+/** The managed clouds a move goes to, in steps of its own (feature 104, `managed.ts`). */
+export type MoveCloudId = ManagedCloudProvider;
 
 /** One of the app's data mounts on the old side, as the summary lists it. */
 export interface MoveData {
@@ -170,7 +179,7 @@ export interface RetargetOptions {
    * Where to move to (default: `requirements.provider`). Must be another place than the plan's: a
    * server target for an app on a server, the other site host for a site.
    */
-  to?: MoveTargetId | ServerlessProvider;
+  to?: MoveTargetId | MoveCloudId | ServerlessProvider;
   /** Design option id to use instead of asking (a move to a cloud provider). */
   option?: string;
   /**

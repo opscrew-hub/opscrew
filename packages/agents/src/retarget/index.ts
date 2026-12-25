@@ -3,6 +3,7 @@ export { abortRetarget } from "./abort";
 export { moveServerAnswers } from "./answers";
 export { finishRetarget } from "./finish";
 export { isServerLostRequest, LOST_NAME } from "./lost";
+export { movesToCloud } from "./managed-side";
 export { runRetarget } from "./run";
 export { placeWords, sideWords } from "./sides";
 export { cloudNoMove } from "./start";
