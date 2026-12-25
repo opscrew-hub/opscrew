@@ -56,7 +56,7 @@ export async function removeNamesBeforeEdge(
   const names = listText(ids.map((edge) => edgeProvider(edge).displayName));
   const stays = `${names} and the server are still there, and the app keeps working.`;
   try {
-    const at: DeployPlan = { ...plan, dns: { ...plan.dns, edge: id } };
+    const at = { ...plan, dns: { ...plan.dns, edge: id as DeployPlan["dns"]["edge"] } };
     const edge =
       dnssrvEdgeOf(at, await input.outputs().catch(() => ({}))) ??
       (await readDnssrvEdge(deps.paths, at));
