@@ -255,7 +255,7 @@ describe.skipIf(process.platform === "win32")("the start script's helper (#609)"
   });
 
   it("gives the script a small environment of its own", () => {
-    const body = "#!/bin/sh\nenv | sort\npwd\nid\nread -r line || echo no input\n";
+    const body = "#!/bin/sh\nenv | sort\npwd\numask\nid\nread -r line || echo no input\n";
     deploy({ [SCRIPT]: body, [LIST]: "" });
     expect(run(helper(sha256Hex(body))).code).toBe(0);
     const home = at(linuxGsmHomeDir("bot"));
@@ -273,6 +273,7 @@ describe.skipIf(process.platform === "win32")("the start script's helper (#609)"
       "SHELL=/bin/bash",
       "USER=gamesrv-bot",
       home,
+      "0022",
       expect.stringContaining("uid="),
       "no input",
       "",

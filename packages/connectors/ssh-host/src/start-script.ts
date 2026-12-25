@@ -238,12 +238,13 @@ echo "opscrew: Running the start script $script before the game starts."
 rc=0
 began=$(date +%s)
 # systemd ends whatever the script leaves running, before the game starts and after a failure.
-systemd-cat -t opscrew-start-script timeout -k 15 "$limit" setpriv --reuid "$user" --regid "$user" \\
+(umask 022
+exec systemd-cat -t opscrew-start-script timeout -k 15 "$limit" setpriv --reuid "$user" --regid "$user" \\
   --init-groups --inh-caps=-all --bounding-set=-all --no-new-privs -- \\
   /usr/bin/env -i -C "$home" PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 SHELL=/bin/bash \\
   HOME="$home" USER="$user" OPSCREW_GAME_HOME="$home" OPSCREW_GAME_FILES="$home/serverfiles" \\
   OPSCREW_GAME_SCRIPT='${serverScript}' OPSCREW_RELEASE_FILES="$run/files" \\
-  "$run/files/$script" </dev/null || rc=$?
+  "$run/files/$script" </dev/null) || rc=$?
 rm -rf -- "$run"
 if [ "$rc" = 0 ]; then
   record ok 0
