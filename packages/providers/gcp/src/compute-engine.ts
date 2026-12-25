@@ -234,7 +234,8 @@ for name, secret in secrets.items():
 # At each start of the server this service would run the sample app again. Docker starts the app.
 run("systemctl", "disable", "google-startup-scripts.service")
 os.makedirs(HOME, exist_ok=True)
-if not os.path.exists(HOME + "/next.json") and os.path.exists(HOME + "/compose.yml"):
+known = os.path.exists(HOME + "/app.json") or os.path.exists(HOME + "/next.json")
+if not known and os.path.exists(HOME + "/compose.yml"):
     # The first deploy after OpsCrew 0.2.17, whose files don't say which version runs here.
     running = answer("docker", "compose", "-f", HOME + "/compose.yml", "ps", "-aq", "app")
     earlier = answer("docker", "inspect", "-f", "{{.Config.Image}}", running) if running else None
