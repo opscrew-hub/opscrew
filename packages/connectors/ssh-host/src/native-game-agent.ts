@@ -501,7 +501,7 @@ function content(app: string, serverScript: string, agent: DesiredNativeAgent) {
     AGENT_SUDO: `${sudoers.join("\n")}\n`,
     AGENT_SEND: send ? renderLinuxGsmSendHelper(app, serverScript) : undefined,
     AGENT_TAIL: actions.includes("console-stream")
-      ? renderLinuxGsmSendHelper(app, serverScript, true, bounds.console === "rcon")
+      ? renderLinuxGsmSendHelper(app, serverScript, true)
       : undefined,
     AGENT_DATA: data
       ? `#!/bin/sh\n${LINUXGSM_UNIT_HEADER}\nset -eu\numask 077\ncd /\nexec /usr/bin/timeout -k 15s 15m ${dataCommand(app, sha256Hex(agent.boundsJson))} --data\n`
