@@ -143,6 +143,21 @@ and the message says what to do. For files and a message broker, use a service o
 the app its settings. **An app that already has a bucket of OpsCrew's keeps it**, also when you run
 `design` again.
 
+### The data task
+
+OpsCrew's data task is one container inside the app's network. It reads the app's database to check a
+restored copy, or puts a copy in the database's place. `provision` makes it with the infrastructure of
+an app whose database is OpsCrew's, and its approval says so; an app from before gets it with its next
+`provision`.
+
+- **It runs only for a command of yours** that checks or restores the database, as a Cloud Run job, also
+  for an app on Compute Engine, and ends by itself. It costs only while it runs, and nothing can connect
+  to it.
+- **The database's password** is in Secret Manager until the task has started. The job names that one
+  version of the secret, and OpsCrew destroys it and takes its name out of the job after the run. It says
+  so when it can't.
+- **Its bucket** keeps a dump of the database for a week at most, and nothing else.
+
 ### Workers and cron jobs
 
 On Google Cloud, OpsCrew runs only the app's web process. It doesn't run workers (a `Procfile`'s, or a

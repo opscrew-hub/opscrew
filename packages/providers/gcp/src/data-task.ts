@@ -19,8 +19,10 @@ const LOG_POLL_MS = 5_000;
 const LOG_POLLS = 12;
 /** Far more than a run prints: a few lines for each database. */
 const PAGES = 20;
-/** What the secret has between runs: Cloud Run takes no reference to a secret without a value. */
-const NO_LOGIN = "none";
+
+const LOGIN = "DATA_PASSWORD";
+/** The first line of the task's program, which has its settings by then. */
+const FIRST = /opscrew-data start /m;
 
 interface Answer {
   readonly status: number;
@@ -35,6 +37,13 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const records = (value: unknown) => (Array.isArray(value) ? value : []).filter(isRecord);
 const within = (value: unknown, ...path: string[]): unknown =>
   path.reduce<unknown>((at, name) => (isRecord(at) ? at[name] : undefined), value);
+
+/** Whether `lines` have the task's last one, and a check's one for each database: logs come late. */
+function complete(lines: readonly string[], last: RegExp): boolean {
+  const end = lines.find((line) => last.test(line));
+  const databases = Number(/ databases=(\d+)/.exec(end ?? "")?.[1] ?? 0);
+  return end !== undefined && lines.filter((line) => line.includes(" count ")).length >= databases;
+}
 
 /** The connector's `runDataTask`. */
 export async function runGcpDataTask(
@@ -110,18 +119,8 @@ export async function runGcpDataTask(
     );
   }
 
-  const writeLogin = (value: string) =>
-    ask(
-      "Secret Manager didn't take the database's login for the data task",
-      "secretmanager.versions.add",
-      "POST",
-      `${secretUrl}:addVersion`,
-      { payload: { data: Buffer.from(value, "utf8").toString("base64") } },
-    );
-
-  /** Leaves the secret without the login: its newest version says nothing, and no other is left. */
-  async function forgetLogin(): Promise<void> {
-    const { name: newest } = await writeLogin(NO_LOGIN);
+  /** Leaves the secret without a login. */
+  async function destroyLogin(): Promise<void> {
     const { versions } = await ask(
       "Secret Manager didn't list the versions of the data task's login",
       "secretmanager.versions.list",
@@ -129,7 +128,7 @@ export async function runGcpDataTask(
       `${secretUrl}/versions?filter=${encodeURIComponent("state:ENABLED")}`,
     );
     for (const { name } of records(versions)) {
-      if (typeof name !== "string" || name === newest) continue;
+      if (typeof name !== "string") continue;
       await ask(
         "Secret Manager didn't destroy the data task's login",
         "secretmanager.versions.destroy",
@@ -140,19 +139,20 @@ export async function runGcpDataTask(
     }
   }
 
-  /** The job reads the login by the secret's name, once the secret has a value. */
-  async function nameLogin(): Promise<void> {
+  /**
+   * Makes the job read the login by its version's number, or not at all: Google doesn't promise that
+   * `latest` is the newest at once, and takes no job that names a secret without a value.
+   */
+  async function nameLogin(version?: string): Promise<void> {
     const its = await ask("Cloud Run didn't show the data task", "run.jobs.get", "GET", jobUrl);
     const template = within(its, "template", "template");
     const [container, ...others] = records(within(template, "containers"));
-    const env = records(container?.env) as unknown as Env[];
-    const login: Env = {
-      name: "DATA_PASSWORD",
-      valueSource: { secretKeyRef: { secret, version: "latest" } },
-    };
-    const named = env.find(({ name }) => name === login.name)?.valueSource;
-    const known = String(within(named, "secretKeyRef", "secret") ?? "");
-    if (known.split("/").at(-1) === secret) return;
+    const has = records(container?.env) as unknown as Env[];
+    const env = has.filter(({ name }) => name !== LOGIN);
+    if (version === undefined && env.length === has.length) return;
+    if (version !== undefined) {
+      env.push({ name: LOGIN, valueSource: { secretKeyRef: { secret, version } } });
+    }
     let change = await ask(
       "Cloud Run didn't take the reference to the data task's login",
       "run.jobs.update",
@@ -164,10 +164,7 @@ export async function runGcpDataTask(
           ...(its.template as object),
           template: {
             ...(template as object),
-            containers: [
-              { ...container, env: [...env.filter(({ name }) => name !== login.name), login] },
-              ...others,
-            ],
+            containers: [{ ...container, env }, ...others],
           },
         },
       },
@@ -191,8 +188,14 @@ export async function runGcpDataTask(
   }
 
   async function start(): Promise<string> {
-    await writeLogin(input.password);
-    await nameLogin();
+    const { name: version } = await ask(
+      "Secret Manager didn't take the database's login for the data task",
+      "secretmanager.versions.add",
+      "POST",
+      `${secretUrl}:addVersion`,
+      { payload: { data: Buffer.from(input.password, "utf8").toString("base64") } },
+    );
+    await nameLogin(String(version).split("/").at(-1) ?? "");
     const started = await ask(
       "Cloud Run didn't start the data task",
       "run.jobs.runWithOverrides",
@@ -218,6 +221,18 @@ export async function runGcpDataTask(
     );
   }
 
+  let forgotten = false;
+  /** Destroys the login once the task has it, which its first line shows. */
+  async function forgetOnceRead(name: string): Promise<void> {
+    if (forgotten) return;
+    const lines = await printed(name).catch(() => []);
+    if (!lines.some((line) => FIRST.test(line))) return;
+    forgotten = await destroyLogin().then(
+      () => true,
+      () => false,
+    );
+  }
+
   /** Waits until the execution `name` has ended. */
   async function ended(name: string): Promise<Record<string, unknown>> {
     let silent = 0;
@@ -232,6 +247,7 @@ export async function runGcpDataTask(
       });
       if (its !== undefined) silent = 0;
       if (its?.completionTime) return its;
+      await forgetOnceRead(name);
       await sleep(POLL_MS);
     }
     throw new GcpProviderError(
@@ -284,16 +300,21 @@ export async function runGcpDataTask(
     let lines: string[] = [];
     for (let poll = 0; poll < polls; poll++) {
       lines = await printed(name);
-      if (lines.some((line) => last.test(line))) break;
+      if (complete(lines, last)) break;
       await sleep(LOG_POLL_MS);
     }
     if (well) return { lines };
     const text = deps.redactor.redact(why ?? "").slice(0, 300);
     return { lines, stopped: text === "" ? "Google Cloud stopped it" : text };
   } finally {
-    await forgetLogin().catch(() => {
+    await destroyLogin().catch(() => {
       deps.warn?.(
         `OpsCrew couldn't take the password of the app's database out of the secret ${secret} in Secret Manager, where it was for the data task. The next run does it, or destroy the secret's versions there yourself.`,
+      );
+    });
+    await nameLogin().catch(() => {
+      deps.warn?.(
+        `OpsCrew couldn't take the reference to the database's login out of the Cloud Run job ${job}. The login itself doesn't depend on it, and the next run does it.`,
       );
     });
   }

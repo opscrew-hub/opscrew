@@ -66,6 +66,8 @@ ${rest}
 locals {
   data_task_name   = "\${local.resource_name}-data"
   data_task_bucket = "opscrew-data-\${substr(sha256("\${local.account_id}/\${var.aws_region}/\${local.resource_name}"), 0, 40)}"
+  # IAM takes 64 characters, with "-exec" at the end.
+  data_task_role   = length(local.data_task_name) <= 59 ? local.data_task_name : "\${substr(local.data_task_name, 0, 48)}-\${substr(sha256(local.data_task_name), 0, 10)}"
   data_task_script = replace(file("\${path.module}/data-task.sh"), "\\r\\n", "\\n")
 }
 
@@ -123,7 +125,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "data_task" {
 
 # What starts the task reads one login, which OpsCrew writes for a run and deletes after it.
 resource "aws_iam_role" "data_task_execution" {
-  name = "\${local.data_task_name}-exec"
+  name = "\${local.data_task_role}-exec"
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -162,7 +164,7 @@ resource "aws_iam_role_policy" "data_task_execution" {
 
 # What runs in it reads and writes the dumps, and nothing else in the account.
 resource "aws_iam_role" "data_task" {
-  name = local.data_task_name
+  name = local.data_task_role
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -195,11 +197,11 @@ resource "aws_iam_role_policy" "data_task" {
 
 resource "aws_security_group" "data_task" {
   name        = local.data_task_name
-  description = "The data task: nothing comes in; out to the app's databases and over HTTPS."
+  description = "The data task: nothing comes in; out to the databases of the app and over HTTPS."
   vpc_id      = local.vpc_id
 
   egress {
-    description = "The app's database, and a restored copy of it"
+    description = "The database of the app, and a restored copy of it"
     from_port   = ${port}
     to_port     = ${port}
     protocol    = "tcp"

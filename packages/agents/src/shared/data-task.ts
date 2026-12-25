@@ -117,6 +117,11 @@ export interface DataTaskDone extends Partial<DataTaskCounts> {
   readonly bytes?: number;
   /** `dump`: the file it wrote. */
   readonly file?: { readonly bytes: number; readonly sha256: string };
+  /**
+   * `undo`: whether it put something back. `false` when the run had been finished or undone before,
+   * or had changed nothing: the app has the data it had before this `undo`.
+   */
+  readonly undone?: boolean;
 }
 
 /** A run that didn't. */
@@ -127,7 +132,8 @@ export interface DataTaskFailed {
   readonly step?: string;
   /**
    * Whether the app reaches its database now. After `out`, the same run again (or `undo`, where it
-   * can go back) lets it in; `unknown` is a run that was cut, which the same run again clears up.
+   * can go back) lets it in; `unknown` is a run that was cut or couldn't look, which the same run
+   * again clears up. A run on a restored copy says nothing about the app, and is `in`.
    */
   readonly app: "in" | "out" | "unknown";
   /** What happened, for the user. */
@@ -148,6 +154,31 @@ function explained(
 ): readonly [message: string, hint: string] {
   const figure = (name: string) => gb(Number(values[name] ?? 0));
   switch (reason) {
+    case "unfinished":
+      return [
+        "This restore hasn't ended: a run of it was cut before the app had the new data.",
+        "Run the restore again: it goes on where it stopped. Undoing it works as long as the database still has what the app had.",
+      ];
+    case "unfinished-source":
+      return [
+        "The copy was made while a restore of the database was running, so its data can't be used.",
+        "Choose another snapshot.",
+      ];
+    case "not-loadable":
+      return [
+        "The app's database can't take the data, which OpsCrew tried before it changed anything there.",
+        "If it names a view or a function that no longer works, delete that in the app's database and take a new snapshot. To use this data as it is, restore it with the database's own tools.",
+      ];
+    case "password-rules":
+      return [
+        "An earlier restore stopped halfway, and OpsCrew can't go on with it: the database refuses a password it had before, and the restore has to set the app's own again.",
+        "Set password_history and password_reuse_interval to 0 in the database's parameters, then run this command again.",
+      ];
+    case "names-database":
+      return [
+        "The file to load is a dump of whole databases, so it would go into the one it names.",
+        "Make the dump again of the one database alone, without --databases or --all-databases, then run this command again.",
+      ];
     case "login":
       return [
         "The database refused the app's password.",
@@ -266,6 +297,8 @@ const changes = (job: DataTaskJob["job"]) => job !== "check" && job !== "dump";
 export function dataTaskResult(
   job: DataTaskJob["job"],
   end: ManagedCloudDataTaskEnd,
+  /** Whether it read a restored copy, and not the app's own database. */
+  ofCopy = false,
 ): DataTaskResult {
   const said = end.lines.flatMap((line) =>
     line.startsWith(`${DATA_TASK_MARK} `) ? [parsed(line.slice(DATA_TASK_MARK.length + 1))] : [],
@@ -273,11 +306,13 @@ export function dataTaskResult(
   const failed = said.findLast(({ verb }) => verb === "failed")?.values;
   if (failed !== undefined) {
     const reason = failed.reason ?? "error";
-    const [what, hint] = explained(reason, failed);
-    const app = failed.app === "out" ? "out" : "in";
+    const word =
+      ofCopy && (reason === "locked" || reason === "unfinished") ? "unfinished-source" : reason;
+    const [what, hint] = explained(word, failed);
+    const app = !ofCopy && (failed.app === "out" || failed.app === "unknown") ? failed.app : "in";
     return {
       ok: false,
-      reason,
+      reason: word,
       ...(failed.step === undefined ? {} : { step: failed.step }),
       app,
       message: `${what}${failed.text === undefined ? "" : ` It said: ${failed.text}`}`,
@@ -295,6 +330,15 @@ export function dataTaskResult(
     };
   }
   const read = said.filter(({ verb }) => verb === "count").map(({ values }) => values);
+  if (job === "check" && read.length < Number(done.databases ?? 0)) {
+    return {
+      ok: false,
+      reason: "short-log",
+      app: "in",
+      message: `The data task read ${done.databases} databases, and the cloud's log shows ${read.length} of them.`,
+      hint: "Run the same command again in a few minutes.",
+    };
+  }
   const source = read.find(({ of }) => of === "source");
   const file = said.find(({ verb }) => verb === "file")?.values;
   const bytes = done.bytes ?? source?.bytes;
@@ -309,6 +353,7 @@ export function dataTaskResult(
           }),
         }
       : {}),
+    ...(job === "undo" && done.back !== undefined ? { undone: done.back === "yes" } : {}),
     ...(source === undefined ? {} : { source: counts(source) }),
     ...(bytes === undefined ? {} : { bytes: Number(bytes) }),
     ...(file?.sha256 === undefined
@@ -413,5 +458,5 @@ export async function runDataTask(input: {
     password: input.password,
     ...(input.stop === undefined ? {} : { stop: input.stop }),
   });
-  return dataTaskResult(job.job, end);
+  return dataTaskResult(job.job, end, "at" in job && job.at !== undefined);
 }
