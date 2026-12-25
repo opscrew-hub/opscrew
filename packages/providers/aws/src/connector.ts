@@ -26,6 +26,7 @@ import type {
   ManagedRunningApp,
   ManagedRunningVariable,
 } from "@opscrew/contracts";
+import { runAwsDataTask } from "./data-task";
 
 /** Standalone user-facing error matching OpsCrew's `{ code, message, hint }` contract without importing `@opscrew/core`. */
 export class AwsProviderError extends Error {
@@ -1000,6 +1001,8 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       });
       await settled((state) => !state.managed && !state.pending);
     },
+
+    runDataTask: (input) => runAwsDataTask({ call: callJsonApi, deps, sleep }, input),
 
     async takeSnapshot(input): Promise<ManagedCloudSnapshotEntry> {
       const xml = await callQueryApi({

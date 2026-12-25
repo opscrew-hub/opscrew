@@ -331,6 +331,14 @@ export interface ManagedCloudConnector {
     readonly region: string;
     readonly repository: string;
   }): Promise<string | undefined>;
+  /**
+   * Runs the data task once and waits until it ends, for as long as two hours (feature 104). The
+   * same run again waits for the one that still runs instead of starting another; while a different
+   * one runs, it throws and starts nothing. The task takes the password from the cloud's own store,
+   * where it is only for the run. Called only after an approval that names what the job does, or for
+   * a job that changes nothing (`check`, `dump`). Optional.
+   */
+  runDataTask?(input: ManagedCloudDataTaskRun): Promise<ManagedCloudDataTaskEnd>;
   listSnapshots(input: {
     readonly region: string;
     readonly identifierPrefix: string;
@@ -350,6 +358,42 @@ export interface ManagedCloudConnector {
     readonly dbSubnetGroupName?: string;
     readonly vpcSecurityGroupIds?: readonly string[];
   }): Promise<ManagedCloudRestoreDrillResult>;
+}
+
+/** What the data task runs, from core: the images by digest, and the programs `sh -c` runs in them. */
+export interface ManagedCloudDataTask {
+  /** The database's own programs, and the job (its settings are variables). */
+  readonly image: string;
+  readonly script: string;
+  /**
+   * What takes a dump's file to the task's bucket (`store`), or brings a load's from it (`fetch`,
+   * its first argument), for a cloud that can't mount the bucket.
+   */
+  readonly transferImage: string;
+  readonly transferScript: string;
+}
+
+/** One run of the data task. */
+export interface ManagedCloudDataTaskRun {
+  readonly region: string;
+  readonly appName: string;
+  readonly environment: string;
+  /** The infrastructure's output `data_task`, as the provider wrote it. */
+  readonly task: unknown;
+  /** Names this run: at most 60 letters, digits and hyphens. */
+  readonly run: string;
+  /** The job's settings; none is secret. */
+  readonly variables: Readonly<Record<string, string>>;
+  /** The login of the database's user, for `DATA_PASSWORD`. */
+  readonly password: string;
+}
+
+/** How a run of the data task ended. */
+export interface ManagedCloudDataTaskEnd {
+  /** The lines the task printed, in their order, redacted. */
+  readonly lines: readonly string[];
+  /** What the cloud says of a task that didn't start or was stopped, redacted. */
+  readonly stopped?: string;
 }
 
 /** Plain-data definition exported as default / named export by `@opscrew/provider-<id>`. */
@@ -498,6 +542,12 @@ export interface ManagedCloudProviderDefinition {
      * no longer makes without deleting it. Absent: not known, or no state yet.
      */
     readonly stateResources?: readonly string[];
+    /**
+     * What a managed database of the app gets beside it (feature 104): a task that runs only when
+     * the connector's `runDataTask` starts it, with the output `data_task` that says where. Ignored
+     * for an app whose database OpsCrew doesn't make. Absent: no such task.
+     */
+    readonly dataTask?: ManagedCloudDataTask;
   }) => readonly ManagedCloudRenderedFile[];
   /** Pure keyless OIDC GitHub Actions deploy workflow renderer. */
   readonly renderWorkflow?: (input: {

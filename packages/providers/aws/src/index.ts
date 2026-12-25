@@ -178,6 +178,7 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.wordpress === true ? { wordpress: true } : {}),
       ...(input.wordpressXmlrpc === true ? { wordpressXmlrpc: true } : {}),
       ...(input.wafCustomRules === false ? { wafCustomRules: false } : {}),
+      ...(input.dataTask === undefined ? {} : { dataTask: input.dataTask }),
     });
   },
   renderWorkflow: (input) =>
