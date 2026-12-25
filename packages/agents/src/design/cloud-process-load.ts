@@ -35,12 +35,15 @@ interface Place {
     copies: readonly number[];
     /** Each job's memory, and the seconds that its runs take a month. */
     jobs: readonly { memoryMb: number; seconds: number }[];
-  }) => Readonly<Record<string, string | number>>;
+  }) => PriceConfig;
 }
 
 const sum = (all: readonly number[]) => all.reduce((total, one) => total + one, 0);
-const copiesConfig = (copies: readonly number[]) =>
+type PriceConfig = Readonly<Record<string, string | number>>;
+const copiesConfig = (copies: readonly number[]): PriceConfig =>
   copies.length === 0 ? {} : { workerMemoryMb: copies.join(",") };
+const jobsConfig = (jobs: readonly unknown[], config: () => PriceConfig): PriceConfig =>
+  jobs.length === 0 ? {} : config();
 
 export const CONTAINER_APPS: Place = {
   compute: "container-apps",
@@ -49,18 +52,16 @@ export const CONTAINER_APPS: Place = {
   mostMemoryMb: 8192,
   config: ({ copies, jobs }) => ({
     ...copiesConfig(copies),
-    // As Azure sizes it: half a GB at least.
-    ...(jobs.length === 0
-      ? {}
-      : {
-          jobGbSeconds: Math.round(
-            sum(
-              jobs.map(
-                ({ memoryMb, seconds }) => (Math.max(1, Math.ceil(memoryMb / 512)) / 2) * seconds,
-              ),
-            ),
+    ...jobsConfig(jobs, () => ({
+      // As Azure sizes it: half a GB at least.
+      jobGbSeconds: Math.round(
+        sum(
+          jobs.map(
+            ({ memoryMb, seconds }) => (Math.max(1, Math.ceil(memoryMb / 512)) / 2) * seconds,
           ),
-        }),
+        ),
+      ),
+    })),
   }),
 };
 
@@ -72,15 +73,13 @@ export const CLOUD_RUN: Place = {
   stopSeconds: 10,
   config: ({ copies, jobs }) => ({
     ...copiesConfig(copies),
-    ...(jobs.length === 0
-      ? {}
-      : {
-          scheduledJobs: jobs.length,
-          jobCpuSeconds: Math.round(sum(jobs.map((job) => cpusFor(job.memoryMb) * job.seconds))),
-          jobGbSeconds: Math.round(
-            sum(jobs.map((job) => (Math.max(512, job.memoryMb) / 1024) * job.seconds)),
-          ),
-        }),
+    ...jobsConfig(jobs, () => ({
+      scheduledJobs: jobs.length,
+      jobCpuSeconds: Math.round(sum(jobs.map((job) => cpusFor(job.memoryMb) * job.seconds))),
+      jobGbSeconds: Math.round(
+        sum(jobs.map((job) => (Math.max(512, job.memoryMb) / 1024) * job.seconds)),
+      ),
+    })),
   }),
 };
 
@@ -225,7 +224,7 @@ export function cheaperOf<T extends AzureTarget | GcpTarget>(
         onServer.why,
         `It also runs ${them}, and its deploys have no gap, but for this app it costs more.`,
       ] as const);
-  return {
+  return plugin.parse({
     ...target,
     components: {
       ...target.components,
@@ -240,5 +239,5 @@ export function cheaperOf<T extends AzureTarget | GcpTarget>(
         ],
       },
     },
-  };
+  });
 }
