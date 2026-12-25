@@ -421,3 +421,25 @@ describe("a secret at the cut of an error text", () => {
     expect((error as OpsCrewError).message).not.toContain("ghp_");
   });
 });
+
+describe("Gitea's runs of one workflow", () => {
+  it("are found by the path Gitea gives them, which ends with the ref", async () => {
+    const remote = parseGiteaRemote("https://gitea.com/bob/app.git");
+    if (!remote) throw new Error("expected Gitea remote");
+    const run = (id: number, path: string) => ({ id, status: "in_progress", path });
+    const { fetch } = makeFakeFetch(() => ({
+      status: 200,
+      body: {
+        workflow_runs: [
+          run(1, "tests.yml@refs/heads/main"),
+          run(2, "opscrew-deploy.yml@refs/heads/main"),
+        ],
+      },
+    }));
+    const client = giteaDefinition.createConnector({ token: giteaToken, fetch }).client;
+    const runs = await client?.listPipelineRuns(remote, {
+      workflowFile: ".gitea/workflows/opscrew-deploy.yml",
+    });
+    expect(runs?.map(({ id }) => id)).toEqual([2]);
+  });
+});
