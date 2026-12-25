@@ -85,7 +85,13 @@ export {
   renderCreatedServerBoot,
 } from "./created-server";
 export { FIRST_BOOT_LOG } from "./first-boot";
-export { lostLayout, MOVE_LAYOUTS, type MoveLayoutName, moveLayout } from "./layouts";
+export {
+  arrivalLayout,
+  lostLayout,
+  MOVE_LAYOUTS,
+  type MoveLayoutName,
+  moveLayout,
+} from "./layouts";
 export { ambiguousMoves, followMoves, type MoveStatement, moveStatements } from "./moved";
 export {
   managesPortainerRecords,
@@ -168,6 +174,8 @@ interface RootShape {
   providers: CloudProviderDefinition[];
   /** True while a move is in progress (a layout was given). */
   moving: boolean;
+  /** The app's records in the zone, as {@link serverZoneUse} says; none while they are held. */
+  zone: ReturnType<typeof serverZoneUse>;
   /** Which server modules hold the deploy key and app tag the extra servers use. */
   shared: SharedLayout;
 }
@@ -243,6 +251,7 @@ function rootShape(plan: DeployPlan, ctx: RenderContext): RootShape {
     extras,
     providers: providers.map(cloudProvider),
     moving,
+    zone: layout.holdDns === true ? undefined : serverZoneUse(plan),
     shared: {
       server,
       previous: slotProvider("server_previous"),
@@ -444,7 +453,7 @@ function mainTf(
   const lines = [rootHeader(plan), ""];
   if (shape.moving) lines.push(moveNote(shape.addresses.length > 0 ? "server" : "provider"), "");
   for (const provider of shape.providers) lines.push(...providerBlock(provider));
-  const zone = serverZoneUse(plan);
+  const { zone } = shape;
   if (zone !== undefined) lines.push(...CLOUDFLARE_PROVIDER_BLOCK);
   for (const entry of edgeRoots) lines.push(...edgeProviderBlock(entry.def));
   const borrowed = borrowedShared(shape.extras, shape.shared);
@@ -585,7 +594,7 @@ function variables(
         ]
       : []),
   ];
-  const zone = serverZoneUse(plan);
+  const { zone } = shape;
   return [
     ...base,
     ...(zone !== undefined ? zoneVariables(zone) : []),
@@ -691,7 +700,7 @@ function outputsTf(
   const { ipv4, ipv6 } = addressesOf(live);
   // A preview environment serves no address of its own: its url is the server's.
   const url =
-    serverZoneUse(plan) === "records"
+    shape.zone === "records"
       ? "module.dns.url"
       : edgeRoots.length > 0
         ? "module.edge.url"
@@ -748,7 +757,7 @@ function cloudRoot(plan: DeployPlan, ctx: RenderContext): RootFiles {
     }
   }
   const checkKey = ctx.checkKeyLine !== undefined;
-  const zone = serverZoneUse(plan);
+  const { zone } = shape;
   const edgeRoots = thirdPartyEdgeRoots(plan, shape, ctx, zone === "records");
   const edgeModuleNames = edgeRoots.flatMap((entry) =>
     entry.def.terraform.module === undefined ? [] : [entry.def.terraform.module.name],
@@ -905,7 +914,8 @@ export function tfvars(plan: DeployPlan, ctx: RenderContext): Record<string, unk
  */
 export function renderInfra(plan: DeployPlan, ctx: RenderContext): RenderedFile[] {
   const portainer = ctx.layout === undefined && plan.target.provider === "portainer";
-  if (!portainer && serverZoneUse(plan) !== undefined && !ctx.cloudflare?.zoneId) {
+  const held = ctx.layout?.holdDns === true;
+  if (!portainer && !held && serverZoneUse(plan) !== undefined && !ctx.cloudflare?.zoneId) {
     throw new Error("A Cloudflare zone id is required to render DNS for this plan.");
   }
   const root = rootModule(plan, ctx);

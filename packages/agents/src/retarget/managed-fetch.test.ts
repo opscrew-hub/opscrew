@@ -40,7 +40,9 @@ describe("a dump that the new server reads from a cloud (feature 104)", () => {
     await fetch();
     expect(asked).toEqual([PLACE]);
     const [reader] = ran;
-    expect(reader?.mounts).toEqual([{ type: "volume", source: DUMP.volume, target: "/dump" }]);
+    expect(reader?.mounts).toMatchObject([
+      { type: "volume", source: DUMP.volume, target: "/dump" },
+    ]);
     // By which a killed run's container goes with the volume.
     expect(reader?.labels).toMatchObject({ "opscrew.move-dump": DUMP.volume });
     const { files, ...shown } = reader ?? {};

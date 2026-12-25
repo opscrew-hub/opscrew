@@ -87,6 +87,22 @@ export function moveLayout(
 }
 
 /**
+ * The layout of a move from AWS, Azure or Google Cloud to the server `to` (feature 104). The cloud's
+ * infrastructure has a root of its own, so this one holds the new server alone, and with
+ * `holdDns` none of the app's records while its domain still leads to the cloud. Throws
+ * {@link wrongTarget} for a side without a public address.
+ */
+export function arrivalLayout(to: DeployTarget, { holdDns }: { holdDns: boolean }): InfraLayout {
+  const server = layoutSide(to);
+  return {
+    server,
+    live: "server",
+    providers: isCloud(server) ? [server.provider] : [],
+    ...(holdDns ? { holdDns } : {}),
+  };
+}
+
+/**
  * The layout of a move off a server that is lost (feature 105), in every step of it: `finish`, with
  * the new server as `module.server` and the app's records pointing at it. A lost server OpsCrew
  * created was never renamed, so what it left (its firewall, its key, its address) is still at
