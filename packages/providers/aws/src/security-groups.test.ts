@@ -20,10 +20,13 @@ const rendered = (compute: string, sets: string[], proxied: boolean) =>
         facts: {
           appKind: "fullstack",
           languages: ["typescript"],
-          services: [
-            { kind: "postgres", evidence: ["pg"] },
-            { kind: "redis", evidence: ["ioredis"] },
-          ],
+          // Lambda doesn't reach a database or cache of OpsCrew's.
+          services: compute.startsWith("lambda")
+            ? []
+            : [
+                { kind: "postgres", evidence: ["pg"] },
+                { kind: "redis", evidence: ["ioredis"] },
+              ],
           cronJobs: [],
         },
         requirements: {
