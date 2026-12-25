@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { listText, readTextIfExists } from "@opscrew/core";
+import type { PlanSummary } from "@opscrew/iac-engine";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { parse } from "yaml";
 import { z } from "zod";
@@ -143,4 +144,44 @@ export async function keepProcesses(
   const kept = await keptOf(deps);
   if (JSON.stringify(kept ?? []) === JSON.stringify(now)) return;
   await changeGenerated(deps, (values) => ({ ...values, serverProcesses: now }));
+}
+
+const ProcessChangesSchema = z.looseObject({
+  resource_changes: z.array(
+    z.looseObject({
+      address: z.string(),
+      type: z.string(),
+      change: z.looseObject({
+        before: z.looseObject({ revision_mode: z.string().optional() }).nullish(),
+        after: z.looseObject({ revision_mode: z.string().optional() }).nullish(),
+      }),
+    }),
+  ),
+});
+
+/**
+ * What to do before the next push when a plan of Azure Container Apps takes a worker or a scheduled
+ * job away, or lets a worker run only once from now on: the deploy workflow on the branch still has
+ * them as they were, so its deploys fail until the new one is merged. Undefined for any other plan.
+ */
+export function mergeFirstText(
+  { changes, planJson }: Pick<PlanSummary, "changes" | "planJson">,
+  workflow: string,
+): string | undefined {
+  const planned = ProcessChangesSchema.safeParse(planJson).data?.resource_changes ?? [];
+  const parts = planned.flatMap(({ address, type, change }) => {
+    const [, name] =
+      /^azurerm_container_app(?:_job)?\.(?:worker|job)\["([^"]+)"\]$/.exec(address) ?? [];
+    if (name === undefined) return [];
+    if (changes.some((one) => one.address === address && one.action === "delete")) {
+      const kind = type === "azurerm_container_app" ? "worker" : "cron job";
+      return [`the ${kind} ${name} goes`];
+    }
+    return change.before?.revision_mode === "Single" && change.after?.revision_mode === "Multiple"
+      ? [`the worker ${name} may run only once at a time from now on`]
+      : [];
+  });
+  return parts.length === 0
+    ? undefined
+    : `Merge the deploy workflow that this run wrote (${workflow}) before you push anything else: ${listText(parts)}, and until then every deploy fails and puts the app's version before it back.`;
 }

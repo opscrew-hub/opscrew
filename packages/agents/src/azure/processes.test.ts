@@ -26,6 +26,7 @@ import {
 } from "../testing/managed-cloud";
 import { runAzureDesign } from "./design";
 import { runAzureDrift, runAzureStatus } from "./operations";
+import { runAzureProvision } from "./provision";
 
 const run = promisify(execFile);
 const HAS_JQ = (() => {
@@ -226,9 +227,10 @@ describe("provision of an app with workers and jobs on Azure Container Apps", ()
       const change = { before: { revision_mode: "Single" }, after };
       engine.pending = [{ address, type, name: "worker", provider: "azurerm", action }];
       engine.pendingJson = [{ address, type, change }];
-      const { mergeFirst = "" } = await provisionManagedCloud("azure", deps, {
+      const { mergeFirst = "" } = await runAzureProvision(deps, {
         plan,
         engine,
+        githubRepo: "acme/shop",
         secrets: [],
       });
       const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
