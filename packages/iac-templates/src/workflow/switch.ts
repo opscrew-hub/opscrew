@@ -235,6 +235,13 @@ const FAILED_LINES = 500;
 export const START_OUTCOME = ".start.outcome";
 
 /**
+ * In the app's folder: the workflow run (`<id>.<attempt>`) that started the canary there, while it
+ * may be there. A failed or cancelled start takes away only its own run's canary: a server without
+ * the file, or with another run or attempt in it, keeps what it has.
+ */
+const CANARY_RUN_FILE = ".canary.run";
+
+/**
  * The marker of a switch in the app's folder: the start script leaves it once its switch wrote
  * `.env`, from when the app's containers may run the values `app.env` holds. Every write of
  * `app.env` removes it first ({@link appEnvWrite}, and this computer's `applyLocal`): on each of
@@ -1671,13 +1678,16 @@ function createdCopiesRefusal(plan: DeployPlan): string[] {
  * container. It fails when something stays, with what in `$_left`. The commands' exit codes don't
  * say that (there may be no rollout to end), so it looks afterwards. While the share may still be
  * there the container stays too: without it the proxy would send those visitors nowhere.
- * `image` goes before the Compose command where `.env` doesn't name the canary's image.
+ * `image` goes before the Compose command where `.env` doesn't name the canary's image. Once
+ * nothing is left, {@link CANARY_RUN_FILE} goes too.
  */
 function canaryCleanup(plan: DeployPlan, image = ""): string[] {
   const app = plan.app.name;
   const labels = [`project=${app}`, "service=canary", "oneoff=False"]
     .map((label) => `--filter label=com.docker.compose.${label}`)
     .join(" ");
+  // `opscrew canary abort` needs the proxy as well.
+  const noAnswer = `the canary container, and maybe its share of the visitors (kamal-proxy did not answer: first start it with \`docker compose up -d --no-deps ${APP_KAMAL_PROXY_SERVICE}\` in ${appDir(plan)} on that server)`;
   return [
     "canary_cleanup() {",
     "  _left=''",
@@ -1690,7 +1700,7 @@ function canaryCleanup(plan: DeployPlan, image = ""): string[] {
     "      return 1 ;;",
     "    '{'*'}') ;;",
     "    *)",
-    "      _left='the canary container, and maybe its share of the visitors (kamal-proxy did not answer)'",
+    `      _left=${shellQuote(noAnswer)}`,
     "      return 1 ;;",
     "  esac",
     `  ${image}docker compose --profile canary rm -sf canary > /dev/null 2>&1 || true`,
@@ -1702,6 +1712,7 @@ function canaryCleanup(plan: DeployPlan, image = ""): string[] {
     "    _left='the canary container'",
     "    return 1",
     "  fi",
+    `  rm -f ${CANARY_RUN_FILE}`,
     "}",
   ];
 }
@@ -1737,6 +1748,7 @@ function canaryStartLines(plan: DeployPlan, agent: boolean): string[] {
     "    exit 1",
     "  fi",
     `  echo canary > ${START_OUTCOME}`,
+    `  printf '%s\\n' "$_canary_run" > ${CANARY_RUN_FILE}`,
     // This canary is promoted by itself: an earlier one's promotion says nothing of it.
     `  rm -f ${CANARY_PROMOTED_FILE}`,
     '  CANARY_IMAGE="$APP_IMAGE" docker compose --profile canary up -d --no-deps --force-recreate canary',
@@ -1760,11 +1772,12 @@ function canaryStartLines(plan: DeployPlan, agent: boolean): string[] {
 }
 
 /**
- * Cleans up a partial canary start on `app` or a web copy server: runs ONLY when this run wrote
- * `canary` to `.start.outcome` right before starting the canary container, so a refused start
- * never tears down an already-running canary. Otherwise prints `unchanged` and exits 0 (058).
- * It prints `cleaned` only when nothing is left, else `left: <what>`, and the outcome stays for
- * the next cleanup.
+ * Takes away the canary this run (`$1`, `<id>.<attempt>`) started on `app` or a web copy server,
+ * also one whose start finished there before another server's failed. Any other prints `unchanged`
+ * and exits 0: a refused start wrote nothing to {@link CANARY_RUN_FILE}, and a job that runs again
+ * is another attempt, so an already-running canary stays (058).
+ * It prints `cleaned` only when nothing is left, else `left: <what>`, and the file stays for the
+ * next cleanup.
  */
 export function canaryRollbackCommands(plan: DeployPlan): string[] {
   return [
@@ -1775,17 +1788,16 @@ export function canaryRollbackCommands(plan: DeployPlan): string[] {
       plan,
       `::error::The start script of this run is still running on the server after ${START_LOCK_WAIT_SECONDS / 60} minutes, so the canary cleanup changed nothing.`,
     ),
-    ...heldRefusal(plan, {}, "held"),
-    `if [ ! -f ${START_OUTCOME} ] || [ "$(cat ${START_OUTCOME} 2> /dev/null || true)" != canary ]; then`,
+    `if [ -z "\${1:-}" ] || [ "$(cat ${CANARY_RUN_FILE} 2> /dev/null || true)" != "$1" ]; then`,
     "  echo unchanged",
     "  exit 0",
     "fi",
+    ...heldRefusal(plan, {}, "held"),
     ...canaryCleanup(plan),
     "if ! canary_cleanup; then",
     '  echo "left: $_left"',
     "  exit 0",
     "fi",
-    `rm -f ${START_OUTCOME}`,
     "echo cleaned",
   ];
 }
@@ -2967,7 +2979,7 @@ const KEPT_OUT =
  * before any change here, and the workflow's rollback step puts their data back.
  * The deploy's snapshot uses `$target` and `$running` too.
  */
-function approvalCheck(plan: DeployPlan, others: boolean): string[] {
+function approvalCheck(plan: DeployPlan, others: boolean, othersAt: number): string[] {
   const snapshotServers = rollbackServers(plan, "snapshot").join(" ");
   const choices = [
     ...(snapshotParts(plan).length > 0 || snapshotServers !== "" ? ["snapshot"] : []),
@@ -2976,7 +2988,7 @@ function approvalCheck(plan: DeployPlan, others: boolean): string[] {
   const file = ROLLBACK_APPROVAL_FILE;
   const checkOthers = others
     ? [
-        `others="$(printf '%s' "\${3:-}" | tr , ' ')"`,
+        `others="$(printf '%s' "\${${othersAt}:-}" | tr , ' ')"`,
         'case "$database" in',
         `  snapshot) expected=${shellQuote(snapshotServers)} ;;`,
         `  migrations) expected=${shellQuote(rollbackServers(plan, "migrations").join(" "))} ;;`,
@@ -3460,8 +3472,9 @@ export function switchCommands(
     'RUN_IMAGE="$1"',
     'MODE="${2:-deploy}"',
     ...(o.preview === true ? [] : ["_release_ran=false"]),
-    ...(canary ? [`CANARY_PERCENT="\${${others ? 4 : 3}:-}"`] : []),
-    ...(data ? approvalCheck(plan, others) : []),
+    // Before the other servers, which may be none: ssh drops an empty word, so only the last may be one.
+    ...(canary ? ['CANARY_PERCENT="${3:-}"', '_canary_run="${4:-}"'] : []),
+    ...(data ? approvalCheck(plan, others, canary ? 5 : 3) : []),
     ...activeRolloutRefusal(plan, o),
     ...(canary
       ? [...canaryPercentCheck(), ...closedCanaryRefusal(plan), ...createdCopiesRefusal(plan)]
@@ -4370,7 +4383,12 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
       ...(canary || edgeCopy ? [["MODE", "deploy"]] : []),
       ...(scaled ? [["_active_workers", ""]] : []),
       ...(closes ? [["closed", "open"]] : []),
-      ...(canary ? [["CANARY_PERCENT", ""]] : []),
+      ...(canary
+        ? [
+            ["CANARY_PERCENT", ""],
+            ["_canary_run", ""],
+          ]
+        : []),
     ].map(([name, otherwise], at) => `${name}="\${${at + 2}:-${otherwise}}"`),
     ...IMAGE_REF,
     'if [ -z "$target" ] || ! image_ref "$target"; then',

@@ -1044,14 +1044,14 @@ describe("the storage volume's check before the rollback and the running record 
       ).toBe(false);
     });
 
-    it("gives the start script a canary's percent before the restored servers, which may be none (#611)", () => {
+    it("gives the start script no empty word before the restored servers (#611)", () => {
       const plan = DeployPlanSchema.parse({
         ...splitPlan(),
         scaling: { canary: { enabled: true } },
       });
       // An empty word is lost on its way through ssh, and the words after it move up.
       expect(content(plan)).toContain(
-        'sh -s -- "$IMAGE" "$MODE" "$CANARY_PERCENT" "$GITHUB_RUN_ID.${GITHUB_RUN_ATTEMPT:-1}" "$RESTORED" <',
+        'sh -s -- "$IMAGE" "$MODE" "${CANARY_PERCENT:-0}" "$GITHUB_RUN_ID.${GITHUB_RUN_ATTEMPT:-1}" "$RESTORED" <',
       );
       const script = switchCommands(plan, []).join("\n");
       expect(script).toContain('CANARY_PERCENT="${3:-}"');

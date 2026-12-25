@@ -187,8 +187,11 @@ enter_app_dir() {
 proxy_exec() {
   docker compose exec -T app-proxy kamal-proxy "$@" </dev/null
 }
+proxy_silent() {
+  fail "Could not read kamal-proxy state from app-proxy on server $SERVER; check that app-proxy is running. As the deploy user there, 'docker compose up -d --no-deps app-proxy' in $APP_DIR starts it; then run 'opscrew canary $ACTION' again."
+}
 read_proxy_compact() {
-  _raw=$(proxy_exec list --json) || fail "Could not read kamal-proxy state from app-proxy on server $SERVER; check that app-proxy is running."
+  _raw=$(proxy_exec list --json) || proxy_silent
   _compact=$(printf '%s' "$_raw" | tr -d ' \\t\\r\\n')
   case "$_compact" in
     '{'*'}') ;;
@@ -628,7 +631,7 @@ export async function readCanaryStatus(
     },
     `${CANARY_HELPERS}
 enter_app_dir
-json=$(proxy_exec list --json) || fail "Could not read kamal-proxy state from app-proxy on server $SERVER; check that app-proxy is running."
+json=$(proxy_exec list --json) || proxy_silent
 find_canary
 printf '%s\\n' '${CANARY_MARK}'
 if [ -n "$CANARY_ID" ]; then

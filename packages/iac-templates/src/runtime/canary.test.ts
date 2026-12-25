@@ -186,8 +186,8 @@ describe("deploy workflow canary mode and active-rollout guard (058)", () => {
     expect(workflow).toContain("inputs.mode != 'canary'");
     expect(workflow).toContain('if [[ "$MODE" == canary ]]; then');
     const run = '"$GITHUB_RUN_ID.${GITHUB_RUN_ATTEMPT:-1}"';
-    // The percent is empty in a normal deploy, and then no word of the remote shell.
-    expect(workflow).toContain(`sh -s -- "$IMAGE" "$MODE" "$CANARY_PERCENT" ${run} <`);
+    // ssh drops an empty word: the percent is 0 in a normal deploy.
+    expect(workflow).toContain(`sh -s -- "$IMAGE" "$MODE" "\${CANARY_PERCENT:-0}" ${run} <`);
     expect(workflow).toContain(`sh -s -- ${run} < "$RUNNER_TEMP/canary-rollback.sh"`);
     expect(workflow).toContain(`copy_server_sh web-2 ${run} < "$RUNNER_TEMP/canary-rollback.sh"`);
     // A cancel between two servers fails no step, so a canary's run goes by the job alone.

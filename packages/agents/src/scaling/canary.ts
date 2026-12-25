@@ -431,6 +431,13 @@ function sameImage(a: string | null | undefined, b: string): boolean {
   return a !== null && a !== undefined && digestOf(a) === digestOf(b);
 }
 
+/** Whether `image` is every server's release and no canary is there: nothing is left to promote. */
+function runEverywhere(statuses: ReadonlyMap<string, CanaryStatus>, image: string): boolean {
+  return [...statuses.values()].every(
+    (status) => status.canaryImage === null && sameImage(status.releaseImage, image),
+  );
+}
+
 /**
  * The statuses with only the promotions that count. A server's own file says which image was promoted
  * there, until a later release finishes. A copy server keeps no record of its releases, so after a
@@ -473,7 +480,7 @@ export function unfinishedPromotion(
 ): UnfinishedPromotion | undefined {
   const statuses = countedPromotions(read);
   const image = [...statuses.values()].find((s) => s.promotedImage !== undefined)?.promotedImage;
-  if (image === undefined) return undefined;
+  if (image === undefined || runEverywhere(statuses, image)) return undefined;
   const done = (status: CanaryStatus) =>
     status.canaryImage === null &&
     (sameImage(status.promotedImage, image) || sameImage(status.releaseImage, image));
@@ -580,7 +587,8 @@ function promotableImage(
  *   before anything changes, when one runs another image than `options.image` (`promote`: than the
  *   others).
  * - `set` and `promote` check for an in-progress deploy workflow and apply hash-approved host
- *   plans; `promote` then dispatches the normal deploy workflow for the canary's digest.
+ *   plans; `promote` then dispatches the normal deploy workflow for the canary's digest, unless
+ *   every web server already runs it as its release.
  * - `abort` skips the running-deploy check and applies a hash-approved host plan that waits on
  *   `.start.lock` so an operator can always abort a broken canary. It goes through every server, then
  *   throws one error that names each one where it failed.
@@ -761,6 +769,8 @@ export async function runCanary(
   let canaries: ReadonlyMap<string, PlannedCanary> | undefined;
   let promotedImage: { image: string; repo: string; digest: string } | undefined;
   let promoteWorkflow: Awaited<ReturnType<typeof prepareWorkflowDispatch>> | undefined;
+  // The canary had the running release's image: once it is taken away, there is nothing to deploy.
+  let released = false;
 
   if (hostAction === "promote") {
     const read = new Map<string, Awaited<ReturnType<typeof readCanary>>>();
@@ -771,11 +781,14 @@ export async function runCanary(
       flag,
     );
     promotedImage = await validateCanaryImage(deps, plan, image, services);
+    released = [...read.values()].every(({ status }) => sameImage(status.releaseImage, image));
     canaries = new Map([...read].map(([server, { remote }]) => [server, { image, remote }]));
   }
 
   // `abort` is never blocked by a running deploy workflow; `set` and `promote` check first.
-  if (hostAction === "promote" && options.planOnly !== true && promotedImage !== undefined) {
+  if (hostAction === "promote" && released && options.planOnly !== true) {
+    await checkNoRunningDeploy(deps, plan, services, environment, command);
+  } else if (hostAction === "promote" && options.planOnly !== true && promotedImage !== undefined) {
     promoteWorkflow = await prepareWorkflowDispatch(
       deps,
       plan,
@@ -893,6 +906,11 @@ export async function runCanary(
 
   let deployRunUrl: string | undefined;
   let deployStatus: "deployed" | "waiting" | undefined;
+  if (released && options.planOnly !== true) {
+    deps.reporter.info(
+      `Every web server already runs ${promotedImage?.image ?? "this image"} as its release, so there is nothing to deploy.`,
+    );
+  }
   if (
     hostAction === "promote" &&
     options.planOnly !== true &&

@@ -372,8 +372,11 @@ npx opscrew canary abort      # stops routing to the canary and removes the cana
   `app.releaseCommand` with its output kept on the server in `release.log`, and starts the
   `canary` Compose profile across every web server. If any server fails to start, the workflow
   rolls back the canary on every server that already started while leaving production traffic on
-  the previous version. If that cleanup can't finish on a server, the run names the server and what
-  is left there, and `opscrew canary abort` removes it.
+  the previous version. A cancelled run does the same. Only a canary that this attempt of the run
+  started is taken away: one that already ran stays. If that cleanup can't finish on a server, the
+  run names the server and what is left there, and `opscrew canary abort` removes it. An abort needs
+  the app's `app-proxy` container. If that is down, first run
+  `docker compose up -d --no-deps app-proxy` in `/srv/apps/<app>` on that server.
 - **Database migrations must be expand-only:** While a canary runs, both the primary version and
   the canary version serve live traffic against the same database at once. Any migration run by
   `app.releaseCommand` must stay backwards-compatible with the currently running release (add new
@@ -463,6 +466,8 @@ When a `promote` stopped before every server was done, or before its deploy fini
   as their release. `waiting` lists the others. It is empty when only the deploy is left.
 - `command` finishes it: `opscrew canary promote`, or `opscrew canary abort` when a promote would be
   refused. It is there while the promotion's own deploy runs too, so look at that first.
+- When every web server already runs the canary's image as its release, `promote` only takes the
+  canary away and starts no deploy.
 - `unfinishedPromotion` is left out when nothing is unfinished, when a server couldn't be read (the
   text of `opscrew status` says so) and for a plan without canaries.
 

@@ -1023,7 +1023,7 @@ function startStep(
     ]),
     ...(said ? ["    failed=0"] : []),
     "    {",
-    `      ${scriptShell(reach, ctx)} -s -- "$IMAGE" "$MODE"${restored ? ' "$RESTORED"' : ""}${canary ? ' "$CANARY_PERCENT"' : ""} < "$RUNNER_TEMP/opscrew-start.sh"`,
+    `      ${scriptShell(reach, ctx)} -s -- "$IMAGE" "$MODE"${canary ? ` "\${CANARY_PERCENT:-0}" ${THIS_RUN}` : ""}${restored ? ' "$RESTORED"' : ""} < "$RUNNER_TEMP/opscrew-start.sh"`,
     ...(said
       ? [
           '    } | tee "$RUNNER_TEMP/opscrew-start.out" || failed=$?',
@@ -1261,12 +1261,14 @@ function renderRollbackStep(
         '    if [[ "$MODE" == canary ]]; then',
         "      cat > \"$RUNNER_TEMP/canary-rollback.sh\" <<'REMOTE'",
         ...remote(canaryRollbackCommands(plan)),
-        "      left=0",
+        "      left=0; removed=0",
         // What the cleanup said on the server $1, which ended with $2.
         "      canary_cleaned() {",
         `        local said; said="$(tail -n 1 ${canaryOut})"`,
         '        case "$2:$said" in',
-        "          0:cleaned | 0:unchanged) return 0 ;;",
+        "          0:cleaned) removed=1; return 0 ;;",
+        // No canary of this run: it never got there, or its start took it away.
+        "          0:unchanged) return 0 ;;",
         '          0:left:*) said="It left${said#left:}." ;;',
         '          0:held*) said="Another operation holds the app there, so OpsCrew changed nothing: a canary this run started may still be there." ;;',
         '          *) said="The cleanup did not run to its end there." ;;',
@@ -1274,18 +1276,20 @@ function renderRollbackStep(
         "        left=1",
         '        echo "::error::OpsCrew could not finish the canary cleanup on $1. $said"',
         "      }",
-        `      code=0; ${reach.sh} -s < "$RUNNER_TEMP/canary-rollback.sh" > ${canaryOut} || code=$?`,
+        `      code=0; ${reach.sh} -s -- ${THIS_RUN} < "$RUNNER_TEMP/canary-rollback.sh" > ${canaryOut} || code=$?`,
         '      canary_cleaned "the app server" "$code"',
         ...webCopies.flatMap((server) => [
           `      if [[ "${outcomesInEnv ? `$${copyOutcomeVariable(server)}` : `\${{ steps.${copyStepId(server)}.outcome }}`}" != skipped ]]; then`,
-          `        code=0; copy_server_sh ${server} < "$RUNNER_TEMP/canary-rollback.sh" > ${canaryOut} || code=$?`,
+          `        code=0; copy_server_sh ${server} ${THIS_RUN} < "$RUNNER_TEMP/canary-rollback.sh" > ${canaryOut} || code=$?`,
           `        canary_cleaned "copy server ${server}" "$code"`,
           "      fi",
         ]),
         "      if (( left )); then",
-        `        echo ${shellQuote(`::error::The canary start failed, and part of the canary may still be on the servers named above. Run \`${opscrew(plan, "canary abort")}\` to remove it; \`${opscrew(plan, "canary status")}\` shows it.`)}`,
+        `        echo ${shellQuote(`::error::The canary start failed or was cancelled, and part of the canary may still be on the servers named above. Run \`${opscrew(plan, "canary abort")}\` to remove it; \`${opscrew(plan, "canary status")}\` shows it.`)}`,
+        "      elif (( removed )); then",
+        '        echo "::error::The canary start failed or was cancelled; OpsCrew removed the canary container and rollout split on all started servers. Production traffic stays on the previous version."',
         "      else",
-        '        echo "::error::The canary start failed; OpsCrew removed the canary container and rollout split on all started servers. Production traffic stays on the previous version."',
+        '        echo "::error::The canary start failed or was cancelled; this run left no canary on the servers."',
         "      fi",
         "      exit 1",
         "    fi",
@@ -1298,11 +1302,14 @@ function renderRollbackStep(
     : plan.app.releaseCommand === undefined
       ? " If the new version changed the database, that stays."
       : " The release command already ran: what it changed in the database stays.";
+  // A cancel between two servers' steps only skips the next one, so any failed or cancelled run of a
+  // canary start cleans up; the script takes only this run's canary.
+  const canaryRun = canary ? `inputs.${CANARY_INPUTS.mode} == 'canary' || ` : "";
   return [
     "- name: Roll back to the previous version",
     // A skipped start: a step before it failed, or a cancel came between the change on the other
     // servers and the start step.
-    `  if: (failure() || cancelled()) && (steps.start.outcome == 'failure' || steps.start.outcome == 'cancelled' || steps.start.outcome == 'skipped'${healthOutcome}${otherOutcomes}${copyOutcomes})`,
+    `  if: (failure() || cancelled()) && (${canaryRun}steps.start.outcome == 'failure' || steps.start.outcome == 'cancelled' || steps.start.outcome == 'skipped'${healthOutcome}${otherOutcomes}${copyOutcomes})`,
     "  env:",
     ...reach.env,
     ...(allExtra.length === 0 ? [] : otherServersEnv(plan, allExtra)),
@@ -2350,7 +2357,7 @@ function copySwitchSteps(
       // Before the percent, which is empty in a normal deploy and then no word of the remote shell.
       ...(scaled ? ['"$COPY_WORKERS"'] : []),
       ...(closes ? ['"$COPY_MARKER"'] : []),
-      ...(canaryWeb ? ['"$CANARY_PERCENT"'] : []),
+      ...(canaryWeb ? ['"$CANARY_PERCENT"', THIS_RUN] : []),
     ].join(" ");
     return [
       `- id: ${copyStepId(name)}`,

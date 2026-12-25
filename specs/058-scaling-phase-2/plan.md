@@ -46,6 +46,8 @@
    - **The canary's image in every plan (#605).** `set`, `promote` and `abort` read every web server before they plan, and each server's plan names the canary there.
      - Digests are compared, never whole references: a tag can move.
      - After a failed canary start, the deploy looks at the proxy and at Docker once its cleanup ran, and says that the canary is gone only when it is. Otherwise the job names what is left on which server and `opscrew canary abort`. The container stays while the proxy may still send it visitors.
+     - The start writes the workflow run's id and attempt to `.canary.run` in the app's folder, and the cleanup takes only that attempt's canary, finished there or not. A server without the file, or with another run or attempt in it, keeps its canary. In canary mode the cleanup runs after any failed or cancelled deploy job, since a cancel between two servers fails no step.
+     - A `promote` whose image is every web server's release already takes the canary away and starts no deploy.
      - Every server's plan is approved before the first server changes, for `promote` too.
      - An `abort` that can't read the image, or can't reach a server, plans `unknown` there and removes whatever canary runs at apply time: a broken canary must always be removable. Its plan says so.
      - An `abort` that found no canary plans `none` and refuses one that started since.
