@@ -472,7 +472,16 @@ export async function drillAtCloud(
 
   const appName = plan.app.name;
   // Not only after the paid restore.
-  await requireFreeDataTask({ connector, appName, environment, region, outputs });
+  await requireFreeDataTask({ connector, appName, environment, region, outputs }).catch(
+    (error: unknown) => {
+      if (leftovers.length > 0) {
+        deps.reporter.warn(
+          `${managedCloudName(plugin.id)} still has ${listText(leftovers.map(named))}, a drill's throwaway database server, which costs money. If no drill runs on another computer, \`${drillCommandText(run.flags, { remove: true })}\` deletes it.`,
+        );
+      }
+      throw error;
+    },
+  );
   const signInEndsAt = await connector.signInEndsAt?.();
   requireLastingSignIn(run, signInEndsAt);
 

@@ -726,6 +726,12 @@ describe("a drill that can't start says why, and asks nothing", () => {
       drillSnapshot(deps, undefined, { services }),
     );
     expect(error).toMatchObject({ message: expect.stringContaining("Another check still runs") });
+    // A drill that died while it read left a server that costs money.
+    const old = await leftover("aws", "old-copy");
+    await refused("aws", { cloud, found: [old] }, async ({ deps, services }) => {
+      await drillSnapshot(deps, undefined, { services }).catch(() => undefined);
+      expect(deps.reporter.text()).toMatch(/old-copy.*costs money.*restore --drill --remove/);
+    });
   });
 
   it("for a snapshot the cloud doesn't have, or one that isn't finished", async () => {
