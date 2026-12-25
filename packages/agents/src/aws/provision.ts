@@ -50,6 +50,7 @@ import {
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { requireCronInImage } from "../design/cloud-processes";
 import { databaseTlsText } from "../design/database-tls";
 import { managedRenderInputs } from "../design/managed-php";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
@@ -74,7 +75,7 @@ import { deploymentRenderContext, readRequirements } from "../provision/render";
 import { type RunningCompute, runningVariables } from "../provision/running-variables";
 import type { ProvisionServices } from "../provision/types";
 import { ensureDeployKey, writePlanIfChanged } from "../shared";
-import { addedProcesses } from "../shared/added-processes";
+import { addedProcesses, keepProcesses } from "../shared/added-processes";
 import type { AppEnvironment } from "../shared/app-env";
 import { deletedDataTexts, resizedServerTexts } from "../shared/cloud-data";
 import { approveAndWriteRenderedFiles } from "../shared/files";
@@ -1306,6 +1307,7 @@ export async function runAwsProvision(
     );
   }
   const ec2Compose = target.compute === "ec2-compose";
+  if (ec2Compose) await requireCronInImage(deps.paths.root, plan);
   // An ec2-compose host gets the app's settings with each deploy (OPSCREW_APP_ENV), as OpsCrew's
   // servers do, so nothing goes to SSM or Secrets Manager for it (#87).
   const secretValues = ec2Compose ? [] : (options.secrets ?? []);
@@ -1552,11 +1554,10 @@ export async function runAwsProvision(
     });
     for (const file of serverFiles) safeRepoPath(deps.paths.root, file.path);
     const added = held.includes("aws_instance.app")
-      ? await addedProcesses(
-          plan,
-          deps.paths.root,
-          ["compose.yaml", "crontab"].map((name) => `${runtimeDir(plan)}/${name}`),
-        )
+      ? await addedProcesses(deps, plan, {
+          compose: `${runtimeDir(plan)}/compose.yaml`,
+          crontab: `${runtimeDir(plan)}/crontab`,
+        })
       : undefined;
     await approveAndWriteRenderedFiles(deps, deps.paths.root, serverFiles, {
       what: "the server deploy files",
@@ -1715,6 +1716,7 @@ export async function runAwsProvision(
   // asked and applied even when it changes nothing.
   if (planChangesNothing(planSummary) && !(await hasManagedValues(values, previous))) {
     deps.reporter.success(`The AWS infrastructure of ${plan.app.name} is up to date.`);
+    await keepProcesses(deps, plan, ec2Compose);
     const recorded = await recordOidcProvider(deps, plan, target, createOidcProvider);
     await recordValidatedNames(deps, recorded, rendered);
     const outputs = await options.engine.output(infraDir, { env: deps.env });
@@ -1843,6 +1845,7 @@ export async function runAwsProvision(
     again,
   });
 
+  await keepProcesses(deps, plan, ec2Compose);
   deps.reporter.success(
     `Applied AWS plan for ${plan.app.name} in ${target.region} (plan hash ${planSummary.planHash.slice(0, 12)}).`,
   );

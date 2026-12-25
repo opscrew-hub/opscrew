@@ -256,6 +256,7 @@ export async function provisionManagedCloud(
   input: {
     plan: DeployPlan;
     engine: IacEngine;
+    planOnly?: boolean;
     secrets: readonly { name: string; value: string }[];
   },
 ) {

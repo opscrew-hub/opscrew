@@ -49,7 +49,7 @@ import {
 import { managedCloudVariableInputs } from "../provision/publish";
 import { type RunningCompute, runningVariables } from "../provision/running-variables";
 import type { ProvisionServices } from "../provision/types";
-import { addedProcesses } from "../shared/added-processes";
+import { addedProcesses, keepProcesses } from "../shared/added-processes";
 import { resizedServerTexts } from "../shared/cloud-data";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
@@ -427,7 +427,7 @@ export async function runAzureProvision(
   const added =
     processes === undefined || held.length === 0
       ? undefined
-      : await addedProcesses(plan, deps.paths.root, [plan.cicd.workflowPath]);
+      : await addedProcesses(deps, plan, { workflow: plan.cicd.workflowPath });
   const workflowFile = plugin.renderWorkflow({
     appName: plan.app.name,
     environment: deps.paths.environment,
@@ -624,6 +624,7 @@ export async function runAzureProvision(
         });
 
   const planOnly = options.planOnly === true;
+  if (!planOnly) await keepProcesses(deps, plan, processes !== undefined);
   const address = addressOf(last.outputs);
   const staticIp = last.outputs.static_ip;
   const dns = await syncManagedDns(deps, {

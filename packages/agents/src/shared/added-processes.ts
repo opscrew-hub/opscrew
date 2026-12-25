@@ -1,38 +1,126 @@
 import { join } from "node:path";
 import { listText, readTextIfExists } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
+import { parse } from "yaml";
+import { z } from "zod";
+import type { PhaseDeps } from "../context";
+import { changeGenerated, GeneratedValuesSchema, generatedValuesFile } from "./app-secrets";
+import { readValidJson } from "./files";
+
+type Processes = Pick<DeployPlan, "processes">;
+type Kind = "worker" | "cron job";
+
+const keyOf = (kind: Kind, name: string) => `${kind} ${name}`;
+
+/** The plan's enabled workers and scheduled jobs. */
+function enabledOf({ processes }: Processes): { kind: Kind; name: string }[] {
+  const enabled = (kind: Kind, entries: readonly { name: string; enabled: boolean }[]) =>
+    entries.flatMap(({ name, enabled }) => (enabled ? [{ kind, name }] : []));
+  return [...enabled("worker", processes.workers), ...enabled("cron job", processes.cron)];
+}
+
+/**
+ * The files of an earlier `provision`, from the repository's root, that say what its deploy runs: on
+ * EC2 those of OpsCrew's own servers, on Azure and Google Cloud the workflow, which has it inside.
+ */
+export type DeployFiles =
+  | { readonly compose: string; readonly crontab: string }
+  | { readonly workflow: string };
+
+const ComposeSchema = z.looseObject({ services: z.record(z.string(), z.unknown()) });
+
+/** A Compose file's services; none for one that can't be read. */
+function servicesOf(text: string): string[] {
+  try {
+    return Object.keys(ComposeSchema.parse(parse(text)).services);
+  } catch {
+    return [];
+  }
+}
+
+/** The services beside the app that a cloud's deploy workflow starts, which it has as JSON. */
+function deployedServices(workflow: string): string[] {
+  const [, whole, copies] =
+    /PROCESSES = (?:json\.loads\(r"""([\s\S]*?)"""\)|(\{.*\}))/.exec(workflow) ?? [];
+  const json = whole ?? copies;
+  if (json === undefined) return [];
+  try {
+    // Google Cloud's has the services themselves, and Azure's how many containers each has.
+    if (whole !== undefined) return Object.keys(ComposeSchema.parse(JSON.parse(json)).services);
+    return Object.keys(z.record(z.string(), z.number()).parse(JSON.parse(json)));
+  } catch {
+    return [];
+  }
+}
+
+/** Those of `processes` that the deploy `files` under `root` run. */
+async function inFiles(root: string, files: DeployFiles, processes: ReturnType<typeof enabledOf>) {
+  const read = async (file: string) => (await readTextIfExists(join(root, file))) ?? "";
+  let runs: (one: { kind: Kind; name: string }) => boolean;
+  if ("compose" in files) {
+    const services = servicesOf(await read(files.compose));
+    // Each job has a comment line of its own there.
+    const jobs = new Set(
+      [...(await read(files.crontab)).matchAll(/^# ([\w-]+)(?::.*)?$/gm)].map(([, name]) => name),
+    );
+    runs = ({ kind, name }) => (kind === "worker" ? services.includes(name) : jobs.has(name));
+  } else {
+    const text = await read(files.workflow);
+    const services = deployedServices(text);
+    // Each job has a comment line of its own in the crontab, which the workflow has as a string.
+    runs = ({ kind, name }) =>
+      kind === "worker"
+        ? services.includes(name)
+        : services.includes("cron") && new RegExp(`# ${name}(?![\\w-])`).test(text);
+  }
+  return processes.filter(runs).map(({ kind, name }) => keyOf(kind, name));
+}
+
+const keptOf = async (deps: Pick<PhaseDeps, "paths">) =>
+  (await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema))?.serverProcesses;
 
 /**
  * What the next deploy adds to the server of an app that is deployed on a managed cloud (feature
- * 110): the plan's enabled workers and scheduled jobs that its deploy `files` under `root`, as they
- * are before this run writes them, don't name. Undefined when it adds none.
+ * 110): the plan's enabled workers and scheduled jobs that the last whole `provision` didn't have
+ * ({@link keepProcesses}). An app that was provisioned before OpsCrew kept them, or on another
+ * computer, has them in its deploy `files`, as they are before this run writes them. Undefined when
+ * it adds none.
  */
 export async function addedProcesses(
-  { processes }: Pick<DeployPlan, "processes">,
-  root: string,
-  files: readonly string[],
+  deps: Pick<PhaseDeps, "paths">,
+  plan: Processes,
+  files: DeployFiles,
 ): Promise<string | undefined> {
-  const texts = await Promise.all(files.map((file) => readTextIfExists(join(root, file))));
-  const written = texts.map((text) => text ?? "").join("\n");
-  // A worker is a key of a line of its own there, in YAML or JSON; a job has its comment line in
-  // the crontab, which a workflow holds as an escaped string.
-  const runs = (name: string) => new RegExp(`^\\s*"?${name}"?:`, "m").test(written);
-  const starts = (name: string) => new RegExp(`# ${name}(?![\\w-])`).test(written);
-  const workers = processes.workers.filter(({ enabled, name }) => enabled && !runs(name));
-  const cron = processes.cron.filter(({ enabled, name }) => enabled && !starts(name));
-  const added = (
-    [
-      ["worker", workers],
-      ["cron job", cron],
-    ] as const
-  ).flatMap(([kind, entries]) =>
-    entries.length === 0
-      ? []
-      : [
-          `the ${kind}${entries.length === 1 ? "" : "s"} ${listText(entries.map(({ name }) => name))}`,
-        ],
-  );
+  const planned = enabledOf(plan);
+  let before = await keptOf(deps);
+  if (before === undefined) {
+    const ran = await inFiles(deps.paths.root, files, planned);
+    before = ran;
+    // This run changes the files, also when it only plans: the next one has to say the same.
+    if (ran.length < planned.length) {
+      await changeGenerated(deps, (values) => ({ ...values, serverProcesses: ran }));
+    }
+  }
+  const had = new Set(before);
+  const added = planned.filter(({ kind, name }) => !had.has(keyOf(kind, name)));
   if (added.length === 0) return undefined;
-  const one = workers.length + cron.length === 1;
-  return `This adds to the app's server, beside its web process: ${added.join(" and ")}. ${one ? "It starts" : "They start"} with the next deploy.`;
+  const parts = (["worker", "cron job"] as const).flatMap((kind) => {
+    const names = added.filter((one) => one.kind === kind).map(({ name }) => name);
+    return names.length === 0
+      ? []
+      : [`the ${kind}${names.length === 1 ? "" : "s"} ${listText(names)}`];
+  });
+  return `This adds to the app's server, beside its web process: ${parts.join(" and ")}. ${added.length === 1 ? "It starts" : "They start"} with the next deploy.`;
+}
+
+/** Keeps which workers and scheduled jobs a whole `provision` of `plan` has: none without a server. */
+export async function keepProcesses(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: Processes,
+  onServer: boolean,
+): Promise<void> {
+  const now = onServer ? enabledOf(plan).map(({ kind, name }) => keyOf(kind, name)) : [];
+  const kept = await keptOf(deps);
+  if (JSON.stringify(kept ?? []) === JSON.stringify(now)) return;
+  await changeGenerated(deps, (values) => ({ ...values, serverProcesses: now }));
 }

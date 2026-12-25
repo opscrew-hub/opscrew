@@ -39,7 +39,7 @@ import {
 import { managedCloudVariableInputs } from "../provision/publish";
 import { type RunningCompute, runningVariables } from "../provision/running-variables";
 import type { ProvisionServices } from "../provision/types";
-import { addedProcesses } from "../shared/added-processes";
+import { addedProcesses, keepProcesses } from "../shared/added-processes";
 import { changeGenerated, GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { deletedDataTexts, resizedServerTexts } from "../shared/cloud-data";
 import { approveAndWriteRenderedFiles, readValidJson } from "../shared/files";
@@ -323,7 +323,7 @@ export async function runGcpProvision(
   const added =
     processes === undefined || held.length === 0
       ? undefined
-      : await addedProcesses(plan, deps.paths.root, [plan.cicd.workflowPath]);
+      : await addedProcesses(deps, plan, { workflow: plan.cicd.workflowPath });
   const workflowFile = plugin.renderWorkflow({
     appName: plan.app.name,
     environment: deps.paths.environment,
@@ -446,6 +446,7 @@ export async function runGcpProvision(
   const earlier = await options.engine.output(infraDir, { env: deps.env });
   if (planChangesNothing(planSummary) && !(await hasManagedValues(values, earlier))) {
     await keepEarlierServer(deps, false);
+    await keepProcesses(deps, plan, processes !== undefined);
     deps.reporter.success(`The Google Cloud infrastructure of ${plan.app.name} is up to date.`);
     const dns = await syncGcpDns(deps, {
       ...dnsInput,
@@ -521,6 +522,7 @@ export async function runGcpProvision(
   });
 
   await keepEarlierServer(deps, false);
+  await keepProcesses(deps, plan, processes !== undefined);
   deps.reporter.success(
     `Applied GCP plan for ${plan.app.name} in ${target.region} (plan hash ${planSummary.planHash.slice(0, 12)}).`,
   );
