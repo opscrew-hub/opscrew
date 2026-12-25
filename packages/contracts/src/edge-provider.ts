@@ -121,6 +121,13 @@ export interface EdgeRootInput {
    * provider's TLS subscription validation resource must wait for (`depends_on = [module.dns]`).
    */
   dependsOnDnsModule?: boolean;
+  /**
+   * Given only when the domain's DNS records are written outside this root (OpsCrew Managed DNS,
+   * #599): the hostnames the edge must not ask a certificate for yet, because they don't point at
+   * it; empty when there are none. The root then has no DNS module either, so the edge leaves out
+   * what waits for one. Absent, the root contribution is what it was before this field existed.
+   */
+  certificateLater?: readonly string[];
 }
 
 /** Root Terraform module fragments contributed by an edge provider. */
@@ -152,6 +159,12 @@ export interface EdgeProviderTerraformRoot {
     ipv6Targets?: string;
     tlsValidationRecords?: string;
   };
+  /**
+   * True when the edge's apply asks for a hostname's certificate and fails while the hostname
+   * doesn't point at the edge yet: the apply that creates it names it in
+   * `EdgeRootInput.certificateLater`, and one after the DNS change turns the certificate on.
+   */
+  certificateNeedsDns?: boolean;
   render(input: EdgeRootInput): EdgeRootContribution;
 }
 
