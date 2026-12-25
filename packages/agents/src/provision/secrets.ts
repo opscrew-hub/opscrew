@@ -113,6 +113,7 @@ const KEPT_VALUES = [
   "edgeOriginToken",
   "basicAuth",
   "network",
+  "networkPresharedKeys",
   "grants",
   "monitoring",
   "storage",
