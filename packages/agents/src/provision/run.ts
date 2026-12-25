@@ -516,6 +516,7 @@ import {
   readCloudflareRecord,
   sharedCloudflareClient,
 } from "./shared-cloudflare";
+import { readStartScript } from "./start-script";
 import {
   currentOutputs,
   deployBranchFor,
@@ -909,6 +910,8 @@ async function provisionFlow(
   // A plan for another Git host than origin's (#594); a mail server is deployed from none.
   if (plan.mailServer === undefined) {
     await requireOriginsPlatform(deps, plan);
+    // A native game's start script that the server couldn't run stops the run before any change.
+    await readStartScript(deps, plan);
     for (const warning of [
       await requirePromotes(deps.paths, plan, "Nothing was changed."),
       await requireRootPipeline(

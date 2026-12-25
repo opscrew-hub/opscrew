@@ -74,6 +74,11 @@ export interface EdgeProviderAcmeDns01 {
   create: string;
   /** What the token can do in the wrong hands, in plain English, as a sentence. */
   reach: string;
+  /**
+   * What the provider calls the token's optional limit to source addresses (`Allowed IPs`), when it
+   * has one: a further server then needs a token that allows its address too.
+   */
+  addressLimit?: string;
   /** The API's address, without a trailing slash (`https://...`). */
   apiUrl: string;
   /** What precedes the token in the request's authentication header (`AccessKey: `). */

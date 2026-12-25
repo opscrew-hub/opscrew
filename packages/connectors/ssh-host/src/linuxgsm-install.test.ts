@@ -174,6 +174,8 @@ exec "$@"`,
   is-active) [ -f "$S/active" ] ;;
   is-enabled) [ -f "$S/enabled" ] ;;
   is-failed) [ -f "$S/start-failed" ] ;;
+  show) [ "$*" != "show -p NeedDaemonReload --value opscrew-gamesrv-arma.service" ] || [ ! -f "$S/reload-due" ] || echo yes ;;
+  daemon-reload) rm -f "$S/reload-due" ;;
 esac`,
     );
   });
@@ -236,6 +238,27 @@ esac`,
     expect(h.read(`${home}/serverfiles/game`)).toBe("player world");
     expect(run(next.verify).status).toBe(0);
     expect(run(next.check).stdout).toContain("state=in-place");
+  });
+
+  it("isn't in place until systemd has read the unit, and reads it without a restart (#609)", async () => {
+    const first = run(scripts.apply);
+    expect(first.status, first.stderr).toBe(0);
+    // A step cut off right before its reload, or a drop-in something else wrote.
+    h.write("/state/reload-due", "");
+    expect(run(scripts.check).stdout).toContain("state=change");
+    const current = await inspect();
+    expect(current.unitReloadDue).toBe(true);
+    expect(planLinuxGsm({ ...options, current }).steps[0]?.state).toBe("change");
+    h.clearCalls();
+    expect(run(scripts.apply).status).toBe(0);
+    expect(
+      h.calls().filter((call) => /^systemctl .*\b(stop|restart|try-restart)\b/.test(call)),
+    ).toEqual([]);
+    expect(run(scripts.verify).status).toBe(0);
+    expect(run(scripts.check).stdout).toContain("state=in-place");
+    const after = await inspect();
+    expect(after.unitReloadDue).toBeUndefined();
+    expect(planLinuxGsm({ ...options, current: after }).steps[0]?.state).toBe("in-place");
   });
 
   it("passes Bash to LinuxGSM even if the service inherits nologin", () => {

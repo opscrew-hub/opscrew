@@ -95,6 +95,13 @@ Like Cloudflare, Fastly gives OpsCrew both layers of origin protection:
   [`security.wordpressXmlrpc: true`](php-runtimes.md#xmlrpcphp) it leaves that site's
   `xmlrpc.php` open as well, for Jetpack and the WordPress mobile apps.
 
+## Moving to another server
+
+`opscrew retarget` switches Fastly's origin server from the old server to the new one, and your
+domain stays at Fastly. Fastly keeps the client certificate it shows; only the backend's address changes, through Fastly's API.
+It works between servers OpsCrew creates at cloud providers:
+[how the move goes](retarget.md#behind-bunnynet-gcore-or-fastly).
+
 ## What stays Cloudflare-only
 
 Cloudflare-specific products remain on Cloudflare: Cloudflare Tunnel, Cloudflare Access / Zero
@@ -116,3 +123,6 @@ and preview environments (`environment.previews`).
    OpenTofu refresh, and confirm a subsequent `opscrew provision` preserves mTLS without HTTP 503.
 6. With `dns.provider: dnssrv`, confirm that the certificate is issued once the `_acme-challenge`
    records are written, and that the zone's apex answers at Fastly's anycast addresses.
+7. Move the app to a server at another provider with `opscrew retarget`. Confirm that the change through
+   the API sets the backend's address, that the next infrastructure plan leaves it, and whether the
+   check after it finds its request in the new server's log or has to stop the app on the old server.

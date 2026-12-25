@@ -11,6 +11,18 @@ import { activeEdgeProvider, type DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { requestApproval } from "../shared/approvals";
 
+/** How a move to another server asks for the change of the origin's address (#607). */
+export interface OriginMove {
+  /** The approval's title. */
+  title: string;
+  /** What the plan means for the move, after the plan itself. */
+  notes: readonly string[];
+  /** What a refusal leaves as it was. */
+  unchanged: string;
+  /** Awaited after the approval, right before the first write; a throw stops with nothing changed. */
+  beforeWrite: () => Promise<void>;
+}
+
 /**
  * Plans, approves by SHA-256 hash, and applies the active `mtls-client-cert` edge provider's
  * backend mTLS client certificate/key and optional pinned origin CA certificate via its registry
@@ -32,6 +44,7 @@ export async function syncOriginMtls(
     fetch?: FetchLike;
     /** Told the hash of a plan that changes something, before it is shown. */
     shown?: (hash: string) => Promise<void>;
+    move?: OriginMove | undefined;
   },
 ): Promise<{ plan: EdgeOriginMtlsPlan; applied: boolean; activatedVersion?: number }> {
   if (!usesOriginMtls(plan)) {
@@ -80,16 +93,23 @@ export async function syncOriginMtls(
   }
   await requestApproval(deps, {
     kind: "iac-apply",
-    title: `Configure origin mTLS on ${edge.displayName} service ${input.serviceId}`,
-    details: `${planned.summary}\nPlan hash: ${planned.hash}`,
+    title:
+      input.move?.title ??
+      `Configure origin mTLS on ${edge.displayName} service ${input.serviceId}`,
+    details: [planned.summary, `Plan hash: ${planned.hash}`, ...(input.move?.notes ?? [])].join(
+      "\n",
+    ),
     hash: planned.hash,
     refused: {
       plan: `${edge.displayName} origin mTLS update`,
-      unchanged: `Nothing was changed on ${edge.displayName}. Until this origin mTLS update is approved, ${edge.displayName} will return HTTP 503 because the origin requires pull.pem and the edge has not yet pinned the origin CA.`,
+      unchanged:
+        input.move?.unchanged ??
+        `Nothing was changed on ${edge.displayName}. Until this origin mTLS update is approved, ${edge.displayName} will return HTTP 503 because the origin requires pull.pem and the edge has not yet pinned the origin CA.`,
       again: input.command,
     },
   });
   await deps.approvals.assertApprovedPlan(planned.hash);
+  await input.move?.beforeWrite();
   const result = await connector.applyOriginMtls({
     apiKey: input.apiKey,
     plan: planned,

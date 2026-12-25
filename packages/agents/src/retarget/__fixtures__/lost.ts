@@ -17,6 +17,8 @@ import { expect } from "vitest";
 import { networked } from "../../network/__fixtures__/plans";
 import { giveUpExtraServer } from "../../provision/lost-extra";
 import { writePromotion } from "../../promote/record";
+import { setupThirdPartyEdge } from "../../provision/edge-origin-token";
+import { ensureLocalOriginMtlsValues } from "../../provision/origin-tls";
 import { deploymentRenderContext } from "../../provision/render";
 import {
   ensureDeployKey,
@@ -32,8 +34,10 @@ import {
   DOMAIN,
   ED25519,
   ED25519_FINGERPRINT,
+  EDGE_ORIGIN_TOKEN,
   FakeHostServer,
   type MoveHarnessOptions,
+  moveEdgeOf,
   moveHarness,
   OLD_IPV4,
   ownRunner,
@@ -64,7 +68,7 @@ const FENCED = "2026-10-13T11:00:05.000Z";
 
 type PlanWithoutNetwork = Omit<DeployPlan, "network">;
 
-export interface LostWorldOptions extends Pick<MoveHarnessOptions, "dns" | "interactive"> {
+export interface LostWorldOptions extends Pick<MoveHarnessOptions, "dns" | "edgeDns" | "interactive"> {
   /**
    * What the app ran on, and lost (default: the user's own server). A cloud provider's: OpsCrew
    * created the server, and its provider deleted it (`w.listed` changes what it says).
@@ -97,6 +101,7 @@ export async function lostWorld(options: LostWorldOptions = {}) {
   const worker = options.worker !== undefined && options.worker !== false;
   const h = await moveHarness({
     ...(options.dns !== undefined ? { dns: options.dns } : {}),
+    ...(options.edgeDns !== undefined ? { edgeDns: options.edgeDns } : {}),
     ...(options.interactive !== undefined ? { interactive: options.interactive } : {}),
     ...(isCloudProvider(from) ? { from } : {}),
   });
@@ -104,7 +109,7 @@ export async function lostWorld(options: LostWorldOptions = {}) {
   const base: PlanWithoutNetwork = {
     ...live,
     target: targetOf(from),
-    dns: { ...live.dns, proxied: false },
+    dns: options.edgeDns ?? { ...live.dns, proxied: false },
   };
   const placed: PlanWithoutNetwork = !promoted
     ? base
@@ -189,6 +194,9 @@ export async function lostWorld(options: LostWorldOptions = {}) {
     `${h.paths.projectHomeDir}/generated_values.json`,
     `${JSON.stringify({
       dbPassword: DB_PASSWORD,
+      ...(moveEdgeOf(options.edgeDns)?.kind === "origin"
+        ? { edgeOriginToken: { current: EDGE_ORIGIN_TOKEN } }
+        : {}),
       env: Object.fromEntries(
         plan.app.env
           .filter((each) => each.source === "generated")
@@ -199,6 +207,10 @@ export async function lostWorld(options: LostWorldOptions = {}) {
         : {}),
     })}\n`,
   );
+  if (moveEdgeOf(options.edgeDns)?.kind === "api") {
+    const values = await ensureLocalOriginMtlsValues(h.deps, plan);
+    h.edgeApi.install(values.ORIGIN_PULL_CERT, values.ORIGIN_TLS_CA_CERT);
+  }
   if (promoted) await recordGeneratedEntries(h.deps, "network", privateKeys);
 
   // A server OpsCrew created is in the infrastructure state, with what else its module made. Any
@@ -288,7 +300,12 @@ export async function lostWorld(options: LostWorldOptions = {}) {
   h.deps.fetch = async (input, init) => {
     if (String(input).includes(OLD_IPV4)) reach("its HTTP");
     // The app's domain still leads to the server that is gone.
-    const at = h.engine.state.dns === undefined ? h.manual.ip : h.engine.dnsServer()?.ipv4;
+    const at =
+      options.edgeDns !== undefined
+        ? h.edgeLeadsTo()
+        : h.engine.state.dns === undefined
+          ? h.manual.ip
+          : h.engine.dnsServer()?.ipv4;
     if (new URL(String(input)).hostname === DOMAIN && at === OLD_IPV4 && !old.back) {
       throw new TypeError("fetch failed");
     }
@@ -335,7 +352,7 @@ export async function lostWorld(options: LostWorldOptions = {}) {
     ),
     remote,
     lostProbe: probe,
-    serverHost: guarded(net.adapter),
+    serverHost: guarded(options.edgeDns === undefined ? net.adapter : h.certificateHost),
     own: { host: guarded(ownHost), homeDir: h.root },
     portainer: {
       client: () =>
@@ -443,6 +460,7 @@ async function publishInfrastructure(
       github: { owner: "acme", repo: "shop" },
       deployPublicKey: (await ensureDeployKey(h.deps.paths, h.deps.redactor)).publicKeyOpenSsh,
       cloudflare,
+      thirdPartyEdge: await setupThirdPartyEdge(h.deps, plan, h.services, "opscrew provision"),
     }),
   ).filter((file) => file.kind === "infra");
   await writeRenderedFiles(h.root, files, { version: h.deps.version });
