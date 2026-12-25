@@ -25,6 +25,7 @@ import type {
   ManagedRunningApp,
   ManagedRunningVariable,
 } from "@opscrew/contracts";
+import { startAwsApp, stopAwsApp } from "./app-stop";
 import { runAwsDataTask } from "./data-task";
 import { awsDatabaseCopies } from "./database-copy";
 import { deleteAwsDump, startAwsDumpUpload } from "./dump-upload";
@@ -1084,6 +1085,9 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     },
 
     runDataTask: (input) => runAwsDataTask({ call: callJsonApi, deps, sleep }, input),
+
+    stopApp: (input) => stopAwsApp({ call: callJsonApi, sleep }, input),
+    startApp: (input) => startAwsApp({ call: callJsonApi, sleep }, input),
 
     startDumpUpload: (input) =>
       startAwsDumpUpload(
