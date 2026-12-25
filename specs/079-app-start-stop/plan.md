@@ -396,21 +396,34 @@ against the containers. No second mechanism, no new file on a server, no change 
 2. **The field:** `stopped: { since?, servers }` in `status --json` and `opscrew_status`, shaped like
    feature 107's `closed`, and left out unless the app is stopped on purpose now. `since` is the
    marker's `stoppedAt`; OpsCrew reads no time of a stop from Portainer, so it has none there. Nothing
-   says who stopped it. A promotion's marker, under which the app runs on, never sets the field.
-3. **The containers win.** When a marker is found, `status` also reads the containers with
-   `readAppControl` (one more read-only command per server, only then). The field is left out, and the
-   text says why, when a web copy, worker, cron or canary runs on any server or an on-demand copy may;
-   when one of them started after the marker was written, although it is down now (it was started
-   by hand or by an `opscrew start` that failed, then crashed or was stopped); when the app's own server has no marker; and
-   when the containers can't be read. Databases don't count: a stop leaves them for last, and a
-   snapshot may start one alone.
+   says who stopped it.
+   **Whose marker it is** decides, by its `runId`. Only the ids `opscrew stop` writes
+   (`local-<12 hex>`, `<run>-<attempt>`) set the field. A promotion's (`promotion-…`) and a Cloudflare
+   move's (`move-cloudflare`) get a line that says what holds the app and how to end it. Any other
+   (`local-lost`, a lost server that answered again) gets a neutral line. A move leaves the marker that
+   `opscrew stop` wrote before it, so its own window record on this computer counts as well.
+3. **The containers win.** When a marker of `opscrew stop` is found, `status` also reads the
+   containers with `readAppControl` (one more read-only command per server, only then). The field is
+   left out, and the text says why:
+   - when a web copy, worker, cron or canary runs on any server; paused and restarting ones count as
+     running, for `opscrew stop` too, which took them for stopped before;
+   - when one of them started after the marker was written, although it is down now (it was started by
+     hand or by an `opscrew start` that failed, then crashed or was stopped);
+   - when the app's own server has no marker;
+   - when an on-demand server is `ready` in the pool's record, so a copy may run there until the
+     pool's next rounds let it go. One that is `down` is off, so it doesn't count;
+   - when the containers or that record can't be read.
+
+   Databases don't count: a stop leaves them for last, and a snapshot may start one alone.
 4. **By the server's own clock:** the marker file's time is compared with Docker's `StartedAt`, not
    `stoppedAt`, which the computer that ran the stop wrote. `stoppedAt` is used only where the
    file's time can't be read.
 5. **Who clears it:** a whole-app start or restart, each deploy (so rollback and promote too) and
    `maintenance off`, as before. New: `opscrew restore`, whose resume starts the app and left the
    marker there, so the controllers and alerts took a running app for stopped. It does it from the
-   command, not from the rendered `snapshot.sh`, and not while the app is closed for maintenance.
+   command, not from the rendered `snapshot.sh`, says so in its approval and its audit log, and leaves
+   the marker while the app is closed for maintenance, while a Cloudflare move's window is open, and
+   when anything but `opscrew stop` wrote it.
    Containers started by hand don't clear it: `status` says so and names `opscrew start`.
 6. **A stop that fails** writes the marker on a server only after its steps there, the app's own
    server first. One cut before that leaves none; one cut after it, with a copy still running, falls

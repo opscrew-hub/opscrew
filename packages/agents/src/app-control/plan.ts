@@ -546,6 +546,14 @@ export function targetRefusal(plan: DeployPlan, verb: AppControlVerb): OpsCrewEr
   return undefined;
 }
 
+/** The container states of a service that doesn't run: one that restarts or is paused isn't stopped. */
+const DOWN_STATES = new Set(["exited", "created", "dead"]);
+
+/** Whether a container in this state is stopped, as `opscrew stop` and `opscrew status` count it. */
+export function isDown(state: string): boolean {
+  return DOWN_STATES.has(state);
+}
+
 export function compareContainer(a: PlannedContainer, b: PlannedContainer): number {
   const ka = `${a.id}|${a.service}|${a.state}|${a.startedAt}|${a.image}`;
   const kb = `${b.id}|${b.service}|${b.state}|${b.startedAt}|${b.image}`;

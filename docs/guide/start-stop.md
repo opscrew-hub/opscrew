@@ -183,16 +183,26 @@ While the app is stopped on purpose, `opscrew status --json` (and the `opscrew_s
 - `servers` lists the servers with the mark. In a Portainer and on your own computer that is `app`.
 - `stopped` is left out for an app that isn't stopped on purpose.
 
+Only `opscrew stop` counts as on purpose. A database promotion and a
+[move to another Cloudflare account](cloudflare-move.md) leave a `.stopped` marker too, so that nothing
+else starts the app meanwhile. `stopped` is left out then, and `opscrew status` says what holds the app
+and how to end it. Don't run `opscrew start` during such a move: the app would run on the old account's
+settings. A marker that OpsCrew can't tell the origin of gets a line that says so.
+
 What the containers say wins over the marker. `stopped` is left out, and `opscrew status` says what
 it found instead, when:
 
-- a web copy, a worker or cron runs on any server: somebody started it with Docker, or `opscrew stop`
-  or `start` ended on its way;
+- a web copy, a worker or cron runs on any server: `opscrew start --service` started that part alone,
+  which leaves the marker, somebody started it with Docker, or `opscrew stop` or `start` ended on its
+  way. A container that is paused or keeps restarting counts as running;
+- a copy may still run on a [server made on demand](scaling.md): the autoscaler lets that server go
+  within minutes, and `stopped` appears then;
 - the app ran again after the stop and is down now: it crashed, was stopped by hand, or an
   `opscrew start` failed on its way;
-- the containers can't be read, or the marker is missing on the app's own server.
+- the containers, or the record of the servers made on demand, can't be read;
+- the marker is missing on the app's own server.
 
-`opscrew start` or `opscrew stop` puts each of these right. A database that runs alone changes
+The line names the command that puts it right. A database that runs alone changes
 nothing, since the app is still down.
 
 ### What takes the marker away
@@ -201,7 +211,7 @@ nothing, since the app is still down.
 |---|---|
 | `opscrew start`, `opscrew restart` of the whole app | Goes on each server once its containers run. |
 | A deploy, `opscrew rollback`, `opscrew promote` | Goes before the new version starts. If the deploy then fails, the app is down because of that, not on purpose. |
-| `opscrew restore` | Goes once the restore starts the app. |
+| `opscrew restore` | Goes once the restore starts the app, as its approval says. The marker of a promotion or a move stays. |
 | `opscrew maintenance off` | Goes before the web copies start, if a stop had left one. |
 | `opscrew stop` that fails on a server | Isn't written there, so the app doesn't count as stopped by it. |
 | `docker compose start` by hand, a restart of the server | Stays. The containers win, as above. |

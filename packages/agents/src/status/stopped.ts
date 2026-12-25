@@ -24,14 +24,16 @@ import {
 } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, webProcessOf } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
-import { appProcesses } from "../app-control/plan";
+import { appProcesses, isDown } from "../app-control/plan";
 import { appControlDockerShell } from "../app-control/servers";
+import { windowOpenSince } from "../cloudflare-move/progress";
+import { FINISH_COMMAND } from "../cloudflare-move/texts";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { localRoots } from "../localhost/services";
 import { requirePortainerConnection, requirePortainerToken } from "../provision/portainer";
 import { portainerClientFor } from "../shared";
-import { isPromotionMarker } from "../shared/app-hold";
+import { type OtherMarker, otherMarker } from "../shared/app-hold";
 import { closedReadLines, parseClosedReading, type ServerClosedReading } from "../shared/closed";
 import { appServers } from "../shared/servers";
 import type { ComponentStatus } from "./components";
@@ -48,9 +50,9 @@ const CLOSED_SECTION = /\n---OPSCREW-CLOSED-[A-Z]+---\n/;
 
 const READ_TIMEOUT_MS = 15_000;
 
-/** Set when the marker is a promotion's, under which the app runs on ({@link isPromotionMarker}). */
+/** Set when something else than `opscrew stop` left the marker ({@link otherMarker}). */
 interface MarkedBy {
-  by?: "promotion";
+  by?: OtherMarker;
 }
 
 /** What reading `.stopped` on one server found. */
@@ -81,6 +83,8 @@ type MarkerBut =
   | { kind: "ran-since" }
   /** The marker is on other servers only, not on the app's own. */
   | { kind: "elsewhere" }
+  /** A copy may still run on these servers made on demand, until the pool lets them go. */
+  | { kind: "pool"; on: string[] }
   /** They can't be read. */
   | { kind: "unread" };
 
@@ -142,11 +146,8 @@ export function parseStoppedMarkerText(text: string): ServerStoppedReading {
   const parsed = StoppedMarkerSchema.safeParse(json);
   if (!parsed.success) return { kind: "unreadable" };
   const { stoppedAt, runId } = parsed.data;
-  return {
-    kind: "stopped",
-    since: stoppedAt,
-    ...(isPromotionMarker(runId) ? { by: "promotion" as const } : {}),
-  };
+  const by = otherMarker(runId);
+  return { kind: "stopped", since: stoppedAt, ...(by === undefined ? {} : { by }) };
 }
 
 /** Parses stdout from {@link stoppedReadCommand}. */
@@ -216,9 +217,6 @@ async function readPortainerStopped(
   return { kind: "absent" };
 }
 
-/** The container states of a service that doesn't run. */
-const DOWN = new Set(["exited", "created", "dead"]);
-
 /**
  * What the app's containers say against the marker of `opscrew stop` on `marked`; undefined when
  * they agree that the app is stopped on purpose. Only its own processes count: a snapshot may start
@@ -246,20 +244,22 @@ async function markerBut(
   } catch {
     return { kind: "unread" };
   }
-  const running = [...facts].flatMap(([name, { containers }]) =>
-    containers.some((c) => !DOWN.has(c.state) && appProcesses(plan, name).includes(c.service))
+  const on = [...facts].flatMap(([name, { containers }]) =>
+    containers.some((c) => !isDown(c.state) && appProcesses(plan, name).includes(c.service))
       ? [name]
       : [],
   );
-  // The servers made on demand, which only the app's own server reaches.
-  const pool = facts.get(APP_SERVER)?.poolServers;
-  const on = [...running, ...(pool === undefined || pool === "unreadable" ? [] : pool)];
   if (on.length > 0) return { kind: "runs", on };
   // A stop marks the app's own server first, and a start leaves it for last but the copies.
   if (!marked.includes(APP_SERVER)) return { kind: "elsewhere" };
-  return [...facts].some(([name, each]) => startedSinceStop(each, appProcesses(plan, name)))
-    ? { kind: "ran-since" }
-    : undefined;
+  if ([...facts].some(([name, each]) => startedSinceStop(each, appProcesses(plan, name)))) {
+    return { kind: "ran-since" };
+  }
+  // The servers made on demand, which only the app's own server reaches: by the pool's record.
+  const { poolServers = [], poolDown = [] } = facts.get(APP_SERVER) ?? {};
+  if (poolServers === "unreadable") return { kind: "unread" };
+  const ready = poolServers.filter((name) => !poolDown.includes(name));
+  return ready.length > 0 ? { kind: "pool", on: ready } : undefined;
 }
 
 /** `status` with what the containers say of it ({@link markerBut}). */
@@ -270,6 +270,9 @@ async function checked(
   options: ComponentStatusOptions,
 ): Promise<AppStoppedStatus> {
   if (status.kind !== "stopped" || status.by !== undefined) return status;
+  // The finish of a move leaves the marker that `opscrew stop` wrote before it.
+  const since = await windowOpenSince(deps.paths);
+  if (since !== undefined) return { ...status, since, by: "move" };
   const but = await markerBut(deps, plan, status.servers, options);
   return but === undefined ? status : { ...status, but };
 }
@@ -339,8 +342,7 @@ async function readAppState(
   if (plan.target.provider === "localhost") {
     const local = await readLocalStopped(deps, plan, options);
     if (local.kind === "stopped") {
-      const { since } = local;
-      const stopped = { kind: "stopped" as const, since, servers: [APP_SERVER], unreadable: [] };
+      const stopped = { ...local, servers: [APP_SERVER], unreadable: [] };
       return { stopped: await checked(deps, plan, stopped, options) };
     }
     return {
@@ -372,7 +374,7 @@ function stoppedStatus(readings: ReadonlyMap<string, ServerReading>): AppStopped
     if (reading.kind === "stopped") {
       stoppedServers.push(name);
       if (name === APP_SERVER || since === undefined) since = reading.since;
-      // A promotion marks only the app's own server.
+      // What else marks an app does it on the app's own server only.
       if (reading.by !== undefined) marked = { by: reading.by };
     } else if (reading.kind === "unreadable") {
       unreadableServers.push(name);
@@ -419,7 +421,8 @@ export function closedStatusLines(
  * - valid marker: `"The app: stopped (since <time>) on <servers>. Start it with \`opscrew start<flags>\`."`
  *   plus a site-check line explaining that not answering is expected while stopped, not a fault;
  * - containers that say otherwise ({@link MarkerBut}): what they say, and how to put it right;
- * - a promotion's marker: who holds the app and how that ends, since the app runs on under it;
+ * - a promotion's or a Cloudflare move's marker: who holds the app and how that ends;
+ * - a marker of anything else: that `opscrew stop` didn't leave it, and no guess at what did;
  * - Portainer stack status 2: `"The app: stopped (Portainer reports the stack stopped). Start it with \`opscrew start<flags>\`."`
  *   plus the expected site-check line;
  * - unreadable marker: says the marker can't be read, without quoting any of its text.
@@ -452,9 +455,21 @@ export function stoppedStatusLines(
   }
   const { but } = status;
   const at = formatUtc(status.since);
+  if (status.by === "move") {
+    // The move covers every environment, so its command takes no `--env`.
+    const again = `${FINISH_COMMAND}${flags.replace(/ --env \S+/, "")}`;
+    return [
+      `The app: a move to another Cloudflare account holds it (since ${at}). Don't start it with \`opscrew start${flags}\`: it would run on the old account's settings. Run \`${again}\` again: it finishes the move and starts the app.`,
+    ];
+  }
+  if (status.by === "other") {
+    return [
+      `The app: marked as stopped on ${listText(status.servers)} (since ${at}), but not by \`opscrew stop\`. Make sure that nothing else is changing the app, such as a move, before you run \`opscrew start${flags}\`, which starts it and takes the mark away.`,
+    ];
+  }
   if (but?.kind === "runs") {
     return [
-      `The app: it runs on ${listText(but.on)}, though \`opscrew stop\` left its mark on ${listText(status.servers)} (${at}): somebody started it without OpsCrew, or a stop or a start ended on its way. The scheduled check, the uptime Worker, autoscaling and scheduled snapshots still count it as stopped. Run \`opscrew start${flags}\` to start the rest and take the mark away, or \`opscrew stop${flags}\` to stop it.`,
+      `The app: it runs on ${listText(but.on)}, though \`opscrew stop\` left its mark on ${listText(status.servers)} (${at}): \`opscrew start --service\` started part of it, somebody started it without OpsCrew, or a stop or a start ended on its way. The scheduled check, the uptime Worker, autoscaling and scheduled snapshots still count it as stopped. Run \`opscrew start${flags}\` to start the rest and take the mark away, or \`opscrew stop${flags}\` to stop it.`,
     ];
   }
   if (but?.kind === "ran-since") {
@@ -474,6 +489,12 @@ export function stoppedStatusLines(
   if (but?.kind === "unread") {
     lines.push(
       `  OpsCrew could not read the app's containers to check that it is still so. Run \`opscrew status${flags}\` again.`,
+    );
+  }
+  if (but?.kind === "pool") {
+    const one = but.on.length === 1;
+    lines.push(
+      `  A copy of it may still run on ${listText(but.on)}, ${one ? "a server" : "servers"} made on demand: the autoscaler lets ${one ? "that server" : "those servers"} go within minutes. Then run \`opscrew status${flags}\` again.`,
     );
   }
   if (status.unreadable.length > 0) {

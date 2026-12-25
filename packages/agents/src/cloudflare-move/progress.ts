@@ -120,6 +120,17 @@ export async function readAppProgress(paths: ProjectPaths): Promise<AppProgress>
   return (await readValidJson(appProgressFile(paths), AppProgressSchema)) ?? {};
 }
 
+/**
+ * Since when the finish of a move holds the app of `paths`' environment stopped, as this computer
+ * recorded; undefined once its deploy on the new account started it: nothing else may until then.
+ */
+export async function windowOpenSince(paths: ProjectPaths): Promise<string | undefined> {
+  const { window } = await readAppProgress(paths);
+  return window?.environment === paths.environment && window.endedAt === undefined
+    ? window.stoppedAt
+    : undefined;
+}
+
 /** Writes the app's file, or deletes it when nothing is left in it. */
 async function writeAppProgress(paths: ProjectPaths, progress: AppProgress): Promise<void> {
   const file = appProgressFile(paths);

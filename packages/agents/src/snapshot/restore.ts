@@ -17,6 +17,7 @@
  *   the snapshots' folder first ({@link copyToServer}); the servers never hold the key.
  * Nothing it prints, audits or asks holds a password, a key, an address or data.
  */
+import { APP_CONTROL_RUN_ID_ERE } from "@opscrew/connector-ssh-host";
 import type { CommandResult } from "@opscrew/contracts";
 import {
   closedTest,
@@ -45,6 +46,7 @@ import {
   linuxGsmOf,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
+import { windowOpenSince } from "../cloudflare-move/progress";
 import type { PhaseDeps } from "../context";
 import { requireNoUnfinishedMove, requireUnlockedHost } from "../crypt";
 import { requireNoGameMigration } from "../game-migrate";
@@ -582,9 +584,10 @@ const UNMARKED = "opscrew-unmarked";
 
 /**
  * Takes the mark of `opscrew stop` away once a restore started the app (#590), as a start does; not
- * while the app is closed for maintenance, which starts nothing, and not a promotion's mark.
+ * while the app is closed for maintenance, which starts nothing, and never the mark of anything else
+ * (a promotion, a move), which ends it itself.
  */
-const UNMARK_STOPPED = `if [ -f ${STOPPED_MARKER} ] && ! ${closedTest()} && ! grep -q '"runId":"promotion-' ${STOPPED_MARKER}; then rm -f ${STOPPED_MARKER} && echo ${UNMARKED}; fi`;
+const UNMARK_STOPPED = `if [ -f ${STOPPED_MARKER} ] && ! ${closedTest()} && grep -qE '"runId":"${APP_CONTROL_RUN_ID_ERE}"' ${STOPPED_MARKER}; then rm -f ${STOPPED_MARKER} && echo ${UNMARKED}; fi`;
 
 /** The command that ends a restore's hold on the app's server by hand, once its data is whole. */
 function resumeCommand(run: SnapshotRun): string {
@@ -799,11 +802,25 @@ async function restoreEach(
   const release = async (left: readonly UnfinishedService[]) => {
     if (left.length === 0) {
       if (native) return appRun(script("resume"));
+      // A Cloudflare move under way relies on the mark, also when `opscrew stop` left it before.
+      if ((await windowOpenSince(deps.paths)) !== undefined) return appRun(script("resume"));
+      const unmarked = ({ exitCode, stdout }: CommandResult) =>
+        exitCode === 0 && stdout.split(/\r?\n/).includes(UNMARKED);
+      const note = (host: ScriptHost) =>
+        auditOn(
+          run,
+          host,
+          "take away the mark of a stopped app",
+          `${id}: the restore started the app`,
+        );
       const resumed = await appRun(`${script("resume")} && ${UNMARK_STOPPED}`);
-      if (resumed.exitCode === 0 && resumed.stdout.split(/\r?\n/).includes(UNMARKED)) {
+      if (unmarked(resumed)) {
+        await note(app);
         for (const host of hosts.values()) {
           if (host.server === APP_SERVER) continue;
-          await host.run(UNMARK_STOPPED, READ_TIMEOUT_MS).catch(unanswered);
+          if (unmarked(await host.run(UNMARK_STOPPED, READ_TIMEOUT_MS).catch(unanswered))) {
+            await note(host);
+          }
         }
         deps.reporter.info(
           `\`opscrew stop\` had stopped the app, and the restore started it, so it no longer counts as stopped. If a service of it still doesn't run, \`opscrew start${flags}\` starts it.`,

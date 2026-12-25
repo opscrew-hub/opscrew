@@ -70,6 +70,7 @@ export {
   SharedAlloyMetaSchema,
 } from "./alloy-shared";
 export {
+  APP_CONTROL_RUN_ID_ERE,
   type AppControlContainer,
   AppControlContainerSchema,
   type AppControlFacts,

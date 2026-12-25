@@ -40,6 +40,7 @@ import {
   appControlRequest,
   appProcesses,
   hashListed,
+  isDown,
   selection,
   steps,
   targetRefusal,
@@ -313,7 +314,7 @@ export async function controlApp(
         .flatMap((a) => a.steps.flatMap((s) => s.services)),
     );
     const containers = (facts?.containers ?? []).filter((c) => wanted.has(c.service));
-    return containers.every((c) => c.state !== "running");
+    return containers.every((c) => isDown(c.state));
   });
 
   const anyMarkerPresent = involvedServers.some((s) => {

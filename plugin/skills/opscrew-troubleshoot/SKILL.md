@@ -12,9 +12,11 @@ user approves in OpsCrew's dialog. Secrets in log lines arrive masked; never try
 1. **Status first.** Call `opscrew_status` (with `app` and `environment` when the repository has
    several). Read, in this order:
    - **Components:** which part (`app`, a worker, a cron job, a service such as `db`) is stopped or
-     has no container. A line `The app: stopped (since …)` (`stopped` in the data) means that
-     `opscrew stop` stopped it on purpose: nothing is broken, and `npx opscrew start` starts it. A
-     line that starts `The app: down, and not by` or `The app: it runs on` says what to do instead.
+     has no container. `stopped` in the data means that the app is stopped on purpose, with
+     `opscrew stop` or, in a Portainer, by stopping its stack: nothing is broken, and
+     `npx opscrew start` starts it. Without `stopped`, a line that starts `The app:` says what holds
+     the app or what is wrong, and what to do: follow it, and don't suggest `npx opscrew start`
+     where it says not to (a move holds the app).
    - **Resources (read now):** the server's load against its CPUs, memory used of total, the disk,
      and each container's CPU, memory against its limit, restarts and uptime. On Cloudflare's
      hosting: the last day's requests, errors and CPU time per request against the free plan.
