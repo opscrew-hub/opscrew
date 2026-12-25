@@ -77,7 +77,8 @@ format or a new error code doesn't. A reader ignores fields it doesn't know.
 argument that starts with `/`. A program that shows a command to copy leaves the `/` out, and shows none
 for a name that isn't safe in a shell, such as `$(id)`. The pointers here always have the `/`.
 
-With `--allow` or `--allow-all`, the same shape has `granted` too. The MCP tool never grants, so it
+With `--allow`, `--allow-all`, `--as-text`, `--require-stopped` or `--no-require-stopped`, the same
+shape has `granted` too. The MCP tool never grants, so it
 never has it.
 
 `--allow-all` grants every setting with a value, and the names without one only together with
@@ -129,7 +130,7 @@ are there only where the table says so.
 | `too-large` | The file is over 1 MiB. | |
 | `no-format` | No format reads the whole file. | `line`, when the reason has one |
 | `several-formats` | Formats read it differently. Ask again with `--format`. | `formats`: their names |
-| `not-listed` | `--allow` names a setting the list doesn't have. Nothing was changed. | |
+| `not-listed` | `--allow` or `--as-text` names a setting the list doesn't have. Nothing was changed. | |
 | `not-granted` | The plan's checks or an entry already there refuse the grant. Nothing was changed. | |
 | `server-error` | The server couldn't run the read. | |
 | `failed` | Any other error OpsCrew explains, such as a missing plan. | |
