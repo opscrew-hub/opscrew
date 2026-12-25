@@ -375,6 +375,14 @@ describe.skipIf(!shWorks())("the load of a dump", () => {
     expect(ran.psqlStdin.match(/GRANT USAGE ON SCHEMA topology TO app_owner;/g)).toHaveLength(2);
   });
 
+  it("leaves out the rights and owners of a cloud's dump, and nothing else (104)", () => {
+    const load = loginsLoad({ host: "db", file, setup: true, foreign: true });
+    const [, , , , , , , later] = run(load, DUMP).calls;
+    expect(later).toContain("[--no-owner] [--no-privileges]");
+    const usual = loginsLoad({ host: "db", file, setup: true });
+    expect(load.replace(" -d app --no-owner --no-privileges", " -d app")).toBe(usual);
+  });
+
   it("refuses a dump with event triggers before anything changes", () => {
     const toc = [...TOC, "3311; 3466 16450 EVENT TRIGGER - et app"].join("\n");
     const ran = run(loginsLoad({ host: "db", file, setup: true }), { PG_RESTORE_PRINTS: toc });

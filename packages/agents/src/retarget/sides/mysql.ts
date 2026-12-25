@@ -190,9 +190,26 @@ export async function checkCopiedMysqlDump(
 /** How long the new side's service has to take connections before a restore: about 2 minutes. */
 const READY_MS = 2 * 60_000;
 
+/** Waits until the new side's service answers, for at most {@link READY_MS}. */
+async function waitReady(client: DockerClient, db: MoveMysql, waits: Waits): Promise<void> {
+  let last: OneOffResult = { exitCode: 1, stdout: "", stderr: "" };
+  const ready = await pollUntil(
+    async () => {
+      last = await mysqlOneOff(
+        client,
+        db,
+        `exec ${TOOLS[db.kind].admin} --defaults-extra-file=${LOGIN} -h "$1" ping`,
+      );
+      return last.exitCode === 0 ? true : undefined;
+    },
+    { timeoutMs: READY_MS, intervalMs: 2000, ...waits },
+  );
+  if (!ready) throw failed(db, "reach the database within 2 minutes", last, DATABASE_HINT);
+}
+
 /**
- * The restore of a dump {@link checkCopiedMysqlDump} passed, once the new side's service answers
- * (polled for at most {@link READY_MS}): the dump replaces its databases, as root.
+ * The restore of a dump {@link checkCopiedMysqlDump} passed, once the new side's service answers:
+ * the dump replaces its databases, as root.
  */
 export async function restoreMysqlDump(
   docker: Pick<SideDocker, "client">,
@@ -200,28 +217,58 @@ export async function restoreMysqlDump(
   waits: Waits = {},
 ): Promise<void> {
   const { client } = docker;
-  const tools = TOOLS[db.kind];
-  let last: OneOffResult = { exitCode: 1, stdout: "", stderr: "" };
-  const ready = await pollUntil(
-    async () => {
-      last = await mysqlOneOff(
-        client,
-        db,
-        `exec ${tools.admin} --defaults-extra-file=${LOGIN} -h "$1" ping`,
-      );
-      return last.exitCode === 0 ? true : undefined;
-    },
-    { timeoutMs: READY_MS, intervalMs: 2000, ...waits },
-  );
-  if (!ready) throw failed(db, "reach the database within 2 minutes", last, DATABASE_HINT);
+  await waitReady(client, db, waits);
   const restored = await mysqlOneOff(
     client,
     db,
-    `exec ${tools.client} --defaults-extra-file=${LOGIN} -h "$1" < ${DUMP}`,
+    `exec ${TOOLS[db.kind].client} --defaults-extra-file=${LOGIN} -h "$1" < ${DUMP}`,
   );
   if (restored.exitCode !== 0) {
     throw failed(db, "restore the dump", restored, DATABASE_HINT);
   }
+}
+
+const EMPTY = "DROP DATABASE IF EXISTS app; CREATE DATABASE app";
+
+/**
+ * The dump as this server takes it. What the cloud's login made there (a routine, a trigger, a view)
+ * is the app's own login's here, never root's, and a dump can name the database it came from.
+ * mysqldump writes a row's line breaks as \n, so no line of data looks like a statement.
+ */
+const SUITED = `sed -e '/^INSERT INTO /!s/DEFINER=\`[^\`]*\`@\`[^\`]*\`/DEFINER=\`app\`@\`%\`/g' -e 's/^ALTER DATABASE \`[^\`]*\` /ALTER DATABASE \`app\` /' ${DUMP}`;
+
+/**
+ * The restore of a managed cloud's dump of the app's one database (104), which
+ * {@link checkCopiedMysqlDump} passed: that database is made anew, and the app's login keeps its
+ * rights on it.
+ */
+export async function restoreMysqlDatabase(
+  docker: Pick<SideDocker, "client">,
+  db: MoveMysql & { kind: "mysql" },
+  waits: Waits = {},
+): Promise<void> {
+  const { client } = docker;
+  await waitReady(client, db, waits);
+  const run = `${TOOLS.mysql.client} --defaults-extra-file=${LOGIN} -h "$1"`;
+  const restored = await mysqlOneOff(
+    client,
+    db,
+    `set -o pipefail && ${run} -e "${EMPTY}" && ${SUITED} | ${run} app`,
+  );
+  if (restored.exitCode !== 0) throw failed(db, "restore the dump", restored, DATABASE_HINT);
+}
+
+/** Makes the app's one database anew, empty. */
+export async function emptyMysqlDatabase(
+  docker: Pick<SideDocker, "client">,
+  db: MoveMysql & { kind: "mysql" },
+): Promise<void> {
+  const emptied = await mysqlOneOff(
+    docker.client,
+    db,
+    `exec ${TOOLS.mysql.client} --defaults-extra-file=${LOGIN} -h "$1" -e "${EMPTY}"`,
+  );
+  if (emptied.exitCode !== 0) throw failed(db, "empty the database", emptied, DATABASE_HINT);
 }
 
 /**

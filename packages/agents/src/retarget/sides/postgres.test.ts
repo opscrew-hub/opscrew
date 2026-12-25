@@ -529,6 +529,22 @@ describe("Postgres in a move", () => {
     expect(next.fake.containers.size).toBe(0);
   });
 
+  it("leaves out the rights in a cloud's dump (104)", async () => {
+    const old = fakeSide("example-app");
+    const next = fakeSide("opscrew-example-app");
+    await dumpPostgres(old.docker, old.db);
+    await copyDump(old, next);
+    await restoreCheckedDump(next.docker, { ...next.db, foreign: true });
+    expect(next.ran.at(-1)?.cmd.slice(-4)).toEqual([
+      "--no-owner",
+      "--no-privileges",
+      "--single-transaction",
+      "/dump/app.dump",
+    ]);
+    await restoreCheckedDump(next.docker, { ...next.db, ownerPassword: OWNER, foreign: true });
+    expect(next.ran.at(-1)?.cmd.at(-1)).toContain("--no-owner --no-privileges");
+  });
+
   it("with two logins, refuses plainly before anything is dropped when the new side lacks them", async () => {
     const old = fakeSide("example-app");
     const next = fakeSide("opscrew-example-app");

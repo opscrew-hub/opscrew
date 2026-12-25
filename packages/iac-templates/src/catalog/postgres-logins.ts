@@ -407,6 +407,11 @@ export interface LoginsLoad {
    * its owners move. None by default: the load restores only the dump's own extensions.
    */
   extensions?: readonly PostgresExtension[];
+  /**
+   * The dump is of a managed cloud's database (104), whose rights name logins of that cloud: they
+   * are left out, and the logins get theirs as from a dump without any.
+   */
+  foreign?: boolean;
 }
 
 /** Shown when a load finds no logins and may not make them; names the service only. */
@@ -500,7 +505,7 @@ export function loginsLoad(o: LoginsLoad): string {
     `{ ${extensionRows(false)} | grep -vE ${entries(`${FIRST}|${LAST}`)} || true; } > "$d/owner"`,
     `PGPASSWORD="$${OWNER_PASSWORD_ENV}" ${restore(OWNER, "owner", " --no-owner")}`,
     `{ grep -E ${entries(LAST)} "$d/toc"; ${extensionRows(true)}; true; } > "$d/last"`,
-    restore(SUPERUSER, "last"),
+    restore(SUPERUSER, "last", o.foreign === true ? " --no-owner --no-privileges" : ""),
     loginsGrants(host),
   ];
   return `( ${steps.join(" && ")} )`;
