@@ -81,12 +81,18 @@ function runningIn(line: string): RunningBenchmark | undefined {
   return { run, ...(Number(ends) > 0 ? { ends: Number(ends) } : {}) };
 }
 
+/** What tells one start from another is written like a run's id. */
+const markOf = (mark: string | undefined): string =>
+  mark === undefined || mark === "" ? "" : BenchmarkRunIdSchema.parse(mark);
+
 /** The start: it refuses beside anything else, writes the runner and hands it to systemd. */
 export function startBenchmarkScript(
   plan: BenchmarkPlan,
   run: string,
   /** The image OpsCrew becomes root in, when the run has to remove it at its end. */
   rootImage = "",
+  /** Tells this start from another one with the same id ({@link stopBenchmarkScript}). */
+  mark = "",
 ): string {
   return buildScript(
     "benchmark-start",
@@ -99,6 +105,7 @@ export function startBenchmarkScript(
       TOTAL: plan.totalSeconds,
       MAX: plan.maxSeconds,
       ROOT_IMAGE: rootImage,
+      MARK: markOf(mark),
     },
     `${FAIL_FUNCTION}
 ${CLEAN_FUNCTIONS}
@@ -158,7 +165,7 @@ if [ -n "$made" ]; then : > "$DIR/made-base"; fi
 printf '%s\\n' "$(($(date +%s) + TOTAL))" > "$DIR/ends"
 # Only a run's id is in the way of another login there, so the folder shows none.
 mkdir -m 0711 "$REPORTS" 2>/dev/null || true
-{ [ -d "$REPORTS" ] && [ ! -L "$REPORTS" ] && [ "$(stat -c %u "$REPORTS")" = 0 ] && mkdir -m 0711 "$REPORT" && : > "$REPORT/log" && chmod 644 "$REPORT/log"; } ||
+{ [ -d "$REPORTS" ] && [ ! -L "$REPORTS" ] && [ "$(stat -c %u "$REPORTS")" = 0 ] && mkdir -m 0711 "$REPORT" && : > "$REPORT/log" && chmod 644 "$REPORT/log" && printf '%s\\n' "$MARK" > "$REPORT/mark"; } ||
   { clean_folder "$RUN"; fail "OpsCrew could not make its folder $REPORT. Nothing was left on the server."; }
 systemd-run --quiet --collect --unit="$UNIT" --description="OpsCrew's benchmark, which removes itself" \\
   -p KillMode=mixed -p RuntimeMaxSec="$MAX" -p TimeoutStopSec=${REMOVAL_SECONDS} \\
@@ -210,6 +217,8 @@ export async function startBenchmark(
     run: string;
     approvedHash: string;
     rootImage?: string;
+    /** A new one for each start, as 12 characters 0-9a-f: {@link stopBenchmark}'s `undo` takes it. */
+    mark?: string;
     /** The server didn't have `rootImage` ({@link rootImageMissing}): the run removes it at its end. */
     dropRootImage?: boolean;
     /** What `readBenchmark` gives back as its `note` event, on any computer. It is no secret. */
@@ -225,7 +234,7 @@ export async function startBenchmark(
     );
   }
   const drop = input.dropRootImage === true ? input.rootImage : undefined;
-  const result = await runAsRoot(remote, startBenchmarkScript(plan, input.run, drop), {
+  const result = await runAsRoot(remote, startBenchmarkScript(plan, input.run, drop, input.mark), {
     input: renderBenchmarkScript(plan, input.run, input.note),
     timeoutMs: (REMOVAL_SECONDS + 60) * 1000,
     privilegeError: ROOT_ERROR,
@@ -299,6 +308,8 @@ export const BENCHMARK_STOPS = [
   "app",
   "asked",
   "folder",
+  /** The run's id could not be recorded (`BENCHMARK_IDS_FILE`). */
+  "ids",
   "time",
   "interrupted",
 ] as const;
@@ -488,12 +499,13 @@ export async function runningBenchmark(remote: RemoteExec): Promise<RunningBench
 
 /**
  * Ends the run at work, if any, then removes what it or an earlier one left. With `run`, only a
- * run with that id is ended; with `forget`, the report of that run goes too. `undo` is for a start
- * that was cut off: when `run` is at work or never began, its report goes and its id is free again,
- * but a run with that id which was through already keeps both.
+ * run with that id is ended; with `forget`, the report of that run goes too. `undo` is the
+ * mark of a start of `run` that was cut off. While none of its tests has begun, its report goes and
+ * its id is free again (`undone`); after that the run is only stopped. A run with that id which
+ * another start began is left alone.
  */
 export function stopBenchmarkScript(
-  options: { run?: string; forget?: string; undo?: boolean } = {},
+  options: { run?: string; forget?: string; undo?: string } = {},
 ): string {
   const id = (run: string | undefined) =>
     run === undefined ? "" : BenchmarkRunIdSchema.parse(run);
@@ -503,7 +515,7 @@ export function stopBenchmarkScript(
       UNIT: BENCHMARK_UNIT,
       ONLY: id(options.run),
       FORGET: id(options.forget),
-      UNDO: options.undo === true ? id(options.run) : "",
+      UNDO: options.run === undefined ? "" : markOf(options.undo),
       REPORTS: BENCHMARK_REPORTS_DIR,
     },
     `${CLEAN_FUNCTIONS}
@@ -511,25 +523,32 @@ ${CLEAN_EARLIER}
 ${WORKING}
 ${RUNNING}
 ${ID_FUNCTIONS}
-found='' ended=''
+found=''
+mine() { [ "$(cat "$REPORTS/$ONLY/mark" 2>/dev/null)" = "$UNDO" ]; }
+undo() { # after the run's end
+  if [ ! -d "$REPORTS/$ONLY" ]; then
+    # Used, and its report is gone: somebody read it.
+    if ! used "$ONLY"; then echo undone; fi
+  elif ! mine; then echo undone
+  elif ! grep -Eq '^[0-9]+ begin ' "$REPORTS/$ONLY/log"; then
+    if keep_ids "$ONLY"; then FORGET=$ONLY; echo undone; else echo "left id"; fi
+  fi
+}
 ${ONE_AT_A_TIME}
 # A start that is on its way first gets there, so its folder isn't taken from under it.
 flock -w 120 8 2>/dev/null || true
 settle
 if working; then
   if [ -n "$ONLY" ] && ! own "$BASE/$ONLY" "$ONLY"; then running; echo other; exit 0; fi
+  if [ -n "$UNDO" ] && ! mine; then echo undone; running; echo other; exit 0; fi
   found=1
   # The unit's own end removes everything, and this waits for it.
   systemctl stop "$UNIT" > /dev/null 2>&1 || true
   n=0
   while working && [ "$n" -lt ${REMOVAL_SECONDS} ]; do n=$((n + 1)); sleep 1; done
   if working; then echo "left unit"; echo removed; exit 0; fi
-  ended=1
 fi
-if [ -n "$UNDO" ] && { [ -n "$ended" ] || ! used "$UNDO"; }; then
-  FORGET=$UNDO
-  if used "$UNDO"; then keep_ids "$UNDO"; fi
-fi
+if [ -n "$UNDO" ]; then undo; fi
 systemctl reset-failed "$UNIT" > /dev/null 2>&1 || true
 if [ -d "$BASE" ]; then found=1; clean_earlier; fi
 if [ -d "$BASE" ]; then echo "left folder"; fi
@@ -562,19 +581,21 @@ export interface BenchmarkRemoval {
   left: ("files" | "containers" | "the run itself")[];
   /** The image the login became root in is there because a run brought it ({@link dropRootImage}). */
   rootImage?: true;
-  /** Another run than the one asked for is at work, so nothing was done. */
+  /** With `undo`: none of the start's tests began, and nothing of it is left to fetch. */
+  undone?: true;
+  /** Another run than the one asked for is at work, or another start's, so nothing was done. */
   other?: RunningBenchmark;
 }
 
 /**
  * Ends the run at work (only `run`, when given) and removes everything a benchmark brought to the
  * server, whichever run did. The run's report waits there to be read; `forget` removes one that was,
- * and `undo` lets a start of `run` that was cut off be repeated ({@link stopBenchmarkScript}).
+ * and `undo` lets a start of `run` with that mark be repeated ({@link stopBenchmarkScript}).
  * @throws OpsCrewError `COMMAND_FAILED` when the server doesn't answer or can't do it.
  */
 export async function stopBenchmark(
   remote: RemoteExec,
-  options: { rootImage?: string; run?: string; forget?: string; undo?: boolean } = {},
+  options: { rootImage?: string; run?: string; forget?: string; undo?: string } = {},
 ): Promise<BenchmarkRemoval> {
   const result = await runAsRoot(remote, stopBenchmarkScript(options), {
     timeoutMs: (REMOVAL_SECONDS * 2 + 60) * 1000,
@@ -589,9 +610,16 @@ export async function stopBenchmark(
       "Check that the server is on and reachable over SSH, then run `opscrew benchmark --stop`.",
     );
   }
+  const undone = lines.includes("undone") ? ({ undone: true } as const) : {};
   if (lines.at(-1) === "other") {
     const other = lines.flatMap((line) => runningIn(line) ?? [])[0];
-    return { found: false, clean: true, left: [], ...(other === undefined ? {} : { other }) };
+    return {
+      found: false,
+      clean: true,
+      left: [],
+      ...undone,
+      ...(other === undefined ? {} : { other }),
+    };
   }
   const left = lines.flatMap((line) => /^left (.+)$/.exec(line)?.[1] ?? []);
   return {
@@ -604,6 +632,7 @@ export async function stopBenchmark(
         : []),
       ...(left.includes("containers") ? (["containers"] as const) : []),
     ],
+    ...undone,
     ...(lines.includes("root-image") ? { rootImage: true } : {}),
   };
 }

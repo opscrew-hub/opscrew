@@ -573,6 +573,7 @@ async function begin<T>(
     decision: "approved",
     detail: `${runId}, plan ${hash}`,
   });
+  const mark = randomBytes(6).toString("hex");
   deps.reporter.step("Starting the benchmark: its tools come first (about a minute)");
   return asRootOn(deps, server, async (root) => {
     let started: Awaited<ReturnType<typeof startBenchmark>>;
@@ -581,6 +582,7 @@ async function begin<T>(
       started = await startBenchmark(server.remote, {
         plan,
         run: runId,
+        mark,
         approvedHash: hash,
         note: noteOf(choice),
         ...(server.rootImage === undefined ? {} : { rootImage: server.rootImage }),
@@ -589,9 +591,13 @@ async function begin<T>(
       });
     } catch (error) {
       // A start that was cut off may have got further than its answer.
-      const removal = await root.stop({ run: runId, undo: true }).catch(() => undefined);
-      if (removal?.clean === true) await forgetRun();
-      throw error;
+      const removal = await root.stop({ run: runId, undo: mark }).catch(() => undefined);
+      if (removal?.undone === true) await forgetRun();
+      const flags = await flagsOf(deps, options.server);
+      if (removal?.other !== undefined) {
+        throw besideBenchmark(removal.other, "start another one", deps.clock.now(), flags);
+      }
+      throw removal?.undone === true ? error : cutStart(error, runId, flags, removal);
     }
     if (!started.started) {
       await forgetRun();
@@ -599,6 +605,35 @@ async function begin<T>(
     }
     return work(root);
   });
+}
+
+/**
+ * The error of a start whose answer was lost, when it isn't undone: a test had begun, or there is no
+ * `removal` because the server didn't answer. The same command again would be refused.
+ */
+function cutStart(
+  error: unknown,
+  runId: string,
+  flags: string,
+  removal: BenchmarkRemoval | undefined,
+): unknown {
+  const known = error instanceof OpsCrewError;
+  if (known && error.code !== "COMMAND_FAILED") return error;
+  const message = known ? error.message : "OpsCrew could not start the benchmark on the server.";
+  const fetch = `\`opscrew benchmark --fetch ${runId}${flags}\``;
+  return new OpsCrewError(
+    "COMMAND_FAILED",
+    removal !== undefined
+      ? `${message} The benchmark ${runId} had begun, so OpsCrew stopped it${removal.clean ? " and removed what it brought" : `. Something of it is still there: ${removal.left.join(", ")}`}.`
+      : `${message} The benchmark ${runId} may have begun: then it goes on there and removes everything at its end.`,
+    {
+      hint:
+        removal !== undefined
+          ? `${removal.clean ? "" : `Remove it with \`opscrew benchmark --stop${flags}\`. `}Fetch what it measured with ${fetch}, or start a new one with \`opscrew benchmark${flags}\`.`
+          : `Once the server answers, ${fetch} says whether it began, and gives its report when it is through.`,
+      cause: error,
+    },
+  );
 }
 
 async function refusalOf(

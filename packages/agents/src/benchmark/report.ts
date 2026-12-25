@@ -273,6 +273,7 @@ const STOP_WORDS: Record<OutcomeCode, string> = {
   app: "A container on the server that was healthy stopped answering, so OpsCrew stopped the benchmark.",
   asked: "The benchmark was stopped before it was through.",
   folder: "OpsCrew could not make the benchmark's folder on the server.",
+  ids: "OpsCrew could not note the benchmark's id on the server, so it measured nothing: the server may have no room for files in its memory.",
   time: "The benchmark took far longer than planned, so the server stopped it.",
   interrupted: "The benchmark was cut off on the server, as by a restart or a killed process.",
   "nothing-measured": "None of the tests gave a figure.",
@@ -286,6 +287,7 @@ const stopWords = (code: OutcomeCode, app: string | undefined): string =>
     : STOP_WORDS[code];
 const FAILED: ReadonlySet<OutcomeCode> = new Set([
   "folder",
+  "ids",
   "interrupted",
   "nothing-measured",
   "log-lost",
