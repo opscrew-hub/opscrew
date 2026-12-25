@@ -446,6 +446,27 @@ describe("refuseFixedResize", () => {
     await refuseFixedResize({ ...input, ...update, before: elsewhere });
   });
 
+  it("refuses it for an own server OpsCrew created too", async () => {
+    const creator = CLOUD_PROVIDERS.find(
+      ({ id, offering }) => setsUpByHostPlan(id) && !offering.resize,
+    );
+    if (creator === undefined) throw new Error("no such provider");
+    const provider = creator.id as CloudProvider;
+    const plan = {
+      ...createdPlan(ownPlan({ proxied: false }), { provider, serverType: "new-type" }),
+      deployment: APPLIED,
+    } as DeployPlan;
+    const root = await rootWith(plan, { app_name: "shop", server_type: "old-type" });
+    const input = { root, plan, command, before: await tfvarsText(root, plan) };
+    const { message } = await refusal(
+      refuseFixedResize({ ...input, planned: plans(provider, "update") }),
+    );
+    expect(message).toContain(
+      "Server app is a old-type, and opscrew/plan.yaml names new-type for it (target.created.serverType)",
+    );
+    await refuseFixedResize({ ...input, planned: plans(provider, "replace") });
+  });
+
   it("leaves a provider that resizes in place alone, and checks the extra servers", async () => {
     const provider = fixed[0] as CloudProvider;
     const { location, serverType } = cloudProvider(provider).samples;
