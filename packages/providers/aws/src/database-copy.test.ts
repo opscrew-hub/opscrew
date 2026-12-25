@@ -39,7 +39,8 @@ function rds(o: {
     calls.push(call);
     const id = call.DBInstanceIdentifier ?? "";
     const own = o.answer?.(call.Action ?? "");
-    if (own !== undefined) return error(own, own === "AccessDenied" ? 403 : 400);
+    if (own !== undefined)
+      return error(own, own === "AccessDenied" ? 403 : own === "InternalFailure" ? 500 : 400);
     switch (call.Action) {
       case "DescribeDBInstances": {
         const found = Object.entries(servers).filter(([name]) => id === "" || name === id);
@@ -97,6 +98,40 @@ describe("the throwaway copy of an RDS database (feature 104)", () => {
     });
   });
 
+  it("says what became of its request, and stops when told to", async () => {
+    const run = async (o: Parameters<typeof rds>[0], stop?: AbortSignal) => {
+      const said: string[] = [];
+      const { connector, asked } = rds(o);
+      const error = await connector
+        .makeDatabaseCopy?.({
+          ...make,
+          marks: MARKS,
+          task: TASK,
+          onRequest: (what) => said.push(what),
+          ...(stop === undefined ? {} : { stop }),
+        })
+        .then(
+          () => undefined,
+          (thrown: Error) => thrown.message,
+        );
+      return { said, error, asked: asked() };
+    };
+    const only = (code: string) => (action: string) =>
+      action.startsWith("Restore") ? code : undefined;
+    expect(await run({})).toMatchObject({ said: ["sent"], error: undefined });
+    expect((await run({ answer: only("InstanceQuotaExceeded") })).said).toEqual([
+      "sent",
+      "refused",
+    ]);
+    // A 500 says nothing of whether the server is made.
+    expect((await run({ answer: only("InternalFailure") })).said).toEqual(["sent"]);
+    expect((await run({ answer: () => "AccessDenied" })).said).toEqual([]);
+    const stopped = await run({}, AbortSignal.abort());
+    expect(stopped.said).toEqual([]);
+    expect(stopped.asked).not.toContain("RestoreDBInstanceFromDBSnapshot");
+    expect(stopped.error).toContain("stopped");
+  });
+
   it("is not made without the infrastructure's network rule for it", async () => {
     const { connector, asked } = rds({});
     await expect(
@@ -129,6 +164,13 @@ describe("the throwaway copy of an RDS database (feature 104)", () => {
     expect(await connector.listDatabaseCopies?.({ ...AT, marks: MARKS })).toMatchObject([
       { id: COPY, marks: MARKS, createdAt: "2026-12-25T10:00:00Z" },
     ]);
+    // By its name too when that is asked for: a copy can come without its marks.
+    const named = await connector.listDatabaseCopies?.({
+      ...AT,
+      marks: MARKS,
+      namePrefix: `${LIVE}-drill-`,
+    });
+    expect(named?.map(({ id }) => id)).toEqual([COPY, `${LIVE}-drill-zzz`]);
     // No mark never means every server.
     expect(await connector.listDatabaseCopies?.({ ...AT, marks: {} })).toEqual([]);
   });
@@ -202,8 +244,18 @@ describe("an RDS database's backups and price (feature 104)", () => {
         .map(({ content }) => /backup_retention_period\s*=\s*(\d+)/.exec(content)?.[1])
         .filter((days) => days !== undefined);
     expect(kept(target)).toEqual(["7"]);
-    expect(kept(applyAwsOverrides(target, ["database.backupRetentionDays=14"]).target)).toEqual([
-      "14",
-    ]);
+    // What the design says, so that a later one keeps another number.
+    expect(target.components.database?.config.backupRetentionDays).toBe(7);
+    for (const [days, rendered] of [
+      ["1", "1"],
+      ["14", "14"],
+      ["35", "35"],
+      ["0", "7"],
+      ["90", "7"],
+      ["2.5", "7"],
+    ]) {
+      const { target: set } = applyAwsOverrides(target, [`database.backupRetentionDays=${days}`]);
+      expect(kept(set)).toEqual([rendered]);
+    }
   });
 });

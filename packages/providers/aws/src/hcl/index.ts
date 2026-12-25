@@ -1929,7 +1929,14 @@ function renderDatabaseTf(ctx: RenderAwsHclContext): string | undefined {
   const publiclyAccessible = ctx.target.guardrails.privateDatabase ? "false" : "true";
   const storageEncrypted = ctx.target.guardrails.encryptionAtRest ? "true" : "false";
   const { backupRetentionDays } = db.config;
-  const keepsDays = typeof backupRetentionDays === "number" ? backupRetentionDays : 7;
+  // RDS takes 1 to 35, and 0 would turn the backups off, which is the guardrail's to say.
+  const keepsDays =
+    typeof backupRetentionDays === "number" &&
+    Number.isInteger(backupRetentionDays) &&
+    backupRetentionDays >= 1 &&
+    backupRetentionDays <= 35
+      ? backupRetentionDays
+      : 7;
   const backupDays = ctx.target.guardrails.automatedBackups ? keepsDays : 0;
   const instanceClass = hclString(
     typeof db.config.instanceClass === "string" ? db.config.instanceClass : "db.t4g.micro",

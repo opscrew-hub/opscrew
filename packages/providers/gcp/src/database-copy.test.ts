@@ -1,6 +1,7 @@
 import type { FetchLike } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
 import { createGcpConnector } from "./connector";
+import { GCP_MANAGED_PROVIDER } from "./index";
 
 const LIVE = "opscrew-shop-prod-db";
 const COPY = `${LIVE}-drill-abc`;
@@ -127,6 +128,37 @@ describe("the throwaway copy of a Cloud SQL database (feature 104)", () => {
     );
   });
 
+  it("says what became of its request, and stops when told to", async () => {
+    const run = async (answer?: Parameters<typeof cloudSql>[1], stop?: AbortSignal) => {
+      const said: string[] = [];
+      const { connector, asked } = cloudSql([own], answer);
+      const made = connector.makeDatabaseCopy?.({
+        ...make,
+        onRequest: (what) => said.push(what),
+        ...(stop === undefined ? {} : { stop }),
+      });
+      const ended = await made?.then(
+        () => "made",
+        (thrown: Error) => thrown.message,
+      );
+      return { said, ended, asked: asked() };
+    };
+    const post = (status: number) => (call: string) =>
+      call === "POST " ? new Response("{}", { status }) : undefined;
+    expect(await run()).toMatchObject({ said: ["sent"], ended: "made" });
+    expect((await run(post(400))).said).toEqual(["sent", "refused"]);
+    expect((await run(post(503))).said).toEqual(["sent"]);
+    expect((await run(undefined, AbortSignal.abort())).said).toEqual([]);
+    // While Google makes it, the wait ends and no backup is restored.
+    const controller = new AbortController();
+    const during = await run((call) => {
+      if (call === "POST ") controller.abort();
+      return undefined;
+    }, controller.signal);
+    expect(during.ended).toContain("stopped waiting");
+    expect(during.asked).not.toContain(`POST /${COPY}/restoreBackup`);
+  });
+
   it("is not made for a database on the internet", async () => {
     const open = {
       ...own,
@@ -162,7 +194,21 @@ describe("the throwaway copy of a Cloud SQL database (feature 104)", () => {
     expect(await connector.listDatabaseCopies?.({ ...AT, marks: MARKS })).toEqual([
       { id: COPY, marks: MARKS, createdAt: "2026-12-25T10:00:00Z" },
     ]);
+    const namePrefix = `${LIVE}-drill-`;
+    const named = await connector.listDatabaseCopies?.({ ...AT, marks: MARKS, namePrefix });
+    expect(named?.map(({ id }) => id)).toEqual([COPY, `${LIVE}-drill-zzz`]);
     expect(await connector.listDatabaseCopies?.({ ...AT, marks: {} })).toEqual([]);
+  });
+
+  it("is never taken for gone when Google says that its list is incomplete", async () => {
+    const { connector } = cloudSql([own], (call) =>
+      call === "GET "
+        ? Response.json({ warnings: [{ code: "REGION_UNREACHABLE", region: "europe-west1" }] })
+        : undefined,
+    );
+    await expect(connector.listDatabaseCopies?.({ ...AT, marks: MARKS })).rejects.toThrow(
+      /incomplete now: it can't show those of europe-west1/,
+    );
   });
 
   it("is deleted only with its labels", async () => {
@@ -192,6 +238,34 @@ describe("a Cloud SQL database's backups and price (feature 104)", () => {
     expect(await gone.connector.deleteSnapshot?.(input)).toBe("already gone");
   });
 
+  it("reads when the access token ends, and never shows it", async () => {
+    const at = (answer: (url: string) => Response) => {
+      const urls: string[] = [];
+      const connector = createGcpConnector({
+        fetch: async (url) => {
+          urls.push(String(url));
+          return answer(String(url));
+        },
+        env: { GOOGLE_CLOUD_PROJECT: "acme-123", GOOGLE_OAUTH_ACCESS_TOKEN: "ya29.test" },
+        redactor: {
+          addLiteral: () => undefined,
+          redact: (text) => text,
+          redactDeep: (value) => value,
+        },
+        now: () => new Date("2026-12-25T12:00:00.000Z"),
+      });
+      return { ends: () => connector.signInEndsAt?.(), urls };
+    };
+    const read = at(() => Response.json({ expires_in: "3540" }));
+    expect(await read.ends()).toBe("2026-12-25T12:59:00.000Z");
+    expect(read.urls).toEqual(["https://oauth2.googleapis.com/tokeninfo?access_token=ya29.test"]);
+    expect(await at(() => new Response("{}", { status: 400 })).ends()).toBeUndefined();
+    const lost = at((url) => {
+      throw new Error(`could not reach ${url}`);
+    });
+    expect(await lost.ends()).toBeUndefined();
+  });
+
   it("names the permission that is missing", async () => {
     const { connector } = cloudSql([own], () => new Response("{}", { status: 403 }));
     await expect(connector.deleteSnapshot?.({ ...AT, snapshotId: "17" })).rejects.toMatchObject({
@@ -199,3 +273,43 @@ describe("a Cloud SQL database's backups and price (feature 104)", () => {
     });
   });
 });
+
+it.each(["postgres", "mysql"])(
+  "keeps the transaction logs no longer than the backups, and 7 days at most (%s)",
+  (kind) => {
+    const kept = (days?: number) => {
+      const { target } = GCP_MANAGED_PROVIDER.designTarget?.({
+        facts: {
+          appKind: "fullstack",
+          languages: ["typescript"],
+          services: [{ kind, evidence: [kind] }],
+          cronJobs: [],
+        },
+        requirements: {
+          region: "us-east",
+          expectedMonthlyUsers: "1k-10k",
+          uptime: "standard",
+          dataCriticality: "important",
+          budgetMonthly: { amount: 200, currency: "USD" },
+        },
+        preset: "balanced",
+      }) ?? { target: undefined };
+      const setFlags = days === undefined ? [] : [`database.backupRetentionDays=${days}`];
+      const hcl = GCP_MANAGED_PROVIDER.renderHcl?.({
+        appName: "shop",
+        environment: "prod",
+        target: GCP_MANAGED_PROVIDER.applyOverrides?.({ target, setFlags }).target,
+        githubRepo: "acme/shop",
+      })
+        .map(({ content }) => content)
+        .join("\n");
+      return ["transaction_log_retention_days", "retained_backups"].map((name) =>
+        Number(new RegExp(`${name}\\s*=\\s*(\\d+)`).exec(hcl ?? "")?.[1]),
+      );
+    };
+    expect(kept()).toEqual([7, 7]);
+    expect(kept(1)).toEqual([1, 1]);
+    expect(kept(6)).toEqual([6, 6]);
+    expect(kept(30)).toEqual([7, 30]);
+  },
+);

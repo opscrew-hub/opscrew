@@ -689,11 +689,15 @@ function renderDatabaseTf(ctx: RenderGcpHclContext): string | undefined {
   const retention =
     typeof db.config.backupRetentionDays === "number" ? db.config.backupRetentionDays : 7;
 
+  // Google refuses to keep the transaction logs longer than the backups, and 7 days are its most.
+  const logDays = Math.min(7, retention);
   const backupPitrBlock = isMysql
-    ? `      enabled            = true
-      binary_log_enabled = true`
+    ? `      enabled                        = true
+      binary_log_enabled             = true
+      transaction_log_retention_days = ${logDays}`
     : `      enabled                        = true
-      point_in_time_recovery_enabled = true`;
+      point_in_time_recovery_enabled = true
+      transaction_log_retention_days = ${logDays}`;
 
   const iamAuthFlags = isMysql
     ? `
