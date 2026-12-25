@@ -71,6 +71,12 @@ export const AppControlRunIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9-]{
   message: "must be 1–64 ASCII letters, digits and dashes starting with a letter or digit",
 });
 
+/**
+ * The run ids of `opscrew stop` itself, as an extended regular expression for `grep -E` too: what
+ * else marks an app as stopped (a promotion, a move) writes its own name there.
+ */
+export const APP_CONTROL_RUN_ID_ERE = "(local-[0-9a-f]{12}|[0-9]+-[0-9]+)";
+
 /** Contents of `.stopped` in the app's folder (FR-7912, design 3). */
 export const StoppedMarkerSchema = z.strictObject({
   stoppedAt: UtcSecondSchema,
@@ -113,6 +119,8 @@ export type AppControlContainer = z.infer<typeof AppControlContainerSchema>;
 export const AppControlFactsSchema = z.strictObject({
   containers: z.array(AppControlContainerSchema),
   marker: z.union([StoppedMarkerSchema, z.literal("unreadable")]).optional(),
+  /** When the marker was written, by this server's clock (UTC): what {@link startedSinceStop} compares. */
+  markerAt: UtcSecondSchema.optional(),
   /** `opscrew maintenance on` closed the app (feature 107). */
   closed: z.union([ClosedMarkerSchema, z.literal("unreadable")]).optional(),
   locked: z.boolean(),
@@ -125,6 +133,8 @@ export const AppControlFactsSchema = z.strictObject({
    * pool, and its record can't be read.
    */
   poolServers: z.union([z.array(ServerNameSchema), z.literal("unreadable")]),
+  /** Those of {@link poolServers} that the provider says are off, or gone. */
+  poolDown: z.array(ServerNameSchema).optional(),
   controllers: z.strictObject({
     autoscale: z.number().int().positive().optional(),
     crashLoop: z.number().int().positive().optional(),
@@ -262,6 +272,9 @@ export function renderReadAppControlScript(app: string): string {
     "_list_containers",
     'printf "%s\\n" "===MARKER==="',
     ...printMarker(STOPPED_MARKER),
+    'printf "%s\\n" "===MARKER_AT==="',
+    // GNU and BusyBox know `-c`, macOS `-f`.
+    `if [ -f "$APP_DIR/${STOPPED_MARKER}" ]; then stat -c %Y "$APP_DIR/${STOPPED_MARKER}" 2>/dev/null || stat -f %m "$APP_DIR/${STOPPED_MARKER}" 2>/dev/null || true; fi`,
     'printf "%s\\n" "===CLOSED==="',
     ...printMarker(CLOSED_FILE),
     'printf "%s\\n" "===LOCK==="',
@@ -319,6 +332,7 @@ export function renderReadAppControlScript(app: string): string {
 const SECTIONS = [
   "CONTAINERS",
   "MARKER",
+  "MARKER_AT",
   "CLOSED",
   "LOCK",
   "HELD",
@@ -335,6 +349,7 @@ function splitSections(stdout: string): Record<SectionName, string[]> {
   const out: Record<SectionName, string[]> = {
     CONTAINERS: [],
     MARKER: [],
+    MARKER_AT: [],
     CLOSED: [],
     LOCK: [],
     HELD: [],
@@ -413,6 +428,10 @@ export function parseReadAppControlOutput(stdout: string): AppControlFacts {
   }
 
   const marker = parseMarker(sections.MARKER, StoppedMarkerSchema);
+  const [writtenAt = ""] = sections.MARKER_AT;
+  const markerAt = /^\d{1,10}$/.test(writtenAt.trim())
+    ? `${new Date(Number(writtenAt) * 1000).toISOString().slice(0, 19)}Z`
+    : undefined;
   const closed = parseMarker(sections.CLOSED, ClosedMarkerSchema);
 
   const locked = sections.LOCK[0]?.trim() === "held";
@@ -440,6 +459,7 @@ export function parseReadAppControlOutput(stdout: string): AppControlFacts {
   }
 
   let poolServers: AppControlFacts["poolServers"] = [];
+  let poolDown: string[] = [];
   const [poolHead = "", boot] = sections.POOL_COPIES[0]?.trim().split(" ") ?? [];
   if (poolHead === "present") {
     const written = parsePoolSlots(`${sections.POOL_COPIES.slice(1).join("\n")}\n`);
@@ -449,6 +469,7 @@ export function parseReadAppControlOutput(stdout: string): AppControlFacts {
     poolServers =
       record?.slots.filter((s) => ["ready", "down"].includes(s.state)).map((s) => s.name) ??
       "unreadable";
+    poolDown = record?.slots.filter((s) => s.state === "down").map((s) => s.name) ?? [];
   }
 
   const controllers: { autoscale?: number; crashLoop?: number } = {};
@@ -468,14 +489,34 @@ export function parseReadAppControlOutput(stdout: string): AppControlFacts {
   return AppControlFactsSchema.parse({
     containers,
     ...(marker !== undefined ? { marker } : {}),
+    ...(markerAt !== undefined ? { markerAt } : {}),
     ...(closed !== undefined ? { closed } : {}),
     locked,
     ...(held !== undefined ? { held } : {}),
     ...(activeCopies !== undefined ? { activeCopies } : {}),
     ...(Object.keys(activeWorkers).length > 0 ? { activeWorkers } : {}),
     poolServers,
+    ...(poolDown.length > 0 ? { poolDown } : {}),
     controllers,
   });
+}
+
+/**
+ * Whether one of `services` started again after `opscrew stop` left its marker, without the start,
+ * restart or deploy that takes the marker away: then the marker says nothing about the app any more,
+ * also when it is down now. Docker keeps each container's last start. False without a valid marker.
+ */
+export function startedSinceStop(
+  facts: Pick<AppControlFacts, "containers" | "marker" | "markerAt">,
+  services: readonly string[],
+): boolean {
+  const { marker } = facts;
+  if (marker === undefined || marker === "unreadable") return false;
+  const second = (time: string) => Math.floor(Date.parse(time) / 1000);
+  const stopped = second(facts.markerAt ?? marker.stoppedAt);
+  return facts.containers.some(
+    ({ service, startedAt }) => services.includes(service) && second(startedAt) > stopped,
+  );
 }
 
 /**
@@ -640,6 +681,10 @@ export function renderApplyAppControlScript(input: ApplyAppControlInput): string
   ].join("\n");
 }
 
+/** What to do when `opscrew stop` finds another app than its plan did, again and again. */
+export const KEEPS_RESTARTING_HINT =
+  "If a container keeps restarting, `opscrew logs` shows why. To stop it at once, run `docker compose stop` in the app's folder on its server, then `opscrew stop` to mark the app as stopped.";
+
 /**
  * Applies validated `docker compose` start/stop/restart steps on one server under `.start.lock`,
  * checking `.snapshots/.held` and the live containers' fingerprint before changing anything, and
@@ -685,7 +730,9 @@ export async function applyAppControl(
     throw new OpsCrewError(
       "PLAN_HASH_MISMATCH",
       "The app changed since that plan was made (a deploy, a start, a stop or a restart), so nothing else was changed on this server.",
-      { hint: "Run the command again to make a new plan." },
+      {
+        hint: `Run the command again to make a new plan.${valid.steps.some((step) => step.verb === "stop") ? ` ${KEEPS_RESTARTING_HINT}` : ""}`,
+      },
     );
   }
   if (result.exitCode === 78) {
