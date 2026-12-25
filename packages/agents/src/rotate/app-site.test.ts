@@ -219,7 +219,14 @@ describe("rotateSiteAppSecrets", () => {
 
     // The drop: the app's name typed, APP_PREVIOUS_KEYS's secret deleted, Better Auth's current
     // version alone and BETTER_AUTH_SECRET its value.
+    const dates = join(w.deps.paths.projectHomeDir, "secret_dates.json");
+    const date = { updatedAt: "2026-10-01T10:00:00Z", sha256: "a".repeat(64) };
+    await writeFile(
+      dates,
+      JSON.stringify({ "acme/docs": { OPSCREW_ENV_APP_PREVIOUS_KEYS: date } }),
+    );
     await w.run(await dropPreviousNames(w.deps, w.plan));
+    expect(await readFile(dates, "utf8")).not.toContain("OPSCREW_ENV_APP_PREVIOUS_KEYS");
     expect(w.handler.requests[1]?.confirmPhrase).toBe(w.plan.app.name);
     expect(w.github.secrets.has("OPSCREW_ENV_APP_PREVIOUS_KEYS")).toBe(false);
     expect(w.github.log).toContain("delete OPSCREW_ENV_APP_PREVIOUS_KEYS");

@@ -117,13 +117,19 @@ function roads(postgres: boolean): Record<string, Road> {
             [NAME, RUNNING],
             ...(postgres ? ([["OPSCREW_DB_PASSWORD", RUNNING]] as const) : []),
           ]),
-          services: new Set(["app", ...(postgres ? ["db"] : [])]),
+          services: new Map([
+            ["app", new Map([[NAME, RUNNING]])],
+            ...(postgres ? [["db", new Map([["POSTGRES_PASSWORD", RUNNING]])] as const] : []),
+          ]),
           again,
           planOnly: false,
         }),
     },
   };
 }
+
+/** The roads whose secrets GitHub dates. */
+const GITHUB = ["a server, GitHub", "a site"];
 
 type Kept = "generated_values.json" | "app_values.json" | "none";
 type RecordOf = "this app's" | "another secret's" | "none";
@@ -194,17 +200,27 @@ const EXPECTED: Record<string, (kept: Kept, record: RecordOf) => Says> = {
   "the user's own Swarm": (kept) => (kept === "generated_values.json" ? "other" : "silent"),
 };
 
+function expected(road: string, kept: Kept, record: RecordOf): Says {
+  const says = EXPECTED[road];
+  if (says === undefined) throw new Error(`Say in EXPECTED what the road of ${road} does.`);
+  return says(kept, record);
+}
+
+/** GitHub's date of a secret this computer keeps none of: said, since it can't be compared. */
+const UNTOLD = "OpsCrew can't tell whether another computer changed";
+
 describe("the app's own secret on every road (#580)", () => {
   const cells = Object.keys(roads(false)).flatMap((road) =>
     KEPT.flatMap((kept) => RECORDS.map((record) => ({ road, kept, record }))),
   );
   it.each(cells)("$road: kept in $kept, the record is $record", async ({ road, kept, record }) => {
-    const says = EXPECTED[road]?.(kept, record) ?? "silent";
+    const says = expected(road, kept, record);
     const at = roads(false)[road] as Road;
     for (const interactive of [true, false]) {
-      const { outcome, message } = await run(at, kept, record, interactive);
+      const { outcome, message, said } = await run(at, kept, record, interactive);
       expect(outcome).toBe(says === "silent" ? "silent" : interactive ? "asked" : "stopped");
       if (says !== "silent") expect(message).toContain(SAYS[says]);
+      else if (GITHUB.includes(road)) expect(said).toContain(UNTOLD);
     }
   });
 });
@@ -218,14 +234,17 @@ describe("a database's password on every road (#580)", () => {
       ),
     );
   it.each(cells)("$road: kept in $kept, the record is $record", async ({ road, kept, record }) => {
-    const says = EXPECTED[road]?.(kept, record) ?? "silent";
+    const says = expected(road, kept, record);
     const at = roads(true)[road] as Road;
     for (const interactive of [true, false]) {
       const { outcome, message, said } = await run(at, kept, record, interactive, true);
       // Never a new one, nor another one for sure; one that may be older is compared by the user.
       const mayAsk = says === "older" && interactive;
       expect(outcome).toBe(says === "silent" ? "silent" : mayAsk ? "asked" : "stopped");
-      if (says === "silent") continue;
+      if (says === "silent") {
+        if (GITHUB.includes(road)) expect(said).toContain(UNTOLD);
+        continue;
+      }
       expect(message).toContain(DB);
       expect(message).toContain(NAME);
       if (mayAsk) expect(said).toContain("Compare first");
@@ -272,6 +291,22 @@ describe("a value that only some of what this computer has covers (#580)", () =>
       expect(await base.look(deps, next)).toEqual([]);
     },
   );
+
+  it.each([
+    ["goes on with", "never stored", ["OPSCREW_ENV_STRIPE_KEY"]],
+    ["stops for", "stored, and somebody deleted on GitHub", ["OPSCREW_ENV_STRIPE_KEY", ...SITE]],
+  ])("%s a site's first generated secret that this computer %s", async (goes, _when, names) => {
+    const road = roads(false)["a site"] as Road;
+    const stripe = { name: "STRIPE_KEY", secret: true, source: "user" as const };
+    const plan = { ...road.plan, app: { ...road.plan.app, env: [stripe, ...road.plan.app.env] } };
+    const deps = await createTestPhaseDeps({ interactive: false });
+    await mkdir(dirname(deps.paths.files.deploySecrets), { recursive: true });
+    await writeFile(deps.paths.files.deploySecrets, JSON.stringify({ repo: "acme/shop", names }));
+    const github = await githubWith(["OPSCREW_ENV_STRIPE_KEY"]);
+    const work = requireSiteValues(deps, plan, github, { again });
+    if (goes === "stops for") await expect(work).rejects.toThrow(SAYS.lost);
+    else expect(await work).toBeUndefined();
+  });
 
   it("counts a date under the repository's earlier name, and none of another secret", async () => {
     const road = roads(false)["a server, GitHub"] as Road;

@@ -284,7 +284,7 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
 
   /** The plan with `services` in place of its own, and `env` as the app's variables. */
   async function swarmPlanWith(
-    kinds: readonly ("neo4j" | "kafka")[],
+    kinds: readonly ("neo4j" | "kafka" | "redpanda")[],
     env: DeployPlan["app"]["env"] = [],
   ) {
     const base = await makeOwnSwarmPlan();
@@ -360,6 +360,37 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     await rm(join(deps.paths.projectHomeDir, "generated_values.json"));
     const unread = await stopped(deps, run("other/form"));
     expect(unread.hint).toContain("NEO4J_AUTH");
+  });
+
+  it("makes the password of a login the plan turns on, and compares one it can't read (#580)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-login-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    const plan = await swarmPlanWith(["redpanda"]);
+    for (const service of plan.services) service.options = { ...service.options, login: true };
+    const values = await deployed(deps, plan, { app: {}, redpanda: { OTHER: "1" } });
+    const made = values.OPSCREW_SVC_REDPANDA_PASSWORD ?? "";
+    expect(made).toMatch(/.{20}/);
+    // Neo4j's in a form of its own, with this computer's password in it, then with another.
+    const graph = await swarmPlanWith(["neo4j"]);
+    await changeGenerated(deps, () => ({ services: { neo4j: { password: made } } }));
+    const run = (auth: string) => () =>
+      deployed(deps, graph, { app: {}, neo4j: { NEO4J_AUTH: auth } });
+    expect((await run(`other/${made}`)()).OPSCREW_SVC_NEO4J_PASSWORD).toBe(made);
+    const other = await stopped(deps, run("other/form"));
+    expect(other.message).toContain("other values of the password of neo4j");
+    expect(other.hint).toContain("NEO4J_AUTH");
+  });
+
+  it("keeps the password of a service that left the plan, for when it comes back (#580)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-left-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    const plan = await swarmPlanWith(["neo4j"]);
+    const first = (await deployed(deps, plan, false)).OPSCREW_SVC_NEO4J_PASSWORD;
+    await deployed(deps, await swarmPlanWith([]), { app: {}, neo4j: {} });
+    const again = await deployed(deps, plan, { app: {} });
+    expect(again.OPSCREW_SVC_NEO4J_PASSWORD).toBe(first);
   });
 
   it("asks before it replaces the app's own secret by this computer's (#580)", async () => {

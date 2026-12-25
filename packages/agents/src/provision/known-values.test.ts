@@ -36,7 +36,7 @@ import {
   ScriptedApprovalHandler,
   type TestPhaseDeps,
 } from "../testing";
-import { managedCloudProject } from "../testing/managed-cloud";
+import { managedCloudProject, writeManagedState } from "../testing/managed-cloud";
 import { changeAppValues, checkValueChange } from "../values";
 import { DEPLOY_SETUP_BRANCH } from "./publish";
 import { runProvision } from "./run";
@@ -322,6 +322,28 @@ describe.skipIf(!findExecutable("git"))("a way on in a terminal (#580)", () => {
     await first.provision();
     expect(w.values()[DB_ENV]).toContain(password);
     expect(w.values()[DB_ENV]?.split("\n").length).toBeGreaterThan(4);
+  });
+
+  it("gives a database that comes back to the plan the password its data has", async () => {
+    const w = await world();
+    const first = await w.computer("first");
+    await first.provision();
+    w.deploy();
+    await w.pulled();
+    const before = w.values()[DB_ENV];
+    const file = join(w.root, "opscrew", "plan.yaml");
+    const { services } = await readArtifact("plan", file);
+    const provisionWith = async (next: DeployPlan["services"]) => {
+      await w.pulled();
+      await writeArtifact("plan", file, { ...(await readArtifact("plan", file)), services: next });
+      await first.provision();
+    };
+    await provisionWith([]);
+    expect(w.values()[DB_ENV]).toBeUndefined();
+    // Its data stays on the server, and nothing here says that GitHub has its password.
+    expect(await readFile(await first.file("secret_dates.json"), "utf8")).not.toContain(DB_ENV);
+    await provisionWith(services);
+    expect(w.values()[DB_ENV]).toBe(before);
   });
 
   it("stops for the database's password alone when only the app's record is left", async () => {
@@ -747,6 +769,54 @@ describe.skipIf(!findExecutable("git"))("provision with older values than GitHub
 });
 
 describe.skipIf(!findExecutable("git"))("provision of an EC2 server's app (#580)", () => {
+  const SECRET = "SESSION_SECRET";
+  /** The app on `compute` by its plan, which its state has on `runsOn`; GitHub has a server's secret. */
+  async function deployedApp(compute: string, runsOn: string) {
+    const project = await createProject();
+    const github = new FakeGitHub();
+    const { deps, plan, engine, services } = await managedCloudProject("aws", {
+      root: project.root,
+      runner: projectRunner(),
+      setFlags: [`compute.service=${compute}`],
+      env: { GITHUB_TOKEN: fakeSecret("github-token") },
+      edit: (made) => ({
+        ...made,
+        app: { ...made.app, env: [{ name: SECRET, secret: true, source: "generated" }] },
+      }),
+    });
+    const resources = [{ mode: "managed", type: runsOn, name: "app", instances: [{}] }];
+    await writeManagedState(deps, plan, { resources });
+    await github.setActionsSecret("acme", "shop", APP_ENV, `${SECRET}=running\n`);
+    const provision = () =>
+      runProvision(deps, { services: { ...services, github } }).then(
+        () => "it went on",
+        (error: unknown) => (error as Error).message,
+      );
+    return { deps, engine, github, provision };
+  }
+
+  it.each([
+    ["ec2-compose", "none", "doesn't have the values OpsCrew generated for it"],
+    ["ec2-compose", "older", "may be older ones"],
+    ["ecs-fargate", "older", "may be older ones"],
+  ])("stops for an app on its EC2 server (now on %s, this computer's value: %s)", async (...at) => {
+    const [compute, kept, says] = at;
+    const { deps, engine, github, provision } = await deployedApp(compute, "aws_instance");
+    if (kept === "older") await changeGenerated(deps, () => ({ env: { [SECRET]: "older" } }));
+    const said = await provision();
+    expect(said).toContain(says);
+    expect(said).toContain(SECRET);
+    expect(said).toContain("Nothing was changed");
+    expect(engine.planned).toEqual([]);
+    expect(github.secrets.get(APP_ENV)).toBe(`${SECRET}=running\n`);
+  });
+
+  it("asks nothing about the secrets of a server that the app left before", async () => {
+    const { deps, provision } = await deployedApp("ecs-fargate", "aws_ecs_service");
+    await changeGenerated(deps, () => ({ env: { [SECRET]: "the-apps" } }));
+    expect(await provision()).not.toContain("older ones");
+  });
+
   it.each(["ec2-compose", "ecs-fargate"])(
     "stops before any change with older values than its deploys have (now on %s)",
     async (compute) => {

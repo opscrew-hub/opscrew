@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { findExecutable, OpsCrewError, tfstateFile } from "@opscrew/core";
@@ -183,6 +183,21 @@ describe.skipIf(!findExecutable("git"))("destroy per environment", () => {
     ).toContain("delete environment staging");
     expect(text).toContain(".github/workflows/opscrew-deploy-staging.yml");
   });
+
+  it.each([true, false])(
+    "forgets that GitHub has the secrets it deletes (the GitHub environment is OpsCrew's: %s)",
+    async (created) => {
+      const s = await twoEnvironments("staging", "environment", created);
+      const date = { updatedAt: "2026-10-01T10:00:00Z", sha256: "a".repeat(64) };
+      const names = [...STAGING_BUILD, "staging/OPSCREW_STAGING_APP_ENV"];
+      const file = join(s.deps.paths.projectHomeDir, "secret_dates.json");
+      await mkdir(dirname(file), { recursive: true });
+      const dates = { "acme/shop": Object.fromEntries(names.map((name) => [name, date])) };
+      await writeFile(file, JSON.stringify(dates));
+      await runDestroy(s.deps, { services: s.services, snapshot: false });
+      expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ "acme/shop": {} });
+    },
+  );
 
   it("deletes the created environment when only the deploy secrets' approval is granted", async () => {
     // A script with --confirm and no --yes: the typed name grants the deploy secrets, and no

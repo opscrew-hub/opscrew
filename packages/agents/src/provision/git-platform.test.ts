@@ -1910,6 +1910,43 @@ describe("Actions-style secret delivery on GitLab and Forgejo/Gitea (#126 C2)", 
     expect(JSON.stringify(forgejoDeps.audit.entries)).not.toContain(newSecret);
   });
 
+  it("forgets that the Git host has a secret `values unset` deletes there (#580)", async () => {
+    const base = gitlabPlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, env: [{ name: "VITE_API_URL", secret: false, source: "user" }] },
+      deployment: { ...base.deployment, lastApplyAt: DEPLOYED_AT },
+    });
+    const deps = await createTestPhaseDeps({
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    await writeAppValues(deps, plan, { app: {}, build: { VITE_API_URL: "https://old.test" } });
+    const record = { repo: "acme/shop", environment: "production" };
+    const names = ["OPSCREW_APP_ENV", "OPSCREW_BUILD_ENV"];
+    await writeFile(deps.paths.files.deploySecrets, JSON.stringify({ ...record, names }));
+    const deleted: string[] = [];
+    const client = {
+      environmentCapability: async () => ({ available: true, protectedAvailable: false }),
+      ensureEnvironment: async () => {},
+      deleteSecret: async (_r: unknown, name: string) => {
+        deleted.push(name);
+      },
+    } as unknown as GitPlatformClient;
+    const setup = {
+      platform: gitPlatform("gitlab"),
+      remote: { host: "gitlab.com", owner: "acme", repo: "shop", fullPath: "acme/shop" },
+      client,
+      defaultBranch: "main",
+    };
+    const checked = await checkValueChange(deps, plan, { set: [], unset: ["VITE_API_URL"] });
+    await changePlatformAppValues(deps, plan, checked, {}, setup);
+    expect(deleted).toEqual(["OPSCREW_BUILD_ENV"]);
+    expect(JSON.parse(await readFile(deps.paths.files.deploySecrets, "utf8"))).toEqual({
+      ...record,
+      names: ["OPSCREW_APP_ENV"],
+    });
+  });
+
   it("leaves Azure DevOps out of direct-secret dispatch and recovery-copy publishing (#126 C2)", async () => {
     expect(usesDirectPlatformSecrets("gitlab-ci")).toBe(true);
     expect(usesDirectPlatformSecrets("forgejo-actions")).toBe(true);

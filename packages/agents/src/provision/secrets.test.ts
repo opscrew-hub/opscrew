@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
@@ -19,6 +19,7 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import type { PhaseDeps } from "../context";
 import { environmentPaths } from "../environments";
 import { hostingTestPlan } from "../hosting/__fixtures__/account";
 import { allocateNetwork } from "../network";
@@ -26,6 +27,7 @@ import { credentialsRecordFile } from "../rotate/record";
 import { tokenDatesFile } from "../rotate/record-tokens";
 import { keepPendingRotation } from "../rotate/values-pending";
 import {
+  changeGenerated,
   generatedValuesFile,
   recordGeneratedEntries,
   registerAppSecrets,
@@ -948,6 +950,19 @@ describe("each environment's own app values (FR-1538)", () => {
     ]);
   });
 
+  it("keeps the passwords of services that left the plan, and the network's shared keys", async () => {
+    const deps = await withFiles("prod", {});
+    const left = {
+      dbPassword: fakeSecret("generic-password", "db"),
+      services: { graph: { password: fakeSecret("generic-password", "graph") } },
+      networkPresharedKeys: { "app:laptop": randomBytes(32).toString("base64") },
+    };
+    await changeGenerated(deps, () => left);
+    await buildAppEnvironment(deps, testPlan({ postgres: false }), {});
+    const file = JSON.parse(await readFile(generatedValuesFile(deps), "utf8"));
+    expect(file).toMatchObject(left);
+  });
+
   it("offers prod its .env", async () => {
     const deps = await withFiles("prod", BOTH);
     const { offered, where, app } = await interactiveValues(deps);
@@ -1289,6 +1304,40 @@ describe("a deploy secret's place in GitHub (deploySecretPlace, setSecretAt, del
     ]);
     expect(audited[0]).not.toHaveProperty("phase");
   });
+
+  it.each(["GitHub", "a sealed run"])(
+    "forgets that GitHub has a secret it deletes, under any name of the repository (%s)",
+    async (how) => {
+      const sealedSecrets = {
+        recordDelete: () => undefined,
+      } as unknown as PhaseDeps["sealedSecrets"];
+      const deps = await createTestPhaseDeps(
+        how === "GitHub" || sealedSecrets === undefined ? {} : { sealedSecrets },
+      );
+      const date = { updatedAt: "2026-10-01T10:00:00Z", sha256: "a".repeat(64) };
+      const one = { "staging/OPSCREW_ONE": date, OPSCREW_ONE: date };
+      const datesFile = join(deps.paths.projectHomeDir, "secret_dates.json");
+      await mkdir(deps.paths.projectHomeDir, { recursive: true });
+      await writeFile(datesFile, JSON.stringify({ "acme/shop": one, "acme/earlier": one }));
+      await mkdir(dirname(deps.paths.files.deploySecrets), { recursive: true });
+      const record = { repo: "acme/shop", environment: "staging", branch: "main" };
+      await writeFile(
+        deps.paths.files.deploySecrets,
+        JSON.stringify({ ...record, names: ["OPSCREW_ONE", "OPSCREW_TWO"] }),
+      );
+      const setup = { api: new FakeGitHub(), owner: "acme", repo: "shop" };
+      await deleteSecretAt(deps, setup, { name: "OPSCREW_ONE", environment: "staging" });
+      const left = { OPSCREW_ONE: date };
+      expect(JSON.parse(await readFile(datesFile, "utf8"))).toEqual({
+        "acme/shop": left,
+        "acme/earlier": left,
+      });
+      expect(JSON.parse(await readFile(deps.paths.files.deploySecrets, "utf8"))).toEqual({
+        ...record,
+        names: ["OPSCREW_TWO"],
+      });
+    },
+  );
 
   it("names a secret with its GitHub environment (placeText)", () => {
     expect(placeText({ name: "OPSCREW_ONE" })).toBe("OPSCREW_ONE");
