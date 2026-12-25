@@ -18,6 +18,7 @@ import {
   OpsCrewError,
   type ProjectFiles,
   type ProjectPaths,
+  tfstateFile,
   toPosixRelative,
   writeFileAtomic,
 } from "@opscrew/core";
@@ -40,6 +41,7 @@ import { managedCloudflareZone } from "../provision/managed-dns";
 import { databasePassword } from "../provision/managed-values";
 import type { ManagedCloudVariable } from "../provision/publish";
 import { chooseEngine, readValidJson, writePlan } from "../shared";
+import { stateHoldsNothing } from "../shared/infra-state";
 import { managedCloudName, managedDatabase, previousOutputs } from "../shared/managed-cloud";
 import type { ManagedDnsRecord, ManagedDnsZone } from "../shared/managed-dns";
 import { placedEngine } from "../shared/managed-place";
@@ -218,6 +220,19 @@ export async function requireNoMoveLeft(deps: PhaseDeps, dir: string): Promise<v
     `${left} still has the infrastructure of an earlier move to a cloud, which opscrew/plan.yaml doesn't name any more. Nothing was changed.`,
     {
       hint: `Put opscrew/plan.yaml back as it was during that move (from Git), then run \`${ABORT_COMMAND}\` to undo it or \`${RUN_COMMAND}\` to go on. If nothing of it is left at that cloud, delete the folder ${left} instead.`,
+    },
+  );
+}
+
+/** Stops a new move back to a server while this computer has the server of another one's. */
+export async function requireNoServerLeft(deps: PhaseDeps): Promise<void> {
+  const state = tfstateFile(movingPaths(deps.paths));
+  if (await stateHoldsNothing(state)) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `This computer still has the new server of an earlier move, which opscrew/plan.yaml doesn't name any more (its state is ${toPosixRelative(deps.paths.root, state)}). Nothing was changed.`,
+    {
+      hint: `Put opscrew/plan.yaml back as it was during that move (from Git), then run \`${ABORT_COMMAND}\` to undo it or \`${RUN_COMMAND}\` to go on. If nothing of that server is left at its provider, delete that file instead.`,
     },
   );
 }

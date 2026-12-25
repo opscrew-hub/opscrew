@@ -258,6 +258,39 @@ function fileProblems(
   ];
 }
 
+/** What a design has that needs more than one server with the app's own records. */
+function setupProblems(next: DeployPlan): string[] {
+  const { dns, observability, portainer, scaling, security, servers = [] } = next;
+  const design = "the server's design";
+  return [
+    ...(servers.length === 0
+      ? []
+      : [
+          `${design} has ${plural(servers.length, "more server")} beside the app's (${listText(servers.map(({ name }) => name))}), and a move from a cloud makes only the app's`,
+        ]),
+    ...(dns.edge === undefined
+      ? []
+      : [
+          `${design} has ${dns.edge} in front of the app, which a move from a cloud doesn't set up. Turn it on once the app runs on the server`,
+        ]),
+    ...(portainer === undefined && observability?.beszel?.access !== "subdomain"
+      ? []
+      : [
+          `${design} has ${portainer === undefined ? "Beszel at a subdomain" : "Portainer beside the app"}, which a move from a cloud doesn't set up. Turn it on once the app runs on the server`,
+        ]),
+    ...(security?.cloudflareAccess === undefined
+      ? []
+      : [
+          `${design} puts Cloudflare Access in front of the app, which a move from a cloud doesn't set up. Turn it on once the app runs on the server`,
+        ]),
+    ...(scaling?.loadBalancer === undefined
+      ? []
+      : [
+          `${design} has a load balancer, which a move from a cloud doesn't set up. Turn it on once the app runs on the server`,
+        ]),
+  ];
+}
+
 /** Stops unless the server's design has a place for everything the app has at its cloud. */
 export function requireFits(
   old: DeployPlan,
@@ -289,7 +322,7 @@ export function requireFits(
       `the server's design adds ${listText(added.map(({ name, kind }) => (name === kind ? name : `${name} (${kind})`)))}, which would start empty, and OpsCrew runs none for the app on ${cloud}. Keep the one the app uses now: answer keepExternalServices in \`opscrew interview\``,
     );
   }
-  problems.push(...fileProblems(old, next, cloud, files));
+  problems.push(...fileProblems(old, next, cloud, files), ...setupProblems(next));
   if (problems.length === 0) return;
   throw refusal(
     old,

@@ -16,6 +16,7 @@ import {
   APP_SERVER,
   type DeployPlan,
   hasLocalStorage,
+  isManagedCloudTarget,
   monitoringServerName,
   postgresExtensions,
   postgresLogins,
@@ -136,9 +137,22 @@ export function copiesData(plan: DeployPlan): boolean {
   const empty = new Set(plan.retarget?.empty ?? []);
   return (
     movingBucket(plan) !== undefined ||
+    arrivingFiles(plan) ||
     statefulServices(plan).some((name) => !empty.has(name)) ||
     (hasLocalStorage(plan) && !empty.has("app")) ||
     (monitoringServerName(plan) === APP_SERVER && !empty.has("monitoring"))
+  );
+}
+
+/** True when the app comes from a managed cloud with a bucket, whose files go to the design's own. */
+function arrivingFiles({ retarget, storage }: DeployPlan): boolean {
+  const from = retarget?.from.target;
+  return (
+    storage?.objectStorage !== undefined &&
+    from !== undefined &&
+    isManagedCloudTarget(from) &&
+    "storage" in from.components &&
+    from.components.storage !== undefined
   );
 }
 

@@ -12,6 +12,7 @@ import type {
 import { OpsCrewError, tfstateFile, toPosixRelative } from "@opscrew/core";
 import type { EnginePreference } from "@opscrew/iac-engine";
 import {
+  arrivalLayout,
   type InfraLayout,
   lostLayout,
   type MoveLayoutName,
@@ -24,6 +25,7 @@ import {
   type DeployTarget,
   isCloudProvider,
   isCloudTarget,
+  isManagedCloudProvider,
   type Requirements,
   type Retarget,
   targetArch,
@@ -328,6 +330,8 @@ export interface OpenSessionInput {
  */
 function needsState(plan: DeployPlan): boolean {
   const from = moveOf({ plan }).from.target;
+  // The cloud's infrastructure has a state of its own, and the new server's begins with the move.
+  if (isManagedCloudProvider(from.provider)) return false;
   if (isCloudProvider(from.provider) || isCloudProvider(plan.target.provider)) return true;
   if (!managedDns(plan)) return false;
   return (
@@ -522,12 +526,17 @@ export async function recordAdopted(session: MoveSession): Promise<void> {
 /**
  * The move's layout `name`, from the old side (`plan.retarget.from`) to the new one (`plan.target`).
  * A lost server OpsCrew created was never renamed: `finish` is {@link lostLayout}, and in every
- * other layout the old side is an address, that server's.
+ * other layout the old side is an address, that server's. A managed cloud isn't in the server's root at
+ * all, which has no record of the app's before `switched`.
  */
 export function layoutOf(session: Pick<MoveSession, "plan">, name: MoveLayoutName): InfraLayout {
   const move = moveOf(session);
   const from = oldSideTarget(move);
   const { app, target } = session.plan;
+  if (isManagedCloudProvider(from.provider)) {
+    // Until the switch the domain's records lead to the cloud, whatever this root says.
+    return arrivalLayout(target, { holdDns: name !== "switched" && name !== "finish" });
+  }
   if (move.lost === undefined || !isCloudTarget(from)) return moveLayout(name, from, target);
   if (name === "finish") return lostLayout(from, target);
   const { provider, edge } = from;

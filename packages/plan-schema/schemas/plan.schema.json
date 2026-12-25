@@ -7444,6 +7444,724 @@
                   },
                   "required": ["provider", "mode", "site"],
                   "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "provider": {
+                      "type": "string",
+                      "const": "aws"
+                    },
+                    "mode": {
+                      "type": "string",
+                      "const": "aws-managed"
+                    },
+                    "region": {
+                      "type": "string",
+                      "pattern": "^[a-z]{2}-[a-z-]+-\\d$"
+                    },
+                    "preset": {
+                      "type": "string",
+                      "enum": ["lean", "balanced", "production-ha"]
+                    },
+                    "compute": {
+                      "type": "string",
+                      "enum": [
+                        "ec2-compose",
+                        "lightsail-containers",
+                        "ecs-fargate",
+                        "ecs-ec2",
+                        "lambda-web",
+                        "lambda-event"
+                      ]
+                    },
+                    "components": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                          "service": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "why": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "alternatives": {
+                            "default": [],
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "service": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "monthlyCostUsd": {
+                                  "type": "number",
+                                  "minimum": 0
+                                },
+                                "whyNot": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "required": ["service", "monthlyCostUsd", "whyNot"],
+                              "additionalProperties": false
+                            }
+                          },
+                          "monthlyCostUsd": {
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          "config": {
+                            "default": {},
+                            "type": "object",
+                            "propertyNames": {
+                              "type": "string"
+                            },
+                            "additionalProperties": {
+                              "type": ["string", "number", "boolean"]
+                            }
+                          }
+                        },
+                        "required": ["service", "why", "monthlyCostUsd"],
+                        "additionalProperties": false
+                      }
+                    },
+                    "pins": {
+                      "default": {},
+                      "type": "object",
+                      "properties": {
+                        "region": {
+                          "type": "string",
+                          "pattern": "^[a-z]{2}-[a-z-]+-\\d$"
+                        },
+                        "budgetCapUsd": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "noNat": {
+                          "type": "boolean"
+                        },
+                        "existingVpcId": {
+                          "type": "string",
+                          "pattern": "^vpc-[0-9a-f]{8,17}$"
+                        },
+                        "existingDb": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "keepCloudflareDns": {
+                          "type": "boolean"
+                        },
+                        "cloudFront": {
+                          "type": "boolean"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "guardrails": {
+                      "default": {
+                        "privateDatabase": true,
+                        "encryptionAtRest": true,
+                        "automatedBackups": true,
+                        "s3BlockPublicAccess": true,
+                        "leastPrivilegeIam": true,
+                        "logRetention": true,
+                        "noPrivateCa": true
+                      },
+                      "type": "object",
+                      "properties": {
+                        "privateDatabase": {
+                          "default": true,
+                          "type": "boolean"
+                        },
+                        "encryptionAtRest": {
+                          "default": true,
+                          "type": "boolean"
+                        },
+                        "automatedBackups": {
+                          "default": true,
+                          "type": "boolean"
+                        },
+                        "s3BlockPublicAccess": {
+                          "default": true,
+                          "type": "boolean"
+                        },
+                        "leastPrivilegeIam": {
+                          "default": true,
+                          "type": "boolean"
+                        },
+                        "logRetention": {
+                          "default": true,
+                          "type": "boolean"
+                        },
+                        "noPrivateCa": {
+                          "default": true,
+                          "type": "boolean"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "exceptions": {
+                      "default": [],
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "guardrail": {
+                            "type": "string",
+                            "enum": [
+                              "privateDatabase",
+                              "encryptionAtRest",
+                              "automatedBackups",
+                              "s3BlockPublicAccess",
+                              "leastPrivilegeIam",
+                              "logRetention",
+                              "noPrivateCa"
+                            ]
+                          },
+                          "reason": {
+                            "type": "string",
+                            "minLength": 8
+                          }
+                        },
+                        "required": ["guardrail", "reason"],
+                        "additionalProperties": false
+                      }
+                    },
+                    "choices": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[^=\\s]+=.+$"
+                      }
+                    },
+                    "createOidcProvider": {
+                      "type": "boolean"
+                    },
+                    "observability": {
+                      "default": {
+                        "logsRetentionDays": 30,
+                        "containerInsights": false,
+                        "alarms": true,
+                        "managedGrafana": false,
+                        "openSearch": false,
+                        "tracing": "none",
+                        "otelCollector": false
+                      },
+                      "type": "object",
+                      "properties": {
+                        "logsRetentionDays": {
+                          "default": 30,
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "containerInsights": {
+                          "default": false,
+                          "type": "boolean"
+                        },
+                        "alarms": {
+                          "default": true,
+                          "type": "boolean"
+                        },
+                        "managedGrafana": {
+                          "default": false,
+                          "type": "boolean"
+                        },
+                        "openSearch": {
+                          "default": false,
+                          "type": "boolean"
+                        },
+                        "tracing": {
+                          "default": "none",
+                          "type": "string",
+                          "enum": ["none", "xray", "application-signals"]
+                        },
+                        "otelCollector": {
+                          "default": false,
+                          "type": "boolean"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": ["provider", "mode", "region", "preset", "compute", "components"],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "provider": {
+                      "type": "string",
+                      "const": "azure"
+                    },
+                    "mode": {
+                      "type": "string",
+                      "const": "azure-managed"
+                    },
+                    "region": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9]{2,31}$"
+                    },
+                    "preset": {
+                      "type": "string",
+                      "enum": ["lean", "balanced", "production-ha"]
+                    },
+                    "compute": {
+                      "type": "string",
+                      "enum": ["container-apps", "app-service", "vm-compose"]
+                    },
+                    "components": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                          "service": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "why": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "alternatives": {
+                            "default": [],
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "service": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "monthlyCostUsd": {
+                                  "type": "number",
+                                  "minimum": 0
+                                },
+                                "whyNot": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "required": ["service", "monthlyCostUsd", "whyNot"],
+                              "additionalProperties": false
+                            }
+                          },
+                          "monthlyCostUsd": {
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          "config": {
+                            "default": {},
+                            "type": "object",
+                            "propertyNames": {
+                              "type": "string"
+                            },
+                            "additionalProperties": {
+                              "type": ["string", "number", "boolean"]
+                            }
+                          }
+                        },
+                        "required": ["service", "why", "monthlyCostUsd"],
+                        "additionalProperties": false
+                      }
+                    },
+                    "pins": {
+                      "default": {},
+                      "type": "object",
+                      "properties": {
+                        "region": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9]{2,31}$"
+                        },
+                        "budgetCapUsd": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "noNat": {
+                          "type": "boolean"
+                        },
+                        "noFrontDoor": {
+                          "type": "boolean"
+                        },
+                        "existingVnetId": {
+                          "type": "string",
+                          "pattern": "^\\/subscriptions\\/[0-9a-fA-F-]+\\/resourceGroups\\/[^/]+\\/providers\\/Microsoft\\.Network\\/virtualNetworks\\/[^/]+$"
+                        },
+                        "existingDb": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "keepCloudflareDns": {
+                          "type": "boolean"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "guardrails": {
+                      "default": {
+                        "privateDatabase": true,
+                        "encryptionAtRest": true,
+                        "automatedBackups": true,
+                        "privateStorage": true,
+                        "leastPrivilegeRbac": true,
+                        "logRetention": true,
+                        "noFrontDoorOnLean": true,
+                        "noRetiringRedis": true
+                      },
+                      "type": "object",
+                      "properties": {
+                        "privateDatabase": {
+                          "default": true,
+                          "type": "boolean"
+                        },
+                        "encryptionAtRest": {
+                          "default": true,
+                          "type": "boolean"
+                        },
+                        "automatedBackups": {
+                          "default": true,
+                          "type": "boolean"
+                        },
+                        "privateStorage": {
+                          "default": true,
+                          "type": "boolean"
+                        },
+                        "leastPrivilegeRbac": {
+                          "default": true,
+                          "type": "boolean"
+                        },
+                        "logRetention": {
+                          "default": true,
+                          "type": "boolean"
+                        },
+                        "noFrontDoorOnLean": {
+                          "default": true,
+                          "type": "boolean"
+                        },
+                        "noRetiringRedis": {
+                          "default": true,
+                          "type": "boolean"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "exceptions": {
+                      "default": [],
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "guardrail": {
+                            "type": "string",
+                            "enum": [
+                              "privateDatabase",
+                              "encryptionAtRest",
+                              "automatedBackups",
+                              "privateStorage",
+                              "leastPrivilegeRbac",
+                              "logRetention",
+                              "noFrontDoorOnLean",
+                              "noRetiringRedis"
+                            ]
+                          },
+                          "reason": {
+                            "type": "string",
+                            "minLength": 8
+                          }
+                        },
+                        "required": ["guardrail", "reason"],
+                        "additionalProperties": false
+                      }
+                    },
+                    "choices": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[^=\\s]+=.+$"
+                      }
+                    },
+                    "observability": {
+                      "default": {
+                        "logsRetentionDays": 30,
+                        "applicationInsights": false,
+                        "alerts": true,
+                        "managedGrafana": false
+                      },
+                      "type": "object",
+                      "properties": {
+                        "logsRetentionDays": {
+                          "default": 30,
+                          "type": "integer",
+                          "minimum": 30,
+                          "maximum": 730
+                        },
+                        "applicationInsights": {
+                          "default": false,
+                          "type": "boolean"
+                        },
+                        "alerts": {
+                          "default": true,
+                          "type": "boolean"
+                        },
+                        "managedGrafana": {
+                          "default": false,
+                          "type": "boolean"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": ["provider", "mode", "region", "preset", "compute", "components"],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "provider": {
+                      "type": "string",
+                      "const": "gcp"
+                    },
+                    "mode": {
+                      "type": "string",
+                      "const": "gcp-managed"
+                    },
+                    "region": {
+                      "type": "string",
+                      "pattern": "^[a-z]+-[a-z]+\\d+$"
+                    },
+                    "preset": {
+                      "type": "string",
+                      "enum": ["lean", "balanced", "production-ha"]
+                    },
+                    "compute": {
+                      "type": "string",
+                      "enum": ["cloud-run", "compute-engine"]
+                    },
+                    "components": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                          "service": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "why": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "alternatives": {
+                            "default": [],
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "service": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "monthlyCostUsd": {
+                                  "type": "number",
+                                  "minimum": 0
+                                },
+                                "whyNot": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "required": ["service", "monthlyCostUsd", "whyNot"],
+                              "additionalProperties": false
+                            }
+                          },
+                          "monthlyCostUsd": {
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          "config": {
+                            "default": {},
+                            "type": "object",
+                            "propertyNames": {
+                              "type": "string"
+                            },
+                            "additionalProperties": {
+                              "type": ["string", "number", "boolean"]
+                            }
+                          }
+                        },
+                        "required": ["service", "why", "monthlyCostUsd"],
+                        "additionalProperties": false
+                      }
+                    },
+                    "pins": {
+                      "default": {},
+                      "type": "object",
+                      "properties": {
+                        "region": {
+                          "type": "string",
+                          "pattern": "^[a-z]+-[a-z]+\\d+$"
+                        },
+                        "projectId": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9-]{4,28}[a-z0-9]$"
+                        },
+                        "budgetCapUsd": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "noNat": {
+                          "type": "boolean"
+                        },
+                        "noGlobalAlb": {
+                          "type": "boolean"
+                        },
+                        "existingVpcId": {
+                          "type": "string",
+                          "pattern": "^projects\\/[a-z][a-z0-9-]{4,28}[a-z0-9]\\/global\\/networks\\/[a-z][a-z0-9-]{0,62}$"
+                        },
+                        "existingDb": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "keepCloudflareDns": {
+                          "type": "boolean"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "guardrails": {
+                      "default": {
+                        "privateDatabase": true,
+                        "encryptionAtRest": true,
+                        "automatedBackups": true,
+                        "privateStorage": true,
+                        "leastPrivilegeIam": true,
+                        "noStaticSaKeys": true,
+                        "noLegacyVpcConnector": true,
+                        "noLegacyRedis": true,
+                        "noGlobalAlbOnLean": true
+                      },
+                      "type": "object",
+                      "properties": {
+                        "privateDatabase": {
+                          "default": true,
+                          "type": "boolean"
+                        },
+                        "encryptionAtRest": {
+                          "default": true,
+                          "type": "boolean"
+                        },
+                        "automatedBackups": {
+                          "default": true,
+                          "type": "boolean"
+                        },
+                        "privateStorage": {
+                          "default": true,
+                          "type": "boolean"
+                        },
+                        "leastPrivilegeIam": {
+                          "default": true,
+                          "type": "boolean"
+                        },
+                        "noStaticSaKeys": {
+                          "default": true,
+                          "type": "boolean"
+                        },
+                        "noLegacyVpcConnector": {
+                          "default": true,
+                          "type": "boolean"
+                        },
+                        "noLegacyRedis": {
+                          "default": true,
+                          "type": "boolean"
+                        },
+                        "noGlobalAlbOnLean": {
+                          "default": true,
+                          "type": "boolean"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "exceptions": {
+                      "default": [],
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "guardrail": {
+                            "type": "string",
+                            "enum": [
+                              "privateDatabase",
+                              "encryptionAtRest",
+                              "automatedBackups",
+                              "privateStorage",
+                              "leastPrivilegeIam",
+                              "noStaticSaKeys",
+                              "noLegacyVpcConnector",
+                              "noLegacyRedis",
+                              "noGlobalAlbOnLean"
+                            ]
+                          },
+                          "reason": {
+                            "type": "string",
+                            "minLength": 8
+                          }
+                        },
+                        "required": ["guardrail", "reason"],
+                        "additionalProperties": false
+                      }
+                    },
+                    "choices": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[^=\\s]+=.+$"
+                      }
+                    },
+                    "observability": {
+                      "default": {
+                        "logsRetentionDays": 30,
+                        "cloudTrace": false,
+                        "alerts": true
+                      },
+                      "type": "object",
+                      "properties": {
+                        "logsRetentionDays": {
+                          "default": 30,
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 3650
+                        },
+                        "cloudTrace": {
+                          "default": false,
+                          "type": "boolean"
+                        },
+                        "alerts": {
+                          "default": true,
+                          "type": "boolean"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": ["provider", "mode", "region", "preset", "compute", "components"],
+                  "additionalProperties": false
                 }
               ]
             },

@@ -42,7 +42,13 @@ import {
   serverDatabase,
 } from "./managed-back-check";
 import { lookAtCloud } from "./managed-copy";
-import { forgetMovingFiles, movesData, movingDeps, movingDir } from "./managed-side";
+import {
+  forgetMovingFiles,
+  movesData,
+  movingDeps,
+  movingDir,
+  requireNoServerLeft,
+} from "./managed-side";
 import { copyMinutes } from "./managed-switch";
 import { sideWords } from "./sides";
 import {
@@ -467,6 +473,7 @@ export async function planBack(
   const files = await filesAt(deps, old, at, outputs.files);
 
   // What a start that was cut off left: no move is recorded, so nothing uses it.
+  await requireNoServerLeft(deps);
   await forgetMovingFiles(deps);
   try {
     const fresh = movingDeps(deps);

@@ -150,6 +150,18 @@ describe("what a move from a cloud takes (feature 104)", () => {
     expect(() => fits(cloud("gcp"), server(POSTGRES), none)).not.toThrow();
   });
 
+  it.each([
+    ["more servers", { servers: [{ name: "db1" }] }, "1 more server beside the app's (db1)"],
+    ["another edge", { dns: { ...next.dns, edge: "bunny" } }, "has bunny in front"],
+    ["Portainer", { portainer: {} }, "Portainer beside the app"],
+    ["Beszel", { observability: { beszel: { access: "subdomain" } } }, "Beszel at a subdomain"],
+    ["Access", { security: { cloudflareAccess: {} } }, "Cloudflare Access in front"],
+    ["a load balancer", { scaling: { loadBalancer: {} } }, "has a load balancer"],
+  ])("refuses a design with %s", (_what, more, said) => {
+    const plan = { ...server(POSTGRES), ...more } as unknown as DeployPlan;
+    expect(() => fits(cloud(), plan)).toThrow(said);
+  });
+
   it("names every reason at once", () => {
     const plan = server(POSTGRES, service("meilisearch", "search"));
     expect(() => fits(cloud(), plan, { version: "18.1", files: { count: 1, bytes: 1 } })).toThrow(
