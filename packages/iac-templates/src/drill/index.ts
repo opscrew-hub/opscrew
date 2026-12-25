@@ -27,7 +27,7 @@ import { drillDataRoot } from "../runtime/data-root";
 import { GAME_AGENT_BACKUP_PREFIX, GAME_AGENT_DATA_PREFIX } from "../runtime/game-agent";
 import { runtimeDir } from "../runtime-dir";
 import type { RenderedFile } from "../types";
-import { escapeRegex, forgeHosts } from "../workflow/forgejo-gitea";
+import { escapeRegex, forgeHosts, onForge } from "../workflow/forgejo-gitea";
 import { DIGEST_REF_PATTERN, planFilePath } from "../workflow/shared";
 import { CRYPT_HEADER_PART, type RestoreProject } from "../workflow/snapshots";
 
