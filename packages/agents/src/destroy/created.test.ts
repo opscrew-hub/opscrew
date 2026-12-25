@@ -32,6 +32,7 @@ import {
   freshFacts,
   hostKeyBlob,
   listedRunner,
+  newerTuning,
   OWN_IPV4,
   OwnEngine,
   ownCloudflare,
@@ -317,6 +318,16 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy of an own server OpsCre
       "teardown",
     ]);
     expect(p.deps.reporter.text()).toContain("nothing to undo");
+  });
+
+  it("says nothing of settings a newer version made there: they go with the server (106)", async () => {
+    const p = await provisioned();
+    p.host.facts = { ...p.host.facts, tuning: newerTuning("shop") };
+    await destroy(p).run;
+    expect(p.host.applies.at(-1)?.plan.purpose).toBe("teardown");
+    const text = p.deps.reporter.text();
+    expect(text).not.toContain("net.core.busy_poll");
+    expect(text).not.toContain("--undo-host");
   });
 
   it("reaches nothing on the host outside the VM's own resources", async () => {

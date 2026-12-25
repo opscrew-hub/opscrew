@@ -32,6 +32,7 @@ import {
   FakeHostServer,
   FakeServers,
   fakeCloudflare,
+  freshTuning,
   HOST_KEY,
   OwnEngine,
   ownRunner,
@@ -412,6 +413,39 @@ describe.skipIf(!findExecutable("git"))("runDestroy with extra servers (US2 #6, 
     expect((await readServerAddresses(s.deps.paths)).ownServers?.data?.host).toBe(DATA_HOST);
   });
 
+  it("stops before an extra own server with something a newer version set, and one run finishes it after the update (106)", async () => {
+    const plan = deployedSplit("own", false);
+    const s = await setup(plan);
+    const host = ownDataServer(plan, s.deps.paths.projectId);
+    const tuning = { ...freshTuning(), unknown: ["net.core.busy_poll"] };
+    host.facts = { ...host.facts, tuning };
+    const run = () =>
+      runDestroy(s.deps, {
+        services: {
+          ...s.services,
+          remote: rootShell,
+          own: { host, verifyLogin: async () => true },
+        },
+        snapshot: false,
+        confirm: async () => true,
+      });
+    await expect(run()).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(
+        /can't remove shop from server data yet, so it removed nothing from it\..*net\.core\.busy_poll/,
+      ),
+      hint: expect.stringContaining("Update OpsCrew"),
+    });
+    // Only SSH was opened again, before the private network went.
+    expect(host.applies.map((a) => a.plan.purpose)).toEqual(["setup"]);
+
+    host.facts = { ...host.facts, tuning: freshTuning() };
+    await run();
+    expect(host.applies.map((a) => a.plan.purpose)).toEqual(["setup", "teardown", "undo"]);
+    const { deployment } = await readArtifact("plan", s.deps.paths.files.plan);
+    expect(deployment.destroyedAt).toBeDefined();
+  });
+
   it("changes nothing on an extra own server when the destroy plan is refused", async () => {
     const plan = deployedSplit("own", false);
     const s = await setup(plan, (request) => !request.title.startsWith("Delete shop"));
@@ -433,6 +467,14 @@ describe.skipIf(!findExecutable("git"))("runDestroy with extra servers (US2 #6, 
     const plan = deployedSplit("own");
     const s = await setup(plan);
     const host = ownDataServer(plan, s.deps.paths.projectId, true);
+    // What a newer version set there for another app is that app's to take back (106).
+    host.facts = {
+      ...host.facts,
+      tuning: {
+        ...freshTuning(),
+        unknown: ["net.core.busy_poll in /etc/opscrew/tuning/apps/blog"],
+      },
+    };
     await runDestroy(s.deps, {
       services: { ...s.services, remote: rootShell, own: { host, verifyLogin: async () => true } },
       snapshot: false,

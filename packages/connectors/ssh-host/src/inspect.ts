@@ -182,6 +182,7 @@ import {
   type StorageFacts,
 } from "./storage";
 import { parseTailscaleInspect, TAILSCALE_INSPECT_SNIPPET } from "./tailscale";
+import { parseTuning, TUNING_SNIPPET } from "./tuning";
 import { AppNameSchema, HOST_PLAN_SCHEMA_VERSION, type HostPlan, type HostStep } from "./types";
 import { parseUptimeReport, UPTIME_REPORT_SNIPPET } from "./uptime-report";
 import {
@@ -916,6 +917,7 @@ docker_info && printf '%s\\n' "$docker_info_json" | sed -n 's/.*"FirewallBackend
   ["dns-updater-files", DNS_UPDATER_FILES_SNIPPET],
   ["uptime-report", UPTIME_REPORT_SNIPPET],
   ["crash-loop", CRASH_LOOP_INSPECT_SNIPPET],
+  ["tuning", TUNING_SNIPPET],
   ["autoscale", AUTOSCALE_INSPECT_SNIPPET],
   ["game-agent-bounds", GAME_AGENT_BOUNDS_SNIPPET],
   [
@@ -1400,6 +1402,10 @@ export function factsFromOutput(output: string, privilege: HostFacts["privilege"
         cl.timer !== null ||
         cl.instances.length > 0;
       return hasAny ? { crashLoop: cl } : {};
+    })(),
+    ...(() => {
+      const tuning = parseTuning(text("tuning"));
+      return tuning === undefined ? {} : { tuning };
     })(),
     ...(() => {
       const as = parseAutoscaleFacts(text("autoscale"));

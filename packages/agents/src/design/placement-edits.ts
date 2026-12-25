@@ -16,6 +16,8 @@ import {
   ReplicaSchema,
   ScalingSchema,
   ServerNameSchema,
+  type TuningEntry,
+  TuningSchema,
 } from "@opscrew/plan-schema";
 import { parse } from "yaml";
 import { z } from "zod";
@@ -73,6 +75,7 @@ const EditsSchema = z.strictObject({
   network: NetworkSchema.optional(),
   move: MoveSchema.optional(),
   scaling: EditedScalingSchema.optional(),
+  tuning: TuningSchema.optional(),
 });
 
 /** What `opscrew/plan.yaml` says about where the services and app copies run, read before its rules across them. */
@@ -94,6 +97,8 @@ export interface PlacementEdits {
   scaling?: EditedScaling;
   network?: Network;
   move?: Move;
+  /** `plan.tuning` (106), which names servers and containers: put back once they are designed. */
+  tuning?: TuningEntry[];
   /**
    * The self-hosted monitoring (`observability.monitoring`): its rules name a server and the
    * network, so it is read with them and put back once they are designed.
@@ -166,7 +171,7 @@ export async function readPlanWithEdits(file: string): Promise<PlanWithEdits | u
     }
   }
   if (!isRecord(raw)) throw failure;
-  const { servers, network, move, scaling, ...others } = raw;
+  const { servers, network, move, scaling, tuning, ...others } = raw;
   // Monitoring's rules name a server and the network, so it is read with them (a block that is
   // not valid in itself stays, and the plan's own error names it).
   const { monitoring: block, ...observability }: Record<string, unknown> = isRecord(
@@ -277,7 +282,7 @@ export async function readPlanWithEdits(file: string): Promise<PlanWithEdits | u
       )
     );
   }
-  const edits = EditsSchema.safeParse({ servers, network, move, scaling });
+  const edits = EditsSchema.safeParse({ servers, network, move, scaling, tuning });
   for (const issue of edits.error?.issues ?? []) {
     issues.push({ path: issue.path.map(String).join("."), message: issue.message });
   }
@@ -300,6 +305,7 @@ export async function readPlanWithEdits(file: string): Promise<PlanWithEdits | u
       ...(edits.data.scaling === undefined ? {} : { scaling: edits.data.scaling }),
       ...(edits.data.network === undefined ? {} : { network: edits.data.network }),
       ...(edits.data.move === undefined ? {} : { move: edits.data.move }),
+      ...(edits.data.tuning === undefined ? {} : { tuning: edits.data.tuning }),
       ...(monitoring === undefined ? {} : { monitoring }),
       ...(addonsOff.length === 0 ? {} : { addonsOff }),
     },

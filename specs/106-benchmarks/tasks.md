@@ -35,18 +35,18 @@ T10608), which stands on its own if the first is late. Paths without a package a
     the commands
   - **Accept:** what each figure means, what is removed, what a live app feels; the JSON of plan and report.
   - **Effort:** medium.
-- [ ] T10606 (shared: plan-schema) Tuning in the plan and on the server
+- [x] T10606 (shared: plan-schema) Tuning in the plan and on the server
   - **Owns:** `packages/plan-schema/src/plan.ts` (`tuning`), the `sysctl` step and the new unit in
     `packages/connectors/ssh-host/src/`, `drift/host.ts`, `verify`
   - **Accept:** FR-10613, FR-10614, FR-10616, SC-10603; decision 10. A plan without `tuning` keeps its bytes
     and hash.
   - **Effort:** high.
-- [ ] T10607 What to propose
+- [x] T10607 What to propose
   - **Owns:** `advise/rules/tuning.ts` with decision 9's table; `advise/apply.ts`
   - **Accept:** US2; FR-10612, FR-10615. One test per row with and without its evidence, and each conflict.
     Several apps on one server, seen from each app.
   - **Effort:** high.
-- [ ] T10608 The guide for tuning
+- [x] T10608 The guide for tuning
   - **Owns:** `docs/guide/tuning.md`, links from the game, radio and bot guides
   - **Accept:** each setting, why, its source, and how to undo it.
   - **Effort:** low.

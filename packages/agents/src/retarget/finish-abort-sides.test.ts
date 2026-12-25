@@ -33,6 +33,7 @@ import {
   LAN_IPV4,
   type MoveEvent,
   movePlan,
+  newerTuning,
   OWN_IPV4,
   ownPlan,
   ownRunner,
@@ -175,6 +176,21 @@ describe.skipIf(!findExecutable("git"))("--finish and --abort on a server the us
     expect(name.previews).toMatchObject([{ name: "shop", provider: "own", resources: [] }]);
     expectOnlyTheApp(s);
   });
+
+  it.each(["old", "new"] as const)(
+    "leaves the %s server's tuning that only a newer version knows, and never names destroy (106)",
+    async (which) => {
+      const s = await ownMove(which);
+      s.host.facts = { ...s.host.facts, tuning: newerTuning("shop") };
+      await removeSide(s.session, which);
+      expectOnlyTheApp(s);
+      expect(s.host.facts.tuning).toEqual(newerTuning("shop"));
+      const said = s.deps.reporter.text();
+      // The plan points at the other server by then: destroy would remove the app that runs.
+      expect(said).toMatch(/net\.core\.busy_poll.*\/etc\/opscrew\/tuning\/state/);
+      expect(`${said}\n${JSON.stringify(s.handler.requests)}`).not.toContain("opscrew destroy");
+    },
+  );
 
   it("--finish says that a promotion's old primary goes with the old server's data, never copied", async () => {
     const s = await ownMove("old");

@@ -77,6 +77,9 @@ changes or deletes it. The command changes nothing on a server.
   image there would not load. OpsCrew warns when the page asks for one. Files on another address work.
 - **At most 512 KiB, saved as UTF-8.** `on` refuses a larger or an empty file, a link in its place, and
   a page in which OpsCrew's scan finds a secret, before it changes anything.
+- **Visitors get the copy on the server.** `on` puts it there, so a later change or deletion in the repository
+  doesn't reach them until you run `on` again: with your page as it is then, or OpsCrew's when it's gone.
+  `off` needs `opscrew/plan.yaml`. If you deleted the `opscrew` folder, bring it back from Git first.
 - **What you approve is what visitors get:** the plan names the page and its SHA-256, and the hash you
   approve covers it.
 

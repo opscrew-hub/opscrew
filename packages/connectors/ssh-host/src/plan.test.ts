@@ -1099,6 +1099,28 @@ describe("planHost: the web filter behind Cloudflare's proxy", () => {
     ).toBe("f1478d592e0984ba35ec1bd560699c01afbb9380f005ae088fe1dce4cae7fc5a");
   });
 
+  it("a plan without tuning keeps those bytes, whatever the server's settings are (106)", async () => {
+    const [fake, used] = [new FakeHost(), new FakeHost()];
+    await provision(used);
+    for (const [host, hash] of [
+      [fake, "2e67cffa0e3ed4a81ab3bb2413dec7adfb73643f1b948979d4fc5413558df75f"],
+      [used, "e78d00e243f016ca472bbbf7d68be5a6fc2a01eeb68b0f47d6081c489f347391"],
+    ] as const) {
+      const { tuning, ...unread } = await inspectHost(host);
+      if (tuning === undefined) throw new Error("the look reads the kernel settings");
+      const othersToo = {
+        ...tuning,
+        apps: [{ app: "blog", settings: { "vm.swappiness": "10" } }],
+        state: [{ key: "vm.swappiness" as const, before: "60", set: ["10"] }],
+      };
+      for (const facts of [unread, { ...unread, tuning }, { ...unread, tuning: othersToo }]) {
+        const plan = planHost(facts, desiredFor(host), "opscrew provision");
+        expect(hostPlanHash(plan)).toBe(hash);
+        expect(JSON.stringify(plan)).not.toContain("tuning");
+      }
+    }
+  });
+
   it("plans the IPv4 filter after ufw, with the ranges sorted, and leaves ufw as it is", async () => {
     const fake = new FakeHost();
     const facts = await inspectHost(fake);

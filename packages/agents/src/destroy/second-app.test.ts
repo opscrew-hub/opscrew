@@ -18,7 +18,7 @@ import {
 import { runProvision } from "../provision/run";
 import { readOwnServer, recordOwnServer, serverAddressesFile } from "../shared";
 import { exportFacts } from "../shares/facts";
-import { ED25519_FINGERPRINT, SERVER_IPV4 } from "../testing";
+import { ED25519_FINGERPRINT, newerTuning, SERVER_IPV4 } from "../testing";
 import { runDestroy } from "./run";
 import type { DestroyServices } from "./types";
 
@@ -192,6 +192,21 @@ describe("a second app's destroy", () => {
     const local = JSON.parse(await readFile(serverAddressesFile(s.deps.paths), "utf8"));
     expect(local.own).toBeUndefined();
     expect(await readOwnServer(s.deps.paths)).toBeUndefined();
+  });
+
+  it("leaves tuning that only a newer version knows, and names no command that is refused here (106)", async () => {
+    const s = await provisioned();
+    const tuning = newerTuning("inventory");
+    s.host.facts = { ...s.host.facts, tuning };
+    await runDestroy(s.deps, { services: services(s), confirm: async () => true });
+    expect(s.host.facts.apps.find((app) => app.name === "inventory")).toBeUndefined();
+    expect(s.host.facts.tuning).toEqual(tuning);
+    const said = s.deps.reporter
+      .text()
+      .split("\n")
+      .find((line) => line.includes("net.core.busy_poll"));
+    expect(said).toContain("Delete /etc/opscrew/tuning/apps/inventory on that server");
+    expect(said).not.toContain("opscrew destroy");
   });
 
   it("refuses --undo-host before any change: the server's setup is the first app's", async () => {

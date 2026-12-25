@@ -32,6 +32,7 @@ import {
   readArtifact,
   servicesOn,
   targetArch,
+  tuningPlace,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { buildDesignOptions } from "../design";
@@ -83,6 +84,7 @@ import { knownHostsName, type ScannedHostKey, writeKnownHost } from "../shared/w
 import { type OwnFirstApp, ownFirstApp, recordOwnFirstApp } from "../shares/own-first-app";
 import { letsIn } from "../shares/web-ports";
 import { serverShell } from "../status/servers";
+import { tuningAfterMove } from "../tuning";
 import { besideFirstApp } from "./beside";
 import {
   bucketChoice,
@@ -548,6 +550,12 @@ function buildChanges(plan: DeployPlan, next: NewSide): string[] {
     // Design gives every recreate its reason.
     const why = deploy.strategy === "rolling" ? ROLLING_NOTE : (deploy.reason ?? "");
     changes.push(`Deploys: ${deploy.strategy} (was ${plan.deploy.strategy}). ${why}`.trimEnd());
+  }
+  const { dropped } = tuningAfterMove(plan, next.target);
+  if (dropped.length > 0) {
+    changes.push(
+      `Tuning: ${listText(dropped.map(tuningPlace))} ${dropped.length === 1 ? "doesn't" : "don't"} move, because the old server's own figures asked for ${dropped.length === 1 ? "it" : "them"}. After the move, \`opscrew advise\` proposes what the new server needs.`,
+    );
   }
   return changes;
 }
@@ -1410,6 +1418,7 @@ export async function startMove(
         ...(moves !== undefined ? { objectStorage: moves.old } : {}),
         ...(network !== undefined ? { member: network.member } : {}),
         ...runningOf(plan),
+        ...(plan.tuning === undefined ? {} : { tuning: plan.tuning }),
       },
       step: "started",
       empty: lost?.data.empty ?? [],
@@ -1417,8 +1426,11 @@ export async function startMove(
       startedAt: deps.clock.now().toISOString(),
     };
     // The move's plan, recorded only once the summary is confirmed.
+    const { tuning: _tuning, ...untuned } = plan;
+    const { kept: tuningKept } = tuningAfterMove(plan, next.target);
     const moving: DeployPlan = {
-      ...plan,
+      ...untuned,
+      ...(tuningKept === undefined ? {} : { tuning: tuningKept }),
       target: next.target,
       // The new side's cost, with the plan's one-time fees and ended items.
       cost: carryRecords(next.cost, plan.cost),
