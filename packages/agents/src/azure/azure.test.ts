@@ -47,7 +47,6 @@ import {
   runAzureDrift,
   runAzureLogs,
   runAzureProvision,
-  runAzureRestoreDrill,
   runAzureRotateSecrets,
   runAzureSnapshotList,
   runAzureSnapshotTake,
@@ -227,14 +226,6 @@ function fakeConnector(overrides?: Partial<ManagedCloudConnector>): ManagedCloud
       engine: "postgres",
       createdAt: "2026-11-27T12:00:00.000Z",
       status: "Completed",
-    })),
-    runRestoreDrill: vi.fn(async ({ snapshotId, service }) => ({
-      snapshotId,
-      service,
-      verified: true,
-      durationMs: 310,
-      cleanedUp: true,
-      detail: "Restored private throwaway Flexible Server, verified Ready, and confirmed deleted.",
     })),
     ...overrides,
   };
@@ -1546,15 +1537,6 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
       allowWorkspaceFallback: true,
     });
     expect(taken.id).toMatch(/^opscrew-shop-api-prod-[0-9a-f]{8}-db-/);
-
-    const drill = await runAzureRestoreDrill(deps, {
-      plan: designed.plan,
-      connector,
-      snapshotId: "2026-11-27T11:00:00Z",
-      allowWorkspaceFallback: true,
-    });
-    expect(drill.verified).toBe(true);
-    expect(drill.cleanedUp).toBe(true);
 
     const rotated = await runAzureRotateSecrets(deps, {
       plan: designed.plan,

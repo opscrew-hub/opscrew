@@ -1928,7 +1928,9 @@ function renderDatabaseTf(ctx: RenderAwsHclContext): string | undefined {
   if (db === undefined || engine === undefined) return undefined;
   const publiclyAccessible = ctx.target.guardrails.privateDatabase ? "false" : "true";
   const storageEncrypted = ctx.target.guardrails.encryptionAtRest ? "true" : "false";
-  const backupDays = ctx.target.guardrails.automatedBackups ? 7 : 0;
+  const { backupRetentionDays } = db.config;
+  const keepsDays = typeof backupRetentionDays === "number" ? backupRetentionDays : 7;
+  const backupDays = ctx.target.guardrails.automatedBackups ? keepsDays : 0;
   const instanceClass = hclString(
     typeof db.config.instanceClass === "string" ? db.config.instanceClass : "db.t4g.micro",
   );

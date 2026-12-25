@@ -219,6 +219,25 @@ export async function requireSameAccount(
   );
 }
 
+/** The app's database that its cloud runs, and what reaches it. */
+export interface ManagedDatabaseAt {
+  readonly plugin: Pick<ManagedCloudProviderDefinition, "id" | "credentials">;
+  readonly connector: ManagedCloudConnector;
+  readonly region: string;
+  /** The plan's service (`rds-postgres`). */
+  readonly service: string;
+  /** The cloud's name of the database server. */
+  readonly instance: string;
+}
+
+/** The account that `plugin`'s cloud bills, as an approval names it: `the AWS account 1234`. */
+export function accountText(
+  plugin: Pick<ManagedCloudProviderDefinition, "id">,
+  account: string,
+): string {
+  return `the ${ACCOUNTS[plugin.id]} ${account}`;
+}
+
 /** A backup of the plan's managed database, and what takes it. */
 export interface ManagedSnapshotTake {
   plan: DeployPlan;

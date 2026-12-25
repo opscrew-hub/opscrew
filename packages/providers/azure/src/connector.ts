@@ -13,7 +13,6 @@ import type {
   ManagedCloudConnector,
   ManagedCloudConnectorDeps,
   ManagedCloudLogLine,
-  ManagedCloudRestoreDrillResult,
   ManagedCloudScalingSummary,
   ManagedCloudSnapshotEntry,
   ManagedCloudStatusSummary,
@@ -21,6 +20,7 @@ import type {
   ManagedRunningVariable,
 } from "@opscrew/contracts";
 import { runAzureDataTask } from "./data-task";
+import { azureDatabaseCopies } from "./database-copy";
 
 const ARM_BASE = "https://management.azure.com";
 /** The keys of an Azure Managed Redis are read with this version of its API. */
@@ -30,7 +30,6 @@ const CONTAINER_APPS_API_VERSION = "2024-03-01";
 /** Azure gives a new role in up to ten minutes: how long a first write waits for it. */
 const ROLE_WAIT = { tries: 40, ms: 15_000 };
 const LOG_ANALYTICS_BASE = "https://api.loganalytics.io";
-const ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
 
 /** Local error class carrying `code` and `hint` without importing `@opscrew/core` at runtime. */
 export class AzureProviderError extends Error {
@@ -390,9 +389,13 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
   /**
    * Waits for the change `started` began to finish at Azure, where its headers say: at
    * `Azure-AsyncOperation`, whose answer has a status, or else at `Location`, which answers 202
-   * until then.
+   * until then. `wait.silent` polls in a row without an answer end the wait.
    */
-  async function finished(started: { status: number; headers: Headers }, what: string) {
+  async function finished(
+    started: { status: number; headers: Headers },
+    what: string,
+    wait = { polls: maxPolls, ms: 5_000, silent: 1 },
+  ) {
     const operation = started.headers.get("azure-asyncoperation");
     const link = operation ?? started.headers.get("location");
     if (started.status !== 202 && operation === null) return;
@@ -403,8 +406,21 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
         `Azure took ${what}, but didn't say where its progress is, so OpsCrew can't tell whether it is done.`,
       );
     }
-    for (let attempt = 0; attempt < maxPolls; attempt++) {
-      const poll = await armRequest("GET", link.slice(ARM_BASE.length));
+    let silent = 0;
+    for (let attempt = 0; attempt < wait.polls; attempt++) {
+      const poll = await armRequest("GET", link.slice(ARM_BASE.length)).catch((error: unknown) => {
+        if (silent + 1 >= wait.silent) throw error;
+        return undefined;
+      });
+      if (poll === undefined || poll.status === 429 || poll.status >= 500) {
+        silent += 1;
+        if (poll === undefined || silent < wait.silent) {
+          await sleep(wait.ms);
+          continue;
+        }
+      } else {
+        silent = 0;
+      }
       const status = isObject(poll.json) ? poll.json.status : undefined;
       const failed = !succeeded(poll.status) || status === "Failed" || status === "Canceled";
       if (failed) {
@@ -414,11 +430,11 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
         );
       }
       if (operation === null ? poll.status !== 202 : status === "Succeeded") return;
-      await sleep(5_000);
+      await sleep(wait.ms);
     }
     throw new AzureProviderError(
       "COMMAND_FAILED",
-      `Azure is still working on ${what} after ${Math.round((maxPolls * 5) / 60)} minutes.`,
+      `Azure is still working on ${what} after ${Math.round((wait.polls * wait.ms) / 60_000)} minutes.`,
     );
   }
 
@@ -1142,6 +1158,16 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
       );
     },
 
+    ...azureDatabaseCopies({
+      arm: armRequest,
+      api: databaseApi,
+      groupOf: resourceGroupOf,
+      refused,
+      finished,
+      deps,
+      sleep,
+    }),
+
     runDataTask: (input) =>
       runAzureDataTask(
         {
@@ -1200,7 +1226,12 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
           engine,
           createdAt:
             typeof props.completedTime === "string" ? props.completedTime : now().toISOString(),
-          status: typeof props.backupType === "string" ? props.backupType : "Available",
+          status:
+            typeof props.completedTime !== "string"
+              ? "InProgress"
+              : typeof props.backupType === "string"
+                ? props.backupType
+                : "Available",
           // "Full" (and older "Automatic") is the server's own schedule, "Customer On-Demand" ours;
           // MySQL says "FULL" of both and puts "customer_" before the name of ours.
           ...(typeof props.backupType === "string" &&
@@ -1232,96 +1263,6 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
         engine,
         createdAt: now().toISOString(),
         status: res.status === 202 ? "InProgress" : "Completed",
-      };
-    },
-
-    async runRestoreDrill(input): Promise<ManagedCloudRestoreDrillResult> {
-      const started = now().getTime();
-      if (!ISO_UTC_RE.test(input.snapshotId)) {
-        return {
-          snapshotId: input.snapshotId,
-          service: input.service,
-          verified: false,
-          durationMs: 0,
-          cleanedUp: false,
-          detail: `Azure PointInTimeRestore requires an ISO-8601 UTC timestamp (e.g. 2026-11-27T11:00:00Z), got "${input.snapshotId}".`,
-        };
-      }
-
-      const { namespace, apiVersion, restoreTime } = databaseApi(input.service);
-      const source = input.drillInstanceId.replace(/-drill$/, "");
-      const rg = await resourceGroupOf(source, namespace);
-      const sourceServer = `/subscriptions/${deps.env.AZURE_SUBSCRIPTION_ID ?? ""}/resourceGroups/${rg}/providers/${namespace}/flexibleServers/${source}`;
-      const drillPath = `/subscriptions/{subscriptionId}/resourceGroups/${encodeURIComponent(rg)}/providers/${namespace}/flexibleServers/${encodeURIComponent(input.drillInstanceId)}?api-version=${apiVersion}`;
-
-      const createRes = await armRequest("PUT", drillPath, {
-        location: input.region,
-        properties: {
-          createMode: "PointInTimeRestore",
-          sourceServerResourceId: sourceServer,
-          [restoreTime]: input.snapshotId,
-          network: {
-            publicNetworkAccess: "Disabled",
-            ...(input.dbSubnetGroupName
-              ? { delegatedSubnetResourceId: input.dbSubnetGroupName }
-              : {}),
-          },
-        },
-      });
-      if (createRes.status < 200 || createRes.status >= 300) {
-        return {
-          snapshotId: input.snapshotId,
-          service: input.service,
-          verified: false,
-          durationMs: Math.max(0, now().getTime() - started),
-          cleanedUp: false,
-          detail: deps.redactor.redact(
-            `Restore drill create failed (HTTP ${createRes.status}): ${answered(createRes.text)}`,
-          ),
-        };
-      }
-
-      // Poll until the throwaway private server reports state === "Ready" (or fails).
-      let verified = false;
-      for (let attempt = 0; attempt < maxPolls; attempt++) {
-        const poll = await armRequest("GET", drillPath);
-        const state =
-          isObject(poll.json) && isObject(poll.json.properties)
-            ? String(poll.json.properties.state ?? "")
-            : "";
-        if (poll.status >= 200 && poll.status < 300 && state === "Ready") {
-          verified = true;
-          break;
-        }
-        await sleep(5_000);
-      }
-
-      // Delete the throwaway drill server, check DELETE HTTP status, and confirm 404 before
-      // reporting cleanedUp: true.
-      const deleteRes = await armRequest("DELETE", drillPath);
-      let cleanedUp = deleteRes.status === 404;
-      if (deleteRes.status >= 200 && deleteRes.status < 300) {
-        for (let attempt = 0; attempt < maxPolls; attempt++) {
-          const check = await armRequest("GET", drillPath);
-          if (check.status === 404) {
-            cleanedUp = true;
-            break;
-          }
-          await sleep(5_000);
-        }
-      }
-
-      return {
-        snapshotId: input.snapshotId,
-        service: input.service,
-        verified,
-        durationMs: Math.max(0, now().getTime() - started),
-        cleanedUp,
-        detail: verified
-          ? cleanedUp
-            ? `Restored private throwaway server ${input.drillInstanceId} (publicNetworkAccess=Disabled), verified Ready, and confirmed deleted.`
-            : `Restored and verified ${input.drillInstanceId}, but deletion failed or was not confirmed (DELETE HTTP ${deleteRes.status}).`
-          : `Throwaway restore server ${input.drillInstanceId} did not reach Ready within ${maxPolls} polls (DELETE HTTP ${deleteRes.status}, cleanedUp=${String(cleanedUp)}).`,
       };
     },
   };

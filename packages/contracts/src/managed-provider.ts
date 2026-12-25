@@ -154,14 +154,33 @@ export interface ManagedCloudSnapshotEntry {
   readonly automatic?: boolean;
 }
 
-/** Result of an isolated throwaway restore drill (ADR 0034). */
-export interface ManagedCloudRestoreDrillResult {
-  readonly snapshotId: string;
+/** A database that the cloud runs, by the plan's `service` (`rds-postgres`) and the cloud's name. */
+export interface ManagedCloudDatabase {
+  readonly region: string;
   readonly service: string;
-  readonly verified: boolean;
-  readonly durationMs: number;
-  readonly cleanedUp: boolean;
-  readonly detail: string;
+  readonly instance: string;
+}
+
+/** What the cloud says of a database it runs. */
+export interface ManagedCloudDatabaseFacts {
+  /** Its size as the cloud names it (`db.t4g.micro`). */
+  readonly size: string;
+  readonly storageGb: number;
+  /** How many days the cloud keeps its automatic backups; 0 without any. */
+  readonly keepsDays: number;
+  /** What one server of this size and disk costs a month. Absent: OpsCrew has no price for it. */
+  readonly monthlyUsd?: number;
+}
+
+/** What a throwaway copy of a database is marked with (tags, or labels), by name. */
+export type ManagedCloudMarks = Readonly<Record<string, string>>;
+
+/** A throwaway copy of a database, as the cloud lists it. */
+export interface ManagedCloudDatabaseCopy {
+  readonly id: string;
+  readonly marks: ManagedCloudMarks;
+  /** When it was made, where the cloud says. */
+  readonly createdAt?: string;
 }
 
 /** Dependencies injected by core into a managed-cloud connector (never global network/env). */
@@ -350,14 +369,52 @@ export interface ManagedCloudConnector {
     readonly instanceId: string;
     readonly snapshotId: string;
   }): Promise<ManagedCloudSnapshotEntry>;
-  runRestoreDrill(input: {
-    readonly region: string;
-    readonly snapshotId: string;
-    readonly service: string;
-    readonly drillInstanceId: string;
-    readonly dbSubnetGroupName?: string;
-    readonly vpcSecurityGroupIds?: readonly string[];
-  }): Promise<ManagedCloudRestoreDrillResult>;
+  /**
+   * Deletes a backup of `instance` that was taken by hand. Called only after an approval that names
+   * it. Optional.
+   */
+  deleteSnapshot?(
+    input: ManagedCloudDatabase & { readonly snapshotId: string },
+  ): Promise<"deleted" | "already gone">;
+  /** What the cloud says of `instance`. Read-only. Optional, as the three below. */
+  readDatabase?(input: ManagedCloudDatabase): Promise<ManagedCloudDatabaseFacts>;
+  /**
+   * The database servers in the place of `instance` that have all of `marks`, whatever their state;
+   * never `instance` itself. Read-only.
+   */
+  listDatabaseCopies?(
+    input: ManagedCloudDatabase & { readonly marks: ManagedCloudMarks },
+  ): Promise<readonly ManagedCloudDatabaseCopy[]>;
+  /**
+   * Restores a backup of `instance` into a new server `copyId`, marked with `marks` from its first
+   * moment, and waits until it answers, for as long as two hours. The server has the size of
+   * `instance`, no standby and no public address, and is in the network that the data task reaches.
+   * Called only after an approval that names it. When it throws, the server may be there.
+   */
+  makeDatabaseCopy?(
+    input: ManagedCloudDatabase & {
+      readonly snapshotId: string;
+      /** When the backup was taken, as `listSnapshots` says. */
+      readonly takenAt: string;
+      readonly copyId: string;
+      readonly marks: ManagedCloudMarks;
+      /** The infrastructure's output `data_task`, as the provider wrote it. */
+      readonly task: unknown;
+    },
+  ): Promise<{
+    /** What `setDatabasePassword` takes. */
+    readonly instance: string;
+    readonly host: string;
+    readonly port: string;
+  }>;
+  /**
+   * Asks the cloud once to delete the server `copyId` with its data and its backups, only if it has
+   * all of `marks`; `listDatabaseCopies` shows when it is gone. The cloud refuses it while it still
+   * makes the server.
+   */
+  deleteDatabaseCopy?(
+    input: ManagedCloudDatabase & { readonly copyId: string; readonly marks: ManagedCloudMarks },
+  ): Promise<void>;
 }
 
 /** What the data task runs, from core: the images by digest, and the programs `sh -c` runs in them. */

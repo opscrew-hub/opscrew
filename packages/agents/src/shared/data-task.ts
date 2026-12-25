@@ -342,6 +342,28 @@ function variables(
 }
 
 /**
+ * The app's database and the data task that reads it, from the infrastructure's `outputs`.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when the infrastructure has no data task yet; `hint`
+ * replaces what to do then.
+ */
+export function requireDataTask(
+  connector: Pick<ManagedCloudConnector, "runDataTask">,
+  outputs: Readonly<Record<string, unknown>>,
+  hint = "Run `opscrew provision`: its plan adds the task, and the approval says so. Then run this command again.",
+) {
+  const { database } = managedAddresses(outputs);
+  const task = outputs[DATA_TASK_NAME];
+  if (database !== undefined && task !== undefined && connector.runDataTask !== undefined) {
+    return { database, task, runs: connector.runDataTask };
+  }
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    "The app's infrastructure has no data task yet, which reads and restores its database.",
+    { hint },
+  );
+}
+
+/**
  * Runs `job` in the app's cloud and waits for it, for up to two hours. The same `run` again waits
  * for one that still runs, or goes on where a `copy` or a `load` was cut. The caller has the
  * approval of a job that changes the database, and writes the audit entry.
@@ -360,19 +382,9 @@ export async function runDataTask(input: {
   readonly run: string;
   readonly job: DataTaskJob;
 }): Promise<DataTaskResult> {
-  const { connector, outputs, job } = input;
-  const { database } = managedAddresses(outputs);
-  const task = outputs[DATA_TASK_NAME];
-  if (database === undefined || task === undefined || connector.runDataTask === undefined) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      "The app's infrastructure has no data task yet, which reads and restores its database.",
-      {
-        hint: "Run `opscrew provision`: its plan adds the task, and the approval says so. Then run this command again.",
-      },
-    );
-  }
-  const end = await connector.runDataTask({
+  const { job } = input;
+  const { database, task, runs } = requireDataTask(input.connector, input.outputs);
+  const end = await runs({
     region: input.region,
     appName: input.appName,
     environment: input.environment,
