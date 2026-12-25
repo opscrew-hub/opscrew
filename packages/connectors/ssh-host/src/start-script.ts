@@ -325,9 +325,13 @@ export function startScriptParamsIssue(
   game: StartScriptGame,
   params: StartScriptParams,
 ): string | undefined {
-  const { startScript, removeStartScript, ...rest } = params;
+  const { startScript, removeStartScript } = params;
   if (startScript === undefined) {
-    return Object.values(rest).some((value) => value !== undefined)
+    const { startScriptSha256, startScriptFiles, startScriptHelperSha256, startScriptRelease } =
+      params;
+    return [startScriptSha256, startScriptFiles, startScriptHelperSha256, startScriptRelease].some(
+      (value) => value !== undefined,
+    )
       ? "startScript is missing"
       : undefined;
   }

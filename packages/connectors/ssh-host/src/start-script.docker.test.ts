@@ -119,6 +119,7 @@ describe.skipIf(skipReason !== undefined)("a start script under systemd (#609)",
     }
     ok(`useradd --create-home deploy
 useradd --system --home-dir ${HOME} --shell /usr/sbin/nologin ${USER}
+mkdir -p /usr/local/libexec
 install -d -m 0755 /srv/apps && install -d -m 0750 -o deploy -g deploy /srv/apps/bot
 install -d -m 0750 -o ${USER} -g ${USER} ${HOME} ${HOME}/serverfiles
 install -d -m 0700 -o ${USER} -g ${USER} ${linuxGsmTmuxDir(APP)}
