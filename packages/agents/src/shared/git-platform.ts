@@ -205,7 +205,7 @@ export async function requireRootPipeline(
  * a promotion works.
  */
 export function promotesNothing(
-  provider: DeployPlan["cicd"]["provider"],
+  provider: GitPlatformDefinition["cicdProvider"],
   environment: string,
   source: string,
 ): string | undefined {
