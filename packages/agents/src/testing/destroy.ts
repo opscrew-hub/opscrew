@@ -122,6 +122,8 @@ export function unprotectPlan(serverAfter: Record<string, unknown> = {}) {
 export type PlanKind = "unprotect" | "destroy";
 
 export interface DestroyScript {
+  /** The root's outputs until a destroy plan is applied (default: none). */
+  outputs?: Record<string, unknown>;
   /** Resources the destroy plans delete until a destroy plan is applied. */
   resources?: ResourceChange[];
   /** The protection-lifting plan until one is applied (default: {@link unprotectPlan}). */
@@ -287,7 +289,7 @@ export class ScriptedDestroyEngine implements IacEngine {
 
   async output(): Promise<Record<string, unknown>> {
     this.calls.push("output");
-    return {};
+    return this.#destroyed ? {} : (this.script.outputs ?? {});
   }
 
   /** Each `stateRemove`'s options, in order. */

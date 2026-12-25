@@ -141,7 +141,10 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     assertValidPosixShell(tail);
     expect(tail).toContain('for candidate in "$sock_dir"/armarserver-*; do');
     expect(tail).toContain('/usr/bin/tmux -S "$candidate" has-session -t "=armarserver"');
-    expect(tail).toContain('/usr/bin/tmux -S "$sock" capture-pane -p -S -200 -t "=armarserver:"');
+    // -J: a line the pane wrapped comes as one line.
+    expect(tail).toContain(
+      '/usr/bin/tmux -S "$sock" capture-pane -p -J -S -200 -t "=armarserver:"',
+    );
     expect(tail).not.toContain("send-keys");
   });
 

@@ -63,7 +63,6 @@ import {
   runAwsDrift,
   runAwsLogs,
   runAwsProvision,
-  runAwsRestoreDrill,
   runAwsRotateSecrets,
   runAwsSnapshotList,
   runAwsSnapshotTake,
@@ -275,14 +274,6 @@ function fakeConnector(overrides?: Partial<ManagedCloudConnector>): ManagedCloud
       engine: "postgres",
       createdAt: "2026-11-27T12:00:00.000Z",
       status: "creating",
-    })),
-    runRestoreDrill: vi.fn(async ({ snapshotId, service }) => ({
-      snapshotId,
-      service,
-      verified: true,
-      durationMs: 420,
-      cleanedUp: true,
-      detail: "Restored into isolated private instance and deleted cleanly.",
     })),
     ...overrides,
   };
@@ -1194,7 +1185,7 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
       "trusted_proxies static 173.245.48.0/20 2400:cb00::/32",
     );
     const hcl = await readFile(compute, "utf8");
-    expect(hcl).toContain("HTTPS from Cloudflare's proxy to Caddy");
+    expect(hcl).toContain("HTTPS from the proxy of Cloudflare to Caddy");
     expect(hcl).not.toContain("from the internet to Caddy");
     expect(hcl).toContain('cidr_blocks = ["173.245.48.0/20"]');
     expect(asked).toEqual(["https://api.cloudflare.com/client/v4/ips"]);
@@ -1560,20 +1551,6 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
       allowWorkspaceFallback: true,
     });
     expect(taken.id).toContain("opscrew-shop-api-prod");
-
-    const drill = await runAwsRestoreDrill(deps, {
-      plan: designed.plan,
-      connector,
-      snapshotId: "opscrew-shop-api-prod-20261127",
-      allowWorkspaceFallback: true,
-    });
-    expect(drill.verified).toBe(true);
-    expect(drill.cleanedUp).toBe(true);
-    expect(connector.runRestoreDrill).toHaveBeenCalledWith(
-      expect.objectContaining({
-        dbSubnetGroupName: "opscrew-shop-api-prod-db",
-      }),
-    );
 
     const rotated = await runAwsRotateSecrets(deps, {
       plan: designed.plan,

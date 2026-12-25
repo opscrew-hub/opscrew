@@ -52,7 +52,11 @@ import { elixirReadOnly, elixirTmpfs } from "../elixir/server";
 import { jsRuntimeEnvironment, jsRuntimeSecurity } from "../js/server";
 import { loadBalancerPrivateBind, managedLoadBalancerActive } from "../load-balancer";
 import { phpTmpfs } from "../php/server";
-import { trustsCompactEdgeRealIp, usesSharedOriginHeader } from "../predicates";
+import {
+  originCertificateFolder,
+  trustsCompactEdgeRealIp,
+  usesSharedOriginHeader,
+} from "../predicates";
 import { notOnServer, wrongTarget } from "../providers";
 import { appStopGraceSeconds, pythonRuntimeEnvironment, pythonTmpfs } from "../python/server";
 import { imageEnvironment } from "../railpack-laravel";
@@ -755,12 +759,17 @@ function sharedOriginHeaderFor(plan: DeployPlan, proxy: EdgeProxy): SharedOrigin
 
 /**
  * The origin certificate of the app's Caddy site: for a preview (`ctx.preview`) every hostname with
- * its environment's, without a client certificate; else the hostnames of `ctx.originTls` with the
- * app's own.
+ * its environment's, without a client certificate; behind an edge that proves
+ * itself with a header, every hostname with the certificate {@link originCertificateFolder} names
+ * (#599, #607); else the hostnames of `ctx.originTls` with the app's own.
  */
 function siteOrigin(plan: DeployPlan, ctx: SiteContext): CaddySite["origin"] {
   if (ctx.preview !== undefined) {
     return { hostnames: siteHosts(plan), dir: originTlsDir(ctx.preview.app), clientAuth: false };
+  }
+  const folder = originCertificateFolder(plan);
+  if (folder !== undefined) {
+    return { hostnames: siteHosts(plan), dir: originTlsDir(folder), clientAuth: false };
   }
   if (ctx.originTls === undefined) return undefined;
   return { hostnames: ctx.originTls.hostnames, dir: originTlsDir(plan.app.name) };
@@ -854,12 +863,14 @@ export function renderCaddyfile(plan: DeployPlan, ctx: SiteContext): RenderedFil
 /**
  * The hostnames certbot gets the app's certificate for on the nginx and OpenLiteSpeed edges: those
  * not served with the origin certificate, served directly (not behind a tunnel). Empty for Caddy,
- * which gets its own, and on this computer, where they come from OpsCrew's local CA.
+ * which gets its own, on this computer, where they come from OpsCrew's local CA, and with a
+ * header edge's certificate (`originCertificateFolder`).
  */
 export function certbotHosts(plan: DeployPlan, ctx: SiteContext): string[] {
   if (edgeProxy(plan) === "caddy" || tunnelMode(plan) || plan.target.provider === "localhost") {
     return [];
   }
+  if (originCertificateFolder(plan) !== undefined) return [];
   return siteHosts(plan).filter((host) => !ctx.originTls?.hostnames.includes(host));
 }
 
@@ -897,6 +908,7 @@ function nginxSiteFile(plan: DeployPlan, ctx: SiteContext, before: boolean): Ren
           mode: tunnelMode(plan) ? "tunnel" : "direct",
           hosts: siteHosts(plan),
           origin: ctx.originTls?.hostnames,
+          ownCertificate: originCertificateFolder(plan),
           maxBodyMb: plan.app.maxBodyMb,
           additions,
           beforeCertificate: before,
@@ -963,6 +975,7 @@ function openlitespeedSiteFiles(
           mode: tunnelMode(plan) ? "tunnel" : "direct",
           hosts: siteHosts(plan),
           origin: ctx.originTls?.hostnames,
+          ownCertificate: originCertificateFolder(plan),
           additions,
           beforeCertificate: before,
           redirects: redirectedHosts(plan),

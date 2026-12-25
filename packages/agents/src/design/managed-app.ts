@@ -7,10 +7,13 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { ManagedCloudAppServices } from "@opscrew/contracts";
+import { OpsCrewError } from "@opscrew/core";
 import { releaseCommandInImage } from "@opscrew/iac-templates";
 import type { DeclaredApp, DeployPlan, ProjectFacts } from "@opscrew/plan-schema";
+import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
-import { withoutDeclaredChanges } from "../declared";
+import { declaredFile, withoutDeclaredChanges } from "../declared";
+import { planFile } from "../runners/words";
 import { serviceAppVariables } from "../shared/app-env";
 import { managedCloudName, managedDeployed } from "../shared/managed-cloud";
 import { cacheTlsNote, managedPlanServices, withManagedServices } from "../shared/managed-services";
@@ -27,6 +30,7 @@ import {
 } from "./code-changes";
 import { managedSymfonyEnv } from "./managed-php";
 import { appPortFor, detectedAppEnv } from "./plan";
+import { releaseCommandNote } from "./release";
 
 type AppEnv = DeployPlan["app"]["env"];
 
@@ -42,11 +46,73 @@ export interface ManagedAppInput {
   services: ManagedCloudAppServices;
 }
 
+/**
+ * The app's release command (`app.releaseCommand`, feature 104) and what to say of it: the declared
+ * one, else the earlier plan's, as a server's design keeps an edit, else what detection found.
+ * @throws OpsCrewError `INVALID_INPUT` for one the user chose on a compute that can't run it; one
+ * that only detection found is left out there, with a warning.
+ */
+function managedRelease(
+  input: ManagedAppInput,
+  earlier: DeployPlan | undefined,
+  app: string,
+): { command?: string; warnings: string[]; lines: string[] } {
+  const { plan, facts, declared, services } = input;
+  const file = planFile({ app: plan.app });
+  const found = releaseCommandInImage(facts, plan.app.build);
+  const before = earlier?.app.releaseCommand;
+  const own = declared?.app?.releaseCommand ?? (before === found ? undefined : before);
+  const command = own ?? found;
+  const refusal = services.releaseCommand;
+  if (command !== undefined && refusal !== undefined) {
+    if (own !== undefined) {
+      throw new OpsCrewError("INVALID_INPUT", refusal.refused, {
+        hint: `${refusal.hint} Or take app.releaseCommand out of ${declared?.app?.releaseCommand === undefined ? file : declaredFile(plan.app.key)}, and run \`${own}\` yourself before each deploy that needs it.`,
+      });
+    }
+    return {
+      warnings: [
+        `Deploys don't run the app's database migrations (\`${command}\`). ${refusal.refused} ${refusal.hint} Until then, run the command yourself before each deploy that needs it.`,
+      ],
+      lines: [],
+    };
+  }
+  const note = releaseCommandNote(
+    {
+      app: { ...plan.app, ...(command === undefined ? {} : { releaseCommand: command }) },
+      services: refusal === undefined ? managedPlanServices(services, facts) : [],
+    },
+    facts,
+    app,
+  );
+  const kept =
+    own !== undefined && declared?.app?.releaseCommand === undefined
+      ? [
+          found === undefined
+            ? `Kept app.releaseCommand \`${own}\` from ${file}; analyze found none.`
+            : `Kept app.releaseCommand \`${own}\` from ${file}; analyze found \`${found}\`.`,
+        ]
+      : [];
+  // The guides had the migrations of an app on these clouds in its start command.
+  const first =
+    command !== undefined && earlier !== undefined && before === undefined
+      ? [
+          "If the app's start command runs its migrations too, take them out of there: each deploy now runs them first.",
+        ]
+      : [];
+  const said = [...(note === undefined ? [] : [note.text]), ...first];
+  return {
+    ...(command === undefined ? {} : { command }),
+    warnings: note?.warning === true ? said : [],
+    lines: [...kept, ...(note?.warning === true ? [] : said)],
+  };
+}
+
 /** `plan` with what the app needs, and what to tell the user of it. */
 export async function withManagedApp(
   deps: Pick<PhaseDeps, "paths">,
   input: ManagedAppInput,
-): Promise<{ plan: DeployPlan; warnings: string[] }> {
+): Promise<{ plan: DeployPlan; warnings: string[]; lines: string[] }> {
   const { plan, facts, declared } = input;
   const { root, files } = deps.paths;
   const { provider } = plan.target;
@@ -67,12 +133,8 @@ export async function withManagedApp(
       `OpsCrew can't write a Dockerfile for this app yet, and its deploy workflow for ${cloud} builds the image from one. Add a Dockerfile of your own to the repository before you deploy.`,
     );
   }
-  const releaseCommand = releaseCommandInImage(facts, plan.app.build);
-  if (releaseCommand !== undefined) {
-    warnings.push(
-      `OpsCrew doesn't run the app's database migrations on ${cloud}. Run \`${releaseCommand}\` in the app's start command, before the app itself.`,
-    );
-  }
+  const release = managedRelease(input, earlier, await appFlag(root, deps.paths.app));
+  warnings.push(...release.warnings);
 
   const cacheNote = cacheTlsNote(input.services, facts);
   if (cacheNote !== undefined) warnings.push(cacheNote);
@@ -110,6 +172,7 @@ export async function withManagedApp(
         healthPath:
           facts.healthEndpoint ?? running?.app.healthPath ?? healthRouteFor(facts, signals).path,
         ...(dockerfile === undefined ? {} : { dockerfile }),
+        ...(release.command === undefined ? {} : { releaseCommand: release.command }),
         env: managedSymfonyEnv({
           facts,
           env: earlier === undefined ? env : keptAppEnv(env, earlier, input.analyzedAt),
@@ -119,6 +182,7 @@ export async function withManagedApp(
         running?.codeChanges.length === 0 ? [] : withStatuses(derived, earlier, deps.paths.root),
     },
     warnings,
+    lines: release.lines,
   };
 }
 

@@ -744,7 +744,8 @@ with the pool's state on `app`, `provision` didn't know those servers either.
    - Whoever stops the app to change its data writes the hold first, on `app` and on every server
      where it stops something, and removes it last.
    - The controllers also wait while the app is stopped, its data is locked, its deploys are
-     paused or a canary runs. They read a canary from its container and kamal-proxy.
+     paused or a canary runs. They read a canary from its container and kamal-proxy, and wait too when
+     Docker can't say (#605).
 2. **The copy command takes its server's lock** for every start and stop, and answers 75 while a
    deploy or a hold has it. The controller puts the copy back and tries again at its next run,
    without spending the cooldown. A web `start` names the release `app` runs; no other starts.

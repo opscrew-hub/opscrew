@@ -18,18 +18,27 @@
  * - The domain's binding and managed certificate on Container Apps or App Service
  *   (`custom-domain.tf`) once `compute.config.customDomain` is set
  */
-import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
+import type {
+  ManagedCloudDataTask,
+  ManagedCloudDeployedDatabase,
+  ManagedCloudFileRules,
+  ManagedCloudRelease,
+  ManagedCloudRenderedFile,
+} from "@opscrew/contracts";
 import type { AzureTarget } from "@opscrew/plan-schema";
 import {
   AzureProviderError,
   azureAppResourceName,
+  azureLogWorkspaceName,
   azureResourceGroupName,
   azureRuntimeIdentityName,
   azureServerAddressName,
   azureUniqueNames,
+  OLD_VERSIONS_RULE,
 } from "../connector";
 import { azurePostgresExtensions } from "../extensions";
 import { type AzureProcesses, renderProcessesTf } from "../processes";
+import { requireAzureRelease } from "../release";
 import { azureDatabaseTls, hasOwnRegistry } from "../services";
 import {
   azureCacheSize,
@@ -39,8 +48,12 @@ import {
   azureStorageReplication,
   azureVmSize,
   checkAzureDatabaseDisk,
+  DATA_SUBNET,
 } from "../sizes";
 import { hclString } from "../text";
+import { dataTaskPlace, renderDataTask } from "./data-task";
+import { filesTaskPlace, renderFilesTask } from "./files-task";
+import { hasOwnEnvironment, inJob, renderRelease } from "./release";
 
 export { hclString };
 
@@ -71,6 +84,18 @@ export interface RenderAzureHclContext {
   /** The app's enabled workers and scheduled jobs, which Container Apps runs beside the app. */
   readonly workers?: AzureProcesses["workers"];
   readonly jobs?: AzureProcesses["jobs"];
+  /** What the data task of the app's database runs (feature 104). Absent: no such task. */
+  readonly dataTask?: ManagedCloudDataTask;
+  /** The app's release command, which runs in a job of its own. Absent: the app has none. */
+  readonly release?: ManagedCloudRelease;
+  /** Node's image, for the task that puts files back (feature 104). Absent: no such task. */
+  readonly filesImage?: string;
+  /** The rules already on the bucket (the contract's `fileRules`). */
+  readonly fileRules?: ManagedCloudFileRules;
+  /** What the state holds (the contract's `stateResources`). */
+  readonly stateResources?: readonly string[];
+  /** The database the app has already (the contract's `deployedDatabase`). */
+  readonly deployedDatabase?: ManagedCloudDeployedDatabase;
   readonly github: {
     readonly owner: string;
     readonly repo: string;
@@ -125,6 +150,12 @@ const SUBNETS = {
     range: "10.42.12.0/24",
     what: "The range of the subnet with the private addresses of the storage and the cache.",
   },
+  data: {
+    variable: "data_subnet_cidr",
+    setting: DATA_SUBNET.setting,
+    range: DATA_SUBNET.range,
+    what: "The range of the subnet that only OpsCrew's data task is in.",
+  },
 } as const;
 
 /**
@@ -158,7 +189,8 @@ function subnetRange(ctx: RenderAzureHclContext, subnet: (typeof SUBNETS)[keyof 
 }
 
 /** The Azure services the target's resources belong to: a new subscription has few of them on. */
-function resourceProviders(target: AzureTarget): string[] {
+function resourceProviders(ctx: RenderAzureHclContext): string[] {
+  const { target } = ctx;
   const { database, cache, storage, edge } = target.components;
   const compute = {
     "container-apps": "Microsoft.App",
@@ -167,6 +199,7 @@ function resourceProviders(target: AzureTarget): string[] {
   }[target.compute];
   return [
     compute,
+    ...(hasOwnEnvironment(ctx) ? ["Microsoft.App"] : []),
     ...(cache === undefined ? [] : ["Microsoft.Cache"]),
     ...(edge?.service === "azure-front-door" ? ["Microsoft.Cdn"] : []),
     ...(hasOwnRegistry(target) ? ["Microsoft.ContainerRegistry"] : []),
@@ -221,7 +254,7 @@ provider "azurerm" {
 
   # Turned on in the subscription when they aren't yet.
   resource_providers_to_register = [
-${resourceProviders(ctx.target)
+${resourceProviders(ctx)
   .map((name) => `    ${hclString(name)},`)
   .join("\n")}
   ]
@@ -274,10 +307,11 @@ variable "container_port" {
 }
 
 ${Object.values(SUBNETS)
+  .filter((subnet) => subnet !== SUBNETS.data || hasOwnEnvironment(ctx))
   .map(
     (subnet) => `variable "${subnet.variable}" {
   type        = string
-  description = ${hclString(subnet.what)}
+  description = ${hclString(subnet === SUBNETS.data && inJob(ctx) ? "The range of the subnet that only OpsCrew's own jobs are in." : subnet.what)}
   default     = ${hclString(subnetRange(ctx, subnet))}
 }
 `,
@@ -293,7 +327,7 @@ variable "ssh_public_key" {
 
 function renderMainTf(ctx: RenderAzureHclContext): string {
   const rgName = azureResourceGroupName(ctx.appName, ctx.environment);
-  const logName = `log-opscrew-${ctx.appName}-${ctx.environment}`.slice(0, 63);
+  const logName = azureLogWorkspaceName(ctx.appName, ctx.environment);
   const retention = ctx.target.observability.logsRetentionDays;
 
   return `data "azurerm_client_config" "current" {}
@@ -351,7 +385,7 @@ const hasPrivateEndpoints = (target: AzureTarget) =>
 function renderNetworkCheck(
   subnets: readonly (keyof typeof SUBNETS)[],
   names: readonly string[],
-  containerApps: boolean,
+  containerApps: "app" | "data" | undefined,
 ) {
   const same = (a: string, b: string, length: string) =>
     `cidrhost("${"$"}{split("/", ${a})[0]}/${"$"}{${length}}", 0) == cidrhost("${"$"}{split("/", ${b})[0]}/${"$"}{${length}}", 0)`;
@@ -360,8 +394,9 @@ function renderNetworkCheck(
   );
   const width = Math.max(...settings.map(([setting]) => setting.length));
   const length = (range: string) => `tonumber(split("/", ${range})[1])`;
-  const app = `var.${SUBNETS.app.variable}`;
-  const refused = `network.${SUBNETS.app.setting} (${"$"}{${app}})`;
+  const { variable, setting } = SUBNETS[containerApps ?? "app"];
+  const app = `var.${variable}`;
+  const refused = `network.${setting} (${"$"}{${app}})`;
   const forContainerApps = containerApps
     ? `
     [
@@ -417,16 +452,16 @@ function renderNetworkTf(ctx: RenderAzureHclContext): string {
   // Several apps can be in a network that was there before them.
   const subnetName = (subnet: keyof typeof SUBNETS) =>
     `snet-${subnet}${existingVnetId === undefined ? "" : `-${ctx.appName}-${ctx.environment}`}`;
-  const subnets = (["app", "db", "pe"] as const).filter(
-    (one) => one === "app" || (one === "db" ? needsPrivateDbSubnet : privateEndpoints),
-  );
+  const ownData = hasOwnEnvironment(ctx);
+  const wanted = { app: true, db: needsPrivateDbSubnet, pe: privateEndpoints, data: ownData };
+  const subnets = (["app", "db", "pe", "data"] as const).filter((one) => wanted[one]);
   const networkCheck =
     existingVnetId === undefined
       ? ""
       : renderNetworkCheck(
           subnets,
           subnets.map(subnetName),
-          ctx.target.compute === "container-apps",
+          ctx.target.compute === "container-apps" ? "app" : ownData ? "data" : undefined,
         );
   const refusal =
     existingVnetId === undefined
@@ -582,6 +617,25 @@ resource "azurerm_subnet" "private_endpoints" {
 `
     : "";
 
+  const dataBlock = ownData
+    ? `
+resource "azurerm_subnet" "data_task" {
+  name                 = ${hclString(subnetName("data"))}
+  resource_group_name  = local.active_vnet_rg
+  virtual_network_name = local.active_vnet_name
+  address_prefixes     = [var.data_subnet_cidr]
+
+  delegation {
+    name = "aca-delegation"
+    service_delegation {
+      name    = "Microsoft.App/environments"
+      actions = ["Microsoft.Network/virtualNetworks/subnets/join/action"]
+    }
+  }
+}
+`
+    : "";
+
   const natBlock = natEnabled
     ? `
 resource "azurerm_public_ip" "nat" {
@@ -636,7 +690,7 @@ resource "azurerm_network_security_group" "app" {
     destination_address_prefix = "*"
   }${httpRule}
 }
-${nsgAssoc}${dbBlock}${peBlock}${natBlock}`;
+${nsgAssoc}${dbBlock}${peBlock}${dataBlock}${natBlock}`;
 }
 
 function renderIamTf(ctx: RenderAzureHclContext): string {
@@ -987,6 +1041,12 @@ locals {
 `;
 }
 
+/** The versions that azurerm 5 takes in a Flexible Server's `version`. */
+const PROVIDER_VERSIONS = {
+  mysql: ["5.7", "8.0.21", "8.4"],
+  postgres: ["11", "12", "13", "14", "15", "16", "17", "18"],
+} as const;
+
 function renderDatabaseTf(ctx: RenderAzureHclContext): string | undefined {
   const db = ctx.target.components.database;
   if (db === undefined) return undefined;
@@ -1016,6 +1076,15 @@ function renderDatabaseTf(ctx: RenderAzureHclContext): string | undefined {
     ? ""
     : `\n  depends_on = [azurerm_private_dns_zone_virtual_network_link.db]\n`;
 
+  // A new server gets the version of OpsCrew's own servers; one that is there keeps its own.
+  // The provider refuses files with a version it doesn't know, such as a preview that the user went
+  // to. Those say OpsCrew's then: `ignore_changes` leaves the server's version alone either way.
+  const kind = mysql ? "mysql" : "postgres";
+  const deployedVersion =
+    ctx.deployedDatabase?.engine === kind
+      ? PROVIDER_VERSIONS[kind].find((one) => one === ctx.deployedDatabase?.version)
+      : undefined;
+
   const firstPassword = `# The login OpsCrew connects the app with. This value is in neither the plan nor the state, and
 # OpsCrew sets a password of its own after the apply.
 ephemeral "random_password" "database" {
@@ -1037,7 +1106,7 @@ ephemeral "random_password" "database" {
   resource_group_name               = azurerm_resource_group.app.name
   location                          = azurerm_resource_group.app.location
   sku_name                          = ${hclString(sku)}
-  version                           = "8.4"
+  version                           = ${hclString(deployedVersion ?? "8.4")}
 ${login}
 ${privateNetAttrs}
   backup_retention_days             = ${retention}
@@ -1101,7 +1170,7 @@ resource "azurerm_mysql_flexible_server_configuration" "tls" {
   name                              = "${serverName}"
   resource_group_name               = azurerm_resource_group.app.name
   location                          = azurerm_resource_group.app.location
-  version                           = "16"
+  version                           = ${hclString(deployedVersion ?? "17")}
   sku_name                          = ${hclString(sku)}
   storage_mb                        = ${storageGb * 1024}
 ${login}
@@ -1266,6 +1335,90 @@ resource "azurerm_private_dns_a_record" "${of}" {
 `;
 }
 
+/**
+ * How many days the storage keeps a file's old versions: as long as the database's backups, and never
+ * under a week, which core counts on (`cloud-files.ts`).
+ */
+function filesKeptDays({ components: { database } }: AzureTarget): number {
+  if (database === undefined) return 7;
+  const { backupRetentionDays: days } = azureDatabaseSize(database.service, database.config);
+  return Math.max(days, 7);
+}
+
+/** Takes `addresses` that the state holds out of it, and leaves what they are in the cloud. */
+function letGo(addresses: readonly string[], held: readonly string[] | undefined): string {
+  return addresses
+    .filter((address) => held?.includes(address) === true)
+    .map(
+      (address) => `
+removed {
+  from = ${address}
+
+  lifecycle {
+    destroy = false
+  }
+}
+`,
+    )
+    .join("");
+}
+
+/**
+ * What ends the old versions of the app's files, and since when it does. A storage account has one
+ * lifecycle policy, so with a rule of the user's in it, it is left alone.
+ */
+function oldVersionsRule(ctx: RenderAzureHclContext): string {
+  if (ctx.fileRules?.yours === true) {
+    return `# The storage has a lifecycle rule of yours, so OpsCrew adds none and changes none: Azure has one
+# policy per storage account. Old versions are kept until a rule there deletes them.
+${letGo(["azurerm_storage_management_policy.app", "terraform_data.files_since"], ctx.stateResources)}`;
+  }
+  const policy = "azurerm_storage_management_policy.app";
+  const taken =
+    ctx.fileRules?.left !== undefined && ctx.stateResources?.includes(policy) !== true
+      ? `# OpsCrew's own policy from before is still there, and Azure has one per storage account. Its id
+# is written out, because an import can't wait for an account that the same plan replaces.
+import {
+  to = ${policy}
+  id = "/subscriptions/${"$"}{data.azurerm_client_config.current.subscription_id}/resourceGroups/${azureResourceGroupName(ctx.appName, ctx.environment)}/providers/Microsoft.Storage/storageAccounts/${ctx.fileRules.left}/managementPolicies/default"
+}
+
+`
+      : "";
+  return `${taken}resource "azurerm_storage_management_policy" "app" {
+  storage_account_id = azurerm_storage_account.app.id
+
+  rule {
+    name    = "${OLD_VERSIONS_RULE}"
+    enabled = true
+
+    filters {
+      blob_types = ["blockBlob", "appendBlob"]
+    }
+
+    actions {
+      version {
+        delete_after_days_since_creation = ${filesKeptDays(ctx.target)}
+      }
+    }
+  }
+}
+
+# Since when the storage keeps old versions: OpsCrew can't tell what it had before that. Another
+# storage in its place starts anew.
+resource "terraform_data" "files_since" {
+  input            = timestamp()
+  triggers_replace = azurerm_storage_account.app.id
+
+  lifecycle {
+    ignore_changes = [input]
+  }
+
+  depends_on = [azurerm_storage_management_policy.app]
+}
+`;
+}
+
 function renderStorageTf(ctx: RenderAzureHclContext): string | undefined {
   const storage = ctx.target.components.storage;
   if (storage === undefined) return undefined;
@@ -1283,8 +1436,20 @@ function renderStorageTf(ctx: RenderAzureHclContext): string | undefined {
   allow_nested_items_to_be_public = ${publicAccess ? "true" : "false"}
   public_network_access           = ${publicAccess ? '"Enabled"' : '"Disabled"'}
   shared_access_key_enabled       = false
+
+  # A replaced or deleted file can be put back for as long as the database's backups are kept.
+  # Azure counts an old version's days from when it was written, not from when it was replaced, so the
+  # rule below can delete one right away: the days it can still be undeleted are what keeps it.
+  blob_properties {
+    versioning_enabled = true
+
+    delete_retention_policy {
+      days = ${filesKeptDays(ctx.target)}
+    }
+  }
 }
 
+${oldVersionsRule(ctx)}
 resource "azurerm_private_endpoint" "storage_blob" {
   name                = ${hclString(`pe-blob-${ctx.appName}-${ctx.environment}`)}
   location            = azurerm_resource_group.app.location
@@ -1559,6 +1724,29 @@ output "runtime_client_id" {
   description = "The client id of the identity the app signs in to its storage with."
   value       = azurerm_user_assigned_identity.runtime.client_id
 }
+
+output "files" {
+  value = {
+    url       = azurerm_storage_account.app.primary_blob_endpoint
+    ${ctx.fileRules?.yours === true ? "own_rules = true" : "since     = terraform_data.files_since.output"}
+    workspace = azurerm_log_analytics_workspace.app.workspace_id${
+      filesTaskPlace(ctx) === undefined
+        ? ""
+        : `
+    job       = azurerm_container_app_job.files_task.id`
+    }
+  }
+}
+
+${
+  ctx.fileRules?.yours === true
+    ? `output "files_rules" {
+  value = "yours"
+}`
+    : `output "files_kept_days" {
+  value = ${filesKeptDays(ctx.target)}
+}`
+}
 `
       : "";
   const registryOutput = hasOwnRegistry(ctx.target)
@@ -1635,6 +1823,7 @@ export function checkedAzureAppEnv(
 
 export function renderAzureHcl(ctx: RenderAzureHclContext): readonly ManagedCloudRenderedFile[] {
   checkedAzureAppEnv(ctx);
+  requireAzureRelease(ctx.target, ctx.release);
   const files: ManagedCloudRenderedFile[] = [
     { path: "versions.tf", content: renderVersionsTf(ctx), kind: "iac" },
     { path: "variables.tf", content: renderVariablesTf(ctx), kind: "iac" },
@@ -1660,12 +1849,14 @@ export function renderAzureHcl(ctx: RenderAzureHclContext): readonly ManagedClou
 
   const db = renderDatabaseTf(ctx);
   if (db !== undefined) files.push({ path: "database.tf", content: db, kind: "iac" });
+  files.push(...renderDataTask(ctx, uniqueNames(ctx).dataVault), ...renderRelease(ctx));
 
   const cache = renderCacheTf(ctx);
   if (cache !== undefined) files.push({ path: "cache.tf", content: cache, kind: "iac" });
 
   const storage = renderStorageTf(ctx);
   if (storage !== undefined) files.push({ path: "storage.tf", content: storage, kind: "iac" });
+  files.push(...renderFilesTask(ctx));
 
   const edge = renderEdgeTf(ctx);
   if (edge !== undefined) files.push({ path: "edge.tf", content: edge, kind: "iac" });

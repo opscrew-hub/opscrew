@@ -161,6 +161,12 @@ export const AZURE_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.stopGraceSeconds === undefined ? {} : { stopGraceSeconds: input.stopGraceSeconds }),
       ...(input.workers === undefined ? {} : { workers: input.workers }),
       ...(input.jobs === undefined ? {} : { jobs: input.jobs }),
+      ...(input.dataTask === undefined ? {} : { dataTask: input.dataTask }),
+      ...(input.release === undefined ? {} : { release: input.release }),
+      ...(input.filesImage === undefined ? {} : { filesImage: input.filesImage }),
+      ...(input.fileRules === undefined ? {} : { fileRules: input.fileRules }),
+      ...(input.stateResources === undefined ? {} : { stateResources: input.stateResources }),
+      ...(input.deployedDatabase === undefined ? {} : { deployedDatabase: input.deployedDatabase }),
       github: {
         owner,
         repo,
@@ -191,6 +197,7 @@ export const AZURE_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.processes === undefined ? {} : { processes: input.processes }),
       ...(input.workers === undefined ? {} : { workers: input.workers }),
       ...(input.jobs === undefined ? {} : { jobs: input.jobs }),
+      ...(input.release === undefined ? {} : { release: input.release }),
     }),
   workflowTemplate: { id: "azure-deploy", revision: 2 },
 };

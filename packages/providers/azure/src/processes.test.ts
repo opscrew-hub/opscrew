@@ -1,7 +1,8 @@
 /** Workers and scheduled jobs on Azure Container Apps (feature 110, T11003). */
-import type { ManagedCloudJob, ManagedCloudWorker } from "@opscrew/contracts";
+import type { ManagedCloudJob, ManagedCloudRelease, ManagedCloudWorker } from "@opscrew/contracts";
 import type { ProjectFacts, Requirements } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { RELEASE } from "./__fixtures__/release";
 import {
   AZURE_MANAGED_PROVIDER,
   applyAzureOverrides,
@@ -37,7 +38,7 @@ interface Beside {
   workers?: ManagedCloudWorker[];
   jobs?: ManagedCloudJob[];
 }
-const workflow = (beside: Beside) =>
+const workflow = (beside: Beside, more: { release?: ManagedCloudRelease } = {}) =>
   AZURE_MANAGED_PROVIDER.renderWorkflow?.({
     ...app,
     branch: "main",
@@ -45,6 +46,7 @@ const workflow = (beside: Beside) =>
     containerPort: 8080,
     secretNames: ["MAIL_KEY"],
     ...beside,
+    ...more,
   }).content ?? "";
 const infrastructure = (beside: Beside) =>
   AZURE_MANAGED_PROVIDER.renderHcl?.({
@@ -96,6 +98,32 @@ describe("an app's workers and jobs on Container Apps", () => {
     expect(text.indexOf("Put the version before it back")).toBeGreaterThan(
       text.indexOf("Put the workers and jobs before it back"),
     );
+  });
+
+  it("are checked before the release command, which may change the database", () => {
+    const text = workflow({ workers: [worker] }, { release: RELEASE });
+    const at = [
+      "Check that the workers",
+      "Run the release command",
+      "Deploy the image",
+      "Give the",
+    ];
+    const places = at.map((name) => text.indexOf(`- name: ${name}`));
+    expect(places[0]).toBeGreaterThan(0);
+    expect(places).toEqual([...places].sort((a, b) => a - b));
+  });
+
+  it("go back after a fresh sign-in, also when only their own step failed", () => {
+    const text = workflow({ workers: [worker] }, { release: RELEASE });
+    const names = [...text.matchAll(/- name: (.*)/g)].map(([, name = ""]) => name);
+    const deploy = names.findIndex((name) => name.startsWith("Give the workers"));
+    expect(names.slice(deploy + 1)).toEqual([
+      "Sign in to Azure again",
+      "Put the workers and jobs before it back",
+      "Put the version before it back",
+    ]);
+    expect(text).toContain("if: ${{ failure() && steps.deploy.outcome != 'skipped' }}");
+    expect(names.filter((name) => name.startsWith("Run the release command"))).toHaveLength(1);
   });
 
   it("get at most 8 GB of memory", () => {

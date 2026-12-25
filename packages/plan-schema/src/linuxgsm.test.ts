@@ -76,7 +76,7 @@ describe("bare-metal LinuxGSM runtime schema (Feature 082, #346)", () => {
       { ...agent, allowedActions: ["config-edit"] },
       { ...agent, dataDir: "../data" },
       { ...agent, console: "attach" },
-      { ...agent, console: "rcon", rcon },
+      { ...agent, console: "rcon" },
     ]) {
       expect(valid({ ...game, agent: invalid })).toBe(false);
     }
@@ -265,19 +265,24 @@ describe("bare-metal LinuxGSM runtime schema (Feature 082, #346)", () => {
     expect(parsed.game?.linuxgsm?.serverScript).toBe("armarserver");
   });
 
-  it("refuses console: rcon with runtime: linuxgsm, saying to use linuxgsm or Docker (#398)", () => {
+  it("refuses console: rcon with runtime: linuxgsm for a game without an RCON entry (#398, #600)", () => {
     const rcon = { port: 25575, passwordVar: "RCON_PASSWORD" };
     const declared = DeclaredAppSchema.safeParse({
       schemaVersion: 1,
-      game: { runtime: "linuxgsm", linuxgsm: { serverScript: "mcserver" }, console: "rcon", rcon },
+      game: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "fivemserver" },
+        console: "rcon",
+        rcon,
+      },
     });
     expect(declared.success).toBe(false);
     expect(declared.error?.issues.map((issue) => issue.message).join("\n")).toMatch(
-      /cannot be "rcon" with runtime: "linuxgsm".*set console to "linuxgsm".*runtime: "docker"/,
+      /cannot be "rcon" with runtime: "linuxgsm".*fivemserver: its remote console has a protocol of its own.*Set console to "linuxgsm".*runtime: "docker"/,
     );
     const plan = GameServerSchema.safeParse({
       runtime: "linuxgsm",
-      linuxgsm: { serverScript: "mcserver" },
+      linuxgsm: { serverScript: "fivemserver" },
       agent: {
         enabled: true,
         allowedActions: ["status"],

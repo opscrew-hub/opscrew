@@ -2,6 +2,7 @@ export {
   ACME_DNS01_ENV_FILE,
   ACME_DNS01_HOOK_SCRIPT,
   ACME_DNS01_SCRIPT_PATH,
+  acmeDns01ProviderHook,
   renderAcmeDns01Hook,
 } from "./acme/dns01";
 export * from "./addons";
@@ -53,6 +54,7 @@ export type {
 } from "./catalog/types";
 export * from "./check";
 export * from "./compiled";
+export * from "./data-task";
 export * from "./dependabot";
 export * from "./docker";
 export * from "./drill";
@@ -122,10 +124,18 @@ export { keepNewerPins } from "./pins-carry";
 export * from "./portainer-host";
 export * from "./portainer-target";
 export {
+  certificateLaterHosts,
+  edgeCertificateNeedsDns,
+  lacksOriginCertificate,
+  originCertificateFolder,
+  proxyingEdge,
   sharesWebFromCloudflare,
   thirdPartyEdgeId,
   usesCompactEdgeCidrs,
+  usesDns01OriginCertificate,
+  usesDnssrvEdge,
   usesOriginMtls,
+  usesSelfSignedOriginCertificate,
   usesSharedOriginHeader,
   webOnlyFromCloudflare,
   webPortsOpenTo,
@@ -148,6 +158,7 @@ export {
   type SizedPythonRuntime,
 } from "./python/sizer";
 export { imageDigest } from "./registry";
+export * from "./release-task";
 export * from "./render";
 export type { RubyBuiltApp } from "./ruby/dockerfile";
 export { rubySizing } from "./ruby/sizer";

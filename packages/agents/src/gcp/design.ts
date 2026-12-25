@@ -43,7 +43,7 @@ import { phpSetFlags } from "../design/php-runtime";
 import { appPortFor, noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
-import { designLossTexts } from "../shared/cloud-data";
+import { designLossTexts, oldMysqlText } from "../shared/cloud-data";
 import { type NewEnvironment, planApp, planEnvironment } from "../shared/managed-environment";
 import { managedAppServices } from "../shared/managed-services";
 import { type GcpPluginOptions, loadGcpPlugin } from "./loader";
@@ -293,10 +293,17 @@ export async function runGcpDesign(
   finalTarget = GcpTargetSchema.parse(server.target);
   lines.push(...server.lines);
   warnings.push(...server.warnings);
+  const oldMysql =
+    deployed === undefined || previous === undefined
+      ? undefined
+      : await oldMysqlText(deps, previous, finalTarget);
+  if (oldMysql !== undefined) warnings.push(oldMysql);
   const tls = withDatabaseTls(finalTarget, {
     services: managedAppServices(plugin, finalTarget),
     facts,
     deployed,
+    // On Cloud SQL's 8.0, new users sign in with `mysql_native_password`, which every driver does.
+    sha2: oldMysql === undefined,
   });
   finalTarget = tls.target;
   warnings.push(...tls.warnings);
@@ -420,6 +427,10 @@ export async function runGcpDesign(
     services: managedAppServices(plugin, finalTarget),
   });
   const basePlan = app.plan;
+  for (const line of app.lines.map((text) => deps.redactor.redact(text))) {
+    lines.push(line);
+    deps.reporter.info(line);
+  }
   for (const warning of app.warnings) {
     warnings.push(warning);
     deps.reporter.warn(deps.redactor.redact(warning));

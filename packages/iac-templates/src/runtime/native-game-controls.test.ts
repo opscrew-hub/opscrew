@@ -228,6 +228,8 @@ function agent(
     home?: ReturnType<typeof home>;
     /** The game's systemd state: its ActiveState, and when it became active. */
     game?: { state: string; start: string };
+    /** The agent's own files, which outlast it. */
+    kept?: Record<string, string | undefined>;
   } = {},
 ) {
   const plan = o.plan ?? planOf({ rcon: 19999 });
@@ -239,6 +241,7 @@ function agent(
   const credentialsFor = (rcon?: string) =>
     `OPSCREW_GAME_AGENT_URL=wss://dashboard.example.com/game-agent\nOPSCREW_GAME_AGENT_TOKEN=${token}\n${rcon === undefined ? "" : `OPSCREW_GAME_RCON_PASSWORD=${rcon}\n`}`;
   const inputs = { bounds, credentials: credentialsFor(password) };
+  const kept = o.kept ?? {};
   const audit = vi.fn();
   const rconPort = plan.gameServer?.agent?.rcon?.port ?? 19999;
   /** The kernel's files, and the users: at first, the game's user holds RCON's port. */
@@ -301,7 +304,14 @@ function agent(
   }
   const tick = native.createAgent({
     env: envOf(bounds),
-    read: (key: keyof typeof inputs) => inputs[key],
+    read: (key: string) => {
+      const text = { ...inputs, ...kept }[key];
+      if (text === undefined) throw Object.assign(new Error("no such file"), { code: "ENOENT" });
+      return text;
+    },
+    keep: (key: string, text?: string) => {
+      kept[key] = text;
+    },
     audit,
     execute,
     WebSocket: Socket,
@@ -786,6 +796,39 @@ describe("native controls (spec FR-9143 to FR-9146, FR-9162)", () => {
       expect(await a.socket.ask(ROSTER())).toMatchObject({ ok: false, code: "login-refused" }),
     );
     expect(received).toEqual(["refused login", "refused login"]);
+  });
+
+  it("remembers a refused password when the agent itself restarts, without keeping it", async () => {
+    let current = ROTATED;
+    const { port, received } = await berconGame(() => current);
+    const kept: Record<string, string | undefined> = {};
+    const files = home(synced(port));
+    writeFileSync(join(files.root, MARKER), "");
+    const start = async (password: string, at: string) => {
+      const game = { state: "active", start: at };
+      const a = agent({ plan: planOf({ rcon: port }), home: files, password, game, kept });
+      return { a, socket: await a.open() };
+    };
+    const first = await start(PASSWORD, RESTARTED);
+    expect(await first.socket.ask(ROSTER())).toMatchObject({ code: "login-refused" });
+    expect(Object.keys(kept)).toEqual(["game-agent.rcon-refused"]);
+    const [text = ""] = Object.values(kept);
+    expect(text).not.toContain(PASSWORD);
+    expect(text).not.toContain(sha256Hex(PASSWORD));
+
+    const again = await start(PASSWORD, RESTARTED);
+    expect(rconOf(again.socket.frames[0])).toMatchObject({ state: "refused" });
+    expect(await again.socket.ask(ROSTER())).toMatchObject({ code: "rcon-refused" });
+    expect(received).toEqual(["refused login"]);
+
+    // The game's next start ends it, and so does another password.
+    const later = String(Number(RESTARTED) + 1);
+    const restarted = await start(PASSWORD, later);
+    expect(await restarted.socket.ask(ROSTER())).toMatchObject({ code: "login-refused" });
+    current = PASSWORD;
+    const rotated = await start(ROTATED, later);
+    expect(Object.values(kept)).toEqual([undefined]);
+    expect(rconOf(rotated.socket.frames[0])?.state).not.toBe("refused");
   });
 
   it("after a refused login, writes the settings again, so that a restart is enough", async () => {

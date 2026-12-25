@@ -27,7 +27,13 @@ import { FAKE_FLOCK, fakeBin, runSh, shWorks, write } from "./__fixtures__/sh";
 import { DEPLOY_SECRETS, deploySecretNamesFor, serverDeploySecrets } from "./index";
 import { portRepair, standbysPublished } from "./servers";
 import { ROLLBACK_APPROVAL_FILE, RUNNING_FILE } from "./snapshots";
-import { runningCommands, STOPPED_MARKER, serverCommands, serverRollbackCommands } from "./switch";
+import {
+  runningCommands,
+  STOPPED_MARKER,
+  serverCommands,
+  serverRollbackCommands,
+  switchCommands,
+} from "./switch";
 
 type Step = {
   id?: string;
@@ -1036,6 +1042,21 @@ describe("the storage volume's check before the rollback and the running record 
       expect(
         log.some((l) => l.startsWith("docker compose start --wait") && l.includes("docs")),
       ).toBe(false);
+    });
+
+    it("gives the start script no empty word before the restored servers (#611)", () => {
+      const plan = DeployPlanSchema.parse({
+        ...splitPlan(),
+        scaling: { canary: { enabled: true } },
+      });
+      // An empty word is lost on its way through ssh, and the words after it move up.
+      expect(content(plan)).toContain(
+        'sh -s -- "$IMAGE" "$MODE" "${CANARY_PERCENT:-0}" "$GITHUB_RUN_ID.${GITHUB_RUN_ATTEMPT:-1}" "$RESTORED" <',
+      );
+      const script = switchCommands(plan, []).join("\n");
+      expect(script).toContain('CANARY_PERCENT="${3:-}"');
+      expect(script).toContain('_canary_run="${4:-}"');
+      expect(script).toContain("others=\"$(printf '%s' \"${5:-}\" | tr , ' ')\"");
     });
 
     it("refuses a canary rollout on a stopped app before updating any extra server (L4)", () => {

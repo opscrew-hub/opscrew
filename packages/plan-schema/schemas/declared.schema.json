@@ -2015,7 +2015,17 @@
                     },
                     "protocol": {
                       "type": "string",
-                      "enum": ["source", "bercon"]
+                      "enum": [
+                        "source",
+                        "bercon",
+                        "goldsrc",
+                        "quake",
+                        "quakeworld",
+                        "darkplaces",
+                        "webrcon",
+                        "telnet",
+                        "satisfactory"
+                      ]
                     },
                     "dialect": {
                       "type": "string",
@@ -2679,7 +2689,7 @@
           }
         },
         "console": {
-          "description": "How console-command reaches the game: \"linuxgsm\" (tmux session; default on bare-metal LinuxGSM), \"rcon\" (the game's RCON, Docker runtime only), or \"attach\" (Docker container stdin, Docker runtime only).",
+          "description": "How console-command reaches the game: \"linuxgsm\" (tmux session; default on bare-metal LinuxGSM), \"rcon\" (the game's RCON; on bare metal only for the games OpsCrew sets RCON up for, in game.agent), or \"attach\" (Docker container stdin, Docker runtime only).",
           "type": "string",
           "enum": ["attach", "linuxgsm", "rcon"]
         },
@@ -2698,7 +2708,17 @@
             },
             "protocol": {
               "type": "string",
-              "enum": ["source", "bercon"]
+              "enum": [
+                "source",
+                "bercon",
+                "goldsrc",
+                "quake",
+                "quakeworld",
+                "darkplaces",
+                "webrcon",
+                "telnet",
+                "satisfactory"
+              ]
             },
             "dialect": {
               "type": "string",

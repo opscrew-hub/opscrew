@@ -5,6 +5,7 @@
  * provider once into `TF_PLUGIN_CACHE_DIR`). Validates Container Apps + PostgreSQL + Azure Managed
  * Redis + Key Vault + Storage, App Service + existingVnetId, and VM + Compose HCL outputs.
  */
+
 import { execFile } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -12,6 +13,8 @@ import path from "node:path";
 import { promisify } from "node:util";
 import type { ProjectFacts, Requirements } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
+import { DATA_TASK } from "./__fixtures__/data-task";
+import { RELEASE } from "./__fixtures__/release";
 import { applyAzureOverrides, designAzureTarget, renderAzureHcl } from "./index";
 
 const execFileAsync = promisify(execFile);
@@ -100,27 +103,44 @@ describe.skipIf(!IT_ENABLED)(
         requirements: sampleRequirements(),
         preset: "production-ha",
       });
-      const files = renderAzureHcl({
-        appName: "acme-az",
-        environment: "prod",
-        target,
-        domain: "app.example.com",
-        dnsProvider: "cloudflare",
-        github: { owner: "acme", repo: "web", environmentName: "prod" },
-        workers: [
-          { name: "mailer", command: "node m.js", count: 2, single: false },
-          { name: "beat", command: "node b.js", count: 1, single: true },
-        ],
-        jobs: [
-          {
-            ...{ name: "report", schedule: "0 3 * * *", start: ["node", "r.js"] },
-            ...{ memoryMb: 512, timeoutSeconds: 86_400, callsApp: false },
-          },
-        ],
-      });
-      expect(files.map((file) => file.path)).toContain("processes.tf");
-      const result = await runTofuValidate(files);
-      expect(result.valid, JSON.stringify(result.diagnostics, null, 2)).toBe(true);
+      for (const fileRules of [
+        undefined,
+        { yours: true },
+        {
+          yours: false,
+          left: "stshop1a2b",
+        },
+      ]) {
+        const files = renderAzureHcl({
+          appName: "acme-az",
+          environment: "prod",
+          target,
+          domain: "app.example.com",
+          dnsProvider: "cloudflare",
+          dataTask: DATA_TASK,
+          release: RELEASE,
+          filesImage: "node@sha256:0",
+          ...(fileRules === undefined ? {} : { fileRules }),
+          stateResources:
+            fileRules?.yours === false
+              ? []
+              : ["azurerm_storage_management_policy.app", "terraform_data.files_since"],
+          github: { owner: "acme", repo: "web", environmentName: "prod" },
+          workers: [
+            { name: "mailer", command: "node m.js", count: 2, single: false },
+            { name: "beat", command: "node b.js", count: 1, single: true },
+          ],
+          jobs: [
+            {
+              ...{ name: "report", schedule: "0 3 * * *", start: ["node", "r.js"] },
+              ...{ memoryMb: 512, timeoutSeconds: 86_400, callsApp: false },
+            },
+          ],
+        });
+        expect(files.map((file) => file.path)).toContain("processes.tf");
+        const result = await runTofuValidate(files);
+        expect(result.valid, JSON.stringify(result.diagnostics, null, 2)).toBe(true);
+      }
     }, 600_000);
 
     it("validates App Service + existingVnetId and VM + Compose HCL", async () => {
@@ -138,12 +158,16 @@ describe.skipIf(!IT_ENABLED)(
         "compute=app-service",
         "database.extensions=vector",
         "database.requireTls=false",
+        "network.dataSubnetCidr=10.1.14.0/27",
       ]).target;
       const appServiceResult = await runTofuValidate(
         renderAzureHcl({
           appName: "acme-az",
           environment: "staging",
           target: appService,
+          dataTask: DATA_TASK,
+          release: RELEASE,
+          filesImage: "node@sha256:0",
           github: { owner: "acme", repo: "web", environmentName: "staging" },
         }),
       );
@@ -151,12 +175,17 @@ describe.skipIf(!IT_ENABLED)(
         true,
       );
 
-      const vmCompose = applyAzureOverrides(base, ["compute=vm-compose"]).target;
+      const vmCompose = applyAzureOverrides(base, [
+        "compute=vm-compose",
+        "network.dataSubnetCidr=10.1.14.0/27",
+      ]).target;
       const vmResult = await runTofuValidate(
         renderAzureHcl({
           appName: "acme-az",
           environment: "dev",
           target: vmCompose,
+          dataTask: DATA_TASK,
+          filesImage: "node@sha256:0",
           github: { owner: "acme", repo: "web", environmentName: "dev" },
         }),
       );

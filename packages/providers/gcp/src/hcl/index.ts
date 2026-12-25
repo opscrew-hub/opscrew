@@ -19,11 +19,19 @@
  * - Complete Global External ALB + Certificate Manager map + URL map + HTTPS proxy + global IP
  */
 import { createHash } from "node:crypto";
-import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
+import type {
+  ManagedCloudDataTask,
+  ManagedCloudDeployedDatabase,
+  ManagedCloudFileRules,
+  ManagedCloudRelease,
+  ManagedCloudRenderedFile,
+} from "@opscrew/contracts";
 import type { GcpTarget } from "@opscrew/plan-schema";
 import { gcpAppServiceOutputs, gcpDatabaseDiskGb, requireGcpAppServices } from "../app-services";
 import { serverMetadata } from "../compute-engine";
 import { GcpProviderError, gcpDbInstanceName, gcpSecretId, gcpServiceName } from "../connector";
+import { renderDataTask } from "./data-task";
+import { renderRelease } from "./release";
 
 export const GCP_PROVIDER_VERSION = "~> 8.0";
 
@@ -45,12 +53,20 @@ export interface RenderGcpHclContext {
    * grace is fixed (10 seconds after SIGTERM), so the contract's `stopGraceSeconds` isn't taken.
    */
   readonly appEnv?: Readonly<Record<string, string>>;
+  /** What the data task of the app's Cloud SQL database runs (feature 104). Absent: no such task. */
+  readonly dataTask?: ManagedCloudDataTask;
+  /** The app's release command, for which Cloud Run needs a job. Absent: the app has none. */
+  readonly release?: ManagedCloudRelease;
+  /** The rules already on the bucket (the contract's `fileRules`). */
+  readonly fileRules?: ManagedCloudFileRules;
   /** What the state holds (the contract's `stateResources`). */
   readonly stateResources?: readonly string[];
   /** The contract's: the server keeps the address Google Cloud lent it. */
   readonly serverAddressUnknown?: boolean;
   /** The contract's: the user's own reservation, which these files only read. */
   readonly serverAddressReservedAs?: string;
+  /** The database the app has already (the contract's `deployedDatabase`). */
+  readonly deployedDatabase?: ManagedCloudDeployedDatabase;
   readonly github: {
     readonly owner: string;
     readonly repo: string;
@@ -76,7 +92,7 @@ function shortHash(value: string): string {
 }
 
 /** Deterministic GCP ID with a 6-char hash suffix clamped to `maxLen` to avoid collisions across envs/re-provisions. */
-function hashedGcpId(prefix: string, raw: string, maxLen: number): string {
+export function hashedGcpId(prefix: string, raw: string, maxLen: number): string {
   const hash = shortHash(`${prefix}:${raw}`);
   const clean = `${prefix}-${raw}`
     .toLowerCase()
@@ -723,14 +739,20 @@ function renderDatabaseTf(ctx: RenderGcpHclContext): string | undefined {
   if (regionalHa && tier === "db-f1-micro") {
     tier = "db-custom-1-3840";
   }
+  const { backupRetentionDays: days } = db.config;
+  // Cloud SQL takes 1 to 365.
   const retention =
-    typeof db.config.backupRetentionDays === "number" ? db.config.backupRetentionDays : 7;
+    typeof days === "number" && Number.isInteger(days) && days >= 1 && days <= 365 ? days : 7;
 
+  // Google refuses to keep the transaction logs longer than the backups, and 7 days are its most.
+  const logDays = Math.min(7, retention);
   const backupPitrBlock = isMysql
-    ? `      enabled            = true
-      binary_log_enabled = true`
+    ? `      enabled                        = true
+      binary_log_enabled             = true
+      transaction_log_retention_days = ${logDays}`
     : `      enabled                        = true
-      point_in_time_recovery_enabled = true`;
+      point_in_time_recovery_enabled = true
+      transaction_log_retention_days = ${logDays}`;
 
   const iamAuthFlags = isMysql
     ? `
@@ -748,9 +770,15 @@ function renderDatabaseTf(ctx: RenderGcpHclContext): string | undefined {
     ? `split("@", google_service_account.runtime.email)[0]`
     : `trimsuffix(google_service_account.runtime.email, ".gserviceaccount.com")`;
 
+  // A new instance gets the version of OpsCrew's own servers; one that is there keeps its own.
+  const engine = isMysql ? "mysql" : "postgres";
+  const deployed = ctx.deployedDatabase?.engine === engine ? ctx.deployedDatabase : undefined;
+  // Google refuses to turn an instance into another engine's. Its plan must say so, not hide it.
+  const another = ctx.deployedDatabase !== undefined && deployed === undefined;
+
   return `resource "google_sql_database_instance" "app" {
   name                = ${hclString(instanceName)}
-  database_version    = ${hclString(isMysql ? "MYSQL_8_0" : "POSTGRES_16")}
+  database_version    = ${hclString(deployed?.version ?? (isMysql ? "MYSQL_8_4" : "POSTGRES_17"))}
   region              = var.region
   deletion_protection = ${ctx.target.preset === "production-ha" ? "true" : "false"}
 
@@ -774,9 +802,10 @@ ${backupPitrBlock}
     }${iamAuthFlags}
   }
 
-  # The size counts when the database is made: Google enlarges the disk by itself later.
+  # The size and the version count when the database is made: Google enlarges the disk by itself
+  # later, and no later plan upgrades the version.
   lifecycle {
-    ignore_changes = [settings[0].disk_size]
+    ignore_changes = [${another ? "" : "database_version, "}settings[0].disk_size]
   }
 ${publicAccess ? "" : "\n  depends_on = [google_service_networking_connection.private_vpc]\n"}}
 
@@ -856,10 +885,76 @@ ${queued ? '\n  # A full cache refuses new jobs instead of dropping queued ones.
 `;
 }
 
+/**
+ * How many days the bucket keeps a file's old versions: as long as the database's backups, and never
+ * under a week, which core counts on (`cloud-files.ts`).
+ */
+export function gcpFilesKeptDays(target: Pick<GcpTarget, "components">): number {
+  const days = target.components.database?.config.backupRetentionDays;
+  return typeof days === "number" ? Math.max(days, 7) : 7;
+}
+
+/** The name of the app's bucket. */
+export const gcpFilesBucket = (appName: string, environment: string) =>
+  hashedGcpId("opscrew", `${appName}-${environment}-assets`, 63);
+
+/**
+ * The end of the bucket's block, with what ends the old versions of the app's files, and since when
+ * it does. A rule of the user's is one of the bucket's own settings, so it is ignored, not replaced.
+ */
+function oldVersionsRule(ctx: RenderGcpHclContext): string {
+  if (ctx.fileRules?.yours === true) {
+    const held = ctx.stateResources?.includes("terraform_data.files_since") === true;
+    return `  # The bucket has a lifecycle rule of yours, so OpsCrew adds none and changes none. Old versions
+  # are kept until a rule there deletes them.
+  lifecycle {
+    ignore_changes = [lifecycle_rule]
+  }
+}
+${
+  held
+    ? `
+removed {
+  from = terraform_data.files_since
+
+  lifecycle {
+    destroy = false
+  }
+}
+`
+    : ""
+}`;
+  }
+  return `  lifecycle_rule {
+    condition {
+      days_since_noncurrent_time = ${gcpFilesKeptDays(ctx.target)}
+      with_state                 = "ARCHIVED"
+    }
+    action {
+      type = "Delete"
+    }
+  }
+}
+
+# Since when the bucket keeps old versions: OpsCrew can't tell what it had before that. Another
+# bucket in its place starts anew.
+resource "terraform_data" "files_since" {
+  input            = timestamp()
+  triggers_replace = google_storage_bucket.app.id
+
+  lifecycle {
+    ignore_changes = [input]
+  }
+
+  depends_on = [google_storage_bucket.app]
+}
+`;
+}
+
 function renderStorageTf(ctx: RenderGcpHclContext): string | undefined {
   const storage = ctx.target.components.storage;
   if (storage === undefined) return undefined;
-  const bucketName = hashedGcpId("opscrew", `${ctx.appName}-${ctx.environment}-assets`, 63);
+  const bucketName = gcpFilesBucket(ctx.appName, ctx.environment);
   const publicAccess = ctx.target.guardrails.privateStorage === false;
 
   return `# Single-region GCS bucket co-located with Cloud Run (uniform access + public prevention)
@@ -869,8 +964,13 @@ resource "google_storage_bucket" "app" {
   uniform_bucket_level_access = true
   public_access_prevention    = ${hclString(publicAccess ? "inherited" : "enforced")}
   force_destroy               = false
-}
 
+  # A replaced or deleted file can be put back for as long as the database's backups are kept.
+  versioning {
+    enabled = true
+  }
+
+${oldVersionsRule(ctx)}
 resource "google_storage_bucket_iam_member" "runtime_object_user" {
   bucket = google_storage_bucket.app.name
   role   = "roles/storage.objectUser"
@@ -1045,6 +1145,37 @@ output "acme_validation_records" {
 }
 `;
 
+  const filesOutput =
+    ctx.target.components.storage === undefined
+      ? ""
+      : `
+output "files" {
+  value = {
+    bucket = google_storage_bucket.app.name
+    ${ctx.fileRules?.yours === true ? "own_rules = true" : "since  = terraform_data.files_since.output"}
+  }
+}
+
+${
+  ctx.fileRules?.yours === true
+    ? `output "files_rules" {
+  value = "yours"
+}${
+        ctx.fileRules.days === undefined
+          ? ""
+          : `
+
+# After how many days OpsCrew's own rule beside it deletes an old version, by which OpsCrew knows it.
+output "files_rule_days" {
+  value = ${ctx.fileRules.days}
+}`
+      }`
+    : `output "files_kept_days" {
+  value = ${gcpFilesKeptDays(ctx.target)}
+}`
+}
+`;
+
   return `output "wif_provider" {
   value = google_iam_workload_identity_pool_provider.github.name
 }
@@ -1060,7 +1191,7 @@ output "artifact_registry_repository" {
 output "app_endpoint" {
   value = local.app_endpoint
 }
-${acmeOutput}${gcpAppServiceOutputs(ctx.target)}`;
+${acmeOutput}${gcpAppServiceOutputs(ctx.target)}${filesOutput}`;
 }
 
 /** A name a shell and Cloud Run take for an environment variable. */
@@ -1124,6 +1255,7 @@ export function renderGcpHcl(ctx: RenderGcpHclContext): readonly ManagedCloudRen
 
   const db = renderDatabaseTf(ctx);
   if (db !== undefined) files.push({ path: "database.tf", content: db, kind: "iac" });
+  files.push(...renderDataTask(ctx), ...renderRelease(ctx));
 
   const cache = renderCacheTf(ctx);
   if (cache !== undefined) files.push({ path: "cache.tf", content: cache, kind: "iac" });

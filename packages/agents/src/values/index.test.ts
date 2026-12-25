@@ -498,6 +498,43 @@ describe("changeAppValues on a server", () => {
   });
 });
 
+describe("the token of a game's own console (#601)", () => {
+  it("goes to the secret its agent's deploy step reads, and leaves it with unset", async () => {
+    const base = testPlan({ deployed: true });
+    const plan = {
+      ...base,
+      app: {
+        ...base.app,
+        env: [
+          ...base.app.env,
+          { name: "RCON_PASSWORD", secret: true, source: "user", optional: true },
+        ],
+      },
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "sfserver" },
+        agent: {
+          enabled: true,
+          console: "rcon",
+          rcon: { port: 7777, passwordVar: "RCON_PASSWORD", protocol: "satisfactory" },
+          allowedActions: ["status", "console-command", "world-backup"],
+          worldDir: "world",
+          backupLimits: { dir: "copies", maxCount: 3, minFreeDiskMb: 1024 },
+        },
+      },
+    } as unknown as DeployPlan;
+    const w = await world(plan);
+    const token = fakeSecret("generic-password", "values-game-token");
+    await w.change({ set: { RCON_PASSWORD: token } });
+    expect(w.github.secrets.get("OPSCREW_GAME_RCON_PASSWORD")).toBe(token);
+    expect(valueIn(w.github.secrets.get("OPSCREW_APP_ENV"), "RCON_PASSWORD")).toBe(token);
+    expect(said(w.deps)).not.toContain(token);
+    await w.change({ unset: ["RCON_PASSWORD"] });
+    expect(w.github.secrets.has("OPSCREW_GAME_RCON_PASSWORD")).toBe(false);
+  });
+});
+
 describe("changePlatformAppValues", () => {
   /** A deployed server plan on Forgejo Actions, its values recorded, with a fake Forgejo. */
   async function forgejo(stored: readonly string[] = ["OPSCREW_APP_ENV"]) {
