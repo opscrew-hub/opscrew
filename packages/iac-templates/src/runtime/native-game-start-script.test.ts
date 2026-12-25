@@ -165,7 +165,7 @@ describe("the native agent of a game with a start script (#609)", () => {
         endedAt: "2026-12-25T10:01:00Z",
       },
     });
-    expect((reply?.startScript as { lines: string[] }).lines[0]).toBe("downloading");
+    expect(reply).toHaveProperty("startScript.lines.0", "downloading");
     expect(JSON.stringify(reply)).not.toContain("hunter2");
     expect(JSON.stringify(reply)).not.toContain(token);
     expect(audit.at(-1)).toMatchObject({

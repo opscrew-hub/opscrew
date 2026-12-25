@@ -74,6 +74,9 @@ describe("a native game's start script in the deploy (#609)", () => {
           ...base.cicd,
           provider,
           workflowPath: workflowPathFor(undefined, undefined, provider),
+          ...(provider === "gitlab-ci"
+            ? { registry: "gitlab-registry" }
+            : { registry: "ghcr", registryHost: "ghcr.io/acme" }),
         },
       });
       const text = renderWorkflowFiles(plan, testContext())

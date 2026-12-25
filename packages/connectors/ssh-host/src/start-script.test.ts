@@ -19,7 +19,6 @@ import {
   linuxGsmHomeDir,
   linuxGsmInstalled,
   linuxGsmStepScripts,
-  linuxGsmTeardownStep,
   linuxGsmUser,
   type PlanLinuxGsmOptions,
   parseLinuxGsmFacts,
@@ -159,7 +158,9 @@ describe("a start script in the LinuxGSM host step (#609)", () => {
     const { apply } = linuxGsmStepScripts(step);
     expect(shell(apply)).toBe("");
     expect(apply).toContain('rm -f -- "$START_HELPER"');
-    const teardown = linuxGsmStepScripts(linuxGsmTeardownStep("bot"));
+    const teardown = linuxGsmStepScripts(
+      planLinuxGsm({ app: "bot", enabled: false, current }).steps[0] as HostStep,
+    );
     for (const text of [teardown.check, teardown.apply, teardown.verify]) {
       expect(shell(text)).toBe("");
       expect(text).toContain("START_HELPER='/usr/local/libexec/opscrew-linuxgsm-start-bot'");
