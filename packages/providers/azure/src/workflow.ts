@@ -28,6 +28,7 @@ import {
 import { type AzureProcesses, processSteps } from "./processes";
 import {
   azureReleaseJobName,
+  blockEnv,
   jobReleaseSteps,
   requireAzureRelease,
   serverReleaseStep,
@@ -390,10 +391,6 @@ ${WEBAPP_FUNCTIONS}
       references,
       processes,
     );
-    const script = server
-      .split("\n")
-      .map((line) => (line === "" ? "" : `          ${line}`))
-      .join("\n");
     const env = `          RG_NAME: ${yamlString(rgName)}
           VM_NAME: ${yamlString(appResourceName)}
           ADDRESS_NAME: ${yamlString(azureServerAddressName(input.appName, input.environment))}
@@ -417,15 +414,15 @@ ${WEBAPP_FUNCTIONS}
     deployStep = `${releaseStep}      - name: Deploy the image to the app's server, which reads the app's values itself
         env:
 ${env}
+          # Here and not in the step's own script, for which GitHub takes at most 21000 characters.
+${blockEnv("SERVER_SCRIPT", server)}
         run: |
           set -euo pipefail
           deploy="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           server_name=$(az network public-ip show --resource-group "$RG_NAME" --name "$ADDRESS_NAME" --query dnsSettings.fqdn --output tsv)
           {
 ${given.map(([name, value]) => `            printf "export %s='%s'\\n" ${name} "${value}"`).join("\n")}
-            cat <<'OPSCREW_SERVER'
-${script}
-          OPSCREW_SERVER
+            printf '%s' "$SERVER_SCRIPT"
           } >"$RUNNER_TEMP/opscrew-server.sh"
           said=$(az vm run-command invoke \\
             --resource-group "$RG_NAME" \\

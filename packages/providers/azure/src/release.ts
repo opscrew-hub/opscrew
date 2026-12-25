@@ -105,6 +105,17 @@ if done.returncode != 0 or f"opscrew-released {os.environ['OPSCREW_DEPLOY']}" no
     print("::error title=The release command did not finish::Its messages above say why. The new version was not started.")
     sys.exit(1)`;
 
+const indented = (text: string, by: string) =>
+  text
+    .trimEnd()
+    .split("\n")
+    .map((line) => (line === "" ? "" : `${by}${line}`))
+    .join("\n");
+
+/** `text` as the variable `name` of a step's `env`, which gets it with one new line at its end. */
+export const blockEnv = (name: string, text: string): string =>
+  `          ${name}: |\n${indented(text, "            ")}`;
+
 /** The step that runs the release command on the app's virtual machine, before its deploy step. */
 export function serverReleaseStep(input: {
   readonly release: ManagedCloudRelease;
@@ -115,12 +126,6 @@ export function serverReleaseStep(input: {
   /** Each of the script's own variables: its name, and the shell's word for its value. */
   readonly given: readonly (readonly string[])[];
 }): string {
-  const lines = (text: string) =>
-    text
-      .trimEnd()
-      .split("\n")
-      .map((line) => (line === "" ? "" : `          ${line}`))
-      .join("\n");
   const [before = "", after = ""] = serverReleaseScript(input.script, input.release).split(
     `${RELEASE_PLACE}\n`,
   );
@@ -128,9 +133,10 @@ export function serverReleaseStep(input: {
       - name: Run the release command (app.releaseCommand) on the server
         env:
 ${input.env}
-          # GitHub takes no step longer than 21000 characters, and this is most of it.
-          RELEASE_PROGRAM: |
-${lines(input.release.program).replaceAll(/^ {10}/gm, "            ")}
+          # Here and not in the step's own script, for which GitHub takes at most 21000 characters.
+${blockEnv("SERVER_SCRIPT", before)}
+${blockEnv("RELEASE_PROGRAM", input.release.program)}
+${blockEnv("SERVER_SCRIPT_END", after)}
         run: |
           set -euo pipefail
           export OPSCREW_DEPLOY="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
@@ -138,18 +144,12 @@ ${lines(input.release.program).replaceAll(/^ {10}/gm, "            ")}
           server_name=$(az network public-ip show --resource-group "$RG_NAME" --name "$ADDRESS_NAME" --query dnsSettings.fqdn --output tsv)
           {
 ${input.given.map(([name, value]) => `            printf "export %s='%s'\\n" ${name} "${value}"`).join("\n")}
-            cat <<'OPSCREW_SERVER'
-${lines(before)}
-          OPSCREW_SERVER
-            printf '%s\\n' "$RELEASE_PROGRAM"
-            cat <<'OPSCREW_SERVER'
-${lines(after)}
-          OPSCREW_SERVER
+            printf '%s' "$SERVER_SCRIPT" "$RELEASE_PROGRAM" "$SERVER_SCRIPT_END"
           } >"$RUNNER_TEMP/opscrew-release.sh"
           {
-            printf '%s\\n' "$RELEASE_PROGRAM"
+            printf '%s' "$RELEASE_PROGRAM"
             cat <<'OPSCREW_STEP'
-${lines(ON_SERVER)}
+${indented(ON_SERVER, "          ")}
           OPSCREW_STEP
           } | python3 -u -
 

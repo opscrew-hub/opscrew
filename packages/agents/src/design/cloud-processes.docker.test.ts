@@ -192,11 +192,7 @@ CMD ["node", "/app.js"]
       let command: string[];
       let given: Record<string, string> = {};
       if (id === "azure") {
-        const script = steps
-          .map(
-            (step) => /<<'OPSCREW_SERVER'\n([\s\S]+?\n)OPSCREW_SERVER\n/.exec(step.run ?? "")?.[1],
-          )
-          .find((one) => one !== undefined);
+        const script = steps.map(({ env }) => env?.SERVER_SCRIPT).find((one) => one !== undefined);
         await writeFile(path.join(dir, "server.sh"), here(script ?? ""));
         command = ["sh", path.join(dir, "server.sh")];
         given = {

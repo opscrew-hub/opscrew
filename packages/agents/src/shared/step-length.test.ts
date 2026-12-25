@@ -14,6 +14,8 @@ import { runGcpDesign } from "../gcp/design";
 import { managedCloudProject, provisionManagedCloud } from "../testing/managed-cloud";
 
 const MAX_RUN = 21_000;
+/** What Linux takes for one variable of a program, which is where a long script goes instead. */
+const MAX_ENV = 128 * 1024;
 const several = <T>(count: number, one: (index: number) => T) =>
   Array.from({ length: count }, (_, index) => one(index + 1));
 
@@ -62,6 +64,7 @@ describe("a large app's deploy workflow", () => {
       build: releases ? { releaseCommand: `${COMMAND}/migrate.js --all-tenants` } : {},
     };
     const setFlags = [`compute=${compute}`];
+    if (compute === "ecs-ec2") setFlags.push("compute.instanceType=t4g.2xlarge");
     const { deps, engine } = await managedCloudProject(id, { deployed: false, setFlags, facts });
     const input = {
       optionId: `${id}-balanced`,
@@ -78,13 +81,19 @@ describe("a large app's deploy workflow", () => {
     await provisionManagedCloud(id, deps, { plan, engine, secrets: [] });
     const text = await readFile(join(deps.paths.root, plan.cicd.workflowPath), "utf8");
     const { jobs } = parse(text) as {
-      jobs: Record<string, { steps: { name?: string; run?: string }[] }>;
+      jobs: Record<
+        string,
+        { steps: { name?: string; run?: string; env?: Record<string, unknown> }[] }
+      >;
     };
     const lengths = Object.values(jobs).flatMap(({ steps }) =>
       steps.map(({ name, run = "" }) => ({ name, length: run.length })),
     );
     expect(lengths.length).toBeGreaterThan(3);
     expect(lengths.filter(({ length }) => length > MAX_RUN)).toEqual([]);
-    expect(text).toContain("THIRD_PARTY_INTEGRATION_NUMBER_70_SECRET_KEY");
+    const values = Object.values(jobs).flatMap(({ steps }) =>
+      steps.flatMap(({ env = {} }) => Object.values(env).map((value) => String(value).length)),
+    );
+    expect(Math.max(...values)).toBeLessThan(MAX_ENV);
   });
 });
