@@ -240,7 +240,7 @@ function dnsHosts(plan: DeployPlan): string[] {
  * Records the switch: the new side receives the traffic (its address in OpsCrew's local state
  * first, then the domain URL in `deployment`) and the step is `switched` (abort is over).
  */
-async function recordSwitched(
+export async function recordSwitched(
   session: MoveSession,
   input: { url: string; applied?: { planHash: string; approval?: ApprovalRecord } },
 ): Promise<void> {
@@ -716,9 +716,11 @@ function logsHint(session: MoveSession): string {
  * proxied domain resolves to Cloudflare's edge). Returns the site, or stops with `refuse(…)`: the
  * old side is kept.
  */
-async function settleSwitch(
+export async function settleSwitch(
   session: MoveSession,
   refuse: (unsettled: Unsettled) => OpsCrewError,
+  /** Stops the app on the old side, which for a managed cloud is no {@link moveSide}. */
+  stopOld: () => Promise<void> = () => moveSide(session, "old").stopApp(session),
 ): Promise<string> {
   const { deps, plan } = session;
   const move = moveOf(session);
@@ -781,7 +783,7 @@ async function settleSwitch(
   if (move.oldAppStoppedAt === undefined && !isLostMove(session) && session.gaveUp === undefined) {
     deps.reporter.step(`Stopping the app on ${old} (traffic goes to the new side)`);
     try {
-      await moveSide(session, "old").stopApp(session);
+      await stopOld();
       await saveMove(session, {
         ...moveOf(session),
         oldAppStoppedAt: deps.clock.now().toISOString(),

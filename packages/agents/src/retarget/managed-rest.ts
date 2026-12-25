@@ -3,7 +3,11 @@
  * one at the cloud never work on the same data: whatever starts the old one again stops the other
  * first ({@link restCloud}), and the workers there wait until the window has copied the data.
  */
-import type { ManagedCloudConnector, ManagedRunningApp } from "@opscrew/contracts";
+import type {
+  ManagedCloudConnector,
+  ManagedRunningApp,
+  ManagedStoppedApp,
+} from "@opscrew/contracts";
 import { errorMessage, listText, OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, isManagedCloudTarget } from "@opscrew/plan-schema";
 import { type CloudDatabase, clearCloud } from "./managed-copy";
@@ -41,6 +45,18 @@ async function runningApp(
   return { connector, app };
 }
 
+/** Keeps on this computer what runs before it stops, for the way back. */
+export const noteStopped =
+  (side: Pick<CloudSide, "fresh" | "base">) =>
+  async (ran: ManagedStoppedApp): Promise<void> => {
+    // What an earlier stop noted is how it was: a repeat may find it half stopped.
+    const { stopped = {} } = await readMoveRecord(side);
+    const workers = { ...ran.workers, ...stopped.workers };
+    await noteMove(side, {
+      stopped: { ...ran, ...stopped, ...(Object.keys(workers).length === 0 ? {} : { workers }) },
+    });
+  };
+
 /** Stops the app there, or its workers alone, and keeps what ran for {@link startThere}. */
 async function stopThere(side: CloudSide, keepWeb: boolean): Promise<void> {
   const { connector, app } = await runningApp(side);
@@ -54,18 +70,7 @@ async function stopThere(side: CloudSide, keepWeb: boolean): Promise<void> {
   await connector.stopApp({
     ...app,
     ...(keepWeb ? { keepWeb } : {}),
-    note: async (ran) => {
-      // What an earlier stop noted is how it was: a repeat may find it half stopped.
-      const { stopped = {} } = await readMoveRecord(side);
-      const workers = { ...ran.workers, ...stopped.workers };
-      await noteMove(side, {
-        stopped: {
-          ...ran,
-          ...stopped,
-          ...(Object.keys(workers).length === 0 ? {} : { workers }),
-        },
-      });
-    },
+    note: noteStopped(side),
   });
 }
 

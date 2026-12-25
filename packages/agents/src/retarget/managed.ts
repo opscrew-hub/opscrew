@@ -295,7 +295,7 @@ function requireSamePlaces(old: DeployPlan, next: DeployPlan, cloud: string, opt
 }
 
 /** Puts the app's own values where the new side's provision reads them; the old side keeps its own. */
-async function seedValues(
+export async function seedValues(
   deps: PhaseDeps,
   fresh: PhaseDeps,
   plan: DeployPlan,

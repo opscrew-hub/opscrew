@@ -65,6 +65,11 @@ async function deployed(id: Cloud, options: ManagedCloudProjectOptions & { look?
         throw new Error("nothing is copied yet");
       },
       deleteDump: async () => undefined,
+      openDump: async () => {
+        throw new Error("nothing is copied yet");
+      },
+      stopApp: async () => undefined,
+      startApp: async () => undefined,
       ...cloud,
     } as Partial<ManagedCloudConnector>,
     outputs: DATA_TASK_OUTPUTS,

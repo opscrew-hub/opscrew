@@ -6,51 +6,59 @@
  */
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import type { ManagedCloudConnector } from "@opscrew/contracts";
 import { formatMoney, listText, OpsCrewError } from "@opscrew/core";
-import { usesTunnel } from "@opscrew/iac-templates";
+import { hasLocalStorage, usesTunnel } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   type DesignOption,
   type ProjectFacts,
   type Requirements,
+  type Retarget,
   readArtifact,
   targetArch,
   writeArtifact,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { type OwnServerDesignInput, runDesign } from "../design/run";
+import { workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
-import { databasePassword, lackingVariables } from "../provision/managed-values";
-import { carryRecords } from "../shared";
+import { requireKnownValues, requireNewestValues } from "../provision/known-values";
+import { lackingVariables } from "../provision/managed-values";
+import { carryRecords, ensureDeployKey, projectEngine } from "../shared";
+import { requireNoOtherPause } from "../shared/deploy-pause";
 import {
   type ManagedDatabaseAt,
-  managedCloudName,
   managedDeployed,
   requireManagedAccess,
 } from "../shared/managed-cloud";
 import { requireOwnPlace } from "../shared/managed-place";
 import { inspectOwnServerForDesign } from "../shared/own-server-design";
 import { olderPackage, restoredDatabase } from "../snapshot/cloud";
+import { seedValues } from "./managed";
 import {
   type CloudFiles,
-  cloudKind,
   requireFits,
   requireLeavable,
   requireServerTarget,
   serverCache,
   serverDatabase,
 } from "./managed-back-check";
+import { type BackMove, backDeps, oldDatabase } from "./managed-back-side";
+import { requireStoppable } from "./managed-back-stop";
 import { lookAtCloud } from "./managed-copy";
+import { currentFiles, uncopyable } from "./managed-files";
 import {
+  cloudNameOf,
   forgetMovingFiles,
-  movesData,
   movingDeps,
   movingDir,
+  noteMove,
   requireNoServerLeft,
 } from "./managed-side";
 import { copyMinutes } from "./managed-switch";
-import { sideWords } from "./sides";
+import { endMoveServers, startMoveServers } from "./servers";
+import { auditStep, type MoveSession, openSession, savePlan } from "./session";
+import { cloudProviders, sideWords } from "./sides";
 import {
   addressOnly,
   builderFor,
@@ -60,6 +68,7 @@ import {
   requireRequirements,
   requireRoomForCopy,
   requireTakenPlan,
+  runningOf,
 } from "./start";
 import { ABORT_COMMAND, FINISH_COMMAND, managedDns, RUN_COMMAND, sizeText } from "./texts";
 import type { MoveData, MoveTargetId, RetargetOptions, RetargetSummary } from "./types";
@@ -221,14 +230,16 @@ async function filesAt(
   }
   deps.reporter.step("Counting the app's files, which can take minutes");
   if (connector.fileStore !== undefined) {
-    let count = 0;
-    let bytes = 0;
-    for await (const version of connector.fileStore({ region, files }).versions()) {
-      if (!version.current || version.deletion === true) continue;
-      count++;
-      bytes += version.bytes;
+    const found = await currentFiles(connector.fileStore({ region, files }));
+    const problem = uncopyable(found);
+    if (problem !== undefined) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `The app's bucket has ${problem}. Nothing was changed.`,
+        { hint: "Restore, move or delete them there, then run the same command again." },
+      );
     }
-    return { count, bytes };
+    return { count: found.length, bytes: found.reduce((sum, { bytes }) => sum + bytes, 0) };
   }
   if (connector.putFilesBack === undefined) throw olderPackage(old, "look at the app's files");
   // Azure's storage answers only inside the app's network, where OpsCrew's task counts.
@@ -253,40 +264,12 @@ async function databaseAtCloud(
 ): Promise<
   { version: string | undefined; bytes: number; extensions?: readonly string[] } | undefined
 > {
-  const kind = cloudKind(old);
-  if (kind === undefined) return undefined;
-  const cloud = managedCloudName(old.target.provider) ?? old.target.provider;
-  const { region, service, instance } = at;
-  const connector: ManagedCloudConnector = at.connector;
-  if (!movesData(connector) || connector.readDatabase === undefined) {
-    throw olderPackage(old, "copy the app's database");
-  }
-  const password = await databasePassword(deps);
-  if (password === undefined) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `This computer doesn't have the password of the app's database on ${cloud}. Nothing was changed.`,
-      {
-        hint: "Restore the recovery copy with `opscrew secrets restore`, or give the database a new password with `opscrew rotate database`, then run the same command again.",
-      },
-    );
-  }
-  deps.redactor.addLiteral(password, "app-env");
-  const { version, storageGb } = await connector.readDatabase({ region, service, instance });
+  const there = await oldDatabase(deps, old, { at, outputs }, options.services ?? {});
+  if (there === undefined) return undefined;
+  const { db, version } = there;
+  const { cloud, kind } = db;
   deps.reporter.step(`Measuring the app's data on ${cloud}`);
-  const found = await lookAtCloud({
-    deps,
-    connector,
-    kind,
-    appName: old.app.name,
-    environment: deps.paths.environment,
-    region,
-    outputs,
-    password,
-    diskGb: storageGb ?? 0,
-    cloud,
-    sleep: options.services?.sleep,
-  });
+  const found = await lookAtCloud(db);
   if (found.app === "out" || found.bytes === undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -452,6 +435,8 @@ export async function planBack(
   old: DeployPlan,
   to: string,
   options: RetargetOptions,
+  /** What else has to be right before the user is asked. */
+  ready?: (plan: DeployPlan) => Promise<void>,
 ): Promise<BackStart> {
   requireServerTarget(old, to, options);
   const where = sideWords({ provider: to }, "new");
@@ -468,6 +453,7 @@ export async function planBack(
   const cloud = restoredDatabase(deps, old, options.services?.engine);
   const at = await cloud.database();
   await requireManagedAccess(deps, at.plugin, at.connector);
+  await requireStoppable(deps, old, options.services ?? {}, at.connector);
   const outputs = await cloud.outputs();
   const database = await databaseAtCloud(deps, old, at, outputs, options);
   const files = await filesAt(deps, old, at, outputs.files);
@@ -493,6 +479,7 @@ export async function planBack(
       notes,
     });
     requireRoomForCopy(plan, { ...side, target: plan.target }, summary.data);
+    await ready?.(plan);
     deps.reporter.info(deps.redactor.redact(summaryLines(old, plan, summary)));
     if (options.confirmStart !== undefined && !(await options.confirmStart(summary))) {
       throw new OpsCrewError("APPROVAL_REFUSED", "The move was not started. Nothing was changed.", {
@@ -504,4 +491,92 @@ export async function planBack(
     await forgetMovingFiles(deps);
     throw error;
   }
+}
+
+/** What starts empty on the server: everything but the app's database and its bucket. */
+function startsEmpty(plan: DeployPlan): string[] {
+  const database = serverDatabase(plan)?.name;
+  return [
+    ...plan.services
+      .filter(({ enabled, name }) => enabled && name !== database)
+      .map(({ name }) => name),
+    ...(hasLocalStorage(plan) ? ["app"] : []),
+    ...(plan.observability?.monitoring === undefined ? [] : ["monitoring"]),
+  ];
+}
+
+/** Everything before the first change, then the move's record. */
+export async function startBack(
+  deps: PhaseDeps,
+  old: DeployPlan,
+  to: string,
+  options: RetargetOptions,
+): Promise<BackMove> {
+  const { services = {} } = options;
+  const cloud = cloudNameOf(old.target.provider);
+  const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  const again = `${RUN_COMMAND} --to ${to}${flags}`;
+  const fresh = backDeps(deps);
+  let session: MoveSession | undefined;
+  await planBack(deps, old, to, options, async (plan) => {
+    const sets = await requireKnownValues(deps, old, { again, there: () => true });
+    const retarget: Retarget = {
+      from: {
+        target: old.target,
+        deploy: old.deploy,
+        ...(old.app.build === undefined ? {} : { build: old.app.build }),
+        ...runningOf(old),
+        ...(old.tuning === undefined ? {} : { tuning: old.tuning }),
+        plan: old,
+      },
+      step: "started",
+      empty: startsEmpty(plan),
+      startedAt: deps.clock.now().toISOString(),
+    };
+    await ensureDeployKey(fresh.paths, deps.redactor);
+    // The server's state has a passphrase of its own, made here.
+    await projectEngine(fresh, plan, {
+      services,
+      ...(options.engine === undefined ? {} : { preference: options.engine }),
+    });
+    await seedValues(deps, fresh, plan, undefined);
+    session = await openSession(
+      fresh,
+      { ...plan, retarget },
+      {
+        command: RUN_COMMAND,
+        services,
+        servers: {},
+        providers: cloudProviders({ plan: { ...plan, retarget } }),
+        ...(options.engine === undefined ? {} : { engine: options.engine }),
+        ...(options.approvePlanHash === undefined
+          ? {}
+          : { approvePlanHash: options.approvePlanHash }),
+      },
+    );
+    const { github } = session;
+    await requireNewestValues(deps, old, github, { again, sets });
+    await requireNoOtherPause(deps, github, old, {
+      branch: workflowBranch(old, github.defaultBranch),
+      what: "the move",
+      workflow: true,
+      next: `Then run \`${again}\` again.`,
+    });
+  });
+  if (session === undefined) throw new Error("The move has no session.");
+  const move: BackMove = { base: session, fresh, deps, old, cloud };
+  try {
+    await startMoveServers(fresh, {});
+    await noteMove(move, {});
+    await savePlan(session, session.plan);
+  } catch (error) {
+    await endMoveServers(fresh, undefined).catch(() => undefined);
+    await forgetMovingFiles(deps);
+    throw error;
+  }
+  deps.reporter.success(
+    `Started the move of ${old.app.name} from ${cloud}; opscrew/plan.yaml records each step.`,
+  );
+  await auditStep(session, "started", `move from ${old.target.provider} to ${to}`);
+  return move;
 }
