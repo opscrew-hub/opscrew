@@ -633,6 +633,9 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       const engine = dbService.includes("mysql") ? "mysql" : "postgres";
       const snapshots: ManagedCloudSnapshotEntry[] = items.filter(isObject).map((item) => ({
         id: String(item.id ?? "unknown"),
+        ...(typeof item.description === "string" && item.description !== ""
+          ? { name: item.description }
+          : {}),
         service: dbService,
         engine,
         createdAt:
@@ -664,6 +667,7 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       return {
         // The backup's own id, which the list shows; ours is its description.
         id: isObject(run) && run.backupId !== undefined ? String(run.backupId) : input.snapshotId,
+        name: input.snapshotId,
         service: input.service,
         engine: input.service.includes("mysql") ? "mysql" : "postgres",
         createdAt: now().toISOString(),

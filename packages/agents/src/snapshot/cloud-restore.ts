@@ -282,10 +282,10 @@ function snapshotOf({ record, backups }: Session, name: string | undefined): str
 /** The snapshots that restores took first, newest first. */
 const takenFirst = ({ record, backups }: Session) =>
   backups.filter(
-    ({ id, automatic, status }) =>
+    ({ id, name, automatic, status }) =>
       automatic !== true &&
       !UNFINISHED.test(status) &&
-      (TAKEN_FIRST.test(id) || record.wayBacks?.includes(id) === true),
+      (TAKEN_FIRST.test(name ?? id) || record.wayBacks?.includes(id) === true),
   );
 
 /** What brings back what the app had before the restore that the database has now, in words. */
@@ -305,19 +305,21 @@ function lastWayBack(s: Session): string {
           "as it was when that restore made its throwaway server, without what the app wrote in the minutes after",
         );
   }
-  // Where the ids don't say it, that restore's is the newest one taken by hand.
   const restored = snapshotOf(s, live.run);
+  const named = takenFirst(s).find(({ id }) => id !== restored);
+  // Where Google Cloud says no name, that restore's is the newest one taken by hand.
   const newest =
-    at.plugin.id === "gcp"
+    named ??
+    (at.plugin.id === "gcp"
       ? s.backups.find(
-          ({ id, automatic, status }) =>
-            automatic !== true && !UNFINISHED.test(status) && id !== restored,
+          ({ id, name, automatic, status }) =>
+            name === undefined && automatic !== true && !UNFINISHED.test(status) && id !== restored,
         )
-      : takenFirst(s).find(({ id }) => id !== restored);
+      : undefined);
   if (newest === undefined) {
     return `it is in the snapshot that restore took first, but the cloud doesn't list one now: \`opscrew snapshot list${run.flags}\` shows what there is`;
   }
-  const sure = at.plugin.id !== "gcp" || newest.id === own || takenFirst(s).includes(newest);
+  const sure = newest === named || newest.id === own;
   return `${back(newest.id, `as it was at ${formatUtc(newest.createdAt)}`)}${sure ? "" : ". That is the newest snapshot taken by hand: Google Cloud doesn't say here that the restore took it"}`;
 }
 
@@ -686,6 +688,7 @@ async function over(s: Session, id: string, hash: string): Promise<CloudRestored
       where: place(plan),
       services: [{ name: engineOf(at.service) }],
       saved: back === undefined ? {} : { app: back },
+      ...(unfinished?.wayBackAt === undefined ? {} : { savedAt: unfinished.wayBackAt }),
     },
     ended: left === undefined,
   };
@@ -1233,6 +1236,7 @@ async function finish(
       where: place(plan),
       services: [{ name: engineOf(at.service) }],
       saved: back === undefined ? {} : { app: back },
+      ...(taken === undefined ? {} : { savedAt: taken }),
     },
     ended: left === undefined,
   };

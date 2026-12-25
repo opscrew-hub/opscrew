@@ -58,6 +58,8 @@ export interface RestoredSnapshot {
   services: { name: string; server?: string }[];
   /** The snapshot each machine took of its data just before, by server (`app` for one machine). */
   saved: Record<string, string>;
+  /** When a cloud's was taken: its id may not say it, as a server's does. */
+  savedAt?: string;
 }
 
 /** One machine's part of a snapshot to restore: its record, what runs there, what goes back. */

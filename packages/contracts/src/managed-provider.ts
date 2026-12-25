@@ -145,6 +145,8 @@ export interface ManagedCloudLogLine {
 /** A managed database/storage snapshot metadata record. */
 export interface ManagedCloudSnapshotEntry {
   readonly id: string;
+  /** The name OpsCrew gave it, where the cloud gives it an id of its own. */
+  readonly name?: string;
   readonly service: string;
   readonly engine: string;
   readonly createdAt: string;
