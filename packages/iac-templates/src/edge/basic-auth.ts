@@ -15,6 +15,7 @@
  */
 import { isBcryptHash, OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, requireWebProcess } from "@opscrew/plan-schema";
+import { caddyNotClosed } from "./closed";
 import type { EdgeProxy } from "./index";
 
 /** File name inside `/srv/edge/tls/<app>/` for each reverse proxy. */
@@ -73,11 +74,13 @@ function renderCaddyBasicAuth(
   userToken: string,
   hashToken: string,
   extraExemptPaths: readonly string[] = [],
+  closedApp?: string,
 ): string {
   const exempt = [site.healthPath, ...extraExemptPaths].join(" ");
   return [
     "@opscrew_basic_auth {",
     `\tnot path ${exempt}`,
+    ...(closedApp === undefined ? [] : caddyNotClosed(closedApp)),
     "}",
     `basic_auth @opscrew_basic_auth bcrypt "${site.realm}" {`,
     `\t${userToken} ${hashToken}`,
@@ -96,15 +99,17 @@ export function basicAuthShellCheck(failCmd: string): string {
 
 /**
  * POSIX shell `printf` command rendering the server-side Basic Auth file for `proxy` from
- * `$_ba_user` and `$_ba_hash` (shared by GitHub Actions, GitLab/pipeline-shell, and Portainer).
+ * `$_ba_user` and `$_ba_hash` (shared by GitHub Actions, GitLab/pipeline-shell, and Portainer). With
+ * `closedApp`, Caddy asks for no password while that app is closed: its page comes instead (107).
  */
 export function basicAuthShellRender(
   proxy: EdgeProxy,
   site: Pick<BasicAuthSite, "realm" | "healthPath">,
   extraExemptPaths: readonly string[] = [],
+  closedApp?: string,
 ): string {
   if (proxy === "caddy") {
-    const escaped = renderCaddyBasicAuth(site, "%s", "%s", extraExemptPaths)
+    const escaped = renderCaddyBasicAuth(site, "%s", "%s", extraExemptPaths, closedApp)
       .replaceAll("\t", "\\t")
       .replaceAll("\n", "\\n");
     return `printf '${escaped}' "$_ba_user" "$_ba_hash"`;

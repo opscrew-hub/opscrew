@@ -8,6 +8,7 @@ import { edgeProvider } from "@opscrew/edge-providers";
 import type { LoadBalancerPolicy } from "@opscrew/plan-schema";
 import { BASELINE_HEADERS, HSTS, shellQuote, splitByOrigin } from "../runtime/services";
 import type { BasicAuthSite } from "./basic-auth";
+import { nginxClosedLines } from "./closed";
 import { appProxyAlias } from "./index";
 import { httpsPortSuffix, LOCALHOST_TLS } from "./localhost";
 import { nginxLockedLines } from "./locked";
@@ -304,6 +305,8 @@ export interface NginxSite {
    * plain locked page before proxying.
    */
   lockedApp?: string | undefined;
+  /** The app whose page this site shows while `opscrew maintenance on` keeps it closed (107). */
+  closedApp?: string | undefined;
 }
 
 /** `hosts` split into those the site serves and those that redirect, and where they redirect. */
@@ -326,7 +329,7 @@ function byRedirect(site: NginxSite, hosts: readonly string[]) {
  * the client's address is the one Cloudflare's `CF-Connecting-IP` names on requests from those
  * ranges, so `$remote_addr`, `X-Forwarded-For` and the request zone use the visitor's.
  */
-function serve(site: NginxSite, o: { hsts: boolean; h3: boolean }): string[] {
+function serve(site: NginxSite, o: { hsts: boolean; h3: boolean; acme?: boolean }): string[] {
   const header = (name: string, value: string) => `\tadd_header ${name} "${value}" always;`;
   const sharedHeader = site.sharedOriginHeader;
   const realIp = sharedHeader === undefined ? (site.realIpFrom ?? []) : [];
@@ -352,6 +355,7 @@ function serve(site: NginxSite, o: { hsts: boolean; h3: boolean }): string[] {
     ...(o.hsts ? [header("Strict-Transport-Security", HSTS)] : []),
     ...BASELINE_HEADERS.map(([name, value]) => header(name, value)),
     ...(o.h3 ? [`\tadd_header Alt-Svc 'h3=":443"; ma=2592000' always;`] : []),
+    ...(site.closedApp === undefined ? [] : nginxClosedLines(site.closedApp, o.acme)),
     ...(site.lockedApp === undefined ? [] : nginxLockedLines(site.lockedApp)),
     ...(basicAuth === undefined
       ? []
@@ -423,6 +427,7 @@ function redirectedOverHttp(
   if (moved.length === 0 || to === undefined) return [];
   return httpServer(moved.join(" "), [
     ...before,
+    ...(site.closedApp === undefined ? [] : nginxClosedLines(site.closedApp, before.length > 0)),
     ...(site.lockedApp === undefined ? [] : nginxLockedLines(site.lockedApp)),
     "\tlocation / {",
     `\t\treturn 308 ${scheme}://${to}$request_uri;`,
@@ -470,6 +475,7 @@ function tlsServer(site: NginxSite, hosts: readonly string[], tls: readonly stri
     ...(served.length > 0 ? server(served, serve(site, { hsts: !local, h3: !local })) : []),
     ...(moved.length > 0 && to !== undefined
       ? server(moved, [
+          ...(site.closedApp === undefined ? [] : nginxClosedLines(site.closedApp)),
           ...(site.lockedApp === undefined ? [] : nginxLockedLines(site.lockedApp)),
           `\treturn 308 https://${to}$request_uri;`,
         ])
@@ -594,7 +600,7 @@ export function nginxSite(site: NginxSite): string[] {
         ? []
         : httpServer(served.join(" "), [
             ...acmeLocation(site.basicAuth !== undefined),
-            ...serve(site, { hsts: false, h3: false }),
+            ...serve(site, { hsts: false, h3: false, acme: true }),
           ])),
       ...redirectedOverHttp(site, certbot, "http", ACME_LOCATION),
     ];

@@ -152,6 +152,8 @@ interface AutoscaleFixtureOptions {
   /** `container`: a canary runs. `proxy`: only kamal-proxy still has one. */
   canary?: "container" | "proxy";
   stopped?: boolean;
+  /** `opscrew maintenance on` closed the app (feature 107). */
+  closed?: boolean;
   cryptLocked?: boolean;
   tamperRecipe?: boolean;
   tamperBundle?: boolean;
@@ -216,6 +218,7 @@ async function runAutoscaleFixture(opts: AutoscaleFixtureOptions = {}) {
     writeFileSync(join(appDir, ".snapshots/.held"), opts.held, "utf8");
   }
   if (opts.move !== undefined) writeFileSync(join(appDir, ".move.waiting"), opts.move, "utf8");
+  if (opts.closed) writeFileSync(join(appDir, ".maintenance"), "{}", "utf8");
   if (opts.stopped) {
     writeFileSync(
       join(appDir, ".stopped"),
@@ -1486,6 +1489,7 @@ describe.runIf(SH_AVAILABLE)("the mark every autoscaler run leaves (T10015)", ()
     ["canary", { canary: "container" }],
     ["paused", { paused: true }],
     ["stopped", { stopped: true }],
+    ["stopped", { closed: true }],
     ["held", { stopped: true, held: "promotion db:1" }],
   ] satisfies [string, AutoscaleFixtureOptions][])(
     "says %s when it waits for that",

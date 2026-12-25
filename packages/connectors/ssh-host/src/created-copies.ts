@@ -220,8 +220,9 @@ ${APP_WAITS_FNS}
 # stopped marker too, for the controllers, while the app runs: "runs" says so. For everyone else the
 # marker beside a hold says nothing, so an app is stopped on purpose only without one. A hold comes
 # before its marker and goes after it, so the marker that is still there after the look at the hold
-# isn't a promotion's.
+# isn't a promotion's. A closed app (opscrew maintenance on) is stopped for each of them.
 stopped() {
+  if app_closed "$APP_DIR"; then return 0; fi
   case "\${OPSCREW_CREATED_HELD:-}" in
     runs) return 1 ;;
     1) app_stopped "$APP_DIR" ;;

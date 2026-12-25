@@ -1,4 +1,5 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell syntax, not JavaScript templates.
+import { closedTest } from "@opscrew/core";
 import {
   APP_SERVER,
   type DeployPlan,
@@ -10,6 +11,7 @@ import {
 } from "@opscrew/plan-schema";
 import { drillCommand } from "../drill/script";
 import { storageDrillCommand } from "../drill/storage";
+import { canClose } from "../edge";
 import { offsiteExpires } from "../infra/storage";
 import {
   AGE_BINARY,
@@ -487,6 +489,11 @@ function restoreCommand(plan: DeployPlan, server: string): string[] {
           `  _held=""; if [ -f ${RESTORE_HELD} ]; then _held=1; fi`,
           '  _starts=", and the app starts again"',
           `  if [ -n "$_held" ]; then _starts=", and the app stays stopped while opscrew restore holds it"; fi`,
+          ...(canClose(plan)
+            ? [
+                `  if ${closedTest()}; then _starts=", and the app stays closed for maintenance"; fi`,
+              ]
+            : []),
           `  ${said("OpsCrew restores the snapshot %s: the app's requests wait, and the app stops until its data is back.")} "$_id" >&2`,
           ...(before.length === 0
             ? []

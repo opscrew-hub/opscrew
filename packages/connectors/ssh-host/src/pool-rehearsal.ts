@@ -227,6 +227,7 @@ now() { date -u +%s; }
 in_the_way() {
   if data_locked "$APP_DIR" "$APP"; then WAY="the app's encrypted data is locked"
   elif app_held "$APP_DIR"; then WAY="a restore, a rotation, a move or a promotion holds the app"
+  elif app_closed "$APP_DIR"; then WAY="the app is closed for maintenance"
   elif app_stopped "$APP_DIR"; then WAY="the app is stopped"
   elif deploys_paused "$APP_DIR"; then WAY="the app's deploys are paused"
   else return 1; fi

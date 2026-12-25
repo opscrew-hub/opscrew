@@ -321,6 +321,8 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
   let route: string[] = [];
   let checked: CheckResult[];
   let latestDeployAt: string | undefined;
+  /** `opscrew maintenance on` closed the app: visitors get its page (feature 107). */
+  let closed = false;
   let appShell: RemoteExec | undefined;
 
   if (!hasWeb) {
@@ -429,6 +431,7 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
       deployRuns,
     });
     latestDeployAt = outcome.latestDeployAt;
+    closed = outcome.closed;
     // A server at home: the outside check, and over SSH the updater and the power (plan 13.).
     checked = homeMode(plan)
       ? await homeChecks(deps, plan, {
@@ -469,6 +472,7 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
   // An app with a private network (feature 018): every server, every link, every published port.
   checked.push(
     ...(await serverChecks(deps, plan, {
+      closed,
       ...(options.remote !== undefined ? { remote: options.remote } : {}),
       ...(options.network !== undefined ? { network: options.network } : {}),
       flag,
@@ -597,9 +601,11 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
   if (passed) {
     reporter.success(
       say(
-        hasWeb
-          ? `${url} is live and healthy (${summary}). Runbook: ${runbookPath}`
-          : `${plan.app.name} is running (${summary}). Runbook: ${runbookPath}`,
+        closed
+          ? `${url} is closed for maintenance (${summary}). Open it with \`opscrew maintenance off${flag}\`. Runbook: ${runbookPath}`
+          : hasWeb
+            ? `${url} is live and healthy (${summary}). Runbook: ${runbookPath}`
+            : `${plan.app.name} is running (${summary}). Runbook: ${runbookPath}`,
       ),
     );
   } else {

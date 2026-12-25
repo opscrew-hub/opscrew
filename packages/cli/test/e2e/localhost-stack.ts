@@ -86,7 +86,38 @@ export function serverStack(plan: DeployPlan, opscrewVersion: string): Map<strin
       : [{ path: `${runtimeDir(plan)}/snapshot.sh`, content: `${snapshot.join("\n")}\n` }]),
     ...renderEdgeSite(plan, ctx),
   ];
-  return new Map([...files.map((file) => [file.path, file.content] as const), ...scripts(plan)]);
+  return new Map(
+    [...files.map((file) => [file.path, file.content] as const), ...scripts(plan)].map(
+      ([name, content]) => [name, withoutMaintenance(content)] as const,
+    ),
+  );
+}
+
+/**
+ * The server's text as it is for an app that `opscrew maintenance` didn't close (107): this computer's
+ * app has `opscrew stop` instead, so its site and scripts have none of these lines.
+ */
+function withoutMaintenance(text: string): string {
+  const closed = String.raw`\[ -f \.maintenance \]`;
+  return (
+    text
+      // The site's page: the named route above it and the check inside it.
+      .replace(/^&\(opscrew_closed_[^)]*\) \{\n[\s\S]*?^\}\n/gm, "")
+      .replace(/^\t@opscrew_closed file \{\n[^}]*\}\n\tinvoke @opscrew_closed .*\n/gm, "")
+      // On one line: what an open app does.
+      .replace(new RegExp(`if ! ${closed}; then (.*?); fi`, "g"), "$1")
+      .replace(new RegExp(`if ${closed}; then :; else (.*?); fi`, "g"), "$1")
+      .replace(new RegExp(`; if ${closed}; then docker compose stop .*?; fi`, "g"), "")
+      .replace(new RegExp(`^ *if ${closed}; then .*; fi\\n`, "gm"), "")
+      // On several lines: the part after `else`, when there is one.
+      .replace(
+        new RegExp(
+          `^( *)if ${closed}; then\\n(?:\\1 .*\\n)*(?:\\1else\\n((?:\\1 .*\\n)*))?\\1fi\\n`,
+          "gm",
+        ),
+        (_block, _indent, open?: string) => open ?? "",
+      )
+  );
 }
 
 /**

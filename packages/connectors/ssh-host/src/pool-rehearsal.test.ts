@@ -475,6 +475,11 @@ describe.runIf(SH_AVAILABLE)("the rehearsal on app", () => {
       /the app is stopped/,
     ],
     [
+      "while the app is closed",
+      (app: OnDemandApp) => app.fleet.app.write("/srv/apps/shop/.maintenance", "{}\n"),
+      /the app is closed for maintenance/,
+    ],
+    [
       "while its deploys are paused",
       (app: OnDemandApp) => app.put("paused", "x\n"),
       /deploys are paused/,

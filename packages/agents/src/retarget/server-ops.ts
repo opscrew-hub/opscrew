@@ -1,5 +1,12 @@
 import type { CommandResult, CommandRunner, RemoteExec } from "@opscrew/contracts";
-import { durationText, errorMessage, listText, OpsCrewError, type Redactor } from "@opscrew/core";
+import {
+  closedTest,
+  durationText,
+  errorMessage,
+  listText,
+  OpsCrewError,
+  type Redactor,
+} from "@opscrew/core";
 import {
   appDir,
   CADDY_RELOAD,
@@ -189,6 +196,8 @@ async function runStep(
   timeoutMs: number,
   step: Omit<Step, "where">,
   redact: RedactText,
+  /** The error of a command that ended with {@link CLOSED_EXIT}. */
+  closed?: () => AppClosedError,
 ): Promise<CommandResult> {
   const full: Step = { ...step, where: `on ${remote.host}` };
   let result: CommandResult;
@@ -197,6 +206,7 @@ async function runStep(
   } catch (error) {
     throw failure(full, errorMessage(error), redact);
   }
+  if (closed !== undefined && result.exitCode === CLOSED_EXIT) throw closed();
   return check(result, full, timeoutMs, redact);
 }
 
@@ -237,9 +247,27 @@ export async function stopService(
   );
 }
 
+/** {@link startService} found the app closed by `opscrew maintenance on` (feature 107). */
+export class AppClosedError extends OpsCrewError {
+  /** `started`: its web copies started before it closed, and only its workers and cron did not. */
+  constructor(readonly started: boolean) {
+    super(
+      "PHASE_PRECONDITION",
+      `The app is closed for maintenance, so OpsCrew did not start ${started ? "its workers and cron" : "it"}.`,
+      { hint: "Open it with `opscrew maintenance off`." },
+    );
+  }
+}
+
+/** The exit code of a start that found the app closed, as `opscrew start`'s. */
+const CLOSED_EXIT = 79;
+
 /**
  * Starts a Compose service (as {@link stopService} finds it) with `docker compose up -d`, the app
- * without the services it depends on when `options.noDeps` says so.
+ * without the services it depends on when `options.noDeps` says so. The command itself looks whether
+ * the app is closed: any look before it is old by then. A server without the marker, such as a
+ * move's new one, starts it.
+ * @throws AppClosedError when it is closed.
  */
 export async function startService(
   remote: RemoteExec,
@@ -249,22 +277,17 @@ export async function startService(
   const folder = projectFolder(service, options);
   const hint = composePsHint(remote.host, { ...options, folder });
   const up = `docker compose up -d${options.noDeps === true && service === "app" ? " --no-deps" : ""}`;
-  await runStep(
-    remote,
-    `cd ${folder} && ${up} ${service}`,
-    5 * MINUTE,
-    { what: `start ${serviceLabel(service)}`, hint },
-    options.redact,
-  );
+  const unlessClosed =
+    service === "app" ? `if ${closedTest()}; then exit ${CLOSED_EXIT}; fi && ` : "";
+  const start = async (names: string, what: string, started: boolean) => {
+    const command = `cd ${folder} && ${unlessClosed}${up} ${names}`;
+    const step = { what: `start ${what}`, hint };
+    const closed = service === "app" ? () => new AppClosedError(started) : undefined;
+    await runStep(remote, command, 5 * MINUTE, step, options.redact, closed);
+  };
+  await start(service, serviceLabel(service), false);
   const processes = processesOf(service, options);
-  if (processes.length === 0) return;
-  await runStep(
-    remote,
-    `cd ${folder} && ${up} ${processes.join(" ")}`,
-    5 * MINUTE,
-    { what: "start the app's workers and cron", hint },
-    options.redact,
-  );
+  if (processes.length > 0) await start(processes.join(" "), "the app's workers and cron", true);
 }
 
 /**

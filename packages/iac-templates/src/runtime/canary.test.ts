@@ -9,7 +9,7 @@ import { parse } from "yaml";
 import { testPlan } from "../__fixtures__/plans";
 import { localhostPlan } from "../edge/__fixtures__/localhost";
 import { fakeBin, runSh, shWorks, write } from "../workflow/__fixtures__/sh";
-import { renderWorkflow } from "../workflow/index";
+import { renderWorkflow, renderWorkflowFiles } from "../workflow/index";
 import {
   canaryRollbackCommands,
   copyServerSwitchCommands,
@@ -176,7 +176,10 @@ describe("deploy workflow canary mode and active-rollout guard (058)", () => {
         ],
       },
     });
-    const workflow = renderWorkflow(scaled, WORKFLOW_CTX).content;
+    // A rollback script longer than GitHub allows inline has its own file.
+    const workflow = renderWorkflowFiles(scaled, WORKFLOW_CTX)
+      .map((file) => file.content)
+      .join("\n");
     expect(workflow).toContain("canary_percent:");
     expect(workflow).toContain("inputs.mode == 'canary'");
     expect(workflow).toContain("inputs.mode != 'canary'");

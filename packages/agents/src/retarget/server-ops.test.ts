@@ -1,3 +1,7 @@
+import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { CADDY_RELOAD as SSH_HOST_CADDY_RELOAD } from "@opscrew/connector-ssh-host";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, Redactor } from "@opscrew/core";
@@ -89,11 +93,62 @@ describe("services", () => {
     await startService(remote, "caddy", { redact: identity, folder: FOLDER });
     expect(remote.calls).toEqual([
       { command: "cd /srv/apps/shop && docker compose stop app", timeoutMs: 2 * MIN },
-      { command: "cd /srv/apps/shop && docker compose up -d app", timeoutMs: 5 * MIN },
+      {
+        command:
+          "cd /srv/apps/shop && if [ -f .maintenance ]; then exit 79; fi && docker compose up -d app",
+        timeoutMs: 5 * MIN,
+      },
       { command: "cd /srv/edge && docker compose stop caddy", timeoutMs: 2 * MIN },
       { command: "cd /srv/edge && docker compose up -d caddy", timeoutMs: 5 * MIN },
     ]);
   });
+
+  // On Linux only: it runs the commands with sh.
+  it.skipIf(process.platform === "win32")(
+    "starts neither the app nor its workers once `opscrew maintenance on` closed it, and starts them on a server without its marker",
+    async () => {
+      const folder = await mkdtemp(
+        join(process.env.OPSCREW_TEST_TMP ?? tmpdir(), "opscrew-start-"),
+      );
+      try {
+        const stub = join(folder, "bin");
+        await mkdir(stub);
+        await writeFile(join(stub, "docker"), '#!/bin/sh\necho "$*" >> started\n', { mode: 0o755 });
+        let afterApp = async () => {};
+        const remote = new FakeRemote("203.0.113.10", async (command) => {
+          const ran = spawnSync("sh", ["-c", command], {
+            env: { PATH: `${stub}:${process.env.PATH}` },
+            encoding: "utf8",
+          });
+          await afterApp();
+          return { exitCode: ran.status ?? 1, stdout: ran.stdout, stderr: ran.stderr };
+        });
+        const started = () => readFile(join(folder, "started"), "utf8").catch(() => "");
+        const start = () =>
+          startService(remote, "app", { redact: identity, folder, processes: ["mailer", "cron"] });
+
+        // A new server has no marker.
+        await start();
+        expect(await started()).toBe("compose up -d app\ncompose up -d mailer cron\n");
+
+        await rm(join(folder, "started"));
+        await writeFile(join(folder, ".maintenance"), "{}\n");
+        expect(await caught(start())).toMatchObject({
+          code: "PHASE_PRECONDITION",
+          message: "The app is closed for maintenance, so OpsCrew did not start it.",
+        });
+        expect(await started()).toBe("");
+
+        // Closed between the two starts.
+        await rm(join(folder, ".maintenance"));
+        afterApp = () => writeFile(join(folder, ".maintenance"), "{}\n");
+        expect((await caught(start())).message).toContain("closed for maintenance");
+        expect(await started()).toBe("compose up -d app\n");
+      } finally {
+        await rm(folder, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("stops and starts nginx on the nginx edge, named in its steps", async () => {
     const remote = new FakeRemote("203.0.113.10");

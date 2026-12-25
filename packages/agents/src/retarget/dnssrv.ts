@@ -112,6 +112,7 @@ export function switchDnssrvRecords(
   next: ServerAddress,
   freshWords: string,
   flags: readonly string[],
+  beforeWrite: () => Promise<void>,
 ): Promise<DnssrvStep> {
   const domain = session.plan.dns.domain;
   return step(session, {
@@ -120,6 +121,7 @@ export function switchDnssrvRecords(
     purpose: `Switch the records of ${domain} to ${freshWords}`,
     unchanged: `The records of ${domain} still point at the old side.`,
     flags,
+    beforeWrite,
   });
 }
 
