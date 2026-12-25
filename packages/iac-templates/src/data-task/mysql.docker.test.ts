@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { hasImage } from "../__fixtures__/docker";
 import { IMAGES } from "../pins";
 import { skipReason } from "../workflow/__fixtures__/sh";
+import { type After, type CutState, walk } from "./__fixtures__/states";
 import { cut, DataTaskWorld, PASSWORD } from "./__fixtures__/world";
 
 const reason = skipReason();
@@ -18,6 +19,7 @@ if (reason) console.warn(`[iac-templates] skipping the data task on MySQL: ${rea
 const HOOK_MS = 600_000;
 /** root's own: the image can't take one like the app's. */
 const ROOT = randomBytes(12).toString("hex");
+const QUOTED = `'${PASSWORD.replace(/[\\']/g, "\\$&")}'`;
 const DISK = String(20 * 1024 ** 3);
 const RIGHTS =
   "SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, RELOAD, PROCESS, REFERENCES, INDEX, ALTER, SHOW DATABASES, CREATE TEMPORARY TABLES, LOCK TABLES, EXECUTE, REPLICATION SLAVE, REPLICATION CLIENT, CREATE VIEW, SHOW VIEW, CREATE ROUTINE, ALTER ROUTINE, CREATE USER, EVENT, TRIGGER";
@@ -66,7 +68,8 @@ describe.skipIf(reason !== undefined).each([
     sql(
       host,
       `DROP USER IF EXISTS opscrew_data;
-ALTER USER opscrew ACCOUNT UNLOCK;
+DROP DATABASE IF EXISTS opscrew_data_try;
+ALTER USER opscrew IDENTIFIED BY ${QUOTED} ACCOUNT UNLOCK;
 DROP DATABASE IF EXISTS app;
 CREATE DATABASE app CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`,
     );
@@ -80,7 +83,8 @@ CREATE DATABASE app CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`,
   const look = () =>
     sql(
       live,
-      `SELECT user, host, account_locked FROM mysql.user ORDER BY 1;
+      `SELECT user, host, plugin, account_locked FROM mysql.user ORDER BY 1;
+SHOW DATABASES;
 SHOW CREATE DATABASE app;
 SELECT TABLE_NAME, TABLE_TYPE, TABLE_COLLATION FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'app' ORDER BY 1;
 SELECT ROUTINE_NAME, DEFINER FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = 'app' ORDER BY 1;
@@ -92,6 +96,29 @@ SELECT TABLE_NAME, DEFINER FROM information_schema.VIEWS WHERE TABLE_SCHEMA = 'a
       { DATA_JOB: job, DATA_HOST: live, DATA_PORT: "3306", DATA_NAME: "app", ...env },
       script,
     );
+  /** What the app finds now: `out`, how many orders a whole database has, or `broken`. */
+  function finds(): string {
+    const { status, output } = world.attempt(
+      [
+        ...[
+          "exec",
+          "-e",
+          "MYSQL_PWD",
+          world.name(live),
+          "mysql",
+          "-h127.0.0.1",
+          "-uopscrew",
+          "-NB",
+        ],
+        "app",
+        "-e",
+        "SELECT CONCAT((SELECT COUNT(*) FROM orders), IF((SELECT COUNT(*) FROM items) = (SELECT n FROM totals), '', ' broken'))",
+      ],
+      { MYSQL_PWD: PASSWORD },
+    );
+    if (/Access denied for user|Account is locked/.test(output)) return "out";
+    return status === 0 ? output.trim() : "broken";
+  }
   const copies = (env: Record<string, string> = {}, script?: string) =>
     run(
       "copy",
@@ -110,7 +137,7 @@ SELECT TABLE_NAME, DEFINER FROM information_schema.VIEWS WHERE TABLE_SCHEMA = 'a
       sql(
         host,
         `SET GLOBAL log_bin_trust_function_creators = 1;
-CREATE USER opscrew IDENTIFIED BY '${PASSWORD.replace(/[\\']/g, "\\$&")}';
+CREATE USER opscrew IDENTIFIED BY ${QUOTED};
 GRANT ${RIGHTS} ON *.* TO opscrew WITH GRANT OPTION;`,
       );
       fresh(host, host === live ? 40 : 25);
@@ -193,7 +220,7 @@ GRANT ${RIGHTS} ON *.* TO opscrew WITH GRANT OPTION;`,
     if (wayBack !== undefined) {
       const { last } = run("undo", { DATA_RUN: "snap-1" });
       if (wayBack) {
-        expect(last).toBe("done job=undo");
+        expect(last).toBe(`done job=undo back=${lockedOut ? "yes" : "no"}`);
         expect(orders()).toBe("40");
         expect(look()).toBe(before);
       } else {
@@ -211,6 +238,232 @@ GRANT ${RIGHTS} ON *.* TO opscrew WITH GRANT OPTION;`,
     expect(orders()).toBe("25");
     run("finish", { DATA_RUN: "snap-1" });
     expect(look()).toBe(before);
+  });
+
+  /** Where a run is cut, from an app that has its data or, last, from one whose database is empty. */
+  const whole: After = {
+    copy: "done 25",
+    "copy other": "done 25",
+    undo: "nothing 40",
+    "undo other": "nothing 40",
+    finish: "done 40",
+    "finish other": "done 40",
+    check: "done 40",
+  };
+  const locks: After = {
+    ...whole,
+    undo: "done 40",
+    "undo other": "other-run out",
+    finish: "unfinished out",
+    "finish other": "other-run out",
+    check: "locked out",
+  };
+  const emptied: After = { ...locks, undo: "no-way-back out" };
+  const loaded: After = {
+    copy: "done 25",
+    "copy other": "other-run 25",
+    undo: "no-way-back 25",
+    "undo other": "other-run 25",
+    finish: "done 25",
+    "finish other": "other-run 25",
+    check: "done 25",
+  };
+  const LETS_IN = "  let_in\n}\n\n# Goes on";
+  const cuts: [name: string, at: string, app: string, after: After, half?: true][] = [
+    ["while the source is tried", "  loads=$?", "40", whole],
+    ["before its own user is made", "make_keeper() {", "40", whole],
+    [
+      "before the app is locked out",
+      '  if ! lock_out "$(sed',
+      "40",
+      {
+        ...locks,
+        "undo other": "other-run 40",
+        finish: "unfinished 40",
+        "finish other": "other-run 40",
+        check: "done 40",
+      },
+    ],
+    ["with the app locked out and nothing changed", "  note emptied", "out", locks],
+    ["before what was loaded is compared", "  step=compare", "out", emptied],
+    [
+      "before the app comes back",
+      LETS_IN,
+      "out",
+      {
+        ...loaded,
+        "copy other": "other-run out",
+        undo: "no-way-back out",
+        "undo other": "other-run out",
+        "finish other": "other-run out",
+        check: "locked out",
+      },
+    ],
+    ["once the app is back", "finished() {", "25", loaded],
+    [
+      "with a password of its own",
+      '  me=$(echo "SELECT CURRENT_USER();" | live) || broke "$err"\n  return 1',
+      "out",
+      emptied,
+      true,
+    ],
+    ["while the source is tried again", "  loads=$?", "out", emptied, true],
+    ["before the lock is back", '  if ! lock_out "$(sed', "out", emptied, true],
+    ["with the lock back", "  note emptied", "out", emptied, true],
+    ["before it is loaded again", '  cat "$work/anew"', "out", emptied, true],
+    ["once it is loaded again", '  leave || broke "$err"', "out", emptied, true],
+  ];
+  it.skipIf(version !== "8.4").each(cuts)(
+    "never shows the app a part of the data, and says how it is, after a cut %s",
+    (name, at, has, after, half) => {
+      fresh(live, 40);
+      const before = look();
+      const state: CutState = {
+        name,
+        app: has,
+        make: () => {
+          fresh(live, 40);
+          if (half) {
+            copies({}, cut(world.script, "  step=compare"));
+            sql(live, "SET FOREIGN_KEY_CHECKS = 0; DELETE FROM items WHERE id > 5;", "app");
+          }
+          expect(copies({}, cut(world.script, at)).status).not.toBe(0);
+        },
+        after,
+      };
+      const does = (job: string, env: Record<string, string>) =>
+        job === "copy" ? copies(env) : run(job, env);
+      expect(
+        walk(state, { app: finds, run: does, clean: () => expect(look()).toBe(before) }),
+      ).toEqual(after);
+    },
+    1_200_000,
+  );
+
+  it("says that the app is out when the server is gone while it loads", () => {
+    for (const from of ["whole", "emptied"]) {
+      fresh(live, 40);
+      if (from === "emptied") copies({}, cut(world.script, "  step=compare"));
+      const gone = world.script.replace("  ended=$?\n", "  ended=1\n  DATA_HOST=nowhere\n");
+      expect(copies({}, gone).last).toMatch(/reason=unreachable app=out/);
+      expect(finds()).toBe("out");
+      // A run that can't look at all doesn't say that the app is in.
+      expect(copies({ DATA_HOST: "nowhere" }).last).toContain("reason=unreachable app=unknown");
+      expect(copies().last).toBe("done job=copy tables=3 rows=50");
+      run("finish", { DATA_RUN: "snap-1" });
+    }
+  });
+
+  it.each([
+    [
+      "a view of a table that is gone",
+      "CREATE TABLE gone (v INT); CREATE VIEW stale AS SELECT v FROM gone; DROP TABLE gone;",
+      /reason=not-loadable .*text=.*stale/,
+    ],
+    [
+      "a routine of a user the live server may not name",
+      "CREATE DEFINER = 'root'@'localhost' PROCEDURE theirs() SELECT 1;",
+      /reason=permission /,
+    ],
+    [
+      "an event of such a user",
+      "CREATE DEFINER = 'root'@'localhost' EVENT theirs ON SCHEDULE EVERY 1 YEAR STARTS '2040-01-01' DO SELECT 1;",
+      /reason=permission /,
+    ],
+  ])("keeps the app's data when the source has %s", (_name, made, says) => {
+    fresh(live, 40);
+    fresh(copy, 25);
+    sql(copy, made, "app");
+    const before = look();
+    const { last } = copies();
+    expect(last).toMatch(/^failed job=copy step=schema /);
+    expect(last).toMatch(says);
+    expect(last).toContain("app=in");
+    expect(look()).toBe(before);
+    expect(finds()).toBe("40");
+    // After a cut the app stays out, and the next good copy lets it in.
+    fresh(copy, 25);
+    copies({}, cut(world.script, "  step=compare"));
+    sql(copy, made, "app");
+    expect(copies().last).toMatch(/^failed job=copy step=schema .* app=out/);
+    expect(finds()).toBe("out");
+    fresh(copy, 25);
+    expect(copies().last).toBe("done job=copy tables=3 rows=50");
+    run("finish", { DATA_RUN: "snap-1" });
+    expect(look()).toBe(before);
+  });
+
+  it("tries the source without running its events or touching the live database", () => {
+    fresh(live, 40);
+    fresh(copy, 25);
+    // Another default character set makes a dump name the database itself.
+    sql(
+      copy,
+      `ALTER DATABASE app CHARACTER SET latin1;
+DELIMITER ;;
+CREATE PROCEDURE sows() BEGIN
+INSERT INTO orders (note)
+VALUES ('sown');
+END;;
+DELIMITER ;
+ALTER DATABASE app CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;`,
+      "app",
+      "opscrew",
+    );
+    const settings = () => sql(live, "SHOW CREATE DATABASE app;");
+    const before = settings();
+    expect(copies({}, cut(world.script, "make_keeper() {")).status).not.toBe(0);
+    expect(settings()).toBe(before);
+    sql(
+      copy,
+      "CREATE EVENT late ON SCHEDULE EVERY 1 SECOND DO INSERT INTO app.orders (note) VALUES ('late');",
+      "app",
+      "opscrew",
+    );
+    const waits = world.script.replace(
+      "  loads=$?",
+      '  loads=$?\n  sleep 3; echo "SELECT EVENT_SCHEMA, STATUS FROM information_schema.EVENTS;" | live | sed "s/^/seen /"',
+    );
+    const tried = copies({}, cut(waits, "make_keeper() {"));
+    expect(tried.output).toContain("seen opscrew_data_try\tDISABLED");
+    expect(finds()).toBe("40");
+    fresh(live, 40);
+    fresh(copy, 25);
+  });
+
+  it("copies nothing from a server that was copied while a restore ran", () => {
+    fresh(live, 40);
+    const half = `CREATE USER opscrew_data IDENTIFIED BY ${QUOTED} COMMENT 'snap-0:emptied:utf8mb4:utf8mb4_bin';`;
+    sql(copy, half);
+    expect(copies().last).toContain("reason=unfinished-source app=in");
+    sql(copy, "ALTER USER opscrew ACCOUNT LOCK;");
+    expect(copies().last).toContain("reason=unfinished-source app=in");
+    expect(run("check", { DATA_HOST: copy }).last).toContain("reason=locked");
+    fresh(copy, 25);
+    expect(finds()).toBe("40");
+  });
+
+  it("refuses a file that names its database, and a server that wouldn't take the password back", () => {
+    fresh(live, 40);
+    const before = look();
+    run("dump", { DATA_FILE: "named.sql" });
+    const load = {
+      DATA_FILE: "named.sql",
+      DATA_RUN: "m",
+      DATA_DISK_BYTES: DISK,
+      DATA_SOURCE_BYTES: "1",
+    };
+    const named = world.script.replace(
+      "same_file\n",
+      'same_file\n  sed -i "1a USE \\`app\\`;" "$file"\n',
+    );
+    expect(run("load", load, named).last).toContain("reason=names-database app=in");
+    expect(look()).toBe(before);
+    copies({}, cut(world.script, "  step=compare"));
+    sql(live, "SET GLOBAL password_history = 3;");
+    expect(copies().last).toContain("reason=password-rules app=out");
+    sql(live, "SET GLOBAL password_history = 0;");
+    expect(copies().last).toBe("done job=copy tables=3 rows=50");
   });
 
   it.each(["app.sql", "app.sql.gz"])("dumps to %s and loads it, without its users", (name) => {
@@ -293,5 +546,17 @@ GRANT ${RIGHTS} ON *.* TO opscrew WITH GRANT OPTION;`,
     expect(run("check", { DATA_NAME: "missing" }).last).toBe(
       "failed job=check step=read reason=no-database app=in",
     );
+    // A login without a right on the database is no wrong login.
+    sql(live, `CREATE USER narrow IDENTIFIED BY ${QUOTED};`);
+    const { last } = run(
+      "check",
+      { DATA_USER: "narrow" },
+      world.script.replace(
+        "  step=read\n",
+        '  step=read\n  live "$DATA_NAME" < /dev/null || broke "$err"\n',
+      ),
+    );
+    sql(live, "DROP USER narrow;");
+    expect(last).toContain("reason=permission");
   });
 });
