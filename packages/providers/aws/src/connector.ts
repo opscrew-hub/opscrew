@@ -25,7 +25,7 @@ import type {
   ManagedRunningApp,
   ManagedRunningVariable,
 } from "@opscrew/contracts";
-import { startAwsApp, stopAwsApp } from "./app-stop";
+import { type LambdaCall, startAwsApp, stopAwsApp } from "./app-stop";
 import { runAwsDataTask } from "./data-task";
 import { awsDatabaseCopies } from "./database-copy";
 import { deleteAwsDump, startAwsDumpUpload } from "./dump-upload";
@@ -447,34 +447,33 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     return text;
   }
 
-  /**
-   * The function's settings from Lambda's REST API; `undefined` without the function.
-   */
-  async function lambdaConfiguration(
-    region: string,
-    name: string,
-  ): Promise<Record<string, unknown> | undefined> {
-    const url = `${endpointFor(deps, "lambda", region)}/2015-03-31/functions/${name}/configuration`;
+  /** Calls Lambda's REST API; `undefined` without the function. Its answer is never in an error. */
+  async function callLambda(input: LambdaCall): Promise<Record<string, unknown> | undefined> {
+    const { method, region, action } = input;
+    const url = `${endpointFor(deps, "lambda", region)}/${input.path}`;
+    const body = input.payload === undefined ? "" : JSON.stringify(input.payload);
     const headers = signAwsV4Request({
-      method: "GET",
+      method,
       url,
       service: "lambda",
       region,
-      body: "",
+      body,
+      ...(body === "" ? {} : { headers: { "content-type": "application/json" } }),
       credentials: readAwsCredentials(deps),
       now: now(),
     });
-    const res = await deps.fetch(url, { method: "GET", headers });
+    const res = await deps.fetch(url, { method, headers, ...(body === "" ? {} : { body }) });
     if (res.status === 404) return undefined;
     const text = await res.text();
     if (!res.ok) {
       throw new AwsProviderError(
         "PROVIDER_ERROR",
-        `AWS lambda (GetFunctionConfiguration) returned HTTP ${res.status}: ${answered(deps, text)}`,
-        permissionHint(text, "lambda:GetFunctionConfiguration"),
+        `AWS lambda (${action}) returned HTTP ${res.status}: ${answered(deps, text)}`,
+        permissionHint(text, `lambda:${action}`),
       );
     }
-    // Never the answer itself: it has the function's variables.
+    if (method === "DELETE") return {};
+    // Never the answer itself: a function's configuration has its variables.
     let parsed: unknown;
     try {
       parsed = JSON.parse(text);
@@ -484,9 +483,18 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     if (isPlainObject(parsed)) return parsed;
     throw new AwsProviderError(
       "PROVIDER_ERROR",
-      "AWS lambda (GetFunctionConfiguration) returned an answer OpsCrew can't read.",
+      `AWS lambda (${action}) returned an answer OpsCrew can't read.`,
     );
   }
+
+  /** The settings of the function `name`; `undefined` without the function. */
+  const lambdaConfiguration = (region: string, name: string) =>
+    callLambda({
+      method: "GET",
+      region,
+      path: `2015-03-31/functions/${name}/configuration`,
+      action: "GetFunctionConfiguration",
+    });
 
   /**
    * The variables of the app's container in the task definition of each of its ECS services;
@@ -1086,8 +1094,8 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
 
     runDataTask: (input) => runAwsDataTask({ call: callJsonApi, deps, sleep }, input),
 
-    stopApp: (input) => stopAwsApp({ call: callJsonApi, sleep }, input),
-    startApp: (input) => startAwsApp({ call: callJsonApi, sleep }, input),
+    stopApp: (input) => stopAwsApp({ call: callJsonApi, lambda: callLambda, sleep }, input),
+    startApp: (input) => startAwsApp({ call: callJsonApi, lambda: callLambda, sleep }, input),
 
     startDumpUpload: (input) =>
       startAwsDumpUpload(

@@ -218,7 +218,7 @@ For a move away from a cloud (T10406) and `opscrew stop` / `start` there (#575, 
 | Compute | Stop | Start | Keeps | What the docs say |
 | --- | --- | --- | --- | --- |
 | ECS (Fargate, EC2) | Suspend the service's scaling (`RegisterScalableTarget`, `SuspendedState`, all three), then `UpdateService` with `desiredCount: 0` | `UpdateService` with the count, then the suspended state as it was | desired count, suspended state | A stopped task gets SIGTERM, and SIGKILL after 30 seconds [C1]. A suspended policy neither adds nor removes capacity, and policies and schedules stay [C2]. A worker is one more service, stopped the same way. |
-| App Runner | `PauseService` | `ResumeService` | nothing | Capacity goes to zero; resuming runs the version from before, without a build, at the same address. No deployment or update while paused [C3]. Closed to new customers. |
+| App Runner | `PauseService` | `ResumeService` | nothing | Capacity goes to zero; resuming runs the version from before, without a build, at the same address. No deployment or update while paused [C3]. Closed to new customers, and OpsCrew designs none. |
 | Lambda | `PutFunctionConcurrency` with 0 | The number before, or `DeleteFunctionConcurrency` without one | the reserved concurrency, if any | "This stops your Event Function from processing any events until you remove the limit" [C4]. Queued asynchronous events are tried again for up to 6 hours [C5]. |
 | Lightsail containers | `UpdateContainerService` with `isDisabled: true` | the same with `false` | nothing | `DISABLED`: "its active deployment and containers, if any, are shut down" [C6]. It is still billed [C7]. |
 | Container Apps | `POST .../containerApps/{name}/stop` | `POST .../start` | nothing | A 202 is still going on; `runningStatus` says `Stopped` [C8]. Jobs have calls of their own. |
@@ -226,8 +226,8 @@ For a move away from a cloud (T10406) and `opscrew stop` / `start` there (#575, 
 | Cloud Run | `scaling.scalingMode: MANUAL`, `manualInstanceCount: 0` | the scaling before | the service's `scaling` | "Specify a value of 0 to disable the service"; requests in flight end, new ones fail. No new revision. Revisions with a traffic tag of their own aren't affected [C11]. |
 
 Open, to check before each is built:
-- Lambda: the page doesn't say what becomes of invocations that run while the limit goes to 0. The
-  stop has to wait for the function's timeout, or for `ConcurrentExecutions` to be 0.
+- Lambda: the page doesn't say what becomes of invocations that run while the limit goes to 0, so
+  the stop waits for the function's timeout, which none outlasts (built).
 - App Service: the page of the call doesn't say whether a WebJob goes on. OpsCrew makes none.
 - Cloud Run: a revision with a tag would go on serving at the tag's own address.
 
