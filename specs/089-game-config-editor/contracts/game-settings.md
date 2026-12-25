@@ -89,6 +89,9 @@ never has it.
     "file": "opscrew/declared.yaml",
     "added": ["/ServerSettings/DifficultyOffset"],
     "kept": [],
+    "retyped": [],
+    "requireStopped": false,
+    "requireStoppedChanged": false,
     "next": ["Run `opscrew design` to take the grant into the plan.", "Run `opscrew provision`: …"]
   }
 }
@@ -97,7 +100,12 @@ never has it.
 - `file`: where the grant was written, from the project's folder: `opscrew/declared.yaml` for a
   bare-metal game, `opscrew/plan.yaml` for one in Docker, whose typed grants come only from the plan.
 - `added` and `kept`: the pointers written now, and the chosen ones that were already granted.
-- `next`: what to run, in plain English. Empty when nothing was added. The grant takes effect only
+- `retyped`: settings already granted that `--as-text` made text, as `{ "pointer", "from", "dropped" }`:
+  the type before, and the limits that went with it.
+- `requireStopped`: whether the agent changes this file only while the game is stopped, as the grant
+  says now (`--require-stopped`, `--no-require-stopped`). `requireStoppedChanged`: whether this run
+  changed that.
+- `next`: what to run, in plain English. Empty when nothing changed. The grant takes effect only
   with a plan approved by its hash.
 
 ## An error
