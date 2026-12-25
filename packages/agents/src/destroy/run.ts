@@ -1088,7 +1088,7 @@ async function destroyDeployment(
       services,
     });
   } catch (error) {
-    if (names !== undefined && !serverGone) throw withoutNames(error);
+    if (names?.deleted === true && !serverGone) throw withoutNames(error);
     throw mailDnsApproval !== undefined && !serverGone ? withoutMailDns(deps, error) : error;
   } finally {
     if (bucket !== undefined) await discardBucketDeletion(bucket);
