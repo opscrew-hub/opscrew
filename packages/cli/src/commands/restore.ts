@@ -11,6 +11,7 @@ import { quietReporter } from "../reporter";
 import { refusePlanOnlyWithApprove, runApprovalPlanOnly } from "../ui/deploy";
 import { type AppEnvFlags, addEnvOption, chooseEnvironment, givenFlags } from "../ui/environment";
 import { printNextSteps } from "../ui/output";
+import { endProcess, stopSignal } from "../ui/stop";
 import { skipOtherAppsOption } from "./provision";
 import { readKeyFile } from "./secrets";
 
@@ -200,7 +201,8 @@ const SUMMARY =
  * - `opscrew restore --drill [<id>] [--only <service>] [--keep] [--allow-other-version] [--json]`
  *   (029 US7): the snapshot, the latest by default, restored into a throwaway copy where it is,
  *   with no internet and none of the production `.env`, the app started on it and checked, then
- *   the copy removed; `opscrew restore --drill --remove` removes a kept copy.
+ *   the copy removed; `opscrew restore --drill --remove` removes a kept copy. At a managed cloud
+ *   the copy is a paid database server, which Ctrl-C removes too.
  * Destroy-grade: a terminal asks for the name (the app's, with `--server` the server's, with
  * `--drill` `<app>-drill`); a script gives `--confirm <name>` and `--approve <hash>`, which an
  * earlier run showed; `--yes` never approves it. Exit codes: 0 restored (a drill healthy, or its
@@ -222,6 +224,10 @@ export function register(program: Command, ctx: CliContext): void {
         "With --drill, the snapshot is restored into a throwaway copy where it is, with no",
         "internet, no published port and none of your production .env; the app starts on it and",
         "is checked, then the copy goes. You approve it by typing <app>-drill.",
+        "",
+        "On AWS, Azure and Google Cloud, a drill makes a throwaway database server, which costs",
+        "money while it runs (the approval shows the price), reads every table of it and deletes",
+        "it. It doesn't start the app. --remove deletes one that a stopped drill left.",
       ].join("\n"),
     )
     .argument(
@@ -252,7 +258,7 @@ export function register(program: Command, ctx: CliContext): void {
       "Prove the snapshot restores: restore it into a throwaway copy with no internet, start the app on it and check it, then remove the copy",
     )
     .option("--keep", "With --drill: keep the copy for you to look at")
-    .option("--remove", "With --drill: remove a copy kept with --keep")
+    .option("--remove", "With --drill: remove a copy kept with --keep, or left at a cloud")
     .option("--json", "With --drill: print the drill's report as JSON")
     .option(
       "--confirm <name>",
@@ -302,17 +308,24 @@ export function register(program: Command, ctx: CliContext): void {
       const withServices = services === undefined ? {} : { services };
       if (flags.drill === true) {
         const only = flags.only?.trim();
+        let stopping: ReturnType<typeof stopSignal> | undefined;
         const report = await runApprovalPlanOnly(ctx, flags.planOnly, () =>
           drillSnapshot(deps, trimmed, {
             ...(only === undefined ? {} : { only }),
             ...(flags.keep === true ? { keep: true } : {}),
             ...(flags.remove === true ? { remove: true } : {}),
             ...(flags.allowOtherVersion === true ? { allowOtherVersion: true } : {}),
+            stop: () => {
+              stopping = stopSignal(ctx);
+              return stopping;
+            },
             ...withServices,
           }),
         );
         if (report === undefined) return;
         if (json) ctx.stdout(`${JSON.stringify(report, null, 2)}\n`);
+        // What a stopped drill waited for would keep the process alive for hours.
+        if (stopping?.signal.aborted === true) endProcess(ctx);
         if (!["healthy", "removed", "none"].includes(report.outcome)) {
           throw new CliExit(REFUSED_EXIT_CODE);
         }

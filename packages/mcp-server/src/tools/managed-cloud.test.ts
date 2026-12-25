@@ -7,6 +7,8 @@ import type { CallToolResult } from "@modelcontextprotocol/server";
 import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
 import {
   CLOUD_FACTS,
+  DATA_TASK_OUTPUTS,
+  fakeDatabaseServers,
   forbiddenFetch,
   MANAGED_CLOUDS,
   type ManagedCloudProjectOptions,
@@ -55,7 +57,9 @@ async function connect(
   registerLogsTool(server, resolved, { services });
   registerAdviseTool(server, resolved);
   registerSnapshotsTool(server, resolved);
-  registerRestoreTool(server, resolved);
+  registerRestoreTool(server, resolved, {
+    services: { ...services, sleep: async () => undefined },
+  });
   registerRollbackTool(server, resolved);
   registerDeployTools(server, resolved);
   const dialogs: string[] = [];
@@ -65,7 +69,7 @@ async function connect(
   );
   client.setRequestHandler("elicitation/create", async (request) => {
     dialogs.push(JSON.stringify(request.params));
-    return { action: "accept", content: {} };
+    return { action: "accept", content: { confirmation: "shop-api-drill" } };
   });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
@@ -151,18 +155,29 @@ describe.each(MANAGED_CLOUDS)("the MCP tools on %s", (id) => {
     expect(text).not.toMatch(/know the server's address/);
   });
 
+  it("opscrew_restore drills a backup once <app>-drill is typed, and leaves no server", async () => {
+    const { cloud: servers, servers: there } = fakeDatabaseServers();
+    const { call, dialogs, engine } = await connect(id, { cloud: servers });
+    Object.assign(engine.outputs, DATA_TASK_OUTPUTS);
+    const { isError, text } = await call("opscrew_restore", { drill: true });
+    expect(text).toContain("The snapshot backup-1 restored");
+    expect(isError).toBe(false);
+    expect(dialogs).toHaveLength(1);
+    expect(dialogs[0]).toContain("an hour");
+    expect(there).toEqual([]);
+  });
+
   it("opscrew_restore and opscrew_rollback are refused plainly, asking nothing", async () => {
     const { call, cloud, dialogs } = await connect(id);
     const refused = [
       await call("opscrew_restore", { id: "20261011T110000Z" }),
-      await call("opscrew_restore", { drill: true }),
       await call("opscrew_rollback"),
     ];
     for (const { isError, text } of refused) {
       expect(isError).toBe(true);
       expect(text).toContain(`on ${name}. Nothing was changed.`);
     }
-    expect(refused[2]?.text).toContain("git revert");
+    expect(refused[1]?.text).toContain("git revert");
     expect(dialogs).toEqual([]);
     expect(cloud.calls).toEqual([]);
   });

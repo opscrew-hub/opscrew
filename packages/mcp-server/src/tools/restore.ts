@@ -1,5 +1,10 @@
 import type { McpServer } from "@modelcontextprotocol/server";
-import { drillSnapshot, restoreSnapshot, shellWord } from "@opscrew/agents";
+import {
+  type DrillSnapshotOptions,
+  drillSnapshot,
+  restoreSnapshot,
+  shellWord,
+} from "@opscrew/agents";
 import { listText, OpsCrewError } from "@opscrew/core";
 import { z } from "zod";
 import type { ResolvedMcpDeps } from "../deps";
@@ -26,7 +31,12 @@ import {
 /** The drill outcomes the terminal ends with exit code 0 (`opscrew restore --drill`). */
 const DRILL_PASSED: ReadonlySet<string> = new Set(["healthy", "removed", "none"]);
 
-export function registerRestoreTool(server: McpServer, deps: ResolvedMcpDeps): void {
+/** `options` is for tests only. */
+export function registerRestoreTool(
+  server: McpServer,
+  deps: ResolvedMcpDeps,
+  options: Pick<DrillSnapshotOptions, "services"> = {},
+): void {
   registerDialogTool(
     server,
     "opscrew_restore",
@@ -39,7 +49,12 @@ export function registerRestoreTool(server: McpServer, deps: ResolvedMcpDeps): v
         ...appInput,
         ...environmentInput,
         id: z.string().trim().min(1).optional().describe("Snapshot id from opscrew_snapshots."),
-        drill: z.boolean().optional().describe("Restore into a throwaway copy; data stays."),
+        drill: z
+          .boolean()
+          .optional()
+          .describe(
+            "Restore into a throwaway copy; data stays. On AWS, Azure and Google Cloud the copy is a paid database server, up to hours.",
+          ),
       }),
       annotations: {
         readOnlyHint: false,
@@ -68,7 +83,7 @@ export function registerRestoreTool(server: McpServer, deps: ResolvedMcpDeps): v
         });
         try {
           if (drill === true) {
-            const report = await drillSnapshot(phase, id, {});
+            const report = await drillSnapshot(phase, id, options);
             const data = { report, approvals: dialogs.decisions };
             // As the terminal exits 1, a drill that didn't pass is an error the model can't miss,
             // with its report beside it.
