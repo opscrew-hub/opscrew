@@ -108,7 +108,6 @@ async function sizeOf(client: DockerClient, dump: SentDump): Promise<number> {
   if ("data" in dump) return dump.data.length;
   const { volume, name } = dump;
   const { exitCode, stdout } = await oneOff(client, {
-    image: IMAGES.nodeAlpine.ref,
     cmd: ["stat", "-c", "%s", `${MOUNT}/${name}`],
     labels: { [LABEL]: volume },
     mounts: [{ type: "volume", source: volume, target: MOUNT, readOnly: true }],
@@ -156,7 +155,6 @@ export async function sendDump(
     const result = await oneOff(
       client,
       {
-        image: IMAGES.nodeAlpine.ref,
         cmd: ["node", "-e", SEND_PROGRAM, PARTS],
         ...("data" in dump
           ? {}

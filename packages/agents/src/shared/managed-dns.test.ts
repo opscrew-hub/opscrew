@@ -339,9 +339,9 @@ describe("a move to a cloud (feature 104)", () => {
     const caa = { flags: 0, tag: "issue", value: "letsencrypt.org" };
     await client.createZoneRecords(zone.id, [{ type: "CAA", name: DOMAIN, data: caa, ttl: 1 }]);
     await syncManagedDns(deps, { ...held, zone: managed });
-    const issuers = zone.records.filter(({ type }) => type === "CAA").map(({ content }) => content);
+    const issuers = zone.records.filter(({ type }) => type === "CAA");
     expect(issuers).toHaveLength(2);
-    expect(issuers.join()).toContain("amazon.com");
+    expect(JSON.stringify(issuers)).toContain("amazon.com");
   });
 
   it("puts the app's record in the place of the old side's in one step, once it is time", async () => {

@@ -15,6 +15,7 @@ import { runAzureRotateSecrets } from "../azure/operations";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { runGcpRotateSecrets } from "../gcp/operations";
+import { requireNoMoveInProgress } from "../provision/guard";
 import { recordManagedValues } from "../provision/managed-values";
 import { changeGenerated } from "../shared/app-secrets";
 import {
@@ -106,6 +107,8 @@ export async function rotateCloudAppSecrets(
   options: CloudRotationOptions = {},
 ): Promise<CloudRotation> {
   const { root, environment, app } = deps.paths;
+  // The old side has its own values, which an abort goes back to.
+  requireNoMoveInProgress(plan);
   const cloud = managedCloudName(plan.target.provider) ?? plan.target.provider;
   const flags = await commandFlags(root, environment, app);
   const database = names.length === 1 && names[0] === CLOUD_DATABASE;

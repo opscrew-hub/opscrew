@@ -4,6 +4,10 @@ import { join } from "node:path";
 import { findExecutable } from "@opscrew/core";
 import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { runDestroy } from "../destroy/run";
+import { runDrift } from "../drift/run";
+import { runProvision } from "../provision/run";
+import { rotateCloudAppSecrets } from "../rotate/cloud";
 import { APP, DOMAIN, SERVER_IPV4 } from "../testing";
 import { caught, crashAfter, crashOn, everythingPrinted, run } from "./__fixtures__/assert";
 import { CLOUD_ADDRESS, type CloudHarness, cloudHarness } from "./__fixtures__/cloud";
@@ -248,6 +252,26 @@ describe.skipIf(!findExecutable("git"))("moving an app from a server to AWS (fea
     expect((await caught(abort(h))).message).toContain("can no longer be aborted");
     expect(await finish(h)).toMatchObject({ step: "finished", done: true });
     expect((await planOf(h)).target.provider).toBe("aws");
+  });
+
+  it("keeps the other commands off both sides until the move ends", async () => {
+    const h = await cloudHarness();
+    await run(h, { to: "aws" });
+    const calls = h.cloud.calls.length;
+    const refused = {
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("A move to AWS"),
+    };
+    const { services } = h;
+    await expect(runDestroy(h.deps, { services: {} })).rejects.toMatchObject(refused);
+    await expect(runProvision(h.deps, { services })).rejects.toMatchObject(refused);
+    await expect(runDrift(h.deps, { services: {} })).rejects.toMatchObject(refused);
+    await expect(
+      rotateCloudAppSecrets(h.deps, await planOf(h), ["STRIPE_SECRET_KEY"]),
+    ).rejects.toMatchObject(refused);
+    expect(h.cloud.calls).toHaveLength(calls);
+    expect(h.infra.up).toBe(true);
+    expect(old(h).app).toBe(true);
   });
 
   it("refuses to finish before the switch, and another cloud or a second start", async () => {
