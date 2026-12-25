@@ -18,9 +18,8 @@ npx opscrew snapshot offsite on --to sftp --host backup.example.com --user shop-
 npx opscrew snapshot --server                 # the provider's snapshot of the whole server
 ```
 
-On [AWS](aws.md), [Azure](azure.md) and [Google Cloud](gcp.md), only the first two commands work: they
-take and list the cloud's own backups of the app's managed database. The approval names the account,
-subscription or project the backup is taken in.
+On [AWS](aws.md), [Azure](azure.md) and [Google Cloud](gcp.md), a snapshot is the cloud's own backup
+of the app's managed database, and the commands work [a little differently](#on-aws-azure-and-google-cloud).
 
 Like every command, they take `--app <key>` and `--env <name>` for
 [another app](several-apps.md) or [environment](environments.md).
@@ -119,6 +118,25 @@ npx opscrew snapshot delete 20261106T190000Z
 `delete` removes the snapshot for good: where it is, its copy off the server, and a
 whole-server snapshot at its provider. You type its id to approve it (in a script, see
 [In a script](#in-a-script)).
+
+## On AWS, Azure and Google Cloud
+
+The cloud runs the app's database there and keeps its backups, so these commands work on those. Each
+approval names the account, subscription or project.
+
+| Command | What it does there |
+|---|---|
+| `snapshot`, `snapshot list` | Takes a backup, or lists them: yours and the cloud's own daily ones |
+| `restore --drill` | [Proves that one restores](#a-drill-on-aws-azure-or-google-cloud) in a throwaway database server |
+| `snapshot delete <id>` | Deletes one you took, after you type its id. The daily ones stay: OpsCrew says until when the cloud keeps them |
+| `snapshot schedule on --keep <days>` | Sets how many days the cloud keeps its daily backups, in the plan; `npx opscrew provision` then sets it. Without `--keep` it says how long now |
+
+The days `--keep` takes: 1 to 35 for RDS and Azure's MySQL, 7 to 35 for Azure's PostgreSQL, and 1 to
+365 for Cloud SQL. The daily backups can't be turned off there, or taken more or less often.
+
+Not there: restoring the app's own database (use the cloud's console), an
+[encrypted copy elsewhere](#an-encrypted-copy-off-the-server), a drill on a schedule, and a snapshot
+of a whole server's disk (`--server`). OpsCrew refuses each and says so.
 
 ## Restoring
 
@@ -266,6 +284,7 @@ where anyone who can push a branch runs code.
 | A [storage server](object-storage.md) | A Compose project `<app>-storage-drill` in `<root>/.drill/<id>/` on the storage volume | For `sftp-links`, checks the archive's SHA-256, extracts it, verifies file count and size, and serves the first restored file through a throwaway signed link over an internal network; for `s3`, starts a throwaway Garage on an internal network and checks `garage bucket info` against the recorded object count and size |
 | [Your Portainer](portainer-target.md#restore-drills) | A second stack, `opscrew-<app>-drill` | The same, the app's health read through Portainer's Docker proxy |
 | A [hosting account](hosting-accounts.md#restore-drills) with a panel | The account's drill database | The dump loads and holds as many tables as it makes; the app isn't started |
+| [AWS](aws.md), [Azure](azure.md), [Google Cloud](gcp.md) | A throwaway database server | Every table of every database can be read; the app isn't started ([more](#a-drill-on-aws-azure-or-google-cloud)) |
 | An [SFTP host](sftp.md), [Cloudflare's hosting](cloudflare-hosting.md), [GitHub Pages](github-pages.md) | None: they keep no snapshots, so there is nothing to drill | |
 
 A cache (Valkey, Redis, Dragonfly) may be empty, so its tables aren't counted. Because the proofs
@@ -276,6 +295,34 @@ started on the copy, "the dump loaded with 42 tables" on a hosting account.
 on the app's server with the parts there; other data servers aren't drilled, while a
 [storage server](#a-storage-server)'s part is drilled on the storage server itself with
 `npx opscrew restore --drill --only <part>`.
+
+### A drill on AWS, Azure or Google Cloud
+
+The cloud restores the backup into a new database server, OpsCrew's data task reads every table in
+it, and OpsCrew deletes the server. **This proves that the snapshot restores and that every table can
+be read. The app isn't started.** The app's own database isn't touched.
+
+- **It costs money while it runs.** The server is as large as the app's own, without a standby. The
+  approval shows its price an hour, where OpsCrew knows it. AWS counts by the second and at least ten
+  minutes, Google Cloud by the second, and Azure each started hour as a whole one. A drill often takes
+  15 to 60 minutes, and longer with much data.
+- **You approve it** by typing `<app>-drill`. The approval names the snapshot, the account, the
+  server and its price.
+- **Nobody reaches the copy.** It has no public address and a new password that is kept nowhere. Only
+  the data task in the app's network connects to it.
+- **It is always deleted,** also after an error and after Ctrl-C, and OpsCrew checks that it is gone.
+  When it can't, it names the server and the command: `npx opscrew restore --drill --remove`. The next
+  drill deletes it first, too. OpsCrew deletes only a server that has its own marks for this app.
+- **If your computer stops meanwhile,** the server stays and costs money until you run that command.
+- **On Google Cloud,** start with a fresh access token. It lasts an hour, and OpsCrew needs it to
+  delete the server at the end.
+
+It needs the data task, which `npx opscrew provision` adds. On Azure App Service and VM + Compose you
+turn that on yourself, for about $22 a month: `npx opscrew design --set
+network.dataSubnetCidr=10.42.14.0/27`, then `npx opscrew provision`. `--only`, `--keep` and
+`--allow-other-version` don't apply there.
+
+The next sections are about drills on servers, your computer and Portainer.
 
 ### Cut off from the outside
 

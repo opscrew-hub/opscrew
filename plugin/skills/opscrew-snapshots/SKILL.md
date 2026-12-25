@@ -78,10 +78,16 @@ dialog. A drill that doesn't pass comes back as an error with its summary: say w
 Without dialogs, the user runs `npx opscrew restore --drill [<id>]` in their terminal, which also
 takes `--only <service>`, `--keep` (keep the copy to look at) and `--remove` (remove a kept copy).
 
+On AWS, Azure and Google Cloud the copy is a paid database server for up to a few hours, so say that
+first; the dialog shows its price. The drill reads every table and doesn't start the app. When the
+result says that the server may still be there, give the user its name and
+`npx opscrew restore --drill --remove`.
+
 ## Deleting one
 
 `npx opscrew snapshot delete <id>` removes it for good after the user types its id, with its
-encrypted copy off the server. A whole-server snapshot is deleted at its provider.
+encrypted copy off the server. A whole-server snapshot is deleted at its provider. On AWS, Azure and
+Google Cloud only the ones taken by hand can be deleted.
 
 ## A snapshot of the whole server
 
