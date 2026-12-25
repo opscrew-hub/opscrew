@@ -135,9 +135,10 @@ function applied(plan: PlanJson): Held[] {
       const own = address.replace(/[^a-z]+/g, "-").slice(-40);
       const collection = COLLECTIONS[type] ?? "global/networks";
       for (const [field, unknown] of Object.entries(change.after_unknown)) {
-        if (unknown === true && /^(id|name|email|self_link|private_ip_address)$/.test(field)) {
+        if (unknown === true && /^(id|name|email|self_link|private_ip_address|uri)$/.test(field)) {
           made[field] = `projects/acme-dev-1234/${collection}/${own}`;
           if (field === "email") made[field] = `${own}@acme-dev-1234.iam.gserviceaccount.com`;
+          if (field === "uri") made[field] = "https://shop-prod-abc.run.app";
         }
       }
       return {
@@ -150,6 +151,15 @@ function applied(plan: PlanJson): Held[] {
 }
 
 const block = (value: unknown) => (value as Attributes[] | undefined)?.[0] ?? {};
+
+/** `terraform_data` takes any type, so a state names each value's own. */
+const withTypes = (attributes: Attributes): Attributes =>
+  Object.fromEntries(
+    Object.entries(attributes).map(([field, value]) => [
+      field,
+      field === "id" || typeof value !== "string" ? value : { value, type: "string" },
+    ]),
+  );
 
 /** The plan of `files` as JSON, on a state that holds `held`; nothing reaches Google Cloud. */
 async function tofuPlan(
@@ -174,11 +184,14 @@ async function tofuPlan(
       mode: "managed",
       type: all[0]?.type,
       name: all[0]?.name,
-      provider: 'provider["registry.opentofu.org/hashicorp/google"]',
+      provider:
+        all[0]?.type === "terraform_data"
+          ? 'provider["terraform.io/builtin/terraform"]'
+          : 'provider["registry.opentofu.org/hashicorp/google"]',
       instances: all.map(({ key, attributes }) => ({
         ...(key === undefined ? {} : { index_key: key }),
         schema_version: SCHEMA_VERSIONS[all[0]?.type ?? ""] ?? 0,
-        attributes,
+        attributes: all[0]?.type === "terraform_data" ? withTypes(attributes) : attributes,
       })),
     })),
   };
