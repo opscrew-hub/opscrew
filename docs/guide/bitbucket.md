@@ -110,6 +110,8 @@ terminal.
   provision and status say so. With the app's DNS on Cloudflare,
   [a Worker in your Cloudflare account](alerts.md#in-your-cloudflare-account-instead-of-github-actions)
   checks the app instead.
+- **`opscrew retarget`:** it stops before anything happens. OpsCrew moves an app to another server
+  only for a repository on GitHub.
 - **`opscrew rotate <name>`:** it stops before anything happens. It has to replace the deploy secrets and pause
   the deploys, which OpsCrew does only on GitHub. Give the app a new value of one of its own secrets
   with `npx opscrew values set <name>`.

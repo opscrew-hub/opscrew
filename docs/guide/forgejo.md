@@ -157,6 +157,8 @@ Forgejo, let a running deploy end before you reboot or restore one.
 - **Deploy tags:** `cicd.deployTags` is refused.
 - **`opscrew rollback` and `opscrew promote`:** they stop before anything happens and name the
   workflow to start by hand ([above](#roll-back-or-promote)).
+- **`opscrew retarget`:** it stops before anything happens. OpsCrew moves an app to another server
+  only for a repository on GitHub.
 - **`opscrew rotate <name>`:** it stops before anything happens. It has to replace the deploy secrets and pause
   the deploys, which OpsCrew does only on GitHub. Give the app a new value of one of its own secrets
   with `npx opscrew values set <name>`. `opscrew rotate controller-token` works here too.

@@ -252,6 +252,8 @@ command in a terminal.
     [a Worker in your Cloudflare account](alerts.md#in-your-cloudflare-account-instead-of-github-actions)
     checks the app instead.
   - `opscrew promote` stops before anything happens: this pipeline promotes no image.
+  - `opscrew retarget` stops before anything happens: OpsCrew moves an app to another server only for
+    a repository on GitHub.
   - `opscrew rotate <name>` stops before anything happens: it has to replace the deploy secrets and pause the
     deploys, which OpsCrew does only on GitHub. Give the app a new value of one of its own secrets with
     `npx opscrew values set <name>`.

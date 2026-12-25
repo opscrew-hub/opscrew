@@ -168,6 +168,8 @@ terminal.
 - **`opscrew rollback` and `opscrew promote`:** they stop before anything happens. A rollback is the
   pipeline above; OpsCrew's GitLab pipeline promotes no image, so merge the version you want into
   the environment's branch.
+- **`opscrew retarget`:** it stops before anything happens. OpsCrew moves an app to another server
+  only for a repository on GitHub.
 - **`opscrew rotate <name>`:** it stops before anything happens. It has to replace the deploy secrets and pause
   the deploys, which OpsCrew does only on GitHub. Give the app a new value of one of its own secrets
   with `npx opscrew values set <name>`.
