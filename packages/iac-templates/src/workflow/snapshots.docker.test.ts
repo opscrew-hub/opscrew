@@ -911,7 +911,7 @@ describe.skipIf(reason !== undefined)("snapshot.sh on Docker", { timeout: 3_600_
         writeFileSync(file, compose);
 
         // A dump that is there but empty would load as an empty database.
-        const dump = join(project.dir, ".snapshots", id, "db.sql");
+        const dump = join(project.dir, ".snapshots", id, "db.dump");
         expect(existsSync(dump)).toBe(true);
         writeFileSync(dump, "");
         const empty = restore();
