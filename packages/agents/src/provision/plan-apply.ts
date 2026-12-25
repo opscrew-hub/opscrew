@@ -105,6 +105,12 @@ export interface PlanAndApplyOptions {
   /** Phase recorded in the audit log (default `provision`). */
   phase?: PhaseName;
   /**
+   * Awaited once the plan is made (or the saved one found) and passed the policies, before it is
+   * saved, asked about or applied, also with `planOnly` and for a plan without changes. It may
+   * throw to stop there: a plan it refuses is never saved, so its hash can't be approved.
+   */
+  planMade?: (plan: SavedPlan) => Promise<void>;
+  /**
    * Plain-English warnings added to the `iac-apply` approval details: a fixed list, or computed
    * from the plan about to be shown for approval (this run's plan, or the saved plan of
    * `approvePlanHash`). Not asked for when no approval is requested (`planOnly`, no changes).
@@ -1039,6 +1045,7 @@ export async function planAndApply(
       { hint: blocking.map((p) => p.message).join(" ") },
     );
   }
+  await options.planMade?.(saved);
 
   // A plan that only renames resources in the state (`moved` blocks) or imports them (`import`
   // blocks) still has to be applied.

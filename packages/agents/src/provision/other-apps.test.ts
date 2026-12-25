@@ -1,7 +1,7 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { AppRecord } from "@opscrew/connector-ssh-host";
-import type { FetchLike, ResourceChange } from "@opscrew/contracts";
+import type { ApprovalRequest, FetchLike, ResourceChange } from "@opscrew/contracts";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { edgeMemoryMb, edgeProxy, KAMAL_PROXY_MEMORY_MB } from "@opscrew/iac-templates";
@@ -9,6 +9,7 @@ import { CLOUD_TARGET_PROVIDER_IDS, type DeployPlan } from "@opscrew/plan-schema
 import { cloudProvider } from "@opscrew/providers";
 import { afterEach, describe, expect, it } from "vitest";
 import { appMemoryMb } from "../shared/memory";
+import { provisionedPlanSha256 } from "../shared/provisioned-plan";
 import { botPlan } from "../shares/__fixtures__/first-apps";
 import {
   createProject,
@@ -177,6 +178,10 @@ async function firstAppProject(
     mainTf?: string;
     /** Whom the last apply opened the web ports to (default as the files; `null`: no record). */
     web?: "any" | "cloudflare" | null;
+    /** OpsCrew's private networks on the server, by interface (default: it couldn't read them). */
+    interfaces?: string[];
+    /** Whether the approval asked for is given (default: every one is). */
+    approves?: (request: ApprovalRequest) => boolean;
   } = {},
   scenario: FakeEngineScenario = {},
 ) {
@@ -195,7 +200,7 @@ async function firstAppProject(
   const engine = new FakeEngine(
     there ? { ...scenario, changes: [serverChange("update")] } : scenario,
   );
-  const handler = new ScriptedApprovalHandler(() => true);
+  const handler = new ScriptedApprovalHandler(look.approves ?? (() => true));
   const deps = await createTestPhaseDeps({
     root: project.root,
     env: {
@@ -212,6 +217,7 @@ async function firstAppProject(
   const server = await firstAppLook(deps.paths, records, {
     ...(look.fails !== undefined ? { fails: look.fails } : {}),
     ...(look.unreadable !== undefined ? { unreadable: look.unreadable } : {}),
+    ...(look.interfaces !== undefined ? { interfaces: look.interfaces } : {}),
   });
   let engineAsked = false;
   const provision = async (options: Omit<ProvisionOptions, "services"> = {}) => {
@@ -322,6 +328,8 @@ const NETWORKED_MAIN =
   'module "server" {\n  source         = "./modules/server"\n  wireguard_port = 51820\n}\n';
 
 const unreachable = () => new Error(`ssh: connect to host ${SERVER_IPV4} port 22: timed out`);
+/** What a refusal by the files says of a size or location that never ran (#583). */
+const ONLY_PLANNED = "put that file back as the last apply left it";
 const RESTART =
   '"inventory" (from github.com/example/inventory) runs on the server too and restarts with it.';
 
@@ -338,6 +346,8 @@ describe.skipIf(!findExecutable("git"))(
         expect(error.message).toContain(
           'The server also runs "inventory" (from github.com/example/inventory), and replacing the server would break it.',
         );
+        // The files say where it runs now, which a declined plan writes too (#583).
+        expect(error.hint).toContain(ONLY_PLANNED);
         expect(t.server.inspections).toHaveLength(1);
       });
 
@@ -378,6 +388,7 @@ describe.skipIf(!findExecutable("git"))(
         });
         const error = refusedOnly({ ...approve, handler: t.handler }, asked);
         expect(error.message).toContain("and replacing the server would break it");
+        expect(error.hint).not.toContain(ONLY_PLANNED);
         expect(t.engine.applied).toEqual([]);
       });
     });
@@ -730,6 +741,99 @@ describe.skipIf(!findExecutable("git"))(
       });
     });
 
+    describe("after a run that only planned the change, whose files hold it already (#583)", () => {
+      it("refuses a replace while another app runs there, by the infrastructure plan, before its approval", async () => {
+        const t = await firstAppProject(
+          deployedPlan("cx23"),
+          rendered({ location: "fsn1" }),
+          {},
+          { changes: [serverChange("replace")] },
+        );
+        expect((await t.provision()).error).toBeUndefined();
+        expect(JSON.parse(await readFile(t.tfvarsFile, "utf8"))).toMatchObject({
+          location: "nbg1",
+        });
+        t.records.push(secondAppRecord());
+        for (const planOnly of [true, false]) {
+          const run = await t.provision({ planOnly, push: false, secrets: false });
+          expect(run.error).toMatchObject({ code: "PHASE_PRECONDITION" });
+          const { message } = run.error as OpsCrewError;
+          expect(message).toContain(
+            'The server also runs "inventory" (from github.com/example/inventory), and replacing the server would break it.',
+          );
+          expect(message).toContain("OpsCrew applied nothing of this infrastructure plan.");
+          expect(run.printed()).not.toContain(SERVER_IPV4);
+        }
+        expect(t.handler.requests.filter((r) => r.kind === "iac-apply")).toEqual([]);
+        expect(t.engine.applied).toEqual([]);
+      });
+
+      it("says in the approval of a resize that the other apps restart, and refuses one that doesn't hold them", async () => {
+        const t = await firstAppProject(
+          deployedPlan("cx33"),
+          rendered(),
+          { records: [secondAppRecord()] },
+          resizeScenario("cx23", "cx33"),
+        );
+        expect((await t.provision()).printed()).toContain(RESTART);
+        const again = { planOnly: false, push: false, secrets: false };
+        await t.provision(again);
+        const approval = t.handler.requests.find((request) => request.kind === "iac-apply");
+        expect(approval?.details?.split(RESTART)).toHaveLength(2);
+
+        t.records.splice(0, 1, secondAppRecord({ memoryMb: 7000 }));
+        const applied = t.engine.applied.length;
+        const refused = await t.provision(again);
+        expect(refused.error).toMatchObject({ code: "PHASE_PRECONDITION" });
+        expect((refused.error as OpsCrewError).message).toContain("cx33 has 8192 MB of memory");
+        expect(t.engine.applied).toHaveLength(applied);
+      });
+
+      it("says it again after the plan was declined", async () => {
+        const answers = [false, true];
+        const t = await firstAppProject(
+          deployedPlan("cx33"),
+          rendered(),
+          {
+            records: [secondAppRecord()],
+            approves: ({ kind }) => kind !== "iac-apply" || answers.shift() === true,
+          },
+          resizeScenario("cx23", "cx33"),
+        );
+        const run = { planOnly: false, push: false, secrets: false };
+        expect((await t.provision(run)).error).toMatchObject({ code: "APPROVAL_REFUSED" });
+        expect(t.engine.applied).toEqual([]);
+        await t.provision(run);
+        const asked = t.handler.requests.filter((request) => request.kind === "iac-apply");
+        expect(asked).toHaveLength(2);
+        // Once each: by the files in the first run, by the infrastructure plan in the second.
+        for (const { details } of asked) expect(details?.split(RESTART)).toHaveLength(2);
+      });
+
+      it("goes on once plan.yaml is again as the last provision left it", async () => {
+        const plan = deployedPlan("cx23");
+        const back = {
+          ...plan,
+          deployment: {
+            ...plan.deployment,
+            provisionedPlanSha256: provisionedPlanSha256(plan, "0.2.17"),
+            provisionedBy: "0.2.17",
+          },
+        } as DeployPlan;
+        const planned = rendered({ location: "fsn1", serverType: "cx33" });
+        const look = { records: [secondAppRecord()] };
+        wentOn(await provisionWith(back, planned, look));
+        // Changed since, the files are all that says what runs.
+        await refusedBeforeAnyChange(
+          await provisionWith(
+            { ...back, app: { ...back.app, memoryMb: back.app.memoryMb + 64 } } as DeployPlan,
+            planned,
+            look,
+          ),
+        );
+      });
+    });
+
     describe("a private network", () => {
       const plan = () => deployedPlan("cx23", { network: NETWORK });
       const before = rendered();
@@ -756,6 +860,23 @@ describe.skipIf(!findExecutable("git"))(
         );
         expect(skipped.engineAsked()).toBe(true);
         expect(skipped.deps.reporter.text()).toContain("going on as you asked");
+      });
+
+      it("refuses it by the server itself after a run that only planned it, whose files have it already (#583)", async () => {
+        const planned = { mainTf: NETWORKED_MAIN, records: [secondAppRecord()] };
+        const t = await provisionWith(plan(), before, { ...planned, interfaces: [] });
+        const error = await refusedBeforeAnyChange(t);
+        expect(error.message).toContain("putting the server on a private network would break it");
+        expect(t.server.inspections).toHaveLength(1);
+
+        // On its private network already, or with no other app there, it goes on.
+        for (const look of [
+          { ...planned, interfaces: ["wg-opscrew0"] },
+          { ...planned, records: [], interfaces: [] },
+        ]) {
+          const goesOn = await provisionWith(plan(), before, look);
+          expect(goesOn.engineAsked()).toBe(true);
+        }
       });
 
       it("looks only for the other apps' ports once the last run put the server on it, also over the network until the apply", async () => {
