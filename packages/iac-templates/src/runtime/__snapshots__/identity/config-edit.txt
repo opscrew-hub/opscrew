@@ -148,7 +148,7 @@ services:
     image: <pin:IMAGES.nodeAlpine>
     command:
       - node
-      - --max-old-space-size=32
+      - --max-old-space-size=48
       - /game-agent/game-agent.mjs
     restart: unless-stopped
     user: ${OPSCREW_DEPLOY_UID:?OPSCREW_DEPLOY_UID is not set; deploy with the OpsCrew workflow}:${OPSCREW_DEPLOY_GID:?OPSCREW_DEPLOY_GID is not set; deploy with the OpsCrew workflow}
@@ -180,8 +180,8 @@ services:
     networks:
       - game-agent
     read_only: true
-    mem_limit: 64m
-    memswap_limit: 64m
+    mem_limit: 96m
+    memswap_limit: 96m
     security_opt: *a1
     logging:
       driver: json-file

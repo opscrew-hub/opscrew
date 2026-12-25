@@ -8,7 +8,17 @@ import { GAME_AGENT_HEAP } from "./game-agent";
 import { renderGameAgentScript } from "./game-agent-script";
 
 // The Docker agent has a small heap, so a file with very many settings must be refused rather than
-// end it. This runs the agent's own script, with its own heap limit, on files of up to 1 MiB.
+// end it. This runs the agent's own script on files of up to 1 MiB, with a fifth less heap than the
+// agent has, so that a run that needs a little more than usual doesn't fail by chance (#593).
+
+/**
+ * The agent's heap limit less a fifth, and the 1 MiB semi-space Node.js takes in a container as
+ * small as the agent's: on a larger machine it takes 32 MiB, which hides what the agent lacks.
+ */
+const HEAP = [
+  `--max-old-space-size=${Math.floor(Number(GAME_AGENT_HEAP.split("=")[1]) * 0.8)}`,
+  "--max-semi-space-size=1",
+];
 
 const SIZE = 1024 * 1024;
 /** As many `unit`s as fit in a file of the largest size, between `head` and `tail`. */
@@ -236,7 +246,7 @@ describe("the Docker agent's heap and its config adapters", () => {
       const system = process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {};
       const run = spawnSync(
         process.execPath,
-        [GAME_AGENT_HEAP, join(root, "agent.mjs"), root, join(root, "cases.json")],
+        [...HEAP, join(root, "agent.mjs"), root, join(root, "cases.json")],
         { env: system, encoding: "utf8", timeout: 60_000 },
       );
       expect(run.stdout.trim().split("\n")).toEqual([
