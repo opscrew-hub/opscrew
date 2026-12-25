@@ -328,6 +328,8 @@ const NETWORKED_MAIN =
   'module "server" {\n  source         = "./modules/server"\n  wireguard_port = 51820\n}\n';
 
 const unreachable = () => new Error(`ssh: connect to host ${SERVER_IPV4} port 22: timed out`);
+/** What a refusal by the files says of a size or location that never ran (#583). */
+const ONLY_PLANNED = "put that file back as the last apply left it";
 const RESTART =
   '"inventory" (from github.com/example/inventory) runs on the server too and restarts with it.';
 
@@ -344,6 +346,8 @@ describe.skipIf(!findExecutable("git"))(
         expect(error.message).toContain(
           'The server also runs "inventory" (from github.com/example/inventory), and replacing the server would break it.',
         );
+        // The files say where it runs now, which a declined plan writes too (#583).
+        expect(error.hint).toContain(ONLY_PLANNED);
         expect(t.server.inspections).toHaveLength(1);
       });
 
@@ -384,6 +388,7 @@ describe.skipIf(!findExecutable("git"))(
         });
         const error = refusedOnly({ ...approve, handler: t.handler }, asked);
         expect(error.message).toContain("and replacing the server would break it");
+        expect(error.hint).not.toContain(ONLY_PLANNED);
         expect(t.engine.applied).toEqual([]);
       });
     });
@@ -774,7 +779,7 @@ describe.skipIf(!findExecutable("git"))(
         const again = { planOnly: false, push: false, secrets: false };
         await t.provision(again);
         const approval = t.handler.requests.find((request) => request.kind === "iac-apply");
-        expect(approval?.details).toContain(RESTART);
+        expect(approval?.details?.split(RESTART)).toHaveLength(2);
 
         t.records.splice(0, 1, secondAppRecord({ memoryMb: 7000 }));
         const applied = t.engine.applied.length;
@@ -801,7 +806,8 @@ describe.skipIf(!findExecutable("git"))(
         await t.provision(run);
         const asked = t.handler.requests.filter((request) => request.kind === "iac-apply");
         expect(asked).toHaveLength(2);
-        for (const { details } of asked) expect(details).toContain(RESTART);
+        // Once each: by the files in the first run, by the infrastructure plan in the second.
+        for (const { details } of asked) expect(details?.split(RESTART)).toHaveLength(2);
       });
 
       it("goes on once plan.yaml is again as the last provision left it", async () => {

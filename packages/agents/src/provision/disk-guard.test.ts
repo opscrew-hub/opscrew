@@ -1,13 +1,18 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ComputeCatalog, FetchLike } from "@opscrew/contracts";
+import type { ComputeCatalog, FetchLike, ResourceChange } from "@opscrew/contracts";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import type { CloudProvider, DeployPlan } from "@opscrew/plan-schema";
-import { CLOUD_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
+import {
+  CLOUD_TARGET_PROVIDER_IDS,
+  type CloudProvider,
+  type DeployPlan,
+} from "@opscrew/plan-schema";
+import { CLOUD_PROVIDERS, cloudProvider, setsUpByHostPlan } from "@opscrew/providers";
 import { afterEach, describe, expect, it } from "vitest";
 import { createdPlan } from "../design/created";
+import { noResizeText, resizeWaysText } from "../design/server-changes";
 import { provisionedPlanSha256 } from "../shared/provisioned-plan";
 import {
   createProject,
@@ -25,9 +30,12 @@ import {
 } from "../testing";
 import {
   checkStorageVolumeSpace,
+  refuseFixedResize,
+  renderedServers,
   requireNoSmallerDisk,
   STORAGE_SNAPSHOT_HEADROOM_BYTES,
   storageVolumeSpaceRequired,
+  tfvarsText,
 } from "./disk-guard";
 import { runProvision } from "./run";
 
@@ -285,16 +293,23 @@ describe("requireNoSmallerDisk", () => {
         command: "opscrew provision",
       });
     await expect(guard(medium.id)).resolves.toEqual([]);
-    // Back to what the last provision left, after a declined plan of a larger one (#583).
-    await expect(
+    // An apply of the larger size went through and a later step failed, then plan.yaml went back:
+    // the record names the small size, and Proxmox's plan doesn't name sizes, so the files decide.
+    const back = await refusal(
       requireNoSmallerDisk({ root, plan: asLeft(plan), catalogFor, command: "opscrew provision" }),
-    ).resolves.toEqual([]);
+    );
+    expect(back.message).toBe(error.message);
+    expect(back.hint).toContain(ONLY_PLANNED);
     // A custom size isn't refused, but the check it couldn't make is said.
     await expect(guard("c6-m12-d100")).resolves.toEqual([
       `${displayName}'s catalogue doesn't list c6-m12-d100, so OpsCrew couldn't check that the ${serverNoun} OpsCrew created keeps at least the disk of ${small.id}. ${displayName} can't make a ${serverNoun}'s disk smaller: check the size before you approve.`,
     ]);
   });
 });
+
+/** What a refusal by the files says of a size or location that never ran (#583). */
+const ONLY_PLANNED =
+  "put that file back as the last apply left it, usually your last commit (`git checkout HEAD -- opscrew/infra/prod/terraform.tfvars.json`)";
 
 /** `plan` as the last provision left it, by its own record. */
 function asLeft(plan: DeployPlan): DeployPlan {
@@ -319,8 +334,26 @@ describe("requireNoSmallerDisk after a run that only planned, whose files hold o
     await expect(
       requireNoSmallerDisk({ root, plan: asLeft(plan), ...catalogs(), command }),
     ).resolves.toEqual([]);
-    await refusal(requireNoSmallerDisk({ root, plan, ...catalogs(), command }));
+    // Another size than the declined one, or no record: the files are all there is, and it says so.
+    const unsure = await refusal(requireNoSmallerDisk({ root, plan, ...catalogs(), command }));
+    expect(unsure.hint).toContain(ONLY_PLANNED);
   });
+
+  it.each(CLOUD_TARGET_PROVIDER_IDS)(
+    "goes by that record at %s only where the infrastructure plan names a server's type",
+    async (provider) => {
+      const { offering, samples, terraform } = cloudProvider(provider);
+      const plan = asLeft(deployedPlan(samples.serverType, undefined, provider));
+      const { location } = samples;
+      const root = await rootWith(plan, { location, server_type: "planned-type" });
+      const serverType = offering.resize ? samples.serverType : "planned-type";
+      expect((await renderedServers(root, plan)).get("app")).toEqual({ location, serverType });
+      // What makes that safe: such a plan shows the type it changes.
+      if (offering.resize) {
+        expect(terraform.module.files["main.tf"]).toMatch(/^ {2}\w+ += var\.server_type$/m);
+      }
+    },
+  );
 
   it("refuses a smaller disk by the infrastructure plan's own change", async () => {
     // cx33 and cx43 run; the files hold the smaller types already.
@@ -356,6 +389,89 @@ describe("requireNoSmallerDisk after a run that only planned, whose files hold o
     );
     expect(message).toContain("Server app can't move from cx33 (80 GB disk) to cx23 (40 GB)");
     expect(message).toContain("Server db can't move from cx43 (160 GB disk) to cx33 (80 GB)");
+  });
+});
+
+describe("refuseFixedResize", () => {
+  const command = "opscrew provision";
+  const fixed = CLOUD_TARGET_PROVIDER_IDS.filter((id) => !cloudProvider(id).offering.resize);
+
+  /** An infrastructure plan that doesn't name types, with `action` on `module`'s server. */
+  const plans = (
+    provider: CloudProvider,
+    action: ResourceChange["action"],
+    module = "server",
+  ): Parameters<typeof refuseFixedResize>[0]["planned"] => {
+    const type = cloudProvider(provider).terraform.serverResourceType;
+    return {
+      changes: [{ address: `module.${module}.${type}.this`, type, name: "this", provider, action }],
+      planJson: {},
+    };
+  };
+
+  it.each(fixed)("refuses another type at %s and keeps what the files said", async (provider) => {
+    const { samples } = cloudProvider(provider);
+    const { location, serverType } = samples;
+    const plan = deployedPlan(serverType, undefined, provider);
+    const was = { location, server_type: "old-type" };
+    const root = await rootWith(plan, was);
+    const file = join(root, plan.infra.dir, "terraform.tfvars.json");
+    const before = await tfvarsText(root, plan);
+    // The run wrote the new type before its plan was made.
+    await writeFile(file, JSON.stringify({ location, server_type: serverType }));
+    const input = { root, plan, command, before };
+
+    const error = await refusal(
+      refuseFixedResize({ ...input, planned: plans(provider, "update") }),
+    );
+    expect(error.code).toBe("INVALID_INPUT");
+    expect(error.message).toBe(
+      `Server app is a old-type, and opscrew/plan.yaml names ${serverType} for it (target.serverType), but ${noResizeText(provider)}. Nothing was changed.`,
+    );
+    expect(error.hint).toContain("Set target.serverType back to old-type");
+    expect(error.hint).toContain(resizeWaysText(provider));
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual(was);
+
+    // A lost server made again, a replaced one, and a plan that leaves the server alone go on.
+    for (const action of ["create", "replace", "delete"] as const) {
+      await refuseFixedResize({ ...input, planned: plans(provider, action) });
+    }
+    await refuseFixedResize({ ...input, planned: { changes: [], planJson: {} } });
+    // So do a first provision, another change of the same server, and another location.
+    const update = { planned: plans(provider, "update") };
+    await refuseFixedResize({ ...input, ...update, before: undefined });
+    const same = JSON.stringify({ location, server_type: serverType });
+    await refuseFixedResize({ ...input, ...update, before: same });
+    const elsewhere = JSON.stringify({ location: "elsewhere", server_type: "old-type" });
+    await refuseFixedResize({ ...input, ...update, before: elsewhere });
+  });
+
+  it("leaves a provider that resizes in place alone, and checks the extra servers", async () => {
+    const provider = fixed[0] as CloudProvider;
+    const { location, serverType } = cloudProvider(provider).samples;
+    const plan = {
+      ...deployedPlan("cx33"),
+      servers: [
+        {
+          name: "db",
+          target: { provider, mode: "vps-compose", location, serverType, backups: false },
+        },
+      ],
+    } as DeployPlan;
+    const root = await rootWith(plan, {
+      location: "nbg1",
+      server_type: "cx23",
+      db_location: location,
+      db_server_type: "old-type",
+    });
+    const input = { root, plan, command, before: await tfvarsText(root, plan) };
+    await refuseFixedResize({ ...input, planned: plans("hetzner", "update") });
+    const { message } = await refusal(
+      refuseFixedResize({ ...input, planned: plans(provider, "update", "server_db") }),
+    );
+    expect(message).toContain(
+      `Server db is a old-type, and opscrew/plan.yaml names ${serverType} for it (servers[].target.serverType)`,
+    );
   });
 });
 
@@ -498,6 +614,67 @@ describe.skipIf(!findExecutable("git"))("provision with a smaller disk", () => {
     }
     expect(handler.requests.filter((request) => request.kind === "iac-apply")).toEqual([]);
     expect(shrinks.applied).toEqual([]);
+  });
+
+  it("refuses another size where the provider can't change it in place, in every run until it is set back", async () => {
+    const provider = "kamatera";
+    const { credentials, samples, terraform } = cloudProvider(provider);
+    const plan = {
+      ...testPlan({ provider, backups: false }),
+      deployment: APPLIED,
+    } as DeployPlan;
+    const project = await createProject(plan);
+    roots.push(project.root, project.bare);
+    const tfvarsFile = join(project.root, plan.infra.dir, "terraform.tfvars.json");
+    const tfvars = `${JSON.stringify({ location: samples.location, server_type: "old-type" })}\n`;
+    await mkdir(join(project.root, plan.infra.dir), { recursive: true });
+    await writeFile(tfvarsFile, tfvars);
+    const engine = new FakeEngine({
+      changes: [
+        {
+          address: `module.server.${terraform.serverResourceType}.this`,
+          type: terraform.serverResourceType,
+          name: "this",
+          provider,
+          action: "update",
+        },
+      ],
+      planJson: planJsonFor(),
+    });
+    const handler = new ScriptedApprovalHandler(() => true);
+    const deps = await createTestPhaseDeps({
+      root: project.root,
+      env: {
+        ...process.env,
+        OPSCREW_HOME: join(project.root, ".home-opscrew"),
+        ...Object.fromEntries(
+          credentials.envVars.map((name) => [name, fakeSecret("hcloud-token", name)]),
+        ),
+      },
+      runner: projectRunner(),
+      approvalHandler: handler,
+    });
+    for (const planOnly of [true, true, false]) {
+      const error = await refusal(
+        runProvision(deps, {
+          planOnly,
+          skipOtherAppsCheck: true,
+          push: false,
+          secrets: false,
+          services: {
+            engine: async () => engine,
+            provider: { configured: true, verify: async () => ({ ok: true, message: "ok" }) },
+            github: new FakeGitHub(),
+          },
+        }),
+      );
+      expect(error.message).toContain(`Server app is a old-type`);
+      expect(error.message).toContain(noResizeText(provider));
+      expect(error.message).toContain("OpsCrew applied nothing of this infrastructure plan.");
+      await expect(readFile(tfvarsFile, "utf8")).resolves.toBe(tfvars);
+    }
+    expect(handler.requests.filter((request) => request.kind === "iac-apply")).toEqual([]);
+    expect(engine.applied).toEqual([]);
   });
 });
 
