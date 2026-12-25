@@ -12,7 +12,7 @@ import { listText, plural } from "@opscrew/core";
 import { formatUtc } from "@opscrew/secops";
 import type { DataTaskFound } from "../shared/data-task";
 import { managedCloudName } from "../shared/managed-cloud";
-import { named, priceText } from "./cloud-drill";
+import { named, priceText, runsItself } from "./cloud-drill";
 import type { RestoreRecord, RestoreWay } from "./cloud-restore-record";
 
 const GB = 1024 ** 3;
@@ -48,6 +48,43 @@ export function chooseWay(
 export const takesNone = (provider: ManagedCloudProviderId, size: string) =>
   provider === "azure" && size.startsWith("B_");
 
+/** What a run does, by what the database says of an earlier one. */
+export type Course =
+  /** Loads the snapshot, for an app that has its own data. */
+  | "new"
+  /** Loads it, for an app whose database an earlier run emptied. */
+  | "refill"
+  /** All is loaded, and the app goes on with its own data: puts it in that one's place. */
+  | "swap"
+  /** All is loaded, and the app has no database until it is in its place. */
+  | "give"
+  /** The app's database has the data, and is closed to it. */
+  | "open"
+  /** The app has the data. */
+  | "end"
+  /** The database has nothing of it any more; only the throwaway server may be left. */
+  | "over";
+
+/** What `live` leaves to do for the run `name`; `past`: that run had loaded its data before. */
+export function courseOf(live: DataTaskFound, name: string, past: boolean): Course {
+  const mine = live.run === name;
+  switch (live.at) {
+    case "none":
+      return past ? "over" : "new";
+    case "part":
+      return live.back ? "new" : "refill";
+    case "ready":
+      if (!mine) return "new";
+      return live.back && live.app === "in" ? "swap" : "give";
+    case "loaded":
+      return live.app === "in" ? "end" : "open";
+  }
+}
+/** Whether the app has data of its own that the run replaces, so that a way back is taken first. */
+export const keepsFirst = (course: Course) => course === "new" || course === "swap";
+/** Whether the run needs a throwaway server with the snapshot. */
+export const loads = (course: Course) => course === "new" || course === "refill";
+
 /** How long the way back is kept, and what it costs. */
 function wayBackLine(
   provider: ManagedCloudProviderId,
@@ -76,10 +113,10 @@ function awayLine(
   kind: "postgres" | "mysql",
   chosen: { readonly way: RestoreWay; readonly lacks?: number },
   disk: number,
-  loads: RestoreRecord["loads"],
+  times: RestoreRecord["loads"],
 ): string {
   const { way, lacks } = chosen;
-  const last = loads[way];
+  const last = times[way];
   const took =
     last === undefined
       ? "OpsCrew doesn't know how long a load takes here: it hasn't done one yet."
@@ -97,9 +134,10 @@ function awayLine(
 }
 
 export function duration(seconds: number): string {
-  return seconds < 90
-    ? plural(Math.max(1, Math.round(seconds)), "second")
-    : plural(Math.round(seconds / 60), "minute");
+  if (seconds < 90) return plural(Math.max(1, Math.round(seconds)), "second");
+  if (seconds < 2 * 3600) return plural(Math.round(seconds / 60), "minute");
+  if (seconds < 2 * 86_400) return plural(Math.round(seconds / 3600), "hour");
+  return plural(Math.round(seconds / 86_400), "day");
 }
 
 /** What the approval's lines are made of. */
@@ -120,6 +158,8 @@ export interface RestorePlanFacts {
   readonly point: boolean;
   readonly facts: ManagedCloudDatabaseFacts;
   readonly live: DataTaskFound;
+  readonly course: Course;
+  readonly now: Date;
   readonly chosen: { readonly way: RestoreWay; readonly lacks?: number };
   readonly loads: RestoreRecord["loads"];
   /** The throwaway server's name, and whether the one an earlier run made is used. */
@@ -129,8 +169,16 @@ export interface RestorePlanFacts {
   readonly leftovers: readonly ManagedCloudDatabaseCopy[];
   /** Whether one of them is this snapshot's, from a run this computer has no record of. */
   readonly unknown: boolean;
-  /** What brings back what the app had before an earlier run of this restore, where known. */
-  readonly wayBack: string | undefined;
+  /** An earlier run of this restore here began its load, and nothing of it is in the database. */
+  readonly vanished: boolean;
+  /** This computer's own run loaded the data, and no `--undo` was begun here since. */
+  readonly untouched: boolean;
+  /** What brings back what the app had before the run that emptied or replaced it, in words. */
+  readonly before: string | undefined;
+  /** Whether the app answers at its address now, where the restore only has to end. */
+  readonly answers: boolean | undefined;
+  /** The snapshots that earlier restores took first, and that are still there. */
+  readonly older: readonly ManagedCloudSnapshotEntry[];
   /** Whether the app's files go back too, stay as they are, or OpsCrew has none of them. */
   readonly files: "too" | "stay" | "none";
   readonly signIn: string;
@@ -139,81 +187,141 @@ export interface RestorePlanFacts {
 
 /** The lines on how an earlier run left the database. */
 function goesOn(o: RestorePlanFacts): string[] {
-  const { live, provider, flags } = o;
+  const { live, provider, flags, course } = o;
   const cloud = managedCloudName(provider);
   const now = `The app ${live.app === "in" ? "reaches" : "CAN'T REACH"} its database now.`;
-  if (live.at === "none") {
-    return o.unknown
-      ? [
+  const before = o.before === undefined ? "" : ` What the app had: ${o.before}.`;
+  const age = duration((o.now.getTime() - Date.parse(o.backup.createdAt)) / 1000);
+  // An undo that was cut leaves the snapshot's data as the app had it until then.
+  const written = o.untouched
+    ? ""
+    : " If the app had this data for a while and an `--undo` was cut, what it wrote then is in it too.";
+  switch (course) {
+    case "new":
+      if (live.at !== "none") {
+        return [
+          `An earlier restore stopped before it was done. ${now} This one ${live.app === "in" ? "" : "first lets the app in again, then "}starts it again, and what that one had loaded is deleted.`,
+        ];
+      }
+      if (o.unknown) {
+        return [
           `An earlier run of this restore left its server ${o.copyId}, and this computer has no record of how far that run came. If the app has the snapshot's data already, don't approve this: \`opscrew restore --undo${flags}\` then only deletes that server and leaves the data as it is.`,
-        ]
-      : [];
+        ];
+      }
+      return o.vanished
+        ? [
+            "An earlier run of this restore began its load, and nothing of it is in the database now: it changed nothing, or another computer ended or undid it. THIS STARTS A NEW RESTORE, over what the app has now. If the app has the snapshot's data already, don't approve it.",
+          ]
+        : [];
+    case "refill":
+      return [
+        `An earlier restore stopped after it had emptied the app's database. ${now} This one loads it anew and lets the app in.${before} No other snapshot is taken now.`,
+      ];
+    case "swap":
+      return [
+        `An earlier run of this restore loaded the data, and the app doesn't have it: it went on with its own. ${now} THE LOADED DATA IS AS IT WAS ${age.toUpperCase()} AGO. This run puts it in the place of what the app has now, and doesn't load it anew.${written} What the app wrote since is lost, but for the snapshot this run takes first.`,
+      ];
+    case "give":
+      return [
+        `An earlier run of this restore loaded the data, and stopped before the app had it. ${now} This run gives it to the app: the data as it was ${age} ago.${written}${before} No other snapshot is taken now.`,
+      ];
+    case "open":
+      return [
+        `The app's database has this snapshot's data, and a run that was cut closed it. ${now} This run opens it to the app with that data and ends the restore.${live.back ? ` To give the app back what it had before instead, don't approve this: run \`opscrew restore --undo${flags}\`.` : before}`,
+      ];
+    case "end":
+      return [
+        `The app already has this snapshot's data, from an earlier run of this restore. ${now} This run only ends it: it deletes ${live.back ? "what the app had before and " : ""}what is left at ${cloud}, and keeps what the app wrote since. To put the snapshot back once more, run the command again afterwards.`,
+        ...(o.answers === false
+          ? [
+              `THE APP DOESN'T ANSWER at its address now.${live.back ? ` Once this has ended, OpsCrew can't put back what it had before by itself: \`opscrew restore --undo${flags}\` still can now.` : ""}`,
+            ]
+          : []),
+      ];
+    case "over":
+      return [
+        "An earlier run of this restore loaded the data, and nothing of the restore is in the database any more, so it has ended there. This run only deletes what is left of it at the cloud. The app's database isn't changed. To put the snapshot back once more, run the command again afterwards.",
+      ];
   }
-  if (live.at === "part" && live.back) {
-    return [`An earlier restore stopped before it was done. ${now} This one starts it again.`];
-  }
-  if (live.at === "part") {
-    return [
-      `An earlier restore stopped after it had emptied the app's database. ${now} This one loads it anew and lets the app in. ${o.wayBack === undefined ? `What the app had is in the snapshot that restore took first: \`opscrew snapshot list${flags}\` shows it.` : `What the app had is in ${o.wayBack}.`} No other snapshot is taken now.`,
-    ];
-  }
-  return [
-    live.at === "ready"
-      ? `An earlier run of this restore loaded the data, and the app doesn't have it yet. ${now} This run gives it to the app.`
-      : `The app already has this snapshot's data, from an earlier run of this restore. ${now} This run only ends it: it deletes what the app had before and what is left at ${cloud}, and keeps what the app wrote since. To put the snapshot back once more, run the command again afterwards.`,
-  ];
+}
+
+/** The snapshots that earlier restores took first, which stay until somebody deletes them. */
+export function olderText(
+  provider: ManagedCloudProviderId,
+  older: readonly ManagedCloudSnapshotEntry[],
+  flags: string,
+): string | undefined {
+  if (older.length === 0) return undefined;
+  const shown = older.slice(0, 5).map(({ id }) => id);
+  const more = older.length > shown.length ? [`${older.length - shown.length} more`] : [];
+  const what = `Earlier restores took ${older.length === 1 ? "a snapshot" : "snapshots"} first that ${older.length === 1 ? "is" : "are"} still there: ${listText([...shown, ...more])}.`;
+  return provider === "azure"
+    ? `${what} Azure deletes ${older.length === 1 ? "it" : "each"} by itself, as its daily ones.`
+    : `${what} ${older.length === 1 ? "It costs" : "They cost"} money until you delete ${older.length === 1 ? "it" : "them"}: \`opscrew snapshot delete <its id>${flags}\`.`;
 }
 
 /** The approval's lines, but how to give it and its hash. */
 export function restoreLines(o: RestorePlanFacts): string[] {
-  const { provider, backup, facts, live, flags } = o;
+  const { provider, backup, facts, live, flags, course } = o;
   const taken = formatUtc(backup.createdAt);
   const what = o.point
     ? `as it was at ${taken}`
     : `from the snapshot ${backup.id} (${backup.automatic === true ? "a daily backup" : "taken by hand"}, ${taken})`;
-  const whole = live.at === "ready" || live.at === "loaded";
+  // The app's own data goes, or is gone already and the snapshot's comes.
+  const replaces = keepsFirst(course) || course === "refill" || course === "give";
   const again = `opscrew restore ${backup.id}${o.files === "too" ? " --files" : ""}${flags}`;
+  const older = keepsFirst(course) ? olderText(provider, o.older, flags) : undefined;
   return [
-    `It puts back the database ${o.database} of ${o.environment} ${what}. The database server ${o.instance} (${o.service}, ${o.region}, in ${o.account}) stays, with its address, its login and its settings.`,
+    course === "over"
+      ? `It ends the restore of the database ${o.database} of ${o.environment} ${what}, on ${o.instance} (${o.service}, ${o.region}, in ${o.account}).`
+      : `It puts back the database ${o.database} of ${o.environment} ${what}. The database server ${o.instance} (${o.service}, ${o.region}, in ${o.account}) stays, with its address, its login and its settings.`,
     ...goesOn(o),
-    ...(live.at === "loaded"
-      ? []
-      : [
+    ...(replaces
+      ? [
           `WHAT IS LOST: everything that was written to it after ${taken}, and what is written until the app has the old data.`,
           `Only this database changes. Others on the same server and the app's version stay as they are: if its tables have changed since ${taken}, deploy again afterwards, so that its migrations run.`,
-        ]),
+        ]
+      : []),
     ...(o.files === "too"
       ? [
           "The app's files go back to the same time after it, and have an approval of their own, asked for next. Without both approvals nothing is changed. If the database's restore fails, the files stay as they are.",
         ]
-      : o.files === "stay"
+      : o.files === "stay" && course !== "over"
         ? [
             `The app's files stay as they are now, so the old data may name files that are gone or have another content. With \`--files\` they go back to the same time too; \`opscrew restore ${backup.id} --only files${flags}\` does that later.`,
           ]
         : []),
-    ...(whole || !live.back ? [] : [`The way back: ${wayBackLine(provider, facts, flags)}`]),
-    ...(live.at === "loaded" ? [] : [awayLine(o.kind, o.chosen, facts.storageGb * GB, o.loads)]),
-    ...(live.at !== "loaded" && o.chosen.way === "beside"
+    ...(keepsFirst(course) ? [`The way back: ${wayBackLine(provider, facts, flags)}`] : []),
+    ...(older === undefined ? [] : [older]),
+    ...(replaces && course !== "give"
+      ? [awayLine(o.kind, o.chosen, facts.storageGb * GB, o.loads)]
+      : []),
+    ...((replaces || course === "open") && live.back && o.chosen.way === "beside"
       ? [
-          "What the app had stays on the server until the app answers on the old data. If it answered before and doesn't then, OpsCrew puts it back by itself.",
+          "What the app had stays on the server until the app answers on the old data. If it answered before and doesn't within two minutes then, OpsCrew puts it back by itself, and what was written to the database in those minutes is lost. Then what the app had goes from the server.",
         ]
       : []),
-    ...(whole
-      ? []
-      : [
+    ...(loads(course)
+      ? [
           o.reused
             ? `It copies the data from the throwaway database server ${o.copyId}, which an earlier run made, and deletes that server at the end.${o.kind === "postgres" ? ` What runs by itself in the database (jobs of pg_cron, a subscription) has gone on in it since. To have it made anew instead, delete it in ${managedCloudName(provider)}'s console and run this command again.` : ""} Price: ${priceText(provider, facts)}`
             : `It makes the throwaway database server ${o.copyId} from ${o.point ? "that time" : "the snapshot"}, as large as the app's own, copies the data from it and deletes it. It has no public address. Price: ${priceText(provider, facts)} Making it often takes 15 to 60 minutes, longer with much data.`,
-        ]),
+          runsItself(o.kind),
+        ]
+      : []),
     ...(o.leftovers.length === 0
       ? []
-      : whole
-        ? [`It deletes the throwaway database server ${listText(o.leftovers.map(named))}.`]
-        : [
+      : loads(course)
+        ? [
             `It first deletes ${listText(o.leftovers.map(named))}, which an earlier restore left. If a restore runs now on another computer, this stops it.`,
-          ]),
-    "Don't deploy until it has ended: OpsCrew looks that no deploy runs, but can't keep one from starting. Workers and scheduled jobs lose their connections as the app does.",
-    `It runs from here, so keep this computer on and the terminal or AI app open. ${o.canStop ? "Ctrl-C before the load deletes the throwaway server and changes nothing; during the load, that goes on at the cloud by itself. " : ""}After any stop, \`${again}\` goes on, and \`opscrew restore --undo${flags}\` puts back what the app had where it is still there. Until one of them has ended it, the throwaway server costs money.`,
+          ]
+        : [`It deletes the throwaway database server ${listText(o.leftovers.map(named))}.`]),
+    ...(course === "over"
+      ? []
+      : [
+          "Don't deploy until it has ended: OpsCrew looks that no deploy runs, but can't keep one from starting. Workers and scheduled jobs lose their connections as the app does.",
+          `It runs from here, so keep this computer on and the terminal or AI app open. ${o.canStop && keepsFirst(course) ? `Ctrl-C before the ${course === "new" ? "load deletes the throwaway server and" : "change"} changes nothing; ${course === "new" ? "during the load, that goes on" : "after that, it goes on"} at the cloud by itself. ` : ""}After any stop, \`${again}\` goes on, and \`opscrew restore --undo${flags}\` puts back what the app had where it is still there. Until one of them has ended it, the throwaway server costs money.`,
+        ]),
     o.signIn,
   ];
 }

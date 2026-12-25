@@ -158,7 +158,11 @@ stays, with its address, its login and its settings,** so your infrastructure fi
   OpsCrew waits for it and names it. `npx opscrew restore <that id>` brings that data back. The
   approval says how long it is kept and what it costs. Azure's smallest servers (burstable, `B_…`)
   take none by hand: there the way back is a point in time, such as
-  `npx opscrew restore 2026-12-25T10:00:00Z`.
+  `npx opscrew restore 2026-12-25T10:00:00Z`. What the app writes between that snapshot and the moment it
+  gets the old data isn't in it.
+- **Those snapshots stay.** On AWS and Google Cloud each costs money until you delete it with
+  `npx opscrew snapshot delete <id>`; Azure deletes them as its daily ones. The next restore names the ones
+  that are still there.
 - **How long the app is away:** with PostgreSQL seconds, as long as the disk has room for both
   databases: the data is loaded beside the app's own, then both change their names. **With MySQL, or
   without that room, the app is away for as long as the load takes,** since its own database is
@@ -166,8 +170,9 @@ stays, with its address, its login and its settings,** so your infrastructure fi
 - **The disk's size comes from the cloud.** When the cloud doesn't say it, or the disk is too small even
   for the snapshot alone, OpsCrew stops before any change.
 - **When the app no longer answers** within two minutes after a load beside its own data, and did
-  before, OpsCrew puts its own data back by itself. After a load in its place it says so and names the
-  way back. The snapshot's tables may be older than the version that runs: a deploy runs that
+  before, OpsCrew puts its own data back by itself, and **what was written to the database in those minutes
+  is lost.** After a load in its place it says so and names the way back. Ctrl-C while it waits for the
+  answer deletes nothing of what the app had. The snapshot's tables may be older than the version that runs: a deploy runs that
   version's migrations again.
 - **What runs by itself in the database runs in the throwaway server for real,** for as long as that exists: MySQL's
   events, jobs of `pg_cron`, triggers and subscriptions. A job there that sends mail, calls an address or
@@ -196,16 +201,21 @@ with the app's state and the database's password (`npx opscrew secrets restore` 
 
 | Command | What it does |
 |---|---|
-| `npx opscrew restore <id>` with the same id | Asks the database how far the restore came, and goes on from there |
+| `npx opscrew restore <id>` with the same id | Asks the database how far the restore came, and goes on from there. If the restore had ended, it only deletes what is left of it |
 | `npx opscrew restore --undo` | Puts back what the app had, where the database still has it, and deletes the throwaway server |
 
 Without the data the app had, as after MySQL's database was emptied, `--undo` changes nothing and says
 how to go on. Ctrl-C before the load ends the restore cleanly: the server goes, and the app keeps its
 data. A load that has begun goes on at the cloud by itself.
 
-**Until the restore has ended,** `rotate database`, `provision`, `snapshot`, `snapshot delete` and
-`destroy` stop before any change, and another snapshot isn't put back over one the app already has.
-Each names the two commands above. A restore doesn't start while a deploy runs, and OpsCrew looks again
+**When the data was loaded and the app went on with its own,** the same command doesn't load it again. It
+takes a new snapshot first, puts the loaded data in the place of the app's, and its approval says how old
+that data is.
+
+**Until the restore has ended,** `rotate database`, `provision`, `retarget`, `snapshot`, `snapshot delete`
+and `destroy` stop before any change, and another snapshot isn't put back over one the app already has.
+They ask the database itself, so a restore that another computer ended doesn't hold them up, and they say
+what each of the two commands above would do then. A restore doesn't start while a deploy runs, and OpsCrew looks again
 right before the load, but it can't keep one from starting: don't deploy until it has ended.
 
 **The app's files.** A snapshot there holds the database alone. The app's

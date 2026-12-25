@@ -36,7 +36,7 @@ import {
 } from "../shared/managed-cloud";
 import { managedAddresses, managedAppServices } from "../shared/managed-services";
 import { databaseAt } from "../snapshot/cloud";
-import { requireNoCutRestore, requireNoUnfinishedRestore } from "../snapshot/cloud-restore-record";
+import { requireNoUnfinishedRestore } from "../snapshot/cloud-restore-record";
 import type { CloudRotation } from "./cloud";
 import { forgetCloudCandidates, newCloudValue } from "./cloud-candidates";
 
@@ -203,10 +203,13 @@ async function requireNoRestore(
   engine: IacEngine,
   outputs: Readonly<Record<string, unknown>>,
 ): Promise<void> {
-  const what = "change the database's password";
-  const at = await databaseAt(deps, plan, engine);
-  await requireNoUnfinishedRestore(deps, plan, what, async () => at, { strict: true });
-  await requireNoCutRestore(deps, plan, what, at, outputs);
+  await requireNoUnfinishedRestore(
+    deps,
+    plan,
+    "change the database's password",
+    { database: () => databaseAt(deps, plan, engine), outputs: async () => outputs },
+    { strict: true },
+  );
 }
 
 /** What `opscrew analyze` found of the app, if it ran. */

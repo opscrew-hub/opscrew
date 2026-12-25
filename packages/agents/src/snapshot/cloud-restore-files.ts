@@ -106,7 +106,7 @@ async function restoreBoth(
   if (files.total === 0) deps.reporter.info(files.lines.join("\n"));
   let signal: AbortSignal | undefined;
   const { stop } = options;
-  const database = await restoreAtCloud(
+  const { restored: database, ended } = await restoreAtCloud(
     own,
     id,
     {
@@ -123,7 +123,7 @@ async function restoreBoth(
     },
     async (approved) => {
       if (files.total === 0) return;
-      const again = `opscrew restore ${id} --files${run.flags} --confirm ${plan.app.name} --approve ${approved}`;
+      const again = `opscrew restore ${id} --files${run.flags}${approved === undefined ? "" : ` --confirm ${plan.app.name} --approve ${approved}`}`;
       await approveCloudFiles(own, files, again);
     },
   );
@@ -131,7 +131,9 @@ async function restoreBoth(
     await keepFiles(run, undefined);
     return database;
   }
-  const done = `The database has the data of ${id}, and its restore has ended. `;
+  const done = ended
+    ? `The database's restore of ${id} has ended. `
+    : `The database's restore of ${id} has ended, but its throwaway server is still there and costs money: \`opscrew restore --undo${run.flags}\` deletes it and leaves the data as it is. `;
   if (signal?.aborted === true) {
     throw new OpsCrewError(
       "COMMAND_FAILED",
@@ -167,11 +169,11 @@ export async function restoreFromCloud(
     run.deps.reporter.info(
       `The database of this restore has ended already, so only the files go on. \`opscrew restore ${id}${run.flags}\` puts the database back once more.`,
     );
-    return restoreFiles(run, id, `The database has the data of ${id}. `);
+    return restoreFiles(run, id, `The database's restore of ${id} has ended. `);
   }
   // The command that a cut run names goes on with all of it.
   if (options.files === true || (pending && unfinished?.snapshot === id)) {
     return restoreBoth(run, id, options);
   }
-  return restoreAtCloud(run, id, options);
+  return (await restoreAtCloud(run, id, options)).restored;
 }
