@@ -415,7 +415,12 @@ pgrep -u ${USER} -x sleep`);
       expect(cut).toBeLessThan(100);
       stop();
       provision(APPROVED, "one");
-      ok(`cat > ${linuxGsmUnitPath(APP)} && systemctl daemon-reload`, unit);
+      // Enabled, as a game's unit is: systemd forgets a stopped unit nothing refers to, and would
+      // read the new one from the disk.
+      ok(
+        `cat > ${linuxGsmUnitPath(APP)} && systemctl enable ${UNIT} && systemctl daemon-reload`,
+        unit,
+      );
       const done = sh(`CUT=${cut} bash /tmp/removal.sh`);
       expect([0, 99], `${cut}: ${done.stderr}`).toContain(done.exitCode);
       const answer = ok("sh /tmp/check.sh").split("\n").at(-1) ?? "";
