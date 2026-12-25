@@ -1,4 +1,5 @@
 import { randomInt } from "node:crypto";
+import { rm } from "node:fs/promises";
 import {
   ensureStateDir,
   errorMessage,
@@ -27,7 +28,14 @@ import {
 import { appFlag } from "../apps/choice";
 import { requireUniqueNames } from "../apps/names";
 import type { PhaseDeps } from "../context";
-import { type DesignResult, type RunDesignOptions, runDesign } from "../design/run";
+import { isNoImageHere } from "../design/git-host";
+import { ownServerServing } from "../design/own";
+import {
+  type DesignResult,
+  type RunDesignOptions,
+  requireEnvironmentsGitHost,
+  runDesign,
+} from "../design/run";
 import { answersToRequirements } from "../interview/answers";
 import { hasFollowUps, splitFollowUps } from "../interview/follow-ups";
 import {
@@ -659,8 +667,9 @@ async function addContext(deps: PhaseDeps): Promise<AddContext> {
  * naming the branches, the answers deciding. Writes its own
  * answers (only those that differ from prod's) and how OpsCrew reaches its server; inspects a
  * server the user owns over SSH, as `opscrew design` does; then designs it (`runDesign`, which
- * shows its monthly cost). Nothing is written when an answer is invalid, apart from a runner
- * machine that does not fit the user's own server, which only its inspection shows.
+ * shows its monthly cost). Nothing is written when an answer is invalid or the repository's Git
+ * host can't have the environment (`requireEnvironmentsGitHost`), apart from a runner machine that
+ * does not fit the user's own server, which only its inspection shows.
  * @throws OpsCrewError `INVALID_INPUT` for prod or an invalid answer, `PHASE_PRECONDITION` when
  * the environment exists or prod's plan, whose app name it is named after (`<app>-<env>`), does
  * not yet.
@@ -775,6 +784,17 @@ export async function addEnvironment(
     },
     { provider: requirements.provider, deploySource },
   );
+  // What the Git host can't have, and what it needs, before anything is asked, reached or written.
+  const requireGitHost = (tunnel: boolean) =>
+    requireEnvironmentsGitHost(deps, {
+      requirements,
+      like: prodPlan,
+      environment: { deploySource, ...runner },
+      tunnel,
+      setFlags: options.design?.setFlags,
+      command: `opscrew env add ${name}${app}`,
+    });
+  await requireGitHost(false);
   // A server OpsCrew creates is amd64; the user's own server is checked once it is inspected.
   if (requirements.provider !== "own") {
     await requireMachineFits(paths, runner, { provider: requirements.provider, arch: "amd64" });
@@ -822,6 +842,16 @@ export async function addEnvironment(
     }
     if (ref !== undefined) shared = { ref, first: await firstApp(deps, ref) };
     else ownServer = answersToOwnServer(server, context);
+    if (
+      ownServer !== undefined &&
+      ownServerServing({
+        reachable: ownServer.reachable !== false,
+        serve: ownServer.serve,
+        requirements,
+      }) === "tunnel"
+    ) {
+      await requireGitHost(true);
+    }
     if (name === "prod") {
       await requireNotPreviewHost(paths, app, ownServer?.host, shared);
     }
@@ -894,6 +924,10 @@ export async function addEnvironment(
     ...(inspected !== undefined ? { ownServer: inspected } : {}),
     environment: { deploySource, ...runner },
     ...(branch !== undefined ? { branch } : {}),
+  }).catch(async (error: unknown) => {
+    // Only the design shows that this computer can't build the image itself.
+    if (name !== "prod" && isNoImageHere(error)) await rm(paths.files.requirements);
+    throw error;
   });
   return { requirements, design };
 }

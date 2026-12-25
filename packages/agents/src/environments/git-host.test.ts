@@ -149,12 +149,7 @@ describe("opscrew env add decides the Git host before it writes anything (#594)"
     ["Bitbucket", BITBUCKET],
   ])("says plainly that %s has no previews, before it asks anything", async (name, origin) => {
     const preview = await at(await prodOnGitHub(), origin, "preview");
-    const error = await refused(
-      preview,
-      add(preview, {}, ["cicd.registryHost=ghcr.io/acme"].slice(name === "Forgejo" ? 1 : 0), {
-        previews: true,
-      }),
-    );
+    const error = await refused(preview, add(preview, {}, undefined, { previews: true }));
     expect(error.message).toContain(name);
     expect(error.message).toContain("Nothing was written.");
     expect(`${error.message} ${error.hint}`).not.toMatch(/interview|plan file/);
