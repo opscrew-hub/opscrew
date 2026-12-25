@@ -305,6 +305,43 @@ describe("a Compute Engine server's public address (#575)", () => {
     ]);
     expect(compute.addressReservedAs).toBe(says);
   });
+
+  it.each([
+    ["is still there", { items: [{ name: "shop-ip", address: "203.0.113.7" }] }, 200, "shop-ip"],
+    ["is gone", {}, 200, false],
+    ["can't be asked about", { error: { code: 403 } }, 403, undefined],
+  ])(
+    "says of a server it doesn't find whether the reservation %s",
+    async (_n, list, code, says) => {
+      const asked: (string | null)[] = [];
+      const connector = createGcpConnector({
+        fetch: async (input) => {
+          const url = new URL(String(input));
+          if (!url.pathname.endsWith("/addresses")) return new Response("{}", { status: 404 });
+          asked.push(url.searchParams.get("filter"));
+          return new Response(JSON.stringify(list), { status: code });
+        },
+        env: { GOOGLE_CLOUD_PROJECT: "acme-123", GOOGLE_OAUTH_ACCESS_TOKEN: "synthetic" },
+        redactor: { redact: (text: string) => text, addLiteral: () => undefined } as never,
+        sleep: async () => undefined,
+      });
+      const at = { appName: "shop", environment: "prod", region: "us-east1" };
+      const read = async (reservedAs?: string) =>
+        (
+          await connector.readStatus({
+            ...at,
+            computeKind: "compute-engine",
+            ...(reservedAs && { reservedAs }),
+          })
+        ).compute;
+      expect(await read("shop-ip")).toMatchObject({ status: "HTTP 404" });
+      expect((await read("shop-ip")).addressReservedAs).toBe(says);
+      expect(asked).toEqual(['name="shop-ip"', 'name="shop-ip"']);
+      // Nothing names a reservation, so there is nothing to ask.
+      expect((await read()).addressReservedAs).toBeUndefined();
+      expect(asked).toHaveLength(2);
+    },
+  );
 });
 
 describe("the app's variables on Google Cloud (#540)", () => {

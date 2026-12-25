@@ -366,18 +366,20 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     return value;
   };
 
-  /** The name of the region's reservation of `address`; false without one, undefined unanswered. */
+  /** The name of the region's reservation that `is`; false without one, undefined unanswered. */
   async function reservationOf(
-    address: string,
+    is: { readonly address: string } | { readonly name: string },
     { region }: { readonly region: string },
   ): Promise<string | false | undefined> {
-    const filter = encodeURIComponent(`address="${address}"`);
+    const [field, value] =
+      "name" in is ? (["name", is.name] as const) : (["address", is.address] as const);
+    const filter = encodeURIComponent(`${field}="${value}"`);
     const url = `https://compute.googleapis.com/compute/v1/projects/{projectId}/regions/${encodeURIComponent(region)}/addresses?filter=${filter}`;
     const res = await gcpFetch("GET", url).catch(() => undefined);
     if (res === undefined || res.status < 200 || res.status >= 300) return undefined;
     const found = ReservedSchema.safeParse(res.json);
     if (!found.success) return undefined;
-    return found.data.items?.find((one) => one.address === address)?.name ?? false;
+    return found.data.items?.find((one) => one[field] === value)?.name ?? false;
   }
 
   return {
@@ -431,7 +433,12 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
         const address = ServerSchema.safeParse(res.json)
           .data?.networkInterfaces[0]?.accessConfigs?.map(({ natIP }) => natIP)
           .find((one) => one !== undefined);
-        const reservedAs = address === undefined ? undefined : await reservationOf(address, input);
+        const reservedAs =
+          address !== undefined
+            ? await reservationOf({ address }, input)
+            : succeeded(res) || input.reservedAs === undefined
+              ? undefined
+              : await reservationOf({ name: input.reservedAs }, input);
         return {
           healthy: res.status >= 200 && res.status < 300 && state === "RUNNING",
           region: input.region,
