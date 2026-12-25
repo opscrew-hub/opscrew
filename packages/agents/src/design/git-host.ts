@@ -217,11 +217,14 @@ export function designGitHost(input: {
         { hint: "Run `opscrew design` again without it." },
       );
     }
-    const at = prod?.cicd.provider ?? origin.found?.platform.cicdProvider;
+    // A prod on this computer too says GitHub whatever origin is.
+    const at = [origin.found?.platform.cicdProvider, prod?.cicd.provider].find(
+      (provider) => provider !== undefined && provider !== "github-actions",
+    );
     return {
       previous,
       provider: previous?.cicd.provider ?? "github-actions",
-      ...(input.mail || previous !== undefined || at === undefined || at === "github-actions"
+      ...(input.mail || previous !== undefined || at === undefined
         ? {}
         : { imagesOn: gitPlatformByCicdProvider(at).displayName }),
       warnings: [],
