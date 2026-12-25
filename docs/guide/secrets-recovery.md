@@ -175,6 +175,12 @@ computer which did store them has older ones by now. The same goes for a secret 
 with an OpsCrew from before it kept the dates, or before the repository was renamed: provision names
 it once and goes on.
 
+A second computer sees nothing at all where neither the app nor its secrets are left: a Docker Swarm
+stack you removed whose volumes remain, or a repository you moved to a place without the secrets.
+The same goes for a database you took out of the plan. Its data stays on the server, and only the
+computer that took it out keeps its password. Put it back from that computer, or restore the
+recovery copy first: another one would make a new password, which the old data doesn't take.
+
 **When the server is lost too,** restore the copy as above, but run
 `npx opscrew retarget --to <target> --server-lost app` in place of `provision`: it needs the app's
 values, which the lost server can't give any more, and sets the app up on a new server (see
