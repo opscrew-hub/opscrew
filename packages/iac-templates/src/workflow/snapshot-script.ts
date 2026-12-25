@@ -29,6 +29,7 @@ import { shellQuote } from "../runtime/services";
 import { planFilePath, printfFormat, said } from "./shared";
 import {
   holdsData,
+  lessAfterCopy,
   putBackPrefix,
   SNAPSHOT_LOG,
   SNAPSHOT_SCRIPT,
@@ -325,7 +326,7 @@ function takeCommand(plan: DeployPlan, server: string): string[] {
     // copy that was killed left stopped starts again.
     ...(stopsApp.length === 0
       ? []
-      : ["  snapshot_stopped_start || true", `  _stop="$_stop ${stopsApp.join(" ")}"`]),
+      : ["  snapshot_stopped_start left || true", `  _stop="$_stop ${stopsApp.join(" ")}"`]),
     '  _skip=""; _id=""; _hex="$(snapshot_version)"',
     '  while [ "$#" -gt 0 ]; do',
     '    [ "$#" -ge 2 ] || { snapshot_usage; return 1; }',
@@ -394,7 +395,7 @@ function takeCommand(plan: DeployPlan, server: string): string[] {
     "  _rc=0",
     '  snapshot_take "$_id" "$_kind" "$_hex" $_parts || _rc=$?',
     '  if [ "$_rc" -eq 2 ]; then',
-    `    printf ${printfFormat("The disk that holds %s has less than 1 GiB or 10%% free, so OpsCrew took no snapshot. Free some space, or delete snapshots you no longer need (opscrew snapshot delete).")} ${folder} >&2`,
+    `    printf ${printfFormat(`The disk that holds %s has less than 1 GiB or 10%% free${lessAfterCopy(plan, server)}, so OpsCrew took no snapshot. Free some space, or delete snapshots you no longer need (opscrew snapshot delete).`)} ${folder} >&2`,
     "    return 2",
     "  fi",
     '  if [ "$_rc" -ne 0 ]; then',

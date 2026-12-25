@@ -490,6 +490,9 @@ describe.skipIf(!findExecutable("git"))("runRetarget", () => {
       h.hosts.services = ["db", "pg"];
       h.hosts.seed(OLD_IPV4);
       h.hosts.services = ["db"];
+      for (const container of h.hosts.docker(OLD_IPV4).containers.values()) {
+        if (container.name.includes("-pg-")) container.mounts = [];
+      }
       h.hosts.killed.add(`${OLD_IPV4} pg`);
       if (readOnly) {
         expect(await run(h)).toMatchObject({ step: "switched", done: true });

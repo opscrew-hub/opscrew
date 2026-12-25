@@ -99,8 +99,8 @@ describe("the owner of a new folder", () => {
   it("is set after Compose made the volumes and before a deploy starts the companions", () => {
     for (const plan of [SERVER, withOwnDatabase(onThisComputer(BASE))]) {
       const lines = companionFolderLines(plan);
-      expect(lines[0]).toBe("docker compose up --no-start --no-deps indexer pg idle");
-      const own = lines.at(-1) ?? "";
+      const own = lines.find((line) => line.includes("docker compose up --no-start")) ?? "";
+      expect(own).toContain("docker compose up --no-start --no-deps indexer pg idle || ");
       expect(own).toContain('-v "$_folders_of"_vol_pgdata:/f0');
       expect(own).toContain("--network none");
     }

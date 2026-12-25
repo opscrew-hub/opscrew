@@ -394,7 +394,7 @@ describe.skipIf(reason !== undefined)(
       // the snapshot starts what it stopped itself.
       await sleep(1_100);
       writeFileSync(join(dir, ".snapshots/.held"), "encryption 2026-12-26T10:00:00Z\n");
-      const held = snap(["take", "manual"]);
+      const held = snap(["take", "release", "--version", imageId]);
       expect(held.status, held.output).toBe(0);
       await asBefore();
       rmSync(join(dir, ".snapshots/.held"));

@@ -301,7 +301,7 @@ describe.skipIf(!shWorks())("snapshot.sh take with a stopped folder", { timeout:
       if (plan === ENCRYPTED) encrypted();
       else server(plan);
       write(`${dir()}/.snapshots/.held`, held);
-      const taken = take();
+      const taken = take({}, ["release"]);
       expect(calls().some((call) => call.startsWith("stop "))).toBe(true);
       expect(running(), taken.output).toEqual(ALL);
       expect(policies()).toEqual(POLICIES);
@@ -333,7 +333,7 @@ describe.skipIf(!shWorks())("snapshot.sh take with a stopped folder", { timeout:
       write(`${work}/unlocked/shop`, "");
       write(`${work}/docker.log`, "");
       write(`${dir()}/.snapshots/.held`, held);
-      take({ PS_FAILS: "1" });
+      take({ PS_FAILS: "1" }, ["release"]);
       expect(calls().includes("start c-pg")).toBe(starts);
       expect(policies()).toEqual(POLICIES);
     }

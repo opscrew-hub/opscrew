@@ -1,5 +1,5 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell syntax, not JavaScript templates.
-import { APP_MARKERS, HOLD_FILE } from "@opscrew/core";
+import { APP_MARKERS, closedTest, holdTest, otherHoldTest } from "@opscrew/core";
 import {
   APP_SERVER,
   DATABASE_KINDS,
@@ -26,7 +26,7 @@ import { extensionsAvailable, extensionsInstall } from "../catalog/postgres-exte
 import { loginsCheck, loginsLoad } from "../catalog/postgres-logins";
 import { GITEA_PROJECT, GITEA_VOLUMES } from "../gitea";
 import { IMAGES } from "../pins";
-import { FILES_VOLUME, HEADER_SCRIPT, SQLITE_VOLUME } from "../runtime";
+import { FILES_VOLUME, HEADER_SCRIPT, SQLITE_VOLUME, UNLOCKED_DIR } from "../runtime";
 import { composeProjectShell } from "../runtime/companion-folders";
 import { companionsInOrder } from "../runtime/companions";
 import { storageFolder } from "../runtime/components";
@@ -1233,19 +1233,24 @@ export function stoppedVolumeParts(plan: DeployPlan, server: string = APP_SERVER
  * The functions that copy the volumes with `snapshot: "stopped"` (#617), for a plan with one:
  * - `snapshot_stopped <folder> <part>...`, in a subshell: every running container of the app's
  *   project that mounts one of them stops (the app's first, then the companions, each after those
- *   that need it; 120 seconds each, and a companion that Docker had to kill fails the copy), each
- *   part is copied, and they start again: the companions in their order, each healthy, then the
- *   rest. Also when a copy fails or a signal ends it. Meanwhile their restart policy is `always`, so
- *   Docker starts them after a reboot too, and {@link STOPPED_CONTAINERS} lists them.
- *   Returns 0, 1 (a copy failed) or 2 (the disk is too full);
- * - `snapshot_stopped_start`: starts what {@link STOPPED_CONTAINERS} lists and gives each its policy
- *   back; nothing without it. Each `take` runs it first, for a copy that was killed. An app that
- *   somebody stopped since, or a restore holds, stays stopped.
+ *   that need it; 120 seconds each, and a companion that writes there and that Docker had to kill
+ *   fails the copy), each part is copied, and they start again: the companions in their order, each
+ *   healthy, then the rest. Also when a copy fails or a signal ends it, once the unfinished copy is
+ *   off the disk. Meanwhile their restart policy is `always`, so Docker starts them after a reboot
+ *   too, and {@link STOPPED_CONTAINERS} lists them. It stops nothing when Docker doesn't say what
+ *   uses the folders, or when their files may not fit on the disk beside the space that
+ *   `snapshot_room` keeps free. Returns 0, 1 (a copy failed) or 2 (the disk is too full);
+ * - `snapshot_stopped_start [left]`: starts what {@link STOPPED_CONTAINERS} lists and gives each its
+ *   policy back; nothing without it. Each `take` runs it first with `left`, for a copy that was
+ *   killed: only then an app that somebody stopped since, or a restore holds, stays stopped, and of
+ *   one closed for maintenance only the companions start (`opscrew maintenance off` starts the
+ *   rest). While an encrypted app's data is locked it starts nothing and keeps the list.
  */
 function stoppedFunctions(plan: DeployPlan, folder: string): string[] {
   const companions = companionsInOrder(plan).map((companion) => companion.name);
   const list = STOPPED_CONTAINERS;
   const log = SNAPSHOT_LOG;
+  const encrypted = plan.dataEncryption !== undefined;
   const state = `docker inspect --format '{{.State.Status}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}'`;
   return [
     ...shellFunction("snapshot_stopped_one", [
@@ -1259,8 +1264,20 @@ function stoppedFunctions(plan: DeployPlan, folder: string): string[] {
     ]),
     ...shellFunction("snapshot_stopped_start", [
       `  [ -f ${list} ] || return 0`,
-      `  _keep_stopped=""; _again=0`,
-      `  if [ -f ${APP_MARKERS.stopped.file} ] || [ -f ${HOLD_FILE} ]; then _keep_stopped=1; fi`,
+      ...(encrypted
+        ? [
+            `  if [ ! -f "\${OPSCREW_UNLOCKED_DIR:-${UNLOCKED_DIR}}/${plan.app.name}" ]; then`,
+            `    echo ${shellQuote("The app's encrypted data is locked, so what stopped for the copy of its folder stays stopped. Run opscrew unlock, which opens the data and starts the app.")} >&2`,
+            "    return 1",
+            "  fi",
+          ]
+        : []),
+      '  _keep_stopped=""; _keep_apps=""; _again=0',
+      '  if [ "${1:-}" = left ]; then',
+      // An encrypted app's own hold is for plans without encryption: this one goes on.
+      `    if [ -f ${APP_MARKERS.stopped.file} ] || { ${encrypted ? otherHoldTest() : holdTest()}; }; then _keep_stopped=1; fi`,
+      `    if ${closedTest()}; then _keep_apps=1; fi`,
+      "  fi",
       ...companions.flatMap((name) => [
         "  while read -r _sid _sname _spolicy; do",
         `    [ "$_sname" = ${name} ] || continue`,
@@ -1271,6 +1288,7 @@ function stoppedFunctions(plan: DeployPlan, folder: string): string[] {
         "    done",
         `  done < ${list}`,
       ]),
+      '  if [ -n "$_keep_apps" ]; then _keep_stopped=1; fi',
       "  while read -r _sid _sname _spolicy; do",
       ...(companions.length === 0
         ? []
@@ -1280,16 +1298,41 @@ function stoppedFunctions(plan: DeployPlan, folder: string): string[] {
       `  if [ "$_again" -eq 0 ]; then rm -f ${list}; fi`,
       '  return "$_again"',
     ]),
+    ...shellFunction("snapshot_stopped_writes", [
+      // Whether the container $1 can write to one of the folders ($_st_volumes); yes if unknown.
+      `  _st_writes=" $(docker inspect --format '{{range .Mounts}}{{if .RW}}{{.Name}} {{end}}{{end}}' "$1")" || return 0`,
+      "  for _st_volume in $_st_volumes; do",
+      '    case "$_st_writes" in *" $_st_volume "*) return 0 ;; esac',
+      "  done",
+      "  return 1",
+    ]),
     "snapshot_stopped() (",
     "  umask 077",
     '  _st_to="$1"; shift',
-    '  _st_ids=""; _st_apps=""; _st_companions=""',
+    '  _st_ids=""; _st_apps=""; _st_companions=""; _st_volumes=""; _st_kb=0',
     '  for _st_part in "$@"; do',
     '    snapshot_app_volume "$_st_part" || continue',
-    `    for _st_id in $(docker ps -q --no-trunc --filter "volume=$_volume" --filter "label=com.docker.compose.project=${composeProjectShell(plan)}"); do`,
+    '    _st_volumes="$_st_volumes $_volume"',
+    `    if ! _st_uses="$(docker ps -q --no-trunc --filter "volume=$_volume" --filter "label=com.docker.compose.project=${composeProjectShell(plan)}" 2>> ${log})"; then`,
+    `      printf ${printfFormat("Docker did not say which containers use the folder of %s, so OpsCrew stopped and copied nothing.")} "$_st_part" >&2`,
+    "      exit 1",
+    "    fi",
+    `    _st_size="$(docker run --rm --network none -v "$_volume":/data:ro ${IMAGES.busybox.ref} du -sk /data < /dev/null 2>> ${log} | awk 'NR == 1 { print $1 }')"`,
+    '    case "$_st_size" in',
+    '      "" | *[!0-9]*)',
+    `        printf ${printfFormat("OpsCrew could not read how large the folder of %s is, so it stopped and copied nothing.")} "$_st_part" >&2`,
+    "        exit 1 ;;",
+    "    esac",
+    "    _st_kb=$((_st_kb + _st_size))",
+    "    for _st_id in $_st_uses; do",
     '      case " $_st_ids " in *" $_st_id "*) ;; *) _st_ids="$_st_ids $_st_id" ;; esac',
     "    done",
     "  done",
+    // As much stays free as snapshot_room wants after each copy.
+    `  if ! df -Pk . | awk -v need="$_st_kb" 'NR == 2 { keep = $2 / 10; if (keep < 1048576) keep = 1048576; exit !($4 - need >= keep) }'; then`,
+    `    printf ${printfFormat("The copy of%s needs up to %s MB, and 1 GiB and 10%% of the disk must stay free beside it, so OpsCrew stopped and copied nothing.")} "$_st_volumes" "$(((_st_kb + 1023) / 1024))" >&2`,
+    "    exit 2",
+    "  fi",
     '  if [ -n "$_st_ids" ]; then',
     `    : > ${list}.new || exit 1`,
     "    for _st_id in $_st_ids; do",
@@ -1307,15 +1350,16 @@ function stoppedFunctions(plan: DeployPlan, folder: string): string[] {
       `    _st_companions="$_st_companions $(awk '$2 == "${name}" { print $1 }' ${list}.new | tr '\\n' ' ')"`,
     ]),
     `    mv -f ${list}.new ${list} || exit 1`,
-    // Stopped once more: a stop that a signal cut may still be on its way, and Docker would take a
+    // The unfinished copy goes first: the app must not start on a disk it fills. Then all is
+    // stopped once more: a stop that a signal cut may still be on its way, and Docker would take a
     // start before it as one of a container that runs.
-    `    trap 'docker stop -t 120 $_st_ids >> ${log} 2>&1; snapshot_stopped_start' EXIT`,
+    `    trap 'rm -rf ${SNAPSHOTS_DIR}/"$_st_to"; docker stop -t 120 $_st_ids >> ${log} 2>&1; snapshot_stopped_start' EXIT`,
     "    trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM",
     `    docker update --restart always $_st_ids >> ${log} 2>&1 || exit 1`,
     `    if [ -n "$_st_apps" ]; then docker stop -t 120 $_st_apps >> ${log} 2>&1 || exit 1; fi`,
     "    for _st_id in $_st_companions; do",
     `      docker stop -t 120 "$_st_id" >> ${log} 2>&1 || exit 1`,
-    `      if [ "$(docker inspect --format '{{.State.ExitCode}}' "$_st_id")" = 137 ]; then`,
+    `      if [ "$(docker inspect --format '{{.State.ExitCode}}' "$_st_id")" = 137 ] && snapshot_stopped_writes "$_st_id"; then`,
     `        printf ${printfFormat("%s did not stop cleanly within 120 seconds (Docker killed it when the time ran out, or it ran out of memory), so OpsCrew did not copy its files.")} "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$_st_id")" >&2`,
     "        exit 1",
     "      fi",
@@ -1779,9 +1823,14 @@ function functionPieces(
   };
 }
 
+/** What a too full disk also means when the app stops for a folder's copy, which is measured first. */
+export function lessAfterCopy(plan: DeployPlan, server: string = APP_SERVER): string {
+  return stoppedVolumeParts(plan, server).length === 0 ? "" : ", or would have after this copy";
+}
+
 /** The warning when the disk is too full for a snapshot; `%s` is the app's folder. */
 function lowDisk(plan: DeployPlan): string {
-  return `::warning::The disk that holds %s has less than 1 GiB or 10%% free, so OpsCrew takes no snapshot of the data this time, and a rollback can't restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in ${planFilePath(plan)}).`;
+  return `::warning::The disk that holds %s has less than 1 GiB or 10%% free${lessAfterCopy(plan)}, so OpsCrew takes no snapshot of the data this time, and a rollback can't restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in ${planFilePath(plan)}).`;
 }
 
 /** FR-1922: a copy failed at a deploy; `%s` is the app's folder. */

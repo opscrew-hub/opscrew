@@ -92,21 +92,29 @@ function ownScript(folders: readonly CompanionFolder[]): string {
  * The lines (POSIX sh, in the app's folder, under `set -e`) that run just before `docker compose
  * up` of the companions on a server or this computer: Compose makes the containers and their
  * volumes, which a new image's content fills then, and one busybox container without a network gives
- * each empty folder its owner. Nothing without such a folder.
+ * each empty folder its owner. When that fails, the companions that ran before run again, as
+ * Compose may have made them anew, and the deploy stops. Nothing without such a folder.
  */
 export function companionFolderLines(plan: DeployPlan): string[] {
   const folders = companionFolders(plan);
   if (folders.length === 0) return [];
   const encrypted = plan.dataEncryption !== undefined;
-  const names = companionsOf(plan).map((companion) => companion.name);
+  const names = companionsOf(plan)
+    .map((companion) => companion.name)
+    .join(" ");
+  const own = ownFoldersCommand(
+    folders,
+    (key) => (encrypted ? cryptVolumeName(plan.app.name, key) : `"$_folders_of"_${key}`),
+    encrypted,
+  );
   return [
-    `docker compose up --no-start --no-deps ${names.join(" ")}`,
+    `_companions_ran="$(docker compose ps --status running --services ${names} 2> /dev/null | tr '\\n' ' ')"`,
     ...(encrypted ? [] : [`_folders_of="${composeProjectShell(plan)}"`]),
-    ownFoldersCommand(
-      folders,
-      (key) => (encrypted ? cryptVolumeName(plan.app.name, key) : `"$_folders_of"_${key}`),
-      encrypted,
-    ),
+    `if ! docker compose up --no-start --no-deps ${names} || ! ${own}; then`,
+    '  if [ -n "$_companions_ran" ]; then docker compose up -d --no-deps $_companions_ran || true; fi',
+    `  echo ${shellQuote("OpsCrew could not give the companions' folders their owner, so this deploy stopped. The companions that ran before were started again. Fix what Docker says above, then deploy again.")} >&2`,
+    "  exit 1",
+    "fi",
   ];
 }
 
@@ -124,6 +132,10 @@ export function ownFoldersCommand(
 export const COMPANION_FOLDERS_SERVICE = "companion_folders";
 
 const FOLDERS_MEMORY_MB = 16;
+
+/** What the Swarm's service logs at the end of its ten minutes. */
+const SWARM_FOLDERS_DONE =
+  "OpsCrew gave the companions' new folders their owner for 10 minutes and now stops looking. If a companion's image took longer to download and it can't write to its folder, deploy the app again.";
 
 /**
  * The one-shot service {@link COMPANION_FOLDERS_SERVICE} of a stack in the user's Portainer, whose
@@ -146,13 +158,14 @@ export function companionFoldersService(plan: DeployPlan): object | undefined {
 
 /**
  * {@link companionFoldersService} on a Docker Swarm, which has no one-off service a stack waits for:
- * it looks at the folders every few seconds for ten minutes after each start, then sleeps. A
- * companion that could not write to its folder yet is started again by Swarm.
+ * it looks at the folders every few seconds for ten minutes after each start, says so and sleeps. A
+ * companion that could not write to its folder yet is started again by Swarm; one whose image took
+ * longer than that to download needs another deploy, which starts this service again.
  */
 export function swarmCompanionFoldersService(plan: DeployPlan): object | undefined {
   const folders = companionFolders(plan);
   if (folders.length === 0) return undefined;
-  const loop = `i=0; while [ "$i" -lt 200 ]; do ( ${ownScript(folders)} ); i=$((i + 1)); sleep 3; done; while :; do sleep 3600; done`;
+  const loop = `i=0; while [ "$i" -lt 200 ]; do ( ${ownScript(folders)} ); i=$((i + 1)); sleep 3; done; echo ${shellQuote(SWARM_FOLDERS_DONE)}; while :; do sleep 3600; done`;
   return {
     image: IMAGES.busybox.ref,
     user: "0:0",

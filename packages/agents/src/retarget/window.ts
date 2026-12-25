@@ -22,6 +22,7 @@ import {
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
+  companionsOf,
   type DeployPlan,
   hasLocalStorage,
   monitoringServerName,
@@ -1131,7 +1132,11 @@ async function runWindow(
     const dump = postgres === undefined ? undefined : await dumpDatabase(copying, postgres);
     await audited(session, "stop services", oldWords, async () => {
       await old.stopServices(session, window.services);
-      await requireCleanStop(session, old, docker.old, window.services);
+      // The companions stopped with the app; one that writes to a folder must have ended cleanly.
+      const writers = companionsOf(plan)
+        .filter((companion) => companion.volumes?.some((mount) => mount.readOnly !== true))
+        .map((companion) => companion.name);
+      await requireCleanStop(session, old, docker.old, [...window.services, ...writers]);
     });
     await audited(session, "stop app", freshWords, () => fresh.stopApp(session));
     await audited(session, "stop services", freshWords, () =>
@@ -1281,7 +1286,7 @@ interface Changed {
 const KILLED = 137;
 
 /**
- * Stops unless each of the old side's stateful services `names` stopped cleanly (T2306), failing
+ * Stops unless each of the old side's stateful services and companions `names` stopped cleanly (T2306), failing
  * closed: only a container that exited on its own (any code but 137) or never ran (`created`)
  * counts. One still running, restarting or paused, or one Docker killed (exit 137: its stop
  * timeout ran out, or it ran out of memory), may have left its files half-written, so they are
