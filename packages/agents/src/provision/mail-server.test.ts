@@ -1,4 +1,4 @@
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FakeDocker } from "@opscrew/connector-docker/testing";
@@ -344,6 +344,23 @@ describe.skipIf(!findExecutable("git"))("provision of a mail server (103)", () =
     });
     expect(mailcow).toMatchObject({ ports: "open", published: "refused" });
     expect(zone.all).toHaveLength(6);
+  });
+
+  it("keeps the last run's infrastructure files when it stops before its plan (#583)", async () => {
+    const { deps, engine, services } = await cloudProject();
+    const { infra } = await readArtifact("plan", deps.paths.files.plan);
+    const dir = join(deps.paths.root, infra.dir);
+    await mkdir(dir, { recursive: true });
+    const last = { "terraform.tfvars.json": "{}\n", "main.tf": "# the last run's\n" };
+    for (const [name, text] of Object.entries(last)) await writeFile(join(dir, name), text);
+    engine.init = async () => {
+      throw new Error("init failed");
+    };
+    await expect(runProvision(deps, { services })).rejects.toThrow("init failed");
+    for (const [name, text] of Object.entries(last)) {
+      expect(await readFile(join(dir, name), "utf8")).toBe(text);
+    }
+    await expect(readFile(join(dir, "variables.tf"), "utf8")).rejects.toThrow("ENOENT");
   });
 
   it("goes on after a stopped setup without creating the server again", async () => {
