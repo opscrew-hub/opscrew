@@ -10,7 +10,7 @@ import { azurePostgresExtensions } from "./extensions";
 import { azureComponentUsd, estimateAzureMonthlyCost, roundUsd } from "./pricing";
 import { StandaloneAzureTargetSchema } from "./schema";
 import { azureDatabaseTls } from "./services";
-import { checkAzureDatabaseDisk } from "./sizes";
+import { checkAzureDatabaseDisk, DATA_SUBNET } from "./sizes";
 
 export interface AzureOverrideEntry {
   readonly path: string;
@@ -75,6 +75,17 @@ function switchCompute(draft: AzureTarget, service: string): void {
     service,
     compute.config,
     compute.monthlyCostUsd,
+    draft.region,
+  );
+  const { network } = draft.components;
+  if (service !== "container-apps" || network?.config[DATA_SUBNET.setting] === undefined) return;
+  // The data task runs beside the app there, and needs nothing of its own.
+  delete network.config[DATA_SUBNET.setting];
+  network.monthlyCostUsd = azureComponentUsd(
+    "network",
+    network.service,
+    network.config,
+    network.monthlyCostUsd,
     draft.region,
   );
 }

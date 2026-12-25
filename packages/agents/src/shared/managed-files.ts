@@ -35,6 +35,8 @@ export const AZURE_RENDERED_FILES = [
   "cache.tf",
   "compute.tf",
   "custom-domain.tf",
+  "data-task.sh",
+  "data-task.tf",
   "database.tf",
   "edge.tf",
   "iam.tf",

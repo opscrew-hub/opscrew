@@ -20,6 +20,7 @@ import type {
   ManagedRunningApp,
   ManagedRunningVariable,
 } from "@opscrew/contracts";
+import { runAzureDataTask } from "./data-task";
 
 const ARM_BASE = "https://management.azure.com";
 /** The keys of an Azure Managed Redis are read with this version of its API. */
@@ -112,6 +113,8 @@ export function azureUniqueNames(appName: string, environment: string, unique: s
   return {
     /** Up to 24 characters. */
     vault: `${dashed("kv", 15)}-${unique}`,
+    /** The data task's own, up to 24 characters. */
+    dataVault: `${dashed("kd", 15)}-${unique}`,
     /** Up to 63, with `-drill` after it; what is before `unique` is the resource group's too. */
     database: `${`opscrew-${appName}-${environment}`
       .toLowerCase()
@@ -492,6 +495,32 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
             hint: `The identity you run OpsCrew with may not do that: it needs the permission ${action}. Give it a role that has it in the Azure portal, on the page Access control (IAM) of the resource group ${group}, then run the command again. A role that was just given can take ten minutes.`,
           },
     );
+  }
+
+  /** A call to a service that takes a token of its own (`scope`), not Azure's management API's. */
+  async function serviceCall(
+    scope: string,
+    method: "GET" | "PUT" | "PATCH" | "POST",
+    url: string,
+    payload?: unknown,
+  ): Promise<{ status: number; json?: unknown; text: string }> {
+    const { token } = await acquireToken(scope);
+    const res = await deps.fetch(url, {
+      method,
+      headers: {
+        authorization: `Bearer ${token}`,
+        ...(payload === undefined ? {} : { "content-type": "application/json" }),
+      },
+      ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
+    });
+    const text = await res.text();
+    let json: unknown;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = undefined;
+    }
+    return { status: res.status, json, text };
   }
 
   /** The value of the Key Vault's secret at `url`, hidden from then on; `undefined` without one. */
@@ -1112,6 +1141,21 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
           : `Azure didn't give the access key of the cache ${cache} (HTTP ${res.status}): ${answered(res.text)}`,
       );
     },
+
+    runDataTask: (input) =>
+      runAzureDataTask(
+        {
+          arm: armRequest,
+          call: serviceCall,
+          finished,
+          refused,
+          vaultRoleHint,
+          apiVersions: { containerApps: CONTAINER_APPS_API_VERSION, vault: VAULT_API_VERSION },
+          deps,
+          sleep,
+        },
+        input,
+      ),
 
     async listSnapshots(input): Promise<readonly ManagedCloudSnapshotEntry[]> {
       const service = input.service ?? "flexible-postgres";

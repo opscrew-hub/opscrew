@@ -42,9 +42,14 @@ export function dataTaskText(
   const change = changes.find(
     ({ type, name }) => name === DATA_TASK_NAME && (TASKS as readonly string[]).includes(type),
   );
+  const adds = (type: string) =>
+    changes.some(
+      (one) => one.name === DATA_TASK_NAME && one.type === type && one.action === "create",
+    );
+  const alone = adds("azurerm_container_app_environment");
   switch (change?.action) {
     case "create":
-      return " It adds OpsCrew's data task: one container in the app's network that reads the app's database to check a restored copy, or puts one in its place. It runs only when you start a command that needs it, nothing can connect to it, and it costs only while it runs. Its own bucket keeps a dump for a week at most.";
+      return ` It adds OpsCrew's data task: one container in the app's network that reads the app's database to check a restored copy, or puts one in its place. It runs only when you start a command that needs it, and nothing can connect to it. ${alone ? "Its own Container Apps environment, which Azure charges for all month, is in the price above." : "It costs only while it runs."}${["aws_s3_bucket", "google_storage_bucket"].some(adds) ? " Its own bucket keeps a dump for a week at most." : ""}`;
     case "update":
     case "replace":
       return " It changes the program of OpsCrew's data task, which checks and restores the app's database when you ask for it. The app and its data stay as they are.";

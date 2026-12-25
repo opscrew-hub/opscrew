@@ -109,3 +109,6 @@ export function azureMadeWith(target: AzureTarget): Record<string, Setting> {
       : { "storage.replication": azureStorageReplication(storage.config) }),
   };
 }
+
+/** The network setting that gives the data task an environment of its own, and its usual range. */
+export const DATA_SUBNET = { setting: "dataSubnetCidr", range: "10.42.14.0/27" } as const;
