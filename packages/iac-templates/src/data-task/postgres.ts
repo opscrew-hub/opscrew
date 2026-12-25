@@ -9,6 +9,9 @@ import { PRELUDE } from "./common";
  * - `opscrew_data_old`: what the app had, until `finish` drops it or `undo` puts it back;
  * - `opscrew_data_base`: with `in-place`, the empty one a cut run left, for its owner and settings.
  *
+ * The copy is a running server too, where a job of pg_cron or a subscription may go on writing, so its
+ * count and its dumps all read one snapshot.
+ *
  * With `in-place` the live one goes before its data is there, so the source's tables, views and
  * functions are loaded without their rows first: what can't be loaded stops the run while the app
  * still has all it had.
@@ -21,6 +24,8 @@ export PGOPTIONS="-c statement_timeout=0 -c lock_timeout=0 -c idle_in_transactio
 new=opscrew_data_new
 old=opscrew_data_old
 base=opscrew_data_base
+# What a connection that only holds something says, so that both ends know that it is there.
+beat="SELECT 1 WHERE false;"
 err="$work/err"
 : > "$err"
 
@@ -40,10 +45,19 @@ WHERE c.relkind = 'r' AND c.relpersistence <> 't'
   AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
 \gexec
 SQL
-# $1: live or origin; $2: the database; $3: the file for its counts.
+# $1: live or origin; $2: the database; $3: the file for its counts; $4: the snapshot to read, if any.
 counts() {
-  "$1" "$2" < "$work/counts.sql" > "$3.all" || broke "$err"
+  {
+    [ -z "\${4:-}" ] || echo "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET TRANSACTION SNAPSHOT '$4';"
+    cat "$work/counts.sql"
+  } | "$1" "$2" > "$3.all" || broke "$err"
   sort "$3.all" > "$3"
+}
+# Sets snapshot to one of the database at $1 (live or origin), which a connection keeps.
+snaps() {
+  holds "$work/snapshot" "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SELECT pg_export_snapshot();" "$1" "$DATA_NAME"
+  waits_for '^[0-9A-F][0-9A-F-]*$' "$work/snapshot" || broke "$work/snapshot.err"
+  snapshot=$(head -n 1 "$work/snapshot")
 }
 size() { "$1" "$2" << 'SQL'
 SELECT pg_database_size(current_database());
@@ -66,6 +80,16 @@ SELECT coalesce((SELECT CASE WHEN datallowconn THEN 'open' ELSE 'closed' END FRO
   coalesce((SELECT 'base' FROM pg_database WHERE datname = 'opscrew_data_base'), '-'),
   coalesce((SELECT substring(shobj_description(oid, 'pg_database') FROM '^opscrew:[A-Za-z0-9_-]+:[a-z]+$') FROM pg_database WHERE datname = :'db'), '-');
 SQL
+}
+# One job at a time: another one waits a little and stops. The server ends the lock with its
+# connection, whose other end it asks for twice a minute.
+alone() {
+  step=alone
+  holds "$work/alone" "SET lock_timeout = '15s'; SET tcp_keepalives_idle = 30; SET tcp_keepalives_interval = 10; SET tcp_keepalives_count = 3;
+SELECT 'held' FROM pg_advisory_lock(104541);" live postgres
+  waits_for '^held$' "$work/alone" && return
+  ! grep -q "lock timeout" "$work/alone.err" || fail other-job
+  broke "$work/alone.err"
 }
 look() {
   step=look
@@ -150,6 +174,14 @@ through() {
 # What has to hold before anything is changed: $1 is the source's version, $2 its size; its
 # extensions are in $work/extensions.
 may_load() {
+  # Neither follows a database that gives its name away, and PostgreSQL drops none that has one.
+  step=replication
+  uses=$(live postgres << 'SQL'
+SELECT (SELECT count(*) FROM pg_subscription s JOIN pg_database d ON d.oid = s.subdbid WHERE d.datname = :'db')
+  + (SELECT count(*) FROM pg_replication_slots WHERE database = :'db');
+SQL
+) || broke "$err"
+  [ "$uses" = 0 ] || fail logical-replication
   step=versions
   to=$(version live postgres) || broke "$err"
   [ "$to" -ge "$1" ] || fail newer-engine
@@ -199,6 +231,7 @@ SQL
   section pre-data "$1"
   step=drop
   if [ "$DATA_WAY" = in-place ]; then
+    still_alone
     app=out
     live postgres << 'SQL' > /dev/null || lost
 DROP DATABASE IF EXISTS :"db" WITH (FORCE);
@@ -237,6 +270,7 @@ SQL
 # Names the live database $2, and $1 as the live one. The app is away between the first line and the
 # last, and both names change at once or not at all. $1 was closed itself if an undo changed them once.
 trade() {
+  still_alone
   tries=0
   while :; do
     if live postgres << SQL > /dev/null
@@ -328,17 +362,18 @@ SQL
 job_copy() {
   if resumed; then finished; return; fi
   step=source
+  snaps origin
   bytes=$(size origin "$DATA_NAME") || broke "$err"
-  counts origin "$DATA_NAME" "$work/before"
+  counts origin "$DATA_NAME" "$work/before" "$snapshot"
   say "count of=source $(totals "$work/before") bytes=$bytes"
   extensions origin "$DATA_NAME" > "$work/extensions" || broke "$err"
   from=$(version origin "$DATA_NAME") || broke "$err"
   may_load "$from" "$bytes"
   step=schema
-  pg_dump -h "$DATA_SOURCE_HOST" -p "$DATA_SOURCE_PORT" -Fc --section=pre-data --section=post-data -f "$work/schema" "$DATA_NAME" 2> "$err" || broke "$err"
+  pg_dump -h "$DATA_SOURCE_HOST" -p "$DATA_SOURCE_PORT" --snapshot="$snapshot" -Fc --section=pre-data --section=post-data -f "$work/schema" "$DATA_NAME" 2> "$err" || broke "$err"
   listed "$work/schema"
   begin "$work/schema"
-  through pg_dump -h "$DATA_SOURCE_HOST" -p "$DATA_SOURCE_PORT" --section=data $(owners) "$DATA_NAME"
+  through pg_dump -h "$DATA_SOURCE_HOST" -p "$DATA_SOURCE_PORT" --snapshot="$snapshot" --section=data $(owners) "$DATA_NAME"
   section post-data "$work/schema"
   step=compare
   counts live "$new" "$work/after"
@@ -378,13 +413,14 @@ SQL
 job_dump() {
   readable
   step=source
+  snaps live
   bytes=$(size live "$DATA_NAME") || broke "$err"
-  counts live "$DATA_NAME" "$work/before"
+  counts live "$DATA_NAME" "$work/before" "$snapshot"
   say "count of=live $(totals "$work/before") bytes=$bytes"
   step=space
   fits "$bytes"
   step=dump
-  pg_dump -h "$DATA_HOST" -p "$DATA_PORT" -Fc "$DATA_NAME" 2> "$err" > "$file" || broke "$err"
+  pg_dump -h "$DATA_HOST" -p "$DATA_PORT" --snapshot="$snapshot" -Fc "$DATA_NAME" 2> "$err" > "$file" || broke "$err"
   # Read back: a full disk or bucket may say so only when the file is closed.
   pg_restore -l "$file" > /dev/null 2> "$err" || broke "$err"
   wrote_file
@@ -457,5 +493,7 @@ SQL
 }
 
 say "start job=$DATA_JOB"
+# A check changes nothing and waits for nobody.
+[ "$DATA_JOB" = check ] || alone
 "job_$DATA_JOB"
 `.replaceAll("\\${", "${")}`;
