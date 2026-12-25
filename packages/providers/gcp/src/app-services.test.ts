@@ -5,7 +5,7 @@ import path from "node:path";
 import type { FetchLike } from "@opscrew/contracts";
 import type { GcpTarget, ProjectFacts, Requirements } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { DEPLOY_PROGRAM } from "./compute-engine";
+import { deployProgram } from "./compute-engine";
 import {
   applyGcpOverrides,
   createGcpConnector,
@@ -377,7 +377,7 @@ socket.create_connection = to_app
 def sleep(seconds): clock[0] += seconds
 time.sleep = sleep
 time.monotonic = lambda: clock[0]
-program = ${JSON.stringify(DEPLOY_PROGRAM)}.replace("/opt/opscrew", ${JSON.stringify(home)})
+program = ${JSON.stringify(deployProgram())}.replace("/opt/opscrew", ${JSON.stringify(home)})
 sys.argv = ["-", "europe-docker.pkg.dev/acme-1/shop/shop:abc", "acme-1", json.dumps({"KEY": "opscrew_shop_prod_KEY"}), "/up"]
 said = ""
 try: exec(program)

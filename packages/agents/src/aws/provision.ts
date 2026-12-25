@@ -34,6 +34,7 @@ import {
   renderEdgeSite,
   renderRuntimeFiles,
   renderWorkflowFiles,
+  runtimeDir,
   webOnlyFromCloudflare,
 } from "@opscrew/iac-templates";
 import {
@@ -73,6 +74,7 @@ import { deploymentRenderContext, readRequirements } from "../provision/render";
 import { type RunningCompute, runningVariables } from "../provision/running-variables";
 import type { ProvisionServices } from "../provision/types";
 import { ensureDeployKey, writePlanIfChanged } from "../shared";
+import { addedProcesses } from "../shared/added-processes";
 import type { AppEnvironment } from "../shared/app-env";
 import { deletedDataTexts } from "../shared/cloud-data";
 import { approveAndWriteRenderedFiles } from "../shared/files";
@@ -1549,10 +1551,18 @@ export async function runAwsProvision(
       ...(cloudflareRanges === undefined ? {} : { cloudflareRanges }),
     });
     for (const file of serverFiles) safeRepoPath(deps.paths.root, file.path);
+    const added = held.includes("aws_instance.app")
+      ? await addedProcesses(
+          plan,
+          deps.paths.root,
+          ["compose.yaml", "crontab"].map((name) => `${runtimeDir(plan)}/${name}`),
+        )
+      : undefined;
     await approveAndWriteRenderedFiles(deps, deps.paths.root, serverFiles, {
       what: "the server deploy files",
       recognized,
     });
+    if (added !== undefined) deps.reporter.info(added);
     renderedFiles.push(...serverFiles.map((file) => file.path));
   }
 

@@ -11,7 +11,7 @@ import { applyAzureOverrides, parseAzureSetFlag } from "./overrides";
 import { AZURE_REGIONS } from "./pricing";
 import { StandaloneAzureTargetSchema } from "./schema";
 import { azureAppServices } from "./services";
-import { azureMadeWith } from "./sizes";
+import { azureMadeWith, azureServerSizes } from "./sizes";
 import { renderAzureDeployWorkflow } from "./workflow";
 
 const CONTRACT_VERSION = 1 as const;
@@ -98,6 +98,7 @@ export const AZURE_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       requirements: input.requirements as Requirements,
       ...(input.preset === undefined ? {} : { preset: input.preset }),
       ...(input.pins === undefined ? {} : { pins: input.pins as Record<string, unknown> }),
+      ...(input.runsWorkers === undefined ? {} : { runsWorkers: input.runsWorkers }),
     });
     return {
       target: res.target,
@@ -134,6 +135,7 @@ export const AZURE_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
     };
   },
   appServices: ({ target }) => azureAppServices(StandaloneAzureTargetSchema.parse(target)),
+  serverSizes: ({ target }) => azureServerSizes(StandaloneAzureTargetSchema.parse(target)),
   madeWith: ({ target }) => azureMadeWith(StandaloneAzureTargetSchema.parse(target)),
   renderHcl: (input) => {
     const parts = input.githubRepo.trim().split("/");
@@ -182,6 +184,7 @@ export const AZURE_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.healthPath === undefined ? {} : { healthPath: input.healthPath }),
       ...(input.secretNames === undefined ? {} : { secretNames: input.secretNames }),
       ...(input.appEnv === undefined ? {} : { appEnv: input.appEnv }),
+      ...(input.processes === undefined ? {} : { processes: input.processes }),
     }),
   workflowTemplate: { id: "azure-deploy", revision: 2 },
 };

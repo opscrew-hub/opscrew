@@ -80,6 +80,33 @@ export interface ManagedCloudWorker {
   readonly stopGraceSeconds?: number;
 }
 
+/**
+ * The app's workers and cron service for a compute that is a server with Docker Compose (feature
+ * 110), rendered once for every such server: plain Compose, `$` already escaped for it.
+ */
+export interface ManagedCloudProcesses {
+  /**
+   * The Compose services by name (`cron` runs the scheduled jobs), without their `image` and
+   * `environment`: the server's deploy gives each the app's own.
+   */
+  readonly services: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  /** The project's `configs`: the crontab. */
+  readonly configs: Readonly<Record<string, { readonly content: string }>>;
+  /** Dockerfile lines that go on top of the app's image: the program that runs the jobs. */
+  readonly imageLines: readonly string[];
+}
+
+/** The sizes of a compute that is one server, each with the `--set` value that chooses it. */
+export interface ManagedCloudServerSizes {
+  /** What `--set` calls the size, such as `compute.vmSize`. */
+  readonly setting: string;
+  /** The target's size, and its memory when OpsCrew knows it. */
+  readonly current: string;
+  readonly currentMemoryMb?: number;
+  /** What a new server can have, from the cheapest. */
+  readonly sizes: readonly { readonly name: string; readonly memoryMb: number }[];
+}
+
 /** Out-of-band secret write performed after plan-hash approval (never embedded in Terraform state). */
 export interface ManagedCloudSecretWrite {
   readonly store: "secrets-manager" | "ssm-parameter" | "key-vault" | "secret-manager";
@@ -409,6 +436,10 @@ export interface ManagedCloudProviderDefinition {
    * without one of them: the user gives the app its address. Optional.
    */
   readonly appServices?: (input: { readonly target: unknown }) => ManagedCloudAppServices;
+  /** The sizes of the target's server; absent, or undefined, when it runs on none (feature 110). */
+  readonly serverSizes?: (input: {
+    readonly target: unknown;
+  }) => ManagedCloudServerSizes | undefined;
   /**
    * What the infrastructure files of `target` have for each setting, by the path that `--set` takes:
    * the provider's own value where the target gives none, and the one it needs where the cloud can't
@@ -519,6 +550,8 @@ export interface ManagedCloudProviderDefinition {
     readonly secretNames?: readonly string[];
     /** The app's enabled workers, as `renderHcl`'s `workers`. */
     readonly workers?: readonly ManagedCloudWorker[];
+    /** What runs beside the app's web process on a server with Docker Compose. */
+    readonly processes?: ManagedCloudProcesses;
     /**
      * The app's plain, non-secret environment variables, as `renderHcl`'s `appEnv`, for a
      * deploy that registers the container's settings itself (ECS's task definition revision).

@@ -18,11 +18,12 @@ import type {
   PolicyResult,
 } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
-import type { RenderedFile } from "@opscrew/iac-templates";
+import { cloudProcesses, type RenderedFile } from "@opscrew/iac-templates";
 import { type DeployPlan, readArtifact, requireWebProcess } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { databaseTlsText } from "../design/database-tls";
+import { computeRuns } from "../design/idle-processes";
 import { managedRenderInputs } from "../design/managed-php";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
 import {
@@ -38,6 +39,7 @@ import {
 import { managedCloudVariableInputs } from "../provision/publish";
 import { type RunningCompute, runningVariables } from "../provision/running-variables";
 import type { ProvisionServices } from "../provision/types";
+import { addedProcesses } from "../shared/added-processes";
 import { changeGenerated, GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { deletedDataTexts } from "../shared/cloud-data";
 import { approveAndWriteRenderedFiles, readValidJson } from "../shared/files";
@@ -317,6 +319,11 @@ export async function runGcpProvision(
     ...(held.length > 0 ? { stateResources: held } : {}),
   });
 
+  const processes = computeRuns(target.compute).cron ? cloudProcesses(plan) : undefined;
+  const added =
+    processes === undefined || held.length === 0
+      ? undefined
+      : await addedProcesses(plan, deps.paths.root, [plan.cicd.workflowPath]);
   const workflowFile = plugin.renderWorkflow({
     appName: plan.app.name,
     environment: deps.paths.environment,
@@ -327,6 +334,7 @@ export async function runGcpProvision(
     ...managedBuildInputs(plan, values),
     ...(settings.appEnv === undefined ? {} : { appEnv: settings.appEnv }),
     ...managedCloudVariableInputs(plan),
+    ...(processes === undefined ? {} : { processes }),
     imageRegistry: plan.cicd.registry === "ghcr" ? "ghcr" : "artifact-registry",
   });
 
@@ -343,6 +351,7 @@ export async function runGcpProvision(
   await approveAndWriteRenderedFiles(deps, deps.paths.root, [workflowRendered], {
     what: "the deploy workflow",
   });
+  if (added !== undefined) deps.reporter.info(added);
 
   await mkdir(infraDir, { recursive: true });
   const writeRendered = async (

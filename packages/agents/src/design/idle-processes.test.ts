@@ -1,63 +1,59 @@
-import { type DeclaredApp, DeclaredAppSchema, type ProjectFacts } from "@opscrew/plan-schema";
+import type { DeployPlan, ProjectFacts } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { idleProcesses } from "./idle-processes";
+import { type CloudCompute, computeRuns, idleProcesses } from "./idle-processes";
 
-const evidence = ["Procfile"];
 const NONE = {} as ProjectFacts;
-const FOUND = {
-  workers: [
-    { name: "worker", command: "node w.js", source: "procfile", single: false, evidence },
-    { name: "bullmq", source: "library", single: false, evidence: ["dependency:bullmq"] },
-  ],
-  cronJobs: [{ schedule: "0 3 * * *", route: "/api/cron/cleanup", source: "vercel.json" }],
+/** A job library whose worker has no command OpsCrew knows: the plan has no worker for it. */
+const LIBRARY = {
+  workers: [{ name: "bullmq", source: "library", single: false, evidence: ["dependency:bullmq"] }],
 } as unknown as ProjectFacts;
 
-const declared = (processes: unknown): DeclaredApp =>
-  DeclaredAppSchema.parse({ schemaVersion: 1, processes });
+const processes = (workers: string[], cron: string[], enabled = true) =>
+  ({
+    workers: workers.map((name) => ({ name, enabled })),
+    cron: cron.map((name) => ({ name, enabled })),
+  }) as unknown as DeployPlan["processes"];
 
-describe("the workers and cron jobs a managed cloud doesn't run", () => {
-  it("names the ones found on Azure and Google Cloud", () => {
-    const rest =
-      "OpsCrew runs only the web process of an app: the workers worker and bullmq and the cron job cleanup won't run there. Run them somewhere else, or choose a server, where OpsCrew runs them too.";
-    expect(idleProcesses("azure", FOUND, undefined)).toBe(`On Azure, ${rest}`);
-    expect(idleProcesses("gcp", FOUND, undefined)).toBe(`On Google Cloud, ${rest}`);
-  });
+const SERVERS = ["ec2-compose", "vm-compose", "compute-engine"] as const;
 
-  it("names only the cron jobs on AWS, where OpsCrew runs the workers", () => {
-    expect(idleProcesses("aws", FOUND, undefined)).toBe(
-      "On AWS, OpsCrew runs no scheduled jobs: the cron job cleanup won't run there. Run them somewhere else, or choose a server, where OpsCrew runs them too.",
+describe("the workers and cron jobs a managed cloud's compute doesn't run", () => {
+  it.each([
+    ["cloud-run", "Cloud Run", "compute-engine"],
+    ["container-apps", "Azure Container Apps", "vm-compose"],
+    ["app-service", "Azure App Service", "vm-compose"],
+    ["lambda-web", "AWS Lambda", "ec2-compose"],
+    ["lightsail-containers", "Amazon Lightsail", "ec2-compose"],
+  ] as const)("names both on %s, and the server that runs them", (compute, place, server) => {
+    expect(idleProcesses(compute, LIBRARY, processes(["worker"], ["cleanup"]))).toBe(
+      `On ${place}, OpsCrew runs only the web process of an app: the workers worker and bullmq and the cron job cleanup won't run there. A server runs them beside the app: choose one with \`opscrew design --set compute=${server}\` (an app that is deployed already moves there), or run them somewhere else.`,
     );
-    const { workers } = FOUND;
-    expect(idleProcesses("aws", { ...NONE, workers }, undefined)).toBeUndefined();
   });
 
-  it("names the declared ones too, and none that is turned off", () => {
-    const own = declared({
-      workers: [
-        { name: "worker", command: "node w.js", enabled: false },
-        { name: "mailer", command: "node m.js" },
-      ],
-      cron: [
-        { name: "cleanup", schedule: "@daily", command: "node c.js", enabled: false },
-        { name: "report", schedule: "@daily", command: "node r.js" },
-      ],
-    });
-    for (const cloud of ["azure", "gcp"] as const) {
-      const text = idleProcesses(cloud, FOUND, own);
-      expect(text).toContain("the workers bullmq and mailer and the cron job report won't run");
+  it.each(["ecs-fargate", "ecs-ec2"] as const)("names only the cron jobs on %s", (compute) => {
+    const text = idleProcesses(compute, LIBRARY, processes(["worker"], ["cleanup"]));
+    expect(text).toMatch(
+      /^On Amazon ECS, OpsCrew runs no scheduled jobs yet: the cron job cleanup won't run there\. A server runs it /,
+    );
+    expect(idleProcesses(compute, NONE, processes(["worker"], []))).toBeUndefined();
+  });
+
+  it("says nothing on a server, which runs both", () => {
+    for (const compute of SERVERS) {
+      expect(computeRuns(compute)).toMatchObject({ workers: true, cron: true });
+      expect(
+        idleProcesses(compute, LIBRARY, processes(["worker"], ["cleanup"])),
+        compute,
+      ).toBeUndefined();
     }
-    expect(idleProcesses("aws", FOUND, own)).toContain("the cron job report won't run");
-    expect(idleProcesses("aws", NONE, own)).toContain("the cron job report won't run");
   });
 
   it("says nothing when there are none, or all are turned off", () => {
-    const off = declared({
-      cron: [{ name: "cleanup", schedule: "@daily", command: "node c.js", enabled: false }],
-    });
-    const { cronJobs } = FOUND;
-    for (const cloud of ["aws", "azure", "gcp"] as const) {
-      expect(idleProcesses(cloud, NONE, undefined)).toBeUndefined();
-      expect(idleProcesses(cloud, { ...NONE, cronJobs }, off)).toBeUndefined();
+    const every: CloudCompute[] = ["cloud-run", "container-apps", "ecs-fargate", "lambda-web"];
+    for (const compute of every) {
+      expect(idleProcesses(compute, NONE, processes([], []))).toBeUndefined();
+      expect(idleProcesses(compute, NONE, processes(["worker"], ["cleanup"], false))).toBe(
+        undefined,
+      );
     }
   });
 });

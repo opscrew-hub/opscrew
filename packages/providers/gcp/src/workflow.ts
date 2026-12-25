@@ -7,9 +7,9 @@
  * Engine can pull directly via IAM, and pins `environment: <env>` to match
  * `google_iam_workload_identity_pool_provider`'s strict CEL `attribute_condition`.
  */
-import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
+import type { ManagedCloudProcesses, ManagedCloudRenderedFile } from "@opscrew/contracts";
 import type { GcpTarget } from "@opscrew/plan-schema";
-import { DEPLOY_PROGRAM } from "./compute-engine";
+import { deployProgram } from "./compute-engine";
 import { GcpProviderError, gcpSecretId, gcpServiceName } from "./connector";
 
 /** Commit-pinned official GitHub Actions (avoiding mutable tags; `# vX.Y.Z` for Dependabot & pin carry). */
@@ -34,6 +34,8 @@ export interface RenderGcpWorkflowInput {
   readonly healthPath?: string;
   /** The app's variables whose values Secret Manager holds, by name. */
   readonly secretNames?: readonly string[];
+  /** What a Compute Engine server runs beside the app's web process. */
+  readonly processes?: ManagedCloudProcesses;
   /** The app's plain settings, on Cloud Run. */
   readonly appEnv?: Readonly<Record<string, string>>;
   /** The GitHub variables the deploy signs in with, where they aren't the first app's prod's. */
@@ -125,6 +127,8 @@ export function renderGcpDeployWorkflow(input: RenderGcpWorkflowInput): ManagedC
   );
   const projectIdVar = variableName(input.projectIdVar ?? "GCP_PROJECT_ID");
   const build = buildInputs(input);
+  const processes = input.target.compute === "compute-engine" ? input.processes : undefined;
+  const imageLines = processes?.imageLines ?? [];
   const secrets = secretIds(input);
   const settings = Object.entries(input.appEnv ?? {}).sort(([a], [b]) => (a < b ? -1 : 1));
   // All of the app's settings each time, so one the plan no longer has goes.
@@ -153,7 +157,8 @@ export function renderGcpDeployWorkflow(input: RenderGcpWorkflowInput): ManagedC
           # Names only: the server reads the values itself, with its own identity.
           APP_SECRETS: '${JSON.stringify(Object.fromEntries(secrets))}'
           PROGRAM: |
-${DEPLOY_PROGRAM.trimEnd()
+${deployProgram(processes)
+  .trimEnd()
   .split("\n")
   .map((line) => (line === "" ? "" : `            ${line}`))
   .join("\n")}
@@ -220,7 +225,16 @@ jobs:
           SERVICE_NAME: ${yamlString(serviceName)}${build.env}
         run: |
           IMAGE_TAG="\${REGION}-docker.pkg.dev/\${PROJECT_ID}/\${REPO_NAME}/\${SERVICE_NAME}:\${{ github.sha }}"
-          docker build${build.flags} -t "$IMAGE_TAG" .
+          docker build${build.flags} -t "$IMAGE_TAG" .${
+            imageLines.length === 0
+              ? ""
+              : `
+          # What starts the app's scheduled jobs goes on top of its image.
+          docker build -t "$IMAGE_TAG" - <<EOF
+          FROM $IMAGE_TAG
+${imageLines.map((line) => `          ${line}`).join("\n")}
+          EOF`
+          }
           docker push "$IMAGE_TAG"
           echo "image=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
 

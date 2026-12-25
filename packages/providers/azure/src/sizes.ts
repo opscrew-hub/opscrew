@@ -4,6 +4,7 @@
  * infrastructure files and the comparison with a deployed app all read these, so that none of them
  * says something else than the others.
  */
+import type { ManagedCloudServerSizes } from "@opscrew/contracts";
 import type { AzureTarget } from "@opscrew/plan-schema";
 import { AzureProviderError } from "./connector";
 
@@ -18,6 +19,50 @@ const numberOr = (value: Setting | undefined, otherwise: number) =>
 export const azureServicePlanSku = (config: Config): string => textOr(config.sku, "B1");
 
 export const azureVmSize = (config: Config): string => textOr(config.vmSize, "Standard_B2ats_v2");
+
+/**
+ * The memory in MB of the servers OpsCrew has a price for:
+ * https://learn.microsoft.com/azure/virtual-machines/sizes/overview
+ */
+const VM_MEMORY_MB: Readonly<Record<string, number>> = {
+  Standard_B1s: 1024,
+  Standard_B1ms: 2048,
+  Standard_B2s: 4096,
+  Standard_B2ms: 8192,
+  Standard_B2ats_v2: 1024,
+  Standard_B2als_v2: 4096,
+  Standard_B2as_v2: 8192,
+  Standard_B4als_v2: 8192,
+  Standard_B4as_v2: 16384,
+  Standard_B8als_v2: 16384,
+  Standard_B8as_v2: 32768,
+  Standard_D2s_v5: 8192,
+  Standard_D2as_v5: 8192,
+  Standard_D4as_v5: 16384,
+  Standard_D2ads_v5: 8192,
+};
+
+/** What a new server can have, from the cheapest. */
+const NEW_VM_SIZES = [
+  "Standard_B2ats_v2",
+  "Standard_B2als_v2",
+  "Standard_B2as_v2",
+  "Standard_B4as_v2",
+  "Standard_B8as_v2",
+];
+
+/** The sizes of the app's own server; undefined on the other computes. */
+export function azureServerSizes(target: AzureTarget): ManagedCloudServerSizes | undefined {
+  if (target.compute !== "vm-compose") return undefined;
+  const current = azureVmSize(target.components.compute?.config ?? {});
+  const memoryMb = VM_MEMORY_MB[current];
+  return {
+    setting: "compute.vmSize",
+    current,
+    ...(memoryMb === undefined ? {} : { currentMemoryMb: memoryMb }),
+    sizes: NEW_VM_SIZES.map((name) => ({ name, memoryMb: VM_MEMORY_MB[name] ?? 0 })),
+  };
+}
 
 export const azureContainerAppSize = (config: Config) => ({
   minReplicas: numberOr(config.minReplicas, 0),

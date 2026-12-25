@@ -11,6 +11,7 @@ import { awsAppServices } from "./app-services";
 import { createAwsConnector } from "./connector";
 import { designAwsTarget } from "./design";
 import { ecsAutoscaleConfig, ecsAutoscaleSummary } from "./ecs-autoscale";
+import { awsServerSizes } from "./ecs-task";
 import { renderAwsHcl } from "./hcl";
 import { applyAwsOverrides, parseAwsSetFlag } from "./overrides";
 import { AWS_REGIONS } from "./pricing";
@@ -146,6 +147,7 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       warnings: result.warnings,
     };
   },
+  serverSizes: ({ target }) => awsServerSizes(AwsTargetSchema.parse(target)),
   appServices: ({ target }) => awsAppServices(AwsTargetSchema.parse(target)),
   renderHcl: (input) => {
     const [owner = "owner", repo = input.appName] = input.githubRepo.split("/");

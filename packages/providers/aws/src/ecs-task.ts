@@ -3,7 +3,7 @@
  * revision the deploy workflow registers, which can't read the HCL's back
  * (`ecs:DescribeTaskDefinition` has no resource type, so it can't be scoped to one app).
  */
-import type { ManagedCloudWorker } from "@opscrew/contracts";
+import type { ManagedCloudServerSizes, ManagedCloudWorker } from "@opscrew/contracts";
 import type { AwsComponentDecision, AwsPins, AwsTarget } from "@opscrew/plan-schema";
 import { type AwsComputeShape, awsComputeArchitecture } from "./architecture";
 import { AwsProviderError } from "./connector";
@@ -142,6 +142,25 @@ export const AWS_EC2_INSTANCE_SIZES: Readonly<
     ).map(([size, vcpus, memoryGib]) => [`${family}.${size}`, { vcpus, memoryGib }]),
   ),
 );
+
+/** The sizes of an `ec2-compose` target's server; undefined on the other computes. */
+export function awsServerSizes(target: AwsComputeShape): ManagedCloudServerSizes | undefined {
+  if (target.compute !== "ec2-compose") return undefined;
+  const { instanceType } = target.components.compute?.config ?? {};
+  const current = typeof instanceType === "string" ? instanceType : "t4g.micro";
+  const [family] = current.split(".");
+  const memoryMb = (name: string) => (AWS_EC2_INSTANCE_SIZES[name]?.memoryGib ?? 0) * 1024;
+  return {
+    setting: "compute.instanceType",
+    current,
+    ...(memoryMb(current) === 0 ? {} : { currentMemoryMb: memoryMb(current) }),
+    // Of the same family, so the image's architecture stays; nano has too little for any app.
+    sizes: ["micro", "small", "medium", "large", "xlarge", "2xlarge"].flatMap((size) => {
+      const name = `${family}.${size}`;
+      return memoryMb(name) === 0 ? [] : [{ name, memoryMb: memoryMb(name) }];
+    }),
+  };
+}
 
 /**
  * The memory (MiB) ECS places tasks in on an instance of `memoryGib`: less than installed, since

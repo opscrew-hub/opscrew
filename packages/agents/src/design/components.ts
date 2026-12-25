@@ -5,6 +5,7 @@
  */
 import { canonicalJson, formatMoney, isUserFacingError, listText } from "@opscrew/core";
 import {
+  cloudProcesses,
   DRAGONFLY_MIN_VCPUS,
   portainerHostSettingProblem,
   renderPortainerStack,
@@ -19,6 +20,7 @@ import {
   type DeployPlan,
   type ImageBuilder,
   isHostingProvider,
+  isManagedCloudTarget,
   isServerlessProvider,
   type Money,
   type PlanService,
@@ -956,6 +958,13 @@ function cronFor(facts: ProjectFacts, previous: DeployPlan | undefined, notes: N
   return jobs;
 }
 
+/**
+ * The plan's cron jobs for a target whose design runs no other components (a managed cloud's, 110):
+ * {@link cronFor}, with the previous plan's edits kept.
+ */
+export const designCron = (facts: ProjectFacts, previous: DeployPlan | undefined): CronJob[] =>
+  cronFor(facts, previous, { kept: [], changed: [] });
+
 /** What rendering a Portainer stack needs here: nothing of it reaches a file. */
 const STACK_CONTEXT = {
   opscrewVersion: "",
@@ -966,7 +975,8 @@ const STACK_CONTEXT = {
 /**
  * True when the plan's image can call the app's routes with a cron job's secret, by the target's
  * renderer's own rule (the server's runtime files or the Portainer stack; each refuses a route job
- * otherwise): rendering one route job tells.
+ * otherwise): rendering one route job tells. On Azure's and Google Cloud's servers, the renderer
+ * is the one of a cloud's processes.
  */
 function callsRoutes(plan: DeployPlan): boolean {
   const job = { name: "route", schedule: "@daily", route: "/", enabled: true };
@@ -979,7 +989,9 @@ function callsRoutes(plan: DeployPlan): boolean {
   };
   try {
     if (plan.target.provider === "portainer") renderPortainerStack(probe, STACK_CONTEXT);
-    else renderRuntimeFiles(probe);
+    else if (plan.target.provider === "azure" || plan.target.provider === "gcp") {
+      cloudProcesses(probe);
+    } else renderRuntimeFiles(probe);
     return true;
   } catch (error) {
     if (isUserFacingError(error) && error.code === "INVALID_INPUT") return false;
@@ -1010,11 +1022,16 @@ export function routeJobsOffText(names: readonly string[], plan: DeployPlan): st
     plan.app.build?.builder === "own-dockerfile"
       ? "your own Dockerfile builds the image, so OpsCrew knows no tool in it that can call a route with the job's secret"
       : "the image is a static site served by Caddy, whose busybox wget cannot send the job's secret, and a static site answers no route";
+  const command =
+    "give each job a command that runs its code in the image instead of the route; then set enabled: true.";
+  const off = `${jobs} ${names.length === 1 ? "calls" : "call"} the app's routes, but ${why}, so OpsCrew turned ${names.length === 1 ? "it" : "them"} off in opscrew/plan.yaml (processes.cron). To run ${names.length === 1 ? "it" : "them"}, `;
+  // A cloud's workflow builds the image from a Dockerfile in any case.
+  if (isManagedCloudTarget(plan.target)) return `${off}${command}`;
   const fix =
     plan.app.build?.builder === "own-dockerfile"
       ? "let OpsCrew build the image (app.build.builder: railpack with app.build.chosen: user)"
       : "deploy the app with a server that answers the routes (app.build.builder: railpack with app.build.chosen: user)";
-  return `${jobs} ${names.length === 1 ? "calls" : "call"} the app's routes, but ${why}, so OpsCrew turned ${names.length === 1 ? "it" : "them"} off in opscrew/plan.yaml (processes.cron). To run ${names.length === 1 ? "it" : "them"}, ${fix}, or give each job a command that runs its code in the image instead of the route; then set enabled: true.`;
+  return `${off}${fix}, or ${command}`;
 }
 
 interface StorageInput {

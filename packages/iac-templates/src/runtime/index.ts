@@ -102,6 +102,7 @@ import { appHealthcheck } from "./healthcheck";
 import { servicesRunningOn } from "./move";
 import { publishablePrivateAddress } from "./network";
 
+export { cloudProcesses } from "./cloud-processes";
 export {
   CRON_ROUTE_MEMORY_MB,
   cronMemoryMb,

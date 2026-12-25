@@ -9,7 +9,7 @@
  * #540): its variables as references to their secrets in the Key Vault, never a value. The run is
  * green only once the new version answers. When it doesn't, the version before it goes back.
  */
-import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
+import type { ManagedCloudProcesses, ManagedCloudRenderedFile } from "@opscrew/contracts";
 import type { AzureTarget } from "@opscrew/plan-schema";
 import {
   AzureProviderError,
@@ -51,6 +51,8 @@ export interface RenderAzureWorkflowInput {
   readonly healthPath?: string;
   /** The app's variables whose values the Key Vault has. */
   readonly secretNames?: readonly string[];
+  /** What the app's own server runs beside its web process. */
+  readonly processes?: ManagedCloudProcesses;
   /** The app's plain settings, for Container Apps. */
   readonly appEnv?: Readonly<Record<string, string>>;
 }
@@ -174,6 +176,8 @@ export function renderAzureDeployWorkflow(
   const tenantIdVar = variableName(input.tenantIdVar ?? "AZURE_TENANT_ID");
   const subscriptionIdVar = variableName(input.subscriptionIdVar ?? "AZURE_SUBSCRIPTION_ID");
   const build = buildInputs(input);
+  const processes = input.target.compute === "vm-compose" ? input.processes : undefined;
+  const imageLines = processes?.imageLines ?? [];
   const rgName = azureResourceGroupName(input.appName, input.environment);
   const appResourceName = azureAppResourceName(input.appName, input.environment);
 
@@ -359,7 +363,12 @@ ${WEBAPP_FUNCTIONS}
           ]
         : []),
     ];
-    const script = serverDeployScript(input.containerPort ?? 3000, healthPath, references)
+    const script = serverDeployScript(
+      input.containerPort ?? 3000,
+      healthPath,
+      references,
+      processes,
+    )
       .split("\n")
       .map((line) => (line === "" ? "" : `          ${line}`))
       .join("\n");
@@ -605,7 +614,16 @@ ${registry}
         run: |
           IMAGE_LOWER=$(echo "$IMAGE_NAME" | tr '[:upper:]' '[:lower:]')
           IMAGE_TAG="$IMAGE_LOWER:\${{ github.sha }}"
-          docker build${build.flags} -t "$IMAGE_TAG" .
+          docker build${build.flags} -t "$IMAGE_TAG" .${
+            imageLines.length === 0
+              ? ""
+              : `
+          # What starts the app's scheduled jobs goes on top of its image.
+          docker build -t "$IMAGE_TAG" - <<EOF
+          FROM $IMAGE_TAG
+${imageLines.map((line) => `          ${line}`).join("\n")}
+          EOF`
+          }
           docker push "$IMAGE_TAG"
           echo "image=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
 

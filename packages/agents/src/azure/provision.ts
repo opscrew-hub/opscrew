@@ -23,7 +23,7 @@ import type {
   PolicyResult,
 } from "@opscrew/contracts";
 import { normalizeHostName, OpsCrewError } from "@opscrew/core";
-import type { RenderedFile } from "@opscrew/iac-templates";
+import { cloudProcesses, type RenderedFile } from "@opscrew/iac-templates";
 import {
   type AzureTarget,
   type DeployPlan,
@@ -33,6 +33,7 @@ import {
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { databaseTlsText } from "../design/database-tls";
+import { computeRuns } from "../design/idle-processes";
 import { managedRenderInputs } from "../design/managed-php";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
 import {
@@ -48,6 +49,7 @@ import {
 import { managedCloudVariableInputs } from "../provision/publish";
 import { type RunningCompute, runningVariables } from "../provision/running-variables";
 import type { ProvisionServices } from "../provision/types";
+import { addedProcesses } from "../shared/added-processes";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
@@ -420,6 +422,11 @@ export async function runAzureProvision(
   // `round()` runs (since `round()` can run twice when binding a custom domain, a declined
   // hand-edited workflow must not be asked about a second time).
   const web = requireWebProcess(plan, "the Azure render");
+  const processes = computeRuns(target.compute).cron ? cloudProcesses(plan) : undefined;
+  const added =
+    processes === undefined || held.length === 0
+      ? undefined
+      : await addedProcesses(plan, deps.paths.root, [plan.cicd.workflowPath]);
   const workflowFile = plugin.renderWorkflow({
     appName: plan.app.name,
     environment: deps.paths.environment,
@@ -432,6 +439,7 @@ export async function runAzureProvision(
     healthPath: web.healthPath,
     ...managedRenderInputs(plan),
     ...managedCloudVariableInputs(plan),
+    ...(processes === undefined ? {} : { processes }),
     imageRegistry: target.components.registry === undefined ? "ghcr" : "acr",
   });
   if (target.components.registry === undefined) {
@@ -449,6 +457,7 @@ export async function runAzureProvision(
   await approveAndWriteRenderedFiles(deps, deps.paths.root, [workflowRendered], {
     what: "the deploy workflow",
   });
+  if (added !== undefined) deps.reporter.info(added);
   renderedFiles.add(plan.cicd.workflowPath);
 
   /** `binding` marks the round that follows the records, after this run already applied once. */
