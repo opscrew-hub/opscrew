@@ -837,9 +837,10 @@ default, and nothing picks RCON by itself.
   nowhere. Otherwise provision says how to do it by hand.
 - **Other protocols** (Rust, Telnet, GoldSrc, Quake and the rest) stay refused, with the reason in the error.
 - **Unchanged.** The actions list, the sudo rules, the proxy, the public ports, moderation (Arma Reforger's
-  dialect alone), and every plan without `console: rcon` natively. One exception: a plan with `controls` and
+  dialect alone), and every plan without `console: rcon` natively. Two exceptions: a plan with `controls` and
   no RCON for a game in the table gets a new script and manifest, so that the agent can take RCON back. No
-  release has that kind of plan yet.
+  release has that kind of plan yet. And Docker games with an agent get a new agent script, which builds
+  RCON's reply in one place, so their plan's hash changes once. Their bounds, actions and rights stay.
 
 **What this widens (D7's disclosure).**
 - **A leaked agent token** can run any RCON command of the game. `console-command` through the tmux session
