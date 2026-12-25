@@ -39,6 +39,7 @@ import { withServices } from "../catalog/__fixtures__/plans";
 import { onThisComputer } from "../edge/__fixtures__/localhost";
 import { IMAGES } from "../pins";
 import { renderCompose } from "../runtime";
+import { withBuild } from "./__fixtures__/plans";
 import { skipReason } from "./__fixtures__/sh";
 import { restoreApprovalLine, snapshotScript } from "./snapshot-script";
 import { SNAPSHOT_FUNCTIONS } from "./snapshots";
@@ -1037,7 +1038,7 @@ describe.skipIf(reason !== undefined)("snapshot.sh on Docker", { timeout: 3_600_
     const database = DATABASES.find((each) => each.kind === "postgres") as Database;
     const base = casePlan([{ kind: "postgres", name: "db" }]);
     const plan = DeployPlanSchema.parse({
-      ...base,
+      ...withBuild(base, "generated-dockerfile"),
       storage: { sqlite: { dir: "data" }, files: { dir: "uploads" } },
       deploy: { ...base.deploy, strategy: "recreate" },
     });
