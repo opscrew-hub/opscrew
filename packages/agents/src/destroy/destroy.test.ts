@@ -3077,6 +3077,64 @@ describe("opscrew destroy with the domain in OpsCrew Managed DNS (#187)", () => 
     }
   });
 
+  it("removes the name an edit of the plan left at the edge, before the edge goes (#599)", async () => {
+    const base = dnssrvDeployed();
+    const at = (domain: string, provider: "dnssrv" | "none"): DeployPlan => ({
+      ...base,
+      dns: { ...base.dns, domain, provider, proxied: true, edge: "bunny" },
+      security: { ...base.security, httpAllowedFrom: "edge" },
+    });
+    for (const provider of ["dnssrv", "none"] as const) {
+      const dns = new FakeDnssrv(["example.com"]);
+      dns.add("app.example.com", "CNAME", "opscrew-shop.b-cdn.net");
+      const { deps, services, engine } = await setup({
+        plan: at("new.example.com", provider),
+        answer: typesEveryName,
+        services: { dnssrv: dns },
+        env: { BUNNYNET_API_KEY: fakeSecret("generic-password", "bunny-key") },
+      });
+      await recordDnssrvEdge(deps.paths, at("app.example.com", "dnssrv"), {
+        displayName: "Bunny.net",
+        cname: "opscrew-shop.b-cdn.net",
+        ipv4: [],
+        ipv6: [],
+        validation: [],
+      });
+      let atDestroy: string[] | undefined;
+      const check = engine.beforeApply;
+      engine.beforeApply = (hash, kind) => {
+        check?.(hash, kind);
+        atDestroy ??= dns.stored.map(({ fqdn }) => fqdn);
+      };
+      await runDestroy(deps, { services });
+      expect(atDestroy).toEqual([]);
+    }
+  });
+
+  it("never says names are deleted that it left because they point elsewhere (#599)", async () => {
+    const base = dnssrvDeployed();
+    const dns = new FakeDnssrv(["example.com"]);
+    dns.add("app.example.com", "CNAME", "another-app.b-cdn.net");
+    const { deps, services, engine } = await setup({
+      plan: {
+        ...base,
+        dns: { ...base.dns, proxied: true, edge: "bunny" },
+        security: { ...base.security, httpAllowedFrom: "edge" },
+      },
+      answer: typesEveryName,
+      services: { dnssrv: dns },
+      script: { outputs: { edge_cname_target: "opscrew-shop.b-cdn.net" } },
+      env: { BUNNYNET_API_KEY: fakeSecret("generic-password", "bunny-key") },
+    });
+    engine.beforeApply = () => {
+      throw new OpsCrewError("ENGINE_FAILED", "The apply failed.");
+    };
+    const error = await runDestroy(deps, { services }).catch((e: unknown) => e as Error);
+    expect((error as Error).message).toContain("The apply failed");
+    expect((error as Error).message).not.toContain("already deleted");
+    expect(dns.stored).toHaveLength(1);
+  });
+
   it("lists the records as left when their removal is refused, and the teardown stands", async () => {
     const dns = new FakeDnssrv(["example.com"]);
     dns.add("app.example.com", "A", SERVER_IPV4);
