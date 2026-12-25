@@ -229,6 +229,32 @@ describe("opscrew rotate", () => {
     expect(secrets.output).not.toMatch(/^\s+rotate\b/m);
   });
 
+  it.each([["db"], ["deploy-key"], ["--all"]])(
+    "refuses %s for a repository on GitLab before any change, and names what works there",
+    async (name) => {
+      const base = testPlan({ deployed: true, userSecret: false });
+      const p = await setup(
+        DeployPlanSchema.parse({
+          ...base,
+          supplyChain: { ...base.supplyChain, sign: false },
+          cicd: {
+            provider: "gitlab-ci",
+            registry: "gitlab-registry",
+            workflowPath: ".gitlab-ci.yml",
+            branch: "main",
+            deployTags: { enabled: false },
+          },
+        }),
+      );
+      const approvals = new ApproveAll();
+      const { ctx } = context(p, new FakeSops(), { approvals });
+      expect(await run(ctx, "rotate", name)).not.toBe(0);
+      expect(ctx.errors).toContain("this one is on GitLab. Nothing was changed.");
+      expect(ctx.errors).toContain("opscrew values set <name>");
+      expect(approvals.requests).toEqual([]);
+    },
+  );
+
   it("lists every credential with how it rotates and its date, as text and JSON, recording nothing", async () => {
     const base = testPlan({ deployed: true, userSecret: false });
     const p = await setup(

@@ -2,7 +2,7 @@
  * Commands that first look for a running deploy, for an app whose repository isn't on GitHub (#587):
  * they ask the repository's own host, and where that can't be asked they go on and say so.
  */
-import type { FetchLike, RemoteExec, ServerSnapshotApi } from "@opscrew/contracts";
+import type { ComputeCatalog, FetchLike, RemoteExec, ServerSnapshotApi } from "@opscrew/contracts";
 import { type FakeSecretKind, fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -31,6 +31,8 @@ import { hostDeploy } from "./host-deploy";
 const ID = "20261106T190000Z";
 const RUN_PAGE = "https://git.example.com/run/7";
 
+type HostState = "running" | "done" | "cancelling";
+
 interface Host {
   name: string;
   origin: string;
@@ -38,9 +40,18 @@ interface Host {
   token: string;
   kind: FakeSecretKind;
   /** The host's own reply for its runs, one of them in `state`. */
-  reply: (url: URL, state: "running" | "done") => unknown;
+  reply: (url: URL, state: HostState) => unknown;
+  /** The host has a state of its own for a run that is being cancelled. */
+  cancels?: true;
   image: string;
 }
+
+const GITLAB_STATUS = { running: "running", done: "success", cancelling: "canceling" };
+const AZURE_STATUS = {
+  running: { status: "inProgress" },
+  done: { status: "completed", result: "succeeded" },
+  cancelling: { status: "cancelling" },
+};
 
 const HOSTS: Host[] = [
   {
@@ -53,9 +64,10 @@ const HOSTS: Host[] = [
     },
     token: "GITLAB_TOKEN",
     kind: "gitlab-token",
+    cancels: true,
     reply: (url, state) =>
       url.pathname.endsWith("/pipelines") && url.searchParams.get("ref") === "main"
-        ? [{ id: 7, status: state === "done" ? "success" : "running", web_url: RUN_PAGE }]
+        ? [{ id: 7, status: GITLAB_STATUS[state], web_url: RUN_PAGE }]
         : undefined,
     image: "registry.gitlab.com/acme/shop",
   },
@@ -129,6 +141,7 @@ const HOSTS: Host[] = [
     },
     token: "AZURE_DEVOPS_TOKEN",
     kind: "azure-devops-token",
+    cancels: true,
     reply: (url, state) => {
       if (url.pathname.endsWith("/_apis/git/repositories/shop")) {
         return {
@@ -150,9 +163,7 @@ const HOSTS: Host[] = [
             value: [
               {
                 id: 7,
-                ...(state === "done"
-                  ? { status: "completed", result: "succeeded" }
-                  : { status: "inProgress" }),
+                ...AZURE_STATUS[state],
                 definition: { id: 3 },
                 _links: { web: { href: RUN_PAGE } },
               },
@@ -205,8 +216,18 @@ function planOn(host: Host): DeployPlan {
 
 interface WorldOptions {
   /** What the host says; without it OpsCrew has no token there. */
-  says?: "running" | "done" | "nothing";
+  /** `empty`: it answers, and lists nothing. */
+  says?: HostState | "empty" | "nothing";
   approve?: boolean;
+}
+
+/** A host's reply with every list in it empty. */
+function emptied(reply: unknown): unknown {
+  if (Array.isArray(reply)) return [];
+  if (typeof reply !== "object" || reply === null) return reply;
+  return Object.fromEntries(
+    Object.entries(reply).map(([key, value]) => [key, Array.isArray(value) ? [] : value]),
+  );
 }
 
 async function worldOn(host: Host, o: WorldOptions = {}) {
@@ -227,7 +248,12 @@ async function worldOn(host: Host, o: WorldOptions = {}) {
     if (url.hostname === SERVER_IPV4) return new Response("ok", { status: 200 });
     asked.push(`${init?.method ?? "GET"} ${url}`);
     if (says === undefined) throw new Error(`Unexpected call: ${url}`);
-    const body = says === "nothing" ? undefined : host.reply(url, says);
+    const body =
+      says === "nothing"
+        ? undefined
+        : says === "empty"
+          ? emptied(host.reply(url, "done"))
+          : host.reply(url, says);
     return body === undefined
       ? new Response(JSON.stringify({ message: "no answer today" }), {
           status: 500,
@@ -289,8 +315,13 @@ function containers(
   };
 }
 
-/** The provider's API, whose changes are listed, and a server whose start lock is `lock`. */
-function machine(world: World, lock: "free" | "busy" | "silent" = "free") {
+type Lock = "free" | "busy" | "silent";
+
+/**
+ * The provider's API, whose changes are listed, and a server whose start lock is `locks`, one for
+ * each look, the last one from there on.
+ */
+function machine(world: World, ...locks: Lock[]) {
   const events: string[] = [];
   const looks: string[] = [];
   const servers = [{ id: "42", name: "shop", status: "running" }];
@@ -316,6 +347,7 @@ function machine(world: World, lock: "free" | "busy" | "silent" = "free") {
     host,
     async run(command) {
       if (command.includes("flock -n 7")) {
+        const lock = locks[Math.min(looks.length, locks.length - 1)] ?? "free";
         looks.push(command);
         return lock === "silent"
           ? { exitCode: 255, stdout: "", stderr: "ssh: timed out" }
@@ -333,6 +365,11 @@ function machine(world: World, lock: "free" | "busy" | "silent" = "free") {
     services: {
       github: world.services.github as never,
       serverSnapshots: () => api,
+      catalog: () =>
+        ({
+          listOffers: async () => [],
+          extras: async () => ({ currency: "EUR", pricesIncludeVat: false }),
+        }) as unknown as ComputeCatalog,
       remote,
       otherApps: { remote, inspect: noOtherApps },
       sleep: async () => {},
@@ -359,14 +396,26 @@ describe.each(HOSTS)("an app deployed from $name", (host) => {
 
   it("says why it can't see one: no token, or no answer", async () => {
     const without = await worldOn(host);
-    expect((await hostDeploy(without.deps, without.plan)).unseen).toContain(
-      `${unseen(host)}no ${host.name} token`,
+    expect((await hostDeploy(without.deps, without.plan)).unseen).toBe(
+      `${unseen(host)}no ${host.name} token is set in ${host.token}${END}`,
     );
     expect(without.asked).toEqual([]);
     const silent = await worldOn(host, { says: "nothing" });
     expect((await hostDeploy(silent.deps, silent.plan)).unseen).toMatch(
       /^OpsCrew can't see whether a deploy runs on .+ \(.+\): let a running one end first\.$/,
     );
+  });
+
+  it("can't tell from an empty list: the pipeline may have another name there", async () => {
+    const world = await worldOn(host, { says: "empty" });
+    expect(await hostDeploy(world.deps, world.plan)).toEqual({
+      unseen: `${unseen(host)}it lists no run of the deploy pipeline${END}`,
+    });
+  });
+
+  it.runIf(host.cancels)("counts a run that is being cancelled as running", async () => {
+    const world = await worldOn(host, { says: "cancelling" });
+    expect(await hostDeploy(world.deps, world.plan)).toEqual({ running: RUN_PAGE });
   });
 
   it("refuses to close the app while a deploy runs, naming its page, and changes nothing", async () => {
@@ -482,44 +531,95 @@ describe.each(HOSTS)("an app deployed from $name", (host) => {
 
 describe("a command that nothing on the server keeps apart from a deploy", () => {
   const host = HOSTS[0] as Host;
+  const COMMANDS = [
+    [
+      "reboot",
+      (w: World, m: Machine) => rebootServer(w.deps, { wait: false, services: m.services }),
+    ],
+    [
+      "restore --server",
+      (w: World, m: Machine) => restoreServerSnapshot(w.deps, "770011", { services: m.services }),
+    ],
+    [
+      "snapshot --server --stop",
+      (w: World, m: Machine) => takeServerSnapshot(w.deps, { stop: true, services: m.services }),
+    ],
+  ] as const;
+  const AT_WORK = "A deploy or another change of the app is at work on the app's server.";
+  const COULD_NOT_SEE =
+    "OpsCrew could not see on the app's server whether a deploy is at work there";
 
-  it("stops while the app's lock is taken there", async () => {
-    const world = await worldOn(host);
-    const m = machine(world, "busy");
-    for (const run of [
-      () => rebootServer(world.deps, { services: m.services }),
-      () => restoreServerSnapshot(world.deps, "770011", { services: m.services }),
-      () => takeServerSnapshot(world.deps, { stop: true, services: m.services }),
-    ]) {
-      const error = await caught(run());
-      expect(error.message).toContain("A deploy or another change of the app is at work on");
-    }
-    expect(m.events).toEqual([]);
-    expect(world.handler.requests).toEqual([]);
+  describe.each(COMMANDS)("%s", (_name, command) => {
+    it.each(["done", undefined] as const)(
+      "stops while the app's lock is taken there (the host says %s)",
+      async (says) => {
+        const world = await worldOn(host, says === undefined ? {} : { says });
+        const m = machine(world, "busy");
+        expect((await caught(command(world, m))).message).toContain(AT_WORK);
+        expect(m.events).toEqual([]);
+        expect(world.handler.requests).toEqual([]);
+      },
+    );
+
+    it("stops when a deploy starts while the approval waits", async () => {
+      const world = await worldOn(host, { says: "done" });
+      const m = machine(world, "free", "busy");
+      expect((await caught(command(world, m))).message).toContain(AT_WORK);
+      expect(world.handler.requests).toHaveLength(1);
+      expect(m.events).toEqual([]);
+    });
+
+    it("is refused in a script when neither the host nor the server can say", async () => {
+      const world = await worldOn(host);
+      const m = machine(world, "silent");
+      const error = await caught(command(world, m));
+      expect(error.message).toContain(`${COULD_NOT_SEE} either`);
+      expect(error.hint).toContain("in a terminal");
+      expect(world.handler.requests).toEqual([]);
+      expect(m.events).toEqual([]);
+    });
+
+    it("says in a terminal's approval that the server couldn't tell either, and what that risks", async () => {
+      const world = await worldOn(host, { approve: false });
+      Object.assign(world.deps, { interactive: true });
+      const m = machine(world, "silent");
+      await caught(command(world, m));
+      const details = world.handler.requests[0]?.details;
+      expect(details).toContain(unseen(host));
+      expect(details).toContain(`${COULD_NOT_SEE} either`);
+      expect(details).toContain("could leave the app or its data half changed");
+      expect(m.events).toEqual([]);
+    });
+
+    it("goes on in a script when only the server can't say, and the approval names it", async () => {
+      const world = await worldOn(host, { says: "done", approve: false });
+      const m = machine(world, "silent");
+      await caught(command(world, m));
+      const details = world.handler.requests[0]?.details;
+      expect(details).toContain(`${COULD_NOT_SEE}.`);
+      expect(details).not.toContain("can't see whether a deploy runs");
+    });
   });
 
-  it("goes on only in a terminal when the server can't say", async () => {
-    const world = await worldOn(host);
-    const m = machine(world, "silent");
-    const restore = () => restoreServerSnapshot(world.deps, "770011", { services: m.services });
-    const error = await caught(restore());
-    expect(error.message).toContain("could not see on the app's server whether a deploy");
-    expect(error.hint).toContain("in a terminal");
-    expect(m.events).toEqual([]);
-
-    world.deps.interactive = true;
-    await restore();
-    expect(m.events).toEqual(["rebuild"]);
-  });
-
-  it("doesn't look when the host said that no deploy runs", async () => {
+  it("warns when only the last look, after the approval, can't tell", async () => {
     const world = await worldOn(host, { says: "done" });
-    const m = machine(world, "busy");
+    const m = machine(world, "free", "silent");
+    await rebootServer(world.deps, { wait: false, services: m.services });
+    expect(world.handler.requests[0]?.details).not.toContain(COULD_NOT_SEE);
+    expect(world.deps.reporter.text()).toContain(COULD_NOT_SEE);
+    expect(m.events).toEqual(["off", "on"]);
+  });
+
+  it("isn't looked at for a repository on GitHub", async () => {
+    const world = await snapshotWorld(testPlan({ deployed: true }), { environment: "prod" });
+    await firstAppLook(world.deps.paths);
+    const m = machine({ ...world, asked: [] }, "busy");
     await rebootServer(world.deps, { wait: false, services: m.services });
     expect(m.looks).toEqual([]);
     expect(m.events).toEqual(["off", "on"]);
   });
 });
+type Machine = ReturnType<typeof machine>;
 
 describe.skipIf(process.platform === "win32").each(HOSTS)(
   "snapshots of an app on $name",
@@ -558,6 +658,17 @@ describe.skipIf(process.platform === "win32").each(HOSTS)(
       expect(calls.some((call) => /^(restore|delete|drill) /.test(call))).toBe(true);
     });
 
+    it("names the image it looked for, and the setting, only where it had to guess the registry", async () => {
+      const world = await stored();
+      await world.servers.app?.write(
+        "drill.out",
+        `drill-record 2026-11-18T14:06:10Z manual failed id=${ID} version=aaaaaaaaaaaa start=2026-11-18T14:02:00Z parts=- health=- tables=- removal=removed cleaned=no reason=gone\n`,
+      );
+      const report = await drillSnapshot(world.deps, ID, { services: world.services });
+      expect(report.summary).toContain("its login could not pull it");
+      expect(report.summary).not.toContain("cicd.registryHost");
+    });
+
     it("says how to get a script that drills its images, when the server has an older one", async () => {
       const world = await stored();
       const script = (await world.servers.app?.read("snapshot.sh")) ?? "";
@@ -570,12 +681,47 @@ describe.skipIf(process.platform === "win32").each(HOSTS)(
   },
 );
 
+describe.skipIf(process.platform === "win32")("a drill on a self-managed GitLab", () => {
+  it("names the registry's address as something to check when the image can't be pulled", async () => {
+    const gitlab = HOSTS[0] as Host;
+    const world = await worldOn({ ...gitlab, origin: "https://gitlab.example.com/acme/shop.git" });
+    const services = [
+      { name: "db", kind: "postgres", file: "db.dump", size: 100, image: "postgres" },
+    ];
+    await world.servers.app?.write(
+      `.snapshots/${ID}/about.json`,
+      `${JSON.stringify({ id: ID, kind: "manual", taken: "2026-11-06T19:00:00Z", version: `sha256:${RUNNING}`, services })}\n`,
+    );
+    await world.servers.app?.write(
+      "drill.out",
+      `drill-record 2026-11-18T14:06:10Z manual failed id=${ID} version=aaaaaaaaaaaa start=2026-11-18T14:02:00Z parts=- health=- tables=- removal=removed cleaned=no reason=gone\n`,
+    );
+    const report = await drillSnapshot(world.deps, ID, { services: world.services });
+    expect(report.summary).toContain("registry.gitlab.example.com/acme/shop");
+    expect(report.summary).toContain("cicd.registryHost");
+  });
+});
+
 describe("GitHub's own commands for a repository elsewhere", () => {
   it("name the host instead of asking for a GitHub remote", async () => {
     const world = await worldOn(HOSTS[0] as Host);
-    const error = await caught(githubCoordinates(gitClient(world.deps)));
+    const error = await caught(githubCoordinates(gitClient(world.deps), world.deps.env));
     expect(error.message).toBe(
       "This repository is on GitLab, and OpsCrew does this only for a repository on GitHub so far.",
     );
+  });
+
+  it.each([
+    ["GitLab", "GITLAB_HOST"],
+    ["Forgejo", "FORGEJO_HOST"],
+    ["Gitea", "GITEA_HOST"],
+  ])("name %s on an instance only %s says", async (name, variable) => {
+    const world = await worldOn({
+      ...(HOSTS[0] as Host),
+      origin: "https://code.example.com/acme/shop.git",
+    });
+    const env = { ...world.deps.env, [variable]: "code.example.com" };
+    const error = await caught(githubCoordinates(gitClient(world.deps), env));
+    expect(error.message).toContain(`This repository is on ${name},`);
   });
 });
