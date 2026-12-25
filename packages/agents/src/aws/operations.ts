@@ -36,6 +36,7 @@ import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   approveManagedRotation,
   type ManagedDatabaseAt,
+  managedDatabase,
   requireManagedAccess,
   requireSameAccount,
   rotationCommand,
@@ -49,6 +50,7 @@ import {
 } from "../shared/managed-dns-removal";
 import { nothingToDestroy } from "../shared/managed-place";
 import { isWordPressSite } from "../shared/wordpress-site";
+import { requireNoCopies } from "../snapshot/cloud-copy";
 import {
   type AwsPluginOptions,
   loadAwsPlugin,
@@ -761,6 +763,9 @@ export async function runAwsDestroy(
   if (planSummary.changes.length === 0) {
     await nothingToDestroy(deps, plan);
     return { planSummary, destroyed: false, recordsLeft: [] };
+  }
+  if (managedDatabase(plan) !== undefined) {
+    await requireNoCopies(deps, await awsDatabase(deps, { ...options, plan }));
   }
   // The outputs that name the domain's records, read before the destroy removes them.
   const outputs = await outputsBeforeDestroy(deps, options.engine, plan);

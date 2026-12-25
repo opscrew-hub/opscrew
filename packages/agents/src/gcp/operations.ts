@@ -35,6 +35,7 @@ import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   approveManagedRotation,
   type ManagedDatabaseAt,
+  managedDatabase,
   requireManagedAccess,
   requireSameAccount,
   rotationCommand,
@@ -47,6 +48,7 @@ import {
   writtenRecords,
 } from "../shared/managed-dns-removal";
 import { nothingToDestroy } from "../shared/managed-place";
+import { requireNoCopies } from "../snapshot/cloud-copy";
 import {
   type GcpPluginOptions,
   loadGcpPlugin,
@@ -432,6 +434,9 @@ export async function runGcpDestroy(
   if (planSummary.changes.length === 0) {
     await nothingToDestroy(deps, plan);
     return { planSummary, destroyed: false, recordsLeft: [] };
+  }
+  if (managedDatabase(plan) !== undefined) {
+    await requireNoCopies(deps, await gcpDatabase(deps, { ...options, plan }));
   }
   // The outputs that name the domain's records, read before the destroy removes them.
   const outputs = await outputsBeforeDestroy(deps, options.engine, plan);

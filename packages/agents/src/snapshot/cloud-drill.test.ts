@@ -2,6 +2,7 @@
 import { readFile } from "node:fs/promises";
 import type { ManagedCloudConnector, ManagedCloudDatabaseCopy } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
+import { runDestroy } from "../destroy";
 import {
   CLOUD_FACTS,
   DATA_TASK_OUTPUTS,
@@ -93,7 +94,9 @@ describe.each(MANAGED_CLOUDS)("a restore drill on %s", (id) => {
       "$14.60 for a whole month",
       "account-1",
       region,
-      "no public address",
+      id === "aws" ? "Only OpsCrew's data task can reach it" : "in the app's own private network",
+      "the terminal or AI app it runs in is closed",
+      { aws: "AWS_SESSION_TOKEN", azure: "AZURE_ACCESS_TOKEN", gcp: "lasts an hour at most" }[id],
       "The app isn't started",
       "opscrew restore --drill --remove",
     ]) {
@@ -113,6 +116,7 @@ describe.each(MANAGED_CLOUDS)("a restore drill on %s", (id) => {
       { input: { instance: made.copyId, user: "opscrew" } },
     ]);
     expect(called("runDataTask")).toMatchObject([
+      { input: { lookOnly: true } },
       { input: { variables: { DATA_JOB: "check", DATA_HOST: "copy.internal" } } },
     ]);
     // The account is looked at again right before the change.
@@ -125,13 +129,14 @@ describe.each(MANAGED_CLOUDS)("a restore drill on %s", (id) => {
     const report = await drillSnapshot(deps, undefined, { services });
     const password = String(given("setDatabasePassword").password);
     expect(password.length).toBeGreaterThanOrEqual(32);
-    expect(given("runDataTask").password).toBe(password);
+    const run = called("runDataTask").at(-1)?.input as Record<string, unknown>;
+    expect(run.password).toBe(password);
     const seen = [
       JSON.stringify(requests()),
       deps.reporter.text(),
       JSON.stringify(deps.audit),
       JSON.stringify(report),
-      JSON.stringify(given("runDataTask").variables),
+      JSON.stringify(run.variables),
       JSON.stringify(called("makeDatabaseCopy")),
       await readFile(deps.paths.files.plan, "utf8"),
     ];
@@ -214,7 +219,8 @@ describe("a drill that doesn't go well leaves no server (SC-10402)", () => {
     [
       "the data task can't start",
       {
-        runDataTask: async () => {
+        runDataTask: async ({ lookOnly }) => {
+          if (lookOnly === true) return { lines: [] };
           throw new Error("no room in the cluster");
         },
       },
@@ -251,16 +257,29 @@ describe("a drill that doesn't go well leaves no server (SC-10402)", () => {
   });
 
   it.each([
-    [["failed reason=no-database app=in"], "no-database"],
-    [["failed reason=error app=in text=invalid page in block 7"], "error"],
-    [["count of=live database=app tables=0 rows=0", "done tables=0 rows=0"], "no-table"],
-  ])("when the backup is bad, which it says (%s)", async (lines, reason) => {
-    const { deps, services, servers } = await deployed("azure", { lines });
-    const report = await drillSnapshot(deps, undefined, { services });
-    expect(report).toMatchObject({ outcome: "not-restored", reason, removal: "removed" });
-    expect(report.summary).toContain("take a new one with `opscrew snapshot`");
-    expect(servers).toEqual([]);
-  });
+    [["failed reason=no-database app=in"], "no-database", "the app's database isn't in it"],
+    [
+      ["failed reason=error app=in text=view old is broken"],
+      "error",
+      "It said: view old is broken",
+    ],
+    [
+      ["count of=live database=app tables=0 rows=0", "done tables=0 rows=0"],
+      "no-table",
+      "That is right while the app has made none",
+    ],
+  ])(
+    "when something can't be read, without calling the backup bad (%s)",
+    async (lines, reason, said) => {
+      const { deps, services, servers } = await deployed("azure", { lines });
+      const report = await drillSnapshot(deps, undefined, { services });
+      expect(report).toMatchObject({ outcome: "failed", reason, removal: "removed" });
+      expect(report.summary).toContain("The snapshot backup-1 restored into a throwaway server");
+      expect(report.summary).toContain(said);
+      expect(report.summary).not.toMatch(/is bad|did not restore/);
+      expect(servers).toEqual([]);
+    },
+  );
 
   it("when it is stopped while the cloud still makes the server", async () => {
     const controller = new AbortController();
@@ -271,7 +290,7 @@ describe("a drill that doesn't go well leaves no server (SC-10402)", () => {
     cloud.makeDatabaseCopy = async (input) => {
       await make?.(input);
       controller.abort();
-      return new Promise(() => {});
+      throw new Error("The restore was stopped.");
     };
     // The cloud refuses the deletion until the server is made.
     cloud.deleteDatabaseCopy = async (input) => {
@@ -292,9 +311,187 @@ describe("a drill that doesn't go well leaves no server (SC-10402)", () => {
     });
     expect(report).toMatchObject({ outcome: "failed", reason: "stopped", removal: "removed" });
     expect(deps.reporter.text()).toContain("Stopping: OpsCrew deletes the throwaway");
-    expect(called("runDataTask")).toEqual([]);
+    expect(called("runDataTask")).toMatchObject([{ input: { lookOnly: true } }]);
     expect(servers).toEqual([]);
     expect(released).toBe(1);
+  });
+
+  /** A drill whose request to make the server ends as `make` does; the looks at the list. */
+  const asked = async (
+    id: Cloud,
+    make: (
+      add: (marks?: Record<string, string>) => void,
+      input: Parameters<NonNullable<ManagedCloudConnector["makeDatabaseCopy"]>>[0],
+    ) => Promise<never> | ReturnType<NonNullable<ManagedCloudConnector["makeDatabaseCopy"]>>,
+    signal?: AbortSignal,
+    onSleep: () => void = () => undefined,
+  ) => {
+    const project = await deployed(id, {
+      cloud: {
+        makeDatabaseCopy: (input) =>
+          make((marks = input.marks) => servers.push({ id: input.copyId, marks }), input),
+      },
+    });
+    const { deps, services, servers, called } = project;
+    let slept = 0;
+    const sleep = async (ms: number) => {
+      slept += ms;
+      onSleep();
+    };
+    const report = await drillSnapshot(deps, undefined, {
+      services: { ...services, sleep },
+      ...(signal === undefined ? {} : { stop: () => ({ signal, release: () => undefined }) }),
+    });
+    return { report, servers, deleted: called("deleteDatabaseCopy"), slept, deps };
+  };
+
+  it.each(MANAGED_CLOUDS)(
+    "deletes nothing without its marks, and says that the server is still there (%s)",
+    async (id) => {
+      const { report, servers, deleted } = await asked(id, async (add, input) => {
+        input.onRequest?.("sent");
+        add({ app: "shop" });
+        return { instance: input.copyId, host: "copy.internal", port: "5432" };
+      });
+      expect(servers).toHaveLength(1);
+      expect(deleted).toEqual([]);
+      expect(report).toMatchObject({ outcome: "failed", reason: "not-removed", removal: "failed" });
+      expect(report.summary).toContain(
+        `${servers[0]?.id} is gone (${CLOUD_FACTS[id].name} made it`,
+      );
+      expect(report.summary).toContain(
+        `delete it in ${CLOUD_FACTS[id].name}'s console, by its name`,
+      );
+      expect(report.summary).not.toContain("is deleted.");
+      expect(report.summary).not.toContain("--remove");
+    },
+  );
+
+  it("waits for marks that come later than the server", async () => {
+    const marks: Record<string, string> = {};
+    let own = {};
+    let sleeps = 0;
+    const { report, servers } = await asked(
+      "aws",
+      async (add, input) => {
+        input.onRequest?.("sent");
+        own = input.marks;
+        add(marks);
+        return { instance: input.copyId, host: "copy.internal", port: "5432" };
+      },
+      undefined,
+      () => {
+        if (++sleeps === 3) Object.assign(marks, own);
+      },
+    );
+    expect(report).toMatchObject({ outcome: "healthy", removal: "removed" });
+    expect(servers).toEqual([]);
+  });
+
+  it("finds and deletes the server when the answer to its request was lost", async () => {
+    const { report, servers } = await asked("azure", async (add, input) => {
+      input.onRequest?.("sent");
+      add();
+      throw new Error("socket hang up");
+    });
+    expect(servers).toEqual([]);
+    expect(report).toMatchObject({ reason: "not-made", removal: "removed" });
+    expect(report.summary).toContain("The throwaway server is deleted.");
+  });
+
+  it("never says deleted of a server that was asked for and never listed", async () => {
+    const { report, slept } = await asked("gcp", async (_add, input) => {
+      input.onRequest?.("sent");
+      throw new Error("socket hang up");
+    });
+    expect(slept).toBeGreaterThanOrEqual(120_000);
+    expect(report).toMatchObject({ reason: "not-removed", removal: "failed" });
+    expect(report.summary).toContain("was asked to make it and still didn't list it");
+    expect(report.summary).toContain("`opscrew restore --drill --remove`");
+  });
+
+  it("says that none was made when the cloud refused it, after two minutes of looking", async () => {
+    const { report, slept } = await asked("aws", async (_add, input) => {
+      input.onRequest?.("sent");
+      input.onRequest?.("refused");
+      throw new Error("InstanceQuotaExceeded");
+    });
+    expect(slept).toBeGreaterThanOrEqual(120_000);
+    expect(report).toMatchObject({ outcome: "failed", reason: "not-made" });
+    expect(report.removal).toBeUndefined();
+    expect(report.summary).toContain("InstanceQuotaExceeded");
+    expect(report.summary).toContain("No throwaway server was made.");
+  });
+
+  it("looks for none when nothing was asked of the cloud yet", async () => {
+    const { report, slept } = await asked("aws", async () => {
+      throw new Error("the app's server isn't shown");
+    });
+    expect(slept).toBe(0);
+    expect(report.summary).toContain("No throwaway server was made.");
+  });
+
+  it("deletes a server that appears after Ctrl-C, while its request is on the way", async () => {
+    const controller = new AbortController();
+    const { report, servers } = await asked(
+      "aws",
+      async (add, input) => {
+        input.onRequest?.("sent");
+        expect(input.stop).toBe(controller.signal);
+        controller.abort();
+        // The cloud makes it a while after OpsCrew was told to stop.
+        for (let i = 0; i < 20; i++) await Promise.resolve();
+        add();
+        throw new Error("The restore was stopped.");
+      },
+      controller.signal,
+    );
+    expect(servers).toEqual([]);
+    expect(report).toMatchObject({ reason: "stopped", removal: "removed" });
+  });
+
+  it("ends when the request never answers after Ctrl-C, and says what isn't known", async () => {
+    const controller = new AbortController();
+    const { report } = await asked(
+      "gcp",
+      (_add, input) => {
+        input.onRequest?.("sent");
+        controller.abort();
+        return new Promise(() => {});
+      },
+      controller.signal,
+    );
+    expect(report).toMatchObject({ reason: "not-removed", removal: "failed" });
+  });
+
+  it("lets the data task take its login back when Ctrl-C comes during the read", async () => {
+    const controller = new AbortController();
+    const order: string[] = [];
+    const project = await deployed("gcp", {
+      cloud: {
+        runDataTask: async ({ lookOnly, stop }) => {
+          if (lookOnly === true) return { lines: [] };
+          controller.abort();
+          expect(stop).toBe(controller.signal);
+          await Promise.resolve();
+          order.push("login taken back");
+          throw new Error("OpsCrew stopped waiting for the data task.");
+        },
+      },
+    });
+    const { deps, services, servers, cloud } = project;
+    const remove = cloud.deleteDatabaseCopy;
+    cloud.deleteDatabaseCopy = async (input) => {
+      order.push("server deleted");
+      await remove?.(input);
+    };
+    const report = await drillSnapshot(deps, undefined, {
+      services,
+      stop: () => ({ signal: controller.signal, release: () => undefined }),
+    });
+    expect(report).toMatchObject({ outcome: "failed", reason: "stopped", removal: "removed" });
+    expect(order).toEqual(["login taken back", "server deleted"]);
+    expect(servers).toEqual([]);
   });
 
   it("or says that it is still there, with its name, its cost and the command", async () => {
@@ -405,6 +602,85 @@ describe("what an earlier drill left", () => {
   });
 });
 
+describe.each(MANAGED_CLOUDS)("opscrew destroy while a drill's server is there (%s)", (id) => {
+  const destroying = async (o: Parameters<typeof deployed>[1]) => {
+    const project = await deployed(id, o);
+    project.engine.pending = [
+      { address: "example.app", type: "example", name: "app", action: "delete", destroys: true },
+    ] as unknown as typeof project.engine.pending;
+    return project;
+  };
+
+  it("stops before anything is deleted, with the command that removes it", async () => {
+    const old = await leftover(id, "old-copy");
+    const { deps, services, engine, requests } = await destroying({ found: [old] });
+    await expect(runDestroy(deps, { services })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(/old-copy.*Nothing was deleted/),
+      hint: "Run `opscrew restore --drill --remove` first, then this command again.",
+    });
+    expect(engine.applied).toBe(0);
+    expect(requests()).toEqual([]);
+  });
+
+  it("goes on without one, and with a warning when it can't look", async () => {
+    const free = await destroying({});
+    await runDestroy(free.deps, { services: free.services });
+    expect(free.engine.applied).toBe(1);
+    const blind = await destroying({
+      cloud: {
+        listDatabaseCopies: async () => {
+          throw new Error("not allowed");
+        },
+      },
+    });
+    await runDestroy(blind.deps, { services: blind.services });
+    expect(blind.engine.applied).toBe(1);
+    expect(blind.deps.reporter.text()).toContain("couldn't look for throwaway database servers");
+  });
+});
+
+describe("a server with a drill's name and without its marks", () => {
+  it.each([{}, { remove: true }])("is named and left alone (%o)", async (options) => {
+    const first = await deployed("azure");
+    await drillSnapshot(first.deps, undefined, { services: first.services });
+    const { copyId } = first.given("makeDatabaseCopy") as { copyId: string };
+    const stray = { marks: {}, id: copyId.replace(/[^-]+$/, "0ld") };
+    const { deps, services, servers } = await deployed("azure", { found: [stray] });
+    await drillSnapshot(deps, undefined, { services, ...options });
+    expect(servers).toEqual([stray]);
+    expect(deps.reporter.text()).toContain(`Azure has the database server ${stray.id}`);
+    expect(deps.reporter.text()).toContain("delete it in Azure's console");
+  });
+});
+
+describe("a sign-in that ends", () => {
+  const now = new Date("2026-10-11T12:00:00.000Z");
+  const endsIn = (minutes: number) => ({
+    cloud: {
+      signInEndsAt: async () => new Date(now.getTime() + minutes * 60_000).toISOString(),
+    },
+    project: { clock: { now: () => now } },
+  });
+
+  it("is shown in the approval when it lasts for a drill", async () => {
+    const { deps, services, requests } = await deployed("gcp", endsIn(58));
+    expect((await drillSnapshot(deps, undefined, { services })).outcome).toBe("healthy");
+    expect(requests()[0]?.details).toContain("access token ends 2026-10-11 12:58 UTC");
+  });
+
+  it("stops the drill before the approval when it can't", async () => {
+    const { deps, services, requests, called } = await deployed("gcp", endsIn(20));
+    await expect(drillSnapshot(deps, undefined, { services })).rejects.toMatchObject({
+      code: "CREDENTIALS_INVALID",
+      message: expect.stringContaining("ends in 20 minutes"),
+      hint: expect.stringContaining("gcloud auth login"),
+    });
+    expect(requests()).toEqual([]);
+    expect(called("makeDatabaseCopy")).toEqual([]);
+  });
+});
+
 describe("a drill that can't start says why, and asks nothing", () => {
   const refused = async (
     id: Cloud,
@@ -420,6 +696,20 @@ describe("a drill that can't start says why, and asks nothing", () => {
     expect(project.called("makeDatabaseCopy")).toEqual([]);
     return error;
   };
+
+  it("while another run of the data task is under way", async () => {
+    const cloud: Partial<ManagedCloudConnector> = {
+      runDataTask: async () => {
+        throw Object.assign(new Error("Another check still runs, so nothing was started."), {
+          hint: "Wait until it ends and run this command again.",
+        });
+      },
+    };
+    const error = await refused("aws", { cloud }, ({ deps, services }) =>
+      drillSnapshot(deps, undefined, { services }),
+    );
+    expect(error).toMatchObject({ message: expect.stringContaining("Another check still runs") });
+  });
 
   it("for a snapshot the cloud doesn't have, or one that isn't finished", async () => {
     const listSnapshots = async () => [
@@ -446,6 +736,26 @@ describe("a drill that can't start says why, and asks nothing", () => {
     expect(await refused("aws", { cloud }, drill())).toMatchObject({
       message: expect.stringContaining("no finished snapshot"),
     });
+  });
+
+  it.each(["SKIPPED", "OVERDUE"])("for a backup that Google says is %s", async (status) => {
+    const cloud = {
+      listSnapshots: async () => [
+        {
+          id: "17",
+          service: "cloud-sql-postgres",
+          engine: "postgres",
+          createdAt: "2026-10-11T10:00:00.000Z",
+          status,
+        },
+      ],
+    };
+    for (const snapshot of ["17", undefined]) {
+      const error = await refused("gcp", { cloud }, ({ deps, services }) =>
+        drillSnapshot(deps, snapshot, { services }),
+      );
+      expect(error).toMatchObject({ code: "PHASE_PRECONDITION" });
+    }
   });
 
   it("without the data task, with what adds it and its price on Azure's other designs", async () => {

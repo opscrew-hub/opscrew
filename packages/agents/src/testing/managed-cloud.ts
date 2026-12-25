@@ -138,8 +138,13 @@ export function fakeDatabaseServers(
       keepsDays: 7,
       monthlyUsd: 14.6,
     }),
-    listDatabaseCopies: async ({ marks }) => servers.filter((server) => has(server, marks)),
-    makeDatabaseCopy: async ({ copyId, marks }) => {
+    listDatabaseCopies: async ({ marks, namePrefix }) =>
+      servers.filter(
+        (server) =>
+          has(server, marks) || (namePrefix !== undefined && server.id.startsWith(namePrefix)),
+      ),
+    makeDatabaseCopy: async ({ copyId, marks, onRequest }) => {
+      onRequest?.("sent");
       servers.push({ id: copyId, marks, createdAt: AT });
       return { instance: copyId, host: "copy.internal", port: "5432" };
     },

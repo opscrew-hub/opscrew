@@ -19,12 +19,18 @@ import {
   listText,
   OpsCrewError,
   plural,
+  realSleep,
   sha256Hex,
 } from "@opscrew/core";
 import { drillName } from "@opscrew/iac-templates";
 import { formatUtc } from "@opscrew/secops";
 import { NOTHING_CHANGED } from "../promote/shared";
-import { type DataTaskResult, requireDataTask, runDataTask } from "../shared/data-task";
+import {
+  type DataTaskResult,
+  requireDataTask,
+  requireFreeDataTask,
+  runDataTask,
+} from "../shared/data-task";
 import { chooseEngine } from "../shared/engine";
 import {
   accountText,
@@ -35,6 +41,7 @@ import {
 } from "../shared/managed-cloud";
 import { randomPassword } from "../shared/ssh-keys";
 import {
+  audited,
   backupsOf,
   cloudDatabase,
   engineOf,
@@ -46,10 +53,13 @@ import {
 import {
   type CopyPlace,
   copyPrefix,
+  type FoundCopies,
+  findCopies,
   makeCopy,
   makesCopies,
-  ownCopies,
+  type Removal,
   removeCopy,
+  unmarkedText,
 } from "./cloud-copy";
 import { drillCommandText } from "./drill-core";
 import { typedApprovalRefused } from "./restore-checks";
@@ -80,16 +90,58 @@ function priceText(provider: ManagedCloudProviderId, facts: ManagedCloudDatabase
 const named = ({ id, createdAt }: ManagedCloudDatabaseCopy) =>
   createdAt === undefined ? id : `${id} (made ${formatUtc(createdAt)})`;
 
-/** Ends a wait at once when the run is stopped; what was asked of the cloud goes on there. */
-function unlessStopped<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+/** How long a stopped run waits for the request under way, and for a login's clean-up. */
+const SETTLE_MS = 60_000;
+
+/** `work`, which ends by itself soon after a stop: a stopped run waits a minute for that at most. */
+function settled<T>(
+  work: Promise<T>,
+  signal: AbortSignal | undefined,
+  sleep: (ms: number) => Promise<void>,
+): Promise<T> {
   if (signal === undefined) return work;
-  work.catch(() => undefined);
-  return new Promise((done, failed) => {
-    const stopped = () => failed(new OpsCrewError("COMMAND_FAILED", "The drill was stopped."));
-    if (signal.aborted) stopped();
-    signal.addEventListener("abort", stopped, { once: true });
-    work.then(done, failed);
+  const late = new Promise<never>((_, failed) => {
+    const stopped = async () => {
+      await sleep(SETTLE_MS);
+      failed(new OpsCrewError("COMMAND_FAILED", "The drill was stopped."));
+    };
+    if (signal.aborted) void stopped();
+    else signal.addEventListener("abort", () => void stopped(), { once: true });
   });
+  return Promise.race([work, late]);
+}
+
+/** The least a sign-in that can't be renewed must last when a drill starts. */
+const SIGN_IN_MINUTES = 45;
+
+/**
+ * When the cloud's sign-in ends, where it can't be renewed during a drill.
+ * @throws OpsCrewError `CREDENTIALS_INVALID` when that is before a drill has ended; nothing changed.
+ */
+function requireLastingSignIn(run: SnapshotRun, endsAt: string | undefined): void {
+  if (endsAt === undefined) return;
+  const minutes = Math.floor((Date.parse(endsAt) - run.deps.clock.now().getTime()) / 60_000);
+  if (minutes >= SIGN_IN_MINUTES) return;
+  throw new OpsCrewError(
+    "CREDENTIALS_INVALID",
+    `Google Cloud's access token ends in ${plural(Math.max(0, minutes), "minute")}, and OpsCrew needs it until the drill's server is deleted. ${NOTHING_CHANGED}`,
+    {
+      hint: `Get a new one that lasts an hour: run \`gcloud auth login\`, then \`export GOOGLE_OAUTH_ACCESS_TOKEN=$(gcloud auth print-access-token)\`, then this command again.`,
+    },
+  );
+}
+
+/** What the approval says of the sign-in, which has to last until the server is deleted. */
+function signInLine(provider: ManagedCloudProviderId, endsAt: string | undefined): string {
+  const after = "If it ends earlier, the server stays and costs money until you sign in again and";
+  switch (provider) {
+    case "gcp":
+      return `Google Cloud's access token ${endsAt === undefined ? "lasts an hour at most, and OpsCrew couldn't read how long yours still does" : `ends ${formatUtc(endsAt)}`}. ${after}`;
+    case "aws":
+      return `If you are signed in to AWS for a limited time (AWS_SESSION_TOKEN is set: SSO, or a role), that has to last until the server is deleted. ${after}`;
+    case "azure":
+      return `If you gave OpsCrew an access token of Azure's (AZURE_ACCESS_TOKEN), it lasts about an hour. ${after}`;
+  }
 }
 
 /** The backup that `id` names, the newest finished one without it. */
@@ -141,77 +193,92 @@ async function outputsWithTask(run: SnapshotRun, { connector }: CopyPlace) {
   return { outputs, user: database.user };
 }
 
-/** The drill's outcome in words, by how far it got. */
+/** The drill's outcome in words, by how far it got. It never says that a backup is bad. */
 function told(
   run: SnapshotRun,
   id: string,
   result: DataTaskResult,
 ): Pick<DrillReport, "outcome" | "summary" | "reason"> {
   const again = drillCommandText(run.flags, { id });
-  const bad = (what: string, reason: string) => ({
-    outcome: "not-restored" as const,
-    summary: `The snapshot ${id} did not restore whole: ${what} Run \`${again}\` once more; if it ends the same way, the backup is bad: take a new one with \`opscrew snapshot${run.flags}\`.`,
-    reason,
-  });
+  const restored = `The snapshot ${id} restored into a throwaway server`;
   if (!result.ok) {
-    if (result.reason === "no-database" || result.reason === "error") {
-      return bad(result.message, result.reason);
+    const { reason, message } = result;
+    if (reason === "error") {
+      return {
+        outcome: "failed",
+        summary: `${restored}, but not everything in it could be read. ${message} That needn't be the backup: a view or a function of the app's own database that no longer works does it too. If the error names one, repair or delete it in the app's database, take a new snapshot with \`opscrew snapshot${run.flags}\` and drill that. Otherwise run \`${again}\` again.`,
+        reason,
+      };
+    }
+    if (reason === "no-database") {
+      return {
+        outcome: "failed",
+        summary: `${restored}, and the app's database isn't in it, so there was nothing to read. A snapshot from before the app had its database is like that. Otherwise drill another one: \`opscrew snapshot list${run.flags}\` shows them.`,
+        reason,
+      };
     }
     return {
       outcome: "failed",
-      summary: `The copy of the snapshot ${id} was made, but not read, so the drill proves nothing either way. ${result.message} Run \`${again}\` again.`,
-      reason: result.reason,
+      summary: `The copy of the snapshot ${id} was made, but not read, so the drill proves nothing either way. ${message} Run \`${again}\` again.`,
+      reason,
     };
   }
   const { tables = 0, databases = [] } = result;
-  if (tables === 0) return bad("it holds no table once restored.", "no-table");
+  if (tables === 0) {
+    return {
+      outcome: "failed",
+      summary: `${restored} and could be opened, but it has no table, so there was nothing to read. That is right while the app has made none. If it had some when the snapshot was taken, drill another one: \`opscrew snapshot list${run.flags}\` shows them.`,
+      reason: "no-table",
+    };
+  }
   const each = databases
     .filter((one) => one.tables > 0)
     .map((one) => `${one.name} (${plural(one.tables, "table")}, ${plural(one.rows, "row")})`);
   return {
     outcome: "healthy",
-    summary: `The snapshot ${id} restored into a throwaway server, and every table in it could be read${each.length === 0 ? `: ${plural(tables, "table")}` : `: ${listText(each)}`}. The app itself wasn't started.`,
+    summary: `${restored}, and every table in it could be read${each.length === 0 ? `: ${plural(tables, "table")}` : `: ${listText(each)}`}. The app itself wasn't started.`,
   };
 }
 
-/** Removes the copies `ids`; those that may still be there, each with why. */
-async function removeAll(
-  run: SnapshotRun,
-  at: CopyPlace,
-  ids: readonly string[],
-): Promise<{ id: string; why: string }[]> {
-  const left: { id: string; why: string }[] = [];
+/** A copy that is, or may be, still there. */
+type Left = { readonly id: string } & Extract<Removal, { state: "left" }>;
+
+/** Removes the copies `ids`, which were listed; those that may still be there, each with why. */
+async function removeAll(run: SnapshotRun, at: CopyPlace, ids: readonly string[]): Promise<Left[]> {
+  const left: Left[] = [];
   for (const id of ids) {
-    run.deps.reporter.step(
-      `Removing the throwaway database server ${id} ${place(run.plan)}: this can take minutes`,
-    );
-    const why = await removeCopy(run.deps, at, "drill", id, run.services.sleep);
-    if (why !== undefined) left.push({ id, why });
+    const removal = await removeOne(run, at, id, () => "listed");
+    if (removal.state === "left") left.push({ id, ...removal });
   }
   return left;
 }
 
-/** What to do about copies that may still be there. */
-const leftText = (run: SnapshotRun, left: readonly { id: string; why: string }[]) =>
-  `OpsCrew couldn't confirm that the throwaway database server ${left.map(({ id, why }) => `${id} is gone (${why})`).join(", nor that ")}. It costs money until it is deleted: run \`${drillCommandText(run.flags, { remove: true })}\`, or delete it in ${managedCloudName(run.plan.target.provider)}'s console. The next drill removes it first, too.`;
+function removeOne(
+  run: SnapshotRun,
+  at: CopyPlace,
+  id: string,
+  requested: Parameters<typeof removeCopy>[4],
+) {
+  run.deps.reporter.step(
+    `Removing the throwaway database server ${id} ${place(run.plan)}: this can take minutes`,
+  );
+  return removeCopy(run.deps, at, "drill", id, requested, run.services.sleep);
+}
 
-/** Writes to the audit log; a log that can't be written never keeps a paid server. */
-async function audited(run: SnapshotRun, action: string, target: string, detail: string) {
-  const { deps } = run;
-  await deps.audit
-    .append({
-      kind: "provider-call",
-      actor: "opscrew",
-      action,
-      target,
-      decision: "approved",
-      detail: deps.redactor.redact(detail),
-    })
-    .catch((error: unknown) => {
-      deps.reporter.warn(
-        `OpsCrew could not write the drill in its audit log: ${deps.redactor.redact(errorText(error))}`,
-      );
-    });
+/** What to do about copies that may still be there. */
+function leftText(run: SnapshotRun, left: readonly Left[]): string {
+  const cloud = managedCloudName(run.plan.target.provider);
+  // `--remove` finds only what has OpsCrew's marks.
+  const remove = left.some(({ unmarked }) => unmarked !== true)
+    ? `run \`${drillCommandText(run.flags, { remove: true })}\`, or delete it in ${cloud}'s console. The next drill removes it first, too.`
+    : `delete it in ${cloud}'s console, by its name.`;
+  return `OpsCrew couldn't confirm that the throwaway database server ${left.map(({ id, why }) => `${id} is gone (${why})`).join(", nor that ")}. It costs money until it is deleted: ${remove}`;
+}
+
+/** Warns of servers with a copy's name and without its marks, which OpsCrew never deletes. */
+function warnUnmarked(run: SnapshotRun, { unmarked }: FoundCopies): void {
+  if (unmarked.length === 0) return;
+  run.deps.reporter.warn(unmarkedText(unmarked, run.plan.target.provider));
 }
 
 /** `--drill --remove`: the servers that earlier drills left. */
@@ -221,9 +288,14 @@ async function removeLeft(run: SnapshotRun, at: CopyPlace): Promise<DrillReport>
   const where = place(plan);
   const base = { where, proves: "", parts: [], tables: [], ownLogins: [] };
   const account = await requireManagedAccount(deps, plugin, connector);
-  const copies = await ownCopies(at, "drill");
+  const found = await findCopies(at, "drill");
+  warnUnmarked(run, found);
+  const copies = found.own;
   if (copies.length === 0) {
-    const summary = `There is no drill's copy ${where}. ${NOTHING_CHANGED}`;
+    const summary =
+      found.unmarked.length === 0
+        ? `There is no drill's copy ${where}. ${NOTHING_CHANGED}`
+        : `There is no drill's copy with OpsCrew's marks ${where}. ${NOTHING_CHANGED}`;
     deps.reporter.info(summary);
     return { ...base, outcome: "none", summary };
   }
@@ -294,6 +366,7 @@ async function approved(
     leftovers: readonly ManagedCloudDatabaseCopy[];
     account: string;
     canStop: boolean;
+    signInEndsAt: string | undefined;
   },
 ): Promise<string> {
   const { deps, plan, environment, flags } = run;
@@ -327,19 +400,15 @@ async function approved(
       `The drill restores the snapshot ${backup.id} (${backup.automatic === true ? "a daily backup" : "taken by hand"}, ${formatUtc(backup.createdAt)}) into a throwaway database server, reads every table of it, then deletes the server.`,
       `  It creates and deletes: the ${service} server ${prefix}<time> in ${region}, in ${accountText(plugin, account)}, as large as the app's own (${instance}).`,
       `  Price: ${priceText(provider, facts)} A drill often takes 15 to 60 minutes, longer with much data.`,
-      "  Network: no public address; only OpsCrew's data task in the app's network connects to it, with a new password that is only for this drill and kept nowhere.",
+      `  Network: no public address. ${provider === "aws" ? "Only OpsCrew's data task can reach it" : "It is in the app's own private network, so what runs there can reach it"}, and it opens only with a new password that is made for this drill and kept nowhere${provider === "aws" ? "" : ", and with the database logins the snapshot itself has"}.`,
       ...(leftovers.length === 0
         ? []
         : [
             `  It first deletes ${listText(leftovers.map(named))}, which earlier drills left. If one of those drills runs now on another computer, this stops it.`,
           ]),
       `  It proves that the snapshot restores and that every table in it can be read. The app isn't started, and its own database is not touched.`,
-      `Its bounds: OpsCrew waits two hours at most for the server, for the reading and for the deletion, and deletes the server after a failure too. ${o.canStop ? "Ctrl-C deletes it as well. " : ""}If this computer stops meanwhile, the server stays and costs money until \`${remove}\` or the next drill.`,
-      ...(provider === "gcp"
-        ? [
-            "Google Cloud's access token lasts an hour: start with a fresh one, so that OpsCrew can still delete the server at the end.",
-          ]
-        : []),
+      `Its bounds: OpsCrew waits two hours at most for the server, for the reading and for the deletion, and deletes the server after a failure too. ${o.canStop ? "Ctrl-C deletes it as well. " : ""}The drill runs from here: if this computer stops, or the terminal or AI app it runs in is closed, it ends halfway, and the server stays and costs money until \`${remove}\` or the next drill.`,
+      `${signInLine(provider, o.signInEndsAt)} run \`${remove}\`.`,
       `Typing ${name} approves it.`,
       `Drill hash: ${hash}`,
     ].join("\n"),
@@ -371,10 +440,10 @@ export async function drillAtCloud(
   stop: DrillSnapshotOptions["stop"],
 ): Promise<DrillReport> {
   const { deps, plan, environment } = run;
-  const found = await cloudDatabase(run, "restore --drill");
-  const { connector } = found;
+  const database = await cloudDatabase(run, "restore --drill");
+  const { connector } = database;
   if (!makesCopies(connector)) throw olderPackage(plan, "run a restore drill");
-  const at: CopyPlace = { ...found, connector };
+  const at: CopyPlace = { ...database, connector };
   if (request.remove === true) return removeLeft(run, at);
 
   // 1. What there is, read-only.
@@ -382,12 +451,22 @@ export async function drillAtCloud(
   const { outputs, user } = await outputsWithTask(run, at);
   const account = await requireManagedAccount(deps, plugin, connector);
   const backup = await pickBackup(run, at, request.id);
-  const leftovers = await ownCopies(at, "drill");
+  const found = await findCopies(at, "drill");
+  warnUnmarked(run, found);
+  const leftovers = found.own;
   const facts = await connector.readDatabase({ region, service, instance });
+
+  const appName = plan.app.name;
+  // Not only after the paid restore.
+  await requireFreeDataTask({ connector, appName, environment, region, outputs });
+  const signInEndsAt = await connector.signInEndsAt?.();
+  requireLastingSignIn(run, signInEndsAt);
 
   // 2. The approval.
   const canStop = stop !== undefined;
-  const hash = await approved(run, at, { backup, facts, leftovers, account, canStop });
+  const asks = { backup, facts, leftovers, account, canStop, signInEndsAt };
+  const hash = await approved(run, at, asks);
+  requireLastingSignIn(run, signInEndsAt);
   await requireSameAccount(deps, plugin, connector, account);
 
   const { id } = backup;
@@ -433,19 +512,34 @@ export async function drillAtCloud(
   let ended: Pick<DrillReport, "outcome" | "summary" | "reason">;
   let count: number | undefined;
   let step = "made";
-  let left: { id: string; why: string }[];
+  // What is known of the request that makes the server: nothing before it is sent.
+  const making: { state?: "sent" | "refused" } = {};
+  let removal: Removal = { state: "none" };
+  const sleep = run.services.sleep ?? realSleep;
   try {
     try {
       deps.reporter.step(
         `Restoring the snapshot ${id} into the throwaway database server ${copyId}: this can take an hour`,
       );
-      const server = await unlessStopped(
-        makeCopy(at, { use: "drill", copyId, backup, task: outputs.data_task, user, password }),
+      const server = await settled(
+        makeCopy(at, {
+          use: "drill",
+          copyId,
+          backup,
+          task: outputs.data_task,
+          user,
+          password,
+          onRequest: (what) => {
+            making.state = what;
+          },
+          stop: signal,
+        }),
         signal,
+        sleep,
       );
       step = "read";
       deps.reporter.step("Reading every table of the copy");
-      const result = await unlessStopped(
+      const result = await settled(
         runDataTask({
           connector,
           appName: plan.app.name,
@@ -455,8 +549,10 @@ export async function drillAtCloud(
           password,
           run: `drill-${stamp}`,
           job: { job: "check", at: server },
+          ...(signal === undefined ? {} : { stop: signal }),
         }),
         signal,
+        sleep,
       );
       ended = told(run, id, result);
       if (result.ok) count = result.tables;
@@ -476,7 +572,10 @@ export async function drillAtCloud(
               reason: step === "made" ? "not-made" : "not-read",
             };
     }
-    left = await removeAll(run, at, [copyId]);
+    // Without a request there is no server.
+    if (making.state !== undefined) {
+      removal = await removeOne(run, at, copyId, () => making.state ?? "sent");
+    }
   } finally {
     stopping?.release();
   }
@@ -486,20 +585,24 @@ export async function drillAtCloud(
     run,
     "run a restore drill",
     hash,
-    `${id}: ${ended.outcome}${ended.reason === undefined ? "" : ` (${ended.reason})`}; ${copyId} ${left.length === 0 ? "removed" : "not confirmed as removed"}`,
+    `${id}: ${ended.outcome}${ended.reason === undefined ? "" : ` (${ended.reason})`}; ${copyId} ${removal.state === "deleted" ? "removed" : removal.state === "none" ? "not made" : "not confirmed as removed"}`,
   );
   const report: DrillReport = {
     ...base,
     ...ended,
-    ...(left.length === 0
-      ? { summary: `${ended.summary} The throwaway server is deleted.` }
-      : {
+    ...(removal.state === "left"
+      ? {
           outcome: "failed",
           reason: "not-removed",
-          summary: `${ended.summary} ${leftText(run, left)}`,
+          summary: `${ended.summary} ${leftText(run, [{ id: copyId, ...removal }])}`,
+        }
+      : {
+          summary: `${ended.summary} ${removal.state === "deleted" ? "The throwaway server is deleted." : "No throwaway server was made."}`,
         }),
     tables: count === undefined ? [] : [{ service: kind, count }],
-    removal: left.length === 0 ? "removed" : "failed",
+    ...(removal.state === "none"
+      ? {}
+      : { removal: removal.state === "deleted" ? "removed" : "failed" }),
   };
   if (report.outcome === "healthy") deps.reporter.success(report.summary);
   else deps.reporter.warn(report.summary);
