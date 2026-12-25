@@ -89,7 +89,8 @@ case "$1 $2" in
     first="$2"; shift 3
     exec "$first" "$@" ;;
 esac`,
-        "docker-entrypoint.sh": '#!/bin/sh\necho "entrypoint $*"\n[ "$1" = bin/migrate ] && shift\nexec migrate "$@"',
+        "docker-entrypoint.sh":
+          '#!/bin/sh\necho "entrypoint $*"\n[ "$1" = bin/migrate ] && shift\nexec migrate "$@"',
         migrate: `#!/bin/sh\n${migrate}`,
       });
       write(
@@ -134,9 +135,13 @@ esac`,
       'echo "$API_KEY, $DATABASE_URL and $MIGRATOR in $NODE_ENV"; echo "DETAIL: Failing row contains (7, Ann)." >&2; exit 4',
     );
     expect(ran.status).toBe(1);
-    expect(ran.output).toContain("***, *** and *** in production\nDETAIL: Failing row contains (***)");
+    expect(ran.output).toContain(
+      "***, *** and *** in production\nDETAIL: Failing row contains (***)",
+    );
     expect(ran.output).toContain("ended with status 4. All it wrote is on the server, in ");
-    expect(ran.output).toContain("The new version was not started, and what ran before it still runs.");
+    expect(ran.output).toContain(
+      "The new version was not started, and what ran before it still runs.",
+    );
     expect(ran.output).not.toContain("goes on");
     expect(`${ran.output}${ran.log}`).not.toMatch(/k3y|passw0rd|owners-login|Ann/);
   });

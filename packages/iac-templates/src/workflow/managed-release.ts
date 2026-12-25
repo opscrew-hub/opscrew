@@ -49,5 +49,12 @@ status = in_compose(
 if status != 0:
     how = LATE if status is None else f"The release command (app.releaseCommand in ${planFilePath(plan)}) ended with status {status}."
     stop(f"{how} All it wrote is on the server, in {folder}/${RELEASE_LOG} (${runbookFilePath(plan)} has the SSH command).")`;
-  return ["if ! python3 - <<'OPSCREW_RELEASE'", ...program.split("\n"), "OPSCREW_RELEASE", "then", "  exit 1", "fi"];
+  return [
+    "if ! python3 - <<'OPSCREW_RELEASE'",
+    ...program.split("\n"),
+    "OPSCREW_RELEASE",
+    "then",
+    "  exit 1",
+    "fi",
+  ];
 }
