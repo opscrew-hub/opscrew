@@ -55,7 +55,9 @@ describe.each(MANAGED_CLOUDS)("the snapshot commands on %s", (id) => {
     second.set({});
     const flags = ["--confirm", "shop-api-drill", "--approve", hash, "--json"];
     expect(await run(second.ctx, "restore", "--drill", ...flags), second.ctx.errors).toBe(0);
-    expect(JSON.parse(second.ctx.output)).toMatchObject({
+    // In a script, what was approved is shown before the report.
+    const { output } = second.ctx;
+    expect(JSON.parse(output.slice(output.indexOf("\n{\n")))).toMatchObject({
       id: "backup-1",
       outcome: "healthy",
       removal: "removed",

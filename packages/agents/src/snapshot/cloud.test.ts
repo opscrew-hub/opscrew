@@ -187,7 +187,7 @@ it("needs AWS's daily backups on before it changes how long they are kept", asyn
     target.guardrails.automatedBackups = false;
     target.exceptions = [
       ...(target.exceptions ?? []),
-      { guardrail: "automatedBackups", reason: "a test" },
+      { guardrail: "automatedBackups", reason: "This test needs a plan without them." },
     ];
     return { ...plan, target } as unknown as DeployPlan;
   };
