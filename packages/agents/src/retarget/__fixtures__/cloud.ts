@@ -441,6 +441,7 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
   const outputs = {
     ...(holdsData ? DATA_TASK_OUTPUTS : {}),
     ...there.outputs,
+    ...(options.fileStore === undefined ? {} : { files: { bucket: "shop-files" } }),
     ...(dns === "none" ? {} : { [there.proves]: [{ domain: DOMAIN, ...there.proof }] }),
   };
   const made = fakeCloudEngine(outputs);

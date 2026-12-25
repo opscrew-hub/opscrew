@@ -190,6 +190,7 @@ export async function backHarness(options: BackHarnessOptions = {}) {
   const { resolve } = h.services;
   Object.assign(h.services, {
     engine: async () => sides,
+    cloudflare: h.services.sharedCloudflare,
     resolve: async (name: string) =>
       name === DOMAIN && rest.dns === "other" && !h.atCloud() && !h.byHand.hidden
         ? [server.ipv4]
@@ -237,8 +238,6 @@ export async function backHarness(options: BackHarnessOptions = {}) {
     undoing: ending,
     merge: async () => {
       await h.git(h.bare, "update-ref", "refs/heads/main", "refs/heads/opscrew/deploy-setup");
-      await h.git(h.root, "fetch", h.bare, "main");
-      await h.git(h.root, "checkout", "-B", "main", "FETCH_HEAD");
     },
   };
 }
