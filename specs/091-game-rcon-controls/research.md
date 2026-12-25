@@ -245,9 +245,24 @@ the games' own wikis. Each entry of `LINUXGSM_RCON_GAMES` says in `evidence` wha
   Sandstorm, over any setting in Sandstorm's `Game.ini`, and `rconport` to Operation: Harsh Doorstop. Their
   settings go into LinuxGSM's `secrets-<script>.cfg`, which it reads after its other configs.
 - **Files not in LinuxGSM's configs:** Conan Exiles' `Game.ini` (the game's wiki), HumanitZ's settings
-  (hosting companies' guides only), Avorion's `server.ini` (the game writes it), BattlEye's
-  `beserver_x64.cfg`.
+  (hosting companies' guides only), BattlEye's `beserver_x64.cfg`. Avorion's `server.ini` is in LinuxGSM's
+  configs, with `rconIp`, `rconPassword` and `rconPort`.
 - **Second-hand protocol evidence:** cs2, ark, pw, pz, mh, squad44, sb, av, hz and ohd rest on clients made
   for each game. The lead accepted that on 2026-12-25, with `checkedLive: false` on every entry.
 - **ARK** sends packets nobody asked for with id 0, and answers a command that says nothing with "Server
   received, But no response!!". The client skips the first and reports the second as `acknowledged`.
+- **Packet ids in answers** (checked again on 2026-12-25, for #608). gorcon/rcon sends every command with
+  one fixed id, so on its own it shows nothing. **Palworld** answers every command with id 0 (CoreRCON's
+  pull request 57, pal_rcon), so its entry accepts that id. Shown to return the command's id: **Starbound** (OpenStarbound's
+  server source, `StarServerRconClient.cpp`), **MORDHAU** (mh-gobot drops an answer with another id),
+  **Insurgency: Sandstorm** (sandstorm-rcon-client does the same), **Squad** (SquadJS matches answers by
+  id), **Factorio** (factorio-rcon-py), **CoD4x** (its source). Shown for the login alone: **Project
+  Zomboid** (project-zomboid-rcon), **HumanitZ** (humanitz-server-docker-compose). No source either way:
+  **ARK**, **Conan Exiles**, **Squad 44**, **Avorion**, **Eco** and **Operation: Harsh Doorstop**, whose
+  clients send ids and never compare them. If one of these also answers with id 0, its commands end as
+  `unknown`; the live check shows it.
+- **Conan Exiles** leaves a setting at its default out of `Game.ini`, and RCON's default port is 25575
+  (conanexiles-server-flux's own check), so a missing port with that number counts as set.
+- **Eco** has `RconIPAddress` (the game's wiki), default `Any`. Whether it takes `127.0.0.1` isn't documented.
+- **Counter-Strike 2:** a run on a Linux server answered Source RCON with `-usercon` (odin, pull request 163), and
+  the client guides start it that way. No source shows it without.

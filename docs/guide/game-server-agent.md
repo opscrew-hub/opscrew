@@ -1682,10 +1682,10 @@ then restart the game. `console: linuxgsm` stays the default.
 | Source engine games: `ahl2server` `bb2server` `bmdmserver` `bsserver` `ccserver` `csgoserver` `cssserver` `dodsserver` `doiserver` `dysserver` `emserver` `fofserver` `gmodserver` `hl2dmserver` `hldmsserver` `insserver` `iosserver` `jbep3server` `l4d2server` `l4dserver` `mcvserver` `ndserver` `nmrihserver` `pvkiiserver` `sfcserver` `tf2server` `tf2cserver` `zmrserver` `zpsserver` | `source`, TCP on the game's port | `rcon_password` in the game's `cfg/<serverScript>.cfg` (`cfg/server.cfg` for `l4dserver`) |
 | Counter-Strike 2 (`cs2server`) | `source`, TCP on the game's port | `rcon_password` in `serverfiles/game/csgo/cfg/cs2server.cfg` |
 | Call of Duty 4 with CoD4x (`cod4server`) | `source`, TCP on the game's port | `rcon_password` in `serverfiles/main/cod4server.cfg` |
-| Minecraft: Java Edition and Paper (`mcserver`, `pmcserver`) | `source`, its own TCP port | `serverfiles/server.properties` |
+| Minecraft: Java Edition and Paper (`mcserver`, `pmcserver`) * | `source`, its own TCP port | `serverfiles/server.properties` |
 | Factorio (`fctrserver`), Insurgency: Sandstorm (`inssserver`) | `source`, its own TCP port | `lgsm/config-lgsm/<serverScript>/secrets-<serverScript>.cfg`. Every user of the server can read the password in the process list, because LinuxGSM passes it as a start parameter |
 | Squad (`squadserver`), Squad 44 (`squad44server`) | `source`, its own TCP port, loopback only | `ServerConfig/Rcon.cfg` in the game's folder |
-| Conan Exiles (`ceserver`) * | `source`, its own TCP port | `[RconPlugin]` in `ConanSandbox/Saved/Config/LinuxServer/Game.ini` |
+| Conan Exiles (`ceserver`) * | `source`, its own TCP port | `[RconPlugin]` in `ConanSandbox/Saved/Config/LinuxServer/Game.ini`. The game takes a setting at its default out of the file, so no `RconPort` there means 25575 |
 | ARK: Survival Evolved (`arkserver`) * | `source`, its own TCP port | `[ServerSettings]` in `GameUserSettings.ini`. RCON's password is also the in-game admin password |
 | Palworld (`pwserver`) * | `source`, its own TCP port | `PalWorldSettings.ini`. RCON's password is also the in-game admin password, and the developer has deprecated the game's RCON |
 | Project Zomboid (`pzserver`) * | `source`, its own TCP port | `Zomboid/Server/pzserver.ini` |
@@ -1693,8 +1693,8 @@ then restart the game. `console: linuxgsm` stays the default.
 | Starbound (`sbserver`) * | `source`, its own TCP port, loopback only | `serverfiles/storage/starbound_server.config`. LinuxGSM's own config has RCON on with a password every install shares; OpsCrew's replaces it |
 | Avorion (`avserver`) * | `source`, its own TCP port, loopback only | `[Networking]` in `serverfiles/galaxy/avserver/server.ini` |
 | HumanitZ (`hzserver`) * | `source`, its own TCP port | `serverfiles/HumanitZServer/GameServerSettings.ini` |
-| Eco (`ecoserver`) * | `source`, its own TCP port | `serverfiles/Configs/Network.eco` |
-| Arma 3 (`arma3server`) *, DayZ (`dayzserver`) * | `bercon`, its own UDP port, loopback only | `serverfiles/battleye/beserver_x64.cfg`. BattlEye doesn't document the folder, so this one is inferred |
+| Eco (`ecoserver`) * | `source`, its own TCP port, set to loopback only | `serverfiles/Configs/Network.eco`. No source says that the game takes `127.0.0.1` for `RconIPAddress`; if RCON never listens, that is the first thing to look at |
+| Arma 3 (`arma3server`) *, DayZ (`dayzserver`) * | `bercon`, its own UDP port, loopback only | `serverfiles/battleye/beserver_x64.cfg`. BattlEye doesn't document the folder, so this one is inferred. The publisher's own example for Arma 3 on Linux uses `battleye/launch` |
 
 **Games marked \*** may write their config themselves, also when they stop, so a change made while they
 run would be lost. OpsCrew changes them only while they are stopped. With `start`, `stop` and `restart`
@@ -1709,7 +1709,9 @@ needs one more restart.
 changes nothing, and says so in the reason, when:
 
 - `password-in-use`: ARK or Palworld already has an admin password you set. Empty it while the game is
-  stopped to let OpsCrew set its own.
+  stopped to let OpsCrew set its own. One shape is replaced: `admin` and eight letters, digits or
+  underscores, such as `adminAb3_9xYz`. LinuxGSM's install makes that password, and OpsCrew can't tell
+  yours from it, so choose another shape for a password you want to keep.
 - `config-unsafe`: a setting is there more than once in a way that isn't clear, the file is broken, or it
   is a link. Fix the file.
 
@@ -1721,9 +1723,12 @@ doesn't follow those files. Then the login is refused: remove that line.
 - **OpsCrew opens no port for RCON,** and the plan refuses its number among `app.publicPorts` for the
   same protocol. Players of a Source engine game need only the UDP port, so leave the TCP one out.
 - **Some games listen on every address** of the server. There the server's firewall (ufw), which OpsCrew
-  sets to refuse what no rule allows, keeps RCON private. When a rule of yours lets everyone reach the port,
-  `opscrew provision` stops and names the rule. It also stops on a server with another firewall, as for
-  every app.
+  sets to refuse what no rule allows, keeps RCON private. When a rule of yours lets the internet reach the port,
+  `opscrew provision` stops and names the rule. A rule for some source addresses, for the loopback
+  address or for a private interface (a VPN's, Docker's) is fine. When OpsCrew can't tell, as with a rule
+  by an application profile's name, the plan has a note instead: read it. With `IPV6=no` in
+  `/etc/default/ufw` nothing filters IPv6, and the plan says that too. Provision also stops on a server
+  with another firewall, as for every app.
 - **Two games on one server** need two RCON ports. For Source engine games these are the game ports. If
   you list the game's ports in `linuxgsm.ports`, add RCON's too: `{ name: rcon, protocol: tcp, default:
   27015, public: false, set: derived }` where it is the game's own number, and `set: agent` where it is
@@ -1734,8 +1739,19 @@ logs in and sends the line once. It never tries the tmux session instead. When a
 as HumanitZ does for a command it doesn't know, the receipt is `unknown`: the command may have run. See
 [Receipts](#receipts-did-the-command-reach-the-game).
 
-**If Counter-Strike 2 never listens for RCON** (`rcon-not-listening` long after its start), it may need
-`-usercon` in LinuxGSM's start parameters. OpsCrew doesn't change those.
+**Counter-Strike 2 opens RCON only with `-usercon`,** as its clients and hosting guides say, and
+LinuxGSM's start parameters don't have it. OpsCrew doesn't change start parameters, so add it yourself, as
+the game's user, in `lgsm/config-lgsm/cs2server/cs2server.cfg` in the game user's home folder:
+
+```bash
+startparameters="-dedicated -usercon -ip ${ip} -port ${port} -maxplayers ${maxplayers} -authkey ${wsapikey} +exec ${selfname}.cfg +sv_setsteamaccount ${gslt}"
+```
+
+That is LinuxGSM's own line with `-usercon` added. If your file already has a `startparameters` line, add
+`-usercon` to yours instead. Then restart the game.
+
+**If Arma 3 or DayZ never listens for RCON** (`rcon-not-listening` long after its start), look for the
+folder where the game keeps its other BattlEye files. OpsCrew writes to `serverfiles/battleye`.
 
 **Changing the password and turning RCON off** work as in [The RCON password](#the-rcon-password). A
 rotated password reaches the game's config the same way, and the game uses it from its next start.

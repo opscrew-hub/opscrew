@@ -813,16 +813,22 @@ default, and nothing picks RCON by itself.
   except Project Zomboid's one server file and LinuxGSM's own `secrets-<script>.cfg` of three games, each
   named exactly. In LinuxGSM's file, which its shell reads, OpsCrew keeps one block of its own with a
   password of letters and digits and a port.
-- **A game that writes its own config** is changed only while it is stopped, since it would overwrite a
+- **A game that writes its own config** (Minecraft too, which stores its properties while it runs) is changed only while it is stopped, since it would overwrite a
   change made while it runs. With `stop` and `start` granted, an owner's `restart` stops the game, writes
   and starts it. The agent never starts, stops or restarts a game on its own.
 - **An admin password.** In ARK and Palworld RCON's password is also the in-game admin password. One that
-  OpsCrew didn't write stays, and RCON stays off until the owner empties it.
+  OpsCrew didn't write stays, and RCON stays off until the owner empties it. The one exception is a
+  password of the shape LinuxGSM's install makes (`admin` and eight letters, digits or underscores),
+  whoever set it: nothing tells the two apart, and without this a default install could never use RCON.
+  The approval and the guide say so.
 - **The port.** On its own TCP or UDP port, or, for Source engine games and CoD4x, on TCP at the number of
   the game's UDP port. OpsCrew opens no port for it. The plan refuses RCON's port among the public ones of
   its transport, and another app's port on the same server. RCON is bound to the loopback address where the
   game has a setting for it. Elsewhere the server's firewall is what closes it, and provision stops while a
-  rule in the server's ufw lets every address reach it.
+  rule in the server's ufw lets the internet reach it: only a rule for some source addresses, for the
+  loopback address or for a private interface doesn't. It also stops when ufw leaves IPv6 unfiltered and the
+  game already listens there. Where it can't tell (a rule by an application profile's name, or unfiltered
+  IPv6 with nothing listening yet), the plan says so in a note.
 - **A command.** The agent finds the address in the kernel's list of listeners and sends the password only
   when the game's own user holds the port. It logs in once and sends the command once. `ok` means that the
   game answered or confirmed it. It never falls back to the tmux session, and no answer means that the command may have run.
@@ -837,7 +843,8 @@ default, and nothing picks RCON by itself.
 
 **What this widens (D7's disclosure).**
 - **A leaked agent token** can run any RCON command of the game. `console-command` through the tmux session
-  already gave it the game's console. It can't read RCON's password.
+  already gave it the game's console. The replies mask RCON's password: whole, and any part of it where an
+  answer ends.
 - **The password** is in the game's config, which the game's user can read, and in the deploy user's
   `game-agent.env`. Whoever holds it can run any RCON command from any program on the server, and from
   outside it if someone opens the port. In ARK and Palworld it also makes a player an admin.
