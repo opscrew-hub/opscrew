@@ -15,6 +15,7 @@ import { cloudProvider } from "@opscrew/providers";
 import { z } from "zod";
 import { providerProfile, VPS_PROVIDERS } from "../providers";
 import { readValidJson } from "../shared/files";
+import { asLastProvisioned } from "../shared/provisioned-plan";
 
 /** Where a server runs, of what type, and (for a storage server) its volume size. */
 export interface ServerSize {
@@ -93,12 +94,24 @@ export function appServerChange(
   return before === undefined ? undefined : changeOf(before, after);
 }
 
+/**
+ * True when `plan` says itself what its servers at `provider` run on: it is as the last finished
+ * provision left it, and the provider resizes in place. An apply whose run stopped later leaves
+ * that record behind, so it counts only where the infrastructure plan, which provision checks
+ * again, names a server's type (every such provider of an app's server); elsewhere the files of
+ * the last run decide.
+ */
+export function recordsServer(plan: DeployPlan, provider: CloudProvider): boolean {
+  return resizesInPlace(provider) && asLastProvisioned(plan);
+}
+
 const TfvarsSchema = z.record(z.string(), z.unknown());
 
 /**
  * The extra servers `names` OpsCrew created for the deployed app, by name: each one's location and
- * type as provision last rendered them, in the infrastructure root's `terraform.tfvars.json`. A
- * server the file does not hold is new.
+ * type as `previous` has them where it says what runs ({@link recordsServer}), else as provision
+ * last rendered them, in the infrastructure root's `terraform.tfvars.json` (which a run that only
+ * planned, or whose plan was declined, wrote too). A server neither holds is new.
  */
 export async function deployedExtraServers(
   root: string,
@@ -108,12 +121,22 @@ export async function deployedExtraServers(
 ): Promise<Map<string, ServerSize>> {
   const servers = new Map<string, ServerSize>();
   if (!deployed(previous)) return servers;
+  for (const { name, target, storage } of previous.servers ?? []) {
+    if (!names.includes(name) || !isCloudTarget(target)) continue;
+    if (!recordsServer(previous, target.provider)) continue;
+    servers.set(name, {
+      location: target.location,
+      serverType: target.serverType,
+      ...(storage?.volumeGb !== undefined ? { volumeGb: storage.volumeGb } : {}),
+    });
+  }
   const tfvars = await readValidJson(
     join(root, plan.infra.dir, "terraform.tfvars.json"),
     TfvarsSchema,
   );
   if (tfvars === undefined) return servers;
   for (const name of names) {
+    if (servers.has(name)) continue;
     const variables = extraServerVariables(name);
     const location = tfvars[variables.location];
     const serverType = tfvars[variables.serverType];

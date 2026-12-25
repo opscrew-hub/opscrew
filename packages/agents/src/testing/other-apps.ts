@@ -1,4 +1,4 @@
-import type { AppRecord, HostFacts } from "@opscrew/connector-ssh-host";
+import { type AppRecord, type HostFacts, HostFactsSchema } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { exists, type ProjectPaths, Redactor } from "@opscrew/core";
 import { readServerAddresses, recordServerAddress } from "../shared/server-record";
@@ -24,12 +24,13 @@ export interface FirstAppLook {
  * `requireNoOtherApps`) in a test: a deploy key as provision makes it (synthetic, made now) and
  * the server's address ({@link SERVER_IPV4}), each unless the project has one, so the look has a
  * login; and an inspection that finds `records` there (none by default) and the records of
- * `unreadable` it can't read, or fails with `fails`.
+ * `unreadable` it can't read, or fails with `fails`. `interfaces` are OpsCrew's private networks on
+ * the server, by interface name; without them, inspection couldn't read those.
  */
 export async function firstAppLook(
   paths: ProjectPaths,
   records: readonly AppRecord[] = [],
-  o: { fails?: Error; unreadable?: readonly string[] } = {},
+  o: { fails?: Error; unreadable?: readonly string[]; interfaces?: readonly string[] } = {},
 ): Promise<FirstAppLook> {
   if (!(await exists(paths.files.deployKey))) await ensureDeployKey(paths, new Redactor());
   if ((await readServerAddresses(paths)).deployment === undefined) {
@@ -42,8 +43,27 @@ export async function firstAppLook(
       inspections.push(options);
       if (o.fails !== undefined) throw o.fails;
       const facts = createdServerFacts(records);
+      const { network } = HostFactsSchema.parse({
+        ...facts,
+        network:
+          o.interfaces === undefined
+            ? null
+            : {
+                dropIn: null,
+                interfaces: o.interfaces.map((name) => ({
+                  name,
+                  config: "0".repeat(64),
+                  publicKey: null,
+                  enabled: true,
+                  active: true,
+                  addresses: [],
+                  peers: [],
+                })),
+              },
+      });
       return {
         ...facts,
+        network,
         apps: [...facts.apps, ...(o.unreadable ?? []).map((name) => ({ name, record: null }))],
       };
     },

@@ -21,7 +21,6 @@ import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
   additionsPath,
   allocateLoadBalancerPrivateIps,
-  appServerVariables,
   type CloudInitInputs,
   checkEnvironmentKey,
   checkGameServerAgent,
@@ -45,7 +44,7 @@ import {
 import {
   APP_SERVER,
   backupsBucketOf,
-  type CloudDeployTarget,
+  type CloudProvider,
   type DeployPlan,
   isCloudProvider,
   isCloudTarget,
@@ -60,7 +59,6 @@ import {
   tunedServers,
 } from "@opscrew/plan-schema";
 import { closedPublicPorts } from "@opscrew/secops";
-import { z } from "zod";
 import { type AwsProvisionResult, runAwsProvision } from "../aws";
 import {
   readyEc2ComposeHost,
@@ -271,7 +269,15 @@ import { withSlotKeys } from "./created-servers";
 import { checkProvider, type GitHubSetup, setupCloudflare, setupGitHub } from "./credentials";
 import { readDataKey, requireValidDataEncryptionPolicies } from "./data-encryption";
 import { deploySetupDependabot } from "./dependabot";
-import { renderedServers, requireNoSmallerDisk } from "./disk-guard";
+import {
+  judgedByPlan,
+  onlyPlannedText,
+  plannedServerChanges,
+  refuseFixedResize,
+  renderedServers,
+  requireNoSmallerDisk,
+  tfvarsText,
+} from "./disk-guard";
 import { edgeOriginStep } from "./edge-origin-step";
 import { setupThirdPartyEdge } from "./edge-origin-token";
 import { dataEncryptionStep, refuseDataVolumeDeletion } from "./encryption-step";
@@ -405,6 +411,7 @@ import {
   requireSavedWebPorts,
 } from "./render";
 import { planReplicas, provisionReplicas, replicasLeft, withoutFilledCaps } from "./replica";
+import { type LastRootFiles, lastRootFiles } from "./root-files";
 import {
   buildAppEnvironment,
   deploySecrets,
@@ -727,6 +734,7 @@ async function provisionFlow(
   optionsArg: ProvisionOptions,
   phase: ProvisionPhase,
   extras: PhaseFlowExtras,
+  lastFiles: LastRootFiles,
 ): Promise<ProvisionResult> {
   const root = deps.paths.root;
   // A native game deployed before 093 records no placement: where its services really ran.
@@ -877,6 +885,7 @@ async function provisionFlow(
       requirements,
       git,
       phase,
+      lastFiles,
       command: rerun,
       saved: await savedInfrastructureHashes(deps, options, plan, uptimeHashes),
       refreshAddress: (engine, dir, env) => refreshServerAddress(deps, engine, dir, env),
@@ -950,30 +959,31 @@ async function provisionFlow(
   // A deployed server never moves to a type with a smaller disk: the provider refuses only after
   // switching it off (research R5, S1). The same holds for the server OpsCrew created for an own
   // target, sized from its creator's catalogue as design reads it.
-  const diskWarnings = await requireNoSmallerDisk({
-    root,
-    plan,
-    catalogFor: async (provider, location) =>
-      location === undefined
-        ? vpsConnector(provider, deps).catalog()
-        : (await resolveCatalog(deps, provider, location)).catalog,
-    command,
-  });
+  const catalogFor = async (provider: CloudProvider, location?: string) =>
+    location === undefined
+      ? vpsConnector(provider, deps).catalog()
+      : (await resolveCatalog(deps, provider, location)).catalog;
+  const diskWarnings = await requireNoSmallerDisk({ root, plan, catalogFor, command });
+  // What the files say of the servers until this run writes them, for the look at its plan.
+  const sizesBefore = await tfvarsText(root, plan);
   for (const warning of diskWarnings) deps.reporter.warn(warning);
   // Nor, while apps from other repositories share the server OpsCrew created, a replace, another
   // set of addresses on the web ports or a new private network; a resize keeps room for them
   // (FR-3012, FR-3013). Before anything is written, so a refused `--plan-only` leaves no files.
-  // Both looks at the server read it once: nothing changes there between them.
+  // The looks at the server read it once: nothing changes there between them.
   const lookOnce = { ...services, otherApps: inspectOnce(services.otherApps) };
-  const restarts =
-    sharedHost === undefined
-      ? await requireRoomForOtherApps(deps, plan, {
-          reach: beforeApply(plan),
-          again: rerun,
-          options,
-          services: lookOnce,
-        })
-      : [];
+  const serverChanges = await appServerChanges(deps, plan, options);
+  const restarts = await requireRoomForOtherApps(deps, plan, {
+    changes: serverChanges,
+    reach: beforeApply(plan),
+    again: rerun,
+    options,
+    services: lookOnce,
+  }).catch((error: unknown) => {
+    if (serverChanges.byFiles !== true || !(error instanceof OpsCrewError)) throw error;
+    const hint = [error.hint, onlyPlannedText(plan)].filter((text) => text !== undefined).join(" ");
+    throw new OpsCrewError(error.code, error.message, { hint, cause: error });
+  });
   for (const line of restarts) deps.reporter.warn(line);
   const portsUnseen =
     sharedHost === undefined &&
@@ -1781,6 +1791,10 @@ async function provisionFlow(
       ? [`Cloudflare plan ${zone.plan.hash}, ${plural(zone.plan.changes.length, "change")}`]
       : [],
   );
+  lastFiles.putBack = await lastRootFiles(deps, plan, files, [
+    ...renderStorage(plan, ctx),
+    ...renderBackups(plan, ctx),
+  ]);
   const writtenFiles = await approveAndWriteRenderedFiles(
     deps,
     root,
@@ -1916,6 +1930,33 @@ async function provisionFlow(
     deps.reporter.warn(warning);
     return [warning];
   };
+  // The disks and the other apps again, by the infrastructure plan itself (#583): the first looks
+  // go by the files, which hold its changes already after a run that only planned, or whose plan
+  // was declined or failed. What the first looks said isn't said twice.
+  const lookAtPlan = (made: SavedPlan): Promise<string[]> =>
+    judgedByPlan(async () => {
+      const disks = await requireNoSmallerDisk({ root, plan, catalogFor, command, planned: made });
+      const lines = [
+        ...disks.filter((line) => !diskWarnings.includes(line)),
+        ...(await requireRoomForOtherApps(deps, plan, {
+          changes: unseenServerChange(serverChanges, made, plan),
+          reach: beforeApply(plan),
+          again: rerun,
+          options,
+          services: lookOnce,
+        })),
+      ];
+      for (const line of lines) deps.reporter.warn(line);
+      return lines;
+    });
+  // Another size where the provider can't change it, by the made plan; until then, a run that stops
+  // leaves the last run's files, which tell what the servers run on.
+  const planMade = async (made: SavedPlan): Promise<void> => {
+    await judgedByPlan(() =>
+      refuseFixedResize({ plan, command, planned: made, before: sizesBefore }),
+    );
+    delete lastFiles.putBack;
+  };
   // Encryption at rest that was turned off: the infrastructure plan deletes its volume, so the
   // app's data is moved out before that plan is made (7b-4 finds nothing left to do then).
   if (commits && ownRun === undefined && plan.dataEncryption === undefined) {
@@ -1969,9 +2010,11 @@ async function provisionFlow(
         ...(services.serverHost !== undefined ? { host: services.serverHost } : {}),
       },
       ...first.hooks,
+      planMade,
       // An extra server no longer in the plan is deleted only with its name typed, as destroy asks.
       // A saved plan's servers taken over are named from its imports (it is not planned again).
       approvalNotes: async (saved) => {
+        const seen = await lookAtPlan(saved);
         refuseVolumeShrink(saved);
         await refuseDataVolumeDeletion(deps, beforeApply(plan), services, saved.changes, command);
         // Open SSH to the storage server only when the saved plan deletes a volume (R5).
@@ -1985,6 +2028,7 @@ async function provisionFlow(
         return [
           ...(await lostNotes(saved)),
           ...first.hooks.approvalNotes(saved),
+          ...seen,
           ...warnClosed(saved),
           ...(nativeToDockerNote === undefined ? [] : [nativeToDockerNote]),
           ...removalNotes(
@@ -2063,6 +2107,7 @@ async function provisionFlow(
     throw runnerUnread.error;
   }
   if (options.planOnly === true && applied.plan !== undefined) {
+    await lookAtPlan(applied.plan);
     for (const note of await lostNotes(applied.plan)) deps.reporter.warn(note);
     warnClosed(applied.plan);
   }
@@ -3364,70 +3409,31 @@ interface AppServerChanges {
   webSources?: "change" | "unknown";
   /** A resize: the server's new type. */
   resizeTo?: string;
-}
-
-/** The parts of a plan's JSON that say how it changes the app's server. */
-const ServerPlanJsonSchema = z.object({
-  variables: z.record(z.string(), z.object({ value: z.unknown() })).optional(),
-  resource_changes: z
-    .array(
-      z.object({
-        address: z.string(),
-        change: z.object({
-          before: z.record(z.string(), z.unknown()).nullable().optional(),
-          after: z.record(z.string(), z.unknown()).nullable().optional(),
-        }),
-      }),
-    )
-    .optional(),
-});
-
-/**
- * What the saved plan `saved` does to the app's server (`module.server`'s resource of `type`):
- * a replace or a delete; or a resize, an update whose server attribute holding the root's
- * `server_type` value (the provider's own name for it) differs from before.
- */
-function savedServerChange(
-  saved: Pick<SavedPlan, "changes" | "planJson">,
-  type: string,
-): { replace: boolean; resizeTo?: string } {
-  const server = saved.changes.filter(
-    (change) => change.type === type && change.address.startsWith("module.server."),
-  );
-  if (server.some((change) => change.action === "delete" || change.action === "replace")) {
-    return { replace: true };
-  }
-  const json = ServerPlanJsonSchema.safeParse(saved.planJson);
-  const to = json.data?.variables?.[appServerVariables().serverType]?.value;
-  const updated = json.data?.resource_changes?.find((resource) =>
-    server.some((change) => change.action === "update" && change.address === resource.address),
-  );
-  if (typeof to !== "string" || updated === undefined) return { replace: false };
-  const { before, after } = updated.change;
-  const resized = Object.entries(after ?? {}).some(
-    ([key, value]) => value === to && typeof before?.[key] === "string" && before[key] !== to,
-  );
-  return resized ? { replace: false, resizeTo: to } : { replace: false };
+  /** The files have the server on a private network, which a run that only planned it wrote too. */
+  networkInFiles?: true;
+  /** The replace or resize is by the files, which may hold one that was only planned. */
+  byFiles?: true;
 }
 
 /**
- * What this provision of `plan` (deployed, on a server OpsCrew created) does to the app's server
- * that would break apps from other repositories there, before anything is written. A run that
- * applies an approved saved plan reads the server's replace, delete or resize from that plan's
- * JSON, since the run that made it rewrote the files; otherwise from the files of the last run
- * (`renderedServers`, as the disk check reads them). The web ports' sources: {@link webSourcesOf}.
- * A private network: only the
- * run that makes it, when the last run's `main.tf` put no server on one. Without the last run's
- * `terraform.tfvars.json` (committed with the repository, so rarely missing) only an approved saved
- * plan says what this run does to the server.
+ * What this provision of `plan` (deployed, on a server OpsCrew created; nothing for any other)
+ * does to the app's server that would break apps from other repositories there, before anything is
+ * written. A run that applies an approved saved plan reads the server's replace, delete or resize
+ * from that plan's JSON (`plannedServerChanges`), since the run that made it rewrote the files;
+ * otherwise from the files of the last run (`renderedServers`, as the disk check reads them), and
+ * again from the plan it makes ({@link unseenServerChange}). The web ports' sources:
+ * {@link webSourcesOf}. A private network: only the run that makes it, when the last run's
+ * `main.tf` put no server on one; when it did, the server itself says whether it is on one
+ * (`networkInFiles`). Without the last run's `terraform.tfvars.json` (committed with the
+ * repository, so rarely missing) only an approved saved plan says what this run does to the server.
  */
 async function appServerChanges(
   deps: PhaseDeps,
-  plan: DeployPlan & { target: CloudDeployTarget },
+  plan: DeployPlan,
   options: ProvisionOptions,
 ): Promise<AppServerChanges> {
+  if (!isCloudTarget(plan.target) || !hasDeployment(plan)) return {};
   const root = deps.paths.root;
-  const resourceType = providerProfile(plan.target.provider).serverResourceType;
   const approved = (await savedInfrastructureHashes(deps, options, plan)).apply;
   const saved =
     approved === undefined ? undefined : await findSavedPlan(deps.paths.files.plansDir, approved);
@@ -3438,42 +3444,63 @@ async function appServerChanges(
     if (saved?.planJson === undefined) {
       return enablingLb ? { what: "enabling a managed cloud load balancer", ...web } : web;
     }
-    const fromSaved = savedServerChange(saved, resourceType);
-    if (fromSaved.replace) return { what: "replacing the server" };
+    const fromSaved = plannedServerChanges(saved, plan).get(APP_SERVER);
+    if (fromSaved?.kind === "replace") return { what: REPLACING };
     const resize = {
       ...web,
-      ...(fromSaved.resizeTo !== undefined ? { resizeTo: fromSaved.resizeTo } : {}),
+      ...(fromSaved?.kind === "resize" ? { resizeTo: fromSaved.to } : {}),
     };
     if (enablingLb) return { what: "enabling a managed cloud load balancer", ...resize };
     return resize;
   }
-  let server: { replace: boolean; resizeTo?: string };
+  let resizeTo: string | undefined;
   if (saved?.planJson !== undefined) {
-    server = savedServerChange(saved, resourceType);
+    const server = plannedServerChanges(saved, plan).get(APP_SERVER);
+    if (server?.kind === "replace") return { what: REPLACING };
+    resizeTo = server?.to;
   } else {
     const last = (await renderedServers(root, plan)).get(APP_SERVER);
     const change =
       last === undefined
         ? undefined
         : appServerChange({ ...plan, target: { ...plan.target, ...last } }, plan);
-    server =
-      change?.kind === "resize"
-        ? { replace: false, resizeTo: change.after.serverType }
-        : { replace: change?.kind === "replace" };
+    if (change?.kind === "replace") return { what: REPLACING, byFiles: true };
+    resizeTo = change?.after.serverType;
   }
-  if (server.replace) return { what: "replacing the server" };
   const changes: AppServerChanges = {
     ...web,
-    ...(server.resizeTo !== undefined ? { resizeTo: server.resizeTo } : {}),
+    ...(resizeTo !== undefined ? { resizeTo } : {}),
+    ...(resizeTo !== undefined && saved?.planJson === undefined ? { byFiles: true } : {}),
   };
   if (plan.network !== undefined) {
     const main = await readTextIfExists(join(root, rootMainFile(plan)));
-    if (main?.includes("wireguard_port") !== true) {
-      return { what: "putting the server on a private network", ...changes };
-    }
+    if (main?.includes("wireguard_port") !== true) return { what: NETWORKING, ...changes };
+    changes.networkInFiles = true;
   }
   if (enablingLb) return { what: "enabling a managed cloud load balancer", ...changes };
   return changes;
+}
+
+/** A replace of the app's server, as `requireNoOtherApps` words it. */
+const REPLACING = "replacing the server";
+
+/** The app's server becoming a member of a private network, as `requireNoOtherApps` words it. */
+const NETWORKING = "putting the server on a private network";
+
+/**
+ * The replace or resize of the app's server in the infrastructure plan `made` that the look before
+ * it was made (`seen`) didn't know of. Once that look passed a change no other app allows, none
+ * runs there, or the run goes on without knowing as the user asked.
+ */
+function unseenServerChange(
+  seen: AppServerChanges,
+  made: SavedPlan,
+  plan: DeployPlan,
+): AppServerChanges {
+  const change = plannedServerChanges(made, plan).get(APP_SERVER);
+  if (change === undefined || seen.what !== undefined) return {};
+  if (change.kind === "replace") return { what: REPLACING };
+  return change.to === seen.resizeTo ? {} : { resizeTo: change.to };
 }
 
 /**
@@ -3516,6 +3543,20 @@ async function webSourcesRefused(
   const found = await otherAppsOnServer(deps, reach, { services });
   if (!found.reached || found.unreadable.length > 0) return true;
   return servesWeb(plan) && webSourcesMisfit(plan, found.apps).length > 0;
+}
+
+/**
+ * Whether the server is on no private network of OpsCrew's yet, by the server itself: a provider's
+ * plan doesn't show it where the firewall is the server's own. One that can't be looked at doesn't
+ * count, since a server on a network may answer there alone.
+ */
+async function offPrivateNetwork(
+  deps: PhaseDeps,
+  reach: DeployPlan,
+  services: OtherAppsServices,
+): Promise<boolean> {
+  const found = await otherAppsOnServer(deps, reach, { services });
+  return found.reached && found.onPrivateNetwork === false;
 }
 
 /**
@@ -3695,8 +3736,8 @@ function inspectOnce(services: OtherAppsServices = {}): OtherAppsServices {
 /**
  * The first app's look at its server OpsCrew created before this run changes what holds the apps
  * from other repositories that share it (FR-3012, FR-3013), through `reach` (the plan the server
- * is reached by before the infrastructure apply): a change of {@link appServerChanges} refuses
- * while one is there (`requireNoOtherApps`), which a resize in the same run needs no other look
+ * is reached by before the infrastructure apply): one of `changes` ({@link appServerChanges})
+ * refuses while one is there (`requireNoOtherApps`), which a resize in the same run needs no other look
  * for; a resize alone must still hold their memory limits beside this app's, the edge and the
  * system's reserve, on a type the provider's catalogue lists. Returns what the infrastructure
  * approval says once a resize fits: that they restart with the server, and design's warning when
@@ -3707,6 +3748,7 @@ async function requireRoomForOtherApps(
   deps: PhaseDeps,
   plan: DeployPlan,
   input: {
+    changes: AppServerChanges;
     reach: DeployPlan;
     again: string;
     options: ProvisionOptions;
@@ -3714,10 +3756,9 @@ async function requireRoomForOtherApps(
   },
 ): Promise<string[]> {
   const { target } = plan;
-  if (!isCloudTarget(target) || !hasDeployment(plan)) return [];
-  const { reach, again, options } = input;
+  if (!isCloudTarget(target)) return [];
+  const { changes, reach, again, options } = input;
   const skip = options.skipOtherAppsCheck;
-  const changes = await appServerChanges(deps, { ...plan, target }, options);
   const { resizeTo } = changes;
   const services = input.services.otherApps ?? {};
   const webRefused =
@@ -3726,7 +3767,12 @@ async function requireRoomForOtherApps(
     const doubt = await webSourcesDoubt(deps, plan, reach, services);
     if (doubt !== undefined) deps.reporter.warn(doubt);
   }
-  const what = webRefused ? WEB_SOURCES : changes.what;
+  const what = webRefused
+    ? WEB_SOURCES
+    : (changes.what ??
+      (changes.networkInFiles && (await offPrivateNetwork(deps, reach, services))
+        ? NETWORKING
+        : undefined));
   if (what !== undefined) {
     // Past it, no app runs there that a resize could leave too little memory.
     await requireNoOtherApps(deps, reach, what, again, { skip, services });
@@ -4011,6 +4057,7 @@ export async function runPhaseFlow(
   return runPhase(deps, phase, async () => {
     const logins = await loginsFirst(deps, phase, options, extras);
     if (logins.stop !== undefined) return logins.stop;
+    const lastFiles: LastRootFiles = {};
     try {
       const { beforeSwitch } = logins;
       const result = await provisionFlow(
@@ -4018,6 +4065,7 @@ export async function runPhaseFlow(
         logins.options,
         phase,
         beforeSwitch === undefined ? extras : { ...extras, beforeSwitch },
+        lastFiles,
       );
       if (!(options.planOnly && (options.approveHashes ?? []).length === 0)) {
         await deps.state.markPhase(
@@ -4033,6 +4081,9 @@ export async function runPhaseFlow(
       };
       if (options.planOnly === true) await keepShownHashes(deps.paths, whole);
       return whole;
+    } catch (error) {
+      await lastFiles.putBack?.();
+      throw error;
     } finally {
       // A run that only showed a switch, or left it for another one, keeps none of the new logins'
       // passwords it rendered: with them, the next run would take the switch for made.
