@@ -151,7 +151,7 @@ const password = () => randomBytes(20).toString("hex");
 const credentials = (rcon: string) =>
   put(
     "/srv/apps/bot/game-agent.env",
-    `OPSCREW_GAME_AGENT_URL=wss://localhost:8443/agent\nOPSCREW_GAME_AGENT_TOKEN=opscrew_game_agent_${fakeSecret(
+    `OPSCREW_GAME_AGENT_URL=wss://127.0.0.1:8443/agent\nOPSCREW_GAME_AGENT_TOKEN=opscrew_game_agent_${fakeSecret(
       "generic-password",
       "start-agent",
     )
@@ -177,7 +177,7 @@ install -d -m 0750 -o deploy -g deploy /srv/apps/bot
 install -d -m 0750 -o ${USER} -g ${USER} ${HOME} ${HOME}/serverfiles
 install -d -m 0700 -o ${USER} -g ${USER} ${HOME}/.tmux ${HOME}/game-backups
 install -d -m 0700 /var/lib/opscrew-game-agent /var/lib/opscrew-game-agent/bot
-mkdir -p /etc/dash && openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout /etc/dash/key.pem -out /etc/dash/cert.pem 2>/dev/null
+mkdir -p /etc/dash && openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost -addext subjectAltName=IP:127.0.0.1 -keyout /etc/dash/key.pem -out /etc/dash/cert.pem 2>/dev/null
 chmod 644 /etc/dash/cert.pem`);
     put(`${HOME}/mcserver`, GAME, "755");
     put(

@@ -179,7 +179,9 @@ const GAME_RUNNING = `  // Unprivileged, so no sudo rule is added. A oneshot uni
  * unprivileged running state, and the typed route, which checks the request's shape and grant and
  * hands it to the game user's data helper. Patches and rollbacks are changes; reads are not.
  */
-const TYPED_AGENT = String.raw`  const revisionKey = randomBytes(32).toString("hex");
+const typedAgent = (
+  start: boolean,
+): string => String.raw`  const revisionKey = randomBytes(32).toString("hex");
 ${GAME_RUNNING}  async function typedEdit(raw, token) {
     // Only the request's own keys go on: an envelope field never makes it a bad request.
     const request = {};
@@ -214,7 +216,7 @@ ${GAME_RUNNING}  async function typedEdit(raw, token) {
       if (holdsToken(set[pointer], token)) return refuse("sensitive");
     }
     const changes = op !== "read";
-    if (pending >= 4 || (changes && mutating)) return refuse("busy");
+${start ? '    if (changes && !mutating && await gameStarts("config-edit")) return refuse("busy");\n' : ""}    if (pending >= 4 || (changes && mutating)) return refuse("busy");
     if (changes) record({ ...entry, outcome: "requested" });
     pending++;
     if (changes) mutating = true;
@@ -270,8 +272,8 @@ function validateControlBounds(b) {
  */
 const CONTROLS_AGENT = (linuxGsmRcon: boolean, start: boolean, rconScript?: string): string =>
   linuxGsmRcon
-    ? `${RECORD_LAST}${LINUXGSM_RCON_AGENT}${READ_GAME_START}${linuxGsmRconSync(serviceWait(start), start ? START_SCRIPT_WAIT : "")}${rconScript === undefined ? "" : linuxGsmRconConsole(rconScript)}${NO_DIALECT}${CONTROL_CORE}`
-    : `${RECORD_LAST}${ARMA_RCON_STATE}${READ_GAME_START}${ARMA_RCON_AGENT}${CONTROL_CORE}`;
+    ? `${RECORD_LAST}${LINUXGSM_RCON_AGENT}${readGameStart(start)}${linuxGsmRconSync(serviceWait(start), start ? START_SCRIPT_WAIT : "")}${rconScript === undefined ? "" : linuxGsmRconConsole(rconScript)}${NO_DIALECT}${CONTROL_CORE}`
+    : `${RECORD_LAST}${ARMA_RCON_STATE}${readGameStart(start)}${ARMA_RCON_AGENT}${CONTROL_CORE}`;
 
 /** The moderation handlers come only with a dialect. */
 const NO_DIALECT = `  const rconDialect = undefined;
@@ -302,14 +304,16 @@ const ARMA_RCON_STATE = String.raw`  // RCON's settings reach the game's config 
 
 `;
 
-const READ_GAME_START = String.raw`  // Unprivileged. False when systemd doesn't answer, or while the game starts or stops.
+const readGameStart = (
+  start: boolean,
+): string => String.raw`  // Unprivileged. False when systemd doesn't answer, or while the game starts or stops.
   async function readGameStart() {
-    const shown = await execute(SYSTEMCTL, ["show", "--property=ActiveState", "--property=ActiveEnterTimestampMonotonic", unit], 4000);
+    const shown = await execute(SYSTEMCTL, ["show", "--property=ActiveState", "--property=ActiveEnterTimestampMonotonic", ${start ? '"--property=Job", ' : ""}unit], 4000);
     const state = /^ActiveState=([a-z-]+)$/m.exec(shown.stdout)?.[1];
     const entered = /^ActiveEnterTimestampMonotonic=(\d{1,16})$/m.exec(shown.stdout)?.[1];
     if (shown.code !== 0 || !state || !entered) return false;
     gameStart = state === "active" ? entered : "";
-    return ["active", "inactive", "failed"].includes(state);
+    return ["active", "inactive", "failed"].includes(state)${start ? " && !/^Job=[1-9]/m.test(shown.stdout)" : ""};
   }
 `;
 
@@ -790,7 +794,7 @@ function createAgent({ env, read, execute, audit, WebSocket, now = Date.now, rea
   let mutating = false;
   let windowStart = now();
   let count = 0;
-${start ? START_SCRIPT_AGENT : ""}${typed ? TYPED_AGENT : ""}${controls && !typed ? GAME_RUNNING : ""}${controls ? CONTROLS_AGENT(linuxGsmRcon, start, rconConsole ? native?.serverScript : undefined) : ""}  async function dispatch(request, token) {
+${start ? START_SCRIPT_AGENT : ""}${typed ? typedAgent(start) : ""}${controls && !typed ? GAME_RUNNING : ""}${controls ? CONTROLS_AGENT(linuxGsmRcon, start, rconConsole ? native?.serverScript : undefined) : ""}  async function dispatch(request, token) {
     const { requestId, action } = request;
 ${controls ? '    // A control is no action: the controls in the bounds are its grant (spec FR-9143).\n    if (action === "control") return handleControl(request);\n' : ""}    const allowed = bounds.allowedActions.includes(action);
     const entry = { requestId, action: ACTIONS.has(action) ? action : "unknown" };
@@ -818,7 +822,7 @@ ${held ? HOLD_REFUSAL : ""}${typed ? '    if (action === "config-edit" && global
       return refuse("Console commands must fit on one printable ASCII line of up to 256 characters.");
     }
     const changes = action !== "status" && action !== "console-stream";
-${start ? "    const ends = mutating && await endsStart(action);\n" : ""}    if (pending >= 4 || (changes && mutating${start ? " && !ends" : ""})) return refuse("Another game action is in progress.");
+${start ? "    const ends = mutating && await endsStart(action);\n    if (changes && !mutating && await gameStarts(action)) return refuse(GAME_STARTS);\n" : ""}    if (pending >= 4 || (changes && mutating${start ? " && !ends" : ""})) return refuse("Another game action is in progress.");
     if (changes) record({ ...entry, outcome: "requested" });
     pending++;
     if (changes) mutating = true;

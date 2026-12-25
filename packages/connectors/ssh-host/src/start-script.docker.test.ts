@@ -29,7 +29,7 @@ const UBUNTU =
 const NAME = `opscrew-start-script-${process.pid}`;
 const DOCKERFILE = `FROM ${UBUNTU}
 RUN apt-get update -qq \\
- && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends systemd systemd-sysv dbus tmux procps python3-minimal \\
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends systemd systemd-sysv dbus tmux procps python3 \\
  && rm -rf /var/lib/apt/lists/* \\
  && systemctl mask getty.target console-getty.service systemd-logind.service
 STOPSIGNAL SIGRTMIN+3

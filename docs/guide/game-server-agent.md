@@ -222,6 +222,9 @@ site only takes a second start. Whatever the script leaves running is ended befo
 Write it so that it can run at every start: when nothing changed, it should do nothing and end quickly. What it prints
 goes to the service's log. Don't print secrets.
 
+It shares the game's memory limit (`linuxgsm.memoryMb`), when the plan has one, and may run up to 512 processes. A script that uses up the
+memory is stopped, and the game doesn't start.
+
 ### When a start fails
 
 Nothing starts the game again by itself, so a failing script doesn't ask a download site again and
@@ -242,12 +245,16 @@ and in each `status` reply has the details:
 | `running` | The script runs; the service's `status` is `activating`. | Wait for it. |
 | `ok` | It finished, and the game was started. | |
 | `failed` | It ended with `exitCode`. `lines` holds up to 20 of its last lines. | Fix what they name, then start the game again. |
+| `failed`, `reason` is `memory` | It ran out of memory. `memoryMb` is the game's limit, when that is what it used up. | Let it use less, or raise `linuxgsm.memoryMb`, then start the game again. |
 | `timeout` | It ran longer than 30 minutes and was stopped. | Fix what holds it up, then start the game again. |
 | `refused`, `reason` is `changed` | The deployed script isn't the approved one. | Run `opscrew provision` and approve it. |
 | `refused`, `reason` is `no-release`, `missing-file` or `release` | The script or a file isn't on the server. | Run the deploy workflow, or `opscrew provision` when the plan changed. |
 | `refused`, `reason` is `game-running` | The game already ran outside its service. | Stop that game on the server, then start it again. |
 | `refused`, `reason` is `server` | The server couldn't prepare the script. | Check its free disk space. |
 | `stopped`, `interrupted` | It was cut short by a stop of the service or of the server. | Start the game again. |
+
+After a reboot of the server the game starts by itself, with its script. The agent answers meanwhile: `status` shows
+`activating`, `stop` ends the script, and it refuses other changes until the game has started.
 
 A start waits for the script, so the agent answers `start`, `restart` and `game-update` up to 30 minutes later than
 without one. Ask for `status` to follow it. Meanwhile it refuses other changes, except `stop` while the script runs: that

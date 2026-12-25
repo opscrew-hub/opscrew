@@ -511,6 +511,7 @@ reuse them.
       script and its files stay in use together, and the deploy, `status` and the agent
       (`startScriptWaiting`) say that another waits;
     - **the agent's `stop`** ends a running script, and the game stays stopped;
+    - **after a boot** the agent answers while the script runs, and changes nothing but by a `stop`;
     - **checked** under a real systemd in a container; a live check stays open
       (`docs/e2e-coverage.md`).
   - **Verify:** `pnpm check`, and `gh workflow run docker-tests.yml --ref <branch> -f package=@opscrew/connector-ssh-host -f files="src/start-script.docker.test.ts"`.

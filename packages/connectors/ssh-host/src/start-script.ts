@@ -9,8 +9,10 @@
  * - The approved host plan holds the script's SHA-256. The `linuxgsm` step writes it into a
  *   root-owned helper, which the game's unit runs first (`ExecStartPre`), so every start goes
  *   through it: the agent's, one after an update, `systemctl`'s and the one at boot.
- * - The helper copies the archive's files into a folder of root's, compares the copied script's
- *   SHA-256 with the approved one, and runs that copy as the game's user, inside the unit's sandbox.
+ * - The helper unpacks the archive as the game's user into a scratch file, copies that into a folder
+ *   of root's, compares the copied script's SHA-256 with the approved one, and runs that copy as the
+ *   game's user, inside the unit's sandbox. No process of that user ever holds the copy open for
+ *   writing: one could be made to hand its descriptor over.
  * - A deploy whose script isn't the approved one leaves the last approved script and its files in
  *   place, all of them, and only notes that a release waits ({@link GAME_RELEASE_WAITING_FILE}).
  * - Whatever goes wrong, the game doesn't start, and `last-start` says why.
@@ -204,13 +206,16 @@ record() {
     [ "$1" = running ] || printf 'ended=%s\\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     [ -z "\${2:-}" ] || printf 'exit=%s\\n' "$2"
     [ -z "\${3:-}" ] || printf 'reason=%s\\n' "$3"
+    [ -z "\${memory_mb:-}" ] || printf 'memory_mb=%s\\n' "$memory_mb"
     case "$1" in
       failed | timeout)
         echo
         journalctl --sync >/dev/null 2>&1
         journalctl -q --no-pager -o cat -n 20 _SYSTEMD_INVOCATION_ID="\${INVOCATION_ID:-none}" \\
           SYSLOG_IDENTIFIER=opscrew-start-script 2>/dev/null |
-          tr -d '\\000-\\010\\013-\\037\\177' | cut -c 1-500 ;;
+          tr -d '\\000-\\010\\013-\\037\\177' |
+          # The readers mask secrets, so no word may arrive as a part of itself.
+          awk 'length($0) > 2000 { $0 = substr($0, 1, 2000); sub(/[^ \\t]*$/, "[cut]") } { print }' ;;
     esac
   } > "$state/last-start.new" &&
     chgrp deploy "$state/last-start.new" && chmod 0640 "$state/last-start.new" &&
@@ -224,10 +229,38 @@ refuse() {
   exit 1
 }
 
+# The kernel's count of NAME (oom, oom_kill) in this unit's cgroup, which the unit's limit applies to.
+cgroup() {
+  sed -n 's/^0:://p; s/^[0-9]*:name=systemd://p' /proc/self/cgroup | head -n 1
+}
+memory_events() {
+  group=$(cgroup)
+  for events in "/sys/fs/cgroup$group/memory.events" "/sys/fs/cgroup/memory$group/memory.oom_control"; do
+    [ ! -r "$events" ] || { sed -n "s/^$1 //p" "$events"; return; }
+  done
+}
+# Since this start, has the kernel ended something here because memory ran out? memory_mb is then the
+# game's limit when that is what ran out. What the script itself then says means nothing.
+out_of_memory() {
+  kills_now=$(memory_events oom_kill)
+  [ "\${kills_now:-0}" -gt "\${kills:-0}" ] || return 1
+  memory_mb=
+  ooms_now=$(memory_events oom)
+  if [ "\${ooms_now:-0}" -gt "\${ooms:-0}" ]; then
+    limit_bytes=$(cat "/sys/fs/cgroup$(cgroup)/memory.max" 2>/dev/null)
+    case "$limit_bytes" in '' | *[!0-9]*) ;; *) memory_mb=$((limit_bytes / 1048576)) ;; esac
+  fi
+}
+no_memory() {
+  record failed '' memory
+  echo "opscrew: The game was not started: its start script $script used up the memory\${memory_mb:+ limit of $memory_mb MB}. Let it use less, or give the game more memory, then start it again." >&2
+  exit 1
+}
+
 # Ends what the script left running, in whatever session: all else in the unit's cgroup. The game
 # isn't there yet.
 end_leftovers() {
-  group=$(sed -n 's/^0:://p; s/^[0-9]*:name=systemd://p' /proc/self/cgroup | head -n 1)
+  group=$(cgroup)
   [ "\${group##*/}" = '${linuxGsmUnit(app)}' ] || return 0
   for base in /sys/fs/cgroup /sys/fs/cgroup/systemd; do
     [ -r "$base$group/cgroup.procs" ] || continue
@@ -255,17 +288,29 @@ done
 # A stop of the unit is no failure of it: systemd then starts nothing after this. Any other signal is.
 stopped() {
   trap '' HUP INT TERM
+  # systemd also stops the unit when the kernel ended something in it.
+  if out_of_memory; then
+    end_leftovers
+    rm -rf -- "$run"
+    no_memory
+  fi
   end_leftovers
   rm -rf -- "$run"
   record stopped
   [ "$(timeout 5 systemctl is-active '${linuxGsmUnit(app)}' 2>/dev/null)" != deactivating ] || exit 0
   exit 143
 }
+kills=$(memory_events oom_kill)
+ooms=$(memory_events oom)
 trap stopped HUP INT TERM
 record running || refuse server "OpsCrew's helper could not write in $state. Check the server's free disk space, then start it again."
 
-# From here on only root's copies count: the deploy and the game can't change them.
-rm -rf -- "$run" && mkdir -m 0700 -- "$run" "$run/files" && read_release > "$run/release.tar"
+# From here on only root's copies count. A process of the deploy user or of the game's never gets one
+# open for writing: another process of that user could take the descriptor from it where the kernel
+# lets a user trace its own processes, and write after the check. So they write a pipe or the scratch
+# file, and root the copies.
+rm -rf -- "$run" && mkdir -m 0700 -- "$run" "$run/files" &&
+  read_release | head -c ${MAX_ARCHIVE_BYTES + 1} > "$run/release.tar"
 size=$(stat -c %s "$run/release.tar" 2>/dev/null || echo 0)
 [ "$size" -gt 0 ] ||
   refuse no-release "no deployed release has its start script $script. Run the deploy workflow, then start it again."
@@ -273,14 +318,17 @@ size=$(stat -c %s "$run/release.tar" 2>/dev/null || echo 0)
   refuse release "the deployed release of its start script $script is too large. Run the deploy workflow again, then start it again."
 for path in $paths; do
   copy="$run/files/$path"
+  rm -f -- "$run/scratch"
   as "$user" tar -tf - < "$run/release.tar" 2>/dev/null | grep -qxF -- "$path" &&
     mkdir -p -- "$(dirname "$copy")" &&
-    (ulimit -f ${MAX_ARCHIVE_BYTES / 512}; as "$user" tar -xOf - "$path" < "$run/release.tar" > "$copy" 2>/dev/null) ||
+    (ulimit -f ${MAX_ARCHIVE_BYTES / 512}; as "$user" tar -xOf - "$path" < "$run/release.tar" > "$run/scratch" 2>/dev/null) &&
+    head -c ${MAX_ARCHIVE_BYTES + 1} < "$run/scratch" > "$copy" &&
+    [ "$(stat -c %s "$copy")" -le ${MAX_ARCHIVE_BYTES} ] ||
     refuse missing-file "the deployed release lacks $path, which the server's approved plan names. Run opscrew provision if the plan changed, else the deploy workflow, then start it again."
 done
 [ "$(sha256sum < "$run/files/$script" | cut -d ' ' -f 1)" = "$sha256" ] ||
   refuse changed "its start script $script differs from the one approved for this server. If that change is yours, run opscrew provision and approve it, then start it again."
-{ rm -f "$run/release.tar" &&
+{ rm -f "$run/release.tar" "$run/scratch" &&
   chown -R "root:$user" "$run" &&
   find "$run" -type d -exec chmod 0750 {} + &&
   find "$run/files" -type f -exec chmod 0640 {} + &&
@@ -299,6 +347,7 @@ exec systemd-cat -t opscrew-start-script timeout -k 15 "$limit" setpriv --reuid 
   "$run/files/$script" </dev/null) || rc=$?
 end_leftovers
 rm -rf -- "$run"
+if out_of_memory; then no_memory; fi
 if [ "$rc" = 0 ]; then
   record ok 0
   exit 0
@@ -528,7 +577,7 @@ IFS= read -r start_helper_b64 && IFS= read -r start_release_b64 ||
     apply: `start_failure() {
   last() { sed -n "s/^$1=//p" "$START_STATE/last-start" 2>/dev/null | head -n 1; }
   case "$(last outcome)" in
-    failed) why="failed with exit code $(last exit)" ;;
+    failed) if [ "$(last reason)" = memory ]; then why="used up the memory it may have"; else why="failed with exit code $(last exit)"; fi ;;
     timeout) why="ran longer than ${START_SCRIPT_MINUTES} minutes and was stopped" ;;
     refused) why="was not run" ;;
     *) echo "${START_FAILURE}"; return ;;
@@ -544,7 +593,8 @@ ${
   release === undefined
     ? ""
     : `# For a server whose release has no such script or files. It arrives whole before the helper
-# changes, so whatever fails here leaves the last approved script and its files in use.
+# changes, so a failure up to there leaves the last approved script and its files in use. Cut off
+# between the helper and the last mv below, the next start is refused, and provision puts it right.
 [ -d "$START_RELEASE_DIR" ] || runuser -u deploy -- mkdir -m 0750 -- "$START_RELEASE_DIR" </dev/null
 printf '%s' "$start_release_b64" | base64 -d |
   runuser -u deploy -- sh -c 'set -eu
@@ -555,7 +605,7 @@ cat > ".$2.next"
 [ "$(sha256sum ".$2.next" | cut -d " " -f 1)" = "$3" ]' sh "$START_RELEASE_DIR" "$START_RELEASE_FILE" "$START_RELEASE_SHA" ||
   fail "OpsCrew could not put the start script and its files in $START_RELEASE_DIR. Check the server's free disk space, then run the command again."
 `
-}install -d -m 0755 -o root -g root "$state_root" "$START_STATE"
+}install -d -m 0755 -o root -g root "$LIBEXEC_DIR" "$state_root" "$START_STATE"
 rm -f -- "$START_STATE/last-start"
 printf '%s' "$start_helper_b64" | base64 -d | write_file "$START_HELPER" 0755 root:root
 ${
@@ -578,16 +628,17 @@ ${inPlace}start_script_ok || fail "The start script's helper $START_HELPER or it
 
 /** The inspection's lines: `start_helper_sha256`, both owners and modes, and `start_deployed`. */
 export const INSPECT_START_SCRIPT = `if [ -f "$START_HELPER" ] && [ ! -L "$START_HELPER" ]; then
-  echo "start_helper_sha256=$(sha256sum "$START_HELPER" | awk '{print $1}')"
+  printf 'start_helper_sha256=%s\\n' "$(sha256sum "$START_HELPER" | awk '{print $1}')"
   start_stat=$(stat -c '%u:%g:%a' "$START_HELPER")
-  echo "start_helper_stat=$start_stat"
-  if [ "$start_stat" = ${HELPER_STAT} ]; then echo "start_deployed=$("$START_HELPER" deployed)"; fi
+  printf 'start_helper_stat=%s\\n' "$start_stat"
+  if [ "$start_stat" = ${HELPER_STAT} ]; then printf 'start_deployed=%s\\n' "$("$START_HELPER" deployed)"; fi
 fi
 if [ -e "$START_RELEASE_DIR/$START_WAITING_FILE" ]; then
   start_waiting=$(runuser -u deploy -- timeout 10 head -c 4096 "$START_RELEASE_DIR/$START_WAITING_FILE" 2>/dev/null </dev/null | head -n 2 | tr '\\n' ' ') || start_waiting=""
-  echo "start_waiting=\${start_waiting% }"
+  # The deploy user wrote it, and dash's echo would read its backslashes as line ends.
+  printf 'start_waiting=%s\\n' "\${start_waiting% }"
 fi
-if [ -d "$START_STATE" ]; then echo "start_state_stat=$(stat -c '%u:%g:%a' "$START_STATE")"; fi`;
+if [ -d "$START_STATE" ]; then printf 'start_state_stat=%s\\n' "$(stat -c '%u:%g:%a' "$START_STATE")"; fi`;
 
 /** Reads {@link INSPECT_START_SCRIPT}'s lines. */
 export function parseStartScriptFacts(map: ReadonlyMap<string, string>): StartScriptFacts {

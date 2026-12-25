@@ -1,5 +1,6 @@
 import { GAME_RELEASE_WAITING_FILE, startScriptHelperPath } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
+import { redactOutput } from "@opscrew/core";
 import { linuxGsmService } from "@opscrew/iac-templates";
 import { type DeployPlan, linuxGsmOf } from "@opscrew/plan-schema";
 
@@ -15,6 +16,8 @@ export interface StartScriptStatus {
   endedAt?: string;
   exitCode?: number;
   reason?: string;
+  /** The game's memory limit, when the script used it up (`failed`, `reason` is `memory`). */
+  memoryMb?: number;
   /** Its last lines when it failed, redacted. */
   lines?: string[];
 }
@@ -52,6 +55,7 @@ export function parseLastStart(text: string): StartScriptStatus | undefined {
   const endedAt = value("ended", TIME);
   const exit = value("exit", /^\d{1,3}$/);
   const reason = value("reason", /^[a-z-]{1,32}$/);
+  const memory = value("memory_mb", /^\d{1,9}$/);
   const last = rest.join("\n\n").trimEnd();
   return {
     state,
@@ -60,6 +64,7 @@ export function parseLastStart(text: string): StartScriptStatus | undefined {
     ...(endedAt === undefined ? {} : { endedAt }),
     ...(exit === undefined ? {} : { exitCode: Number(exit) }),
     ...(reason === undefined ? {} : { reason }),
+    ...(memory === undefined ? {} : { memoryMb: Number(memory) }),
     ...(last === "" ? {} : { lines: last.split("\n") }),
   };
 }
@@ -85,7 +90,7 @@ export async function readStartScriptStatus(
   // One line each for the service and the waiting release, then the record.
   const [active = "", waiting = "", ...record] = (
     await ask(
-      `echo "$(systemctl is-active ${linuxGsmService(plan)} 2>/dev/null)"; echo "$(sed -n 3p /srv/apps/${app}/${GAME_RELEASE_WAITING_FILE} 2>/dev/null)"; cat /var/lib/opscrew-gamesrv/${app}/last-start 2>/dev/null || true`,
+      `printf '%s\\n' "$(systemctl is-active ${linuxGsmService(plan)} 2>/dev/null)"; printf '%s\\n' "$(sed -n 3p /srv/apps/${app}/${GAME_RELEASE_WAITING_FILE} 2>/dev/null)"; cat /var/lib/opscrew-gamesrv/${app}/last-start 2>/dev/null || true`,
     )
   ).split("\n");
   const last = parseLastStart(record.join("\n"));
@@ -97,10 +102,15 @@ export async function readStartScriptStatus(
           linuxGsmStartScript: {
             ...last,
             ...(cut ? { state: "interrupted" as const } : {}),
-            // Redacted together: a private key spans lines.
+            // Redacted together, since a private key spans lines, and cut only then: the first line
+            // of a key, or the end of a secret, may be missing.
             ...(last.lines === undefined
               ? {}
-              : { lines: redact(last.lines.join("\n")).split("\n") }),
+              : {
+                  lines: redactOutput(last.lines.join("\n"), redact)
+                    .split("\n")
+                    .map((line) => line.slice(0, 500)),
+                }),
           },
         }),
     ...(TIME.test(waiting) ? { linuxGsmStartScriptWaiting: { deployedAt: waiting } } : {}),
@@ -155,9 +165,11 @@ function lastRunLines(status: StartScriptStatus): string[] {
       return [`${name}: stopped before it finished (started at ${startedAt})`];
     default: {
       const why =
-        state === "timeout"
-          ? "ran longer than it may and was stopped"
-          : `failed with exit code ${status.exitCode ?? "unknown"}`;
+        status.reason === "memory"
+          ? `${status.memoryMb === undefined ? "ran out of memory" : `used up the game's memory limit of ${status.memoryMb} MB`} (let it use less, or give the game more memory)`
+          : state === "timeout"
+            ? "ran longer than it may and was stopped"
+            : `failed with exit code ${status.exitCode ?? "unknown"}`;
       const lines = status.lines ?? [];
       return [
         `${name}: ${why} at ${ended}, so the game did not start.${lines.length === 0 ? " `opscrew logs` shows what it printed" : " Its last lines:"}`,

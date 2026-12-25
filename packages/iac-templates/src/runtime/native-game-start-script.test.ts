@@ -344,9 +344,9 @@ describe("the native agent of a game with a start script (#609)", () => {
   });
 
   it("cuts long lines only after it masked them", async () => {
-    const last = record("failed", `exit=1\n\n${"y".repeat(480)} {{TOKEN}}\n`);
+    const last = record("failed", `exit=1\n\n${"y".repeat(495)} {{TOKEN}}\n`);
     const { reply, token } = await ask("start", last, [failed]);
-    const line = (reply?.startScript as { lines: string[] }).lines[0] ?? "";
+    const line = (reply?.startScript as { lines: string[] } | undefined)?.lines[0] ?? "";
     expect(line).toHaveLength(500);
     expect(line).not.toContain(token.slice(0, 19));
   });

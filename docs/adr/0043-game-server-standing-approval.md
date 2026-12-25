@@ -874,9 +874,13 @@ agent stay as they were.
   commit has it, in the host plan. The hash-approved step writes it, with the script's path and the names of
   its files, into a root-owned helper. The game's unit runs that helper first (`ExecStartPre`), so
   every start goes through it: the agent's `start` and `restart`, the one after an update, `systemctl`'s and
-  the one at boot. The helper copies the deployed files into a folder only root can write, compares the
-  copied script with the approved SHA-256 and runs that copy. Nothing the game's user or the deploy user can
-  change lies between the check and the run.
+  the one at boot. The helper has the deployed files unpacked into a scratch file, copies that into a folder only root can write,
+  compares the copied script with the approved SHA-256 and runs that copy. No process of the game's user or the
+  deploy user ever has the copy open for writing.
+- **What remains.** Where the kernel lets a user trace its own processes (Yama's `ptrace_scope` 0), another
+  process of the game's user can take over the running script, as it can any process of that user. It then has the game user's
+  rights and no more: it gets nothing it didn't have before, but what the script does is then its choice, and the
+  record can still say `ok`.
 - **As what.** As the game's user, in the game's own unit and so in its sandbox and its memory, CPU and task
   limits, with no capability and no way to get one, with an environment of its own that holds no token, password or
   key, and nothing on its standard input. Root runs only the helper around it.
@@ -892,8 +896,12 @@ app's folder and replaces the last one in one step. It runs nothing. It does so 
 names of its files are the approved ones. Otherwise the last approved script and its files stay as they are,
 all of them together, and the deploy leaves a note that a release waits for an approval, and warns. So a crash, a
 reboot or a restart meanwhile goes on with the last approved set. The approved host plan then carries the
-new archive, and puts it there whole before it changes the helper. Deploying an earlier commit with the approved script
+new archive, and has it there whole before it changes the helper. Cut off in the moment between the helper and
+the archive's last step, the server refuses starts until the next `provision`. Deploying an earlier commit with the approved script
 brings that commit's files back.
+
+**After a boot.** The game's service then starts by itself, with its script. The agent doesn't wait for it, so that
+`status` and `stop` work. Until the game has started, the agent refuses every other change and writes no RCON settings.
 
 **Stopping it.** The agent's `stop` ends a script that runs, though it refuses every other change during a
 start: systemd cancels the start, the helper ends the script and all it started, and the game stays stopped.

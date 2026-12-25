@@ -1415,6 +1415,8 @@ fi`,
   // Empty for a plan without ports and public ports, whose scripts stay as they were.
   const ports = linuxGsmPortScripts(data);
   // So is this one without a start script.
+  // The helper and its folder come before the unit that needs them, and go after it: a step cut off
+  // in between never leaves a unit that can't start.
   const start = startScriptLines(startScriptGame(data.app, data.serverScript), data);
 
   const checkAndVerifyParams =
@@ -1807,7 +1809,7 @@ fi
 
 ${installOrSeedBlock}
 
-${ports.applyPorts}tmp_unit="$UNIT_PATH.tmp.$$"
+${ports.applyPorts}${data.startScript === undefined ? "" : start.apply}tmp_unit="$UNIT_PATH.tmp.$$"
 rm -f "$tmp_unit"
 printf '%s' "$UNIT_B64" | base64 -d > "$tmp_unit"
 chown root:root "$tmp_unit"
@@ -1840,7 +1842,7 @@ fi
 # A restore's drop-in keeps the game stopped only while a restore holds the app: a stale one goes.
 ${restoreHolds(data.app)} || ${removeRestoreGuard(linuxGsmUnitPath(data.app))}
 
-${ports.applyUfw}${start.apply}systemctl daemon-reload
+${ports.applyUfw}${data.startScript === undefined ? start.apply : ""}systemctl daemon-reload
 systemctl enable --now "$UNIT_NAME" || fail "${start.startFailure}"`,
     ),
     verify: buildScript(

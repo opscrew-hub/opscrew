@@ -312,13 +312,15 @@ function runtimeDir(app: string) {
 
 // /etc/opscrew stays 0700. Only this app's files are visible in the service namespace.
 // The fixed sudo commands need setuid, so do not use NoNewPrivileges on this sibling.
-function agentUnit(app: string, boundsSha256: string): string {
+// With a start script the game's unit may start for half an hour after a boot, and the agent has to
+// answer and to stop it meanwhile, so it doesn't wait for that unit.
+function agentUnit(app: string, boundsSha256: string, startScript: boolean): string {
   const p = nativeAgentPaths(app);
   const runtime = runtimeDir(app);
   return `${LINUXGSM_UNIT_HEADER}
 [Unit]
 Description=OpsCrew outbound game agent for ${app}
-After=network-online.target ${linuxGsmUnitName(app)}
+After=network-online.target${startScript ? "" : ` ${linuxGsmUnitName(app)}`}
 Wants=network-online.target
 
 [Service]
@@ -499,7 +501,7 @@ function content(app: string, serverScript: string, agent: DesiredNativeAgent) {
   }
   if (systemctl.length) sudoers.push(`deploy ALL=(root) NOPASSWD: ${systemctl.join(", ")}`);
   const files = {
-    AGENT_UNIT_PATH: agentUnit(app, sha256Hex(agent.boundsJson)),
+    AGENT_UNIT_PATH: agentUnit(app, sha256Hex(agent.boundsJson), agent.startScript === true),
     AGENT_JS: agent.script,
     AGENT_BOUNDS: agent.boundsJson,
     AGENT_SUDO: `${sudoers.join("\n")}\n`,

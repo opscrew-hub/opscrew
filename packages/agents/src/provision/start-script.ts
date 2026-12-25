@@ -3,6 +3,7 @@ import {
   type DesiredStartScript,
   type LinuxGsmFacts,
   linuxGsmUser,
+  START_SCRIPT_MINUTES,
 } from "@opscrew/connector-ssh-host";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { type DeployPlan, GAME_START_SCRIPT_LIMITS, linuxGsmOf } from "@opscrew/plan-schema";
@@ -160,12 +161,19 @@ export function otherReleaseWaitsNote(
 
 /** What the approval of a host plan with a start script says; `undefined` without one. */
 export function startScriptApprovalNote(plan: DeployPlan): string | undefined {
-  const script = linuxGsmOf(plan)?.startScript;
+  const game = linuxGsmOf(plan);
+  const script = game?.startScript;
   if (script === undefined) return undefined;
   const files = script.files ?? [];
+  const { scriptBytes, totalBytes } = GAME_START_SCRIPT_LIMITS;
+  const memory =
+    game?.memoryMb === undefined
+      ? "no memory limit of its own, since the plan sets none for the game"
+      : `the game's memory limit of ${game.memoryMb} MB`;
+  const limits = ` Its limits: up to ${START_SCRIPT_MINUTES} minutes for each start, during which the game waits; ${memory}; ${scriptBytes / 1024} KiB for the script and ${totalBytes / 1024} KiB together with its files. What it downloads and prints has no limit; its output goes to the server's log, and its last 20 lines are kept when it fails.`;
   const reads =
     files.length === 0
       ? ""
       : ` The files it reads (${files.join(", ")}) are not part of the approval: whoever can deploy this app can change them, and with them what the script does.`;
-  return `Note: before each start of the game the server runs ${script.path} from this repository, as ${linuxGsmUser(plan.app.name)}, with internet access and access to all the game's files, but not as root and without OpsCrew's keys or the app's secrets. You approve exactly the script this commit has: after any change to it, the server goes on with this one and the files deployed with it until you approve the new one.${reads}`;
+  return `Note: before each start of the game the server runs ${script.path} from this repository, as ${linuxGsmUser(plan.app.name)}, with internet access and access to all the game's files, but not as root and without OpsCrew's keys or the app's secrets. You approve exactly the script this commit has: after any change to it, the server goes on with this one and the files deployed with it until you approve the new one.${reads}${limits}`;
 }

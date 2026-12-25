@@ -54,6 +54,7 @@ function parseLastStart(text) {
     ...(time.test(map.get("ended") || "") ? { endedAt: map.get("ended") } : {}),
     ...(/^\d{1,3}$/.test(map.get("exit") || "") ? { exitCode: Number(map.get("exit")) } : {}),
     ...(/^[a-z-]{1,32}$/.test(map.get("reason") || "") ? { reason: map.get("reason") } : {}),
+    ...(/^\d{1,9}$/.test(map.get("memory_mb") || "") ? { memoryMb: Number(map.get("memory_mb")) } : {}),
     ...(lines ? { lines: lines.split("\n").slice(-20) } : {}),
   };
 }
@@ -62,9 +63,10 @@ const START_REFUSED = {
   "game-running": "did not run, because the game already runs outside its service. Stop that game on the server",
   server: "could not be prepared on the server. Check its free disk space",
 };
-function startScriptError({ state, script, exitCode, reason }) {
+function startScriptError({ state, script, exitCode, reason, memoryMb }) {
   if (state === "stopped") return "The game was not started: its start script " + script + " was stopped before it finished. Start the game again when you want it.";
-  const why = state === "failed" ? "failed with exit code " + exitCode + ". Fix what its last lines name"
+  const why = reason === "memory" ? (memoryMb === undefined ? "ran out of memory" : "used up the game's memory limit of " + memoryMb + " MB") + ". Let it use less, or give the game more memory"
+    : state === "failed" ? "failed with exit code " + exitCode + ". Fix what its last lines name"
     : state === "timeout" ? "ran longer than ${GAME_START_SCRIPT_MINUTES} minutes and was stopped. Fix what holds it up"
     : state === "refused" ? START_REFUSED[reason] ?? "is not in the deployed release, or a file it reads is missing there. Run the deploy workflow"
     : "was cut short. Check the server";
@@ -76,7 +78,7 @@ function startScriptError({ state, script, exitCode, reason }) {
 export const START_SCRIPT_AGENT = String.raw`  function lastStart(token) {
     try {
       const last = parseLastStart(read("/var/lib/opscrew-gamesrv/" + app + "/last-start", false));
-      return last?.lines ? { ...last, lines: maskKeyLines(redact(last.lines.join("\n"), token).split("\n")) } : last;
+      return last?.lines ? { ...last, lines: maskKeyLines(redact(last.lines.join("\n"), token).split("\n")).map((line) => line.slice(0, 500)) } : last;
     } catch {
       return undefined;
     }
@@ -90,6 +92,14 @@ export const START_SCRIPT_AGENT = String.raw`  function lastStart(token) {
     } catch {
       return {};
     }
+  }
+  // Whether the service starts or waits to, as after a boot: its start script may then work on the
+  // game's files, so nothing but a stop changes anything.
+  const GAME_STARTS = "The game is starting, and its start script may still run. Wait until it has started, or stop it.";
+  async function gameStarts(action) {
+    if (action === "stop") return false;
+    const shown = await execute(SYSTEMCTL, ["show", "--property=ActiveState", "--property=Job", unit], 4000);
+    return shown.code === 0 && /^(?:ActiveState=activating|Job=[1-9]\d*)$/m.test(shown.stdout);
   }
   // The start, restart or update in progress. A stop may end it while the unit still starts, so
   // that a user needn't wait for the script: systemd then cancels the start itself.
