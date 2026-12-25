@@ -11,7 +11,6 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { addApp } from "../apps/add";
 import { recordOwnServerAnswers } from "../interview";
 import type { OwnServerFacts } from "../providers";
 import { setupGitPlatform } from "../provision/git-platform";
@@ -581,7 +580,10 @@ describe("what the host can't do is refused at design (#594)", () => {
 /** The further app `key` of `deps`' repository, with answers and facts of its own. */
 async function furtherApp(deps: TestPhaseDeps, key: string, origin: string) {
   await mkdir(join(deps.paths.root, "sites", key), { recursive: true });
-  await addApp(deps.paths.root, key, `sites/${key}`);
+  await writeArtifact("app", join(deps.paths.root, "opscrew", "apps", key, "app.yaml"), {
+    schemaVersion: 1,
+    dir: `sites/${key}`,
+  });
   const app = await createTestPhaseDeps({
     root: deps.paths.root,
     runner: gitAt(origin),

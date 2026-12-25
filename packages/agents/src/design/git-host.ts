@@ -389,7 +389,7 @@ const displayNameOf = (cicd: Pick<Cicd, "provider">) =>
 function otherInstance(
   host: string | undefined,
   { remote }: NonNullable<Origin["found"]>,
-): host is string {
+): boolean {
   const bare = (name: string) => name.toLowerCase().replace(/:\d+$/, "");
   return host !== undefined && bare(host) !== bare(remote.host);
 }

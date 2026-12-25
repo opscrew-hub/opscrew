@@ -32,6 +32,7 @@ import {
   type RubyRuntimeSignals,
   type SiteDetection,
 } from "@opscrew/detect";
+import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
   type CompiledRuntimeLanguage,
   caddyMemoryMb,

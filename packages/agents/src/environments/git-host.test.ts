@@ -94,7 +94,7 @@ async function refused(deps: TestPhaseDeps, promise: Promise<unknown>): Promise<
   return error;
 }
 
-const HETZNER = { provider: "hetzner" };
+const HETZNER = { provider: "hetzner", region: "eu-central" };
 
 describe("opscrew env add decides the Git host before it writes anything (#594)", () => {
   it.each([
