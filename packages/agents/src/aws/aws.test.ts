@@ -1194,7 +1194,7 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
       "trusted_proxies static 173.245.48.0/20 2400:cb00::/32",
     );
     const hcl = await readFile(compute, "utf8");
-    expect(hcl).toContain("HTTPS from Cloudflare's proxy to Caddy");
+    expect(hcl).toContain("HTTPS from the proxy of Cloudflare to Caddy");
     expect(hcl).not.toContain("from the internet to Caddy");
     expect(hcl).toContain('cidr_blocks = ["173.245.48.0/20"]');
     expect(asked).toEqual(["https://api.cloudflare.com/client/v4/ips"]);

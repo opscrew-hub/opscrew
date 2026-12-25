@@ -151,13 +151,17 @@ from before turns this on: its approval says so, and it replaces nothing. Old ve
 any other file.
 
 That approval takes the app's name typed when it can delete old versions that are kept today: the first
-time on a bucket that was there before, and whenever the time gets shorter.
+time on a bucket that was there before, whenever the time gets shorter, and when the plan sets OpsCrew's
+rule again because someone removed or changed it outside OpsCrew.
 
 **A lifecycle rule of your own stays.** OpsCrew looks for one before the plan. When the bucket has one,
-OpsCrew changes no rule and adds none, says so, and old versions are kept until a rule of yours deletes
-them. OpsCrew then can't tell a new file from one whose old version your rule deleted, so putting files
-back removes none. Google's rules have no name, so OpsCrew knows its own by what it does: one that deletes
-replaced versions after as many days, and has no other condition, counts as OpsCrew's.
+OpsCrew changes no rule and adds none, and says so. Old versions are then kept until a rule there deletes
+them. A rule that OpsCrew added before stays beside yours and goes on deleting: Google has one list of
+rules, which OpsCrew would have to write anew, yours included, to take its own away. Delete it yourself
+if you want only yours. OpsCrew can't tell a new file from one whose old version a rule deleted, so
+putting files back then removes no file as new. Google's rules have no name, so OpsCrew knows its own by
+what it does: one that deletes replaced versions after as many days, and has no other condition, counts
+as OpsCrew's.
 
 Putting files back to an earlier moment copies old versions on top and deletes the files that weren't
 there then, which leaves their versions too. So it can be undone the same way while the bucket keeps
@@ -180,6 +184,21 @@ What can't come back:
 Google Cloud also keeps what is deleted from the bucket for another 7 days (soft delete), unless you
 turned that off, and counts its storage. `opscrew destroy` can delete the bucket only once it is empty,
 old versions included.
+
+### The data task
+
+OpsCrew's data task is one container inside the app's network. It reads the app's database to check a
+restored copy, or puts a copy in the database's place. `provision` makes it with the infrastructure of
+an app whose database is OpsCrew's, and its approval says so; an app from before gets it with its next
+`provision`.
+
+- **It runs only for a command of yours** that checks or restores the database, as a Cloud Run job, also
+  for an app on Compute Engine, and ends by itself. It costs only while it runs, and nothing can connect
+  to it.
+- **The database's password** is in Secret Manager until the task has started. The job names that one
+  version of the secret, and OpsCrew destroys it and takes its name out of the job after the run. It says
+  so when it can't.
+- **Its bucket** keeps a dump of the database for a week at most, and nothing else.
 
 ### Workers and cron jobs
 

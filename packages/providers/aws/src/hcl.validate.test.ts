@@ -333,7 +333,7 @@ describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute 
         sshAllowedCidrs: ["0.0.0.0/0", "::/0"],
         ...(variant.ownFileRules === true
           ? {
-              ownFileRules: true,
+              fileRules: { yours: true },
               stateResources: [
                 "aws_s3_bucket_lifecycle_configuration.uploads",
                 "terraform_data.files_since",

@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { FetchLike, ManagedCloudFilesResult } from "@opscrew/contracts";
+import type { FetchLike, ManagedCloudFileRules, ManagedCloudFilesResult } from "@opscrew/contracts";
 import {
   FILE_CASE_MOMENT,
   FILE_CASE_THROUGH,
@@ -18,7 +18,7 @@ const render = (
   sets: string[],
   filesImage?: string,
   dataTask = false,
-  more: { ownFileRules?: boolean; stateResources?: string[] } = {},
+  more: { fileRules?: ManagedCloudFileRules; stateResources?: string[] } = {},
 ) => {
   const target = AZURE_MANAGED_PROVIDER.applyOverrides?.({
     target: AZURE_MANAGED_PROVIDER.designTarget?.({
@@ -48,6 +48,9 @@ const render = (
 const IMAGE = "node@sha256:0";
 const OWN = "network.dataSubnetCidr=10.42.14.0/27";
 
+/** The storage account whose lifecycle policy is still there. */
+const LEFT = "stshop1a2b";
+
 describe("the old versions an app's storage on Azure keeps (feature 104)", () => {
   it("are kept as long as the database's backups, a week at least", () => {
     for (const [sets, kinds, kept] of [
@@ -74,7 +77,7 @@ describe("the old versions an app's storage on Azure keeps (feature 104)", () =>
 
   it("are the user's to end where the storage has a rule of theirs, which stays", () => {
     const own = render(["s3"], ["compute=container-apps"], IMAGE, false, {
-      ownFileRules: true,
+      fileRules: { yours: true },
       stateResources: ["azurerm_storage_management_policy.app", "terraform_data.files_since"],
     });
     const storage = own.get("storage.tf") ?? "";
@@ -89,8 +92,28 @@ describe("the old versions an app's storage on Azure keeps (feature 104)", () =>
     expect(own.get("outputs.tf")).toContain('output "files_rules" {\n  value = "yours"\n}');
     expect(own.get("outputs.tf")).toContain("own_rules = true");
     expect(own.get("outputs.tf")).not.toMatch(/files_kept_days|files_since/);
-    const first = render(["s3"], [], IMAGE, false, { ownFileRules: true, stateResources: [] });
+    const first = render(["s3"], [], IMAGE, false, {
+      fileRules: { yours: true },
+      stateResources: [],
+    });
     expect(first.get("storage.tf")).not.toContain("removed {");
+  });
+
+  it("are ended by OpsCrew's rule that is still there, which comes back into the state", () => {
+    const storage = (stateResources: string[]) =>
+      render(["s3"], [], IMAGE, false, {
+        fileRules: { yours: false, left: LEFT },
+        stateResources,
+      }).get("storage.tf") ?? "";
+    const again = storage(["azurerm_storage_account.app"]);
+    expect(again).toContain(
+      // As text: the id of an account that the same plan replaces isn't known before the apply, and an import needs one that is.
+      `import {\n  to = azurerm_storage_management_policy.app\n  id = "/subscriptions/\${data.azurerm_client_config.current.subscription_id}/resourceGroups/rg-opscrew-shop-prod/providers/Microsoft.Storage/storageAccounts/stshop1a2b/managementPolicies/default"\n}`,
+    );
+    expect(again).toContain('resource "azurerm_storage_management_policy" "app"');
+    expect(storage(["azurerm_storage_management_policy.app"])).toBe(
+      render(["s3"], [], IMAGE).get("storage.tf"),
+    );
   });
 
   it("are known since the storage was made, also when another takes its place", () => {
@@ -218,7 +241,7 @@ async function blobs(
     if (old === undefined || old.deleted === true) return [404, "<Code>CannotVerify</Code>"];
     delete now?.current;
     const { deleted: _, ...copy } = old;
-    const id = `2026-06-10T00:00:00.${String(++made).padStart(7, "0")}Z`;
+    const id = `2026-06-10T00:00:00.${String(++made).padStart(3, "0")}0000Z`;
     of[name] = [...versions, { ...copy, id, current: true, from }];
     return [202, "", { "x-ms-copy-status": "success", "x-ms-version-id": id }];
   }
@@ -342,6 +365,7 @@ describe("the rules the files task's program shares with `walkFiles` (feature 10
       FILES_MOMENT: one.moment ?? FILE_CASE_MOMENT,
       FILES_THROUGH: FILE_CASE_THROUGH,
       FILES_COMPLETE: one.complete === false ? "no" : "yes",
+      ...(one.undoes === undefined ? {} : { FILES_UNDOES: one.undoes }),
       ...(one.late === true ? { FILES_SURE_MS: "0" } : {}),
     });
     expect(outcomeOf(result)).toBe(is);
@@ -353,19 +377,53 @@ describe("the files task's program on Azure (feature 104)", () => {
   it("can be undone by the moment its result names, files it brought back included", async () => {
     const { run, storage } = await blobs(scene());
     const before = { media: now(storage.media), other: now(storage.other) };
-    const { undo, through } = await run("run", { FILES_THROUGH: "" });
+    const { undo, ended, through } = await run("run", { FILES_THROUGH: "" });
     expect(through).toBe("2026-06-10T00:00:00.000Z");
-    const later = "2026-06-11T00:00:00.000Z";
-    // Also when old versions may be gone: Azure's record of the copy says it.
-    const undone = await run("run", {
-      FILES_MOMENT: String(undo),
-      FILES_THROUGH: later,
-      FILES_COMPLETE: "no",
-    });
+    const undoing = (one: { undo?: string; ended?: string }) =>
+      run("run", {
+        FILES_MOMENT: String(one.undo),
+        FILES_UNDOES: String(one.ended),
+        FILES_THROUGH: "2026-06-11T00:00:00.000Z",
+        // Also when old versions may be gone: Azure's record of the copy says it.
+        FILES_COMPLETE: "no",
+      });
+    const files = () => ({ media: now(storage.media), other: now(storage.other) });
+    const undone = await undoing({ undo, ended });
     expect(undone).toMatchObject({ found: { change: 2, back: 2, remove: 1 }, unknown: 0 });
-    expect({ media: now(storage.media), other: now(storage.other) }).toEqual(before);
+    expect(files()).toEqual(before);
+    // The same command again removes nothing that the first one brought back.
+    const twice = await undoing({ undo, ended });
+    expect(twice.found).toEqual({ change: 0, back: 0, remove: 0 });
+    expect(files()).toEqual(before);
+    await undoing(undone);
+    expect(files()).toEqual({ media: THEN, other: {} });
     // What only counts, or finds nothing to do, has nothing to undo.
     expect((await run("count")).undo).toBeUndefined();
+  });
+
+  it("removes no file whose replaced version may be gone, when it undoes a run", async () => {
+    const from = `https://x/media/a?versionid=${encodeURIComponent(DAY(1))}`;
+    const files = (at: string) => ({
+      a: [
+        { id: DAY(1), content: "old" },
+        { id: DAY(2), content: "replaced", deleted: true },
+        { id: at, content: "old", from, current: true },
+      ],
+    });
+    const undo = (day: number) => ({
+      FILES_MOMENT: `2026-06-0${day - 1}T23:59:59.999Z`,
+      FILES_UNDOES: `2026-06-0${day}T01:00:00.000Z`,
+    });
+    // Deleted by hand, and Azure still has it for a week.
+    const some = await blobs({ media: files(DAY(4)) });
+    expect(await some.run("run", undo(4))).toMatchObject({ done: { change: 1, remove: 0 } });
+    expect(now(some.storage.media)).toEqual({ a: "replaced" });
+    // Longer ago, Azure may not say any more that there was another version.
+    const later = files(DAY(3));
+    later.a.splice(1, 1);
+    const none = await blobs({ media: later });
+    expect(await none.run("run", undo(3))).toMatchObject({ same: 1, done: { remove: 0 } });
+    expect(now(none.storage.media)).toEqual({ a: "old" });
   });
 
   it("knows its own write after the answer to it was lost", async () => {
@@ -539,8 +597,15 @@ const RESULT: ManagedCloudFilesResult = {
 };
 
 /** Azure with the files task, whose run answers `states` one after another. */
-function cloud(input: { states: string[]; logs?: (string | undefined)[]; earlier?: string }) {
+function cloud(input: {
+  states: string[];
+  logs?: (string | undefined)[];
+  earlier?: string;
+  /** What Log Analytics has of earlier runs. Absent: no container has written to it yet. */
+  records?: string[];
+}) {
   const bodies: Record<string, unknown>[] = [];
+  const lookups: string[] = [];
   let [polled, asked, started] = [0, 0, false];
   const fetch: FetchLike = async (at, init) => {
     const { pathname: path, hostname } = new URL(String(at));
@@ -581,6 +646,12 @@ function cloud(input: { states: string[]; logs?: (string | undefined)[]; earlier
         ],
       });
     }
+    if (hostname === "api.loganalytics.io" && String(body.query).includes("undo")) {
+      lookups.push(String(body.query));
+      return input.records === undefined
+        ? ok({ error: {} }, 400)
+        : ok({ tables: [{ rows: input.records.map((one) => [one]) }] });
+    }
     if (hostname === "api.loganalytics.io") {
       bodies.push(body);
       const line = input.logs?.[Math.min(asked++, input.logs.length - 1)];
@@ -600,16 +671,17 @@ function cloud(input: { states: string[]; logs?: (string | undefined)[]; earlier
     redactor: { addLiteral() {}, redact: (text) => text, redactDeep: (value) => value },
     sleep: async () => {},
   });
-  const run = (write: boolean, files: unknown = PLACE) =>
+  const run = (write: boolean, files: unknown = PLACE, undoes?: string) =>
     connector.putFilesBack?.({
       region: "eastus2",
       files,
       moment: "2026-06-03T00:00:00.000Z",
       ...(write ? { through: "2026-06-09T00:00:00.000Z" } : {}),
+      ...(undoes === undefined ? {} : { undoes }),
       complete: true,
       write,
     });
-  return { run, bodies };
+  return { run, bodies, lookups };
 }
 
 describe("a run of the files task on Azure (feature 104)", () => {
@@ -648,6 +720,43 @@ describe("a run of the files task on Azure (feature 104)", () => {
     );
   });
 
+  it("finds when the run ended that the moment undoes, in that run's own line", async () => {
+    const ended = "2026-06-03T05:00:00.000Z";
+    const record = (more: object) => `${FILES_MARK} ${JSON.stringify({ ...RESULT, ...more })}`;
+    const its = { undo: "2026-06-03T00:00:00.000Z", ended };
+    // One that stopped half-way has a record too.
+    for (const more of [its, { ...its, stopped: "20 files in a row failed", failed: 20 }]) {
+      const { run, bodies, lookups } = cloud({
+        states: ["Succeeded"],
+        logs: [line],
+        records: [`${FILES_MARK} {"undo":"2026-06-03T00:00:00.000Z"}`, record(more)],
+      });
+      expect(await run(false)).toEqual({ ...RESULT, undoes: ended });
+      expect(JSON.stringify(bodies[0])).toContain(`{"name":"FILES_UNDOES","value":"${ended}"}`);
+      // Only what the files task itself printed.
+      expect(lookups).toEqual([
+        expect.stringContaining('ContainerGroupName_s startswith "opscrew-shop-prod-files-"'),
+      ]);
+    }
+    const { undo: _, ...without } = its;
+    const other = { ...its, undo: "2026-06-02T00:00:00.000Z" };
+    const vague = { ...its, ended: "later" };
+    for (const records of [undefined, [], [record(without)], [record(other)], [record(vague)]]) {
+      const { run, bodies } = cloud({
+        states: ["Succeeded"],
+        logs: [line],
+        ...(records === undefined ? {} : { records }),
+      });
+      expect(await run(false)).toEqual(RESULT);
+      expect(JSON.stringify(bodies[0])).not.toContain("FILES_UNDOES");
+    }
+    // The run does what the plan said, whatever the log says by then.
+    const written = cloud({ states: ["Succeeded"], logs: [line], records: [] });
+    expect(await written.run(true, PLACE, ended)).toEqual({ ...RESULT, undoes: ended });
+    expect(JSON.stringify(written.bodies[0])).toContain("FILES_UNDOES");
+    expect(written.lookups).toEqual([]);
+  });
+
   it("starts nothing beside a run that still goes on", async () => {
     const { run, bodies } = cloud({ states: ["Succeeded"], earlier: "Running" });
     await expect(run(true)).rejects.toThrow(/still goes on at Azure/);
@@ -655,13 +764,19 @@ describe("a run of the files task on Azure (feature 104)", () => {
   });
 
   it("says what is known of a run that says nothing", async () => {
-    await expect(cloud({ states: ["Failed"], logs: [""] }).run(true)).rejects.toThrow(
-      /ended at Azure \(Failed\)/,
-    );
+    await expect(cloud({ states: ["Failed"], logs: [""] }).run(true)).rejects.toMatchObject({
+      message: expect.stringContaining("ended at Azure (Failed)"),
+      hint: expect.stringContaining("the moment that undoes it"),
+    });
+    const counted = cloud({ states: ["Failed"], logs: [""] }).run(false);
+    await expect(counted).rejects.toMatchObject({ hint: expect.not.stringContaining("undoes") });
     await expect(
       cloud({ states: ["Succeeded"], logs: [`${FILES_MARK} {"found":1}`] }).run(true),
     ).rejects.toThrow(/couldn't read what it did/);
-    await expect(cloud({ states: ["Running"] }).run(true)).rejects.toThrow(/stopped waiting/);
+    await expect(cloud({ states: ["Running"] }).run(true)).rejects.toMatchObject({
+      message: expect.stringContaining("stopped waiting"),
+      hint: expect.stringContaining("the moment that undoes it"),
+    });
   });
 
   it("says how to get the task where the app has none", async () => {
@@ -689,7 +804,7 @@ describe("the lifecycle rules of the app's storage on Azure (feature 104)", () =
       redactor: { addLiteral() {}, redact: (text) => text, redactDeep: (value) => value },
       sleep: async () => {},
     });
-    const own = connector.ownFileRules?.({
+    const own = connector.fileRules?.({
       region: "eastus2",
       appName: "shop",
       environment: "prod",
@@ -701,13 +816,15 @@ describe("the lifecycle rules of the app's storage on Azure (feature 104)", () =
 
   it("are the user's unless OpsCrew's is the only one", async () => {
     const { own, asked } = look({ rules: ["old-versions"] });
-    expect(await own).toBe(false);
+    expect(await own).toEqual({ yours: false, left: LEFT });
     expect(asked.at(-1)).toContain(
       "/resourceGroups/rg-opscrew-shop-prod/providers/Microsoft.Storage/storageAccounts/stshop1a2b/managementPolicies/default?",
     );
-    expect(await look({ status: 404 }).own).toBe(false);
-    expect(await look({ rules: ["archive"] }).own).toBe(true);
-    expect(await look({ rules: ["old-versions", "archive"] }).own).toBe(true);
+    expect(await look({ status: 404 }).own).toEqual({ yours: false });
+    // An empty policy is in the way of a new one too.
+    expect(await look({ rules: [] }).own).toEqual({ yours: false, left: LEFT });
+    expect(await look({ rules: ["archive"] }).own).toEqual({ yours: true });
+    expect(await look({ rules: ["old-versions", "archive"] }).own).toEqual({ yours: true });
     await expect(look({ status: 403 }).own).rejects.toThrow(/lifecycle rules/);
   });
 });

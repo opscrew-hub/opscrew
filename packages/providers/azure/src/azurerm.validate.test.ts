@@ -102,7 +102,14 @@ describe.skipIf(!IT_ENABLED)(
         requirements: sampleRequirements(),
         preset: "production-ha",
       });
-      for (const ownFileRules of [false, true]) {
+      for (const fileRules of [
+        undefined,
+        { yours: true },
+        {
+          yours: false,
+          left: "stshop1a2b",
+        },
+      ]) {
         const files = renderAzureHcl({
           appName: "acme-az",
           environment: "prod",
@@ -111,8 +118,11 @@ describe.skipIf(!IT_ENABLED)(
           dnsProvider: "cloudflare",
           dataTask: DATA_TASK,
           filesImage: "node@sha256:0",
-          ownFileRules,
-          stateResources: ["azurerm_storage_management_policy.app", "terraform_data.files_since"],
+          ...(fileRules === undefined ? {} : { fileRules }),
+          stateResources:
+            fileRules?.yours === false
+              ? []
+              : ["azurerm_storage_management_policy.app", "terraform_data.files_since"],
           github: { owner: "acme", repo: "web", environmentName: "prod" },
         });
         const result = await runTofuValidate(files);

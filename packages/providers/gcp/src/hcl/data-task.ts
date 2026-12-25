@@ -127,8 +127,8 @@ resource "google_cloud_run_v2_job" "data_task" {
     }
   }
 
-  # The secret has no value before the first run, which Google asks of one that a job names. So
-  # OpsCrew adds the login's reference (never its value) before that run.
+  # The secret has a value only while a run needs it, and Google takes no job that names one without.
+  # So OpsCrew adds the login's reference (never its value) for a run, and takes it out after it.
   lifecycle {
     ignore_changes = [
       template[0].template[0].containers[0].env,

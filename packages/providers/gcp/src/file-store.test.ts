@@ -7,7 +7,7 @@ import { GCP_MANAGED_PROVIDER } from "./index";
 function render(
   bucket: boolean,
   days?: number,
-  more: { ownFileRules?: boolean; stateResources?: string[] } = {},
+  more: { fileRules?: { yours: boolean; days?: number }; stateResources?: string[] } = {},
 ) {
   const target = GCP_MANAGED_PROVIDER.designTarget?.({
     facts: {
@@ -68,7 +68,7 @@ describe("the old versions a Cloud Storage bucket keeps (feature 104)", () => {
 
   it("are the user's to end where the bucket has a rule of theirs, which stays", () => {
     const files = render(true, 7, {
-      ownFileRules: true,
+      fileRules: { yours: true },
       stateResources: ["terraform_data.files_since"],
     });
     const bucket = files.get("storage.tf") ?? "";
@@ -79,7 +79,10 @@ describe("the old versions a Cloud Storage bucket keeps (feature 104)", () => {
     expect(files.get("outputs.tf")).toContain('output "files_rules" {\n  value = "yours"\n}');
     expect(files.get("outputs.tf")).toContain("own_rules = true");
     expect(files.get("outputs.tf")).not.toMatch(/files_kept_days|files_since/);
-    const first = render(true, 7, { ownFileRules: true, stateResources: [] });
+    expect(files.get("outputs.tf")).not.toContain("files_rule_days");
+    const beside = render(true, 7, { fileRules: { yours: true, days: 30 }, stateResources: [] });
+    expect(beside.get("outputs.tf")).toContain('output "files_rule_days" {\n  value = 30\n}');
+    const first = render(true, 7, { fileRules: { yours: true }, stateResources: [] });
     expect(first.get("storage.tf")).not.toContain("removed {");
   });
 
@@ -295,7 +298,7 @@ describe("the files of a Cloud Storage bucket (feature 104)", () => {
             }),
         },
       );
-      const own = connector.ownFileRules?.({
+      const own = connector.fileRules?.({
         region: "europe-west1",
         appName: "shop",
         environment: "prod",
@@ -304,23 +307,32 @@ describe("the files of a Cloud Storage bucket (feature 104)", () => {
       });
       return { own, calls };
     };
-    expect(await look(undefined).own).toBe(false);
+    expect(await look(undefined).own).toEqual({ yours: false });
     // Google's rules have no name: OpsCrew's is known by what it does.
     const { own, calls } = look([mine(7)]);
-    expect(await own).toBe(false);
+    expect(await own).toEqual({ yours: false, days: 7 });
     expect(calls[0]?.url.pathname).toMatch(/^\/storage\/v1\/b\/opscrew-shop-prod-assets/);
-    expect(await look([mine(30)], { files_kept_days: 30 }).own).toBe(false);
-    expect(await look([mine(365)]).own).toBe(true);
-    expect(await look([mine(7), mine(365)]).own).toBe(true);
+    expect(await look([mine(30)], { files_kept_days: 30 }).own).toEqual({
+      yours: false,
+      days: 30,
+    });
+    // Beside one of the user's, its days are kept, so that it is still known once theirs is gone.
+    expect(await look([mine(30), mine(365)], { files_kept_days: 30 }).own).toEqual({
+      yours: true,
+      days: 30,
+    });
+    expect(await look([mine(30)], { files_rule_days: 30 }).own).toEqual({ yours: false, days: 30 });
+    expect(await look([mine(365)]).own).toEqual({ yours: true });
+    expect(await look([mine(7), mine(365)]).own).toEqual({ yours: true, days: 7 });
     const archive = {
       action: { type: "SetStorageClass", storageClass: "ARCHIVE" },
       condition: { age: 9 },
     };
-    expect(await look([archive]).own).toBe(true);
-    expect(await look([{ ...mine(7), condition: { ...mine(7).condition, age: 1 } }]).own).toBe(
-      true,
-    );
-    expect(await look(undefined, {}, 404).own).toBe(false);
+    expect(await look([archive]).own).toEqual({ yours: true });
+    expect(await look([{ ...mine(7), condition: { ...mine(7).condition, age: 1 } }]).own).toEqual({
+      yours: true,
+    });
+    expect(await look(undefined, {}, 404).own).toEqual({ yours: false });
     await expect(look(undefined, {}, 403).own).rejects.toThrow(/lifecycle rules/);
   });
 

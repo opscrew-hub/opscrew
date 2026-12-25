@@ -8,7 +8,8 @@
  * - `DATA_PASSWORD`: the password of `DATA_USER`, on both databases of a copy;
  * - `DATA_JOB`: `check` reads all of every database; `copy` puts `DATA_SOURCE_HOST`'s in the place of
  *   the live one; `dump` writes the live one to `DATA_FILE`, and `load` puts such a file in its place;
- *   after a copy or a load, `finish` drops what was kept for the way back, and `undo` goes back to it;
+ *   after a copy or a load, `finish` drops what was kept for the way back, and `undo` goes back to it
+ *   (its `back=no` says that there was nothing to go back to);
  * - `DATA_RUN`: whose copy or load it is; the same one again goes on where it was cut;
  * - `DATA_HOST`, `DATA_PORT`, `DATA_USER`, `DATA_NAME`: the live database;
  * - `DATA_SOURCE_HOST`, `DATA_SOURCE_PORT`: the one a copy reads;
@@ -18,8 +19,8 @@
  * - `DATA_OWNERS`: `drop` for data from a server with other users.
  *
  * Each line it prints for OpsCrew starts with {@link DATA_TASK_MARK}; the last is `done …` or
- * `failed job=… step=… reason=… app=in|out …`, where `app=out` means that the app can't reach its
- * database until another run ends well.
+ * `failed job=… step=… reason=… app=in|out|unknown …`, where `app=out` means that the app can't reach
+ * its database until another run ends well, and `app=unknown` that the task didn't get to see it.
  */
 import { IMAGES } from "../pins";
 import { DATA_TASK_MARK } from "./common";
@@ -42,7 +43,8 @@ file="$DATA_DIR/$DATA_FILE"
 if [ "$1" = fetch ]; then set -- "$DATA_REMOTE/$DATA_FILE" "$file"; else set -- "$file" "$DATA_REMOTE/$DATA_FILE"; fi
 error=$(rclone copyto --retries 3 "$1" "$2" 2>&1) && exit 0
 word=$(printf %s "$error" | grep -oE 'AccessDenied|Forbidden|NoSuchBucket|NoSuchKey|not found|no space left' | head -n 1 | tr ' ' '-')
-echo "${DATA_TASK_MARK} failed job=$DATA_JOB step=bucket reason=bucket app=in answer=\${word:-error}"
+if [ "$DATA_JOB" = dump ]; then app=in; else app=unknown; fi
+echo "${DATA_TASK_MARK} failed job=$DATA_JOB step=bucket reason=bucket app=$app answer=\${word:-error}"
 exit 1
 `;
 

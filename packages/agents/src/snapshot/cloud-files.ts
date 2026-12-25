@@ -154,6 +154,7 @@ function planLines(
   run: SnapshotRun,
   result: ManagedCloudFilesResult,
   ask: Pick<CloudFilesPlan, "moment" | "complete">,
+  now: number,
 ): string[] {
   const cloud = managedCloudName(run.plan.target.provider);
   const { found, first } = result;
@@ -189,6 +190,12 @@ function planLines(
     ...(run.plan.target.provider === "azure"
       ? [
           "Azure doesn't say when a file was deleted. So while an old version of it is kept, a file that was deleted before that moment comes back too, one that was deleted before it and made again since gets back what it had first, and one that the app deletes from now on comes back without being counted here.",
+          "It keeps no old version of what an app adds or changes in place, in a file that it opened for that (an append or page blob, for logs or disks): what was written in place stays.",
+          result.undoes === undefined
+            ? "OpsCrew has no record of a run that began right after that moment, so a file that an earlier run brought back stays. A run's result names the exact moment that undoes it."
+            : now - Date.parse(ask.moment) < KEPT_MS
+              ? `This undoes OpsCrew's run that ended on ${formatUtc(result.undoes)}: the files that it brought back go again, and what a later run brought back stays. A file that the app itself deleted while that run went on, and that the run then brought back, goes too: Azure can't tell it from the others.`
+              : `This is the moment before OpsCrew's run that ended on ${formatUtc(result.undoes)}, but it is longer ago than 7 days, and Azure may no longer say what else was there. So the files that the run brought back stay.`,
         ]
       : []),
     ...(total === 0
@@ -255,7 +262,12 @@ export async function planCloudFiles(
   const result = await beforeChanges(deps, () =>
     atCloud(run, its, { moment, complete, write: false, region, files }),
   );
-  const ask = { moment, through: result.through, complete };
+  const ask = {
+    moment,
+    through: result.through,
+    complete,
+    ...(result.undoes === undefined ? {} : { undoes: result.undoes }),
+  };
   if (result.stopped !== undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -264,7 +276,7 @@ export async function planCloudFiles(
     );
   }
   const { found, bytes, first } = result;
-  const lines = planLines(run, result, ask);
+  const lines = planLines(run, result, ask, now.getTime());
   const hash = sha256Hex(
     canonicalJson({
       kind: "files",
@@ -277,6 +289,7 @@ export async function planCloudFiles(
       // Not when OpsCrew looked: a script's second run, which brings the hash, looks again.
       moment,
       complete,
+      ...(result.undoes === undefined ? {} : { undoes: result.undoes }),
       found,
       bytes,
       first,
@@ -330,7 +343,7 @@ export async function runCloudFiles(
 ): Promise<ManagedCloudFilesResult> {
   const { deps, plan, environment } = run;
   await deps.approvals.assertApprovedRemoteExec(approved);
-  const { moment, through, complete, region } = files;
+  const { moment, through, complete, undoes, region } = files;
   // A version that has gone since would make its file look like a new one.
   if (complete && !hasAll(files.files, Date.parse(moment), deps.clock.now().getTime())) {
     throw new OpsCrewError(
@@ -352,7 +365,13 @@ export async function runCloudFiles(
     });
   let result: ManagedCloudFilesResult;
   try {
-    const ask = { moment, through, complete, write: true };
+    const ask = {
+      moment,
+      through,
+      complete,
+      ...(undoes === undefined ? {} : { undoes }),
+      write: true,
+    };
     result = await atCloud(run, its, { ...ask, region, files: files.files });
   } catch (error) {
     await audit(`not known how far it got: ${errorText(error)}`);

@@ -317,12 +317,17 @@ delete, with which this kind of storage no longer answers at its Data Lake addre
 (`dfs.core.windows.net`): an app that uses that one has to use the blob address.
 
 That approval takes the app's name typed when it can delete old versions that are kept today: the first
-time on a storage that was there before, and whenever the time gets shorter.
+time on a storage that was there before, whenever the time gets shorter, and when the plan sets OpsCrew's
+rule again because someone removed or changed it outside OpsCrew.
 
 **A lifecycle rule of your own stays.** OpsCrew looks for one before the plan. When the storage has one,
-OpsCrew changes no rule and adds none, says so, and old versions are kept until a rule of yours deletes
-them. OpsCrew then can't tell a new file from one whose old version your rule deleted, so putting files
-back removes none. OpsCrew knows its own rule by its name, `old-versions`.
+OpsCrew changes no rule and adds none, and says so. Old versions are then kept until a rule there deletes
+them. A rule that OpsCrew added before stays beside yours and goes on deleting: Azure has one list of
+rules, which OpsCrew would have to write anew, yours included, to take its own away. Delete it yourself
+if you want only yours. OpsCrew can't tell a new file from one whose old version a rule deleted, so
+putting files back then removes no file as new. Undoing a run still removes what that run brought back.
+OpsCrew knows its own rule by its name, `old-versions`. When you take your own rule away and OpsCrew's is
+still there, the next `opscrew provision` takes it over.
 
 Putting files back to an earlier moment copies old versions on top and deletes the files that weren't
 there then, which leaves their versions too. So it can be undone the same way while the storage keeps
@@ -350,10 +355,21 @@ What can't come back:
 - One that the app deletes after the plan comes back without having been counted. The result says when a
   run did more than you approved.
 
-The approval says all three. **To undo a run**, OpsCrew recognises the files that the run brought back, by
-the version that Azure says each was copied from, and removes them again. That works only with the exact
-moment that the result names. Two kinds stay: a file brought back later than two hours into the run, and
-one that came back with a content from before its last one, which gets the last one instead.
+The approval says all three. **To undo a run**, give exactly the moment that its result names. OpsCrew then
+looks up in the app's Log Analytics workspace when that run ended, and removes again the files that this run
+brought back, by the version that Azure says each was copied from. What a later run brought back stays, so
+the same undo can run twice, and an undo can be undone. A file that the app itself deleted while the run went
+on, and that the run then brought back, goes too, because Azure can't tell it from the others. The approval
+says so. These files stay:
+
+- All that a run brought back, when there is no record of it: for another moment than the one named, a run
+  that Azure cut off before it could say what it did, or a workspace that no longer has its line (it keeps
+  the app's logs for a month unless you chose longer). Azure also shows a new line only after some minutes. The approval says that there is no record.
+- All that a run brought back, once the moment is longer than 7 days ago. The approval says so.
+- One that came back with a content from before its last one: it gets the last one instead.
+
+**What an app writes in place isn't put back.** Azure keeps no old version of what is added to an append blob
+(a log, say) or changed inside a page blob (a disk). The approval says so.
 
 Only the app's network reaches the storage, so a container there does the work: OpsCrew's files task, a
 Container Apps job that costs only while it runs. It also runs to count, before you approve anything.
@@ -391,6 +407,27 @@ the same region and subscription. Several apps can share one. When the id names 
   whole service. So it doesn't collide with a zone your network has, and the names of your other
   accounts and caches stay as they are.
 - A network with DNS servers of its own must pass these names on to Azure's (`168.63.129.16`).
+
+### The data task
+
+OpsCrew's data task is one container inside the app's network. It reads the app's database to check a
+restored copy, or puts a copy in the database's place. `provision` makes it with the infrastructure of
+an app whose database is OpsCrew's, and its approval says so; an app from before gets it with its next
+`provision`.
+
+- **On Container Apps** it is a job in the app's own environment, and costs only while it runs.
+- **On App Service and on a virtual machine you ask for it,** because it needs a Container Apps
+  environment of its own there. Azure charges about 22 USD a month for that one, also while nothing
+  runs, and the design's price has it. Turn it on with
+  `npx opscrew design --set network.dataSubnetCidr=10.42.14.0/27`, then run `npx opscrew provision`. In
+  a network of your own, choose a free range of it, a `/27` or larger. Without the task, a command that
+  checks or restores the database starts nothing and says this.
+- **It runs only for a command of yours** that checks or restores the database, and ends by itself.
+  Nothing can connect to it.
+- **The database's password** is in a Key Vault of the task's own, and turned off there as soon as
+  Azure's log shows that the task has started, or at the latest when it ends. OpsCrew says so when it
+  can't turn it off.
+- **It writes no file yet.** Checking a restored copy and putting it in the database's place need none.
 
 ### An app on a virtual machine
 

@@ -19,7 +19,11 @@
  * - Complete Global External ALB + Certificate Manager map + URL map + HTTPS proxy + global IP
  */
 import { createHash } from "node:crypto";
-import type { ManagedCloudDataTask, ManagedCloudRenderedFile } from "@opscrew/contracts";
+import type {
+  ManagedCloudDataTask,
+  ManagedCloudFileRules,
+  ManagedCloudRenderedFile,
+} from "@opscrew/contracts";
 import type { GcpTarget } from "@opscrew/plan-schema";
 import { gcpAppServiceOutputs, gcpDatabaseDiskGb, requireGcpAppServices } from "../app-services";
 import { serverMetadata } from "../compute-engine";
@@ -48,8 +52,8 @@ export interface RenderGcpHclContext {
   readonly appEnv?: Readonly<Record<string, string>>;
   /** What the data task of the app's Cloud SQL database runs (feature 104). Absent: no such task. */
   readonly dataTask?: ManagedCloudDataTask;
-  /** Whether the bucket has a lifecycle rule of the user's (the contract's `ownFileRules`). */
-  readonly ownFileRules?: boolean;
+  /** The rules already on the bucket (the contract's `fileRules`). */
+  readonly fileRules?: ManagedCloudFileRules;
   /** What the state holds (the contract's `stateResources`). */
   readonly stateResources?: readonly string[];
   readonly github: {
@@ -839,10 +843,10 @@ export const gcpFilesBucket = (appName: string, environment: string) =>
  * it does. A rule of the user's is one of the bucket's own settings, so it is ignored, not replaced.
  */
 function oldVersionsRule(ctx: RenderGcpHclContext): string {
-  if (ctx.ownFileRules === true) {
+  if (ctx.fileRules?.yours === true) {
     const held = ctx.stateResources?.includes("terraform_data.files_since") === true;
     return `  # The bucket has a lifecycle rule of yours, so OpsCrew adds none and changes none. Old versions
-  # are kept until a rule of yours deletes them.
+  # are kept until a rule there deletes them.
   lifecycle {
     ignore_changes = [lifecycle_rule]
   }
@@ -1088,15 +1092,24 @@ output "acme_validation_records" {
 output "files" {
   value = {
     bucket = google_storage_bucket.app.name
-    ${ctx.ownFileRules === true ? "own_rules = true" : "since  = terraform_data.files_since.output"}
+    ${ctx.fileRules?.yours === true ? "own_rules = true" : "since  = terraform_data.files_since.output"}
   }
 }
 
 ${
-  ctx.ownFileRules === true
+  ctx.fileRules?.yours === true
     ? `output "files_rules" {
   value = "yours"
+}${
+        ctx.fileRules.days === undefined
+          ? ""
+          : `
+
+# After how many days OpsCrew's own rule beside it deletes an old version, by which OpsCrew knows it.
+output "files_rule_days" {
+  value = ${ctx.fileRules.days}
 }`
+      }`
     : `output "files_kept_days" {
   value = ${gcpFilesKeptDays(ctx.target)}
 }`

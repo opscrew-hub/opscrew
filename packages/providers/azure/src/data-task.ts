@@ -19,6 +19,8 @@ const SILENT_POLLS = 8;
 /** Log Analytics has a line minutes after it was printed: ten for a job that ended well. */
 const LOG_POLLS = { well: 40, failed: 20 };
 const SECRET = "database-password";
+/** The first line of the task's program, which has its settings by then. */
+const FIRST = /opscrew-data start /m;
 const ENDED = /^(?:Succeeded|Failed|Stopped)$/;
 const JOB_ID =
   /^\/subscriptions\/[^/?#]+\/resourceGroups\/([^/?#]+)\/providers\/Microsoft\.App\/jobs\/[^/?#]+$/i;
@@ -37,6 +39,13 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const recordOf = (value: unknown) => (isRecord(value) ? value : {});
 const records = (value: unknown) => (Array.isArray(value) ? value : []).filter(isRecord);
+
+/** Whether `lines` have the task's last one, and a check's one for each database: logs come late. */
+function complete(lines: readonly string[], last: RegExp): boolean {
+  const end = lines.find((line) => last.test(line));
+  const databases = Number(/ databases=(\d+)/.exec(end ?? "")?.[1] ?? 0);
+  return end !== undefined && lines.filter((line) => line.includes(" count ")).length >= databases;
+}
 
 /** The connector's `runDataTask`. */
 export async function runAzureDataTask(
@@ -155,12 +164,12 @@ export async function runAzureDataTask(
     await tools.finished(changed, what);
   }
 
-  /** Leaves neither the job nor the Key Vault with a login that works. */
-  async function forgetLogin(): Promise<void> {
-    await settle();
+  /** Turns off every login in the Key Vault, or the one at `id` alone. */
+  async function disableLogin(only?: string): Promise<void> {
     const { value } = await keep("GET", `${secretUrl}/versions`);
     for (const { id, attributes } of records(value)) {
       if (typeof id !== "string" || recordOf(attributes).enabled === false) continue;
+      if (only !== undefined && id !== only) continue;
       // Only this vault gets the token.
       const version = id.split("/").at(-1) ?? "";
       await keep("PATCH", `${secretUrl}/${encodeURIComponent(version)}`, {
@@ -169,23 +178,22 @@ export async function runAzureDataTask(
     }
   }
 
+  const isOwn = ({ properties }: Record<string, unknown>) => {
+    const [container] = records(recordOf(recordOf(properties).template).containers);
+    const env = records(container?.env);
+    return ["DATA_RUN", "DATA_JOB"].every(
+      (name) => env.find((one) => one.name === name)?.value === variables[name],
+    );
+  };
+  const executions = async (what: string) =>
+    records(recordOf((await arm(what, "GET", jobUrl("/executions"))).json).value);
+
   /** The run's own execution when it still runs. */
   async function running(): Promise<string | undefined> {
-    const { json } = await arm(
-      "Azure didn't list the runs of the data task",
-      "GET",
-      jobUrl("/executions"),
-    );
-    const found = records(recordOf(json).value).filter(
+    const found = (await executions("Azure didn't list the runs of the data task")).filter(
       ({ properties }) => !ENDED.test(String(recordOf(properties).status)),
     );
-    const own = found.find(({ properties }) => {
-      const [container] = records(recordOf(recordOf(properties).template).containers);
-      const env = records(container?.env);
-      return ["DATA_RUN", "DATA_JOB"].every(
-        (name) => env.find((one) => one.name === name)?.value === variables[name],
-      );
-    })?.name;
+    const own = found.find(isOwn)?.name;
     if (typeof own === "string") return own;
     if (found.length === 0) return undefined;
     throw new AzureProviderError(
@@ -195,6 +203,35 @@ export async function runAzureDataTask(
         hint: "Wait until it ends and run this command again. If you started it with another command, that command run again follows it.",
       },
     );
+  }
+
+  /** The login of this run alone, when the job turned out to have another command's settings. */
+  let theirs: string | undefined;
+  /**
+   * Stops the execution `name` when it has another command's settings, put into the job between this
+   * run's own and its start.
+   */
+  async function checkOwn(name: string, login: string): Promise<void> {
+    for (let poll = 0; poll < SILENT_POLLS; poll++) {
+      const its = await executions("Azure didn't show the run of the data task")
+        .then((all) => all.find((one) => one.name === name))
+        .catch(() => undefined);
+      if (its !== undefined) {
+        if (isOwn(its)) return;
+        theirs = login;
+        await arm(
+          "Azure didn't stop the data task",
+          "POST",
+          jobUrl(`/executions/${encodeURIComponent(name)}/stop`),
+        );
+        throw new AzureProviderError(
+          "PROVIDER_ERROR",
+          "Another command started the data task at the same moment, and Azure ran its job in the place of this one's. OpsCrew stopped that second run of it, and yours didn't start.",
+          { hint: "Wait until the other command ends, then run this command again." },
+        );
+      }
+      await sleep(POLL_MS);
+    }
   }
 
   async function start(): Promise<string> {
@@ -209,7 +246,10 @@ export async function runAzureDataTask(
     await settle(id);
     const started = await arm("Azure didn't start the data task", "POST", jobUrl("/start"));
     const { name } = recordOf(started.json);
-    if (typeof name === "string") return name;
+    if (typeof name === "string") {
+      await checkOwn(name, id);
+      return name;
+    }
     for (let poll = 0; poll < SILENT_POLLS; poll++) {
       const found = await running();
       if (found !== undefined) return found;
@@ -222,26 +262,40 @@ export async function runAzureDataTask(
     );
   }
 
+  let forgotten = false;
+  /** Turns the login off once the task has it, which its first line shows. */
+  async function forgetOnceRead(name: string): Promise<void> {
+    if (forgotten) return;
+    const lines = await printed(name).catch(() => []);
+    if (!lines.some((line) => FIRST.test(line))) return;
+    forgotten = await disableLogin().then(
+      () => true,
+      () => false,
+    );
+  }
+
   /** Waits until the execution `name` has ended, and answers how. */
   async function ended(name: string): Promise<string> {
     let silent = 0;
     for (let poll = 0; poll < (deps.maxPollAttempts ?? POLLS); poll++) {
       // Two hours outlast a lost connection.
-      const its = await arm(
-        "Azure didn't show the run of the data task",
-        "GET",
-        jobUrl("/executions"),
-      )
-        .then(({ json }) => {
-          silent = 0;
-          return records(recordOf(json).value).find((one) => one.name === name);
-        })
+      const its = await executions("Azure didn't show the run of the data task")
+        .then((all) => all.find((one) => one.name === name))
         .catch((error: unknown) => {
-          if (++silent >= SILENT_POLLS) throw error;
+          if (silent + 1 >= SILENT_POLLS) throw error;
           return undefined;
         });
+      silent = its === undefined ? silent + 1 : 0;
+      if (silent >= SILENT_POLLS) {
+        throw new AzureProviderError(
+          "PROVIDER_ERROR",
+          "Azure no longer shows the run of the data task, so OpsCrew can't tell how it ended.",
+          { hint: "Run the same command again: it goes on where this one stopped." },
+        );
+      }
       const status = String(recordOf(its?.properties).status);
       if (ENDED.test(status)) return status;
+      await forgetOnceRead(name);
       await sleep(POLL_MS);
     }
     throw new AzureProviderError(
@@ -280,16 +334,23 @@ export async function runAzureDataTask(
     let lines: string[] = [];
     for (let poll = 0; poll < (well ? LOG_POLLS.well : LOG_POLLS.failed); poll++) {
       lines = await printed(name);
-      if (lines.some((line) => last.test(line))) break;
+      if (complete(lines, last)) break;
       await sleep(POLL_MS);
     }
     if (well) return { lines };
     return { lines, stopped: status === "Stopped" ? "Azure stopped it" : "it failed at Azure" };
   } finally {
-    await forgetLogin().catch(() => {
+    await disableLogin(theirs).catch(() => {
       deps.warn?.(
         `OpsCrew couldn't turn off the password of the app's database in the Key Vault ${vaultName}, where it was for the data task. The next run does it, or disable the versions of its secret ${SECRET} there yourself.`,
       );
     });
+    if (theirs === undefined) {
+      await settle().catch(() => {
+        deps.warn?.(
+          `OpsCrew couldn't take the settings of this run out of the data task's job ${job.split("/").at(-1)}. The next run does it.`,
+        );
+      });
+    }
   }
 }

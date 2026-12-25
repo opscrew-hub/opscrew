@@ -4481,18 +4481,22 @@ async function provisionManagedCloud(
           appNote: await managedCacheNote(deps, plan, arch?.facts),
         })
       : {};
+  // The plan's own counts don't say that it takes a name when it is a rule that deletes.
+  const typedName =
+    options.planOnly !== true
+      ? undefined
+      : "typedName" in result && typeof result.typedName === "string"
+        ? result.typedName
+        : deletesOldVersions(result.planSummary)
+          ? plan.app.name
+          : undefined;
   return {
     applied: result.applied,
     outputs: result.applyResult?.outputs ?? {},
     planHash: result.planSummary.planHash,
-    // The plan itself deletes nothing, so its own counts don't say that it takes the name.
-    ...(options.planOnly === true && deletesOldVersions(result.planSummary)
-      ? {
-          typedNames: {
-            [result.planSummary.planHash]: { phrase: plan.app.name, deletes: true },
-          },
-        }
-      : {}),
+    ...(typedName === undefined
+      ? {}
+      : { typedNames: { [result.planSummary.planHash]: { phrase: typedName, deletes: true } } }),
     ...(result.dnsPlanHash === undefined ? {} : { cloudflarePlanHash: result.dnsPlanHash }),
     ...pr,
   };

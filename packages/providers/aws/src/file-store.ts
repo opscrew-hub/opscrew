@@ -5,6 +5,7 @@
  */
 import type {
   ManagedCloudConnectorDeps,
+  ManagedCloudFileRules,
   ManagedCloudFileStore,
   ManagedCloudFileVersion,
 } from "@opscrew/contracts";
@@ -139,13 +140,13 @@ function bucketCalls(tools: Tools, bucket: string) {
   return { ask, refused, must };
 }
 
-/** The connector's `ownFileRules`: whether the bucket has a rule beside OpsCrew's. */
-export async function awsOwnFileRules(tools: Tools, bucket: unknown): Promise<boolean> {
-  if (typeof bucket !== "string" || bucket === "") return false;
+/** The connector's `fileRules`. */
+export async function awsFileRules(tools: Tools, bucket: unknown): Promise<ManagedCloudFileRules> {
+  if (typeof bucket !== "string" || bucket === "") return { yours: false };
   const { ask, refused } = bucketCalls(tools, bucket);
   const answer = await ask({ method: "GET", query: { lifecycle: "" } });
   // No rule at all, or no such bucket any more.
-  if (answer.status === 404) return false;
+  if (answer.status === 404) return { yours: false };
   if (!succeeded(answer)) {
     throw refused(
       "S3 didn't show the lifecycle rules of the app's file bucket",
@@ -153,9 +154,10 @@ export async function awsOwnFileRules(tools: Tools, bucket: unknown): Promise<bo
       "s3:GetLifecycleConfiguration",
     );
   }
-  return [...answer.text.matchAll(/<Rule>([\s\S]*?)<\/Rule>/g)].some(
+  const yours = [...answer.text.matchAll(/<Rule>([\s\S]*?)<\/Rule>/g)].some(
     ([, rule = ""]) => tag(rule, "ID") !== OLD_VERSIONS_RULE,
   );
+  return { yours };
 }
 
 /** The connector's `fileStore`. */
@@ -260,7 +262,18 @@ export function awsFileStore(tools: Tools, files: unknown): ManagedCloudFileStor
     if (uploadId === undefined) {
       throw new AwsProviderError("PROVIDER_ERROR", "S3 started a copy without saying which.");
     }
-    let ended: Answer | undefined;
+    /** Gives up what was copied so far. S3 keeps it, and bills it, until someone does. */
+    const giveUp = async (why: string) => {
+      const said = await ask({ method: "DELETE", path, query: { uploadId } }).catch(
+        () => undefined,
+      );
+      if (said !== undefined && (succeeded(said) || said.status === 404)) return;
+      throw new AwsProviderError(
+        "PROVIDER_ERROR",
+        `${why.replace(/\.$/, "")}. S3 also didn't delete the parts of the copy that were done, which cost storage until a lifecycle rule ends the upload: OpsCrew's does after 7 days, and a bucket with rules of yours needs one that deletes incomplete multipart uploads`,
+      );
+    };
+    let ended: Answer;
     try {
       const copyPart = async (index: number): Promise<string> => {
         const partNumber = String(index + 1);
@@ -297,13 +310,18 @@ export function awsFileStore(tools: Tools, files: unknown): ManagedCloudFileStor
         conflictEnds: true,
         body: `<CompleteMultipartUpload xmlns="http://s3.amazonaws.com/doc/2006-03-01/">${parts.join("")}</CompleteMultipartUpload>`,
       });
-      return ended;
-    } finally {
-      // The bucket's own rule removes what a lost connection leaves here after seven days.
-      if (ended === undefined || !succeeded(ended)) {
-        await ask({ method: "DELETE", path, query: { uploadId } }).catch(() => undefined);
-      }
+    } catch (error) {
+      await giveUp(error instanceof Error ? error.message : String(error));
+      throw error;
     }
+    if (!succeeded(ended)) {
+      await giveUp(
+        overtaken(ended)
+          ? "The file changed while S3 copied its old version, and stays as it is"
+          : refused("S3 didn't copy the old version", ended, "s3:PutObject").message,
+      );
+    }
+    return ended;
   }
 
   return {
@@ -375,7 +393,9 @@ export function awsFileStore(tools: Tools, files: unknown): ManagedCloudFileStor
             });
       let answer = await copy();
       // S3 ends an upload that another write got in the way of: its parts have to be copied anew.
-      for (let copies = 1; answer.status === 409 && copies < COPIES; copies++) {
+      // A copy at once was asked again by itself.
+      const most = parts === undefined ? 1 : COPIES;
+      for (let copies = 1; answer.status === 409 && copies < most; copies++) {
         await tools.sleep(1000 * 2 ** (copies - 1));
         answer = await copy();
       }

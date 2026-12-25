@@ -35,6 +35,7 @@ import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   approveManagedRotation,
+  previousOutputs,
   requireManagedAccess,
   requireSameAccount,
   rotationCommand,
@@ -249,10 +250,14 @@ export async function runGcpDrift(
     ...managedRenderInputs(plan),
   };
 
+  const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
+  const outputs = await previousOutputs(options.engine, infraDir, own.env);
   return managedDrift(own, {
     plan,
     engine: options.engine,
-    renders: fileRulesRenders(target).map((rules) => plugin.renderHcl({ ...hclInput, ...rules })),
+    renders: fileRulesRenders(target, outputs).map((rules) =>
+      plugin.renderHcl({ ...hclInput, ...rules }),
+    ),
   });
 }
 

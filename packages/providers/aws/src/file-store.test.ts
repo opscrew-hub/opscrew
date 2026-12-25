@@ -15,7 +15,7 @@ const BUCKET = {
 function render(
   bucket: boolean,
   days?: number,
-  more: { ownFileRules?: boolean; stateResources?: string[] } = {},
+  more: { fileRules?: { yours: boolean }; stateResources?: string[] } = {},
 ) {
   const { target } = applyAwsOverrides(
     designAwsTarget({
@@ -73,7 +73,7 @@ describe("the old versions an S3 bucket keeps (feature 104)", () => {
 
   it("are the user's to end where the bucket has a rule of theirs, which stays", () => {
     const files = render(true, 7, {
-      ownFileRules: true,
+      fileRules: { yours: true },
       stateResources: [
         "aws_s3_bucket_lifecycle_configuration.uploads",
         "terraform_data.files_since",
@@ -91,7 +91,7 @@ describe("the old versions an S3 bucket keeps (feature 104)", () => {
     expect(files.get("outputs.tf")).toContain('output "files_rules" {\n  value = "yours"\n}');
     expect(files.get("outputs.tf")).toContain("own_rules = true");
     expect(files.get("outputs.tf")).not.toMatch(/files_kept_days|files_since/);
-    const first = render(true, 7, { ownFileRules: true, stateResources: [] });
+    const first = render(true, 7, { fileRules: { yours: true }, stateResources: [] });
     expect(first.get("storage.tf")).not.toContain("removed {");
   });
 
@@ -459,6 +459,40 @@ describe("the files of an S3 bucket (feature 104)", () => {
     expect(calls.filter(({ method }) => method === "DELETE")).toHaveLength(1);
   });
 
+  it("says when parts of a copy that it gave up stay in the bucket", async () => {
+    for (const code of ["AccessDenied", "PreconditionFailed"]) {
+      const { store, listed } = s3(inParts(), {
+        answers: ({ method, url }) =>
+          method === "DELETE"
+            ? new Response("<Error><Code>AccessDenied</Code></Error>", { status: 403 })
+            : method === "POST" && url.searchParams.has("uploadId")
+              ? new Response(`<Error><Code>${code}</Code></Error>`, {
+                  status: code === "AccessDenied" ? 403 : 412,
+                })
+              : undefined,
+      });
+      const [now, old] = (await listed()) as [ManagedCloudFileVersion, ManagedCloudFileVersion];
+      await expect(store.putBack(old, now)).rejects.toThrow(/parts of the copy.* cost storage/);
+    }
+  });
+
+  it("asks S3 no more than seven times for one copy that always meets another write", async () => {
+    const { store, listed, calls } = s3(
+      { a: [{ id: "v1", at: DAY(1), etag: "old" }] },
+      {
+        answers: ({ method }) =>
+          method === "PUT"
+            ? new Response("<Error><Code>ConditionalRequestConflict</Code></Error>", {
+                status: 409,
+              })
+            : undefined,
+      },
+    );
+    const [old] = (await listed()) as [ManagedCloudFileVersion];
+    await expect(store.putBack(old)).rejects.toThrow(/S3 didn't copy the old version/);
+    expect(calls.filter(({ method }) => method === "PUT")).toHaveLength(7);
+  });
+
   it("knows its own write after the answer to it was lost", async () => {
     const objects = {
       ...inParts(),
@@ -501,7 +535,7 @@ describe("the files of an S3 bucket (feature 104)", () => {
   it("tells a lifecycle rule of the user's from its own", async () => {
     const look = (answer: Response) => {
       const { connector, calls } = s3({}, { answers: () => answer });
-      const own = connector.ownFileRules?.({
+      const own = connector.fileRules?.({
         region: "eu-central-1",
         appName: "shop",
         environment: "prod",
@@ -515,16 +549,18 @@ describe("the files of an S3 bucket (feature 104)", () => {
         `<LifecycleConfiguration>${ids.map((id) => `<Rule><ID>${id}</ID></Rule>`).join("")}</LifecycleConfiguration>`,
       );
     const { own, calls } = look(rules("old-versions"));
-    expect(await own).toBe(false);
+    expect(await own).toEqual({ yours: false });
     expect(calls[0]?.path).toBe("/uploads?lifecycle=");
-    expect(await look(rules("archive")).own).toBe(true);
-    expect(await look(rules("old-versions", "archive")).own).toBe(true);
+    expect(await look(rules("archive")).own).toEqual({ yours: true });
+    expect(await look(rules("old-versions", "archive")).own).toEqual({ yours: true });
     // A rule can have no id of its own.
-    expect(await look(new Response("<L><Rule><Status>Enabled</Status></Rule></L>")).own).toBe(true);
+    expect(await look(new Response("<L><Rule><Status>Enabled</Status></Rule></L>")).own).toEqual({
+      yours: true,
+    });
     const none = new Response("<Error><Code>NoSuchLifecycleConfiguration</Code></Error>", {
       status: 404,
     });
-    expect(await look(none).own).toBe(false);
+    expect(await look(none).own).toEqual({ yours: false });
     await expect(
       look(new Response("<Error><Code>AccessDenied</Code></Error>", { status: 403 })).own,
     ).rejects.toMatchObject({ hint: expect.stringContaining("s3:GetLifecycleConfiguration") });

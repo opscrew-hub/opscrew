@@ -123,36 +123,40 @@ describe("what the approval says of the data task", () => {
   });
 });
 
-describe("runDataTask", () => {
-  const outputs = {
-    database_host: "db.internal",
-    database_port: 5432,
-    database_name: "app",
-    database_user: "opscrew",
-    database_instance: "shop-prod",
-    data_task: { cluster: "c" },
-  };
-  const run = async (job: DataTaskJob, given: Record<string, unknown> = outputs) => {
-    const runs: ManagedCloudDataTaskRun[] = [];
-    const password = `made-${Math.random().toString(36).slice(2)}`;
-    const answer = await runDataTask({
-      connector: {
-        runDataTask: async (input) => {
-          runs.push(input);
-          return { lines: [line(`done job=${job.job}`)] };
-        },
+const outputs = {
+  database_host: "db.internal",
+  database_port: 5432,
+  database_name: "app",
+  database_user: "opscrew",
+  database_instance: "shop-prod",
+  data_task: { cluster: "c" },
+};
+const run = async (
+  job: DataTaskJob,
+  given: Record<string, unknown> = outputs,
+  lines = [line(`done job=${job.job}`)],
+) => {
+  const runs: ManagedCloudDataTaskRun[] = [];
+  const password = `made-${Math.random().toString(36).slice(2)}`;
+  const answer = await runDataTask({
+    connector: {
+      runDataTask: async (input) => {
+        runs.push(input);
+        return { lines };
       },
-      appName: "shop",
-      environment: "prod",
-      region: "eu-central-1",
-      outputs: given,
-      password,
-      run: "snap-1",
-      job,
-    });
-    return { answer, input: runs[0], password };
-  };
+    },
+    appName: "shop",
+    environment: "prod",
+    region: "eu-central-1",
+    outputs: given,
+    password,
+    run: "snap-1",
+    job,
+  });
+  return { answer, input: runs[0], password };
+};
 
+describe("runDataTask", () => {
   it("gives the task the app's database, and the login only as the login", async () => {
     const { input, password, answer } = await run({
       job: "copy",
@@ -273,6 +277,44 @@ describe("what a run says", () => {
         "failed job=dump step=bucket reason=bucket app=in",
       ),
     ).toMatchObject({ ok: false, reason: "bucket" });
+  });
+
+  it("says when it didn't get to see the app, and when an undo had nothing to go back to", () => {
+    expect(
+      result("copy", "failed job=copy step=look reason=unreachable app=unknown"),
+    ).toMatchObject({ ok: false, reason: "unreachable", app: "unknown" });
+    expect(result("undo", "done job=undo back=yes")).toEqual({ ok: true, undone: true });
+    expect(result("undo", "done job=undo back=no")).toEqual({ ok: true, undone: false });
+  });
+
+  it("is no success when a database's line is missing", () => {
+    const lines = [
+      "count of=live database=app tables=3 rows=80",
+      "done job=check databases=2 tables=4 rows=82",
+    ];
+    expect(result("check", ...lines)).toMatchObject({
+      ok: false,
+      reason: "short-log",
+      app: "in",
+      message: expect.stringContaining("read 2 databases, and the cloud's log shows 1"),
+    });
+  });
+
+  it("is no word about the app when it read a copy", async () => {
+    const lines = [line("failed job=check step=look reason=locked app=out text=x")];
+    const { answer } = await run(
+      { job: "check", at: { host: "copy.internal", port: "3306" } },
+      outputs,
+      lines,
+    );
+    expect(answer).toMatchObject({
+      ok: false,
+      app: "in",
+      message: expect.stringContaining("while a restore of the database was running"),
+      hint: expect.not.stringContaining("the app can't reach it"),
+    });
+    const { answer: live } = await run({ job: "check" }, outputs, lines);
+    expect(live).toMatchObject({ app: "out", hint: expect.stringContaining("Run that restore") });
   });
 
   it("is no success without its last word", () => {

@@ -36,6 +36,7 @@ import { addressUrl, readManagedAddress, readOwnId } from "../shared/managed-add
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   approveManagedRotation,
+  previousOutputs,
   requireManagedAccess,
   requireSameAccount,
   rotationCommand,
@@ -274,8 +275,10 @@ export async function runAzureDrift(
       ...rules,
     });
 
+  const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
+  const outputs = await previousOutputs(options.engine, infraDir, deps.env);
   const renders = [target, withBinding(target, false), withBinding(target, true)].flatMap((one) =>
-    fileRulesRenders(target).map((rules) => render(one, rules)),
+    fileRulesRenders(target, outputs).map((rules) => render(one, rules)),
   );
   return managedDrift(deps, { plan, engine: options.engine, renders });
 }

@@ -1174,17 +1174,15 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
         input,
       ),
 
-    async ownFileRules({ appName, environment, outputs }) {
+    async fileRules({ appName, environment, outputs }) {
       const { storage_url: url } = outputs;
       const account =
         typeof url === "string" ? /^https:\/\/([a-z0-9]{3,24})\./.exec(url)?.[1] : undefined;
-      if (account === undefined) return false;
-      const res = await armRequest(
-        "GET",
-        `/subscriptions/{subscriptionId}/resourceGroups/${encodeURIComponent(azureResourceGroupName(appName, environment))}/providers/Microsoft.Storage/storageAccounts/${account}/managementPolicies/default?api-version=${STORAGE_API_VERSION}`,
-      );
+      if (account === undefined) return { yours: false };
+      const policy = `/subscriptions/{subscriptionId}/resourceGroups/${encodeURIComponent(azureResourceGroupName(appName, environment))}/providers/Microsoft.Storage/storageAccounts/${account}/managementPolicies/default`;
+      const res = await armRequest("GET", `${policy}?api-version=${STORAGE_API_VERSION}`);
       // No policy at all, or no such storage any more.
-      if (res.status === 404) return false;
+      if (res.status === 404) return { yours: false };
       if (!succeeded(res.status)) {
         throw new AzureProviderError(
           "COMMAND_FAILED",
@@ -1193,7 +1191,9 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
       }
       const at = (value: unknown, name: string) => (isObject(value) ? value[name] : undefined);
       const rules = at(at(at(res.json, "properties"), "policy"), "rules");
-      return Array.isArray(rules) && rules.some((rule) => at(rule, "name") !== OLD_VERSIONS_RULE);
+      const yours =
+        Array.isArray(rules) && rules.some((rule) => at(rule, "name") !== OLD_VERSIONS_RULE);
+      return yours ? { yours } : { yours, left: account };
     },
 
     async listSnapshots(input): Promise<readonly ManagedCloudSnapshotEntry[]> {

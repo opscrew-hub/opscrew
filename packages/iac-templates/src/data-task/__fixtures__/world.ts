@@ -41,7 +41,8 @@ export class DataTaskWorld {
     }
   }
 
-  #name(host: string): string {
+  /** The container of `host`. */
+  name(host: string): string {
     return `${this.#id}-${host}`;
   }
 
@@ -58,7 +59,7 @@ export class DataTaskWorld {
       docker(["volume", "create", this.#id]);
       this.#made = true;
     }
-    const name = this.#name(host);
+    const name = this.name(host);
     this.#containers.push(name);
     const names = Object.keys(env).flatMap((one) => ["-e", one]);
     docker(
@@ -84,7 +85,7 @@ export class DataTaskWorld {
 
   exec(host: string, command: readonly string[], input: string, env: Record<string, string> = {}) {
     const names = Object.keys(env).flatMap((one) => ["-e", one]);
-    return docker(["exec", "-i", ...names, this.#name(host), ...command], {
+    return docker(["exec", "-i", ...names, this.name(host), ...command], {
       input,
       env: { ...dockerEnv(), ...env },
     });
@@ -92,7 +93,7 @@ export class DataTaskWorld {
 
   background(host: string, command: readonly string[], env: Record<string, string> = {}): ChildProcess {
     const names = Object.keys(env).flatMap((one) => ["-e", one]);
-    return spawn("docker", ["exec", ...names, this.#name(host), ...command], {
+    return spawn("docker", ["exec", ...names, this.name(host), ...command], {
       env: { ...dockerEnv(), ...env },
       stdio: "ignore",
     });

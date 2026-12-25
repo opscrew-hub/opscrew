@@ -75,7 +75,7 @@ describe.skipIf(!shWorks())("the transfer script", () => {
   it("brings a load's file and takes a dump's, and does nothing for another job", () => {
     const says = 'echo "$*" >> "$WORK/calls"; cat "$WORK/calls" >&2; echo AccessDenied; exit 1';
     const failed = (job: string) =>
-      `${DATA_TASK_MARK} failed job=${job} step=bucket reason=bucket app=in answer=AccessDenied`;
+      `${DATA_TASK_MARK} failed job=${job} step=bucket reason=bucket app=${job === "dump" ? "in" : "unknown"} answer=AccessDenied`;
     expect(run("fetch", "load", says)).toEqual({ status: 1, stdout: failed("load") });
     expect(run("store", "dump", says)).toEqual({ status: 1, stdout: failed("dump") });
     expect(run("store", "load", says)).toEqual({ status: 0, stdout: "" });

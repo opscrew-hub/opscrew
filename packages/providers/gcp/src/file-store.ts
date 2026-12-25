@@ -6,6 +6,7 @@
  */
 import type {
   ManagedCloudConnectorDeps,
+  ManagedCloudFileRules,
   ManagedCloudFileStore,
   ManagedCloudFileVersion,
 } from "@opscrew/contracts";
@@ -42,11 +43,12 @@ interface Tools {
 const succeeded = ({ status }: Answer) => status >= 200 && status < 300;
 
 /**
- * The connector's `ownFileRules`: whether the bucket has a rule beside OpsCrew's. Google's rules have
+ * The connector's `fileRules`. Google's rules have
  * no name, so OpsCrew's is known by what it does: it deletes the versions that were replaced as many
- * days ago as the last apply or this design says, and has no other condition.
+ * days ago as the last apply or this design says, and has no other condition. Beside a rule of the
+ * user's, the output `files_rule_days` goes on saying it.
  */
-export async function gcpOwnFileRules(
+export async function gcpFileRules(
   tools: Tools,
   input: {
     readonly appName: string;
@@ -54,12 +56,12 @@ export async function gcpOwnFileRules(
     readonly target: unknown;
     readonly outputs: Readonly<Record<string, unknown>>;
   },
-): Promise<boolean> {
+): Promise<ManagedCloudFileRules> {
   const { appName, environment, target, outputs } = input;
   const bucket = gcpFilesBucket(appName, environment);
   const answer = await tools.fetch("GET", `${API}/${bucket}?fields=lifecycle`);
   // No such bucket any more.
-  if (answer.status === 404) return false;
+  if (answer.status === 404) return { yours: false };
   if (!succeeded(answer)) {
     throw tools.refused(
       "Google Cloud didn't show the lifecycle rules of the app's file bucket",
@@ -67,18 +69,26 @@ export async function gcpOwnFileRules(
       "storage.buckets.get",
     );
   }
-  const days = [outputs.files_kept_days, gcpFilesKeptDays(target as GcpTarget)];
+  const known = [
+    outputs.files_kept_days,
+    outputs.files_rule_days,
+    gcpFilesKeptDays(target as GcpTarget),
+  ];
   const { rule: rules } = recordOf(recordOf(answer.json).lifecycle);
-  return (Array.isArray(rules) ? rules : []).some((rule) => {
+  let yours = false;
+  let days: number | undefined;
+  for (const rule of Array.isArray(rules) ? rules : []) {
     const { daysSinceNoncurrentTime, isLive, ...more } = recordOf(recordOf(rule).condition);
     const own =
       recordOf(recordOf(rule).action).type === "Delete" &&
       typeof daysSinceNoncurrentTime === "number" &&
-      days.includes(daysSinceNoncurrentTime) &&
+      known.includes(daysSinceNoncurrentTime) &&
       isLive === false &&
       Object.keys(more).length === 0;
-    return !own;
-  });
+    if (own) days = daysSinceNoncurrentTime;
+    else yours = true;
+  }
+  return { yours, ...(days === undefined ? {} : { days }) };
 }
 
 /** The connector's `fileStore`. */

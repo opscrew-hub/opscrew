@@ -15,6 +15,7 @@
 import { createHash } from "node:crypto";
 import type {
   ManagedCloudDataTask,
+  ManagedCloudFileRules,
   ManagedCloudRenderedFile,
   ManagedCloudWorker,
 } from "@opscrew/contracts";
@@ -244,8 +245,8 @@ export interface RenderAwsHclContext {
   readonly createOidcProvider?: boolean;
   /** What the data task of the app's RDS database runs (feature 104). Absent: no such task. */
   readonly dataTask?: ManagedCloudDataTask;
-  /** Whether the bucket has a lifecycle rule of the user's (the contract's `ownFileRules`). */
-  readonly ownFileRules?: boolean;
+  /** The rules already on the bucket (the contract's `fileRules`). */
+  readonly fileRules?: ManagedCloudFileRules;
   /** What the state holds (the contract's `stateResources`). */
   readonly stateResources?: readonly string[];
 }
@@ -939,7 +940,7 @@ function ec2WebIngress(
     .map(
       ([what, port, protocol]) => `
   ingress {
-    description = "${what} ${proxied ? "from Cloudflare's proxy" : "from the internet"} to Caddy"
+    description = "${what} ${proxied ? "from the proxy of Cloudflare" : "from the internet"} to Caddy"
     from_port   = ${port}
     to_port     = ${port}
     protocol    = "${protocol}"
@@ -1842,7 +1843,7 @@ ${hclSecretsReadStatement(secrets, "ReadAppSecrets")}
     const appIngress = web
       ? `
   ingress {
-    description     = "${ec2 ? "The tasks' host ports" : "The app port"} from the load balancer only"
+    description     = "${ec2 ? "The host ports of the tasks" : "The app port"} from the load balancer only"
     from_port       = ${targets.from}
     to_port         = ${targets.to}
     protocol        = "tcp"
@@ -2164,7 +2165,7 @@ removed {
 
 /** Where the app's files are and what is known of their old versions, for `opscrew restore`. */
 const filesOutputs = (ctx: RenderAwsHclContext) =>
-  ctx.ownFileRules === true
+  ctx.fileRules?.yours === true
     ? `output "files" {
   value = {
     bucket    = aws_s3_bucket.uploads.bucket
@@ -2193,9 +2194,9 @@ output "files_kept_days" {
  * bucket, and this resource replaces all of it: with a rule of the user's in it, it is left alone.
  */
 function oldVersionsRule(ctx: RenderAwsHclContext): string {
-  if (ctx.ownFileRules === true) {
+  if (ctx.fileRules?.yours === true) {
     return `# The bucket has a lifecycle rule of yours, so OpsCrew adds none and changes none: S3 has one list of
-# them per bucket. Old versions are kept until a rule of yours deletes them.
+# them per bucket. Old versions are kept until a rule there deletes them.
 ${letGo(["aws_s3_bucket_lifecycle_configuration.uploads", "terraform_data.files_since"], ctx.stateResources)}`;
   }
   return `# A replaced or deleted file can be put back for as long as the database's backups are kept.

@@ -27,7 +27,7 @@ import type {
   ManagedRunningVariable,
 } from "@opscrew/contracts";
 import { runAwsDataTask } from "./data-task";
-import { awsFileStore, awsOwnFileRules, type Tools } from "./file-store";
+import { awsFileRules, awsFileStore, type Tools } from "./file-store";
 
 /** Standalone user-facing error matching OpsCrew's `{ code, message, hint }` contract without importing `@opscrew/core`. */
 export class AwsProviderError extends Error {
@@ -1032,8 +1032,7 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
 
     fileStore: ({ region, files }) => awsFileStore(s3Tools(region), files),
 
-    ownFileRules: ({ region, outputs }) =>
-      awsOwnFileRules(s3Tools(region), outputs.uploads_bucket_name),
+    fileRules: ({ region, outputs }) => awsFileRules(s3Tools(region), outputs.uploads_bucket_name),
 
     async takeSnapshot(input): Promise<ManagedCloudSnapshotEntry> {
       const xml = await callQueryApi({
