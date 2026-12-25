@@ -178,8 +178,8 @@ $(note "$1")
 GRANT CREATE USER ON *.* TO '$keeper'@'%';
 GRANT SELECT ON \`$DATA_NAME\`.* TO '$keeper'@'%';
 SQL
-  # Never lock the app's user out unless this one gets in.
-  echo "SELECT 1;" | keep > /dev/null || broke "$err"
+  # Never lock the app's user out unless this one gets in, and may let it in again.
+  echo "ALTER USER '$DATA_USER'@'%' ACCOUNT UNLOCK;" | keep > /dev/null || broke "$err"
 }
 
 waits_for() {
