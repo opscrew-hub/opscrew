@@ -28,6 +28,7 @@ import type { GcpTarget } from "@opscrew/plan-schema";
 import { gcpAppServiceOutputs, gcpDatabaseDiskGb, requireGcpAppServices } from "../app-services";
 import { serverMetadata } from "../compute-engine";
 import { GcpProviderError, gcpDbInstanceName, gcpSecretId, gcpServiceName } from "../connector";
+import { gcpBucketUsed } from "../file-access";
 import { renderDataTask } from "./data-task";
 import {
   browserRules,
@@ -850,6 +851,19 @@ export const gcpLabel = (text: string): string =>
     .replace(/[^a-z0-9_-]/g, "-")
     .slice(0, 63);
 
+/** The marks of a bucket the app is, or was, let into; one from before that keeps its bytes. */
+const bucketLabels = (ctx: RenderGcpHclContext): string =>
+  !gcpBucketUsed(ctx.target)
+    ? ""
+    : `  # By these OpsCrew knows the bucket as this app's once nothing else of the app is left.
+  labels = {
+    managed-by  = "opscrew"
+    app         = ${hclString(gcpLabel(ctx.appName))}
+    environment = ${hclString(gcpLabel(ctx.environment))}
+  }
+
+`;
+
 /** The name of a bucket that OpsCrew 0.2.17 or before made. */
 export const gcpFilesBucket = (appName: string, environment: string) =>
   hashedGcpId("opscrew", `${appName}-${environment}-assets`, 63);
@@ -930,14 +944,7 @@ resource "google_storage_bucket" "app" {
   public_access_prevention    = ${hclString(publicAccess ? "inherited" : "enforced")}
   force_destroy               = false
 
-  # By these OpsCrew knows the bucket as this app's once nothing else of the app is left.
-  labels = {
-    managed-by  = "opscrew"
-    app         = ${hclString(gcpLabel(ctx.appName))}
-    environment = ${hclString(gcpLabel(ctx.environment))}
-  }
-
-  # A replaced or deleted file can be put back for as long as the database's backups are kept.
+${bucketLabels(ctx)}  # A replaced or deleted file can be put back for as long as the database's backups are kept.
   versioning {
     enabled = true
   }

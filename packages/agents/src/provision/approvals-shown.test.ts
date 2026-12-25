@@ -169,6 +169,8 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "secure/public-ssh.ts": { elsewhere: 1 },
   "serverless/pages/step.ts": { planned: 1 },
   "shared/approvals.ts": { shared: 1 },
+  // A destroy asks here to delete the app's files.
+  "shared/cloud-bucket-life.ts": { elsewhere: 1 },
   "shared/files.ts": { applying: 2 },
   "shared/host-plan.ts": { shared: 2 },
   "shared/managed-cloud.ts": { elsewhere: 2 },
