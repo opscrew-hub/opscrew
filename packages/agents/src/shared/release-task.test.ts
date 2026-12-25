@@ -723,7 +723,7 @@ describe("what the approval says of the release command", () => {
       expect(releaseTaskText(plan, summary)).toContain(
         `Each deploy then runs the release command (app.releaseCommand), \`${COMMAND}\`, once in the new image`,
       );
-      expect(releaseTaskText(plan, summary)).toMatch(/ The deploy may .* start .* read /);
+      expect(releaseTaskText(plan, summary)).toMatch(/ The deploy may .*start .* read /);
     }
     for (const summary of [
       { changes: [change("google_cloud_run_v2_job", "delete")], planJson: {} },
