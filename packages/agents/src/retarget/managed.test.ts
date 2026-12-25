@@ -1,0 +1,311 @@
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { findExecutable } from "@opscrew/core";
+import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { APP, DOMAIN, SERVER_IPV4 } from "../testing";
+import { caught, crashAfter, crashOn, everythingPrinted, run } from "./__fixtures__/assert";
+import { CLOUD_ADDRESS, type CloudHarness, cloudHarness } from "./__fixtures__/cloud";
+import { abortRetarget, finishRetarget } from "./index";
+import type { RetargetOptions, RetargetResult } from "./types";
+
+const DATA = "orders before the move";
+
+/** Runs the move until it is switched, merging the workflow's pull request on the way. */
+async function toSwitch(h: CloudHarness, options: RetargetOptions = {}): Promise<RetargetResult> {
+  const first = await run(h, { to: "aws", ...options });
+  expect(first).toMatchObject({ step: "created", done: false });
+  await h.merge();
+  return run(h);
+}
+
+const planOf = (h: CloudHarness): Promise<DeployPlan> => readArtifact("plan", h.paths.files.plan);
+
+const old = (h: CloudHarness) => h.hosts.host(SERVER_IPV4);
+
+const visits = (h: CloudHarness) =>
+  h.zone.records
+    .filter(({ name, type }) => name === DOMAIN && type !== "CAA")
+    .map(({ type, content }) => `${type} ${content}`);
+
+const finish = (h: CloudHarness, options = {}) =>
+  finishRetarget(h.deps, { services: h.services, confirm: h.confirm, ...options });
+const abort = (h: CloudHarness, options = {}) =>
+  abortRetarget(h.deps, { services: h.services, confirm: h.confirm, ...options });
+
+describe.skipIf(!findExecutable("git"))("moving an app from a server to AWS (feature 104)", () => {
+  it("copies the data in a window, switches the domain, and finishes by deleting the server", async () => {
+    const h = await cloudHarness();
+    const first = await run(h, { to: "aws" });
+
+    // Until the pull request is merged the old side serves, and nothing of it was touched.
+    expect(first).toMatchObject({ step: "created", done: false });
+    expect(first.next.join("\n")).toContain("OPSCREW_AWS_DEPLOY_ROLE_ARN = arn:aws:iam::");
+    expect(old(h)).toMatchObject({ app: true, caddy: true, db: DATA });
+    expect(visits(h)).toEqual([expect.stringContaining(`A ${SERVER_IPV4}`), expect.any(String)]);
+    // The trial copy went there and out again.
+    expect(h.sent).toEqual(["move-trial.dump"]);
+    expect(h.jobs).toEqual(["look", "load move-trial", "look", "undo move-trial"]);
+    expect(h.data).toMatchObject({ app: "empty", at: "none" });
+    // First without HTTPS, then with it.
+    expect(h.applied).toHaveLength(2);
+
+    await h.merge();
+    const switched = await run(h);
+    expect(switched).toMatchObject({ step: "switched", done: true });
+    // The first deploy had an empty database, the one of the window the app's data.
+    expect(h.app.saw).toEqual(["empty", DATA]);
+    expect(old(h).app).toBe(false);
+    expect(visits(h)).toEqual([`CNAME ${CLOUD_ADDRESS}`]);
+    const moved = await planOf(h);
+    expect(moved.target).toMatchObject({ provider: "aws" });
+    expect(moved.retarget?.from.plan).toBeDefined();
+    expect(moved.dns).toMatchObject({ provider: "cloudflare", domain: DOMAIN, proxied: false });
+
+    const finished = await finish(h);
+    expect(finished).toMatchObject({ step: "finished", done: true });
+    expect(h.engine.state.servers).toEqual({});
+    expect(h.infra.up).toBe(true);
+    const plan = await planOf(h);
+    expect(plan.retarget).toBeUndefined();
+    expect(plan.infra.dir).toBe(h.plan.infra.dir);
+    expect(existsSync(join(h.root, plan.infra.dir, "terraform.tfstate"))).toBe(true);
+    expect(existsSync(join(h.root, `${plan.infra.dir}-moving`))).toBe(false);
+    expect(existsSync(join(h.paths.stateDir, "moving"))).toBe(false);
+    expect(visits(h)).toEqual([`CNAME ${CLOUD_ADDRESS}`]);
+    // What a restore would need stays gone, and no address of the bucket was shown.
+    expect(everythingPrinted(h)).not.toContain("X-Signature");
+  });
+
+  it("asks a script for each plan by its hash, and for the downtime", async () => {
+    const h = await cloudHarness({ interactive: false });
+    const approve = async (options: RetargetOptions = {}) => {
+      h.cli.approve = undefined;
+      h.cli.allowDowntime = options.allowDowntime;
+      let result = await run(h, options);
+      const hashes: string[] = [];
+      while (result.pendingPlanHash !== undefined && !hashes.includes(result.pendingPlanHash)) {
+        const hash = result.pendingPlanHash;
+        hashes.push(hash);
+        h.cli.approve = hash;
+        result = await run(h, { ...options, approvePlanHash: hash });
+      }
+      return { result, hashes };
+    };
+    const made = await approve({ to: "aws" });
+    // Two applies and the record that proves the domain.
+    expect(made.hashes).toHaveLength(3);
+    expect(made.result).toMatchObject({ step: "created", done: false });
+    await h.merge();
+    const waits = await approve();
+    expect(waits.result).toMatchObject({ step: "deployed", done: false });
+    expect(waits.result.next.join("\n")).toContain("--allow-downtime");
+    expect(old(h).app).toBe(true);
+    const done = await approve({ allowDowntime: true });
+    expect(done.result).toMatchObject({ step: "switched", done: true });
+    expect(visits(h)).toEqual([`CNAME ${CLOUD_ADDRESS}`]);
+  });
+
+  it("refuses what the cloud can't take, before anything is asked or made", async () => {
+    const h = await cloudHarness();
+    const [service] = h.plan.services;
+    if (service?.kind !== "postgres") throw new Error("The app has a PostgreSQL database.");
+    const plan = { ...h.plan, services: [{ ...service, version: "18" }] };
+    await writeArtifact("plan", h.paths.files.plan, plan);
+    expect((await caught(run(h, { to: "aws" }))).message).toContain("db is version 18");
+    expect(h.cloud.calls).toEqual([]);
+    expect(h.applied).toEqual([]);
+    expect(h.handler.requests).toEqual([]);
+    expect(await planOf(h)).toEqual(plan);
+  });
+
+  it("changes nothing when the user doesn't start it", async () => {
+    const h = await cloudHarness();
+    const before = await readFile(h.paths.files.plan, "utf8");
+    let summary: Parameters<NonNullable<RetargetOptions["confirmStart"]>>[0] | undefined;
+    const error = await caught(
+      run(h, {
+        to: "aws",
+        confirmStart: async (shown) => {
+          summary = shown;
+          return false;
+        },
+      }),
+    );
+    expect(error.message).toContain("Nothing was changed");
+    expect(summary).toMatchObject({ to: { provider: "aws" } });
+    expect(summary?.data).toEqual([expect.objectContaining({ owner: "db", copy: true })]);
+    expect(await readFile(h.paths.files.plan, "utf8")).toBe(before);
+    expect(h.applied).toEqual([]);
+    expect(existsSync(join(h.paths.stateDir, "moving"))).toBe(false);
+  });
+
+  it.each(["started", "created", "deployed", "migrated", "switched"])(
+    "goes on after it was cut right after %s",
+    async (step) => {
+      const h = await cloudHarness();
+      crashAfter(h, step);
+      const go = () => run(h).catch((error: Error) => error.message);
+      let result = await run(h, { to: "aws" }).catch((error: Error) => error.message);
+      let merged = false;
+      for (let turn = 0; turn < 5 && !(typeof result === "object" && result.done); turn += 1) {
+        if (typeof result === "object" && !merged) {
+          await h.merge();
+          merged = true;
+        }
+        result = await go();
+      }
+      expect(result).toMatchObject({ step: "switched", done: true });
+      expect(h.app.saw.at(-1)).toBe(DATA);
+      expect(old(h).app).toBe(false);
+      expect(visits(h)).toEqual([`CNAME ${CLOUD_ADDRESS}`]);
+    },
+  );
+
+  it("starts the old app again when the copy fails in the window, and tries again later", async () => {
+    const h = await cloudHarness();
+    h.fail.job = (job, name) => (job === "load" && name === "move-window" ? "no-space" : undefined);
+    await run(h, { to: "aws" });
+    await h.merge();
+    const error = await caught(run(h));
+    expect(error.message).toContain("The maintenance window failed");
+    expect(error.message).toContain("still serves");
+    expect(old(h)).toMatchObject({ app: true, db: DATA });
+    expect(visits(h)).toHaveLength(2);
+
+    h.fail.job = undefined;
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect(h.app.saw.at(-1)).toBe(DATA);
+  });
+
+  it("starts the old app again after a run that was killed in the window", async () => {
+    const h = await cloudHarness();
+    await run(h, { to: "aws" });
+    await h.merge();
+    // Killed: not even the way back runs.
+    crashOn(h, "stop app");
+    h.hosts.fail = (_host, op) => (op.startsWith("start") ? new Error("killed") : undefined);
+    await run(h).catch(() => undefined);
+    h.hosts.fail = undefined;
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect(everythingPrinted(h)).toContain("An earlier run stopped in the maintenance window");
+  });
+
+  it("starts the old app again when the switch fails", async () => {
+    const h = await cloudHarness();
+    await run(h, { to: "aws" });
+    await h.merge();
+    crashAfter(h, "migrated");
+    await run(h).catch(() => undefined);
+    const original = h.services.sharedCloudflare?.createZoneRecords;
+    const client = h.services.sharedCloudflare as unknown as Record<string, unknown>;
+    client.createZoneRecords = async () => {
+      throw new Error("cloudflare is down");
+    };
+    const error = await caught(run(h));
+    expect(error.message).toContain("The switch failed");
+    expect(old(h).app).toBe(true);
+    client.createZoneRecords = original;
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+  });
+
+  it("goes back before the switch: nothing is left at the cloud, and the old plan is back", async () => {
+    const h = await cloudHarness();
+    await run(h, { to: "aws" });
+    expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+    expect(h.infra.up).toBe(false);
+    expect(old(h)).toMatchObject({ app: true, caddy: true, db: DATA });
+    const plan = await planOf(h);
+    expect(plan.retarget).toBeUndefined();
+    expect(plan.target).toEqual(h.plan.target);
+    expect(plan.infra).toEqual(h.plan.infra);
+    expect(visits(h)).toHaveLength(2);
+    expect(existsSync(join(h.root, `${h.plan.infra.dir}-moving`))).toBe(false);
+    expect(existsSync(join(h.paths.projectHomeDir, "moving"))).toBe(false);
+  });
+
+  it("goes back after the switch, with the domain's records as they were", async () => {
+    const h = await cloudHarness();
+    const before = visits(h);
+    expect(await toSwitch(h)).toMatchObject({ step: "switched" });
+    expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+    expect(old(h)).toMatchObject({ app: true, db: DATA });
+    expect(visits(h).sort()).toEqual([...before].sort());
+    expect(h.zone.records.filter(({ name }) => name === DOMAIN).every((r) => r.proxied)).toBe(true);
+    expect(h.infra.up).toBe(false);
+    expect((await planOf(h)).target).toEqual(h.plan.target);
+    const asked = h.handler.requests.find(({ title }) => title.startsWith("Go back to"));
+    expect(asked).toMatchObject({ kind: "cloudflare-apply", confirmPhrase: APP });
+  });
+
+  it("can no longer be aborted once --finish began, and --finish goes on", async () => {
+    const h = await cloudHarness();
+    await toSwitch(h);
+    h.engine.failApply = () => "Error: the server can't be deleted now";
+    await finish(h).catch(() => undefined);
+    h.engine.failApply = undefined;
+    expect((await caught(abort(h))).message).toContain("can no longer be aborted");
+    expect(await finish(h)).toMatchObject({ step: "finished", done: true });
+    expect((await planOf(h)).target.provider).toBe("aws");
+  });
+
+  it("refuses to finish before the switch, and another cloud or a second start", async () => {
+    const h = await cloudHarness();
+    await run(h, { to: "aws" });
+    expect((await caught(finish(h))).message).toContain("Traffic does not go to AWS yet");
+    expect((await caught(run(h, { to: "hetzner" }))).message).toContain("already in progress");
+    expect(old(h).app).toBe(true);
+  });
+
+  it("shows the records of a domain whose DNS the user manages, and waits for them", async () => {
+    const h = await cloudHarness({ dns: "other", interactive: false });
+    const go = async (options: RetargetOptions = {}) => {
+      h.cli.approve = undefined;
+      h.cli.allowDowntime = options.allowDowntime;
+      let result = await run(h, options);
+      for (let i = 0; i < 3 && result.pendingPlanHash !== undefined; i += 1) {
+        h.cli.approve = result.pendingPlanHash;
+        result = await run(h, { ...options, approvePlanHash: result.pendingPlanHash });
+      }
+      return result;
+    };
+    const proves = await go({ to: "aws" });
+    expect(proves.next.join("\n")).toContain("_abc.shop.example.com");
+    h.byHand.proved = true;
+    expect(await go()).toMatchObject({ step: "created" });
+    await h.merge();
+    expect((await go()).next.join("\n")).toContain("until your DNS change has reached your users");
+    const waits = await go({ allowDowntime: true });
+    expect(waits).toMatchObject({ step: "migrated", done: false });
+    expect(waits.next.join("\n")).toContain(CLOUD_ADDRESS);
+    h.byHand.moved = true;
+    expect(await go({ dnsSwitched: true })).toMatchObject({ step: "switched", done: true });
+
+    // Back: the user's record first, and only then the cloud's side goes.
+    const back = async () => {
+      let result = await abort(h);
+      for (let i = 0; i < 3 && result.pendingPlanHash !== undefined; i += 1) {
+        h.cli.approve = result.pendingPlanHash;
+        h.cli.confirm = APP;
+        result = await abort(h, { approvePlanHash: result.pendingPlanHash });
+      }
+      return result;
+    };
+    const waiting = await back();
+    expect(waiting.done).toBe(false);
+    expect(waiting.next.join("\n")).toContain(`A ${DOMAIN} → ${SERVER_IPV4}`);
+    expect(h.infra.up).toBe(true);
+    h.byHand.moved = false;
+    expect(await back()).toMatchObject({ step: "aborted", done: true });
+    expect(h.infra.up).toBe(false);
+  });
+
+  it("moves an app without a database with no window, and stops the old one after the switch", async () => {
+    const h = await cloudHarness({ postgres: false });
+    expect(await toSwitch(h)).toMatchObject({ step: "switched", done: true });
+    expect(h.jobs).toEqual([]);
+    expect(old(h).app).toBe(false);
+    expect(h.handler.requests.some(({ title }) => title.includes("maintenance"))).toBe(false);
+  });
+});

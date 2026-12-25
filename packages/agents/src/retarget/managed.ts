@@ -360,7 +360,7 @@ function summaryOf(
       : [
           `OpsCrew doesn't run \`${old.app.releaseCommand}\` on ${cloud}: have the app run it when it starts, before you deploy a version that needs it.`,
         ]),
-    ...(old.monitoring === undefined
+    ...(old.observability?.monitoring === undefined
       ? []
       : [`The monitoring on ${words} isn't set up on ${cloud}, and its figures go with ${words}.`]),
   ];
@@ -386,7 +386,7 @@ function summaryLines(old: DeployPlan, summary: RetargetSummary, cloud: string):
     : "";
   const { data, expectedDowntimeMinutes: minutes } = summary;
   return [
-    `Moving ${old.app.name} from ${words} to ${cloud} (${summary.to.region}):`,
+    `Moving ${old.app.name} from ${words} to ${cloud} (${isManagedCloudTarget(summary.to) ? summary.to.region : ""}):`,
     ...summary.steps.map((step, i) => `  ${i + 1}. ${step}`),
     `Extra cost while both run: ${formatMoney(summary.extraMonthly)} per month for ${cloud}${billed}.`,
     ...summary.changes,

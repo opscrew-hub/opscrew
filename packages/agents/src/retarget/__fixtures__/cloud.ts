@@ -1,0 +1,336 @@
+/**
+ * A move from a server to AWS for the journey tests (feature 104): the old side is `moveHarness`'s
+ * server, the new one a fake cloud whose database holds what its data task loaded, with an engine
+ * that applies what the rendered files say. Nothing reaches a cloud.
+ */
+import { createHash } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
+import { basename, join } from "node:path";
+import { CloudflareClient, OPSCREW_MANAGED_COMMENT } from "@opscrew/connector-cloudflare";
+import { fakeCloudflareAccounts } from "@opscrew/connector-cloudflare/testing";
+import type { FakeContainer, FakeRun } from "@opscrew/connector-docker/testing";
+import type { IacEngine, ManagedCloudDataTaskRun, ResourceChange } from "@opscrew/contracts";
+import { registerBundledManagedProvider } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
+import { DATA_TASK_MARK, IMAGES } from "@opscrew/iac-templates";
+import { writeArtifact } from "@opscrew/plan-schema";
+import { loadAwsPlugin } from "../../aws/loader";
+import {
+  cliAnswer,
+  DOMAIN,
+  type MoveHarnessOptions,
+  makeFacts,
+  moveHarness,
+  SERVER_IPV4,
+  SERVER_IPV6,
+} from "../../testing";
+import {
+  DATA_TASK_OUTPUTS,
+  fakeCloud,
+  fakeCloudEngine,
+  fakeDatabaseServers,
+  writeManagedState,
+} from "../../testing/managed-cloud";
+
+/** Where the fake cloud serves the app. */
+export const CLOUD_ADDRESS = "opscrew-shop-prod-1.eu-central-1.elb.amazonaws.com";
+const ACM = { name: `_abc.${DOMAIN}.`, value: "_xyz.acm-validations.aws." };
+export const ROLE_ARN = "arn:aws:iam::123456789012:role/opscrew-shop-prod-deploy";
+
+export interface CloudHarnessOptions extends MoveHarnessOptions {
+  kind?: "postgres" | "mysql";
+}
+
+/** The database at the cloud, as its data task leaves it. */
+interface CloudData {
+  /** What the app has there. */
+  app: string;
+  run: string | undefined;
+  at: "none" | "loaded";
+}
+
+export async function cloudHarness(options: CloudHarnessOptions = {}) {
+  const h = await moveHarness(options);
+  const dns = options.dns ?? "cloudflare";
+  const { kind = "postgres" } = options;
+  const holdsData = options.postgres !== false;
+  await writeArtifact("architecture", h.paths.files.architecture, {
+    schemaVersion: 1,
+    generatedAt: "2026-10-11T09:00:00.000Z",
+    generator: { tool: "opscrew", version: "0.0.0-test" },
+    facts: makeFacts({
+      name: "shop",
+      port: 3000,
+      healthEndpoint: "/healthz",
+      services: holdsData
+        ? [{ kind, evidence: ["DATABASE_URL"], variable: "DATABASE_URL" }]
+        : [],
+    }),
+    summary: "A shop.",
+    risks: [],
+    aiEnriched: false,
+  });
+  // The branch on GitHub, with the deploy workflow of the server.
+  const workflow = h.plan.cicd.workflowPath;
+  await h.git(h.root, "push", h.bare, "HEAD:refs/heads/main");
+
+  const data: CloudData = { app: "empty", run: undefined, at: "none" };
+  /** Whether the app's release runs at the cloud, and what its database had at each deploy. */
+  const app = { deployed: false, saw: [] as string[] };
+  /** The parts the old server sent, and the runs of the data task, in order. */
+  const sent: string[] = [];
+  const jobs: string[] = [];
+  /** The dumps in the task's bucket, by name. */
+  const bucket = new Map<string, string>();
+  const fail: { job?: (job: string, run: string) => string | undefined; send?: boolean } = {};
+  let sending = "";
+
+  const runDataTask = async ({ run, variables }: ManagedCloudDataTaskRun) => {
+    const job = variables.DATA_JOB ?? "";
+    jobs.push(job === "look" ? "look" : `${job} ${run}`);
+    const says = (...lines: string[]) => ({
+      lines: lines.map((line) => `${DATA_TASK_MARK} ${line}`),
+    });
+    const failed = fail.job?.(job, run);
+    if (failed !== undefined) return says(`failed reason=${failed} app=in`);
+    switch (job) {
+      case "look":
+        return says(
+          `done job=look run=${data.run ?? "-"} at=${data.at === "none" ? "-" : data.at} app=in back=${data.at === "loaded" ? "yes" : "no"} free=yes bytes=8000000 others=8000000`,
+        );
+      case "load": {
+        const dump = bucket.get(variables.DATA_FILE ?? "");
+        if (dump === undefined) return says("failed reason=no-file app=in");
+        Object.assign(data, {
+          app: dump.includes("Database: app") ? "empty" : dump,
+          run,
+          at: "loaded",
+        });
+        return says("done tables=3 rows=40");
+      }
+      case "undo":
+        Object.assign(data, { app: "empty", run: undefined, at: "none" });
+        return says("done back=yes");
+      case "finish":
+        Object.assign(data, { run: undefined, at: "none" });
+        return says("done");
+      default:
+        return says("failed reason=unknown app=in");
+    }
+  };
+  const cloud = fakeCloud("aws", {
+    ...fakeDatabaseServers().cloud,
+    runDataTask,
+    listDatabaseCopies: async () => [],
+    startDumpUpload: async ({ file, bytes }) => {
+      sending = file;
+      return {
+        parts: [
+          { url: `https://bucket.example/${file}?X-Signature=0123`, headers: {}, offset: 0, bytes },
+        ],
+        finish: async () => void sent.push(file),
+        cancel: async () => undefined,
+      };
+    },
+    deleteDump: async ({ file }) => void bucket.delete(file),
+  });
+  const plugin = await loadAwsPlugin(h.deps, { allowWorkspaceFallback: true });
+  registerBundledManagedProvider({ ...plugin, createConnector: () => cloud });
+
+  // The old server's Docker also runs the program that sends the dump.
+  const docker = h.hosts.docker(SERVER_IPV4);
+  docker.images.add(IMAGES.nodeAlpine.ref);
+  docker.images.add(IMAGES.mysql.ref);
+  const start = docker.onStart;
+  docker.onStart = (container: FakeContainer): FakeRun | undefined => {
+    if (container.image !== IMAGES.nodeAlpine.ref) return start?.(container);
+    const mount = container.mounts.find(({ target }) => target === "/dump");
+    const files = docker.volumes.get(mount?.source ?? "")?.files;
+    const dump =
+      container.files?.get("tmp/opscrew-send.dump")?.data ??
+      files?.get("app.dump")?.data ??
+      files?.get("all.sql")?.data ??
+      Buffer.from("");
+    if (container.cmd[0] === "stat") return { exitCode: 0, stdout: `${dump.length}\n` };
+    if (fail.send === true) {
+      return { exitCode: 1, stdout: '{"failed":0,"why":"ECONNREFUSED"}\n' };
+    }
+    bucket.set(sending, dump.toString());
+    return { exitCode: 0, stdout: '{"part":0,"etag":"\\"a\\""}\n' };
+  };
+
+  // The new side's engine: each configuration is one plan, which changes nothing once applied.
+  const outputs = {
+    ...(holdsData ? DATA_TASK_OUTPUTS : {}),
+    app_endpoint: CLOUD_ADDRESS,
+    deploy_role_arn: ROLE_ARN,
+    ...(dns === "none" ? {} : { acm_validation_records: [{ domain: DOMAIN, ...ACM }] }),
+  };
+  const made = fakeCloudEngine(outputs);
+  const applied: string[] = [];
+  let current: string | undefined;
+  /** The cloud's infrastructure is there. */
+  const infra = { up: false };
+  const failApply: { log?: string } = {};
+  const textOf = async (dir: string) => {
+    const names = (await readdir(dir)).filter((name) => name.endsWith(".tf")).sort();
+    return (await Promise.all(names.map((name) => readFile(join(dir, name), "utf8")))).join("\n");
+  };
+  const change = (action: ResourceChange["action"]): ResourceChange => ({
+    address: "aws_ecs_service.app",
+    type: "aws_ecs_service",
+    name: "app",
+    provider: "registry.opentofu.org/hashicorp/aws",
+    action,
+  });
+  const engine: IacEngine = {
+    ...made,
+    plan: async (dir, file, how) => {
+      const destroy = how?.destroy === true;
+      const text = destroy ? `destroy ${current}` : await textOf(dir);
+      const planHash = createHash("sha256").update(text).digest("hex");
+      const changes = destroy
+        ? infra.up
+          ? [change("delete")]
+          : []
+        : planHash === current
+          ? []
+          : [change(infra.up ? "update" : "create")];
+      return {
+        ...(await made.plan(dir, file, how)),
+        planHash,
+        changes,
+        counts: { create: 0, update: 0, delete: destroy ? changes.length : 0, replace: 0 },
+        hasDestroy: destroy && changes.length > 0,
+      };
+    },
+    apply: async (dir, _file, approval) => {
+      const hash = approval.approvedPlanHash;
+      if (failApply.log !== undefined) return { ok: false, outputs: {}, log: failApply.log };
+      applied.push(hash);
+      if (approval.allowDestroy === true) {
+        infra.up = false;
+        current = undefined;
+        await writeManagedState(h.deps, { infra: { dir: relativeDir(dir) } } as never, {
+          resources: [],
+        });
+        return { ok: true, outputs: {}, log: "Destroy complete!" };
+      }
+      infra.up = true;
+      current = hash;
+      await writeManagedState(h.deps, { infra: { dir: relativeDir(dir) } } as never);
+      return { ok: true, outputs, log: "Apply complete!" };
+    },
+    output: async () => (infra.up ? outputs : {}),
+  };
+  const relativeDir = (dir: string) => join("opscrew", "infra", basename(dir));
+
+  // One engine for both sides, told apart by the folder.
+  const moving = (dir: unknown) => typeof dir === "string" && dir.includes("-moving");
+  const both = new Proxy(h.engine as unknown as IacEngine, {
+    get: (target, name) => {
+      const old = Reflect.get(target, name, target) as unknown;
+      const theirs = (engine as unknown as Record<PropertyKey, unknown>)[name];
+      if (typeof old !== "function" || typeof theirs !== "function") return old;
+      return (...args: unknown[]) =>
+        moving(args[0]) ? theirs(...args) : (old as (...a: unknown[]) => unknown).apply(target, args);
+    },
+  });
+
+  const token = fakeSecret("cloudflare-token", "cloud-move");
+  const accounts = fakeCloudflareAccounts({
+    accounts: [{ name: "Main", token }],
+    zones: [{ name: "example.com", account: "Main" }],
+  });
+  const zone = accounts.zone("example.com", "Main");
+  if (dns === "cloudflare") {
+    const own = { name: DOMAIN, proxied: true, comment: OPSCREW_MANAGED_COMMENT };
+    accounts.addRecord(zone, { ...own, type: "A", content: SERVER_IPV4 });
+    accounts.addRecord(zone, { ...own, type: "AAAA", content: SERVER_IPV6 });
+  }
+  /** Where the user's own DNS sends the domain, and whether it proves the domain to the cloud. */
+  const byHand = { proved: false, moved: false };
+  const atCloud = () =>
+    dns === "cloudflare"
+      ? zone.records.some(({ type, content }) => type === "CNAME" && content === CLOUD_ADDRESS)
+      : byHand.moved;
+  const { sleep, now } = h.services;
+  Object.assign(h.services, {
+    engine: async () => both,
+    sharedCloudflare: new CloudflareClient({ token, fetch: accounts.fetch, sleep: async () => {} }),
+    resolve: async () =>
+      atCloud() ? ["198.51.100.77"] : dns === "cloudflare" ? ["104.16.0.1"] : [SERVER_IPV4],
+    resolveCname: async (name: string) => {
+      const known =
+        dns === "cloudflare"
+          ? zone.records.some((one) => one.type === "CNAME" && `${one.name}.` === ACM.name)
+          : byHand.proved;
+      if (known && ACM.name.startsWith(name.replace(/\.$/, ""))) return [ACM.value];
+      throw new Error("queryCname ENOTFOUND");
+    },
+    cloudProbe: async () => (app.deployed ? 200 : 503),
+    sleep,
+    now,
+  });
+  const outside = h.deps.fetch;
+  h.deps.fetch = async (input, init) => {
+    const { hostname } = new URL(String(input));
+    if (hostname === CLOUD_ADDRESS || (hostname === DOMAIN && atCloud())) {
+      return new Response("ok", { status: app.deployed ? 200 : 503 });
+    }
+    return outside(input, init);
+  };
+
+  // The workflow of the cloud, once merged, deploys there; the server's own one deploys nothing here.
+  const deploys = { conclusion: "success" };
+  h.github.waitForWorkflowRun = async (_owner, _repo, { runId }) => {
+    if (deploys.conclusion === "success") {
+      app.deployed = true;
+      app.saw.push(data.app);
+    }
+    return { id: runId, conclusion: deploys.conclusion, htmlUrl: "https://github.com/acme/shop/runs/99" };
+  };
+
+  if (h.deps.interactive === false) {
+    const usual = cliAnswer(() => h.cli);
+    h.handler.answer = (request) => {
+      const { approve, confirm } = h.cli;
+      if (request.kind === "repo-write") return true;
+      if (request.kind !== "cloudflare-apply" && request.kind !== "host-apply") {
+        return usual(request);
+      }
+      if (approve === undefined || approve !== request.planHash) return false;
+      if (request.confirmPhrase === undefined) return true;
+      return confirm === request.confirmPhrase
+        ? { approved: true, confirmation: confirm }
+        : false;
+    };
+  }
+
+  return {
+    ...h,
+    accounts,
+    app,
+    applied,
+    byHand,
+    cloud,
+    data,
+    deploys,
+    fail,
+    failApply,
+    infra,
+    jobs,
+    sent,
+    workflow,
+    zone,
+    /** Merges OpsCrew's pull request, as the user does on GitHub. */
+    merge: async () => {
+      await h.git(h.bare, "update-ref", "refs/heads/main", "refs/heads/opscrew/deploy-setup");
+      h.github.variables.set("OPSCREW_AWS_DEPLOY_ROLE_ARN", ROLE_ARN);
+      await h.git(h.root, "fetch", h.bare, "main");
+      await h.git(h.root, "checkout", "-f", "-B", "main", "FETCH_HEAD");
+    },
+  };
+}
+
+export type CloudHarness = Awaited<ReturnType<typeof cloudHarness>>;

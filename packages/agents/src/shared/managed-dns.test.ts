@@ -319,7 +319,7 @@ describe("a move to a cloud (feature 104)", () => {
   it("writes only what proves the domain, and gives back what would send visitors there", async () => {
     const { fake, zone, managed } = setup();
     fake.addRecord(zone, own("A", DOMAIN, "198.51.100.7", true));
-    const deps = await createTestPhaseDeps({ approvals: new ScriptedApprovalHandler() });
+    const deps = await createTestPhaseDeps({ approvalHandler: new ScriptedApprovalHandler() });
     const outcome = await syncManagedDns(deps, { ...held, zone: managed });
     expect(zone.records.map(({ type, name }) => `${type} ${name}`)).toEqual([
       `A ${DOMAIN}`,
@@ -335,7 +335,7 @@ describe("a move to a cloud (feature 104)", () => {
   it("lets the cloud's authority issue where the old server's records name another one", async () => {
     const { fake, zone, client, managed } = setup();
     fake.addRecord(zone, own("A", DOMAIN, "198.51.100.7"));
-    const deps = await createTestPhaseDeps({ approvals: new ScriptedApprovalHandler() });
+    const deps = await createTestPhaseDeps({ approvalHandler: new ScriptedApprovalHandler() });
     const caa = { flags: 0, tag: "issue", value: "letsencrypt.org" };
     await client.createZoneRecords(zone.id, [{ type: "CAA", name: DOMAIN, data: caa, ttl: 1 }]);
     await syncManagedDns(deps, { ...held, zone: managed });
@@ -351,7 +351,7 @@ describe("a move to a cloud (feature 104)", () => {
       fake.addRecord(zone, own("AAAA", DOMAIN, "2001:db8::7", true)),
     ];
     const handler = new ScriptedApprovalHandler();
-    const deps = await createTestPhaseDeps({ approvals: handler });
+    const deps = await createTestPhaseDeps({ approvalHandler: handler });
     const request = { app: APP, records: [APP_RECORD], planOnly: false, command: COMMAND };
     const { write } = await approveManagedDns(deps, managed, {
       ...request,
@@ -380,7 +380,7 @@ describe("a move to a cloud (feature 104)", () => {
 
   it("writes nothing over a record of the user's, nor one that changed since the approval", async () => {
     const { fake, zone, managed } = setup();
-    const deps = await createTestPhaseDeps({ approvals: new ScriptedApprovalHandler() });
+    const deps = await createTestPhaseDeps({ approvalHandler: new ScriptedApprovalHandler() });
     const input = {
       app: APP,
       records: [APP_RECORD],

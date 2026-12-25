@@ -82,7 +82,7 @@ export type SentDump =
 /** Runs `spec` with `files`, whose content may hold the cloud's addresses: never left behind. */
 async function oneOff(
   client: DockerClient,
-  spec: ContainerSpec,
+  spec: Omit<ContainerSpec, "image">,
   files: Parameters<typeof tarStream>[0] = [],
 ): Promise<OneOffResult> {
   return runOneOff(
