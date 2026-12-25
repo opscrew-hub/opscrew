@@ -276,8 +276,15 @@ export function explained(
       ];
     case "other-job":
       return [
-        "Another check, restore or copy of this database is still running, so this one changed nothing.",
+        "Another restore, undo or dump of this database is still running, so this one changed nothing.",
         "Wait until it ends, then run this command again.",
+      ];
+    case "connection-lost":
+      return ["The database broke off its connection to the data task, or had none free.", AGAIN];
+    case "held-up":
+      return [
+        "The data task waited five minutes for a table that something else kept locked, such as a FLUSH TABLES or a change of the table, and stopped.",
+        AGAIN,
       ];
     case "busy-source":
       return [

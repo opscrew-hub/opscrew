@@ -790,6 +790,19 @@ describe("what the data task refuses", () => {
     expect(project.servers).toEqual([]);
   });
 
+  it("a connection that broke off is tried once more with the same server", async () => {
+    const project = await deployed("aws");
+    const run = project.cloud.runDataTask as NonNullable<ManagedCloudConnector["runDataTask"]>;
+    let lost = 1;
+    project.cloud.runDataTask = async (input) =>
+      input.lookOnly !== true && input.variables.DATA_JOB === "copy" && lost-- > 0
+        ? { lines: [`${DATA_TASK_MARK} failed job=copy step=schema reason=connection-lost app=in`] }
+        : run(input);
+    await project.restore();
+    expect(project.live).toEqual(ended(ID));
+    expect(project.called("makeDatabaseCopy")).toHaveLength(1);
+  });
+
   it("logical replication stops a restore before there is a server", async () => {
     const project = await deployed("aws", { replicates: true });
     const asked = project.requests().length;

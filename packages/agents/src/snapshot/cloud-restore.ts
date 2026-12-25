@@ -92,6 +92,8 @@ const SILENT_POLLS = 8;
 const ANSWER_POLLS = 8;
 /** What ends a load that the same run again would only repeat. */
 const FIXED = new Set(["password-rules", "bad-user", "not-loadable", "permission", "no-space"]);
+/** What ends a load that needn't come again: the throwaway server is kept for the second try. */
+const PASSING = new Set(["connection-lost", "held-up"]);
 
 export const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z$/;
 
@@ -817,7 +819,8 @@ async function transfer(
         return;
       }
       said = `${result.message} ${result.hint}`;
-      if (result.app === "in" || FIXED.has(result.reason)) break;
+      if (FIXED.has(result.reason)) break;
+      if (result.app === "in" && !PASSING.has(result.reason)) break;
     } catch (error) {
       result = undefined;
       said = saidBy(s, error, signal);
