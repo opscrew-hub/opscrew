@@ -17,15 +17,23 @@ import {
 import { hasRemoteServices } from "./linuxgsm";
 import { renderNativeGameData } from "./native-game-data";
 import {
+  KEEP_FILE,
   LINUXGSM_RCON_AGENT,
   LINUXGSM_RCON_SYNC,
   linuxGsmRconConsole,
   linuxGsmRconHeader,
+  RCON_REFUSAL,
 } from "./native-game-rcon";
 
 /** Shared Bash ERE and JS regexp. Allow URI path characters and percent escapes,
  * but never credentials in the authority, a query string or a fragment. */
 export const NATIVE_GAME_URL_PATTERN = String.raw`^wss://([a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(:[0-9]{1,5})?(/([a-zA-Z0-9_.!$&'()*+,~;=:@/-]|%[a-fA-F0-9]{2})*)?$`;
+
+/**
+ * The form of a token a game makes for its own console (#601, Satisfactory's application token): a
+ * payload in base64, a point and a key in hexadecimal digits. Shared Bash ERE and JS regexp.
+ */
+export const GAME_CONSOLE_TOKEN_FORM = String.raw`[A-Za-z0-9+/_=-]{8,512}\.[A-Fa-f0-9]{32,256}`;
 
 /** Only actions with an explicit target-enforced native backend. */
 const NATIVE_GAME_ACTIONS: readonly GameServerAction[] = [
@@ -241,6 +249,7 @@ ${linuxGsmRcon ? linuxGsmRconHeader() : ARMA_RCON_HEADER}`;
 const ARMA_RCON_HEADER = `// RCON's passwords read since the start: a rotated one may still be in the game's output.
 const rconPasswords = new Set();
 
+${KEEP_FILE}
 // RCON natively is a dialect's own protocol and LinuxGSM server, for controls alone.
 function validateControlBounds(b) {
   requireSafe(b.controls === undefined || Array.isArray(b.controls));
@@ -285,12 +294,13 @@ const ARMA_RCON_STATE = String.raw`  // RCON's settings reach the game's config 
   let rconSyncing = false;
   let rconSyncAt = 0;
   let rconSyncFailed = false;
-  // The running game's start on systemd's monotonic clock, "" while it doesn't run.
-  let gameStart = "";
+  // The running game's start on systemd's monotonic clock, "" while it doesn't run, undefined
+  // before the first look.
+  let gameStart;
   // The start of the game that still has RCON's settings from before, or that refused the password.
   let rconStaleStart;
   let rconRefusedStart;
-
+${RCON_REFUSAL}
 `;
 
 const READ_GAME_START = String.raw`  // Unprivileged. False when systemd doesn't answer, or while the game starts or stops.
@@ -311,7 +321,11 @@ const ARMA_RCON_AGENT = String.raw`  // Starts the sync when one is due. Its pas
       rconRefusedStart = undefined;
       rconSynced = false;
       rconSyncAt = 0;
-      if (password !== undefined) rconPasswords.add(password);
+      if (password !== undefined) {
+        rconPasswords.add(password);
+        rconRefusedStart = readRefusal(password);
+        if (rconRefusedStart === undefined) setRefusal(undefined);
+      }
     }
     if (rconSynced || rconSyncing || mutating || now() < rconSyncAt || (bounds.rcon !== undefined && password === undefined)) return;
     rconSyncing = mutating = true;
@@ -346,7 +360,7 @@ const ARMA_RCON_AGENT = String.raw`  // Starts the sync when one is due. Its pas
   // Each of the two states lasts until the game has started again (spec FR-9114, FR-9115).
   function rconState() {
     if (bounds.rcon === undefined || rconPassword === undefined) return "off";
-    if (rconRefusedStart !== undefined && rconRefusedStart !== gameStart) rconRefusedStart = undefined;
+    if (rconRefusedStart !== undefined && gameStart !== undefined && rconRefusedStart !== gameStart) setRefusal(undefined);
     if (rconStaleStart !== undefined && rconStaleStart !== gameStart) rconStaleStart = undefined;
     // Said first: the sync that follows a refused login changes nothing until the game's next start.
     if (rconRefusedStart !== undefined) return "refused";
@@ -420,7 +434,7 @@ const ARMA_RCON_AGENT = String.raw`  // Starts the sync when one is due. Its pas
         if (reply.code === "login-refused" && password === rconPassword) {
           // The game runs with another password than its config should hold: write the settings
           // again, so that its next start reads the right one.
-          rconRefusedStart = start;
+          setRefusal(start ?? "", password);
           rconSynced = false;
           rconSyncAt = 0;
         }
@@ -570,9 +584,13 @@ export function renderNativeGameAgentScript(plan?: DeployPlan): string {
   const query = agent?.query !== undefined;
   const native = plan === undefined ? undefined : linuxGsmOf(plan);
   const controls = agent !== undefined && usesControls(agent, native !== undefined);
-  // #600: a game whose RCON OpsCrew sets up, and whether console-command goes over it.
-  const linuxGsmRcon = controls && linuxGsmRconGame(native?.serverScript) !== undefined;
-  const rconConsole = linuxGsmRcon && agent?.console === "rcon";
+  // #600, #601: a game whose RCON OpsCrew sets up, and whether console-command goes over it. A game
+  // whose console needs only a token has nothing to take back without RCON.
+  const rconGame = controls ? linuxGsmRconGame(native?.serverScript) : undefined;
+  const rconConsole = rconGame !== undefined && agent?.console === "rcon";
+  const linuxGsmRcon = rconConsole || (rconGame !== undefined && rconGame.writes.length > 0);
+  const rconSecret =
+    rconConsole && rconGame.token === true ? GAME_CONSOLE_TOKEN_FORM : "[A-Za-z0-9]{24,128}";
   const held = plan !== undefined && hasRemoteServices(plan);
   const version = controls ? 3 : typed ? 2 : 1;
   return String.raw`// Generated by OpsCrew (ADR 0043). Runs unprivileged under systemd.
@@ -750,14 +768,14 @@ function gameStartedAt(controlGroup, unit, readKernel) {
   }
 }
 
-function createAgent({ env, read, execute, audit, WebSocket, now = Date.now, readKernel = readKernelFile${held ? ", readHold: heldBy = readHold" : ""}${controls ? ", monotonic = () => Number(process.hrtime.bigint() / 1000n)" : ""} }) {
+function createAgent({ env, read, execute, audit, WebSocket, now = Date.now, readKernel = readKernelFile${held ? ", readHold: heldBy = readHold" : ""}${controls ? ", monotonic = () => Number(process.hrtime.bigint() / 1000n)" : ""}${controls ? ", keep = keepFile" : ""} }) {
   const bounds = loadBounds(env, read);
   const app = bounds.app;
   const unit = bounds.service;
   const user = env.OPSCREW_GAME_USER;
   function credentials() {
     const text = read(env.OPSCREW_GAME_CREDENTIALS_FILE, true);
-    const match = /^OPSCREW_GAME_AGENT_URL=([^\r\n]+)\nOPSCREW_GAME_AGENT_TOKEN=(opscrew_game_agent_[a-zA-Z0-9_-]{43,128})\n${controls ? "(?:OPSCREW_GAME_RCON_PASSWORD=([A-Za-z0-9]{24,128})\\n)?" : ""}$/.exec(text);
+    const match = /^OPSCREW_GAME_AGENT_URL=([^\r\n]+)\nOPSCREW_GAME_AGENT_TOKEN=(opscrew_game_agent_[a-zA-Z0-9_-]{43,128})\n${controls ? `(?:OPSCREW_GAME_RCON_PASSWORD=(${rconSecret})\\n)?` : ""}$/.exec(text);
     if (!match || match[0] !== text || !ENDPOINT.test(match[1])) throw new Error("Missing or malformed credentials.");
     const url = new URL(match[1]);
     if (!url.hostname || url.username || url.password || url.search || url.hash) throw new Error("Invalid game endpoint.");

@@ -139,7 +139,9 @@ Kafka and Redpanda without their login have nothing to rotate; the list says so.
 - **A LinuxGSM game's RCON password** on bare metal, such as `app:RCON_PASSWORD`, logs nobody out.
   Its deploy secret is replaced and a deploy gives the game's agent the new one. Restart the game
   afterwards (see [The RCON password](game-server-agent.md#the-rcon-password)); a game that writes its
-  own config takes it only while it is stopped, and the command says so. When the app has
+  own config takes it only while it is stopped, and the command says so. Satisfactory makes its console's
+  token itself, so OpsCrew can't rotate that one (see
+  [Consoles on the game's public port](game-server-agent.md#consoles-on-the-games-public-port)). When the app has
   other secrets too, rotate this one by its own name.
 - **`CRON_SECRET`** changes for the app and its cron jobs in one switch, with no confirmation.
 - **On a server, in your Portainer and on this computer**, the app switches to the new values as

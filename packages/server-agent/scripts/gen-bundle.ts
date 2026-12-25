@@ -159,7 +159,7 @@ export function buildGameRconScript(): Promise<string> {
     "src/game-rcon-native/main.ts",
     [
       "// OpsCrew's RCON for bare-metal LinuxGSM games, Node 18 and later: sets only globalThis.OpsCrewGameRcon.",
-      "// It loads only node:net with `require`; an ESM host defines it with createRequire first.",
+      "// It loads only node:crypto, node:dgram, node:https and node:net with `require`; an ESM host defines it with createRequire first.",
       "// Generated from @opscrew/server-agent's src/game-rcon-native/main.ts; do not edit.",
       "// Regenerate with `pnpm --filter @opscrew/server-agent gen:bundle`.",
     ].join("\n"),

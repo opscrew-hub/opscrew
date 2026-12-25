@@ -748,6 +748,43 @@ describe("evaluateGameServerPolicies with RCON protocols, dialects and controls 
     }
   });
 
+  it("lets only the games listed by name answer on the port players use (#601)", () => {
+    const at = (port: number, protocol: "tcp" | "udp") => ({ publicPorts: [{ port, protocol }] });
+    const [port, password] = [
+      "game-server-rcon-port-private",
+      "game-server-rcon-password-generated",
+    ];
+    const cs = nativeRcon("csserver", 27015, "goldsrc", {}, at(27015, "udp"));
+    expect(blockingPolicyFailures(evaluateGameServerPolicies(cs))).toEqual([]);
+    expect(rule(cs, port)?.message).toContain(
+      "RCON answers on the game's own public port 27015/udp, which players reach from the internet",
+    );
+    expect(rule(cs, port)?.message).toContain("32 random characters");
+    expect(rule(cs, "game-server-linuxgsm-console")?.message).toContain(
+      "answers on the game's public port",
+    );
+    // Every other game keeps the rule, whatever protocol the plan names.
+    for (const plan of [
+      nativeRcon("rustserver", 28016, "webrcon", {}, at(28016, "tcp")),
+      nativeRcon("sdtdserver", 8081, "telnet", {}, at(8081, "tcp")),
+      nativeRcon("cssserver", 27015, "goldsrc", {}, at(27015, "tcp")),
+      nativeRcon("armarserver", 19999, "bercon", {}, at(19999, "udp")),
+      dockerPlan(at(19999, "udp"), {}),
+    ]) {
+      expect(rule(plan, port)?.passed).toBe(false);
+    }
+    const docker = dockerPlan({}, { console: "rcon", rcon: { ...BERCON, protocol: "goldsrc" } });
+    expect(rule(docker, "game-server-rcon-combination")?.passed).toBe(false);
+
+    const sf = (env: object) =>
+      nativeRcon("sfserver", 7777, "satisfactory", {}, { ...at(7777, "tcp"), env: [env] });
+    const token = sf({ name: "RCON_PASSWORD", secret: true, source: "user", optional: true });
+    expect(blockingPolicyFailures(evaluateGameServerPolicies(token))).toEqual([]);
+    expect(rule(token, port)?.message).toContain("Only the game's own token protects it");
+    expect(rule(sf(GENERATED), password)).toMatchObject({ passed: false });
+    expect(rule(sf(GENERATED), password)?.message).toContain("source: user, secret: true");
+  });
+
   it("holds a native game's console: rcon to its own entry (#600)", () => {
     for (const [plan, policy, message] of [
       [
@@ -766,9 +803,9 @@ describe("evaluateGameServerPolicies with RCON protocols, dialects and controls 
         "dialect goes with no console: rcon on bare metal",
       ],
       [
-        nativeRcon("rustserver", 28016),
+        nativeRcon("qlserver", 28960),
         "game-server-linuxgsm-console",
-        'can\'t be "rcon" for "rustserver" on bare metal',
+        'can\'t be "rcon" for "qlserver" on bare metal',
       ],
       [
         nativeRcon(

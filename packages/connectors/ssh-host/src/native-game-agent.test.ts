@@ -505,6 +505,7 @@ esac`,
         expect(remove?.params.remove).toBe(true);
         if (!remove) throw new Error("Missing removal step");
         const cleanup = stepScripts(disabled, remove);
+        h.write("/srv/apps/arma/game-agent.rcon-refused", "opaque\n");
         const result = run(cleanup.apply);
         expect(result.status, result.stderr).toBe(0);
         expect(run(cleanup.verify).status).toBe(0);
@@ -512,6 +513,7 @@ esac`,
         for (const file of [path, sudoers, credentials, `${dir}/agent.mjs`, `${dir}/bounds.json`]) {
           expect(h.exists(file), file).toBe(false);
         }
+        expect(readdirSync(h.native("/srv/apps/arma"))).toEqual([]);
         expect(h.read("/etc/systemd/system/opscrew-gamesrv-arma.service")).toBe("existing game");
         expect(h.calls().join("\n")).not.toMatch(
           /systemctl (start|stop|restart|disable|enable).*opscrew-gamesrv-/,
@@ -862,6 +864,28 @@ describe("controls and RCON bounds (feature 091, T9112)", () => {
     expect(planLinuxGsm({ ...base, nativeAgent: off }).steps[1]?.params.boundsSha256).toBe(
       sha256Hex(off.boundsJson),
     );
+  });
+
+  it("accepts the other games' protocols, and no settings file only with a token (#601)", () => {
+    const accepts = (rcon: object) =>
+      installed(agentWith(overRcon({ ...CONSOLE, ...rcon }), ["config-edit", "console-command"]));
+    const kept = { ...GAME, keepPassword: true, logsPassword: true };
+    for (const protocol of ["goldsrc", "quake", "quakeworld", "darkplaces", "webrcon"]) {
+      expect(() => accepts({ protocol, game: kept }), protocol).not.toThrow();
+    }
+    const xml = {
+      root: "data",
+      file: "sdtdserver.xml",
+      format: "xml",
+      password: "/ServerSettings/property[@name=TelnetPassword]/@value",
+    };
+    expect(() => accepts({ protocol: "telnet", game: { writes: [xml] } })).not.toThrow();
+    const token = { protocol: "satisfactory", game: { writes: [], token: true } };
+    expect(() => accepts(token)).not.toThrow();
+    const message = "must name a file, except for a game whose console takes a token";
+    expect(() => accepts({ ...token, game: { ...GAME, token: true } })).toThrow(message);
+    expect(() => accepts({ ...token, game: { writes: [] } })).toThrow(message);
+    expect(() => accepts({ protocol: "zeromq" })).toThrow("rcon.protocol");
   });
 
   it("refuses settings files outside the game's own, and any mix of the two ways (#600)", () => {

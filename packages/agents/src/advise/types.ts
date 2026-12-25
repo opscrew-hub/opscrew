@@ -384,6 +384,8 @@ export interface CanaryReading {
   percent: number;
   /** When its container was created (ISO 8601). */
   startedAt: string;
+  /** Why it can't be promoted now, to follow "The canary" (say, Docker keeps restarting it). */
+  trouble?: string;
 }
 
 /** Everything advise's rules read, gathered once per run. */

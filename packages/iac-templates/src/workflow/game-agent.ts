@@ -5,6 +5,7 @@ import {
   type GameServerAgent,
   gameServerAgentOf,
   linuxGsmOf,
+  linuxGsmRconToken,
 } from "@opscrew/plan-schema";
 import { appDir } from "../edge";
 import {
@@ -20,7 +21,10 @@ import {
   GAME_CONSOLE_RELAY_SERVICE,
   gameConsoleOf,
 } from "../runtime/game-agent";
-import { NATIVE_GAME_URL_PATTERN } from "../runtime/native-game-agent-script";
+import {
+  GAME_CONSOLE_TOKEN_FORM,
+  NATIVE_GAME_URL_PATTERN,
+} from "../runtime/native-game-agent-script";
 import { shellQuote } from "../runtime/services";
 import { deploySecretName, MOVE_HELD_TEST, printfFormat, secret } from "./shared";
 
@@ -61,7 +65,9 @@ export function nativeRconVariable(plan: DeployPlan): string | undefined {
  * only replaces the deploy user's credentials. Keep secret values out of argv,
  * remote shell source, and the environment inherited by other tools. For a plan with
  * `gameServer.agent.rcon` it also delivers RCON's password, the value of `passwordVar`
- * ({@link GAME_RCON_PASSWORD_SECRET}, feature 091); every other plan's step stays as it was.
+ * ({@link GAME_RCON_PASSWORD_SECRET}, feature 091); every other plan's step stays as it was. For a
+ * game that makes its console's token itself (#601) that value is the token, which its owner can
+ * only make once the game runs: until then the agent goes without it.
  */
 export function nativeGameAgentStep(
   plan: DeployPlan,
@@ -71,6 +77,7 @@ export function nativeGameAgentStep(
   const agent = gameServerAgentOf(plan);
   if (linuxGsmOf(plan) === undefined || agent === undefined) return [];
   const { rcon } = agent;
+  const token = linuxGsmRconToken(plan);
   const unit = `opscrew-game-agent-${AppNameSchema.parse(plan.app.name)}.service`;
   const dir = appDir(plan);
   const clear = on(`cd ${dir} && rm -f -- ${GAME_AGENT_ENV_FILE}`);
@@ -122,12 +129,14 @@ export function nativeGameAgentStep(
     "      exit 1",
     ...(rcon === undefined
       ? []
-      : [
-          '    elif [[ ! "$_rcon" =~ ^[A-Za-z0-9]{24,128}$ ]]; then',
-          `      ${clear}`,
-          `      echo "::error::RCON's password (the secret ${deploySecretName(plan, GAME_RCON_PASSWORD_SECRET)}) isn't 24 to 128 letters and digits. Leave ${rcon.passwordVar} to OpsCrew, which generates it: run opscrew provision (opscrew game migrate while a move from Docker is not finished), then this workflow again." >&2`,
-          "      exit 1",
-        ]),
+      : token
+        ? tokenLines(plan, { clear, install, variable: rcon.passwordVar })
+        : [
+            '    elif [[ ! "$_rcon" =~ ^[A-Za-z0-9]{24,128}$ ]]; then',
+            `      ${clear}`,
+            `      echo "::error::RCON's password (the secret ${deploySecretName(plan, GAME_RCON_PASSWORD_SECRET)}) isn't 24 to 128 letters and digits. Leave ${rcon.passwordVar} to OpsCrew, which generates it: run opscrew provision (opscrew game migrate while a move from Docker is not finished), then this workflow again." >&2`,
+            "      exit 1",
+          ]),
     "    else",
     rcon === undefined
       ? `      printf 'OPSCREW_GAME_AGENT_URL=%s\\nOPSCREW_GAME_AGENT_TOKEN=%s\\n' "$_url" "$_token" | ${install}`
@@ -135,6 +144,26 @@ export function nativeGameAgentStep(
     "    fi",
     rcon === undefined ? "    unset _url _token" : "    unset _url _token _rcon",
     `    ${on(`systemctl is-active --quiet ${unit}`)}`,
+  ];
+}
+
+/**
+ * With a token the game makes itself, and the owner may not have made yet: without it the agent gets
+ * its connection alone, so that it runs meanwhile. One of another form is a mistake to fix.
+ */
+function tokenLines(
+  plan: DeployPlan,
+  { clear, install, variable }: { clear: string; install: string; variable: string },
+): string[] {
+  const name = deploySecretName(plan, GAME_RCON_PASSWORD_SECRET);
+  return [
+    '    elif [[ -z "$_rcon" ]]; then',
+    `      printf 'OPSCREW_GAME_AGENT_URL=%s\\nOPSCREW_GAME_AGENT_TOKEN=%s\\n' "$_url" "$_token" | ${install}`,
+    `      echo "::warning::The game's remote console waits for its token. Make one in the game's own console with server.GenerateAPIToken, store it with opscrew values set ${variable}, then run this workflow again."`,
+    `    elif [[ ! "$_rcon" =~ ^${GAME_CONSOLE_TOKEN_FORM}$ ]]; then`,
+    `      ${clear}`,
+    `      echo "::error::The token of the game's remote console (the secret ${name}) doesn't look like one the game makes: a long text, a point and hexadecimal digits. Make one in the game's own console with server.GenerateAPIToken, store it with opscrew values set ${variable}, then run this workflow again." >&2`,
+    "      exit 1",
   ];
 }
 
