@@ -776,13 +776,25 @@ describe("opscrew status and the server's address", () => {
       stoppedAt: "2026-12-12T10:00:00Z",
       runId: "local-0123456789ab",
     });
+    const image = `sha256:${"a".repeat(64)}`;
+    const appControlRead = [
+      "===CONTAINERS===",
+      `aaaaaaaaaaaa|app|exited|2026-12-12T09:00:00Z|${image}`,
+      "===MARKER===",
+      "present",
+      marker,
+      "===END===",
+      "",
+    ].join("\n");
     const remote = (host: string): RemoteExec => ({
       host,
       run: async (command) => ({
         exitCode: 0,
-        stdout: command.includes(".stopped")
-          ? `---OPSCREW-STOPPED-PRESENT---\n${marker}\n`
-          : "shop-app-1|exited\nshop-db-1|exited\n",
+        stdout: command.includes("app-control.read")
+          ? appControlRead
+          : command.includes(".stopped")
+            ? `---OPSCREW-STOPPED-PRESENT---\n${marker}\n`
+            : "shop-app-1|exited\nshop-db-1|exited\n",
         stderr: "",
       }),
     });
@@ -798,5 +810,16 @@ describe("opscrew status and the server's address", () => {
     expect(ctx.output).toContain(
       "Site check: a failing site check is expected while the app is stopped, not a fault.",
     );
+
+    // The hosted dashboard reads this field (#590).
+    const json = withServices(createTestContext({ cwd: dir }), {
+      runner: new ScriptedRunner(),
+      provision: { remote },
+    });
+    expect(await main(argv("status", "--json"), json), json.errors).toBe(0);
+    expect(JSON.parse(json.output).stopped).toEqual({
+      since: "2026-12-12T10:00:00Z",
+      servers: ["app"],
+    });
   });
 });
