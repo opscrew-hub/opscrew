@@ -481,6 +481,12 @@ async function drillOn(
     where: host.where,
     target,
     app: plan.app.name,
+    // A self-managed GitLab's registry may have any address; only the plan can say it.
+    ...(plan.cicd.provider === "gitlab-ci" &&
+    plan.cicd.registryHost === undefined &&
+    !image.startsWith("registry.gitlab.com/")
+      ? { guessedImage: image.replace(/@.*$/, "") }
+      : {}),
   });
   const remove = drillCommandText(flags, { remove: true });
   if (record.removal === "kept") {

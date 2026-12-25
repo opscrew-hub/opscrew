@@ -437,7 +437,7 @@ export async function rebootServer(
   await deps.approvals.assertApprovedRemoteExec(planHash);
   // Again after the wait for an answer: a restore may have begun.
   await requireNoRestore(run, noun);
-  await requireNoDeployAtWork(run, [APP_SERVER, which], command);
+  await requireNoDeployAtWork(run, [APP_SERVER, which], command, { last: true });
 
   await powerCycle(run, provider, api, server, planHash);
   let unlocked = false;

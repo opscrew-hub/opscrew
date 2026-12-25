@@ -4,7 +4,7 @@
  * refusals while a deploy or a move runs.
  */
 import { githubConnector } from "@opscrew/connector-github";
-import { errorText, OpsCrewError } from "@opscrew/core";
+import { errorText, listText, OpsCrewError } from "@opscrew/core";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
   type DeployPlan,
@@ -24,6 +24,7 @@ import { gitClient, githubClientFromToken, githubCoordinates } from "../shared";
 import { runningDeploy } from "../shared/deploy-pause";
 import { hostDeploy } from "../shared/host-deploy";
 import { DATABASE_CONSOLE, notOnManagedCloud } from "../shared/managed-cloud";
+import { serverWords } from "../shared/server-address";
 import { deploysOnTheirOwn } from "../status/deploys";
 import type { SnapshotServices } from "./types";
 
@@ -44,6 +45,11 @@ export interface SnapshotRun {
    * whether a deploy runs: the sentence each approval shows ({@link unseenDeployLines}).
    */
   unseenDeploy?: string;
+  /**
+   * The servers that didn't say whether a deploy is at work on them, once `requireNoDeployAtWork`
+   * looked: the approval names them too.
+   */
+  unsureServers?: Set<string>;
 }
 
 /**
@@ -136,9 +142,27 @@ export async function requireNoDeployOrMove(
   await refuseBesideBenchmark(deps, plan, what, { services });
 }
 
-/** The approval's lines that OpsCrew can't see whether a deploy runs: none when it can. */
-export function unseenDeployLines(run: Pick<SnapshotRun, "unseenDeploy">): string[] {
-  return run.unseenDeploy === undefined ? [] : [run.unseenDeploy];
+/**
+ * The approval's lines that OpsCrew can't see whether a deploy runs, at the repository's host and on
+ * the servers it looked at: none when it can.
+ */
+export function unseenDeployLines(
+  run: Pick<SnapshotRun, "unseenDeploy" | "unsureServers">,
+): string[] {
+  const servers = [...(run.unsureServers ?? [])];
+  return [
+    ...(run.unseenDeploy === undefined ? [] : [run.unseenDeploy]),
+    ...(servers.length === 0 ? [] : [unsureServersText(run, servers)]),
+  ];
+}
+
+/** That `servers` didn't say whether a deploy is at work there, and what going on risks. */
+export function unsureServersText(
+  run: Pick<SnapshotRun, "unseenDeploy">,
+  servers: readonly string[],
+): string {
+  const either = run.unseenDeploy === undefined ? "" : " either";
+  return `OpsCrew could not see on ${listText(servers.map(serverWords))} whether a deploy is at work there${either}. If one is, going on could leave the app or its data half changed: make sure that none runs first.`;
 }
 
 /** The part of {@link requireNoDeployOrMove} that asks the repository's host. */
@@ -159,7 +183,7 @@ async function requireNoDeploy(
       { hint: "Let it end, or cancel it there if it only waits for a person, then try again." },
     );
   }
-  const { owner, repo } = await githubCoordinates(gitClient(deps));
+  const { owner, repo } = await githubCoordinates(gitClient(deps), deps.env);
   const api = services.github === undefined ? await githubClientFromToken(deps) : services.github;
   if (!api) {
     throw missing("GitHub", githubConnector({ token: undefined, fetch: deps.fetch }).credentials);

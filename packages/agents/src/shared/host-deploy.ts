@@ -8,6 +8,8 @@
  *   for a person's click counts too, as a run that waits for a reviewer does on GitHub.
  * - Gitea before 1.25 and older Forgejo have no list of runs, only of the jobs a runner has taken
  *   (`/actions/tasks`): a run that still waits for a runner isn't seen there.
+ * - An empty list says nothing: on Azure DevOps a pipeline that was renamed lists no run, and an app
+ *   that was deployed from there has one.
  */
 import { errorText } from "@opscrew/core";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
@@ -29,6 +31,13 @@ export interface HostDeploy {
   unseen?: string;
 }
 
+/** `why` as a part of a sentence, without an error's "Nothing was changed.": the command goes on. */
+const reason = (why: string) =>
+  why
+    .replace(/\s*Nothing was changed\.?/g, "")
+    .trim()
+    .replace(/\.$/, "");
+
 /** A run of the deploys of `plan`, whose repository isn't on GitHub, at its host. Never throws. */
 export async function hostDeploy(
   deps: Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor" | "fetch" | "version">,
@@ -37,17 +46,20 @@ export async function hostDeploy(
   const { provider, branch, workflowPath } = plan.cicd;
   const { displayName } = gitPlatformByCicdProvider(provider);
   const unseen = (why: string): HostDeploy => ({
-    unseen: `OpsCrew can't see whether a deploy runs on ${displayName} (${deps.redactor.redact(why).trim().replace(/\.$/, "")}): let a running one end first.`,
+    unseen: `OpsCrew can't see whether a deploy runs on ${displayName} (${reason(deps.redactor.redact(why))}): let a running one end first.`,
   });
   const ask = async (): Promise<HostDeploy> => {
     const { platform, remote } = await requirePlanRemote(deps, plan);
     const { client } = await gitPlatformConnectorFor(deps, platform, remote.host, remote);
-    if (client === undefined) return unseen(`no ${displayName} token is set`);
+    if (client === undefined) {
+      return unseen(`no ${displayName} token is set in ${platform.credentials.envVars[0]}`);
+    }
     const wholeRepository = provider === "gitlab-ci" || provider === "bitbucket-pipelines";
     const runs = await client.listPipelineRuns(remote, {
       ...(wholeRepository ? { ref: branch } : { workflowFile: workflowPath }),
       limit: RUNS,
     });
+    if (runs.length === 0) return unseen("it lists no run of the deploy pipeline");
     const running = runs.find(({ status }) => status === "queued" || status === "running");
     if (running !== undefined) return { running: running.url };
     return runs[0]?.status === "unknown"

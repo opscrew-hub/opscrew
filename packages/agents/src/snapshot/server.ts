@@ -545,12 +545,13 @@ export async function takeServerSnapshot(
   const { provider, api, server } = found;
   await requireNoDeployOrMove(run, "take a snapshot of a server");
   // Only shutting the server down can cut a deploy off.
-  const requireIdle = async () => {
+  const requireIdle = async (last = false) => {
     if (!stop) return;
     await requireNoDeployAtWork(
       run,
       [APP_SERVER, which],
       `opscrew snapshot --server --stop${which === APP_SERVER ? "" : ` --server-name ${which}`}${flags}`,
+      { last },
     );
   };
   await requireIdle();
@@ -593,7 +594,7 @@ export async function takeServerSnapshot(
       });
     }
   }
-  await requireIdle();
+  await requireIdle(true);
   const id = await snapshotWith(run, { provider, api, server, which, stop });
   const result = {
     id,
@@ -812,7 +813,7 @@ export async function restoreServerSnapshot(
     }
     const api = services.github === undefined ? await githubClientFromToken(deps) : services.github;
     if (!api) throw new Error("requireNoDeployOrMove checks the GitHub token first.");
-    return { api, ...(await githubCoordinates(gitClient(deps))) };
+    return { api, ...(await githubCoordinates(gitClient(deps), deps.env)) };
   };
   const relogin = await plannedRelogin(run, found.entry, repository);
   const standbys = restoredStandbys(run.plan, extra?.name ?? APP_SERVER, flags);
@@ -858,8 +859,8 @@ export async function restoreServerSnapshot(
   }
   const github = onGitHub ? await repository() : undefined;
   const unread = new Set<string>();
-  const requireAlone = async () => {
-    await requireNoDeployAtWork(run, [APP_SERVER, extra?.name ?? APP_SERVER], again);
+  const requireAlone = async (last = false) => {
+    await requireNoDeployAtWork(run, [APP_SERVER, extra?.name ?? APP_SERVER], again, { last });
     await requireNoOtherChange(run, github, {
       server: extra?.name ?? APP_SERVER,
       own: hash,
@@ -896,7 +897,7 @@ export async function restoreServerSnapshot(
     });
   const rebuild = async (): Promise<RestoredServer> => {
     // Again, since the approval, and the wait for a running deploy, may have taken long.
-    await requireAlone();
+    await requireAlone(true);
     deps.reporter.step(
       `Rebuilding the ${noun} ${server.name} from the snapshot ${id} (this can take several minutes)`,
     );

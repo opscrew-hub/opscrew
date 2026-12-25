@@ -207,7 +207,7 @@ async function deployKeyDifferences(
   if (recorded.length === 0) return { differences: [], notes: [] };
   let coordinates: { owner: string; repo: string };
   try {
-    coordinates = await githubCoordinates(gitClient(deps));
+    coordinates = await githubCoordinates(gitClient(deps), deps.env);
   } catch {
     return {
       differences: [],

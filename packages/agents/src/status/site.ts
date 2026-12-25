@@ -204,7 +204,7 @@ function runLink(repo: { owner: string; repo: string } | undefined, runId: numbe
 
 /** The repository of the `origin` remote; `undefined` without one. */
 async function repositoryOf(deps: PhaseDeps): Promise<{ owner: string; repo: string } | undefined> {
-  return githubCoordinates(gitClient(deps)).catch(() => undefined);
+  return githubCoordinates(gitClient(deps), deps.env).catch(() => undefined);
 }
 
 /** The lines of a site's section, and its version running and the one before (`deploys`). */
@@ -314,7 +314,7 @@ async function pagesLines(
   pause: DeployPause | undefined,
 ): Promise<SiteSection> {
   const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
-  const repo = await githubCoordinates(gitClient(deps));
+  const repo = await githubCoordinates(gitClient(deps), deps.env);
   const head = `GitHub Pages, ${repo.owner}/${repo.repo} (read from GitHub now):`;
   const client: GitHubClient | undefined = await githubClientFromToken(deps);
   if (client === undefined) {

@@ -283,7 +283,7 @@ export async function resolveGitHub(
     if (!(await git.isRepo())) {
       return skipped({ skipReason: "this project is not a git repository" });
     }
-    coordinates = await githubCoordinates(git);
+    coordinates = await githubCoordinates(git, deps.env);
   } catch {
     return skipped({ skipReason: "the repository has no GitHub remote named origin" });
   }

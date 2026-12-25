@@ -102,6 +102,8 @@ export interface DrillWords {
   ownLogins: readonly string[];
   /** Where it ran: `--keep` is named only where a copy can be kept (a server, this computer). */
   target?: DrillTarget;
+  /** The app's image, when the plan doesn't name its registry and OpsCrew worked its address out. */
+  guessedImage?: string;
 }
 
 /** The app's health in words, from the record's `health`. */
@@ -160,7 +162,7 @@ export function drillSummary(record: DrillRecord, o: DrillWords): string {
     case "failed":
       switch (reason) {
         case "gone":
-          return `That snapshot's version of the app is gone: its image is not on the machine, and its login could not pull it. Run \`${drillCommandText(o.flags, { ...id, allowOtherVersion: true })}\` to drill the snapshot with today's version.`;
+          return `That snapshot's version of the app is gone: its image is not on the machine, and its login could not pull it. Run \`${drillCommandText(o.flags, { ...id, allowOtherVersion: true })}\` to drill the snapshot with today's version.${o.guessedImage === undefined ? "" : ` OpsCrew looked for ${o.guessedImage}: if your GitLab's registry has another address, set cicd.registryHost in the plan to it instead, then run the drill again.`}`;
         case "network":
           return "The copy's network was not cut off from the internet, or one of its ports was published, so OpsCrew removed it at once, before any data went in.";
         case "timeout":

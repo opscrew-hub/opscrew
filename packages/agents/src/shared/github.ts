@@ -43,12 +43,18 @@ export async function requireGitRepo(deps: GitDeps, git?: string): Promise<GitCl
   return client;
 }
 
-/** `owner`/`repo` of the `origin` remote; stops when there is no GitHub remote. */
-export async function githubCoordinates(git: GitClient): Promise<{ owner: string; repo: string }> {
+/**
+ * `owner`/`repo` of the `origin` remote; stops when there is no GitHub remote. `env` says which
+ * hosts are self-hosted instances of the other platforms (`GITLAB_HOST`, `FORGEJO_HOST`, …).
+ */
+export async function githubCoordinates(
+  git: GitClient,
+  env: PhaseDeps["env"],
+): Promise<{ owner: string; repo: string }> {
   const remote = await git.remoteUrl("origin");
   const coordinates = remote ? parseGitHubRepo(remote) : undefined;
   if (!coordinates) {
-    const elsewhere = remote ? detectGitPlatform(remote) : undefined;
+    const elsewhere = remote ? detectGitPlatform(remote, env) : undefined;
     if (elsewhere !== undefined) {
       const { displayName } = elsewhere.platform;
       throw new OpsCrewError(

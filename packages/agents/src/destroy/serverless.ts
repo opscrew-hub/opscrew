@@ -313,7 +313,7 @@ async function pagesAccess(
 ): Promise<{ owner: string; repo: string; pages: GitHubClient }> {
   let coordinates: { owner: string; repo: string };
   try {
-    coordinates = await githubCoordinates(gitClient(deps));
+    coordinates = await githubCoordinates(gitClient(deps), deps.env);
   } catch (error) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",

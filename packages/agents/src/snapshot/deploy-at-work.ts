@@ -7,7 +7,7 @@ import { START_LOCK } from "@opscrew/iac-templates";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { serverWords } from "../shared/server-address";
 import { READ_TIMEOUT_MS, serverHost } from "./hosts";
-import type { SnapshotRun } from "./run";
+import { type SnapshotRun, unsureServersText } from "./run";
 
 /** Opened for reading only, so that the look makes no file. */
 const LOOK = `if [ -f ${START_LOCK} ] && ! ( exec 7< ${START_LOCK} && flock -n 7 ); then echo busy; else echo free; fi`;
@@ -24,18 +24,25 @@ async function lockOn(run: SnapshotRun, server: string): Promise<"busy" | "free"
 }
 
 /**
- * Where the repository's host can't say whether a deploy runs (`run.unseenDeploy`), asks each of
- * `servers` itself: a deploy holds the app's lock there while it changes the app. A server that
- * doesn't answer may be what the command repairs, so in a terminal the command goes on to its
- * approval, which says that OpsCrew can't see the deploys; a script is refused.
+ * For a repository that isn't on GitHub, asks each of `servers` whether a deploy is at work there: it
+ * holds the app's lock while it changes the app. Looked at whatever the host said, since a run that
+ * was cancelled there may go on here, and a deploy may start while an approval waits. A server that
+ * doesn't answer may be what the command repairs, so only a script whose host couldn't say either is
+ * refused; otherwise the approval names it (`unseenDeployLines`), and the `last` look, right before
+ * the change, warns of one the approval didn't name.
+ *
+ * Forgejo's and Gitea's deploy updates the services on the app's other servers without the lock
+ * there (`serverCommands`), so a free one says nothing about that step.
  * @throws OpsCrewError `PHASE_PRECONDITION`, before the change; `command` is the one to run again.
  */
 export async function requireNoDeployAtWork(
   run: SnapshotRun,
   servers: readonly string[],
   command: string,
+  o: { last?: boolean } = {},
 ): Promise<void> {
-  if (run.unseenDeploy === undefined) return;
+  if (run.plan.cicd.provider === "github-actions") return;
+  const unsure: string[] = [];
   for (const server of new Set(servers)) {
     const lock = await lockOn(run, server);
     if (lock === "busy") {
@@ -45,14 +52,22 @@ export async function requireNoDeployAtWork(
         { hint: `Let it end, then run \`${command}\` again.` },
       );
     }
-    if (lock === "unknown" && !run.deps.interactive) {
-      throw new OpsCrewError(
-        "PHASE_PRECONDITION",
-        `${run.unseenDeploy} OpsCrew could not see on ${serverWords(server)} whether a deploy is at work there either, and this command could cut one off halfway. ${NOTHING_CHANGED}`,
-        {
-          hint: `Make sure that no deploy runs, then run \`${command}\` in a terminal and approve it there.`,
-        },
-      );
-    }
+    if (lock === "unknown") unsure.push(server);
   }
+  if (unsure.length === 0) return;
+  if (run.unseenDeploy !== undefined && !run.deps.interactive) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${run.unseenDeploy} ${unsureServersText(run, unsure)} ${NOTHING_CHANGED}`,
+      {
+        hint: `Make sure that no deploy runs, then run \`${command}\` in a terminal and approve it there.`,
+      },
+    );
+  }
+  if (o.last !== true) {
+    run.unsureServers = new Set(unsure);
+    return;
+  }
+  const unsaid = unsure.filter((server) => run.unsureServers?.has(server) !== true);
+  if (unsaid.length > 0) run.deps.reporter.warn(unsureServersText(run, unsaid));
 }

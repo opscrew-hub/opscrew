@@ -126,16 +126,22 @@ schedule as a push, so it counts as one there.) For this:
 
 Restart, start, stop, maintenance, reboot, snapshots and restores stop while a deploy is queued or
 running. OpsCrew asks Gitea for that, with the token above. Without a token, or when Gitea doesn't
-answer, the command goes on and its plan or approval says that OpsCrew can't see whether a deploy
-runs: let a running one end first.
-Gitea before 1.25 lists only the jobs that a runner has taken, so a deploy that still waits for a runner isn't
-seen there.
+answer or lists no run of the pipeline, the command goes on and its plan or approval says that
+OpsCrew can't see whether a deploy runs: let a running one end first.
 
-On the server, a deploy, a restart, maintenance, a data snapshot and a restore of one take the same
-lock, so two never change the app at once. No lock covers `opscrew reboot`,
-`opscrew snapshot --server --stop` and the restore of a whole server. When OpsCrew can't see the
-deploys, these look at that lock first and stop if a deploy holds it. If the server doesn't answer
-either, they go on only in a terminal, after you approve; a script is refused.
+Gitea before 1.25 lists only the jobs that a runner has taken, so a deploy that still waits for a
+runner isn't seen there.
+
+On the app's server, a deploy, a restart, maintenance, a data snapshot and a restore of one take the
+same lock, so two never change the app at once. `opscrew reboot`, `opscrew snapshot --server --stop`
+and the restore of a whole server take none. They look at that lock first, whatever Gitea says, and
+again right before the change, and stop while a deploy holds it. If the server doesn't answer, the
+approval says so. When Gitea couldn't say either, a script is refused: run the command in a
+terminal.
+
+With [extra servers](split-placement.md), a deploy also updates the services on each of them, and
+that step holds no lock there. OpsCrew can't see it on the server, so without an answer from Gitea,
+let a running deploy end before you reboot or restore one.
 
 ## What works only on GitHub
 
@@ -146,7 +152,7 @@ either, they go on only in a terminal, after you approve; a script is refused.
   workflow to start by hand ([above](#roll-back-or-promote)).
 - **`opscrew rotate <name>`:** it stops before anything happens. It has to replace the deploy secrets and pause
   the deploys, which OpsCrew does only on GitHub. Give the app a new value of one of its own secrets
-  with `npx opscrew values set <name>`.
+  with `npx opscrew values set <name>`. `opscrew rotate controller-token` works here too.
 - **The [scheduled check](alerts.md) in Actions:** it isn't added to your repository, and design,
   provision and status say so. With the app's DNS on Cloudflare,
   [a Worker in your Cloudflare account](alerts.md#in-your-cloudflare-account-instead-of-github-actions)

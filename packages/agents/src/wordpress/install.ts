@@ -288,10 +288,10 @@ export async function installWordPress(
   options: WordPressInstallOptions,
 ): Promise<WordPressInstallResult> {
   const services = options.services ?? {};
-  const run = await snapshotRun(
-    deps,
-    services.github === undefined ? {} : { github: services.github },
-  );
+  const run = await snapshotRun(deps, {
+    ...(services.github === undefined ? {} : { github: services.github }),
+    ...(services.remote === undefined ? {} : { remote: services.remote }),
+  });
   const { plan, environment, flags } = run;
   const refused = targetRefusal(plan);
   if (refused !== undefined) throw refused;
@@ -339,6 +339,9 @@ export async function installWordPress(
     deps.reporter.info(summary);
     return { installed: false, summary };
   }
+
+  const command = `opscrew wordpress install${flags}`;
+  await requireNoDeployAtWork(run, [APP_SERVER], command);
 
   // A password from an install that never said it finished, for the same admin, else a new one.
   const reused = kept?.pending === true && kept.user === user;
@@ -388,7 +391,7 @@ export async function installWordPress(
     );
   }
   await deps.approvals.assertApprovedRemoteExec(planHash);
-  await requireNoDeployAtWork(run, [APP_SERVER], `opscrew wordpress install${flags}`);
+  await requireNoDeployAtWork(run, [APP_SERVER], command, { last: true });
 
   // Kept before the install, so a site whose install finished never has a password nobody knows.
   await keepAdmin(deps, { user, password, pending: true });
