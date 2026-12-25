@@ -326,6 +326,22 @@ describe("a benchmark", () => {
     await expect(offerBenchmark(deps, { ...options, internet: true })).rejects.toThrow(/4 times/);
   });
 
+  it("says that an id ran before when the answer to its second start was lost", async () => {
+    const { deps, server, run } = await world();
+    server.usedIds.add(RUN);
+    server.refuses = { line: "", exitCode: 255 };
+    // None of these asked M-Lab, so the day's four are still there.
+    for (let n = 0; n < 5; n++) {
+      const error = await run({ internet: true }).catch((thrown: unknown) => thrown);
+      expect(error).toMatchObject({
+        code: "INVALID_INPUT",
+        message: expect.stringContaining("its report is no longer on the server"),
+        hint: expect.stringContaining("without --run-id"),
+      });
+      expect((await readBenchmarkStore(deps.paths)).pending).toEqual([]);
+    }
+  });
+
   it("tells how to go on when the server stays silent after the start", async () => {
     const { deps, server, options } = await world();
     const offer = await offerBenchmark(deps, options);

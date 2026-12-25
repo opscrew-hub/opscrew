@@ -502,7 +502,7 @@ export async function runningBenchmark(remote: RemoteExec): Promise<RunningBench
  * run with that id is ended; with `forget`, the report of that run goes too. `undo` is the
  * mark of a start of `run` that was cut off. While none of its tests has begun, its report goes and
  * its id is free again (`undone`); after that the run is only stopped. A run with that id which
- * another start began is left alone.
+ * another start began is left alone, and one that ran before and has no report any more is `used`.
  */
 export function stopBenchmarkScript(
   options: { run?: string; forget?: string; undo?: string } = {},
@@ -527,8 +527,8 @@ found=''
 mine() { [ "$(cat "$REPORTS/$ONLY/mark" 2>/dev/null)" = "$UNDO" ]; }
 undo() { # after the run's end
   if [ ! -d "$REPORTS/$ONLY" ]; then
-    # Used, and its report is gone: somebody read it.
-    if ! used "$ONLY"; then echo undone; fi
+    # Used, and its report is gone: it ran before, and somebody read it.
+    if used "$ONLY"; then echo used; else echo undone; fi
   elif ! mine; then echo undone
   elif ! grep -Eq '^[0-9]+ begin ' "$REPORTS/$ONLY/log"; then
     if keep_ids "$ONLY"; then FORGET=$ONLY; echo undone; else echo "left id"; fi
@@ -583,6 +583,8 @@ export interface BenchmarkRemoval {
   rootImage?: true;
   /** With `undo`: none of the start's tests began, and nothing of it is left to fetch. */
   undone?: true;
+  /** With `undo`: the id had run before this start, and its report is gone. */
+  used?: true;
   /** Another run than the one asked for is at work, or another start's, so nothing was done. */
   other?: RunningBenchmark;
 }
@@ -610,7 +612,10 @@ export async function stopBenchmark(
       "Check that the server is on and reachable over SSH, then run `opscrew benchmark --stop`.",
     );
   }
-  const undone = lines.includes("undone") ? ({ undone: true } as const) : {};
+  const undone = {
+    ...(lines.includes("undone") ? ({ undone: true } as const) : {}),
+    ...(lines.includes("used") ? ({ used: true } as const) : {}),
+  };
   if (lines.at(-1) === "other") {
     const other = lines.flatMap((line) => runningIn(line) ?? [])[0];
     return {

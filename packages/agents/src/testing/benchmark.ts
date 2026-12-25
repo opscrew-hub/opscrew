@@ -116,6 +116,8 @@ export class BenchmarkTestServer {
   refuses: { line: string; exitCode: number } | undefined;
   /** The start's answer is lost, and its cleanup comes once the log has this line. */
   cutStart: RegExp | undefined;
+  /** The ids that ran before and whose report is gone. */
+  readonly usedIds = new Set<string>();
   /** Which start each run is of. */
   private readonly marks = new Map<string, string>();
   /** No command sees the run at work, though its log isn't at its end. */
@@ -252,9 +254,11 @@ export class BenchmarkTestServer {
     let forget = forgotten;
     // A start that was cut off is undone only while none of its tests has begun.
     if (undo !== "") {
+      const before = !this.logs.has(only) && this.usedIds.has(only);
       const mine = this.marks.get(only) === undo;
       const log = (this.logs.get(only) ?? []).slice(0, working?.written);
-      if (!mine || !log.some((line) => / begin /.test(line))) lines.push("undone");
+      if (before) lines.push("used");
+      else if (!mine || !log.some((line) => / begin /.test(line))) lines.push("undone");
       if (mine && lines.length > 0) forget = only;
       if (!mine && working?.run === only) {
         return ["undone", `running ${only} ${working.ends}`, "other"].join("\n");

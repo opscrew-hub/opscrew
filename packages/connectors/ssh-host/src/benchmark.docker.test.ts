@@ -481,7 +481,8 @@ describe.skipIf(skipReason !== undefined)("a benchmark on a server", () => {
       clean: true,
     });
     // It stays used without its report, by the one file that stays, in memory: the last runs' ids.
-    expect((await stopBenchmark(server, { run, undo: MARK })).undone).toBeUndefined();
+    const late = await stopBenchmark(server, { run, undo: MARK });
+    expect([late.undone, late.used]).toEqual([undefined, true]);
     expect(
       await startBenchmark(server, {
         plan: planOf(CPU),

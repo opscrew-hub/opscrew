@@ -592,10 +592,13 @@ async function begin<T>(
     } catch (error) {
       // A start that was cut off may have got further than its answer.
       const removal = await root.stop({ run: runId, undo: mark }).catch(() => undefined);
-      if (removal?.undone === true) await forgetRun();
+      if (removal?.undone === true || removal?.used === true) await forgetRun();
       const flags = await flagsOf(deps, options.server);
       if (removal?.other !== undefined) {
         throw besideBenchmark(removal.other, "start another one", deps.clock.now(), flags);
+      }
+      if (removal?.used === true) {
+        throw await refusalOf(deps, { why: "used", report: false }, runId, options);
       }
       throw removal?.undone === true ? error : cutStart(error, runId, flags, removal);
     }
