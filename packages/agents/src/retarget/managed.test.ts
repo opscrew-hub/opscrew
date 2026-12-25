@@ -10,7 +10,7 @@ import { runProvision } from "../provision/run";
 import { rotateCloudAppSecrets } from "../rotate/cloud";
 import { APP, DOMAIN, SERVER_IPV4 } from "../testing";
 import { caught, crashAfter, crashOn, everythingPrinted, run } from "./__fixtures__/assert";
-import { CLOUD_ADDRESS, type CloudHarness, cloudHarness } from "./__fixtures__/cloud";
+import { CLOUD_ADDRESS, CLOUDS, type CloudHarness, cloudHarness } from "./__fixtures__/cloud";
 import { abortRetarget, finishRetarget } from "./index";
 import type { RetargetOptions, RetargetResult } from "./types";
 
@@ -348,5 +348,47 @@ describe.skipIf(!findExecutable("git"))("moving an app from a server to AWS (fea
     expect(h.jobs).toEqual([]);
     expect(old(h).app).toBe(false);
     expect(h.handler.requests.some(({ title }) => title.includes("maintenance"))).toBe(false);
+  });
+});
+
+describe.skipIf(!findExecutable("git"))("moving an app to Google Cloud (feature 104)", () => {
+  const { address } = CLOUDS.gcp;
+
+  it("copies the data, points the domain at the load balancer, and finishes", async () => {
+    const h = await cloudHarness({ to: "gcp" });
+    const first = await run(h, { to: "gcp" });
+    expect(first).toMatchObject({ step: "created", done: false });
+    const next = first.next.join("\n");
+    expect(next).toContain("GCP_WIF_PROVIDER = projects/1/");
+    expect(next).toContain("GCP_PROJECT_ID = shop-project");
+    expect(visits(h)).toContain(`A ${SERVER_IPV4}`);
+    // Its load balancer serves HTTPS from the first apply on.
+    expect(h.applied).toHaveLength(1);
+    await h.merge();
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect(h.app.saw).toEqual(["empty", DATA]);
+    expect(old(h).app).toBe(false);
+    expect(visits(h)).toEqual([`A ${address}`]);
+    expect(await finish(h)).toMatchObject({ step: "finished", done: true });
+    expect(visits(h)).toEqual([`A ${address}`]);
+    expect((await planOf(h)).target.provider).toBe("gcp");
+  });
+
+  it("goes back after the switch", async () => {
+    const h = await cloudHarness({ to: "gcp" });
+    const before = visits(h);
+    expect(await toSwitch(h, { to: "gcp" })).toMatchObject({ step: "switched" });
+    expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+    expect(visits(h).sort()).toEqual([...before].sort());
+    expect(old(h)).toMatchObject({ app: true, db: DATA });
+    expect(h.infra.up).toBe(false);
+  });
+
+  it("refuses an option without a load balancer, before anything is made", async () => {
+    const h = await cloudHarness({ to: "gcp" });
+    const error = await caught(run(h, { to: "gcp", option: "lean" }));
+    expect(error.message).toContain("no load balancer that serves");
+    expect(h.applied).toEqual([]);
+    expect((await planOf(h)).target).toEqual(h.plan.target);
   });
 });

@@ -37,7 +37,7 @@ const put = ({ url, headers, offset, bytes }) =>
     const { request } = require(url.startsWith("https:") ? "node:https" : "node:http");
     const sent = request(url, { method: "PUT", headers: { ...headers, "content-length": String(bytes) } }, (answer) => {
       answer.on("error", reject);
-      answer.on("end", () => resolve({ status: answer.statusCode, etag: answer.headers.etag }));
+      answer.on("end", () => resolve({ status: answer.statusCode, etag: answer.headers.etag, range: answer.headers.range }));
       answer.resume();
     });
     sent.setTimeout(120000, () => sent.destroy(Object.assign(new Error(), { code: "ETIMEDOUT" })));
@@ -52,13 +52,15 @@ const put = ({ url, headers, offset, bytes }) =>
       let why;
       let again = true;
       try {
-        const { status, etag } = await put(one);
-        if ((status >= 200 && status < 300) || status === 308) {
+        const { status, etag, range } = await put(one);
+        // Google's answer to a part before the last one names what it kept, which may be less.
+        const kept = status === 308 && Number(/-([0-9]+)$/.exec(range)?.[1]) >= one.offset + one.bytes - 1;
+        if ((status >= 200 && status < 300) || kept) {
           console.log(JSON.stringify({ part, etag }));
           break;
         }
         why = String(status);
-        again = status >= 500 || status === 408 || status === 429;
+        again = status >= 500 || status === 308 || status === 408 || status === 429;
       } catch (error) {
         why = /^[A-Z_]+$/.test(error.code) ? error.code : "no answer";
         // This container's own fault, which stays.

@@ -1,5 +1,5 @@
 /**
- * A move from a server to AWS for the journey tests (feature 104): the old side is `moveHarness`'s
+ * A move from a server to a cloud for the journey tests (feature 104): the old side is `moveHarness`'s
  * server, the new one a fake cloud whose database holds what its data task loaded, with an engine
  * that applies what the rendered files say. Nothing reaches a cloud.
  */
@@ -16,6 +16,7 @@ import { DATA_TASK_MARK, IMAGES } from "@opscrew/iac-templates";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { generatedValuesFile } from "../../shared/app-secrets";
 import { loadAwsPlugin } from "../../aws/loader";
+import { loadGcpPlugin } from "../../gcp/loader";
 import { writeRenderedFiles } from "../../shared";
 import {
   cliAnswer,
@@ -38,12 +39,47 @@ import {
 } from "../../testing/managed-cloud";
 import { openSession, renderFiles } from "../session";
 
-/** Where the fake cloud serves the app. */
-export const CLOUD_ADDRESS = "opscrew-shop-prod-1.eu-central-1.elb.amazonaws.com";
-const ACM = { name: `_abc.${DOMAIN}.`, value: "_xyz.acm-validations.aws." };
-export const ROLE_ARN = "arn:aws:iam::123456789012:role/opscrew-shop-prod-deploy";
+const ROLE_ARN = "arn:aws:iam::123456789012:role/opscrew-shop-prod-deploy";
+const POOL = "projects/1/locations/global/workloadIdentityPools/opscrew/providers/github";
+const DEPLOYER = "deploy@shop-project.iam.gserviceaccount.com";
+
+/** What each fake cloud says of itself. */
+export const CLOUDS = {
+  aws: {
+    /** Where it serves the app. */
+    address: "opscrew-shop-prod-1.eu-central-1.elb.amazonaws.com",
+    record: "CNAME",
+    proof: { name: `_abc.${DOMAIN}.`, value: "_xyz.acm-validations.aws." },
+    outputs: { app_endpoint: "opscrew-shop-prod-1.eu-central-1.elb.amazonaws.com", deploy_role_arn: ROLE_ARN },
+    proves: "acm_validation_records",
+    variables: { OPSCREW_AWS_DEPLOY_ROLE_ARN: ROLE_ARN },
+    load: loadAwsPlugin,
+  },
+  gcp: {
+    address: "203.0.113.80",
+    record: "A",
+    proof: { name: `_acme-challenge.${DOMAIN}.`, value: "abc.1.authorize.certificatemanager.goog." },
+    outputs: {
+      alb_ip: "203.0.113.80",
+      app_endpoint: "https://opscrew-shop-prod-1.a.run.app",
+      wif_provider: POOL,
+      deploy_service_account: DEPLOYER,
+      artifact_registry_repository: "europe-west1-docker.pkg.dev/shop-project/images",
+    },
+    proves: "acme_validation_records",
+    variables: {
+      GCP_WIF_PROVIDER: POOL,
+      GCP_DEPLOY_SERVICE_ACCOUNT: DEPLOYER,
+      GCP_PROJECT_ID: "shop-project",
+    },
+    load: loadGcpPlugin,
+  },
+} as const;
+export const CLOUD_ADDRESS = CLOUDS.aws.address;
 
 export interface CloudHarnessOptions extends MoveHarnessOptions {
+  /** The cloud the app moves to; AWS by default. */
+  to?: keyof typeof CLOUDS;
   kind?: "postgres" | "mysql";
 }
 
@@ -83,7 +119,8 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
   const provisioned = await moveHarness(options);
   const h = options.kind === "mysql" ? await onMysql(provisioned) : provisioned;
   const dns = options.dns ?? "cloudflare";
-  const { kind = "postgres" } = options;
+  const { kind = "postgres", to = "aws" } = options;
+  const there = CLOUDS[to];
   const holdsData = options.postgres !== false;
   await writeArtifact("architecture", h.paths.files.architecture, {
     schemaVersion: 1,
@@ -166,7 +203,7 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
         return says("failed reason=unknown app=in");
     }
   };
-  const cloud = fakeCloud("aws", {
+  const cloud = fakeCloud(to, {
     ...fakeDatabaseServers().cloud,
     runDataTask,
     listDatabaseCopies: async () => [],
@@ -182,7 +219,7 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     },
     deleteDump: async ({ file }) => void bucket.delete(file),
   });
-  const plugin = await loadAwsPlugin(h.deps, { allowWorkspaceFallback: true });
+  const plugin = await there.load(h.deps, { allowWorkspaceFallback: true });
   registerBundledManagedProvider({ ...plugin, createConnector: () => cloud });
 
   // The old server's Docker also runs the program that sends the dump.
@@ -210,9 +247,8 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
   // The new side's engine: each configuration is one plan, which changes nothing once applied.
   const outputs = {
     ...(holdsData ? DATA_TASK_OUTPUTS : {}),
-    app_endpoint: CLOUD_ADDRESS,
-    deploy_role_arn: ROLE_ARN,
-    ...(dns === "none" ? {} : { acm_validation_records: [{ domain: DOMAIN, ...ACM }] }),
+    ...there.outputs,
+    ...(dns === "none" ? {} : { [there.proves]: [{ domain: DOMAIN, ...there.proof }] }),
   };
   const made = fakeCloudEngine(outputs);
   const applied: string[] = [];
@@ -308,7 +344,7 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
   const byHand = { proved: false, moved: false };
   const atCloud = () =>
     dns === "cloudflare"
-      ? zone.records.some(({ type, content }) => type === "CNAME" && content === CLOUD_ADDRESS)
+      ? zone.records.some(({ type, content }) => type === there.record && content === there.address)
       : byHand.moved;
   const { sleep, now } = h.services;
   Object.assign(h.services, {
@@ -319,9 +355,9 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     resolveCname: async (name: string) => {
       const known =
         dns === "cloudflare"
-          ? zone.records.some((one) => one.type === "CNAME" && `${one.name}.` === ACM.name)
+          ? zone.records.some((one) => one.type === "CNAME" && `${one.name}.` === there.proof.name)
           : byHand.proved;
-      if (known && ACM.name.startsWith(name.replace(/\.$/, ""))) return [ACM.value];
+      if (known && there.proof.name.startsWith(name.replace(/\.$/, ""))) return [there.proof.value];
       throw new Error("queryCname ENOTFOUND");
     },
     cloudProbe: async () => (app.deployed ? 200 : 503),
@@ -334,7 +370,7 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
   h.deps.fetch = async (input, init) => {
     const { hostname } = new URL(String(input));
     if (hostname === "api.cloudflare.com") return accounts.fetch(input, init);
-    if (hostname === CLOUD_ADDRESS || (hostname === DOMAIN && atCloud())) {
+    if (hostname === there.address || (hostname === DOMAIN && atCloud())) {
       return new Response("ok", { status: app.deployed ? 200 : 503 });
     }
     return outside(input, init);
@@ -387,7 +423,9 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     /** Merges OpsCrew's pull request, as the user does on GitHub. */
     merge: async () => {
       await h.git(h.bare, "update-ref", "refs/heads/main", "refs/heads/opscrew/deploy-setup");
-      h.github.variables.set("OPSCREW_AWS_DEPLOY_ROLE_ARN", ROLE_ARN);
+      for (const [name, value] of Object.entries(there.variables)) {
+        h.github.variables.set(name, value);
+      }
       await h.git(h.root, "fetch", h.bare, "main");
       await h.git(h.root, "checkout", "-B", "main", "FETCH_HEAD");
     },

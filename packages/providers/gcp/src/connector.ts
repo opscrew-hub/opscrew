@@ -18,6 +18,7 @@ import type {
 } from "@opscrew/contracts";
 import { runGcpDataTask } from "./data-task";
 import { gcpDatabaseCopies } from "./database-copy";
+import { deleteGcpDump, startGcpDumpUpload } from "./dump-upload";
 import { gcpFileRules, gcpFileStore } from "./file-store";
 
 export class GcpProviderError extends Error {
@@ -594,6 +595,9 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
 
     runDataTask: (input) =>
       runGcpDataTask({ fetch: gcpFetch, refused, secretUrl, deps, sleep }, input),
+
+    startDumpUpload: (input) => startGcpDumpUpload({ fetch: gcpFetch, refused, deps }, input),
+    deleteDump: (input) => deleteGcpDump({ fetch: gcpFetch, refused, deps }, input),
 
     fileStore: ({ files }) => gcpFileStore({ fetch: gcpFetch, refused, deps, sleep }, files),
 

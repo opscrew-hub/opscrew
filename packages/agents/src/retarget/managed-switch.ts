@@ -13,12 +13,16 @@ import {
   isCloudProvider,
   requireWebProcess,
 } from "@opscrew/plan-schema";
-import { unvalidatedNames } from "../aws/provision";
 import { changeCheckPause } from "../check/pause";
 import { workflowBranch } from "../environments/branches";
 import { withDeploysPaused } from "../move/deploys";
 import { managedCloudVariables } from "../provision/publish";
-import { ADDRESS_TYPES, approveManagedDns, zoneHolds } from "../shared/managed-dns";
+import {
+  ADDRESS_TYPES,
+  approveManagedDns,
+  validationPairs,
+  zoneHolds,
+} from "../shared/managed-dns";
 import { pollUntil } from "../shared/wait";
 import { requireOldSideOpen } from "./closed";
 import { movedDatabase } from "./managed-check";
@@ -104,7 +108,7 @@ const stop = (move: CloudMove, next: string[], pendingPlanHash?: string): Retarg
 
 /**
  * `plan` with its load balancer serving HTTPS. AWS makes that listener only once the certificate is
- * there, so the first apply goes without it; the other clouds' certificates need nothing here.
+ * there, so the first apply goes without it; Google Cloud's load balancer has it from the start.
  * @throws OpsCrewError when `option` has no load balancer that could.
  */
 export function withHttps(
@@ -112,11 +116,17 @@ export function withHttps(
   plugin: ManagedCloudProviderDefinition,
   option: string,
 ): DeployPlan {
-  if (plan.target.provider !== "aws") return plan;
-  const target = plugin.applyOverrides?.({ target: plan.target, setFlags: [LISTENER] }).target;
-  const parsed = AwsTargetSchema.safeParse(target);
-  if (parsed.success && parsed.data.components.edge?.config.httpsListener === true) {
-    return { ...plan, target: parsed.data };
+  const { target } = plan;
+  if (target.provider === "aws") {
+    const secured = plugin.applyOverrides?.({ target, setFlags: [LISTENER] }).target;
+    const parsed = AwsTargetSchema.safeParse(secured);
+    if (parsed.success && parsed.data.components.edge?.config.httpsListener === true) {
+      return { ...plan, target: parsed.data };
+    }
+  } else if (target.provider !== "gcp") {
+    return plan;
+  } else if (target.components.edge?.service === "global-alb-cloud-cdn") {
+    return plan;
   }
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
@@ -132,7 +142,7 @@ async function addressOf(move: CloudMove): Promise<string> {
   return address;
 }
 
-/** The records that ACM still waits for: none once it can issue the domain's certificate. */
+/** The records the domain's certificate still waits for: none once it can be issued. */
 async function awaitRecords(
   move: CloudMove,
   domain: string,
@@ -140,27 +150,37 @@ async function awaitRecords(
 ): Promise<{ name: string; value: string }[]> {
   const { base } = move;
   const lookup = base.services.resolveCname ?? resolveCname;
-  const ask = () => unvalidatedNames([domain], outputs.acm_validation_records, lookup);
-  let left = await ask();
-  // The user's own DNS may take hours: the next run looks again.
-  if (left.names.length > 0 && move.plan.dns.provider === "cloudflare") {
-    base.deps.reporter.step("Waiting until the certificate's record is in public DNS");
-    await pollUntil(
-      async () => {
-        left = await ask();
-        return left.names.length === 0 ? true : undefined;
-      },
-      { timeoutMs: 10 * 60_000, intervalMs: 15_000, ...waitsOf(base.services) },
-    );
-  }
-  if (left.names.length > 0 && left.records.length === 0) {
+  const records = validationPairs(
+    outputs.acm_validation_records ?? outputs.acme_validation_records,
+  );
+  if (records.length === 0) {
     throw new OpsCrewError(
       "PROVIDER_ERROR",
       `${move.cloud} named no DNS record that proves ${domain} for its certificate. ${serves(move)}`,
       { hint: `Run \`${RUN_COMMAND}\` again.` },
     );
   }
-  return left.names.length === 0 ? [] : left.records;
+  let left = records;
+  const ask = async () => {
+    const found = await Promise.all(
+      records.map(({ name }) => lookup(normalizeHostName(name)).catch((): string[] => [])),
+    );
+    left = records.filter(
+      ({ value }, i) => !found[i]?.map(normalizeHostName).includes(normalizeHostName(value)),
+    );
+    return left.length === 0 ? true : undefined;
+  };
+  await ask();
+  // The user's own DNS may take hours: the next run looks again.
+  if (left.length > 0 && move.plan.dns.provider === "cloudflare") {
+    base.deps.reporter.step("Waiting until the certificate's record is in public DNS");
+    await pollUntil(ask, {
+      timeoutMs: 10 * 60_000,
+      intervalMs: 15_000,
+      ...waitsOf(base.services),
+    });
+  }
+  return left;
 }
 
 /** Step `created`: the infrastructure, and the domain's HTTPS proved there. */
@@ -171,27 +191,27 @@ export async function makeStep(move: CloudMove): Promise<RetargetResult | undefi
   const made = await provisionCloud(move);
   if ("stop" in made) return made.stop;
   if (domain !== undefined) {
+    const records = await awaitRecords(move, domain, made.value.outputs);
+    if (records.length > 0) {
+      const lines = records.map(({ name, value }) => `  CNAME ${name} → ${value}`);
+      return stop(
+        move,
+        move.plan.dns.provider === "cloudflare"
+          ? [
+              `The record that proves ${domain} for its certificate isn't in public DNS yet. ${serves(move)}`,
+              ...lines,
+              `Run \`${RUN_COMMAND}\` again in a few minutes.`,
+            ]
+          : [
+              `Create this record at your DNS provider. It proves ${domain} for its certificate and sends no visitor anywhere. ${serves(move)}`,
+              ...lines,
+              `Then run \`${RUN_COMMAND}\` again.`,
+            ],
+      );
+    }
     const { plugin } = await phasesOf(move).plugin(move.fresh);
     const next = withHttps(move.plan, plugin, cloud);
     if (JSON.stringify(next.target) !== JSON.stringify(move.plan.target)) {
-      const records = await awaitRecords(move, domain, made.value.outputs);
-      if (records.length > 0) {
-        const lines = records.map(({ name, value }) => `  CNAME ${name} → ${value}`);
-        return stop(
-          move,
-          move.plan.dns.provider === "cloudflare"
-            ? [
-                `The record that proves ${domain} for its certificate isn't in public DNS yet. ${serves(move)}`,
-                ...lines,
-                `Run \`${RUN_COMMAND}\` again in a few minutes.`,
-              ]
-            : [
-                `Create this record at your DNS provider. It proves ${domain} for its certificate and sends no visitor anywhere. ${serves(move)}`,
-                ...lines,
-                `Then run \`${RUN_COMMAND}\` again.`,
-              ],
-        );
-      }
       move.plan = next;
       base.deps.reporter.step(`Turning on HTTPS for ${domain} on ${cloud}`);
       const secured = await provisionCloud(move);
@@ -202,7 +222,8 @@ export async function makeStep(move: CloudMove): Promise<RetargetResult | undefi
       base.services,
       { address: await addressOf(move), domain, path: healthPath(move.plan) },
       {
-        minutes: 10,
+        // Google issues the certificate only now, and its load balancer takes a while to serve it.
+        minutes: move.plan.target.provider === "gcp" ? 30 : 10,
         // Nothing is deployed there yet: any answer over a valid certificate will do.
         served: false,
         what: `${cloud} didn't serve ${domain} over HTTPS with a valid certificate`,

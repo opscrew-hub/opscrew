@@ -150,6 +150,40 @@ describe("the program that sends it", () => {
     ]);
   }, 20_000);
 
+  it("sends a part again that Google's answer says it kept only in part", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "opscrew-send-"));
+    folders.push(folder);
+    const answers = [
+      { status: 308, range: "bytes=0-3" },
+      { status: 308, range: "bytes=0-7" },
+      { status: 200 },
+    ];
+    const got: (string | undefined)[] = [];
+    const server = createServer((request, answer) => {
+      request.resume();
+      request.on("end", () => {
+        got.push(request.headers["content-range"]);
+        const { status, range } = answers.shift() ?? { status: 500 };
+        answer.writeHead(status, range === undefined ? {} : { range }).end();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    const file = join(folder, "app.dump");
+    await writeFile(file, "hello, cloud");
+    const parts = [
+      { offset: 0, bytes: 8, headers: { "content-range": "bytes 0-7/12" } },
+      { offset: 8, bytes: 4, headers: { "content-range": "bytes 8-11/12" } },
+    ].map((part) => ({ ...part, url: `http://127.0.0.1:${port}/up` }));
+    const list = join(folder, "parts.json");
+    await writeFile(list, JSON.stringify({ file, parts }));
+    const child = spawn(process.execPath, ["-e", SEND_PROGRAM, list]);
+    const status = await new Promise((resolve) => child.on("close", resolve));
+    server.close();
+    expect(status).toBe(0);
+    expect(got).toEqual(["bytes 0-7/12", "bytes 0-7/12", "bytes 8-11/12"]);
+  }, 20_000);
+
   it("ends with the part and the reason", async () => {
     const folder = await mkdtemp(join(tmpdir(), "opscrew-send-"));
     folders.push(folder);

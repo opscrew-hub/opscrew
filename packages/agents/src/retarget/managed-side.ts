@@ -32,6 +32,9 @@ import { z } from "zod";
 import { runAwsDesign, runAwsDestroy, runAwsProvision } from "../aws";
 import { loadAwsPlugin, resolveAwsConnector } from "../aws/loader";
 import type { PhaseDeps } from "../context";
+import { runGcpDesign, runGcpDestroy, runGcpProvision } from "../gcp";
+import { loadGcpPlugin, resolveGcpConnector } from "../gcp/loader";
+import { appliedProject } from "../gcp/project";
 import { managedCloudflareZone } from "../provision/managed-dns";
 import { databasePassword } from "../provision/managed-values";
 import type { ManagedCloudVariable } from "../provision/publish";
@@ -305,6 +308,23 @@ const CLOUDS: Partial<Record<ManagedCloudProviderId, CloudPhases>> = {
     },
     endpoint: ({ app_endpoint }) => textOf(app_endpoint),
     signIn: ({ deploy_role_arn }) => given({ roleArnVar: deploy_role_arn }),
+  },
+  gcp: {
+    design: (deps, input) => runGcpDesign(deps, { ...input, preview: true }),
+    provision: runGcpProvision,
+    destroy: runGcpDestroy,
+    plugin: async (deps) => {
+      const plugin = await loadGcpPlugin(deps);
+      return { plugin, connector: resolveGcpConnector(plugin, deps) };
+    },
+    // With the load balancer the service takes no visitor at its own address.
+    endpoint: ({ alb_ip, app_endpoint }) => textOf(alb_ip) ?? textOf(app_endpoint),
+    signIn: (outputs) =>
+      given({
+        wifProviderVar: outputs.wif_provider,
+        deployServiceAccountVar: outputs.deploy_service_account,
+        projectIdVar: appliedProject(outputs),
+      }),
   },
 };
 
