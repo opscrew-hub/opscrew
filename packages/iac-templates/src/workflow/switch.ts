@@ -2535,7 +2535,7 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
   /** The upload left new TLS files as `<file>.new`. */
   const newTls = local || o.originTls;
   const replacesCertificate =
-    proxy === "caddy" && (newTls || usesSelfSignedOriginCertificate(plan));
+    proxy === "caddy" && !local && (o.originTls || usesSelfSignedOriginCertificate(plan));
   const stamp = (key: string, file: string) => `sed -n 's/^${key}: //p' ${file}`;
   /** Puts `previous` back as `file`, or removes `file` when it had none. */
   const restore = (previous: string, file: string) =>
@@ -2787,7 +2787,7 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
     `  if [ -f ${additions} ]; then cp ${additions} ${PREVIOUS_ADDITIONS}; fi`,
     ...installSite,
     o.additions ? `  cp additions.${proxy} ${additions}` : `  rm -f ${additions}`,
-    ...(replacesCertificate && newTls
+    ...(replacesCertificate && o.originTls
       ? [
           `  for f in ${tlsFiles}; do`,
           `    [ ! -f ${tls}/$f ] || cmp -s ${tls}/$f ${tls}/$f.previous || ${NEW_CERTIFICATE}=yes`,

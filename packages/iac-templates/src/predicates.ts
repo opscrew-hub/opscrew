@@ -70,7 +70,8 @@ export function certificateLaterHosts(plan: Pick<DeployPlan, "dns" | "deployment
   if (running && lastApplyAt !== undefined && edgeNames === undefined && !usesDnssrvEdge(plan)) {
     return [];
   }
-  const pointed = running && edgeNames?.edge === edge ? edgeNames.hostnames : [];
+  const pointed =
+    running && edgeNames !== undefined && edgeNames.edge === edge ? edgeNames.hostnames : [];
   return [domain, ...(www ? [`www.${domain}`] : [])].filter((host) => !pointed.includes(host));
 }
 
