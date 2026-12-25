@@ -15,6 +15,7 @@ import { checkEnvironmentKey } from "../check";
 import { appDir } from "../edge";
 import { garageFolder } from "../runtime/components";
 import { hasSupportingServices, linuxGsmService, nativeRemoteServices } from "../runtime/linuxgsm";
+import { GAME_START_SCRIPT_MINUTES } from "../runtime/native-game-start-script";
 import { privateAddress } from "../runtime/network";
 import { appFolder, artefactsFolder, runtimeDir } from "../runtime-dir";
 import type { RenderContext } from "../types";
@@ -216,6 +217,7 @@ export function deploySections(
       ...(hasSupportingServices(plan)
         ? ["The workflow also deploys the supporting services with Docker Compose."]
         : []),
+      ...startScriptLines(plan, environments),
       "Back up the game folder separately before making changes. Service snapshots and a Git revert cannot restore the world.",
       "",
       ...remoteServicesLines(plan, environments),
@@ -382,6 +384,18 @@ function rollbackSection(plan: DeployPlan, environments: readonly string[] | und
     `  and deploys it without a build or the release command. \`${rollback} --resume\` removes the entry later.`,
     fixForward(plan),
     "",
+  ];
+}
+
+/** The game's start script (issue #609): what runs, and what a change to it needs. */
+function startScriptLines(plan: DeployPlan, environments: Parameters<typeof opscrew>[2]): string[] {
+  const script = linuxGsmOf(plan)?.startScript;
+  if (script === undefined) return [];
+  const files = (script.files ?? []).map((file) => `\`${file}\``).join(", ");
+  return [
+    `Before each start of the game the server runs \`${script.path}\` as the game's user. A start waits for it, for up to ${GAME_START_SCRIPT_MINUTES} minutes, and doesn't go on when it fails.`,
+    `The workflow puts the script${files === "" ? "" : ` and the files it reads (${files})`} on the server. ${files === "" ? "A" : "Those files take effect at the next start, but a"} changed script is only run once \`${opscrew(plan, "provision", environments)}\` has shown it and you approved it.`,
+    `When a start fails, \`${opscrew(plan, "status", environments)}\` shows the script's exit code and its last lines.`,
   ];
 }
 

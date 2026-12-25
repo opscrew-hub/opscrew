@@ -13,6 +13,7 @@ import { join } from "node:path";
 import {
   applyHostPlan,
   type DesiredLinuxGsmPorts,
+  type DesiredStartScript,
   type HostPlan,
   type HostPrivilege,
   inspectLinuxGsm,
@@ -50,6 +51,7 @@ import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } fr
 import { SECOND_APP_ROOT_IMAGE } from "../shared/own-server";
 import { deployShell } from "../status/certificates";
 import { requireValidGameServerPolicies } from "./game-agent";
+import { readStartScript, startScriptApprovalNote } from "./start-script";
 import type { ProvisionServices } from "./types";
 
 /** Optional host adapter overrides for testing {@link applyCloudLinuxGsm} and {@link applyOwnLinuxGsm}. */
@@ -206,7 +208,12 @@ export function gameUfwPorts(plan: DeployPlan): string[] | undefined {
 export function cloudLinuxGsmPlan(
   plan: DeployPlan,
   current: LinuxGsmFacts | undefined,
-  options: { removing?: boolean; purgeData?: boolean } = {},
+  options: {
+    removing?: boolean;
+    purgeData?: boolean;
+    /** The plan's start script as the commit has it (`readStartScript`). */
+    startScript?: DesiredStartScript | undefined;
+  } = {},
 ): HostPlan | undefined {
   const lgsm = linuxGsmOf(plan);
   if (lgsm !== undefined) {
@@ -215,6 +222,10 @@ export function cloudLinuxGsmPlan(
     const bounds = renderGameAgentBounds(plan);
     const ports = linuxGsmPortsOf(plan);
     const ufwPublicPorts = gameUfwPorts(plan);
+    const { startScript } = options;
+    if (lgsm.startScript !== undefined && startScript === undefined) {
+      throw new Error("The plan's start script was not read before its host plan.");
+    }
     return planLinuxGsm({
       app: plan.app.name,
       enabled: true,
@@ -228,8 +239,13 @@ export function cloudLinuxGsmPlan(
       ...(bounds === undefined
         ? {}
         : {
-            nativeAgent: { boundsJson: bounds.content, script: renderNativeGameAgentScript(plan) },
+            nativeAgent: {
+              boundsJson: bounds.content,
+              script: renderNativeGameAgentScript(plan),
+              ...(startScript === undefined ? {} : { startScript: true }),
+            },
           }),
+      ...(startScript === undefined ? {} : { startScript }),
       ...(ports === undefined ? {} : { ports }),
       ...(ufwPublicPorts === undefined ? {} : { ufwPublicPorts }),
       current,
@@ -296,10 +312,12 @@ async function applyLinuxGsmOnRemote(
   // Found on the server: the service, its unit or the agent files of an earlier bare-metal runtime.
   if (!enabled && !input.removing && !linuxGsmInstalled(current)) return undefined;
   const removing = !enabled;
+  const startScript = await readStartScript(deps, plan);
 
   const hostPlan = cloudLinuxGsmPlan(plan, current, {
     removing,
     ...(input.purgeData === true ? { purgeData: true } : {}),
+    ...(startScript === undefined ? {} : { startScript }),
   });
   if (hostPlan === undefined) return undefined;
 
@@ -308,7 +326,7 @@ async function applyLinuxGsmOnRemote(
     : `Remove bare-metal LinuxGSM runtime (${unit})`;
   const notes = (
     enabled
-      ? [gameAgentApprovalNote(plan), droppedRconNote(plan, current)]
+      ? [gameAgentApprovalNote(plan), startScriptApprovalNote(plan), droppedRconNote(plan, current)]
       : input.skipNativeToDockerNote === true
         ? []
         : [nativeToDockerWorldNote(plan, commandFlagsFrom(input.command))]

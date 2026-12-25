@@ -15,6 +15,7 @@ import {
   applyHostPlan,
   buildGameAgentStep,
   type DesiredLinuxGsmPorts,
+  type DesiredStartScript,
   GAME_MIGRATE_DIR_AND_LOCK_HELPERS,
   GAME_MIGRATE_ROOT_DIR,
   type GameMigrateInspectResult,
@@ -91,6 +92,7 @@ import {
 } from "../provision";
 import { requireValidGameServerPolicies } from "../provision/game-agent";
 import { gameUfwPorts, linuxGsmPortsOf } from "../provision/linuxgsm";
+import { readStartScript, startScriptApprovalNote } from "../provision/start-script";
 import {
   type DeployFilesProposal,
   deploymentBranchSnapshot,
@@ -871,8 +873,10 @@ export function buildCutoverHostPlan(input: {
   readonly serverState?: GameMigrateState | undefined;
   readonly linuxGsmFacts?: LinuxGsmFacts | undefined;
   readonly currentBoundsSha256?: string | undefined;
+  /** The destination's start script (issue #609), which runs before the game starts there. */
+  readonly startScript?: DesiredStartScript | undefined;
 }): GameMigrationPlanEntry {
-  const { destination, baseParams, serverState } = input;
+  const { destination, baseParams, serverState, startScript } = input;
   const app = baseParams.app;
 
   const holdDone = hasCompletedPhase(serverState, "hold");
@@ -931,8 +935,10 @@ export function buildCutoverHostPlan(input: {
             nativeAgent: {
               boundsJson: bounds.content,
               script: renderNativeGameAgentScript(destination),
+              ...(startScript === undefined ? {} : { startScript: true }),
             },
           }),
+      ...(startScript === undefined ? {} : { startScript }),
       seedFrom: baseParams.id,
       ...(ports === undefined ? {} : { ports }),
       ...(ufwPublicPorts === undefined ? {} : { ufwPublicPorts }),
@@ -2423,6 +2429,7 @@ export async function runGameMigration(
     serverState,
     linuxGsmFacts,
     currentBoundsSha256,
+    startScript: await readStartScript(deps, destination),
   });
   const settleEntry =
     toRuntime === "docker" ? buildSettleHostPlan({ baseParams, serverState }) : undefined;
@@ -2444,9 +2451,11 @@ export async function runGameMigration(
 
   // 7e. Save and print EVERY host plan with its SHA-256 hash before asking for approval.
   const rconLine = await rconSecretDisclosure(deps, destination);
+  const startScriptLine = startScriptApprovalNote(destination);
   const disclosure = [
     formatDisclosure(app, migrationId),
     ...(rconLine === undefined ? [] : [rconLine]),
+    ...(startScriptLine === undefined ? [] : [startScriptLine]),
   ].join(" ");
   await saveAndShowPlans(deps, allPlans, disclosure);
   if (options.planOnly === true) {

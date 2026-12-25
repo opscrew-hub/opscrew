@@ -81,6 +81,7 @@ import {
 import { readLinks, readPublishedPorts, serverShell, unpublishedOnNetwork } from "./servers";
 import { siteStatusReport } from "./site";
 import { type SnapshotStatus, snapshotStatusReport } from "./snapshots";
+import { readStartScriptStatus } from "./start-script";
 import { type AppClosedStatus, type AppStoppedOnPurpose, appStoppedReport } from "./stopped";
 import { emailTerminationStatusReport, type PendingEmailTermination } from "./termination";
 
@@ -867,6 +868,7 @@ export async function readComponentStatus(
       target: plan.target.provider === "own" ? "own server" : "server",
       decision: "allow",
     });
+    const startScript = await readStartScriptStatus(shell, plan, deps.redactor.redact);
     const supporting = componentStatus(plan, []);
     const status =
       supporting.components.length === 0
@@ -884,6 +886,7 @@ export async function readComponentStatus(
       linuxGsmDetail: deps.redactor.redact(
         [game.message, game.remediation].filter(Boolean).join(" "),
       ),
+      ...(startScript === undefined ? {} : { linuxGsmStartScript: startScript }),
     };
   }
   const containers = await readServerContainers(deps, plan, options, openedShells);
