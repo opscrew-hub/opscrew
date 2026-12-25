@@ -502,10 +502,14 @@ systemctl start ${UNIT}`,
     expect(answers[0]).toBe("ok=0");
     expect(answers.at(-1)).toBe("ok=1");
 
-    // A drop-in something else wrote without a reload: the step runs again, and the game goes on.
+    // A drop-in something else changed without a reload: the step runs again, and the game goes on.
+    // (systemd doesn't notice one in a folder that wasn't there at its last reload.)
     const running = invocation();
     const dropIn = `${linuxGsmUnitPath(APP)}.d`;
-    ok(`mkdir -p ${dropIn} && printf '[Service]\\nNice=1\\n' > ${dropIn}/other.conf`);
+    const write = (nice: number) => `printf '[Service]\\nNice=${nice}\\n' > ${dropIn}/other.conf`;
+    ok(`mkdir -p ${dropIn} && ${write(1)} && systemctl daemon-reload`);
+    expect(checkStep()).toBe("ok=1");
+    ok(write(2));
     expect(checkStep()).toBe("ok=0");
     expect(cutAfter(1_000, payload)).toEqual({ ended: true, answer: "ok=1" });
     expect(invocation()).toBe(running);
