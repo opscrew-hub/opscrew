@@ -54,11 +54,28 @@ export function bucketSignIn(
   return config.s3Key === true ? "key" : "google";
 }
 
+/** Who else gets at the files of an app that shares its server, by how the app signs in. */
+export const sharedServerText = (signIn: "role" | "google" | "key"): string =>
+  signIn === "key"
+    ? "The app's server may read the key of the bucket from Secret Manager as itself, so every container on it can get the key, and read and write the app's files, not only the app's own."
+    : "The app's server signs in to the bucket as one, so every container on it can read and write the app's files, not only the app's own.";
+
+/**
+ * When an app that runs uses the bucket it moves to, and what to do in which order. The new copies
+ * that a cloud starts read the settings as they are then.
+ */
+export const switchText = (there: boolean): string =>
+  `The app may look for its files there before the next deploy: new copies of the version that runs now can use the bucket right after \`opscrew provision\`. ${
+    there
+      ? "So copy the files to the bucket first, then provision, and then deploy."
+      : "OpsCrew makes the bucket there, and it is empty. So provision when nobody uploads files, copy the files as soon as the bucket is there, and then deploy."
+  }`;
+
 /** The region's variables that an AWS client reads by itself. */
 export const SDK_REGIONS = ["AWS_REGION", "AWS_DEFAULT_REGION"] as const;
 /** Where Google's own client, or the app, reads a key of its own from. */
 const GOOGLE_KEY =
-  /^(?:GOOGLE_APPLICATION_CREDENTIALS|(?:GCS|GS|GCLOUD_STORAGE|GOOGLE_CLOUD_STORAGE)_(?:\w+_)?(?:KEY_?FILE(?:NAME)?|CREDENTIALS|PRIVATE_KEY|CLIENT_EMAIL))$/;
+  /^(?:GOOGLE_(?:APPLICATION_|CLOUD_)?CREDENTIALS(?:_JSON)?|(?:GOOGLE_CLOUD|GCLOUD)_KEYFILE(?:_JSON)?|(?:GCS|GS|GCLOUD_STORAGE|GOOGLE_CLOUD_STORAGE)_(?:\w+_)?(?:KEY_?FILE(?:NAME)?|CREDENTIALS|PRIVATE_KEY|CLIENT_EMAIL))$/;
 
 export const isRegionVariable = (name: string): boolean =>
   (SDK_REGIONS as readonly string[]).includes(name) || isStorageRegionName(name);

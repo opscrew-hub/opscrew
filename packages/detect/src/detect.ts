@@ -109,7 +109,13 @@ import {
   scanSource,
 } from "./sources";
 import { detectStatelessIssues } from "./stateless";
-import { detectGoogleStorage, detectObjectStorage, detectSqlite } from "./storage";
+import {
+  detectGoogleStorage,
+  detectObjectStorage,
+  detectSqlite,
+  googleStorageMarkers,
+  usesGoogleClient,
+} from "./storage";
 import { vercelRouting } from "./vercel-routing";
 import { dockerfileStorage, dockerfileWorkdir, fileCapabilityNote } from "./workdir";
 
@@ -884,7 +890,14 @@ export async function detectProjectDetails(
   }
   const platformRouting = vercelRouting(vercelText);
   const objectStorage = detectObjectStorage(serviceList, runtimeDependencies, signals, envNames);
-  const googleStorage = detectGoogleStorage(runtimeDependencies, signals, envNames);
+  const googleStorage = detectGoogleStorage(
+    runtimeDependencies,
+    signals,
+    envNames,
+    usesGoogleClient(runtimeDependencies)
+      ? await googleStorageMarkers(appDir, ownFiles, read)
+      : undefined,
+  );
   const statelessIssues = await detectStatelessIssues({
     appDir,
     files: ownFiles,

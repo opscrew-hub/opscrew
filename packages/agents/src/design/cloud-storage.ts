@@ -7,7 +7,7 @@
 import { isAbsolute, join } from "node:path";
 import type { ManagedCloudAppBucket } from "@opscrew/contracts";
 import { listText, readTextIfExists } from "@opscrew/core";
-import { isStorageKeyName } from "@opscrew/detect";
+import { isExampleValue, isStorageKeyName } from "@opscrew/detect";
 import {
   type AwsTarget,
   type DeployPlan,
@@ -33,6 +33,8 @@ import {
   KEY_ID_VARIABLE,
   KEY_SECRET_VARIABLE,
   SDK_REGIONS,
+  sharedServerText,
+  switchText,
 } from "../shared/cloud-bucket";
 import { deployedResources } from "../shared/managed-place";
 import { readAppValues } from "../values/record";
@@ -44,8 +46,6 @@ type Component = NonNullable<(AwsTarget | GcpTarget)["components"][string]>;
 
 /** The bucket's name when OpsCrew computed it; another is the cloud's own ending of a prefix. */
 const COMPUTED_NAME = /^opscrew-files-[0-9a-f]{40}$/;
-/** What an example has in the place of a value. */
-const PLACEHOLDER = /^(?:<.*>|your[-_ ].*|change[-_]?me|x{3,}|\.{3})$/i;
 /** A machine without a public name: the developer's own, or a container beside the app. */
 const LOCAL_HOST =
   /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^/@]*@)?(?:127\.[\d.]+|\[::1\]|[a-z0-9_-]+)(?::\d+)?(?:\/|$)/i;
@@ -102,7 +102,7 @@ function namedIn(
 ): string | undefined {
   const given = (name: string) => {
     const text = value(name)?.trim() ?? "";
-    return text !== "" && !PLACEHOLDER.test(text) && !COMPUTED_NAME.test(text) ? text : undefined;
+    return text !== "" && !isExampleValue(text) && !COMPUTED_NAME.test(text) ? text : undefined;
   };
   const endpoints = variables.endpoints.filter((name) => given(name) !== undefined);
   const elsewhere = endpoints.find((name) => !LOCAL_HOST.test(given(name) ?? ""));
@@ -229,7 +229,14 @@ export async function chooseCloudBucket(
       : !(typeof name === "string" && COMPUTED_NAME.test(name));
   const make = (): ManagedCloudAppBucket => ({
     browserUploads: (google ?? facts.objectStorage)?.presignedUploads === true,
-    ...(provider === "gcp" ? { signsLinks: google?.signsLinks === true, s3Key } : {}),
+    ...(provider === "gcp"
+      ? {
+          // `--set storage.signsLinks=true` stays, for an app whose code doesn't show it.
+          signsLinks:
+            google?.signsLinks === true || (connected && planned?.config.signsLinks === true),
+          s3Key,
+        }
+      : {}),
     ...expectedStorageUse(requirements.expectedMonthlyUsers),
     ...(completed ? { existing: true as const } : {}),
   });
@@ -262,7 +269,7 @@ export async function chooseCloudBucket(
       make: unused(),
       warnings: [
         ...back,
-        `The app goes back to storage of its own, and can't reach its bucket on ${cloud} after the next provision and deploy. The bucket stays there with its files, and costs what it holds: copy those the app needs first, and give the app the name and the keys of its own storage.${there === undefined ? " OpsCrew can't tell from this computer whether the bucket was ever made. If it never was, take `target.components.storage` out of opscrew/plan.yaml, so that no provision makes it." : ""}`,
+        `The app goes back to storage of its own, and can't reach its bucket on ${cloud} any more from the next provision on, also before the deploy. The bucket stays there with its files, and costs what it holds: copy those the app needs first, and give the app the name and the keys of its own storage.${there === undefined ? " OpsCrew can't tell from this computer whether the bucket was ever made. If it never was, take `target.components.storage` out of opscrew/plan.yaml, so that no provision makes it." : ""}`,
       ],
     };
   }
@@ -275,7 +282,7 @@ export async function chooseCloudBucket(
         ...back,
         ...(moves
           ? [
-              `The app moves to its own bucket on ${cloud}${own === undefined ? "" : `, whatever ${own} says`}. OpsCrew doesn't move the files it has elsewhere: copy them to the bucket before the deploy that switches.${there === undefined ? "" : " A policy or browser (CORS) rule you set on that bucket by hand is replaced."}`,
+              `The app moves to its own bucket on ${cloud}${own === undefined ? "" : `, whatever ${own} says`}. OpsCrew doesn't move the files it has elsewhere. ${switchText(there !== undefined)}${there === undefined ? "" : " A policy or browser (CORS) rule you set on that bucket by hand is replaced."}`,
             ]
           : []),
       ],
@@ -440,10 +447,8 @@ export function withBucketVariables(
       `On Lambda the app reads ${listText(buckets.length > 0 ? buckets : [DEFAULT_BUCKET_VARIABLE])} from its secret store itself when it starts, as its other settings.`,
     );
   }
-  if (compute === "ec2-compose" || (compute === "compute-engine" && signIn === "google")) {
-    warnings.push(
-      "The app's server signs in to the bucket as one, so every container on it can read and write the app's files, not only the app's own.",
-    );
+  if (compute === "ec2-compose" || compute === "compute-engine") {
+    warnings.push(sharedServerText(signIn));
   }
   return { env: [...kept, ...derived], warnings };
 }
@@ -471,7 +476,7 @@ export function storageCodeNotes(
   const keys = signIn === "key" ? [] : ((google ? code?.googleKeys : code?.passesKeys) ?? []);
   const minio = google ? [] : (code?.minio ?? []);
   const signs = google
-    ? facts.googleStorage?.signsLinks === true
+    ? connectedBucket(plan)?.signsLinks === true
     : code?.signsLinks === true ||
       facts.objectStorage?.presignedUploads === true ||
       // It signs every link to a private file unless it is told not to.
@@ -513,6 +518,11 @@ export function storageCodeNotes(
             `The app uses MinIO's client, which can't use its bucket: ${minio.length === 0 ? "change its code to AWS's own S3 client before the deploy" : "`opscrew adapt` changes it to AWS's own S3 client"}.`,
           ]),
       ...(signs ? [link] : []),
+      ...(signs && google && facts.frameworks.some(({ name }) => name === "rails")
+        ? [
+            "Rails signs links with a key file unless it is told not to: put `iam: true` in the bucket's service in config/storage.yml, and take `credentials` out of it.",
+          ]
+        : []),
     ],
   };
 }

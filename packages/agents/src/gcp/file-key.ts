@@ -3,6 +3,7 @@
  * plan.md decision 6). OpsCrew makes it after the approved apply, and its secret goes from Google's
  * answer into Secret Manager alone: no plan, state, record, log or message has it. What is left to
  * do is read from the cloud each time, so a run that stopped anywhere is finished by the next one.
+ * One run at a time changes the keys, on whichever computer, and only as its approval had them.
  */
 import type {
   ManagedCloudConnector,
@@ -10,7 +11,7 @@ import type {
   ManagedCloudFileKeys,
   PlanSummary,
 } from "@opscrew/contracts";
-import { errorText, listText, OpsCrewError } from "@opscrew/core";
+import { errorText, listText, OpsCrewError, realSleep } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { KEY_ID_VARIABLE, storageKeyVariables } from "../shared/cloud-bucket";
@@ -39,7 +40,10 @@ export interface FileKeyPlace {
 export interface FileKeyState {
   /** The key the app has. */
   current?: string;
-  /** Keys made after it, whose secret nobody has: a run stopped before it stored one. */
+  /**
+   * Keys made after it: a run stopped before it stored all of one, or, while it is busy, still makes
+   * it. Its secret may be in the store already, beside the id of `current`.
+   */
   unfinished: string[];
   /** Keys from before it: a rotation that stopped before it deleted them. */
   older: string[];
@@ -138,41 +142,155 @@ const record = (
     detail,
   });
 
+/** Another run has, or changed, the app's keys; this one leaves them as they are. */
+export class OtherKeyRunError extends OpsCrewError {}
+
 /**
- * Makes a key and writes its halves to the app's store: the secret first and {@link KEY_ID_VARIABLE}
- * last, so the store names a key only once it has all of it. `ready` runs in between.
- * @returns its id.
+ * Stops while another run changes the app's keys: what it makes looks unfinished until then.
+ * @throws OtherKeyRunError with how long it can take at most.
  */
-export async function makeFileKey(
+export async function requireNoOtherRun(place: FileKeyPlace, again: string): Promise<void> {
+  const until = await place.keys.busyUntil();
+  if (until !== undefined) throw busy(until, again);
+}
+
+const busy = (until: string, again: string) =>
+  new OtherKeyRunError(
+    "PHASE_PRECONDITION",
+    `Another run of OpsCrew is changing the key of the app's bucket now, on this computer or another. It has until ${until.slice(11, 16)} UTC at most.`,
+    { hint: `Let it finish, then run \`${again}\`.` },
+  );
+
+/** What another run changed since `then` was read, if it changed any. */
+const same = (then: FileKeyState, now: FileKeyState) =>
+  then.current === now.current &&
+  then.unfinished.join() === now.unfinished.join() &&
+  then.older.join() === now.older.join();
+
+/**
+ * Runs `change` while no other run can change the app's keys, once they are still `as` they were.
+ * @throws OtherKeyRunError before `change`.
+ */
+export async function withFileKeys<T>(
+  deps: Pick<PhaseDeps, "paths">,
+  place: FileKeyPlace,
+  as: FileKeyState | ((now: FileKeyState) => boolean),
+  again: string,
+  change: () => Promise<T>,
+): Promise<T> {
+  const lock = await place.keys.lock();
+  if ("busyUntil" in lock) throw busy(lock.busyUntil, again);
+  try {
+    await requireAs(deps, place, as, again);
+    return await change();
+  } finally {
+    // It ends by itself after some minutes.
+    await lock.release().catch(() => undefined);
+  }
+}
+
+async function requireAs(
+  deps: Pick<PhaseDeps, "paths">,
+  place: FileKeyPlace,
+  as: FileKeyState | ((now: FileKeyState) => boolean),
+  again: string,
+): Promise<void> {
+  const now = await readFileKeys(deps, place);
+  if (typeof as === "function" ? as(now) : same(as, now)) return;
+  throw new OtherKeyRunError(
+    "PHASE_PRECONDITION",
+    "Another command changed the key of the app's bucket meanwhile, so this one stopped and left the keys as they are.",
+    { hint: `Run \`${again}\` to see what is left to do.` },
+  );
+}
+
+/** The store may have the secret of one key and the id of another. */
+export class HalfKeyError extends OpsCrewError {}
+
+/** Between two tries to write what is left of a key. */
+const WRITE_WAITS_MS = [2_000, 5_000];
+
+/**
+ * Makes a key in the place of the ones in `state` and writes its halves to the app's store: the
+ * secret first and {@link KEY_ID_VARIABLE} last, so a store with halves of two keys names the older
+ * one, and the newer stays among the unfinished: the next run makes another. For the same reason
+ * the last unfinished key goes only once the store has all of this one. `ready` runs before the
+ * write. Only for {@link withFileKeys}.
+ * @returns its id.
+ * @throws HalfKeyError once a part of it may be in the store.
+ */
+export async function replaceFileKey(
   deps: Pick<PhaseDeps, "audit" | "clock" | "paths" | "redactor">,
   place: FileKeyPlace,
-  hash: string,
-  ready: () => Promise<void> = async () => undefined,
+  state: FileKeyState,
+  options: {
+    hash: string;
+    again: string;
+    sleep: (ms: number) => Promise<void>;
+    ready?: () => Promise<void>;
+  },
 ): Promise<string> {
-  const { plan, account, keys, connector, region } = place;
+  const { plan, account, keys, region } = place;
+  const { hash, again, sleep, ready } = options;
+  const shows = state.unfinished.slice(-1);
+  await removeFileKeys(deps, place, state.unfinished.slice(0, -1), hash);
   const { id, secret } = await keys.make();
   deps.redactor.addLiteral(secret, "storage-key");
   await record(deps, hash, "gcp-storage-key-make", `Made the key ${id} of ${account}`);
-  await ready();
+  try {
+    await ready?.();
+    await requireAs(deps, place, { ...state, unfinished: [...shows, id] }, again);
+  } catch (error) {
+    // Nobody has its secret, and nobody will.
+    await removeFileKeys(deps, place, [id], hash).catch(() => undefined);
+    throw error;
+  }
   const ids = [...place.ids.filter((name) => name !== KEY_ID_VARIABLE), KEY_ID_VARIABLE];
-  await connector.writeSecrets({
-    region,
-    secrets: [
-      ...place.secrets.map((name) => ({ name, value: secret })),
-      ...ids.map((name) => ({ name, value: id })),
-    ].map(({ name, value }) => ({
-      store: "secret-manager" as const,
-      name: gcpSecretId(plan.app.name, deps.paths.environment, name),
-      value,
-    })),
-  });
+  const halves = [
+    ...place.secrets.map((name) => ({ name, value: secret })),
+    ...ids.map((name) => ({ name, value: id })),
+  ].map(({ name, value }) => ({
+    store: "secret-manager" as const,
+    name: gcpSecretId(plan.app.name, deps.paths.environment, name),
+    value,
+  }));
+  await writeAll(deps, place, { region, secrets: halves }, sleep);
   await record(
     deps,
     hash,
     "gcp-storage-key-store",
     `Wrote the key ${id} to Secret Manager: ${[...place.secrets, ...ids].join(", ")}`,
   );
+  await removeFileKeys(deps, place, shows, hash);
   return id;
+}
+
+/** Writes `input` in its order, and what is left of it again when a write fails. */
+async function writeAll(
+  deps: Pick<PhaseDeps, "redactor">,
+  { connector }: FileKeyPlace,
+  input: Parameters<Connector["writeSecrets"]>[0],
+  sleep: (ms: number) => Promise<void>,
+): Promise<void> {
+  let { secrets } = input;
+  for (const wait of [...WRITE_WAITS_MS, undefined]) {
+    try {
+      await connector.writeSecrets({ ...input, secrets });
+      return;
+    } catch (error) {
+      const { written = [] } = error as { written?: readonly string[] };
+      secrets = secrets.filter(({ name }) => !written.includes(name));
+      if (wait === undefined) {
+        const text = deps.redactor.redact(errorText(error)).replace(/\.$/, "");
+        throw new HalfKeyError(
+          "COMMAND_FAILED",
+          `${text}. ${STORE} may have only a part of the new key now, so new copies of the app can't reach their files until this command has run again`,
+          { cause: error },
+        );
+      }
+      await sleep(wait);
+    }
+  }
 }
 
 /** What this provision has to do for the app's key. */
@@ -180,39 +298,42 @@ export interface FileKeyWork {
   due: boolean;
   /** Sentences for the approval, each after a space; empty with nothing to do. */
   text: string;
-  /** What the approval says will be deleted. */
-  deletes: readonly string[];
+  /** The keys as the approval has them. */
+  state: FileKeyState;
   /** A rotation to finish, with its command. */
   waiting?: string;
 }
+
+/** Why there are keys that a run made and didn't finish, for an approval that deletes them. */
+export const unfinishedText = (keys: readonly string[]): string =>
+  `An earlier run stopped before the app had all of the ${keys.length === 1 ? "key" : "keys"} ${listText(keys)}, so new copies of the app may not reach their files until this is done.`;
 
 /** Reads, before the approval, what the app's key needs. Changes nothing. */
 export async function planFileKey(
   deps: Pick<PhaseDeps, "paths">,
   input: Parameters<typeof fileKeyPlace>[1] & {
     changes: PlanSummary["changes"];
-    /** `opscrew rotate storage`, as this app takes it. */
+    /** `opscrew rotate storage` and `opscrew provision`, as this app takes them. */
     rotate: string;
+    again: string;
   },
 ): Promise<FileKeyWork> {
   const variables = storageKeyVariables(input.plan);
-  if (variables === undefined) return { due: false, text: "", deletes: [] };
+  const none: FileKeyState = { unfinished: [], older: [], complete: false };
+  if (variables === undefined) return { due: false, text: "", state: none };
   const place = fileKeyPlace(deps, input);
   // With another account, the keys of the one before go with it.
   const fresh = input.changes.some(
     ({ address, action }) => address === ACCOUNT_RESOURCE && ["create", "replace"].includes(action),
   );
-  const state: FileKeyState =
-    place === undefined || fresh
-      ? { unfinished: [], older: [], complete: false }
-      : await readFileKeys(deps, place);
+  const state = place === undefined || fresh ? none : await readFileKeys(deps, place);
   const { current, unfinished, older } = state;
   if (current !== undefined && unfinished.length === 0 && state.complete) {
     const one = older.length === 1;
     return {
       due: false,
       text: "",
-      deletes: [],
+      state,
       ...(older.length === 0
         ? {}
         : {
@@ -220,13 +341,14 @@ export async function planFileKey(
           }),
     };
   }
+  if (place !== undefined && !fresh) await requireNoOtherRun(place, input.again);
   const names = listText([...variables.ids, ...variables.secrets].sort());
   const account = place === undefined || fresh ? "an account of its own" : place.account;
   const many = unfinished.length > 1;
   return {
     due: true,
-    deletes: unfinished,
-    text: `${unfinished.length === 0 ? "" : ` OpsCrew then deletes the bucket's ${many ? "keys" : "key"} ${listText(unfinished)}, whose ${many ? "secrets" : "secret"} the app doesn't have.`} OpsCrew then makes a key for the app's S3 client, of ${account}, which reaches the app's bucket alone, and writes it to ${STORE} as ${names}. The key's secret is nowhere else.`,
+    state,
+    text: `${unfinished.length === 0 ? "" : ` ${unfinishedText(unfinished)} OpsCrew then deletes ${many ? "them" : "it"}.`} OpsCrew then makes a key for the app's S3 client, of ${account}, which reaches the app's bucket alone, and writes it to ${STORE} as ${names}. The key's secret is nowhere else.`,
   };
 }
 
@@ -240,9 +362,10 @@ export async function writeFileKey(
     work: FileKeyWork;
     hash: string;
     again: string;
+    sleep?: (ms: number) => Promise<void>;
   },
 ): Promise<void> {
-  const { work, hash, again } = input;
+  const { work, hash, again, sleep = realSleep } = input;
   if (!work.due) return;
   deps.reporter.step(`Making the key of the app's bucket, for ${STORE} alone`);
   try {
@@ -250,10 +373,16 @@ export async function writeFileKey(
     if (place === undefined) {
       throw new Error(`the infrastructure's outputs have no ${ACCOUNT_OUTPUT}`);
     }
-    await removeFileKeys(deps, place, work.deletes, hash);
-    const id = await makeFileKey(deps, place, hash);
+    const id = await withFileKeys(deps, place, work.state, again, () =>
+      replaceFileKey(deps, place, work.state, { hash, again, sleep }),
+    );
     deps.reporter.info(`The app's bucket has the key ${id}.`);
   } catch (error) {
+    if (error instanceof OtherKeyRunError) {
+      throw new OpsCrewError(error.code, `The infrastructure is applied. ${error.message}`, {
+        ...(error.hint === undefined ? {} : { hint: error.hint }),
+      });
+    }
     const { code, hint } = error as { code?: unknown; hint?: unknown };
     const text = deps.redactor.redact(errorText(error)).replace(/\.$/, "");
     throw new OpsCrewError(

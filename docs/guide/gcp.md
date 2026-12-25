@@ -157,19 +157,28 @@ How the app signs in depends on the storage client in its code:
 
 An app with both gets the first way, which has no key. If it keeps its files with the S3 client, run
 `npx opscrew design --set storage.s3Key=true`. In both cases the app can list, read, write and delete
-the files of this one bucket, and can't change the bucket's settings. On a Compute Engine server with
-Google's client, every container on the server can do the same.
+the files of this one bucket, and can't change the bucket's settings. On a Compute Engine server,
+every container on the server can do the same: with Google's client through the server's own sign-in, and
+with an S3 client by reading the key from Secret Manager, which the server may do.
 
 - **The key of an S3 client** is made after the apply you approved, and the approval says so. Its secret
   goes from Google's answer straight into Secret Manager: it is in no file, state, record or log, on this
-  computer or elsewhere. If `provision` stops before it stored the key, run it again: it deletes the key
-  it can't use and makes another.
+  computer or elsewhere. If `provision` stops before it stored the key, run it again: it makes another and
+  deletes the key it can't use.
 - **New key:** `npx opscrew rotate storage`. Once you approve it, OpsCrew makes a key, waits a minute
   until Google knows it, writes it to Secret Manager, starts your deploy workflow, checks that the app is
   healthy, and only then deletes the old key. The deploy takes your branch as it is at that moment. The
   old key works until the end, and if the command stops, run it again: it goes on from there.
+- **If it stops while it writes the key,** Secret Manager can have halves of two keys. Copies of the app that
+  run go on, but new ones can't reach their files. OpsCrew tries that write again by itself. When that fails
+  too, or your computer goes off right then, run `rotate storage` or `provision` again: both see it, say so
+  and make a whole new key.
+- **One command at a time changes the key,** on whichever computer. It puts the label `opscrew_key_run` on the
+  secret with the key's ID and takes it away at the end. Another `provision` or `rotate storage` stops
+  meanwhile and leaves the key as it is, as does one whose approval waited while the key changed. The label of
+  a command that was cut off counts for 10 minutes at most.
 - **What the key needs:** your own Google Cloud login needs the rights `storage.hmacKeys.create`, `get`,
-  `list`, `update` and `delete` (the role Storage HMAC Key Admin has them). An organisation can forbid
+  `list`, `update` and `delete` (the role Storage HMAC Key Admin has them), and `secretmanager.secrets.get` and `update`. An organisation can forbid
   such keys (`constraints/storage.restrictAuthTypes`). `provision` then says so: ask an administrator to
   allow them, or change the app to Google's own client.
 - **Google's address for S3 clients doesn't have every feature of S3.** Try to upload, read and delete a
@@ -205,21 +214,31 @@ Google's client, every container on the server can do the same.
   )
   ```
 
-  With `django-storages`, set `GS_IAM_SIGN_BLOB = True` and `GS_SA_EMAIL` instead.
+  With `django-storages`, set `GS_IAM_SIGN_BLOB = True` and `GS_SA_EMAIL` instead. In Rails, put `iam: true`
+  in the bucket's service in `config/storage.yml`. Laravel's `temporaryUrl()` needs nothing more.
+
+  The app gets the right to sign links when OpsCrew sees in the code that it does. If it signs them in
+  another way, run `npx opscrew design --set storage.signsLinks=true`.
 - **Uploads from the browser:** when the app signs them, the bucket takes them from the app's own
   addresses only: its domain, or the address Google Cloud gives an app without one.
 - **An upload in parts that nobody finished** is deleted after 7 days.
 - **Your own storage stays** when the app's values name a bucket or an endpoint already, in `.env` or in
-  what OpsCrew has of the app, and `design` says so. The answer `keepExternalServices.s3` in
+  what OpsCrew has of the app, and `design` says so. An example's value, such as `my-bucket` or
+  `https://s3.example.com`, doesn't count. The answer `keepExternalServices.s3` in
   `npx opscrew interview` decides it: `true` keeps your storage, with its name and keys as the app's
   variables, and `false` makes the bucket. OpsCrew doesn't copy files between the two.
 - **An app that is deployed already** keeps its storage until you answer `false`, on any computer, also one
-  without the infrastructure's state. From the next deploy after that answer it looks for its files in the
-  bucket, so copy them there first. A bucket that an earlier OpsCrew made is then connected.
+  without the infrastructure's state. The app may look for
+  its files in the bucket before the next deploy: new copies of the version that runs now can use it right
+  after `opscrew provision`. If the bucket is there already, copy the files to it, run `provision`, and then
+  deploy. If `provision` makes it, it is empty: run that when nobody uploads files, copy the files as soon as
+  the bucket is there, and then deploy. A bucket that an earlier OpsCrew made is then connected.
 - **Going back to your own storage** (`true`) leaves the bucket and its files where they are, and you pay
-  for what it holds. The key goes.
+  for what it holds. The app can't reach it any more from the next `provision` on, and the key goes.
 - **`provision` never deletes the bucket.** When a plan would, because `opscrew/plan.yaml` lost it for
-  example, it names the bucket and stops before anything changes. `opscrew design` puts the bucket back.
+  example, it names the bucket and stops before anything changes. `opscrew design` puts the bucket back. When the plan
+  would replace the bucket instead, a setting changed that Google can't change in place, such as the region:
+  put it back in `opscrew/plan.yaml`.
 - **Each environment** has a bucket and an account of its own.
 
 ### Old versions of the app's files

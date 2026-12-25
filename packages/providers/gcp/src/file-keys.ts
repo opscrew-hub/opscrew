@@ -3,7 +3,12 @@
  * decision 6), over the JSON API. Google shows a key's secret once, in the answer that made it: it
  * goes from there to the caller alone, and no error here shows that answer.
  * https://docs.cloud.google.com/storage/docs/json_api/v1/projects/hmacKeys
+ *
+ * One run at a time changes them, on whichever computer: it has a label on the secret with the key's
+ * id, which Secret Manager gives to one of two that ask at once (its etag).
+ * https://docs.cloud.google.com/secret-manager/docs/etags
  */
+import { randomBytes } from "node:crypto";
 import type { ManagedCloudConnectorDeps, ManagedCloudFileKeys } from "@opscrew/contracts";
 import { GcpProviderError } from "./connector";
 
@@ -13,16 +18,24 @@ const MAX_PAGES = 5;
 const TRIES = 13;
 const WAIT_MS = 10_000;
 
+/** The label of the run that has the keys: until when, in seconds, and which run. */
+const RUN_LABEL = "opscrew_key_run";
+/** Longer than a run needs to make a key, wait until Google knows it and store it. */
+const LOCK_MS = 10 * 60_000;
+/** Another change of the secret, such as a label of the user's own, may come in between. */
+const LOCK_TRIES = 3;
+
 interface Answer {
   readonly status: number;
   readonly json?: unknown;
   readonly text: string;
   readonly projectId?: string;
+  readonly headers?: Headers;
 }
 
 interface Tools {
   readonly fetch: (
-    method: "GET" | "POST" | "PUT" | "DELETE",
+    method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
     url: string,
     payload?: unknown,
   ) => Promise<Answer>;
@@ -40,12 +53,75 @@ const succeeded = ({ status }: Answer) => status >= 200 && status < 300;
 /** The connector's `fileKeys`. `stored` reads the id of the key the app has. */
 export function gcpFileKeys(
   tools: Tools,
-  { account, stored }: { account: string; stored: () => Promise<string | undefined> },
+  {
+    account,
+    secret,
+    now,
+    stored,
+  }: {
+    account: string;
+    /** The address of the secret with the key's id. */
+    secret: string;
+    now: () => Date;
+    stored: () => Promise<string | undefined>;
+  },
 ): ManagedCloudFileKeys {
   const { fetch, refused, deps, sleep } = tools;
   const one = (id: string) => `${KEYS}/${encodeURIComponent(id)}`;
+
+  /** The secret with who has the keys; the time is Google's, as two computers' may differ. */
+  const readRun = async () => {
+    const answer = await fetch("GET", secret);
+    if (!succeeded(answer)) return { answer };
+    const { etag, labels } = recordOf(answer.json);
+    const at = Date.parse(answer.headers?.get("date") ?? "") || now().getTime();
+    const run = recordOf(labels)[RUN_LABEL];
+    const until = Number.parseInt(String(run ?? ""), 10) * 1000;
+    const busyUntil = until > at ? new Date(until).toISOString() : undefined;
+    return { answer, at, etag, labels: recordOf(labels), run, busyUntil };
+  };
+  const what = `the secret with the id of the key of the app's bucket (${secret.split("/").at(-1)})`;
+  const setLabels = (etag: unknown, labels: Record<string, unknown>) =>
+    fetch("PATCH", `${secret}?updateMask=labels`, { etag, labels });
+  const changedMeanwhile = ({ status, text }: Answer) =>
+    status === 409 || status === 412 || (status === 400 && /etag|FAILED_PRECONDITION/i.test(text));
+
   return {
     stored,
+
+    async busyUntil() {
+      const { answer, busyUntil } = await readRun();
+      if (succeeded(answer) || answer.status === 404) return busyUntil;
+      throw refused(`Secret Manager didn't show ${what}`, answer, "secretmanager.secrets.get");
+    },
+
+    async lock() {
+      let until = "";
+      for (let tried = 0; tried < LOCK_TRIES; tried++) {
+        const { answer, at = 0, etag, labels, busyUntil } = await readRun();
+        if (!succeeded(answer)) {
+          throw refused(`Secret Manager didn't show ${what}`, answer, "secretmanager.secrets.get");
+        }
+        if (busyUntil !== undefined) return { busyUntil };
+        until = new Date(at + LOCK_MS).toISOString();
+        const mine = `${Math.floor((at + LOCK_MS) / 1000)}-${randomBytes(6).toString("hex")}`;
+        const set = await setLabels(etag, { ...labels, [RUN_LABEL]: mine });
+        if (succeeded(set)) {
+          return {
+            async release() {
+              const { run, etag: latest, labels: all } = await readRun();
+              if (run !== mine) return;
+              const { [RUN_LABEL]: _mine, ...others } = all ?? {};
+              await setLabels(latest, others);
+            },
+          };
+        }
+        if (!changedMeanwhile(set)) {
+          throw refused(`Secret Manager didn't label ${what}`, set, "secretmanager.secrets.update");
+        }
+      }
+      return { busyUntil: until };
+    },
 
     async list() {
       const items: unknown[] = [];

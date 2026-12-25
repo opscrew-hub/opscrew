@@ -280,7 +280,155 @@ describe.each([
   });
 });
 
+describe("109 values that are an example's", () => {
+  it.each(["my-bucket", "bucket-name", "example", "<bucket>", "your-app-uploads", "changeme"])(
+    "aren't the app's own storage: %s",
+    async (value) => {
+      const { deps } = await project(S3);
+      await rm(deps.paths.files.plan);
+      await writeFile(join(deps.paths.root, ".env"), `S3_BUCKET=${value}\n`);
+      const { facts } = await readArtifact("architecture", deps.paths.files.architecture);
+      expect(await appKeepsOwnStorage(deps, facts, "gcp")).toBe(false);
+      expect(bucketOf((await design(deps)).plan)).toBeDefined();
+    },
+  );
+
+  it("say nothing of the bucket beside them, and a real address does", async () => {
+    const { deps } = await project(S3);
+    await rm(deps.paths.files.plan);
+    const { facts } = await readArtifact("architecture", deps.paths.files.architecture);
+    const own = async (text: string) => {
+      await writeFile(join(deps.paths.root, ".env"), text);
+      return appKeepsOwnStorage(deps, facts, "gcp");
+    };
+    expect(await own("S3_ENDPOINT=https://s3.example.com\n")).toBe(false);
+    expect(await own("S3_ENDPOINT=https://<account_id>.r2.cloudflarestorage.com\n")).toBe(false);
+    expect(await own("S3_ENDPOINT=https://fsn1.your-objectstorage.com\n")).toBe(true);
+    expect(await own("S3_BUCKET=my-shop-uploads\n")).toBe(true);
+  });
+});
+
+describe("109 when an app that runs moves to its bucket on Google Cloud", () => {
+  const ENDPOINT = { app_endpoint: "https://shop-abc.a.run.app" };
+  const switching = async (create: boolean) => {
+    const { deps, plan, engine } = await project(
+      { ...GOOGLE, envVars: [variable("GCS_BUCKET")] },
+      { outputs: ENDPOINT },
+    );
+    const bucket = { type: "google_storage_bucket", name: "app", provider: "google" };
+    engine.pending = create
+      ? [{ ...bucket, address: "google_storage_bucket.app", action: "create" }]
+      : [];
+    const { apply } = engine;
+    engine.apply = async (...args) => {
+      engine.outputs = { ...ENDPOINT, files: outputs.files };
+      return apply(...args);
+    };
+    await provisionWithValues("gcp", deps, { plan, engine });
+    const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
+    return requests.find(({ kind }) => kind === "iac-apply")?.details ?? "";
+  };
+
+  it("the approval says that new copies use it right after the apply, and the order", async () => {
+    expect(await switching(false)).toMatch(
+      /new copies.*right after this apply.*copy the files.*before you approve.*deploy/is,
+    );
+    expect(await switching(true)).toMatch(
+      /new copies.*right after this apply.*empty.*copy the files.*as soon as.*deploy/is,
+    );
+  });
+
+  it("says nothing of it for an app that doesn't run yet", async () => {
+    const { deps, plan, engine } = await project(
+      { ...GOOGLE, envVars: [variable("GCS_BUCKET")] },
+      { outputs: {} },
+    );
+    await provisionWithValues("gcp", deps, { plan, engine });
+    const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
+    expect(JSON.stringify(requests)).not.toMatch(/new copies/i);
+  });
+
+  it("the design says it too", async () => {
+    const { deps } = await project(S3, { edit: withoutBucket(S3) });
+    await answer(deps, { s3: false });
+    const said = (await design(deps)).warnings.join("\n");
+    expect(said).toMatch(/new copies.*right after.*provision.*copy.*then deploy/is);
+    expect(said).not.toMatch(/deploy that switches/);
+  });
+});
+
 describe("109 what the design says of the app's keys and files on Google Cloud", () => {
+  it.each([
+    [
+      "Google's client",
+      { ...GOOGLE, envVars: [variable("GCS_BUCKET")] },
+      /signs in to the bucket as one, so every container/,
+    ],
+    ["an S3 client", S3, /key of the bucket.*every container/],
+  ])("says who else on the app's server gets at the files, with %s", async (_what, facts, says) => {
+    const { deps } = await project(facts);
+    const { plan, warnings } = await design(deps, ["compute=compute-engine"]);
+    expect(plan.target.provider === "gcp" && plan.target.compute).toBe("compute-engine");
+    expect(warnings.join("\n")).toMatch(says);
+
+    const fake = fakeFileKeys();
+    const server = await project(facts, {
+      outputs,
+      cloud: fake.cloud,
+      edit: () => plan,
+    });
+    server.engine.pending = [
+      {
+        address: "google_storage_bucket_iam_member.files_object_user",
+        type: "google_storage_bucket_iam_member",
+        name: "files_object_user",
+        provider: "google",
+        action: "create",
+      },
+    ];
+    await provisionWithValues("gcp", server.deps, { plan, engine: server.engine });
+    const { requests } = server.deps.approvalHandler as ScriptedApprovalHandler;
+    expect(requests.find(({ kind }) => kind === "iac-apply")?.details).toMatch(says);
+  });
+
+  it("keeps the right to sign links that the user asked for", async () => {
+    const { deps, plan } = await project(GOOGLE);
+    expect(bucketOf(plan)?.config.signsLinks).toBe(false);
+    const { plan: signs } = await design(deps, ["storage.signsLinks=true"]);
+    expect(bucketOf(signs)?.config.signsLinks).toBe(true);
+    const { plan: again, warnings } = await design(deps);
+    expect(bucketOf(again)?.config.signsLinks).toBe(true);
+    expect(warnings.join("\n")).toMatch(/12 hours/);
+    const { plan: off } = await design(deps, ["storage.signsLinks=false"]);
+    expect(bucketOf(off)?.config.signsLinks).toBe(false);
+  });
+
+  it("says what Rails needs to sign links without a key", async () => {
+    const { deps } = await project({
+      ...GOOGLE,
+      frameworks: [{ name: "rails", path: "." }],
+      googleStorage: {
+        client: "google-cloud-storage",
+        presignedUploads: false,
+        signsLinks: true,
+        variables: ["GCS_BUCKET"],
+      },
+    });
+    expect((await design(deps)).warnings.join("\n")).toMatch(/iam: true.*config\/storage\.yml/);
+  });
+
+  it.each(["GOOGLE_APPLICATION_CREDENTIALS_JSON", "GOOGLE_CREDENTIALS"])(
+    "leaves out the key in %s",
+    async (name) => {
+      const { deps, plan } = await project({
+        ...GOOGLE,
+        envVars: [variable("GCS_BUCKET"), variable(name, true)],
+      });
+      expect(env(plan)).not.toHaveProperty(name);
+      expect((await design(deps)).warnings.join("\n")).toContain(`no ${name}`);
+    },
+  );
+
   it("names a key left out with the files that read it, and no public files", async () => {
     const envVars = [variable("GCS_BUCKET"), variable("GOOGLE_APPLICATION_CREDENTIALS", true)];
     const { deps } = await project({ ...GOOGLE, envVars });
@@ -424,6 +572,7 @@ describe("109 the key of an app with an S3 client", () => {
         message: expect.stringMatching(/key/),
         hint: expect.stringMatching(/provision.*again/),
       });
+      fake.restart();
       await run();
       expect(asked().requests.at(-1)?.details).toMatch(/GOOG1KEY0.*delete|delete.*GOOG1KEY0/);
       expect(fake.keys.map(({ id }) => id)).toEqual(["GOOG1KEY1"]);
@@ -431,6 +580,78 @@ describe("109 the key of an app with an S3 client", () => {
       expect(fake.store.get("AWS_SECRET_ACCESS_KEY")).toBe(fake.secrets[1]);
     },
   );
+
+  it("repairs a pair of two keys that a rotation left, and says so", async () => {
+    const fake = fakeFileKeys({
+      keys: ["GOOG1OLD", "GOOG1NEW"],
+      stored: { AWS_ACCESS_KEY_ID: "GOOG1OLD", AWS_SECRET_ACCESS_KEY: "of the new one" },
+    });
+    const { run, asked } = await started(fake, { outputs });
+    await run();
+    expect(asked().requests.at(-1)?.details).toMatch(/earlier run stopped.*new copies/);
+    expect(fake.store.get("AWS_ACCESS_KEY_ID")).toBe("GOOG1KEY2");
+    expect(fake.store.get("AWS_SECRET_ACCESS_KEY")).toBe(fake.secrets[0]);
+    // The running copies may still have the old one.
+    expect(fake.keys.map(({ id }) => id)).toEqual(["GOOG1OLD", "GOOG1KEY2"]);
+  });
+
+  describe("beside another command", () => {
+    it("stops before anything is asked while another run makes the key", async () => {
+      const fake = fakeFileKeys({ keys: ["GOOG1THEIRS"] });
+      fake.locked = true;
+      const { run, asked, engine } = await started(fake, { outputs });
+      await expect(run()).rejects.toMatchObject({
+        message: expect.stringMatching(/another.*01:10/i),
+        hint: expect.stringMatching(/provision/),
+      });
+      expect(asked().requests.filter(({ kind }) => kind === "iac-apply")).toEqual([]);
+      expect(engine.applied).toBe(0);
+      expect(fake.keys).toHaveLength(1);
+    });
+
+    it.each([
+      ["another run stored a key", ["GOOG1OLD", "GOOG1HALF"]],
+      ["the other run finished the key it was making", ["GOOG1HALF"]],
+    ])("leaves the keys as they are when, while it waited, %s", async (_what, keys) => {
+      const fake = fakeFileKeys({
+        keys,
+        stored: { AWS_ACCESS_KEY_ID: "GOOG1OLD", AWS_SECRET_ACCESS_KEY: "x" },
+      });
+      const { run } = await started(fake, {
+        outputs,
+        approvalHandler: new ScriptedApprovalHandler((one) => {
+          if (one.kind === "iac-apply") {
+            fake.store.set("AWS_ACCESS_KEY_ID", "GOOG1HALF");
+            fake.store.set("AWS_SECRET_ACCESS_KEY", "of the half");
+          }
+          return true;
+        }),
+      });
+      await expect(run()).rejects.toMatchObject({
+        message: expect.stringMatching(/another.*changed/i),
+      });
+      expect(fake.keys.map(({ id }) => id)).toEqual(keys);
+      expect(fake.store.get("AWS_ACCESS_KEY_ID")).toBe("GOOG1HALF");
+      expect(fake.done).toEqual([]);
+      // The next one finds a key that works.
+      await run();
+      expect(fake.keys.map(({ id }) => id)).toEqual(keys);
+    });
+
+    it("lets one of two first provisions make the key", async () => {
+      const fake = fakeFileKeys();
+      const { run } = await started(fake, { outputs });
+      let second: unknown;
+      fake.meanwhile.make = async () => {
+        second = await run().catch((one: Error) => one);
+      };
+      await run();
+      expect(String(second)).toMatch(/another/i);
+      expect(fake.keys.map(({ id }) => id)).toEqual(["GOOG1KEY0"]);
+      expect(fake.store.get("AWS_ACCESS_KEY_ID")).toBe("GOOG1KEY0");
+      expect(fake.store.get("AWS_SECRET_ACCESS_KEY")).toBe(fake.secrets[0]);
+    });
+  });
 
   it("replaces a key that someone deleted in the console", async () => {
     const fake = fakeFileKeys({

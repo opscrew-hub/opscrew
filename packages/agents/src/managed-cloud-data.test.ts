@@ -258,7 +258,7 @@ describe.each(["aws", "gcp"] as const)("what a plan on %s deletes (#540)", (id) 
       await expect(provision()).rejects.toMatchObject({
         code: "PHASE_PRECONDITION",
         message: expect.stringMatching(/the-apps-files.*Nothing was changed/s),
-        hint: expect.stringMatching(/components\.storage/),
+        hint: expect.stringMatching(action === "delete" ? /components\.storage/ : /region/),
       });
       expect([asked(), engine.applied]).toEqual([before, 0]);
       await provision({ planOnly: true });

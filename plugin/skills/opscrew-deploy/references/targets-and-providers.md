@@ -57,7 +57,9 @@ SSH port, user, key, whether the internet reaches the server and how the site is
   bucket there, which the app signs in to without keys (an S3 client on Google Cloud gets a key that
   OpsCrew makes for that bucket alone), and a new app that names no storage of its own gets one without an
   answer too. Before a deployed app gets `false`, tell the user that it looks for its files in that
-  new, empty bucket from the next deploy, so they copy them there first. An answer never moves a bucket the plan already has; moving it is a change of
+  new, empty bucket, and that new copies of the version that runs may do so right after
+  `opscrew provision`: they provision when nobody uploads files, copy the files as soon as the bucket
+  is there (before the provision, if it is there already), and then deploy. An answer never moves a bucket the plan already has; moving it is a change of
   `storage.objectStorage.provider` in `opscrew/plan.yaml`, and the user moves the files.
 
 ### Existing Portainer (`portainer`)

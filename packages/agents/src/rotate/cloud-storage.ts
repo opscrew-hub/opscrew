@@ -2,7 +2,8 @@
  * `opscrew rotate storage` (feature 109): a new key for an app whose S3 client reaches its bucket on
  * Google Cloud with one. The old key works until the app runs with the new one: OpsCrew makes a key,
  * stores it, deploys, checks the app and only then deletes the old key. Which of these is left is
- * read from the cloud, so running it again finishes a rotation that stopped.
+ * read from the cloud, so running it again finishes a rotation that stopped. Where another command
+ * changed the keys meanwhile, it stops and leaves them.
  */
 import { posix, resolve } from "node:path";
 import type { IacEngine, ManagedCloudConnector } from "@opscrew/contracts";
@@ -16,7 +17,17 @@ import {
 } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { fileKeyPlace, makeFileKey, readFileKeys, removeFileKeys } from "../gcp/file-key";
+import {
+  fileKeyPlace,
+  HalfKeyError,
+  OtherKeyRunError,
+  readFileKeys,
+  removeFileKeys,
+  replaceFileKey,
+  requireNoOtherRun,
+  unfinishedText,
+  withFileKeys,
+} from "../gcp/file-key";
 import { requestApproval } from "../shared/approvals";
 import { type DispatchRepository, dispatchAndFollow } from "../shared/deploy-run";
 import { chooseEngine } from "../shared/engine";
@@ -53,6 +64,7 @@ export function noStorageKey(plan: DeployPlan, cloud: string, flags: string): Op
  * @throws OpsCrewError `PHASE_PRECONDITION` before the first provision or without GitHub, and
  * `APPROVAL_REFUSED`; then nothing changed. After that, the old key works wherever it stopped until
  * the app is deployed with the new one, and its hint names the command that goes on.
+ * Halves of two keys in the store are the exception: its message then says so.
  */
 export async function rotateCloudStorageKey(
   deps: PhaseDeps,
@@ -86,7 +98,10 @@ export async function rotateCloudStorageKey(
   const state =
     place === undefined
       ? undefined
-      : await beforeChanges(deps, async () => readFileKeys(deps, place));
+      : await beforeChanges(deps, async () => {
+          await requireNoOtherRun(place, command);
+          return readFileKeys(deps, place);
+        });
   const current = state?.current;
   if (place === undefined || state === undefined || current === undefined || !state.complete) {
     throw new OpsCrewError(
@@ -121,9 +136,7 @@ export async function rotateCloudStorageKey(
     }),
   );
   const steps = [
-    ...(unfinished.length === 0
-      ? []
-      : [`deletes ${listText(unfinished)}, which an earlier run left without its secret`]),
+    ...(unfinished.length === 0 ? [] : [`deletes ${listText(unfinished)}`]),
     ...(resumes
       ? []
       : [`makes a new key of ${account} and writes it to ${store.store} as ${listText(names)}`]),
@@ -133,20 +146,33 @@ export async function rotateCloudStorageKey(
   ];
   await requestApproval(deps, {
     title: `${resumes ? "Finish replacing" : "Replace"} the storage key of ${plan.app.name} on Google Cloud (${region})`,
-    details: `In ${project}, OpsCrew ${steps.slice(0, -1).join(", ")}, and then ${steps.at(-1)}. Links to files that the app signed with the old key stop working then.`,
+    details: `${unfinished.length === 0 ? "" : `${unfinishedText(unfinished)} `}In ${project}, OpsCrew ${steps.slice(0, -1).join(", ")}, and then ${steps.at(-1)}. Links to files that the app signed with the old key stop working then.`,
     hash,
     refused: { plan: "key rotation", unchanged: "Nothing was rotated.", again: command },
   });
   await deps.approvals.assertApprovedRemoteExec(hash);
   await requireSameAccount(deps, plugin, connector, project);
 
+  let has = current;
+  /** After `error`, which of the app's keys work; nothing where another command changed them. */
+  const left = (error: unknown) =>
+    error instanceof OtherKeyRunError
+      ? ""
+      : error instanceof HalfKeyError
+        ? `Copies that run already still have ${current}.`
+        : `${works}.${has === current && unfinished.length > 0 ? " New copies of the app may still not reach their files." : ""}`;
   const works = `The old ${old.length === 1 ? "key" : "keys"} ${listText(old)} still ${old.length === 1 ? "works" : "work"}`;
   try {
-    if (!resumes) {
-      await removeFileKeys(deps, place, unfinished, hash);
+    has = await withFileKeys(deps, place, state, command, async () => {
+      if (resumes) return current;
       deps.reporter.step("Making a new storage key, which Google takes up to a minute to know");
-      await makeFileKey(deps, place, hash, () => sleep(KNOWN_MS));
-    }
+      return replaceFileKey(deps, place, state, {
+        hash,
+        again: command,
+        sleep,
+        ready: () => sleep(KNOWN_MS),
+      });
+    });
     const run = await dispatchAndFollow(deps, github, {
       workflowFile: workflow,
       ref: plan.cicd.branch,
@@ -176,15 +202,23 @@ export async function rotateCloudStorageKey(
       );
     }
   } catch (error) {
-    throw stopped(deps, error, `${works}.`, command);
+    throw stopped(deps, error, left(error), command);
   }
   try {
-    await removeFileKeys(deps, place, old, hash);
+    await withFileKeys(
+      deps,
+      place,
+      (now) => now.current === has,
+      command,
+      () => removeFileKeys(deps, place, old, hash),
+    );
   } catch (error) {
     throw stopped(
       deps,
       error,
-      "The app runs with the new key, and an old one may still work.",
+      error instanceof OtherKeyRunError
+        ? ""
+        : "The app runs with the new key, and an old one may still work.",
       command,
     );
   }
@@ -205,8 +239,11 @@ function stopped(
   command: string,
 ): OpsCrewError {
   const text = deps.redactor.redact(errorText(error)).replace(/\.$/, "");
-  return new OpsCrewError(codeOf(error), `${text}. ${works}`, {
-    hint: `${hintOf(error)}Then run \`${command}\` again: it goes on from here.`,
+  return new OpsCrewError(codeOf(error), `${text}.${works === "" ? "" : ` ${works}`}`, {
+    hint:
+      error instanceof OtherKeyRunError
+        ? (error.hint ?? "")
+        : `${hintOf(error)}Then run \`${command}\` again: it goes on from here.`,
     cause: error,
   });
 }

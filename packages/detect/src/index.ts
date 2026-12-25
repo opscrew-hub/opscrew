@@ -53,6 +53,7 @@ export {
   isSecretLikely,
   parseEnvExampleKeys,
 } from "./env";
+export { isExampleValue } from "./examples";
 export {
   type ListProjectFilesOptions,
   listProjectFiles,

@@ -31,6 +31,7 @@ import {
   hasManagedValues,
   leftStorageKeys,
   type ManagedStore,
+  type ManagedValues,
   managedBuildInputs,
   managedValuesText,
   requireListedVariables,
@@ -40,9 +41,16 @@ import {
 import { managedCloudVariableInputs } from "../provision/publish";
 import { type RunningCompute, runningVariables } from "../provision/running-variables";
 import type { ProvisionServices } from "../provision/types";
+import { storageVariableKind } from "../shared/app-env";
 import { changeGenerated, GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
+import {
+  bucketSignIn,
+  connectedBucketValue,
+  MANAGED_BUCKET,
+  sharedServerText,
+} from "../shared/cloud-bucket";
 import { deletedDataTexts, requireBucketKept } from "../shared/cloud-data";
-import { dataTaskInput, dataTaskText } from "../shared/data-task";
+import { DATA_TASK_NAME, dataTaskInput, dataTaskText } from "../shared/data-task";
 import { approveAndWriteRenderedFiles, readValidJson } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
@@ -105,6 +113,8 @@ export interface RunGcpProvisionOptions extends GcpPluginOptions {
   /** The domain's Cloudflare zone, required when the plan's DNS is on Cloudflare. */
   readonly cloudflare?: ManagedDnsZone;
   readonly planOnly?: boolean;
+  /** Waits between two tries of a write. */
+  readonly sleep?: (ms: number) => Promise<void>;
   /**
    * Every hash given with `--approve`: one that names this cloud's saved plan (from an earlier
    * `--plan-only`) is applied instead of planning again.
@@ -144,6 +154,53 @@ function gcpAppUrl(outputs: Readonly<Record<string, unknown>>): string | undefin
   const { app_endpoint: address } = outputs;
   if (typeof address !== "string" || address === "") return undefined;
   return address.includes("://") ? address : `http://${address}`;
+}
+
+/**
+ * What the approval says when the app gets its way into the bucket: that new copies of a version
+ * that runs already use it right after the apply, with the order to follow, and who else on the
+ * app's server can. Each sentence after a space.
+ */
+async function storageAccessText(
+  plan: DeployPlan,
+  input: {
+    changes: PlanSummary["changes"];
+    outputs: Readonly<Record<string, unknown>>;
+    /** The app gets a key for it. */
+    due: boolean;
+    values: Pick<ManagedValues, "changes">;
+  },
+): Promise<string> {
+  const { changes, outputs, due, values } = input;
+  const signIn = bucketSignIn(plan);
+  if (signIn === undefined || plan.target.provider !== "gcp") return "";
+  const { compute } = plan.target;
+  const makes = (type: string) =>
+    changes.some(
+      (one) => one.type === type && one.name !== DATA_TASK_NAME && one.action === "create",
+    );
+  const server =
+    compute === "compute-engine" && (due || makes("google_storage_bucket_iam_member"))
+      ? ` ${sharedServerText(signIn)}`
+      : "";
+  if (compute !== "cloud-run" || gcpAppUrl(outputs) === undefined) return server;
+  const named = new Set(
+    plan.app.env.flatMap(({ name, source }) =>
+      source === "derived" &&
+      connectedBucketValue(name, storageVariableKind(name), plan) === MANAGED_BUCKET
+        ? [name]
+        : [],
+    ),
+  );
+  const { values: written, waiting } = await values.changes(outputs);
+  if (![...written.map(({ name }) => name), ...waiting].some((name) => named.has(name))) {
+    return server;
+  }
+  return `${server} The app then looks for its files in its bucket: new copies of the version that runs now do so right after this apply, before any deploy. ${
+    makes("google_storage_bucket")
+      ? "OpsCrew makes the bucket, and it is empty: approve this when nobody uploads files, copy the files as soon as the bucket is there, and then deploy."
+      : "So copy the files that the app needs to the bucket before you approve this, and deploy after it."
+  }`;
 }
 
 /** Where the app's values go: `connector` writes each to the app's own secret for it. */
@@ -428,9 +485,16 @@ export async function runGcpProvision(
       outputs: earlier,
       changes: planSummary.changes,
       rotate,
+      again,
     }),
   );
   if (fileKey.waiting !== undefined) deps.reporter.warn(fileKey.waiting);
+  const filesText = await storageAccessText(plan, {
+    changes: planSummary.changes,
+    outputs: earlier,
+    due: fileKey.due,
+    values,
+  });
   const old = await beforeChanges(deps, () =>
     leftStorageKeys(deps, { plan, connector, region, store: STORE, outputs: earlier, kept: false }),
   );
@@ -438,6 +502,7 @@ export async function runGcpProvision(
   const dnsInput = { plan, compute: target.compute, zone: options.cloudflare };
   if (options.planOnly === true) {
     for (const text of deleted) deps.reporter.warn(text);
+    if (filesText !== "") deps.reporter.info(filesText.trim());
     if (fileKey.due) deps.reporter.info(`After the apply:${fileKey.text}`);
     // The records plan of what an earlier apply left in the state, so a script can approve it too.
     const dns = await syncGcpDns(deps, {
@@ -488,7 +553,7 @@ export async function runGcpProvision(
   const decision = await deps.approvals.request({
     kind: "iac-apply",
     title: `Apply GCP ${target.preset} plan for ${plan.app.name} (${target.region})`,
-    details: `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${project === undefined ? "" : ` In the Google Cloud project ${project}.`}${deleted.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${letGo.before}${await managedValuesText(values, earlier, STORE)}${fileKey.text}`,
+    details: `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${project === undefined ? "" : ` In the Google Cloud project ${project}.`}${deleted.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${letGo.before}${await managedValuesText(values, earlier, STORE)}${fileKey.text}${filesText}`,
     planHash: planSummary.planHash,
     policy: policyResults,
     ...(deletes ? { allowDestroy: true, confirmPhrase: plan.app.name } : {}),
@@ -544,6 +609,7 @@ export async function runGcpProvision(
     work: fileKey,
     hash: planSummary.planHash,
     again,
+    ...(options.sleep === undefined ? {} : { sleep: options.sleep }),
   });
 
   await keepEarlierServer(deps, false);

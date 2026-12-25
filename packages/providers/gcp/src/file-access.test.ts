@@ -176,11 +176,20 @@ describe("109 the app's bucket on Google Cloud", () => {
     const files = render(target);
     expect(files.storage).toContain("opscrew-files-");
     expect(files.storage).not.toMatch(/files_object_user|_signs_links|cors \{/);
+    expect(files.storage).not.toMatch(/runtime_object_user|google_storage_bucket_iam_member/);
     expect(files.outputs).not.toContain("files_key_account");
   });
 });
 
 describe("109 what the bucket costs and what can be set", () => {
+  it("lets the user say that the app signs links", () => {
+    const signs = design({}, ["storage.signsLinks=true"]);
+    expect(signs.components.storage?.config.signsLinks).toBe(true);
+    expect(render(signs).storage).toContain("runtime_signs_links");
+    expect(() => design({}, ["storage.signsLinks=maybe"])).toThrow(/true or false/);
+    expect(() => design({}, ["storage.other=1"])).toThrow(/storage\.signsLinks/);
+  });
+
   it("prices the files, their requests and what is sent", () => {
     // 50 GB stored at $0.02, a request a MB, and 250 GB sent at $0.12.
     expect(gcpBucketMonthlyUsd(FILES, "us-central1")).toBe(31.35);

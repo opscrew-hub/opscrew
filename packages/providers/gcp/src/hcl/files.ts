@@ -71,9 +71,13 @@ resource "google_storage_bucket_iam_member" "${name}" {
 export function fileAccess(ctx: RenderGcpHclContext): string {
   const bucket = gcpAppBucket(ctx.target);
   const s3Key = bucket?.s3Key === true;
-  // The right that an earlier OpsCrew gave stays where the bucket does.
+  // An app that went back to storage of its own has no way in. Of a bucket of an earlier OpsCrew,
+  // the right it gave stays.
+  const disconnected = ctx.target.components.storage?.config.appAccess === false;
   const runtime =
-    s3Key && gcpNamesBucket(ctx.target) ? "" : member("runtime_object_user", "runtime");
+    disconnected || (s3Key && gcpNamesBucket(ctx.target))
+      ? ""
+      : member("runtime_object_user", "runtime");
   const signs =
     bucket?.signsLinks !== true
       ? ""

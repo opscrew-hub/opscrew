@@ -628,6 +628,13 @@ export interface ManagedCloudFileKeys {
   make(): Promise<{ readonly id: string; readonly secret: string }>;
   /** Deletes one; one that is gone already is fine. */
   remove(id: string): Promise<void>;
+  /** Until when at most another run changes them (ISO 8601), whichever computer it is on. */
+  busyUntil(): Promise<string | undefined>;
+  /**
+   * Has them for this run alone, on every computer, until `release` or for some minutes at most.
+   * With `busyUntil`, another run has them.
+   */
+  lock(): Promise<{ release(): Promise<void> } | { readonly busyUntil: string }>;
 }
 
 /** Plain-data definition exported as default / named export by `@opscrew/provider-<id>`. */

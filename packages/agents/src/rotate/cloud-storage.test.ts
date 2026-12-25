@@ -110,12 +110,145 @@ describe("109 opscrew rotate storage on Google Cloud", () => {
     await expect(rotate()).rejects.toMatchObject({
       hint: expect.stringContaining("opscrew rotate storage"),
     });
+    fake.restart();
     // The running app's key works all along, until another is deployed.
     if (step !== "remove") expect(ids(fake)).toContain("GOOG1OLD");
     await rotate();
     expect(ids(fake)).toEqual(left);
     expect(fake.store.get("AWS_ACCESS_KEY_ID")).toBe(left[0]);
     expect(deploys.done.at(-1)).toBe(left[0]);
+  });
+
+  const said = (deps: Awaited<ReturnType<typeof app>>["deps"]) =>
+    (deps.approvalHandler as ScriptedApprovalHandler).requests
+      .filter(({ kind }) => kind === "remote-exec")
+      .at(-1)?.details ?? "";
+
+  // Finding 13: the store with the secret of one key and the id of another.
+  it("writes the key's id again when that write fails, without another key", async () => {
+    const { rotate, fake } = await app();
+    fake.failing = 2;
+    await rotate();
+    expect(fake.secrets).toHaveLength(1);
+    expect(ids(fake)).toEqual(["GOOG1KEY1"]);
+    expect(fake.store.get("AWS_ACCESS_KEY_ID")).toBe("GOOG1KEY1");
+    expect(fake.store.get("AWS_SECRET_ACCESS_KEY")).toBe(fake.secrets[0]);
+  });
+
+  it("says that new copies of the app can't reach their files with half of a key", async () => {
+    const { rotate, fake } = await app();
+    fake.failing = 100;
+    const error = await rotate().catch((one: Error & { hint?: string }) => one);
+    expect(error).toMatchObject({
+      message: expect.stringMatching(/new copies of the app can't reach.*files/i),
+      hint: expect.stringContaining("opscrew rotate storage"),
+    });
+    expect(ids(fake)).toContain("GOOG1OLD");
+    expect(fake.done).not.toContain("deployed");
+  });
+
+  it.each(["rotate", "a rotation that stops again"] as const)(
+    "repairs a pair of two keys by itself, and says so (%s)",
+    async (then) => {
+      const { rotate, fake, deps } = await app();
+      fake.stopAfter = "store";
+      await expect(rotate()).rejects.toThrow(/new copies of the app/);
+      fake.restart();
+      if (then !== "rotate") {
+        // The key that shows what happened stays until there is a whole pair.
+        fake.stopAfter = "make";
+        await expect(rotate()).rejects.toThrow();
+        fake.restart();
+        expect(ids(fake).length).toBeGreaterThan(2);
+      }
+      await rotate();
+      expect(said(deps)).toMatch(/earlier run stopped.*new copies/);
+      expect(ids(fake)).toHaveLength(1);
+      expect(fake.store.get("AWS_ACCESS_KEY_ID")).toBe(ids(fake)[0]);
+      expect(fake.store.get("AWS_SECRET_ACCESS_KEY")).toBe(fake.secrets.at(-1));
+    },
+  );
+
+  // Finding 12: two commands at once, on this computer or on two.
+  describe("beside another command", () => {
+    it("changes nothing when another run stored a key while this one waited", async () => {
+      const other = { run: () => {} };
+      const { rotate, fake } = await app({
+        approvalHandler: new ScriptedApprovalHandler((one) => {
+          if (one.kind === "remote-exec") other.run();
+          return true;
+        }),
+      });
+      other.run = () => fake.rotated("GOOG1THEIRS", ["GOOG1OLD"]);
+      await expect(rotate()).rejects.toThrow(/another.*changed.*key/i);
+      expect(fake.done).toEqual([]);
+      expect(ids(fake)).toEqual(["GOOG1THEIRS"]);
+      expect(fake.store.get("AWS_ACCESS_KEY_ID")).toBe("GOOG1THEIRS");
+      expect(fake.locked).toBe(false);
+    });
+
+    it("leaves the key of a run that is still making it, before anything is asked", async () => {
+      const { rotate, fake, deps } = await app();
+      fake.locked = true;
+      fake.keys.push({ id: "GOOG1THEIRS", createdAt: "2026-12-01T00:30:00Z", active: true });
+      await expect(rotate()).rejects.toMatchObject({
+        message: expect.stringMatching(/another.*01:10/i),
+        hint: expect.stringContaining("opscrew rotate storage"),
+      });
+      expect(said(deps)).toBe("");
+      expect(ids(fake)).toContain("GOOG1THEIRS");
+      expect(fake.locked).toBe(true);
+    });
+
+    it("lets one of two rotations through, and the app ends with a key that works", async () => {
+      const { rotate, fake } = await app();
+      let second: unknown;
+      fake.meanwhile.make = async () => {
+        second = await rotate().catch((one: Error) => one);
+      };
+      await rotate();
+      expect(String(second)).toMatch(/another/i);
+      expect(ids(fake)).toEqual(["GOOG1KEY1"]);
+      expect(fake.store.get("AWS_ACCESS_KEY_ID")).toBe("GOOG1KEY1");
+      expect(fake.store.get("AWS_SECRET_ACCESS_KEY")).toBe(fake.secrets[0]);
+    });
+
+    it("doesn't store a key that was deleted while Google got to know it", async () => {
+      const { rotate, fake } = await app();
+      const error = await rotate({
+        sleep: async () => {
+          fake.keys = fake.keys.filter(({ id }) => id === "GOOG1OLD");
+        },
+      }).catch((one: Error) => one);
+      expect(String(error)).toMatch(/another.*changed/i);
+      expect(fake.store.get("AWS_ACCESS_KEY_ID")).toBe("GOOG1OLD");
+      expect(fake.store.get("AWS_SECRET_ACCESS_KEY")).toBe("old");
+      expect(ids(fake)).toEqual(["GOOG1OLD"]);
+    });
+
+    it("deletes nothing when the app has another key after the deploy", async () => {
+      const { rotate, fake } = await app();
+      fake.meanwhile.stored = async () => {
+        fake.meanwhile = {};
+        fake.rotated("GOOG1THEIRS");
+      };
+      await expect(rotate()).rejects.toThrow(/another.*changed/i);
+      expect(ids(fake)).toEqual(["GOOG1OLD", "GOOG1KEY1", "GOOG1THEIRS"]);
+    });
+
+    it("stores nothing for an app that a destroy took meanwhile, nor says that its key works", async () => {
+      const { rotate, fake } = await app();
+      const error = await rotate({
+        sleep: async () => {
+          fake.destroyed = true;
+          fake.keys = [];
+          fake.store.clear();
+        },
+      }).catch((one: Error) => one);
+      expect(error).toBeInstanceOf(Error);
+      expect(String(error)).not.toMatch(/still works/);
+      expect([...fake.store]).toEqual([]);
+    });
   });
 
   it("keeps the old key when the deploy fails, and only deploys again the next time", async () => {

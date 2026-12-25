@@ -212,13 +212,18 @@ settings or delete a file's old versions. The bucket is private, and answers ove
   `npx opscrew interview` decides it: `true` keeps your storage, with its name and keys as the app's
   variables, and `false` makes the bucket. OpsCrew doesn't copy files between the two.
 - **An app that is deployed already** keeps its storage until you answer `false`, on any computer, also one
-  without the infrastructure's state. From the next deploy after that answer it looks for its files in the
-  bucket, so copy them there first. A bucket that an earlier OpsCrew made is then connected, and a bucket
+  without the infrastructure's state. The app may look for
+  its files in the bucket before the next deploy: new copies of the version that runs now can use it right
+  after `opscrew provision`. If the bucket is there already, copy the files to it, run `provision`, and then
+  deploy. If `provision` makes it, it is empty: run that when nobody uploads files, copy the files as soon as
+  the bucket is there, and then deploy. A bucket that an earlier OpsCrew made is then connected, and a bucket
   policy or a CORS rule that you set on it by hand is replaced.
 - **Going back to your own storage** (`true`) leaves the bucket and its files where they are, and you pay
   for what it holds.
 - **`provision` never deletes the bucket.** When a plan would, because `opscrew/plan.yaml` lost it for
-  example, it names the bucket and stops before anything changes. `opscrew design` puts the bucket back.
+  example, it names the bucket and stops before anything changes. `opscrew design` puts the bucket back. When the plan
+  would replace the bucket instead, a setting changed that AWS can't change in place, such as the region: put
+  it back in `opscrew/plan.yaml`.
 - **Each environment** has a bucket and a role of its own.
 
 ### Old versions of the app's files

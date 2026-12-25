@@ -102,7 +102,10 @@ export async function requireBucketKept(
     });
   const which = names.length === 0 ? "" : ` ${listText(names)}`;
   const message = `This plan ${lost.some(makes) ? "replaces" : "deletes"} the app's bucket${which} on ${cloud}, which holds the app's files. OpsCrew doesn't do that in a provision. Nothing was changed.`;
-  const hint = `Run \`opscrew design\`, which keeps a bucket that is there, or put \`target.components.storage\` back in opscrew/plan.yaml from an earlier commit, then run provision again. If you don't want the bucket any more, copy the files you need, empty and delete it in ${cloud}'s console, then run provision again.`;
+  const back = lost.some(makes)
+    ? "A cloud makes a bucket anew when a setting changes that it can't change in place, such as the region. Put `target.region`, or what else changed under `target`, in opscrew/plan.yaml back as it is in an earlier commit"
+    : "Run `opscrew design`, which keeps a bucket that is there, or put `target.components.storage` back in opscrew/plan.yaml from an earlier commit";
+  const hint = `${back}, then run provision again. If you don't want ${lost.some(makes) ? "that" : "the"} bucket any more, copy the files you need, empty and delete it in ${cloud}'s console, then run provision again.`;
   if (!planOnly) throw new OpsCrewError("PHASE_PRECONDITION", message, { hint });
   deps.reporter.warn(`${message} ${hint}`);
 }

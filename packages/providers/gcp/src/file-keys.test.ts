@@ -121,6 +121,61 @@ describe("109 the key of an app's bucket on Google Cloud", () => {
     await expect(gone.keys.remove("GOOG1OLD")).resolves.toBeUndefined();
   });
 
+  describe("the lock both computers see", () => {
+    /** The secret with the key's id, as Google keeps it. */
+    const secretWith = (labels: Record<string, string>, taken = false) => {
+      const secret = { labels, etag: "1" };
+      return connect((method, _url, body) => {
+        const headers = { date: "Fri, 25 Dec 2026 12:00:00 GMT" };
+        if (method === "PATCH") {
+          const next = body as typeof secret;
+          if (taken || next.etag !== secret.etag) {
+            return new Response(JSON.stringify({ error: { message: "etag" } }), { status: 409 });
+          }
+          secret.labels = next.labels;
+          secret.etag = String(Number(secret.etag) + 1);
+        }
+        return new Response(JSON.stringify(secret), { status: 200, headers });
+      });
+    };
+
+    it("is a label on the key's secret, beside the others, until it is given back", async () => {
+      const labels = { team: "shop" };
+      const { keys, calls } = secretWith(labels);
+      expect(await keys.busyUntil()).toBeUndefined();
+      const lock = await keys.lock();
+      if (!("release" in lock)) throw new Error("not free");
+      const patch = calls.find(({ method }) => method === "PATCH");
+      expect(patch?.url.pathname).toContain("opscrew_shop_prod_AWS_ACCESS_KEY_ID");
+      expect(patch?.url.searchParams.get("updateMask")).toBe("labels");
+      expect(patch?.body).toMatchObject({ etag: "1", labels: { team: "shop" } });
+      // By Google's clock, whatever this computer's says.
+      expect(await keys.busyUntil()).toBe("2026-12-25T12:10:00.000Z");
+      expect(await keys.lock()).toEqual({ busyUntil: "2026-12-25T12:10:00.000Z" });
+      await lock.release();
+      expect(await keys.busyUntil()).toBeUndefined();
+      expect(calls.at(-2)?.body).toEqual({ etag: "2", labels: { team: "shop" } });
+    });
+
+    it("goes to one of two that ask at the same time", async () => {
+      const { keys } = secretWith({}, true);
+      expect(await keys.lock()).toEqual({ busyUntil: expect.any(String) });
+    });
+
+    it("is free again after its time, for a run that was cut off", async () => {
+      const at = Date.UTC(2026, 11, 25, 11, 59) / 1000;
+      const { keys } = secretWith({ opscrew_key_run: `${at}-abc` });
+      expect(await keys.busyUntil()).toBeUndefined();
+      expect(await keys.lock()).toHaveProperty("release");
+    });
+
+    it("isn't there before the secret is", async () => {
+      const { keys } = connect(() => json({}, 404));
+      expect(await keys.busyUntil()).toBeUndefined();
+      await expect(keys.lock()).rejects.toThrow(/AWS_ACCESS_KEY_ID/);
+    });
+  });
+
   it("reads which key the app has from its own secret, and none before there is one", async () => {
     const stored = connect(() =>
       json({ payload: { data: Buffer.from("GOOG1A").toString("base64") } }),
