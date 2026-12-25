@@ -1,4 +1,5 @@
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { ManagedCloudConnector } from "@opscrew/contracts";
 import { findExecutable } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
@@ -67,6 +68,7 @@ async function deployed(id: Cloud, options: ManagedCloudProjectOptions & { look?
   });
   const { deps, services } = project;
   const { runner } = deps;
+  await writeFile(join(deps.paths.root, "Dockerfile"), "FROM scratch\n");
   const keys = ownRunner();
   deps.runner = new ScriptedRunner(async (command, args, more) =>
     (command === "ssh-keyscan" ? keys : runner).run(command, args, more),
@@ -74,7 +76,7 @@ async function deployed(id: Cloud, options: ManagedCloudProjectOptions & { look?
   await keepDatabasePassword(deps, "postgres", fakeSecret("aws-secret-access-key"));
   deps.env.APP_SECRET = fakeSecret("aws-secret-access-key");
   const all = { ...services, catalogs: { hetzner: euCatalog() } };
-  const own = { host: new FakeHostServer(freshFacts()), homeDir: deps.paths.root };
+  const own = { host: new FakeHostServer(freshFacts({ memoryGb: 16 })), homeDir: deps.paths.root };
   let shown: RetargetSummary | undefined;
   const back = (to: string, more: RetargetOptions = {}) =>
     planBack(deps, project.plan, to, {

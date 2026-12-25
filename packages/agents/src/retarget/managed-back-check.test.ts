@@ -24,7 +24,7 @@ const SERVICES = { aws: "rds", azure: "flexible", gcp: "cloud-sql" } as const;
 /** The app at `provider`, with a database of `kind` and the other `components`. */
 function cloud(
   provider: keyof typeof SERVICES = "aws",
-  kind: "postgres" | "mysql" | undefined = "postgres",
+  kind: "postgres" | "mysql" | null = "postgres",
   components = {},
 ): DeployPlan {
   const database = kind && { service: `${SERVICES[provider]}-${kind}`, config: {} };
@@ -56,7 +56,7 @@ describe("where an app goes from a cloud (feature 104)", () => {
     ["gcp", "from AWS to Google Cloud"],
     ["portainer", "from AWS to a Portainer"],
     ["localhost", "This computer runs a copy"],
-    ["cloudflare-pages", "between a site host and a server"],
+    ["cloudflare-workers", "between a site host and a server"],
     ["hosting", "from AWS there"],
   ])("refuses %s in a plain sentence", (to, said) => {
     expect(() => requireServerTarget(cloud(), to, options)).toThrow(said);
@@ -74,7 +74,7 @@ describe("where an app goes from a cloud (feature 104)", () => {
 describe("what a move from a cloud takes (feature 104)", () => {
   it("refuses a database it can't copy out and a promoted environment, both at once", () => {
     const old = {
-      ...cloud("aws", undefined, { database: { service: "aurora-dsql", config: {} } }),
+      ...cloud("aws", null, { database: { service: "aurora-dsql", config: {} } }),
       environment: { deploySource: { from: "promote", environment: "staging" } },
     } as unknown as DeployPlan;
     expect(() => requireLeavable(old, "your new server")).toThrow(
@@ -107,14 +107,14 @@ describe("what a move from a cloud takes (feature 104)", () => {
 
   it("refuses a design without the app's database, or with one it doesn't have", () => {
     expect(() => fits(cloud(), server())).toThrow("no database for the app's postgres one");
-    expect(() => fits(cloud("aws", undefined), server(POSTGRES), {})).toThrow(
+    expect(() => fits(cloud("aws", null), server(POSTGRES), {})).toThrow(
       "keepExternalServices.postgres: true",
     );
-    expect(() => fits(cloud("aws", undefined), server(), {})).not.toThrow();
+    expect(() => fits(cloud("aws", null), server(), {})).not.toThrow();
   });
 
   it("names Azure's extensions that the server wouldn't have", () => {
-    const old = cloud("azure", undefined, {
+    const old = cloud("azure", null, {
       database: {
         service: "flexible-postgres",
         config: { extensions: "PGCRYPTO, vector,postgis" },
