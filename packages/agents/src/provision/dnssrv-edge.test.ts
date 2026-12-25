@@ -529,7 +529,8 @@ describe.skipIf(!findExecutable("git"))(
       });
       const without = (plan: DeployPlan): DeployPlan => {
         const { domain: _domain, zone: _zone, ...dns } = directPlan(plan).dns;
-        return { ...directPlan(plan), dns };
+        // Only `none` may go without a domain.
+        return { ...directPlan(plan), dns: { ...dns, provider: "none" } };
       };
       const elsewhere = (plan: DeployPlan): DeployPlan => ({
         ...directPlan(plan),
