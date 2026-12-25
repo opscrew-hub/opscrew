@@ -95,7 +95,15 @@ export async function backHarness(options: BackHarnessOptions = {}) {
     const s3 = { kind: "s3" as const, evidence: ["dependency:@aws-sdk/client-s3"] };
     await writeArtifact("architecture", h.paths.files.architecture, {
       ...architecture,
-      facts: { ...architecture.facts, services: [...architecture.facts.services, s3] },
+      facts: {
+        ...architecture.facts,
+        services: [...architecture.facts.services, s3],
+        objectStorage: {
+          client: "@aws-sdk/client-s3",
+          presignedUploads: false,
+          variables: ["S3_BUCKET"],
+        },
+      },
     });
   }
   await writeArtifact("requirements", h.paths.files.requirements, {
@@ -120,7 +128,7 @@ export async function backHarness(options: BackHarnessOptions = {}) {
   const empty = () => (options.kind === "mysql" ? "" : host().db) === "empty";
   h.both.work = () => host().app && h.app.deployed && h.runs.web > 0 && !empty();
   const imported: string[] = [];
-  h.engine.importResource = async (_dir: string, address: string) => void imported.push(address);
+  h.engine.importResource = async (...args: unknown[]) => void imported.push(String(args[1]));
 
   /** The new bucket on the server: the files' content by name. */
   const bucket = new Map<string, string>();
