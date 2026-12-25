@@ -43,7 +43,6 @@ const workflow = (beside: Beside) =>
     ...app,
     branch: "main",
     target,
-    containerPort: 8080,
     secretNames: ["MAIL_KEY"],
     ...beside,
   }).content;

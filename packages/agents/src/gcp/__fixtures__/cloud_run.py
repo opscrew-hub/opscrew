@@ -112,7 +112,7 @@ def fake_open(request, timeout):
     now = fake_part(path)
     fake_finish(path, now)
     if request.get_method() == "GET":
-        if name in CLOUD.get("silent", []) and now["generation"] != "1" and CLOUD["changes"]:
+        if name in CLOUD.get("silent", []) and f"release {name}" in CLOUD["changes"]:
             fake_refuse(address, 503, "Try again.")
         shown = {key: value for key, value in now.items() if not key.startswith("_")}
         shown["reconciling"] = now["generation"] != now["observedGeneration"]

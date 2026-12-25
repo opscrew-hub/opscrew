@@ -31,9 +31,9 @@ const app = (processes: unknown): DeclaredApp =>
 const DECLARED = app({
   workers: [
     { name: "mailer", command: "node m.js", count: 2, memoryMb: 700, stopGraceSeconds: 90 },
-    // biome-ignore lint/suspicious/noTemplateCurlyInString: the worker's own text.
     {
       name: "beat",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: the worker's own text.
       command: "node b.js --at '${{ x }}' $HOME",
       single: true,
       stopGraceSeconds: 10,
