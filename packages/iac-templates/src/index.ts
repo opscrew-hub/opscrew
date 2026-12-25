@@ -123,6 +123,7 @@ export * from "./portainer-host";
 export * from "./portainer-target";
 export {
   certificateLaterHosts,
+  dnssrvOriginFolder,
   sharesWebFromCloudflare,
   thirdPartyEdgeId,
   usesCompactEdgeCidrs,

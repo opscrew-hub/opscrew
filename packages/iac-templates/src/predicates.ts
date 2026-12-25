@@ -63,6 +63,14 @@ export function usesDnssrvOriginCertificate(
 }
 
 /**
+ * The folder of that certificate in the server's `/srv/edge/tls`, apart from the app's own, which
+ * every deploy replaces.
+ */
+export function dnssrvOriginFolder(app: string): string {
+  return `.dns01-${app}`;
+}
+
+/**
  * True when the server's web ports serve other apps' websites behind Cloudflare's proxy, as this
  * app has none (`target.sharedWeb: cloudflare`, spec 108).
  */

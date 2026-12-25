@@ -296,7 +296,7 @@ function refuseZoneForEdge(plan: DeployPlan, zone: DnssrvZone): void {
  */
 function refuseOpenFastly(plan: DeployPlan): void {
   if (plan.dns.edge === undefined || plan.security.httpAllowedFrom === "edge") return;
-  if (edgeProvider(plan.dns.edge).capabilities.originAuth !== "mtls") return;
+  if (edgeProvider(plan.dns.edge).capabilities.originAuth !== "mtls-client-cert") return;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `With ${edgeName(plan)} in front of OpsCrew Managed DNS the server must take web traffic from ${edgeName(plan)} only (security.httpAllowedFrom: edge): open to everyone, it could get no certificate of its own. Nothing was changed.`,
