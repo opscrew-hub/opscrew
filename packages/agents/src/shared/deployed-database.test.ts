@@ -208,13 +208,15 @@ describe("the version of a database on a cloud (feature 104)", () => {
   });
 
   it.each(CLOUDS)("on %s isn't looked for when the plan has no database any more", async (id) => {
-    const { deps, plan, iac, holds } = await app(id, "postgres");
+    const { deps, plan, iac, holds, provision } = await app(id, "postgres");
+    await provision();
     await holds({});
     const { target } = plan;
     if (!("components" in target)) throw new Error("no components");
     const { database: _gone, ...components } = target.components;
     const without = { ...plan, target: { ...target, components } } as DeployPlan;
-    const input = { connector: {}, engine: iac, infraDir: plan.infra.dir, outputs: OUTPUTS };
+    const infraDir = join(deps.paths.root, plan.infra.dir);
+    const input = { connector: {}, engine: iac, infraDir, outputs: OUTPUTS };
     await expect(deployedDatabaseInput(deps, { ...input, plan })).rejects.toThrow(
       /can't read which version/,
     );
