@@ -290,6 +290,12 @@ describe("109 an app that is deployed already", () => {
     expect(bucketOf((await design(deps)).plan)?.config).toMatchObject({ ownName: false });
   });
 
+  it("never gives an earlier bucket another name on a computer without the state", async () => {
+    const { deps } = await project({ edit: withOldBucket });
+    await answer(deps, { s3: false });
+    expect(bucketOf((await design(deps)).plan)?.config).toMatchObject({ ownName: false });
+  });
+
   it("stays connected on a later design, whatever .env has since", async () => {
     const { deps, plan } = await project();
     await writeManagedState(deps, plan, bucketState(`opscrew-files-${"ab12".repeat(10)}`));

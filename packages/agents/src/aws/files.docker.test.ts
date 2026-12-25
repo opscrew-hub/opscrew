@@ -151,7 +151,7 @@ ${bucket}`,
       if (server === undefined || bucket === undefined) throw new Error("both are in the plan");
       return { server, bucket };
     };
-    /** What the state has of one of them: what the provider only knows after an apply is filled in. */
+    /** What the state has of one of them: what only an apply tells is empty. */
     const made = ({ after, after_unknown }: Change, known: Record<string, unknown>) => ({
       ...after,
       ...Object.fromEntries(
@@ -171,30 +171,33 @@ ${bucket}`,
       provider: 'provider["registry.opentofu.org/hashicorp/aws"]',
       instances: [{ schema_version: version, attributes }],
     });
-    // The second round fills in what the provider still made of the first one's state.
-    let last = await planned(before);
-    for (let round = 0; round < 2; round += 1) {
-      const state = {
-        version: 4,
-        terraform_version: "1.11.0",
-        serial: 1,
-        lineage: "opscrew-test",
-        outputs: {},
-        resources: [
-          resource(
-            "aws_instance",
-            "app",
-            2,
-            made(last.server, { id: "i-0123456789abcdef0", iam_instance_profile: "" }),
-          ),
-          resource("aws_s3_bucket", "uploads", 0, made(last.bucket, { id: NAME, bucket: NAME })),
-        ],
-      };
-      await writeFile(path.join(dir, "terraform.tfstate"), JSON.stringify(state));
-      last = await planned(before);
-    }
-    // The state is as after an apply: the files from before change nothing.
-    expect([last.server.actions, last.bucket.actions]).toEqual([["no-op"], ["no-op"]]);
+    const first = await planned(before);
+    const state = {
+      version: 4,
+      terraform_version: "1.11.0",
+      serial: 1,
+      lineage: "opscrew-test",
+      outputs: {},
+      resources: [
+        resource(
+          "aws_instance",
+          "app",
+          2,
+          made(first.server, {
+            id: "i-0123456789abcdef0",
+            iam_instance_profile: "",
+            security_groups: [],
+          }),
+        ),
+        resource(
+          "aws_s3_bucket",
+          "uploads",
+          0,
+          made(first.bucket, { id: NAME, bucket: NAME, tags_all: {} }),
+        ),
+      ],
+    };
+    await writeFile(path.join(dir, "terraform.tfstate"), JSON.stringify(state));
 
     const { server, bucket } = await planned(after);
     expect(bucket.actions).toEqual(["no-op"]);

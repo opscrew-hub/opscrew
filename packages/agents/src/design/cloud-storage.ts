@@ -139,8 +139,8 @@ export async function chooseCloudBucket(
   const { bucket: name } = there?.attributes ?? {};
   const completed =
     there === undefined
-      ? // Another computer has the state: what its plan says holds.
-        connected && planned?.config.ownName === false
+      ? // Another computer may have the state: another name would replace the bucket of the plan.
+        planned !== undefined && planned.config.ownName !== true
       : !(typeof name === "string" && COMPUTED_NAME.test(name));
   const make = (): ManagedCloudAppBucket => ({
     browserUploads: facts.objectStorage?.presignedUploads === true,
