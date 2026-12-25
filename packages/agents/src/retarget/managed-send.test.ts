@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { dockerClient } from "@opscrew/connector-docker";
-import { type FakeContainer, FakeDocker } from "@opscrew/connector-docker/testing";
+import { type FakeContainer, FakeDocker, type FakeFile } from "@opscrew/connector-docker/testing";
 import { IMAGES } from "@opscrew/iac-templates";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renewSignIn, SEAL_PROGRAM, SEND_PROGRAM, sendDump } from "./managed-send";
@@ -22,9 +22,10 @@ function world(answer: (container: FakeContainer) => { exitCode: number; stdout?
   docker.addVolume("opscrew-move-dump-shop", {
     "app.dump": { ...file, data: Buffer.from("hello, cloud") },
   });
-  const ran: FakeContainer[] = [];
+  const ran: (FakeContainer & { memory: Map<string, FakeFile> })[] = [];
   docker.onStart = (container) => {
-    ran.push({ ...container });
+    const { source = "" } = container.mounts.find((mount) => mount.memory === true) ?? {};
+    ran.push({ ...container, memory: new Map(docker.volumes.get(source)?.files) });
     return container.cmd[0] === "stat" ? { exitCode: 0, stdout: "12\n" } : answer(container);
   };
   const said: unknown[] = [];
@@ -45,21 +46,30 @@ function world(answer: (container: FakeContainer) => { exitCode: number; stdout?
     sendDump({ client: dockerClient(docker) }, connector, PLACE, dump, "AWS");
   return { docker, ran, said, send };
 }
+const IN_MEMORY = {
+  type: "volume",
+  source: expect.any(String),
+  target: "/opscrew",
+  memory: true,
+};
 const DUMP = { volume: "opscrew-move-dump-shop", name: "app.dump" };
 const sent = '{"part":0,"etag":"\\"a\\""}\n{"part":1,"etag":"\\"b\\""}\n';
 
 describe("a dump that the old server sends to a cloud (feature 104)", () => {
-  it("goes in the parts the cloud asks for, whose addresses are in a file alone", async () => {
+  it("goes in the parts the cloud asks for, whose addresses are in a file in memory alone", async () => {
     const { docker, ran, said, send } = world(() => ({ exitCode: 0, stdout: sent }));
     await send(DUMP);
     expect(said).toEqual([{ ...PLACE, bytes: 12 }, { etags: ['"a"', '"b"'] }]);
     const [, sender] = ran;
     expect(sender?.mounts).toEqual([
       { type: "volume", source: DUMP.volume, target: "/dump", readOnly: true },
+      IN_MEMORY,
     ]);
-    const { files, ...shown } = sender ?? {};
+    const { memory: files, ...shown } = sender ?? {};
+    // Nothing of it is in the container's own file system, which is on the server's disk.
+    expect([...(sender?.files ?? [])]).toEqual([]);
     expect(JSON.stringify(shown)).not.toContain("X-Signature");
-    const given = files?.get("tmp/opscrew-send.json");
+    const given = files?.get("send.json");
     expect(given?.mode).toBe(0o600);
     expect(given?.data?.toString()).toContain("X-Signature");
     expect([...docker.containers]).toEqual([]);
@@ -70,10 +80,10 @@ describe("a dump that the old server sends to a cloud (feature 104)", () => {
     await send({ data: Buffer.from("-- nothing\n"), goesWith: "opscrew-move-dump-shop-mysql" });
     expect(said[0]).toEqual({ ...PLACE, bytes: 11 });
     expect(ran).toHaveLength(1);
-    expect(ran[0]?.mounts).toEqual([]);
+    expect(ran[0]?.mounts).toEqual([IN_MEMORY]);
     // By which a killed run's container goes with the volume.
     expect(ran[0]?.labels).toMatchObject({ "opscrew.move-dump": "opscrew-move-dump-shop-mysql" });
-    expect(ran[0]?.files?.get("tmp/opscrew-send.dump")?.data?.toString()).toBe("-- nothing\n");
+    expect(ran[0]?.memory.get("send.dump")?.data?.toString()).toBe("-- nothing\n");
   });
 
   it("ends the upload when the old server can't send it, and says why without an address", async () => {
@@ -187,6 +197,20 @@ describe("the program that sends it", () => {
     expect(got).toEqual(["bytes 0-7/12", "bytes 0-7/12", "bytes 8-11/12"]);
   }, 20_000);
 
+  it("waits for its file, which comes once the container runs", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "opscrew-send-"));
+    folders.push(folder);
+    const list = join(folder, "parts.json");
+    const child = spawn(process.execPath, ["-e", SEND_PROGRAM, list]);
+    const ended = new Promise((resolve) => child.on("close", resolve));
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    await writeFile(list, '{"file":"x","par');
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(child.exitCode).toBeNull();
+    await writeFile(list, JSON.stringify({ file: "x", parts: [] }));
+    expect(await ended).toBe(0);
+  }, 20_000);
+
   it("ends with the part and the reason", async () => {
     const folder = await mkdtemp(join(tmpdir(), "opscrew-send-"));
     folders.push(folder);
@@ -235,19 +259,20 @@ describe("a dump that goes into the app's registry on Azure", () => {
     return { ...one, finished, send };
   }
 
-  it("gives the key and the sign-in to the container in files alone", async () => {
+  it("gives the key and the sign-in to the container in files in memory alone", async () => {
     const { finished, ran, send } = registry({
       exitCode: 0,
       stdout: `{"part":0,"etag":"${DIGEST}"}\n`,
     });
     await send();
     expect(finished).toEqual([[DIGEST]]);
-    const { files, ...shown } = ran[1] ?? {};
+    const { memory: files, ...shown } = ran[1] ?? {};
+    expect([...(ran[1]?.files ?? [])]).toEqual([]);
     expect(JSON.stringify(shown)).not.toContain(KEY);
     expect(JSON.stringify(shown)).not.toContain("a-sign-in");
-    expect(files?.get("tmp/opscrew-send.json")?.data?.toString()).toContain(KEY);
-    expect(files?.get("tmp/opscrew-send.token")).toMatchObject({ mode: 0o600 });
-    expect(files?.get("tmp/opscrew-send.token")?.data?.toString()).toBe("a-sign-in\n");
+    expect(files?.get("send.json")?.data?.toString()).toContain(KEY);
+    expect(files?.get("send.token")).toMatchObject({ mode: 0o600 });
+    expect(files?.get("send.token")?.data?.toString()).toBe("a-sign-in\n");
   });
 
   it("says what is left there, and that the registry has no IPv6 address", async () => {

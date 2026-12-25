@@ -4,7 +4,8 @@
  * addresses that take one part of the file each, for a few hours, and a one-off container on the old
  * server sends the parts there. Azure has no such addresses that OpsCrew would use: there the dump
  * goes, encrypted, into the app's container registry with a short sign-in. Addresses, sign-in and key
- * reach that container only in files, never in its command, its environment or its output.
+ * reach that container only in files of a folder in the server's memory, once it runs: never in its
+ * command, its environment or its output, and never on the server's disk.
  */
 import {
   ContainerLeftError,
@@ -24,23 +25,40 @@ import { IMAGES } from "@opscrew/iac-templates";
 import type { SideDocker } from "./sides/types";
 import { asOpsCrewError } from "./window";
 
-/** Where the container finds what to send, and a file that isn't in the volume. */
-const PARTS = "/tmp/opscrew-send.json";
-const GIVEN = "/tmp/opscrew-send.dump";
+/** The container's folder in memory: where it finds what to send, and a file that isn't in the volume. */
+const MEMORY = "/opscrew";
+const PARTS = `${MEMORY}/send.json`;
+const GIVEN = `${MEMORY}/send.dump`;
 /** The registry's sign-in, which is renewed while the container runs. */
-const SIGN_IN = "/tmp/opscrew-send.token";
+const SIGN_IN = `${MEMORY}/send.token`;
 const MOUNT = "/dump";
 /** The label of the volume's one-off containers, by which its removal finds one that was left. */
 const LABEL = "opscrew.move-dump";
+
+/** The folder in memory gets its files only once the container runs: waits up to two minutes. */
+const COMES = `
+const { createReadStream, readFileSync } = require("node:fs");
+const comes = async (path, read) => {
+  for (let time = 1; ; time++) {
+    try {
+      return read(readFileSync(path, "utf8"));
+    } catch {
+      if (time === 600) {
+        console.log(JSON.stringify({ failed: 0, why: "NO_FILE" }));
+        process.exit(1);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }
+};
+`;
 
 /**
  * The program: each part with one `PUT`, up to five times where the cloud or the line fails. It
  * prints one line for each part, and never an address, a header or an answer's text.
  */
-export const SEND_PROGRAM = `
-const { createReadStream, readFileSync } = require("node:fs");
-const { file, parts } = JSON.parse(readFileSync(process.argv[1], "utf8"));
-const put = ({ url, headers, offset, bytes }) =>
+export const SEND_PROGRAM = `${COMES}
+const put = (file, { url, headers, offset, bytes }) =>
   new Promise((resolve, reject) => {
     const { request } = require(url.startsWith("https:") ? "node:https" : "node:http");
     const sent = request(url, { method: "PUT", headers: { ...headers, "content-length": String(bytes) } }, (answer) => {
@@ -55,12 +73,13 @@ const put = ({ url, headers, offset, bytes }) =>
     body.pipe(sent);
   });
 (async () => {
+  const { file, parts } = await comes(process.argv[1], (text) => JSON.parse(text));
   for (const [part, one] of parts.entries()) {
     for (let time = 1; ; time++) {
       let why;
       let again = true;
       try {
-        const { status, etag, range } = await put(one);
+        const { status, etag, range } = await put(file, one);
         // Google's answer to a part before the last one names what it kept, which may be less.
         const kept = status === 308 && Number(/-([0-9]+)$/.exec(range)?.[1]) >= one.offset + one.bytes - 1;
         if ((status >= 200 && status < 300) || kept) {
@@ -89,12 +108,10 @@ const put = ({ url, headers, offset, bytes }) =>
  * for the file's name) and pushes it as one blob, in chunks as Microsoft's own client does. A chunk
  * whose answer got lost goes on where the registry says it stands. It prints the blob's digest.
  */
-export const SEAL_PROGRAM = `
+export const SEAL_PROGRAM = `${COMES}
 const { createCipheriv, createHash, randomBytes } = require("node:crypto");
-const { createReadStream, readFileSync } = require("node:fs");
-const { file, registry, repository, name, key } = JSON.parse(readFileSync(process.argv[1], "utf8"));
 const CHUNK = 4194304;
-const blobs = registry + "/v2/" + repository + "/blobs/";
+let registry;
 let at;
 let token = "";
 const ask = (method, url, headers = {}, body = Buffer.alloc(0)) =>
@@ -164,6 +181,13 @@ const push = (chunk, offset) => {
   });
 };
 (async () => {
+  const given = await comes(process.argv[1], (text) => JSON.parse(text));
+  await comes(process.argv[2], (text) => {
+    if (!text.endsWith("\\n")) throw new Error();
+  });
+  const { file, repository, name, key } = given;
+  registry = given.registry;
+  const blobs = registry + "/v2/" + repository + "/blobs/";
   const start = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", Buffer.from(key, "base64"), start);
   cipher.setAAD(Buffer.from(name));
@@ -215,14 +239,14 @@ export type SentDump =
   | { readonly volume: string; readonly name: string }
   | { readonly data: Buffer; readonly goesWith?: string | undefined };
 
-/** Runs `spec`, whose container `before` may give what the cloud's upload needs: never left behind. */
+/** Runs `spec`, whose container `started` may give what the cloud's upload needs: never left behind. */
 async function oneOff(
   client: DockerClient,
   spec: Omit<ContainerSpec, "image">,
-  before?: (id: string) => Promise<void>,
+  started?: (id: string) => Promise<void>,
   holds = "",
 ): Promise<OneOffResult> {
-  return runOneOff(client, { image: IMAGES.nodeAlpine.ref, ...spec }, before).catch(
+  return runOneOff(client, { image: IMAGES.nodeAlpine.ref, ...spec }, undefined, started).catch(
     (error: unknown) => {
       if (!(error instanceof ContainerLeftError)) throw error;
       const short = error.id.slice(0, 12);
@@ -339,6 +363,7 @@ export async function sendDump(
           "-e",
           ...(sealed === undefined ? [SEND_PROGRAM, PARTS] : [SEAL_PROGRAM, PARTS, SIGN_IN]),
         ],
+        memory: MEMORY,
         ...("data" in dump
           ? dump.goesWith === undefined
             ? {}
@@ -350,8 +375,8 @@ export async function sendDump(
       },
       async (id) => {
         const files = [
-          { ...own, name: PARTS.slice(1), data: Buffer.from(JSON.stringify({ file, ...given })) },
           ...("data" in dump ? [{ ...own, name: GIVEN.slice(1), data: dump.data }] : []),
+          { ...own, name: PARTS.slice(1), data: Buffer.from(JSON.stringify({ file, ...given })) },
         ];
         await client.putArchive(id, "/", tarStream(files));
         if (sealed === undefined) return;
