@@ -155,6 +155,7 @@ else if (command === "containerapp show") {
   const now = isJob ? job(name) : made(name);
   if (flag("method") === "get") {
     if (query.includes("image")) say(now.properties.template.containers[0].image);
+    else if (query.includes("activeRevisionsMode")) say(now.mode ?? "Single");
     else if (query !== "") {
       say(underway(name) ? "InProgress" : (now.properties?.provisioningState ?? "Succeeded"));
     } else if (isJob) say(JSON.stringify(now));

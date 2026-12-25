@@ -288,7 +288,8 @@ put back, and the app may be down until a deploy works.
 - When Azure refuses a part of putting the version before back, or somebody cancels the run during it, the
   run starts the app anyway on App Service, and says that the app may be down. On Container Apps, the
   version before keeps its visitors until a new one gets ready, and the run says which of them has them.
-- To bring the old version back, revert the commit and push.
+- To bring the old version back, revert the commit and push. When that commit changed the deploy workflow
+  too, keep the workflow as it is now: an older one may not fit what `provision` has made since.
 
 ### PostgreSQL extensions
 
@@ -336,9 +337,14 @@ a Container Apps job (`job-<name>`). They get the app's image, all of its settin
   about twelve minutes), and then starts the new one. Nothing does its work in between. OpsCrew can't
   promise that for what Azure does by itself, such as moving it to another machine, so make its work
   safe to repeat.
-- **When you take a worker or a job away, or make a worker `single`,** merge the deploy workflow that
-  `npx opscrew provision` writes before you push anything else. Until then every deploy fails and puts the
-  app's version before it back; the approval and the end of `provision` say so.
+- **When you take a worker or a job away, or change whether a worker is `single`,** merge the deploy
+  workflow that `npx opscrew provision` writes before you push anything else. Until then every deploy fails
+  before it changes anything, and the app keeps the version it has; the approval and the end of `provision`
+  say so.
+- **When you cancel a deploy,** GitHub ends the run about five minutes later, also while it puts things
+  back. The run therefore starts with a `single` worker that it had stopped, then asks for all others, and
+  says of each what it does. What it didn't reach keeps the new version, and a `single` worker may stay
+  stopped. Run the workflow again: it repairs whatever is left.
 - **Cron jobs** start at their times in UTC. **When the next run is due, Azure stops the one that still
   runs**, at the latest after 24 hours; a server lets it finish and skips the next one instead. `design`
   names each job's limit. A failed run isn't repeated. Azure can start a job twice in rare cases, so make

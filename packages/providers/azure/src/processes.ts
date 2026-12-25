@@ -276,8 +276,8 @@ const FUNCTIONS = `          api="api-version=2024-03-01"
 export function processSteps(
   { workers = [], jobs = [] }: AzureProcesses,
   { env, plain, references, identity, vaultEnv, literal }: AzureProcessSteps,
-): { deploy: string; back: string } {
-  if (workers.length + jobs.length === 0) return { deploy: "", back: "" };
+): { check: string; deploy: string; back: string } {
+  if (workers.length + jobs.length === 0) return { check: "", deploy: "", back: "" };
   const processes = [
     ...workers.map(({ name, start, command, memoryMb = 512, count, single, stopGraceSeconds }) => ({
       kind: "worker",
@@ -329,6 +329,32 @@ export function processSteps(
       : workers.length === 0
         ? "the scheduled jobs"
         : "the workers and the scheduled jobs";
+  const check = `      # Before anything of the app changes: the infrastructure may be from a later provision.
+      - name: Check that ${what} fit this workflow
+        env:
+${env}
+        run: |
+          set -euo pipefail
+          # $1 is containerApps or jobs, $2 what it is, $3 its name at Azure, and $4 a worker's mode.
+          fits() {
+            if ! mode=$(az rest --method get --uri "/subscriptions/{subscriptionId}/resourceGroups/$RG_NAME/providers/Microsoft.App/$1/$3?api-version=2024-03-01" --query "properties.configuration.activeRevisionsMode || 'Single'" --output tsv); then
+              echo "::error title=The $2 isn't there::Azure's own message is above. When it says that $3 wasn't found, this workflow and the app's infrastructure aren't from the same opscrew provision: merge the deploy workflow that the last one wrote, or run it again. The app wasn't changed."
+              return 1
+            fi
+            # A worker that provision made single since this workflow was written would run twice.
+            if [ "$1" = containerApps ] && [ "$mode" != "$4" ]; then
+              echo "::error title=The $2 doesn't fit::This workflow and the app's infrastructure don't agree on whether it may run only once (single in opscrew/plan.yaml): merge the deploy workflow that the last opscrew provision wrote, or run it again. The app wasn't changed."
+              return 1
+            fi
+          }
+${processes
+  .map((one) =>
+    one.kind === "job"
+      ? `          fits jobs "scheduled job ${one.name}" ${one.app}`
+      : `          fits containerApps "worker ${one.name}" ${one.app} ${"single" in one && one.single ? "Multiple" : "Single"}`,
+  )
+  .join("\n")}
+`;
   const deploy = `
       - name: Give ${what} the image and the app's settings
         env:
@@ -362,23 +388,12 @@ ${FUNCTIONS}
             name=$(of .name) app=$(of .app) kind=$(of .kind) latest="" ready="" previous="" state="" why=""
             type=containerApps what="worker $name"
             if [ "$kind" = job ]; then type=jobs what="scheduled job $name"; fi
-            if ! az rest --method get --uri "$group/$type/$app?$api" --output none; then
-              echo "::error title=The $what isn't there::Azure's own message is above. When it says that $app wasn't found, this workflow and the app's infrastructure aren't from the same opscrew provision: merge the deploy workflow that the last one wrote, or run it again."
-              exit 1
-            fi
             if ! settles "$type"; then
               echo "::error title=The $what wasn't changed::$why. Run this workflow again in a few minutes."
               exit 1
             fi
             # What it is now, also for the step that puts it back.
             az rest --method get --uri "$group/$type/$app?$api" --output json >"$RUNNER_TEMP/opscrew-$app.json"
-            # A worker that provision made single since this workflow was written would run twice.
-            mode=Single
-            if [ "$(of .single)" = true ]; then mode=Multiple; fi
-            if [ "$kind" = worker ] && [ "$(jq -r '.properties.configuration.activeRevisionsMode // "Single"' "$RUNNER_TEMP/opscrew-$app.json")" != "$mode" ]; then
-              echo "::error title=The $what wasn't changed::This workflow and the app's infrastructure don't agree on whether it may run only once (single in opscrew/plan.yaml): merge the deploy workflow that the last opscrew provision wrote, or run it again."
-              exit 1
-            fi
             if [ "$kind" = job ]; then
               printf 'job|%s|%s|\\n' "$name" "$app" >>"$RUNNER_TEMP/opscrew-processes"
               body >"$RUNNER_TEMP/opscrew-body.json"
@@ -393,7 +408,8 @@ ${FUNCTIONS}
             before=$latest previous=$ready
             if [ "$(of .single)" = true ]; then
               # The newest that got ready may be one that a failed run stopped. With none that runs, an
-              # earlier run left it stopped.
+              # earlier run left it stopped, and only that newest one is left to go by. It may have
+              # crashed after it got ready: the step that puts it back looks, and says so.
               previous=$(active | tail -n 1)
               previous=\${previous:-$ready}
             fi
@@ -402,7 +418,9 @@ ${FUNCTIONS}
               image=$(az containerapp revision show --resource-group "$RG_NAME" --name "$app" --revision "$previous" --query "properties.template.containers[0].image" --output tsv)
               case "$image" in mcr.microsoft.com/*) previous="" ;; esac
             fi
-            printf 'worker|%s|%s|%s|%s|%s\\n' "$name" "$app" "$previous" "$(of .single)" "$before" >>"$RUNNER_TEMP/opscrew-processes"
+            version=worker
+            if [ "$(of .single)" = true ]; then version=single; fi
+            printf '%s|%s|%s|%s|%s\\n' "$version" "$name" "$app" "$previous" "$before" >>"$RUNNER_TEMP/opscrew-processes"
             if [ "$(of .single)" = true ] && ! stops; then
               echo "::error title=The worker $name didn't stop::It may never run twice, and its old version was still there after about twelve minutes, so the new one wasn't started."
               exit 1
@@ -416,7 +434,6 @@ ${FUNCTIONS}
           done
 `;
   const back = `
-
       - name: Put the workers and jobs before it back
         if: \${{ failure() || cancelled() }}
         env:
@@ -426,46 +443,87 @@ ${env}
           # Without it, the run changed none of them.
           if [ ! -e "$RUNNER_TEMP/opscrew-processes" ]; then exit 0; fi
 ${FUNCTIONS}
+          # GitHub ends a cancelled run after about five minutes, wherever it is. So first comes a worker
+          # that the run may have stopped, then what keeps running until Azure has made the change, and
+          # then each single worker, which is away for a moment. Only the last one that the run changed
+          # may be unfinished.
           mapfile -t all <"$RUNNER_TEMP/opscrew-processes"
+          last="\${all[-1]}" order=() later=()
           for one in "\${all[@]}"; do
-            IFS='|' read -r kind name app previous single first <<<"$one" || true
-            latest="" ready="" state="" why="" worked=true
+            case "$one" in
+              "$last") ;;
+              "single|"*) later+=("$one") ;;
+              *) order+=("$one") ;;
+            esac
+          done
+          case "$last" in
+            "single|"*) order=("$last" "\${order[@]}" "\${later[@]}") ;;
+            *) order+=("\${later[@]}" "$last") ;;
+          esac
+          # Asks Azure for the version before it. 2 means that this run hadn't changed it.
+          asks() {
             if [ "$kind" = job ]; then
+              echo "The $what goes back to $image."
               # Azure says of a secret where the vault has it, never its value.
               jq -c '{ properties: { template: .properties.template, configuration: (.properties.configuration
                 | { replicaTimeout, scheduleTriggerConfig, secrets: [.secrets[]? | select(.keyVaultUrl) | { name, keyVaultUrl, identity }] }) } }' \\
-                "$RUNNER_TEMP/opscrew-$app.json" >"$RUNNER_TEMP/opscrew-body.json"
-              image=$(jq -r '.properties.template.containers[0].image' "$RUNNER_TEMP/opscrew-$app.json")
-              settles jobs && az rest --method patch --uri "$group/jobs/$app?$api" --body "@$RUNNER_TEMP/opscrew-body.json" --output none && taken "$image" || worked=false
-              # What Azure shows until the first deploy is no version of the app.
-              case "$worked $image" in "true mcr.microsoft.com/"*)
-                echo "::error title=No version of $name ran before it::There is nothing to put back: the scheduled job does nothing until a deploy works."
-                continue
-                ;;
+                "$RUNNER_TEMP/opscrew-$app.json" >"$RUNNER_TEMP/opscrew-body.json" || return 1
+              settles jobs && az rest --method patch --uri "$group/jobs/$app?$api" --body "@$RUNNER_TEMP/opscrew-body.json" --output none
+              return
+            fi
+            settles containerApps && look || return 1
+            if [ "$latest" = "$first" ]; then
+              if [ "$kind" = worker ] || [ "$(active)" = "$previous" ]; then return 2; fi
+            fi
+            echo "The $what goes back to $previous."
+            if [ "$kind" = worker ]; then
+              before=$latest
+              az containerapp revision copy --resource-group "$RG_NAME" --name "$app" --from-revision "$previous" --output none
+              return
+            fi
+            if ! stops; then
+              why="another version of it was still there after about twelve minutes"
+              return 1
+            fi
+            az containerapp revision activate --resource-group "$RG_NAME" --name "$app" --revision "$previous" --output none
+          }
+          # Looks whether it is back, and says so. $1 is what asks() ended with.
+          says() {
+            local worked=false
+            if [ "$1" = 0 ]; then
+              case "$kind" in
+                job) if taken "$image"; then worked=true; fi ;;
+                single) if settles containerApps && stays "$previous"; then worked=true; fi ;;
+                *) if runs; then worked=true; fi ;;
               esac
+            fi
+            # What Azure shows until the first deploy is no version of the app.
+            case "$worked $image" in "true mcr.microsoft.com/"*)
+              echo "::error title=No version of $name ran before it::There is nothing to put back: the $what does nothing until a deploy works."
+              return
+              ;;
+            esac
+            if [ "$worked" = true ]; then
+              echo "::notice title=$name is back::The $what has the version before it again."
+            else
+              echo "::error title=$name may not run::The version before it of the $what isn't back\${why:+: $why}. Look at $app in the Azure portal, or run this workflow again. You can also revert the commit and push, but keep the deploy workflow as it is now."
+            fi
+          }
+          for one in "\${order[@]}"; do
+            IFS='|' read -r kind name app previous first <<<"$one" || true
+            latest="" ready="" state="" why="" image="" what="worker $name"
+            if [ "$kind" = job ]; then
+              what="scheduled job $name"
+              image=$(jq -r '.properties.template.containers[0].image' "$RUNNER_TEMP/opscrew-$app.json")
             elif [ -z "$previous" ]; then
               echo "::error title=No version of $name ran before it::There is nothing to put back: the worker may not run until a deploy works."
               continue
-            elif [ "$single" = true ]; then
-              if settles containerApps && look; then
-                # This run got no further than asking.
-                if [ "$latest" = "$first" ] && [ "$(active)" = "$previous" ]; then continue; fi
-                stops && az containerapp revision activate --resource-group "$RG_NAME" --name "$app" --revision "$previous" --output none && settles containerApps && stays "$previous" || worked=false
-              else
-                worked=false
-              fi
-            elif ! settles containerApps || ! look; then
-              worked=false
-            else
-              if [ "$latest" = "$first" ]; then continue; fi
-              before=$latest
-              az containerapp revision copy --resource-group "$RG_NAME" --name "$app" --from-revision "$previous" --output none && runs || worked=false
             fi
-            if [ "$worked" = true ]; then
-              echo "::notice title=$name is back::The $kind $name has the version before it again."
-            else
-              echo "::error title=$name may not run::The version before it of the $kind $name isn't back\${why:+: $why}. Look at $app in the Azure portal, or revert the commit and push."
-            fi
-          done`;
-  return { deploy, back };
+            if asks; then answer=0; else answer=$?; fi
+            # Looked at meanwhile, all at once.
+            if [ "$answer" != 2 ]; then says "$answer" & fi
+          done
+          wait
+`;
+  return { check, deploy, back };
 }
