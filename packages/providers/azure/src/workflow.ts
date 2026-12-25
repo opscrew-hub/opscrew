@@ -467,7 +467,7 @@ ${given.map(([name, value]) => `            printf "export %s='%s'\\n" ${name} "
       vaultEnv,
       literal,
     });
-    deployStep = `      - name: Deploy the image and the app's settings to Azure Container Apps
+    deployStep = `${beside.check}      - name: Deploy the image and the app's settings to Azure Container Apps
         env:
 ${env}
           IMAGE_REF: \${{ steps.build.outputs.image }}${vaultEnv}${
@@ -511,7 +511,7 @@ ${command("          az containerapp update", [
             echo "::error title=The new version didn't start::$latest listens, but answered $HEALTH_PATH with $status. ${CONTAINER_APP_LOGS}"
             exit 1
           fi
-${beside.deploy}
+${beside.deploy}${beside.back}
       - name: Put the version before it back
         if: \${{ failure() || cancelled() }}
         env:
@@ -571,7 +571,7 @@ ${CONTAINER_APP_FUNCTIONS}
             echo "::error title=The app may be down::The version before it, $previous, isn't back. $why, so the new version has the visitors until a deploy works. ${CONTAINER_APP_LOGS}"
           else
             echo "::error title=The app is down::The version before it, $previous, doesn't work either. $why. The app is down until a deploy works. ${CONTAINER_APP_LOGS}"
-          fi${beside.back}`;
+          fi`;
   }
 
   const signIn = `      - name: Authenticate to Azure via GitHub OIDC (keyless)

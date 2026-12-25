@@ -5,11 +5,21 @@
  * change ends the run that asked for it while Azure goes on with it, and `modes` a worker's mode at
  * Azure. Nothing is known of the copies of those in `silent`, and those in `gone` aren't there. An
  * error is what `refuses` has the command of. `twice` gets the name of a worker that may run only
- * once and would have run beside its other version.
+ * once and would have run beside its other version, and `changes` each change it was asked for.
  */
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
 
 const file = process.env.FAKE_AZURE;
+// One question at a time: a step may ask several at once.
+for (;;) {
+  try {
+    mkdirSync(`${file}.lock`);
+    break;
+  } catch {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  }
+}
+process.on("exit", () => rmdirSync(`${file}.lock`));
 const state = JSON.parse(readFileSync(file, "utf8"));
 const args = process.argv.slice(2);
 const flag = (name) => args[args.indexOf(`--${name}`) + 1];
@@ -101,6 +111,9 @@ if (state.underway !== undefined) {
 
 const revisionOf = (app, wanted) => app.revisions.find((one) => one.name === wanted);
 const command = args.filter((arg, at) => at < 3 && !arg.startsWith("--")).join(" ");
+if (/ (copy|activate|deactivate)$/.test(command) || (args[0] === "rest" && flag("method") === "patch")) {
+  state.changes = [...(state.changes ?? []), `${command.split(" ").at(-1)} ${name}`];
+}
 
 const end = (text) => {
   process.stderr.write(`${text}\n`);
@@ -142,6 +155,7 @@ else if (command === "containerapp show") {
   const now = isJob ? job(name) : made(name);
   if (flag("method") === "get") {
     if (query.includes("image")) say(now.properties.template.containers[0].image);
+    else if (query.includes("activeRevisionsMode")) say(now.mode ?? "Single");
     else if (query !== "") {
       say(underway(name) ? "InProgress" : (now.properties?.provisioningState ?? "Succeeded"));
     } else if (isJob) say(JSON.stringify(now));

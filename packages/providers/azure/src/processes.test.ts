@@ -92,6 +92,10 @@ describe("an app's workers and jobs on Container Apps", () => {
     expect(text.indexOf("Put the workers and jobs before it back")).toBeGreaterThan(
       text.indexOf("Give the workers and the scheduled jobs"),
     );
+    // It comes first: the app's new version runs by then, and a worker may be stopped.
+    expect(text.indexOf("Put the version before it back")).toBeGreaterThan(
+      text.indexOf("Put the workers and jobs before it back"),
+    );
   });
 
   it("get at most 8 GB of memory", () => {

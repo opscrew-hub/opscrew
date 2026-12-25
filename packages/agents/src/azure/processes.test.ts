@@ -17,6 +17,7 @@ import {
 } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { mergeFirstText } from "../shared/added-processes";
 import type { ScriptedApprovalHandler } from "../testing";
 import type { TestPhaseDeps } from "../testing/deps";
 import {
@@ -223,8 +224,8 @@ describe("provision of an app with workers and jobs on Azure Container Apps", ()
     const { deps, engine, plan } = await provisioned(DECLARED);
     const type = "azurerm_container_app";
     const address = 'azurerm_container_app.worker["mailer"]';
-    const provisionWith = async (action: "update" | "delete", after: unknown) => {
-      const change = { before: { revision_mode: "Single" }, after };
+    const provisionWith = async (action: "update" | "delete", after: unknown, was = "Single") => {
+      const change = { before: { revision_mode: was }, after };
       engine.pending = [{ address, type, name: "worker", provider: "azurerm", action }];
       engine.pendingJson = [{ address, type, change }];
       const { mergeFirst = "" } = await runAzureProvision(deps, {
@@ -240,12 +241,26 @@ describe("provision of an app with workers and jobs on Azure Container Apps", ()
     const single = await provisionWith("update", { revision_mode: "Multiple" });
     const gone = await provisionWith("delete", null);
     const other = await provisionWith("update", { revision_mode: "Single" });
-    for (const text of [single.asked, single.last, gone.asked, gone.last]) {
+    const twice = await provisionWith("update", { revision_mode: "Single" }, "Multiple");
+    for (const text of [single.asked, single.last, gone.asked, gone.last, twice.asked]) {
       expect(text).toMatch(/Merge the deploy workflow.*before you push anything else.*mailer/);
     }
     expect(gone.asked).toContain("mailer goes");
     expect(single.asked).toContain("mailer may run only once");
+    expect(twice.asked).toContain("mailer may run twice for a moment");
+    expect(gone.asked).toContain("the app keeps the version it has");
     expect(`${other.asked} ${other.last}`).not.toContain("Merge the deploy workflow");
+  });
+
+  it("says that they leave Container Apps when the app moves to a server", () => {
+    const changes = ["azurerm_container_app.app", 'azurerm_container_app.worker["mailer"]'].map(
+      (address) => ({ address, type: "azurerm_container_app", action: "delete" }),
+    );
+    const planJson = {
+      resource_changes: changes.map((one) => ({ ...one, change: { before: {}, after: null } })),
+    };
+    const summary = { changes, planJson } as unknown as Parameters<typeof mergeFirstText>[0];
+    expect(mergeFirstText(summary, "deploy.yml")).toContain("mailer leaves Container Apps");
   });
 
   it("compares them with what Azure has (drift)", async () => {
@@ -282,6 +297,7 @@ interface FakeRun {
 /** What the fake Azure has: see `__fixtures__/az.mjs`. */
 interface FakeState extends FakeRun {
   twice: string[];
+  changes: string[];
   modes: Record<string, string>;
   apps: Record<
     string,
@@ -326,7 +342,7 @@ async function azureAfter(
   for (const program of ["az", "sleep"]) await chmod(join(folder, "bin", program), 0o755);
   const steps = (parse(workflow) as { jobs: { deploy: { steps: Step[] } } }).jobs.deploy.steps;
   const mine = steps.filter(({ name }) => /workers|jobs/.test(name));
-  expect(mine).toHaveLength(2);
+  expect(mine).toHaveLength(3);
   const state = join(folder, "state.json");
   await writeFile(state, JSON.stringify({ twice: [], modes, apps: {}, jobs: {} }));
   const logs: string[] = [];
@@ -337,7 +353,10 @@ async function azureAfter(
     await mkdir(temp);
     const { fails, cancels, silent, gone, refuses } = wrong[at] ?? {};
     const before = JSON.parse(await readFile(state, "utf8")) as FakeState;
-    await writeFile(state, JSON.stringify({ ...before, fails, cancels, silent, gone, refuses }));
+    await writeFile(
+      state,
+      JSON.stringify({ ...before, changes: [], fails, cancels, silent, gone, refuses }),
+    );
     const filled = (text: string) =>
       text
         .replaceAll("${{ '${{' }}", "\u0000")
@@ -455,6 +474,30 @@ describe.skipIf(!HAS_JQ)(
       },
     );
 
+    // GitHub ends a cancelled run after five minutes: what is left then should do the least harm.
+    it("first brings back a single worker that it stopped, and one it has to stop later", async () => {
+      const { workflow } = await provisioned(DECLARED);
+      const changes = async (fails: string) => {
+        const { now, log } = await azureAfter(workflow, ["app:1", "app:2"], {
+          1: { fails: [fails] },
+        });
+        // Each line is there before its change, also when the run ends in between.
+        expect(log).toContain("The worker mailer goes back to worker-mailer--2");
+        expect(log).toContain("The worker beat goes back to worker-beat--2");
+        expect(now.twice).toEqual([]);
+        return now.changes;
+      };
+      expect(await changes("worker-beat app:2")).toEqual([
+        ...["patch worker-mailer", "deactivate worker-beat", "patch worker-beat"],
+        ...["deactivate worker-beat", "activate worker-beat", "copy worker-mailer"],
+      ]);
+      const all = await changes("job-tick app:2");
+      expect(all.slice(-5)).toEqual([
+        ...["copy worker-mailer", "patch job-report"],
+        ...["deactivate worker-beat", "activate worker-beat", "patch job-tick"],
+      ]);
+    });
+
     it("puts a single worker back that an earlier run left stopped", async () => {
       const { workflow } = await provisioned(DECLARED);
       const { running, log } = await azureAfter(workflow, ["app:1", "app:2", "app:3"], {
@@ -468,8 +511,12 @@ describe.skipIf(!HAS_JQ)(
       expect(log).not.toContain("No version of beat ran before it");
     });
 
-    it("says that a workflow doesn't fit the infrastructure, and changes no worker", async () => {
+    it("says that a workflow doesn't fit the infrastructure, before it changes anything", async () => {
       const { workflow } = await provisioned(DECLARED);
+      const names = [...workflow.matchAll(/^ {6}- name: (.+)$/gm)].map(([, name]) => name);
+      const checks = names.findIndex((name) => name?.startsWith("Check that the workers"));
+      expect(checks).toBeGreaterThan(0);
+      expect(names[checks + 1]).toMatch(/^Deploy the image/);
       // Since the workflow was written, provision made a worker single, or took it away.
       const single = await azureAfter(workflow, ["app:1"], {}, { "worker-mailer": "Multiple" });
       expect(single.failed).toBe(true);
@@ -478,6 +525,7 @@ describe.skipIf(!HAS_JQ)(
       const gone = await azureAfter(workflow, ["app:1"], { 0: { gone: ["worker-mailer"] } });
       expect(gone.failed).toBe(true);
       expect(gone.log).toMatch(/worker mailer isn't there.*merge the deploy workflow/);
+      expect([...single.now.changes, ...gone.now.changes]).toEqual([]);
     });
 
     it("doesn't count a worker as running when Azure doesn't say so", async () => {

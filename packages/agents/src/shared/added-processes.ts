@@ -161,27 +161,36 @@ const ProcessChangesSchema = z.looseObject({
 
 /**
  * What to do before the next push when a plan of Azure Container Apps takes a worker or a scheduled
- * job away, or lets a worker run only once from now on: the deploy workflow on the branch still has
- * them as they were, so its deploys fail until the new one is merged. Undefined for any other plan.
+ * job away, or changes whether a worker may run only once: the deploy workflow on the branch still
+ * has them as they were, so its deploys fail until the new one is merged. Undefined for any other
+ * plan.
  */
 export function mergeFirstText(
   { changes, planJson }: Pick<PlanSummary, "changes" | "planJson">,
   workflow: string,
 ): string | undefined {
+  const goes = (address: string) =>
+    changes.some((one) => one.address === address && one.action === "delete");
+  // Without the web process there, the app moves to another compute, and they run on there.
+  const how = goes("azurerm_container_app.app") ? "leaves Container Apps" : "goes";
   const planned = ProcessChangesSchema.safeParse(planJson).data?.resource_changes ?? [];
   const parts = planned.flatMap(({ address, type, change }) => {
     const [, name] =
       /^azurerm_container_app(?:_job)?\.(?:worker|job)\["([^"]+)"\]$/.exec(address) ?? [];
     if (name === undefined) return [];
-    if (changes.some((one) => one.address === address && one.action === "delete")) {
+    if (goes(address)) {
       const kind = type === "azurerm_container_app" ? "worker" : "cron job";
-      return [`the ${kind} ${name} goes`];
+      return [`the ${kind} ${name} ${how}`];
     }
-    return change.before?.revision_mode === "Single" && change.after?.revision_mode === "Multiple"
-      ? [`the worker ${name} may run only once at a time from now on`]
+    const [before, after] = [change.before?.revision_mode, change.after?.revision_mode];
+    if (before === "Single" && after === "Multiple") {
+      return [`the worker ${name} may run only once at a time from now on`];
+    }
+    return before === "Multiple" && after === "Single"
+      ? [`the worker ${name} may run twice for a moment from now on, during a deploy`]
       : [];
   });
   return parts.length === 0
     ? undefined
-    : `Merge the deploy workflow that this run wrote (${workflow}) before you push anything else: ${listText(parts)}, and until then every deploy fails and puts the app's version before it back.`;
+    : `Merge the deploy workflow that this run wrote (${workflow}) before you push anything else: ${listText(parts)}, and until then every deploy fails, and the app keeps the version it has.`;
 }
