@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { CanaryGitHubApi, DriftReport } from "@opscrew/agents";
 import { DEPLOYED_AT, FakeGitHub, testPlan } from "@opscrew/agents/testing";
-import { type HostPlan, hostPlanHash } from "@opscrew/connector-ssh-host";
+import { type ApplyResult, type HostPlan, hostPlanHash } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { RunReportSchema, resolveProjectPaths } from "@opscrew/core";
 import { CANARY_INPUTS, ROLLBACK_INPUTS } from "@opscrew/iac-templates";
@@ -226,7 +226,7 @@ describe("opscrew canary (Feature 058 Wave A)", () => {
           host: server,
           run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
         }),
-        apply: async () => ({ applied: ["canary-rollout"], skipped: [] }),
+        apply: async (): Promise<ApplyResult> => ({ applied: ["canary-rollout"], skipped: [] }),
         readStatus: async () => ({
           app: "shop",
           activeTargets: ["shop-app-1:3000"],
