@@ -326,6 +326,28 @@ export interface RconResult {
 091 reads nothing of 090. The hello is the only shared message, and each feature adds its own field.
 If 090 lands first, 091 keeps 090's hello field as it is; if 091 lands first, 090 does the same.
 
+### D9. The LinuxGSM games' own RCON on bare metal (#600, 2026-12-25)
+
+- **One table,** `LINUXGSM_RCON_GAMES` in `packages/plan-schema/src/linuxgsm-rcon.ts`, keyed by server
+  script: protocol, whose port, the files and settings, and flags (`whenStopped`, `emptyIsOff`,
+  `adminPassword`, `startParameter`, `deprecated`), `evidence` and `checkedLive`. The errors for games left
+  out are beside it. A further protocol adds a value to `protocol` and an adapter.
+- **Separate code for these games** (`native-game-rcon.ts`, `server-agent/src/game-rcon-native`), rendered
+  only for them, so that every other plan's script stays the same.
+- **`rcon.game` and `rconOff` in the bounds:** the game's entry with RCON, and without RCON in a plan that
+  keeps `controls`, the files where the agent turns off what an earlier plan turned on.
+- **The marker** `.opscrew-rcon` beside `serverfiles` holds SHA-256 hashes of the password OpsCrew wrote
+  last, never the password. That is how a later agent knows its own from a user's.
+- **`whenStopped`:** the agent looks at the game's start and stop about every 10 seconds, writes while it is
+  stopped, and looks again 2 minutes after a start, because some games write their config soon after it.
+  Until the game has started with the settings, the state is `restart-needed`.
+- **cs2's address** comes from `/proc/net/tcp`, since the game may listen on LinuxGSM's `-ip` address alone.
+  Whether the game needs `-usercon` is open: the error for a port nobody listens on names it, and OpsCrew
+  changes no start parameters.
+- **BattlEye's folder** (Arma 3, DayZ) is `serverfiles/battleye`. BattlEye documents the file's name and
+  "your BE working directory" only, so the folder is inferred from where the games ship it. A wrong folder
+  shows as `rcon-not-listening`, never as ready to use.
+
 ## Security model
 
 - **Who grants:** the owner, by approving the plan's hash. The approval note and a line of the

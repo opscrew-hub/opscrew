@@ -234,3 +234,20 @@ to test duplicate names, reused ids, stale sessions, disconnects and ambiguous r
 - **The only shared surface:** the hello message. 090 and 091 each add their own field
   (090's name is 090's; 091 adds `rcon` and `controls`), and neither reads the other's. 091 builds,
   tests and ships without 090.
+
+## R10. LinuxGSM's games on bare metal (#600)
+
+Read on 2026-12-25: LinuxGSM v26.6.0 (`_default.cfg` start parameters, `info_game.sh`, `install_config.sh`),
+its Game-Server-Configs at 0908d34, Valve's Source RCON page, CoD4x's source, BattlEye's RCon documents and
+the games' own wikis. Each entry of `LINUXGSM_RCON_GAMES` says in `evidence` what it rests on.
+
+- **Start parameters win.** LinuxGSM passes `rconport` and `rconpassword` to Factorio and Insurgency:
+  Sandstorm, over any setting in Sandstorm's `Game.ini`, and `rconport` to Operation: Harsh Doorstop. Their
+  settings go into LinuxGSM's `secrets-<script>.cfg`, which it reads after its other configs.
+- **Files not in LinuxGSM's configs:** Conan Exiles' `Game.ini` (the game's wiki), HumanitZ's settings
+  (hosting companies' guides only), Avorion's `server.ini` (the game writes it), BattlEye's
+  `beserver_x64.cfg`.
+- **Second-hand protocol evidence:** cs2, ark, pw, pz, mh, squad44, sb, av, hz and ohd rest on clients made
+  for each game. The lead accepted that on 2026-12-25, with `checkedLive: false` on every entry.
+- **ARK** sends packets nobody asked for with id 0, and answers a command that says nothing with "Server
+  received, But no response!!". The client skips the first and reports the second as `acknowledged`.

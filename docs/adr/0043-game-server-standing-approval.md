@@ -793,3 +793,60 @@ The founder confirmed this amendment on 2026-12-24.
 block (OpenRA's `Server`) counts like a missing INI section: the agent adds it at the end of the file together
 with the granted setting directly in it, also when the file is empty. The block's name is the one in the
 setting's approved pointer. The agent adds no deeper blocks, and none in the other formats.
+
+## Amendment (2026-12-25, #600): RCON for LinuxGSM's games on bare metal
+
+**Context.** Since the 2026-12-16 amendment (#398) bare metal takes console commands only through the
+game's tmux session, which can't say whether the game read them. The 2026-12-17 amendment brought RCON
+there for Arma Reforger's controls. Many other games LinuxGSM runs speak the same two protocols, but
+nothing set their RCON up on the server.
+
+**Decision (the lead, 2026-12-25).** For the games in `LINUXGSM_RCON_GAMES` (`packages/plan-schema`),
+a native plan may set `console: rcon` with `rcon: { port, passwordVar, protocol }`. `linuxgsm` stays the
+default, and nothing picks RCON by itself.
+- **The table names the files.** Each entry has the protocol, the settings files and the names of the
+  settings that turn RCON on and hold its password, port and address. The root-owned bounds carry only the
+  plan's own game's entry, and the plan's hash binds it. No request names a file, a setting or a port.
+- **What is written, and by whom.** The data helper, as the game's user, writes those settings and leaves
+  every other byte. It refuses links, files of another owner, and a file where a setting isn't clear. It
+  needs `world-backup` or `config-edit`, as before, and no new sudo rule. All files are in `serverfiles`,
+  except Project Zomboid's one server file and LinuxGSM's own `secrets-<script>.cfg` of three games, each
+  named exactly. In LinuxGSM's file, which its shell reads, OpsCrew keeps one block of its own with a
+  password of letters and digits and a port.
+- **A game that writes its own config** is changed only while it is stopped, since it would overwrite a
+  change made while it runs. With `stop` and `start` granted, an owner's `restart` stops the game, writes
+  and starts it. The agent never starts, stops or restarts a game on its own.
+- **An admin password.** In ARK and Palworld RCON's password is also the in-game admin password. One that
+  OpsCrew didn't write stays, and RCON stays off until the owner empties it.
+- **The port.** On its own TCP or UDP port, or, for Source engine games and CoD4x, on TCP at the number of
+  the game's UDP port. OpsCrew opens no port for it. The plan refuses RCON's port among the public ones of
+  its transport, and another app's port on the same server. RCON is bound to the loopback address where the
+  game has a setting for it. Elsewhere the server's firewall is what closes it, and provision stops while a
+  rule in the server's ufw lets every address reach it.
+- **A command.** The agent finds the address in the kernel's list of listeners and sends the password only
+  when the game's own user holds the port. It logs in once and sends the command once. `ok` means that the
+  game answered or confirmed it. It never falls back to the tmux session, and no answer means that the command may have run.
+- **RCON out of the plan.** With `controls` kept, the agent takes its settings back: it turns RCON off and
+  empties the password, or, where an empty one doesn't turn it off, leaves a random one that it keeps
+  nowhere. Otherwise provision says how to do it by hand.
+- **Other protocols** (Rust, Telnet, GoldSrc, Quake and the rest) stay refused, with the reason in the error.
+- **Unchanged.** The actions list, the sudo rules, the proxy, the public ports, moderation (Arma Reforger's
+  dialect alone), and every plan without `console: rcon` natively. One exception: a plan with `controls` and
+  no RCON for a game in the table gets a new script and manifest, so that the agent can take RCON back. No
+  release has that kind of plan yet.
+
+**What this widens (D7's disclosure).**
+- **A leaked agent token** can run any RCON command of the game. `console-command` through the tmux session
+  already gave it the game's console. It can't read RCON's password.
+- **The password** is in the game's config, which the game's user can read, and in the deploy user's
+  `game-agent.env`. Whoever holds it can run any RCON command from any program on the server, and from
+  outside it if someone opens the port. In ARK and Palworld it also makes a player an admin.
+- **In the process list.** LinuxGSM passes RCON's password to Factorio and Insurgency: Sandstorm as a start
+  parameter, so every user of the server can read it while the game runs.
+- **Another program on the server** that takes the port between the agent's check and its login gets the
+  password.
+- The plan, the design summary and the guide say this plainly.
+
+No entry has been checked on a live server yet. Each one names its evidence, and the approval and the guide
+say so. This is the same bounded permission the 2026-12-17 amendment gave Arma Reforger, for more games. It
+loosens no other bound.
