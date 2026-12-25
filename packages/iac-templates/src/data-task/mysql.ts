@@ -423,7 +423,10 @@ stilled() {
   : > "$work/events"
   [ "$has" = 0 ] || echo "SELECT body FROM $kept.kept;" | origin --raw > "$work/events" || broke "$err"
   if [ ! -s "$work/events" ]; then
+    # It looks at the views too, and stops at one that no longer works.
+    step=schema
     from_copy --events --no-data --no-create-info --skip-triggers --skip-routines > "$work/events" 2> "$err" || broke "$err"
+    step=source
     origin << SQL || broke "$err"
 CREATE DATABASE IF NOT EXISTS $kept;
 CREATE TABLE IF NOT EXISTS $kept.kept (id INT PRIMARY KEY, body LONGBLOB NOT NULL);
