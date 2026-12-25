@@ -2,6 +2,7 @@ export {
   ACME_DNS01_ENV_FILE,
   ACME_DNS01_HOOK_SCRIPT,
   ACME_DNS01_SCRIPT_PATH,
+  acmeDns01ProviderHook,
   renderAcmeDns01Hook,
 } from "./acme/dns01";
 export * from "./addons";
@@ -124,13 +125,17 @@ export * from "./portainer-host";
 export * from "./portainer-target";
 export {
   certificateLaterHosts,
-  dnssrvOriginFolder,
+  edgeCertificateNeedsDns,
+  lacksOriginCertificate,
+  originCertificateFolder,
+  proxyingEdge,
   sharesWebFromCloudflare,
   thirdPartyEdgeId,
   usesCompactEdgeCidrs,
+  usesDns01OriginCertificate,
   usesDnssrvEdge,
-  usesDnssrvOriginCertificate,
   usesOriginMtls,
+  usesSelfSignedOriginCertificate,
   usesSharedOriginHeader,
   webOnlyFromCloudflare,
   webPortsOpenTo,

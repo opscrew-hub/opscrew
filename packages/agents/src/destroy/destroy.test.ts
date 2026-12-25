@@ -34,7 +34,7 @@ import {
 import { setMailServerEnabledForTests } from "@opscrew/plan-schema/testing";
 import { describe, expect, it } from "vitest";
 import { fakeUptimeAccount, provisionedUptime, WEBHOOK_URL } from "../check/uptime.fakes";
-import { recordDnssrvEdge } from "../dnssrv/edge";
+import { recordDnssrvEdge, recordServedNames } from "../dnssrv/edge";
 import { FakeDnssrv } from "../dnssrv/testing";
 import { mailPlan, mailZone } from "../provision/__fixtures__/mail-server";
 import { mailcowSecretsFile } from "../provision/mailcow-secrets";
@@ -3180,6 +3180,35 @@ describe("opscrew destroy with the domain in OpsCrew Managed DNS (#187)", () => 
     }
   });
 
+  it("leaves the names of another app on its server, by the plan and by the record (#607)", async () => {
+    const base = dnssrvDeployed();
+    const at = (domain: string, deployed: string): DeployPlan => ({
+      ...base,
+      dns: { ...base.dns, domain, www: false },
+      deployment: { ...base.deployment, url: `https://${deployed}` },
+    });
+    // The app moved to new.example.com elsewhere; the plan names that, or was edited back since.
+    for (const domain of ["new.example.com", "app.example.com"]) {
+      const dns = new FakeDnssrv(["example.com"]);
+      for (const name of ["new.example.com", "www.new.example.com", "app.example.com"]) {
+        dns.add(name, "A", SERVER_IPV4);
+      }
+      const { deps, services } = await setup({
+        plan: at(domain, "new.example.com"),
+        answer: typesEveryName,
+        services: { dnssrv: dns },
+      });
+      const outdated = at("app.example.com", "app.example.com");
+      await recordServedNames(deps.paths, outdated, { ipv4: SERVER_IPV4 });
+      await runDestroy(deps, { services });
+      expect(dns.stored.map(({ fqdn }) => fqdn).sort()).toEqual([
+        "app.example.com",
+        "www.new.example.com",
+      ]);
+      expect(deps.reporter.text()).toContain("deleted nothing");
+    }
+  });
+
   it("never says names are deleted that it left because they point elsewhere (#599)", async () => {
     const base = dnssrvDeployed();
     const dns = new FakeDnssrv(["example.com"]);
@@ -3202,6 +3231,59 @@ describe("opscrew destroy with the domain in OpsCrew Managed DNS (#187)", () => 
     expect((error as Error).message).toContain("The apply failed");
     expect((error as Error).message).not.toContain("already deleted");
     expect(dns.stored).toHaveLength(1);
+  });
+
+  it("covers the names of an earlier domain, and of DNS that moved elsewhere (#607)", async () => {
+    const base = dnssrvDeployed();
+    const at = (domain: string, provider: "dnssrv" | "none"): DeployPlan => ({
+      ...base,
+      dns: { ...base.dns, domain, provider },
+      // As the last provision recorded it, before the plan was edited.
+      deployment: { ...base.deployment, url: "https://app.example.com" },
+    });
+    for (const refused of [false, true]) {
+      for (const provider of ["dnssrv", "none"] as const) {
+        const dns = new FakeDnssrv(["example.com"]);
+        dns.add("app.example.com", "A", SERVER_IPV4);
+        const { deps, services } = await setup({
+          plan: at("new.example.com", provider),
+          answer: (request) =>
+            refused && request.title.startsWith("Delete the OpsCrew Managed DNS records")
+              ? false
+              : typesEveryName(request),
+          services: { dnssrv: dns },
+        });
+        await recordServedNames(deps.paths, at("app.example.com", "dnssrv"), {
+          ipv4: SERVER_IPV4,
+        });
+        const { remaining } = await runDestroy(deps, { services });
+        expect(dns.stored).toHaveLength(refused ? 1 : 0);
+        expect(remaining.join(" ").includes("app.example.com in OpsCrew Managed DNS")).toBe(
+          refused,
+        );
+      }
+    }
+  });
+
+  it("names the record in the user's own DNS before anything is deleted (#607)", async () => {
+    const base = dnssrvDeployed();
+    const { deps, services } = await setup({
+      plan: {
+        ...base,
+        dns: { ...base.dns, provider: "none" },
+        deployment: { ...base.deployment, url: "https://app.example.com" },
+      },
+      answer: typesEveryName,
+    });
+    let asked = "";
+    await runDestroy(deps, {
+      services,
+      confirm: async (preview) => {
+        asked = JSON.stringify(preview);
+        return true;
+      },
+    });
+    expect(asked).toMatch(/app\.example\.com.*at your DNS provider.*before you confirm/);
   });
 
   it("lists the records as left when their removal is refused, and the teardown stands", async () => {

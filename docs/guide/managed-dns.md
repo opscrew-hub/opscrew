@@ -71,7 +71,7 @@ OpsCrew Managed DNS uses two separate, least-privilege bearer token types:
 | Variable | Token prefix | Where it lives | What it can do |
 |---|---|---|---|
 | `OPSCREW_DNSSRV_TOKEN` | `dnssrv_cli_<uuid>_<64hex>` | Your local machine only (never on servers or in GitHub Actions) | Reads zone status/records and applies hash-approved record plans during `provision`, `retarget`, `drift`, and `destroy`. |
-| `OPSCREW_DNSSRV_ACME_TOKEN` | `dnssrv_acme_<uuid>_<64hex>` | The server only, in a root-owned `0600` file: `/etc/opscrew/dnssrv-acme.env` for previews, `/etc/opscrew/dnssrv-acme-<app>.env` for an app behind Bunny.net or Gcore (delivered over stdin at apply time) | Only needed for previews' wildcard TLS (`*.<preview-domain>`) and for the server's certificate behind [Bunny.net or Gcore](#an-edge-proxy-in-front). Scoped server-side to setting and deleting `_acme-challenge.<hostname>` `TXT` records (`TTL = 60s`). |
+| `OPSCREW_DNSSRV_ACME_TOKEN` | `dnssrv_acme_<uuid>_<64hex>` | The server only, in a root-owned `0600` file: `/etc/opscrew/dnssrv-acme.env` for previews, `/etc/opscrew/dnssrv-acme-<app>.env` for an app behind Bunny.net (delivered over stdin at apply time) | Only needed for previews' wildcard TLS (`*.<preview-domain>`) and for the server's certificate behind [Bunny.net](#an-edge-proxy-in-front). Scoped server-side to setting and deleting `_acme-challenge.<hostname>` `TXT` records (`TTL = 60s`). |
 
 Normal (non-wildcard) apps obtain Let's Encrypt certificates over HTTP-01 via Caddy and do **not**
 need `OPSCREW_DNSSRV_ACME_TOKEN`.
@@ -102,7 +102,8 @@ Once the server's address is known (after the infrastructure apply), provision b
 - `CAA` records naming the certificate authorities Caddy uses, Let's Encrypt and Sectigo (ZeroSSL,
   Caddy's fallback) — never on the zone's apex, where a `CAA` record would bind every name in the
   zone;
-- with `dns.www` turned off, OpsCrew's own records at `www.<domain>` are deleted.
+- with `dns.www` turned off, OpsCrew's own records at `www.<domain>` are deleted if they point at this
+  app. Provision names any others in a warning and leaves them, since another app may use them.
 
 Before anything is created, provision checks the token, the zone, `dns.edge`, and the names the app
 needs: if a record someone else created holds one (or a `CNAME` sits there), it stops and names the
@@ -115,6 +116,25 @@ follows its apply (`--approve <infra>`; the next run shows the records hash). On
 exists, `--plan-only` shows both hashes:
 `opscrew provision --approve <infra> --approve <records>`. A records hash is never accepted in place
 of the infrastructure plan's hash.
+
+## When the domain changes
+
+When you change or remove `dns.domain`, the old domain's records go before the new ones are written,
+through a removal plan of their own for which you type the app's name. OpsCrew deletes only records it
+made that point at this app's server. It knows the names from its own record of the last provision, or
+without it from the address the plan was last deployed at. If you refuse that plan, OpsCrew writes no new
+records and asks again with the next run. The same holds for the previews' wildcard.
+
+- **DNS moved elsewhere, same domain:** the old records stay, since the server still serves them until
+  the domain changes or you run `opscrew destroy`. Keep `OPSCREW_DNSSRV_TOKEN` for that run.
+- **OpsCrew can't read the old zone** (each token is for one zone): provision names the address to look
+  for, and you delete those records in the dashboard.
+- **`opscrew destroy`** deletes the records of an earlier domain too, or lists them under what remains.
+
+Several apps can run on one server, so OpsCrew deletes only the names of the domain that was deployed
+last (`deployment.url` in `opscrew/plan.yaml`, which provision writes). If this computer remembers an
+older name that still points at the server, provision and destroy name it in a warning and leave it:
+delete its record in the dashboard if no app uses it.
 
 ## Errors and what they mean
 
@@ -158,7 +178,7 @@ provision says so before anything is created.
   wrote before. Any other record there, your own `TXT` or `MX` included, stops provision before
   anything is created, and the message names it. If you keep a `CAA` record at a parent name, it must allow the edge's certificate
   authority: `letsencrypt.org` for Bunny.net and Gcore, `certainly.com` for Fastly.
-- **Behind Bunny.net or Gcore,** a `CNAME` of yours at `_acme-challenge.<domain>` stops provision too:
+- **Behind Bunny.net,** a `CNAME` of yours at `_acme-challenge.<domain>` stops provision too:
   the server proves its own certificate by a `TXT` record there, which can't stand beside it.
 - **The zone's apex** (`example.com`) can't have a `CNAME`. With Fastly it gets `A` and `AAAA` records
   at Fastly's anycast addresses. With Bunny.net and Gcore it gets an `ALIAS`.
@@ -179,7 +199,8 @@ edge's address in the infrastructure state: it looks in the old domain's zone fo
 point there, and leaves every name that points anywhere else. If the DNS has moved away and OpsCrew
 can't read the old zone, the approval names the address to look for, and you delete those records in
 the dashboard first. At Gcore and Fastly several apps can share one address, so there OpsCrew looks
-only at the domain the edge served last and its `www.`. If the DNS moves elsewhere and the edge stays,
+only at the domain that was deployed last, and at its `www.` if the app had one. A name that only an
+outdated record on this computer knows is said in a warning and stays. If the DNS moves elsewhere and the edge stays,
 the records stay until the domain or the edge goes, so keep `OPSCREW_DNSSRV_TOKEN` for that run.
 
 A record OpsCrew did not create still stops provision before anything is created.
@@ -194,6 +215,9 @@ run `opscrew provision` again: it goes on with the records. Or remove `dns.edge`
 and `httpAllowedFrom: any`, and run it to serve the app directly.
 
 ### Without HTTPS for a while
+
+For an app people use, provision gets the certificate that Bunny.net checks on the server before the
+names move, through a host plan of its own.
 
 Bunny.net and Gcore get a certificate for your domain only once it points at them, and Fastly only
 once it sees the record that proves the domain:
@@ -229,8 +253,8 @@ Pick a quiet time, and merge the pull request right after provision, so the depl
 
 The edge connects to your server over HTTPS:
 
-- **Bunny.net and Gcore** answer Let's Encrypt's HTTP check themselves, so your server can't pass it.
-  It gets its certificate through a `TXT` record at `_acme-challenge.<domain>` instead. Create an ACME
+- **Bunny.net** checks that certificate, and answers Let's Encrypt's HTTP check itself, so your server
+  can't pass it. It gets its certificate through a `TXT` record at `_acme-challenge.<domain>` instead. Create an ACME
   DNS-01 token for that name in the OpsCrew dashboard and set it before provision:
 
   ```bash
@@ -245,11 +269,15 @@ The edge connects to your server over HTTPS:
   token's format: whether it may write that record shows at the next renewal. Once you remove the
   edge, provision removes the renewal and the token from the server, and the certificate's files with
   the first run after the deploy.
+- **Gcore** doesn't check the certificate, so the server signs its own and needs no token. The connection is
+  encrypted, but Gcore wouldn't notice another server in its place:
+  [what that means](gcore.md#the-connection-from-gcore-to-your-server).
 - **Fastly** uses a certificate OpsCrew makes, and no ACME token. It needs
   `security.httpAllowedFrom: edge`.
 
-`opscrew status` and `opscrew verify` read the certificate visitors get from the edge. They don't
-check the server's own renewal. If it fails, the timer's log says why:
+`opscrew status` and `opscrew verify` read the certificate visitors get from the edge, and on the server
+the real end date of the one it renews itself. They warn when the last renewal failed or is overdue, and
+fail once the certificate has ended. The timer's log says why:
 `sudo journalctl -u opscrew-app-tls@<app>`.
 
 ### Moving to another server
@@ -312,6 +340,9 @@ OpsCrew Managed DNS without a Cloudflare account:
   (`0600`, `deploy:deploy`). Because only the single wildcard name appears in public Certificate
   Transparency logs, individual preview hostnames (`pr-<number>-<random>.preview.example.com`) are
   not published.
+  Provision with OpsCrew 0.2.17 or older installed a renewal whose certificate Caddy loads only after
+  its next change or restart: run `opscrew provision --env preview` once more, with the token, to
+  replace it.
 - **ACME token isolation:** Create a dedicated `OPSCREW_DNSSRV_ACME_TOKEN` (`dnssrv_acme_...`)
   scoped strictly to `_acme-challenge.<previews.domain>` — never reuse production's ACME token,
   because OpsCrew validates the `dnssrv_acme_` prefix locally and cannot prove the token's
