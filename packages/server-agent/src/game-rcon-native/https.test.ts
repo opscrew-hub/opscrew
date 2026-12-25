@@ -74,11 +74,13 @@ describe("runHttpsCommand", () => {
   it("tells a command that ran without a word from one that failed", async () => {
     const quiet = await game(json(200, { data: { commandResult: "", returnValue: true } }));
     expect(await quiet.run()).toEqual({ receipt: "acknowledged" });
-    const failed = await game(json(200, { data: { CommandResult: "", ReturnValue: false } }));
-    expect(await failed.run()).toEqual({
-      receipt: "answered",
-      answer: "The game says that the command failed.",
-    });
+    for (const [words, answer] of [
+      ["", "The game gave no reason."],
+      ["No such map", "No such map"],
+    ]) {
+      const failed = await game(json(200, { data: { CommandResult: words, ReturnValue: false } }));
+      expect(await failed.run()).toEqual({ receipt: "answered", answer, failed: true });
+    }
   });
 
   it("knows a refused token, with nothing run", async () => {
@@ -96,6 +98,7 @@ describe("runHttpsCommand", () => {
     expect(await run((text) => text.replaceAll(TOKEN, "[REDACTED]"))).toEqual({
       receipt: "answered",
       answer: "wrong_command: No such command [REDACTED]",
+      failed: true,
     });
   });
 

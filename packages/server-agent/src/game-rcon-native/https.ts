@@ -62,8 +62,11 @@ function member(body: unknown, name: string): unknown {
   return found?.[1];
 }
 
-/** What the game's answer says, or `undefined` when it isn't the API's. */
-function textOf(status: number, bytes: Buffer): string | undefined {
+/** What the game's answer says and whether the command failed; `undefined` when it isn't the API's. */
+function answerOf(
+  status: number,
+  bytes: Buffer,
+): { readonly text: string; readonly failed: boolean } | undefined {
   let body: unknown;
   try {
     body = JSON.parse(bytes.toString("utf8"));
@@ -73,14 +76,14 @@ function textOf(status: number, bytes: Buffer): string | undefined {
   const code = member(body, "errorCode");
   if (typeof code === "string") {
     const words = member(body, "errorMessage");
-    return typeof words === "string" && words !== "" ? `${code}: ${words}` : code;
+    const text = typeof words === "string" && words !== "" ? `${code}: ${words}` : code;
+    return { text, failed: true };
   }
   const data = member(body, "data");
   const said = member(data, "CommandResult");
   if (status !== 200 || typeof said !== "string") return undefined;
-  return said.trim() === "" && member(data, "ReturnValue") === false
-    ? "The game says that the command failed."
-    : said;
+  const failed = member(data, "ReturnValue") === false;
+  return { text: failed && said.trim() === "" ? "The game gave no reason." : said, failed };
 }
 
 /** Sends `command` once and reads its answer. Never rejects. */
@@ -118,9 +121,10 @@ export function runHttpsCommand(
         if (size > limits.maxReadBytes) end("oversized");
       });
       response.on("end", () => {
-        const text = textOf(status, Buffer.concat(parts));
-        if (text === undefined) return end("malformed");
-        finish(answerResult(text, { mask, secret: token, maxBytes: limits.maxAnswerBytes }));
+        const said = answerOf(status, Buffer.concat(parts));
+        if (said === undefined) return end("malformed");
+        const o = { mask, secret: token, maxBytes: limits.maxAnswerBytes };
+        finish({ ...answerResult(said.text, o), ...(said.failed ? { failed: true } : {}) });
       });
       response.on("close", () => end("closed-after-send"));
     };
