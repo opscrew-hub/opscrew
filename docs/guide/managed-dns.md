@@ -174,11 +174,13 @@ the app. With another edge in its place, a further records plan then points the 
 
 **When you change or remove the domain behind an edge,** or move its DNS elsewhere while you remove the
 edge, the old name's records go first too, through a plan of their own for which you type the app's
-name. A name that still points at an edge which no longer serves it might be claimed by somebody else
-there. This needs the computer that set the domain up last (or its `.opscrew` folder): on another one
-provision names the old domain, and you delete its records in the dashboard. If the DNS moves
-elsewhere and the edge stays, the records stay until the domain or the edge goes, so keep
-`OPSCREW_DNSSRV_TOKEN` for that run.
+name. OpsCrew knows those names from its own record of the last provision, or without it from the
+edge's address in the infrastructure state: it looks in the old domain's zone for the app's names that
+point there, and leaves every name that points anywhere else. If the DNS has moved away and OpsCrew
+can't read the old zone, the approval names the address to look for, and you delete those records in
+the dashboard first. At Gcore and Fastly several apps can share one address, so there OpsCrew looks
+only at the domain the edge served last and its `www.`. If the DNS moves elsewhere and the edge stays,
+the records stay until the domain or the edge goes, so keep `OPSCREW_DNSSRV_TOKEN` for that run.
 
 A record OpsCrew did not create still stops provision before anything is created.
 

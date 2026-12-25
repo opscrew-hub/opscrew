@@ -140,6 +140,9 @@ second one turns it on.
      edge that is gone. `destroy` removes the names first for the same reason. Between that change
      and the deploy the server still answers only the old edge, and both approvals say so; a stop
      in between is recorded on this computer, and every later stop repeats it until a run finishes.
+     Names of an earlier domain are deleted first too. This computer's record of the last apply says
+     which; without it, the edge's address in the state's outputs does, and only names that point at
+     that address are deleted.
      Names that an edit of the plan takes off the edge (another domain, none, no `www.`, or DNS
      elsewhere with the edge gone) are read from this computer's record of the last apply and
      deleted at the same point, by a removal plan that asks for the app's name.
