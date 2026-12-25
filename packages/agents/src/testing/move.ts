@@ -68,6 +68,7 @@ import {
 } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS, cloudProvider } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
+import { ensureLocalOriginMtlsValues } from "../provision/origin-tls";
 import type { PortainerServices } from "../provision/types";
 import { isMaintenanceWindowRequest } from "../retarget/texts";
 import type { RetargetGitHubApi, RetargetServices } from "../retarget/types";
@@ -88,6 +89,15 @@ import {
 } from "./deploy";
 import { MemoryReporter, ScriptedRunner } from "./deps";
 import { FakeFirewalls, fakeWantedFirewall } from "./firewalls";
+import {
+  ACME_TOKEN,
+  EDGE_KEY,
+  EDGE_ORIGIN_TOKEN,
+  FakeCertificateHost,
+  FakeEdgeApi,
+  type MoveEdgeKind,
+  moveEdgeOf,
+} from "./move-edge";
 import { firstAppLook } from "./other-apps";
 import { type FakePortainer, fakeCertificate, fakePortainer } from "./portainer";
 import type { PromotedWorkflow } from "./registry";
@@ -215,6 +225,8 @@ interface FakeConfig {
   dns?: ModuleName;
   /** The DNS module points at an address side's variable (`server` or `previous_server`). */
   dnsVariable?: string;
+  /** The server a third-party edge sends visitors to, or its records lead to. */
+  edge?: ModuleName;
   live?: ModuleName;
   variables: Set<string>;
   /** The root's own resources (`resource "<type>" "<name>"`), by address. */
@@ -243,12 +255,14 @@ async function readConfig(dir: string): Promise<FakeConfig> {
   const dnsVariable = /module "dns" \{[\s\S]*?ipv4\s*=\s*var\.((?:previous_)?server)_ipv4/.exec(
     main,
   );
+  const edge = /module "edge" \{[^}]*?module\.(server(?:_previous)?)\.ipv4_address/.exec(main);
   const live = /output "server_ipv4" \{\s*value\s*=\s*module\.(\w+)\./.exec(outputs);
   return {
     modules,
     ...(moved ? { moved: [moved[1] as ModuleName, moved[2] as ModuleName] } : {}),
     ...(dns ? { dns: dns[1] as ModuleName } : {}),
     ...(dnsVariable?.[1] !== undefined ? { dnsVariable: dnsVariable[1] } : {}),
+    ...(edge ? { edge: edge[1] as ModuleName } : {}),
     ...(live ? { live: live[1] as ModuleName } : {}),
     variables: new Set([...variables.matchAll(/variable "(\w+)"/g)].map((v) => v[1] as string)),
     root: new Set([...main.matchAll(/^resource "(\w+)" "(\w+)"/gm)].map((m) => `${m[1]}.${m[2]}`)),
@@ -289,6 +303,7 @@ interface Effect {
   twice?: string;
   unprotects: ModuleName[];
   dnsTo?: string;
+  edgeTo?: string;
   changes: ResourceChange[];
   moved: ResourceMove[];
   planJson: unknown;
@@ -322,6 +337,8 @@ export class FakeMoveEngine implements IacEngine {
   readonly state: {
     servers: Partial<Record<ModuleName, FakeServer>>;
     dns?: string;
+    /** The server a third-party edge's origin is, or its records lead to (by its id). */
+    edge?: string;
     serial: number;
     /** Root outputs as the last successful apply recorded them (what `output` reads, like tofu). */
     outputs: Record<string, unknown>;
@@ -367,7 +384,11 @@ export class FakeMoveEngine implements IacEngine {
 
   constructor(
     readonly events: MoveEvent[],
-    options: { from: CloudProvider; dns: boolean },
+    readonly options: {
+      from: CloudProvider;
+      dns: boolean;
+      edge?: { id: string; kind: MoveEdgeKind } | undefined;
+    },
   ) {
     const old: FakeServer = {
       id: OLD_IDS[options.from],
@@ -379,6 +400,7 @@ export class FakeMoveEngine implements IacEngine {
     this.state = {
       servers: { server: old },
       ...(options.dns ? { dns: old.id } : {}),
+      ...(options.edge === undefined ? {} : { edge: old.id }),
       serial: 0,
       // What `opscrew provision` applied: the root module without a move layout.
       outputs: outputsOf(
@@ -388,7 +410,7 @@ export class FakeMoveEngine implements IacEngine {
           variables: new Set(),
         },
         { server: old },
-        options.dns,
+        options.dns || options.edge !== undefined,
       ),
     };
   }
@@ -444,6 +466,11 @@ export class FakeMoveEngine implements IacEngine {
     const dns = this.state.dns;
     const server = Object.values(this.state.servers).find((s) => s?.id === dns);
     return server ?? (dns?.includes(".") ? { ipv4: dns } : undefined);
+  }
+
+  /** The server a third-party edge's origin is in the state, or its records lead to. */
+  edgeServer(): Pick<FakeServer, "ipv4"> | undefined {
+    return Object.values(this.state.servers).find((s) => s?.id === this.state.edge);
   }
 
   async init(dir: string, _options?: IacInitOptions): Promise<void> {
@@ -627,6 +654,29 @@ export class FakeMoveEngine implements IacEngine {
             address: c.address,
             type: c.type,
             change: { actions: ["update"], before: { name: DOMAIN }, after: { name: DOMAIN } },
+          });
+        }
+      }
+    }
+    const { edge } = this.options;
+    if (config.edge !== undefined && edge !== undefined && edge.kind !== "api") {
+      const made = effect.creates.find(([m]) => m === config.edge)?.[1];
+      const target = made === undefined ? servers[config.edge]?.id : NEW_SERVERS[made].id;
+      if (target !== undefined && target !== this.state.edge) {
+        effect.edgeTo = target;
+        const dnsRecord = edge.id === "gcore" ? "gcore_dns_zone_record" : "bunnynet_dns_record";
+        const origin = edge.id === "gcore" ? "gcore_cdn_origingroup" : "bunnynet_pullzone";
+        const names =
+          edge.kind === "origin"
+            ? [[origin, "this"] as const]
+            : [[dnsRecord, "a"] as const, [dnsRecord, "aaaa"] as const];
+        for (const [type, name] of names) {
+          const address = `module.edge.${type}.${name}[0]`;
+          effect.changes.push({ address, type, name, provider: edge.id, action: "update" });
+          details.push({
+            address,
+            type,
+            change: { actions: ["update"], before: { name: APP }, after: { name: APP } },
           });
         }
       }
@@ -872,9 +922,14 @@ export class FakeMoveEngine implements IacEngine {
     this.extras = [];
     for (const provider of effect.unshares) this.#rooted.delete(provider);
     if (effect.dnsTo !== undefined) this.state.dns = effect.dnsTo;
+    if (effect.edgeTo !== undefined) this.state.edge = effect.edgeTo;
     this.#write(this.#forgotten());
     const config = await readConfig(dir);
-    this.state.outputs = outputsOf(config, this.state.servers, config.dns !== undefined);
+    this.state.outputs = outputsOf(
+      config,
+      this.state.servers,
+      config.dns !== undefined || config.edge !== undefined,
+    );
     return { ok: true, outputs: structuredClone(this.state.outputs), log: "Apply complete!" };
   }
 
@@ -946,6 +1001,7 @@ function outputsOf(
         }
       : {}),
     servers: byProvider,
+    ...(dns ? { fastly_service_id: "svc-1", fastly_backend_name: "opscrew_origin" } : {}),
     ...(Object.keys(firewalls).length > 0 ? { wanted_firewalls: firewalls } : {}),
   };
 }
@@ -968,13 +1024,33 @@ export interface FakeHost {
   image?: string;
   /** What the last deploy's start script recorded (`.start.outcome`). */
   outcome?: string;
+  /** The server has its publicly trusted certificate through the domain's DNS (#607). */
+  certificate?: boolean;
+  /** What named themselves in the requests that the app's own proxy logged. */
+  seen?: string[];
 }
+
+/** What a server that renews its certificate through Bunny DNS says of it. */
+const RENEWING = `look=app-tls
+Environment=OPSCREW_DOMAIN=${DOMAIN}
+Environment=OPSCREW_DOMAIN_WWW=no
+Environment=OPSCREW_ACME_HOOK=/usr/local/sbin/opscrew-acme-dns01-bunny
+timer=yes
+files=yes
+certificate=yes
+`;
 
 /** The image the deploy workflow's build of the branch pushes. */
 export const BUILT_IMAGE = `ghcr.io/acme/shop@sha256:${"e".repeat(64)}`;
 
 /** The plain operation a server command performs, for the event trail. */
 function opOf(command: string): string {
+  // A third-party edge's move (#607): the proxy's own check, and the app's proxy's log.
+  if (command.includes("look=app-tls")) return "certificate?";
+  if (/^curl .* --resolve /.test(command)) {
+    return command.includes("-H @-") ? "origin with the header?" : "origin?";
+  }
+  if (command.includes("docker compose logs ") && command.includes(" app-proxy")) return "seen?";
   if (command.includes("opscrew-ready")) return "ready?";
   if (command.endsWith("docker compose stop app")) return "stop app";
   if (/docker compose up -d(?: --no-deps)? app$/.test(command)) return "start app";
@@ -1348,6 +1424,9 @@ export class FakeHosts {
    */
   hasData: (ip: string) => boolean = (ip) => this.host(ip).db !== "empty";
 
+  /** What a third-party edge's origin asks of each request: its secret header, or its certificate. */
+  edgeProof: { header?: string; mtls?: true; selfSigned?: true } | undefined;
+
   /** What the move asked of the carriers' path lists, in order ({@link DeltaCall}). */
   readonly deltas: DeltaCall[] = [];
 
@@ -1364,10 +1443,23 @@ export class FakeHosts {
 
   readonly remote = (ip: string): RemoteExec => ({
     host: ip,
-    run: (command) => this.run(ip, command),
+    run: (command, options) => this.run(ip, command, options?.input),
   });
 
-  async run(ip: string, command: string): Promise<CommandResult> {
+  /** How `ip`'s proxy answers a request to itself, as curl says it: its status, then its exit code. */
+  #ownAnswer(ip: string, command: string, input: string | undefined): string {
+    const h = this.host(ip);
+    if (!h.caddy) return "000 7\n";
+    const proof = this.edgeProof;
+    if (proof?.mtls === true) return "000 56\n";
+    const trusts = command.includes(" -k ");
+    if (!trusts && proof?.selfSigned !== true && h.certificate === false) return "000 60\n";
+    if (!trusts && proof?.selfSigned === true) return "000 60\n";
+    if (proof?.header !== undefined && !(input ?? "").includes(proof.header)) return "403 0\n";
+    return h.app ? "200 0\n" : "502 0\n";
+  }
+
+  async run(ip: string, command: string, input?: string): Promise<CommandResult> {
     // The read before any change, whether a benchmark is at work there: none is.
     if (command.includes("opscrew-host: benchmark-running")) {
       return { exitCode: 0, stdout: "", stderr: "" };
@@ -1382,6 +1474,13 @@ export class FakeHosts {
     switch (op) {
       case "ready?":
         return ok("ready\n");
+      case "origin?":
+      case "origin with the header?":
+        return ok(this.#ownAnswer(ip, command, input));
+      case "seen?":
+        return ok(`${(h.seen ?? []).filter((name) => command.includes(name)).length}\n`);
+      case "certificate?":
+        return ok(h.certificate === true ? RENEWING : "look=app-tls\n");
       case "stop app":
         h.app = false;
         return ok();
@@ -1684,6 +1783,7 @@ export interface CliFlags {
 export function cliAnswer(flags: () => CliFlags) {
   return (request: ApprovalRequest): boolean | { approved: boolean; confirmation?: string } => {
     const cli = flags();
+    if (request.kind === "host-apply") return cli.approve?.toLowerCase() === request.planHash;
     if (request.kind === "iac-apply") {
       const named = cli.approve !== undefined && cli.approve.toLowerCase() === request.planHash;
       if (!named) return false;
@@ -1718,6 +1818,8 @@ export interface MoveHarnessOptions {
   release?: boolean;
   /** The PostgreSQL `db` has the app's two logins (`logins: separate`, 047). */
   logins?: boolean;
+  /** The domain is behind a third-party edge, or its records are at one (#607); before `dns`. */
+  edgeDns?: DeployPlan["dns"];
 }
 
 /** The cloud provider a move from `provider` goes to by default: the first other one. */
@@ -1727,7 +1829,8 @@ export function otherCloud(provider: CloudProvider): CloudProvider {
 
 /** The live deployment a move starts from (`opscrew/plan.yaml` after provision). */
 export function movePlan(options: MoveHarnessOptions = {}): DeployPlan {
-  const dns = options.dns ?? "cloudflare";
+  const { edgeDns } = options;
+  const dns = edgeDns === undefined ? (options.dns ?? "cloudflare") : "other";
   const postgres = options.postgres ?? true;
   const base = testPlan({
     provider: options.from ?? "hetzner",
@@ -1744,6 +1847,12 @@ export function movePlan(options: MoveHarnessOptions = {}): DeployPlan {
       ...(options.release === true ? { releaseCommand: "python manage.py migrate --noinput" } : {}),
     },
     ...(dns === "other" ? { dns: { provider: "none", domain: DOMAIN, proxied: false } } : {}),
+    ...(edgeDns === undefined
+      ? {}
+      : {
+          dns: edgeDns,
+          security: { ...base.security, httpAllowedFrom: edgeDns.proxied ? "edge" : "any" },
+        }),
     ...(options.logins === true
       ? {
           services: base.services.map((service) =>
@@ -1753,7 +1862,16 @@ export function movePlan(options: MoveHarnessOptions = {}): DeployPlan {
       : {}),
     deployment: {
       ...base.deployment,
-      ...(dns === "cloudflare" ? { url: `https://${DOMAIN}` } : {}),
+      ...(dns === "cloudflare" || edgeDns !== undefined ? { url: `https://${DOMAIN}` } : {}),
+      ...(edgeDns?.proxied === true
+        ? {
+            edgeNames: {
+              edge: moveEdgeOf(edgeDns)?.id,
+              hostnames: [DOMAIN],
+              at: "2026-10-11T11:00:00.000Z",
+            },
+          }
+        : {}),
     },
   });
 }
@@ -1772,11 +1890,20 @@ export async function moveFakes(
 ) {
   const from = options.from ?? "hetzner";
   const to = options.to ?? otherCloud(from);
-  const dns = options.dns ?? "cloudflare";
+  const edge = moveEdgeOf(options.edgeDns);
+  const dns = edge === undefined ? (options.dns ?? "cloudflare") : "other";
   const env: Record<string, string | undefined> = {
     ...runEnv,
     ...TOKENS,
     OPSCREW_APP_ENV_FILE: "production.env",
+    ...(edge === undefined
+      ? {}
+      : {
+          BUNNYNET_API_KEY: EDGE_KEY,
+          GCORE_PERMANENT_API_TOKEN: EDGE_KEY,
+          FASTLY_API_KEY: EDGE_KEY,
+          OPSCREW_BUNNY_ACME_KEY: ACME_TOKEN,
+        }),
   };
   const paths = resolveProjectPaths(root, { env });
   await writeArchitecture(paths.files.architecture, APP);
@@ -1795,7 +1922,7 @@ export async function moveFakes(
   await ensureStatePassphrase(paths);
   await writeFile(
     generatedValuesFile({ paths }),
-    `${JSON.stringify({ env: { SESSION_SECRET: "a".repeat(64) }, dbPassword: "b".repeat(32) })}\n`,
+    `${JSON.stringify({ env: { SESSION_SECRET: "a".repeat(64) }, dbPassword: "b".repeat(32), ...(edge?.kind === "origin" ? { edgeOriginToken: { current: EDGE_ORIGIN_TOKEN } } : {}) })}\n`,
   );
   await mkdir(paths.files.tfstateDir, { recursive: true });
   await writeFile(join(paths.files.tfstateDir, "prod.tfstate"), '{"version":4}\n');
@@ -1821,26 +1948,57 @@ export async function moveFakes(
   hosts.seed(SERVER_IPV4, {
     PG_VERSION: { type: "file", mode: 0o600, uid: 999, gid: 999, data: Buffer.alloc(hosts.dbSize) },
   });
-  const engine = new FakeMoveEngine(events, { from, dns: dns === "cloudflare" });
+  const engine = new FakeMoveEngine(events, { from, dns: dns === "cloudflare", edge });
+  /** The third-party edge's API; `forwards`: the origin sees who names itself in a request. */
+  const edgeApi = Object.assign(new FakeEdgeApi(SERVER_IPV4), { forwards: true });
+  if (edge?.kind === "origin") {
+    hosts.edgeProof = {
+      header: EDGE_ORIGIN_TOKEN,
+      ...(edge.id === "gcore" ? { selfSigned: true } : {}),
+    };
+  } else if (edge?.kind === "api") hosts.edgeProof = { mtls: true };
+  if (edge?.id === "bunny" && edge.kind === "origin") {
+    hosts.host(SERVER_IPV4).certificate = true;
+    hosts.host(NEW_SERVERS[to].ipv4).certificate = false;
+  }
+  const certificateHost = new FakeCertificateHost((host) => {
+    hosts.host(host).certificate = true;
+  });
+  /** Where the third-party provider sends visitors now. */
+  const edgeLeadsTo = () =>
+    edge?.kind === "api" ? edgeApi.address : (engine.edgeServer()?.ipv4 ?? "");
   const github = new FakeMoveGitHub(events, hosts);
   /** Where the domain resolves when DNS is not managed (the user changes it). */
   const manual = { ip: SERVER_IPV4 };
   github.checkFromOutside = (host) => {
-    const ip = dns === "cloudflare" ? engine.dnsServer()?.ipv4 : dns === "other" ? manual.ip : host;
+    const ip =
+      edge !== undefined
+        ? edgeLeadsTo()
+        : dns === "cloudflare"
+          ? engine.dnsServer()?.ipv4
+          : dns === "other"
+            ? manual.ip
+            : host;
     const h = ip === undefined ? undefined : hosts.hosts.get(ip);
     return h?.app === true && h.caddy;
   };
-  const fetch: FetchLike = async (input) => {
+  const fetch: FetchLike = async (input, init) => {
     const url = new URL(String(input));
     events.push({ type: "fetch", url: url.href });
     const ip =
       url.hostname === DOMAIN
-        ? dns === "cloudflare"
-          ? engine.dnsServer()?.ipv4
-          : manual.ip
+        ? edge !== undefined
+          ? edgeLeadsTo()
+          : dns === "cloudflare"
+            ? engine.dnsServer()?.ipv4
+            : manual.ip
         : url.hostname.replace(/^\[|\]$/g, "");
     const h = ip !== undefined ? hosts.hosts.get(ip) : undefined;
     const ok = h?.app === true && h.caddy;
+    const named = new Headers(init?.headers).get("user-agent");
+    if (ok && h !== undefined && named !== null && edgeApi.forwards) {
+      h.seen = [...(h.seen ?? []), named];
+    }
     return new Response(ok ? "ok" : "bad gateway", { status: ok ? 200 : 502 });
   };
   const fakeServers = (provider: CloudProvider): ServerSnapshotApi => ({
@@ -1908,11 +2066,13 @@ export async function moveFakes(
     servers: byProvider(({ id }) => fakeServers(id as CloudProvider)),
     catalogs: Object.fromEntries([euCatalog(), doEuCatalog()].map((c) => [c.provider, c])),
     firewalls: { contabo: firewalls },
+    ...(edge === undefined ? {} : { edgeFetch: edgeApi.fetch, serverHost: certificateHost }),
     // A proxied Cloudflare domain resolves to the edge; otherwise to where the user points it.
     resolve: async (host) => {
       events.push({ type: "resolve", host });
       if (host !== DOMAIN) return [];
-      return dns === "cloudflare" ? ["104.16.0.1"] : [manual.ip];
+      if (edge?.kind === "records") return [edgeLeadsTo()];
+      return dns === "cloudflare" || edge !== undefined ? ["104.16.0.1"] : [manual.ip];
     },
     sleep: async (ms) => {
       monotonic += ms;
@@ -1936,6 +2096,9 @@ export async function moveFakes(
     look,
     snapshotsOf,
     listed,
+    edgeApi,
+    edgeLeadsTo,
+    certificateHost,
   };
 }
 
@@ -1983,6 +2146,11 @@ export async function moveHarness(options: MoveHarnessOptions = {}) {
   };
   /** Mutable flags of the simulated non-interactive CLI run. */
   const cli: CliFlags = {};
+  // The certificate Fastly shows the server, and the server's own, as provision made them.
+  if (moveEdgeOf(options.edgeDns)?.kind === "api") {
+    const values = await ensureLocalOriginMtlsValues(deps, plan);
+    fakes.edgeApi.install(values.ORIGIN_PULL_CERT, values.ORIGIN_TLS_CA_CERT);
+  }
   if (deps.interactive === false) handler.answer = cliAnswer(() => cli);
   return {
     ...project,

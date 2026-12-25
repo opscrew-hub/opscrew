@@ -1,0 +1,380 @@
+/**
+ * A move of an app behind a third-party edge, or with its records at one (#607): the edge's origin
+ * (or the records) switches to the new server through a plan approved by its hash, and the move
+ * says the edge serves from there only with a proof.
+ */
+import { rm } from "node:fs/promises";
+import { findExecutable } from "@opscrew/core";
+import { DEPLOY_SECRETS } from "@opscrew/iac-templates";
+import type { DeployPlan } from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { readServerAddresses, writePlan } from "../shared";
+import { generatedValuesFile } from "../shared/app-secrets";
+import {
+  ACME_TOKEN,
+  DOMAIN,
+  EDGE_KEY,
+  EDGE_ORIGIN_TOKEN,
+  type MoveHarness,
+  type MoveHarnessOptions,
+  moveHarness,
+  OLD_IPV4,
+} from "../testing";
+import {
+  caught,
+  crashOn,
+  drive,
+  everythingPrinted,
+  expectGated,
+  moveOnDisk,
+  run,
+  trail,
+} from "./__fixtures__/assert";
+import { abortRetarget } from "./abort";
+import { finishRetarget } from "./finish";
+
+const zone = "example.com";
+const behind = (edge: "bunny" | "gcore" | "fastly", provider: string): DeployPlan["dns"] =>
+  ({
+    provider,
+    ...(provider === edge ? {} : { edge }),
+    domain: DOMAIN,
+    zone,
+    proxied: true,
+    www: false,
+  }) as DeployPlan["dns"];
+
+const BUNNY = behind("bunny", "bunny");
+const GCORE = behind("gcore", "none");
+const FASTLY = behind("fastly", "dnssrv");
+const RECORDS = { ...behind("bunny", "bunny"), proxied: false };
+
+const harness = (edgeDns: DeployPlan["dns"], options: MoveHarnessOptions = {}) =>
+  moveHarness({ edgeDns, ...options });
+
+const abortMove = (h: MoveHarness) =>
+  abortRetarget(h.deps, { services: h.services, confirm: h.confirm });
+
+/** What the local record says of the server the edge sends visitors to. */
+const origin = async (h: MoveHarness) =>
+  (await readServerAddresses(h.paths)).retarget?.edgeOrigin?.at;
+
+/** The place in the trail of the first entry `line` says. */
+const at = (h: MoveHarness, line: string) => trail(h.events).indexOf(line);
+
+/** The infrastructure plans that sent visitors elsewhere, in order. */
+const switches = (h: MoveHarness) =>
+  h.events.flatMap((e) =>
+    e.type === "apply" && e.updates.some((address) => address.startsWith("module.edge."))
+      ? [e.updates]
+      : [],
+  );
+
+describe.skipIf(!findExecutable("git"))("opscrew retarget behind a third-party edge (#607)", () => {
+  for (const [name, dns] of [
+    ["Bunny.net", BUNNY],
+    ["Gcore", GCORE],
+  ] as const) {
+    it(`switches ${name}'s origin after the new server answered as ${name} asks it`, async () => {
+      const h = await harness(dns);
+      const result = await run(h, { to: "digitalocean" });
+      expect(result).toMatchObject({ step: "switched", done: true });
+      const fresh = h.newServer.ipv4;
+      expect(h.edgeLeadsTo()).toBe(fresh);
+      expect(switches(h)).toHaveLength(1);
+      expectGated(h.events);
+
+      // The proxy there runs for the check alone: no visitor writes there before the switch.
+      const switched = trail(h.events).lastIndexOf("apply updates=1");
+      const checked = at(h, `${fresh} origin with the header?`);
+      const stopped = trail(h.events).lastIndexOf(`${fresh} stop caddy`);
+      const started = trail(h.events).lastIndexOf(`${fresh} start caddy`);
+      expect(checked).toBeGreaterThan(0);
+      expect(stopped).toBeGreaterThan(checked);
+      expect(switched).toBeGreaterThan(stopped);
+      expect(started).toBeGreaterThan(switched);
+
+      // The proof: the request it sent through the domain is in the new server's own log.
+      expect(h.hosts.host(fresh).seen?.at(-1)).toMatch(/^opscrew-move-[0-9a-f]{24}$/);
+      expect(h.reporter.text()).toContain(`${name} serves ${DOMAIN} from the new Droplet`);
+      expect(await origin(h)).toBe("new");
+      // The names stay at the edge, so nothing waits for them.
+      expect(h.events.some((e) => e.type === "resolve")).toBe(false);
+
+      expect(h.github.secrets.get(DEPLOY_SECRETS.edgeOriginToken)).toBe(EDGE_ORIGIN_TOKEN);
+      for (const secret of [EDGE_ORIGIN_TOKEN, EDGE_KEY, ACME_TOKEN]) {
+        expect(everythingPrinted(h)).not.toContain(secret);
+        expect(JSON.stringify(h.events)).not.toContain(secret);
+      }
+    });
+  }
+
+  it("gets the new server its certificate through the domain's DNS before the app's deploy", async () => {
+    const h = await harness(BUNNY);
+    await run(h, { to: "digitalocean" });
+    const [applied] = h.certificateHost.applies;
+    expect(applied?.plan.steps.map(({ id }) => id)).toContain("dnssrv-acme-tls");
+    const asked = h.events.findIndex((e) => e.type === "approval" && e.kind === "host-apply");
+    const deployed = h.events.findIndex((e) => e.type === "dispatch");
+    expect(asked).toBeGreaterThan(0);
+    expect(deployed).toBeGreaterThan(asked);
+
+    const gcore = await harness(GCORE);
+    await run(gcore, { to: "digitalocean" });
+    expect(gcore.certificateHost.applies).toEqual([]);
+  });
+
+  it("needs the certificate's token before anything is changed", async () => {
+    const h = await harness(BUNNY);
+    delete h.deps.env.OPSCREW_BUNNY_ACME_KEY;
+    const error = await caught(run(h, { to: "digitalocean" }));
+    expect(error.message).toContain("OPSCREW_BUNNY_ACME_KEY");
+    expect(await moveOnDisk(h)).toBeUndefined();
+    expect(h.engine.applied).toEqual([]);
+  });
+
+  it("switches Fastly's origin through its API, under a plan of its own", async () => {
+    const h = await harness(FASTLY);
+    const result = await run(h, { to: "digitalocean" });
+    expect(result).toMatchObject({ step: "switched", done: true });
+    expect(h.edgeApi.calls).toEqual([`backend ${h.newServer.ipv4}`]);
+    expect(switches(h)).toEqual([]);
+    const asked = h.handler.requests.find(({ title }) => title.includes("Fastly"));
+    expect(asked).toMatchObject({ kind: "iac-apply" });
+    expect(asked?.title).toContain("the new Droplet");
+    expect(asked?.details).not.toContain(h.newServer.ipv4);
+    expect(await origin(h)).toBe("new");
+  });
+
+  it("shows a script every plan before the app stops, and Fastly's hash with it", async () => {
+    const h = await harness(FASTLY, { interactive: false });
+    await drive(h, { to: "digitalocean" });
+    h.cli.approve = undefined;
+    h.cli.allowDowntime = undefined;
+    const before = h.events.length;
+    const shown = await run(h, {});
+    expect(shown.pendingPlanHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(shown.next.join(" ")).toContain("--allow-downtime");
+    expect(trail(h.events.slice(before))).not.toContain(`${OLD_IPV4} stop app`);
+    expect(h.edgeApi.calls).toEqual([]);
+
+    const done = await drive(h, { allowDowntime: true });
+    expect(done).toMatchObject({ step: "switched", done: true });
+    expect(h.edgeApi.calls).toEqual([`backend ${h.newServer.ipv4}`]);
+  });
+
+  it("does not switch when the new server refuses what the edge sends, and the old app serves again", async () => {
+    const h = await harness(GCORE);
+    h.hosts.edgeProof = { header: "another", selfSigned: true };
+    const error = await caught(run(h, { to: "digitalocean" }));
+    expect(error.message).toContain("Gcore");
+    expect(error.message).toContain("runs again");
+    expect(switches(h)).toEqual([]);
+    expect(h.edgeLeadsTo()).toBe(OLD_IPV4);
+    expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+    expect(h.hosts.host(h.newServer.ipv4).caddy).toBe(false);
+    expect((await moveOnDisk(h))?.step).toBe("deployed");
+    expect(await origin(h)).toBeUndefined();
+    expect(error.message).not.toContain("may already");
+  });
+
+  it("does not switch when the new server takes requests without the edge's header", async () => {
+    const h = await harness(GCORE);
+    h.hosts.edgeProof = { selfSigned: true };
+    const error = await caught(run(h, { to: "digitalocean" }));
+    expect(error.message).toContain("without");
+    expect(switches(h)).toEqual([]);
+  });
+
+  describe("the proof that the edge serves from the new server", () => {
+    it("is the stopped old app when the edge doesn't pass the request's name on", async () => {
+      const h = await harness(GCORE);
+      h.edgeApi.forwards = false;
+      const result = await run(h, { to: "digitalocean" });
+      expect(result.done).toBe(true);
+      expect(h.hosts.host(OLD_IPV4).app).toBe(false);
+      expect(h.reporter.text()).toContain("Gcore serves shop.example.com from the new Droplet");
+    });
+
+    it("stops an old app that still ran, and starts it again when only it had answered", async () => {
+      const h = await harness(GCORE, { postgres: false });
+      h.edgeApi.forwards = false;
+      // The edge took the change, and still sends visitors to the old server.
+      const fetch = h.deps.fetch;
+      h.deps.fetch = async () =>
+        new Response("", { status: h.hosts.host(OLD_IPV4).app ? 200 : 502 });
+      const error = await caught(run(h, { to: "digitalocean" }));
+      expect(error.message).toContain("Gcore still sends visitors to the old server");
+      expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+      expect((await moveOnDisk(h))?.step).toBe("switched");
+      expect((await moveOnDisk(h))?.oldAppStoppedAt).toBeUndefined();
+      expect(await origin(h)).toBe("new");
+
+      h.deps.fetch = fetch;
+      const again = await run(h, {});
+      expect(again.done).toBe(true);
+      expect(switches(h)).toHaveLength(1);
+    });
+
+    it("waits while the old server still gets the requests, without stopping its app", async () => {
+      const h = await harness(GCORE, { postgres: false });
+      const fetch = h.deps.fetch;
+      h.deps.fetch = async (input, init) => {
+        const name = new Headers(init?.headers).get("user-agent");
+        const old = h.hosts.host(OLD_IPV4);
+        if (name !== null) old.seen = [...(old.seen ?? []), name];
+        return new Response("", { status: 200 });
+      };
+      const error = await caught(run(h, { to: "digitalocean" }));
+      expect(error.message).toContain("Gcore still sends visitors to the old server");
+      expect(trail(h.events)).not.toContain(`${OLD_IPV4} stop app`);
+      h.deps.fetch = fetch;
+      expect((await run(h, {})).done).toBe(true);
+    });
+
+    it("refuses to finish without one, and says nothing was removed", async () => {
+      const h = await harness(GCORE);
+      await run(h, { to: "digitalocean" });
+      h.edgeApi.forwards = false;
+      h.hosts.host(h.newServer.ipv4).seen = [];
+      // Someone started the old app again.
+      h.hosts.host(OLD_IPV4).app = true;
+      const container = [...h.hosts.docker(OLD_IPV4).containers.values()].find(
+        ({ name }) => name === "shop-app-1",
+      );
+      if (container !== undefined) container.state = "running";
+      const error = await caught(
+        finishRetarget(h.deps, { services: h.services, confirm: h.confirm }),
+      );
+      expect(error.message).toContain("nothing was removed");
+    });
+  });
+
+  it("goes on in a second run when the check after the switch failed, and asks for no plan again", async () => {
+    const h = await harness(BUNNY);
+    const fetch = h.deps.fetch;
+    h.deps.fetch = async () => new Response("", { status: 503 });
+    const error = await caught(run(h, { to: "digitalocean" }));
+    expect(error.message).toContain("Bunny.net sends visitors to the new Droplet now");
+    expect(error.hint).toContain("can no longer be aborted");
+    expect(await origin(h)).toBe("new");
+    expect((await moveOnDisk(h))?.step).toBe("switched");
+
+    h.deps.fetch = fetch;
+    const applied = h.engine.applied.length;
+    expect((await run(h, {})).done).toBe(true);
+    expect(h.engine.applied).toHaveLength(applied);
+  });
+
+  it("knows the origin moved when the run died right after the switch's plan was applied", async () => {
+    const h = await harness(BUNNY);
+    crashOn(h, "retarget edge origin");
+    await run(h, { to: "digitalocean" }).catch(() => undefined);
+    expect(await origin(h)).toBe("new");
+    expect((await run(h, {})).done).toBe(true);
+    expect(switches(h)).toHaveLength(1);
+  });
+
+  it("says where Fastly may send visitors when its change failed, and --abort puts it back", async () => {
+    const h = await harness(FASTLY);
+    h.edgeApi.fail = true;
+    const error = await caught(run(h, { to: "digitalocean" }));
+    expect(error.message).toContain("Fastly may already send visitors to the new Droplet");
+    expect(await origin(h)).toBe("switching");
+    expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+
+    h.edgeApi.fail = false;
+    h.edgeApi.address = h.newServer.ipv4;
+    const aborted = await abortMove(h);
+    expect(aborted.step).toBe("aborted");
+    expect(h.edgeApi.address).toBe(OLD_IPV4);
+    const back = h.events.findIndex(
+      (e) => e.type === "approval" && e.title.includes("Fastly") && e.title.includes("old"),
+    );
+    const deleted = h.events.findIndex((e) => e.type === "apply" && e.deletes.length > 0);
+    expect(back).toBeGreaterThan(0);
+    expect(deleted).toBeGreaterThan(back);
+  });
+
+  it("points Bunny.net's origin back on --abort, when a switch had reached it", async () => {
+    const h = await harness(BUNNY);
+    h.engine.failApply = (effect) => (effect.edgeTo === undefined ? undefined : "Error: timeout");
+    await caught(run(h, { to: "digitalocean" }));
+    h.engine.failApply = undefined;
+    // The part of it that reached the state.
+    h.engine.state.edge = h.engine.state.servers.server?.id ?? "";
+    expect(h.edgeLeadsTo()).toBe(h.newServer.ipv4);
+    await abortMove(h);
+    expect(h.edgeLeadsTo()).toBe(OLD_IPV4);
+    expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+    expect(h.reporter.text()).toContain("Bunny.net sends visitors to the old server again");
+  });
+
+  it("can't be aborted once visitors reach the new server, as every move", async () => {
+    const h = await harness(BUNNY);
+    await run(h, { to: "digitalocean" });
+    const error = await caught(abortMove(h));
+    expect(error.message).toContain("can no longer be aborted");
+    expect(h.edgeLeadsTo()).toBe(h.newServer.ipv4);
+  });
+
+  it("finishes: the old server goes, and the edge keeps the new one", async () => {
+    const h = await harness(FASTLY);
+    await run(h, { to: "digitalocean" });
+    const calls = h.edgeApi.calls.length;
+    const finished = await finishRetarget(h.deps, { services: h.services, confirm: h.confirm });
+    expect(finished.step).toBe("finished");
+    expect(h.edgeApi.calls).toHaveLength(calls);
+    expect(h.edgeLeadsTo()).toBe(h.newServer.ipv4);
+  });
+
+  describe("refuses before anything is changed", () => {
+    const refusal = async (h: MoveHarness) => {
+      const error = await caught(run(h, { to: "digitalocean" }));
+      expect(error.message).toContain("Nothing was changed");
+      expect(await moveOnDisk(h)).toBeUndefined();
+      expect(h.engine.applied).toEqual([]);
+      return error;
+    };
+
+    it("Bunny.net with DNS OpsCrew can't write: no certificate for the new server", async () => {
+      const error = await refusal(await harness(behind("bunny", "none")));
+      expect(error.message).toContain("publicly trusted certificate");
+      expect(error.hint).toContain("dns.provider");
+    });
+
+    it("Fastly in front of a server that takes requests from anyone", async () => {
+      const h = await harness(FASTLY);
+      const { security } = h.plan;
+      await writePlan(h.deps, h.paths.files.plan, {
+        ...h.plan,
+        security: { ...security, httpAllowedFrom: "any" },
+      });
+      const error = await refusal(h);
+      expect(error.hint).toContain("security.httpAllowedFrom");
+    });
+
+    it("a computer without the header's secret", async () => {
+      const h = await harness(GCORE);
+      await rm(generatedValuesFile({ paths: h.paths }), { force: true });
+      const error = await refusal(h);
+      expect(error.message).toContain("secret header");
+    });
+  });
+
+  it("switches the records at Bunny, and waits until the domain resolves to the new server", async () => {
+    const h = await harness(RECORDS);
+    const result = await run(h, { to: "digitalocean" });
+    expect(result.done).toBe(true);
+    expect(switches(h)).toEqual([
+      ["module.edge.bunnynet_dns_record.a[0]", "module.edge.bunnynet_dns_record.aaaa[0]"],
+    ]);
+    expect(h.events.some((e) => e.type === "resolve")).toBe(true);
+    expect(h.handler.requests.some(({ details }) => details.includes("records are updated"))).toBe(
+      true,
+    );
+    // A server that visitors reach directly gets its certificate as every other one.
+    expect(h.certificateHost.applies).toEqual([]);
+    expect(await origin(h)).toBeUndefined();
+  });
+});
