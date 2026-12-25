@@ -102,6 +102,8 @@ export interface ManagedCloudAppServices {
     /** Whether the cache is reached over TLS, with a certificate the app's image trusts. */
     readonly tls: boolean;
   };
+  /** Why this compute can't run the app's release command, and what to do; absent: it can. */
+  readonly releaseCommand?: { readonly refused: string; readonly hint: string };
 }
 
 /** Live status summary returned by a managed-cloud connector (read-only). */
@@ -172,6 +174,15 @@ export interface ManagedCloudDatabaseFacts {
   readonly keepsDays: number;
   /** What one server of this size and disk costs a month. Absent: OpsCrew has no price for it. */
   readonly monthlyUsd?: number;
+  /** The version it runs, as the cloud writes it (`17.5`, `POSTGRES_16`). Absent: not said. */
+  readonly version?: string;
+}
+
+/** The database that an app has already, before its infrastructure files are rendered again. */
+export interface ManagedCloudDeployedDatabase {
+  readonly engine: "postgres" | "mysql";
+  /** The version it runs, as the cloud writes it (`17.5`, `POSTGRES_16`). */
+  readonly version: string;
 }
 
 /** What a throwaway copy of a database is marked with (tags, or labels), by name. */
@@ -474,6 +485,21 @@ export interface ManagedCloudDataTask {
   readonly transferScript: string;
 }
 
+/**
+ * The app's release command (`app.releaseCommand`, feature 104), which a deploy runs once in the new
+ * image before the new version goes live.
+ */
+export interface ManagedCloudRelease {
+  /** The words the image's own entrypoint gets. */
+  readonly command: readonly string[];
+  /**
+   * What core gives every cloud's deploy for it, in Python: the container's words with its output
+   * clean of the app's secrets, and how to wait for it and show its last lines. The cloud's own
+   * program goes after it.
+   */
+  readonly program: string;
+}
+
 /** One run of the data task. */
 export interface ManagedCloudDataTaskRun {
   readonly region: string;
@@ -770,6 +796,11 @@ export interface ManagedCloudProviderDefinition {
      */
     readonly dataTask?: ManagedCloudDataTask;
     /**
+     * The app's release command: what its deploys run it in, or the rights they need for it. A
+     * compute that `appServices` says can't run one refuses it. Absent: the app has none.
+     */
+    readonly release?: ManagedCloudRelease;
+    /**
      * Node's image by its digest, for a cloud whose `putFilesBack` runs in the app's network
      * (feature 104). Ignored by every other, and for an app without a file bucket.
      */
@@ -780,6 +811,11 @@ export interface ManagedCloudProviderDefinition {
      * `stateResources` holds. Absent: OpsCrew's own rule ends the old versions.
      */
     readonly fileRules?: ManagedCloudFileRules;
+    /**
+     * The database that the app has already: the files keep its version. Absent: it has none, and a
+     * new one gets the version that OpsCrew runs on a server.
+     */
+    readonly deployedDatabase?: ManagedCloudDeployedDatabase;
   }) => readonly ManagedCloudRenderedFile[];
   /** Pure keyless OIDC GitHub Actions deploy workflow renderer. */
   readonly renderWorkflow?: (input: {
@@ -808,6 +844,11 @@ export interface ManagedCloudProviderDefinition {
     readonly appEnv?: Readonly<Record<string, string>>;
     /** The web container's stop grace, as `renderHcl`'s `stopGraceSeconds`. */
     readonly stopGraceSeconds?: number;
+    /**
+     * The app's release command, as `renderHcl`'s `release`. The deploy runs it once, with the
+     * app's identity, network and settings, and stops when it fails. Absent: the app has none.
+     */
+    readonly release?: ManagedCloudRelease;
     readonly imageRegistry?: "ghcr" | "ecr" | "acr" | "artifact-registry";
     /**
      * The GitHub variables the workflow signs in with, by name, where they aren't the usual ones:

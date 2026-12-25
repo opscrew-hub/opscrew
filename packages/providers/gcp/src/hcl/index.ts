@@ -21,7 +21,9 @@
 import { createHash } from "node:crypto";
 import type {
   ManagedCloudDataTask,
+  ManagedCloudDeployedDatabase,
   ManagedCloudFileRules,
+  ManagedCloudRelease,
   ManagedCloudRenderedFile,
 } from "@opscrew/contracts";
 import type { GcpTarget } from "@opscrew/plan-schema";
@@ -29,6 +31,7 @@ import { gcpAppServiceOutputs, gcpDatabaseDiskGb, requireGcpAppServices } from "
 import { serverMetadata } from "../compute-engine";
 import { GcpProviderError, gcpDbInstanceName, gcpSecretId, gcpServiceName } from "../connector";
 import { renderDataTask } from "./data-task";
+import { renderRelease } from "./release";
 
 export const GCP_PROVIDER_VERSION = "~> 8.0";
 
@@ -52,10 +55,14 @@ export interface RenderGcpHclContext {
   readonly appEnv?: Readonly<Record<string, string>>;
   /** What the data task of the app's Cloud SQL database runs (feature 104). Absent: no such task. */
   readonly dataTask?: ManagedCloudDataTask;
+  /** The app's release command, for which Cloud Run needs a job. Absent: the app has none. */
+  readonly release?: ManagedCloudRelease;
   /** The rules already on the bucket (the contract's `fileRules`). */
   readonly fileRules?: ManagedCloudFileRules;
   /** What the state holds (the contract's `stateResources`). */
   readonly stateResources?: readonly string[];
+  /** The database the app has already (the contract's `deployedDatabase`). */
+  readonly deployedDatabase?: ManagedCloudDeployedDatabase;
   readonly github: {
     readonly owner: string;
     readonly repo: string;
@@ -723,9 +730,15 @@ function renderDatabaseTf(ctx: RenderGcpHclContext): string | undefined {
     ? `split("@", google_service_account.runtime.email)[0]`
     : `trimsuffix(google_service_account.runtime.email, ".gserviceaccount.com")`;
 
+  // A new instance gets the version of OpsCrew's own servers; one that is there keeps its own.
+  const engine = isMysql ? "mysql" : "postgres";
+  const deployed = ctx.deployedDatabase?.engine === engine ? ctx.deployedDatabase : undefined;
+  // Google refuses to turn an instance into another engine's. Its plan must say so, not hide it.
+  const another = ctx.deployedDatabase !== undefined && deployed === undefined;
+
   return `resource "google_sql_database_instance" "app" {
   name                = ${hclString(instanceName)}
-  database_version    = ${hclString(isMysql ? "MYSQL_8_0" : "POSTGRES_16")}
+  database_version    = ${hclString(deployed?.version ?? (isMysql ? "MYSQL_8_4" : "POSTGRES_17"))}
   region              = var.region
   deletion_protection = ${ctx.target.preset === "production-ha" ? "true" : "false"}
 
@@ -749,9 +762,10 @@ ${backupPitrBlock}
     }${iamAuthFlags}
   }
 
-  # The size counts when the database is made: Google enlarges the disk by itself later.
+  # The size and the version count when the database is made: Google enlarges the disk by itself
+  # later, and no later plan upgrades the version.
   lifecycle {
-    ignore_changes = [settings[0].disk_size]
+    ignore_changes = [${another ? "" : "database_version, "}settings[0].disk_size]
   }
 ${publicAccess ? "" : "\n  depends_on = [google_service_networking_connection.private_vpc]\n"}}
 
@@ -1201,7 +1215,7 @@ export function renderGcpHcl(ctx: RenderGcpHclContext): readonly ManagedCloudRen
 
   const db = renderDatabaseTf(ctx);
   if (db !== undefined) files.push({ path: "database.tf", content: db, kind: "iac" });
-  files.push(...renderDataTask(ctx));
+  files.push(...renderDataTask(ctx), ...renderRelease(ctx));
 
   const cache = renderCacheTf(ctx);
   if (cache !== undefined) files.push({ path: "cache.tf", content: cache, kind: "iac" });

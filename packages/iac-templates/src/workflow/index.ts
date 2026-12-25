@@ -105,6 +105,7 @@ import { afterDeployJobs, deployJob, jobsBeforeDeploy } from "./jobs";
 import { linuxGsmCheckScript } from "./linuxgsm";
 import { moveLongRuns, runsFromFile, STEP_SCRIPTS_FOLDER } from "./long-runs";
 import { closedPagePath } from "./maintenance";
+import { hasManagedRelease } from "./managed-release";
 import { inFolder, pushPaths } from "./paths";
 import { unpaused } from "./pause";
 import {
@@ -348,13 +349,19 @@ function portOption(port: number | undefined): string {
  * which makes ssh look up `[host]:port` in known_hosts, as provision writes it). Tunnel mode never
  * gets it: cloudflared's ProxyCommand ignores the client-side port, the tunnel itself routes to the
  * server's sshd port, and known_hosts holds the bare SSH hostname. On a runner machine the options
- * name the job's own known hosts and SSH config ({@link sshFile}) too.
+ * name the job's own known hosts and SSH config ({@link sshFile}) too. With `silent`, a command can
+ * print nothing for so long that a router in between would forget the connection.
  */
-export function sshOptsLine(port: number | undefined, tunnel: boolean, machine: boolean): string {
+export function sshOptsLine(
+  port: number | undefined,
+  tunnel: boolean,
+  machine: boolean,
+  silent = false,
+): string {
   const portOpt = tunnel ? "" : portOption(port);
   const known = machine ? ` -o UserKnownHostsFile=${sshFile(machine, "known_hosts")}` : "";
   const config = machine ? ` -F ${sshFile(machine, "config")}` : "";
-  return `ssh_opts=(-i ${sshFile(machine, "opscrew")}${known}${config} ${SSH_OPTS_BASE}${portOpt})`;
+  return `ssh_opts=(-i ${sshFile(machine, "opscrew")}${known}${config} ${SSH_OPTS_BASE}${portOpt}${silent ? " -o ServerAliveInterval=30" : ""})`;
 }
 
 /**
@@ -1441,7 +1448,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
   const tunnelHost = sshHostname(plan);
   const machine = onRunnerMachine(plan);
   const file = (name: string) => sshFile(machine, name);
-  const sshOpts = `    ${sshOptsLine(ctx.sshPort, tunnelHost !== undefined, machine)}`;
+  const sshOpts = `    ${sshOptsLine(ctx.sshPort, tunnelHost !== undefined, machine, hasManagedRelease(plan))}`;
   // On GitHub's machines the path is fixed; a runner machine's folder is expanded when written.
   const proxyCommand = `  ProxyCommand ${machine ? "$RUNNER_TEMP/opscrew-ssh" : "~/.ssh"}/${ACCESS_SSH} %h`;
   // The tunnel's SSH config; on a runner machine always the job's own (empty in public mode), so

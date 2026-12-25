@@ -262,6 +262,11 @@ export function selection(
   return { wholeApp: false, service, services: [service], byServer: filtered };
 }
 
+/** The app's own processes on `server`: they run when the app does, whatever its databases do. */
+export function appProcesses(plan: DeployPlan, server: string): string[] {
+  return ["app", ...processServices(plan, server), "canary"];
+}
+
 /** The workers the autoscaler starts and stops by their queue (feature 100). */
 export function scaledWorkerNames(plan: DeployPlan): Set<string> {
   return new Set((plan.scaling?.workerAutoscale?.workers ?? []).map((w) => w.worker));
@@ -539,6 +544,14 @@ export function targetRefusal(plan: DeployPlan, verb: AppControlVerb): OpsCrewEr
   }
 
   return undefined;
+}
+
+/** The container states of a service that doesn't run: one that restarts or is paused isn't stopped. */
+const DOWN_STATES = new Set(["exited", "created", "dead"]);
+
+/** Whether a container in this state is stopped, as `opscrew stop` and `opscrew status` count it. */
+export function isDown(state: string): boolean {
+  return DOWN_STATES.has(state);
 }
 
 export function compareContainer(a: PlannedContainer, b: PlannedContainer): number {

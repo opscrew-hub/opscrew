@@ -178,7 +178,8 @@ export function gcpDatabaseCopies(tools: {
     },
 
     async readDatabase({ instance, region }) {
-      const settings = recordOf((await show(instance)).settings);
+      const its = await show(instance);
+      const settings = recordOf(its.settings);
       const { enabled, backupRetentionSettings } = recordOf(settings.backupConfiguration);
       const size = String(settings.tier ?? "");
       const storageGb = Number(settings.dataDiskSizeGb ?? 0);
@@ -190,6 +191,7 @@ export function gcpDatabaseCopies(tools: {
         keepsDays:
           enabled === true ? Number(recordOf(backupRetentionSettings).retainedBackups ?? 7) : 0,
         ...(monthlyUsd === undefined ? {} : { monthlyUsd }),
+        ...(typeof its.databaseVersion === "string" ? { version: its.databaseVersion } : {}),
       };
     },
 

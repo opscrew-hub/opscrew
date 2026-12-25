@@ -31,6 +31,7 @@ import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
 import { forgetDatabaseLogin, managedStoreNames } from "../provision/managed-values";
 import { dataTaskInput } from "../shared/data-task";
+import { deployedDatabaseInput } from "../shared/deployed-database";
 import { addressUrl, readManagedAddress, readOwnId } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
@@ -259,6 +260,16 @@ export async function runAzureDrift(
   const connector = resolveAzureConnector(plugin, deps, options);
   await requireManagedAccess(deps, plugin, connector);
   const secretNames = await managedStoreNames(deps, plan, connector, target.region);
+  const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
+  const { engine } = options;
+  const outputs = await previousOutputs(engine, infraDir, deps.env);
+  const database = await deployedDatabaseInput(deps, {
+    plan,
+    connector,
+    engine,
+    infraDir,
+    outputs,
+  });
   /** The files with the domain bound or not: provision binds it once its records are in DNS. */
   const render = (rendered: AzureTarget, rules: FileRulesInput) =>
     plugin.renderHcl({
@@ -274,10 +285,8 @@ export async function runAzureDrift(
       secretNames,
       ...managedRenderInputs(plan),
       ...rules,
+      ...database,
     });
-
-  const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
-  const outputs = await previousOutputs(options.engine, infraDir, deps.env);
   const renders = [target, withBinding(target, false), withBinding(target, true)].flatMap((one) =>
     fileRulesRenders(target, outputs).map((rules) => render(one, rules)),
   );

@@ -34,7 +34,7 @@ import { phpSetFlags } from "../design/php-runtime";
 import { appPortFor, noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
-import { requireDeployedDisk } from "../shared/cloud-data";
+import { oldMysqlText, requireDeployedDisk } from "../shared/cloud-data";
 import { type NewEnvironment, planApp, planEnvironment } from "../shared/managed-environment";
 import { managedAppServices } from "../shared/managed-services";
 import {
@@ -555,6 +555,10 @@ export async function runAzureDesign(
   });
   finalTarget = tls.target;
   warnings.push(...tls.warnings);
+  if (deployed !== undefined && earlier !== undefined) {
+    const oldMysql = await oldMysqlText(deps, earlier, finalTarget);
+    if (oldMysql !== undefined) warnings.push(oldMysql);
+  }
   const refused = had && refusedStandby(had.parts, partsOfTarget(finalTarget, plugin));
   if (had !== undefined && refused !== undefined) {
     // Someone can have turned it on at Azure since: the plan has it then, and only `provision` asks.
@@ -689,6 +693,10 @@ export async function runAzureDesign(
     services: managedAppServices(plugin, finalTarget),
   });
   const basePlan = app.plan;
+  for (const line of app.lines.map((text) => deps.redactor.redact(text))) {
+    lines.push(line);
+    deps.reporter.info(line);
+  }
   for (const warning of app.warnings) {
     warnings.push(warning);
     deps.reporter.warn(deps.redactor.redact(warning));

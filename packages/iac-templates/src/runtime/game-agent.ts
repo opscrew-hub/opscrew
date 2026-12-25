@@ -72,11 +72,17 @@ export const GAME_RCON_NETWORK = "game-rcon";
  */
 export const GAME_QUERY_NETWORK = "game-query";
 
-/** Memory limit (MB) for the game-server action agent container. */
-export const GAME_AGENT_MEMORY_MB = 64;
+/**
+ * Memory limit (MB) for the game-server action agent container: {@link GAME_AGENT_HEAP} and what
+ * Node.js needs outside its heap. The largest config files take up to 73 MB of it (#593).
+ */
+const GAME_AGENT_MEMORY_MB = 96;
 
-/** The agent's heap limit in that container; its config adapters cap what they keep to fit in it. */
-export const GAME_AGENT_HEAP = "--max-old-space-size=32";
+/**
+ * The agent's heap limit in that container; its config adapters cap what they keep to fit in it,
+ * also with a fifth less (`game-config-heap.test.ts`).
+ */
+export const GAME_AGENT_HEAP = "--max-old-space-size=48";
 
 /** Memory limit (MB) for the game-server agent's scoped Docker proxy container. */
 export const GAME_AGENT_PROXY_MEMORY_MB = 32;
@@ -942,7 +948,7 @@ export function gameAgentAppEnvironment(plan: DeployPlan): Record<string, string
  * Compose services, isolated network, and scoped proxy socket volume for the game-server action
  * agent (ADR 0043 D2 & D4):
  * - `opscrew-game-agent`: outbound WebSocket (`wss://`) only (zero published ports), read-only
- *   root, no capabilities, 64 MB limit, mounts `game-agent/game-agent.mjs` (`:ro`) and the
+ *   root, no capabilities, 96 MB limit, mounts `game-agent/game-agent.mjs` (`:ro`) and the
  *   root-owned host bounds manifest `/etc/opscrew/game-agent/<app>/bounds.json` (`:ro`), verifies
  *   `OPSCREW_GAME_BOUNDS_SHA256` (fail-closed) at startup, uses `required: false` for
  *   `game-agent.env` so `docker compose up` never fails before token setup, mounts

@@ -326,6 +326,7 @@ function deployedAs(preset: AzurePreset, mysql = false, gigabytes = 32) {
         ]),
     inState(`azurerm_${mysql ? "mysql" : "postgresql"}_flexible_server`, "app", {
       name: "opscrew-shop-api-prod-0a1b2c3d-db",
+      version: mysql ? "8.4" : "16",
       sku_name: lean
         ? "B_Standard_B1ms"
         : mysql

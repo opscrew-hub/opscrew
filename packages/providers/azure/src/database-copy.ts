@@ -161,6 +161,7 @@ export function azureDatabaseCopies(tools: {
         storageGb,
         keepsDays: Number(recordOf(properties.backup).backupRetentionDays ?? 0),
         ...(monthlyUsd === undefined ? {} : { monthlyUsd }),
+        ...(typeof properties.version === "string" ? { version: properties.version } : {}),
       };
     },
 

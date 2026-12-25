@@ -113,7 +113,18 @@ variables.
   OpsCrew makes the database. Later, enlarge it in the RDS console (Modify, then Allocated storage),
   while the app runs, or turn on its storage autoscaling there: OpsCrew leaves both alone, and
   `design` refuses another size. AWS can't make a disk smaller.
-- **A MySQL database runs 8.4**, whose sign-in (`caching_sha2_password`) needs TLS or the server's
+- **A new database runs PostgreSQL 17 or MySQL 8.4**, as on a server. One that is there keeps its
+  version: OpsCrew never upgrades it, and `provision` stops when it can't read which one it is. To
+  upgrade it, use the RDS console
+  ([PostgreSQL](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_UpgradeDBInstance.PostgreSQL.html),
+  [MySQL](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_UpgradeDBInstance.MySQL.html)),
+  and later plans leave the new version alone. OpsCrew's parameter group (`opscrew-<app>-<environment>-db`,
+  on a database with the TLS setting above) fits one major version. For a new major version, choose
+  AWS's default group for it in the console. Then run `npx opscrew provision`: it replaces OpsCrew's
+  group with one for the new version, which asks you to approve a deletion, and attaches it. The
+  database uses it once you restart it. Until then AWS's default group holds, which can refuse
+  connections without TLS.
+- **MySQL 8.4's sign-in** (`caching_sha2_password`) needs TLS or the server's
   RSA key. Drivers get the key by themselves (PHP's from 7.4.4, Go's, Elixir's MyXQL, Ruby's
   `trilogy` from 2.11) or use TLS when the server has it (mysqlclient, Ruby's `mysql2`,
   Connector/J, .NET's). Two need a change, and `design` says so: Node's `mysql`
@@ -141,8 +152,7 @@ variables.
   `database.connect=false` takes that choice back. When OpsCrew can't see where the variable points,
   on EC2 + Compose from a computer that never deployed the app, say, `provision` stops before it
   plans anything and asks you to name it.
-- **Migrations:** OpsCrew doesn't run them on AWS. Run them in the app's start command, before the
-  app itself.
+- **Migrations:** each deploy runs them with [the release command](#the-release-command).
 
 Design doesn't offer what OpsCrew can't set up and connect: Aurora, DocumentDB, Keyspaces, a
 database on the instance's own disk, S3 buckets, SES, EventBridge schedules, and a database or cache
@@ -153,6 +163,47 @@ of your own and give the app its settings. OpsCrew runs no cron jobs on AWS (fro
 starts, with node-cron or APScheduler for example, run where the app runs all the time, once in each
 copy of it; on Lambda they don't run on time, and `design` says so. **An app that already has a
 bucket of OpsCrew's keeps it**, also when you run `design` again.
+
+### The release command
+
+When the app has a release command (`app.releaseCommand` in `opscrew/plan.yaml`, its database migrations
+for example), each deploy runs it once, before the new version gets any visitor. `design` finds the
+usual ones, such as `prisma migrate deploy`; set another in
+[`opscrew/declared.yaml`](declared-app.md) or in the plan.
+
+- **Where it runs:** on ECS (Fargate or EC2) as a task of its own in the app's cluster, with the new
+  image and the app's size, network, settings and secrets. On one EC2 server with Compose, the deploy
+  runs it in a container beside the app.
+- **When it fails,** or takes longer than 30 minutes, the deploy stops there. The new version isn't
+  started, and the one before it goes on. What a migration changed until then stays: fix it and push
+  again.
+- **What it wrote:** the run on GitHub shows its last lines when it fails. The app's secrets, the
+  passwords in its addresses, e-mail addresses and the rows that a database quotes in its errors are
+  taken out inside the app's own container, before anything is logged. An image without a shell and
+  `awk` can't take them out: then the run shows nothing of it and says so. On ECS
+  all of it is in CloudWatch, in the app's log group, and on a server in `release.log` in the app's
+  folder.
+- **What it can't take out:** it knows a secret as it is and with the escapes of JSON, and the longer texts
+  inside a secret that is JSON. It doesn't recognise one in another form, such as Base64, so don't have
+  the command print secrets. A line longer than 1000 characters is cut, and says so.
+- **Never two at once:** a deploy waits for the one before it, also for a release command that a
+  cancelled run left.
+- **When you cancel the run** during the command, the command goes on to its end, and the new version
+  isn't started. On EC2 that is so too when GitHub's machine vanishes during the command: the server
+  looks whether the run still answers before it starts the new version.
+  The next deploy waits for that end, on ECS for up to 30 minutes, and then stops it.
+  Until that next deploy, a command that hangs on ECS goes on, and AWS bills its task: stop it in the
+  console, under the cluster's tasks, when no deploy follows.
+- **The version before keeps running meanwhile,** its workers too, on the changed database. So a
+  migration has to work with both: add first, and take away in a later deploy. See
+  [Migrations and the previous version](when-a-deploy-fails.md#migrations-and-the-previous-version).
+- **Going back** is a commit that reverts the change, and a push. That deploy runs the older code's
+  release command, which undoes no migration: the database stays as the newer version made it.
+- **An app from before this** gets it with its next `design` and `provision`, whose approval names the
+  command. If the app's start command runs the migrations too, take them out of there.
+- **Not on Lambda or Lightsail Containers:** they run an image only to answer requests. `design` warns
+  when it finds a release command there, and refuses one that you set yourself. Run it yourself before a
+  deploy that needs it, or choose ECS or one server.
 
 ### Old versions of the app's files
 

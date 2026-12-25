@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
+import type { ManagedCloudProviderDefinition, ManagedCloudRenderedFile } from "@opscrew/contracts";
 import {
   AwsComputeKindSchema,
   type AwsTarget,
@@ -15,6 +15,7 @@ import { loadGcpPlugin } from "../gcp/loader";
 import { createTestPhaseDeps } from "../testing";
 import { dataTaskInput } from "./data-task";
 import { AWS_RENDERED_FILES, AZURE_RENDERED_FILES, GCP_RENDERED_FILES } from "./managed-files";
+import { releaseInput } from "./release-task";
 
 /** Facts with every service a design can map: a database, a cache, object storage. */
 const facts = {
@@ -39,6 +40,11 @@ const facts = {
   ],
   git: { owner: "acme", repo: "shop", defaultBranch: "main" },
 };
+/** The release command, for a compute that can run one. */
+const release = (plugin: ManagedCloudProviderDefinition, target: unknown) =>
+  plugin.appServices?.({ target })?.releaseCommand === undefined
+    ? releaseInput({ app: { releaseCommand: "bin/migrate" } } as Parameters<typeof releaseInput>[0])
+    : {};
 const PRESETS = ["lean", "balanced", "production-ha"] as const;
 const names = (files: readonly ManagedCloudRenderedFile[]) =>
   files.map((file) => path.basename(file.path));
@@ -100,6 +106,7 @@ describe("the lists of files OpsCrew renders into a managed-cloud root", () => {
             githubRepo: "acme/shop",
             containerPort: 3000,
             ...dataTaskInput(aws, target),
+            ...release(aws, target),
           }) ?? []),
           ...awsHostFiles(target, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleOnly deploy"),
         ]);
@@ -137,6 +144,7 @@ describe("the lists of files OpsCrew renders into a managed-cloud root", () => {
               githubRepo: "acme/shop",
               containerPort: 3000,
               ...dataTaskInput(azure, target),
+              ...release(azure, target),
             }) ?? []),
           ]);
         }
@@ -177,6 +185,7 @@ describe("the lists of files OpsCrew renders into a managed-cloud root", () => {
             containerPort: 3000,
             secretNames: ["APP_SECRET"],
             ...dataTaskInput(gcp, target),
+            ...release(gcp, target),
             stateResources: ['google_secret_manager_secret.app["APP_SECRET"]'],
           }) ?? []),
         ]);

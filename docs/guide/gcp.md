@@ -117,9 +117,19 @@ OpsCrew connects the app to the Cloud SQL database and the Memorystore cache of 
   OpsCrew makes the database. Google Cloud enlarges it by itself when it fills up. You can also do it
   in the Google Cloud console (Edit, then Storage): OpsCrew leaves the new size alone, and `design`
   refuses another.
-- **A MySQL database runs 8.0**, whose new users
-  [sign in with `mysql_native_password`](https://docs.cloud.google.com/sql/docs/mysql/features) on Cloud
-  SQL: every driver does that without TLS too.
+- **A new database runs PostgreSQL 17 or MySQL 8.4**, as on a server. One that is there keeps its
+  version (OpsCrew 0.2.17 made PostgreSQL 16 and MySQL 8.0): OpsCrew never upgrades it, and
+  `provision` stops when it can't read which one it is. To upgrade it, use the Google Cloud console
+  ([PostgreSQL](https://docs.cloud.google.com/sql/docs/postgres/upgrade-major-db-version-inplace),
+  [MySQL](https://docs.cloud.google.com/sql/docs/mysql/upgrade-major-db-version-inplace)), and later
+  plans leave the new version alone. From January 1, 2027,
+  [Google charges extra for MySQL 8.0](https://docs.cloud.google.com/sql/docs/db-versions), and
+  `design` says so when your app has it.
+- **On MySQL 8.4**, new users
+  [sign in with `caching_sha2_password`](https://docs.cloud.google.com/sql/docs/mysql/features), which
+  needs TLS or the server's RSA key. Older drivers, such as Node's `mysql`, can't: `design` names the
+  one your app has, and which to use instead. On 8.0 they sign in with `mysql_native_password`, which
+  every driver does.
 - **Whose certificate it is, the app doesn't check:** Cloud SQL's certificate authority isn't one that
   drivers know. So for `node-postgres` the address says `sslmode=no-verify`.
 - **The cache has no password and no TLS**, because Google's sign-in and certificates there need a
@@ -134,14 +144,51 @@ OpsCrew connects the app to the Cloud SQL database and the Memorystore cache of 
   `database.connect=false` takes that choice back. On a Compute Engine server that OpsCrew 0.2.17 or
   older made, OpsCrew can't see where the variable points, so `provision` stops before it plans
   anything and asks you to name it.
-- **Migrations:** OpsCrew doesn't run them on Google Cloud. Run them in the app's start command,
-  before the app itself.
+- **Migrations:** each deploy runs them with [the release command](#the-release-command).
 
 Design doesn't offer what OpsCrew can't set up and connect: Cloud Storage buckets, Pub/Sub and other
 sizes of the database, the cache and the server. A plan that names one is refused before the apply,
 and the message says what to do. For files and a message broker, use a service of your own and give
 the app its settings. **An app that already has a bucket of OpsCrew's keeps it**, also when you run
 `design` again.
+
+### The release command
+
+When the app has a release command (`app.releaseCommand` in `opscrew/plan.yaml`, its database migrations
+for example), each deploy runs it once, before the new version gets any visitor. `design` finds the
+usual ones, such as `prisma migrate deploy`; set another in
+[`opscrew/declared.yaml`](declared-app.md) or in the plan.
+
+- **Where it runs:** on Cloud Run as a job of its own, with the new image and the app's identity,
+  network, settings and secrets. It costs only while it runs. On a Compute Engine server the deploy
+  runs it in a container beside the app.
+- **When it fails,** or takes longer than 30 minutes, the deploy stops there. The new version isn't
+  started, and the one before it goes on. What a migration changed until then stays: fix it and push
+  again.
+- **What it wrote:** the run on GitHub shows its last lines when it fails. The app's secrets, the
+  passwords in its addresses, e-mail addresses and the rows that a database quotes in its errors are
+  taken out inside the app's own container, before anything is logged. An image without a shell and
+  `awk` can't take them out: then the run shows nothing of it and says so. On
+  Cloud Run all of it is in the console, under the job's run that the deploy names, and on a server in
+  `/opt/opscrew/release.log`.
+- **What it can't take out:** it knows a secret as it is and with the escapes of JSON, and the longer texts
+  inside a secret that is JSON. It doesn't recognise one in another form, such as Base64, so don't have
+  the command print secrets. A line longer than 1000 characters is cut, and says so.
+- **Never two at once:** a deploy waits for the one before it, also for a release command that a
+  cancelled run left, and on a server for a new version that such a run still starts.
+- **When you cancel the run** during the command, the command goes on to its end, and the new version
+  isn't started. The next deploy waits for that end, for up to 35 minutes, and else changes nothing
+  and says so. On Cloud Run and on a server, the command is stopped after its 30 minutes.
+- **The version before keeps running meanwhile,** its workers too, on the changed database. So a
+  migration has to work with both: add first, and take away in a later deploy. See
+  [Migrations and the previous version](when-a-deploy-fails.md#migrations-and-the-previous-version).
+- **Going back** is a commit that reverts the change, and a push. That deploy runs the older code's
+  release command, which undoes no migration: the database stays as the newer version made it.
+- **An app from before this** gets it with its next `design` and `provision`, whose approval names the
+  command. If the app's start command runs the migrations too, take them out of there.
+- **On Cloud Run your own account needs the role Logging Admin** (`roles/logging.admin`), or Owner, for
+  `provision`: it makes a view of the logs with only this
+  job's lines, the one thing of the logs that the deploy may read.
 
 ### Old versions of the app's files
 

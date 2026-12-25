@@ -76,13 +76,17 @@ describe("the services an app on Azure is connected to (#540)", () => {
 
   it("are its managed database and cache, on every compute", () => {
     for (const compute of ["container-apps", "app-service", "vm-compose"]) {
-      const sets = [`compute=${compute}`];
-      expect(services(design([], sets))).toEqual({});
-      expect(services(design(["postgres", "redis"], sets))).toEqual({
+      const connected = (...kinds: Parameters<typeof design>[0]) => {
+        const { releaseCommand: _, ...rest } =
+          services(design(kinds, [`compute=${compute}`])) ?? {};
+        return rest;
+      };
+      expect(connected()).toEqual({});
+      expect(connected("postgres", "redis")).toEqual({
         database: { engine: "postgres" },
         cache: { tls: true },
       });
-      expect(services(design(["mysql"], sets))).toEqual({ database: { engine: "mysql" } });
+      expect(connected("mysql")).toEqual({ database: { engine: "mysql" } });
     }
   });
 });
@@ -229,6 +233,27 @@ describe("the infrastructure of an app on Azure (#540)", () => {
       expect(left("mysql", ...sets)).toBe("maintenance_window, storage, version");
     }
   });
+
+  it.each([
+    ["postgres", undefined, "17"],
+    ["postgres", { engine: "postgres", version: "16" }, "16"],
+    ["mysql", undefined, "8.4"],
+    ["mysql", { engine: "mysql", version: "8.0.21" }, "8.0.21"],
+    // Previews, which the provider's own check refuses in the files.
+    ["postgres", { engine: "postgres", version: "19" }, "17"],
+    ["mysql", { engine: "mysql", version: "9.5" }, "8.4"],
+    // The plan moves the app to the other engine: a new server.
+    ["mysql", { engine: "postgres", version: "16" }, "8.4"],
+  ] as const)(
+    "makes a new %s server with its version of today, and one that is there keeps its own (%o)",
+    (kind, deployedDatabase, version) => {
+      for (const sets of [[], ["database.requireTls=true"], ["database.requireTls=false"]]) {
+        const extra = deployedDatabase === undefined ? {} : { deployedDatabase };
+        const file = files(design([kind], sets), extra)["database.tf"];
+        expect(file).toMatch(new RegExp(`\n  version\\s+= "${version}"\n`));
+      }
+    },
+  );
 
   it("makes a database with the disk that is asked for, of a size that Azure has (#558)", () => {
     const disk = (kind: string, ...sets: string[]) =>
