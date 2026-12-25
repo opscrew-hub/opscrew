@@ -130,7 +130,7 @@ export async function addedProcesses(
       ? []
       : [`the ${kind}${names.length === 1 ? "" : "s"} ${listText(names)}`];
   });
-  return `This adds to ${to}, beside its web process: ${parts.join(" and ")}. ${added.length === 1 ? "It starts" : "They start"} with the next deploy.`;
+  return `Since the last provision from this computer, this adds to ${to}, beside its web process: ${parts.join(" and ")}. ${added.length === 1 ? "It starts" : "They start"} with the next deploy.`;
 }
 
 /** Keeps which workers and scheduled jobs a whole `provision` of `plan` has: none on a compute without. */

@@ -190,6 +190,46 @@ describe.each(SERVERS)("design of an app with workers and jobs on $id's $compute
     expect(stayed.warnings.join("\n")).toContain("in opscrew/declared.yaml (processes) to keep");
   });
 
+  it("names what the user changed of the ones it finds, where it takes them out", async () => {
+    const cronJobs = [
+      { schedule: "* * * * *", command: "php cron.php", source: "cron.php" as const },
+    ];
+    const facts = { ...FACTS, cronJobs };
+    const { deps } = await managedCloudProject(id, { deployed: false, facts });
+    const { plan } = await design(id, deps, { setFlags });
+    const keep = async (processes: DeployPlan["processes"]) => {
+      await writeArtifact("plan", deps.paths.files.plan, { ...plan, processes });
+      return (await design(id, deps, onWeb)).warnings.join("\n");
+    };
+    expect(await keep(plan.processes)).not.toContain("Only opscrew/plan.yaml had");
+    const changes = { count: 3, memoryMb: 640, stopGraceSeconds: 90 };
+    const said = await keep({
+      workers: plan.processes.workers.map((worker) => ({ ...worker, ...changes })),
+      cron: plan.processes.cron.map((job) => ({ ...job, schedule: "@hourly" })),
+    });
+    const cron = "cron (@hourly)";
+    expect(said).toContain(
+      `Only opscrew/plan.yaml had your changes to ${id === "aws" ? cron : `worker (3 copies, 640 MB, 90 seconds to stop) and ${cron}`}, and this design takes them out of it.`,
+    );
+  });
+
+  it("says when it takes out a job on a route that vercel.json doesn't call", async () => {
+    const { deps } = await managedCloudProject(id, { deployed: false, facts: FACTS });
+    const { plan } = await design(id, deps, { setFlags });
+    const own = { name: "own", schedule: "@daily", route: "/api/own", enabled: true };
+    const withOwn = { ...plan, processes: { ...plan.processes, cron: [own] } };
+    const removed = "This design takes the cron job own out of opscrew/plan.yaml";
+    for (const flags of [{ setFlags }, onWeb]) {
+      await writeArtifact("plan", deps.paths.files.plan, withOwn);
+      expect((await design(id, deps, flags)).warnings.join("\n")).toContain(removed);
+    }
+    await writeArtifact("plan", deps.paths.files.plan, withOwn);
+    const declared = jobs({ name: "own", schedule: "@daily", route: "/api/own" });
+    const kept = await design(id, deps, { setFlags, declared });
+    expect(kept.warnings.join("\n")).not.toContain(removed);
+    expect(kept.plan.processes.cron.map(({ name }) => name)).toContain("own");
+  });
+
   it("keeps them out of the plan on its other compute, and says so", async () => {
     const { deps } = await managedCloudProject(id, { deployed: false, facts: FACTS });
     const { plan, warnings } = await design(id, deps, onWeb);
@@ -301,7 +341,7 @@ describe.each(SERVERS)("provision of an app on $id's $compute", ({ id, compute, 
       await writeArtifact("plan", deps.paths.files.plan, plan);
       await provisionManagedCloud(id, deps, { plan, engine, secrets: [], ...options });
       const said = deps.reporter.lines.map(({ message }) => message);
-      return said.filter((one) => one.startsWith("This adds to the app's server"));
+      return said.filter((one) => one.includes("this adds to the app's server"));
     };
     expect(await provision(made.plan)).toEqual([]);
     const before = await written(made);
@@ -330,7 +370,7 @@ describe.each(SERVERS)("provision of an app on $id's $compute", ({ id, compute, 
     });
     const { plan } = await design(id, deps, { setFlags: [`compute=${compute}`], declared });
     const added = [
-      "This adds to the app's server, beside its web process: the workers mailer, jobs, services and report and the cron job nightly. They start with the next deploy.",
+      "Since the last provision from this computer, this adds to the app's server, beside its web process: the workers mailer, jobs, services and report and the cron job nightly. They start with the next deploy.",
     ];
     // A plan alone already writes the files, and the run that asks for its approval says it again.
     expect(await provision(plan, { planOnly: true })).toEqual(added);

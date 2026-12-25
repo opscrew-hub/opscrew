@@ -57,8 +57,26 @@ export interface CloudProcesses {
   readonly unable?: string;
   /** Those that are on and that only `opscrew/plan.yaml` has: a compute without them drops them. */
   readonly onlyPlanned: Processes;
+  /** What the user changed in `opscrew/plan.yaml` of those that detection finds, in words. */
+  readonly changed: Readonly<Record<keyof Processes, readonly string[]>>;
+  /** Names those of the previous plan that this one has no more, with why, in sentences. */
+  readonly removed: readonly string[];
   /** About workers that aren't in the plan. */
   readonly warnings: string[];
+}
+
+/** The copies, memory and time to stop of a detected worker that the user changed. */
+function workerChanges(
+  now: Processes["workers"][number],
+  { count, memoryMb, stopGraceSeconds }: Processes["workers"][number],
+): string[] {
+  return [
+    ...(now.count === count ? [] : [`${now.count} ${now.count === 1 ? "copy" : "copies"}`]),
+    ...(now.memoryMb === memoryMb ? [] : [`${now.memoryMb} MB`]),
+    ...(now.stopGraceSeconds === stopGraceSeconds
+      ? []
+      : [`${now.stopGraceSeconds} seconds to stop`]),
+  ];
 }
 
 /** The app's workers and scheduled jobs, by the same rules as on a server. */
@@ -99,6 +117,41 @@ export function designCloudProcesses(input: {
   };
   const named = (entries: readonly { name: string }[] | undefined, name: string) =>
     entries?.some((entry) => entry.name === name) === true;
+  // What detection alone would plan.
+  const found = {
+    workers: designWorkers({ ...input, previous: undefined }).workers,
+    cron: designCron(facts, undefined),
+  };
+  const changed = {
+    workers: workers.flatMap((worker) => {
+      const alone = found.workers.find(({ name }) => name === worker.name);
+      if (!worker.enabled || worker.source === "user" || alone === undefined) return [];
+      if (named(declared?.processes?.workers, worker.name)) return [];
+      const changes = workerChanges(worker, alone);
+      return changes.length === 0 ? [] : [`${worker.name} (${changes.join(", ")})`];
+    }),
+    cron: planned.cron.flatMap(({ name, enabled, command, schedule }) => {
+      const alone = found.cron.find((job) => command !== undefined && job.command === command);
+      if (!enabled || alone === undefined || alone.schedule === schedule) return [];
+      return named(declared?.processes?.cron, name) ? [] : [`${name} (${schedule})`];
+    }),
+  };
+  const removed = [
+    ...(previous?.processes.workers ?? []).flatMap(({ name }) =>
+      named(all.workers, name)
+        ? []
+        : [
+            `This design takes the worker ${name} out of opscrew/plan.yaml: OpsCrew no longer finds it in the app's Procfile or job libraries.`,
+          ],
+    ),
+    ...(previous?.processes.cron ?? []).flatMap(({ name, route }) =>
+      route === undefined || all.cron.some((job) => job.route === route)
+        ? []
+        : [
+            `This design takes the cron job ${name} out of opscrew/plan.yaml: it calls ${route}, and vercel.json has no job for that route. To keep it, write it in opscrew/declared.yaml (processes).`,
+          ],
+    ),
+  ];
   return {
     planned,
     all,
@@ -118,6 +171,8 @@ export function designCloudProcesses(input: {
           !(facts.cronJobs ?? []).some((job) => "command" in job && job.command === command),
       ),
     },
+    changed,
+    removed,
     warnings,
   };
 }
@@ -126,7 +181,7 @@ export function designCloudProcesses(input: {
 export function processWarnings(
   compute: CloudCompute,
   facts: ProjectFacts,
-  { runs, unable, onlyPlanned }: CloudProcesses,
+  { runs, unable, onlyPlanned, changed, removed }: CloudProcesses,
 ): string[] {
   const can = computeRuns(compute);
   const idle = idleProcesses(compute, facts, runs);
@@ -137,8 +192,12 @@ export function processWarnings(
       ? []
       : onlyPlanned.cron.map(({ name, schedule, command }) => `${name} (${schedule}, ${command})`)),
   ];
-  const [it, subject] = lost.length === 1 ? ["it", "It"] : ["them", "They"];
+  const changes = [...(can.workers ? [] : changed.workers), ...(can.cron ? [] : changed.cron)];
+  if (changes.length > 0) lost.push(`your changes to ${listText(changes)}`);
+  const one = lost.length === 1 && changes.length === 0;
+  const [it, subject] = one ? ["it", "It"] : ["them", "They"];
   return [
+    ...removed,
     ...(idle === undefined ? [] : [idle]),
     ...(can.cron || unable === undefined
       ? []
@@ -336,9 +395,9 @@ function imageFor({
 }
 
 /**
- * Stops a provision after which no job would start, on any server or in a Portainer: `opscrew adapt` puts the program that starts
- * them into the Dockerfile it writes, and leaves one as it is that it wrote before the app had jobs.
- * Every other image gets the program on top when it is built.
+ * Stops a provision after which no job would start, on any server or in a Portainer: `opscrew adapt`
+ * puts the program that starts them into the Dockerfile it writes, but leaves one as it is that it
+ * wrote before the app had jobs. Every other image gets the program on top when it is built.
  */
 export async function requireCronInImage(root: string, plan: DeployPlan): Promise<void> {
   const { build, dockerfile } = plan.app;
@@ -350,9 +409,9 @@ export async function requireCronInImage(root: string, plan: DeployPlan): Promis
   if (text === undefined || /^[^#\n]*supercronic/m.test(text)) return;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `${dockerfile} is from before the app had cron jobs: it lacks supercronic, the program that starts them, so none would run. Nothing was changed.`,
+    `${dockerfile} lacks supercronic, the program that starts the app's cron jobs, so none of them would run: OpsCrew wrote it before the app had any. Nothing was changed.`,
     {
-      hint: `Delete ${dockerfile}, then run \`opscrew analyze\`, \`opscrew design\` and \`opscrew adapt\`: adapt writes the Dockerfile for the plan. Or add this line to its end yourself: ${supercronicLine(plan)}. Once the change is merged, run \`opscrew provision\` again.`,
+      hint: `Delete ${dockerfile}, then run \`opscrew analyze\`, \`opscrew design\` and \`opscrew adapt\`: adapt writes the Dockerfile for the plan. Or add this line to its end yourself: ${supercronicLine(plan)}. Once the change is merged, run \`opscrew provision\` again. To go on without the jobs, set enabled: false for each in opscrew/plan.yaml (processes.cron).`,
     },
   );
 }

@@ -1605,8 +1605,10 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
     await withJob(true, "generated-dockerfile");
     await expect(provision()).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
-      message: expect.stringMatching(/^Dockerfile is from before .* lacks supercronic/),
-      hint: expect.stringMatching(/`opscrew adapt`.*\bADD --checksum=sha256:\S+ .*supercronic/),
+      message: expect.stringMatching(/^Dockerfile lacks supercronic/),
+      hint: expect.stringMatching(
+        /`opscrew adapt`.*\bADD --checksum=sha256:\S+ .*supercronic.*enabled: false/,
+      ),
     });
     expect(engine.calls).not.toContain("plan");
     // The deploy adds it to the user's own image itself, and an app without jobs needs none.

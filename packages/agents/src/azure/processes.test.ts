@@ -205,10 +205,10 @@ describe("provision of an app with workers and jobs on Azure Container Apps", ()
       await provisionManagedCloud("azure", deps, { plan: next, engine, secrets: [], ...options });
       return deps.reporter.lines
         .map(({ message }) => message)
-        .filter((one) => one.startsWith("This adds to"));
+        .filter((one) => one.includes("this adds to"));
     };
     const added =
-      "This adds to the app, beside its web process: the workers mailer and beat and the cron jobs report and tick. They start with the next deploy.";
+      "Since the last provision from this computer, this adds to the app, beside its web process: the workers mailer and beat and the cron jobs report and tick. They start with the next deploy.";
     expect(await said({ planOnly: true })).toEqual([added]);
     expect(await said()).toEqual([added]);
     expect(await said()).toEqual([]);
