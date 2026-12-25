@@ -117,9 +117,19 @@ OpsCrew connects the app to the Cloud SQL database and the Memorystore cache of 
   OpsCrew makes the database. Google Cloud enlarges it by itself when it fills up. You can also do it
   in the Google Cloud console (Edit, then Storage): OpsCrew leaves the new size alone, and `design`
   refuses another.
-- **A MySQL database runs 8.0**, whose new users
-  [sign in with `mysql_native_password`](https://docs.cloud.google.com/sql/docs/mysql/features) on Cloud
-  SQL: every driver does that without TLS too.
+- **A new database runs PostgreSQL 17 or MySQL 8.4**, as on a server. One that is there keeps its
+  version (OpsCrew 0.2.17 made PostgreSQL 16 and MySQL 8.0): OpsCrew never upgrades it, and
+  `provision` stops when it can't read which one it is. To upgrade it, use the Google Cloud console
+  ([PostgreSQL](https://docs.cloud.google.com/sql/docs/postgres/upgrade-major-db-version-inplace),
+  [MySQL](https://docs.cloud.google.com/sql/docs/mysql/upgrade-major-db-version-inplace)), and later
+  plans leave the new version alone. From January 1, 2027,
+  [Google charges extra for MySQL 8.0](https://docs.cloud.google.com/sql/docs/db-versions), and
+  `design` says so when your app has it.
+- **On MySQL 8.4**, new users
+  [sign in with `caching_sha2_password`](https://docs.cloud.google.com/sql/docs/mysql/features), which
+  needs TLS or the server's RSA key. Older drivers, such as Node's `mysql`, can't: `design` names the
+  one your app has, and which to use instead. On 8.0 they sign in with `mysql_native_password`, which
+  every driver does.
 - **Whose certificate it is, the app doesn't check:** Cloud SQL's certificate authority isn't one that
   drivers know. So for `node-postgres` the address says `sslmode=no-verify`.
 - **The cache has no password and no TLS**, because Google's sign-in and certificates there need a

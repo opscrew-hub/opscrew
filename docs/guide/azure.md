@@ -206,7 +206,15 @@ kind of compute.
   without it, only from the app's private network. `design` and the approval say which one it is.
   `npx opscrew design --set database.requireTls=true` (or `false`) changes it, without a restart. A
   database that an earlier OpsCrew made takes only connections with TLS until you set `false`.
-- **A MySQL database runs 8.4**, where
+- **A new database runs PostgreSQL 17 or MySQL 8.4**, as on a server. One that is there keeps its
+  version (OpsCrew 0.2.17 made PostgreSQL 16 and MySQL 8.0): OpsCrew never upgrades it, and `provision`
+  stops when it can't read which one it is. To upgrade it, use the Azure portal
+  ([PostgreSQL](https://learn.microsoft.com/en-us/azure/postgresql/configure-maintain/concepts-major-version-upgrade),
+  [MySQL](https://learn.microsoft.com/en-us/azure/mysql/flexible-server/how-to-upgrade)), and later
+  plans leave the new version alone. From February 1, 2027,
+  [Azure charges extra for MySQL 8.0](https://learn.microsoft.com/en-us/azure/mysql/concepts-version-policy),
+  and `design` says so when your app has it.
+- **On MySQL 8.4**,
   [new logins](https://learn.microsoft.com/en-us/azure/mysql/concepts-version-policy) sign in with
   `caching_sha2_password`. Older drivers, such as Node's `mysql`, can't: `design` names the one your app
   has, and which to use instead.

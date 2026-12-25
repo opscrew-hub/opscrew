@@ -20,6 +20,7 @@
  */
 import type {
   ManagedCloudDataTask,
+  ManagedCloudDeployedDatabase,
   ManagedCloudFileRules,
   ManagedCloudRenderedFile,
 } from "@opscrew/contracts";
@@ -80,6 +81,8 @@ export interface RenderAzureHclContext {
   readonly fileRules?: ManagedCloudFileRules;
   /** What the state holds (the contract's `stateResources`). */
   readonly stateResources?: readonly string[];
+  /** The database the app has already (the contract's `deployedDatabase`). */
+  readonly deployedDatabase?: ManagedCloudDeployedDatabase;
   readonly github: {
     readonly owner: string;
     readonly repo: string;
@@ -1070,6 +1073,12 @@ function renderDatabaseTf(ctx: RenderAzureHclContext): string | undefined {
     ? ""
     : `\n  depends_on = [azurerm_private_dns_zone_virtual_network_link.db]\n`;
 
+  // A new server gets the version of OpsCrew's own servers; one that is there keeps its own.
+  const deployedVersion =
+    ctx.deployedDatabase?.engine === (mysql ? "mysql" : "postgres")
+      ? ctx.deployedDatabase.version
+      : undefined;
+
   const firstPassword = `# The login OpsCrew connects the app with. This value is in neither the plan nor the state, and
 # OpsCrew sets a password of its own after the apply.
 ephemeral "random_password" "database" {
@@ -1091,7 +1100,7 @@ ephemeral "random_password" "database" {
   resource_group_name               = azurerm_resource_group.app.name
   location                          = azurerm_resource_group.app.location
   sku_name                          = ${hclString(sku)}
-  version                           = "8.4"
+  version                           = ${hclString(deployedVersion ?? "8.4")}
 ${login}
 ${privateNetAttrs}
   backup_retention_days             = ${retention}
@@ -1155,7 +1164,7 @@ resource "azurerm_mysql_flexible_server_configuration" "tls" {
   name                              = "${serverName}"
   resource_group_name               = azurerm_resource_group.app.name
   location                          = azurerm_resource_group.app.location
-  version                           = "16"
+  version                           = ${hclString(deployedVersion ?? "17")}
   sku_name                          = ${hclString(sku)}
   storage_mb                        = ${storageGb * 1024}
 ${login}

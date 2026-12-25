@@ -30,6 +30,7 @@ interface Server {
   readonly size: string;
   readonly storageGb: number;
   readonly keepsDays: number;
+  readonly version?: string;
   readonly host?: string;
   readonly port?: string;
   readonly createdAt?: string;
@@ -39,15 +40,19 @@ interface Server {
 function server(block: string): Server {
   // A change that waits has the same names as what the server has now.
   const its = block.replace(/<PendingModifiedValues>[\s\S]*?<\/PendingModifiedValues>/g, "");
-  const [host, port, createdAt] = ["Address", "Port", "InstanceCreateTime"].map((name) =>
-    xmlTag(its, name),
-  );
+  const [host, port, createdAt, version] = [
+    "Address",
+    "Port",
+    "InstanceCreateTime",
+    "EngineVersion",
+  ].map((name) => xmlTag(its, name));
   return {
     id: xmlTag(its, "DBInstanceIdentifier") ?? "",
     status: xmlTag(its, "DBInstanceStatus") ?? "unknown",
     size: xmlTag(its, "DBInstanceClass") ?? "",
     storageGb: Number(xmlTag(its, "AllocatedStorage") ?? 0),
     keepsDays: Number(xmlTag(its, "BackupRetentionPeriod") ?? 0),
+    ...(version === undefined ? {} : { version }),
     ...(host === undefined ? {} : { host }),
     ...(port === undefined ? {} : { port }),
     ...(createdAt === undefined ? {} : { createdAt }),
@@ -141,13 +146,14 @@ export function awsDatabaseCopies(tools: {
     },
 
     async readDatabase({ region, instance }) {
-      const { size, storageGb, keepsDays } = await one(region, instance);
+      const { size, storageGb, keepsDays, version } = await one(region, instance);
       const monthlyUsd = awsDatabaseMonthlyUsd(size, storageGb, region);
       return {
         size,
         storageGb,
         keepsDays,
         ...(monthlyUsd === undefined ? {} : { monthlyUsd }),
+        ...(version === undefined ? {} : { version }),
       };
     },
 

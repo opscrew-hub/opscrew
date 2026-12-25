@@ -31,11 +31,13 @@ import type { DriftReport } from "../drift/types";
 import { forgetDatabaseLogin, managedStoreNames } from "../provision/managed-values";
 import { writePlanIfChanged } from "../shared";
 import { dataTaskInput } from "../shared/data-task";
+import { deployedDatabaseInput } from "../shared/deployed-database";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   approveManagedRotation,
   type ManagedDatabaseAt,
+  previousOutputs,
   requireManagedAccess,
   requireSameAccount,
   rotationCommand,
@@ -335,10 +337,20 @@ export async function runAwsDrift(
     ...probeRenderInputs(plan),
   };
 
+  const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
+  const database = await deployedDatabaseInput(deps, {
+    plan,
+    connector,
+    engine: options.engine,
+    infraDir,
+    outputs: await previousOutputs(options.engine, infraDir, deps.env),
+  });
   return managedDrift(deps, {
     plan,
     engine: options.engine,
-    renders: fileRulesRenders(target).map((rules) => plugin.renderHcl({ ...hclInput, ...rules })),
+    renders: fileRulesRenders(target).map((rules) =>
+      plugin.renderHcl({ ...hclInput, ...rules, ...database }),
+    ),
   });
 }
 

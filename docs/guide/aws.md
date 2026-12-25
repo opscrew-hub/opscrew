@@ -113,7 +113,13 @@ variables.
   OpsCrew makes the database. Later, enlarge it in the RDS console (Modify, then Allocated storage),
   while the app runs, or turn on its storage autoscaling there: OpsCrew leaves both alone, and
   `design` refuses another size. AWS can't make a disk smaller.
-- **A MySQL database runs 8.4**, whose sign-in (`caching_sha2_password`) needs TLS or the server's
+- **A new database runs PostgreSQL 17 or MySQL 8.4**, as on a server. One that is there keeps its
+  version: OpsCrew never upgrades it, and `provision` stops when it can't read which one it is. To
+  upgrade it, use the RDS console
+  ([PostgreSQL](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_UpgradeDBInstance.PostgreSQL.html),
+  [MySQL](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_UpgradeDBInstance.MySQL.html)),
+  and later plans leave the new version alone.
+- **MySQL 8.4's sign-in** (`caching_sha2_password`) needs TLS or the server's
   RSA key. Drivers get the key by themselves (PHP's from 7.4.4, Go's, Elixir's MyXQL, Ruby's
   `trilogy` from 2.11) or use TLS when the server has it (mysqlclient, Ruby's `mysql2`,
   Connector/J, .NET's). Two need a change, and `design` says so: Node's `mysql`

@@ -76,6 +76,7 @@ import { ensureDeployKey, writePlanIfChanged } from "../shared";
 import type { AppEnvironment } from "../shared/app-env";
 import { deletedDataTexts } from "../shared/cloud-data";
 import { dataTaskInput, dataTaskText } from "../shared/data-task";
+import { deployedDatabaseInput } from "../shared/deployed-database";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
@@ -1501,6 +1502,13 @@ export async function runAwsProvision(
     ...((await isWordPressSite(deps.paths)) ? { wordpress: true } : {}),
     ...probeRenderInputs(plan),
     ...(await fileRulesInput(deps, { plan, connector, outputs: previous, held })),
+    ...(await deployedDatabaseInput(deps, {
+      plan,
+      connector,
+      engine: options.engine,
+      infraDir: stateDir,
+      outputs: previous,
+    })),
   };
   const hclFiles = plugin.renderHcl(hclInput);
 

@@ -30,6 +30,7 @@ import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
 import { forgetDatabaseLogin, managedStoreNames } from "../provision/managed-values";
 import { dataTaskInput } from "../shared/data-task";
+import { deployedDatabaseInput } from "../shared/deployed-database";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
@@ -253,11 +254,18 @@ export async function runGcpDrift(
 
   const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
   const outputs = await previousOutputs(options.engine, infraDir, own.env);
+  const database = await deployedDatabaseInput(own, {
+    plan,
+    connector,
+    engine: options.engine,
+    infraDir,
+    outputs,
+  });
   return managedDrift(own, {
     plan,
     engine: options.engine,
     renders: fileRulesRenders(target, outputs).map((rules) =>
-      plugin.renderHcl({ ...hclInput, ...rules }),
+      plugin.renderHcl({ ...hclInput, ...rules, ...database }),
     ),
   });
 }

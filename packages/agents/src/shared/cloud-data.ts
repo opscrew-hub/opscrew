@@ -173,6 +173,38 @@ export async function designLossTexts(
   });
 }
 
+/** Since when each cloud charges for MySQL 8.0 beyond the database's price, and what upgrades it. */
+const MYSQL_8_0: Readonly<Record<string, { since: string; where: string }>> = {
+  aws: { since: "since August 1, 2026", where: "in the RDS console" },
+  azure: { since: "from February 1, 2027", where: "in the Azure portal" },
+  gcp: { since: "from January 1, 2027", where: "in the Google Cloud console" },
+};
+
+/**
+ * What a design says of an app whose deployed database is MySQL 8.0, which its cloud charges extra
+ * for: OpsCrew upgrades no database. `undefined` for every other.
+ */
+export async function oldMysqlText(
+  deps: Pick<PhaseDeps, "paths">,
+  previous: Pick<DeployPlan, "infra">,
+  target: CloudTarget,
+): Promise<string | undefined> {
+  const at = MYSQL_8_0[target.provider];
+  if (at === undefined || engineOf(target.components.database?.service) !== "MySQL") {
+    return undefined;
+  }
+  const old = (await deployedResources(deps.paths, previous)).some(
+    ({ type, attributes: its }) =>
+      HOLDS[type] === "database" &&
+      [its.database_version, its.engine_version_actual, its.engine_version, its.version].some(
+        (one) => typeof one === "string" && /^(?:MYSQL_8_0|8\.0(?:\..*)?)$/.test(one),
+      ),
+  );
+  if (!old) return undefined;
+  const cloud = managedCloudName(target.provider) ?? target.provider;
+  return `The app's database runs MySQL 8.0. ${cloud} charges extra for that version ${at.since}, which the estimate here leaves out. OpsCrew never upgrades a database: upgrade it to 8.4 ${at.where} when it suits you, after a try on a copy. Later plans leave its version alone.`;
+}
+
 const AZURE_DISK = {
   where: "in the Azure portal (Compute + storage)",
   field: "storageGb",

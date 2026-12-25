@@ -15,6 +15,7 @@
 import { createHash } from "node:crypto";
 import type {
   ManagedCloudDataTask,
+  ManagedCloudDeployedDatabase,
   ManagedCloudFileRules,
   ManagedCloudRenderedFile,
   ManagedCloudWorker,
@@ -240,6 +241,8 @@ export interface RenderAwsHclContext {
   readonly fileRules?: ManagedCloudFileRules;
   /** What the state holds (the contract's `stateResources`). */
   readonly stateResources?: readonly string[];
+  /** The database the app has already (the contract's `deployedDatabase`). */
+  readonly deployedDatabase?: ManagedCloudDeployedDatabase;
 }
 
 /** Builds the exact, wildcard-free GitHub OIDC `sub` claim (research R4). */
@@ -1928,6 +1931,16 @@ ${renderEcsWorkers(workers, task, refs, secrets.names, placement, ec2, environme
   );
 }
 
+/** The major version of the app's database: the deployed one's, or OpsCrew's for a new one. */
+function databaseVersion(
+  engine: ManagedCloudDeployedDatabase["engine"],
+  deployed: ManagedCloudDeployedDatabase | undefined,
+): string {
+  if (deployed?.engine !== engine) return engine === "mysql" ? "8.4" : "17";
+  const major = engine === "mysql" ? /^\d+\.\d+/ : /^\d+/;
+  return major.exec(deployed.version)?.[0] ?? deployed.version;
+}
+
 function renderDatabaseTf(ctx: RenderAwsHclContext): string | undefined {
   const db = ctx.target.components.database;
   const engine = awsDatabaseEngine(ctx.target);
@@ -1950,17 +1963,19 @@ function renderDatabaseTf(ctx: RenderAwsHclContext): string | undefined {
   const multiAz = db.config.multiAz === true ? "true" : "false";
   const deletionProtection = ctx.target.preset === "production-ha" ? "true" : "false";
   const dbPort = engine === "mysql" ? 3306 : 5432;
+  // A new database gets the version of OpsCrew's own servers; one that is there keeps its own.
+  const version = databaseVersion(engine, ctx.deployedDatabase);
   // Whether RDS refuses a connection without TLS is a parameter, and its group belongs to one major
-  // version. A database made before the plan had the setting keeps its version and AWS's own group:
-  // it would take another only at a restart.
+  // version. A database made before the plan had the setting keeps AWS's own group: it would take
+  // another only at a restart.
   const { requireTls } = db.config;
   const tls =
     requireTls === undefined
       ? undefined
       : {
           ...(engine === "mysql"
-            ? { version: "8.4", family: "mysql8.4", name: "require_secure_transport" }
-            : { version: "17", family: "postgres17", name: "rds.force_ssl" }),
+            ? { family: `mysql${version}`, name: "require_secure_transport" }
+            : { family: `postgres${version}`, name: "rds.force_ssl" }),
           value: requireTls === false && ctx.target.guardrails.privateDatabase ? "0" : "1",
         };
   const parameterGroup =
@@ -2013,11 +2028,11 @@ ${parameterGroup}
 resource "aws_db_instance" "app" {
   identifier                  = "opscrew-\${var.app_name}-\${var.environment}"
   engine                      = "${engine}"
+  engine_version              = "${version}"
 ${
   tls === undefined
     ? ""
-    : `  engine_version              = "${tls.version}"
-  parameter_group_name        = aws_db_parameter_group.app.name
+    : `  parameter_group_name        = aws_db_parameter_group.app.name
 `
 }  db_name                     = "${AWS_DATABASE_NAME}"
   username                    = "${AWS_DATABASE_USER}"
@@ -2039,7 +2054,8 @@ ${
 
   lifecycle {
     # AWS can't make a disk smaller, so one that was enlarged there, or grows by itself, stays as it is.
-    ignore_changes = [allocated_storage, max_allocated_storage, final_snapshot_identifier, manage_master_user_password${tls === undefined ? "" : ", engine_version"}]
+    # The version counts only when the database is made: no later plan upgrades it.
+    ignore_changes = [allocated_storage, max_allocated_storage, final_snapshot_identifier, manage_master_user_password, engine_version]
   }
 }
 `;

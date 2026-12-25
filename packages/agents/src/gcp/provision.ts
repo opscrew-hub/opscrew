@@ -41,6 +41,7 @@ import type { ProvisionServices } from "../provision/types";
 import { changeGenerated, GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { deletedDataTexts } from "../shared/cloud-data";
 import { dataTaskInput, dataTaskText } from "../shared/data-task";
+import { deployedDatabaseInput } from "../shared/deployed-database";
 import { approveAndWriteRenderedFiles, readValidJson } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
@@ -320,6 +321,13 @@ export async function runGcpProvision(
     ...settings,
     ...(held.length > 0 ? { stateResources: held } : {}),
     ...(await fileRulesInput(deps, { plan, connector, outputs, held })),
+    ...(await deployedDatabaseInput(deps, {
+      plan,
+      connector,
+      engine: options.engine,
+      infraDir,
+      outputs,
+    })),
   });
 
   const workflowFile = plugin.renderWorkflow({

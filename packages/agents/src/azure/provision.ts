@@ -49,6 +49,7 @@ import { managedCloudVariableInputs } from "../provision/publish";
 import { type RunningCompute, runningVariables } from "../provision/running-variables";
 import type { ProvisionServices } from "../provision/types";
 import { dataTaskInput, dataTaskText } from "../shared/data-task";
+import { deployedDatabaseInput } from "../shared/deployed-database";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
@@ -449,6 +450,15 @@ export async function runAzureProvision(
     kind: "workflow",
     ...(plugin.workflowTemplate !== undefined ? { template: plugin.workflowTemplate } : {}),
   };
+  const databaseThere = () =>
+    deployedDatabaseInput(deps, {
+      plan,
+      connector,
+      engine: options.engine,
+      infraDir,
+      outputs: before,
+    });
+  let database = await databaseThere();
   await approveAndWriteRenderedFiles(deps, deps.paths.root, [workflowRendered], {
     what: "the deploy workflow",
   });
@@ -459,6 +469,8 @@ export async function runAzureProvision(
   /** `binding` marks the round that follows the records, after this run already applied once. */
   const round = async (bind: boolean, binding = false): Promise<Round> => {
     const rendered = bind || chosenBinding ? withBinding(target, apex, bind) : target;
+    // The round before may have made the database.
+    if (binding) database = await databaseThere();
     const hclFiles = plugin.renderHcl({
       appName: plan.app.name,
       environment: deps.paths.environment,
@@ -472,6 +484,7 @@ export async function runAzureProvision(
       secretNames: values.names,
       ...managedRenderInputs(plan),
       ...fileRules,
+      ...database,
     });
     for (const file of hclFiles) safeRepoPath(infraDir, file.path);
     await mkdir(infraDir, { recursive: true });
