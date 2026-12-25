@@ -8,6 +8,10 @@ import { PRELUDE } from "./common";
  * - `opscrew_data_new`: being loaded, or `ready`;
  * - `opscrew_data_old`: what the app had, until `finish` drops it or `undo` puts it back;
  * - `opscrew_data_base`: with `in-place`, the empty one a cut run left, for its owner and settings.
+ *
+ * With `in-place` the live one goes before its data is there, so the source's tables, views and
+ * functions are loaded without their rows first: what can't be loaded stops the run while the app
+ * still has all it had.
  */
 export const POSTGRES_SCRIPT = `${PRELUDE}${String.raw`
 export PGPASSWORD="$DATA_PASSWORD" PGUSER="$DATA_USER" PGCONNECT_TIMEOUT=15 PGAPPNAME=opscrew-data-task
@@ -68,7 +72,17 @@ look() {
   found=$(state) || broke "$err"
   set -- $found
   is_live=$1 is_new=$2 is_old=$3 is_base=$4 live_is=$5
-  [ "$is_live" = open ] || app=out
+  case "$is_live $is_new$is_old$is_base" in
+    open*) app=in ;;
+    # A server that never had it has nothing of a run's either.
+    "- ---") ;;
+    *) app=out ;;
+  esac
+}
+# For the jobs that only read: stops when what they would read isn't the app's whole data.
+readable() {
+  look
+  [ "$app" != out ] || fail unfinished
 }
 
 # Makes the new, empty database as $1 is: encoding, locale, owner, rights and settings.
@@ -156,7 +170,11 @@ SQL
   ! more "$needs" "$DATA_DISK_BYTES" || fail no-space "" "needs=$needs disk=$DATA_DISK_BYTES"
 }
 
-# Makes the new database, and with in-place drops the live one first.
+# Loads the section $1 of the archive $2.
+section() { through pg_restore -f - --section="$1" $(owners) -L "$work/list" "$2"; }
+
+# Makes the new database with the tables of the archive $1, and with in-place drops the live one, once
+# the archive has shown that it loads.
 begin() {
   like="$DATA_NAME"
   if [ "$is_live" = - ]; then
@@ -167,14 +185,40 @@ SQL
     like="$base"
   fi
   make_new "$like"
+  if [ "$DATA_WAY" = in-place ] && [ "$is_live" != - ]; then
+    step=schema
+    cp "$work/list" "$work/whole"
+    grep -v ' MATERIALIZED VIEW DATA ' "$work/whole" > "$work/list"
+    section pre-data "$1"
+    section post-data "$1"
+    cp "$work/whole" "$work/list"
+    make_new "$like"
+  fi
+  step=load
+  say "step load"
+  section pre-data "$1"
+  step=drop
   if [ "$DATA_WAY" = in-place ]; then
-    step=drop
     app=out
-    live postgres << 'SQL' > /dev/null || broke "$err"
+    live postgres << 'SQL' > /dev/null || lost
 DROP DATABASE IF EXISTS :"db" WITH (FORCE);
-DROP DATABASE IF EXISTS opscrew_data_base WITH (FORCE);
 SQL
   fi
+  # The new one has its owner and settings by now.
+  drop_base
+  step=load
+}
+drop_base() { live postgres << 'SQL' > /dev/null || broke "$err"
+DROP DATABASE IF EXISTS opscrew_data_base WITH (FORCE);
+SQL
+}
+# Stops with the last error, once it is known whether the app still has its database.
+lost() {
+  cp "$err" "$work/lost.err"
+  at=$step
+  look
+  step=$at
+  broke "$work/lost.err"
 }
 
 analyzed() {
@@ -191,11 +235,12 @@ SQL
 }
 
 # Names the live database $2, and $1 as the live one. The app is away between the first line and the
-# last, and both names change at once or not at all.
+# last, and both names change at once or not at all. $1 was closed itself if an undo changed them once.
 trade() {
   tries=0
   while :; do
     if live postgres << SQL > /dev/null
+ALTER DATABASE $1 WITH ALLOW_CONNECTIONS true;
 SELECT format('ALTER DATABASE %I WITH ALLOW_CONNECTIONS false', :'db') FROM pg_database WHERE datname = :'db'
 \gexec
 SELECT pg_terminate_backend(pid) FROM pg_stat_activity
@@ -223,15 +268,25 @@ swap() {
 # Goes on from where a run stopped: returns 1 when there is still something to load.
 resumed() {
   look
-  if [ "$is_old" = old ] || { [ "$is_new" = - ] && [ "$live_is" = "opscrew:$DATA_RUN:ready" ]; }; then
-    [ "$live_is" = "opscrew:$DATA_RUN:ready" ] || fail other-run
-    return 0
-  fi
+  # The app has a run's data, which finish or undo has to end before another run starts.
+  case "$is_old $live_is" in
+    *" opscrew:$DATA_RUN:ready")
+      # An undo that was cut.
+      [ "$is_live" = open ] || open_live || broke "$err"
+      app=in
+      return 0
+      ;;
+    "old "* | *" opscrew:"*) fail other-run ;;
+  esac
   if [ "$is_new" = "opscrew:$DATA_RUN:ready" ]; then
     swap
     return 0
   fi
-  [ "$is_live" != - ] || [ "$is_new" != - ] || [ "$is_base" != - ] || fail no-database
+  if [ "$is_live" = - ]; then
+    [ "$app" = out ] || fail no-database
+    # Whole, and all the app has: only its own run may give it the name.
+    case "$is_new" in opscrew:*:ready) fail other-run ;; esac
+  fi
   # Closed by a run that stopped before the names changed.
   if [ "$is_live" = closed ]; then
     open_live || broke "$err"
@@ -247,6 +302,7 @@ finished() {
 }
 
 job_check() {
+  readable
   step=read
   live postgres << 'SQL' > "$work/names" || broke "$err"
 SELECT datname FROM pg_database
@@ -281,12 +337,9 @@ job_copy() {
   step=schema
   pg_dump -h "$DATA_SOURCE_HOST" -p "$DATA_SOURCE_PORT" -Fc --section=pre-data --section=post-data -f "$work/schema" "$DATA_NAME" 2> "$err" || broke "$err"
   listed "$work/schema"
-  begin
-  step=load
-  say "step load"
-  through pg_restore -f - --section=pre-data $(owners) -L "$work/list" "$work/schema"
+  begin "$work/schema"
   through pg_dump -h "$DATA_SOURCE_HOST" -p "$DATA_SOURCE_PORT" --section=data $(owners) "$DATA_NAME"
-  through pg_restore -f - --section=post-data $(owners) -L "$work/list" "$work/schema"
+  section post-data "$work/schema"
   step=compare
   counts live "$new" "$work/after"
   same "$work/before" "$work/after" || fail other-counts "" "$(totals "$work/after")"
@@ -305,12 +358,9 @@ job_load() {
   need whole "$from" file
   tables=$(awk '$4 == "TABLE" && $5 != "DATA" && $5 != "ATTACH" { n++ } END { print n + 0 }' "$work/list")
   may_load "$from" "$DATA_SOURCE_BYTES"
-  begin
-  step=load
-  say "step load"
-  through pg_restore -f - --section=pre-data $(owners) -L "$work/list" "$file"
+  begin "$file"
   through pg_restore -f - --section=data $(owners) "$file"
-  through pg_restore -f - --section=post-data $(owners) -L "$work/list" "$file"
+  section post-data "$file"
   step=compare
   has=$(live "$new" << 'SQL'
 SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -326,6 +376,7 @@ SQL
 }
 
 job_dump() {
+  readable
   step=source
   bytes=$(size live "$DATA_NAME") || broke "$err"
   counts live "$DATA_NAME" "$work/before"
@@ -343,40 +394,66 @@ job_dump() {
 job_finish() {
   look
   step=finish
-  [ "$is_live" != - ] || fail no-database
-  case "$live_is" in
-    "opscrew:$DATA_RUN:ready") ;;
-    opscrew:*) fail other-run ;;
+  case "$is_old $live_is" in
+    *" opscrew:$DATA_RUN:ready") ;;
+    "old "* | *" opscrew:"*) fail other-run ;;
   esac
+  if [ "$is_live" != open ]; then
+    [ "$app" = out ] || fail no-database
+    case "$is_new" in
+      "opscrew:$DATA_RUN:"* | - | none) fail unfinished ;;
+      *) fail other-run ;;
+    esac
+  fi
+  case "$is_new" in "opscrew:$DATA_RUN:"*) fail unfinished ;; esac
+  # Its comment goes last: it says that the old one is this run's to drop.
   live postgres << 'SQL' > /dev/null || broke "$err"
-SELECT format('COMMENT ON DATABASE %I IS %L', :'db', (SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = 'opscrew_data_old'))
+SELECT coalesce((SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = 'opscrew_data_old'), '') AS was
+\gset
+DROP DATABASE IF EXISTS opscrew_data_old WITH (FORCE);
+SELECT format('COMMENT ON DATABASE %I IS %L', :'db', nullif(:'was', ''))
 FROM pg_database WHERE datname = :'db' AND shobj_description(oid, 'pg_database') LIKE 'opscrew:%'
 \gexec
-DROP DATABASE IF EXISTS opscrew_data_old WITH (FORCE);
 SQL
+  drop_base
   say "done job=finish"
 }
 
 job_undo() {
   look
   step=undo
-  if [ "$is_old" = old ]; then
-    live postgres << 'SQL' > /dev/null || broke "$err"
-DROP DATABASE IF EXISTS opscrew_data_new WITH (FORCE);
-SQL
-    trade "$old" "$new"
-  elif [ "$is_live" = - ]; then
-    fail no-way-back
-  elif [ "$live_is" = "opscrew:$DATA_RUN:ready" ]; then
+  back=yes
+  case "$is_old $live_is" in
+    "old opscrew:$DATA_RUN:ready") ;;
     # In place, whole: what the app had is gone.
-    fail no-way-back
-  fi
+    *" opscrew:$DATA_RUN:ready") fail no-way-back ;;
+    "old "* | *" opscrew:"*) fail other-run ;;
+    *)
+      case "$is_live $is_new" in
+        *" opscrew:$DATA_RUN:"*) ;;
+        "open opscrew:"*) back=no ;;
+        *" opscrew:"*) fail other-run ;;
+        "open "*) back=no ;;
+      esac
+      if [ "$is_live" = - ]; then
+        [ "$app" = out ] || fail no-database
+        fail no-way-back
+      fi
+      ;;
+  esac
+  [ "$is_old" = - ] || trade "$old" "$new"
   open_live || { app=out; broke "$err"; }
   app=in
-  live postgres << 'SQL' > /dev/null || broke "$err"
+  # Another run's goes on from what it has there.
+  case "$back $is_new" in
+    "no opscrew:"*) ;;
+    *) live postgres << 'SQL' > /dev/null || broke "$err"
 DROP DATABASE IF EXISTS opscrew_data_new WITH (FORCE);
 SQL
-  say "done job=undo"
+      ;;
+  esac
+  drop_base
+  say "done job=undo back=$back"
 }
 
 say "start job=$DATA_JOB"

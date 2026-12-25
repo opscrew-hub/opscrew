@@ -91,7 +91,7 @@ const SECRET = `projects/42/secrets/${PLACE.secret}`;
 const RUN = `${JOB}/executions/${PLACE.job}-x7k2p`;
 const NAMED = {
   name: "DATA_PASSWORD",
-  valueSource: { secretKeyRef: { secret: PLACE.secret, version: "latest" } },
+  valueSource: { secretKeyRef: { secret: PLACE.secret, version: "1" } },
 };
 const env = (job: string, run: string) => ({
   containers: [
@@ -243,14 +243,39 @@ describe("a run of the data task on Google Cloud (feature 104)", () => {
       [gcp.password, data].some((one) => JSON.stringify(body).includes(one)),
     );
     expect(holds.map(({ path }) => path.split(":").at(-1))).toEqual(["addVersion"]);
-    // A version stays, because the job's reference needs one, and it says nothing.
-    expect(gcp.versions.map(({ value }) => value)).toEqual(["", "none"]);
+    expect(gcp.versions.map(({ value }) => value)).toEqual([""]);
   });
 
-  it("gives the job the login's reference once, and keeps what else the job has", async () => {
+  it("destroys the login as soon as the task says that it runs", async () => {
+    const gcp = cloud({
+      states: [{ name: RUN }, { name: RUN, runningCount: 1 }, { name: RUN, runningCount: 1 }, DONE],
+      // Nothing yet, then its first line, then all of it.
+      logs: [SAID.slice(0, 1)],
+      answers: ({ path }) =>
+        path === "/v2/entries:list" && gcp.did("entries:list").length === 1
+          ? new Response("{}")
+          : undefined,
+    });
+    await gcp.run();
+    const order = gcp.calls.map(({ path }) => path);
+    const at = order.findIndex((path) => path.endsWith(":destroy"));
+    expect(order.slice(0, at).filter((path) => path.includes("/executions/"))).toHaveLength(2);
+    expect(order.slice(at).filter((path) => path.includes("/executions/"))).toHaveLength(2);
+  });
+
+  it("names the login by its version for each run, and keeps what else the job has", async () => {
     const first = cloud({ states: [DONE], logs: [SAID], env: [{ name: "X", value: "1" }] });
     await first.run();
-    expect(first.variables()).toEqual([{ name: "X", value: "1" }, NAMED]);
+    const named = first.calls.flatMap(({ method, body }) =>
+      method === "PATCH"
+        ? [(body as { template: { template: { containers: { env: unknown[] }[] } } }).template]
+        : [],
+    );
+    expect(named.map(({ template }) => template.containers[0]?.env)).toEqual([
+      [{ name: "X", value: "1" }, NAMED],
+      // A version that is destroyed is no reference Cloud Run would take at the next provision.
+      [{ name: "X", value: "1" }],
+    ]);
     const order = first.calls.map(({ method, path }) => `${method} ${path}`);
     expect(order.findIndex((one) => one.endsWith(":addVersion"))).toBeLessThan(
       order.indexOf(`PATCH /v2/${JOB}`),
@@ -259,9 +284,8 @@ describe("a run of the data task on Google Cloud (feature 104)", () => {
     expect(patched).toMatchObject({
       template: { taskCount: 1, template: { containers: [{ args: ["-c", "script"] }] } },
     });
-    const later = cloud({ states: [DONE], logs: [SAID], env: [NAMED] });
-    await later.run();
-    expect(later.calls.filter(({ method }) => method === "PATCH")).toEqual([]);
+    // Never the newest there happens to be: Google may still have an earlier one under that name.
+    expect(JSON.stringify(first.calls)).not.toContain("latest");
   });
 
   it("goes on with the same run, and starts none beside another", async () => {
@@ -315,7 +339,8 @@ describe("a run of the data task on Google Cloud (feature 104)", () => {
       message: expect.stringMatching(/didn't start the data task \(HTTP 403\): no \d+ \[hidden\]/),
       hint: expect.stringContaining("run.jobs.runWithOverrides"),
     });
-    expect(refused.versions.map(({ value }) => value)).toEqual(["", "none"]);
+    expect(refused.versions.map(({ value }) => value)).toEqual([""]);
+    expect(refused.variables()).toEqual([]);
   });
 
   it("says so when the login stays in Secret Manager", async () => {
@@ -328,6 +353,18 @@ describe("a run of the data task on Google Cloud (feature 104)", () => {
     expect(await gcp.run()).toEqual({ lines: SAID });
     expect(gcp.warnings).toEqual([expect.stringContaining(PLACE.secret)]);
     expect(gcp.warnings[0]).not.toContain(gcp.password);
+    // The job's reference goes all the same, and the other way round.
+    expect(gcp.variables()).toEqual([]);
+    let patches = 0;
+    const stays = cloud({
+      states: [DONE],
+      logs: [SAID],
+      answers: ({ method }) =>
+        method === "PATCH" && patches++ > 0 ? new Response("{}", { status: 500 }) : undefined,
+    });
+    expect(await stays.run()).toEqual({ lines: SAID });
+    expect(stays.versions.map(({ value }) => value)).toEqual([""]);
+    expect(stays.warnings).toEqual([expect.stringContaining(PLACE.job)]);
   });
 
   it("outlasts a lost answer, and stops waiting while the job goes on", async () => {

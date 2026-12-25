@@ -202,6 +202,26 @@ replaced although it was finished later; it stays in the bucket as an old versio
 
 `opscrew destroy` can delete the bucket only once it is empty, old versions included.
 
+### The data task
+
+OpsCrew's data task is one container inside the app's network. It reads the app's database to check a
+restored copy, or puts a copy in the database's place. `provision` makes it with the infrastructure of
+an app whose database is OpsCrew's, and its approval says so; an app from before gets it with its next
+`provision`.
+
+- **It runs only for a command of yours** that checks or restores the database, on Fargate, and ends by
+  itself. Between two runs nothing of it runs. A run costs what a Fargate task of 1 vCPU and 2 GB costs
+  for its minutes, and AWS bills its few log lines.
+- **Nothing can connect to it.** Its security group lets nothing in, and lets it out only to the
+  database and over HTTPS (its images, its login, its log and its dumps).
+- **Without a NAT gateway it has a public address while it runs,** because that is its only way to its
+  image and to AWS's own services. The address is for its own outgoing traffic: the security group still
+  lets nothing in. With a NAT gateway (`--set network.natGateway=true`) it runs in the private subnets,
+  without one.
+- **The database's password** is in Parameter Store under `/opscrew-data/<app>/<environment>/password`
+  only until the task has started. OpsCrew says so when it can't delete it.
+- **Its bucket** keeps a dump of the database for a week at most, and nothing else.
+
 ## 4. Built-in cost traps & security guardrails
 
 Before every apply, OpsCrew runs deterministic AWS SecOps checks (`@opscrew/secops`) against your

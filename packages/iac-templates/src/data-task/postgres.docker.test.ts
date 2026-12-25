@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { hasImage } from "../__fixtures__/docker";
 import { IMAGES } from "../pins";
 import { skipReason } from "../workflow/__fixtures__/sh";
+import { type After, type CutState, walk } from "./__fixtures__/states";
 import { cut, DataTaskWorld, PASSWORD } from "./__fixtures__/world";
 
 const reason = skipReason();
@@ -182,10 +183,217 @@ CREATE ROLE reader LOGIN;`,
     expect(orders()).toBe("25");
     // Another restore doesn't take the way back of this one.
     expect(copies({ DATA_RUN: "snap-2" }).last).toContain("reason=other-run");
-    expect(run("undo", { DATA_RUN: "snap-1" }).last).toBe("done job=undo");
+    expect(run("undo", { DATA_RUN: "snap-1" }).last).toBe("done job=undo back=yes");
     expect(orders()).toBe("40");
     expect(look()).toBe(before);
-    expect(run("undo", { DATA_RUN: "snap-1" }).last).toBe("done job=undo");
+    expect(run("undo", { DATA_RUN: "snap-1" }).last).toBe("done job=undo back=no");
+  });
+
+  it("doesn't undo another restore, or lose what the app wrote since", () => {
+    fresh(live, 40);
+    copies();
+    sql(live, "INSERT INTO shop.orders (item, note) VALUES (1, 'new');");
+    expect(copies({ DATA_RUN: "snap-2" }).last).toContain("reason=other-run app=in");
+    expect(run("undo", { DATA_RUN: "snap-2" }).last).toContain("reason=other-run app=in");
+    expect(orders()).toBe("26");
+    // The same again, once what the first one kept is gone, has nothing to go back to.
+    run("finish", { DATA_RUN: "snap-1" });
+    expect(run("undo", { DATA_RUN: "snap-1" }).last).toBe("done job=undo back=no");
+    expect(orders()).toBe("26");
+  });
+
+  it("keeps a whole restore when another one began after it and was cut", () => {
+    fresh(live, 40);
+    copies();
+    sql(live, "INSERT INTO shop.orders (item, note) VALUES (1, 'new');");
+    // What such a run would have left beside it.
+    sql(live, "SET ROLE opscrew; CREATE DATABASE opscrew_data_new;", "postgres");
+    expect(copies().last).toBe("done job=copy tables=4 rows=76");
+    expect(orders()).toBe("26");
+  });
+
+  /** What the app finds now: `out`, how many orders a whole database has, or `broken`. */
+  function finds(): string {
+    const { status, output } = world.attempt([
+      ...["exec", world.name(live), "psql", "-X", "-At", "-U", "opscrew", "-d", "app", "-c"],
+      "SELECT (SELECT count(*) FROM shop.orders) || CASE WHEN (SELECT count(*) FROM shop.parts) = (SELECT n FROM shop.totals) THEN '' ELSE ' broken' END",
+    ]);
+    if (/does not exist|not currently accepting connections/.test(output) && /FATAL/.test(output))
+      return "out";
+    return status === 0 ? output.trim() : "broken";
+  }
+
+  const whole: After = {
+    copy: "done 25",
+    "copy other": "done 25",
+    undo: "nothing 40",
+    "undo other": "nothing 40",
+    finish: "done 40",
+    "finish other": "done 40",
+    check: "done 40",
+  };
+  const beside: After = { ...whole, undo: "done 40", finish: "unfinished 40" };
+  const closed: After = {
+    ...beside,
+    "undo other": "other-run out",
+    finish: "unfinished out",
+    "finish other": "other-run out",
+    check: "unfinished out",
+  };
+  const swapped: After = {
+    copy: "done 25",
+    "copy other": "other-run 25",
+    undo: "done 40",
+    "undo other": "other-run 25",
+    finish: "done 25",
+    "finish other": "other-run 25",
+    check: "done 25",
+  };
+  const gone: After = { ...closed, undo: "no-way-back out" };
+  const AWAY = "BEGIN;\nSELECT format('ALTER DATABASE %I RENAME TO $2'";
+  const TRADE = '  trade "$new" "$old"';
+  const DROPS = "    live postgres << 'SQL' > /dev/null || lost";
+  type Cut = [name: string, cuts: [job: string, at: string][], app: string, after: After];
+  /** Where a run is cut, or the ones after it are; `in-place` from the line on that says so. */
+  const besides: Cut[] = [
+    ["before the new database is made", [["copy", "begin() {"]], "40", whole],
+    ["while it loads", [["copy", "  through pg_dump -h"]], "40", beside],
+    ["before the names change", [["copy", TRADE]], "40", beside],
+    ["between the lock and the new name", [["copy", AWAY]], "out", closed],
+    ["once the app has it", [["copy", "finished() {"]], "25", swapped],
+    [
+      "while an undo has the app out",
+      [
+        ["copy", "finished() {"],
+        ["undo", AWAY],
+      ],
+      "out",
+      {
+        ...swapped,
+        "copy other": "other-run out",
+        "undo other": "other-run out",
+        finish: "unfinished out",
+        "finish other": "other-run out",
+        check: "unfinished out",
+      },
+    ],
+    [
+      "after an undo changed the names",
+      [
+        ["copy", "finished() {"],
+        ["undo", "  open_live || { app=out"],
+      ],
+      "40",
+      beside,
+    ],
+    [
+      "at the end of an undo",
+      [
+        ["copy", "finished() {"],
+        ["undo", '  drop_base\n  say "done job=undo'],
+      ],
+      "40",
+      whole,
+    ],
+  ];
+  const placed: After = { ...swapped, undo: "no-way-back 25" };
+  const inPlace: Cut[] = [
+    ["while the source is tried", [["copy", '    section post-data "$1"']], "40", beside],
+    ["before the live one goes", [["copy", DROPS]], "40", beside],
+    ["once the live one is gone", [["copy", "  # The new one has its owner"]], "out", gone],
+    ["while it loads", [["copy", "  through pg_dump -h"]], "out", gone],
+    [
+      "before it has its name",
+      [["copy", TRADE]],
+      "out",
+      { ...gone, "copy other": "other-run out" },
+    ],
+    ["once the app has it", [["copy", "finished() {"]], "25", placed],
+    [
+      "twice, the second time with no new one",
+      [
+        ["copy", "  through pg_dump -h"],
+        ["copy", '  make_new "$like"'],
+      ],
+      "out",
+      { ...gone, "undo other": "no-way-back out", "finish other": "unfinished out" },
+    ],
+    [
+      "twice, the second time with both leftovers",
+      [
+        ["copy", "  through pg_dump -h"],
+        ["copy", "  # The new one has its owner"],
+      ],
+      "out",
+      gone,
+    ],
+  ];
+  it
+    .skipIf(version !== "17")
+    .each([
+      ...besides.map((one) => ["beside", ...one] as const),
+      ...inPlace.map((one) => ["in-place", ...one] as const),
+    ])(
+    "never shows the app a part of the data, and says how it is, %s after a cut %s",
+    (way, name, cuts, has, after) => {
+      fresh(live, 40);
+      // In place, the database's comment goes with it.
+      const seen = () => (way === "beside" ? look() : look().replace("|the shop", "|"));
+      const before = seen();
+      const env = { DATA_WAY: way };
+      const does = (job: string, given: Record<string, string>, script?: string) =>
+        job === "copy" ? copies(given, script) : run(job, given, script);
+      const state: CutState = {
+        name,
+        app: has,
+        env,
+        make: () => {
+          fresh(live, 40);
+          for (const [job, at] of cuts) {
+            // Inside SQL, psql ends the script.
+            const script =
+              at === AWAY
+                ? world.script.replace(at, (line) => `\\! kill -9 $$; sleep 20\n${line}`)
+                : cut(world.script, at);
+            expect(script).not.toBe(world.script);
+            expect(does(job, { ...env, DATA_RUN: "snap-1" }, script).status).not.toBe(0);
+          }
+        },
+        after,
+      };
+      expect(
+        walk(state, { app: finds, run: does, clean: () => expect(seen()).toBe(before) }),
+      ).toEqual(after);
+    },
+    1_200_000,
+  );
+
+  it("keeps the live data in place until the source has shown that it loads", () => {
+    fresh(live, 40);
+    fresh(copy, 25);
+    // A server without that function: the view can't be made there.
+    const breaks = world.script.replace(
+      '  listed "$work/schema"',
+      '  listed "$work/schema"\n  sed -i "/ FUNCTION shop stamp/d" "$work/list"',
+    );
+    const { last } = copies({ DATA_WAY: "in-place" }, breaks);
+    expect(last).toMatch(/^failed job=copy step=schema reason=not-loadable app=in text=/);
+    expect(orders()).toBe("40");
+    expect(copies({ DATA_WAY: "in-place" }).last).toBe("done job=copy tables=4 rows=75");
+  });
+
+  it("says that the app is out when the server is gone in place", () => {
+    fresh(live, 40);
+    const env = { DATA_WAY: "in-place" };
+    const lost = world.script.replace(
+      '  section post-data "$work/schema"',
+      '  DATA_HOST=nowhere\n  section post-data "$work/schema"',
+    );
+    expect(copies(env, lost).last).toMatch(/app=out/);
+    expect(copies({ ...env, DATA_HOST: "nowhere" }).last).toContain(
+      "reason=unreachable app=unknown",
+    );
+    expect(copies(env).last).toBe("done job=copy tables=4 rows=75");
   });
 
   it("changes the names while the app holds connections", () => {
@@ -253,6 +461,8 @@ CREATE ROLE reader LOGIN;`,
       expect(
         sql(live, "SELECT datallowconn FROM pg_database WHERE datname = 'app';", "postgres"),
       ).toBe("f");
+      // Closed to the app, it isn't finished.
+      expect(run("finish", { DATA_RUN: "snap-1" }).last).toContain("reason=unfinished app=out");
       expect((next === "copy" ? copies() : run("undo", { DATA_RUN: "snap-1" })).last).toContain(
         "done",
       );
@@ -261,10 +471,7 @@ CREATE ROLE reader LOGIN;`,
   });
 
   it.each([
-    [
-      "with the old one still there",
-      '    live postgres << \'SQL\' > /dev/null || broke "$err"\nDROP DATABASE IF EXISTS :"db"',
-    ],
+    ["with the old one still there", "    live postgres << 'SQL' > /dev/null || lost"],
     ["while it loads", "  through pg_dump -h"],
     ["before it has its name", '  trade "$new" "$old"'],
   ])("goes on in place after a cut %s", (_name, at) => {
@@ -339,6 +546,7 @@ CREATE ROLE reader LOGIN;`,
   });
 
   it("says which login or address is wrong", () => {
+    fresh(live, 40);
     expect(run("check", { DATA_USER: "nobody" }).last).toContain("reason=login");
     expect(run("check", { DATA_HOST: "nowhere" }).last).toContain("reason=unreachable");
     expect(run("check", { DATA_NAME: "missing" }).last).toBe(

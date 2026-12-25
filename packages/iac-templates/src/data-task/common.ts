@@ -13,16 +13,19 @@ umask 077
 LC_ALL=C
 export LC_ALL
 work=$(mktemp -d) || exit 1
-trap 'rm -rf "$work"' EXIT
+# What a script puts back before it ends.
+leave() { :; }
+trap 'leave; rm -rf "$work"' EXIT
 trap 'exit 143' TERM INT
 step=start
-# Whether the app reaches its database now.
-app=in
 : "\${DATA_JOB:=}" "\${DATA_HOST:=}" "\${DATA_PORT:=}" "\${DATA_USER:=}" "\${DATA_NAME:=}" "\${DATA_RUN:=}"
 : "\${DATA_SOURCE_HOST:=}" "\${DATA_SOURCE_PORT:=$DATA_PORT}" "\${DATA_WAY:=beside}" "\${DATA_OWNERS:=keep}"
 : "\${DATA_DISK_BYTES:=}" "\${DATA_SOURCE_BYTES:=}" "\${DATA_FILE:=}" "\${DATA_SHA256:=}" "\${DATA_DIR:=/data}"
 : "\${DATA_PASSWORD:=}"
 export DATA_PASSWORD
+# Whether the app reaches its database now: in or out. A job that changes nothing leaves it as it is;
+# another one can't say before it has looked, since an earlier run may have been cut.
+case "$DATA_JOB" in check | dump) app=in ;; *) app=unknown ;; esac
 
 say() { printf '${DATA_TASK_MARK} %s\n' "$*"; }
 
@@ -75,6 +78,7 @@ redacted() {
 reason() {
   case "$(cat "$1")" in
     *"Account is locked"*) echo locked ;;
+    *"Access denied for user"*" to database "*) echo permission ;;
     *"password authentication failed"* | *"Access denied for user"*) echo login ;;
     *"could not translate host"* | *"Connection refused"* | *"timeout expired"* | *"Can't connect to"* | *"Unknown MySQL server host"* | *"could not connect"* | *"No route to host"*) echo unreachable ;;
     *"No space left"* | *"disk full"* | *"is full"*) echo no-space ;;
@@ -92,11 +96,14 @@ fail() {
   exit 1
 }
 
-# Stops with the error in $1.
+# Stops with the error in $1. The live database's own lock is looked at apart, so a login that is
+# locked here is the source's, copied while a run had it.
 broke() {
   why=$(reason "$1")
-  # A run that was cut left the app's own user locked out.
-  [ "$why" != locked ] || app=out
+  case "$step $why" in
+    "schema error") why=not-loadable ;;
+    *" locked") why=unfinished-source ;;
+  esac
   fail "$why" "$1"
 }
 

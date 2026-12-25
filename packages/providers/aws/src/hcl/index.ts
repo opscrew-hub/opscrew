@@ -920,7 +920,7 @@ function ec2WebIngress(
     .map(
       ([what, port, protocol]) => `
   ingress {
-    description = "${what} ${proxied ? "from Cloudflare's proxy" : "from the internet"} to Caddy"
+    description = "${what} ${proxied ? "from the proxy of Cloudflare" : "from the internet"} to Caddy"
     from_port   = ${port}
     to_port     = ${port}
     protocol    = "${protocol}"
@@ -1820,7 +1820,7 @@ ${hclSecretsReadStatement(secrets, "ReadAppSecrets")}
     const appIngress = web
       ? `
   ingress {
-    description     = "${ec2 ? "The tasks' host ports" : "The app port"} from the load balancer only"
+    description     = "${ec2 ? "The host ports of the tasks" : "The app port"} from the load balancer only"
     from_port       = ${targets.from}
     to_port         = ${targets.to}
     protocol        = "tcp"
