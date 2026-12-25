@@ -60,6 +60,25 @@ describe("a native game's start script in opscrew status (#609)", () => {
     );
   });
 
+  it("masks a private key whose first line the last lines no longer hold, and cuts after that", async () => {
+    const key = Array.from({ length: 5 }, () => "MIIE".repeat(16)).join("\n");
+    const last = `${key}\n-----END PRIVATE KEY-----\n${"y".repeat(490)} hunter2\n`;
+    const status = await read("failed", record("failed", `exit=1\n\n${last}`));
+    expect(JSON.stringify(status)).not.toContain("MIIE");
+    expect(status?.lines?.at(-1)).toBe(`${"y".repeat(490)} [redacte`);
+  });
+
+  it("says that the script used up the memory", async () => {
+    const lines = async (extra: string) => {
+      const status = await read("failed", record("failed", `reason=memory\n${extra}`));
+      return startScriptStatusLines({
+        ...(status === undefined ? {} : { linuxGsmStartScript: status }),
+      }).join("\n");
+    };
+    expect(await lines("memory_mb=2048\n")).toContain("used up the game's memory limit of 2048 MB");
+    expect(await lines("")).toContain("ran out of memory");
+  });
+
   it("says what to do about a refused start", async () => {
     const lines = async (reason: string) => {
       const status = await read("failed", record("refused", `reason=${reason}\n`));

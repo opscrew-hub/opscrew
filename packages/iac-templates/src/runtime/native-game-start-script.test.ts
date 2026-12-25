@@ -67,6 +67,8 @@ function connect(
   last: string | undefined,
   answer: (args: string[]) => Answer | Promise<Answer>,
   waiting?: string,
+  /** The service's state, for the look before a change. */
+  service = "inactive",
 ) {
   const token = `opscrew_game_agent_${randomBytes(32).toString("base64url")}`;
   const bounds = renderGameAgentBounds(plan(true))?.content ?? "";
@@ -108,7 +110,11 @@ function connect(
       return text;
     },
     audit,
-    execute,
+    // The look at the service before a change is no command of the action's own.
+    execute: async (file: string, args: string[], timeout: number) =>
+      args.includes("--property=Job")
+        ? { code: 0, stdout: `ActiveState=${service}\n` }
+        : execute(file, args, timeout),
     WebSocket: Socket,
     now: () => NOW,
     readKernel: () => {
@@ -300,6 +306,49 @@ describe("the native agent of a game with a start script (#609)", () => {
     });
     // Both are over, so the next change goes through.
     expect(await send("stop", "r-again")).toMatchObject({ ok: true });
+  });
+
+  it("changes nothing but by a stop while the service starts by itself, as after a reboot", async () => {
+    const done = { code: 0, stdout: "" };
+    const running = { code: 3, stdout: "activating\n" };
+    for (const service of ["activating", "inactive\nJob=12"]) {
+      const { send, execute } = connect(
+        record("running"),
+        (args) => (args.includes("is-active") ? running : done),
+        undefined,
+        service,
+      );
+      for (const action of ["start", "restart", "world-backup", "game-update"]) {
+        expect(await send(action, `r-${action}`)).toMatchObject({
+          ok: false,
+          error: expect.stringContaining("The game is starting"),
+        });
+      }
+      expect(execute).not.toHaveBeenCalled();
+      expect(await send("status", "r-status")).toMatchObject({
+        status: "activating",
+        startScript: { state: "running" },
+      });
+      expect(await send("stop", "r-stop")).toMatchObject({ ok: true, status: 204 });
+    }
+  });
+
+  it("names the memory the script used up", async () => {
+    const reply = async (extra: string) =>
+      (await ask("start", record("failed", `reason=memory\n${extra}`), [failed])).reply;
+    expect(await reply("memory_mb=2048\n")).toMatchObject({
+      error: expect.stringContaining("used up the game's memory limit of 2048 MB"),
+      startScript: { state: "failed", reason: "memory", memoryMb: 2048 },
+    });
+    expect((await reply(""))?.error).toContain("ran out of memory");
+  });
+
+  it("cuts long lines only after it masked them", async () => {
+    const last = record("failed", `exit=1\n\n${"y".repeat(480)} {{TOKEN}}\n`);
+    const { reply, token } = await ask("start", last, [failed]);
+    const line = (reply?.startScript as { lines: string[] }).lines[0] ?? "";
+    expect(line).toHaveLength(500);
+    expect(line).not.toContain(token.slice(0, 19));
   });
 
   it("refuses a stop while an update hasn't come to its start", async () => {

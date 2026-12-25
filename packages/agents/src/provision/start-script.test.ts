@@ -125,6 +125,13 @@ describe("a native game's start script in provision (#609)", () => {
     const note = startScriptApprovalNote(plan);
     expect(note).toContain(SCRIPT);
     expect(note).toContain(`The files it reads (${LIST}) are not part of the approval`);
+    expect(note).toContain("up to 30 minutes");
+    expect(note).toContain("no memory limit of its own");
+    expect(note).toContain("256 KiB");
+    expect(note).toContain("last 20 lines");
+    const limited = structuredClone(plan);
+    if (limited.gameServer?.linuxgsm) limited.gameServer.linuxgsm.memoryMb = 2048;
+    expect(startScriptApprovalNote(limited)).toContain("the game's memory limit of 2048 MB");
     expect(startScriptApprovalNote(gamePlan())).toBeUndefined();
   });
 

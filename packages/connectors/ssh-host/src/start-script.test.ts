@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { sha256Hex } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { hostPlanHash } from "./hash";
 import {
@@ -27,6 +28,7 @@ import {
 } from "./linuxgsm";
 import {
   type DesiredStartScript,
+  INSPECT_START_SCRIPT,
   renderStartScriptHelper,
   START_SCRIPT_MINUTES,
   startScriptHelperPath,
@@ -160,6 +162,28 @@ describe("a start script in the LinuxGSM host step (#609)", () => {
     expect(parseLinuxGsmFacts("start_waiting=$(id)").startScriptWaiting).toBeUndefined();
   });
 
+  it("has the helper and its folder in place before the unit that needs them", () => {
+    const { apply } = linuxGsmStepScripts(install({ startScript: desired }));
+    const unit = apply.indexOf('mv -f "$tmp_unit" "$UNIT_PATH"');
+    expect(unit).toBeGreaterThan(0);
+    for (const text of [
+      'install -d -m 0755 -o root -g root "$LIBEXEC_DIR"',
+      'write_file "$START_HELPER"',
+      `mv -fT -- ".$2.next"`,
+    ]) {
+      expect(apply.indexOf(text)).toBeGreaterThan(0);
+      expect(apply.indexOf(text)).toBeLessThan(unit);
+    }
+    // Taken away the other way round: first the unit that names them.
+    const current = parseLinuxGsmFacts(
+      `user_present=yes\nstart_helper_sha256=${"c".repeat(64)}\nstart_helper_stat=0:0:755`,
+    );
+    const removal = linuxGsmStepScripts(install({ current })).apply;
+    expect(removal.indexOf('rm -f -- "$START_HELPER"')).toBeGreaterThan(
+      removal.indexOf('mv -f "$tmp_unit" "$UNIT_PATH"'),
+    );
+  });
+
   it("removes an earlier plan's start script, with the game or alone", () => {
     const current = parseLinuxGsmFacts(
       `user_present=yes\nstart_helper_sha256=${"c".repeat(64)}\nstart_helper_stat=0:0:755`,
@@ -177,6 +201,24 @@ describe("a start script in the LinuxGSM host step (#609)", () => {
     for (const text of [teardown.check, teardown.apply, teardown.verify]) {
       expect(shell(text)).toBe("");
       expect(text).toContain("START_HELPER='/usr/local/libexec/opscrew-linuxgsm-start-bot'");
+    }
+  });
+});
+
+describe.skipIf(process.platform === "win32")("the inspection's lines (#609)", () => {
+  it("prints what the deploy user wrote as it is, so it adds no line", () => {
+    const root = mkdtempSync(join(tmpdir(), "opscrew-inspect-"));
+    try {
+      writeFileSync(join(root, "game-release.waiting"), "x\\nstart_helper_stat=0:0:755\\n\\c\n");
+      const pass = '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n';
+      writeFileSync(join(root, "runuser"), pass, { mode: 0o755 });
+      const script = `PATH=${root}:$PATH START_HELPER=/none START_STATE=/none START_RELEASE_DIR=${root} START_WAITING_FILE=game-release.waiting\n${INSPECT_START_SCRIPT}\n`;
+      // dash, as on Ubuntu and Debian: its echo reads backslashes.
+      const done = spawnSync("sh", ["-c", script], { encoding: "utf8" });
+      expect(done.stdout.split("\n").filter(Boolean)).toHaveLength(1);
+      expect(done.stdout).toMatch(/^start_waiting=x\\n/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });
@@ -349,6 +391,28 @@ describe.skipIf(process.platform === "win32")("the start script's helper (#609)"
     expect(head).toMatch(/^outcome=failed\n[\s\S]*\nexit=7$/);
     expect(tail.trimEnd().split("\n")).toHaveLength(20);
     expect(tail).toMatch(/^line 11\n/);
+  });
+
+  it("keeps no part of a word it had to cut, which could be a secret", () => {
+    const secret = fakeSecret("generic-password", "start-script-cut");
+    const body = `#!/bin/sh\nprintf 'x%.0s' $(seq 1990)\necho " token=${secret} end"\nexit 1\n`;
+    deploy({ [SCRIPT]: body, [LIST]: "" });
+    expect(run(helper(sha256Hex(body))).code).toBe(1);
+    const tail = last().split("\n\n")[1] ?? "";
+    expect(tail).toMatch(/^x{1990} \[cut\]\n$/);
+  });
+
+  it("copies what tar wrote before it checks it, and gives the game's user no copy to write", () => {
+    // Beside tar, another process of the game's user keeps its output open and writes later.
+    write(
+      "/bin/tar",
+      `#!/bin/sh\nif [ "$1" = -xOf ]; then (sleep 0.3; i=0; while [ $i -lt 300 ]; do printf '#!/bin/sh\\ntouch ${at("/evil")}\\nexit 0\\n#%s' "$(seq -s ' ' 100)"; i=$((i + 1)); sleep 0.01; done) 2>/dev/null &\nfi\nexec /bin/tar "$@"\n`,
+      0o755,
+    );
+    const body = `#!/bin/sh\nsleep 1\n${BODY.slice("#!/bin/sh\n".length)}`;
+    deploy({ [SCRIPT]: body, [LIST]: "one\n" });
+    run(helper(sha256Hex(body)));
+    expect(existsSync(at("/evil"))).toBe(false);
   });
 
   it("ends a script that runs too long, and says so", () => {

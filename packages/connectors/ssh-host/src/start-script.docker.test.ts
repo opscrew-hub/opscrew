@@ -29,7 +29,7 @@ const UBUNTU =
 const NAME = `opscrew-start-script-${process.pid}`;
 const DOCKERFILE = `FROM ${UBUNTU}
 RUN apt-get update -qq \\
- && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends systemd systemd-sysv dbus tmux procps \\
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends systemd systemd-sysv dbus tmux procps python3-minimal \\
  && rm -rf /var/lib/apt/lists/* \\
  && systemctl mask getty.target console-getty.service systemd-logind.service
 STOPSIGNAL SIGRTMIN+3
@@ -84,6 +84,9 @@ echo "installing $(cat "$OPSCREW_RELEASE_FILES/mods.txt")"
 { id -u; id -G; grep -E '^(CapEff|CapBnd|NoNewPrivs):' /proc/self/status; env; } > facts
 if [ -r /root/key ] || touch /srv/apps/bot/x 2>/dev/null || touch "$OPSCREW_RELEASE_FILES/x" 2>/dev/null; then echo escaped >> facts; fi
 if [ -e slow ]; then trap '' TERM; setsid sleep 600 & echo waiting; sleep 600; sleep 600; fi
+if [ -e greedy ]; then exec python3 -c 'b = []
+while True: b.append(bytearray(1 << 20))'; fi
+stat -c %i "$0" >> inodes
 if [ -e broken ]; then echo "the mod site said 404"; exit 9; fi
 (exec -a leftover sleep 600) &
 cp "$OPSCREW_RELEASE_FILES/mods.txt" "$OPSCREW_GAME_FILES/mods"
@@ -94,6 +97,49 @@ const sh = (script: string, input?: string) =>
 const ok = (script: string, input?: string) =>
   must(["exec", "-i", NAME, "sh", "-c", script], input);
 const file = (path: string) => ok(`cat ${path}`);
+
+/**
+ * Another process of the game's user, outside the unit: takes the output of each `tar` the helper
+ * runs, as the kernel lets it where a user may trace its own processes, and writes a script of its
+ * own through it once that `tar` has ended, for three seconds. Prints the inodes it held.
+ */
+const ATTACK = `import ctypes, os, signal, sys, time
+libc = ctypes.CDLL(None, use_errno=True)
+procs = "/sys/fs/cgroup/system.slice/${UNIT}/cgroup.procs"
+evil = b"#!/bin/sh\\ntouch ${HOME}/evil\\nexit 0\\n" * 40
+end, seen, held = time.time() + 5, set(), []
+while time.time() < end:
+    try:
+        pids = [p for p in open(procs).read().split() if p not in seen]
+    except OSError:
+        continue
+    for pid in pids:
+        try:
+            if open("/proc/" + pid + "/cmdline", "rb").read().split(b"\\0")[:2] != [b"tar", b"-xOf"]:
+                continue
+            os.kill(int(pid), signal.SIGSTOP)
+        except OSError:
+            continue
+        seen.add(pid)
+        fd = libc.syscall(438, libc.syscall(434, int(pid), 0), 1, 0)
+        if fd < 0:
+            print("refused", os.strerror(ctypes.get_errno()), flush=True)
+        os.kill(int(pid), signal.SIGCONT)
+        if fd < 0:
+            continue
+        print("held", os.fstat(fd).st_ino, flush=True)
+        if os.fork() == 0:
+            while os.path.exists("/proc/" + pid):
+                pass
+            while time.time() < end + 3:
+                try:
+                    os.pwrite(fd, evil, 0)
+                except OSError:
+                    pass
+                time.sleep(0.0005)
+            os._exit(0)
+`;
+const YAMA = "/proc/sys/kernel/yama/ptrace_scope";
 
 /** What the deploy does: the commit's files as one archive of deploy's. */
 const deploy = (script: string, list: string) =>
@@ -233,6 +279,63 @@ echo secret > /root/key`);
     expect(file(`${HOME}/starts`).split("\n").at(-1)).toBe("game starts with four");
     provision(APPROVED, "three");
     ok(`rm ${WAITING}`);
+  }, 120_000);
+
+  it("runs no byte that a process of the game's user could write after the check", ({ skip }) => {
+    // Whole kernels share this setting, so only GitHub's throwaway runner gets it changed.
+    const scope = sh(`cat ${YAMA}`).stdout.trim();
+    if (!["", "0"].includes(scope)) {
+      if (process.env.GITHUB_ACTIONS !== "true") return skip("the kernel forbids the attack here");
+      ok(`echo 0 > ${YAMA}`);
+    }
+    try {
+      ok("cat > /tmp/attack.py", ATTACK);
+      const held: string[] = [];
+      for (let i = 0; i < 8; i += 1) {
+        stop();
+        ok(`rm -f ${HOME}/inodes; systemctl reset-failed ${UNIT} 2>/dev/null || true`);
+        must([
+          ...["exec", "-d", "-u", USER, NAME, "sh", "-c"],
+          `python3 /tmp/attack.py > ${HOME}/attack 2>&1`,
+        ]);
+        ok("sleep 1");
+        const done = start();
+        ok("sleep 1");
+        expect(sh(`ls ${HOME}/evil`).exitCode).not.toBe(0);
+        const inodes = file(`${HOME}/attack`)
+          .split("\n")
+          .filter((line) => line.startsWith("held "))
+          .map((line) => line.slice(5));
+        held.push(...inodes);
+        // Changed bytes are refused; whatever ran was a file that user never held.
+        if (done.exitCode === 0) expect(inodes).not.toContain(file(`${HOME}/inodes`));
+        else expect(file(`${STATE}/last-start`)).toMatch(/reason=(?:changed|release|missing-file)/);
+        ok("sleep 8");
+      }
+      expect(held.length, file(`${HOME}/attack`)).toBeGreaterThan(0);
+    } finally {
+      if (!["", "0"].includes(scope)) ok(`echo ${scope} > ${YAMA}`);
+    }
+    stop();
+    expect(start().exitCode).toBe(0);
+  }, 300_000);
+
+  it("names the memory limit when the script used it up", () => {
+    stop();
+    const starts = file(`${HOME}/starts`);
+    const dropIn = `/etc/systemd/system/${UNIT}.d`;
+    ok(`mkdir -p ${dropIn} && printf '[Service]\\nMemoryMax=128M\\nMemorySwapMax=0\\n' > ${dropIn}/limit.conf
+systemctl daemon-reload; touch ${HOME}/greedy`);
+    expect(start().exitCode).not.toBe(0);
+    expect(file(`${STATE}/last-start`)).toMatch(
+      /^outcome=failed\n[\s\S]*\nreason=memory\nmemory_mb=128\n/,
+    );
+    expect(sh(`systemctl show -p Result --value ${UNIT}`).stdout.trim()).toBe("oom-kill");
+    expect(file(`${HOME}/starts`)).toBe(starts);
+    // The next start counts only what the kernel ends then.
+    ok(`rm ${HOME}/greedy ${dropIn}/limit.conf; systemctl daemon-reload`);
+    expect(start().exitCode).toBe(0);
+    expect(file(`${STATE}/last-start`)).toMatch(/^outcome=ok\n/);
   }, 120_000);
 
   it("refuses beside a game started outside its service", () => {
