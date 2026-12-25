@@ -13,9 +13,10 @@ import { defaultTcpConnect } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { appZoneChecks, appZoneDomain } from "../previews/app-zone";
 import { listPreviews, type Preview, type PreviewList } from "../previews/list";
-import { requirePreviews } from "../previews/remote";
+import { previewShell, requirePreviews } from "../previews/remote";
 import { sharedCloudflareClient } from "../provision/shared-cloudflare";
 import { checkResult, summarizeChecks } from "../shared";
+import { originRenewalChecks } from "../status/origin-renewal";
 import { checkHealth, checkTls, reportChecks, type VerifyCheckContext } from "./checks";
 import { defaultDnsResolver, defaultTlsConnect } from "./net";
 import type { RunVerifyOptions, VerifyResult } from "./run";
@@ -150,6 +151,16 @@ export async function verifyPreviews(
   if (appZoneDomain(plan) !== undefined) {
     checks.push(...(await zoneChecks(deps, plan, options)));
   }
+  // With OpsCrew Managed DNS the server renews the previews' wildcard certificate itself (#607).
+  checks.push(
+    ...(await originRenewalChecks(
+      deps,
+      plan,
+      () =>
+        previewShell(deps, plan, options.remote !== undefined ? { remote: options.remote } : {}),
+      options.flag,
+    )),
+  );
   for (const p of list?.previews ?? []) checks.push(...(await previewChecks(p, ctx)));
   const shown = checks.map((check) => ({
     ...check,

@@ -272,10 +272,12 @@ The other tokens:
 is on the server, which OpsCrew replaces through the server's host plan, approved by its hash (see
 [Rotating the updater's token](home-hosting.md#rotating-the-updaters-token)).
 
-`dnssrv-acme` is the token that renews the server's certificate behind Bunny.net or Gcore with
+`dnssrv-acme` is the token that renews the server's certificate behind Bunny.net with
 [OpsCrew Managed DNS](managed-dns.md#the-servers-own-certificate). Its only copy is on the server and
 is replaced the same way. OpsCrew checks only its format: whether it may write its record shows at the
-next renewal.
+next renewal. With Bunny DNS or Gcore DNS the server has
+[another key](bunny.md#the-servers-certificate), which `opscrew rotate` doesn't list: set the new one in
+`OPSCREW_BUNNY_ACME_KEY` or `OPSCREW_GCORE_ACME_TOKEN` and run `npx opscrew provision`.
 
 `controller-token` is the token that makes and deletes an app's
 [servers on demand](scaling.md#on-demand-cloud-pool-autoscaling-version-2). OpsCrew's copy is on the

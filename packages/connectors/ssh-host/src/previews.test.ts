@@ -110,6 +110,23 @@ function addPreview(fake: FakeHost, n: number): void {
   fake.dirs.set(`${DIR}-pr-${n}`, { owner: "deploy", group: "deploy", mode: "750", entries: 3 });
 }
 
+describe("the previews' own certificate", () => {
+  it("is loaded again by a proxy whose configuration stays the same (#607)", () => {
+    const plan = previewsPlan();
+    const { apply, check } = stepScripts(plan, onlyStep(plan));
+    const at = (text: string) => {
+      expect(apply).toContain(text);
+      return apply.indexOf(text);
+    };
+    const reload = at("Cache-Control:must-revalidate");
+    expect(reload).toBeGreaterThan(at('put "$TLS_DIR/origin.key"'));
+    // The marker is there before the files, and until a reload succeeded: the next plan sees it.
+    expect(at('mkdir -p "$TLS_DIR/.reload"')).toBeLessThan(at('put "$TLS_DIR/origin.pem"'));
+    expect(at('rmdir "$TLS_DIR/.reload"')).toBeGreaterThan(reload);
+    expect(check).toContain('[ ! -d "$TLS_DIR/.reload" ] || return 1');
+  });
+});
+
 describe("the preview key and the cron line", () => {
   it("are OpsCrew's restricted line and an hourly line at a minute from the app's name, never 0", () => {
     const key = ed25519PublicKey();

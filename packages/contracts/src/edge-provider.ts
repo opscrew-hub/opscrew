@@ -48,6 +48,44 @@ export interface EdgeProviderCapabilities {
    * (for example `CF-Connecting-IP`, `X-Real-IP`, `X-Forwarded-For`, `Fastly-Client-IP`).
    */
   realIpHeader: string;
+  /**
+   * What the edge asks of the certificate the server shows it: `public` (the default when absent)
+   * for one a public certificate authority issued, or OpsCrew's own where the edge was given its
+   * authority; `any` when it encrypts the connection but does not check the certificate, so one
+   * the server makes itself does (#607).
+   */
+  originCertificate?: "public" | "any";
+}
+
+/**
+ * How a server proves a name of a zone at this DNS provider to a certificate authority (ACME
+ * DNS-01), for the server's own certificate behind an edge that answers the HTTP check itself
+ * (#607). It takes a token of its own, never the key OpsCrew provisions with: the token stays on
+ * the server.
+ */
+export interface EdgeProviderAcmeDns01 {
+  /** The environment variable the token is given in. */
+  envVar: string;
+  /** The whole token: letters, digits, `_`, `.`, `-` and `$` only. */
+  tokenPattern: RegExp;
+  /** Where the user creates it. */
+  createUrl: string;
+  /** What to create, in plain English, as a sentence after "Create" (`{zone}` is the zone). */
+  create: string;
+  /** What the token can do in the wrong hands, in plain English, as a sentence. */
+  reach: string;
+  /** The API's address, without a trailing slash (`https://...`). */
+  apiUrl: string;
+  /** What precedes the token in the request's authentication header (`AccessKey: `). */
+  authHeader: string;
+  /**
+   * POSIX `sh` lines, run under `set -eu`, that write (`$action` is `set`) or delete (`clear`) the
+   * TXT record `$name` with `$value` in the zone `$zone` (its id: `$zone_id`). They call the API
+   * with `call METHOD PATH [JSON]`, which leaves the answer in `$answer` and its HTTP status in
+   * `$status`, and end with `refused` when the API said no. What `set` prints on standard output,
+   * `clear` gets as `$CERTBOT_AUTH_OUTPUT`; nothing else may be printed.
+   */
+  script: string;
 }
 
 /** How an edge/DNS provider's API credentials are supplied. */
@@ -122,10 +160,11 @@ export interface EdgeRootInput {
    */
   dependsOnDnsModule?: boolean;
   /**
-   * Given only when the domain's DNS records are written outside this root (OpsCrew Managed DNS,
-   * #599): the hostnames the edge must not ask a certificate for yet, because they don't point at
-   * it; empty when there are none. The root then has no DNS module either, so the edge leaves out
-   * what waits for one. Absent, the root contribution is what it was before this field existed.
+   * The hostnames the edge must not ask a certificate for yet, because they don't point at it.
+   * Given when the domain's DNS records are written outside this root (OpsCrew Managed DNS, #599),
+   * empty with none: the root then has no DNS module, so the edge leaves out what waits for one.
+   * With the records in this root, given only to an edge with `certificateNeedsDns` and with such
+   * hostnames (#607). Absent, the root contribution is what it was before this field existed.
    */
   certificateLater?: readonly string[];
 }
@@ -319,5 +358,7 @@ export interface EdgeProviderDefinition {
     checkPlan(resources: readonly EdgePlanResource[]): EdgePlanPolicyResult[];
   };
   connector?: EdgeProviderConnector;
+  /** ACME DNS-01 in a zone this provider hosts; absent when it hosts none or offers no way. */
+  acmeDns01?: EdgeProviderAcmeDns01;
   texts: EdgeProviderTexts;
 }

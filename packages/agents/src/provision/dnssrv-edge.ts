@@ -1,9 +1,9 @@
 /**
- * An edge proxy in front of a domain in OpsCrew Managed DNS (#599), the parts of `opscrew
- * provision` after its infrastructure plan and records: the certificate the server gets through
- * the domain's DNS, and the certificate an edge issues only once the names point at it, which is
- * an infrastructure plan of its own with its own approval. Before the infrastructure plan that
- * deletes an edge, its names go to the server.
+ * A third-party edge proxy in front of an app (#599, #607), the parts of `opscrew provision` after
+ * its infrastructure plan and records: the certificate the server gets through the domain's DNS,
+ * and the certificate an edge issues only once the names point at it, which is an infrastructure
+ * plan of its own with its own approval. Before the infrastructure plan that deletes an edge, the
+ * names in OpsCrew Managed DNS go to the server.
  */
 
 import {
@@ -24,19 +24,26 @@ import {
 import { EDGE_PROVIDERS, edgeProvider } from "@opscrew/edge-providers";
 import {
   ACME_DNS01_HOOK_SCRIPT,
+  acmeDns01ProviderHook,
   certificateLaterHosts,
+  edgeCertificateNeedsDns,
   IMAGES,
+  lacksOriginCertificate,
+  proxyingEdge,
+  rootMainFile,
   usesCompactEdgeCidrs,
-  usesDnssrvOriginCertificate,
+  usesDns01OriginCertificate,
 } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { requireDnssrvAcmeToken } from "../dnssrv/acme-token";
+import { requireDnssrvAcmeToken, requireProviderAcmeToken } from "../dnssrv/acme-token";
 import { DNSSRV_DEFAULT_URL, type DnssrvClient } from "../dnssrv/client";
 import {
+  committedFile,
   committedInfrastructure,
   edgeHostnames,
   edgesDeleted,
+  readServedNames,
   recordCertificate,
   recordClosedFor,
   recordedCertificate,
@@ -45,6 +52,7 @@ import { type LeftAtEdge, leftNote } from "../dnssrv/left";
 import { type DnssrvRecordsOutcome, syncDnssrvRecords } from "../dnssrv/records";
 import { approveAndApplyHostPlan, type HostPlanOutcome } from "../shared/host-plan";
 import { lookupPublicAddresses, type PublicAddressLookup } from "../shared/public-dns";
+import { committableUrl } from "../shared/server-address";
 import type { ServerAddress } from "../shared/server-record";
 import { pollUntil } from "../shared/wait";
 import type { NetworkServer } from "./network";
@@ -56,11 +64,27 @@ import type { ProvisionServices } from "./types";
 export const EDGE_NAMES_WAIT_MS = 10 * 60_000;
 const EDGE_NAMES_INTERVAL_MS = 15_000;
 
-/** The certificate the plan's server renews through OpsCrew Managed DNS. */
-const certificateOf = (plan: DeployPlan) =>
-  usesDnssrvOriginCertificate(plan) && plan.dns.domain !== undefined
-    ? { domain: plan.dns.domain, www: plan.dns.www }
-    : undefined;
+/** The zone of the domain at a DNS provider, as provision looked it up. */
+export interface EdgeZone {
+  id: number;
+  name: string;
+}
+
+/** The certificate the plan's server renews through the domain's DNS (`dns`: not Managed DNS). */
+function certificateOf(plan: DeployPlan) {
+  const { domain, www, provider } = plan.dns;
+  if (!usesDns01OriginCertificate(plan) || domain === undefined) return undefined;
+  return { domain, www, ...(provider === "dnssrv" ? {} : { dns: provider }) };
+}
+
+/** Who has the domain's DNS, as the texts name it. */
+const dnsName = (plan: DeployPlan) =>
+  plan.dns.provider === "dnssrv"
+    ? "OpsCrew Managed DNS"
+    : edgeProvider(plan.dns.provider).displayName;
+
+/** The edge in front of the plan's domain, as the texts name it. */
+const edgeName = (plan: DeployPlan) => edgeProvider(proxyingEdge(plan) ?? "").displayName;
 
 /** The server's own answer about that renewal; undefined when it can't be asked. */
 async function lookAtServer(
@@ -87,7 +111,18 @@ async function certificateInstalled(
   const wanted = certificateOf(plan);
   const look = await lookAtServer(server, plan);
   const found = look === undefined ? await recordedCertificate(deps.paths) : look.renews;
-  return found !== undefined && wanted?.domain === found.domain && wanted.www === found.www;
+  return (
+    found !== undefined &&
+    wanted?.domain === found.domain &&
+    wanted.www === found.www &&
+    wanted.dns === found.dns
+  );
+}
+
+/** True behind an edge that has the server get its certificate through the domain's DNS. */
+function renewsBehind(edge: string): boolean {
+  const { originAuth, originCertificate } = edgeProvider(edge).capabilities;
+  return originAuth === "shared-header" && originCertificate !== "any";
 }
 
 /** The app's server as provision reaches it before its own steps have run. */
@@ -99,25 +134,70 @@ const cloudServer = (deps: PhaseDeps, plan: DeployPlan, services: ProvisionServi
   );
 
 const need = (plan: DeployPlan) =>
-  `behind ${edgeProvider(plan.dns.edge ?? "").displayName}, which answers Let's Encrypt's HTTP check itself, the server gets its certificate through the domain's DNS, which needs`;
+  `behind ${edgeName(plan)}, which answers Let's Encrypt's HTTP check itself, the server gets its certificate through the domain's DNS, which needs`;
+
+/** The environment variable of the token the server's certificate needs. */
+const tokenVariable = (plan: DeployPlan) =>
+  plan.dns.provider === "dnssrv"
+    ? "OPSCREW_DNSSRV_ACME_TOKEN"
+    : (edgeProvider(plan.dns.provider).acmeDns01?.envVar ?? "");
+
+function requireToken(
+  deps: Pick<PhaseDeps, "env" | "redactor">,
+  plan: DeployPlan,
+  zone: EdgeZone | undefined,
+  command: string,
+  because = need(plan),
+): string {
+  const { domain = "", provider } = plan.dns;
+  if (provider === "dnssrv") return requireDnssrvAcmeToken(deps, domain, because, command);
+  return requireProviderAcmeToken(deps, {
+    id: provider,
+    zone: zone?.name ?? plan.dns.zone ?? domain,
+    need: because,
+    command,
+  });
+}
 
 /**
- * Before anything is created: the ACME token the server's certificate needs, unless the server
- * renews it already.
+ * Before anything is created: a way for the server to get the certificate its edge checks (#607),
+ * and the token that needs, unless the server renews it already. An app that ran behind that edge
+ * already keeps running as it did, so there the missing way is a warning.
  */
 export async function preflightOriginCertificate(
   deps: PhaseDeps,
   plan: DeployPlan,
+  zone: EdgeZone | undefined,
   services: ProvisionServices,
   command: string,
 ): Promise<void> {
-  const wanted = certificateOf(plan);
-  if (wanted === undefined) return;
-  const given = (deps.env.OPSCREW_DNSSRV_ACME_TOKEN?.trim() ?? "") !== "";
-  if (!given && plan.deployment.lastApplyAt !== undefined) {
+  const deployed =
+    plan.deployment.lastApplyAt !== undefined && plan.deployment.destroyedAt === undefined;
+  if (lacksOriginCertificate(plan)) {
+    const edge = edgeName(plan);
+    const problem = `${edge} connects to the server only when it has a publicly trusted certificate, and OpsCrew can't get one for ${plan.dns.domain} there: ${edge} answers Let's Encrypt's HTTP check itself, and with dns.provider "none" OpsCrew can't write the domain's DNS.`;
+    const hosts = EDGE_PROVIDERS.filter(({ acmeDns01 }) => acmeDns01 !== undefined).map(
+      ({ id, displayName }) => `${displayName} (dns.provider "${id}")`,
+    );
+    const fix = `Move the domain's DNS to ${[...hosts, 'OpsCrew Managed DNS (dns.provider "dnssrv")'].join(", ").replace(/, ([^,]*)$/, " or $1")}, or use another edge.`;
+    if ((await deployedEdge(deps, plan)) === proxyingEdge(plan)) {
+      deps.reporter.warn(
+        `${problem} Once the server's certificate ends, visitors get an error. ${fix}`,
+      );
+      return;
+    }
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${problem} Visitors would get an error. Nothing was changed.`,
+      { hint: `${fix} Then run \`${command}\` again.` },
+    );
+  }
+  if (certificateOf(plan) === undefined) return;
+  const given = (deps.env[tokenVariable(plan)]?.trim() ?? "") !== "";
+  if (!given && deployed) {
     if (await certificateInstalled(deps, plan, cloudServer(deps, plan, services))) return;
   }
-  requireDnssrvAcmeToken(deps, wanted.domain, need(plan), command);
+  requireToken(deps, plan, zone, command);
 }
 
 /**
@@ -127,15 +207,16 @@ export async function preflightOriginCertificate(
 export function requireTokenForNewServer(
   deps: Pick<PhaseDeps, "env" | "redactor">,
   plan: DeployPlan,
+  zone: EdgeZone | undefined,
   command: string,
 ): void {
-  const wanted = certificateOf(plan);
-  if (wanted === undefined) return;
-  requireDnssrvAcmeToken(
+  if (certificateOf(plan) === undefined) return;
+  requireToken(
     deps,
-    wanted.domain,
-    `this plan makes a new server, which has no certificate yet; ${need(plan)}`,
+    plan,
+    zone,
     command,
+    `this plan makes a new server, which has no certificate yet; ${need(plan)}`,
   );
 }
 
@@ -197,6 +278,74 @@ function managedEdgeNotes(
   ];
 }
 
+/** An app that people use, and an edge in front of it that wasn't there `before`. */
+const movesBehind = (plan: DeployPlan, before: string | undefined): string | undefined => {
+  const { lastApplyAt, destroyedAt } = plan.deployment;
+  const edge = proxyingEdge(plan);
+  return lastApplyAt === undefined || destroyedAt !== undefined || edge === before
+    ? undefined
+    : edge;
+};
+
+/**
+ * What the approval that puts an edge in front of an app people use says (#607): from when to when
+ * its visitors get an error. With OpsCrew Managed DNS the names move by a records plan of their
+ * own, which says it.
+ */
+export function newEdgeNotes(plan: DeployPlan, before?: string): string[] {
+  const edge = movesBehind(plan, before);
+  if (edge === undefined || plan.dns.provider === "dnssrv") return [];
+  const { displayName, terraform } = edgeProvider(edge);
+  const names = listText(edgeHostnames(plan));
+  const pick = "Pick a quiet time";
+  if (terraform.root?.edgeDnsOutputs?.tlsValidationRecords !== undefined) {
+    const closed = usesCompactEdgeCidrs(plan)
+      ? ` From this plan on the server takes web traffic from ${displayName} only.`
+      : "";
+    return [
+      `This plan points ${names} at ${displayName}, which issues the certificate for visitors only once it sees its record in the domain's DNS: usually some minutes later, sometimes up to an hour.${closed} Visitors get an error until the certificate is there and the deploy that follows this run has finished. ${pick}, and merge the pull request right after this run.`,
+    ];
+  }
+  const moves =
+    plan.dns.provider === "none"
+      ? `Once you point ${names} at ${displayName} at your DNS provider`
+      : `Once this plan points ${names} at ${displayName}`;
+  const next = edgeCertificateNeedsDns(plan)
+    ? " and you have approved the second infrastructure plan, which asks for it and comes later in this run"
+    : "";
+  return [
+    `${moves}, HTTPS fails for its visitors until ${displayName} has its certificate for them, which it gets only for a name that points at it${next}: usually some minutes, up to about half an hour. ${pick}${next === "" ? "" : " and stay until the end of the run"}.`,
+  ];
+}
+
+/**
+ * True when the server of an app people use can get its certificate by DNS-01 before the names move
+ * to the new edge (#607): a failure then stops the run while the app still works as it did. That
+ * takes a domain whose DNS is at the plan's provider already, and no record of the edge `before` at
+ * the name of the check. Else the certificate follows the infrastructure plan.
+ */
+export async function certificateFirst(
+  deps: Pick<PhaseDeps, "paths" | "runner">,
+  plan: DeployPlan,
+  before: string | undefined,
+): Promise<boolean> {
+  if (!usesDns01OriginCertificate(plan) || movesBehind(plan, before) === undefined) return false;
+  if (
+    before !== undefined &&
+    edgeProvider(before).terraform.root?.edgeDnsOutputs?.tlsValidationRecords !== undefined
+  ) {
+    return false;
+  }
+  if (plan.dns.provider === "dnssrv") return true;
+  const module = edgeProvider(plan.dns.provider).terraform.module?.name;
+  const main = await committedFile(deps, rootMainFile(plan));
+  return module !== undefined && main?.includes(`../modules/${module}"`) === true;
+}
+
+/** What a stop of {@link certificateFirst}'s host plan adds: nothing has moved yet. */
+export const beforeNamesNote = (plan: DeployPlan): string =>
+  `The names of ${plan.app.name} still point where they did, and the app keeps working.`;
+
 /** What a stop before the records are written says of a server that takes the edge's traffic only. */
 export function closedServerNote(plan: DeployPlan): string {
   if (plan.dns.edge === undefined || !usesCompactEdgeCidrs(plan)) return "";
@@ -230,6 +379,8 @@ export async function namesBeforeEdgeGoes(
     server: () => Promise<NetworkServer>;
     /** The names the plan leaves at that edge: with all of them left, none goes to the server. */
     left?: LeftAtEdge | undefined;
+    /** Where the app's names pointed before ({@link syncDnssrvRecords}). */
+    ours?: readonly string[];
     planOnly?: boolean;
   },
 ): Promise<DnssrvRecordsOutcome | undefined> {
@@ -252,6 +403,7 @@ export async function namesBeforeEdgeGoes(
     client: input.client,
     plan: withoutEdge(plan),
     address,
+    ...(input.ours === undefined ? {} : { ours: input.ours }),
     planOnly: input.planOnly === true,
     command,
     phase: input.phase,
@@ -261,6 +413,40 @@ export async function namesBeforeEdgeGoes(
   });
   if (input.planOnly !== true) await recordClosedFor(deps.paths, leaving);
   return outcome;
+}
+
+/**
+ * A stop of the infrastructure plan after the server got its certificate for a new edge, which
+ * comes before that plan's approval.
+ */
+export function afterCertificate(error: unknown): unknown {
+  if (!(error instanceof OpsCrewError)) return error;
+  const message = error.message.replace(/Nothing was changed/g, "Nothing else was changed");
+  if (message !== error.message) {
+    error.message = `${message} The server's new certificate and its daily renewal are on the server already, and the next run goes on with them.`;
+  }
+  return error;
+}
+
+/**
+ * The URL the plan records as deployed: `output`, the infrastructure's, when it names a domain.
+ * With the names in OpsCrew Managed DNS at the server's own address the infrastructure knows only
+ * that address, so the domain is the plan's; also once the DNS moved elsewhere, while the server
+ * still serves the names OpsCrew wrote. It tells every computer which name is this app's.
+ */
+export async function deployedUrl(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+  output: string | undefined,
+): Promise<string | undefined> {
+  const url = committableUrl(output);
+  const { domain, provider } = plan.dns;
+  if (url !== undefined || domain === undefined || plan.environment?.previews !== undefined) {
+    return url ?? (output === undefined ? plan.deployment.url : undefined);
+  }
+  const names = await readServedNames(deps.paths);
+  if (provider === "dnssrv" || names?.domain === domain) return `https://${domain}`;
+  return output === undefined ? plan.deployment.url : undefined;
 }
 
 /** A stop of {@link namesBeforeEdgeGoes} after the records of the older `names` were deleted. */
@@ -303,7 +489,7 @@ export const unreachableNote = (closed: string, command: string): string =>
   `The app's names left ${closed}, and nobody reaches the app, because the server still answers only requests from ${closed}: run \`${command}\` again to finish, then merge its pull request, whose deploy opens the server.`;
 
 /**
- * The host plan of the server's certificate through OpsCrew Managed DNS: installed for an edge that
+ * The host plan of the server's certificate through the domain's DNS: installed for an edge that
  * answers Let's Encrypt's HTTP check itself, removed once the plan doesn't need it. Without the
  * token in the environment the renewal the server has stays as it is. Undefined with nothing to do.
  */
@@ -311,18 +497,30 @@ export async function originCertificateStep(
   deps: PhaseDeps,
   input: {
     plan: DeployPlan;
+    /** The domain's zone, when its DNS isn't OpsCrew Managed DNS. */
+    zone?: EdgeZone | undefined;
+    /** The edge before this run: the server may renew a certificate this computer has no record of. */
+    before?: string | undefined;
     server: () => Promise<NetworkServer>;
     command: string;
     phase: ProvisionPhase;
     planOnly?: boolean;
   },
 ): Promise<HostPlanOutcome | undefined> {
-  const { plan, command, phase } = input;
+  const { plan, zone, command, phase } = input;
   const app = plan.app.name;
   const wanted = certificateOf(plan);
   const planOnly = input.planOnly === true ? { planOnly: true } : {};
   if (wanted === undefined) {
-    if ((await recordedCertificate(deps.paths)) === undefined) return undefined;
+    if ((await recordedCertificate(deps.paths)) === undefined) {
+      const { domain, www } = plan.dns;
+      const leaves =
+        input.before !== undefined &&
+        input.before !== proxyingEdge(plan) &&
+        renewsBehind(input.before);
+      if (!leaves || domain === undefined) return undefined;
+      if (input.planOnly !== true) await recordCertificate(deps.paths, { domain, www });
+    }
     const server = await input.server();
     const removal = await settleHostPlan(
       server.remote,
@@ -342,31 +540,40 @@ export async function originCertificateStep(
       remote: server.remote,
       apply: server.apply,
       verifyLogin: server.verifyLogin,
-      title: `Remove the renewal of ${app}'s certificate through OpsCrew Managed DNS from the server`,
+      title: `Remove the renewal of ${app}'s certificate through the domain's DNS from the server`,
       server: "the server",
       planOf: "the server",
-      upToDate: "The server renews no certificate through OpsCrew Managed DNS.",
+      upToDate: "The server renews no certificate through the domain's DNS.",
       command,
       phase,
       ...planOnly,
       intro: [
-        "The app's site gets its certificate another way now. The certificate's files stay until the deploy has changed the site; the provision after it removes them. Revoke the ACME token in the OpsCrew dashboard.",
+        "The app's site gets its certificate another way now. The certificate's files stay until the deploy has changed the site; the provision after it removes them. Delete the token it used where you created it.",
       ],
       secrets: async () => ({}),
       applying: "Removing the certificate's renewal and its token from the server",
     });
   }
-  if (
-    !deps.env.OPSCREW_DNSSRV_ACME_TOKEN?.trim() &&
-    (await certificateInstalled(deps, plan, input.server))
-  ) {
+  const [variable, dns] = [tokenVariable(plan), dnsName(plan)];
+  if (!deps.env[variable]?.trim() && (await certificateInstalled(deps, plan, input.server))) {
     if (input.planOnly !== true) await recordCertificate(deps.paths, wanted);
     deps.reporter.info(
-      "The server keeps renewing its certificate through OpsCrew Managed DNS; OPSCREW_DNSSRV_ACME_TOKEN is not set, so OpsCrew didn't check that setup.",
+      `The server keeps renewing its certificate through ${dns}; ${variable} is not set, so OpsCrew didn't check that setup.`,
     );
     return undefined;
   }
-  const token = requireDnssrvAcmeToken(deps, wanted.domain, need(plan), command);
+  const token = requireToken(deps, plan, zone, command);
+  const provider = wanted.dns === undefined ? undefined : edgeProvider(wanted.dns);
+  const elsewhere = provider?.acmeDns01;
+  if (provider !== undefined && (zone === undefined || elsewhere === undefined)) {
+    throw new OpsCrewError(
+      "PROVIDER_ERROR",
+      `${dns} did not say which zone has ${wanted.domain}.`,
+      {
+        hint: `Check the domain's zone at ${dns}, then run \`${command}\` again.`,
+      },
+    );
+  }
   const acmeEmail = deps.env.OPSCREW_ACME_EMAIL?.trim() || undefined;
   const server = await input.server();
   const names = listText(edgeHostnames(plan));
@@ -378,28 +585,36 @@ export async function originCertificateStep(
         app,
         domain: wanted.domain,
         www: wanted.www,
-        dnssrvUrl: deps.env.OPSCREW_DNSSRV_URL?.trim() || DNSSRV_DEFAULT_URL,
         ...(acmeEmail === undefined ? {} : { acmeEmail }),
         tokenSha256: sha256Hex(token),
-        hookScript: ACME_DNS01_HOOK_SCRIPT,
+        ...(provider === undefined || elsewhere === undefined || zone === undefined
+          ? {
+              dnssrvUrl: deps.env.OPSCREW_DNSSRV_URL?.trim() || DNSSRV_DEFAULT_URL,
+              hookScript: ACME_DNS01_HOOK_SCRIPT,
+            }
+          : {
+              dns: { id: provider.id, displayName: dns, zone: zone.name, zoneId: zone.id },
+              hookScript: acmeDns01ProviderHook(provider.id, dns, elsewhere),
+            }),
       }),
       { rootImage: IMAGES.caddy.ref },
     ),
     remote: server.remote,
     apply: server.apply,
     verifyLogin: server.verifyLogin,
-    title: `Get the server's certificate for ${names} through OpsCrew Managed DNS`,
+    title: `Get the server's certificate for ${names} through ${dns}`,
     server: "the server",
     planOf: "the server",
-    upToDate: `The server renews its certificate for ${names} through OpsCrew Managed DNS already.`,
+    upToDate: `The server renews its certificate for ${names} through ${dns} already.`,
     command,
     phase,
     ...planOnly,
     intro: [
-      `${edgeProvider(plan.dns.edge ?? "").displayName} connects to the server over HTTPS and checks its certificate. The server gets and renews it from Let's Encrypt by a TXT record at _acme-challenge.${wanted.domain}.`,
-      "OPSCREW_DNSSRV_ACME_TOKEN, which can write only that record, is kept on the server in a file only root can read. It never goes to GitHub Actions or into the app's containers.",
+      `${edgeName(plan)} connects to the server over HTTPS and checks its certificate. The server gets and renews it from Let's Encrypt by a TXT record at _acme-challenge.${wanted.domain}.`,
+      `${variable}${elsewhere === undefined ? ", which can write only that record," : ""} is kept on the server in a file of root's; whoever holds the app's deploy key can become root there and read it. It never goes to GitHub Actions or into the app's containers.${elsewhere === undefined ? "" : ` ${elsewhere.reach} When it expires, set a new one and run \`opscrew provision\`.`}`,
     ],
-    secrets: async () => ({ dnssrvAcmeToken: token }),
+    secrets: async () =>
+      elsewhere === undefined ? { dnssrvAcmeToken: token } : { acmeDns01Token: token },
     applying: `Getting the server's certificate for ${names}`,
   });
   if (input.planOnly !== true) await recordCertificate(deps.paths, wanted);
@@ -445,37 +660,75 @@ export async function deployedEdge(
 }
 
 /**
+ * What the infrastructure approval says when an app leaves an edge that proves itself with a header
+ * (#607): the server serves the site only to that edge, behind Gcore with a certificate it signed
+ * itself, until the deploy that follows. Undefined when the next edge gets through all the same.
+ */
+export function leavesEdgeNote(plan: DeployPlan, before: string | undefined): string | undefined {
+  const now = proxyingEdge(plan);
+  // With OpsCrew Managed DNS the names move by their own plan: `edgeApprovalNotes` says it.
+  if (before === undefined || now === before || plan.dns.provider === "dnssrv") return undefined;
+  const { capabilities: left, displayName } = edgeProvider(before);
+  if (left.originAuth !== "shared-header") return undefined;
+  const next = now === undefined ? undefined : edgeProvider(now).capabilities;
+  if (
+    next?.originAuth === "shared-header" &&
+    (next.originCertificate === "any" || left.originCertificate !== "any")
+  ) {
+    return undefined;
+  }
+  return `${plan.dns.domain} moves away from ${displayName}. Until the next deploy the server serves the site only to ${displayName}${left.originCertificate === "any" ? ", with a certificate it signed itself" : ""}, so visitors get an error once this plan is applied: merge the pull request and let the deploy run right after.`;
+}
+
+/**
  * `plan` with only the names that still count in `deployment.edgeNames`: none after a teardown,
  * without the edge or behind another one, whose certificates went with it, and no hostname the
- * plan doesn't serve any more.
+ * plan doesn't serve any more. Without OpsCrew Managed DNS an edge that issues certificates only
+ * for names that point at it is recorded with none from its first provision on; an app that was
+ * behind it already (`before`, {@link deployedEdge}) had them asked for at once and has no record.
  */
-export function withServedEdgeNames(plan: DeployPlan): DeployPlan {
+export function withServedEdgeNames(plan: DeployPlan, before: string | undefined): DeployPlan {
   const { edgeNames, ...deployment } = plan.deployment;
-  if (edgeNames === undefined) return plan;
+  const edge = proxyingEdge(plan);
+  const recorded =
+    edge !== undefined && plan.dns.provider !== "dnssrv" && edgeCertificateNeedsDns(plan);
+  if (edgeNames === undefined && (!recorded || before === edge)) return plan;
   const later = certificateLaterHosts(plan);
-  const served = plan.dns.provider === "dnssrv" && edgeNames.edge === plan.dns.edge;
-  const hostnames = served
-    ? edgeNames.hostnames.filter(
-        (host) => edgeHostnames(plan).includes(host) && !later.includes(host),
-      )
-    : [];
+  const hostnames =
+    edgeNames !== undefined && edgeNames.edge === edge && edgeCertificateNeedsDns(plan)
+      ? edgeNames.hostnames.filter(
+          (host) => edgeHostnames(plan).includes(host) && !later.includes(host),
+        )
+      : [];
+  if (hostnames.length > 0 && edgeNames !== undefined) {
+    return { ...plan, deployment: { ...deployment, edgeNames: { ...edgeNames, hostnames } } };
+  }
   return {
     ...plan,
-    deployment:
-      hostnames.length === 0
-        ? deployment
-        : { ...deployment, edgeNames: { ...edgeNames, hostnames } },
+    deployment: recorded ? { ...deployment, edgeNames: { edge, hostnames: [] } } : deployment,
   };
 }
 
 /** `plan` after an apply (or with nothing to apply): the certificates it asked for are applied. */
 export function withAppliedEdgeNames(plan: DeployPlan, now: string): DeployPlan {
   const { edgeNames } = plan.deployment;
-  if (edgeNames === undefined || edgeNames.at !== undefined) return plan;
+  if (edgeNames === undefined || edgeNames.at !== undefined || edgeNames.hostnames.length === 0) {
+    return plan;
+  }
   return {
     ...plan,
     deployment: { ...plan.deployment, edgeNames: { ...edgeNames, at: now } },
   };
+}
+
+/** What to look at when the names don't point at the edge, up to "then run ...". */
+function recordsCheck(plan: DeployPlan, hosts: readonly string[]): string {
+  const { provider } = plan.dns;
+  if (provider === "dnssrv") return "Check in the OpsCrew dashboard that the zone is active";
+  if (provider === "none") {
+    return `Check that ${listText(hosts)} has a CNAME record for the edge's hostname at your DNS provider`;
+  }
+  return `Check that the domain's registrar has ${dnsName(plan)}'s name servers`;
 }
 
 /** True once every host has public addresses and none of them is the server's. */
@@ -541,7 +794,7 @@ export async function edgeCertificateStep(
 ): Promise<void> {
   const { plan, services, command } = input;
   const later = certificateLaterHosts(plan);
-  const { edge } = plan.dns;
+  const edge = proxyingEdge(plan);
   if (later.length === 0 || edge === undefined) return;
   const { displayName } = edgeProvider(edge);
   const hosts = listText(later);
@@ -568,7 +821,7 @@ export async function edgeCertificateStep(
   });
   if (pointed === undefined) {
     deps.reporter.warn(
-      `${notReady}: after 10 minutes a public resolver doesn't answer with ${displayName}'s addresses. Check in the OpsCrew dashboard that the zone is active, then run \`${command}\` again: it goes on with the certificate.`,
+      `${notReady}: after 10 minutes a public resolver doesn't answer with ${displayName}'s addresses. ${recordsCheck(plan, later)}, then run \`${command}\` again: it goes on with the certificate.`,
     );
     return;
   }

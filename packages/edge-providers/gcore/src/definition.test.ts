@@ -4,6 +4,18 @@ import { GCORE_EDGE_MODULE_FILES } from "./module";
 import { renderGcoreRoot } from "./root";
 
 describe("@opscrew/edge-provider-gcore", () => {
+  it("takes both forms of token that Gcore's own pages show for the certificate's renewal", () => {
+    const token = "a1B2_c3.d4-".repeat(4);
+    const pattern = definition.acmeDns01?.tokenPattern;
+    for (const separator of ["_", "$"]) {
+      expect(pattern?.test(["7711", token].join(separator)), separator).toBe(true);
+    }
+    expect(pattern?.test(["7711", token, token].join("$"))).toBe(true);
+    for (const form of [token, `7711 ${token}`, `7711_${token}\n`, `x7711_${token}`]) {
+      expect(pattern?.test(form), form).toBe(false);
+    }
+  });
+
   it("exposes Gcore capabilities, shared-header auth, dynamic-ips, X-Forwarded-For, and Terraform metadata", () => {
     expect(definition.id).toBe("gcore");
     expect(definition.displayName).toBe("Gcore");
@@ -12,6 +24,7 @@ describe("@opscrew/edge-provider-gcore", () => {
       originAuthHeader: "X-OpsCrew-Origin-Token",
       originIpFiltering: "dynamic-ips",
       realIpHeader: "X-Forwarded-For",
+      originCertificate: "any",
     });
     expect(definition.credentials.envVars).toEqual(["GCORE_PERMANENT_API_TOKEN"]);
     expect(definition.terraform.provider).toEqual({

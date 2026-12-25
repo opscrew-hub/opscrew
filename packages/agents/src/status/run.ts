@@ -23,6 +23,7 @@ import { localComponentStatus } from "../localhost/status";
 import type { MonitoringReading } from "../monitoring/status";
 import type { NetworkLink, ReadNetworkServices } from "../network";
 import { listPreviews, previewListLines } from "../previews/list";
+import { previewShell } from "../previews/remote";
 import type { PromoteGitHubApi } from "../promote/types";
 import { requirePortainerConnection, requirePortainerToken } from "../provision/portainer";
 import type { ProvisionServices } from "../provision/types";
@@ -71,6 +72,7 @@ import { type HomeRead, hideHomeAddresses, homeStatusLines, readHomeServer } fro
 import { mailServerStatusLines } from "./mailcow";
 import { monitoringStatusReport } from "./monitoring";
 import { networkStatusLines, type UnpublishedPort } from "./network";
+import { readOriginRenewal } from "./origin-renewal";
 import { otherAppsLines, secondAppPortsLines } from "./other-apps";
 import { promotionStatusReport } from "./promotion";
 import { replicaStatusLines } from "./replica";
@@ -620,6 +622,30 @@ async function previewStatusReport(
     previews = previewListLines(list, deps.clock.now()).map((line) => deps.redactor.redact(line));
   } catch (error) {
     previews = note("the previews", error);
+  }
+  // The wildcard certificate the preview server renews itself (OpsCrew Managed DNS, #607).
+  const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  const renewal = await readOriginRenewal(
+    deps,
+    plan,
+    () =>
+      previewShell(
+        deps,
+        plan,
+        read.services?.remote === undefined ? {} : { remote: read.services.remote },
+      ),
+    flag,
+  );
+  if (renewal !== undefined) {
+    const { line, problem, fix } = renewal;
+    previews = [
+      ...previews,
+      ...[
+        "Certificates:",
+        line,
+        ...(problem === undefined ? [] : [`  Warning: ${problem} ${fix}`]),
+      ],
+    ].map((text) => deps.redactor.redact(text));
   }
   return { lines: joinBlocks(figures, previews), resources };
 }

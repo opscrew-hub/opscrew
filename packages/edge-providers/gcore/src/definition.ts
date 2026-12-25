@@ -2,6 +2,7 @@
  * Gcore DNS and CDN edge proxy provider definition (ADR 0038).
  */
 import { EDGE_PROVIDER_CONTRACT_VERSION, type EdgeProviderDefinition } from "@opscrew/contracts";
+import { GCORE_ACME_DNS01 } from "./acme-dns01";
 import { GCORE_API_TOKEN_URL, gcoreClient } from "./client";
 import { GCORE_EDGE_MODULE_FILES, GCORE_EDGE_MODULE_NAME } from "./module";
 import { applyGcoreOriginHeader, planGcoreOriginHeader } from "./origin-header";
@@ -16,6 +17,9 @@ export const definition: EdgeProviderDefinition = {
     originAuthHeader: "X-OpsCrew-Origin-Token",
     originIpFiltering: "dynamic-ips",
     realIpHeader: "X-Forwarded-For",
+    // proxy_ssl_enabled is false unless set: "Origin SSL certificate validation is disabled"
+    // (https://docs.gcore.com/api-reference/cdn/cdn-resources/create-cdn-resource).
+    originCertificate: "any",
   },
   credentials: {
     envVars: ["GCORE_PERMANENT_API_TOKEN"],
@@ -76,6 +80,7 @@ export const definition: EdgeProviderDefinition = {
         { token, approvedHash },
       ),
   },
+  acmeDns01: GCORE_ACME_DNS01,
   texts: {
     secops: {
       edgeLabel: "Gcore's edge",

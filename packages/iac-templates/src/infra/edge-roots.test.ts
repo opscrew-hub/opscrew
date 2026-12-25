@@ -52,18 +52,32 @@ function rootOf(plan: ReturnType<typeof planWith>) {
   };
 }
 
-describe("an edge's root without Managed DNS is what it was before #599", () => {
+describe("the root of an app deployed behind an edge is what it was before #599 and #607", () => {
   it.each([
     ["bunny", undefined, "39c09b505193c90d454f71a0bb351d3f085cea1373d63255668bcb2ab9669315"],
     ["gcore", undefined, "05d2263551a882ef3851f1b59633451484786c3a579f63e262c52a1dc0d4ae75"],
     ["none", "bunny", "8d4661ebe89490e0d7b479154a1c7503523c7566fb70de393ea1f32524d50208"],
     ["none", "gcore", "e707863a8574db381bb3fa47306a436b9479bcf4ba50043af45203e05c54ff3a"],
-    ["bunny", "gcore", "130ef2fbbfa82ce6e17f971d95ed86d0054e421582a049236c23b0d515485978"],
-    ["gcore", "bunny", "3ea354ea50ffcdbf6b62f378a82c4ca12ee4bf35045c061ef74c822d003e42f9"],
     ["bunny", "fastly", "03baa58006de3e170f9156b306ba51e32a7e1576f87837a8484490377e6f5586"],
     ["gcore", "fastly", "905a54e280cdb4d8457666f3d5102731e4cab4971f6caf1f4f9b2b9d0167d423"],
   ] as const)("DNS at %s, edge %s", (provider, edge, hash) => {
-    expect(rootOf(planWith({ provider, ...(edge === undefined ? {} : { edge }) })).hash).toBe(hash);
+    const dns = { provider, ...(edge === undefined ? {} : { edge }) };
+    const deployed = { lastApplyAt: "2026-12-25T00:00:00.000Z" };
+    expect(rootOf(planWith(dns, deployed)).hash).toBe(hash);
+  });
+
+  it("asks Bunny for a new app's certificate only later, wherever its DNS is (#607)", () => {
+    for (const dns of [
+      { provider: "bunny" },
+      { provider: "gcore", edge: "bunny" },
+      { provider: "none", edge: "bunny" },
+    ]) {
+      const { main } = rootOf(planWith(dns, { edgeNames: { edge: "bunny", hostnames: [] } }));
+      expect(main).toMatch(/certificate_later\s+= \["app.example.com", "www.app.example.com"\]/);
+    }
+    expect(rootOf(planWith({ provider: "bunny", edge: "gcore" })).main).not.toContain(
+      "certificate_later",
+    );
   });
 });
 
