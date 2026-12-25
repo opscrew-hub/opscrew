@@ -1,7 +1,9 @@
 /**
  * An in-memory OpsCrew Managed DNS for tests (#187): zones and their records, with the API's
  * rules: a replace changes the OpsCrew-managed records of the types it names and those that can't
- * stand beside them (#599), and refuses a record OpsCrew did not create (409); a delete removes
+ * stand beside them (#599), and refuses a record OpsCrew did not create, or of a type it doesn't
+ * manage where a CNAME goes (409), and a certificate check that covers another project's name
+ * (403); a delete removes
  * OpsCrew-managed records only.
  */
 import {
@@ -14,6 +16,20 @@ import {
   replacedTypes,
 } from "./client";
 
+/** The name whose certificates `hostname` proves; undefined for another name. */
+const challenged = (hostname: string): string | undefined =>
+  hostname.startsWith("_acme-challenge.") ? hostname.slice("_acme-challenge.".length) : undefined;
+
+/** The API's 403 for a name the token doesn't reach, or a check that covers another project's. */
+const notAllowed = (zone: string, said: string) =>
+  new DnssrvApiError(
+    "PHASE_PRECONDITION",
+    `OPSCREW_DNSSRV_TOKEN may not change ${zone} in OpsCrew Managed DNS (${said}). Nothing was changed.`,
+    403,
+    "hostname_not_allowed",
+    { hint: "Create a CLI token.", said },
+  );
+
 export class FakeDnssrv implements DnssrvClient {
   readonly zones = new Map<string, DnssrvZone>();
   readonly stored: DnssrvRecord[] = [];
@@ -22,6 +38,8 @@ export class FakeDnssrv implements DnssrvClient {
   private next = 1;
   /** The record types the service takes; `undefined` for an older one, which doesn't say. */
   recordTypes: string[] | undefined = ["A", "AAAA", "CAA", "CNAME", "ALIAS"];
+  /** Hostnames another project holds: no read there, and no certificate check that covers them. */
+  readonly elsewhere: string[] = [];
 
   constructor(zones: readonly string[] = ["example.com"]) {
     for (const zone of zones) {
@@ -59,6 +77,9 @@ export class FakeDnssrv implements DnssrvClient {
 
   async records(zone: string, hostname?: string): Promise<DnssrvRecord[]> {
     await this.zone(zone);
+    if (hostname !== undefined && this.elsewhere.includes(challenged(hostname) ?? hostname)) {
+      throw notAllowed(zone, `"${hostname}" is bound to another project`);
+    }
     return this.stored
       .filter(
         (r) => this.zoneOf(r.fqdn) === zone && (hostname === undefined || r.fqdn === hostname),
@@ -70,13 +91,25 @@ export class FakeDnssrv implements DnssrvClient {
     await this.zone(zone);
     const types = [...new Set(records.map((r) => r.type))];
     this.check(zone, hostname, records, types);
+    if (types.includes("CNAME")) {
+      if (hostname.startsWith("*.")) throw notAllowed(zone, "A CNAME at a wildcard is refused");
+      const name = challenged(hostname);
+      const other = this.elsewhere.find((h) => h === name || h.endsWith(`.${name}`));
+      if (name !== undefined && other !== undefined) {
+        throw notAllowed(
+          zone,
+          `CNAME record at "${hostname}" affects "${other}", which is not bound to this project`,
+        );
+      }
+    }
     const conflicts: string[] = [...types, ...replacedTypes(types)];
     if (
       this.stored.some(
         (r) =>
           r.fqdn === hostname &&
-          (types.includes("CNAME") || conflicts.includes(r.type)) &&
-          r.managedBy !== "opscrew",
+          (types.includes("CNAME")
+            ? r.managedBy !== "opscrew" || !conflicts.includes(r.type)
+            : conflicts.includes(r.type) && r.managedBy !== "opscrew"),
       )
     ) {
       throw new DnssrvApiError(

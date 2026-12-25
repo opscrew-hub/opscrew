@@ -138,6 +138,67 @@ describe("an edge in front of OpsCrew Managed DNS (#599)", () => {
     expect(dns.writes).toEqual([]);
   });
 
+  it("stops on the project's own TXT or MX too: a CNAME allows no other record there", async () => {
+    const { deps, dns, handler, sync } = await setup();
+    dns.add("app.example.com", "TXT", "v=spf1 -all", "opscrew");
+    const refused = /TXT v=spf1 -all.*allows no other record/s;
+    await expect(preflightDnssrv(deps, { client: dns, plan: plan("bunny") })).rejects.toThrow(
+      refused,
+    );
+    await expect(sync(plan("bunny"), BUNNY)).rejects.toThrow(refused);
+    // Serving the app directly, the TXT isn't in the way.
+    await expect(preflightDnssrv(deps, { client: dns, plan: plan() })).resolves.toBeDefined();
+    expect(handler.requests).toEqual([]);
+    expect(dns.writes).toEqual([]);
+  });
+
+  it("writes the certificate checks before any name moves, and moves none when one is refused", async () => {
+    const { dns, sync, stored } = await setup();
+    const fastly: DnssrvEdge = {
+      ...FASTLY,
+      validation: [
+        ...FASTLY.validation,
+        { name: "_acme-challenge.www.app.example.com", target: "def.fastly-validations.com" },
+      ],
+    };
+    await sync(plan("bunny", "app.example.com", true), BUNNY);
+    const before = stored();
+    dns.writes.length = 0;
+    dns.elsewhere.push("api.app.example.com");
+    const failure = await sync(plan("fastly", "app.example.com", true), fastly).then(
+      () => undefined,
+      (error: unknown) => error as Error & { hint?: string },
+    );
+    expect(failure?.message).toContain("_acme-challenge.app.example.com");
+    expect(failure?.message).toContain('affects "api.app.example.com"');
+    expect(failure?.message).toContain("Fastly");
+    expect(failure?.message).not.toContain("OPSCREW_DNSSRV_TOKEN");
+    expect(failure?.hint).toContain("another project");
+    expect(failure?.hint).toContain("opscrew provision");
+    expect(stored()).toEqual(before);
+
+    // Once nothing is in the way, the same command goes on, the checks first.
+    dns.elsewhere.length = 0;
+    await sync(plan("fastly", "app.example.com", true), fastly);
+    expect(dns.writes).toEqual([
+      "PUT _acme-challenge.app.example.com CNAME",
+      "PUT _acme-challenge.www.app.example.com CNAME",
+      "PUT app.example.com CNAME",
+      "PUT www.app.example.com CNAME",
+    ]);
+  });
+
+  it("deletes old certificate checks only after the names moved, and skips one it can't read", async () => {
+    const { dns, sync } = await setup();
+    await sync(plan("fastly"), FASTLY);
+    dns.writes.length = 0;
+    await sync(plan("bunny"), BUNNY);
+    expect(dns.writes).toEqual([
+      "PUT app.example.com CNAME",
+      "DELETE _acme-challenge.app.example.com CNAME",
+    ]);
+  });
+
   it("removes on destroy only what points at this deployment's edge", async () => {
     const { deps, dns, sync, stored } = await setup();
     await sync(plan("fastly"), FASTLY);
