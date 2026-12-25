@@ -751,9 +751,13 @@ describe.skipIf(!findExecutable("git"))("another domain for an app at home (#607
       ...o,
     });
 
-  /** The next run, from `main` as its deployment files need. */
+  /** The next run, from `main` with the pull request of the run before merged. */
   const again = async (s: Setup) => {
-    await s.git(s.root, "checkout", "-q", "main");
+    const branch = (await s.git(s.root, "rev-parse", "--abbrev-ref", "HEAD")).trim();
+    if (branch !== "main") {
+      await s.git(s.root, "checkout", "-q", "main");
+      await s.git(s.root, "merge", "-q", branch);
+    }
     await provision(s);
   };
 
