@@ -2,7 +2,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { RemoteExec } from "@opscrew/contracts";
-import { resolveProjectPaths } from "@opscrew/core";
+import { type OpsCrewError, resolveProjectPaths } from "@opscrew/core";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { inEnvironment } from "../advise/__fixtures__/environment";
@@ -160,11 +160,25 @@ describe("a benchmark", () => {
 
   it("refuses an id that ran already, with the command that fetches its report", async () => {
     const { server, run } = await world();
-    server.refuses = { line: "used", exitCode: 77 };
-    await expect(run()).rejects.toMatchObject({
+    server.refuses = { line: "used report", exitCode: 77 };
+    const fetches = {
       message: expect.stringContaining(RUN),
       hint: expect.stringContaining(`\`opscrew benchmark --fetch ${RUN} --env staging\``),
+    };
+    await expect(run()).rejects.toMatchObject(fetches);
+    // Its report was read: another computer has it, or this one.
+    server.refuses = { line: "used", exitCode: 77 };
+    const error = await run().catch((thrown: unknown) => thrown);
+    expect(error).toMatchObject({
+      code: "INVALID_INPUT",
+      message: expect.stringMatching(/no longer on the server/),
+      hint: expect.stringContaining("without --run-id"),
     });
+    expect((error as OpsCrewError).hint).not.toContain("--fetch");
+    server.refuses = undefined;
+    await run();
+    server.refuses = { line: "used", exitCode: 77 };
+    await expect(run()).rejects.toMatchObject(fetches);
   });
 
   it("keeps the run of each server until its report is fetched", async () => {
@@ -492,7 +506,7 @@ describe("a benchmark nobody waits for", () => {
     // It is through, and nobody fetched its report yet.
     server.working = undefined;
     const pending = [{ runId: RUN, server: "app" }];
-    server.refuses = { line: "used", exitCode: 77 };
+    server.refuses = { line: "used report", exitCode: 77 };
     await expect(launch()).rejects.toMatchObject({
       hint: expect.stringContaining(`--fetch ${RUN}`),
     });
@@ -573,6 +587,19 @@ describe("the user's own server", () => {
     expect((await offer("sudo")).file.tests.length).toBeGreaterThan(0);
     expect((await offer("root")).file.tests.length).toBeGreaterThan(0);
   });
+
+  it("says that the server is out of reach, not that its login may not become root", async () => {
+    const { deps, server, options } = await world();
+    server.closed = true;
+    for (const command of [offerBenchmark(deps, options), endBenchmark(deps, undefined, options)]) {
+      const error = await command.catch((thrown: unknown) => thrown);
+      expect(error).toMatchObject({
+        code: "COMMAND_FAILED",
+        hint: expect.stringContaining("reachable over SSH"),
+      });
+      expect((error as OpsCrewError).message).not.toMatch(/root|sudo/);
+    }
+  });
 });
 
 describe("a run started on another computer", () => {
@@ -599,9 +626,23 @@ describe("a run started on another computer", () => {
     expect(server.logs.size).toBe(0);
     expect((await fetchBenchmark(deps, RUN, options)).report).toEqual(report);
     await expect(fetchBenchmark(first.deps, RUN, options)).rejects.toMatchObject({
-      code: "PHASE_PRECONDITION",
+      code: "BENCHMARK_REPORT_MISSING",
       message: expect.stringContaining("has no report"),
     });
+  });
+
+  it("keeps its report when the same id is started here and that start is cut off", async () => {
+    const first = await world();
+    const { server, options } = first;
+    await launchBenchmark(first.deps, await offerBenchmark(first.deps, options), options);
+    server.working = undefined;
+    const { deps } = await world();
+    const offer = await offerBenchmark(deps, options);
+    server.silent = 1;
+    await expect(launchBenchmark(deps, offer, options)).rejects.toMatchObject({
+      code: "COMMAND_FAILED",
+    });
+    expect((await fetchBenchmark(deps, RUN, options)).report.outcome).toBe("completed");
   });
 
   it("is reported as cut off when it died without its last words", async () => {

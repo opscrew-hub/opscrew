@@ -19,7 +19,7 @@ import {
   startBenchmark,
   stopBenchmark,
 } from "./benchmark";
-import { inspectBenchmark } from "./benchmark-look";
+import { BENCHMARK_IDS_FILE, inspectBenchmark } from "./benchmark-look";
 import { type BenchmarkPlan, BenchmarkPlanSchema, benchmarkPlanHash } from "./benchmark-plan";
 import { packagesFor } from "./benchmark-script";
 
@@ -462,11 +462,26 @@ describe.skipIf(skipReason !== undefined)("a benchmark on a server", () => {
         run,
         approvedHash: benchmarkPlanHash(planOf(CPU)),
       }),
-    ).toEqual({ started: false, refusal: { why: "used" } });
+    ).toEqual({ started: false, refusal: { why: "used", report: true } });
+    // The cleanup of a start that was cut off is not this run's, which was through before.
+    await stopBenchmark(server, { run, undo: true });
+    expect((await readBenchmark(server, run, 1)).state).toBe("ended");
     expect(await stopBenchmark(server, { forget: run })).toMatchObject({
       found: false,
       clean: true,
     });
+    // It stays used without its report, by the one file that stays, in memory: the last runs' ids.
+    await stopBenchmark(server, { run, undo: true });
+    expect(
+      await startBenchmark(server, {
+        plan: planOf(CPU),
+        run,
+        approvedHash: benchmarkPlanHash(planOf(CPU)),
+      }),
+    ).toEqual({ started: false, refusal: { why: "used", report: false } });
+    expect(must(`sudo -n cat ${BENCHMARK_IDS_FILE}`).trim()).toBe(run);
+    expect(must(`sudo -n stat -c '%U %a %F' ${BENCHMARK_IDS_FILE}`)).toBe("root 600 regular file");
+    before.places = [...(before.places ?? []), BENCHMARK_IDS_FILE].sort();
     // The empty lock is all that stays: another deploy may wait at it already.
     before.files = inventory().files ?? [];
     expect(changedSince(marker)).toEqual(["/srv/apps/shop", "/srv/apps/shop/.start.lock"]);
@@ -531,6 +546,30 @@ describe.skipIf(skipReason !== undefined)("a benchmark on a server", () => {
         expect(await stopBenchmark(server, { forget: run })).toMatchObject({ clean: true });
       }
     }
+    expectAsBefore();
+  }, 600_000);
+
+  it("lets a start that was cut off be repeated, and keeps only the last ids", async () => {
+    // As many as there may be, and one more.
+    const ids = Array.from({ length: 51 }, (_, n) => n.toString(16).padStart(12, "0"));
+    must(`printf '%s\\n' ${ids.join(" ")} | sudo -n tee ${BENCHMARK_IDS_FILE} > /dev/null`);
+    const kept = () => must(`sudo -n cat ${BENCHMARK_IDS_FILE}`).trim().split("\n");
+    const { run } = await start(LONG);
+    expect(kept()).toEqual([...ids.slice(2), run]);
+    expect(await stopBenchmark(server, { run, undo: true })).toMatchObject({
+      found: true,
+      clean: true,
+    });
+    expect(kept()).toEqual(ids.slice(2));
+    expect((await readBenchmark(server, run, 1)).state).toBe("gone");
+    const plan = planOf(LONG);
+    expect(
+      await startBenchmark(server, { plan, run, approvedHash: benchmarkPlanHash(plan) }),
+    ).toEqual({ started: true });
+    // One that is stopped on purpose is used.
+    await stopBenchmark(server, { run });
+    await stopBenchmark(server, { forget: run });
+    expect(kept()).toEqual([...ids.slice(2), run]);
     expectAsBefore();
   }, 600_000);
 

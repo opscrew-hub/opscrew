@@ -118,6 +118,8 @@ export class BenchmarkTestServer {
   gone = false;
   /** This many of the next calls fail, as when the connection is gone. */
   silent = 0;
+  /** SSH doesn't get there at all, not even to look. */
+  closed = false;
   /** What stays behind, as `left <what>`. */
   left: string[] = [];
   /** The images on it; a root call through Docker brings the one it runs in. */
@@ -148,6 +150,9 @@ export class BenchmarkTestServer {
         stderr: "",
         timedOut: false,
       });
+      if (this.closed) {
+        return { ...answer(""), exitCode: 255, stderr: `ssh: connect to host ${host} port 22` };
+      }
       if (name === "privilege") return answer(this.privilege);
       const value = (key: string) =>
         new RegExp(`^${key}='?\\\\?'?'?([^'\\\\\\n]*)`, "m").exec(text)?.[1] ?? "";
@@ -181,7 +186,7 @@ export class BenchmarkTestServer {
               : `running ${this.working.run} ${this.working.ends}`,
           );
         case "benchmark-stop":
-          return answer(this.stop(value("ONLY"), value("FORGET")));
+          return answer(this.stop(value("ONLY"), value("FORGET"), value("UNDO")));
         default:
           return answer("");
       }
@@ -225,8 +230,10 @@ export class BenchmarkTestServer {
     return ["@@log", ...log.slice(Number(from) - 1, written), "@@end"].join("\n");
   }
 
-  private stop(only: string, forget: string): string {
+  private stop(only: string, forgotten: string, undo: string): string {
     const { working } = this;
+    // A start that was cut off is undone only while it is at work.
+    const forget = undo !== "" && working?.run === only ? only : forgotten;
     const lines: string[] = [];
     if (working !== undefined && only !== "" && only !== working.run) {
       return `running ${working.run} ${working.ends}\nother`;
