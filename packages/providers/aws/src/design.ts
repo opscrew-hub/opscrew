@@ -6,6 +6,7 @@
  * plain-English `why`, rejected `alternatives`, itemized `monthlyCostUsd`, default-on guardrails,
  * and cost-trap avoidance.
  */
+import type { ManagedCloudAppBucket } from "@opscrew/contracts";
 import {
   AWS_CLOUDFRONT_EDGE_SERVICE,
   type AwsComponentDecision,
@@ -21,6 +22,7 @@ import {
 import { AWS_CACHE_SERVICE, awsAppServices, requireAwsAppServices } from "./app-services";
 import { AwsProviderError } from "./connector";
 import { checkEcsEc2Fit } from "./ecs-task";
+import { awsBucketDecision } from "./file-access";
 import {
   AWS_CLOUDFRONT_TRAFFIC,
   AWS_REGIONS,
@@ -57,6 +59,8 @@ export interface DesignAwsInput {
   readonly runsWorkers?: boolean;
   /** The plan's `security.wafCustomRules`, for CloudFront's price ({@link awsEdgeDecision}). */
   readonly wafCustomRules?: boolean;
+  /** The bucket to make for the app's files, and let it into (feature 109). Absent: none. */
+  readonly appBucket?: ManagedCloudAppBucket;
 }
 
 export interface DesignAwsResult {
@@ -103,7 +107,8 @@ function selectCompute(
   const chosen: AwsComputeKind =
     input.computeOverride ??
     (preset === "lean"
-      ? hasWorkers || hasServices
+      ? // Lightsail can't sign the app in to a bucket.
+        hasWorkers || hasServices || input.appBucket !== undefined
         ? "ec2-compose"
         : isNodeHttp &&
             regionInfo?.supportsLambdaWeb === true &&
@@ -528,10 +533,8 @@ export function designAwsTarget(input: DesignAwsInput): DesignAwsResult {
     };
   }
 
-  if (detectedServices.includes("s3")) {
-    warnings.push(
-      "The app stores files in S3, and OpsCrew creates no bucket for it on AWS. Give the app a bucket you have, with its name and keys as the app's variables.",
-    );
+  if (input.appBucket !== undefined) {
+    components.storage = awsBucketDecision(input.appBucket, region);
   }
 
   const useSecretsManager = preset === "production-ha";

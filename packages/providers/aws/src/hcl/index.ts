@@ -60,6 +60,7 @@ import {
   ecsWorkerStopTimeout,
   ecsWorkerTaskSettings,
 } from "../ecs-task";
+import { awsAppBucket, ECS_APP_ROLE_SUFFIX } from "../file-access";
 import { OLD_VERSIONS_RULE } from "../file-store";
 import {
   acmCertificateResources,
@@ -68,6 +69,14 @@ import {
   renderCloudFrontTf,
 } from "./cloudfront";
 import { renderDataTask } from "./data-task";
+import {
+  bucketNameAttribute,
+  ec2AppRole,
+  ec2Profile,
+  ecsAppRole,
+  hostHasDnsRole,
+  renderFileAccess,
+} from "./files";
 
 /** Pinned AWS Terraform provider constraint (verified v6.74.0 in `specs/034-aws/research.md` R5). */
 export const AWS_PROVIDER_VERSION = "~> 6.0" as const;
@@ -693,6 +702,16 @@ ${hclSecretsReadStatement(secrets, "ReadAppSecretsForDeployment")}`
     (suffix) =>
       `,\n          "arn:\${local.partition}:ecs:\${var.aws_region}:\${local.account_id}:task-definition/\${local.resource_name}${suffix}:*"`,
   );
+  const role = (suffix: string) =>
+    `"arn:\${local.partition}:iam::\${local.account_id}:role/\${local.resource_name}${suffix}"`;
+  // With a bucket the tasks also run as the app's own role.
+  const passed =
+    awsAppBucket(ctx.target) === undefined
+      ? role("-ecs-exec")
+      : `[
+          ${role("-ecs-exec")},
+          ${role(ECS_APP_ROLE_SUFFIX)}
+        ]`;
   return `,
       {
         Sid    = "DeployRollout"
@@ -710,7 +729,7 @@ ${hclSecretsReadStatement(secrets, "ReadAppSecretsForDeployment")}`
         Sid      = "PassEcsExecutionRole"
         Effect   = "Allow"
         Action   = ["iam:PassRole"]
-        Resource = "arn:\${local.partition}:iam::\${local.account_id}:role/\${local.resource_name}-ecs-exec"
+        Resource = ${passed}
         Condition = {
           StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" }
         }
@@ -1349,21 +1368,23 @@ function ecsServiceAttr(key: string, value: string | number): string {
 
 /**
  * An `aws_ecs_task_definition`'s body: the web task's and each worker's (`size`: its CPU and
- * memory as HCL expressions, the task's own by default).
+ * memory as HCL expressions, the task's own by default; `appRole`: the app signs in as `ecs_app`).
  */
 function ecsTaskDefinitionBody(
   family: string,
   task: AwsEcsTaskSettings,
   container: { readonly [key: string]: EcsContainerValue<HclExpr> },
-  size = { cpu: `"${task.cpu}"`, memory: `"${task.memoryMb}"` },
+  size: { cpu: string; memory: string } | undefined,
+  appRole: boolean,
 ): string {
+  const { cpu, memory } = size ?? { cpu: `"${task.cpu}"`, memory: `"${task.memoryMb}"` };
   return `  family                   = ${family}
   network_mode             = "${task.networkMode}"
   requires_compatibilities = ["${task.launchType}"]
-  cpu                      = ${size.cpu}
-  memory                   = ${size.memory}
+  cpu                      = ${cpu}
+  memory                   = ${memory}
   execution_role_arn       = aws_iam_role.ecs_task_execution.arn
-
+${appRole ? "  task_role_arn            = aws_iam_role.ecs_app.arn\n" : ""}
   runtime_platform {
     cpu_architecture        = "${task.cpuArchitecture}"
     operating_system_family = "LINUX"
@@ -1391,6 +1412,7 @@ function renderEcsWorkers(
   placement: string,
   ec2: boolean,
   environment: readonly (readonly [string, string])[],
+  appRole: boolean,
 ): string {
   if (workers.length === 0) return "";
   const byName = Object.fromEntries(
@@ -1435,7 +1457,7 @@ locals {
 resource "aws_ecs_task_definition" "worker" {
   for_each = local.workers
 
-${ecsTaskDefinitionBody(`"opscrew-\${var.app_name}-\${var.environment}-\${each.key}"`, task, container, { cpu: "each.value.cpu", memory: "each.value.memory" })}}
+${ecsTaskDefinitionBody(`"opscrew-\${var.app_name}-\${var.environment}-\${each.key}"`, task, container, { cpu: "each.value.cpu", memory: "each.value.memory" }, appRole)}}
 
 resource "aws_ecs_service" "worker" {
   for_each = local.workers
@@ -1570,9 +1592,8 @@ resource "aws_ecr_repository_policy" "lightsail_pull" {
     // Canonical names the x86_64 images amd64.
     const amiArch = awsComputeArchitecture(ctx.target) === "arm64" ? "arm64" : "amd64";
     const cloudFront = cloudFrontLive(ctx);
-    const route53Dns01 =
-      ctx.target.components.edge?.service === "cloudfront-acm" &&
-      ctx.target.components.edge.config.keepCloudflareDns === false;
+    const route53Dns01 = hostHasDnsRole(ctx.target);
+    const profile = ec2Profile(ctx.target);
     const webIngress = cloudFront ? "" : ec2WebIngress(ctx.webAllowedCidrs, ctx.sshAllowedCidrs);
     const route53RoleTf = route53Dns01
       ? `
@@ -1620,7 +1641,7 @@ resource "aws_iam_instance_profile" "ec2_caddy_dns" {
     return `# One host (Graviton by default) running the app with Docker Compose behind Caddy, as on
 # OpsCrew's servers, and deployed as they are: over SSH (from the plan's allowed networks only),
 # with the image pulled from GHCR. ${cloudFront ? "Behind CloudFront, HTTPS (443) is admitted only from CloudFront's managed prefix list." : "Caddy answers HTTP and HTTPS (HTTP/3 too)."}
-${renderAppSecurityGroupBlock(webIngress + ec2SshIngress(ctx.sshAllowedCidrs))}${route53RoleTf}
+${renderAppSecurityGroupBlock(webIngress + ec2SshIngress(ctx.sshAllowedCidrs))}${route53RoleTf}${ec2AppRole(ctx.target)}
 # Ubuntu 24.04, which OpsCrew's first-boot file (cloud-init.yaml) is written for.
 data "aws_ssm_parameter" "ubuntu" {
   name = "/aws/service/canonical/ubuntu/server/24.04/stable/current/${amiArch}/hvm/ebs-gp3/ami-id"
@@ -1633,12 +1654,12 @@ resource "aws_instance" "app" {
   instance_type               = "${instanceType}"
   subnet_id                   = local.public_subnet_ids[0]
   vpc_security_group_ids      = [aws_security_group.app.id${cloudFront ? `, ${CLOUDFRONT_ORIGIN_SECURITY_GROUP}` : ""}]
-  associate_public_ip_address = true${route53Dns01 ? "\n  iam_instance_profile        = aws_iam_instance_profile.ec2_caddy_dns.name" : ""}
+  associate_public_ip_address = true${profile === undefined ? "" : `\n  iam_instance_profile        = aws_iam_instance_profile.${profile}.name`}
   user_data                   = file("\${path.module}/cloud-init.yaml")
 
   metadata_options {
     http_tokens                 = "required"
-    http_put_response_hop_limit = ${route53Dns01 ? 2 : 1}
+    http_put_response_hop_limit = ${profile === undefined ? 1 : 2}
   }
 
   root_block_device {
@@ -1768,6 +1789,7 @@ ${secretsPolicy}${ctx.appImage === undefined ? lambdaWaitsForImage : lambdaFunct
             ? cfg.desiredCount
             : 1;
     const { launchType } = task;
+    const appRole = awsAppBucket(ctx.target) !== undefined;
     // ADR 0040 D9: lean/noNat tasks use public subnets + assign_public_ip=true + strict SG so ECR/Secrets Manager work without a $36/mo NAT Gateway.
     const subnetsExpr = useNat ? "local.private_subnet_ids" : "local.public_subnet_ids";
     const assignPublicIp = useNat ? "false" : "true";
@@ -1904,11 +1926,11 @@ resource "aws_iam_role_policy_attachment" "ecs_task_execution" {
   role       = aws_iam_role.ecs_task_execution.name
   policy_arn = "arn:\${local.partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
 }
-${secretsPolicy}
+${secretsPolicy}${ecsAppRole(ctx.target)}
 # Until the first deploy, the task runs the placeholder (var.app_image and its command), which
 # ${web ? "answers the load balancer's health check on the app's port" : "only stays up"}.
 resource "aws_ecs_task_definition" "app" {
-${ecsTaskDefinitionBody(`"opscrew-\${var.app_name}-\${var.environment}"`, task, container)}}
+${ecsTaskDefinitionBody(`"opscrew-\${var.app_name}-\${var.environment}"`, task, container, undefined, appRole)}}
 
 ${web ? `${renderEcsLoadBalancer(ctx, port)}\n` : ""}${renderAppSecurityGroupBlock(appIngress)}${ec2 ? renderEcsEc2Capacity(ctx, useNat) : ""}
 resource "aws_ecs_service" "app" {
@@ -1918,7 +1940,7 @@ ${serviceAttrs}${placement}${loadBalancer}
     ignore_changes = ${ignoreChanges}
 ${fargateSubnetCheck}  }
 ${dependsOn}}${renderEcsAutoscale(autoscale)}
-${renderEcsWorkers(workers, task, refs, secrets.names, placement, ec2, environment)}`;
+${renderEcsWorkers(workers, task, refs, secrets.names, placement, ec2, environment, appRole)}`;
   }
 
   throw new AwsProviderError(
@@ -2220,9 +2242,13 @@ resource "terraform_data" "files_since" {
 
 function renderStorageTf(ctx: RenderAwsHclContext): string | undefined {
   if (ctx.target.components.storage === undefined) return undefined;
-  return `# Private S3 bucket with Block Public Access and AES-256 encryption at rest (served via CloudFront OAC).
+  const served =
+    awsAppBucket(ctx.target) === undefined
+      ? "(served via CloudFront OAC)"
+      : "for the app's files: only the app's own role reads and writes them";
+  return `# Private S3 bucket with Block Public Access and AES-256 encryption at rest ${served}.
 resource "aws_s3_bucket" "uploads" {
-  bucket_prefix = "opscrew-\${var.app_name}-\${var.environment}-"
+  ${bucketNameAttribute(ctx.target)}
 }
 
 resource "aws_s3_bucket_public_access_block" "uploads" {
@@ -2251,7 +2277,7 @@ resource "aws_s3_bucket_versioning" "uploads" {
   }
 }
 
-${oldVersionsRule(ctx)}`;
+${oldVersionsRule(ctx)}${renderFileAccess(ctx)}`;
 }
 
 function renderSecretsTf(ctx: RenderAwsHclContext): string {

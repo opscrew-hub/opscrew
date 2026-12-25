@@ -516,6 +516,17 @@ export interface ManagedCloudFilesResult {
   readonly stopped?: string;
 }
 
+/** A bucket for an app's files, as the design asks a provider for it. */
+export interface ManagedCloudAppBucket {
+  /** Browsers upload to it with addresses the app signs: it then takes them from the app's pages. */
+  readonly browserUploads: boolean;
+  /** What it is priced for, in GB: the files, and what is sent to the internet a month. */
+  readonly storageGb: number;
+  readonly egressGbPerMonth: number;
+  /** The app's infrastructure has one already whose name the cloud completed: it keeps its name. */
+  readonly existing?: true;
+}
+
 /** Plain-data definition exported as default / named export by `@opscrew/provider-<id>`. */
 export interface ManagedCloudProviderDefinition {
   readonly contractVersion: typeof MANAGED_CLOUD_CONTRACT_VERSION;
@@ -543,6 +554,11 @@ export interface ManagedCloudProviderDefinition {
      * without such a rule. Absent: true.
      */
     readonly wafCustomRules?: boolean;
+    /**
+     * The bucket to make for the app's files, and let the app into with the identity it runs as.
+     * Absent: the design has none. A provider that makes none ignores it.
+     */
+    readonly appBucket?: ManagedCloudAppBucket;
   }) => {
     readonly target: unknown;
     readonly estimatedMonthlyUsd: number;

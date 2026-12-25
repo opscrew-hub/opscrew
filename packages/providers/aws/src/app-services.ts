@@ -5,6 +5,7 @@
 import type { ManagedCloudAppServices } from "@opscrew/contracts";
 import type { AwsTarget } from "@opscrew/plan-schema";
 import { AwsProviderError } from "./connector";
+import { requireBucketSignIn } from "./file-access";
 
 /** The user OpsCrew connects the app with, and the database it makes for it. */
 export const AWS_DATABASE_USER = "opscrew";
@@ -34,7 +35,8 @@ const CACHE_SIZES: readonly unknown[] = ["cache.t4g.micro"];
 
 /**
  * Stops a target with a database or cache that OpsCrew doesn't make on AWS, or that its compute
- * can't reach: both are private in the app's own network, where Lambda and Lightsail aren't.
+ * can't reach: both are private in the app's own network, where Lambda and Lightsail aren't. So it
+ * does one whose compute can't sign the app in to its bucket.
  * @throws AwsProviderError `INVALID_INPUT`.
  */
 export function requireAwsAppServices(target: AwsTarget): void {
@@ -82,6 +84,7 @@ export function requireAwsAppServices(target: AwsTarget): void {
       { hint: `Set ${set} to ${sizes.join(" or ")}.` },
     );
   }
+  requireBucketSignIn(target);
   const services = awsAppServices(target);
   const reached = services.database !== undefined || services.cache !== undefined;
   if (reached && (target.compute === "lambda-web" || target.compute === "lightsail-containers")) {

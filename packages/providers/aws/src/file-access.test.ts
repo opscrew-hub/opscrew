@@ -259,7 +259,7 @@ describe("109 what the bucket costs", () => {
       awsBucketMonthlyUsd({ ...FILES, storageGb: 500 }, "us-east-1"),
       2,
     );
-    expect(price("storage.egressGbPerMonth=50")).toBeCloseTo(1.52, 2);
+    expect(price("storage.egressGbPerMonth=50")).toBeCloseTo(1.15 + 0.25 + 0.02, 2);
     expect(price("region=eu-central-1")).toBeCloseTo(awsBucketMonthlyUsd(FILES, "eu-central-1"), 2);
   });
 
