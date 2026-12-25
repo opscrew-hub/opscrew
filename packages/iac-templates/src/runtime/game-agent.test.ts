@@ -235,7 +235,7 @@ describe("when gameServer.agent is enabled", () => {
     expect(agent.cap_drop).toEqual(["ALL"]);
     expect(agent.cap_add).toBeUndefined();
     expect(agent.security_opt).toEqual(["no-new-privileges:true"]);
-    expect([agent.mem_limit, agent.memswap_limit]).toEqual(["64m", "64m"]);
+    expect([agent.mem_limit, agent.memswap_limit]).toEqual(["96m", "96m"]);
 
     // Never raw Docker socket on agent; proxy has network_mode: none
     expect(
@@ -1210,6 +1210,9 @@ describe("controls and RCON protocols (feature 091)", () => {
     const nativeLine = gameAgentControlsLine(native({ rcon: BERCON, controls: [KICK] })) ?? "";
     expect(nativeLine).toContain(
       "reached only on the server's loopback address; the firewall never opens its port.",
+    );
+    expect(nativeLine).toContain(
+      "A password the game refuses isn't sent again until the game has started again or a deploy delivers another, also after the agent itself restarts: for that the agent keeps a salted hash of it on the server, never the password.",
     );
     expect(nativeLine).toContain(
       "OpsCrew sets the game's RCON permission to admin: whoever holds RCON's password can run any RCON command, beyond the granted controls, including any kick, ban, restart or shutdown.",

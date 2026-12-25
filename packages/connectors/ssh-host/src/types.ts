@@ -877,7 +877,12 @@ export const DesiredHostSchema = z
      * `<port>/<tcp|udp>`), public and loopback-only alike (feature 094): its claim carries them, so
      * they are checked against the first app's ports and every record's. Only with `linuxGsm`.
      */
-    linuxGsmPorts: z.array(PublicPortRuleSchema).max(16).optional(),
+    linuxGsmPorts: z.array(PublicPortRuleSchema).max(17).optional(),
+    /**
+     * Where a native game's RCON answers on every address of the server (#600): the `ufw` step
+     * opens nothing for it, and blocks while a rule of the user's lets every address in there.
+     */
+    rconPort: PublicPortRuleSchema.optional(),
     /**
      * `false`: public SSH is closed (`network.publicSsh: false`, the `public-ssh` step): SSH answers
      * on the private network's interface only, and the `ufw` step counts that interface's rule as
@@ -1038,7 +1043,7 @@ export const DesiredHostSchema = z
           /** Its public ports (`<port>/<tcp|udp>`); absent when none (feature 094). */
           publicPorts: z.array(PublicPortRuleSchema).max(128).optional(),
           /** A native first app's LinuxGSM ports, public and loopback-only (feature 094). */
-          linuxGsmPorts: z.array(PublicPortRuleSchema).max(16).optional(),
+          linuxGsmPorts: z.array(PublicPortRuleSchema).max(17).optional(),
           /**
            * `false`: it serves no web, so a second app may serve it alone; with no public ports
            * either, any way of serving fits beside it (feature 108).
@@ -1188,6 +1193,11 @@ export interface ApplySecrets {
    * `0600` `/etc/opscrew/dnssrv-acme.env`.
    */
   dnssrvAcmeToken?: string;
+  /**
+   * A DNS provider's token for the same step with a zone there (`dns`, #607): delivered only on
+   * stdin, verified against `tokenSha256` and stored in the app's root-only token file.
+   */
+  acmeDns01Token?: string;
   /**
    * Data encryption key for `data-crypt` (feature 081, FR-8108): 32 random bytes base64 on one
    * line (44 characters ending in `=`). Delivered only on stdin to `cryptsetup … --key-file=-`,

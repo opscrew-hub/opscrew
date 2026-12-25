@@ -2,6 +2,7 @@ export {
   ACME_DNS01_ENV_FILE,
   ACME_DNS01_HOOK_SCRIPT,
   ACME_DNS01_SCRIPT_PATH,
+  acmeDns01ProviderHook,
   renderAcmeDns01Hook,
 } from "./acme/dns01";
 export * from "./addons";
@@ -123,10 +124,18 @@ export { keepNewerPins } from "./pins-carry";
 export * from "./portainer-host";
 export * from "./portainer-target";
 export {
+  certificateLaterHosts,
+  edgeCertificateNeedsDns,
+  lacksOriginCertificate,
+  originCertificateFolder,
+  proxyingEdge,
   sharesWebFromCloudflare,
   thirdPartyEdgeId,
   usesCompactEdgeCidrs,
+  usesDns01OriginCertificate,
+  usesDnssrvEdge,
   usesOriginMtls,
+  usesSelfSignedOriginCertificate,
   usesSharedOriginHeader,
   webOnlyFromCloudflare,
   webPortsOpenTo,
@@ -149,6 +158,7 @@ export {
   type SizedPythonRuntime,
 } from "./python/sizer";
 export { imageDigest } from "./registry";
+export * from "./release-task";
 export * from "./render";
 export type { RubyBuiltApp } from "./ruby/dockerfile";
 export { rubySizing } from "./ruby/sizer";
@@ -183,7 +193,6 @@ export {
   GAME_AGENT_DATA_PREFIX,
   GAME_AGENT_ENV_FILE,
   GAME_AGENT_HOST_BOUNDS_DIR,
-  GAME_AGENT_MEMORY_MB,
   GAME_AGENT_NETWORK,
   GAME_AGENT_PROXY_MEMORY_MB,
   GAME_AGENT_PROXY_SERVICE,

@@ -243,7 +243,7 @@ describe("the workflow", () => {
       `sh -s -- "$IMAGE" "$COPY_MODE" "$COPY_WORKERS" "$COPY_MARKER" <<'REMOTE'`,
     );
     expect(text(plan({ canary: true }))).toContain(
-      `sh -s -- "$IMAGE" "$COPY_MODE" "$COPY_WORKERS" "$COPY_MARKER" "$CANARY_PERCENT" <<'REMOTE'`,
+      `sh -s -- "$IMAGE" "$COPY_MODE" "$COPY_WORKERS" "$COPY_MARKER" "$CANARY_PERCENT" "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" <<'REMOTE'`,
     );
   });
 

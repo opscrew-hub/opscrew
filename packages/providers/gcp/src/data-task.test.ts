@@ -263,6 +263,33 @@ describe("a run of the data task on Google Cloud (feature 104)", () => {
     expect(order.slice(at).filter((path) => path.includes("/executions/"))).toHaveLength(2);
   });
 
+  it("takes the login out of the job before it destroys it, also while the task still runs", async () => {
+    // OpsCrew may be stopped at any moment after it, and a provision comes before the next run.
+    const gcp = cloud({
+      states: [{ name: RUN }, { name: RUN, runningCount: 1 }, DONE],
+      logs: [SAID.slice(0, 1)],
+    });
+    await gcp.run();
+    const order = gcp.calls.map(({ method, path }) => `${method} ${path}`);
+    const destroyed = order.findIndex((one) => one.endsWith(":destroy"));
+    const patches = order.flatMap((one, at) => (one === `PATCH /v2/${JOB}` ? [at] : []));
+    expect(patches).toHaveLength(2);
+    expect(patches[1]).toBeLessThan(destroyed);
+    expect(order.slice(destroyed).some((one) => one.includes("/executions/"))).toBe(true);
+    // The login goes also when Cloud Run doesn't take the change.
+    const stuck = cloud({
+      states: [DONE],
+      logs: [SAID],
+      answers: ({ method, path, body }) =>
+        method === "PATCH" && !JSON.stringify(body).includes("DATA_PASSWORD") && path.includes(JOB)
+          ? new Response("{}", { status: 403 })
+          : undefined,
+    });
+    await stuck.run();
+    expect(stuck.versions.map(({ value }) => value)).toEqual([""]);
+    expect(stuck.warnings.join()).toContain("The next run does it");
+  });
+
   it("names the login by its version for each run, and keeps what else the job has", async () => {
     const first = cloud({ states: [DONE], logs: [SAID], env: [{ name: "X", value: "1" }] });
     await first.run();
@@ -379,6 +406,20 @@ describe("a run of the data task on Google Cloud (feature 104)", () => {
     const long = cloud({ states: [{ name: RUN, runningCount: 1 }] });
     await expect(long.run()).rejects.toThrow("The data task still runs at Google Cloud");
     expect(long.did("/executions/")).toHaveLength(480);
+  });
+
+  it("only looks when it is asked to, and refuses beside another run", async () => {
+    const free = cloud({ states: [] });
+    expect(await free.run({ lookOnly: true })).toEqual({ lines: [] });
+    expect(free.calls.map(({ method }) => method)).toEqual(["GET"]);
+    const busy = cloud({ states: [], there: [{ name: RUN, template: env("copy", "snap-2") }] });
+    await expect(busy.run({ lookOnly: true })).rejects.toThrow("still runs at Google Cloud");
+  });
+
+  it("waits no longer once it is stopped, and takes the login back", async () => {
+    const gcp = cloud({ states: [{ name: RUN, runningCount: 1 }] });
+    await expect(gcp.run({ stop: AbortSignal.abort() })).rejects.toThrow("stopped waiting");
+    expect(gcp.versions[0]?.value).toBe("");
   });
 
   it("asks for a provision when the infrastructure has no data task", async () => {

@@ -307,6 +307,11 @@ export interface OpenLiteSpeedSite {
   /** `direct` mode: the hostnames among `hosts` served with the app's Cloudflare origin certificate. */
   origin?: readonly string[] | undefined;
   /**
+   * `direct` mode: every hostname is served with the certificate in this folder beside the app's
+   * (`originCertificateFolder`), without a client certificate (#599).
+   */
+  ownCertificate?: string | undefined;
+  /**
    * The user's additions, included at the end of the app's virtual host: the `file` included, from
    * `source` in the repository (`additionsPath`).
    */
@@ -386,6 +391,15 @@ function serving(site: OpenLiteSpeedSite): Serving {
         set("keyFile", `${dir}/${LOCALHOST_TLS.key}`),
       ],
       https: { host: site.hosts[0], port: site.local.httpsPort },
+    };
+  }
+  if (site.ownCertificate !== undefined) {
+    const own = tlsDir(site.ownCertificate);
+    return {
+      ...none,
+      tls: [set("certFile", `${own}/origin.pem`), set("keyFile", `${own}/origin.key`)],
+      hsts: true,
+      https: {},
     };
   }
   const { origin, others } = splitByOrigin(site.hosts, site.origin);

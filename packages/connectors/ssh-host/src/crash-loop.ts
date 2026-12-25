@@ -44,7 +44,7 @@ import {
 } from "./types";
 
 /** The crash-loop script and units' version: a step never replaces a newer copy on the server. */
-export const CRASH_LOOP_SCRIPT_VERSION = 6;
+export const CRASH_LOOP_SCRIPT_VERSION = 7;
 
 /** Default timer interval in seconds (ADR 0042 D1). */
 export const CRASH_LOOP_DEFAULT_TIMER_INTERVAL_SEC = 30;

@@ -56,6 +56,26 @@ describe("validateEdgeProvider", () => {
     ).toThrow(/originAuthHeader/);
   });
 
+  it("refuses ACME DNS-01 facts that could send the token somewhere else or in clear (#607)", () => {
+    const { acmeDns01 } = bunny;
+    for (const change of [
+      { apiUrl: "http://api.bunny.net" },
+      { apiUrl: "https://api.bunny.net/" },
+      { envVar: "BUNNYNET_API_KEY" },
+      { authHeader: "AccessKey" },
+    ]) {
+      expect(() =>
+        validateEdgeProvider({ ...bunny, acmeDns01: { ...acmeDns01, ...change } }),
+      ).toThrow(/acmeDns01/);
+    }
+    expect(() =>
+      validateEdgeProvider({
+        ...gcore,
+        capabilities: { ...gcore.capabilities, originCertificate: "none" },
+      }),
+    ).toThrow(/originCertificate/);
+  });
+
   it("refuses an invalid realIpHeader name", () => {
     expect(() =>
       validateEdgeProvider({

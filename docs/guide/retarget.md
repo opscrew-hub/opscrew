@@ -754,6 +754,11 @@ offers a snapshot first), so back up your data first and restore it on the new t
   `design` and `provision`.
 - **Portainer behind your own proxy, with Cloudflare DNS:** serve the app with the stack's Caddy
   first (`portainer.web: caddy`, then `interview`, `design` and `provision`), then move.
+- **[Bunny.net](bunny.md), [Gcore](gcore.md) or [Fastly](fastly.md) in front of the app:** a move can't
+  switch the edge to the new server. With the domain's DNS in
+  [OpsCrew Managed DNS](managed-dns.md#moving-to-another-server) or with a provider of your own, take the
+  edge off first, move, then put it back. With the DNS at Bunny.net or Gcore, keep the app where it is
+  for now, also without the edge: a move can't change the records there yet.
 - **An Edge Agent environment in Portainer:** use an environment Portainer reaches through its
   Docker socket or the Portainer Agent, or a server. Otherwise remove the app with `destroy` and
   set it up there with `interview`, `design` and `provision`.

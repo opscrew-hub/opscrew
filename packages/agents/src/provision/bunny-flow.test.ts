@@ -1,5 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { HostFactsSchema } from "@opscrew/connector-ssh-host";
 import type { FetchLike } from "@opscrew/contracts";
 import { findExecutable } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
@@ -14,7 +15,9 @@ import {
   FakeDestroyGitHub,
   FakeEngine,
   FakeGitHub,
+  FakeHostServer,
   FakeServers,
+  freshFacts,
   projectRunner,
   readyRemote,
   ScriptedApprovalHandler,
@@ -30,6 +33,7 @@ import type { ProvisionServices } from "./types";
 
 const HCLOUD = fakeSecret("hcloud-token");
 const BUNNY_KEY = fakeSecret("generic-password", "bunny-flow-key");
+const BUNNY_ACME = ["bnyscpd", `testkey${"a".repeat(24)}`].join("_");
 const STRIPE = fakeSecret("stripe-live-key");
 
 function bunnyPlan() {
@@ -120,6 +124,7 @@ async function setupBunny(engine: FakeEngine) {
       OPSCREW_HOME: join(project.root, ".home-opscrew"),
       HCLOUD_TOKEN: HCLOUD,
       BUNNYNET_API_KEY: BUNNY_KEY,
+      OPSCREW_BUNNY_ACME_KEY: BUNNY_ACME,
       OPSCREW_APP_ENV_FILE: "production.env",
     },
     runner: projectRunner(),
@@ -135,6 +140,9 @@ async function setupBunny(engine: FakeEngine) {
     remote: readyRemote,
     sleep: async () => undefined,
     edgeFetch: bunny.fetch,
+    serverHost: new FakeHostServer(HostFactsSchema.parse(freshFacts())),
+    // The name points at Bunny.net as soon as the first plan is applied.
+    resolveName: async () => ({ state: "found", ipv4: ["198.51.100.20"], ipv6: [] }),
   };
   return { ...project, deps, github, bunny, handler, services };
 }

@@ -292,6 +292,63 @@ describe("what a run says", () => {
     ).toMatchObject({ ok: false, reason: "bucket" });
   });
 
+  it("is how far a restore came, and what isn't known is left out", () => {
+    expect(
+      result("look", "done job=look run=r-1 at=ready app=in back=yes free=no bytes=900 others=70"),
+    ).toEqual({
+      ok: true,
+      found: {
+        run: "r-1",
+        at: "ready",
+        app: "in",
+        back: true,
+        free: false,
+        bytes: 900,
+        others: 70,
+      },
+    });
+    expect(
+      result("look", "done job=look run=- at=- app=out back=no free=yes bytes=- others=-"),
+    ).toMatchObject({ ok: true, found: { at: "none", app: "out", back: false, free: true } });
+    expect(
+      result(
+        "look",
+        "done job=look run=- at=- app=in back=yes free=yes bytes=9 others=7 replicates=yes",
+      ),
+    ).toMatchObject({ ok: true, found: { others: 7, replicates: true } });
+    const older = result("look", "failed job=look step=start reason=bad-job app=unknown");
+    expect(older).toMatchObject({ ok: false, hint: expect.stringContaining("opscrew provision") });
+  });
+
+  it.each([
+    ["connection-lost", "broke off"],
+    ["held-up", "FLUSH TABLES"],
+  ])("says that a run that ended with %s can be repeated", (reason, what) => {
+    const failed = result("copy", `failed job=copy step=load reason=${reason} app=out`);
+    expect(failed).toMatchObject({
+      ok: false,
+      app: "out",
+      message: expect.stringContaining(what),
+      hint: expect.stringContaining("Run the same command again"),
+    });
+  });
+
+  it("names no check as what keeps a restore waiting, since a check takes no lock", () => {
+    const failed = result("copy", "failed job=copy step=alone reason=other-job app=unknown");
+    expect(failed.ok ? "" : failed.message).toMatch(/^Another restore, undo or dump /);
+  });
+
+  it("says how the app gets its database back when what was loaded isn't whole", () => {
+    const failed = result("copy", "failed job=copy step=compare reason=other-counts app=out");
+    expect(failed).toMatchObject({ ok: false, app: "out" });
+    expect(failed.ok ? "" : failed.hint).toMatch(
+      /^Run this command again\. If it ends the same way, restore another snapshot.* Until then the app can't reach it\.$/,
+    );
+    const rules = result("copy", "failed job=copy step=password reason=password-rules app=in");
+    // No earlier restore has to have stopped for this one.
+    expect(JSON.stringify(rules)).not.toContain("earlier restore");
+  });
+
   it("says when it didn't get to see the app, and when an undo had nothing to go back to", () => {
     expect(
       result("copy", "failed job=copy step=look reason=unreachable app=unknown"),

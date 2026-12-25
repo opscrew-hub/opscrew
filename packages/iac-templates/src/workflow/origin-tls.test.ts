@@ -72,6 +72,7 @@ describe("the deploy with origin TLS", () => {
       `  cp edge/tls/pull.pem ${tls}/pull.pem.new`,
       "  for f in origin.pem origin.key pull.pem; do",
       `    if [ -f ${tls}/$f.new ]; then`,
+      `      cmp -s ${tls}/$f.new ${tls}/$f || mkdir -p ${tls}/.reload`,
       `      if [ -f ${tls}/$f ]; then mv -f ${tls}/$f ${tls}/$f.previous; else rm -f ${tls}/$f.previous; fi`,
       `      mv -f ${tls}/$f.new ${tls}/$f`,
       `    elif [ -f ${tls}/$f ]; then`,

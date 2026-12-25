@@ -49,6 +49,7 @@ import {
   isSecretGameConfigKey,
   LINUXGSM_PORT_NAME_RE,
   LINUXGSM_PORT_VARIABLE_RE,
+  LINUXGSM_RCON_PROTOCOLS,
   LinuxGsmConfigSchema,
   linuxGsmOf,
   parseGameConfigPointer,
@@ -1356,10 +1357,13 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           }
           if (key === "description" && typeof value === "string") {
             // Feature 086 took the secret for a JavaScript runtime too.
-            out[key] = value.replace(
-              "COMPOSER_AUTH, a Ruby or JavaScript app's NPM_TOKEN)",
-              "COMPOSER_AUTH)",
-            );
+            out[key] = value
+              .replace("COMPOSER_AUTH, a Ruby or JavaScript app's NPM_TOKEN)", "COMPOSER_AUTH)")
+              // Issue #600 took RCON to bare metal too.
+              .replace(
+                "RCON; on bare metal only for the games OpsCrew sets RCON up for, in game.agent)",
+                "RCON, Docker runtime only)",
+              );
             continue;
           }
           // Feature 100: PgBouncer's optional limits beside `pooler`.
@@ -1370,6 +1374,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           if ("dataEncryption" in node && key === "tuning") continue;
           if ("running" in node && key === "tuning") continue;
           if ("generatedBy" in node && key === "tuned") continue;
+          // Issue #599: the names an edge has its certificates for.
+          if ("generatedBy" in node && key === "edgeNames") continue;
           // Feature 105: `retarget.lost`, a move off a server that is gone.
           if ("oldAppStoppedAt" in node && key === "lost") continue;
           // Feature 100: a pool can stop making servers for the web copies (a maximum of 1).
@@ -1477,7 +1483,10 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       });
       expect(protocols).toHaveLength(3);
       for (const protocol of protocols) {
-        expect(protocol).toEqual({ type: "string", enum: [...GAME_RCON_PROTOCOLS] });
+        expect(protocol).toEqual({
+          type: "string",
+          enum: [...GAME_RCON_PROTOCOLS, ...LINUXGSM_RCON_PROTOCOLS],
+        });
       }
       expect(dialects).toHaveLength(3);
       for (const dialect of dialects) {
@@ -2568,7 +2577,18 @@ describe("gameServer.agent.controls and rcon.protocol (feature 091, ADR 0043 Ame
       expect(declared.game?.rcon).toEqual({ ...rcon, protocol: "source" });
     });
 
-    for (const protocol of ["BERCON", "SOURCE", "telnet", ""]) {
+    it("refuses the protocols of bare-metal games in Docker (#601)", () => {
+      for (const protocol of LINUXGSM_RCON_PROTOCOLS) {
+        const parsed = GameServerSchema.safeParse({
+          agent: agent({ console: "rcon", rcon: { ...rcon, protocol } }),
+        });
+        expect(parsed.error?.issues.map((issue) => issue.message)).toEqual([
+          `is ${protocol}, which only some games on bare metal speak, with runtime: linuxgsm and console: rcon; set source or bercon`,
+        ]);
+      }
+    });
+
+    for (const protocol of ["BERCON", "SOURCE", "ssh", ""]) {
       it(`refuses the protocol ${JSON.stringify(protocol)}, naming the supported list`, () => {
         expect(issuesOf(agent({ console: "rcon", rcon: { ...rcon, protocol } }))).toEqual([
           expect.stringMatching(/^rcon\.protocol: must be one of: source, bercon\b.*leave it out/),
@@ -3191,9 +3211,9 @@ describe("bercon, the arma-reforger dialect, moderation handlers and native RCON
       ]);
     });
 
-    it("refuses console: rcon natively with today's message alone", async () => {
+    it("refuses console: rcon natively for a game without an RCON entry, with one message", async () => {
       const today =
-        'cannot be "rcon" with runtime: "linuxgsm": bare-metal LinuxGSM sends console commands through the game\'s tmux session, so set console to "linuxgsm" (or use runtime: "docker" to reach the game over RCON)';
+        'cannot be "rcon" with runtime: "linuxgsm" and linuxgsm.serverScript: armarserver: on bare metal its RCON serves only controls, with console: linuxgsm and rcon.dialect: arma-reforger. Set console to "linuxgsm", which sends console commands through the game\'s tmux session (or use runtime: "docker" to reach the game over RCON)';
       expect(
         await planIssues({ ...NATIVE, agent: agent({ console: "rcon", rcon: RCON }) }),
       ).toEqual([`gameServer.console: ${today}`]);

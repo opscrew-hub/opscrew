@@ -11,7 +11,7 @@ import { hasImage } from "../__fixtures__/docker";
 import { IMAGES } from "../pins";
 import { skipReason } from "../workflow/__fixtures__/sh";
 import { type After, type CutState, walk } from "./__fixtures__/states";
-import { cut, DataTaskWorld, PASSWORD } from "./__fixtures__/world";
+import { cut, DataTaskWorld, inject, PASSWORD, until, words } from "./__fixtures__/world";
 
 const reason = skipReason();
 if (reason) console.warn(`[iac-templates] skipping the data task on MySQL: ${reason}`);
@@ -69,6 +69,8 @@ describe.skipIf(reason !== undefined).each([
       host,
       `DROP USER IF EXISTS opscrew_data;
 DROP DATABASE IF EXISTS opscrew_data_try;
+DROP DATABASE IF EXISTS opscrew_data_events;
+DROP DATABASE IF EXISTS other;
 ALTER USER opscrew IDENTIFIED BY ${QUOTED} ACCOUNT UNLOCK;
 DROP DATABASE IF EXISTS app;
 CREATE DATABASE app CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`,
@@ -91,6 +93,16 @@ SELECT ROUTINE_NAME, DEFINER FROM information_schema.ROUTINES WHERE ROUTINE_SCHE
 SELECT TRIGGER_NAME, DEFINER FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = 'app';
 SELECT TABLE_NAME, DEFINER FROM information_schema.VIEWS WHERE TABLE_SCHEMA = 'app';`,
     );
+  /** The app's events there, with whether each runs and as whom. */
+  const events = (host: string) =>
+    sql(
+      host,
+      "SELECT EVENT_NAME, DEFINER, STATUS, SQL_MODE, EVENT_COMMENT, INTERVAL_VALUE, EVENT_DEFINITION FROM information_schema.EVENTS WHERE EVENT_SCHEMA = 'app' ORDER BY 1;",
+    );
+  /** One that writes all the time, and one that is off. */
+  const EVENTS = `SET SESSION sql_mode = 'ANSI_QUOTES';
+CREATE EVENT ticks ON SCHEDULE EVERY 1 SECOND COMMENT 'one a second' DO INSERT INTO orders (note) VALUES ('tick');
+CREATE EVENT sleeps ON SCHEDULE EVERY 1 SECOND DISABLE DO DELETE FROM orders;`;
   const run = (job: string, env: Record<string, string> = {}, script?: string) =>
     world.task(
       { DATA_JOB: job, DATA_HOST: live, DATA_PORT: "3306", DATA_NAME: "app", ...env },
@@ -203,6 +215,40 @@ GRANT ${RIGHTS} ON *.* TO opscrew WITH GRANT OPTION;`,
     expect(orders()).toBe("25");
   });
 
+  it("empties the database while several copies of the app keep connecting", () => {
+    fresh(live, 40);
+    // Each opens a connection, writes, and opens the next at once, whatever it was told.
+    const write = "INSERT INTO orders (item, note) VALUES (1, 'again')";
+    const again = `until [ -e /tmp/stop ]; do mysql -h127.0.0.1 -uopscrew app -e "${write}"; done`;
+    const apps = Array.from({ length: 6 }, () =>
+      world.background(live, ["sh", "-c", again], { MYSQL_PWD: PASSWORD }),
+    );
+    try {
+      // Nothing they write while it loads gets in: the counts are the copy's.
+      expect(copies().last).toMatch(/^done job=copy tables=3 rows=\d+$/);
+      const had = Number(orders());
+      expect(had).toBeGreaterThanOrEqual(25);
+      sql(live, "SELECT SLEEP(2);");
+      expect(Number(orders())).toBeGreaterThan(had);
+    } finally {
+      world.exec(live, ["touch", "/tmp/stop"], "");
+      for (const one of apps) one.kill();
+    }
+    sql(live, "SELECT SLEEP(1);");
+    world.exec(live, ["rm", "/tmp/stop"], "");
+    run("finish", { DATA_RUN: "snap-1" });
+  });
+
+  it("says how large the databases are, and changes nothing", () => {
+    fresh(live, 40);
+    const before = look();
+    expect(run("look").last).toMatch(
+      /^done job=look run=- at=- app=in back=yes free=yes bytes=\d{4,} others=\d+$/,
+    );
+    expect(look()).toBe(before);
+    expect(run("look", { DATA_HOST: "nowhere" }).last).toContain("reason=unreachable app=unknown");
+  });
+
   it.each([
     ["before its own user is made", "make_keeper() {", false, true],
     ["with the app locked out and nothing changed", "  note emptied", true, true],
@@ -231,7 +277,7 @@ GRANT ${RIGHTS} ON *.* TO opscrew WITH GRANT OPTION;`,
     // nothing left to load.
     expect(copies({}, cutRun).status === 0).toBe(at.startsWith("  let_in"));
     if (wayBack === false) {
-      copies({}, cut(world.script, "waits_for() {"));
+      copies({}, cut(world.script, '  if ! lock_out "$(sed'));
       expect(run("undo", { DATA_RUN: "snap-1" }).last).toContain("reason=no-way-back");
     }
     expect(copies().last).toBe("done job=copy tables=3 rows=50");
@@ -361,6 +407,11 @@ GRANT ${RIGHTS} ON *.* TO opscrew WITH GRANT OPTION;`,
       /reason=not-loadable .*text=.*stale/,
     ],
     [
+      "such a view, named like a connection that ended",
+      "CREATE TABLE gone (v INT); CREATE VIEW `Lost connection to MySQL server` AS SELECT v FROM gone; DROP TABLE gone;",
+      /reason=not-loadable /,
+    ],
+    [
       "a routine of a user the live server may not name",
       "CREATE DEFINER = 'root'@'localhost' PROCEDURE theirs() SELECT 1;",
       /reason=permission /,
@@ -384,7 +435,8 @@ GRANT ${RIGHTS} ON *.* TO opscrew WITH GRANT OPTION;`,
     // After a cut the app stays out, and the next good copy lets it in.
     fresh(copy, 25);
     copies({}, cut(world.script, "  step=compare"));
-    sql(copy, made, "app");
+    // Another copy: nothing of the run before is on it.
+    sql(copy, `DROP DATABASE IF EXISTS opscrew_data_events; ${made}`, "app");
     expect(copies().last).toMatch(/^failed job=copy step=schema .* app=out/);
     expect(finds()).toBe("out");
     fresh(copy, 25);
@@ -416,7 +468,7 @@ ALTER DATABASE app CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;`,
     expect(settings()).toBe(before);
     sql(
       copy,
-      "CREATE EVENT late ON SCHEDULE EVERY 1 SECOND DO INSERT INTO app.orders (note) VALUES ('late');",
+      "DROP DATABASE IF EXISTS opscrew_data_events; CREATE EVENT late ON SCHEDULE EVERY 1 SECOND DO INSERT INTO app.orders (note) VALUES ('late');",
       "app",
       "opscrew",
     );
@@ -430,6 +482,331 @@ ALTER DATABASE app CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;`,
     fresh(live, 40);
     fresh(copy, 25);
   });
+
+  describe("with an event on the copy that writes every second", () => {
+    const wants = () => {
+      fresh(live, 40);
+      fresh(copy, 25);
+      sql(copy, EVENTS, "app", "opscrew");
+      // One of another database writes there as well.
+      sql(
+        copy,
+        "CREATE DATABASE other; CREATE EVENT other.writes ON SCHEDULE EVERY 1 SECOND DO INSERT INTO app.orders (note) VALUES ('other');",
+      );
+      return events(copy);
+    };
+    /** It is whole, and what runs by itself runs on. */
+    const runsOn = async (has: string) => {
+      expect(events(live)).toBe(has);
+      const then = Number(orders());
+      await until(() => Number(orders()) > then);
+      expect(sql(live, "SELECT COUNT(*) FROM orders WHERE note LIKE 'order %';", "app")).toBe("25");
+      run("finish", { DATA_RUN: "snap-1" });
+    };
+    afterAll(() => {
+      fresh(live, 40);
+      fresh(copy, 25);
+    }, HOOK_MS);
+
+    it("puts the copy in the live one's place, whose events run again", async () => {
+      const has = wants();
+      const { last, output } = copies();
+      expect(last).toMatch(/^done job=copy tables=3 rows=\d+$/);
+      // Nothing wrote to the live one before it was compared: the event only came after it.
+      const [, source] = /count of=source tables=3 rows=(\d+)/.exec(output) ?? [];
+      const [, now] = /count of=live tables=3 rows=(\d+)/.exec(output) ?? [];
+      expect(Number(now) - Number(source)).toBeLessThan(10);
+      await runsOn(has);
+    });
+
+    it.each([
+      ["while the source is tried", "  loads=$?"],
+      ["with the app locked out and nothing changed", "  note emptied"],
+      ["while it loads", `  echo "SELECT 'loaded';"`],
+      ["before the app comes back", "  let_in\n}\n\n# Goes on"],
+    ])("does so after a cut %s", async (_name, at) => {
+      const has = wants();
+      expect(copies({}, cut(world.script, at)).status).not.toBe(0);
+      expect(copies().last).toMatch(/^done job=copy tables=3 rows=\d+$/);
+      await runsOn(has);
+    });
+
+    it("says what to do when something else still writes to the copy", () => {
+      wants();
+      const long = world.background(
+        copy,
+        [
+          ...["mysql", "-h127.0.0.1", "-uopscrew", "app", "-e"],
+          "START TRANSACTION; INSERT INTO orders (note) VALUES ('long'); SELECT SLEEP(120);",
+        ],
+        { MYSQL_PWD: PASSWORD },
+      );
+      const soon = world.script.replace("lock_wait_timeout = 240", "lock_wait_timeout = 3");
+      expect(soon).not.toBe(world.script);
+      const { last } = copies({}, soon);
+      long.kill();
+      expect(last).toContain("failed job=copy step=source reason=busy-source app=in");
+      expect(finds()).toBe("40");
+    });
+  });
+
+  it("isn't ended by what the databases' owner set for every session", () => {
+    fresh(live, 40);
+    fresh(copy, 25);
+    // More than a pipe holds, so that the dump waits for the load.
+    sql(
+      copy,
+      "INSERT INTO orders (note) SELECT REPEAT('x', 60000) FROM items; INSERT INTO `odd ``name` SELECT note FROM orders;",
+      "app",
+      "opscrew",
+    );
+    const limits: [name: string, value: string][] = [
+      ...["wait_timeout", "interactive_timeout", "net_read_timeout", "net_write_timeout"],
+      ...["lock_wait_timeout", "innodb_lock_wait_timeout", "max_execution_time", "max_join_size"],
+      ...["sql_select_limit", "transaction_read_only"],
+    ].map((name) => [name, "1"]);
+    const set = (value: (one: [string, string]) => string) =>
+      [...limits, ["autocommit", "0"] as [string, string]]
+        .map((one) => `SET GLOBAL ${one[0]} = ${value(one)};`)
+        .join("\n");
+    // Long waits of the load's connection and of the dump's, and a long read.
+    const held = world.script.replace(
+      'suited "$DATA_NAME" < "$work/pipe"',
+      '{ sleep 3; suited "$DATA_NAME"; } < "$work/pipe"',
+    );
+    expect(held).not.toBe(world.script);
+    const slow = [
+      ['    if ! tally keep "$DATA_NAME" "$work/after"; then', "    sleep 3\n"],
+      [
+        "  step=versions\n",
+        '  echo "SELECT SLEEP(2) FROM information_schema.SCHEMATA LIMIT 1;" | origin > /dev/null || broke "$err"\n',
+      ],
+    ].reduce((script, [at = "", more = ""]) => inject(script, at, more), held);
+    for (const host of [live, copy])
+      sql(
+        host,
+        set(([, value]) => value),
+      );
+    let last = "";
+    let dumped = "";
+    try {
+      last = copies({}, slow).last;
+      dumped = run("dump", { DATA_FILE: "slow.sql" }).last;
+    } finally {
+      for (const host of [live, copy]) {
+        sql(
+          host,
+          set(([name]) => (name === "autocommit" ? "1" : "DEFAULT")),
+        );
+      }
+    }
+    expect(last).toBe("done job=copy tables=3 rows=125");
+    expect(dumped).toContain("done job=dump tables=3 rows=125");
+    expect(orders()).toBe("50");
+    run("finish", { DATA_RUN: "snap-1" });
+    fresh(copy, 25);
+  });
+
+  it.each([
+    ["while the copy is counted", "  bytes=$(size origin)", "in"],
+    ["with the app out", '  cat "$work/anew"\n', "out"],
+  ])("ends when FLUSH TABLES waits for the copy, %s, and goes on", (_name, at, app) => {
+    fresh(live, 40);
+    fresh(copy, 25);
+    // Its output is closed, or the load's connection would wait for it as for more of the dump.
+    const flush =
+      '  ( err=/dev/null; echo "SET SESSION lock_wait_timeout = 600; FLUSH TABLES;" | origin ) > /dev/null &\n  sleep 2\n';
+    const soon = world.script.replace("lock_wait_timeout = 300", "lock_wait_timeout = 3");
+    expect(soon).not.toBe(world.script);
+    const { last } = copies({}, inject(soon, at, flush));
+    expect(last).toMatch(new RegExp(`reason=held-up app=${app}`));
+    expect(finds()).toBe(app === "in" ? "40" : "out");
+    expect(copies().last).toBe("done job=copy tables=3 rows=50");
+    run("finish", { DATA_RUN: "snap-1" });
+  });
+
+  it("lets the app in only while its own lock holds", () => {
+    fresh(live, 40);
+    const gone = inject(
+      world.script.replace("while sleep 1 &&", 'while sleep 1 && [ ! -e "$work/let-go" ] &&'),
+      "  note ready | keep",
+      '  : > "$work/let-go"; sleep 4\n',
+    );
+    // Before the check that the lock holds.
+    const checked = gone.replace(
+      /(opened\(\) \{\n)([\s\S]*?)( {2}: > "\$work\/let-go"; sleep 4\n)/,
+      "$1$3$2",
+    );
+    expect(copies({}, checked).last).toMatch(/^failed job=copy .* app=out/);
+    expect(finds()).toBe("out");
+    expect(copies().last).toBe("done job=copy tables=3 rows=50");
+    run("finish", { DATA_RUN: "snap-1" });
+  });
+
+  it("tells a connection that ended from an error that only names one", () => {
+    fresh(live, 40);
+    const texts: [text: string, word: string][] = [
+      [
+        "ERROR 2013 (HY000) at line 3: Lost connection to MySQL server during query",
+        "connection-lost",
+      ],
+      [
+        "ERROR 4031 (HY000): The client was disconnected by the server because of inactivity.",
+        "connection-lost",
+      ],
+      [
+        "mysqldump: Error 2013: Lost connection to MySQL server when dumping table `t` at row: 5",
+        "connection-lost",
+      ],
+      [
+        "mysqldump: Couldn't execute 'SHOW TABLES': MySQL server has gone away (2006)",
+        "connection-lost",
+      ],
+      ["mysqldump: Got error: 1205: Lock wait timeout exceeded when using LOCK TABLES", "held-up"],
+      [
+        "mysqldump: Couldn't execute 'SHOW FIELDS FROM `gone away (2006)`': View 'x' references (1356)",
+        "error",
+      ],
+      [
+        "ERROR 1644 (45000) at line 1: Lost connection to MySQL server, disk full, command denied",
+        "error",
+      ],
+      [
+        "ERROR 1227 (42000) at line 1: Access denied; you need (at least one of) the SUPER",
+        "permission",
+      ],
+      ["ERROR 1044 (42000): Access denied for user 'a'@'%' to database 'b'", "permission"],
+      ["ERROR 1045 (28000): Access denied for user 'a'@'%' (using password: YES)", "login"],
+      ["ERROR 3118 (HY000): Access denied for user 'a'@'%'. Account is locked.", "locked"],
+      ["ERROR 1114 (HY000) at line 1: The table 't' is full", "no-space"],
+      ["ERROR 2003 (HY000): Can't connect to MySQL server on 'live:3306' (111)", "unreachable"],
+    ];
+    const { output } = run(
+      "check",
+      {},
+      words(
+        world.script,
+        texts.map(([text]) => text),
+      ),
+    );
+    expect(output.trim().split("\n")).toEqual(texts.map(([, word]) => word));
+    // One that really ends while the source is tried.
+    const ends = world.script.replace(
+      "without_rows() { from_copy --no-data",
+      'without_rows() { client mysql -h "$DATA_SOURCE_HOST" -P "$DATA_SOURCE_PORT" -u "$DATA_USER" -e "KILL CONNECTION_ID();"',
+    );
+    expect(ends).not.toBe(world.script);
+    expect(copies({}, ends).last).toMatch(/step=schema reason=connection-lost app=in/);
+    expect(finds()).toBe("40");
+  });
+
+  it("leaves the live database's own events as they are when a restore is undone", () => {
+    fresh(live, 40);
+    sql(live, EVENTS, "app", "opscrew");
+    const before = [look(), events(live)];
+    expect(copies({}, cut(world.script, "  note emptied")).status).not.toBe(0);
+    expect(run("undo", { DATA_RUN: "snap-1" }).last).toBe("done job=undo back=yes");
+    expect([look(), events(live)]).toEqual(before);
+    fresh(live, 40);
+  });
+
+  it.each([
+    ["before the app is locked out", "make_keeper() {\n", "40"],
+    ["while the app is locked out", "  note emptied\n", "out"],
+  ])("lets no second job in beside one, %s", async (_name, at, has) => {
+    fresh(live, 40);
+    const waits = world.script.replace(at, (line) =>
+      line.endsWith("{\n") ? `${line}  sleep 40\n` : `  sleep 40\n${line}`,
+    );
+    expect(waits).not.toBe(world.script);
+    const first = world.taskBeside(
+      {
+        ...{ DATA_JOB: "copy", DATA_HOST: live, DATA_PORT: "3306", DATA_NAME: "app" },
+        ...{ DATA_SOURCE_HOST: copy, DATA_DISK_BYTES: DISK, DATA_RUN: "snap-1" },
+      },
+      waits,
+    );
+    await until(() => sql(live, "SELECT IS_USED_LOCK('opscrew_data') IS NOT NULL;") === "1");
+    if (has === "out") await until(locked);
+    expect(finds()).toBe(has);
+    expect(copies().last).toBe("failed job=copy step=alone reason=other-job app=unknown");
+    expect(finds()).toBe(has);
+    // A check changes nothing, and waits for nobody.
+    expect(run("check").last).toMatch(has === "out" ? /reason=locked/ : /^done /);
+    expect(await first).toBe("done job=copy tables=3 rows=50");
+    // Nothing of its lock is left, nor of a killed job's.
+    expect(copies({}, cut(world.script, "finished() {")).status).not.toBe(0);
+    const from = Date.now();
+    expect(run("finish", { DATA_RUN: "snap-1" }).last).toBe("done job=finish");
+    expect(Date.now() - from).toBeLessThan(10_000);
+  });
+
+  it.each([
+    ["the server", "SET GLOBAL password_history = 3;", "SET GLOBAL password_history = 0;"],
+    [
+      "the server, for some days",
+      "SET GLOBAL password_reuse_interval = 1;",
+      "SET GLOBAL password_reuse_interval = 0;",
+    ],
+    [
+      "the app's own user",
+      "ALTER USER opscrew PASSWORD HISTORY 2;",
+      "ALTER USER opscrew PASSWORD HISTORY DEFAULT;",
+    ],
+  ])("makes nothing when %s refuses an earlier password", (_name, on, off) => {
+    fresh(live, 40);
+    const before = look();
+    sql(live, on);
+    try {
+      expect(copies().last).toBe("failed job=copy step=password reason=password-rules app=in");
+      expect(look()).toBe(before);
+      expect(finds()).toBe("40");
+    } finally {
+      sql(live, off);
+    }
+    expect(copies().last).toBe("done job=copy tables=3 rows=50");
+  });
+
+  it("leaves a routine's own lines as they are", () => {
+    fresh(live, 40);
+    fresh(copy, 25);
+    sql(
+      copy,
+      `ALTER DATABASE app CHARACTER SET latin1;
+DELIMITER ;;
+CREATE PROCEDURE says() BEGIN
+SELECT 'As an admin:
+ALTER DATABASE \`other\` CHARACTER SET latin1 COLLATE latin1_bin ;
+';
+END;;
+DELIMITER ;
+ALTER DATABASE app CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;`,
+      "app",
+      "opscrew",
+    );
+    const says = (host: string) =>
+      sql(
+        host,
+        "SELECT ROUTINE_DEFINITION, DATABASE_COLLATION FROM information_schema.ROUTINES WHERE ROUTINE_NAME = 'says';",
+      );
+    const has = says(copy);
+    expect(has).toContain("ALTER DATABASE `other`");
+    expect(copies().last).toBe("done job=copy tables=3 rows=50");
+    expect(says(live)).toBe(has);
+    fresh(copy, 25);
+  });
+
+  it.each(["finish", "undo"])(
+    "leaves nothing of a run that was cut in its trial after %s",
+    (job) => {
+      fresh(live, 40);
+      const before = look();
+      expect(copies({}, cut(world.script, "  loads=$?")).status).not.toBe(0);
+      expect(look()).toContain("opscrew_data_try");
+      expect(run(job, { DATA_RUN: "snap-1" }).last).toContain(`done job=${job}`);
+      expect(look()).toBe(before);
+    },
+  );
 
   it("copies nothing from a server that was copied while a restore ran", () => {
     fresh(live, 40);
@@ -531,7 +908,10 @@ ALTER DATABASE app CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;`,
     const failing = (text: string) =>
       copies(
         {},
-        world.script.replace("replace dumped -h", () => `replace printf '%s\\n' "${text}" -h`),
+        world.script.replace(
+          "  replace from_copy",
+          () => `  : > "$work/events"; replace printf '%s\\n' "${text}"`,
+        ),
       );
     const said = failing(
       "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '$(quoted \"as $DATA_PASSWORD said\")';",

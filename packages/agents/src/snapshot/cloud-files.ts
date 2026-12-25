@@ -299,8 +299,8 @@ export async function planCloudFiles(
 }
 
 /**
- * Asks for the approval of `files` alone, with the app's name typed. A restore that puts the
- * database back too asks for both at once, and binds `files.hash` in its own.
+ * Asks for the approval of `files`, with the app's name typed. A restore that puts the database back
+ * too asks for this one after its own, and changes nothing before it has both.
  * @throws OpsCrewError `APPROVAL_REFUSED`.
  */
 export async function approveCloudFiles(
@@ -403,7 +403,7 @@ export async function runCloudFiles(
   const undoing =
     undo === undefined
       ? ""
-      : ` To undo this, put the files back to ${undo}, the moment just before it, while the bucket keeps what they had.`;
+      : ` To undo this, put the files back to ${undo}, the moment just before it, while the bucket keeps what they had: \`opscrew restore ${undo} --only files${run.flags}\`.`;
   if (failed === 0 && stopped === undefined) {
     deps.reporter.success(
       `The app's files are back to ${formatUtc(moment)}: ${countsText(done)}.${undoing}`,

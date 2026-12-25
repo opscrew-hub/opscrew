@@ -43,6 +43,20 @@ export function gcpDatabaseMonthlyUsd(config: Config, region: string): number {
   );
 }
 
+/**
+ * What one instance of `tier` costs a month, without a standby; undefined for a size that OpsCrew
+ * has no price for.
+ */
+export function gcpDatabaseServerUsd(
+  tier: string,
+  diskGb: number,
+  region: string,
+): number | undefined {
+  return DATABASE_TIERS.includes(tier)
+    ? gcpDatabaseMonthlyUsd({ tier, diskGb }, region)
+    : undefined;
+}
+
 /** The disk in GB that Cloud SQL makes the database with; a shared core takes less. */
 export function gcpDatabaseDiskGb(target: Pick<GcpTarget, "components">): number {
   const { diskGb = 10, tier, regionalHa } = target.components.database?.config ?? {};

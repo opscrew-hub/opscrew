@@ -319,8 +319,16 @@ export function registerStatusTool(
             ...(cloudflareMove === undefined ? {} : { cloudflareMove }),
             ...(scaling === undefined ? {} : { scaling: scaling.data }),
             ...(components?.status === undefined ? {} : { components: components.status }),
+            // Stopped by `opscrew stop` and still down since: when and where (#590).
+            ...(components?.stopped === undefined ? {} : { stopped: components.stopped }),
             // Closed by `opscrew maintenance on`: since when, why and where (107).
             ...(components?.closed === undefined ? {} : { closed: components.closed }),
+            // Each server's canary: whether it runs or restarts, and how often (#611).
+            ...(components?.canary === undefined ? {} : { canary: components.canary }),
+            // A canary's promotion that never finished, and what to run (#605).
+            ...(components?.unfinishedPromotion === undefined
+              ? {}
+              : { unfinishedPromotion: components.unfinishedPromotion }),
             ...(components?.cloud === undefined ? {} : { cloud: components.cloud }),
             ...(components?.resources === undefined ? {} : { resources: components.resources }),
             ...(components?.check === undefined ? {} : { check: components.check }),

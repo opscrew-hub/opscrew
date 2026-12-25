@@ -174,6 +174,9 @@ export async function runAwsDataTask(
   async function stopped(arn: string): Promise<Record<string, unknown>> {
     let silent = 0;
     for (let poll = 0; poll < (deps.maxPollAttempts ?? POLLS); poll++) {
+      if (input.stop?.aborted === true) {
+        throw new AwsProviderError("COMMAND_FAILED", "OpsCrew stopped waiting for the data task.");
+      }
       // Two hours outlast a lost connection, and a new task isn't always found at once.
       const [task] = await describe([arn]).catch((error: unknown) => {
         if (silent + 1 >= SILENT_POLLS) throw error;
@@ -216,6 +219,7 @@ export async function runAwsDataTask(
   }
 
   let arn = await running();
+  if (input.lookOnly === true) return { lines: [] };
   try {
     arn ??= await start();
     const task = await stopped(arn);

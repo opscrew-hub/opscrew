@@ -51,7 +51,7 @@ const held = (address: string, attributes: Record<string, unknown> = {}) => {
 /** What the state has of a PostgreSQL database that OpsCrew made. */
 const POSTGRES = {
   aws: held(DATABASE.aws, { engine: "postgres", storage_encrypted: true }),
-  azure: held(DATABASE.azure, { name: "opscrew-shop-api-prod-0a1b2c3d-db" }),
+  azure: held(DATABASE.azure, { name: "opscrew-shop-api-prod-0a1b2c3d-db", version: "16" }),
   gcp: held(DATABASE.gcp, { database_version: "POSTGRES_16" }),
 };
 
@@ -198,12 +198,13 @@ it("a database made anew for an app on an AWS server gets its password (#540)", 
 });
 
 it("a MySQL database made anew on Azure gets its password (#540)", async () => {
-  const { engine, store, passwords, provision } = await deployed("azure", {
+  const { deps, plan, engine, store, passwords, provision } = await deployed("azure", {
     setFlags: ["database.service=flexible-mysql"],
     appServices: { database: { engine: "mysql" } },
   });
   const server = "azurerm_mysql_flexible_server.app";
   engine.resources = [server, SERVICE.azure];
+  await writeManagedState(deps, plan, { resources: [held(server, { version: "8.4" })] });
   const before = passwords.length;
   engine.pending = [change(server, "replace")];
   await provision();

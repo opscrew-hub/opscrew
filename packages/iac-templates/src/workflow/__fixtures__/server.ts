@@ -103,7 +103,11 @@ case "$cmd" in
   stop)
     if [ -n "\${FAKE_STUCK:-}" ]; then exit 1; fi
     for s in "$@"; do if running "$s"; then sed -i 's/^running /exited /' "$D/$s"; fi; done ;;
-  exec) case "$*" in *"kamal-proxy list"*) echo "shop shop-app-1:3000 running" ;; esac ;;
+  exec)
+    case "$*" in
+      *"kamal-proxy list --json"*) echo '{"shop":{"rollout":{"enabled":false,"percentage":0,"targets":[]}}}' ;;
+      *"kamal-proxy list"*) echo "shop shop-app-1:3000 running" ;;
+    esac ;;
   port) echo "$FAKE_COPY_ADDRESS" ;;
 esac
 exit 0`,

@@ -6,6 +6,7 @@ import type { ManagedCloudAppServices } from "@opscrew/contracts";
 import type { AwsTarget } from "@opscrew/plan-schema";
 import { AwsProviderError } from "./connector";
 import { requireBucketSignIn } from "./file-access";
+import { awsReleaseRefusal } from "./release";
 
 /** The user OpsCrew connects the app with, and the database it makes for it. */
 export const AWS_DATABASE_USER = "opscrew";
@@ -116,11 +117,16 @@ export function awsDatabaseDiskGb(target: Pick<AwsTarget, "components">): number
 }
 
 /** The database and cache OpsCrew connects the app to. */
-export function awsAppServices(target: Pick<AwsTarget, "components">): ManagedCloudAppServices {
+export function awsAppServices(
+  target: Pick<AwsTarget, "components"> & Partial<Pick<AwsTarget, "compute">>,
+): ManagedCloudAppServices {
   const engine = awsDatabaseEngine(target);
+  const { compute } = target;
+  const releaseCommand = compute === undefined ? undefined : awsReleaseRefusal({ compute });
   return {
     ...(engine === undefined ? {} : { database: { engine } }),
     ...(target.components.cache?.service === AWS_CACHE_SERVICE ? { cache: { tls: true } } : {}),
+    ...(releaseCommand === undefined ? {} : { releaseCommand }),
   };
 }
 
