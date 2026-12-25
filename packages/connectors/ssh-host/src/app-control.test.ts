@@ -459,6 +459,7 @@ describe.skipIf(!SH_AVAILABLE)("real sh execution with stub docker (T7901)", () 
     expect(await read()).toEqual([]);
     writeFileSync(join(controllers, "pool.json"), "{}\n", "utf8");
     expect(await read()).toEqual(["s-ready", "s-down"]);
+    expect((await readAppControl(env.remote, "shop")).poolDown).toEqual(["s-down"]);
     for (const text of ["", slots.slice(0, 40), slots.replace("end\n", "")]) {
       writeFileSync(join(controllers, "pool.slots"), text, "utf8");
       expect(await read()).toBe("unreadable");

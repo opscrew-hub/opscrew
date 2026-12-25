@@ -5,6 +5,7 @@ import { fakeSecret } from "@opscrew/core/testing";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { makeFakeHostFactory } from "../app-control/__fixtures__/hosts";
+import { markWindow, recordWindowStop } from "../cloudflare-move/progress";
 import { localPlan } from "../localhost/__fixtures__/computer";
 import { networked, splitPlan } from "../network/__fixtures__/plans";
 import { recordPortainerConnection, recordServerAddress, updateServerAddresses } from "../shared";
@@ -85,11 +86,15 @@ async function splitApp(copy = false) {
     deployment: { ipv4: SERVER_IPV4 },
     servers: { data: { ipv4: DATA_IPV4 } },
   }));
-  return (app: Server, data: Server) =>
+  const read = (app: Server, data: Server) =>
     appStoppedReport(deps, plan, {
       services: { remote: servers({ [SERVER_IPV4]: app, [DATA_IPV4]: data }) },
     });
+  return Object.assign(read, { deps });
 }
+
+/** `pool.slots` with one server made on demand in `state`. */
+const slots = (state: string) => `slots 1 1 - 5\nweb-9 ${state} 12 used 1 2 - 0\nend`;
 
 describe("what the containers say wins over the mark of `opscrew stop` (#590)", () => {
   it("says stopped on purpose, since when and where, while no process of the app runs", async () => {
@@ -113,7 +118,7 @@ describe("what the containers say wins over the mark of `opscrew stop` (#590)", 
     );
     expect(byHand.stopped).toBeUndefined();
     expect(byHand.lines).toEqual([
-      "The app: it runs on app, though `opscrew stop` left its mark on app and data (2026-12-12 10:00 UTC): somebody started it without OpsCrew, or a stop or a start ended on its way. The scheduled check, the uptime Worker, autoscaling and scheduled snapshots still count it as stopped. Run `opscrew start` to start the rest and take the mark away, or `opscrew stop` to stop it.",
+      "The app: it runs on app, though `opscrew stop` left its mark on app and data (2026-12-12 10:00 UTC): `opscrew start --service` started part of it, somebody started it without OpsCrew, or a stop or a start ended on its way. The scheduled check, the uptime Worker, autoscaling and scheduled snapshots still count it as stopped. Run `opscrew start` to start the rest and take the mark away, or `opscrew stop` to stop it.",
     ]);
     const halfway = await read(
       { containers: [container("app")], marker: STOP },
@@ -169,6 +174,81 @@ describe("what the containers say wins over the mark of `opscrew stop` (#590)", 
     );
   });
 
+  it("says that a copy may still run on a server made on demand until the pool lets it go", async () => {
+    const read = await splitApp();
+    const down = { containers: [container("app")], marker: STOP };
+    const data = { containers: [container("db")], marker: STOP };
+    const ready = await read({ ...down, poolSlots: slots("ready") }, data);
+    expect(ready.stopped).toBeUndefined();
+    expect(ready.lines[0]).toBe(
+      "The app: stopped (since 2026-12-12 10:00 UTC) on app and data. Start it with `opscrew start`.",
+    );
+    expect(ready.lines).toContain(
+      "  A copy of it may still run on web-9, a server made on demand: the autoscaler lets that server go within minutes. Then run `opscrew status` again.",
+    );
+    expect(ready.lines.join("\n")).not.toContain("opscrew stop");
+    // That server is off, or gone.
+    for (const state of ["down", "none", "leaving"]) {
+      const off = await read({ ...down, poolSlots: slots(state) }, data);
+      expect(off.stopped).toEqual({ since: STOP.stoppedAt, servers: ["app", "data"] });
+      expect(off.lines).toHaveLength(2);
+    }
+    // Nothing says whether a copy runs.
+    const unread = await read({ ...down, poolSlots: "slots 1 1 - 5\nweb-9 rea" }, data);
+    expect(unread.stopped).toBeUndefined();
+    expect(unread.lines.join("\n")).toContain("could not read");
+    // What is known already says more.
+    const runs = await read(
+      { containers: [container("app", "running")], marker: STOP, poolSlots: slots("ready") },
+      data,
+    );
+    expect(runs.lines[0]).toContain("The app: it runs on app, though");
+  });
+
+  it("only calls it stopped on purpose by the mark of `opscrew stop` itself", async () => {
+    const read = await splitApp();
+    const by = (runId: string) =>
+      read(
+        { containers: [container("app")], marker: { ...STOP, runId } },
+        { containers: [container("db")] },
+      );
+    for (const runId of ["local-0123456789ab", "51762021483-2"]) {
+      expect((await by(runId)).stopped).toEqual({ since: STOP.stoppedAt, servers: ["app"] });
+    }
+    const move = await by("move-cloudflare");
+    expect(move.stopped).toBeUndefined();
+    expect(move.lines).toEqual([
+      "The app: a move to another Cloudflare account holds it (since 2026-12-12 10:00 UTC). Don't start it with `opscrew start`: it would run on the old account's settings. Run `opscrew cloudflare move --finish` again: it finishes the move and starts the app.",
+    ]);
+    // A server that was lost and answered again, and one that nothing here knows.
+    for (const runId of ["local-lost", "restore-7"]) {
+      const other = await by(runId);
+      expect(other.stopped).toBeUndefined();
+      expect(other.lines).toEqual([
+        "The app: marked as stopped on app (since 2026-12-12 10:00 UTC), but not by `opscrew stop`. Make sure that nothing else is changing the app, such as a move, before you run `opscrew start`, which starts it and takes the mark away.",
+      ]);
+    }
+  });
+
+  it("names the Cloudflare move for an app that `opscrew stop` had stopped before it", async () => {
+    const read = await splitApp();
+    const down = { containers: [container("app")], marker: STOP };
+    const data = { containers: [container("db")], marker: STOP };
+    const { environment } = read.deps.paths;
+    // The move leaves the mark that is there already, so only its own record says that it goes on.
+    await recordWindowStop(read.deps, environment);
+    const during = await read(down, data);
+    expect(during.stopped).toBeUndefined();
+    expect(during.lines[0]).toContain("The app: a move to another Cloudflare account holds it");
+    await markWindow(read.deps, "endedAt");
+    expect((await read(down, data)).stopped).toEqual({
+      since: STOP.stoppedAt,
+      servers: ["app", "data"],
+    });
+    await recordWindowStop(read.deps, "another");
+    expect((await read(down, data)).stopped).toBeDefined();
+  });
+
   it("reads the same on this computer", async () => {
     const deps = await createTestPhaseDeps();
     const read = (state: Server) =>
@@ -182,6 +262,11 @@ describe("what the containers say wins over the mark of `opscrew stop` (#590)", 
       marker: STOP,
     });
     expect(runs.stopped).toBeUndefined();
+    const other = await read({
+      containers: [container("app")],
+      marker: { ...STOP, runId: "other" },
+    });
+    expect(other.stopped).toBeUndefined();
     expect((await read({ containers: [container("app")] })).lines).toEqual([]);
   });
 });

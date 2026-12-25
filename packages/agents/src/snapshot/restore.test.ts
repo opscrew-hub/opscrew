@@ -12,6 +12,7 @@ import {
 } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { recordWindowStop } from "../cloudflare-move/progress";
 import { FakeComputer, localPlan, localProject } from "../localhost/__fixtures__/computer";
 import { appFolder, localRoots } from "../localhost/services";
 import { SERVER_IPV4 } from "../testing";
@@ -276,16 +277,35 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore on servers", () => {
     const world = await marked(stopped);
     await restoreSnapshot(world.deps, ID, { services: world.services });
     expect(await world.servers.app?.read(".stopped")).toBeUndefined();
+    const unmarked = expect.objectContaining({
+      kind: "remote-exec",
+      action: "take away the mark of a stopped app",
+      target: "server app",
+      decision: "approved",
+      detail: `${ID}: the restore started the app`,
+    });
+    expect(world.deps.audit.entries).toContainEqual(unmarked);
+    expect(world.handler.requests.at(-1)?.details).toContain(
+      "Then the app starts, also one that `opscrew stop` had stopped.",
+    );
 
-    // A closed app stays down, and a promotion's mark is its own to take away.
+    // A closed app stays down, and the mark of anything else is its own to take away.
     const closed = await marked(stopped);
     await closed.servers.app?.write(".maintenance", "{}");
     await restoreSnapshot(closed.deps, ID, { services: closed.services });
     expect(await closed.servers.app?.read(".stopped")).toBe(stopped);
-    const promotion = stopped.replace("local-0123456789ab", "promotion-db");
-    const held = await marked(promotion);
-    await restoreSnapshot(held.deps, ID, { services: held.services });
-    expect(await held.servers.app?.read(".stopped")).toBe(promotion);
+    for (const runId of ["promotion-db", "move-cloudflare", "local-lost"]) {
+      const other = stopped.replace("local-0123456789ab", runId);
+      const held = await marked(other);
+      await restoreSnapshot(held.deps, ID, { services: held.services });
+      expect(await held.servers.app?.read(".stopped")).toBe(other);
+      expect(held.deps.audit.entries).not.toContainEqual(unmarked);
+    }
+    // Nor the mark that a Cloudflare move under way relies on.
+    const moving = await marked(stopped);
+    await recordWindowStop(moving.deps, moving.deps.paths.environment);
+    await restoreSnapshot(moving.deps, ID, { services: moving.services });
+    expect(await moving.servers.app?.read(".stopped")).toBe(stopped);
   });
 
   it("restores only the service --only names, its hash another than every part's", async () => {
@@ -500,6 +520,12 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore across the app's servers (D8, D1
     await restoreSnapshot(world.deps, ID, { services: world.services });
     for (const server of ["app", "data"]) {
       expect(await world.servers[server]?.read(".stopped")).toBeUndefined();
+      expect(world.deps.audit.entries).toContainEqual(
+        expect.objectContaining({
+          action: "take away the mark of a stopped app",
+          target: `server ${server}`,
+        }),
+      );
     }
   });
 
