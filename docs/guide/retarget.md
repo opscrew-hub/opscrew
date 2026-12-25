@@ -380,7 +380,9 @@ Move such an app to another server instead, or set it up in the cloud beside thi
 
 **Before you start,** besides [what every move needs](#before-you-move): the cloud's credentials, as
 its guide says ([AWS](aws.md), [Google Cloud](gcp.md)). The old server must reach the internet over
-HTTPS, since it sends the database's copy to the cloud itself.
+HTTPS, since it sends the database's copy to the cloud itself. Google Cloud's access token lasts an
+hour, so export a new one right before the run with the maintenance window; if it still runs out
+there, the old app starts again and the next run repeats the window.
 
 1. **The infrastructure.** OpsCrew shows the design, its price and each step, then creates it from a
    plan you approve by its hash. Your domain stays on the old side. Only the record that proves the
