@@ -701,6 +701,8 @@ export const LinuxGsmFactsSchema = z.strictObject({
   unitActive: z.boolean(),
   unitEnabled: z.boolean().optional(),
   unitFailed: z.boolean().optional(),
+  /** The unit or a drop-in of it changed on disk, and systemd still uses what it read before. */
+  unitReloadDue: z.literal(true).optional(),
   nativeAgentPresent: z.boolean().optional(),
   /** The installed native agent's bounds have RCON (feature 091). */
   nativeAgentRcon: z.literal(true).optional(),
@@ -750,6 +752,7 @@ export function parseLinuxGsmFacts(stdout: string): LinuxGsmFacts {
     unitActive: map.get("unit_active") === "active",
     unitEnabled: map.get("unit_enabled") === "yes",
     unitFailed: map.get("unit_failed") === "yes",
+    ...(map.get("unit_reload") === "due" ? { unitReloadDue: true as const } : {}),
     ...(map.get("native_agent") === "present" ? { nativeAgentPresent: true } : {}),
     ...(map.get("native_agent_rcon") === "yes" ? { nativeAgentRcon: true as const } : {}),
     ...optional("nativeAgentSha256", sha("native_agent_sha256")),
@@ -770,6 +773,10 @@ export function parseLinuxGsmFacts(stdout: string): LinuxGsmFacts {
 const LGSM_SHA_FUNCTION = `lgsm_sha() {
   runuser -u "$GAME_USER" -- timeout -k 2s 15s /bin/sh -c '[ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %s "$1")" -le 1048576 ] || exit 1; exec sha256sum < "$1"' opscrew "$HOME_DIR/linuxgsm.sh" </dev/null 2>/dev/null | awk '{print $1}'
 }`;
+
+/** Whether systemd still uses an older unit or drop-ins than the files on disk. */
+const RELOAD_DUE =
+  '[ "$(systemctl show -p NeedDaemonReload --value "$UNIT_NAME" 2>/dev/null)" = yes ]';
 
 /**
  * Read-only host inspection for a bare-metal LinuxGSM app. With `ports` (and `serverScript`) it
@@ -876,6 +883,7 @@ else
 fi
 systemctl is-enabled --quiet "$UNIT_NAME" 2>/dev/null && echo "unit_enabled=yes" || echo "unit_enabled=no"
 systemctl is-failed --quiet "$UNIT_NAME" 2>/dev/null && echo "unit_failed=yes" || echo "unit_failed=no"
+if ${RELOAD_DUE}; then echo "unit_reload=due"; fi
 if [ -f "$SUDOERS_PATH" ] && [ ! -L "$SUDOERS_PATH" ]; then
   echo "sudoers_sha256=$(sha256sum "$SUDOERS_PATH" | awk '{print $1}')"
 fi
@@ -1156,6 +1164,7 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
     cur.gameFilesPresent === true &&
     cur.unitEnabled === true &&
     cur.unitFailed === false &&
+    cur.unitReloadDue !== true &&
     cur.linuxgsmSha256 === parsed.data.linuxgsmSha256 &&
     cur.unitSha256 === parsed.data.unitSha256 &&
     cur.journalHelperSha256 === parsed.data.journalHelperSha256 &&
@@ -1654,6 +1663,9 @@ game_ready || ok=0${seedCheckLine}
 # A successful 'stop' is intentional. Only repair missing, disabled or failed units.
 systemctl is-enabled --quiet "$UNIT_NAME" 2>/dev/null || ok=0
 if systemctl is-failed --quiet "$UNIT_NAME" 2>/dev/null; then ok=0; fi
+# After a step cut off before its daemon-reload, or something else's drop-in. The step then reads the
+# files again; it stops a running game only to change its ports.
+if ${RELOAD_DUE}; then ok=0; fi
 g_uid=$(id -u "$GAME_USER" 2>/dev/null || echo '')
 g_gid=$(id -g "$GAME_USER" 2>/dev/null || echo '')
 [ -n "$g_uid" ] && [ -n "$g_gid" ] || ok=0

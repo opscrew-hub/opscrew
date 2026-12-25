@@ -166,6 +166,9 @@ function linuxGsmDetails(plan: DeployPlan, step: HostStep, current: LinuxGsmFact
   }
   if (current.unitEnabled !== true) out.push(`The service ${unit} does not start at boot.`);
   if (current.unitFailed === true) out.push(`The service ${unit} failed.`);
+  if (current.unitReloadDue === true) {
+    out.push(`systemd hasn't read the newest files of the service ${unit} yet.`);
+  }
   if (current.envPresent === true) {
     out.push(`The environment file an older version created (${linuxGsmEnvPath(app)}) is there.`);
   }
