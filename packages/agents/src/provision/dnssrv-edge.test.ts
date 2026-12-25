@@ -151,6 +151,8 @@ interface World {
   dns?: Record<string, unknown>;
   env?: Record<string, string>;
   deployment?: Record<string, unknown>;
+  /** The edge's hostname (default: the app's own at Bunny.net). */
+  cname?: string;
 }
 
 async function setup(world: World = {}) {
@@ -194,7 +196,7 @@ async function setup(world: World = {}) {
       url: `https://${DOMAIN}`,
       bunny_pullzone_id: 55,
       bunny_pullzone_hostname: EDGE_HOST,
-      edge_cname_target: EDGE_HOST,
+      edge_cname_target: world.cname ?? EDGE_HOST,
     },
   });
   const apply = engine.apply.bind(engine);
@@ -632,11 +634,41 @@ describe.skipIf(!findExecutable("git"))(
         expect(noWww?.names).toEqual(["www.example.com"]);
       });
 
+      it("leaves another app's name alone where the edge's address is the account's", async () => {
+        const SHARED = "cl-ab12cd34.gcdn.co";
+        const w = await setup({
+          changes: (applied) => (applied < 2 ? undefined : []),
+          cname: SHARED,
+        });
+        await runProvision(w.deps, { services: w.services });
+        // Another computer moved the app to a new name, and another app took the old one.
+        const theirs = moved(bunnyPlan());
+        w.dns.stored.splice(0);
+        w.dns.add(NEW, "CNAME", SHARED);
+        w.dns.add(DOMAIN, "CNAME", SHARED);
+        w.engine.scenario.outputs = { ...w.engine.outputs, url: `https://${NEW}` };
+        await w.edit((plan) => ({
+          ...plan,
+          dns: theirs.dns,
+          deployment: { ...plan.deployment, url: `https://${NEW}` },
+        }));
+        const before = w.handler.requests.length;
+        await runProvision(w.deps, { services: w.services });
+        expect(records(w.dns)).toContain(`CNAME ${DOMAIN} ${SHARED}`);
+        const asked = w.handler.requests.slice(before).filter((r) => r.kind === "iac-apply");
+        expect(asked.filter(({ details }) => details.includes(DOMAIN))).toEqual([]);
+        expect(w.deps.reporter.text()).toMatch(/app\.example\.com pointed at .*deleted nothing/);
+      });
+
       it("says what it can't see: a zone that isn't there", async () => {
         const w = await setup();
         await recordDnssrvEdge(w.deps.paths, bunnyPlan(), EDGE);
         w.dns.zones.clear();
-        const plan = elsewhere(bunnyPlan());
+        const gonePlan = elsewhere(bunnyPlan());
+        const plan: DeployPlan = {
+          ...gonePlan,
+          deployment: { ...gonePlan.deployment, url: `https://${DOMAIN}` },
+        };
         const left = await leftAtEdge(w.deps, { plan, client: () => w.dns });
         expect(left?.unseen).toBe(true);
         expect(edgeApprovalNotes(plan, gone, left).join(" ")).toMatch(
@@ -693,6 +725,36 @@ describe.skipIf(!findExecutable("git"))(
             ...{ plan, client: () => w.dns, state: state(SHARED, "gcore") },
           });
           expect(left).toMatchObject({ names: [DOMAIN], displayName: "Gcore" });
+        });
+
+        it("deletes older names first: refused, no name has moved", async () => {
+          for (const refused of ["Delete the OpsCrew Managed DNS", "Point the OpsCrew"] as const) {
+            let refuse = false;
+            const world: World = {
+              changes: changes(gone),
+              answer: ({ title }) => !(refuse && title.startsWith(refused)),
+            };
+            // The edge goes and the domain stays, so its name moves to the server first.
+            const w = await forgotten(world, directPlan);
+            w.dns.add("old.example.com", "CNAME", EDGE_HOST);
+            refuse = true;
+            const error = await runProvision(w.deps, { services: w.services }).catch(
+              (e: unknown) => e as Error,
+            );
+            const { message } = error as Error;
+            expect(w.engine.applied).toHaveLength(2);
+            expect(records(w.dns)).toContain(`CNAME ${DOMAIN} ${EDGE_HOST}`);
+            expect(await closedFor(w.deps.paths)).toBeUndefined();
+            const old = `CNAME old.example.com ${EDGE_HOST}`;
+            if (refused.startsWith("Delete")) {
+              expect(message).toContain("Nothing was changed");
+              expect(records(w.dns)).toContain(old);
+            } else {
+              expect(message).not.toContain("Nothing was changed");
+              expect(message).toContain("Only the records of old.example.com were deleted");
+              expect(records(w.dns)).not.toContain(old);
+            }
+          }
         });
 
         it("names the address to look for when the DNS moved away and it can't look", async () => {

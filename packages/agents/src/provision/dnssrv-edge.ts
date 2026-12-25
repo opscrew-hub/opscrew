@@ -6,7 +6,6 @@
  * names in OpsCrew Managed DNS go to the server.
  */
 
-import { join } from "node:path";
 import {
   type AppTlsLook,
   planDnssrvAcmeTls,
@@ -19,7 +18,6 @@ import {
   isUserFacingError,
   listText,
   OpsCrewError,
-  readTextIfExists,
   realSleep,
   sha256Hex,
 } from "@opscrew/core";
@@ -41,6 +39,8 @@ import type { PhaseDeps } from "../context";
 import { requireDnssrvAcmeToken, requireProviderAcmeToken } from "../dnssrv/acme-token";
 import { DNSSRV_DEFAULT_URL, type DnssrvClient } from "../dnssrv/client";
 import {
+  committedFile,
+  committedInfrastructure,
   edgeHostnames,
   edgesDeleted,
   recordCertificate,
@@ -410,6 +410,21 @@ export async function namesBeforeEdgeGoes(
   return outcome;
 }
 
+/** A stop of {@link namesBeforeEdgeGoes} after the records of the older `names` were deleted. */
+export function afterOlderNames(error: unknown, names: readonly string[]): unknown {
+  if (!(error instanceof OpsCrewError)) return error;
+  const deleted = `Only the records of ${listText(names)} were deleted`;
+  const message = error.message.replace(
+    /Nothing(?: in OpsCrew Managed DNS)? was changed(?=[.:])/g,
+    deleted,
+  );
+  return new OpsCrewError(
+    error.code,
+    message.includes(deleted) ? message : `${message} ${deleted}.`,
+    { ...(error.hint === undefined ? {} : { hint: error.hint }), cause: error },
+  );
+}
+
 /**
  * Records a certificate that the server renews for a leaving edge and that this computer doesn't
  * know of, so that {@link originCertificateStep} removes it: only what the server itself shows.
@@ -586,17 +601,6 @@ export async function replaceOriginCertificateToken(
   });
 }
 
-/** A file as last committed, or as it is on disk without a commit. */
-export async function committedFile(
-  { paths: { root }, runner }: Pick<PhaseDeps, "paths" | "runner">,
-  path: string,
-): Promise<string | undefined> {
-  const shown = await runner
-    .run("git", ["show", `HEAD:${path}`], { cwd: root })
-    .catch(() => undefined);
-  return shown?.exitCode === 0 ? shown.stdout : await readTextIfExists(join(root, path));
-}
-
 /**
  * The edge that proxied the app's names in the infrastructure as last committed, or as it is on
  * disk without a commit: a run that only planned has written the files already.
@@ -607,12 +611,7 @@ export async function deployedEdge(
 ): Promise<string | undefined> {
   const { lastApplyAt, destroyedAt } = plan.deployment;
   if (lastApplyAt === undefined || destroyedAt !== undefined) return undefined;
-  const mainFile = rootMainFile(plan);
-  const read = (path: string) => committedFile(deps, path);
-  const [main, values] = [
-    await read(mainFile),
-    await read(mainFile.replace(/main\.tf$/, "terraform.tfvars.json")),
-  ];
+  const { main, values } = await committedInfrastructure(deps, plan);
   // DNS only: the edge's module is there, and no visitor goes through it.
   if (/"[a-z]+_proxied": false/.test(values ?? "")) return undefined;
   const module = /module "edge" \{\s+source = "\.\.\/modules\/([a-z0-9-]+)"/.exec(main ?? "")?.[1];
