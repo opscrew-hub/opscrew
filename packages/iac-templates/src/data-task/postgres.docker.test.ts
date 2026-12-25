@@ -1,0 +1,350 @@
+/**
+ * The data task's own program on real PostgreSQL (feature 104, SC-10403): the pinned image's
+ * programs against the version Google Cloud runs (16) and the catalog's (17), signed in as a user
+ * with the rights a managed database gives its first one, which is no superuser.
+ *
+ * It needs Docker, so it runs only with OPSCREW_DOCKER_TESTS=1.
+ */
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { hasImage } from "../__fixtures__/docker";
+import { IMAGES } from "../pins";
+import { skipReason } from "../workflow/__fixtures__/sh";
+import { cut, DataTaskWorld, PASSWORD } from "./__fixtures__/world";
+
+const reason = skipReason();
+if (reason) console.warn(`[iac-templates] skipping the data task on PostgreSQL: ${reason}`);
+
+const HOOK_MS = 300_000;
+const DISK = String(20 * 1024 ** 3);
+
+/** What an app has, `rows` rows in each table; the source's differ from the live one's. */
+const app = (rows: number) => `
+CREATE EXTENSION citext;
+COMMENT ON EXTENSION citext IS 'case-insensitive text';
+CREATE SCHEMA shop;
+CREATE TABLE public.items (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name citext UNIQUE);
+CREATE TABLE shop.orders (id serial PRIMARY KEY, item bigint REFERENCES public.items, note text);
+CREATE TABLE shop."Odd name" (v text);
+CREATE TABLE shop.parts (id int, v text) PARTITION BY RANGE (id);
+CREATE TABLE shop.parts_low PARTITION OF shop.parts FOR VALUES FROM (0) TO (1000000);
+CREATE FUNCTION shop.stamp() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN NEW.note := NEW.note || '!'; RETURN NEW; END $f$;
+CREATE TRIGGER stamp BEFORE INSERT ON shop.orders FOR EACH ROW EXECUTE FUNCTION shop.stamp();
+INSERT INTO public.items (name) SELECT 'item ' || i FROM generate_series(1, ${rows}) i;
+INSERT INTO shop.orders (item, note) SELECT i, 'order ' || i FROM generate_series(1, ${rows}) i;
+INSERT INTO shop.parts SELECT i, repeat('x', 3000) FROM generate_series(1, ${rows}) i;
+CREATE MATERIALIZED VIEW shop.totals AS SELECT count(*) AS n FROM shop.orders;
+GRANT USAGE ON SCHEMA shop TO reader;
+GRANT SELECT ON ALL TABLES IN SCHEMA shop TO reader;
+SELECT lo_from_bytea(0, 'a large object') > 0;
+`;
+
+describe.skipIf(reason !== undefined).each([
+  { version: "16", image: "postgres:16-alpine" },
+  { version: "17", image: IMAGES.postgres.ref },
+])("the data task on PostgreSQL $version", ({ version, image }) => {
+  const world = new DataTaskWorld("postgres", `pg${version}`);
+  const live = "live";
+  const copy = "copy";
+
+  /** `sql` as the superuser on `host`. */
+  const sql = (host: string, text: string, database = "app") =>
+    world.exec(
+      host,
+      ["psql", "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", database],
+      text,
+    );
+
+  /** The app's database made anew on `host`, as OpsCrew's user makes it. */
+  function fresh(host: string, rows: number): void {
+    const names = ["opscrew_data_new", "opscrew_data_old", "opscrew_data_base", "app"];
+    sql(
+      host,
+      names.map((name) => `DROP DATABASE IF EXISTS ${name} WITH (FORCE);`).join("\n"),
+      "postgres",
+    );
+    sql(
+      host,
+      `SET ROLE opscrew;
+CREATE DATABASE app TEMPLATE template0 LC_COLLATE 'C' LC_CTYPE 'C.UTF-8';
+COMMENT ON DATABASE app IS 'the shop';
+REVOKE ALL ON DATABASE app FROM PUBLIC;
+GRANT CONNECT ON DATABASE app TO reader;
+ALTER DATABASE app SET search_path = "$user", public, shop;
+ALTER DATABASE app SET "TimeZone" = 'Europe/Belgrade';
+ALTER DATABASE app SET default_transaction_read_only = off;`,
+      "postgres",
+    );
+    if (rows > 0) sql(host, `SET ROLE opscrew;\n${app(rows)}`);
+  }
+
+  const orders = () => sql(live, "SELECT count(*) FROM shop.orders;");
+  /** Every login, right, owner and setting that has to be as it was. */
+  const look = () =>
+    [
+      sql(
+        live,
+        `SELECT datname, datdba::regrole, datacl, datcollate, datctype, datallowconn, shobj_description(oid, 'pg_database') FROM pg_database WHERE NOT datistemplate ORDER BY 1;
+SELECT setconfig FROM pg_db_role_setting ORDER BY 1;`,
+      ),
+      sql(
+        live,
+        `SELECT nspname, relname, relkind, relowner::regrole, relacl FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE nspname IN ('public', 'shop') ORDER BY 1, 2;
+SELECT nspname, nspowner::regrole, nspacl FROM pg_namespace WHERE nspname IN ('public', 'shop') ORDER BY 1;
+SELECT extname, extowner::regrole FROM pg_extension ORDER BY 1;
+SELECT lomowner::regrole, lomacl FROM pg_largeobject_metadata;`,
+      ),
+    ].join("\n");
+  const run = (job: string, env: Record<string, string> = {}, script?: string) =>
+    world.task(
+      {
+        DATA_JOB: job,
+        DATA_HOST: live,
+        DATA_PORT: "5432",
+        DATA_NAME: "app",
+        PGSSLMODE: "disable",
+        ...env,
+      },
+      script,
+    );
+  const copies = (env: Record<string, string> = {}, script?: string) =>
+    run(
+      "copy",
+      { DATA_SOURCE_HOST: copy, DATA_DISK_BYTES: DISK, DATA_RUN: "snap-1", ...env },
+      script,
+    );
+
+  beforeAll(async () => {
+    world.pull([image, IMAGES.postgres.ref].filter((one) => !hasImage(one)));
+    for (const host of [live, copy]) {
+      await world.start(host, image, { POSTGRES_PASSWORD: PASSWORD }, [
+        "pg_isready",
+        "-h",
+        "127.0.0.1",
+        "-U",
+        "postgres",
+      ]);
+      // What RDS and Cloud SQL give the first user, and a user the owner of the app added.
+      sql(
+        host,
+        `CREATE ROLE opscrew LOGIN CREATEDB CREATEROLE PASSWORD '${PASSWORD.replaceAll("'", "''")}';
+GRANT pg_monitor, pg_signal_backend TO opscrew;
+CREATE ROLE reader LOGIN;`,
+        "postgres",
+      );
+      fresh(host, host === live ? 40 : 25);
+    }
+  }, HOOK_MS);
+  afterAll(() => world.remove(), HOOK_MS);
+
+  it("checks every table of every database", () => {
+    const { status, last, output } = run("check");
+    expect(output).toContain("count of=live database=app tables=4 rows=120");
+    expect(last).toBe("done job=check databases=1 tables=4 rows=120");
+    expect(status).toBe(0);
+  });
+
+  it("checks an empty database", () => {
+    sql(live, "CREATE DATABASE nothing OWNER opscrew;", "postgres");
+    expect(run("check", { DATA_NAME: "nothing" }).output).toContain(
+      "database=nothing tables=0 rows=0",
+    );
+    sql(live, "DROP DATABASE nothing;", "postgres");
+  });
+
+  it("puts a copy in the live one's place, and leaves its owner, rights and settings", () => {
+    fresh(live, 40);
+    const before = look();
+    const { last, output } = copies();
+    expect(last).toBe("done job=copy tables=4 rows=75");
+    expect(output).toContain("count of=source tables=4 rows=75");
+    expect(orders()).toBe("25");
+    // The next row goes on after the copied ones, and the trigger ran for no copied row.
+    expect(sql(live, "INSERT INTO shop.orders (item, note) VALUES (1, 'new') RETURNING id;")).toBe(
+      "26",
+    );
+    expect(sql(live, "SELECT note FROM shop.orders WHERE id = 1;")).toBe("order 1!");
+    expect(
+      sql(live, "SELECT convert_from(lo_get(oid), 'UTF8') FROM pg_largeobject_metadata;"),
+    ).toBe("a large object");
+    expect(sql(live, "SELECT n FROM shop.totals;")).toBe("25");
+    expect(sql(live, "SHOW search_path;")).toBe('"$user", public, shop');
+    // The same run again changes nothing.
+    expect(copies().last).toBe("done job=copy tables=4 rows=76");
+    expect(run("finish", { DATA_RUN: "snap-1" }).last).toBe("done job=finish");
+    expect(look()).toBe(before);
+    expect(run("finish", { DATA_RUN: "snap-1" }).last).toBe("done job=finish");
+  });
+
+  it("goes back to what the app had", () => {
+    fresh(live, 40);
+    const before = look();
+    copies();
+    expect(orders()).toBe("25");
+    // Another restore doesn't take the way back of this one.
+    expect(copies({ DATA_RUN: "snap-2" }).last).toContain("reason=other-run");
+    expect(run("undo", { DATA_RUN: "snap-1" }).last).toBe("done job=undo");
+    expect(orders()).toBe("40");
+    expect(look()).toBe(before);
+    expect(run("undo", { DATA_RUN: "snap-1" }).last).toBe("done job=undo");
+  });
+
+  it("changes the names while the app holds connections", () => {
+    fresh(live, 40);
+    const app = world.background(live, [
+      "psql",
+      "-U",
+      "opscrew",
+      "-d",
+      "app",
+      "-c",
+      "SELECT pg_sleep(600)",
+    ]);
+    expect(copies().last).toBe("done job=copy tables=4 rows=75");
+    app.kill();
+    expect(orders()).toBe("25");
+  });
+
+  it("puts an empty copy in the live one's place", () => {
+    fresh(live, 40);
+    fresh(copy, 0);
+    expect(copies().last).toBe("done job=copy tables=0 rows=0");
+    fresh(copy, 25);
+  });
+
+  it("takes the way of MySQL where the disk has no room for both", () => {
+    fresh(live, 40);
+    const before = look();
+    const small = { DATA_DISK_BYTES: "1000000" };
+    const { last } = copies(small);
+    expect(last).toMatch(
+      /failed job=copy step=space reason=no-space app=in needs=\d+ disk=1000000$/,
+    );
+    expect(orders()).toBe("40");
+    expect(copies({ DATA_WAY: "in-place" }).last).toBe("done job=copy tables=4 rows=75");
+    expect(run("undo", { DATA_RUN: "snap-1" }).last).toContain("reason=no-way-back");
+    run("finish", { DATA_RUN: "snap-1" });
+    expect(look()).toBe(before.replace("|the shop", "|"));
+  });
+
+  it.each([
+    ["before the new database is made", "begin() {", 40],
+    ["while it loads", "  through pg_dump -h", 40],
+    ["before the names change", '  trade "$new" "$old"', 40],
+  ])("goes on after a cut %s", (_name, at, had) => {
+    fresh(live, had);
+    const before = look();
+    expect(copies({}, cut(world.script, at)).status).not.toBe(0);
+    expect(orders()).toBe(String(had));
+    expect(copies().last).toBe("done job=copy tables=4 rows=75");
+    run("finish", { DATA_RUN: "snap-1" });
+    expect(look()).toBe(before);
+  });
+
+  it("goes on after a cut between the lock and the new name, or opens the app again", () => {
+    for (const next of ["copy", "undo"]) {
+      fresh(live, 40);
+      const script = world.script.replace(
+        "BEGIN;\nSELECT format('ALTER DATABASE %I RENAME TO $2'",
+        // Killed while the app is locked out, and nothing after it reaches the server.
+        (begin) => `\\! kill -9 $$; sleep 20\n${begin}`,
+      );
+      expect(script).not.toBe(world.script);
+      expect(copies({}, script).status).not.toBe(0);
+      expect(
+        sql(live, "SELECT datallowconn FROM pg_database WHERE datname = 'app';", "postgres"),
+      ).toBe("f");
+      expect((next === "copy" ? copies() : run("undo", { DATA_RUN: "snap-1" })).last).toContain(
+        "done",
+      );
+      expect(orders()).toBe(next === "copy" ? "25" : "40");
+    }
+  });
+
+  it.each([
+    [
+      "with the old one still there",
+      '    live postgres << \'SQL\' > /dev/null || broke "$err"\nDROP DATABASE IF EXISTS :"db"',
+    ],
+    ["while it loads", "  through pg_dump -h"],
+    ["before it has its name", '  trade "$new" "$old"'],
+  ])("goes on in place after a cut %s", (_name, at) => {
+    fresh(live, 40);
+    const before = look();
+    const way = { DATA_WAY: "in-place" };
+    expect(copies(way, cut(world.script, at)).status).not.toBe(0);
+    // Twice: what a cut run leaves is enough for the next to be cut as well.
+    expect(copies(way, cut(world.script, at)).status).not.toBe(0);
+    expect(copies(way).last).toBe("done job=copy tables=4 rows=75");
+    run("finish", { DATA_RUN: "snap-1" });
+    expect(look()).toBe(before.replace("|the shop", "|"));
+  });
+
+  it("dumps to a file and loads it, without its users", () => {
+    fresh(live, 40);
+    const dump = run("dump", { DATA_FILE: "app.dump" });
+    expect(dump.last).toMatch(/^done job=dump tables=4 rows=120 bytes=\d+$/);
+    const [, sha = ""] = /sha256=([0-9a-f]{64})/.exec(dump.output) ?? [];
+    fresh(live, 3);
+    const load = {
+      DATA_FILE: "app.dump",
+      DATA_RUN: "move-1",
+      DATA_DISK_BYTES: DISK,
+      DATA_SOURCE_BYTES: "9000000",
+      DATA_OWNERS: "drop",
+    };
+    expect(run("load", { ...load, DATA_SHA256: "0".repeat(64) }).last).toContain(
+      "reason=other-file",
+    );
+    expect(run("load", { ...load, DATA_FILE: "none.dump" }).last).toContain("reason=no-file");
+    expect(run("load", { ...load, DATA_SHA256: sha }).last).toBe("done job=load tables=4 rows=120");
+    expect(orders()).toBe("40");
+  });
+
+  it("refuses an extension the live one doesn't offer, and a newer version, before any change", () => {
+    fresh(live, 40);
+    const lacks = world.script.replace(
+      "SELECT name FROM pg_available_extensions;",
+      "SELECT 'plpgsql';",
+    );
+    expect(copies({}, lacks).last).toBe(
+      "failed job=copy step=extensions reason=no-extension app=in extension=citext",
+    );
+    const newer = world.script.replace('from=$(version origin "$DATA_NAME")', "from=99");
+    expect(copies({}, newer).last).toBe("failed job=copy step=versions reason=newer-engine app=in");
+    expect(orders()).toBe("40");
+  });
+
+  it("keeps the app on its data when a load fails, and never prints the password or a row", () => {
+    fresh(live, 40);
+    const at = "  through pg_dump -h";
+    const failing = (text: string) =>
+      copies(
+        {},
+        world.script.replace(
+          at,
+          () => `  through sh -c 'printf %s "$1"; echo; exit 1' - "${text}"\n${at}`,
+        ),
+      );
+    const { last, output } = failing(
+      "DO \\$f\\$ BEGIN RAISE EXCEPTION USING MESSAGE = \\$m\\$as $DATA_PASSWORD said\\$m\\$; END \\$f\\$;",
+    );
+    expect(last).toContain(
+      "failed job=copy step=load reason=error app=in text=ERROR:  as (hidden) said",
+    );
+    expect(output).not.toContain(PASSWORD);
+    const quoted = failing("SELECT 'secret-row'::int;");
+    expect(quoted.last).toContain("invalid input syntax for type integer");
+    expect(quoted.output).not.toContain("secret-row");
+    expect(orders()).toBe("40");
+  });
+
+  it("says which login or address is wrong", () => {
+    expect(run("check", { DATA_USER: "nobody" }).last).toContain("reason=login");
+    expect(run("check", { DATA_HOST: "nowhere" }).last).toContain("reason=unreachable");
+    expect(run("check", { DATA_NAME: "missing" }).last).toBe(
+      "failed job=check step=read reason=no-database app=in",
+    );
+    expect(run("check", { DATA_PASSWORD: "" }).last).toContain("reason=no-login");
+    expect(run("check", { DATA_HOST: "-h" }).last).toContain("reason=bad-host");
+  });
+});
