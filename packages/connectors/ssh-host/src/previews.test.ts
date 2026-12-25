@@ -110,6 +110,16 @@ function addPreview(fake: FakeHost, n: number): void {
   fake.dirs.set(`${DIR}-pr-${n}`, { owner: "deploy", group: "deploy", mode: "750", entries: 3 });
 }
 
+describe("the previews' own certificate", () => {
+  it("is loaded again by a proxy whose configuration stays the same (#607)", () => {
+    const plan = previewsPlan();
+    const { apply } = stepScripts(plan, onlyStep(plan));
+    expect(apply.indexOf("Cache-Control:must-revalidate")).toBeGreaterThan(
+      apply.indexOf('put "$TLS_DIR/origin.key"'),
+    );
+  });
+});
+
 describe("the preview key and the cron line", () => {
   it("are OpsCrew's restricted line and an hourly line at a minute from the app's name, never 0", () => {
     const key = ed25519PublicKey();

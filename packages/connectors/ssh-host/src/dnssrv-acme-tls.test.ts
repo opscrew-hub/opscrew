@@ -363,6 +363,8 @@ printf '%s\\n' "$@" > "${dockerArgsLog.replace(/\\/g, "/")}"
       const dockerArgs = readFileSync(dockerArgsLog, "utf8").trim().split("\n");
       expect(dockerArgs.slice(0, 3)).toEqual(["exec", "caddy-container-123", "curl"]);
       expect(dockerArgs).toContain("http://127.0.0.1:2019/load");
+      // The configuration is the same as before the renewal: Caddy loads it only when told to.
+      expect(dockerArgs).toContain("Cache-Control:must-revalidate");
 
       // Negative: invalid app name is refused before calling certbot.
       const badApp = spawnSync("sh", [toSh(scriptPath)], {
@@ -401,7 +403,7 @@ describe("the app's own names (dnssrv-acme-tls for an app behind an edge, #599)"
     return step;
   };
 
-  it("keeps the previews' plan, hash and scripts as they were", () => {
+  it("keeps the previews' plan, hash and scripts, and says why their renewal changed (#607)", () => {
     const wildcard = {
       app: "shop-preview",
       domain: "preview.example.com",
@@ -411,6 +413,7 @@ describe("the app's own names (dnssrv-acme-tls for an app behind an edge, #599)"
     };
     const step = stepOf(wildcard);
     expect(Object.keys(step.params)).not.toContain("names");
+    expect(step.reason).toContain("the proxy loads each renewed certificate");
     expect(sha256Hex(JSON.stringify([step, dnssrvAcmeTlsStepScripts(step)]))).toBe(
       "3b32284504c3da7cc63d047d11b2a61410dfb20af5dc3c21de506457d7b52534",
     );
@@ -557,6 +560,26 @@ describe("the app's own names (dnssrv-acme-tls for an app behind an edge, #599)"
 
   it("makes Caddy read the certificate again although its configuration is the same", () => {
     expect(renderAppTlsScript()).toContain("-H Cache-Control:must-revalidate");
+  });
+
+  it("reads through which DNS provider the server renews its certificate (#607)", async () => {
+    const run = async () => ({
+      exitCode: 0,
+      stdout:
+        "look=app-tls\nEnvironment=OPSCREW_DOMAIN=shop.example.com\nEnvironment=OPSCREW_DOMAIN_WWW=no\nEnvironment=OPSCREW_ACME_HOOK=/usr/local/lib/opscrew/opscrew-acme-dns01-bunny\ntimer=yes\nfiles=yes\ncertificate=yes\n",
+      stderr: "",
+    });
+    expect((await readAppTls({ host: "server", run }, "shop"))?.renews).toEqual({
+      domain: "shop.example.com",
+      www: false,
+      dns: "bunny",
+    });
+  });
+
+  it("refuses a step that names only part of a zone (#607)", () => {
+    const step = stepOf(elsewhere);
+    const { dnsZoneId: _id, ...params } = step.params;
+    expect(() => dnssrvAcmeTlsStepScripts({ ...step, params })).toThrow(/neither the zone nor/);
   });
 
   it("reads which certificate the server renews, and what is left of one", async () => {

@@ -46,6 +46,7 @@ import {
   edgeApprovalNotes,
   leavesEdgeNote,
   originCertificateStep,
+  preflightOriginCertificate,
   withServedEdgeNames,
 } from "./dnssrv-edge";
 import { runProvision } from "./run";
@@ -597,6 +598,39 @@ describe.skipIf(!findExecutable("git"))(
         at: expect.any(String),
       });
       expect(await w.mainFile()).not.toContain("certificate_later");
+    });
+
+    it("asks the server through which DNS it renews, and needs the token for another", async () => {
+      const at = { lastApplyAt: "2026-12-01T00:00:00.000Z" };
+      let look = `${renewing(DOMAIN)}Environment=OPSCREW_ACME_HOOK=/usr/local/lib/opscrew/opscrew-acme-dns01-bunny\n`;
+      const w = await setup({ dns, token: null, deployment: at, look: () => look });
+      const plan = await w.plan();
+      const zone = { id: 4321, name: "example.com" };
+      const check = () =>
+        preflightOriginCertificate(w.deps, plan, zone, w.services, "opscrew provision");
+      await expect(check()).resolves.toBeUndefined();
+      look = renewing(DOMAIN);
+      await expect(check()).rejects.toThrow(/OPSCREW_BUNNY_ACME_KEY is missing/);
+    });
+
+    it("looks for a renewal this computer has no record of when an app leaves Bunny.net", async () => {
+      const w = await setup({ dns, token: null });
+      const asked: string[] = [];
+      const step = (before: string | undefined) =>
+        originCertificateStep(w.deps, {
+          plan: directPlan(bunnyPlan(dns)),
+          before,
+          command: "opscrew provision",
+          phase: "provision",
+          server: async () => {
+            asked.push(String(before));
+            throw new Error("asked the server");
+          },
+        });
+      expect(await step(undefined)).toBeUndefined();
+      expect(await step("gcore")).toBeUndefined();
+      await expect(step("bunny")).rejects.toThrow("asked the server");
+      expect(asked).toEqual(["bunny"]);
     });
 
     it("keeps asking later while the name doesn't point at the edge", async () => {
