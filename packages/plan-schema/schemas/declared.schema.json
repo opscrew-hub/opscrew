@@ -1971,6 +1971,23 @@
             "portOffset": {
               "description": "Set by design, not declared.",
               "not": {}
+            },
+            "startScript": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "files": {
+                  "maxItems": 16,
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": ["path"],
+              "additionalProperties": false
             }
           },
           "required": ["serverScript"],

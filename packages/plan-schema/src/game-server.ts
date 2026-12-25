@@ -2282,6 +2282,56 @@ export const LinuxGsmPortsSchema = z
 const DISK_GB_MESSAGE =
   "must be a whole number of GB from 1 to 4096: the disk the game's installation and worlds need, such as 8";
 
+/**
+ * The limits of a native game's start script (`linuxgsm.startScript`, issue #609), read from the
+ * commit by provision and checked again by the deploy: the script's bytes, all the files' bytes
+ * together, and how many files it may read. A path fits a tar entry's name.
+ */
+export const GAME_START_SCRIPT_LIMITS = {
+  scriptBytes: 256 * 1024,
+  totalBytes: 512 * 1024,
+  files: 16,
+  pathLength: 100,
+} as const;
+
+/** One file of a native game's start script, from the repository's root. */
+const StartScriptPathSchema = z.string().superRefine((path, ctx) => {
+  const problem =
+    path.length > GAME_START_SCRIPT_LIMITS.pathLength
+      ? `must be at most ${GAME_START_SCRIPT_LIMITS.pathLength} characters`
+      : path.split("/").some((segment) => segment.startsWith("-"))
+        ? "must not have a folder or file name that starts with `-`"
+        : relativePathIssue(path, "data")?.replace("the game data root", "the repository's root");
+  if (problem !== undefined) ctx.addIssue({ code: "custom", message: problem });
+});
+
+/**
+ * A script of the repository that a bare-metal game's server runs before each start of the game,
+ * such as one that installs its mods (issue #609, ADR 0043's amendment). `opscrew provision` puts
+ * the script's SHA-256 in the host plan, and the server runs only a script that matches it.
+ */
+const GameStartScriptSchema = z
+  .strictObject({
+    /** The script, from the repository's root (e.g. `scripts/install-mods.sh`). */
+    path: StartScriptPathSchema,
+    /** The files it reads, such as a list of mods. They may change without a new approval. */
+    files: z.array(StartScriptPathSchema).max(GAME_START_SCRIPT_LIMITS.files).optional(),
+  })
+  .superRefine((script, ctx) => {
+    for (const [index, file] of (script.files ?? []).entries()) {
+      if (file === script.path) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["files", index],
+          message: "is the script itself; list only the other files it reads",
+        });
+      } else if (script.files?.indexOf(file) !== index) {
+        ctx.addIssue({ code: "custom", path: ["files", index], message: "is listed twice" });
+      }
+    }
+  });
+export type GameStartScript = z.output<typeof GameStartScriptSchema>;
+
 const PORT_OFFSET_MESSAGE =
   "must be a whole number from 0 to 1000: how far every port in linuxgsm.ports moves, such as 10";
 
@@ -2330,6 +2380,8 @@ export const LinuxGsmConfigSchema = z
       .min(0, { error: PORT_OFFSET_MESSAGE })
       .max(LINUXGSM_PORT_LIMITS.offset, { error: PORT_OFFSET_MESSAGE })
       .optional(),
+    /** A script of the repository the server runs before each start of the game (issue #609). */
+    startScript: GameStartScriptSchema.optional(),
   })
   .superRefine((linuxgsm, ctx) => {
     if (linuxgsm.ports === undefined) {
