@@ -353,7 +353,9 @@ export async function rotateSiteAppSecrets(
   const command = options.undo === true ? `${again} --undo` : again;
   await requireDeploysGo(deps, plan, options.github, command);
   // One that began wrote some of them itself, and goes on with the values it kept.
-  if (began === undefined) await requireNewestValues(deps, plan, options.github, { again });
+  if (began === undefined) {
+    await requireNewestValues(deps, plan, options.github, { again, writes: secrets });
+  }
   // What the deploy puts live, before anything is kept, asked or changed.
   const inputs = await runningInputs(deps, plan, options.github, options.services ?? {}, {
     unchanged: "Nothing was changed.",
