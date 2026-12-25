@@ -23,7 +23,10 @@ Every command takes `--app <key>` and `--env <name>` as every OpsCrew command do
   also go to stderr.
 - `--json` asks nothing, so a run needs `--approve`. A hash given is the approval, in a terminal too.
 - **A run id** is 12 characters `0-9a-f`, unique per run. Give the apply run the id from the plan, so the
-  report can be fetched when the job that waits is cut off. An id that already ran is refused.
+  report can be fetched when the job that waits is cut off. An id that already ran is refused with
+  `INVALID_INPUT`, also after its report was read or removed: the server keeps the last 50 ids in memory
+  until it restarts. A start that was cut off doesn't use up its id when its cleanup reached the server
+  before a test began. After that the run is stopped, its id stays used, and `--fetch` gets its report.
 - **A run that was cut off** on this computer is followed first by the next `opscrew benchmark` for the
   same server, instead of starting another. An ephemeral runner knows of none: use `--fetch`.
 - `opscrew advise --benchmark <file>` takes a report file.
@@ -47,6 +50,7 @@ The hash isn't used up: the same plan may run again with it, under another run i
 | 1 | Refused, not approved, or something else is at work on the server | `opscrew-benchmark-error` |
 | 1 | The run ended early or failed | `opscrew-benchmark-report`, with its figures until then |
 | 1 | `--stop` could not remove everything | `opscrew-benchmark-stop` |
+| 1 | `--fetch`: the server has no report of this run (`BENCHMARK_REPORT_MISSING`): it never ran there, its report was read or a day has passed, or the server restarted | `opscrew-benchmark-error` |
 | 2 | An error: bad input, a server out of reach | `opscrew-benchmark-error` |
 
 Read `kind` to tell the documents apart, not the exit code.
@@ -152,7 +156,8 @@ The plan's fields up to `hardware`, then:
 }
 ```
 
-- `outcome`: `completed` (`reason` is `null`), `stopped` or `failed`. `reason.code`: `memory`,
+- `outcome`: `completed` (`reason` is `null`), `stopped` or `failed`. `reason.code`: `ids` (the run's
+  id could not be recorded, so nothing was measured; `failed`), `memory`,
   `pressure`, `killed`, `disk`, `app`, `asked`, `folder`, `time`, `interrupted`, `nothing-measured`,
   `log-lost`.
 - `value` is the middle one of `runs`; `low` and `high` are the lowest and the highest.
@@ -217,8 +222,9 @@ is checked prints its `opscrew-benchmark-report` instead, with exit 1 unless it 
 doesn't confirm that the run is at work, after three tries, the command follows it to its end.
 
 **One id, one run.** Every plan proposes a new `runId`. A job that is retried asks `--fetch <runId>` first and
-starts only when that finds nothing: a start repeated from another computer with the id of a finished run is
-refused, and when that start fails halfway its cleanup removes the finished run's report.
+starts only when that finds nothing: a start repeated with the id of a run that began is refused, from
+any computer, and never removes that run's report. When a second job's start with the same id is cut off, its
+cleanup leaves the first job's run alone. A server out of reach is `COMMAND_FAILED`, with exit code 2.
 
 **The login.** On a server OpsCrew created, the benchmark logs in as the user `deploy` with the app's own
 deploy key and the host key pinned at provisioning, and becomes root there through Docker, as OpsCrew's

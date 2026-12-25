@@ -4,7 +4,8 @@
 
 ## Decisions
 
-1. **Two parts that share only the look.** The benchmark is a plan of its own that leaves nothing. Tuning
+1. **Two parts that share only the look.** The benchmark is a plan of its own that leaves nothing
+   but the last runs' ids, in memory (`/run/opscrew-benchmark-ids`), so no id runs twice. Tuning
    is ordinary desired state in `opscrew/plan.yaml`, applied by the host plan OpsCrew already has. So the
    safety model doesn't change: both are approved by hash, and no standing approval is added.
 2. **Tools run in throwaway containers** where Docker is there (R2):
