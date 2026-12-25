@@ -189,6 +189,29 @@ describe.skipIf(!findExecutable("git"))("the way back of a move to a cloud (feat
     expect(h.clashes).toEqual([]);
   });
 
+  it.each(["goes on", "is aborted"])(
+    "stops it first when a window was cut and %s",
+    async (then) => {
+      const h = await cloudHarness();
+      await run(h, { to: "aws" });
+      await h.merge();
+      Object.assign(h.kill, { on: "runDataTask load", after: true });
+      await run(h).catch(() => undefined);
+      Object.assign(h.kill, { on: undefined, after: false, dead: false });
+      expect([old(h).app, h.runs.web, h.data.app]).toEqual([false, 1, DATA]);
+      const seen = h.kill.seen.length;
+      const result = then === "goes on" ? await run(h) : await abort(h);
+      expect(result).toMatchObject({ done: true });
+      const after = h.kill.seen.slice(seen);
+      expect(after.indexOf("stopApp")).toBeGreaterThanOrEqual(0);
+      expect(after.indexOf("stopApp")).toBeLessThan(
+        after.findIndex((name) => name.startsWith("docker compose up")),
+      );
+      expect(h.clashes).toEqual([]);
+      expect([old(h).app, h.runs.web]).toEqual(then === "goes on" ? [false, 1] : [true, 0]);
+    },
+  );
+
   it("stops it when a switch that was cut is declined, or changed by hand and declined", async () => {
     const h = await cutSwitch(false);
     const usual = refuse(h, "Write the Cloudflare DNS records");
