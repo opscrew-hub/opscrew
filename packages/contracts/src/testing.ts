@@ -34,6 +34,8 @@ export interface FileCase extends FileOutcome {
   readonly events: readonly FileEvent[];
   /** Absent: {@link FILE_CASE_MOMENT}. */
   readonly moment?: string;
+  /** When the run ended that `moment` was just before, and that this undoes (the ask's `undoes`). */
+  readonly undoes?: string;
   /** False: an old version from then may be gone. */
   readonly complete?: false;
   /** The run has taken longer than old versions are surely kept. */
@@ -189,6 +191,7 @@ export const FILE_CASES: readonly FileCase[] = [
       { at: fileTime(12), copyOf: 0 },
     ],
     moment: fileTime(12, -1),
+    undoes: fileTime(12, 60_000),
     is: "remove",
   },
   {
@@ -210,6 +213,7 @@ export const FILE_CASES: readonly FileCase[] = [
       { at: fileTime(13), deleted: true },
     ],
     moment: fileTime(12, -1),
+    undoes: fileTime(12, 60_000),
     is: "nothing",
   },
   {
@@ -220,6 +224,7 @@ export const FILE_CASES: readonly FileCase[] = [
       { at: fileTime(12), copyOf: 0 },
     ],
     moment: fileTime(12, -1),
+    undoes: fileTime(12, 60_000),
     is: "change",
     has: "newer",
   },
@@ -232,8 +237,92 @@ export const FILE_CASES: readonly FileCase[] = [
       { at: fileTime(12), copyOf: 0 },
     ],
     moment: fileTime(12, -1),
+    undoes: fileTime(12, 60_000),
     is: "remove",
     azure: { is: "change", has: "last" },
+  },
+  {
+    name: "brought back hours into a long run, which is undone",
+    events: [
+      { at: fileTime(2), put: "old" },
+      { at: fileTime(11), deleted: true },
+      { at: fileTime(12, 5 * 3_600_000), copyOf: 0 },
+    ],
+    moment: fileTime(12, -1),
+    undoes: fileTime(12, 6 * 3_600_000),
+    is: "remove",
+  },
+  {
+    name: "removed by a run and brought back by its undo, which is repeated",
+    events: [
+      { at: fileTime(2), put: "old" },
+      { at: fileTime(12), deleted: true },
+      { at: fileTime(12, 120_000), copyOf: 0 },
+    ],
+    moment: fileTime(12, -1),
+    undoes: fileTime(12, 60_000),
+    is: "same",
+    has: "old",
+  },
+  {
+    name: "deleted since a run and brought back by a second one, and the first is undone",
+    events: [
+      { at: fileTime(2), put: "old" },
+      { at: fileTime(12, 90_000), deleted: true },
+      { at: fileTime(12, 120_000), copyOf: 0 },
+    ],
+    moment: fileTime(12, -1),
+    undoes: fileTime(12, 60_000),
+    is: "same",
+    has: "old",
+  },
+  {
+    name: "brought back by a run and again by a second one, and the first is undone",
+    events: [
+      { at: fileTime(2), put: "old" },
+      { at: fileTime(11), deleted: true },
+      { at: fileTime(12), copyOf: 0 },
+      { at: fileTime(12, 90_000), deleted: true },
+      { at: fileTime(12, 120_000), copyOf: 0 },
+    ],
+    moment: fileTime(12, -1),
+    undoes: fileTime(12, 60_000),
+    is: "remove",
+  },
+  {
+    name: "removed again by an undo, which is undone",
+    events: [
+      { at: fileTime(2), put: "old" },
+      { at: fileTime(11), deleted: true },
+      { at: fileTime(12), copyOf: 0 },
+      { at: fileTime(13), deleted: true },
+    ],
+    moment: fileTime(13, -1),
+    undoes: fileTime(13, 60_000),
+    is: "back",
+    has: "old",
+  },
+  {
+    name: "brought back by an undo, which is undone",
+    events: [
+      { at: fileTime(2), put: "old" },
+      { at: fileTime(12), deleted: true },
+      { at: fileTime(13), copyOf: 0 },
+    ],
+    moment: fileTime(13, -1),
+    undoes: fileTime(13, 60_000),
+    is: "remove",
+  },
+  {
+    name: "brought back by a run of which there is no record",
+    events: [
+      { at: fileTime(2), put: "old" },
+      { at: fileTime(11), deleted: true },
+      { at: fileTime(12), copyOf: 0 },
+    ],
+    moment: fileTime(12, -1),
+    is: "remove",
+    azure: { is: "same", has: "old" },
   },
   {
     name: "written again by the app with the same content, and the moment is just before that",
@@ -243,6 +332,7 @@ export const FILE_CASES: readonly FileCase[] = [
       { at: fileTime(12), put: "old" },
     ],
     moment: fileTime(12, -1),
+    undoes: fileTime(12, 60_000),
     is: "remove",
     azure: { is: "same", has: "old" },
   },

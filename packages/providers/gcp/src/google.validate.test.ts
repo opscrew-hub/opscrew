@@ -329,7 +329,7 @@ describe.skipIf(!IT_ENABLED)("GCP HCL OpenTofu validation against hashicorp/goog
       config: {},
       alternatives: [],
     };
-    for (const ownFileRules of [false, true]) {
+    for (const fileRules of [undefined, { yours: true, days: 30 }]) {
       const files = renderGcpHcl({
         appName: "acme-gcp",
         environment: "prod",
@@ -344,7 +344,7 @@ describe.skipIf(!IT_ENABLED)("GCP HCL OpenTofu validation against hashicorp/goog
           "google_memorystore_instance.app",
           "terraform_data.files_since",
         ],
-        ownFileRules,
+        ...(fileRules === undefined ? {} : { fileRules }),
         dataTask: DATA_TASK,
         github: { owner: "acme", repo: "web", environmentName: "prod" },
       });
