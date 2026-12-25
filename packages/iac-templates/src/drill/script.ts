@@ -37,7 +37,7 @@ import {
   snapshotParts,
 } from "../workflow/snapshots";
 import { appFolder, approvalExpiry, readApproval, START_LOCK } from "../workflow/switch";
-import { DRILL_DIR, drillName, renderDrill } from "./index";
+import { DRILL_DIR, drillImageShape, drillName, renderDrill } from "./index";
 import {
   DRILL_APPROVAL_FILE,
   DRILL_HEALTH_POLL_SECONDS,
@@ -303,6 +303,7 @@ export function drillCommand(plan: DeployPlan): string[] {
   const timedOut = `${DRILL_DIR}/.timed-out`;
   const recipe = DRILL_RECIPE_DIR;
   const zeros = "0\\{64\\}";
+  const image = drillImageShape(plan);
   // The scheduled drill: on a server only, in its slot, with no one-time approval.
   const scheduled = local
     ? []
@@ -358,7 +359,7 @@ export function drillCommand(plan: DeployPlan): string[] {
     `chmod 700 ${DIR} || drill_finish failed files`,
     `for _drill_f in ${DIR}/*.env; do if [ -f "$_drill_f" ]; then chmod 600 "$_drill_f" || drill_finish failed files; fi; done`,
     `[ -f ${DIR}/compose.yaml ] || drill_finish failed files`,
-    `_drill_image="$(sed -n 's|^ *image: *\\(ghcr\\.io/[a-z0-9._/-]*\\)@sha256:${zeros}$|\\1|p' ${DIR}/compose.yaml | head -n 1)"`,
+    `_drill_image="$(sed -n 's|^ *image: *\\(${image.sed}\\)@sha256:${zeros}$|\\1|p' ${DIR}/compose.yaml | head -n 1)"`,
     '[ -n "$_drill_image" ] || drill_finish failed files',
     '_drill_image="$_drill_image@sha256:$_drill_hex"',
     `{ sed "s|@sha256:${zeros}\\$|@sha256:$_drill_hex|" ${DIR}/compose.yaml > ${DIR}/compose.yaml.new && mv -f ${DIR}/compose.yaml.new ${DIR}/compose.yaml; } || drill_finish failed files`,
@@ -574,7 +575,7 @@ export function drillCommand(plan: DeployPlan): string[] {
         ]),
     `  [ -f ${DIR}/compose.yaml ] || drill_finish failed files`,
     '  case "$_drill_image" in',
-    `    ghcr.io/*@sha256:*${local ? ` | opscrew-local/${plan.app.name}:*` : ""}) ;;`,
+    `    ${image.glob}@sha256:*${local ? ` | opscrew-local/${plan.app.name}:*` : ""}) ;;`,
     "    *) drill_finish failed files ;;",
     "  esac",
     '  case "${_drill_image#ghcr.io/}" in *[!a-z0-9._/@:-]*) drill_finish failed files ;; esac',

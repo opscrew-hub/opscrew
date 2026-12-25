@@ -698,9 +698,9 @@ function inSlot(hours = 0): void {
 }
 
 /** The scheduled drill's recipe, as the host plan writes it: its files, then values.env (600). */
-function recipe(): void {
-  for (const file of drillRecipe(SCHEDULED, {
-    repository: REPOSITORY,
+function recipe(plan = SCHEDULED, repository = REPOSITORY): void {
+  for (const file of drillRecipe(plan, {
+    repository,
     env: ENV,
     previewValues: true,
   })) {
@@ -774,6 +774,45 @@ describe.skipIf(!shWorks())("snapshot.sh drill scheduled", { timeout: 300_000 },
     expect(result.output).not.toContain(VALUES.trim());
     expect(read(at(DRILLS_LOG, SCHEDULED))).not.toContain(VALUES.trim());
   });
+
+  it.each([
+    [{ provider: "gitlab-ci", registry: "gitlab-registry" }, "registry.gitlab.com/acme/shop"],
+    [
+      {
+        provider: "forgejo-actions",
+        registry: "forgejo-registry",
+        workflowPath: ".forgejo/workflows/opscrew-deploy.yml",
+      },
+      "git.example.com:3000/acme/shop",
+    ],
+  ])(
+    "drills the image of another Git host's registry, on its schedule and by hand (#587)",
+    (cicd, repository) => {
+      const plan = DeployPlanSchema.parse({
+        ...SCHEDULED,
+        supplyChain: { ...SCHEDULED.supplyChain, sign: false },
+        cicd: { branch: "main", deployTags: { enabled: false }, ...cicd },
+      });
+      scheduledMachine();
+      write(at("snapshot.sh", plan), `${snapshotScript(plan).join("\n")}\n`);
+      recipe(plan, repository);
+      inSlot();
+      const scheduled = scheduledDrill();
+      expect(scheduled.record, scheduled.output).toMatchObject({ result: "healthy", id: ID });
+      expect(calls()).toContain(`docker image inspect ${repository}@sha256:${B}`);
+      expect(read(`${work}/seen/${ID}/compose.yaml`)).toContain(`image: ${repository}@sha256:${B}`);
+
+      approve({}, plan);
+      const image = `${repository}@sha256:${A}`;
+      const byHand = drill([ID], {
+        stdin: input({ image, parts: ["db", "sqlite"] }, plan),
+        plan,
+        env: SCHEDULED_ENV,
+      });
+      expect(byHand.record, byHand.output).toMatchObject({ kind: "manual", result: "healthy" });
+      expect(calls()).toContain(`docker image inspect ${image}`);
+    },
+  );
 
   it("does nothing outside its slot, and runs daily in each day's slot with a daily schedule", () => {
     scheduledMachine();

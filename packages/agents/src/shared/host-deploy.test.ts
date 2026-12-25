@@ -270,7 +270,10 @@ const container = (service: string, at: number) => ({
 });
 
 /** The app's server for the commands that work on containers. */
-function containers(world: World, app: Parameters<typeof makeFakeHostFactory>[0][string] = {}) {
+function containers(
+  world: World,
+  app: Partial<Parameters<typeof makeFakeHostFactory>[0][string]> = {},
+) {
   const hosts = makeFakeHostFactory({
     [SERVER_IPV4]: { containers: ["app", "db", "app-proxy"].map(container), ...app },
   });
@@ -546,8 +549,8 @@ describe.skipIf(process.platform === "win32").each(HOSTS)(
       ["drill", (w: World) => drillSnapshot(w.deps, ID, { services: w.services })],
     ] as const)("plans, then runs, a %s", async (_name, run) => {
       const planned = await stored({ approve: false });
-      await caught(run(planned));
-      expect(planned.handler.requests[0]?.details).toContain(unseen(host));
+      const stopped = await caught(run(planned));
+      expect(planned.handler.requests[0]?.details, stopped.message).toContain(unseen(host));
 
       const world = await stored();
       await run(world);

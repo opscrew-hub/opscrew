@@ -52,11 +52,27 @@ export function localBuildImage(plan: Pick<DeployPlan, "app">, hex: string): str
 }
 
 /**
- * True for an image a drill of `plan` may run: one pinned by its digest, or on this computer a
- * local build's tag ({@link localBuildImage}).
+ * The shape of the images a drill of `plan` runs, without `@sha256:<hex>`: a basic regular
+ * expression for `sed` and a pattern for `case`. GitHub's pipeline always pushes to GHCR; another
+ * Git host's pushes to that host's registry or to the user's own, which may have a port.
+ */
+export function drillImageShape(plan: Pick<DeployPlan, "cicd">): { sed: string; glob: string } {
+  return plan.cicd.provider === "github-actions"
+    ? { sed: "ghcr\\.io/[a-z0-9._/-]*", glob: "ghcr.io/*" }
+    : { sed: "[a-z0-9][a-z0-9.:-]*/[a-z0-9._/-]*", glob: "[a-z0-9]*/*" };
+}
+
+/** An image pinned by its digest in any registry. */
+const ANY_DIGEST_REF = /^[a-z0-9][a-z0-9.-]*(?::\d+)?\/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$/;
+
+/**
+ * True for an image a drill of `plan` may run: one pinned by its digest ({@link drillImageShape}),
+ * or on this computer a local build's tag ({@link localBuildImage}).
  */
 export function drillImageOk(plan: DeployPlan, image: string): boolean {
-  if (new RegExp(DIGEST_REF_PATTERN).test(image)) return true;
+  const pinned =
+    plan.cicd.provider === "github-actions" ? new RegExp(DIGEST_REF_PATTERN) : ANY_DIGEST_REF;
+  if (pinned.test(image)) return true;
   return (
     plan.target.provider === "localhost" &&
     new RegExp(`^opscrew-local/${plan.app.name}:[0-9a-f]{12}$`).test(image)
@@ -78,7 +94,8 @@ export interface DrillSnapshot {
 /** What a drill's copy needs besides the plan and the snapshot. */
 export interface DrillOptions {
   /**
-   * The app's image, pinned by its digest: `ghcr.io/<owner>/<repo>[/<key>]@sha256:<hex>`; on this
+   * The app's image, pinned by its digest: `ghcr.io/<owner>/<repo>[/<key>]@sha256:<hex>`, or in the
+   * registry another Git host's pipeline pushes to ({@link drillImageShape}); on this
    * computer also a local build's tag ({@link localBuildImage}), which is never pulled.
    */
   image: string;
@@ -205,7 +222,7 @@ export function renderDrill(
   }
   if (!drillImageOk(plan, o.image)) {
     throw wrongTarget(
-      `The image ${JSON.stringify(o.image)} is not pinned by its digest (ghcr.io/…@sha256:<hex>).`,
+      `The image ${JSON.stringify(o.image)} is not pinned by its digest (${plan.cicd.provider === "github-actions" ? "ghcr.io" : "<registry>"}/…@sha256:<hex>).`,
     );
   }
   const dir = drillDir(snapshot.id);
