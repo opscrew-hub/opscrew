@@ -237,7 +237,8 @@ export function ownSwarmStack(
 
 /**
  * What the running services `services` ({@link swarmServiceEnv}) have for each variable the
- * rendered stack passes to them as it is (`POSTGRES_PASSWORD: ${OPSCREW_DB_PASSWORD}`).
+ * rendered stack passes to them, alone (`POSTGRES_PASSWORD: ${OPSCREW_DB_PASSWORD}`) or within
+ * other text (`NEO4J_AUTH: neo4j/${OPSCREW_SVC_GRAPH_PASSWORD}`); one passed alone goes first.
  */
 export function runningStackValues(
   swarm: RenderedSwarmStack,
@@ -249,9 +250,19 @@ export function runningStackValues(
   for (const [service, { environment }] of Object.entries(stack.services)) {
     const env = services.get(`${stackName}_${service}`);
     for (const [name, text] of Object.entries(environment ?? {})) {
-      const variable = typeof text === "string" ? /^\$\{(\w+)\}$/.exec(text)?.[1] : undefined;
+      const [, before = "", variable, after = ""] =
+        (typeof text === "string" ? /^([^$]*)\$\{(\w+)\}([^$]*)$/.exec(text) : null) ?? [];
       const value = env?.get(name);
-      if (variable !== undefined && value !== undefined) values.set(variable, value);
+      if (variable === undefined || value === undefined) continue;
+      const alone = before === "" && after === "";
+      if (
+        (alone || !values.has(variable)) &&
+        value.length > before.length + after.length &&
+        value.startsWith(before) &&
+        value.endsWith(after)
+      ) {
+        values.set(variable, value.slice(before.length, value.length - after.length));
+      }
     }
   }
   return values;

@@ -258,6 +258,9 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
   ) {
     const stack = `opscrew-${plan.app.name}`;
     const stacks = services === false ? [] : [{ Name: stack, Services: 2 }];
+    if (services !== false) {
+      await recordOwnSwarmPin(deps.paths, { clusterId: CLUSTER_1, dataNodeId: NODE_A });
+    }
     const { remote, calls } = makeFakeRemote(swarmInspectStdout({ stacks }));
     const inspected: RemoteExec = {
       ...remote,

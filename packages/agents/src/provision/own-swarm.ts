@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import {
   applySwarmPlan,
   inspectSwarmHost,
@@ -62,7 +62,10 @@ async function assembleOwnSwarmValues(
 
   const envFile = deps.env.OPSCREW_APP_ENV_FILE?.trim();
   const dotenvText =
-    envFile !== undefined && envFile !== "" ? ((await readTextIfExists(envFile)) ?? "") : "";
+    envFile !== undefined && envFile !== ""
+      ? ((await readTextIfExists(isAbsolute(envFile) ? envFile : join(deps.paths.root, envFile))) ??
+        "")
+      : "";
   const generatedFile = generatedValuesFile(deps);
   const previous = await readValidJson(generatedFile, GeneratedValuesSchema);
   const environment = await assembleAppEnv({
@@ -109,8 +112,8 @@ async function assembleOwnSwarmValues(
 
 /**
  * The generated values the running stack has and this computer keeps none of: an earlier OpsCrew
- * kept none, and this may be another computer (#580). Stops when the stack has another value than
- * this computer, or when nothing says what it has.
+ * kept none, and this may be another computer (#580). Stops, or asks in a terminal, when the stack
+ * has another value than this computer, or when nothing says what it has.
  */
 async function valuesOfRunningStack(
   deps: PhaseDeps,
