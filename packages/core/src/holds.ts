@@ -157,7 +157,7 @@ const controllerTests = (): Record<Exclude<AppMarkerName, "canary">, string> => 
  * - `app_closed`: `opscrew maintenance on` closed it;
  * - `app_stopped`: `opscrew stop` stopped it, or it is closed: nothing may start its copies;
  * - `deploys_paused`: deploys wait after an automatic rollback;
- * - `canary_runs` (`$1` is the app's name): a canary's container runs, or kamal-proxy still sends
+ * - `canary_runs` (`$1` is the app's name): a canary's container runs or restarts, or kamal-proxy still sends
  *   requests to one. When Docker can't say, or kamal-proxy can't while a canary's container is there
  *   in any state, it counts as one: nobody changes the app then;
  * - `app_waits`: any of them, so a controller changes nothing.
@@ -184,7 +184,7 @@ deploys_paused() {
   ${tests.paused}
 }
 canary_runs() {
-  _cr_ids=$(docker ps --filter "label=com.docker.compose.project=$1" --filter "label=com.docker.compose.service=canary" --filter "label=com.docker.compose.oneoff=False" --filter "status=running" -q 2>/dev/null) || return 0
+  _cr_ids=$(docker ps --filter "label=com.docker.compose.project=$1" --filter "label=com.docker.compose.service=canary" --filter "label=com.docker.compose.oneoff=False" --filter "status=running" --filter "status=restarting" -q 2>/dev/null) || return 0
   if [ -n "$_cr_ids" ]; then return 0; fi
   _cr_proxy=$(docker ps --filter "label=com.docker.compose.project=$1" --filter "label=com.docker.compose.service=app-proxy" --filter "label=com.docker.compose.oneoff=False" --filter "status=running" -q 2>/dev/null) || return 0
   _cr_proxy=$(printf '%s\\n' "$_cr_proxy" | head -n 1)

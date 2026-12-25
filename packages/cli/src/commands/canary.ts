@@ -1,5 +1,6 @@
 import {
   type CanaryRunResult,
+  canaryStateName,
   canaryStatusReport,
   runCanary,
   unfinishedPromotionLines,
@@ -252,9 +253,11 @@ export function register(program: Command, ctx: CliContext): void {
       const report = await canaryStatusReport(deps, servicesOf(ctx).canary);
       for (const { server, status } of report.servers) {
         ctx.stdout(
-          `Server ${server}: canary=${status.canaryRunning ? "running" : status.canaryImage !== null ? "stopped" : "absent"}${
+          `Server ${server}: canary=${canaryStateName(status)}${
             status.canaryImage !== null ? ` image=${status.canaryImage}` : ""
-          } restarts=${status.canaryRestarts}\n`,
+          } restarts=${status.canaryRestarts}${
+            status.canaryHealth !== undefined ? ` health=${status.canaryHealth}` : ""
+          }\n`,
         );
         const rolloutText = status.rolloutEnabled
           ? `enabled (${status.rolloutPercentage ?? 0}%)`

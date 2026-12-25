@@ -320,10 +320,83 @@ interface PlannedCanary {
   image: string;
   /** The image as the server gave it, when it names no digest. */
   unpinned?: string;
-  /** Its container is there and doesn't run. */
-  stopped?: boolean;
+  /** Why it can't take more visitors ({@link canaryTrouble}), unless `set` lowers its share. */
+  trouble?: string;
+  /** How often Docker restarted it. */
+  restarts?: number;
   /** Absent when an abort couldn't reach the server. */
   remote?: RemoteExec;
+}
+
+/** How long a canary that Docker restarted must run again before it takes more visitors. */
+const STEADY_SECONDS = 120;
+
+/**
+ * Why the canary's container can't take more visitors nor be promoted, to follow "The canary on server
+ * x"; undefined when it can. One that restarted long ago and runs since is fine: the plan names the count.
+ */
+export function canaryTrouble(status: CanaryStatus): string | undefined {
+  const { canaryRestarts: restarts, canaryUpSeconds: up } = status;
+  const log = `. Its log says why: \`docker logs --tail 100 ${status.canaryContainer ?? "<container>"}\` on that server`;
+  if (status.canaryRestarting === true) return `is restarting (${restartsText(restarts)})${log}`;
+  if (!status.canaryRunning) return "is stopped";
+  if (status.canaryHealth === "unhealthy") return `is unhealthy by its own health check${log}`;
+  if (restarts > 0 && (up === undefined || up < STEADY_SECONDS)) {
+    return `restarted ${restarts} ${restarts === 1 ? "time" : "times"}, and it must run for 2 minutes after a restart${log}`;
+  }
+  return undefined;
+}
+
+function restartsText(restarts: number): string {
+  return `${restarts} ${restarts === 1 ? "restart" : "restarts"}`;
+}
+
+/** One server's canary in `status`, its `--json` and the MCP tool. */
+export interface CanaryState {
+  server: string;
+  /** `restarting`: Docker keeps starting it again after it stops. */
+  state: "running" | "restarting" | "stopped";
+  /** How often Docker restarted it by itself. */
+  restarts: number;
+  image: string;
+  /** Its health check's word, where it has one. */
+  health?: string;
+}
+
+/** What the canary's container does, or `absent`. */
+export function canaryStateName(status: CanaryStatus): CanaryState["state"] | "absent" {
+  if (status.canaryImage === null) return "absent";
+  if (status.canaryRestarting === true) return "restarting";
+  return status.canaryRunning ? "running" : "stopped";
+}
+
+/** Every server's canary; servers without one are left out. */
+export function canaryStates(statuses: ReadonlyMap<string, CanaryStatus>): CanaryState[] {
+  return [...statuses].flatMap(([server, status]) => {
+    const state = canaryStateName(status);
+    if (state === "absent" || status.canaryImage === null) return [];
+    return [
+      {
+        server,
+        state,
+        restarts: status.canaryRestarts,
+        image: status.canaryImage,
+        ...(status.canaryHealth === undefined ? {} : { health: status.canaryHealth }),
+      },
+    ];
+  });
+}
+
+/** `status`'s lines on the canaries that don't simply run. */
+export function canaryStateLines(states: readonly CanaryState[], flag: string): string[] {
+  return states
+    .filter((c) => c.state !== "running" || c.restarts > 0 || c.health === "unhealthy")
+    .map(({ server, state, restarts, health }) => {
+      const broken = state !== "running" || health === "unhealthy";
+      return `Canary on server ${server}: ${state} (${restartsText(restarts)})${
+        health === "unhealthy" ? ", unhealthy" : ""
+      }.${broken ? ` \`opscrew canary abort${flag}\` takes it away.` : ""}`;
+    });
 }
 
 /** The digest of a pinned image, the only part that says two images are the same. */
@@ -354,6 +427,7 @@ async function readPlannedCanaries(
   servers: readonly string[],
   action: "set" | "abort",
   read: (server: string) => Promise<{ remote: RemoteExec; status: CanaryStatus }>,
+  percent: number | undefined,
 ): Promise<Map<string, PlannedCanary>> {
   const planned = new Map<string, PlannedCanary>();
   for (const server of servers) {
@@ -373,7 +447,15 @@ async function readPlannedCanaries(
     if (image === null) {
       planned.set(server, { image: "none", remote });
     } else if (PinnedImageDigestSchema.safeParse(image).success) {
-      planned.set(server, { image, remote, ...(status.canaryRunning ? {} : { stopped: true }) });
+      const lowers =
+        percent !== undefined && status.rolloutEnabled && percent < status.rolloutPercentage;
+      const trouble = lowers ? undefined : canaryTrouble(status);
+      planned.set(server, {
+        image,
+        remote,
+        restarts: status.canaryRestarts,
+        ...(trouble === undefined ? {} : { trouble }),
+      });
     } else {
       planned.set(server, { image: "unknown", unpinned: image, remote });
       if (action === "abort") {
@@ -394,8 +476,8 @@ function requirePlannedCanaries(
   flag: string,
 ): void {
   const problems: string[] = [];
-  let stops = false;
-  for (const [server, { image, unpinned, stopped }] of planned) {
+  let broken = false;
+  for (const [server, { image, unpinned, trouble }] of planned) {
     if (image === "none") {
       if (action === "set") problems.push(`No canary was found on server ${server}.`);
     } else if (image === "unknown") {
@@ -408,9 +490,9 @@ function requirePlannedCanaries(
       }
     } else if (wanted !== undefined && digestOf(image) !== digestOf(wanted)) {
       problems.push(`The canary on server ${server} runs ${image}, not ${wanted}.`);
-    } else if (action === "set" && stopped === true) {
-      stops = true;
-      problems.push(`The canary on server ${server} is stopped, so it can't take visitors.`);
+    } else if (action === "set" && trouble !== undefined) {
+      broken = true;
+      problems.push(`The canary on server ${server} ${trouble}. It can't take more visitors.`);
     }
   }
   if (problems.length === 0) return;
@@ -419,7 +501,7 @@ function requirePlannedCanaries(
     `${problems.join(" ")} Nothing was changed on any server.`,
     {
       hint: `See what runs with \`opscrew canary status${flag}\`${
-        wanted !== undefined && !stops
+        wanted !== undefined && !broken
           ? `, then run \`opscrew canary ${action}${flag}\` without --image to review a plan for it.`
           : `. \`opscrew canary abort${flag}\` takes a broken canary away.`
       }`,
@@ -544,6 +626,7 @@ function promotableImage(
   const problems: string[] = [];
   for (const [server, status] of statuses) {
     const canary = status.canaryImage;
+    const trouble = canaryTrouble(status);
     if (canary === null) {
       if (!sameImage(status.promotedImage, image) && !sameImage(status.releaseImage, image)) {
         problems.push(`No canary was found on server ${server}.`);
@@ -554,8 +637,8 @@ function promotableImage(
       );
     } else if (!sameImage(canary, image)) {
       problems.push(`The canary on server ${server} runs ${canary}, not ${image}.`);
-    } else if (!status.canaryRunning && !sameImage(status.promotedImage, image)) {
-      problems.push(`The canary on server ${server} is stopped.`);
+    } else if (trouble !== undefined && !sameImage(status.promotedImage, image)) {
+      problems.push(`The canary on server ${server} ${trouble}.`);
     } else if (
       status.canaryContainer !== null &&
       status.activeTargets.some((target) => target.startsWith(`${status.canaryContainer}:`))
@@ -587,8 +670,7 @@ function promotableImage(
  *   before anything changes, when one runs another image than `options.image` (`promote`: than the
  *   others).
  * - `set` and `promote` check for an in-progress deploy workflow and apply hash-approved host
- *   plans; `promote` then dispatches the normal deploy workflow for the canary's digest, unless
- *   every web server already runs it as its release.
+ *   plans; `promote` then always dispatches the normal deploy workflow for the canary's digest.
  * - `abort` skips the running-deploy check and applies a hash-approved host plan that waits on
  *   `.start.lock` so an operator can always abort a broken canary. It goes through every server, then
  *   throws one error that names each one where it failed.
@@ -769,8 +851,6 @@ export async function runCanary(
   let canaries: ReadonlyMap<string, PlannedCanary> | undefined;
   let promotedImage: { image: string; repo: string; digest: string } | undefined;
   let promoteWorkflow: Awaited<ReturnType<typeof prepareWorkflowDispatch>> | undefined;
-  // The canary had the running release's image: once it is taken away, there is nothing to deploy.
-  let released = false;
 
   if (hostAction === "promote") {
     const read = new Map<string, Awaited<ReturnType<typeof readCanary>>>();
@@ -781,14 +861,17 @@ export async function runCanary(
       flag,
     );
     promotedImage = await validateCanaryImage(deps, plan, image, services);
-    released = [...read.values()].every(({ status }) => sameImage(status.releaseImage, image));
-    canaries = new Map([...read].map(([server, { remote }]) => [server, { image, remote }]));
+    canaries = new Map(
+      [...read].map(([server, { remote, status }]) => {
+        const begun = status.canaryImage === null || sameImage(status.promotedImage, image);
+        return [server, { image, remote, restarts: begun ? 0 : status.canaryRestarts }];
+      }),
+    );
   }
 
   // `abort` is never blocked by a running deploy workflow; `set` and `promote` check first.
-  if (hostAction === "promote" && released && options.planOnly !== true) {
-    await checkNoRunningDeploy(deps, plan, services, environment, command);
-  } else if (hostAction === "promote" && options.planOnly !== true && promotedImage !== undefined) {
+  // A canary of the running release's image is deployed too: its values and Compose settings may differ.
+  if (hostAction === "promote" && options.planOnly !== true && promotedImage !== undefined) {
     promoteWorkflow = await prepareWorkflowDispatch(
       deps,
       plan,
@@ -802,13 +885,20 @@ export async function runCanary(
   }
 
   if (hostAction !== "promote") {
-    canaries = await readPlannedCanaries(deps, servers, hostAction, readCanary);
+    canaries = await readPlannedCanaries(
+      deps,
+      servers,
+      hostAction,
+      readCanary,
+      hostAction === "set" ? options.percent : undefined,
+    );
     requirePlannedCanaries(canaries, hostAction, wanted, flag);
   }
 
   const drafts = servers.map((server) => {
     const runAs = canaryRunAs(plan, server);
     const image = canaries?.get(server)?.image ?? promotedImage?.image ?? "unknown";
+    const restarts = canaries?.get(server)?.restarts ?? 0;
     const hostPlan = planCanaryRollout({
       app: plan.app.name,
       server,
@@ -820,6 +910,7 @@ export async function runCanary(
       port: requireWebProcess(plan, "the canary rollout").port,
       // As long as the deploy workflow's canary cleanup: a PHP runtime drains its request timeout.
       drainSeconds: drainSecondsOf(plan),
+      ...(hostAction !== "abort" && restarts > 0 ? { restarts } : {}),
       ...(runAs !== undefined ? { runAs } : {}),
     });
     return { server, image, hostPlan, hash: hostPlanHash(hostPlan) };
@@ -906,11 +997,6 @@ export async function runCanary(
 
   let deployRunUrl: string | undefined;
   let deployStatus: "deployed" | "waiting" | undefined;
-  if (released && options.planOnly !== true) {
-    deps.reporter.info(
-      `Every web server already runs ${promotedImage?.image ?? "this image"} as its release, so there is nothing to deploy.`,
-    );
-  }
   if (
     hostAction === "promote" &&
     options.planOnly !== true &&

@@ -27,7 +27,7 @@ import type { PromoteGitHubApi } from "../promote/types";
 import { requirePortainerConnection, requirePortainerToken } from "../provision/portainer";
 import type { ProvisionServices } from "../provision/types";
 import { runnerStatusLines } from "../runners";
-import type { UnfinishedPromotion } from "../scaling/canary";
+import type { CanaryState, UnfinishedPromotion } from "../scaling/canary";
 import { readReleases, releaseLines } from "../scaling/copies";
 import {
   appServerShell,
@@ -287,6 +287,8 @@ export interface ComponentStatusReport {
   stopped?: AppStoppedOnPurpose;
   /** `opscrew maintenance on` closed the app: since when, why and on which servers (107). */
   closed?: AppClosedStatus;
+  /** The canary on each server that has one: whether it runs or restarts, and how often (#611). */
+  canary?: CanaryState[];
   /** A canary's promotion that never finished: where it is done, and what to run (#605). */
   unfinishedPromotion?: UnfinishedPromotion;
   /** Servers at a `confirm-by-email` provider still awaiting email confirmation of termination. */
@@ -429,7 +431,7 @@ async function serverStatusReport(
     const promotion =
       components.status !== undefined && appDeployed(plan)
         ? await promotionStatusReport(deps, plan, home.options.services)
-        : { lines: [] };
+        : { lines: [], canary: undefined, unfinishedPromotion: undefined };
     // The apps from other repositories on a server OpsCrew created, once it could be read (FR-3015).
     const others =
       isCloudTarget(plan.target) && components.status !== undefined
@@ -459,6 +461,7 @@ async function serverStatusReport(
       ...(monitoring.monitoring !== undefined ? { monitoring: monitoring.monitoring } : {}),
       ...(stopped?.stopped === undefined ? {} : { stopped: stopped.stopped }),
       ...(stopped?.closed === undefined ? {} : { closed: stopped.closed }),
+      ...(promotion.canary === undefined ? {} : { canary: promotion.canary }),
       ...(promotion.unfinishedPromotion === undefined
         ? {}
         : { unfinishedPromotion: promotion.unfinishedPromotion }),

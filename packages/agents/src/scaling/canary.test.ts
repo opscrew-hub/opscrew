@@ -705,7 +705,7 @@ describe("the canary's image in the plans of set and abort (#605)", () => {
 
     // Again: the servers are done, and the deploy starts again.
     const again = await runCanary(deps, { action: "promote", services });
-    expect(again.applied).toBe(false);
+    expect(again.applied).toBe(true);
     expect(fake.dispatchedCalls).toHaveLength(2);
   });
 

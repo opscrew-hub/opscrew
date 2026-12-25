@@ -137,6 +137,11 @@ export const CanaryRolloutParamsSchema = z
      * 3600), as the deploy workflow's canary cleanup does.
      */
     drainSeconds: z.number().int().min(1).max(3600).default(30),
+    /**
+     * How often Docker had restarted the canary when the plan of a `set` or `promote` was made: the
+     * server refuses once it restarted again. Absent means never.
+     */
+    restarts: z.number().int().min(1).optional(),
     /** Cloud servers run directly as the `deploy` login; own servers run via sudo as `deploy`. */
     runAs: z.literal("login").optional(),
   })
@@ -163,6 +168,7 @@ export function canaryRolloutFields(
     image: p.image,
     port: p.port,
     drainSeconds: p.drainSeconds,
+    ...(p.restarts !== undefined ? { restarts: p.restarts } : {}),
     ...(p.runAs !== undefined ? { runAs: p.runAs } : {}),
   };
 }
@@ -243,19 +249,36 @@ rollout_has_percent() {
     *) return 1 ;;
   esac
 }
-# The canary's container in any state: its id, whether it runs, its image and its name, all empty
-# without one. From Docker, by Compose's labels: Compose lists no canary that compose.yaml doesn't
-# name any more. Never call it in $(...), where its fail would end only the subshell.
+# Whether $2 percent is less than the enabled share: fewer visitors is safe whatever the canary does.
+rollout_lowers() {
+  rollout_is_enabled "$1" || return 1
+  _share=$(rollout_section "$1")
+  case "$_share" in *'"percentage":'*) ;; *) return 1 ;; esac
+  _share="\${_share#*'"percentage":'}"
+  _share="\${_share%%[!0-9]*}"
+  [ -n "$_share" ] && [ "$2" -lt "$_share" ]
+}
+# The canary's container in any state: its id, whether it runs, its image and its name, whether
+# Docker restarts it, how often it did and its health check's word, all empty without one. From
+# Docker, by Compose's labels: Compose lists no canary that compose.yaml doesn't name any more.
+# Never call it in $(...), where its fail would end only the subshell.
 find_canary() {
   CANARY_ID='' CANARY_RUNNING='' CANARY_IMAGE='' CANARY_NAME=''
+  CANARY_RESTARTING='' CANARY_RESTARTS='' CANARY_HEALTH=''
   _cids=$(docker ps -a -q --no-trunc --filter "label=com.docker.compose.project=$APP" --filter 'label=com.docker.compose.service=canary' --filter 'label=com.docker.compose.oneoff=False') || fail "Docker could not say whether a canary of $APP is on server $SERVER, so nothing was changed there. Run 'opscrew canary $ACTION' again."
   CANARY_ID=$(printf '%s\\n' "$_cids" | head -n 1)
   if [ -z "$CANARY_ID" ]; then return 0; fi
-  _seen=$(docker inspect --format '{{.State.Running}}|{{.Config.Image}}|{{.Name}}' "$CANARY_ID") || fail "Docker could not say what the canary of $APP on server $SERVER runs, so nothing was changed there. Run 'opscrew canary $ACTION' again."
+  _seen=$(docker inspect --format '{{.State.Running}}|{{.Config.Image}}|{{.Name}}|{{.State.Restarting}}|{{.RestartCount}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$CANARY_ID") || fail "Docker could not say what the canary of $APP on server $SERVER runs, so nothing was changed there. Run 'opscrew canary $ACTION' again."
   CANARY_RUNNING="\${_seen%%|*}"
   _seen="\${_seen#*|}"
   CANARY_IMAGE="\${_seen%%|*}"
-  CANARY_NAME="\${_seen#*|}"
+  _seen="\${_seen#*|}"
+  CANARY_NAME="\${_seen%%|*}"
+  _seen="\${_seen#*|}"
+  CANARY_RESTARTING="\${_seen%%|*}"
+  _seen="\${_seen#*|}"
+  CANARY_RESTARTS="\${_seen%%|*}"
+  CANARY_HEALTH="\${_seen#*|}"
   CANARY_NAME="\${CANARY_NAME#/}"
 }
 # By the id that was checked, with the container's own grace period.
@@ -273,15 +296,31 @@ same_canary_image() {
     fail "The canary on server $SERVER is $CANARY_IMAGE, not the approved $ACTION image $IMAGE; run 'opscrew canary $ACTION' again to approve the current canary."
   fi
 }
-# Set: the approved canary, and one that runs. A stopped one gets no larger share of the visitors.
+# A canary that takes visitors, or a release: it runs, Docker doesn't restart it nor did since the
+# plan, and its health check, where it has one, passes. A restarting container also says it runs.
+steady_canary() {
+  _why="Its log says why ('docker logs --tail 100 $CANARY_NAME' on that server). Take it away with 'opscrew canary abort'."
+  if [ "$CANARY_RESTARTING" = true ]; then
+    fail "The canary on server $SERVER is restarting ($CANARY_RESTARTS restarts), so $1. $_why"
+  fi
+  if [ "$CANARY_RUNNING" != true ]; then
+    fail "The canary on server $SERVER is stopped, so $1. $_why"
+  fi
+  if [ "$CANARY_HEALTH" = unhealthy ]; then
+    fail "The canary on server $SERVER is unhealthy by its own health check, so $1. $_why"
+  fi
+  if ! [ "$CANARY_RESTARTS" -le "$RESTARTS" ]; then
+    fail "The canary on server $SERVER restarted since its plan (now $CANARY_RESTARTS restarts, $RESTARTS then), so $1. $_why"
+  fi
+}
+# Set: the approved canary, and a steady one unless its share gets smaller.
 require_running_canary() {
   if [ -z "$CANARY_ID" ]; then
     fail "No canary container was found for $APP on server $SERVER to $ACTION ($IMAGE)."
   fi
   same_canary_image
-  if [ "$CANARY_RUNNING" != true ]; then
-    fail "The canary on server $SERVER is stopped, so its share was not changed. Take it away with 'opscrew canary abort'."
-  fi
+  if rollout_lowers "$compact" "$PERCENT"; then return 0; fi
+  steady_canary "its share was not changed"
 }
 # An abort where no canary is left is done, whatever its plan named.
 check_abort_image() {
@@ -310,12 +349,13 @@ promoted_here() {
   _done=$(promoted_image)
   [ "\${_done##*@}" = "\${IMAGE##*@}" ]
 }
-# A canary that stopped counts only where this image's promotion already began.
+# A canary that isn't steady counts only where this image's promotion already began.
 check_promote_image() {
   if [ -n "$CANARY_ID" ]; then
     same_canary_image
-    if [ "$CANARY_RUNNING" = true ] || promoted_here; then return 0; fi
-    fail "The canary on server $SERVER is stopped, so it was not promoted and nothing was changed there. Take it away with 'opscrew canary abort'."
+    if promoted_here; then return 0; fi
+    steady_canary "it was not promoted and nothing was changed there"
+    return 0
   fi
   if promoted_here; then return 0; fi
   _done=$(release_image)
@@ -361,6 +401,7 @@ export function canaryRolloutStepScripts(step: HostStep): StepScripts {
     IMAGE: p.image,
     PORT: p.port,
     DRAIN_SECONDS: p.drainSeconds,
+    RESTARTS: p.restarts ?? 0,
     APP_DIR: `/srv/apps/${p.app}`,
   };
   /** Promote and abort run `rollout remove`, which drains for `drainSeconds`: a minute more. */
@@ -541,7 +582,14 @@ export const CanaryStatusSchema = z.strictObject({
   promotedImage: z.string().optional(),
   /** The image of the release the server was last given (`.env`). */
   releaseImage: z.string().optional(),
+  /** How often Docker restarted the canary's container by itself. */
   canaryRestarts: z.number().int().min(0),
+  /** Docker is restarting it: `canaryRunning` is true then too. */
+  canaryRestarting: z.literal(true).optional(),
+  /** How long it runs since its last start, by the server's own clock. */
+  canaryUpSeconds: z.number().int().min(0).optional(),
+  /** Its health check's word (`starting`, `healthy` or `unhealthy`), where it has one. */
+  canaryHealth: z.string().optional(),
   canaryContainer: z.string().nullable(),
   /** When the canary's container was created (ISO 8601); absent without one. */
   canaryCreatedAt: z.iso.datetime().optional(),
@@ -573,9 +621,13 @@ export function planCanaryRollout(params: CanaryRolloutParams): HostPlan {
     title: `Abort canary ${image} for ${app} on server ${server}`,
     reason: `Verifies the canary matches ${image}, disables and removes the rollout split and removes the canary container on server ${server}; primary release stays untouched.`,
   };
+  const restarted =
+    valid.restarts === undefined
+      ? ""
+      : ` (it restarted ${valid.restarts} ${valid.restarts === 1 ? "time" : "times"})`;
   const titles: Record<CanaryAction, string> = {
-    set: `Set the split of canary ${image} for ${app} on server ${server} to ${valid.percent}%`,
-    promote: `Promote canary ${image} for ${app} on server ${server}`,
+    set: `Set the split of canary ${image} for ${app} on server ${server} to ${valid.percent}%${restarted}`,
+    promote: `Promote canary ${image} for ${app} on server ${server}${restarted}`,
     abort: abort.title,
   };
   const reasons: Record<CanaryAction, string> = {
@@ -635,7 +687,8 @@ json=$(proxy_exec list --json) || proxy_silent
 find_canary
 printf '%s\\n' '${CANARY_MARK}'
 if [ -n "$CANARY_ID" ]; then
-  docker inspect --format '{{.State.Running}}|{{.Config.Image}}|{{.RestartCount}}|{{.Name}}|{{.Created}}' "$CANARY_ID" || fail "Docker could not say what the canary of $APP on server $SERVER runs."
+  docker inspect --format '{{.State.Running}}|{{.Config.Image}}|{{.RestartCount}}|{{.Name}}|{{.Created}}|{{.State.Restarting}}|{{.State.StartedAt}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$CANARY_ID" || fail "Docker could not say what the canary of $APP on server $SERVER runs."
+  date -u +%Y-%m-%dT%H:%M:%SZ
 else
   echo 'false||0|'
 fi
@@ -700,7 +753,10 @@ printf '%s\\n' "$json"`,
       { hint: "Run `opscrew canary status` again." },
     );
   }
-  const canaryLine = out.slice(canaryIdx + CANARY_MARK.length, releaseIdx).trim();
+  const [canaryLine = "", nowLine = ""] = out
+    .slice(canaryIdx + CANARY_MARK.length, releaseIdx)
+    .trim()
+    .split("\n");
   const [, releaseImage = "", promotedImage = ""] = out
     .slice(releaseIdx, proxyIdx)
     .split("\n")
@@ -708,8 +764,22 @@ printf '%s\\n' "$json"`,
   const proxyJson = out.slice(proxyIdx + PROXY_JSON_MARK.length).trim();
   const list = parseKamalProxyList(proxyJson);
   const service = list[validApp];
-  const [runningRaw = "false", imageRaw = "", restartsRaw = "0", nameRaw = "", createdRaw = ""] =
-    canaryLine.split("|");
+  const [
+    runningRaw = "false",
+    imageRaw = "",
+    restartsRaw = "0",
+    nameRaw = "",
+    createdRaw = "",
+    restartingRaw = "",
+    startedRaw = "",
+    healthRaw = "",
+  ] = canaryLine.split("|");
+  const restarting = restartingRaw.trim() === "true";
+  const upMs = Date.parse(nowLine.trim()) - Date.parse(startedRaw.trim());
+  const up =
+    runningRaw.trim() === "true" && !restarting && !Number.isNaN(upMs)
+      ? Math.max(0, Math.floor(upMs / 1000))
+      : undefined;
   const createdMs = Date.parse(createdRaw.trim());
   const containerName = nameRaw.trim().replace(/^\//, "");
 
@@ -720,6 +790,9 @@ printf '%s\\n' "$json"`,
     ...(promotedImage !== "" ? { promotedImage } : {}),
     ...(releaseImage !== "" ? { releaseImage } : {}),
     canaryRestarts: Math.max(0, Number.parseInt(restartsRaw.trim(), 10) || 0),
+    ...(restarting ? { canaryRestarting: true as const } : {}),
+    ...(up === undefined ? {} : { canaryUpSeconds: up }),
+    ...(healthRaw.trim() === "" ? {} : { canaryHealth: healthRaw.trim() }),
     canaryContainer: containerName !== "" ? containerName : null,
     ...(Number.isNaN(createdMs) ? {} : { canaryCreatedAt: new Date(createdMs).toISOString() }),
     activeTargets: service?.targets ?? [],

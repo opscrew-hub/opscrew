@@ -376,7 +376,9 @@ npx opscrew canary abort      # stops routing to the canary and removes the cana
   started is taken away: one that already ran stays. If that cleanup can't finish on a server, the
   run names the server and what is left there, and `opscrew canary abort` removes it. An abort needs
   the app's `app-proxy` container. If that is down, first run
-  `docker compose up -d --no-deps app-proxy` in `/srv/apps/<app>` on that server.
+  `docker compose up -d --no-deps app-proxy` in `/srv/apps/<app>` on that server. GitHub ends a
+  cancelled run after 5 minutes, so a slow start can outlast the cleanup: then
+  `opscrew canary abort` removes what is left.
 - **Database migrations must be expand-only:** While a canary runs, both the primary version and
   the canary version serve live traffic against the same database at once. Any migration run by
   `app.releaseCommand` must stay backwards-compatible with the currently running release (add new
@@ -446,6 +448,14 @@ npx opscrew canary abort      # stops routing to the canary and removes the cana
   read-only. Canary rollouts do not apply to Portainer, localhost, previews, hosting accounts, or
   serverless sites.
 
+- **A canary that keeps restarting:** Docker starts a canary again when it stops, and says it runs
+  meanwhile. `set` to a larger share and `promote` refuse a canary that is restarting, that its own
+  health check calls unhealthy, that restarted less than 2 minutes ago, or that restarted again since
+  the plan you approved. One that restarted earlier and runs since goes on, and the plan names the
+  count. A smaller share and `abort` always work. `opscrew canary status` shows
+  `canary=restarting` with `restarts=<n>`, and `opscrew status` says so too (`canary` in `--json`
+  and in the `opscrew_status` tool: each server's `state`, `restarts`, `image` and `health`).
+
 ### An unfinished promotion in `status --json`
 
 When a `promote` stopped before every server was done, or before its deploy finished,
@@ -466,8 +476,8 @@ When a `promote` stopped before every server was done, or before its deploy fini
   as their release. `waiting` lists the others. It is empty when only the deploy is left.
 - `command` finishes it: `opscrew canary promote`, or `opscrew canary abort` when a promote would be
   refused. It is there while the promotion's own deploy runs too, so look at that first.
-- When every web server already runs the canary's image as its release, `promote` only takes the
-  canary away and starts no deploy.
+- `promote` always starts the deploy, also when the canary has the release's own image. That is how
+  values or settings you tried on a canary reach the whole app.
 - `unfinishedPromotion` is left out when nothing is unfinished, when a server couldn't be read (the
   text of `opscrew status` says so) and for a plan without canaries.
 
