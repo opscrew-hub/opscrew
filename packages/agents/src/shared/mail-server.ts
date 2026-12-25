@@ -1,6 +1,6 @@
 import { OpsCrewError } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
-import { servedDomain } from "../dnssrv/left";
+import { servedDomain } from "../dnssrv/edge";
 
 /** Stops a restore drill of a mail server: `command`, by hand or on a schedule. */
 export function refuseMailDrill(

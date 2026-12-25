@@ -1700,7 +1700,10 @@ export async function runAwsProvision(
   const dnsInput = { plan, target: rendered, zone: options.cloudflare };
   // The domain before the plan's: its records go right before the apply (#607). Those in Route 53 are
   // OpenTofu's, and go with it.
-  const leaveDomain = async (outputs: Record<string, unknown>, planOnly: boolean) =>
+  const leaveDomain = async (
+    outputs: Record<string, unknown>,
+    planOnly: boolean,
+  ): Promise<{ applied: boolean; pendingHash?: string }> =>
     cloudFrontInRoute53(rendered)
       ? { applied: false }
       : removeEarlierDns(deps, { plan, provider: "AWS", outputs, planOnly, command: again });
@@ -1718,7 +1721,7 @@ export async function runAwsProvision(
     for (const text of deleted) deps.reporter.warn(text);
     // The records plan of what an earlier apply left in the state, so a script can approve it too.
     const outputs = await options.engine.output(infraDir, { env: deps.env });
-    const leaving: { pendingHash?: string } = await leaveDomain(outputs, true);
+    const leaving = await leaveDomain(outputs, true);
     const dns = await syncAwsDns(deps, { ...dnsInput, outputs, planOnly: true });
     return {
       ...(identity.accountId === undefined ? {} : { accountId: identity.accountId }),
