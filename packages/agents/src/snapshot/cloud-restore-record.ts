@@ -79,7 +79,13 @@ export function snapshotKey(snapshot: string): string {
 export const restoreRun = (snapshot: string) => `restore-${snapshotKey(snapshot)}`;
 
 /** The stop of a command that would get in the way of an unfinished restore. */
-function unfinishedStop(cloud: string, what: string, flags: string, snapshot?: string) {
+function unfinishedStop(
+  plan: Pick<DeployPlan, "target">,
+  what: string,
+  flags: string,
+  snapshot?: string,
+) {
+  const cloud = managedCloudName(plan.target.provider);
   const again =
     snapshot === undefined
       ? "`opscrew restore <id>` with its snapshot"
@@ -111,7 +117,7 @@ export async function requireNoUnfinishedRestore(
   const { root, environment, app } = deps.paths;
   const flags = await commandFlags(root, environment, app);
   const { unfinished } = await readRestoreRecord(deps);
-  if (unfinished !== undefined) throw unfinishedStop(cloud, what, flags, unfinished.snapshot);
+  if (unfinished !== undefined) throw unfinishedStop(plan, what, flags, unfinished.snapshot);
   let found: FoundCopies;
   try {
     const place = await database();
@@ -129,7 +135,7 @@ export async function requireNoUnfinishedRestore(
   deps.reporter.warn(
     `${cloud} still has ${listText(found.own.map(({ id }) => id))}, the throwaway database server of a restore.`,
   );
-  throw unfinishedStop(cloud, what, flags);
+  throw unfinishedStop(plan, what, flags);
 }
 
 /**
@@ -163,7 +169,7 @@ export async function requireNoCutRestore(
   const cut = result.ok ? result.found?.at !== "none" : result.reason === "locked";
   if (cut) {
     const flags = await commandFlags(root, environment, app);
-    throw unfinishedStop(managedCloudName(plan.target.provider), what, flags);
+    throw unfinishedStop(plan, what, flags);
   }
   // A new password is what helps a database that refuses this one.
   if (!result.ok && result.reason !== "login") {

@@ -153,7 +153,13 @@ describe("opscrew restore <id>", () => {
     ).toBe(0);
     expect(lastCall(fake.calls, "restoreSnapshot").args).toEqual([
       ID,
-      { only: "db", allowOtherVersion: true, from: "offsite", identity: `${identity}\n` },
+      {
+        only: "db",
+        allowOtherVersion: true,
+        from: "offsite",
+        identity: `${identity}\n`,
+        stop: expect.any(Function),
+      },
     ]);
     expect(lastCall(fake.calls, "restoreSnapshot").deps.paths.environment).toBe("staging");
     expect(ctx.output).toContain("run `opscrew verify --env staging` to check the app.");
@@ -168,7 +174,10 @@ describe("opscrew restore <id>", () => {
     withServices(ctx, { snapshot: { docker } });
     fake.answers.restoreSnapshot = async () => RESTORED;
     expect(await run(ctx, "restore", ID, "--env", "staging"), ctx.errors).toBe(0);
-    expect(lastCall(fake.calls, "restoreSnapshot").args).toEqual([ID, { services: { docker } }]);
+    expect(lastCall(fake.calls, "restoreSnapshot").args).toEqual([
+      ID,
+      { services: { docker }, stop: expect.any(Function) },
+    ]);
   });
 
   it("restores in a script only with --confirm <app> and --approve <hash>, showing what is lost", async () => {

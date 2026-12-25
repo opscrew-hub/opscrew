@@ -353,7 +353,7 @@ describe("a restore without room for both databases", () => {
   );
 
   it("finds a snapshot larger than the app's data now, and knows it the next time", async () => {
-    const project = await deployed("aws", { disk: 12, has: 2, holds: 7 });
+    const project = await deployed("aws", { disk: 12, has: 2, holds: 8 });
     await expect(project.restore()).rejects.toMatchObject({
       message: expect.stringMatching(/no room for a second copy.*The app has its database, with/s),
       hint: expect.stringContaining(`opscrew restore ${ID}`),
@@ -498,7 +498,7 @@ describe("a restore that doesn't go well", () => {
     expect(twice.snapshots).toHaveLength(snapshots);
 
     const beside = await deployed("gcp");
-    beside.cuts.push("ready", "ready");
+    beside.cuts.push("loading", "loading");
     await expect(beside.restore()).rejects.toThrow(/wasn't restored.*The app has its database/s);
     expect(beside.live).toEqual(ended("own"));
     expect(beside.servers).toEqual([]);
@@ -734,7 +734,8 @@ describe("commands beside an unfinished restore", () => {
     ["on another one", true],
   ])("begun %s are refused until it has ended", async (_where, elsewhere) => {
     const project = await deployed("gcp");
-    const { deps, engine, services, plan, cloud } = project;
+    const { deps, engine, plan, cloud } = project;
+    const { github: _github, ...services } = project.services;
     await killed(project, KILLS.find(({ cut }) => cut === "loaded") as Kill);
     if (elsewhere) await project.onAnotherComputer();
     cloud.calls.length = 0;
@@ -745,7 +746,7 @@ describe("commands beside an unfinished restore", () => {
         () => rotateCloudAppSecrets(deps, plan, ["database"], { engine }),
       ],
       ["change the infrastructure", () => runProvision(deps, { services, push: false })],
-      ["take a snapshot", () => takeSnapshot(deps, { services })],
+      ["take a snapshot", () => takeSnapshot(deps, { services: project.services })],
       ["delete a snapshot", () => deleteSnapshot(deps, ID, { services })],
     ];
     for (const [what, command] of commands) {
@@ -755,6 +756,9 @@ describe("commands beside an unfinished restore", () => {
         hint: expect.stringMatching(/opscrew restore .*opscrew restore --undo/),
       });
     }
+    engine.pending = [
+      { address: "example.app", type: "example", name: "app", action: "delete", destroys: true },
+    ] as unknown as typeof engine.pending;
     await expect(runDestroy(deps, { services })).rejects.toMatchObject({
       hint: expect.stringContaining("opscrew restore --undo"),
     });
