@@ -793,3 +793,46 @@ The founder confirmed this amendment on 2026-12-24.
 block (OpenRA's `Server`) counts like a missing INI section: the agent adds it at the end of the file together
 with the granted setting directly in it, also when the file is empty. The block's name is the one in the
 setting's approved pointer. The agent adds no deeper blocks, and none in the other formats.
+
+## Amendment (2026-12-25, #609): a script of the repository before each native start
+
+**Context.** Some games need files of their own fetched before they start: their mods, for the most
+part. In Docker, the image's entrypoint does that at each start. On bare-metal LinuxGSM nothing of a
+release reached the server, so nothing there could.
+
+**Decision (the core's lead, 2026-12-25, #609).** A native game's plan may name one script of its
+repository and up to 16 files the script reads (`gameServer.linuxgsm.startScript`), and the server runs that
+script before each start of the game. Without the setting, a game's host plan, its hash, its unit and its
+agent stay as they were.
+
+- **What may run: exactly the approved bytes.** `opscrew provision` puts the SHA-256 of the script, as the
+  commit has it, in the host plan. The hash-approved step writes it, with the script's path and the names of
+  its files, into a root-owned helper. The game's unit runs that helper first (`ExecStartPre`), so
+  every start goes through it: the agent's `start` and `restart`, the one after an update, `systemctl`'s and
+  the one at boot. The helper copies the deployed files into a folder only root can write, compares the
+  copied script with the approved SHA-256 and runs that copy. Nothing the game's user or the deploy user can
+  change lies between the check and the run.
+- **As what.** As the game's user, in the game's own unit and so in its sandbox and its memory, CPU and task
+  limits, with no capability and no way to get one, with an environment of its own that holds no token, password or
+  key, and nothing on its standard input. Root runs only the helper around it.
+- **When not.** The game doesn't start when the script or a file is missing, when the script differs, when
+  it fails or runs longer than 30 minutes, or while the game already runs outside its unit. systemd ends what
+  the script left running. Nothing starts the game again by itself, so a failure doesn't come back to a download
+  site in a loop.
+- **What the server records:** the script's name, times, exit code and, after a failure, its last 20 lines,
+  in a file the deploy user may read. The agent and `opscrew status` mask secrets in them.
+
+**How the files get there.** The deploy workflow uploads the script and its files as one archive into the
+app's folder and replaces the last one in one step. It runs nothing. Deploying an earlier commit brings that
+commit's files back. The approved host plan carries the archive only for a server that has none with this script
+yet.
+
+**What this widens (D7's disclosure).**
+- **A stolen agent token** can make the approved script run, by a `start`, `restart` or `game-update` the
+  plan grants. It can't choose the script, its arguments, its environment or its files.
+- **A pushed commit** that is deployed can change the files the script reads without a new approval, and so what the approved
+  script does with them: which mods it installs, for example. A changed script never runs: the start is refused until
+  someone approves it with `opscrew provision`. Until then the game stays down after its next stop.
+- **The script itself** can do what the game can: read and change all of the game's files, its world and
+  settings included, and use the network. What it downloads runs with the game. The approval says so.
+- **Root, and the deploy user through the `docker` group,** can still exceed these bounds, as D7 says.

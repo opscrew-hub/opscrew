@@ -100,6 +100,9 @@ game:
   unexpectedly crashed tmux game process (the unit stays `active`); use LinuxGSM's
   `./<serverScript> monitor` (e.g. via cron or a systemd timer) or the agent's `restart` action to
   recover a crashed server.
+- **A script before each start:** the server can run one script of your repository, such as one that
+  installs the game's mods, before the game starts (see
+  [Running a script before each start](#running-a-script-before-each-start-linuxgsmstartscript)).
 - **Console:** bare-metal LinuxGSM sends console commands through the game's tmux session, so
   `console` must be `linuxgsm` there. `console: rcon` (and `attach`) is refused with
   `runtime: linuxgsm`; use `runtime: docker` to send console commands over RCON. Arma Reforger can
@@ -155,6 +158,102 @@ game:
 - **Security disclosure (Constitution I / ADR 0043 D7):** `root` and anything able to edit systemd
   units, `/etc/sudoers.d/`, or `/etc/opscrew/game-agent/<app>/bounds.json` (including the `deploy`
   user if in the `docker` group) can exceed these bounds.
+
+## Running a script before each start (`linuxgsm.startScript`)
+
+A bare-metal LinuxGSM game can run one script of your repository before each start, for example to
+install the game's mods. It is off until you name the script:
+
+```yaml
+# opscrew/declared.yaml
+schemaVersion: 1
+game:
+  runtime: linuxgsm
+  linuxgsm:
+    serverScript: armarserver
+    startScript:
+      path: scripts/install-mods.sh   # from the repository's root
+      files: [config/mods.txt]        # optional: up to 16 files the script reads
+```
+
+Run `opscrew design`, commit, then run `opscrew provision` and approve the plan, which shows the script's
+SHA-256. The paths are the repository's own files: no links, no `..`, only letters, digits, `.`, `_`, `-` and
+`/`, up to 100 characters. The script may hold up to 256 KiB, and all the files together 512 KiB; they must be UTF-8 text.
+Let the script download anything larger.
+
+**What needs an approval.** The server runs only the script you approved, byte for byte. After you change
+it, the deploy warns you, and the game's next start is refused until you run `opscrew provision` and
+approve the new one. A running game keeps running meanwhile. The other files need no approval: a push that deploys
+puts them on the server, and the game's next start uses them. Whoever can deploy the app can change
+them, so let the script treat them as data and check what it reads.
+
+**When it runs.** Before every start of the game's service: the agent's `start` and `restart`, the
+start after a `game-update`, `systemctl start` and the start at boot. It never runs while the game runs. A deploy
+doesn't run it and doesn't restart the game, so restart the game to use new files. A game started outside
+its service, by hand or by LinuxGSM's `monitor` in a cron job of yours, starts without the script; use the
+agent's `restart` or `systemctl restart opscrew-gamesrv-<app>.service` instead.
+
+### What the script gets
+
+The script runs as the game's user `gamesrv-<app>`, in the sandbox of the game's service (it can write only the
+game's folder and `/tmp`), without root, OpsCrew's keys or the app's secrets. Its first line names the program that runs it,
+such as `#!/bin/bash`. It gets no arguments and an empty standard input, starts in the game's folder, and has only
+these variables:
+
+| Variable | What it holds |
+|---|---|
+| `OPSCREW_GAME_HOME` | The game's folder, `/srv/gamesrv/<app>`. It is the working directory and `HOME` too. |
+| `OPSCREW_GAME_FILES` | The installed game, `/srv/gamesrv/<app>/serverfiles`. |
+| `OPSCREW_GAME_SCRIPT` | The name of the game's LinuxGSM script, such as `armarserver`. |
+| `OPSCREW_RELEASE_FILES` | A folder with the script and its files at their paths in the repository, such as `$OPSCREW_RELEASE_FILES/config/mods.txt`. The script can't write there, and the folder goes when it ends. |
+| `HOME`, `USER`, `SHELL`, `PATH`, `LANG` | The game's folder, `gamesrv-<app>`, `/bin/bash`, `/usr/local/bin:/usr/bin:/bin` and `C.UTF-8`. |
+
+Exit with 0 when the game may start. With any other code the game doesn't start. Leave out 124 and 137, which
+stand for the time limit, and 126 and 127, which the server uses when it can't run the script at all. The script has
+30 minutes, then it is stopped. Keep downloads in the game's folder and go on where the last run stopped, so that a slow
+site only takes a second start. Whatever the script leaves running is ended before the game starts.
+
+Write it so that it can run at every start: when nothing changed, it should do nothing and end quickly. What it prints
+goes to the service's log. Don't print secrets.
+
+### When a start fails
+
+Nothing starts the game again by itself, so a failing script doesn't ask a download site again and
+again. `opscrew status` shows what happened, `opscrew logs` the script's output, with secrets masked in both. For the
+dashboard, a failed `start`, `restart` or `game-update` says the same in `error`, and `startScript` in that reply
+and in each `status` reply has the details:
+
+```json
+{
+  "state": "failed", "script": "scripts/install-mods.sh", "exitCode": 9,
+  "startedAt": "2026-12-25T10:00:00Z", "endedAt": "2026-12-25T10:01:00Z",
+  "lines": ["Downloading 12 mods", "The mod site answered 404"]
+}
+```
+
+| `state` | What it means | What to do |
+|---|---|---|
+| `running` | The script runs; the service's `status` is `activating`. | Wait for it. |
+| `ok` | It finished, and the game was started. | |
+| `failed` | It ended with `exitCode`. `lines` holds up to 20 of its last lines. | Fix what they name, then start the game again. |
+| `timeout` | It ran longer than 30 minutes and was stopped. | Fix what holds it up, then start the game again. |
+| `refused`, `reason` is `changed` | The deployed script isn't the approved one. | Run `opscrew provision` and approve it. |
+| `refused`, `reason` is `no-release`, `missing-file` or `release` | The script or a file isn't on the server. | Run the deploy workflow, or `opscrew provision` when the plan changed. |
+| `refused`, `reason` is `game-running` | The game already ran outside its service. | Stop that game on the server, then start it again. |
+| `refused`, `reason` is `server` | The server couldn't prepare the script. | Check its free disk space. |
+| `stopped`, `interrupted` | It was cut short by a stop of the service or of the server. | Start the game again. |
+
+A start waits for the script, so the agent answers `start`, `restart` and `game-update` up to 30 minutes later than
+without one, and refuses other changes meanwhile. Ask for `status` to follow it.
+
+### Going back to an earlier release
+
+Deploy the earlier commit again: revert the change and push, or run that commit's deploy workflow again. The
+server then has that commit's files, and the next start uses them. When the earlier commit's script isn't the one
+approved last, run `opscrew provision` from that commit too. What the script already installed stays in the game's
+folder, so let it remove what its files no longer name.
+
+To stop using the script, remove `startScript`, run `opscrew design` and approve `opscrew provision`'s plan.
 
 ## Supporting services on their own servers
 

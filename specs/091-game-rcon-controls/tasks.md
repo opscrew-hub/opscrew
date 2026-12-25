@@ -485,3 +485,29 @@ reuse them.
       representative server listed there as steps for the founder.
   - **Verify:** `OPSCREW_DOCKER_TESTS=1 pnpm --filter @opscrew/iac-templates exec vitest run src/runtime/game-rcon.docker.test.ts --maxWorkers=2`.
   - **Effort:** high.
+
+- [x] T9120 A script of the repository before each start of a native game (#609)
+  - **Owns:** `packages/plan-schema/src/game-server.ts` (`startScript` only) with its generated schemas;
+    `packages/connectors/ssh-host/src/start-script.ts` and where the LinuxGSM step and the update helper
+    use it; `packages/iac-templates/src/workflow/game-release.ts` and
+    `runtime/native-game-start-script.ts` and where the native deploy and agent use them;
+    `packages/agents/src/provision/start-script.ts` and `status/start-script.ts` and their callers;
+    ADR 0043's amendment of 2026-12-25; the guide's section; the coverage row.
+  - **Reads:** ADR 0043; `linuxgsm.ts`; `native-game-agent-script.ts`; `workflow/index.ts`.
+  - **Depends:** nothing. #600 (T9117) and #601 change the same agent and step.
+  - **Accept:**
+    - **the plan** may name one script and up to 16 files it reads, as paths in the repository
+      without links or `..`; a game without it keeps its host plan, hash, unit and agent;
+    - **the check:** the root-owned helper runs its own copy of the script, and only when that copy
+      has the SHA-256 the approved host plan holds;
+    - **every start** of the unit goes through it, never beside a running game;
+    - **as the game's user,** in the unit's sandbox, with no secret in its environment, for up to
+      30 minutes, and with no process left behind;
+    - **a failure** keeps the game stopped, with no retry; the agent, `status` and `logs` name the
+      script, its exit code and its last lines, masked;
+    - **the deploy** replaces the script and its files in one step, on every Git host, and an
+      earlier commit brings its own files back;
+    - **checked** under a real systemd in a container; a live check stays open
+      (`docs/e2e-coverage.md`).
+  - **Verify:** `pnpm check`, and `gh workflow run docker-tests.yml --ref <branch> -f package=@opscrew/connector-ssh-host -f files="src/start-script.docker.test.ts"`.
+  - **Effort:** high.
