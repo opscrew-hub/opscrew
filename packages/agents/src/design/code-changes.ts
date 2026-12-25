@@ -74,6 +74,8 @@ export interface CodeChangeSignals {
 export interface StorageCode {
   /** The files that give the S3 client keys of the app's own. */
   passesKeys: readonly string[];
+  /** The files that use MinIO's own client. */
+  minio?: readonly string[];
   /** The app signs links to its files. */
   signsLinks: boolean;
   /** The files that give Google's own storage client a key. */
@@ -232,6 +234,7 @@ export async function collectCodeChangeSignals(
   const hardcoded: string[] = [];
   const passesKeys: string[] = [];
   const googleKeys: string[] = [];
+  const minio: string[] = [];
   let signsLinks = false;
   for (const file of sources) {
     const text = await read(file);
@@ -242,13 +245,19 @@ export async function collectCodeChangeSignals(
     const s3 = storageCode(file, text);
     if (s3.passesKeys && isAppCodeFile(file)) passesKeys.push(file);
     if (s3.googleKeys && isAppCodeFile(file)) googleKeys.push(file);
+    if (s3.minio && isAppCodeFile(file)) minio.push(file);
     signsLinks ||= s3.signsLinks && isAppCodeFile(file);
     if (signals.serverEntry === undefined && SERVER_ENTRY.some((pattern) => pattern.test(text))) {
       signals.serverEntry = file;
     }
   }
   signals.hardcodedPortFiles = hardcoded.sort();
-  signals.storage = { passesKeys: passesKeys.sort(), signsLinks, googleKeys: googleKeys.sort() };
+  signals.storage = {
+    passesKeys: passesKeys.sort(),
+    minio: minio.sort(),
+    signsLinks,
+    googleKeys: googleKeys.sort(),
+  };
   const dockerfile = facts.docker.dockerfile;
   if (dockerfile !== undefined) {
     signals.dockerfileExposesPort = /^\s*EXPOSE\s+\d/im.test(await read(dockerfile));

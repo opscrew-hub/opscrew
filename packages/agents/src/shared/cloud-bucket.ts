@@ -4,6 +4,7 @@
  * client on Google Cloud, which gets one that OpsCrew makes after the apply. A bucket of OpsCrew
  * 0.2.17 or before is in the plan without a way in: the app isn't connected to it.
  */
+import { isStorageKeyName, isStorageRegionName } from "@opscrew/detect";
 import { type DeployPlan, isManagedCloudTarget } from "@opscrew/plan-schema";
 
 /** Stands for the bucket's name until the infrastructure is there. */
@@ -55,21 +56,19 @@ export function bucketSignIn(
 
 /** The region's variables that an AWS client reads by itself. */
 export const SDK_REGIONS = ["AWS_REGION", "AWS_DEFAULT_REGION"] as const;
-/** The app's own names for it: `S3_REGION`, django-storages' `AWS_S3_REGION_NAME`. */
-const REGION_VARIABLE = /^(?:AWS_)?(?:S3|STORAGE|BUCKET)_(?:\w+_)?REGION(?:_NAME)?$/;
-/** The app's own names for its storage's keys, and the ones an AWS client reads. */
-const KEY_VARIABLE =
-  /^(?:AWS_)?(?:S3|STORAGE|OBJECT_STORAGE|BUCKET)_(?:\w+_)?(?:ACCESS_KEY(?:_ID)?|SECRET(?:_ACCESS)?(?:_KEY)?|SESSION_TOKEN)$/;
-const SDK_KEYS = [KEY_ID_VARIABLE, KEY_SECRET_VARIABLE, "AWS_SESSION_TOKEN"];
 /** Where Google's own client, or the app, reads a key of its own from. */
 const GOOGLE_KEY =
   /^(?:GOOGLE_APPLICATION_CREDENTIALS|(?:GCS|GS|GCLOUD_STORAGE|GOOGLE_CLOUD_STORAGE)_(?:\w+_)?(?:KEY_?FILE(?:NAME)?|CREDENTIALS|PRIVATE_KEY|CLIENT_EMAIL))$/;
 
 export const isRegionVariable = (name: string): boolean =>
-  (SDK_REGIONS as readonly string[]).includes(name) || REGION_VARIABLE.test(name);
+  (SDK_REGIONS as readonly string[]).includes(name) || isStorageRegionName(name);
 
-export const isStorageKeyVariable = (name: string): boolean =>
-  SDK_KEYS.includes(name) || KEY_VARIABLE.test(name);
+/** The keys an AWS client reads by itself, which the app may use for another service too. */
+export const isSdkKeyVariable = (name: string): boolean =>
+  /^AWS_(?:ACCESS|SECRET|SESSION)_/.test(name);
+
+/** Of a key's two halves, the one nobody may see. */
+const SECRET_HALF = /SECRET|PASSWORD/;
 
 export const isGoogleKeyVariable = (name: string): boolean => GOOGLE_KEY.test(name);
 
@@ -88,11 +87,11 @@ export function storageKeyVariables(
 ): { ids: string[]; secrets: string[] } | undefined {
   if (bucketSignIn(plan) !== "key") return undefined;
   const names = plan.app.env
-    .filter(({ name, source }) => source === "derived" && isStorageKeyVariable(name))
+    .filter(({ name, source }) => source === "derived" && isStorageKeyName(name))
     .map(({ name }) => name);
   return {
-    ids: names.filter((name) => !name.includes("SECRET")),
-    secrets: names.filter((name) => name.includes("SECRET")),
+    ids: names.filter((name) => !SECRET_HALF.test(name)),
+    secrets: names.filter((name) => SECRET_HALF.test(name)),
   };
 }
 
@@ -112,6 +111,6 @@ export function connectedBucketValue(
   if (isChecksumVariable(name)) return "when_required";
   if (kind === "endpoint") return GOOGLE_ENDPOINT;
   if (kind === "path-style") return "true";
-  if (!isStorageKeyVariable(name) || name.endsWith("SESSION_TOKEN")) return undefined;
-  return name.includes("SECRET") ? MANAGED_KEY_SECRET : MANAGED_KEY_ID;
+  if (!isStorageKeyName(name) || name.endsWith("SESSION_TOKEN")) return undefined;
+  return SECRET_HALF.test(name) ? MANAGED_KEY_SECRET : MANAGED_KEY_ID;
 }

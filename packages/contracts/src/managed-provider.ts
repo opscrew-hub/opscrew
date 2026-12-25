@@ -557,6 +557,8 @@ export interface ManagedCloudAppBucket {
   readonly egressGbPerMonth: number;
   /** The app's infrastructure has one already whose name the cloud completed: it keeps its name. */
   readonly existing?: true;
+  /** The app no longer uses it: it stays with its files, without the app's way in. */
+  readonly connected?: false;
   /** The app signs links to its files, for a cloud where that takes a right of its own. */
   readonly signsLinks?: boolean;
   /** The app's client is one for S3, for a cloud whose own sign-in only its own client knows. */

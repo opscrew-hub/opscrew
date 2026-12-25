@@ -158,6 +158,13 @@ describe("the object storage questions (FR-1316a)", () => {
       aws,
     );
     expect(keep?.default).toBe(true);
+    // And one of an app that may run already, or that its own values name.
+    const [runs] = buildComponentQuestions(s3(), aws, new Map(), true);
+    expect(runs?.default).toBe(true);
+    expect(runs?.help).toMatch(/next deploy.*new.*empty.*copy/);
+    const minio = s3();
+    minio.objectStorage = { client: "minio", presignedUploads: false, variables: [] };
+    expect(buildComponentQuestions(minio, aws)[0]?.default).toBe(true);
     const chosen = makeRequirements({ provider: "aws", keepExternalServices: { s3: true } });
     expect(buildComponentQuestions(s3(), chosen)[0]?.default).toBe(true);
     expect(storageAnswerText({ ...aws, keepExternalServices: { s3: false } })).toBe(
@@ -280,6 +287,31 @@ describe("the object storage questions (FR-1316a)", () => {
     const before = await readFile(deps.paths.files.plan, "utf8");
     await runDesign(deps, { catalog: euCatalog() });
     expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
+  });
+
+  it("keep a deployed app's storage on AWS when the user only presses Enter (109)", async () => {
+    const deps = await withFacts(s3());
+    await runInterview(deps, { answers: { ...ANSWERS, "keepExternalServices.s3": true } });
+    await runDesign(deps, { catalog: euCatalog() });
+    const plan = await readArtifact("plan", deps.paths.files.plan);
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...plan,
+      deployment: { ...plan.deployment, lastApplyAt: "2026-12-20T00:00:00.000Z" },
+    });
+    const requirements = await readArtifact("requirements", deps.paths.files.requirements);
+    await writeArtifact("requirements", deps.paths.files.requirements, {
+      ...requirements,
+      keepExternalServices: {},
+    });
+    let defaults: unknown[] = [];
+    await runInterview(deps, {
+      answers: { ...ANSWERS, provider: "aws" },
+      askComponents: async (questions) => {
+        defaults = questions.map((q) => q.default);
+        return Object.fromEntries(questions.map((q) => [q.id, q.default]));
+      },
+    });
+    expect(defaults).toEqual([true]);
   });
 
   it("default to where the plan's bucket is, so accepting the defaults never moves it", async () => {

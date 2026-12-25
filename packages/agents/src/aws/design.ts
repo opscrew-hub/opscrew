@@ -277,7 +277,7 @@ export async function runAwsDesign(
     resource: { type: "aws_s3_bucket", name: "uploads", attribute: "bucket" },
     facts,
     requirements,
-    earlier: previous?.target.provider === "aws" ? previous : undefined,
+    previous,
   });
 
   const recommendedPreset = defaultPresetFor(requirements);

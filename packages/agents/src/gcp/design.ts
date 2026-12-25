@@ -176,7 +176,7 @@ export async function runGcpDesign(
     resource: { type: "google_storage_bucket", name: "app", attribute: "name" },
     facts,
     requirements,
-    earlier: previous?.target.provider === "gcp" ? previous : undefined,
+    previous,
   });
 
   for (const preset of PRESETS) {

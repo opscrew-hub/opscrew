@@ -7,12 +7,15 @@
 import { isAbsolute, join } from "node:path";
 import type { ManagedCloudAppBucket } from "@opscrew/contracts";
 import { listText, readTextIfExists } from "@opscrew/core";
-import type {
-  AwsTarget,
-  DeployPlan,
-  GcpTarget,
-  ProjectFacts,
-  Requirements,
+import { isStorageKeyName } from "@opscrew/detect";
+import {
+  type AwsTarget,
+  type DeployPlan,
+  type GcpTarget,
+  isManagedCloudTarget,
+  type ProjectFacts,
+  type Requirements,
+  readOptionalArtifact,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { parseDotenv, storageVariableKind } from "../shared/app-env";
@@ -26,12 +29,11 @@ import {
   isChecksumVariable,
   isGoogleKeyVariable,
   isRegionVariable,
-  isStorageKeyVariable,
+  isSdkKeyVariable,
   KEY_ID_VARIABLE,
   KEY_SECRET_VARIABLE,
   SDK_REGIONS,
 } from "../shared/cloud-bucket";
-import { managedDeployed } from "../shared/managed-cloud";
 import { deployedResources } from "../shared/managed-place";
 import { readAppValues } from "../values/record";
 import type { CodeChange, StorageCode } from "./code-changes";
@@ -59,14 +61,14 @@ export interface CloudBucketInput {
   resource: { type: string; name: string; attribute: string };
   facts: ProjectFacts;
   requirements: Pick<Requirements, "keepExternalServices" | "expectedMonthlyUsers">;
-  /** This environment's earlier plan on the same cloud. */
-  earlier: DeployPlan | undefined;
+  /** This environment's earlier plan, wherever it has the app. */
+  previous: DeployPlan | undefined;
 }
 
 export interface CloudBucketChoice {
-  /** The bucket the design makes for the app, or connects it to. */
+  /** The app's bucket in the design: made for it, connected, or only kept (`connected: false`). */
   readonly make?: ManagedCloudAppBucket;
-  /** The earlier plan's, which stays without the app's way in. */
+  /** The earlier plan's, which stays as it is. */
   readonly keep?: Component;
   readonly warnings: readonly string[];
 }
@@ -138,34 +140,88 @@ async function ownStorage(
   );
 }
 
+/** MinIO's own client: it can't sign in as the app itself. */
+export const usesMinioClient = (facts: ProjectFacts): boolean =>
+  /\bminio\b/.test(facts.objectStorage?.client ?? "");
+
+/**
+ * Whether the app of `plan` may run: a managed cloud's plan records no apply, and the state may be on
+ * another computer, so only a destroy says that it doesn't.
+ */
+const mayRun = ({ deployment, target }: DeployPlan): boolean =>
+  deployment.destroyedAt === undefined &&
+  (isManagedCloudTarget(target) || deployment.lastApplyAt !== undefined);
+
+/**
+ * Whether the app of `plan` uses the bucket OpsCrew made: also when the plan has lost the bucket and
+ * still has the setting OpsCrew fills with its name.
+ */
+const usesBucket = (plan: DeployPlan): boolean =>
+  connectedBucket(plan) !== undefined ||
+  (isManagedCloudTarget(plan.target) &&
+    plan.target.components.storage === undefined &&
+    plan.app.env.some(
+      ({ name, source }) => source === "derived" && storageVariableKind(name) === "bucket",
+    ));
+
+/** The client that gets the bucket at `provider`: Google's own needs no key, so it goes first there. */
+function clientOf(facts: ProjectFacts, provider: string) {
+  const google = provider === "gcp" ? facts.googleStorage : undefined;
+  return {
+    google,
+    variables: google === undefined ? s3Variables(facts) : googleVariables(facts),
+  };
+}
+
+/**
+ * Whether the app keeps its files in storage of its own as far as OpsCrew knows, so the interview
+ * offers to keep it: it may run already without OpsCrew's bucket, its values name a storage, or
+ * its client can't use the bucket. A plan that can't be read may be of an app that runs.
+ */
+export async function appKeepsOwnStorage(
+  deps: Pick<PhaseDeps, "paths" | "env">,
+  facts: ProjectFacts,
+  provider: string,
+): Promise<boolean> {
+  const previous = await readOptionalArtifact("plan", deps.paths.files.plan).catch(() => null);
+  if (previous === null) return true;
+  if (previous?.target.provider === provider && usesBucket(previous)) return false;
+  const { google, variables } = clientOf(facts, provider);
+  return (
+    (previous !== undefined && mayRun(previous)) ||
+    (google === undefined && usesMinioClient(facts)) ||
+    (await ownStorage(deps, facts, variables)) !== undefined
+  );
+}
+
 /**
  * The bucket of the design. The user's answer decides (`keepExternalServices.s3`); without one, an
- * app connected to its bucket stays so, a deployed app stays as it is, and any other gets a bucket
- * unless its values name storage elsewhere. One that holds the app's files never leaves the plan.
+ * app connected to its bucket stays so, one that may run already keeps its storage, and any other
+ * gets a bucket unless its values name storage elsewhere. A bucket never leaves the plan, whatever
+ * this computer knows of it.
  */
 export async function chooseCloudBucket(
   deps: Pick<PhaseDeps, "paths" | "env">,
   input: CloudBucketInput,
 ): Promise<CloudBucketChoice> {
-  const { cloud, provider, facts, requirements, earlier } = input;
-  // Google's own client needs no key, so it goes first in an app with both.
-  const google = provider === "gcp" ? facts.googleStorage : undefined;
+  const { cloud, provider, facts, requirements, previous } = input;
+  const { google, variables } = clientOf(facts, provider);
   const s3Key = provider === "gcp" && google === undefined;
-  const variables = google === undefined ? s3Variables(facts) : googleVariables(facts);
   const answer = requirements.keepExternalServices.s3;
+  const runs = previous !== undefined && mayRun(previous);
+  const earlier = previous?.target.provider === provider ? previous : undefined;
   const planned =
     earlier === undefined
       ? undefined
       : (earlier.target as AwsTarget | GcpTarget).components.storage;
-  const connected = earlier !== undefined && connectedBucket(earlier) !== undefined;
-  const deployed = earlier !== undefined && (await managedDeployed(deps.paths, earlier));
+  const connected = earlier !== undefined && usesBucket(earlier);
   const there =
-    earlier === undefined || !deployed
+    earlier === undefined || !runs
       ? undefined
       : (await deployedResources(deps.paths, earlier)).find(
           ({ type, name }) => type === input.resource.type && name === input.resource.name,
         );
-  const name = there?.attributes?.[input.resource.attribute];
+  const name = there?.attributes[input.resource.attribute];
   const completed =
     there === undefined
       ? // Another computer may have the state: another name would replace the bucket of the plan.
@@ -177,39 +233,63 @@ export async function chooseCloudBucket(
     ...expectedStorageUse(requirements.expectedMonthlyUsers),
     ...(completed ? { existing: true as const } : {}),
   });
-  const kept = planned === undefined ? {} : { keep: planned };
-  if (!connected && google === undefined && !keepsS3Files(facts)) return { ...kept, warnings: [] };
+  /** The bucket without the app's way in, for what it holds. */
+  const unused = (): ManagedCloudAppBucket => {
+    const { storageGb } = planned?.config ?? {};
+    return {
+      ...make(),
+      ...(typeof storageGb === "number" ? { storageGb } : {}),
+      egressGbPerMonth: 0,
+      connected: false,
+    };
+  };
+  const lost = planned === undefined && there !== undefined;
+  const back = lost
+    ? [
+        `opscrew/plan.yaml had lost the app's bucket${typeof name === "string" ? ` ${name}` : ""} on ${cloud}, which is there: this design puts it back.`,
+      ]
+    : [];
+  /** What stays in the plan of a bucket the app doesn't use. */
+  const kept =
+    planned !== undefined ? { keep: planned } : lost ? { make: unused() } : ({} as const);
+  if (!connected && google === undefined && !keepsS3Files(facts))
+    return { ...kept, warnings: back };
 
   if (answer === true) {
-    if (!connected) return { ...kept, warnings: [] };
-    if (!deployed || planned === undefined) return { warnings: [] };
-    const config = { ...planned.config, appAccess: false, browserUploads: false };
+    if (!connected) return { ...kept, warnings: back };
+    if (!runs) return { warnings: [] };
     return {
-      keep: { ...planned, config },
+      make: unused(),
       warnings: [
-        `The app goes back to storage of its own, and can't reach its bucket on ${cloud} after the next provision. The bucket stays there with its files, and costs what it holds: copy those the app needs first, and give the app the name and the keys of its own storage.`,
+        ...back,
+        `The app goes back to storage of its own, and can't reach its bucket on ${cloud} after the next provision and deploy. The bucket stays there with its files, and costs what it holds: copy those the app needs first, and give the app the name and the keys of its own storage.${there === undefined ? " OpsCrew can't tell from this computer whether the bucket was ever made. If it never was, take `target.components.storage` out of opscrew/plan.yaml, so that no provision makes it." : ""}`,
       ],
     };
   }
   if (answer === false) {
     const own = connected ? undefined : await ownStorage(deps, facts, variables);
-    const moves = own !== undefined || (deployed && !connected);
+    const moves = !connected && (own !== undefined || runs);
     return {
       make: make(),
-      warnings: moves
-        ? [
-            `The app moves to its own bucket on ${cloud}${own === undefined ? "" : `, whatever ${own} says`}. OpsCrew doesn't move the files it has elsewhere: copy them to the bucket before the deploy that switches.${there === undefined ? "" : " A policy or browser (CORS) rule you set on that bucket by hand is replaced."}`,
-          ]
-        : [],
+      warnings: [
+        ...back,
+        ...(moves
+          ? [
+              `The app moves to its own bucket on ${cloud}${own === undefined ? "" : `, whatever ${own} says`}. OpsCrew doesn't move the files it has elsewhere: copy them to the bucket before the deploy that switches.${there === undefined ? "" : " A policy or browser (CORS) rule you set on that bucket by hand is replaced."}`,
+            ]
+          : []),
+      ],
     };
   }
-  if (connected) return { make: make(), warnings: [] };
-  const own = deployed ? undefined : await ownStorage(deps, facts, variables);
-  if (!deployed && own === undefined) return { make: make(), warnings: [] };
+  if (connected) return { make: make(), warnings: back };
+  const own = runs ? undefined : await ownStorage(deps, facts, variables);
+  const minio = google === undefined && usesMinioClient(facts);
+  if (!runs && own === undefined && !minio) return { make: make(), warnings: [] };
   return {
     ...kept,
     warnings: [
-      `The app keeps its files where it stores them now${own === undefined ? "" : ` (${own})`}, so OpsCrew connects it to no bucket on ${cloud}: give it that storage's name and keys as the app's variables. For a private bucket on ${cloud}${s3Key ? "" : " that the app signs in to without keys"}, ${TO_GET_ONE}.`,
+      ...back,
+      `The app keeps its files where it stores them now${own === undefined ? "" : ` (${own})`}, so OpsCrew connects it to no bucket on ${cloud}: give it that storage's name and keys as the app's variables. For a private bucket on ${cloud}${s3Key ? "" : " that the app signs in to without keys"}, ${TO_GET_ONE}.${minio ? " The app uses MinIO's client, which can't use that bucket, so its code changes then too." : ""}`,
     ],
   };
 }
@@ -233,7 +313,7 @@ function filledFor(
   if (signIn === "role") return { buckets, names: new Set([...names, ...regions]) };
   const own = given.filter(
     (name) =>
-      (isStorageKeyVariable(name) && !name.endsWith("SESSION_TOKEN")) ||
+      (isStorageKeyName(name) && !name.endsWith("SESSION_TOKEN")) ||
       storageVariableKind(name) === "path-style",
   );
   return {
@@ -271,7 +351,7 @@ export function withBucketVariables(
     DEFAULT_GOOGLE_VARIABLE,
     ENDPOINT_VARIABLE,
   ]);
-  const wants = (name: string) => s3.endpoints.includes(name) || isStorageKeyVariable(name);
+  const wants = (name: string) => s3.endpoints.includes(name) || isStorageKeyName(name);
   /** What any way into a bucket fills, now or in an earlier design. */
   const ours = (name: string) =>
     ofBucket.has(name) ||
@@ -305,7 +385,7 @@ export function withBucketVariables(
       ? isGoogleKeyVariable(name)
       : signIn === "role"
         ? wants(name)
-        : name.endsWith("SESSION_TOKEN") && isStorageKeyVariable(name);
+        : name.endsWith("SESSION_TOKEN") && isStorageKeyName(name);
   const before = earlier === undefined ? undefined : bucketSignIn(earlier);
   const kept = (before === undefined || before === signIn ? others : withOwn(others)).filter(
     ({ name }) =>
@@ -315,7 +395,7 @@ export function withBucketVariables(
   );
   const derived = [...filled].map((name) => ({
     name,
-    secret: isStorageKeyVariable(name),
+    secret: isStorageKeyName(name),
     source: "derived" as const,
   }));
   const dropped = given.filter(drops).sort();
@@ -323,10 +403,18 @@ export function withBucketVariables(
   if (dropped.length > 0 && signIn !== "key") {
     warnings.push(
       signIn === "google"
-        ? `OpsCrew gives the app no ${listText(dropped)}: it signs in to its bucket as itself, so Google's client must find the sign-in on its own, with no key in its settings. If the app needs that key for another service of Google's, give the app's own service account the right to it instead.`
-        : `OpsCrew gives the app no ${listText(dropped)}: it signs in to its bucket as itself, so its S3 client must find the sign-in on its own, with no key and no address in its settings.`,
+        ? `OpsCrew gives the app no ${listText(dropped)}: it signs in to its bucket as itself, so Google's client must find the sign-in on its own, with no key in its settings.${readersText(dropped, facts)} If the app needs that key for another service of Google's, give the app's own service account the right to it instead.`
+        : `OpsCrew gives the app no ${listText(dropped)}: it signs in to its bucket as itself, so its S3 client must find the sign-in on its own, with no key and no address in its settings.${readersText(dropped, facts)}`,
     );
   }
+  if (signIn !== "google" && detected.some(({ name }) => isSdkKeyVariable(name))) {
+    warnings.push(
+      `If the app uses its AWS keys for another service too, such as SES, SQS or Bedrock, that stops working with the next deploy${signIn === "key" ? ": those variables then have the key of the bucket on Google Cloud" : ""}. Before it, give that service's client keys under names of its own, such as SES_ACCESS_KEY_ID and SES_SECRET_ACCESS_KEY.`,
+    );
+  }
+  warnings.push(
+    `No file in the bucket can be public: an upload that asks for it, such as with ${signIn === "google" ? "`makePublic()` or `predefinedAcl`" : '`ACL: "public-read"`'}, fails. Take that out of the code, and show files through the app or with links it signs.`,
+  );
   if (signIn === "key") {
     warnings.push(
       `The app's S3 client (${facts.objectStorage?.client ?? "found in its code"}) can't sign in to Google Cloud as the app itself, so OpsCrew makes it a key for this bucket alone: \`opscrew provision\` writes it to Secret Manager, and \`opscrew rotate storage\` replaces it. Google's address for S3 clients doesn't have every feature of S3, so try to upload, read and delete a file after the first deploy.`,
@@ -360,6 +448,16 @@ export function withBucketVariables(
   return { env: [...kept, ...derived], warnings };
 }
 
+/** Where the app's code reads `names`, which it then has to do without. */
+function readersText(names: readonly string[], facts: ProjectFacts): string {
+  const files = facts.envVars.flatMap((one) => (names.includes(one.name) ? one.files : []));
+  const [...readers] = new Set(files);
+  if (readers.length === 0) return "";
+  const shown = readers.slice(0, 5);
+  const more = readers.length - shown.length;
+  return ` The code reads them in ${listText([...shown, ...(more > 0 ? [`${more} more`] : [])])}: it must start without them.`;
+}
+
 /** What the app's code has to do to use its bucket, and the changes for it. */
 export function storageCodeNotes(
   code: StorageCode | undefined,
@@ -371,6 +469,7 @@ export function storageCodeNotes(
   const google = signIn === "google";
   // A key in its client's settings is what an S3 client on Google Cloud needs.
   const keys = signIn === "key" ? [] : ((google ? code?.googleKeys : code?.passesKeys) ?? []);
+  const minio = google ? [] : (code?.minio ?? []);
   const signs = google
     ? facts.googleStorage?.signsLinks === true
     : code?.signsLinks === true ||
@@ -384,20 +483,34 @@ export function storageCodeNotes(
     key: "A link that the app signs to a file works for 7 days at most, and no longer once `opscrew rotate storage` has replaced the key it was signed with. Sign a link when the page is opened, and don't keep it or send it in an email.",
   }[signIn];
   return {
-    changes: keys.map((path, index) => ({
-      id: `storage-sign-in-${index + 1}`,
-      kind: "other" as const,
-      path,
-      reason: google
-        ? "The app signs in to its bucket with the identity it runs as, so no key exists. Make Google's storage client without a key (leave out `keyFilename` and `credentials`, or use `storage.Client()` instead of `from_service_account_json`), so it finds the sign-in by itself. Keep reading the bucket's name from the variable the code uses now."
-        : "The app signs in to its bucket with the identity it runs as, so no key exists. Make the S3 client without credentials (leave out `credentials`, `accessKeyId` and `secretAccessKey`, or `aws_access_key_id` and `aws_secret_access_key`) and without an endpoint of its own when the environment gives none, so it finds the sign-in and the region by itself. Keep reading the bucket's name from the variable the code uses now.",
-      status: "pending" as const,
-    })),
+    changes: [
+      ...keys.map((path, index) => ({
+        id: `storage-sign-in-${index + 1}`,
+        kind: "other" as const,
+        path,
+        reason: google
+          ? "The app signs in to its bucket with the identity it runs as, so no key exists there. Leave out a key file that comes from GOOGLE_APPLICATION_CREDENTIALS: Google's storage client reads that by itself. Pass another key (`keyFilename`, `credentials` or `from_service_account_json`) only when the environment has it; without it the client finds the sign-in by itself. So the app still runs on a developer's computer. Keep reading the bucket's name from the variable the code uses now."
+          : "The app signs in to its bucket with the identity it runs as, so no key exists there. Leave out `credentials` (or `aws_access_key_id` and `aws_secret_access_key`) that come from AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY: the S3 client reads those two by itself. Pass keys from variables of other names, and an endpoint, only when the environment has them; without them the client finds the sign-in and the region by itself. So the app still runs against a storage with keys, such as MinIO on a developer's computer. Keep reading the bucket's name from the variable the code uses now.",
+        status: "pending" as const,
+      })),
+      ...minio.map((path, index) => ({
+        id: `storage-client-${index + 1}`,
+        kind: "other" as const,
+        path,
+        reason: `${signIn === "key" ? "MinIO's client doesn't take the address the app gets for its bucket on Google Cloud" : "MinIO's client can't sign in with the identity the app runs as, and the app's bucket has no key"}. Use AWS's own S3 client instead (\`@aws-sdk/client-s3\`, or boto3 in Python), and pass it keys and an endpoint only when the environment has them, so the app still runs against MinIO on a developer's computer. Keep reading the bucket's name from the variable the code uses now.`,
+        status: "pending" as const,
+      })),
+    ],
     warnings: [
       ...(keys.length === 0
         ? []
         : [
             `The app's code in ${listText(keys)} passes keys to its ${google ? "storage" : "S3"} client itself, which can't work with its bucket: there are none. \`opscrew adapt\` changes it.`,
+          ]),
+      ...(google || !usesMinioClient(facts)
+        ? []
+        : [
+            `The app uses MinIO's client, which can't use its bucket: ${minio.length === 0 ? "change its code to AWS's own S3 client before the deploy" : "`opscrew adapt` changes it to AWS's own S3 client"}.`,
           ]),
       ...(signs ? [link] : []),
     ],

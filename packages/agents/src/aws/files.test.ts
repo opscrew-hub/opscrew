@@ -2,7 +2,7 @@
  * A bucket for an app's files on AWS, from the design to the values the app gets (feature 109). The
  * infrastructure files of each compute are in `packages/providers/aws/src/file-access.test.ts`.
  */
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   type DeployPlan,
@@ -12,6 +12,7 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { appKeepsOwnStorage } from "../design/cloud-storage";
 import {
   type ManagedCloudProjectOptions,
   managedCloudProject,
@@ -134,10 +135,8 @@ describe("109 opscrew design offers an app that keeps files a bucket on AWS", ()
   ])("leaves the app at its own storage when .env names %s, and says so", async (_what, text) => {
     const { deps } = await project();
     await writeFile(join(deps.paths.root, ".env"), text);
-    const files = deps.paths.files.plan;
-    const plain = await readArtifact("plan", files);
     // As the first design: nothing planned before.
-    await writeArtifact("plan", files, withoutBucket(plain));
+    await rm(deps.paths.files.plan);
     const { plan, warnings } = await design(deps);
     expect(bucketOf(plan)).toBeUndefined();
     expect(env(plan).S3_BUCKET?.source).toBe("user");
@@ -150,11 +149,8 @@ describe("109 opscrew design offers an app that keeps files a bucket on AWS", ()
 
   it("counts no storage on the developer's own computer as the app's", async () => {
     const { deps } = await project();
-    await writeArtifact(
-      "plan",
-      deps.paths.files.plan,
-      withoutBucket(await readArtifact("plan", deps.paths.files.plan)),
-    );
+    // As the first design: nothing planned before.
+    await rm(deps.paths.files.plan);
     await writeFile(
       join(deps.paths.root, ".env"),
       "S3_ENDPOINT=http://localhost:9000\nS3_BUCKET=uploads\n",
@@ -164,6 +160,7 @@ describe("109 opscrew design offers an app that keeps files a bucket on AWS", ()
 
   it("goes by the user's answer, either way", async () => {
     const { deps } = await project();
+    await rm(deps.paths.files.plan);
     await answer(deps, { s3: true });
     const own = (await design(deps)).plan;
     expect(bucketOf(own)).toBeUndefined();
@@ -185,6 +182,63 @@ describe("109 opscrew design offers an app that keeps files a bucket on AWS", ()
     });
     expect(env(plan).S3_BUCKET).toMatchObject({ source: "derived" });
     expect((await design(deps)).warnings.join("\n")).toMatch(/S3_BUCKET.*make the app read it/);
+  });
+
+  it("says once that no file in it can be public", async () => {
+    const { deps } = await project();
+    expect((await design(deps)).warnings.join("\n").match(/ACL/g)).toHaveLength(1);
+  });
+
+  it("takes the keys of other names for the storage's too, and leaves another service's", async () => {
+    const names = [
+      "AWS_ACCESS_KEY",
+      "AWS_SECRET_KEY",
+      "DO_SPACES_KEY",
+      "DO_SPACES_SECRET",
+      "MINIO_ACCESS_KEY",
+      "MINIO_SECRET_KEY",
+      "R2_ACCESS_KEY_ID",
+      "R2_SECRET_ACCESS_KEY",
+      "S3_KEY",
+      "S3_SECRET",
+    ];
+    const others = ["AWS_SES_ACCESS_KEY_ID", "S3_ENCRYPTION_KEY", "STORAGE_ENCRYPTION_KEY"];
+    const { plan } = await project({
+      facts: { envVars: [...names, ...others].sort().map((name) => variable(name, true)) },
+    });
+    expect(Object.keys(env(plan))).toEqual(expect.arrayContaining(others));
+    expect(Object.keys(env(plan)).filter((name) => names.includes(name))).toEqual([]);
+  });
+
+  it("says that the keys it leaves out reach no other service, and where the code reads them", async () => {
+    const { deps } = await project();
+    const said = (await design(deps)).warnings.join("\n");
+    expect(said).toMatch(/SES, SQS or Bedrock/);
+    expect(said).toContain("src/files.ts");
+  });
+
+  it("keeps the storage of an app with MinIO's client, unless the user says otherwise", async () => {
+    const facts = {
+      services: [{ kind: "s3" as const, evidence: ["dependency:minio"] }],
+      objectStorage: { client: "minio", presignedUploads: false, variables: ["MINIO_BUCKET"] },
+      envVars: [variable("MINIO_ACCESS_KEY", true), variable("MINIO_BUCKET")],
+    };
+    const { deps, plan } = await project({ facts });
+    expect(bucketOf(plan)).toBeUndefined();
+    expect(env(plan)).toHaveProperty("MINIO_ACCESS_KEY");
+    await mkdir(join(deps.paths.root, "src"), { recursive: true });
+    await writeFile(
+      join(deps.paths.root, "src/files.ts"),
+      'import * as Minio from "minio";\nexport const files = new Minio.Client({ endPoint, accessKey, secretKey });\n',
+    );
+    const again = await design(deps);
+    expect(again.warnings.join("\n")).toMatch(/MinIO's client/);
+    await answer(deps, { s3: false });
+    const { plan: next } = await design(deps);
+    expect(bucketOf(next)).toBeDefined();
+    expect(next.codeChanges).toContainEqual(
+      expect.objectContaining({ path: "src/files.ts", reason: expect.stringMatching(/AWS's own/) }),
+    );
   });
 
   it("asks for browser uploads only when the app signs them", async () => {
@@ -254,7 +308,8 @@ describe("109 what the app's own code has to do", () => {
         kind: "other",
         path: "src/files.ts",
         status: "pending",
-        reason: expect.stringMatching(/credentials/),
+        // The app still runs against a storage of the developer's own.
+        reason: expect.stringMatching(/credentials.*only when the environment has them/s),
       }),
     );
   });
@@ -278,6 +333,33 @@ describe("109 an app that is deployed already", () => {
     expect(bucketOf(again.plan)).toEqual(OLD);
     expect(env(again.plan).S3_BUCKET).toEqual(env(plan).S3_BUCKET);
     expect(again.warnings.join("\n")).toContain("keepExternalServices.s3: false");
+  });
+
+  it("keeps its storage on a computer without the state, whatever this one lacks", async () => {
+    for (const edit of [(one: DeployPlan) => withOldBucket(withoutBucket(one)), withoutBucket]) {
+      const { deps, plan } = await project({ edit });
+      const { plan: next, warnings } = await design(deps);
+      expect(bucketOf(next)).toEqual(bucketOf(plan));
+      expect(env(next)).toHaveProperty("AWS_ACCESS_KEY_ID");
+      expect(env(next).S3_BUCKET?.source).toBe("user");
+      expect(warnings.join("\n")).toContain("keepExternalServices.s3: false");
+    }
+  });
+
+  it("keeps its storage when it ran elsewhere before", async () => {
+    const { deps, plan } = await project({ edit: withoutBucket });
+    const { target } = await managedCloudProject("azure", { deployed: false }).then(
+      (other) => other.plan,
+    );
+    await writeArtifact("plan", deps.paths.files.plan, { ...plan, target });
+    expect(bucketOf((await design(deps)).plan)).toBeUndefined();
+  });
+
+  it("gets a bucket as a new app does once it was destroyed", async () => {
+    const { deps, plan } = await project({ edit: withoutBucket });
+    const deployment = { ...plan.deployment, destroyedAt: "2026-12-20T00:00:00.000Z" };
+    await writeArtifact("plan", deps.paths.files.plan, { ...plan, deployment });
+    expect(bucketOf((await design(deps)).plan)?.config).toMatchObject({ appAccess: true });
   });
 
   it("then connects the one that is there, under the name it has", async () => {
@@ -313,6 +395,48 @@ describe("109 an app that is deployed already", () => {
     expect(bucketOf(next)?.config).toMatchObject({ appAccess: false, ownName: true });
     expect(env(next).S3_BUCKET?.source).toBe("user");
     expect(warnings.join("\n")).toMatch(/bucket stays/);
+    // It costs what it holds: nobody reads it.
+    expect(bucketOf(next)?.why).toMatch(/no longer uses/);
+    expect(bucketOf(next)?.why).not.toMatch(/sent a month|role/);
+    expect(bucketOf(next)?.monthlyCostUsd).toBeLessThan(bucketOf(plan)?.monthlyCostUsd ?? 0);
+    expect(bucketOf((await design(deps)).plan)).toEqual(bucketOf(next));
+  });
+
+  it("keeps it also on a computer that can't tell whether it was made, and says so", async () => {
+    const { deps } = await project();
+    await answer(deps, { s3: true });
+    const { plan, warnings } = await design(deps);
+    expect(bucketOf(plan)?.config).toMatchObject({ appAccess: false });
+    expect(warnings.join("\n")).toMatch(/can't tell.*bucket.*components\.storage/s);
+  });
+
+  it("puts a bucket that is there back into a plan that lost it", async () => {
+    const name = `opscrew-files-${"ab12".repeat(10)}`;
+    const { deps, plan } = await project({ edit: withoutBucket });
+    await writeManagedState(deps, plan, bucketState(name));
+    const { plan: next } = await design(deps);
+    expect(bucketOf(next)?.config).toMatchObject({ appAccess: false, ownName: true });
+  });
+});
+
+describe("109 what the interview takes for the app's storage when nobody answered", () => {
+  const facts = async (deps: Project["deps"]) =>
+    (await readArtifact("architecture", deps.paths.files.architecture)).facts;
+  const keeps = async (deps: Project["deps"]) => appKeepsOwnStorage(deps, await facts(deps), "aws");
+
+  it("is its own one for an app that may run, unless OpsCrew connected its bucket", async () => {
+    const old = await project({ edit: withOldBucket });
+    expect(await keeps(old.deps)).toBe(true);
+    const connected = await project();
+    expect(await keeps(connected.deps)).toBe(false);
+  });
+
+  it("is what .env names for a new app, and none without that", async () => {
+    const { deps } = await project();
+    await rm(deps.paths.files.plan);
+    expect(await keeps(deps)).toBe(false);
+    await writeFile(join(deps.paths.root, ".env"), "S3_BUCKET=acme-uploads\n");
+    expect(await keeps(deps)).toBe(true);
   });
 });
 
@@ -362,6 +486,16 @@ describe("109 the app gets the bucket's name by the road its other settings take
     expect(compute).toMatch(/name\s+= "S3_BUCKET"/);
     expect(compute).not.toContain(BUCKET);
     expect(compute).not.toContain("opscrew.invalid");
+  });
+
+  it("names the old keys that stay in the store", async () => {
+    const { deps, plan, engine } = await project({
+      edit,
+      outputs,
+      cloud: { storedSecrets: async () => ["AWS_ACCESS_KEY_ID"] },
+    });
+    await provisionWithValues("aws", deps, { plan, engine });
+    expect(deps.reporter.text()).toMatch(/AWS_ACCESS_KEY_ID is still in.*delete it.*revoke/s);
   });
 
   it("shows no drift right after", async () => {

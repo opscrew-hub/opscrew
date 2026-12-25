@@ -18,6 +18,7 @@ import {
   type SourceSignals,
   SQLITE_URL,
 } from "./sources";
+import { extractBalancedParenArgs } from "./trusted-proxy";
 
 /** What storage detection reads about the app. */
 export interface StorageContext extends AppSources {
@@ -160,9 +161,33 @@ const PRESIGNERS = new Set(["@aws-sdk/s3-request-presigner", "@aws-sdk/s3-presig
 
 /** A bucket's name (`S3_BUCKET`, `AWS_STORAGE_BUCKET_NAME`). */
 const BUCKET_VARIABLE = /(?:^|_)BUCKET(?:_NAME)?$/;
+/** What the variables of an app's own object storage begin with, beside AWS's own. */
+const STORAGE_PREFIX = "S3|MINIO|R2|SPACES|DO_SPACES|STORAGE|OBJECT_STORAGE|BUCKET";
 /** An S3 endpoint (`AWS_ENDPOINT_URL_S3`, `AWS_S3_ENDPOINT_URL`, `MINIO_ENDPOINT`). */
-const ENDPOINT_VARIABLE =
-  /^(?:AWS|S3|MINIO|R2|SPACES|DO_SPACES|STORAGE|OBJECT_STORAGE)_(?:\w+_)?ENDPOINT(?:_URL)?(?:_S3)?$/;
+const ENDPOINT_VARIABLE = new RegExp(
+  `^(?:AWS|${STORAGE_PREFIX})_(?:\\w+_)?ENDPOINT(?:_URL)?(?:_S3)?$`,
+);
+/** The app's own names for its storage's region: `S3_REGION`, `AWS_S3_REGION_NAME`. */
+const REGION_VARIABLE = new RegExp(`^(?:AWS_)?(?:${STORAGE_PREFIX})_(?:\\w+_)?REGION(?:_NAME)?$`);
+/**
+ * Its keys: those an AWS client reads, and the app's own names for them. Not those of another
+ * service (`AWS_SES_ACCESS_KEY_ID`), nor a key for something else (`S3_ENCRYPTION_KEY`).
+ */
+const KEY_VARIABLES = [
+  /^AWS_(?:ACCESS_KEY(?:_ID)?|SECRET(?:_ACCESS)?_KEY|SESSION_TOKEN)$/,
+  new RegExp(
+    `^(?:AWS_)?(?:${STORAGE_PREFIX})_(?:\\w+_)?(?:ACCESS_KEY(?:_ID|_SECRET)?|SECRET(?:_ACCESS)?_KEY|SESSION_TOKEN)$`,
+  ),
+  new RegExp(`^(?:AWS_)?(?:${STORAGE_PREFIX})_(?:KEY(?:_ID)?|SECRET)$`),
+  /^MINIO_ROOT_(?:USER|PASSWORD)$/,
+];
+
+/** Whether the variable `name` holds a key of the app's own object storage. */
+export const isStorageKeyName = (name: string): boolean =>
+  KEY_VARIABLES.some((pattern) => pattern.test(name));
+
+/** Whether the variable `name` is the app's own name for its object storage's region. */
+export const isStorageRegionName = (name: string): boolean => REGION_VARIABLE.test(name);
 /** Switches (`AWS_USE_PATH_STYLE_ENDPOINT`) and other vendors' storage. */
 const NOT_S3_VARIABLE = /(?:^|_)(?:USE|ENABLE|DISABLE|FORCE|FIREBASE|GCS|GCP|GOOGLE|AZURE)(?:_|$)/;
 
@@ -241,25 +266,94 @@ export function detectGoogleStorage(
 }
 
 /** JavaScript that makes an S3 client: the AWS SDK's third version, or its second. */
-const JS_S3_CLIENT = /\bnew\s+(?:\w+\.)?S3(?:Client)?\s*\(/;
-/**
- * Keys in the client's own settings: `credentials: { accessKeyId: … }`, or the second version's
- * `new S3({ accessKeyId: … })`. Not what the code gives only when it has some (`key ? { … } : …`).
- */
-const JS_KEYS = [
-  /(?<![?&]\s*\{\s*)\bcredentials\s*:\s*\{[^}]*\baccessKeyId\b/,
-  /\bnew\s+(?:\w+\.)?S3(?:Client)?\s*\(\s*\{(?:(?!credentials|\?)[^}])*\baccessKeyId\b/,
+const JS_S3_CLIENT = /\bnew\s+(?:\w+\.)?S3(?:Client)?\s*\(/g;
+/** The second version's settings for all of its clients. */
+const JS_SHARED_SETTINGS = /\bAWS\.config\.update\s*\(/g;
+/** What hands the SDK keys: the variables' own (`fromEnv()`), or an object made of them. */
+const JS_KEYS_CALL = /^(?:fromEnv\s*\(|new\s+(?:\w+\.)*Credentials\s*\()/;
+/** boto3's client or resource for a service, and a session, whose keys all of its clients get. */
+const PY_CLIENT = /\.(?:client|resource)\s*\(/g;
+const PY_SESSION = /\bSession\s*\(/g;
+const PY_S3 = /^(?:service_name\s*=\s*)?["']s3["']$/;
+const PY_KEY = /^aws_access_key_id\s*=\s*([\s\S]*)$/;
+/** django-storages' own settings, and its options in `STORAGES`. */
+const DJANGO_KEYS = [
+  /^[ \t]*AWS_(?:S3_)?ACCESS_KEY_ID\s*=\s*(.*)$/gm,
+  /["']access_key["']\s*:\s*(.*)$/gm,
 ];
-/** boto3's client or resource for S3 with a key, up to the key's value. */
-const PY_CLIENT_KEY =
-  /\.(?:client|resource)\(\s*["']s3["'][^()]*(?:\([^()]*\)[^()]*)*?\baws_access_key_id\s*=\s*/;
-/** django-storages' own settings. */
-const DJANGO_KEY = /^AWS_(?:S3_)?ACCESS_KEY_ID\s*=\s*/m;
 /** A Python value that is None without its variable: boto3 then finds the role by itself. */
 const MAY_BE_MISSING =
-  /^(?:None\b|(?:os\.)?(?:getenv|environ\.get)\(\s*["']\w+["']\s*(?:,\s*None\s*)?\))/;
+  /^(?:None\b|(?:os\.)?(?:getenv|environ\.get)\(\s*["']\w+["']\s*(?:,\s*None\s*)?\)|[\w.]+\([^()]*,\s*(?:default\s*=\s*)?None\s*\)|.*\belse\s+None\b)/;
 const SIGNS_LINKS =
   /\bgetSignedUrl(?:Promise)?\s*\(|\bgenerate_presigned_url\b|\bpresigned_?[Gg]et_?[Oo]bject\b/;
+/** MinIO's own client, which can't sign in as the app itself. */
+const MINIO_CLIENT =
+  /(?:\bfrom\s*|\brequire\(\s*|\bimport\s*)["']minio["']|^\s*(?:from\s+minio\s+import|import\s+minio)\b/m;
+
+/** `text` cut at the top-level commas of its brackets, or only its first part (`first`). */
+function topLevelParts(text: string, first = false): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  let quote: string | undefined;
+  let index = 0;
+  for (; index < text.length; index++) {
+    const char = text[index] as string;
+    if (quote !== undefined) {
+      if (char === "\\") index++;
+      else if (char === quote) quote = undefined;
+    } else if (/["'`]/.test(char)) quote = char;
+    else if (/[([{]/.test(char)) depth++;
+    else if (/[)\]}]/.test(char)) {
+      if (--depth < 0) break;
+    } else if (depth === 0 && first && /[;\n]/.test(char)) {
+      // A value goes on in the next line only with an operator.
+      if (char === ";" || !/^\s*[?:.&|]/.test(text.slice(index))) break;
+    } else if (depth === 0 && char === ",") {
+      if (first) break;
+      parts.push(text.slice(start, index));
+      start = index + 1;
+    }
+  }
+  return [...parts, text.slice(start, index)].map((part) => part.trim()).filter(Boolean);
+}
+
+/** The arguments of each call in `text` that `call` finds. */
+const callsOf = (text: string, call: RegExp): string[][] =>
+  [...text.matchAll(call)].flatMap((found) => {
+    const args = extractBalancedParenArgs(text, found.index + found[0].length - 1)?.args;
+    return args === undefined ? [] : [topLevelParts(args)];
+  });
+
+/**
+ * Whether JavaScript's `value` for the client's settings, or for their `credentials`, always has keys
+ * in it. What the code gives only when it has some (`key ? { … } : undefined`) doesn't count, nor
+ * a sign-in the SDK finds. A variable is followed to where `text` sets it.
+ */
+function jsGivesKeys(text: string, value: string, follows = 3): boolean {
+  if (JS_KEYS_CALL.test(value)) return true;
+  if (/^\w+$/.test(value)) {
+    const set = new RegExp(`\\b(?:const|let|var)\\s+${value}\\b[^=;\\n]*=(?![=>])\\s*`).exec(text);
+    const [to] = set === null ? [] : topLevelParts(text.slice(set.index + set[0].length), true);
+    return to !== undefined && follows > 0 && jsGivesKeys(text, to, follows - 1);
+  }
+  const inner = /^\{([\s\S]*)\}[^{}]*$/.exec(value)?.[1];
+  if (inner === undefined) return false;
+  return topLevelParts(inner).some((part) => {
+    const spread = /^\.\.\.(\w+)$/.exec(part)?.[1];
+    if (spread !== undefined) return jsGivesKeys(text, spread, follows - 1);
+    const [, name, its] = /^["']?(\w+)["']?\s*(?::\s*([\s\S]*))?$/.exec(part) ?? [];
+    if (name === "accessKeyId") return true;
+    return name === "credentials" && jsGivesKeys(text, its ?? name, follows);
+  });
+}
+
+/** Whether Python's `value` for a key is there without its variable, as far as `text` tells. */
+function pyGivesKey(text: string, value: string): boolean {
+  if (MAY_BE_MISSING.test(value)) return false;
+  const set = /^\w+$/.test(value) ? new RegExp(`^[ \\t]*${value}\\s*=\\s*(.*)$`, "m") : undefined;
+  return !MAY_BE_MISSING.test(set?.exec(text)?.[1] ?? "");
+}
 
 /** Google's own client with a key of its own: a file with one, or the key itself. */
 const GOOGLE_KEYS = [
@@ -276,23 +370,34 @@ export function storageCode(
 ): {
   readonly passesKeys: boolean;
   readonly signsLinks: boolean;
+  readonly minio: boolean;
   /** It gives Google's own client a key. */
   readonly googleKeys: boolean;
 } {
-  const googleKeys = GOOGLE_KEYS.some((pattern) => pattern.test(text));
-  return { ...s3Code(file, text), googleKeys };
-}
-
-function s3Code(file: string, text: string): { passesKeys: boolean; signsLinks: boolean } {
-  const signsLinks = SIGNS_LINKS.test(text);
+  const found = {
+    signsLinks: SIGNS_LINKS.test(text),
+    minio: MINIO_CLIENT.test(text),
+    googleKeys: GOOGLE_KEYS.some((pattern) => pattern.test(text)),
+  };
   if (!file.endsWith(".py")) {
-    const passesKeys = JS_S3_CLIENT.test(text) && JS_KEYS.some((keys) => keys.test(text));
-    return { passesKeys, signsLinks };
+    const code = text.replace(/\/\*[\s\S]*?\*\/|(?<=^|\s)\/\/.*$/gm, "");
+    const passesKeys = [JS_S3_CLIENT, JS_SHARED_SETTINGS].some((call) =>
+      callsOf(code, call).some(([settings = ""]) => jsGivesKeys(code, settings)),
+    );
+    return { ...found, passesKeys };
   }
-  const settings = /(?:^|\/)settings(?:\.py$|\/)/.test(file) ? [DJANGO_KEY] : [];
-  const passesKeys = [PY_CLIENT_KEY, ...settings].some((pattern) => {
-    const found = pattern.exec(text);
-    return found !== null && !MAY_BE_MISSING.test(text.slice(found.index + found[0].length));
-  });
-  return { passesKeys, signsLinks };
+  const code = text.replace(/^[ \t]*#.*$/gm, "");
+  const keyIn = (args: readonly string[]) =>
+    args.some((arg) => {
+      const key = PY_KEY.exec(arg)?.[1];
+      return key !== undefined && pyGivesKey(code, key);
+    });
+  const settings = /(?:^|\/)settings(?:\.py$|\/)/.test(file) ? DJANGO_KEYS : [];
+  const passesKeys =
+    callsOf(code, PY_CLIENT).some((args) => args.some((arg) => PY_S3.test(arg)) && keyIn(args)) ||
+    (/["']s3["']/.test(code) && callsOf(code, PY_SESSION).some(keyIn)) ||
+    settings.some((pattern) =>
+      [...code.matchAll(pattern)].some(([, value = ""]) => !MAY_BE_MISSING.test(value)),
+    );
+  return { ...found, passesKeys };
 }
