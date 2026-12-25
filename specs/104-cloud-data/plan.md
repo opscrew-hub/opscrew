@@ -70,7 +70,9 @@ clouds' packages under `packages/providers`, and `packages/iac-templates` for th
     cancelled during the command starts no new version. Known secrets are masked as they are, with
     JSON's escapes, and as the longer texts inside a JSON secret, before a line is cut to 1000
     characters; other encodings aren't recognised. Lambda and Lightsail refuse a release command at
-    design.
+    design. On AWS the wait for an earlier command is a step of its own, and a deploy with a release
+    command signs in again before a sign-in to AWS or Azure can end. On Compute Engine both of its
+    steps take the same lock.
 11. **Not built:** a scheduled drill (it would create paid instances with a standing approval), a
     restore of a cloud server's disk, and moves between two clouds. Each is refused in one sentence.
 
