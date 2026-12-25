@@ -3348,6 +3348,13 @@ async function design(
           say(
             `Bare-metal LinuxGSM runtime: ${lgsm.serverScript} (systemd unit opscrew-gamesrv-${plan.app.name}.service, dedicated unprivileged user; no Docker container for the game).`,
           ),
+          ...(lgsm.startScript === undefined
+            ? []
+            : [
+                say(
+                  `Before each start of the game, its server runs ${lgsm.startScript.path} from this repository as the game's own user. \`opscrew provision\` shows the script's SHA-256 for your approval, and the server runs no other version of it.`,
+                ),
+              ]),
           // Issue #423: each supporting service on the game host itself is published on 127.0.0.1
           // only so the native game under systemd has a stable loopback address to reach it.
           ...nativeLocalServices(plan).map(({ service, address, port }) =>
