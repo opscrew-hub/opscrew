@@ -203,6 +203,40 @@ GRANT ${RIGHTS} ON *.* TO opscrew WITH GRANT OPTION;`,
     expect(orders()).toBe("25");
   });
 
+  it("empties the database while several copies of the app keep connecting", () => {
+    fresh(live, 40);
+    // Each opens a connection, writes, and opens the next at once, whatever it was told.
+    const write = "INSERT INTO orders (item, note) VALUES (1, 'again')";
+    const again = `until [ -e /tmp/stop ]; do mysql -h127.0.0.1 -uopscrew app -e "${write}"; done`;
+    const apps = Array.from({ length: 6 }, () =>
+      world.background(live, ["sh", "-c", again], { MYSQL_PWD: PASSWORD }),
+    );
+    try {
+      // Nothing they write while it loads gets in: the counts are the copy's.
+      expect(copies().last).toMatch(/^done job=copy tables=3 rows=\d+$/);
+      const had = Number(orders());
+      expect(had).toBeGreaterThanOrEqual(25);
+      sql(live, "SELECT SLEEP(2);");
+      expect(Number(orders())).toBeGreaterThan(had);
+    } finally {
+      world.exec(live, ["touch", "/tmp/stop"], "");
+      for (const one of apps) one.kill();
+    }
+    sql(live, "SELECT SLEEP(1);");
+    world.exec(live, ["rm", "/tmp/stop"], "");
+    run("finish", { DATA_RUN: "snap-1" });
+  });
+
+  it("says how large the databases are, and changes nothing", () => {
+    fresh(live, 40);
+    const before = look();
+    expect(run("look").last).toMatch(
+      /^done job=look run=- at=- app=in back=yes free=yes bytes=\d{4,} others=\d+$/,
+    );
+    expect(look()).toBe(before);
+    expect(run("look", { DATA_HOST: "nowhere" }).last).toContain("reason=unreachable app=unknown");
+  });
+
   it.each([
     ["before its own user is made", "make_keeper() {", false, true],
     ["with the app locked out and nothing changed", "  note emptied", true, true],
