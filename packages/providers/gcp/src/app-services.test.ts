@@ -380,11 +380,11 @@ describe("the app on a Compute Engine server (#540)", () => {
       const log = path.join(dir, "commands.json").replaceAll("\\", "/");
       const value = "a$b\"c'd";
       if (previous !== undefined) {
-        mkdirSync(home);
+        mkdirSync(home, { recursive: true });
         writeFileSync(path.join(home, "app.json"), previous);
       }
       if (running !== undefined) {
-        mkdirSync(home);
+        mkdirSync(home, { recursive: true });
         writeFileSync(path.join(home, "compose.yml"), "of an earlier OpsCrew");
       }
       const harness = `
@@ -512,6 +512,20 @@ json.dump([said, calls, asked, clock[0]], open(${JSON.stringify(log)}, "w"))
     expect(seconds).toBeGreaterThanOrEqual(240);
     expect(seconds).toBeLessThan(260);
   });
+
+  it.skipIf(python === undefined)(
+    "puts it back with the settings it had, as a deploy kept it",
+    () => {
+      const image = "europe-docker.pkg.dev/acme-1/shop/shop:old";
+      const kept = { services: { app: { image, environment: { MODE: "live" } } } };
+      // After a deploy that worked, the server has compose.yml and app.json, and no next.json.
+      const server = { previous: JSON.stringify(kept), running: image };
+      const { said, commands, app } = deployOnServer(["none"], server);
+      expect(said).toContain("The version before it runs again.");
+      expect(JSON.parse(app ?? "")).toEqual(kept);
+      expect(commands.at(-1)).toBe(up("app.json"));
+    },
+  );
 
   const PROCESSES: ManagedCloudProcesses = {
     services: {
