@@ -3201,7 +3201,11 @@ describe("opscrew destroy with the domain in OpsCrew Managed DNS (#187)", () => 
   it("names the record in the user's own DNS before anything is deleted (#607)", async () => {
     const base = dnssrvDeployed();
     const { deps, services } = await setup({
-      plan: { ...base, dns: { ...base.dns, provider: "none" } },
+      plan: {
+        ...base,
+        dns: { ...base.dns, provider: "none" },
+        deployment: { ...base.deployment, url: "https://app.example.com" },
+      },
       answer: typesEveryName,
     });
     let asked = "";

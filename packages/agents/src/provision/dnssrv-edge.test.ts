@@ -1189,7 +1189,7 @@ describe("an app that changes its edge (#607)", () => {
         teardown: true,
       });
       expect(behind).toMatch(/Gcore.*before you confirm/);
-      const direct = await committed("");
+      const direct = await committed("", "{}");
       const plan = (domain: string) =>
         planOf({ provider: "none", edge: undefined, proxied: false, domain }, served);
       expect(await ownDnsNote(direct, plan(DOMAIN), { teardown: true })).toMatch(/the server/);
@@ -1213,5 +1213,28 @@ describe("an app that changes its edge (#607)", () => {
     const plan = planOf({ provider: "bunny", edge: undefined }, { lastApplyAt: at });
     expect(await deployedEdge(deps, plan)).toBe("gcore");
     expect(await deployedEdge(deps, { ...plan, deployment: {} })).toBeUndefined();
+  });
+});
+
+describe("the edge in the committed infrastructure (#599)", () => {
+  it("is none for a deployed app without one", async () => {
+    const at = async (main: string) => {
+      const deps = await createTestPhaseDeps({
+        runner: {
+          run: async (_command: string, args: readonly string[]) => ({
+            exitCode: 0,
+            stderr: "",
+            stdout: args.at(-1)?.endsWith("main.tf") ? main : "{}",
+          }),
+        },
+      } as Parameters<typeof createTestPhaseDeps>[0]);
+      const plan = bunnyPlan();
+      return deployedEdge(deps, {
+        ...plan,
+        deployment: { ...plan.deployment, lastApplyAt: "2026-12-01T00:00:00.000Z" },
+      });
+    };
+    expect(await at('module "edge" {\n  source = "../modules/bunny-edge"\n')).toBe("bunny");
+    expect(await at('module "server" {\n  source = "../modules/hetzner-server"\n')).toBeUndefined();
   });
 });

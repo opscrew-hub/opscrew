@@ -41,6 +41,6 @@ export async function ownDnsNote(
   const one = names.length === 1;
   const which = listText(names);
   return teardown === true
-    ? `OpsCrew doesn't write the DNS of ${domain}. If ${which} still ${one ? "points" : "point"} at ${at} at your DNS provider, change or delete ${one ? "that record" : "those records"} before you confirm: the teardown deletes what ${one ? "it leads" : "they lead"} to.`
-    : `OpsCrew doesn't write the DNS of ${domain}. If ${which} still ${one ? "points" : "point"} at ${at} at your DNS provider, change or delete ${one ? "that record" : "those records"} before you approve this: the app is no longer served there afterwards.`;
+    ? `OpsCrew doesn't write the DNS of ${domain}. If at your DNS provider ${which} still ${one ? "points" : "point"} at ${at}, change or delete ${one ? "that record" : "those records"} before you confirm: the teardown deletes what ${one ? "it leads" : "they lead"} to.`
+    : `OpsCrew doesn't write the DNS of ${domain}. If at your DNS provider ${which} still ${one ? "points" : "point"} at ${at}, change or delete ${one ? "that record" : "those records"} before you approve this: the app is no longer served there afterwards.`;
 }

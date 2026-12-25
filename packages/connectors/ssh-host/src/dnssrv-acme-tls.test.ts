@@ -403,7 +403,7 @@ describe("the app's own names (dnssrv-acme-tls for an app behind an edge, #599)"
     return step;
   };
 
-  it("keeps the previews' plan, hash and scripts, and says why their renewal changed (#607)", () => {
+  it("pins the previews' plan, hash and scripts, and says why their renewal changed (#607)", () => {
     const wildcard = {
       app: "shop-preview",
       domain: "preview.example.com",
@@ -413,13 +413,13 @@ describe("the app's own names (dnssrv-acme-tls for an app behind an edge, #599)"
     };
     const step = stepOf(wildcard);
     expect(Object.keys(step.params)).not.toContain("names");
-    expect(step.reason).toContain("the proxy loads each renewed certificate");
+    expect(step.reason).toContain("the proxy loads the new certificate");
     expect(sha256Hex(JSON.stringify([step, dnssrvAcmeTlsStepScripts(step)]))).toBe(
-      "54b34145eb8efc4f6e6343a5d3c52b849d6cb231347e2c312f0d70fef1811ffe",
+      "257768d2a717974fe90315680cc88a606727eaab90ffda27e0c197ba81b02468",
     );
     const removal = stepOf({ app: "shop-preview", remove: true });
     expect(sha256Hex(JSON.stringify([removal, dnssrvAcmeTlsStepScripts(removal)]))).toBe(
-      "f0a86733a8723c3c2687b406c1ebf1d31db90e0e3cb78aea6f6b76390619e8ae",
+      "8bf17a86b5c60e946bd81dba4064e5047b9875d1ba7bafde15c06368c8136952",
     );
   });
 
