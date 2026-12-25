@@ -1853,7 +1853,9 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
         "# the additions Caddy serves now\n",
       );
       for (const [name, content] of Object.entries(served)) expect(readTls(name)).toBe(content);
+      // The marker stays, so the next deploy has Caddy load the files that are there.
       expect(readdirSync(join(work, "srv", "edge", "tls", "shop")).sort()).toEqual([
+        ".reload",
         "origin.key",
         "origin.pem",
         "pull.pem",
@@ -1890,7 +1892,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       expect(existsSync(edgeSite("shop.additions"))).toBe(false);
       expect(existsSync(edgeSite("shop.caddy"))).toBe(false);
       // The new ones are gone too: there was nothing before them.
-      expect(readdirSync(join(work, "srv", "edge", "tls", "shop"))).toEqual([]);
+      expect(readdirSync(join(work, "srv", "edge", "tls", "shop"))).toEqual([".reload"]);
     });
   });
 
