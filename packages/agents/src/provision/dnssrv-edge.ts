@@ -164,28 +164,8 @@ export function edgeApprovalNotes(
   left?: LeftAtEdge,
 ): string[] {
   return [
-    ...(left === undefined ? unknownNameNote(plan, changes) : [leftNote(left)]),
+    ...(left === undefined ? [] : [leftNote(left)]),
     ...managedEdgeNotes(plan, changes, left),
-  ];
-}
-
-/**
- * The domain the last apply served, when the plan names another one and this computer, without a
- * record of the edge, takes it off there.
- */
-function unknownNameNote(plan: DeployPlan, changes: readonly ResourceChange[]): string[] {
-  const { url } = plan.deployment;
-  const { domain, provider } = plan.dns;
-  if (url === undefined || provider !== "dnssrv" || !URL.canParse(url)) return [];
-  const before = new URL(url).hostname;
-  const served = domain === undefined ? [] : [domain, `www.${domain}`];
-  const taken = changes.some(
-    ({ action, address }) => action !== "create" && address.startsWith("module.edge."),
-  );
-  // An address is no name: the app had no domain.
-  if (!taken || !/[a-z]$/i.test(before) || served.includes(before)) return [];
-  return [
-    `This takes ${before} off its edge. That name was set up from another computer, so OpsCrew doesn't know here where its records point: a name that stays at an edge which doesn't serve it might be claimed by somebody else. Delete its records in the OpsCrew dashboard before you approve this, or run it on that computer, which does it for you.`,
   ];
 }
 

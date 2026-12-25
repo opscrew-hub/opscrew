@@ -37,6 +37,7 @@ import {
   renderInfra,
   renderStorage,
   rootMainFile,
+  thirdPartyEdgeId,
   tunnelMode,
   usesManagedLoadBalancer,
   usesOriginMtls,
@@ -94,11 +95,12 @@ import {
   closedFor,
   dnssrvEdgeOf,
   readDnssrvEdge,
+  readRecordedEdge,
   recordCertificate,
   recordClosedFor,
   recordDnssrvEdge,
 } from "../dnssrv/edge";
-import { type LeftAtEdge, leftAtEdge, removeLeftAtEdge } from "../dnssrv/left";
+import { edgeInState, type LeftAtEdge, leftAtEdge, removeLeftAtEdge } from "../dnssrv/left";
 import {
   type DnssrvRecordsOutcome,
   dnssrvRecordsPlan,
@@ -2070,6 +2072,22 @@ async function provisionFlow(
   /** The app's server while its edge goes, before this run's own steps on it. */
   const edgeServer = () =>
     serverForNetwork(deps, { plan, services, phase, ownRun, extraOwn }, APP_SERVER);
+  // Without this computer's record of the edge, the state says where the names pointed (#599).
+  const unknownEdge =
+    edgeBefore !== undefined && (await readRecordedEdge(deps.paths)) === undefined
+      ? {
+          id: edgeBefore,
+          outputs: () =>
+            infrastructureOutputs(deps, plan, { engine: async () => engine, engineEnv }),
+        }
+      : undefined;
+  if (unknownEdge !== undefined) {
+    left = await leftAtEdge(deps, { plan, client: managedDns, state: unknownEdge });
+  }
+  const stillServed =
+    unknownEdge === undefined || dnssrv !== undefined || thirdPartyEdgeId(plan) !== edgeBefore
+      ? undefined
+      : await edgeInState(plan, unknownEdge);
   /** When resolvers have let go of the records this run replaced. */
   let settledAt = 0;
   const now = services.now ?? Date.now;
@@ -2840,8 +2858,15 @@ async function provisionFlow(
   await settleLeft(
     false,
     ({ names, displayName }) =>
-      `The records of ${listText(names)} still point at ${displayName}, where somebody else might claim them.`,
+      `The records of ${listText(names)} still point at ${displayName}, which no longer serves them.`,
   );
+
+  // The DNS moved elsewhere and the same edge stays: a later run has to find its names again.
+  if (stillServed !== undefined && stillServed.domain === plan.dns.domain) {
+    const { id, domain, www: _www, ...edge } = stillServed;
+    const at = { dns: { ...plan.dns, domain, www: true, edge: id as DeployPlan["dns"]["edge"] } };
+    await recordDnssrvEdge(deps.paths, at, edge);
+  }
 
   // 6a. OpsCrew Managed DNS (#187): the domain's records, now that the server's address is known
   // and the apply is recorded (a refused or failed records plan never loses that record), through

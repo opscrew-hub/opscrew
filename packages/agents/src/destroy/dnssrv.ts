@@ -33,10 +33,21 @@ export interface NamesRemoved {
 async function removeStrays(
   deps: PhaseDeps,
   plan: DeployPlan,
-  input: { client: DnssrvClient | undefined; command: string },
+  input: {
+    client: DnssrvClient | undefined;
+    changes: readonly ResourceChange[];
+    outputs: () => Promise<Readonly<Record<string, unknown>>>;
+    command: string;
+  },
 ): Promise<boolean> {
   const client = () => input.client ?? createDnssrvClient(deps);
-  const strays = await leftAtEdge(deps, { plan, client, teardown: true });
+  const strays = await leftAtEdge(deps, {
+    ...{ plan, client, teardown: true },
+    state: {
+      id: edgesDeleted(input.changes)[0] ?? plan.dns.edge,
+      outputs: () => input.outputs().catch(() => undefined),
+    },
+  });
   if (strays === undefined) return false;
   if (strays.unseen === true) deps.reporter.warn(leftNote(strays));
   const { applied } = await removeLeftAtEdge(deps, strays, {
