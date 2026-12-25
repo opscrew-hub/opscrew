@@ -1007,7 +1007,7 @@ export function renderProcesses(
       worker.enabled &&
       (server === APP_SERVER ? true : (worker.servers?.includes(server) ?? false)),
   );
-  const readOnly =
+  const readOnly: { read_only?: true; tmpfs?: string[] } =
     base.allowTmpfs === false
       ? {}
       : { ...elixirReadOnly(plan), ...elixirTmpfs(plan), ...jsRuntimeSecurity(plan) };
@@ -1029,6 +1029,8 @@ export function renderProcesses(
   // Cron jobs run on the primary app server only — never duplicated across copy servers (033).
   const cronMb = server === APP_SERVER ? cronMemoryMb(plan) : undefined;
   if (cronMb !== undefined) {
+    // Compose writes an inline config into the container, and refuses that beside a read-only root.
+    const { read_only: _root, ...writable } = readOnly;
     services.cron = {
       image: base.image,
       ...base.pull,
@@ -1037,7 +1039,7 @@ export function renderProcesses(
       ...cronStart(plan),
       ...base.crontab,
       ...appVolumes(plan, "volumes" in base.crontab ? base.crontab.volumes : []),
-      ...readOnly,
+      ...("configs" in base.crontab ? writable : readOnly),
       // supercronic reads its crontab once, when it starts.
       ...configLabel(crontab(plan)),
       stop_grace_period: "10s",
