@@ -21,9 +21,9 @@ import type { SideDocker } from "./sides/types";
 /** Where the container finds what to send, and a file that isn't in the volume. */
 const PARTS = "/tmp/opscrew-send.json";
 const GIVEN = "/tmp/opscrew-send.dump";
-const MOUNT = "/dump";
+export const MOUNT = "/dump";
 /** The label of the volume's one-off containers, by which its removal finds one that was left. */
-const LABEL = "opscrew.move-dump";
+export const LABEL = "opscrew.move-dump";
 
 /**
  * The program: each part with one `PUT`, up to five times where the cloud or the line fails. It
@@ -85,10 +85,12 @@ export type SentDump =
   | { readonly data: Buffer; readonly goesWith?: string | undefined };
 
 /** Runs `spec` with `files`, whose content may hold the cloud's addresses: never left behind. */
-async function oneOff(
+export async function oneOff(
   client: DockerClient,
   spec: Omit<ContainerSpec, "image">,
   files: Parameters<typeof tarStream>[0] = [],
+  where = "on the old server",
+  holds = "addresses that take the database's copy",
 ): Promise<OneOffResult> {
   return runOneOff(
     client,
@@ -99,7 +101,7 @@ async function oneOff(
     const short = error.id.slice(0, 12);
     throw new OpsCrewError(
       "COMMAND_FAILED",
-      `${errorMessage(error.cause).replace(/\.?$/, ".")} OpsCrew could not remove its one-off container ${short} on the old server either. It holds addresses that take the database's copy for a few hours.`,
+      `${errorMessage(error.cause).replace(/\.?$/, ".")} OpsCrew could not remove its one-off container ${short} ${where} either. It holds ${holds} for a few hours.`,
       {
         hint: `Remove it there with \`docker rm -f ${short}\`, then run the command again.`,
         cause: error,

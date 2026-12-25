@@ -28,7 +28,7 @@ import type {
 import { type LambdaCall, startAwsApp, stopAwsApp } from "./app-stop";
 import { runAwsDataTask } from "./data-task";
 import { awsDatabaseCopies } from "./database-copy";
-import { deleteAwsDump, startAwsDumpUpload } from "./dump-upload";
+import { deleteAwsDump, openAwsDump, startAwsDumpUpload } from "./dump-upload";
 import { awsFileRules, awsFileStore, type Tools } from "./file-store";
 
 /** Standalone user-facing error matching OpsCrew's `{ code, message, hint }` contract without importing `@opscrew/core`. */
@@ -282,7 +282,7 @@ const LOG_LOOKBACK_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_PAGES = 20;
 /** How often RDS is asked whether it has a new password: for ten minutes at most. */
 const PASSWORD_POLL_MS = 5_000;
-/** How long an address takes a part of a dump: a large one over a slow line needs hours. */
+/** How long an address of a dump works: a large one over a slow line needs hours. */
 const DUMP_SECONDS = 6 * 60 * 60;
 /** The most services one `DescribeServices` takes. */
 const SERVICES_AT_ONCE = 10;
@@ -331,6 +331,20 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
 } {
   const now = () => deps.now?.() ?? new Date();
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  /** The secret address of a dump, for one `method` alone. */
+  const dumpAddress = (method: "PUT" | "GET", region: string) => (path: string) => {
+    const url = presignAwsV4Url({
+      method,
+      url: `${endpointFor(deps, "s3", region)}${path}`,
+      service: "s3",
+      region,
+      credentials: readAwsCredentials(deps),
+      now: now(),
+      seconds: DUMP_SECONDS,
+    });
+    deps.redactor.addLiteral(url, "upload-address");
+    return url;
+  };
   /** What the calls to the app's file bucket need. */
   const s3Tools = (region: string): Tools => ({
     async send({ method, path, headers, body }) {
@@ -1098,23 +1112,9 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     startApp: (input) => startAwsApp({ call: callJsonApi, lambda: callLambda, sleep }, input),
 
     startDumpUpload: (input) =>
-      startAwsDumpUpload(
-        s3Tools(input.region),
-        (path) => {
-          const url = presignAwsV4Url({
-            method: "PUT",
-            url: `${endpointFor(deps, "s3", input.region)}${path}`,
-            service: "s3",
-            region: input.region,
-            credentials: readAwsCredentials(deps),
-            now: now(),
-            seconds: DUMP_SECONDS,
-          });
-          deps.redactor.addLiteral(url, "upload-address");
-          return url;
-        },
-        input,
-      ),
+      startAwsDumpUpload(s3Tools(input.region), dumpAddress("PUT", input.region), input),
+
+    openDump: async (input) => openAwsDump(dumpAddress("GET", input.region), input),
 
     deleteDump: (input) => deleteAwsDump(s3Tools(input.region), input),
 

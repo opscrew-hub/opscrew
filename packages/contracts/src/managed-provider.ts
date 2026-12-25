@@ -415,6 +415,12 @@ export interface ManagedCloudConnector {
   startDumpUpload?(
     input: ManagedCloudDumpPlace & { readonly bytes: number },
   ): Promise<ManagedCloudDumpUpload>;
+  /**
+   * Where the app's new server reads a file that a `dump` left in the data task's bucket: an address
+   * that gives that one file and nothing else, for a few hours. Whoever has it can read the app's
+   * data, so it is secret. Called only after an approval that names the move (feature 104). Optional.
+   */
+  openDump?(input: ManagedCloudDumpPlace): Promise<ManagedCloudDumpRead>;
   /** Deletes such a file; one that isn't there is no error. Optional. */
   deleteDump?(input: ManagedCloudDumpPlace): Promise<void>;
   /**
@@ -584,6 +590,12 @@ export interface ManagedCloudDumpPart {
   readonly headers: Readonly<Record<string, string>>;
   readonly offset: number;
   readonly bytes: number;
+}
+
+/** Where one `GET` reads a dump's file. A `range` header may ask for the rest of it. */
+export interface ManagedCloudDumpRead {
+  readonly url: string;
+  readonly headers: Readonly<Record<string, string>>;
 }
 
 /** How a run of the data task ended. */
