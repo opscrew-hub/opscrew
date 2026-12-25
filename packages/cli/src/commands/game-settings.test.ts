@@ -107,6 +107,31 @@ describe("opscrew game settings", () => {
     });
   });
 
+  it("takes --require-stopped and --as-text, and says what changed", async () => {
+    const both = await run([FILE, "--as-text", "slots", "--require-stopped"]);
+    expect(both.code).toBe(0);
+    expect(both.out).toContain("Added 1 setting to opscrew/declared.yaml.");
+    expect(both.out).toContain(`change ${FILE} only while the game is stopped`);
+    expect(both.out).toContain("opscrew provision");
+    const declared = (await both.read("opscrew/declared.yaml")) ?? "";
+    expect(declared).toMatch(/requireStopped: true/);
+    expect(declared).toMatch(/pointer: \/slots, .*type: string, maxLength: 256/);
+    const json = await run([FILE, "--allow", "slots", "--no-require-stopped", "--json"]);
+    expect(JSON.parse(json.out).granted).toMatchObject({
+      added: ["/slots"],
+      retyped: [],
+      requireStopped: false,
+      requireStoppedChanged: false,
+    });
+    // Alone it changes only a file that is granted already.
+    const alone = await run([FILE, "--require-stopped"]);
+    expect([alone.code, alone.out]).toEqual([1, ""]);
+    expect(alone.err).toContain("Add --allow");
+    const typed = await run(["a.json", "--as-text", "z"], { text: '{"z":1}' });
+    expect(typed.code).toBe(1);
+    expect(typed.err).toContain("a type of its own");
+  });
+
   it("counts the names without a value, and says how to grant one by name", async () => {
     const word = "Kilimanjaro";
     const options = { text: `Server\n{\n\tPvP true\n\tMotd\n\t${word}\n}\n` };
@@ -202,6 +227,10 @@ describe("opscrew game settings", () => {
       ["--allow-all"],
       ["--root", "home"],
       ["--show-empty"],
+      ["--as-text", "slots"],
+      ["--require-stopped"],
+      ["--no-require-stopped"],
+      [FILE, "--as-text", "C:/Program Files/Git/slots"],
       [FILE, "--allow", "/slots", "--allow-all"],
     ]) {
       expect((await run(args)).code, args.join(" ")).toBe(2);

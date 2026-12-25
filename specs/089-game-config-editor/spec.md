@@ -553,6 +553,10 @@ description. A description adds labels, limits and help; it is never needed.
   name into the app's `game.writableConfigs`, with their types. `--allow-all` takes every listed one,
   ports and paths as `read`, and names without a value only together with `--show-empty`. There is no grant for a whole file: the next plan lists each setting,
   and the user approves it by its hash as before. A setting that a game's update adds needs a new grant.
+  `--require-stopped` marks the file so that the agent changes it only while the game is stopped, and
+  `--no-require-stopped` takes that away; without either, the mark stays. `--as-text <pointer>`
+  (repeatable) grants a setting as text whatever its value looks like, in the formats whose values are
+  all text; in the others it is refused for a number or a switch (#603).
 - **FR-8984 (limits without a description):** a string up to 256 bytes, a whole number and a number
   within what JavaScript keeps exactly. Whoever has better limits writes them into the entry.
 - **FR-8985 (large files):** a typed file may grant 200 settings (was 50). `read` takes an optional

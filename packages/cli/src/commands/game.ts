@@ -450,6 +450,8 @@ interface GameSettingsFlags extends AppEnvFlags {
   format?: GameConfigFormat;
   allow?: string[];
   allowAll?: boolean;
+  asText?: string[];
+  requireStopped?: boolean;
   showEmpty?: boolean;
   json?: boolean;
 }
@@ -468,20 +470,37 @@ const SETTINGS_HELP = [
   "--allow writes the chosen settings into opscrew/declared.yaml (for a game in Docker,",
   "opscrew/plan.yaml). They take effect with the next plan you approve.",
   "",
+  "--as-text grants a setting as text, for a name such as 1234 that looks like a number now. It also",
+  "makes text of a setting that is already granted. It is for files whose values have no type of their",
+  "own; in a JSON, YAML, TOML, Lua, armacfg or sii file it is refused.",
+  "",
+  "--require-stopped is for a file the game writes back while it runs or when it stops: the agent then",
+  "refuses to change it while the game runs. Give it with --allow, or alone for a file already",
+  "granted. It stays when you run the command without it; --no-require-stopped takes it away.",
+  "",
   "Exit codes: 0 done, 1 no list or nothing granted (the message says why), 2 an error.",
 ].join("\n");
 
 function settingsProblem(file: string | undefined, flags: GameSettingsFlags): string | undefined {
   const allow = flags.allow !== undefined;
   if (allow && flags.allowAll === true) return "Use --allow or --allow-all, not both.";
-  if (flags.allow?.some((name) => /^[A-Za-z]:/.test(name))) {
-    return "A setting after --allow starts with a drive letter: Git Bash on Windows makes a folder of a leading /. Write the setting without the /, such as --allow ServerSettings/ServerPVE.";
+  for (const [option, names] of [
+    ["--allow", flags.allow],
+    ["--as-text", flags.asText],
+  ] as const) {
+    if (names?.some((name) => /^[A-Za-z]:/.test(name))) {
+      return `A setting after ${option} starts with a drive letter: Git Bash on Windows makes a folder of a leading /. Write the setting without the /, such as ${option} ServerSettings/ServerPVE.`;
+    }
   }
   const named = [
     ...(flags.root === undefined ? [] : ["--root"]),
     ...(flags.format === undefined ? [] : ["--format"]),
     ...(allow ? ["--allow"] : []),
     ...(flags.allowAll === true ? ["--allow-all"] : []),
+    ...(flags.asText === undefined ? [] : ["--as-text"]),
+    ...(flags.requireStopped === undefined
+      ? []
+      : [flags.requireStopped ? "--require-stopped" : "--no-require-stopped"]),
     ...(flags.showEmpty === true ? ["--show-empty"] : []),
   ];
   return file === undefined && named.length > 0
@@ -514,6 +533,16 @@ function registerSettings(game: Command, ctx: CliContext): void {
     )
     .option("--allow-all", "Let the dashboard edit every listed setting")
     .option(
+      "--as-text <setting>",
+      "Let the dashboard edit this setting as text, though its value looks like a number or a switch now; repeat it for more",
+      collect,
+    )
+    .option(
+      "--require-stopped",
+      "Let the dashboard change this file only while the game is stopped, for a file the game writes back",
+    )
+    .option("--no-require-stopped", "Let the dashboard change this file while the game runs too")
+    .option(
       "--show-empty",
       "List the names without a value too; such a word can be part of a text that isn't a setting",
     )
@@ -542,6 +571,8 @@ function registerSettings(game: Command, ctx: CliContext): void {
           ...(flags.root === undefined ? {} : { root: flags.root }),
           ...(flags.format === undefined ? {} : { format: flags.format }),
           ...(allow === undefined ? {} : { allow }),
+          ...(flags.asText === undefined ? {} : { asText: flags.asText }),
+          ...(flags.requireStopped === undefined ? {} : { requireStopped: flags.requireStopped }),
           showEmpty: flags.showEmpty === true,
           ...(services === undefined ? {} : { services }),
           flag,

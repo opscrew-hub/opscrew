@@ -925,6 +925,23 @@ npx opscrew game settings ShooterGame/Saved/Config/LinuxServer/GameUserSettings.
    `/`: Git Bash on Windows makes a folder of the `/`. The form with it works in other shells. There is no grant for a whole file: a setting that a game's
    update adds needs a new grant.
 
+4. **`--as-text <setting>`** (repeat it for more) grants a setting as text, whatever its value looks like
+   now. The command takes the type from the value in the file, so a server that happens to be called `1234`
+   would be granted as a number, and could never get a word for a name. It also makes text of a setting that
+   is already granted as a number or a switch: the `min` and `max`, or the switch's `text`, go with the old type,
+   and the command says so. It works in `ini`, `properties`, `keyvalue`, `cvars`, `xml`, `unturned` and
+   `miniyaml` files. In the other formats a value has a type of its own, so there it is refused for a number
+   or a switch: a text in its place can change what the game reads.
+5. **`--require-stopped`** marks the file as one [the game writes
+   back](#restarts-and-files-the-game-rewrites): the agent then changes it only while the game is
+   stopped. Give it with `--allow` or `--allow-all`, or alone for a file that is already granted. Running the
+   command again without it leaves it as it is; `--no-require-stopped` takes it away.
+
+```bash
+npx opscrew game settings ShooterGame/Saved/Config/LinuxServer/GameUserSettings.ini \
+  --allow ServerSettings/ServerPVE --as-text SessionSettings/SessionName --require-stopped
+```
+
 Nothing changes on the server until the next plan, which lists each setting for you to approve:
 
 - **Bare-metal LinuxGSM:** the grant goes into `opscrew/declared.yaml`. Run `opscrew design`, then
@@ -944,7 +961,6 @@ that belongs to another user is refused, as the agent would refuse it.
 
 **The limits it writes** are wide, because nobody described the game: text up to 256 bytes, and any
 number the format keeps exactly. Narrow `maxLength`, `min` and `max` in the entry when you know better.
-Add `requireStopped: true` yourself for a file [the game writes back](#restarts-and-files-the-game-rewrites).
 
 When a file fits several formats that read it differently, the command names them, and you choose with
 `--format`. `unturned` and `miniyaml`, the formats of one game each, are found only where no other format
@@ -1412,7 +1428,7 @@ agent never shows or changes it.
 - **`requireStopped: true`** is for a file the game writes back while it runs or when it stops,
   which would undo your change. ARK's `GameUserSettings.ini` is the known case. While the game
   runs, a patch or rollback of that file is refused with `game-running`; a read still works. Stop
-  the game, patch, then start it.
+  the game, patch, then start it. `opscrew game settings <file> --require-stopped` sets it for you.
 - **How the agent knows the game runs.** In Docker, from the game container's state. On bare
   metal, from `systemctl is-active` on the game's unit, run without sudo: an active unit with no
   tasks left counts as stopped. A state the agent can't tell counts as running, so a

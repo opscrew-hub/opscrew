@@ -8,6 +8,7 @@ import {
   comparedGameConfigTokens,
   GAME_CONFIG_FORMAT_EXTENSIONS,
   GAME_CONFIG_FORMATS,
+  GAME_CONFIG_LIMITS,
   type GameConfigField,
   type GameConfigFormat,
   type GameConfigRoot,
@@ -54,6 +55,14 @@ export const listedGameSettings = (
   showEmpty: boolean,
 ): readonly GameSetting[] =>
   showEmpty && certain ? [...settings, ...withoutValue.values()] : settings;
+
+/** `setting` as a text of any length a grant may give, with none of the limits of its own type. */
+export const asTextSetting = ({ pointer, access }: GameSetting): GameSetting => ({
+  pointer,
+  access,
+  type: "string",
+  maxLength: GAME_CONFIG_LIMITS.stringBytes,
+});
 
 /** Why a file has no list. */
 export type GameSettingsIssue =
