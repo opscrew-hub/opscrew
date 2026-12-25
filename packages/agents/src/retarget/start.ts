@@ -206,7 +206,7 @@ function portainerNoNetwork(plan: DeployPlan): OpsCrewError {
  * can't take. The plan is fine where the app runs now, so the text names the new side, each part
  * the rules name and what they say to do about it. Said before the move asks, approves or deletes.
  */
-function requireTakenPlan(
+export function requireTakenPlan(
   moving: DeployPlan,
   { lost, flags }: { lost: boolean; flags: string },
 ): void {
@@ -299,7 +299,7 @@ export function cloudNoMove(provider: ManagedCloudProvider): OpsCrewError {
  * own proxy with Cloudflare DNS: a move switches between address records only (FR-2301, plan.md
  * "4.").
  */
-function addressOnly(side: string, why: string, hint: string): OpsCrewError {
+export function addressOnly(side: string, why: string, hint: string): OpsCrewError {
   return new OpsCrewError(
     "PHASE_PRECONDITION",
     `${side} ${why}, and a move switches the app's DNS between address records only: switching to or from that needs two changes with an outage between them, which OpsCrew does not do yet. Nothing was changed.`,
@@ -431,7 +431,7 @@ function switchSentence(plan: DeployPlan, fresh: string): string {
 }
 
 /** What a move sets on the new side: its target and cost, the builder and deploy strategy. */
-interface NewSide {
+export interface NewSide {
   target: DeployTarget;
   cost: DeployPlan["cost"];
   build: AppBuild;
@@ -467,7 +467,7 @@ const dockerfileMissing = () =>
  * when the builder, or the plan's PHP or Ruby runtime, needs a Dockerfile (`app.dockerfile`) the repository
  * lacks.
  */
-async function builderFor(
+export async function builderFor(
   deps: PhaseDeps,
   facts: ProjectFacts,
   plan: DeployPlan,
@@ -706,7 +706,7 @@ async function newMachineThere(
  * Named through another app on it (`ownFirst`, spec US7 scenario 4), the answers are that app's
  * login, recorded with its pinned host key. The summary warns when other OpsCrew apps run there.
  */
-async function ownServerSide(
+export async function ownServerSide(
   deps: PhaseDeps,
   input: {
     plan: DeployPlan;
@@ -1157,7 +1157,11 @@ const GIB = 1024 ** 3;
  * dump sized by its data as the summary counts it), and the room the app keeps for its images and
  * updates (`ownServerFreeDiskGb`).
  */
-function requireRoomForCopy(plan: DeployPlan, next: NewSide, data: readonly MoveData[]): void {
+export function requireRoomForCopy(
+  plan: DeployPlan,
+  next: Pick<NewSide, "target" | "diskFreeGb">,
+  data: readonly MoveData[],
+): void {
   const free = next.diskFreeGb;
   if (free === undefined) return;
   const postgres = new Set(

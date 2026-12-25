@@ -1,0 +1,484 @@
+/**
+ * The start of a move from AWS, Azure or Google Cloud to a server (feature 104, US4, plan.md decision
+ * 10): one that OpsCrew creates, or the user's own. It reads what the app has at the cloud, designs
+ * the server for it, refuses what doesn't fit there and says what the move does. It changes nothing
+ * but the new side's own local files (`moving/`), which go again when it stops.
+ */
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import type { ManagedCloudConnector } from "@opscrew/contracts";
+import { formatMoney, listText, OpsCrewError } from "@opscrew/core";
+import { usesTunnel } from "@opscrew/iac-templates";
+import {
+  type DeployPlan,
+  type DesignOption,
+  type ProjectFacts,
+  type Requirements,
+  readArtifact,
+  targetArch,
+  writeArtifact,
+} from "@opscrew/plan-schema";
+import type { PhaseDeps } from "../context";
+import { type OwnServerDesignInput, runDesign } from "../design/run";
+import { commandFlags } from "../environments/choice";
+import { databasePassword, lackingVariables } from "../provision/managed-values";
+import { carryRecords } from "../shared";
+import {
+  type ManagedDatabaseAt,
+  managedCloudName,
+  managedDeployed,
+  requireManagedAccess,
+} from "../shared/managed-cloud";
+import { requireOwnPlace } from "../shared/managed-place";
+import { inspectOwnServerForDesign } from "../shared/own-server-design";
+import { olderPackage, restoredDatabase } from "../snapshot/cloud";
+import {
+  type CloudFiles,
+  cloudKind,
+  requireFits,
+  requireLeavable,
+  requireServerTarget,
+  serverCache,
+  serverDatabase,
+} from "./managed-back-check";
+import { lookAtCloud } from "./managed-copy";
+import { forgetMovingFiles, movesData, movingDeps, movingDir } from "./managed-side";
+import { copyMinutes } from "./managed-switch";
+import { sideWords } from "./sides";
+import {
+  addressOnly,
+  builderFor,
+  type NewSide,
+  nothingLive,
+  ownServerSide,
+  requireRequirements,
+  requireRoomForCopy,
+  requireTakenPlan,
+} from "./start";
+import { ABORT_COMMAND, FINISH_COMMAND, managedDns, RUN_COMMAND, sizeText } from "./texts";
+import type { MoveData, MoveTargetId, RetargetOptions, RetargetSummary } from "./types";
+
+/** What a move back to a server starts from. */
+export interface BackStart {
+  /** The cloud's plan, as it was. */
+  readonly old: DeployPlan;
+  /** The server's plan, with its infrastructure in a folder of its own until `--finish`. */
+  readonly plan: DeployPlan;
+  /** The dependencies whose local files are the server's. */
+  readonly fresh: PhaseDeps;
+  /** The files in the app's bucket at the cloud; absent for an app without one. */
+  readonly files?: CloudFiles;
+  readonly summary: RetargetSummary;
+}
+
+const quiet = () => undefined;
+
+/** `deps` for a design of the server from `requirements`, which says and records nothing itself. */
+async function designDeps(fresh: PhaseDeps, requirements: Requirements): Promise<PhaseDeps> {
+  const { paths, reporter, state } = fresh;
+  const file = join(paths.stateDir, "requirements.yaml");
+  await mkdir(paths.stateDir, { recursive: true });
+  await mkdir(paths.projectHomeDir, { recursive: true, mode: 0o700 });
+  await writeArtifact("requirements", file, requirements);
+  return {
+    ...fresh,
+    reporter: { ...reporter, step: quiet, info: quiet, success: quiet, warn: quiet, error: quiet },
+    // The app is still designed for its cloud, whatever becomes of this.
+    state: Object.assign(Object.create(state), { markPhase: () => state.read() }),
+    paths: {
+      ...paths,
+      files: {
+        ...paths.files,
+        requirements: file,
+        shared: { ...paths.files.shared, requirementsBase: file },
+      },
+    },
+  };
+}
+
+/** What the app keeps of its cloud's plan on the server that `design` describes. */
+function serverPlan(old: DeployPlan, design: DeployPlan): DeployPlan {
+  const { app } = design;
+  const kept = new Map(
+    old.app.env.filter(({ source }) => source !== "derived").map((one) => [one.name, one]),
+  );
+  const env = app.env.map((one) => (one.source === "derived" ? one : (kept.get(one.name) ?? one)));
+  const names = new Set(env.map(({ name }) => name));
+  const { releaseCommand: _designed, ...designed } = app;
+  const { domain, zone, registration } = old.dns;
+  return {
+    ...design,
+    createdAt: old.createdAt,
+    app: {
+      ...designed,
+      name: old.app.name,
+      port: old.app.port,
+      dockerfile: old.app.dockerfile,
+      ...(old.app.healthPath === undefined ? {} : { healthPath: old.app.healthPath }),
+      ...(old.app.build === undefined ? {} : { build: old.app.build }),
+      ...(old.app.releaseCommand === undefined ? {} : { releaseCommand: old.app.releaseCommand }),
+      env: [...env, ...[...kept.values()].filter(({ name }) => !names.has(name))],
+    },
+    cost: carryRecords(design.cost, old.cost),
+    approvals: old.approvals,
+    codeChanges: old.codeChanges,
+    infra: { ...design.infra, engine: old.infra.engine, dir: movingDir(old.infra.dir) },
+    dns: {
+      ...design.dns,
+      ...(domain === undefined ? {} : { domain }),
+      ...(zone === undefined ? {} : { zone }),
+      ...(registration === undefined ? {} : { registration }),
+    },
+    cicd: { ...design.cicd, branch: old.cicd.branch, workflowPath: old.cicd.workflowPath },
+  };
+}
+
+/** Designs the server for the app, as `opscrew design` does for a new one. */
+async function designServer(
+  fresh: PhaseDeps,
+  old: DeployPlan,
+  to: Exclude<MoveTargetId, "portainer">,
+  requirements: Requirements,
+  options: RetargetOptions,
+): Promise<{
+  plan: DeployPlan;
+  chosen: DesignOption;
+  side: Pick<NewSide, "diskFreeGb">;
+  notes: readonly string[];
+}> {
+  const { services = {}, option, choose, hostKey } = options;
+  const { domain } = old.dns;
+  const deps = await designDeps(fresh, {
+    ...requirements,
+    provider: to,
+    ...(domain === undefined ? {} : { domain }),
+    dnsProvider: managedDns(old) ? "cloudflare" : domain === undefined ? "none" : "other",
+  });
+  const facts: ProjectFacts = (await readArtifact("architecture", deps.paths.files.architecture))
+    .facts;
+  const arch = targetArch(old.target);
+  let side: NewSide | undefined;
+  let ownServer: OwnServerDesignInput | undefined;
+  if (to === "own") {
+    const loud = { ...deps, reporter: fresh.reporter };
+    const place: DeployPlan = {
+      ...old,
+      target: { provider: "own", mode: "vps-compose", arch, access: "public", edge: "caddy" },
+    };
+    side = await ownServerSide(loud, { plan: place, facts }, options);
+    ownServer = await inspectOwnServerForDesign(deps, {
+      ...(hostKey === undefined ? {} : { hostKey }),
+      ...(services.own === undefined ? {} : { services: services.own }),
+    });
+  }
+  fresh.reporter.step(`Designing ${sideWords({ provider: to }, "new")} for ${old.app.name}`);
+  const catalog = to === "own" ? undefined : services.catalogs?.[to];
+  const design = await runDesign(deps, {
+    branch: old.cicd.branch,
+    ...(option === undefined ? {} : { optionId: option }),
+    ...(choose === undefined ? {} : { choose: (offered) => choose([...offered]) }),
+    ...(catalog === undefined ? {} : { catalog }),
+    ...(ownServer === undefined ? {} : { ownServer }),
+  });
+  if (usesTunnel(design.plan)) {
+    throw addressOnly(
+      "The new server",
+      "would serve the app through a Cloudflare Tunnel",
+      "Answer in `opscrew interview` that the server serves the app directly (server.serve dns-only or proxy), then run the move again.",
+    );
+  }
+  // The image has to build for the server's processor, from the Dockerfile it builds from now.
+  if (side === undefined) await builderFor(deps, facts, old, targetArch(design.plan.target));
+  return {
+    plan: serverPlan(old, design.plan),
+    chosen: design.chosen,
+    side: side ?? {},
+    notes: [...design.warnings, ...(side?.notes ?? [])],
+  };
+}
+
+/** The current files of the app's bucket at the cloud; `undefined` for an app without one. */
+async function filesAt(
+  deps: PhaseDeps,
+  old: DeployPlan,
+  { connector, region }: ManagedDatabaseAt,
+  files: unknown,
+): Promise<CloudFiles | undefined> {
+  const components = "components" in old.target ? old.target.components : {};
+  if (!("storage" in components) || components.storage === undefined) return undefined;
+  if (files === undefined || files === null) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "OpsCrew's last provision here was before it kept where the app's bucket is, so it can't look at the app's files. Nothing was changed.",
+      { hint: "Run `opscrew provision`, then run the same command again." },
+    );
+  }
+  deps.reporter.step("Counting the app's files, which can take minutes");
+  if (connector.fileStore !== undefined) {
+    let count = 0;
+    let bytes = 0;
+    for await (const version of connector.fileStore({ region, files }).versions()) {
+      if (!version.current || version.deletion === true) continue;
+      count++;
+      bytes += version.bytes;
+    }
+    return { count, bytes };
+  }
+  if (connector.putFilesBack === undefined) throw olderPackage(old, "look at the app's files");
+  // Azure's storage answers only inside the app's network, where OpsCrew's task counts.
+  const moment = deps.clock.now().toISOString();
+  const { found, same, unknown, bytes } = await connector.putFilesBack({
+    region,
+    files,
+    moment,
+    complete: false,
+    write: false,
+  });
+  return { count: same + unknown + found.change + found.remove, bytes };
+}
+
+/** What the cloud says of the app's database: its version and how large its data is. */
+async function databaseAtCloud(
+  deps: PhaseDeps,
+  old: DeployPlan,
+  at: ManagedDatabaseAt,
+  outputs: Readonly<Record<string, unknown>>,
+  options: RetargetOptions,
+): Promise<{ version: string | undefined; bytes: number } | undefined> {
+  const kind = cloudKind(old);
+  if (kind === undefined) return undefined;
+  const cloud = managedCloudName(old.target.provider) ?? old.target.provider;
+  const { region, service, instance } = at;
+  const connector: ManagedCloudConnector = at.connector;
+  if (!movesData(connector) || connector.readDatabase === undefined) {
+    throw olderPackage(old, "copy the app's database");
+  }
+  const password = await databasePassword(deps);
+  if (password === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `This computer doesn't have the password of the app's database on ${cloud}. Nothing was changed.`,
+      {
+        hint: "Restore the recovery copy with `opscrew secrets restore`, or give the database a new password with `opscrew rotate database`, then run the same command again.",
+      },
+    );
+  }
+  deps.redactor.addLiteral(password, "app-env");
+  const { version, storageGb } = await connector.readDatabase({ region, service, instance });
+  deps.reporter.step(`Measuring the app's data on ${cloud}`);
+  const found = await lookAtCloud({
+    deps,
+    connector,
+    kind,
+    appName: old.app.name,
+    environment: deps.paths.environment,
+    region,
+    outputs,
+    password,
+    diskGb: storageGb ?? 0,
+    cloud,
+    sleep: options.services?.sleep,
+  });
+  if (found.app === "out" || found.bytes === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The app's database on ${cloud} is in the middle of something of OpsCrew's (a restore or an earlier copy), so OpsCrew doesn't move it now. Nothing was changed.`,
+      {
+        hint: "Run the command that was cut off again, so that it ends. Then run the same command again.",
+      },
+    );
+  }
+  return { version, bytes: found.bytes };
+}
+
+/** Stops on a computer without the values that the app has at its cloud. */
+async function requireValues(deps: PhaseDeps, old: DeployPlan): Promise<void> {
+  const lacking = (await lackingVariables(deps, old))
+    .filter(({ source, optional }) => source !== "derived" && optional !== true)
+    .map(({ name }) => name);
+  if (lacking.length === 0) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `This computer has no value for ${listText(lacking)}, which the app uses, so the app would start on the server without ${lacking.length === 1 ? "it" : "them"}. Nothing was changed.`,
+    {
+      hint: "Restore the recovery copy with `opscrew secrets restore`, run the command on the computer that provisioned the app, or set the values with `opscrew values set <NAME>`. Then run the same command again.",
+    },
+  );
+}
+
+/** Whether the server has the domain's certificate before visitors come: from Cloudflare's origin CA. */
+const servesAtOnce = (plan: DeployPlan) => plan.dns.proxied && managedDns(plan);
+
+function summaryOf(
+  old: DeployPlan,
+  next: DeployPlan,
+  input: {
+    cost: DesignOption["cost"];
+    bytes: number | undefined;
+    files: CloudFiles | undefined;
+    notes: readonly string[];
+  },
+): RetargetSummary {
+  const { cost, bytes, files, notes } = input;
+  const cloud = sideWords(old.target, "old");
+  const words = sideWords(next.target, "new");
+  const { domain } = next.dns;
+  const database = serverDatabase(next);
+  const copies = bytes !== undefined && database !== undefined;
+  const bucket = files !== undefined && files.count > 0 ? files : undefined;
+  const { releaseCommand } = next.app;
+  const created = next.target.provider !== "own";
+  const steps = [
+    `${created ? "Create" : "Set up"} ${words}, with a plan you approve by its hash. ${domain ?? "The app"} stays on ${cloud}.`,
+    `Propose the deploy workflow for ${words} in a pull request. Once you merge it, pushes to ${old.cicd.branch} deploy there and no longer to ${cloud}. Then deploy the app's image there; the app itself waits for its data.`,
+    ...(copies
+      ? [
+          `Copy the app's database to ${database.name} on ${words} once as a trial, while your app serves, then take that copy out again.`,
+        ]
+      : []),
+    ...(bucket === undefined
+      ? []
+      : [
+          `Copy the app's ${bucket.count} file${bucket.count === 1 ? "" : "s"} (${sizeText(bucket.bytes)}) to its new bucket, and check their number and sizes there.`,
+        ]),
+    copies
+      ? `Maintenance window: stop the app on ${cloud}, copy its database${bucket === undefined ? "" : " and the files that changed"} once more, ${releaseCommand === undefined ? "" : `run \`${releaseCommand}\` once, `}start the app on ${words} on that data and check it. If anything fails, the app on ${cloud} starts again.`
+      : `Start the app on ${words} and check it there.`,
+    domain === undefined
+      ? `You give your users the app's new address, which OpsCrew shows.`
+      : managedDns(next)
+        ? `Point ${domain} at ${words} in Cloudflare, with a plan you approve by its hash.`
+        : `You change ${domain}'s record at your DNS provider, which OpsCrew shows, then OpsCrew checks the app there.`,
+    `Until \`${FINISH_COMMAND}\`, which deletes the app's infrastructure on ${cloud}, \`${ABORT_COMMAND}\` brings the app there back. After the switch that loses what the app wrote on ${words}.`,
+  ];
+  const cache = serverCache(next);
+  const workers = next.processes.workers.map(({ name }) => name);
+  const crons = next.processes.cron.filter(({ enabled }) => enabled).map(({ name }) => name);
+  const beside = [...workers, ...crons];
+  const changes = [
+    ...(cache === undefined ? [] : [`${cache.name} starts empty on ${words}.`]),
+    ...(domain === undefined || servesAtOnce(next)
+      ? []
+      : [
+          `HTTPS for ${domain} starts a short while after the switch: ${words} gets its certificate only once the domain leads there. Until then browsers show a warning or an error.`,
+        ]),
+    ...(domain !== undefined && next.dns.proxied !== old.dns.proxied
+      ? [
+          next.dns.proxied
+            ? `Cloudflare's proxy goes in front of ${domain}, as the server's design has it.`
+            : `Cloudflare's proxy no longer stands in front of ${domain}, as the server's design has it.`,
+        ]
+      : []),
+    ...(domain !== undefined && next.dns.www !== old.dns.www
+      ? [
+          next.dns.www
+            ? `www.${domain} is served too, as the server's design has it.`
+            : `www.${domain} is no longer served, as the server's design has it.`,
+        ]
+      : []),
+    ...(beside.length === 0
+      ? []
+      : [`The server's design also runs ${listText(beside)} beside the app.`]),
+  ];
+  const data: MoveData[] = [
+    ...(copies ? [{ owner: database.name, key: "database", bytes, copy: true }] : []),
+    ...(bucket === undefined
+      ? []
+      : [{ owner: "files", key: "bucket", bytes: bucket.bytes, copy: true }]),
+  ];
+  const minutes = copyMinutes(bytes ?? 0);
+  return {
+    from: old.target,
+    to: next.target,
+    steps,
+    extraMonthly: cost.monthly,
+    data,
+    ...(copies ? { expectedDowntimeMinutes: minutes, preCopyMinutes: minutes } : {}),
+    changes,
+    ...(notes.length === 0 ? {} : { warnings: [...notes] }),
+  };
+}
+
+/** The summary in words. */
+function summaryLines(old: DeployPlan, next: DeployPlan, summary: RetargetSummary): string {
+  const cloud = sideWords(old.target, "old");
+  const words = sideWords(next.target, "new");
+  const { data, expectedDowntimeMinutes: minutes } = summary;
+  return [
+    `Moving ${old.app.name} from ${cloud} to ${words}:`,
+    ...summary.steps.map((step, i) => `  ${i + 1}. ${step}`),
+    `Extra cost while both run: ${formatMoney(summary.extraMonthly)} per month for ${words}; ${cloud} bills the app there until the move is finished.`,
+    ...summary.changes,
+    ...(summary.warnings ?? []),
+    ...(data.length === 0
+      ? []
+      : [
+          `Data on ${cloud}: ${data.map(({ owner, bytes }) => `${owner}, ${sizeText(bytes)}`).join("; ")}.`,
+        ]),
+    minutes === undefined
+      ? "The app has no database there, so it stays online."
+      : `Expected downtime: about ${minutes} minutes${managedDns(next) ? "" : `, plus the time until ${next.dns.domain === undefined ? "your users use the new address" : "your DNS change reaches your users"}`}. The trial copy says more precisely.`,
+  ].join("\n");
+}
+
+/**
+ * Reads the app at its cloud, designs the server `to` for it and says what the move does, once
+ * everything the app has fits there and the user confirms.
+ * @throws OpsCrewError for each refusal; nothing changed.
+ */
+export async function planBack(
+  deps: PhaseDeps,
+  old: DeployPlan,
+  to: string,
+  options: RetargetOptions,
+): Promise<BackStart> {
+  requireServerTarget(old, to, options);
+  const where = sideWords({ provider: to }, "new");
+  requireLeavable(old, where);
+  if (!(await managedDeployed(deps.paths, old))) throw nothingLive(old);
+  const requirements = await requireRequirements(deps);
+  const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  const engine = await options.services?.engine?.(old.infra.engine);
+  await requireOwnPlace(deps, old, {
+    command: "retarget",
+    ...(engine === undefined ? {} : { engine }),
+  });
+  await requireValues(deps, old);
+  const cloud = restoredDatabase(deps, old, options.services?.engine);
+  const at = await cloud.database();
+  await requireManagedAccess(deps, at.plugin, at.connector);
+  const outputs = await cloud.outputs();
+  const database = await databaseAtCloud(deps, old, at, outputs, options);
+  const files = await filesAt(deps, old, at, outputs.files);
+
+  // What a start that was cut off left: no move is recorded, so nothing uses it.
+  await forgetMovingFiles(deps);
+  try {
+    const fresh = movingDeps(deps);
+    const { plan, chosen, side, notes } = await designServer(fresh, old, to, requirements, options);
+    requireFits(old, plan, {
+      where,
+      empty: options.empty,
+      version: database?.version,
+      files,
+    });
+    requireTakenPlan(plan, { lost: false, flags });
+    const summary = summaryOf(old, plan, {
+      cost: chosen.cost,
+      bytes: database?.bytes,
+      files,
+      notes,
+    });
+    requireRoomForCopy(plan, { ...side, target: plan.target }, summary.data);
+    deps.reporter.info(deps.redactor.redact(summaryLines(old, plan, summary)));
+    if (options.confirmStart !== undefined && !(await options.confirmStart(summary))) {
+      throw new OpsCrewError("APPROVAL_REFUSED", "The move was not started. Nothing was changed.", {
+        hint: `Run \`${RUN_COMMAND} --to ${to}${flags}\` again when you are ready.`,
+      });
+    }
+    return { old, plan, fresh, ...(files === undefined ? {} : { files }), summary };
+  } catch (error) {
+    await forgetMovingFiles(deps);
+    throw error;
+  }
+}
