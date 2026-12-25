@@ -1,7 +1,7 @@
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ManagedCloudConnector } from "@opscrew/contracts";
-import { findExecutable } from "@opscrew/core";
+import { findExecutable, tfstateFile } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DATA_TASK_MARK } from "@opscrew/iac-templates";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
@@ -25,6 +25,7 @@ import {
   ScriptedRunner,
 } from "../testing";
 import { planBack } from "./managed-back";
+import { movingDeps } from "./managed-side";
 import type { RetargetOptions, RetargetSummary } from "./types";
 
 const OWN: OwnServerAnswers = {
@@ -213,6 +214,19 @@ describe.skipIf(!findExecutable("git"))("the start of a move from a cloud to a s
       message: expect.stringContaining("no value for APP_SECRET"),
       hint: expect.stringContaining("opscrew secrets restore"),
     });
+  });
+
+  it("refuses while an earlier move's server may still be there", async () => {
+    const { deps, back } = await deployed("aws");
+    const { paths } = movingDeps(deps);
+    await mkdir(paths.files.tfstateDir, { recursive: true });
+    const state = tfstateFile(paths);
+    await writeFile(state, JSON.stringify({ version: 4, resources: [{}] }));
+    await expect(back("hetzner")).rejects.toMatchObject({
+      message: expect.stringContaining("still has the new server of an earlier move"),
+      hint: expect.stringContaining("opscrew retarget --abort"),
+    });
+    expect(await readFile(state, "utf8")).toContain("resources");
   });
 
   it("refuses an app that was never provisioned", async () => {

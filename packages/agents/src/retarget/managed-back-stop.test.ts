@@ -25,7 +25,11 @@ async function onServer(more: Partial<FakeServerState> = {}) {
   const server: FakeServerState = { containers: [container("app")], ...more };
   const { executed, remote } = makeFakeHostFactory({ [SERVER_IPV4]: server });
   const side = {
-    base: { deps, plan, services: { remote } },
+    base: {
+      deps,
+      plan: { ...plan, retarget: { step: "started", startedAt: "2026-12-11T09:00:00.000Z" } },
+      services: { remote },
+    },
     fresh: backDeps(deps),
     deps,
     old: plan,
