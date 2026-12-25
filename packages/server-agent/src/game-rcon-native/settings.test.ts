@@ -18,8 +18,8 @@ const PACKED = `[/Script/Pal.PalGameWorldSettings]\nOptionSettings=(Difficulty=N
 const FILES: Record<string, { before: (string | undefined)[]; on: string[][]; off: string[][] }> = {
   cs2server: {
     before: [`// CS2\nhostname "x"\n`],
-    on: [[`rcon_password "${PASSWORD}"`]],
-    off: [[`rcon_password ""`]],
+    on: [[`rcon_password ${PASSWORD}\n`]],
+    off: [["rcon_password "]],
   },
   cod4server: {
     before: [
@@ -154,7 +154,7 @@ const gameOf = (game: LinuxGsmRconGame): RconGame => ({
 
 /** The new bytes, or a failure that names the refusal. */
 function set(game: RconGame, files: (Uint8Array | undefined)[], to: RconSettings | "off") {
-  const result = setRconFiles(game, files, to === "off" ? { off: RANDOM } : to);
+  const result = setRconFiles(game, files, to === "off" ? { off: RANDOM } : to, PASSWORD);
   if ("refused" in result) throw new Error(result.refused);
   return result.files;
 }
