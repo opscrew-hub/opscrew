@@ -119,6 +119,7 @@ export async function runAzureDataTask(
     apiVersion: tools.apiVersions.vault,
   };
   const login = taskSecret(vaultTools, vault, SECRET, "the database's login");
+  const dumpKey = taskSecret(vaultTools, vault, DUMP_SECRET, "the key of the database's copy");
   const vaultName = login.vault;
 
   /** The answer to a call to Azure's API that has to work. */
@@ -255,9 +256,7 @@ export async function runAzureDataTask(
   }
 
   async function start(): Promise<string> {
-    const key = loads
-      ? await taskSecret(vaultTools, vault, DUMP_SECRET, "the key of the database's copy").newest()
-      : undefined;
+    const key = loads ? await dumpKey.newest() : undefined;
     if (loads && key === undefined) {
       throw new AzureProviderError(
         "PHASE_PRECONDITION",

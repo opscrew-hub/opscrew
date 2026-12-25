@@ -183,6 +183,8 @@ function cloud(input: {
   /** What Log Analytics has, for each time it is asked. */
   logs?: (string[] | undefined)[];
   there?: unknown[];
+  /** The job that its own run has; a copy by default. */
+  job?: string;
   answers?: (call: Call) => Response | undefined;
 }) {
   const password = `made-${Math.random().toString(36).slice(2)}`;
@@ -215,7 +217,10 @@ function cloud(input: {
       return ok({ name: RUN, id: `${JOB}/executions/${RUN}` });
     }
     if (path === `${JOB}/executions`) {
-      const own = execution(input.states[Math.min(state, input.states.length - 1)] ?? "Running");
+      const own = execution(
+        input.states[Math.min(state, input.states.length - 1)] ?? "Running",
+        input.job,
+      );
       if (started) state++;
       return ok({ value: [...(input.there ?? []), ...(started ? [own] : [])] });
     }
@@ -516,6 +521,7 @@ describe("a run of the data task on Azure (feature 104)", () => {
     const key = (n: number) => `${VAULT}/secrets/dump-key/v${n}`;
     const azure = cloud({
       states: ["Succeeded"],
+      job: "load",
       logs: [["opscrew-data start job=load", "opscrew-data done job=load"]],
       answers: keys(
         { id: key(1), attributes: { enabled: false, created: 3 } },

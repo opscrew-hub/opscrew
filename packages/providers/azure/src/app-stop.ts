@@ -19,7 +19,7 @@ interface Answer {
 }
 
 interface Tools {
-  readonly arm: (method: string, path: string) => Promise<Answer>;
+  readonly arm: (method: "GET" | "POST", path: string) => Promise<Answer>;
   readonly refused: (what: string, answer: Answer, group: string) => Error;
   /** Waits for a change that Azure goes on with after its answer. */
   readonly finished: (started: Answer, what: string) => Promise<void>;
