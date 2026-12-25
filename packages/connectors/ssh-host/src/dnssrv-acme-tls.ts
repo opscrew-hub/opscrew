@@ -19,6 +19,7 @@
  * `*.<domain>` when `www.` is served too. Its token (bound to `_acme-challenge.<domain>`), hook,
  * script, timer and folder (`/srv/edge/tls/.dns01-<app>/`, which no deploy touches) are its own.
  */
+import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import { CADDY_RELOAD, EDGE_DIR } from "./constants";
@@ -240,7 +241,11 @@ export function appTlsDir(app: string): string {
   return `${EDGE_DIR}/tls/.dns01-${app}`;
 }
 
-/** {@link renderDnssrvTlsScript} for an app's own names, reloading whichever proxy the edge runs. */
+/**
+ * {@link renderDnssrvTlsScript} for an app's own names, reloading whichever proxy the edge runs.
+ * Caddy skips a configuration that didn't change and keeps the old certificate in memory:
+ * `must-revalidate` makes it load the same one again, and with it the new files.
+ */
 export function renderAppTlsScript(): string {
   const wildcard = renderDnssrvTlsScript();
   const reload = wildcard.slice(wildcard.indexOf("# Reload the shared edge proxy"));
@@ -253,7 +258,7 @@ if command -v docker >/dev/null 2>&1; then
     CID=$(docker ps --filter "label=com.docker.compose.project=opscrew-edge" --filter "label=com.docker.compose.service=$PROXY" -q 2>/dev/null | head -n 1 || true)
     [ -n "$CID" ] || continue
     case "$PROXY" in
-      caddy) docker exec "$CID" ${CADDY_RELOAD} >/dev/null 2>&1 || true ;;
+      caddy) docker exec "$CID" ${CADDY_RELOAD} -H Cache-Control:must-revalidate >/dev/null 2>&1 || true ;;
       nginx) docker exec "$CID" sh -c 'nginx -t -q && nginx -s reload' >/dev/null 2>&1 || true ;;
       openlitespeed) docker exec "$CID" sh /etc/opscrew/reload.sh >/dev/null 2>&1 || true ;;
     esac
@@ -360,6 +365,45 @@ function appTlsDropInText(options: {
       : []),
     "",
   ].join("\n");
+}
+
+/** What {@link readAppTls} found on the server. */
+export interface AppTlsLook {
+  /** The names of the certificate the server has and renews. */
+  renews?: { domain: string; www: boolean };
+  /** True while anything of the renewal is there, its certificate's files included. */
+  left: boolean;
+  /** True while the certificate's folder is there. */
+  files: boolean;
+}
+
+/** The read-only look at an app's certificate renewal, which needs no root (#599). */
+export function appTlsLookCommand(app: string): string {
+  AppNameSchema.parse(app);
+  const { dropInDir, tlsDir, unit } = tlsFiles(app, "app");
+  return `echo look=app-tls
+cat '${dropInDir}/config.conf' 2>/dev/null
+if systemctl is-enabled --quiet '${unit}@${app}.timer' 2>/dev/null; then echo timer=yes; fi
+if [ -d '${tlsDir}' ]; then echo files=yes; fi
+if [ -s '${tlsDir}/origin.pem' ]; then echo certificate=yes; fi
+exit 0`;
+}
+
+/** Runs {@link appTlsLookCommand}; undefined when the server can't be asked. */
+export async function readAppTls(remote: RemoteExec, app: string): Promise<AppTlsLook | undefined> {
+  const { exitCode, stdout } = await remote.run(appTlsLookCommand(app), { timeoutMs: 30_000 });
+  const lines = stdout.split(/\r?\n/);
+  if (exitCode !== 0 || !lines.includes("look=app-tls")) return undefined;
+  const domain = /^Environment=OPSCREW_DOMAIN=(\S+)$/m.exec(stdout)?.[1];
+  const has = (line: string) => lines.includes(line);
+  const files = has("files=yes");
+  return {
+    ...(domain !== undefined && has("timer=yes") && has("certificate=yes")
+      ? { renews: { domain, www: has("Environment=OPSCREW_DOMAIN_WWW=yes") } }
+      : {}),
+    left: domain !== undefined || has("timer=yes") || files,
+    files,
+  };
 }
 
 export function dnssrvTlsFileHashes() {

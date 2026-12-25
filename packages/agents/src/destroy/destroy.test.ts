@@ -3066,7 +3066,7 @@ describe("opscrew destroy with the domain in OpsCrew Managed DNS (#187)", () => 
       };
       if (refused) {
         await expect(runDestroy(deps, { services })).rejects.toThrow(
-          /Nothing was deleted: Bunny\.net and the server are still there/,
+          /Bunny\.net and the server are still there, and the app keeps working/,
         );
         expect(engine.applied).toEqual([]);
         expect(dns.stored).toHaveLength(1);

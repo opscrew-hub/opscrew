@@ -10,7 +10,7 @@
 import type { PhaseName } from "@opscrew/contracts";
 import { canonicalJson, listText, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
-import { caaIssuers } from "@opscrew/iac-templates";
+import { caaIssuers, usesDnssrvOriginCertificate } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { requestApproval } from "../shared/approvals";
@@ -254,7 +254,33 @@ export async function preflightDnssrv(
     const foreign = foreignRecord(await client.records(zone.zone, hostname), types);
     if (foreign !== undefined) throw foreignStop(hostname, foreign, "Nothing was changed.");
   }
+  await requireRoomForChallenge(client, zone.zone, plan);
   return zone;
+}
+
+/**
+ * The server's certificate is proved by a TXT record at `_acme-challenge.<domain>`, which can't
+ * stand beside a CNAME there. OpsCrew's own CNAME, for an edge before this one, goes with the
+ * records plan, which is written before the certificate is asked for.
+ */
+async function requireRoomForChallenge(
+  client: Pick<DnssrvClient, "records">,
+  zone: string,
+  plan: DeployPlan,
+): Promise<void> {
+  if (!usesDnssrvOriginCertificate(plan) || plan.dns.domain === undefined) return;
+  const hostname = `${CHALLENGE}${plan.dns.domain}`;
+  const cname = (await client.records(zone, hostname)).find(
+    (record) => record.type === "CNAME" && record.managedBy !== "opscrew",
+  );
+  if (cname === undefined) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The CNAME record at ${hostname} (${cname.content}), which OpsCrew did not create, is in the way: behind ${edgeName(plan)} the server proves its certificate by a TXT record at that name, and a CNAME allows no other record there. Nothing was changed.`,
+    {
+      hint: `Delete that record in the OpsCrew dashboard if nothing else needs it, then run the command again.`,
+    },
+  );
 }
 
 const CHALLENGE = "_acme-challenge.";
@@ -356,7 +382,10 @@ function refuseOpenFastly(plan: DeployPlan): void {
 
 /**
  * What the approval of records that point at an edge says besides the changes (#599): how long
- * HTTPS can fail, before it happens, and what an ALIAS costs. Not part of the plan's hash.
+ * HTTPS can fail, before it happens, and what an ALIAS costs. Not part of the plan's hash. An edge
+ * that proves its names by DNS gets the certificate some minutes after the same write; waiting for
+ * it before the names move would shorten nothing, since the server is closed to everyone else by
+ * then.
  */
 function edgeNotes(
   plan: DeployPlan,
@@ -368,8 +397,16 @@ function edgeNotes(
     ({ change, hostname }) => change === "put" && !hostname.startsWith("_acme-challenge."),
   );
   const notes: string[] = [];
+  const hosts = listText([...new Set(puts.map(({ hostname }) => hostname))]);
+  const proof = planned.changes.some(
+    ({ change, hostname }) => change === "put" && hostname.startsWith("_acme-challenge."),
+  );
+  if (puts.length > 0 && edgeProvesByDns(plan) && proof) {
+    notes.push(
+      `HTTPS at ${hosts}: ${edge.displayName} issues the certificate only once it sees the record at _acme-challenge that this plan writes, usually some minutes later and sometimes up to an hour. Until then HTTPS fails there.`,
+    );
+  }
   if (puts.length > 0 && !edgeProvesByDns(plan)) {
-    const hosts = listText([...new Set(puts.map(({ hostname }) => hostname))]);
     const live = planned.changes.some(
       ({ hostname, type, current }) =>
         current.length > 0 &&
@@ -505,6 +542,18 @@ export async function planDnssrvRecords(
   return { ...body, planHash: sha256Hex(canonicalJson(body)) };
 }
 
+/**
+ * How long resolvers may answer with what `outcome` replaced: the longest TTL, in milliseconds, of
+ * the records it took from the app's names; 0 when it replaced none.
+ */
+export function replacedForMs(outcome: DnssrvRecordsOutcome): number {
+  if (!outcome.applied) return 0;
+  const ttls = (outcome.plan?.changes ?? [])
+    .filter(({ hostname, type }) => !hostname.startsWith(CHALLENGE) && type !== "CAA")
+    .flatMap(({ current }) => current.map((line) => Number(line.slice(line.lastIndexOf(" ") + 1))));
+  return Math.max(0, ...ttls) * 1000;
+}
+
 /** The plan in words, one line per change. */
 function describe(plan: DnssrvRecordsPlan): string {
   return [
@@ -572,6 +621,8 @@ export async function syncDnssrvRecords(
     ttl?: number;
     /** What the approval asks to do, in words (default: write the records). */
     purpose?: string;
+    /** What the approval says besides the changes. Not part of the plan's hash. */
+    notes?: readonly string[];
     /**
      * Runs once the plan is approved and found unchanged, right before the first write: never for
      * nothing to change, a plan-only run or a refusal.
@@ -596,7 +647,11 @@ export async function syncDnssrvRecords(
     );
     return { plan: planned, applied: false };
   }
-  const details = [describe(planned), ...edgeNotes(plan, planned, input.edge)].join("\n");
+  const details = [
+    describe(planned),
+    ...(input.notes ?? []),
+    ...edgeNotes(plan, planned, input.edge),
+  ].join("\n");
   deps.reporter.info(details);
   if (input.planOnly) {
     deps.reporter.info(
@@ -744,6 +799,8 @@ export async function removeDnssrvRecords(
     address: ServerAddress | undefined;
     /** The edge's names, read before the teardown; unknown: records that point at an edge stay. */
     edge?: DnssrvEdge;
+    /** What a refusal says stays as it was (default: the records). */
+    unchanged?: string;
   },
 ): Promise<DnssrvRecordsOutcome & { left: string[] }> {
   const { client, plan, command } = input;
@@ -782,7 +839,7 @@ export async function removeDnssrvRecords(
     guard: { allowDestroy: true, confirmPhrase: plan.app.name },
     refused: {
       plan: "OpsCrew Managed DNS records removal",
-      unchanged: "The records in OpsCrew Managed DNS stay.",
+      unchanged: input.unchanged ?? "The records in OpsCrew Managed DNS stay.",
       again: command,
     },
   });

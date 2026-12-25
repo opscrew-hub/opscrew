@@ -90,8 +90,14 @@ import { appServerChange } from "../design/server-changes";
 import { ownServerMemory } from "../design/sizing";
 import { readStorageRemovalContext } from "../destroy/servers";
 import { createDnssrvClient } from "../dnssrv/client";
-import { dnssrvEdgeOf, readDnssrvEdge, recordDnssrvEdge } from "../dnssrv/edge";
-import { dnssrvRecordsPlan, preflightDnssrv, syncDnssrvRecords } from "../dnssrv/records";
+import { dnssrvEdgeOf, readDnssrvEdge, recordCertificate, recordDnssrvEdge } from "../dnssrv/edge";
+import {
+  type DnssrvRecordsOutcome,
+  dnssrvRecordsPlan,
+  preflightDnssrv,
+  replacedForMs,
+  syncDnssrvRecords,
+} from "../dnssrv/records";
 import { mailDnsPlanFile } from "../domain/mail-dns";
 import { builderBranch, followsBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
@@ -292,10 +298,16 @@ import {
   tfvarsText,
 } from "./disk-guard";
 import {
+  closedServerNote,
+  edgeApprovalNotes,
   edgeCertificateStep,
+  namesBeforeEdgeGoes,
   originCertificateStep,
   preflightOriginCertificate,
+  requireOnlyEdge,
+  requireTokenForNewServer,
   withAppliedEdgeNames,
+  withoutEdge,
   withServedEdgeNames,
 } from "./dnssrv-edge";
 import { edgeOriginStep } from "./edge-origin-step";
@@ -1319,12 +1331,15 @@ async function provisionFlow(
   let dnssrvHash: string | undefined;
   if (dnssrv !== undefined) {
     await preflightDnssrv(deps, { client: dnssrv, plan });
-    await preflightOriginCertificate(deps, plan, rerun);
+    await preflightOriginCertificate(deps, plan, services, rerun);
     const known = (await readServerAddresses(deps.paths)).deployment;
     const edge = await readDnssrvEdge(deps.paths, plan);
-    if (known !== undefined && (plan.dns.edge === undefined || edge !== undefined))
-      dnssrvHash = (await dnssrvRecordsPlan(dnssrv, plan, known, undefined, undefined, edge)).plan
+    // An edge not on record yet: the names may go to the server first, before the one it replaces.
+    if (known !== undefined) {
+      const target = edge === undefined ? withoutEdge(plan) : plan;
+      dnssrvHash = (await dnssrvRecordsPlan(dnssrv, target, known, undefined, undefined, edge)).plan
         .planHash;
+    }
   }
   // Likewise the deletion of a certificate the app's load balancer used.
   const recordedLb = plan.deployment.loadBalancer;
@@ -1997,6 +2012,9 @@ async function provisionFlow(
     await judgedByPlan(() =>
       refuseFixedResize({ plan, command, planned: made, before: sizesBefore }),
     );
+    if (createsServer(made.changes, providerProfile(planProvider(plan)))) {
+      requireTokenForNewServer(deps, plan, rerun);
+    }
     delete lastFiles.putBack;
   };
   // Encryption at rest that was turned off: the infrastructure plan deletes its volume, so the
@@ -2026,6 +2044,15 @@ async function provisionFlow(
   const cancel = { deps, plan, services, command, phase };
   let applied: Awaited<ReturnType<typeof planAndApply>>;
   let infraApprovalRecorded = false;
+  /** The records written before the infrastructure plan that deletes the edge they pointed at. */
+  let namesFirst: DnssrvRecordsOutcome | undefined;
+  /** When resolvers have let go of the records this run replaced. */
+  let settledAt = 0;
+  const now = services.now ?? Date.now;
+  const replacedNames = (outcome: DnssrvRecordsOutcome | undefined): void => {
+    const forMs = outcome === undefined ? 0 : replacedForMs(outcome);
+    if (forMs > 0) settledAt = Math.max(settledAt, now() + forMs);
+  };
   /** What a plan that puts an empty server in the place of a lost one says, or why it stops. */
   const lostNotes = async (saved: SavedPlan): Promise<string[]> =>
     remakesLostServer(plan, saved)
@@ -2070,6 +2097,7 @@ async function provisionFlow(
         return [
           ...(await lostNotes(saved)),
           ...first.hooks.approvalNotes(saved),
+          ...edgeApprovalNotes(plan, saved.changes),
           ...seen,
           ...warnClosed(saved),
           ...(nativeToDockerNote === undefined ? [] : [nativeToDockerNote]),
@@ -2088,6 +2116,20 @@ async function provisionFlow(
       // for the next run's takeover. A server the plan cancels is shut down first; a server the
       // user ordered is adopted, by the id the approved plan holds.
       beforeApply: async (saved) => {
+        // First of all: refused, nothing has changed yet.
+        if (dnssrv !== undefined) {
+          namesFirst = await namesBeforeEdgeGoes(deps, {
+            plan,
+            changes: saved.changes,
+            client: dnssrv,
+            address: () => serverAddress(deps, plan, { engine: async () => engine, engineEnv }),
+            command: rerun,
+            phase,
+          });
+          replacedNames(namesFirst);
+        }
+        // The certificate went with the server it was on.
+        if (replacesAppServer(plan, saved)) await recordCertificate(deps.paths, undefined);
         await first.hooks.beforeApply(saved);
         // The program that deletes a pool's servers goes with the app's server: they go first. An
         // emptied pool's list is read after it (7c-2), when no program makes any more.
@@ -2129,7 +2171,15 @@ async function provisionFlow(
       },
       // A server the plan cancels stays billed until its term ends: no cost change is claimed.
       withoutCostDelta: (saved) => cancelledByPlan(plan, saved).length > 0,
-      failedNote: (saved) => cancelFailedNote(plan, saved),
+      failedNote: (saved) =>
+        [
+          cancelFailedNote(plan, saved),
+          namesFirst?.applied === true
+            ? `The app's names point at the server already, which doesn't answer visitors yet: run \`${rerun}\` again to finish.`
+            : undefined,
+        ]
+          .filter((part) => part !== undefined)
+          .join(" ") || undefined,
       confirmPhrase: (saved) => infraConfirmPhrase(plan, saved),
       needsName: (saved) => remakesLostServer(plan, saved),
       ...(approveHash !== undefined ? { approvePlanHash: approveHash } : {}),
@@ -2264,14 +2314,25 @@ async function provisionFlow(
     let dnsRecordsPlanHash: string | undefined;
     if (dnssrv !== undefined) {
       const known = sharedRun?.address ?? (await readServerAddresses(deps.paths)).deployment;
-      const edge = await managedDnsEdge();
+      const before = await namesBeforeEdgeGoes(deps, {
+        plan,
+        changes: applied.plan?.changes ?? [],
+        client: dnssrv,
+        address: async () => known,
+        command: rerun,
+        phase,
+        planOnly: true,
+      });
+      dnsRecordsPlanHash = before?.pendingHash;
+      // While an edge is being replaced, the outputs still name the old one.
+      const edge = before === undefined ? await managedDnsEdge() : undefined;
       if (known !== undefined && plan.dns.edge !== undefined && edge === undefined) {
         follows(
           deps,
           later,
           `The domain's records in OpsCrew Managed DNS follow once this infrastructure plan is applied, because they point at ${edgeProvider(plan.dns.edge).displayName}'s hostname: \`opscrew provision\` then shows their plan and asks for its approval separately.`,
         );
-      } else if (known !== undefined) {
+      } else if (known !== undefined && before === undefined) {
         // The server exists: the records plan and its hash, for `--approve` in a script.
         dnsRecordsPlanHash = (
           await syncDnssrvRecords(deps, {
@@ -2284,7 +2345,7 @@ async function provisionFlow(
             phase,
           })
         ).pendingHash;
-      } else {
+      } else if (known === undefined) {
         follows(
           deps,
           later,
@@ -2749,21 +2810,22 @@ async function provisionFlow(
   // and the apply is recorded (a refused or failed records plan never loses that record), through
   // a records plan of their own approved by its hash.
   if (dnssrv !== undefined && address !== undefined) {
-    const notYet =
-      "The server is set up; only its records in OpsCrew Managed DNS are not written yet.";
+    const notYet = `The server is set up; only its records in OpsCrew Managed DNS are not written yet.${closedServerNote(plan)}`;
     try {
       const edge = await managedDnsEdge();
       await recordDnssrvEdge(deps.paths, plan, edge);
-      await syncDnssrvRecords(deps, {
-        client: dnssrv,
-        plan,
-        address,
-        ...(edge === undefined ? {} : { edge }),
-        planOnly: false,
-        command: rerun,
-        phase,
-        unchanged: notYet,
-      });
+      replacedNames(
+        await syncDnssrvRecords(deps, {
+          client: dnssrv,
+          plan,
+          address,
+          ...(edge === undefined ? {} : { edge }),
+          planOnly: false,
+          command: rerun,
+          phase,
+          unchanged: notYet,
+        }),
+      );
     } catch (error) {
       // After the apply, never "nothing was changed": the server exists.
       if (!(error instanceof OpsCrewError) || error instanceof PlanRefusedError) throw error;
@@ -3091,6 +3153,7 @@ async function provisionFlow(
       address,
       services,
       command: rerun,
+      settledAt,
       save: async (change) => {
         plan = change(plan);
         await writePlanIfChanged(deps, persisted(plan));
@@ -3118,6 +3181,7 @@ async function provisionFlow(
           firewalls: services.firewalls,
           providerBackups: services.providerBackups,
           servers: (provider) => givenServers(cancel, provider),
+          planMade: async (made) => requireOnlyEdge(made.changes, rerun),
           approvalNotes: notes,
           afterApply: async (_saved, approval) => {
             if (approval === undefined) return;

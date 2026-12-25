@@ -4,6 +4,7 @@
  * outputs have the same names for every edge (`@opscrew/iac-templates`, `infra`).
  */
 import { join } from "node:path";
+import type { ResourceChange } from "@opscrew/contracts";
 import {
   ensureStateDir,
   listText,
@@ -12,7 +13,7 @@ import {
   readTextIfExists,
   writeFileAtomic,
 } from "@opscrew/core";
-import { edgeProvider } from "@opscrew/edge-providers";
+import { EDGE_PROVIDERS, edgeProvider } from "@opscrew/edge-providers";
 import { certificateLaterHosts } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { z } from "zod";
@@ -65,6 +66,23 @@ export function edgeProvesByDns(plan: Pick<DeployPlan, "dns">): boolean {
   if (plan.dns.edge === undefined) return false;
   const outputs = edgeProvider(plan.dns.edge).terraform.root?.edgeDnsOutputs;
   return outputs?.tlsValidationRecords !== undefined;
+}
+
+/**
+ * The edges an infrastructure plan's `changes` delete, except `stays`, which loses only a part
+ * (`www.` turned off): their provider ids. No name may point at one of them by then.
+ */
+export function edgesDeleted(changes: readonly ResourceChange[], stays?: string): string[] {
+  return EDGE_PROVIDERS.filter(
+    ({ id, terraform }) =>
+      id !== stays &&
+      changes.some(
+        ({ action, address, type }) =>
+          action === "delete" &&
+          address.startsWith("module.edge.") &&
+          type.startsWith(`${terraform.provider.name}_`),
+      ),
+  ).map(({ id }) => id);
 }
 
 /**
