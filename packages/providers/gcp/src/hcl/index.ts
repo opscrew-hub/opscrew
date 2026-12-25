@@ -686,8 +686,10 @@ function renderDatabaseTf(ctx: RenderGcpHclContext): string | undefined {
   if (regionalHa && tier === "db-f1-micro") {
     tier = "db-custom-1-3840";
   }
+  const { backupRetentionDays: days } = db.config;
+  // Cloud SQL takes 1 to 365.
   const retention =
-    typeof db.config.backupRetentionDays === "number" ? db.config.backupRetentionDays : 7;
+    typeof days === "number" && Number.isInteger(days) && days >= 1 && days <= 365 ? days : 7;
 
   // Google refuses to keep the transaction logs longer than the backups, and 7 days are its most.
   const logDays = Math.min(7, retention);

@@ -331,5 +331,7 @@ it.each(["postgres", "mysql"])(
     expect(kept(1)).toEqual([1, 1]);
     expect(kept(6)).toEqual([6, 6]);
     expect(kept(30)).toEqual([7, 30]);
+    // As `snapshot schedule` says of days that Google doesn't take.
+    for (const wrong of [0, 366, 2.5]) expect(kept(wrong)).toEqual([7, 7]);
   },
 );
