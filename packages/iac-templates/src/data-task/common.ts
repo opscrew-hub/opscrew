@@ -74,8 +74,8 @@ redacted() {
     }' "$1"
 }
 
-# The fixed word for the error in $1. What a server says of its own statement may hold any text, a
-# view's name or a message of the app's, so of that only MySQL's number counts, or how PostgreSQL starts.
+# The fixed word for the error in $1. A server's error may hold any text, such as a view's name, so of
+# that only MySQL's number counts, or how PostgreSQL starts.
 reason() {
   code=$(sed -nE -e 's/^ERROR ([0-9]+) .*/\1/p' -e 's/^mysqldump: (Got error: |Error )([0-9]+): .*/\2/p' -e 's/^mysqldump: .* \(([0-9]+)\)$/\1/p' "$1" | head -n 1)
   case "$code" in
@@ -131,8 +131,7 @@ broke() {
   fail "$why" "$1"
 }
 
-# Stops with the error in $1, of what makes the data, when that broke off: whatever the database says of
-# the half that came is only what follows from it.
+# Stops with the error in $1, of what makes the data, when that broke off: the load's only follows.
 source_broke() {
   case "$(reason "$1")" in connection-lost | held-up | unreachable) broke "$1" ;; esac
 }
@@ -175,10 +174,9 @@ esac
 case "$DATA_WAY" in beside | in-place) ;; *) fail bad-way ;; esac
 case "$DATA_OWNERS" in keep | drop) ;; *) fail bad-owners ;; esac
 
-# Runs the SQL $2 in a connection of its own, the client $3 with its arguments, which stays open for
-# as long as this script runs: the server ends what it holds with it, however the script ends. What it
-# prints goes to $1 and its error to $1.err; $1.ended says that it is gone. The engine's "opening" is what
-# every connection of its client starts with.
+# Runs the SQL $2 in a connection of its own, the client $3 with its arguments, open as long as this
+# script runs: the server then ends what it holds. It prints to $1, with its error in $1.err, and
+# $1.ended says that it is gone. The engine's "opening" is what every connection starts with.
 holds() {
   into=$1
   first=$2

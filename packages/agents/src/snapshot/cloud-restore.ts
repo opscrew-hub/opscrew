@@ -1019,7 +1019,8 @@ async function transfer(
       { begun: false, ...(now === undefined ? {} : { found: now }) },
     );
   }
-  if (signal?.aborted === true) {
+  const stopped = () => signal?.aborted === true;
+  if (stopped()) {
     const why = "The restore stopped before the load. It was stopped from here.";
     throw await giveUp(s, why, { begun: false, found: now });
   }
@@ -1065,7 +1066,7 @@ async function transfer(
     } catch (error) {
       result = undefined;
       said = saidBy(s, error, signal);
-      if (signal?.aborted === true) {
+      if (stopped()) {
         throw failure(
           `OpsCrew stopped waiting for the load, which goes on at ${cloud} by itself. THE APP MAY NOT REACH ITS DATABASE until it ends. The throwaway server costs money until the restore has ended.`,
           `Run \`${again(run, snapshot)}\`: it waits for the load and ends the restore. \`${undoing(run)}\` puts back what the app had, where that is still there.`,

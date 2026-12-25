@@ -32,9 +32,8 @@ kept=opscrew_data_events
 # What a connection that only holds something says, so that the server knows it is there.
 beat="DO 1;"
 opening=
-# Over what the server sets for every session: nothing of it ends a connection of this script's, or
-# leaves out a part of what it reads. A lock may be waited for, but not for good: a FLUSH TABLES waits
-# for the ones this script holds.
+# Nothing the server sets ends a connection of this script's or cuts what it reads. A wait for a lock
+# has an end: a FLUSH TABLES waits for the ones held here.
 session="SET SESSION wait_timeout = 86400, SESSION interactive_timeout = 86400, SESSION net_read_timeout = 86400, SESSION net_write_timeout = 86400, SESSION max_execution_time = 0, SESSION lock_wait_timeout = 300, SESSION innodb_lock_wait_timeout = 300, SESSION sql_big_selects = 1, SESSION sql_select_limit = 18446744073709551615, SESSION autocommit = 1, SESSION transaction_read_only = 0"
 # The password of the app's user now: its own, or one that lets in this run alone.
 key=$DATA_PASSWORD
