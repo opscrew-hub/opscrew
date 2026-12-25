@@ -90,6 +90,7 @@ export {
   STOPPED_MARKER,
   type StoppedMarker,
   StoppedMarkerSchema,
+  startedSinceStop,
 } from "./app-control";
 export { applyHostPlan, HostApplyError } from "./apply";
 export {

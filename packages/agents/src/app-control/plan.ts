@@ -262,6 +262,11 @@ export function selection(
   return { wholeApp: false, service, services: [service], byServer: filtered };
 }
 
+/** The app's own processes on `server`: they run when the app does, whatever its databases do. */
+export function appProcesses(plan: DeployPlan, server: string): string[] {
+  return ["app", ...processServices(plan, server), "canary"];
+}
+
 /** The workers the autoscaler starts and stops by their queue (feature 100). */
 export function scaledWorkerNames(plan: DeployPlan): Set<string> {
   return new Set((plan.scaling?.workerAutoscale?.workers ?? []).map((w) => w.worker));

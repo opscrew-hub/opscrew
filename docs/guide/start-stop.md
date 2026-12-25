@@ -153,7 +153,8 @@ While `.stopped` is present:
 - **`opscrew status`** shows a plain stopped line — `The app: stopped (since <time>) on <servers>.
   Start it with \`opscrew start...\`.` — and notes that a failing HTTPS check is expected rather
   than a fault. On standalone Portainer, when Portainer reports the stack as stopped, `opscrew
-  status` shows `stopped (Portainer reports the stack stopped)`.
+  status` shows `stopped (Portainer reports the stack stopped)`. `--json` has it too:
+  [below](#in-status---json).
 - **Uptime alerts (Cloudflare Worker)** record the app as `stopped` instead of alerting `down`.
   Because the Worker probes your URL on its own timer while the server sends status reports every
   few minutes, there is a small window where a probe can notice the stop before the server's report
@@ -169,6 +170,45 @@ While `.stopped` is present:
 - **Scheduled snapshots** write `skipped: the app is stopped` to `.snapshots/scheduled.log`, take
   no snapshot and exit cleanly without triggering a snapshot-failed alert in the scheduled check or
   uptime Worker.
+
+### In `status --json`
+
+While the app is stopped on purpose, `opscrew status --json` (and the `opscrew_status` tool) has:
+
+```json
+{ "stopped": { "since": "2026-12-24T10:00:00Z", "servers": ["app"] } }
+```
+
+- `since` is when `opscrew stop` ran, in UTC. In a Portainer OpsCrew has no time of it, so it is left out there.
+- `servers` lists the servers with the mark. In a Portainer and on your own computer that is `app`.
+- `stopped` is left out for an app that isn't stopped on purpose.
+
+What the containers say wins over the marker. `stopped` is left out, and `opscrew status` says what
+it found instead, when:
+
+- a web copy, a worker or cron runs on any server: somebody started it with Docker, or `opscrew stop`
+  or `start` ended on its way;
+- the app ran again after the stop, started without OpsCrew, and is down now: it was stopped by hand
+  or crashed;
+- the containers can't be read, or the marker is missing on the app's own server.
+
+`opscrew start` or `opscrew stop` puts each of these right. A database that runs alone changes
+nothing, since the app is still down.
+
+### What takes the marker away
+
+| What happens | The marker |
+|---|---|
+| `opscrew start`, `opscrew restart` of the whole app | Goes on each server once its containers run. |
+| A deploy, `opscrew rollback`, `opscrew promote` | Goes before the new version starts. If the deploy then fails, the app is down because of that, not on purpose. |
+| `opscrew restore` | Goes once the restore starts the app. |
+| `opscrew maintenance off` | Goes before the web copies start, if a stop had left one. |
+| `opscrew stop` that fails on a server | Isn't written there, so the app doesn't count as stopped by it. |
+| `docker compose start` by hand, a restart of the server | Stays. The containers win, as above. |
+
+In a Portainer there is no marker: the stack itself is stopped or active, and starting it, a
+`provision`, or a restore that starts it ends that state. It also reads as stopped when somebody
+stopped the stack in Portainer.
 
 If `.stopped` is corrupted or unreadable, OpsCrew treats the marker as invalid without printing its
 raw contents and warns you in `opscrew status`.

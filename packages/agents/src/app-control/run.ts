@@ -9,6 +9,7 @@ import {
   containersFingerprint,
   MAILCOW_DIR,
   readAppControl,
+  startedSinceStop,
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec, RemoteRunOptions } from "@opscrew/contracts";
 import {
@@ -37,6 +38,7 @@ import {
   type AppControlVerb,
   appControlHash,
   appControlRequest,
+  appProcesses,
   hashListed,
   selection,
   steps,
@@ -319,14 +321,21 @@ export async function controlApp(
     return f !== undefined && hasAnyMarker(f);
   });
 
+  // The app ran after that stop, so its marker says nothing about why it is down now (#590).
+  const outdated = (name: string, facts: AppControlFacts) =>
+    startedSinceStop(facts, appProcesses(plan, name));
+
   const allHaveValidMarker = involvedServers.every((s) => {
     const f = factsByServer.get(s);
-    return f !== undefined && hasValidMarker(f);
+    return f !== undefined && hasValidMarker(f) && !outdated(s, f);
   });
 
-  const markerState = (facts: AppControlFacts | undefined): "absent" | "valid" | "invalid" => {
+  const markerState = (name: string): "absent" | "valid" | "invalid" => {
+    const facts = factsByServer.get(name);
     if (facts === undefined || !hasAnyMarker(facts)) return "absent";
-    return hasValidMarker(facts) ? "valid" : "invalid";
+    return hasValidMarker(facts) && !(verb === "stop" && outdated(name, facts))
+      ? "valid"
+      : "invalid";
   };
 
   const planHash = appControlHash({
@@ -337,7 +346,7 @@ export async function controlApp(
     ...(service !== undefined ? { service } : {}),
     servers: involvedServers.map((name) => ({
       name,
-      marker: markerState(factsByServer.get(name)),
+      marker: markerState(name),
       containers: factsByServer.get(name)?.containers ?? [],
     })),
     ...(created.length > 0 ? { created } : {}),

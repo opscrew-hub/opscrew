@@ -383,3 +383,38 @@ The questions as asked:
   stateless even when they mount uploads (`storage.files`, `storage.volumes`), since stopping them
   alone loses nothing; only `plan.services`, standbys and companions with volumes are data services.
   Confirm.
+
+## Amendment (2026-12-25, #590): `status` says for every app that it was stopped on purpose
+
+The marker of design 6 already said so in `status`'s text, but not in its JSON, and nobody checked it
+against the containers. No second mechanism, no new file on a server, no change to a rendered file.
+
+1. **Where the mark lives:** as before. `.stopped` in the app's folder on each server OpsCrew created
+   or the user owns, and on this computer; in a standalone Portainer the stack's own status 2. Hosting
+   accounts, Cloudflare, GitHub Pages, Docker Swarm in Portainer and the managed clouds have no
+   `opscrew stop` (design 5), so nothing to say.
+2. **The field:** `stopped: { since?, servers }` in `status --json` and `opscrew_status`, shaped like
+   feature 107's `closed`, and left out unless the app is stopped on purpose now. `since` is the
+   marker's `stoppedAt`; OpsCrew reads no time of a stop from Portainer, so it has none there. Nothing
+   says who stopped it. A promotion's marker, under which the app runs on, never sets the field.
+3. **The containers win.** When a marker is found, `status` also reads the containers with
+   `readAppControl` (one more read-only command per server, only then). The field is left out, and the
+   text says why, when a web copy, worker, cron or canary runs on any server or an on-demand copy may;
+   when one of them started after the marker was written, although it is down now (it was started
+   without OpsCrew, then crashed or was stopped by hand); when the app's own server has no marker; and
+   when the containers can't be read. Databases don't count: a stop leaves them for last, and a
+   snapshot may start one alone.
+4. **By the server's own clock:** the marker file's time is compared with Docker's `StartedAt`, not
+   `stoppedAt`, which the computer that ran the stop wrote. `stoppedAt` is used only where the
+   file's time can't be read.
+5. **Who clears it:** a whole-app start or restart, each deploy (so rollback and promote too) and
+   `maintenance off`, as before. New: `opscrew restore`, whose resume starts the app and left the
+   marker there, so the controllers and alerts took a running app for stopped. It does it from the
+   command, not from the rendered `snapshot.sh`, and not while the app is closed for maintenance.
+   Containers started by hand don't clear it: `status` says so and names `opscrew start`.
+6. **A stop that fails** writes the marker on a server only after its steps there, the app's own
+   server first. One cut before that leaves none; one cut after it, with a copy still running, falls
+   under 3. `opscrew stop` of an app that ran since its marker and is down writes a new marker instead
+   of saying "already stopped"; its plan names the marker `invalid`, so its approval works once.
+7. **Left as is:** the scheduled check, the uptime Worker, the controllers and scheduled snapshots go
+   by the marker alone, as they did. `advise` doesn't read whether the app runs.

@@ -19,6 +19,7 @@
  */
 import type { CommandResult } from "@opscrew/contracts";
 import {
+  closedTest,
   errorMessage,
   HOLD_FILE,
   listText,
@@ -32,6 +33,7 @@ import {
   RESTORE_STUCK,
   restoreApprovalLine,
   type SnapshotPart,
+  STOPPED_MARKER,
   shellQuote,
   snapshotParts,
 } from "@opscrew/iac-templates";
@@ -575,6 +577,15 @@ interface Stuck {
   copy?: string;
 }
 
+/** What {@link UNMARK_STOPPED} prints when there was a mark. */
+const UNMARKED = "opscrew-unmarked";
+
+/**
+ * Takes the mark of `opscrew stop` away once a restore started the app (#590), as a start does; not
+ * while the app is closed for maintenance, which starts nothing, and not a promotion's mark.
+ */
+const UNMARK_STOPPED = `if [ -f ${STOPPED_MARKER} ] && ! ${closedTest()} && ! grep -q '"runId":"promotion-' ${STOPPED_MARKER}; then rm -f ${STOPPED_MARKER} && echo ${UNMARKED}; fi`;
+
 /** The command that ends a restore's hold on the app's server by hand, once its data is whole. */
 function resumeCommand(run: SnapshotRun): string {
   return markerOnly(run) ? `rm ${HOLD_FILE}` : "sh snapshot.sh resume";
@@ -786,7 +797,20 @@ async function restoreEach(
     writeHoldLines(unfinished, { game: starts });
   /** Lets the app go again, or leaves it held for what an earlier restore left. */
   const release = async (left: readonly UnfinishedService[]) => {
-    if (left.length === 0) return appRun(script("resume"));
+    if (left.length === 0) {
+      if (native) return appRun(script("resume"));
+      const resumed = await appRun(`${script("resume")} && ${UNMARK_STOPPED}`);
+      if (resumed.exitCode === 0 && resumed.stdout.split(/\r?\n/).includes(UNMARKED)) {
+        for (const host of hosts.values()) {
+          if (host.server === APP_SERVER) continue;
+          await host.run(UNMARK_STOPPED, READ_TIMEOUT_MS).catch(unanswered);
+        }
+        deps.reporter.info(
+          `\`opscrew stop\` had stopped the app, and the restore started it, so it no longer counts as stopped. If a service of it still doesn't run, \`opscrew start${flags}\` starts it.`,
+        );
+      }
+      return resumed;
+    }
     const kept = await appRun(write(left));
     if (kept.exitCode !== 0) {
       deps.reporter.warn(

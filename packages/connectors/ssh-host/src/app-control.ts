@@ -113,6 +113,8 @@ export type AppControlContainer = z.infer<typeof AppControlContainerSchema>;
 export const AppControlFactsSchema = z.strictObject({
   containers: z.array(AppControlContainerSchema),
   marker: z.union([StoppedMarkerSchema, z.literal("unreadable")]).optional(),
+  /** When the marker was written, by this server's clock (UTC): what {@link startedSinceStop} compares. */
+  markerAt: UtcSecondSchema.optional(),
   /** `opscrew maintenance on` closed the app (feature 107). */
   closed: z.union([ClosedMarkerSchema, z.literal("unreadable")]).optional(),
   locked: z.boolean(),
@@ -262,6 +264,9 @@ export function renderReadAppControlScript(app: string): string {
     "_list_containers",
     'printf "%s\\n" "===MARKER==="',
     ...printMarker(STOPPED_MARKER),
+    'printf "%s\\n" "===MARKER_AT==="',
+    // GNU and BusyBox know `-c`, macOS `-f`.
+    `if [ -f "$APP_DIR/${STOPPED_MARKER}" ]; then stat -c %Y "$APP_DIR/${STOPPED_MARKER}" 2>/dev/null || stat -f %m "$APP_DIR/${STOPPED_MARKER}" 2>/dev/null || true; fi`,
     'printf "%s\\n" "===CLOSED==="',
     ...printMarker(CLOSED_FILE),
     'printf "%s\\n" "===LOCK==="',
@@ -319,6 +324,7 @@ export function renderReadAppControlScript(app: string): string {
 const SECTIONS = [
   "CONTAINERS",
   "MARKER",
+  "MARKER_AT",
   "CLOSED",
   "LOCK",
   "HELD",
@@ -335,6 +341,7 @@ function splitSections(stdout: string): Record<SectionName, string[]> {
   const out: Record<SectionName, string[]> = {
     CONTAINERS: [],
     MARKER: [],
+    MARKER_AT: [],
     CLOSED: [],
     LOCK: [],
     HELD: [],
@@ -413,6 +420,10 @@ export function parseReadAppControlOutput(stdout: string): AppControlFacts {
   }
 
   const marker = parseMarker(sections.MARKER, StoppedMarkerSchema);
+  const [writtenAt = ""] = sections.MARKER_AT;
+  const markerAt = /^\d{1,10}$/.test(writtenAt.trim())
+    ? `${new Date(Number(writtenAt) * 1000).toISOString().slice(0, 19)}Z`
+    : undefined;
   const closed = parseMarker(sections.CLOSED, ClosedMarkerSchema);
 
   const locked = sections.LOCK[0]?.trim() === "held";
@@ -468,6 +479,7 @@ export function parseReadAppControlOutput(stdout: string): AppControlFacts {
   return AppControlFactsSchema.parse({
     containers,
     ...(marker !== undefined ? { marker } : {}),
+    ...(markerAt !== undefined ? { markerAt } : {}),
     ...(closed !== undefined ? { closed } : {}),
     locked,
     ...(held !== undefined ? { held } : {}),
@@ -476,6 +488,24 @@ export function parseReadAppControlOutput(stdout: string): AppControlFacts {
     poolServers,
     controllers,
   });
+}
+
+/**
+ * Whether one of `services` started again after `opscrew stop` left its marker, without the start,
+ * restart or deploy that takes the marker away: then the marker says nothing about the app any more,
+ * also when it is down now. Docker keeps each container's last start. False without a valid marker.
+ */
+export function startedSinceStop(
+  facts: Pick<AppControlFacts, "containers" | "marker" | "markerAt">,
+  services: readonly string[],
+): boolean {
+  const { marker } = facts;
+  if (marker === undefined || marker === "unreadable") return false;
+  const second = (time: string) => Math.floor(Date.parse(time) / 1000);
+  const stopped = second(facts.markerAt ?? marker.stoppedAt);
+  return facts.containers.some(
+    ({ service, startedAt }) => services.includes(service) && second(startedAt) > stopped,
+  );
 }
 
 /**
