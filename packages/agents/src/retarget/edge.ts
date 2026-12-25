@@ -273,6 +273,15 @@ const succeeded = ({ status }: OwnAnswer): boolean => status >= 200 && status < 
 /** What curl's exit codes mean where it reached no proxy at all. */
 const NO_PROXY = new Set([6, 7, 28]);
 
+/**
+ * True when the proxy refused a request because it came without the client certificate. As the web
+ * servers we ship do it (`client-certificate.docker.test.ts` in iac-templates, 2026-12-25): nginx
+ * 1.30.6 answers HTTP 400; Caddy 2.11.7 and OpenLiteSpeed 1.9.4 end the connection after the TLS 1.3
+ * handshake, curl's exit 56. A name without a certificate, or a port without TLS, is curl's exit 35.
+ */
+const refusedCertificate = ({ status, exit }: OwnAnswer): boolean =>
+  exit === 56 || (exit === 0 && status === 400);
+
 /** How long the new server's proxy may take to start and to load its certificate. */
 const OWN_WAIT_MS = 2 * MINUTE;
 
@@ -326,10 +335,11 @@ export async function checkNewOrigin(session: MoveSession): Promise<void> {
       const bare = await ask(undefined);
       if (bare.exit === 127) return "it has no curl to check with";
       if (NO_PROXY.has(bare.exit)) return `its web server does not answer (curl: ${bare.exit})`;
-      // A 5xx is an answer of what is behind the proxy: it let the request through too.
-      return succeeded(bare) || bare.status >= 500
-        ? `it also answers a request without ${name}'s client certificate`
-        : undefined;
+      if (refusedCertificate(bare)) return undefined;
+      // Any other status is an answer of what is behind the proxy: it let the request through.
+      return bare.status > 0
+        ? `it also answers a request without ${name}'s client certificate (HTTP ${bare.status})`
+        : `its TLS doesn't work for ${domain} (curl: ${bare.exit})`;
     }
     const answer = await ask(
       token === undefined || headerName === undefined
