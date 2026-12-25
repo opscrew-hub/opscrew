@@ -31,7 +31,10 @@ describe.each(CLOUDS)("the data task of an app on $id (feature 104)", ({ id, tas
   };
 
   it("comes with the next provision, whose approval names it", async () => {
-    const { deps, plan, engine } = await managedCloudProject(id, { outputs });
+    const { deps, plan, engine } = await managedCloudProject(id, {
+      outputs,
+      cloud: { setDatabasePassword: async () => {}, storedSecrets: async ({ names }) => names },
+    });
     const change = { address: `${task}.data_task`, type: task, name: "data_task" };
     engine.pending = [{ ...change, provider: "x", action: "create" }];
     const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
