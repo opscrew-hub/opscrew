@@ -779,7 +779,9 @@ describe("109 the key of an app with an S3 client", () => {
         outputs,
         cloud: {
           storedSecrets: async ({ names }) =>
-            names.filter((name) => ["GCS_CREDENTIALS", "GOOGLE_CREDENTIALS"].includes(name)),
+            names.filter((name) =>
+              ["GCS_BUCKET", "GCS_CREDENTIALS", "GOOGLE_CREDENTIALS"].includes(name),
+            ),
         },
       },
     );

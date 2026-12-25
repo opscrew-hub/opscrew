@@ -32,7 +32,9 @@ import {
   isSdkKeyVariable,
   KEY_ID_VARIABLE,
   KEY_SECRET_VARIABLE,
+  MANAGED_BUCKET,
   SDK_REGIONS,
+  SIGN_LINKS_TEXT,
   sharedServerText,
   switchText,
 } from "../shared/cloud-bucket";
@@ -99,46 +101,66 @@ const googleVariables = (facts: ProjectFacts): StorageVariables => ({
 function namedIn(
   variables: StorageVariables,
   value: (name: string) => string | undefined,
-): string | undefined {
-  const given = (name: string) => {
-    const text = value(name)?.trim() ?? "";
-    return text !== "" && !isExampleValue(text) && !COMPUTED_NAME.test(text) ? text : undefined;
-  };
-  const endpoints = variables.endpoints.filter((name) => given(name) !== undefined);
-  const elsewhere = endpoints.find((name) => !LOCAL_HOST.test(given(name) ?? ""));
-  if (elsewhere !== undefined) return elsewhere;
-  // A bucket on the developer's own computer is for development.
-  return endpoints.length > 0
-    ? undefined
-    : variables.buckets.find((name) => given(name) !== undefined);
+): { own?: string; examples: string[] } {
+  const text = (name: string) => value(name)?.trim() ?? "";
+  const examples = [...variables.endpoints, ...variables.buckets].filter(
+    (name) => isExampleValue(text(name)) && text(name) !== MANAGED_BUCKET,
+  );
+  const given = (name: string) =>
+    text(name) !== "" && !isExampleValue(text(name)) && !COMPUTED_NAME.test(text(name));
+  const endpoints = variables.endpoints.filter(given);
+  const own =
+    endpoints.find((name) => !LOCAL_HOST.test(text(name))) ??
+    // A bucket on the developer's own computer is for development.
+    (endpoints.length > 0 ? undefined : variables.buckets.find(given));
+  return { ...(own === undefined ? {} : { own }), examples };
 }
 
-/** The app's own storage as its values name it: `S3_BUCKET in .env`. */
+/**
+ * The app's own storage as its values name it, `S3_BUCKET in .env`, and until one does, each value
+ * that OpsCrew took for an example's.
+ */
 async function ownStorage(
   deps: Pick<PhaseDeps, "paths" | "env">,
   facts: ProjectFacts,
   variables: StorageVariables,
-): Promise<string | undefined> {
+): Promise<{ own?: string; examples: string[] }> {
   const hosted = facts.hostedServices?.find(({ kind }) => kind === "s3");
-  if (hosted !== undefined) return `${hosted.variable} at ${hosted.provider}`;
+  if (hosted !== undefined)
+    return { own: `${hosted.variable} at ${hosted.provider}`, examples: [] };
   const { root, environment } = deps.paths;
-  const inFile = async (file: string) => {
-    const path = isAbsolute(file) ? file : join(root, file);
-    const values = parseDotenv((await readTextIfExists(path)) ?? "");
-    const name = namedIn(variables, (one) => values.get(one));
-    return name === undefined ? undefined : `${name} in ${file}`;
-  };
   const record = await readAppValues(deps);
-  const recorded = namedIn(variables, (name) => record?.app[name]);
-  if (recorded !== undefined) return `${recorded} among the values OpsCrew has of the app`;
-  const typed = namedIn(variables, (name) => deps.env[name]);
-  if (typed !== undefined) return `${typed} in this terminal`;
+  const file = async (name: string) => {
+    const path = isAbsolute(name) ? name : join(root, name);
+    const values = parseDotenv((await readTextIfExists(path)) ?? "");
+    return { where: `in ${name}`, value: (one: string) => values.get(one) };
+  };
   const named = deps.env.OPSCREW_APP_ENV_FILE?.trim();
-  return (
-    (named ? await inFile(named) : undefined) ??
-    (await inFile(environment === "prod" ? ".env" : `.env.${environment}`))
-  );
+  const places = [
+    {
+      where: "among the values OpsCrew has of the app",
+      value: (name: string) => record?.app[name],
+    },
+    { where: "in this terminal", value: (name: string) => deps.env[name] },
+    ...(named ? [await file(named)] : []),
+    await file(environment === "prod" ? ".env" : `.env.${environment}`),
+  ];
+  const examples: string[] = [];
+  for (const { where, value } of places) {
+    const found = namedIn(variables, value);
+    examples.push(...found.examples.map((name) => `${name} ${where}`));
+    if (found.own !== undefined) return { own: `${found.own} ${where}`, examples };
+  }
+  return { examples: [...new Set(examples)] };
 }
+
+/** That the app gets a bucket although its values name something. */
+const examplesText = (examples: readonly string[], cloud: string): string[] =>
+  examples.length === 0
+    ? []
+    : [
+        `OpsCrew takes ${listText(examples)} for ${examples.length === 1 ? "an example's value" : "values of an example"} and not for storage that the app uses, so it gives the app a bucket on ${cloud}. If the app keeps its files there, answer keepExternalServices.s3: true in \`opscrew interview\`, then run opscrew design again.`,
+      ];
 
 /** MinIO's own client: it can't sign in as the app itself. */
 export const usesMinioClient = (facts: ProjectFacts): boolean =>
@@ -190,7 +212,7 @@ export async function appKeepsOwnStorage(
   return (
     (previous !== undefined && mayRun(previous)) ||
     (google === undefined && usesMinioClient(facts)) ||
-    (await ownStorage(deps, facts, variables)) !== undefined
+    (await ownStorage(deps, facts, variables)).own !== undefined
   );
 }
 
@@ -231,9 +253,8 @@ export async function chooseCloudBucket(
     browserUploads: (google ?? facts.objectStorage)?.presignedUploads === true,
     ...(provider === "gcp"
       ? {
-          // `--set storage.signsLinks=true` stays, for an app whose code doesn't show it.
-          signsLinks:
-            google?.signsLinks === true || (connected && planned?.config.signsLinks === true),
+          // As the code says; `--set storage.signsLinks` stands above it, among the plan's choices.
+          signsLinks: google?.signsLinks === true,
           s3Key,
         }
       : {}),
@@ -274,7 +295,7 @@ export async function chooseCloudBucket(
     };
   }
   if (answer === false) {
-    const own = connected ? undefined : await ownStorage(deps, facts, variables);
+    const own = connected ? undefined : (await ownStorage(deps, facts, variables)).own;
     const moves = !connected && (own !== undefined || runs);
     return {
       make: make(),
@@ -288,10 +309,17 @@ export async function chooseCloudBucket(
       ],
     };
   }
-  if (connected) return { make: make(), warnings: back };
-  const own = runs ? undefined : await ownStorage(deps, facts, variables);
+  const found = there === undefined && (connected || !runs);
+  const { own, examples } = found ? await ownStorage(deps, facts, variables) : { examples: [] };
+  if (connected) {
+    // Until it is deployed, the plan says it again.
+    const said = own === undefined ? examplesText(examples, cloud) : [];
+    return { make: make(), warnings: [...back, ...said] };
+  }
   const minio = google === undefined && usesMinioClient(facts);
-  if (!runs && own === undefined && !minio) return { make: make(), warnings: [] };
+  if (!runs && own === undefined && !minio) {
+    return { make: make(), warnings: examplesText(examples, cloud) };
+  }
   return {
     ...kept,
     warnings: [
@@ -410,7 +438,7 @@ export function withBucketVariables(
   if (dropped.length > 0 && signIn !== "key") {
     warnings.push(
       signIn === "google"
-        ? `OpsCrew gives the app no ${listText(dropped)}: it signs in to its bucket as itself, so Google's client must find the sign-in on its own, with no key in its settings.${readersText(dropped, facts)} If the app needs that key for another service of Google's, give the app's own service account the right to it instead.`
+        ? `OpsCrew gives the app no ${listText(dropped)}: it signs in to its bucket as itself, so Google's client must find the sign-in on its own, with no key in its settings.${readersText(dropped, facts)} If the app needs that key for another service of Google's, such as Sheets, there are two ways: give the app's own service account the right to that service, or make the code read the key from a variable of another name, such as SHEETS_CREDENTIALS.`
         : `OpsCrew gives the app no ${listText(dropped)}: it signs in to its bucket as itself, so its S3 client must find the sign-in on its own, with no key and no address in its settings.${readersText(dropped, facts)}`,
     );
   }
@@ -425,6 +453,16 @@ export function withBucketVariables(
   if (signIn === "key") {
     warnings.push(
       `The app's S3 client (${facts.objectStorage?.client ?? "found in its code"}) can't sign in to Google Cloud as the app itself, so OpsCrew makes it a key for this bucket alone: \`opscrew provision\` writes it to Secret Manager, and \`opscrew rotate storage\` replaces it. Google's address for S3 clients doesn't have every feature of S3, so try to upload, read and delete a file after the first deploy.`,
+    );
+  }
+  if (
+    signIn === "google" &&
+    connectedBucket(plan)?.signsLinks !== true &&
+    earlier !== undefined &&
+    connectedBucket(earlier)?.signsLinks === true
+  ) {
+    warnings.push(
+      `The next provision takes away the app's right to sign links to its files: neither the code nor a setting of yours asks for it now. ${SIGN_LINKS_TEXT}.`,
     );
   }
   if (signIn === "google" && facts.objectStorage !== undefined) {

@@ -46,8 +46,10 @@ import {
 } from "../shared/app-env";
 import { changeGenerated, GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import {
+  bucketSignIn,
   connectedBucket,
   isGoogleKeyVariable,
+  isSharedGoogleKey,
   MANAGED_BUCKET,
   storageKeyVariables,
 } from "../shared/cloud-bucket";
@@ -1184,9 +1186,33 @@ function needlessNames(
 }
 
 /**
+ * The keys in `connector`'s store that an app connected to its bucket no longer gets and that may be
+ * for another of Google's services, such as Sheets: the app's code still reads them. They stay there,
+ * since OpsCrew can't read them, or tell what they are for.
+ */
+export async function sharedKeysLeft(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+  connector: Pick<ManagedCloudConnector, "storedSecrets">,
+  region: string,
+): Promise<string[]> {
+  if (bucketSignIn(plan) !== "google") return [];
+  const gets = new Set(plan.app.env.map(({ name }) => name));
+  const names = ((await readFacts(deps))?.envVars ?? [])
+    .map(({ name }) => name)
+    .filter((name) => isSharedGoogleKey(name) && !gets.has(name));
+  if (names.length === 0) return [];
+  const { app } = plan;
+  const { environment } = deps.paths;
+  const stored = await connector.storedSecrets?.({ region, appName: app.name, environment, names });
+  return names.filter((name) => stored?.includes(name) === true);
+}
+
+/**
  * What to do with the keys of the app's former storage that `connector`'s store has, while the app is
- * connected to OpsCrew's bucket. A `kept` store goes on having them; otherwise the apply takes them
- * out, or writes the bucket's own key in their place.
+ * connected to OpsCrew's bucket. A `kept` store goes on having them, or the `shared` ones of
+ * {@link sharedKeysLeft}; otherwise the apply takes them out, or writes the bucket's own key in their
+ * place.
  */
 export async function leftStorageKeys(
   deps: Pick<PhaseDeps, "paths">,
@@ -1196,7 +1222,7 @@ export async function leftStorageKeys(
     region: string;
     store: string;
     outputs: Readonly<Record<string, unknown>>;
-    kept: boolean;
+    kept: true | "shared";
   },
 ): Promise<string | undefined> {
   const { plan, connector, region, store, outputs, kept } = input;
@@ -1219,12 +1245,29 @@ export async function leftStorageKeys(
     names,
   });
   if (left === undefined || left.length === 0) return undefined;
-  const one = left.length === 1;
-  const [is, it] = one ? ["is", "it"] : ["are", "them"];
+  const words = (list: readonly string[]) => (list.length === 1 ? ["is", "it"] : ["are", "them"]);
   const then = "Once the app runs with its bucket and you copied its files,";
-  return kept
-    ? `${listText(left)} ${is} still in ${store}, from when the app used storage of its own, and the app no longer gets ${it}. ${then} delete ${it} there and revoke the key where you made it.`
-    : `${listText(left)} in ${store} ${is} from when the app used storage of its own, and the app no longer gets ${it} after this apply. ${then} revoke the old key where you made it.`;
+  const revoke = "revoke the old key where you made it, if nothing else uses it.";
+  if (kept === true) {
+    const [is, it] = words(left);
+    return `${listText(left)} ${is} still in ${store}, from when the app used storage of its own, and the app no longer gets ${it}. ${then} delete ${it} there and ${revoke}`;
+  }
+  const shared = left.filter(isSharedGoogleKey);
+  const others = left.filter((name) => !isSharedGoogleKey(name));
+  const [is, it] = words(others);
+  const [, them] = words(shared);
+  return [
+    ...(others.length === 0
+      ? []
+      : [
+          `${listText(others)} in ${store} ${is} from when the app used storage of its own, and the app no longer gets ${it} after this apply. ${then} ${revoke}`,
+        ]),
+    ...(shared.length === 0
+      ? []
+      : [
+          `${listText(shared)} ${shared.length === 1 ? "stays" : "stay"} in ${store}, but the app no longer gets ${them} after this apply: OpsCrew can't tell whether the key there is for the app's former storage or for another service of Google's, such as Sheets. If the app needs it, make the code read it from a variable of another name and give OpsCrew its value. Once nothing uses it any more, delete ${them} there and revoke the key where you made it.`,
+        ]),
+  ].join(" ");
 }
 
 /** What went with a service that is no longer in the state; nothing when the store has it all. */

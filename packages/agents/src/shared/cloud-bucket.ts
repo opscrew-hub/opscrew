@@ -67,6 +67,13 @@ export const sharedServerText = (signIn: "role" | "google" | "key"): string =>
     ? "The app's server may read the key of the bucket from Secret Manager as itself, so every container on it can get the key, and read and write the app's files, not only the app's own."
     : "The app's server signs in to the bucket as one, so every container on it can read and write the app's files, not only the app's own.";
 
+/** The last step of each order: the app may write to its former storage until the deploy. */
+export const COPY_AGAIN =
+  "after the deploy copy once more what is missing in the bucket, without overwriting what is there";
+
+/** What to do in which order, for an app whose bucket may be there already or not. */
+export const COPY_ORDER = `provision when nobody uploads files, copy the files as soon as the bucket is there (before the provision, if it is there already), then deploy, and ${COPY_AGAIN}`;
+
 /**
  * When an app that runs uses the bucket it moves to, and what to do in which order. The new copies
  * that a cloud starts read the settings as they are then.
@@ -74,9 +81,13 @@ export const sharedServerText = (signIn: "role" | "google" | "key"): string =>
 export const switchText = (there: boolean): string =>
   `The app may look for its files there before the next deploy: new copies of the version that runs now can use the bucket right after \`opscrew provision\`. ${
     there
-      ? "So copy the files to the bucket first, then provision, and then deploy."
-      : "OpsCrew makes the bucket there, and it is empty. So provision when nobody uploads files, copy the files as soon as the bucket is there, and then deploy."
+      ? `So copy the files to the bucket first, then provision, then deploy, and ${COPY_AGAIN}.`
+      : `OpsCrew makes the bucket there, and it is empty. So provision when nobody uploads files, copy the files as soon as the bucket is there, then deploy, and ${COPY_AGAIN}.`
   }`;
+
+/** What gives the app back its right to sign links to its files. */
+export const SIGN_LINKS_TEXT =
+  "If the app does sign links, run `opscrew design --set storage.signsLinks=true`";
 
 /** The region's variables that an AWS client reads by itself. */
 export const SDK_REGIONS = ["AWS_REGION", "AWS_DEFAULT_REGION"] as const;
@@ -95,6 +106,10 @@ export const isSdkKeyVariable = (name: string): boolean =>
 const SECRET_HALF = /SECRET|PASSWORD/;
 
 export const isGoogleKeyVariable = (name: string): boolean => GOOGLE_KEY.test(name);
+
+/** One of them that isn't named after the storage: the app may have it for another of Google's services. */
+export const isSharedGoogleKey = (name: string): boolean =>
+  isGoogleKeyVariable(name) && !/^(?:GCS|GS|GCLOUD_STORAGE|GOOGLE_CLOUD_STORAGE)_/.test(name);
 
 export const isChecksumVariable = (name: string): boolean =>
   (CHECKSUM_VARIABLES as readonly string[]).includes(name);

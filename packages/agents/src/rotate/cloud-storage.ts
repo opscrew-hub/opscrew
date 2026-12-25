@@ -21,6 +21,7 @@ import {
   fileKeyPlace,
   HalfKeyError,
   OtherKeyRunError,
+  OverwrittenKeyError,
   readFileKeys,
   removeFileKeys,
   replaceFileKey,
@@ -156,7 +157,7 @@ export async function rotateCloudStorageKey(
   let has = current;
   /** After `error`, which of the app's keys work; nothing where another command changed them. */
   const left = (error: unknown) =>
-    error instanceof OtherKeyRunError
+    error instanceof OtherKeyRunError || error instanceof OverwrittenKeyError
       ? ""
       : error instanceof HalfKeyError
         ? `Copies that run already still have ${current}.`
@@ -169,6 +170,7 @@ export async function rotateCloudStorageKey(
       return replaceFileKey(deps, place, state, {
         hash,
         again: command,
+        rotate: command,
         sleep,
         ready: () => sleep(KNOWN_MS),
       });

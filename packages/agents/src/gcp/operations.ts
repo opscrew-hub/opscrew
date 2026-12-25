@@ -28,7 +28,11 @@ import type { PhaseDeps } from "../context";
 import { managedRenderInputs } from "../design/managed-php";
 import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
-import { forgetDatabaseLogin, managedStoreNames } from "../provision/managed-values";
+import {
+  forgetDatabaseLogin,
+  managedStoreNames,
+  sharedKeysLeft,
+} from "../provision/managed-values";
 import { dataTaskInput } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
@@ -237,7 +241,10 @@ export async function runGcpDrift(
   const own = await withOwnProject(deps, plan, options.engine);
   const connector = resolveGcpConnector(plugin, own, options);
   await requireManagedAccess(own, plugin, connector);
-  const secretNames = await managedStoreNames(deps, plan, connector, target.region);
+  const secretNames = [
+    ...(await managedStoreNames(deps, plan, connector, target.region)),
+    ...(await sharedKeysLeft(deps, plan, connector, target.region)),
+  ];
   const hclInput = {
     appName: plan.app.name,
     environment: deps.paths.environment,
