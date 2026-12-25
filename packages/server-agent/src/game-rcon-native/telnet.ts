@@ -27,13 +27,13 @@ export interface TelnetOptions {
   readonly limits?: { readonly [K in keyof typeof TELNET_LIMITS]: number };
 }
 
-const ASKS_PASSWORD = /please enter password:?/i;
-const REFUSED = /password incorrect|too many failed login attempts/i;
-/** The greeting's last words, which LinuxGSM waits for too. */
-const READY = /Press 'exit' to end session\./;
+const ASKS_PASSWORD = /^please enter password:?\s*$/i;
+const REFUSED = /^(?:password incorrect\b|too many failed login attempts\b)/i;
+/** The greeting's last line, whose last words LinuxGSM waits for too. */
+const READY = /^(?:Press 'help' [^']*)?Press 'exit' to end session\.\s*$/;
 /** A line of the game's log, such as `2026-12-25T12:00:00 123.456 INF Player joined`. */
 const LOG_LINE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d \d+(?:[.,]\d+)? [A-Z]{3} (.*)$/;
-const EXECUTING = /^Executing command '.*' by Telnet from /;
+const EXECUTING = /^Executing command '(.*)' by Telnet from .*?(?::(\d+))?$/;
 
 /** Logs in, sends `command` once and collects its answer. Never rejects. */
 export function runTelnetCommand(
@@ -83,24 +83,37 @@ export function runTelnetCommand(
       timer = setTimeout(then, ms);
     };
     const onLogin = (text: string) => {
-      if (REFUSED.test(text)) return end("login-refused");
-      if (phase === "password" && ASKS_PASSWORD.test(text)) {
+      // Only the game's own lines count: its log, and so what players write, comes here too.
+      const said = text.split(/\r?\n/);
+      const says = (words: RegExp) => said.some((line) => !LOG_LINE.test(line) && words.test(line));
+      if (says(REFUSED)) return end("login-refused");
+      if (phase === "password" && says(ASKS_PASSWORD)) {
         buffer = Buffer.alloc(0);
         phase = "greeting";
         socket?.write(Buffer.from(`${password}\r\n`));
         return;
       }
-      if (!READY.test(text)) return;
-      buffer = Buffer.alloc(0);
+      if (!says(READY)) return;
+      // The start of a log line stays, or its end would look like an answer.
+      const rest = said.at(-1) ?? "";
+      buffer = Buffer.from(READY.test(rest) ? "" : rest);
       phase = "command";
       wait(limits.answerMs, () => end("timeout-after-send"));
       deadline = setTimeout(() => end("timeout-after-send"), limits.totalMs);
       socket?.write(Buffer.from(`${command}\r\n`));
     };
+    /** The game writes to its log that it runs a command, and for whom, right before it does. */
+    const isOurs = (logged: string) => {
+      const [, ran, port] = EXECUTING.exec(logged) ?? [];
+      const own = socket?.localPort;
+      return (
+        ran?.trim() === command.trim() &&
+        (port === undefined || own === undefined || Number(port) === own)
+      );
+    };
     const onLine = (line: string) => {
       const logged = LOG_LINE.exec(line)?.[1];
-      // The game writes to its log that it runs the command, right before it does.
-      if (logged === undefined ? line === "" && !taken : !EXECUTING.test(logged)) return;
+      if (logged === undefined ? line === "" && !taken : !isOurs(logged)) return;
       if (logged === undefined) {
         lines.push(line);
         size += line.length + 1;

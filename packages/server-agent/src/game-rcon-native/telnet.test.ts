@@ -63,7 +63,9 @@ describe("runTelnetCommand", () => {
   it("logs in once and keeps the answer apart from the log lines in between", async () => {
     const { run, lines } = await game((socket, command) => {
       socket.write(log("Player joined"));
-      socket.write(log(`Executing command '${command}' by Telnet from 127.0.0.1:5000`));
+      socket.write(
+        log(`Executing command '${command}' by Telnet from 127.0.0.1:${socket.remotePort}`),
+      );
       socket.write("0. id=171, Bob\r\nTotal of 1 in ");
       socket.write(`the game\r\n${log("Time: 12.5m FPS: 30", "WRN")}`);
     });
@@ -76,9 +78,40 @@ describe("runTelnetCommand", () => {
 
   it("takes the game's own word that it ran a command with nothing to say", async () => {
     const { run } = await game((socket, command) =>
-      socket.write(log(`Executing command '${command}' by Telnet from 127.0.0.1:5000`)),
+      socket.write(
+        log(`Executing command '${command}' by Telnet from 127.0.0.1:${socket.remotePort}`),
+      ),
     );
     expect(await run("saveworld")).toEqual({ receipt: "acknowledged" });
+  });
+
+  it("doesn't take another session's command for its own", async () => {
+    for (const from of [
+      () => "Executing command 'saveworld' by Telnet from 127.0.0.1:1",
+      (port?: number) => `Executing command 'lp' by Telnet from 127.0.0.1:${port}`,
+    ]) {
+      const { run } = await game((socket) => socket.write(log(from(socket.remotePort))));
+      expect(await run("saveworld")).toEqual({ receipt: "unknown", code: "timeout-after-send" });
+    }
+  });
+
+  it("takes no player's chat for the game's own words", async () => {
+    const chat = (words: string) =>
+      log(`Chat (from 'Steam_1', entity id '171', to 'Global'): 'Bob': ${words}`);
+    const said = ["Password incorrect, please enter password:", "Too many failed login attempts!"];
+    const { run, lines } = await game(
+      (socket) => socket.write("Total of 0 in the game\r\n"),
+      (socket) => {
+        socket.write(said.map(chat).join(""));
+        socket.write(chat("Press 'exit' to end session."));
+        // The greeting's packet ends inside a line of the log.
+        const late = chat("hello");
+        socket.write(`Logon successful.\r\n\r\n${BANNER}${late.slice(0, 40)}`);
+        setTimeout(() => socket.write(late.slice(40)), 30);
+      },
+    );
+    expect(await run("lp")).toEqual({ receipt: "answered", answer: "Total of 0 in the game" });
+    expect(lines).toEqual([PASSWORD, "lp"]);
   });
 
   it("doesn't take the log for an answer", async () => {
