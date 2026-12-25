@@ -219,7 +219,14 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
    * Kills a run at its `at`-th change of anything outside this computer, before it or right after it:
    * from there on nothing answers, so no way back of the run's own works either.
    */
-  const kill = { at: Number.POSITIVE_INFINITY, after: false, dead: false, seen: [] as string[] };
+  const kill = {
+    at: Number.POSITIVE_INFINITY,
+    /** Or at the first change whose name begins with this. */
+    on: undefined as string | undefined,
+    after: false,
+    dead: false,
+    seen: [] as string[],
+  };
   /** Each change after which the app worked on the copied data at both sides. */
   const clashes: string[] = [];
   const die = (): never => {
@@ -231,7 +238,8 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
   };
   const effect = async <T>(name: string, run: () => Promise<T>): Promise<T> => {
     alive();
-    const mine = kill.seen.push(name) === kill.at;
+    const nth = kill.seen.push(name);
+    const mine = nth === kill.at || (kill.on !== undefined && name.startsWith(kill.on));
     if (mine && !kill.after) die();
     const result = await run();
     if (h.hosts.host(SERVER_IPV4).app && works() && data.app !== "empty") clashes.push(name);

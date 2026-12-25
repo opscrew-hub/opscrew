@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { findExecutable } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import { APP, DOMAIN, SERVER_IPV4 } from "../testing";
-import { caught, crashAfter, crashOn, everythingPrinted, run } from "./__fixtures__/assert";
+import { caught, crashOn, everythingPrinted, run } from "./__fixtures__/assert";
 import {
   abort,
   CLOUD_ADDRESS,
@@ -34,25 +34,18 @@ function refuse(h: CloudHarness, what: string): () => void {
   };
 }
 
-/** A move whose run died right after Cloudflare took the domain's new records. */
-async function cutSwitch(options: CloudHarnessOptions = {}): Promise<CloudHarness> {
-  const h = await cloudHarness(options);
-  await run(h, { to: options.cloud ?? "aws" });
+/** A move whose run died at the switch: right after Cloudflare took the new records, or before it. */
+async function cutSwitch(after = true): Promise<CloudHarness> {
+  const h = await cloudHarness();
+  await run(h, { to: "aws" });
   await h.merge();
-  crashOn(h, "cloudflare dns records written");
-  h.lost.reads = false;
-  const { createZoneRecords } = h.services.sharedCloudflare ?? {};
-  const client = h.services.sharedCloudflare as unknown as Record<string, unknown>;
-  client.createZoneRecords = async (...args: unknown[]) => {
-    await (createZoneRecords as (...a: unknown[]) => Promise<unknown>).apply(client, args);
-    h.kill.dead = true;
-    throw new Error("killed");
-  };
+  Object.assign(h.kill, { on: "Cloudflare", after });
   await run(h).catch(() => undefined);
-  client.createZoneRecords = createZoneRecords;
-  h.kill.dead = false;
-  expect(visits(h)).toEqual([expect.stringContaining(CLOUD_ADDRESS)]);
+  expect(h.kill.dead).toBe(true);
+  Object.assign(h.kill, { on: undefined, after: false, dead: false });
+  expect(visits(h).some((record) => record.includes(CLOUD_ADDRESS))).toBe(after);
   expect((await planOf(h)).retarget?.step).toBe("migrated");
+  expect([old(h).app, h.runs.web]).toEqual([false, 1]);
   return h;
 }
 
@@ -179,41 +172,27 @@ describe.skipIf(!findExecutable("git"))("the way back of a move to a cloud (feat
     expect(h.clashes).toEqual([]);
   });
 
-  it("stops the app at the cloud before the old one starts, whatever failed", async () => {
+  it("stops the app at the cloud before the old one starts, when the window fails", async () => {
     const h = await cloudHarness();
     await run(h, { to: "aws" });
     await h.merge();
-    // The window's deploy fails with the copy in place.
     crashOn(h, "load db");
     expect((await caught(run(h))).message).toContain("The maintenance window failed");
     expect([old(h).app, h.runs.web]).toEqual([true, 0]);
-    // The switch's records are declined.
-    const again = refuse(h, "Write the Cloudflare DNS records");
-    crashAfter(h, "migrated");
-    await run(h).catch(() => undefined);
-    expect([old(h).app, h.runs.web]).toEqual([true, expect.any(Number)]);
-    again();
     expect(await run(h)).toMatchObject({ step: "switched", done: true });
     expect([old(h).app, h.runs.web]).toEqual([false, 1]);
     expect(h.app.saw.at(-1)).toBe(DATA);
     expect(h.clashes).toEqual([]);
   });
 
-  it("stops it when a switch on its own is declined, by hand too", async () => {
-    const h = await cloudHarness();
-    await run(h, { to: "aws" });
-    await h.merge();
-    // Killed between the window and the switch.
-    crashAfter(h, "migrated");
-    h.hosts.fail = (_host, op) => (op.startsWith("start") ? new Error("killed") : undefined);
-    h.fail.stop = true;
-    await run(h).catch(() => undefined);
-    Object.assign(h.fail, { stop: false });
-    h.hosts.fail = undefined;
-    refuse(h, "Write the Cloudflare DNS records");
-    await run(h).catch(() => undefined);
-    expect(old(h).app).toBe(true);
+  it("stops it when a switch that was cut is declined, or changed by hand and declined", async () => {
+    const h = await cutSwitch(false);
+    const usual = refuse(h, "Write the Cloudflare DNS records");
+    await caught(run(h));
+    expect([old(h).app, h.runs.web]).toEqual([true, 0]);
     expect(h.clashes).toEqual([]);
+    usual();
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
 
     const other = await cloudHarness({ dns: "other" });
     other.byHand.proved = true;
@@ -230,9 +209,8 @@ describe.skipIf(!findExecutable("git"))("the way back of a move to a cloud (feat
     await run(h, { to: "aws" });
     await h.merge();
     h.fail.stop = true;
-    refuse(h, "Write the Cloudflare DNS records");
     h.deploys.conclusion = "failure";
-    expect((await caught(run(h))).message).toContain("The maintenance window failed");
+    expect((await caught(run(h))).message).toContain("still serves");
     expect([old(h).app, h.runs.web, h.data.app]).toEqual([true, 1, "empty"]);
     expect(everythingPrinted(h)).toContain("so it took the copied data out of its database there");
     expect(h.clashes).toEqual([]);
