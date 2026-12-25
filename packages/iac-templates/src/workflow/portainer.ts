@@ -64,6 +64,12 @@ export const PORTAINER_DEPLOY_SECRETS_NEW = {
 const HEALTH_INTERVAL = 10;
 const HEALTH_ATTEMPTS = { updater: 60, cloudflare: 30 } as const;
 
+/** {@link HEALTH_ATTEMPTS}, longer by what `deploy.healthTimeoutSeconds` gives a new copy (#617). */
+function healthAttempts(plan: DeployPlan, redeploy: keyof typeof HEALTH_ATTEMPTS): number {
+  const more = Math.ceil((plan.deploy.healthTimeoutSeconds ?? 0) / HEALTH_INTERVAL);
+  return HEALTH_ATTEMPTS[redeploy] + more;
+}
+
 /**
  * URL the deploy job checks for a Portainer target: the health path on the app's domain. Without a
  * domain (`proxy` mode only) there is nothing GitHub can reach, so `undefined`.
@@ -378,7 +384,7 @@ export function renderPortainerWorkflow(
       `    URL: ${url}`,
       `    VERSION_URL: https://${plan.dns.domain}${PORTAINER_VERSION_PATH}`,
       image,
-      ...run(healthScript(plan, HEALTH_ATTEMPTS[target.redeploy])),
+      ...run(healthScript(plan, healthAttempts(plan, target.redeploy))),
       // Runs only when the branch was changed (not when the version was already there), also when
       // the run is cancelled, so the new version never stays on the branch; it always fails the job.
       "- name: Roll back to the previous version",

@@ -1,4 +1,5 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell syntax, not JavaScript templates.
+import { APP_MARKERS, HOLD_FILE } from "@opscrew/core";
 import {
   APP_SERVER,
   DATABASE_KINDS,
@@ -17,6 +18,7 @@ import {
   snapshotScheduleOf,
   snapshotsOn,
   storageVolumeKey,
+  storageVolumeSnapshotOf,
   storageVolumesOf,
 } from "@opscrew/plan-schema";
 import { dataDirs, serviceImageRef, serviceSpec } from "../catalog";
@@ -25,6 +27,7 @@ import { loginsCheck, loginsLoad } from "../catalog/postgres-logins";
 import { GITEA_PROJECT, GITEA_VOLUMES } from "../gitea";
 import { IMAGES } from "../pins";
 import { FILES_VOLUME, HEADER_SCRIPT, SQLITE_VOLUME } from "../runtime";
+import { companionsInOrder } from "../runtime/companions";
 import { storageFolder } from "../runtime/components";
 import { GAME_AGENT_BACKUP_PREFIX, GAME_AGENT_DATA_PREFIX } from "../runtime/game-agent";
 import { shellQuote } from "../runtime/services";
@@ -157,6 +160,11 @@ export interface SnapshotPart {
   file: string;
   /** Copied while it runs; otherwise stopped alone for its copy. */
   online: boolean;
+  /**
+   * A volume with `snapshot: "stopped"` (#617), which is not `online`: instead of one service, every
+   * container that mounts it stops for the copy, the app's included, in every kind of snapshot.
+   */
+  stopsApp?: true;
   /** Compose volume key (`vol_<name_underscored>`) when `kind === "volume"` (feature 069). */
   volumeKey?: string;
   /**
@@ -210,7 +218,8 @@ function redisProtocolKind(kind: string): kind is (typeof REDIS_PROTOCOL_KINDS)[
  * the kept folder `files.tar`, the game's data `game-data.tar`, the world backups' folder
  * `game-backups.tar` and every other kind's volumes `<service>.tar` (024 plan.md 1., the store's
  * contract). The kept folder, the game's data and the world backups are copied while the app
- * runs, as their files are.
+ * runs, as their files are. A volume with `snapshot: "none"` is no part; those with `"stopped"`
+ * ({@link SnapshotPart.stopsApp}) are copied last, in one stop of the containers that mount them.
  */
 export function snapshotParts(plan: DeployPlan, server: string = APP_SERVER): SnapshotPart[] {
   // A mail server runs nothing else (feature 103).
@@ -276,15 +285,20 @@ export function snapshotParts(plan: DeployPlan, server: string = APP_SERVER): Sn
               ]
             : []),
         ];
-  const extraVolumes: SnapshotPart[] = storageVolumesOf(plan).map((volume) => {
+  const extraVolumes = storageVolumesOf(plan).flatMap((volume): SnapshotPart[] => {
+    const how = storageVolumeSnapshotOf(volume);
+    if (how === "none") return [];
     const key = storageVolumeKey(volume.name);
-    return {
-      name: key,
-      kind: "volume",
-      file: `volumes/${volume.name}.tar.gz`,
-      online: true,
-      volumeKey: key,
-    };
+    return [
+      {
+        name: key,
+        kind: "volume",
+        file: `volumes/${volume.name}.tar.gz`,
+        online: how === "live",
+        volumeKey: key,
+        ...(how === "stopped" ? { stopsApp: true as const } : {}),
+      },
+    ];
   });
   // The native game and its backups belong to the isolated game user on the host.
   const game = linuxGsmOf(plan) === undefined ? gameServerAgentOf(plan) : undefined;
@@ -1198,6 +1212,133 @@ function partCommands(
   return { take: [`snapshot_tar ${service} "$2" ${shellQuote(tarDirs)}`], restore };
 }
 
+/**
+ * The containers a copy stopped ({@link stoppedFunctions}), one `<id> <service> <restart policy>`
+ * line each, until they run again.
+ */
+export const STOPPED_CONTAINERS = `${SNAPSHOTS_DIR}/stopped-containers`;
+
+/** How long a companion may take to get healthy again after a copy, before the app starts anyway. */
+const STARTS_AGAIN_SECONDS = 120;
+
+/** The names of the plan's volumes whose copy stops the app, as parts, in the plan's order. */
+export function stoppedVolumeParts(plan: DeployPlan, server: string = APP_SERVER): string[] {
+  return snapshotParts(plan, server)
+    .filter((part) => part.stopsApp === true)
+    .map((part) => part.name);
+}
+
+/**
+ * The functions that copy the volumes with `snapshot: "stopped"` (#617), for a plan with one:
+ * - `snapshot_stopped <folder> <part>...`, in a subshell: every running container of the app's
+ *   project that mounts one of them stops (the app's first, then the companions, each after those
+ *   that need it; 120 seconds each, and a companion that Docker had to kill fails the copy), each
+ *   part is copied, and they start again: the companions in their order, each healthy, then the
+ *   rest. Also when a copy fails or a signal ends it. Meanwhile their restart policy is `always`, so
+ *   Docker starts them after a reboot too, and {@link STOPPED_CONTAINERS} lists them.
+ *   Returns 0, 1 (a copy failed) or 2 (the disk is too full);
+ * - `snapshot_stopped_start`: starts what {@link STOPPED_CONTAINERS} lists and gives each its policy
+ *   back; nothing without it. Each `take` runs it first, for a copy that was killed. An app that
+ *   somebody stopped since, or a restore holds, stays stopped.
+ */
+function stoppedFunctions(plan: DeployPlan, folder: string): string[] {
+  const companions = companionsInOrder(plan).map((companion) => companion.name);
+  const list = STOPPED_CONTAINERS;
+  const log = SNAPSHOT_LOG;
+  const state = `docker inspect --format '{{.State.Status}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}'`;
+  return [
+    ...shellFunction("snapshot_stopped_one", [
+      // $1: the container, $2: its service, $3: its restart policy.
+      '  docker inspect "$1" > /dev/null 2>&1 || return 0',
+      `  if [ -z "$_keep_stopped" ] && ! docker start "$1" >> ${log} 2>&1; then`,
+      `    printf ${printfFormat(`%s did not start again after the copy of its folder. Its output is in %s/${SNAPSHOT_LOG}; start it with docker compose up -d %s in %s.`)} "$2" ${folder} "$2" ${folder} >&2`,
+      "    return 1",
+      "  fi",
+      `  docker update --restart "$3" "$1" >> ${log} 2>&1 || true`,
+    ]),
+    ...shellFunction("snapshot_stopped_start", [
+      `  [ -f ${list} ] || return 0`,
+      `  _keep_stopped=""; _again=0`,
+      `  if [ -f ${APP_MARKERS.stopped.file} ] || [ -f ${HOLD_FILE} ]; then _keep_stopped=1; fi`,
+      ...companions.flatMap((name) => [
+        "  while read -r _sid _sname _spolicy; do",
+        `    [ "$_sname" = ${name} ] || continue`,
+        '    snapshot_stopped_one "$_sid" "$_sname" "$_spolicy" < /dev/null || _again=1',
+        `    _until=$(( $(date +%s) + ${STARTS_AGAIN_SECONDS} ))`,
+        `    while [ -z "$_keep_stopped" ] && [ "$(date +%s)" -lt "$_until" ]; do`,
+        `      case "$(${state} "$_sid" 2> /dev/null < /dev/null)" in running:starting | running:unhealthy) sleep 1 ;; *) break ;; esac`,
+        "    done",
+        `  done < ${list}`,
+      ]),
+      "  while read -r _sid _sname _spolicy; do",
+      ...(companions.length === 0
+        ? []
+        : [`    case "$_sname" in ${companions.join(" | ")}) continue ;; esac`]),
+      '    snapshot_stopped_one "$_sid" "$_sname" "$_spolicy" < /dev/null || _again=1',
+      `  done < ${list}`,
+      `  if [ "$_again" -eq 0 ]; then rm -f ${list}; fi`,
+      '  return "$_again"',
+    ]),
+    "snapshot_stopped() (",
+    "  umask 077",
+    '  _st_to="$1"; shift',
+    '  _st_ids=""; _st_apps=""; _st_companions=""',
+    '  for _st_part in "$@"; do',
+    '    snapshot_app_volume "$_st_part" || continue',
+    '    for _st_id in $(docker ps -q --no-trunc --filter "volume=$_volume" --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME:-$(basename "$PWD")}"); do',
+    '      case " $_st_ids " in *" $_st_id "*) ;; *) _st_ids="$_st_ids $_st_id" ;; esac',
+    "    done",
+    "  done",
+    '  if [ -n "$_st_ids" ]; then',
+    `    : > ${list}.new || exit 1`,
+    "    for _st_id in $_st_ids; do",
+    `      _st_name="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$_st_id")" || exit 1`,
+    `      _st_policy="$(docker inspect --format '{{.HostConfig.RestartPolicy.Name}}' "$_st_id")" || exit 1`,
+    `      echo "$_st_id $_st_name \${_st_policy:-no}" >> ${list}.new || exit 1`,
+    ...(companions.length === 0
+      ? ['      _st_apps="$_st_apps $_st_id"']
+      : [
+          `      case "$_st_name" in ${companions.join(" | ")}) ;; *) _st_apps="$_st_apps $_st_id" ;; esac`,
+        ]),
+    "    done",
+    ...[...companions].reverse().flatMap((name) => [
+      // A companion stops after those that need it.
+      `    _st_companions="$_st_companions $(awk '$2 == "${name}" { print $1 }' ${list}.new | tr '\\n' ' ')"`,
+    ]),
+    `    mv -f ${list}.new ${list} || exit 1`,
+    // Stopped once more: a stop that a signal cut may still be on its way, and Docker would take a
+    // start before it as one of a container that runs.
+    `    trap 'docker stop -t 120 $_st_ids >> ${log} 2>&1; snapshot_stopped_start' EXIT`,
+    "    trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM",
+    `    docker update --restart always $_st_ids >> ${log} 2>&1 || exit 1`,
+    `    if [ -n "$_st_apps" ]; then docker stop -t 120 $_st_apps >> ${log} 2>&1 || exit 1; fi`,
+    "    for _st_id in $_st_companions; do",
+    `      docker stop -t 120 "$_st_id" >> ${log} 2>&1 || exit 1`,
+    `      if [ "$(docker inspect --format '{{.State.ExitCode}}' "$_st_id")" = 137 ]; then`,
+    `        printf ${printfFormat("%s did not stop cleanly within 120 seconds (Docker killed it when the time ran out, or it ran out of memory), so OpsCrew did not copy its files.")} "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$_st_id")" >&2`,
+    "        exit 1",
+    "      fi",
+    "    done",
+    "  fi",
+    '  for _st_part in "$@"; do',
+    "    _st_rc=0",
+    '    part_take "$_st_part" "$_st_to" || _st_rc=$?',
+    '    if [ "$_st_rc" -eq 3 ]; then',
+    `      rm -f ${SNAPSHOTS_DIR}/"$_st_to"/"$(part_file "$_st_part")"`,
+    '    elif [ "$_st_rc" -ne 0 ]; then',
+    `      printf ${printfFormat("The copy of %s failed.")} "$_st_part" >&2`,
+    "      exit 1",
+    "    fi",
+    "    snapshot_room || exit 2",
+    "  done",
+    '  if [ -n "$_st_ids" ]; then',
+    "    trap - EXIT HUP INT TERM",
+    "    snapshot_stopped_start || exit 1",
+    "  fi",
+    ")",
+  ];
+}
+
 /** A shell function `name` with `body`'s lines. */
 function shellFunction(name: string, body: readonly string[]): string[] {
   return [`${name}() {`, ...body, "}"];
@@ -1293,6 +1434,7 @@ function partCase(
  *   writes `taken` and then `about.json` (a part with nothing to copy skipped), and renames it
  *   `.snapshots/<id>`, replacing an earlier one; returns 1 when a copy failed and 2 when the disk
  *   was too full, with no partial left;
+ *   A volume with `snapshot: "stopped"` is copied after the others ({@link stoppedFunctions});
  * - `snapshot_complete <id>`: whether `.snapshots/<id>` has `about.json` and each file it names;
  * - `snapshot_parts <id>`: the parts whose file `.snapshots/<id>` holds;
  *   {@link putBackPrefix} adds a SQLite volume that was empty;
@@ -1388,6 +1530,7 @@ function functionPieces(
     ]),
   );
   const names = (list: readonly SnapshotPart[]) => list.map((part) => part.name).join(" ");
+  const stopped = parts.filter((part) => part.stopsApp === true).map((part) => part.name);
   const compose = composeOf(project);
   // A drill puts nothing back.
   const emptied = project === undefined ? parts.find((part) => part.kind === "sqlite") : undefined;
@@ -1546,6 +1689,8 @@ function functionPieces(
       "  done",
       `  printf ']}\\n'`,
     ]),
+    snapshot_stopped:
+      stopped.length > 0 && project === undefined ? stoppedFunctions(plan, folder) : [],
     snapshot_take: shellFunction("snapshot_take", [
       '  _take_id="$1"; _take_kind="$2"; _take_version="$3"; shift 3',
       ...snapshotVolumeCheck(plan, server),
@@ -1556,7 +1701,13 @@ function functionPieces(
       `  (umask 077 && mkdir -p ${dir} && rm -rf ${temp} && mkdir "$_take_in" && : > ${log}) || return 1`,
       "  snapshot_room || return 2",
       '  _take_done=""',
+      ...(stopped.length > 0 ? ['  _take_stopped=""'] : []),
       '  for _take_part in "$@"; do',
+      ...(stopped.length > 0
+        ? [
+            `    case "$_take_part" in ${stopped.join(" | ")}) _take_stopped="$_take_stopped $_take_part"; continue ;; esac`,
+          ]
+        : []),
       "    _take_rc=0",
       '    (umask 077; part_take "$_take_part" "$_take_folder") || _take_rc=$?',
       // 3: nothing to copy (an empty SQLite volume, or an app's volume not made yet), which the
@@ -1580,6 +1731,22 @@ function functionPieces(
       "    fi",
       "    snapshot_room || return 2",
       "  done",
+      ...(stopped.length > 0
+        ? [
+            '  if [ -n "$_take_stopped" ]; then',
+            "    _take_rc=0",
+            '    snapshot_stopped "$_take_folder" $_take_stopped || _take_rc=$?',
+            '    if [ "$_take_rc" -ne 0 ]; then',
+            '      rm -rf "$_take_in"',
+            '      [ "$_take_rc" -eq 2 ] || _take_rc=1',
+            '      return "$_take_rc"',
+            "    fi",
+            "    for _take_part in $_take_stopped; do",
+            '      if [ -f "$_take_in"/"$(part_file "$_take_part")" ]; then _take_done="$_take_done $_take_part"; fi',
+            "    done",
+            "  fi",
+          ]
+        : []),
       '  _taken="$(date -u +%Y-%m-%dT%H:%M:%SZ)"',
       '  (umask 077 && echo "$_taken" > "$_take_in"/taken && snapshot_about "$_take_id" "$_take_kind" "$_taken" "$_take_version" "$_take_in" $_take_done > "$_take_in"/about.json) || return 1',
       ...(hasMeta ? ['  rm -f "$_take_in"/*.meta'] : []),

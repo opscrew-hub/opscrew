@@ -36,6 +36,7 @@ import {
   scheduleHours,
   snapshotFunctions,
   snapshotParts,
+  stoppedVolumeParts,
   storageSnapshotsDir,
 } from "./snapshots";
 import {
@@ -288,8 +289,8 @@ function pruneScheduled(keep: number, dir: string = SNAPSHOTS_DIR): string[] {
  *   hours, or once that slot is taken, it does nothing; its output goes to {@link SCHEDULED_LOG}),
  *   and the time for `manual` (a manual one never replaces another);
  * - it copies every part but those `--skip` names, and of the stop-only ones only those named for
- *   its kind (`snapshotStopOf`, `snapshots.schedule.stop`) or with `--stop`; the others it
- *   lists as left out.
+ *   its kind (`snapshotStopOf`, `snapshots.schedule.stop`) or with `--stop`, and always the volumes
+ *   with `snapshot: "stopped"`; the others it lists as left out.
  * While a credential rotation holds the app, one by hand is refused and a scheduled one is skipped
  * with a warning in its log (T2514): the services' data may be part-way between two values.
  * On success it keeps only the newest release or scheduled snapshots and prints the id.
@@ -300,6 +301,7 @@ function takeCommand(plan: DeployPlan, server: string): string[] {
   const scheduledLog = `${dir}/scheduled.log`;
   const schedule = snapshotScheduleOf(plan);
   const file = planFilePath(plan);
+  const stopsApp = stoppedVolumeParts(plan, server);
   return [
     "snapshot_cmd_take() {",
     '  _kind="${1:-}"',
@@ -319,6 +321,11 @@ function takeCommand(plan: DeployPlan, server: string): string[] {
     `    scheduled) _stop=${shellQuote(stopOnly(plan, server, schedule?.stop ?? []))} ;;`,
     '    *) _stop="" ;;',
     "  esac",
+    // The plan's own choice in every snapshot: a volume's `snapshot: stopped` (#617). First, what a
+    // copy that was killed left stopped starts again.
+    ...(stopsApp.length === 0
+      ? []
+      : ["  snapshot_stopped_start || true", `  _stop="$_stop ${stopsApp.join(" ")}"`]),
     '  _skip=""; _id=""; _hex="$(snapshot_version)"',
     '  while [ "$#" -gt 0 ]; do',
     '    [ "$#" -ge 2 ] || { snapshot_usage; return 1; }',

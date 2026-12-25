@@ -85,6 +85,7 @@ import {
   serverDataFolder,
   siteHosts,
 } from "../runtime";
+import { companionFolderLines } from "../runtime/companion-folders";
 import { writeCompanionEnvFilesScript } from "../runtime/companions";
 import { GAME_AGENT_SERVICE } from "../runtime/game-agent";
 import { commandHealthWaitSeconds } from "../runtime/healthcheck";
@@ -987,11 +988,13 @@ function failedLogs(plan: DeployPlan, service?: string): string {
 const DEPLOY_TIMEOUT_SECONDS = 60;
 
 /**
- * How long kamal-proxy waits for the plan's new copy to pass its health check: on a PHP runtime
- * {@link PHP_DEPLOY_TIMEOUT_SECONDS}, which covers its boot's cache warm-up, else
- * {@link DEPLOY_TIMEOUT_SECONDS}.
+ * How long kamal-proxy waits for the plan's new copy to pass its health check:
+ * `deploy.healthTimeoutSeconds`, else on a PHP runtime {@link PHP_DEPLOY_TIMEOUT_SECONDS}, which
+ * covers its boot's cache warm-up, else {@link DEPLOY_TIMEOUT_SECONDS}.
  */
 function deployTimeoutSeconds(plan: DeployPlan): number {
+  const { healthTimeoutSeconds } = plan.deploy;
+  if (healthTimeoutSeconds !== undefined) return healthTimeoutSeconds;
   return phpRuntimeOf(plan) === undefined ? DEPLOY_TIMEOUT_SECONDS : PHP_DEPLOY_TIMEOUT_SECONDS;
 }
 
@@ -1321,6 +1324,17 @@ export function proxyHosts(plan: DeployPlan, localhost: LocalhostSite | undefine
  * Cloudflare's proxy waits for an answer.
  */
 export const MAX_PAUSE_SECONDS = 90;
+
+/**
+ * How long kamal-proxy holds a request while a recreate replaces `plan`'s app:
+ * {@link MAX_PAUSE_SECONDS}, or with `deploy.healthTimeoutSeconds` (#617) at least the drain and that
+ * wait, so a slow start doesn't fail the requests it holds. An edge may give up sooner.
+ */
+export function maxPauseSeconds(plan: DeployPlan): number {
+  const { healthTimeoutSeconds } = plan.deploy;
+  if (healthTimeoutSeconds === undefined) return MAX_PAUSE_SECONDS;
+  return Math.max(MAX_PAUSE_SECONDS, drainSecondsOf(plan) + healthTimeoutSeconds);
+}
 
 /** `kamal-proxy <words>` in this app's own kamal-proxy, with no stdin (the script arrives on it). */
 export function kamalProxy(words: string): string {
@@ -1726,9 +1740,12 @@ function canaryStartLines(plan: DeployPlan, agent: boolean): string[] {
   const app = plan.app.name;
   const web = requireWebProcess(plan, "the canary rollout");
   const drain = `${drainSecondsOf(plan)}s`;
-  // kamal-proxy's own 30 s would remove a PHP runtime's canary still warming its caches.
+  // kamal-proxy's own 30 s would remove a PHP runtime's canary still warming its caches, or an app
+  // whose start the plan gives longer.
   const canaryDeployTimeout =
-    phpRuntimeOf(plan) === undefined ? "" : ` --deploy-timeout ${PHP_DEPLOY_TIMEOUT_SECONDS}s`;
+    phpRuntimeOf(plan) === undefined && plan.deploy.healthTimeoutSeconds === undefined
+      ? ""
+      : ` --deploy-timeout ${deployTimeoutSeconds(plan)}s`;
   const abort = `. Run \`${opscrew(plan, "canary abort")}\` to remove it.`;
   return [
     'if [ "$MODE" = canary ]; then',
@@ -1816,7 +1833,7 @@ const LOGOUT = "docker logout ghcr.io > /dev/null 2>&1";
 
 /**
  * kamal-proxy holds the app's requests (the requests in flight finish, new ones wait up to
- * {@link MAX_PAUSE_SECONDS}), and the script's EXIT trap, which also runs `onExit`, resumes them on
+ * {@link maxPauseSeconds}), and the script's EXIT trap, which also runs `onExit`, resumes them on
  * every exit, since kamal-proxy keeps a pause even across its restarts. A service kamal-proxy does
  * not have yet (the first deploy) has nothing to hold, and the script goes on.
  */
@@ -1829,7 +1846,7 @@ export function holdRequests(plan: DeployPlan, onExit: readonly string[]): strin
 /** kamal-proxy holds the app's requests: the line of {@link holdRequests} without its trap. */
 export function pauseRequests(plan: DeployPlan): string {
   if (webProcessOf(plan) === undefined) return "";
-  const args = `pause ${plan.app.name} --drain-timeout ${drainSecondsOf(plan)}s --max-pause ${MAX_PAUSE_SECONDS}s`;
+  const args = `pause ${plan.app.name} --drain-timeout ${drainSecondsOf(plan)}s --max-pause ${maxPauseSeconds(plan)}s`;
   return unlessClosed(
     plan,
     `${kamalProxy(args)} > /dev/null 2>&1 || true; ${sharedKamalProxy(args)} > /dev/null 2>&1 || true`,
@@ -2094,7 +2111,7 @@ function switchLines(
             "  exit 1",
             "fi",
             'start_restarts="$(docker inspect --format \'{{.RestartCount}}\' "$id")"',
-            `_deadline=$(( $(date +%s) + ${commandHealthWaitSeconds(healthCheck)} ))`,
+            `_deadline=$(( $(date +%s) + ${commandHealthWaitSeconds(healthCheck, plan.deploy.healthTimeoutSeconds)} ))`,
             "_healthy=0",
             'while [ "$(date +%s)" -lt "$_deadline" ]; do',
             `  _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"`,
@@ -3377,7 +3394,7 @@ export function switchCommands(
         noWebCheck.kind === "command"
           ? [
               keepCmd,
-              `echo ${cmdQuote(appCommandFailed(p, noWebCheck.command, commandHealthWaitSeconds(noWebCheck)))}`,
+              `echo ${cmdQuote(appCommandFailed(p, noWebCheck.command, commandHealthWaitSeconds(noWebCheck, plan.deploy.healthTimeoutSeconds)))}`,
             ]
           : [keepProc, procMsg];
       return switchApp(p, "", failedLines, exitCommands(plan, o), {
@@ -3532,6 +3549,7 @@ export function switchCommands(
       : record),
     ...(data ? databaseStep(plan, others, o) : []),
     ...writeCompanionEnvFilesScript(plan),
+    ...companionFolderLines(plan),
     ...(companionServices(plan).length > 0
       ? [`docker compose up -d --wait ${companionServices(plan).join(" ")}`]
       : []),
@@ -4247,7 +4265,7 @@ export function switchCopyApp(
   if (strategy === "recreate") {
     const pause = unlessClosed(
       plan,
-      `${kamalProxy(`pause ${app} --drain-timeout ${drainSeconds}s --max-pause ${MAX_PAUSE_SECONDS}s`)} > /dev/null 2>&1 || true`,
+      `${kamalProxy(`pause ${app} --drain-timeout ${drainSeconds}s --max-pause ${maxPauseSeconds(plan)}s`)} > /dev/null 2>&1 || true`,
     );
     const resume = unlessClosed(plan, `${kamalProxy(`resume ${app}`)} > /dev/null 2>&1 || true`);
     const trap = [resume, ...onExit].join("; ");

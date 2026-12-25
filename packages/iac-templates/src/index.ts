@@ -164,8 +164,10 @@ export {
   AGENT_SERVICE,
   agentUnavailable,
 } from "./runtime/agent";
+export { COMPANION_FOLDERS_SERVICE, isDatabaseCompanion } from "./runtime/companion-folders";
 export {
   companionEnvFile,
+  companionsInOrder,
   filterCompanionEnv,
   writeCompanionEnvFilesScript,
 } from "./runtime/companions";

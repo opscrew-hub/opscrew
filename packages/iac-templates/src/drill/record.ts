@@ -40,12 +40,13 @@ export const DRILL_HEALTH_SECONDS = 5 * 60;
 /**
  * Seconds a restore drill waits for the app's health check (#300): at least
  * {@link DRILL_HEALTH_SECONDS} (300 s), extended to `startPeriodSeconds + 90` when a command
- * health check's wait is longer.
+ * health check's wait is longer, and to `deploy.healthTimeoutSeconds` when that is (#617).
  */
-export function drillHealthSeconds(plan: Pick<DeployPlan, "app">): number {
+export function drillHealthSeconds(plan: Pick<DeployPlan, "app" | "deploy">): number {
   const check = plan.app.healthCheck;
-  if (check?.kind !== "command") return DRILL_HEALTH_SECONDS;
-  return Math.max(DRILL_HEALTH_SECONDS, commandHealthWaitSeconds(check));
+  const timeout = plan.deploy.healthTimeoutSeconds;
+  if (check?.kind !== "command") return Math.max(DRILL_HEALTH_SECONDS, timeout ?? 0);
+  return Math.max(DRILL_HEALTH_SECONDS, commandHealthWaitSeconds(check, timeout));
 }
 
 /** How long an app with no health check must keep running on a drill's copy (R17). */
@@ -98,6 +99,8 @@ export interface DrillRecord {
   cleaned: boolean;
   /** A fixed word: why it was skipped or failed, or the part that did not restore. */
   reason?: string;
+  /** With the reason `start`: the companion that did not start or get healthy (#617). */
+  companion?: string;
 }
 
 /** A record's line: its end, kind and result, then `key=value` fields. */
@@ -131,7 +134,7 @@ export function drillRecord(line: string): DrillRecord | undefined {
       .filter((field) => field !== "")
       .map((field) => [field.slice(0, field.indexOf("=")), field.slice(field.indexOf("=") + 1)]),
   );
-  const parts = items(fields.get("parts"), /^([a-z0-9-]+):(\d+):(\d+)$/);
+  const parts = items(fields.get("parts"), /^([a-z0-9_-]+):(\d+):(\d+)$/);
   const tables = items(fields.get("tables"), /^([a-z0-9-]+):(\d+|failed)$/);
   const health = given(fields.get("health"));
   const healthMatch = health === undefined ? undefined : /^([a-z]+):(\d+)$/.exec(health);
@@ -142,6 +145,7 @@ export function drillRecord(line: string): DrillRecord | undefined {
   const version = given(fields.get("version"));
   const start = given(fields.get("start"));
   const reason = given(fields.get("reason"));
+  const companion = given(fields.get("companion"));
   return {
     end: match[1] as string,
     kind: match[2] as DrillRecord["kind"],
@@ -164,6 +168,7 @@ export function drillRecord(line: string): DrillRecord | undefined {
     ...(removal === undefined ? {} : { removal: removal as NonNullable<DrillRecord["removal"]> }),
     cleaned: fields.get("cleaned") === "yes",
     ...(reason === undefined ? {} : { reason }),
+    ...(companion === undefined ? {} : { companion }),
   };
 }
 

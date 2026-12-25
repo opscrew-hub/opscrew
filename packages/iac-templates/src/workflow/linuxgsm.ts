@@ -1,5 +1,6 @@
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import { APPS_DIR, appDir } from "../edge";
+import { companionFolderLines } from "../runtime/companion-folders";
 import { writeCompanionEnvFilesScript } from "../runtime/companions";
 import { linuxGsmProcessCommand, linuxGsmService, nativeRemoteServices } from "../runtime/linuxgsm";
 import { shellQuote } from "../runtime/services";
@@ -47,6 +48,7 @@ export function linuxGsmCheckScript(
                 `mv -f ${SNAPSHOT_SCRIPT}.new ${SNAPSHOT_SCRIPT}`,
               ]
             : []),
+          ...companionFolderLines(plan),
           "docker compose up -d",
           `APPS_DIR=${APPS_DIR}`,
           ...snapshotScheduleLines(plan, APP_SERVER),

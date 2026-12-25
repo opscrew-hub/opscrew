@@ -52,6 +52,7 @@ import {
 import { imageEnvironment } from "../railpack-laravel";
 import { rubyRuntimeEnvironment, rubyRuntimeOf, rubyTmpfs } from "../ruby/server";
 import { type RuntimeContext, siteHosts } from "../runtime";
+import { COMPANION_FOLDERS_SERVICE, companionFoldersService } from "../runtime/companion-folders";
 import { renderCompanions } from "../runtime/companions";
 import {
   appCapAdd,
@@ -761,10 +762,12 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
     appDependsOn.release = { condition: "service_completed_successfully" };
   }
   if (Object.keys(appDependsOn).length > 0) app.depends_on = appDependsOn;
+  const folders = companionFoldersService(plan);
   const companions = renderCompanions(plan, {
     kind: "portainer",
     backingDependsOn: backing.dependsOn,
     ready,
+    ...(folders === undefined ? {} : { folders: COMPANION_FOLDERS_SERVICE }),
   });
   Object.assign(
     services,
@@ -780,6 +783,7 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
       dependsOn: appDependsOn,
       crontab: { configs: [STACK_CRONTAB] },
     }),
+    folders === undefined ? {} : { [COMPANION_FOLDERS_SERVICE]: folders },
     companions.services,
     backing.services,
     snapshots.services,
