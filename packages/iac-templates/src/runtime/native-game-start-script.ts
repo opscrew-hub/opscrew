@@ -11,6 +11,17 @@ import { GAME_RELEASE_WAITING_FILE } from "../workflow/game-release";
 /** How long the script may run (`START_SCRIPT_MINUTES` in `@opscrew/connector-ssh-host`). */
 export const GAME_START_SCRIPT_MINUTES = 30;
 
+/** How much longer, in the agent's JavaScript, a start may take with a start script. */
+export const START_SCRIPT_WAIT = ` + ${GAME_START_SCRIPT_MINUTES} * 60000`;
+
+/** How long the agent waits for systemd's `action` (JavaScript), with a start script or without. */
+export const serviceWait = (startScript: boolean): string => {
+  const usual = 'action === "restart" ? 125000 : 60000';
+  return startScript
+    ? `(${usual})${START_SCRIPT_WAIT.replace("+ ", '+ (action === "stop" ? 0 : ')})`
+    : usual;
+};
+
 /** Root's record of the game's last start (`startScriptStateDir`, `last-start`). */
 export function gameLastStartPath(app: string): string {
   return `/var/lib/opscrew-gamesrv/${app}/last-start`;

@@ -103,10 +103,10 @@ game:
 - **A script before each start:** the server can run one script of your repository, such as one that
   installs the game's mods, before the game starts (see
   [Running a script before each start](#running-a-script-before-each-start-linuxgsmstartscript)).
-- **Console:** bare-metal LinuxGSM sends console commands through the game's tmux session, so
-  `console` must be `linuxgsm` there. `console: rcon` (and `attach`) is refused with
-  `runtime: linuxgsm`; use `runtime: docker` to send console commands over RCON. Arma Reforger can
-  use RCON on bare metal for player controls (see
+- **Console:** bare-metal LinuxGSM sends console commands through the game's tmux session
+  (`console: linuxgsm`, the default) or, for the games in
+  [RCON on bare metal](#rcon-on-bare-metal), over the game's RCON (`console: rcon`). `attach` is
+  refused with `runtime: linuxgsm`. Arma Reforger uses RCON on bare metal for player controls (see
   [RCON protocols and game controls](#rcon-protocols-and-game-controls-rconprotocol-rcondialect-and-controls)).
   The unit loads no
   environment file, and provision deletes the empty `/etc/opscrew/gamesrv/<app>.env` older
@@ -194,6 +194,10 @@ start after a `game-update`, `systemctl start` and the start at boot. It never r
 doesn't run it and doesn't restart the game, so restart the game to use new files. A game started outside
 its service, by hand or by LinuxGSM's `monitor` in a cron job of yours, starts without the script; use the
 agent's `restart` or `systemctl restart opscrew-gamesrv-<app>.service` instead.
+
+With [RCON on bare metal](#rcon-on-bare-metal), the agent writes RCON's settings before the script runs, never
+beside it, also when its `restart` stops the game, writes them and starts it. So let the script leave the file with those
+settings alone: replacing it takes RCON away from the game.
 
 ### What the script gets
 
@@ -1659,7 +1663,8 @@ Which one an image takes:
   server (`itzg/minecraft-server`, RCON on port 25575 with its password in `RCON_PASSWORD`), and
   the servers of Source-engine games, ARK, Palworld, Factorio, Conan Exiles, Project Zomboid and
   Squad.
-- **A LinuxGSM image:** `linuxgsm`.
+- **A LinuxGSM image:** `linuxgsm`. (For a game LinuxGSM runs without Docker, see
+  [RCON on bare metal](#rcon-on-bare-metal).)
 - **An image that reads its console from stdin,** with neither: `attach`.
 - **An image with neither** (Valheim's dedicated server, for example): leave `console-command` out
   of `allowedActions`. Every other action still works.
@@ -1718,7 +1723,8 @@ container.
 
 ### RCON (`console: rcon`)
 
-This is Source RCON over TCP, the protocol when `rcon.protocol` is left out. For UDP games and for
+This part is about Docker; [RCON on bare metal](#rcon-on-bare-metal) is below. It describes Source RCON
+over TCP, the protocol when `rcon.protocol` is left out. For UDP games and for
 controls such as kicking a player, see
 [RCON protocols and game controls](#rcon-protocols-and-game-controls-rconprotocol-rcondialect-and-controls).
 
@@ -1770,6 +1776,133 @@ the reach `console-command` already gives. And through the game container's insp
 the game's environment, RCON's password included, as redaction already requires; it still mounts
 none of the app's env files.
 
+### RCON on bare metal
+
+A game that LinuxGSM runs without Docker can take console commands over its own RCON instead of the
+tmux session. The reply then carries the game's answer, and `ok` means that the game answered or confirmed the
+command.
+
+> **No game here has been checked on a live server yet.** The settings come from LinuxGSM's own
+> configs, the games' documentation and clients made for each game. Try `console-command` with a
+> harmless command first.
+
+```yaml
+gameServer:
+  runtime: linuxgsm
+  linuxgsm: { serverScript: cssserver }
+  agent:
+    enabled: true
+    console: rcon
+    rcon:
+      port: 27015
+      passwordVar: RCON_PASSWORD
+      protocol: source
+    allowedActions: [start, stop, restart, status, console-command, world-backup]
+    worldDir: cstrike/maps
+    backupLimits: { dir: backups, maxCount: 3, minFreeDiskMb: 2048 }
+```
+
+In `opscrew/declared.yaml` the same goes in `game.agent`. RCON needs `world-backup` or `config-edit`,
+because their helper writes the settings. Run `opscrew design`, `opscrew provision` and the deploy,
+then restart the game. `console: linuxgsm` stays the default.
+
+| Games (`serverScript`) | Protocol and port | What OpsCrew writes, in the game user's home folder |
+|---|---|---|
+| Source engine games: `ahl2server` `bb2server` `bmdmserver` `bsserver` `ccserver` `csgoserver` `cssserver` `dodsserver` `doiserver` `dysserver` `emserver` `fofserver` `gmodserver` `hl2dmserver` `hldmsserver` `insserver` `iosserver` `jbep3server` `l4d2server` `l4dserver` `mcvserver` `ndserver` `nmrihserver` `pvkiiserver` `sfcserver` `tf2server` `tf2cserver` `zmrserver` `zpsserver` | `source`, TCP on the game's port | `rcon_password` in the game's `cfg/<serverScript>.cfg` (`cfg/server.cfg` for `l4dserver`) |
+| Counter-Strike 2 (`cs2server`) | `source`, TCP on the game's port | `rcon_password` in `serverfiles/game/csgo/cfg/cs2server.cfg` |
+| Call of Duty 4 with CoD4x (`cod4server`) | `source`, TCP on the game's port | `rcon_password` in `serverfiles/main/cod4server.cfg` |
+| Minecraft: Java Edition and Paper (`mcserver`, `pmcserver`) * | `source`, its own TCP port | `serverfiles/server.properties` |
+| Factorio (`fctrserver`), Insurgency: Sandstorm (`inssserver`) | `source`, its own TCP port | `lgsm/config-lgsm/<serverScript>/secrets-<serverScript>.cfg`. Every user of the server can read the password in the process list, because LinuxGSM passes it as a start parameter |
+| Squad (`squadserver`), Squad 44 (`squad44server`) | `source`, its own TCP port, loopback only | `ServerConfig/Rcon.cfg` in the game's folder |
+| Conan Exiles (`ceserver`) * | `source`, its own TCP port | `[RconPlugin]` in `ConanSandbox/Saved/Config/LinuxServer/Game.ini`. The game takes a setting at its default out of the file, so no `RconPort` there means 25575 |
+| ARK: Survival Evolved (`arkserver`) * | `source`, its own TCP port | `[ServerSettings]` in `GameUserSettings.ini`. RCON's password is also the in-game admin password |
+| Palworld (`pwserver`) * | `source`, its own TCP port | `PalWorldSettings.ini`. RCON's password is also the in-game admin password, and the developer has deprecated the game's RCON |
+| Project Zomboid (`pzserver`) * | `source`, its own TCP port | `Zomboid/Server/pzserver.ini` |
+| MORDHAU (`mhserver`) *, Operation: Harsh Doorstop (`ohdserver`) * | `source`, its own TCP port | The game's `Game.ini`, and for `ohdserver` its port in LinuxGSM's `secrets-ohdserver.cfg` too |
+| Starbound (`sbserver`) * | `source`, its own TCP port, loopback only | `serverfiles/storage/starbound_server.config`. LinuxGSM's own config has RCON on with a password every install shares; OpsCrew's replaces it |
+| Avorion (`avserver`) * | `source`, its own TCP port, loopback only | `[Networking]` in `serverfiles/galaxy/avserver/server.ini` |
+| HumanitZ (`hzserver`) * | `source`, its own TCP port | `serverfiles/HumanitZServer/GameServerSettings.ini` |
+| Eco (`ecoserver`) * | `source`, its own TCP port, set to loopback only | `serverfiles/Configs/Network.eco`. No source says that the game takes `127.0.0.1` for `RconIPAddress`; if RCON never listens, that is the first thing to look at |
+| Arma 3 (`arma3server`) *, DayZ (`dayzserver`) * | `bercon`, its own UDP port, loopback only | `serverfiles/battleye/beserver_x64.cfg`. BattlEye doesn't document the folder, so this one is inferred. The publisher's own example for Arma 3 on Linux uses `battleye/launch` |
+
+**Games marked \*** may write their config themselves, also when they stop, so a change made while they
+run would be lost. OpsCrew changes them only while they are stopped. With `start`, `stop` and `restart`
+granted, a restart through the agent does it: stop, write, start. Otherwise stop the game, wait half a
+minute and start it again.
+
+**Before the first start** some config files don't exist yet. RCON stays `off` with the reason
+`no-config` until the game has written its file. OpsCrew looks again every minute, and the game then
+needs one more restart.
+
+**Your own settings stay.** OpsCrew writes only RCON's own settings, never the rest of the file. It
+changes nothing, and says so in the reason, when:
+
+- `password-in-use`: ARK or Palworld already has an admin password you set. Empty it while the game is
+  stopped to let OpsCrew set its own. One shape is replaced: `admin` and eight letters, digits or
+  underscores, such as `adminAb3_9xYz`. LinuxGSM's install makes that password, and OpsCrew can't tell
+  yours from it, so choose another shape for a password you want to keep.
+- `config-unsafe`: a setting is there more than once in a way that isn't clear, the file is broken, or it
+  is a link. Fix the file.
+
+A Source engine game may run another config file (`exec`) that sets `rcon_password` again. OpsCrew
+doesn't follow those files. Then the login is refused: remove that line.
+
+**The port is closed to the internet.**
+
+- **OpsCrew opens no port for RCON,** and the plan refuses its number among `app.publicPorts` for the
+  same protocol. Players of a Source engine game need only the UDP port, so leave the TCP one out.
+- **Some games listen on every address** of the server. There the server's firewall (ufw), which OpsCrew
+  sets to refuse what no rule allows, keeps RCON private. When a rule of yours lets the internet reach the port,
+  `opscrew provision` stops and names the rule. A rule for some source addresses, for the loopback
+  address or for a private interface is fine. OpsCrew counts Docker's and VPN interfaces as private: names
+  that start with `wg`, and `tailscale0`, `tun0`, `tap0` or ZeroTier's `zt…`. If yours leads to people you
+  don't trust, limit the rule to some addresses yourself. When OpsCrew can't tell, as with a rule
+  by an application profile's name, the plan has a note instead: read it. With `IPV6=no` in
+  `/etc/default/ufw` nothing filters IPv6, and the plan says that too. Provision also stops on a server
+  with another firewall, as for every app.
+- **Two games on one server** need two RCON ports. For Source engine games these are the game ports. If
+  you list the game's ports in `linuxgsm.ports`, add RCON's too: `{ name: rcon, protocol: tcp, default:
+  27015, public: false, set: derived }` where it is the game's own number, and `set: agent` where it is
+  RCON's own.
+
+**Commands.** The agent looks up where the game listens, checks that the game's own user holds the port,
+logs in and sends the line once. It never tries the tmux session instead. When a game gives no answer,
+as HumanitZ does for a command it doesn't know, the receipt is `unknown`: the command may have run. See
+[Receipts](#receipts-did-the-command-reach-the-game).
+
+**Counter-Strike 2 opens RCON only with `-usercon`,** as its clients and hosting guides say, and
+LinuxGSM's start parameters don't have it. OpsCrew doesn't change start parameters, so add it yourself, as
+the game's user, in `lgsm/config-lgsm/cs2server/cs2server.cfg` in the game user's home folder:
+
+```bash
+startparameters="-dedicated -usercon -ip ${ip} -port ${port} -maxplayers ${maxplayers} -authkey ${wsapikey} +exec ${selfname}.cfg +sv_setsteamaccount ${gslt}"
+```
+
+That is LinuxGSM's own line with `-usercon` added. If your file already has a `startparameters` line, add
+`-usercon` to yours instead. Then restart the game.
+
+**If Arma 3 or DayZ never listens for RCON** (`rcon-not-listening` long after its start), look for the
+folder where the game keeps its other BattlEye files. OpsCrew writes to `serverfiles/battleye`.
+
+**Changing the password and turning RCON off** work as in [The RCON password](#the-rcon-password). A
+rotated password reaches the game's config the same way, and the game uses it from its next start.
+
+**Not available on bare metal:**
+
+| Games | Why |
+|---|---|
+| GoldSrc games (Counter-Strike 1.6, Half-Life, Sven Co-op and others) | Their remote console is GoldSrc's, over UDP |
+| Quake 2, 3 and World, Jedi Knight, Wolfenstein, Xonotic, Warfork, Call of Duty 2 | Quake's own remote console, over UDP |
+| Rust | RCON over WebSocket |
+| 7 Days to Die | A Telnet console |
+| Quake Live | RCON over ZeroMQ |
+| Project CARS, Natural Selection 2, Killing Floor, Red Orchestra, Unreal Tournament, Multi Theft Auto, Satisfactory | A web page or web service |
+| FiveM, San Andreas Multiplayer, Soldat, Pavlov VR, Chivalry, Teeworlds, The Isle, SCP: Secret Laboratory, TeamSpeak 3 | A protocol of their own |
+| Call of Duty 1, United Offensive and World at War, Soldier of Fortune 2, Quake 4, Medal of Honor, Rising World, Colony Survival, Unreal Tournament 4 and a few more | No source confirms a protocol OpsCrew speaks |
+| Minecraft: Bedrock Edition, Valheim, Terraria | No remote console |
+
+`console: linuxgsm` works for them. Arma Reforger's RCON on bare metal is for controls, described next.
+
 ## RCON protocols and game controls (`rcon.protocol`, `rcon.dialect` and `controls`)
 
 `allowedActions` says which actions the agent may run. **Controls** are smaller: each is one named
@@ -1790,8 +1923,8 @@ RCON, and for those the agent must know the game's RCON **protocol** (how messag
 
 | | In Docker | On bare metal (`runtime: linuxgsm`) |
 |---|---|---|
-| **`source`**: Source RCON over TCP | Supported for `console-command` with `console: rcon`. No dialect uses it, so it has no moderation controls | Unsupported: OpsCrew has no tested way yet to set those games' RCON up on the server |
-| **`bercon`**: BERCon over UDP | Built from documentation, not yet checked against a live server: `console-command` with `console: rcon`, and controls with the `arma-reforger` dialect | Built from documentation, not yet checked against a live server: Arma Reforger (`serverScript: armarserver`) only, for controls. `console-command` keeps using the game's tmux session |
+| **`source`**: Source RCON over TCP | Supported for `console-command` with `console: rcon`. No dialect uses it, so it has no moderation controls | `console-command` with `console: rcon`, for the games in [RCON on bare metal](#rcon-on-bare-metal), not yet checked against a live server |
+| **`bercon`**: BERCon over UDP | Built from documentation, not yet checked against a live server: `console-command` with `console: rcon`, and controls with the `arma-reforger` dialect | Built from documentation, not yet checked against a live server: Arma Reforger (`serverScript: armarserver`) for controls, while `console-command` keeps using its tmux session; Arma 3 and DayZ for `console-command` with `console: rcon` |
 | **WebRCON** (Rust), **econ** (Teeworlds), **RCON over plain UDP** (Quake and its relatives) and others | Unsupported: OpsCrew has no adapter for them | Unsupported, for the same reason |
 
 OpsCrew never guesses a protocol from the game, and never turns RCON on by itself: the plan or your
@@ -1814,18 +1947,20 @@ by the security check, and again by the agent.
 
 LinuxGSM knows where these games keep an RCON port, password or switch. That says nothing about the
 protocol, so "unverified" means nobody has checked it for OpsCrew yet. On bare metal OpsCrew uses
-RCON for Arma Reforger alone. In Docker you can use `source` where an image's own documentation says
-the game speaks Source RCON.
+RCON for Arma Reforger and the games in [RCON on bare metal](#rcon-on-bare-metal). In Docker you can
+use `source` where an image's own documentation says the game speaks Source RCON.
 
 | LinuxGSM parser | Games | Protocol family |
 |---|---|---|
 | `armar` | Arma Reforger | `bercon`, from the game's documentation |
 | `source` | Every Source and GoldSrc game | Source games: `source`. GoldSrc games: unverified |
-| `ark` `fctr` `mc` `pz` `squad` | ARK: Survival Evolved, Factorio, Minecraft, Project Zomboid, Squad | `source`, in Docker |
-| `cod` `cod2` `cod4` `coduo` `codwaw` `etl` `jk2` `jk3` `mohaa` `q2` `q3` `qw` `rtcw` `sof2` `wet` `wf` `xnt` | Call of Duty 1 to 4 and World at War, ET: Legacy, Jedi Knight II and Jedi Academy, Medal of Honor: Allied Assault, Quake 2, 3 and World, Return to Castle Wolfenstein, Soldier of Fortune 2, Wolfenstein: Enemy Territory, Warfork, Xonotic | Unverified; likely Quake's own RCON over UDP, which sends the password with every command. No adapter |
+| `ark` `fctr` `mc` `pz` `squad` | ARK: Survival Evolved, Factorio, Minecraft, Project Zomboid, Squad | `source` |
+| `av` `eco` `hz` `inss` `mh` `ohd` `ps` `sb` | Avorion, Eco, HumanitZ, Insurgency: Sandstorm, MORDHAU, Operation: Harsh Doorstop, Squad 44, Starbound | `source`, from documentation or clients made for the game |
+| `cod4` | Call of Duty 4 | `source` with CoD4x, the server LinuxGSM runs |
+| `cod` `cod2` `coduo` `codwaw` `etl` `jk2` `jk3` `mohaa` `q2` `q3` `qw` `rtcw` `sof2` `wet` `wf` `xnt` | Call of Duty 1, 2, United Offensive and World at War, ET: Legacy, Jedi Knight II and Jedi Academy, Medal of Honor: Allied Assault, Quake 2, 3 and World, Return to Castle Wolfenstein, Soldier of Fortune 2, Wolfenstein: Enemy Territory, Warfork, Xonotic | Unverified; likely Quake's own RCON over UDP, which sends the password with every command. No adapter |
 | `rust` | Rust | Unverified; likely WebRCON. No adapter |
 | `tw` | Teeworlds | Unverified; likely econ, a console over TCP. No adapter |
-| `av` `cd` `cmw` `col` `eco` `fivem` `hz` `inss` `mh` `ohd` `ps` `q4` `ql` `rw` `samp` `sb` `ti` | Avorion, Chivalry: Medieval Warfare, Colony Survival, Eco, FiveM, Humanitz, Insurgency: Sandstorm, MORDHAU, Operation: Harsh Doorstop, Squad 44, Quake 4, Quake Live, Rising World, San Andreas Multiplayer, Starbound, The Isle (`cd` serves no game in the pinned release) | Unverified |
+| `cd` `cmw` `col` `fivem` `q4` `ql` `rw` `samp` `ti` | Chivalry: Medieval Warfare, Colony Survival, FiveM, Quake 4, Quake Live, Rising World, San Andreas Multiplayer, The Isle (`cd` serves no game in the pinned release) | Unverified |
 
 For OpsCrew's developers: whenever the pinned LinuxGSM release (`LINUXGSM_RELEASE`) changes, run
 the check below on that release's `lgsm/modules/info_game.sh`. It fails when a parser that reads
@@ -1992,7 +2127,8 @@ this agent, a `console-command` over RCON is recorded the same way.
   `OPSCREW_GAME_RCON_PASSWORD` (`opscrew game migrate` does it for a game that moves from Docker),
   and the deploy gives it to the agent on standard input. The agent
   passes it, on standard input again, to its root-owned helper. As the game's user, the helper
-  writes four settings into `armarserver_config.json`: the address `127.0.0.1`, the port, the
+  writes RCON's settings into the game's files: those in [the table](#rcon-on-bare-metal), or for
+  Arma Reforger four settings in `armarserver_config.json`: the address `127.0.0.1`, the port, the
   password and the permission. It changes nothing else in the file. The permission is `monitor`
   when you grant only `players.list`, and `admin` as soon as a control needs it.
 - **The game reads its config only when it starts.** OpsCrew never restarts it for this. Until you
@@ -2036,6 +2172,10 @@ From [ADR 0043's 2026-12-17 amendments](../adr/0043-game-server-standing-approva
   So before each login the agent checks that the game's own user holds the port, and sends nothing
   otherwise. What remains is the moment between that check and the login, and whatever runs as root
   or as the game's user.
+- **With `console: rcon` on bare metal** ([RCON on bare metal](#rcon-on-bare-metal)), a leaked agent token
+  can run any RCON command of the game, as it already can in the game's console. Whoever holds the password
+  can do the same from any program on the server, and in ARK and Palworld become an admin in the game. For
+  Factorio and Insurgency: Sandstorm, every user of the server can read it in the process list.
 - **In Docker,** a tampered agent can reach any port of the game's container on their shared
   network, not only RCON's, and can read the game container's environment, the password included.
   UDP adds nothing to that. The app's other containers can reach RCON's port on the app's internal

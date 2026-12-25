@@ -1362,10 +1362,13 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           }
           if (key === "description" && typeof value === "string") {
             // Feature 086 took the secret for a JavaScript runtime too.
-            out[key] = value.replace(
-              "COMPOSER_AUTH, a Ruby or JavaScript app's NPM_TOKEN)",
-              "COMPOSER_AUTH)",
-            );
+            out[key] = value
+              .replace("COMPOSER_AUTH, a Ruby or JavaScript app's NPM_TOKEN)", "COMPOSER_AUTH)")
+              // Issue #600 took RCON to bare metal too.
+              .replace(
+                "RCON; on bare metal only for the games OpsCrew sets RCON up for, in game.agent)",
+                "RCON, Docker runtime only)",
+              );
             continue;
           }
           // Feature 100: PgBouncer's optional limits beside `pooler`.
@@ -3196,9 +3199,9 @@ describe("bercon, the arma-reforger dialect, moderation handlers and native RCON
       ]);
     });
 
-    it("refuses console: rcon natively with today's message alone", async () => {
+    it("refuses console: rcon natively for a game without an RCON entry, with one message", async () => {
       const today =
-        'cannot be "rcon" with runtime: "linuxgsm": bare-metal LinuxGSM sends console commands through the game\'s tmux session, so set console to "linuxgsm" (or use runtime: "docker" to reach the game over RCON)';
+        'cannot be "rcon" with runtime: "linuxgsm" and linuxgsm.serverScript: armarserver: on bare metal its RCON serves only controls, with console: linuxgsm and rcon.dialect: arma-reforger. Set console to "linuxgsm", which sends console commands through the game\'s tmux session (or use runtime: "docker" to reach the game over RCON)';
       expect(
         await planIssues({ ...NATIVE, agent: agent({ console: "rcon", rcon: RCON }) }),
       ).toEqual([`gameServer.console: ${today}`]);

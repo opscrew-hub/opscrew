@@ -645,6 +645,8 @@ export const HostFactsSchema = z.object({
     ufwDefaults: z
       .object({ incoming: z.string(), outgoing: z.string(), routed: z.string() })
       .nullable(),
+    /** Whether ufw filters IPv6 too (`IPV6=` in `/etc/default/ufw`), null when unknown. */
+    ufwIpv6: z.boolean().nullable().optional(),
     /** Plain descriptions of other firewalls found (firewalld, nftables, iptables rules). */
     foreign: z.array(z.string()),
   }),

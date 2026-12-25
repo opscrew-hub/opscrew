@@ -17,7 +17,7 @@ import {
   type DeployPlan,
   LINUXGSM_PORT_LIMITS,
   type LinuxGsmPort,
-  linuxGsmOf,
+  linuxGsmPortSpecs,
   networkInterface,
   WIREGUARD_FIRST_PORT,
 } from "@opscrew/plan-schema";
@@ -134,10 +134,7 @@ export function takenPorts(
   if (first !== undefined) {
     const holder = `the app "${first.app.name}"`;
     for (const port of allPublicPortsOf(first)) add(`${port.port}/${port.protocol}`, holder);
-    const linuxgsm = linuxGsmOf(first);
-    for (const port of movedPorts(linuxgsm?.ports ?? [], linuxgsm?.portOffset ?? 0)) {
-      add(port, holder);
-    }
+    for (const port of linuxGsmPortSpecs(first)) add(port, holder);
   }
 
   const listening = new Map<string, string>();

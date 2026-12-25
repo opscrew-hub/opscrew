@@ -9,10 +9,12 @@ import { CONSOLE_RELAY_PIPE, CONSOLE_RELAY_REPLY } from "./console-relay-script"
 
 /**
  * Feature 091's new mode (plan.md D7): `rcon.protocol`, `rcon.dialect` or `controls`. Only then do
- * the bounds take version 3 and the agents render their controls mode.
+ * the bounds take version 3 and the agents render their controls mode. On
+ * bare metal (`native`) any `rcon` does: #600's, whose protocol may be left out.
  */
-export function usesControls(agent: GameServerAgent): boolean {
+export function usesControls(agent: GameServerAgent, native = false): boolean {
   return (
+    (native && agent.rcon !== undefined) ||
     agent.rcon?.protocol !== undefined ||
     agent.rcon?.dialect !== undefined ||
     agent.controls !== undefined
@@ -568,12 +570,28 @@ function rconCommand(port, password, command) {
 
 `;
 
+/** The game's answer as a reply: redacted, and without a part of RCON's password at its end. */
+const RCON_REPLY = `function rconReply(answer, password) {
+  const text = redactString(answer);
+  // Quotes and whitespace may follow the part.
+  for (let end = text.length; end >= 4; end--) {
+    for (let length = Math.min(password.length, end); length >= 4; length--) {
+      if (text.endsWith(password.slice(0, length), end)) return \`\${text.slice(0, end - length)}[REDACTED]\${text.slice(end)}\`;
+    }
+    if (!/[\\s"'\\x60]/.test(text.charAt(end - 1))) break;
+  }
+  return text;
+}
+`;
+
 /** `console-command` over the legacy client: today's reply and audit entry (spec FR-9133). */
 const LEGACY_RCON_CONSOLE = `      if (bounds.console === "rcon") {
         // ok: the game's RCON answered the command. The audit keeps the answer's length alone.
         let answer;
+        let password;
         try {
-          answer = await rconCommand(bounds.rcon.port, rconPassword(bounds, info), rawCmd);
+          password = rconPassword(bounds, info);
+          answer = await rconCommand(bounds.rcon.port, password, rawCmd);
         } catch (err) {
           const reason = redactString(err instanceof Error ? err.message : String(err));
           appendAudit({
@@ -594,7 +612,7 @@ const LEGACY_RCON_CONSOLE = `      if (bounds.console === "rcon") {
           outcome: "ok",
           replyLength: answer.length,
         });
-        return { ok: true, requestId, delivery: "rcon", reply: redactString(answer) };
+        return { ok: true, requestId, delivery: "rcon", reply: rconReply(answer, password) };
       }
 `;
 
@@ -777,10 +795,10 @@ async function rconConsoleCommand(bounds, info, requestId, rawCmd) {
     }
   };
   let result;
+  let password = "";
   if (rconState(bounds, info) === "refused") {
     result = { receipt: "none", code: "rcon-refused" };
   } else {
-    let password;
     try {
       password = controlsRconPassword(bounds, info);
     } catch (err) {
@@ -804,7 +822,7 @@ async function rconConsoleCommand(bounds, info, requestId, rawCmd) {
       requestId,
       delivery: "rcon",
       receipt: result.receipt,
-      ...(result.receipt === "answered" ? { reply: redactString(answer) } : {}),
+      ...(result.receipt === "answered" ? { reply: rconReply(answer, password) } : {}),
     };
   }
   const error = rconConsoleError(bounds, result);
@@ -1290,6 +1308,7 @@ function rconPassword(bounds, info) {
   return password;
 }
 
+${RCON_REPLY}
 ${controls ? "" : LEGACY_RCON_CLIENT}function resolveInsideDataRoot(relPath) {
   const rootReal = fs.realpathSync(DATA_ROOT);
   const full = path.resolve(rootReal, relPath);
