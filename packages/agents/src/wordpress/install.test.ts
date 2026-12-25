@@ -80,7 +80,7 @@ function fakeServer(server: FakeServer) {
           ].join("\n"),
         );
       }
-      if (command.includes("flock -n 7")) {
+      if (command.includes("then echo busy; else echo free")) {
         const looks = server.looks ?? [];
         return result(`${(looks.length > 1 ? looks.shift() : looks[0]) ?? "free"}\n`);
       }
