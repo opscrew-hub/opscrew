@@ -69,7 +69,7 @@ import {
 } from "../shared/managed-dns";
 import { AZURE_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
 import { managedAddresses } from "../shared/managed-services";
-import { releaseTaskText } from "../shared/release-task";
+import { releaseTaskText, serverReleaseText } from "../shared/release-task";
 import { deletedParts, deployedParts, partsOfTarget, plannedChanges } from "./deployed";
 import {
   type AzurePluginOptions,
@@ -450,6 +450,7 @@ export async function runAzureProvision(
   };
   await approveAndWriteRenderedFiles(deps, deps.paths.root, [workflowRendered], {
     what: "the deploy workflow",
+    note: serverReleaseText(plan),
   });
   renderedFiles.add(plan.cicd.workflowPath);
 

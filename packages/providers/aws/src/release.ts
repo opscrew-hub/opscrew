@@ -113,8 +113,18 @@ for one in container.get("secrets", []):
 
 
 def earlier():
-    found = aws("ecs", "list-tasks", "--cluster", service, "--family", task["family"], needed=False)
-    return None if found is None else found["taskArns"]
+    """Those of earlier deploys whose containers aren't gone: one that is stopped has up to 30 seconds."""
+    known = []
+    for wanted in ("RUNNING", "STOPPED"):
+        which = ["--family", task["family"], "--desired-status", wanted]
+        found = aws("ecs", "list-tasks", "--cluster", service, *which, needed=False)
+        if found is None:
+            return None
+        known += found["taskArns"]
+    if not known:
+        return []
+    found = aws("ecs", "describe-tasks", "--cluster", service, "--tasks", *known[:100], needed=False)
+    return None if found is None else [one["taskArn"] for one in found["tasks"] if one["lastStatus"] != "STOPPED"]
 
 
 # One that a cancelled deploy left ends first: two never run at once.
@@ -164,14 +174,18 @@ status = ran.get("exitCode")
 if status == 0 and not late:
     print("The release command (app.releaseCommand) finished.")
     sys.exit(0)
-if status is None and not late:
-    stop(f"AWS couldn't start its container: {ran.get('reason') or end.get('stoppedReason')}.", ran=False)
+why = ran.get("reason") or end.get("stoppedReason")
+if status is None and not late and not end.get("startedAt"):
+    stop(f"AWS couldn't start its container: {why}.", ran=False)
 if clean:
     show(gathered(lines, 1))
 else:
     print(UNCLEAN)
 where = f"All it wrote is in CloudWatch, in the log group {group} under {stream}."
-stop(f"{LATE if late else f'The release command (app.releaseCommand) ended with status {status}.'} {where}")`;
+how = f"The release command (app.releaseCommand) ended with status {status}."
+if status is None:
+    how = f"AWS stopped the release command (app.releaseCommand) before its end: {why}."
+stop(f"{LATE if late else how} {where}")`;
 
 /** The step that runs the release command, between the image's push and its rollout. */
 export function awsReleaseStep(input: {

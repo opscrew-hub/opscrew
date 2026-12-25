@@ -21,7 +21,12 @@ import {
   azureUniqueNames,
   CONTAINER_APPS_API_VERSION,
 } from "./connector";
-import { azureReleaseJobName, jobReleaseSteps, requireAzureRelease } from "./release";
+import {
+  azureReleaseJobName,
+  jobReleaseSteps,
+  requireAzureRelease,
+  serverReleaseStep,
+} from "./release";
 import { serverDeployScript } from "./server";
 import { azureSecretReferences, hasOwnRegistry } from "./services";
 
@@ -367,26 +372,12 @@ ${WEBAPP_FUNCTIONS}
           ]
         : []),
     ];
-    const { release } = input;
-    const lines = (text: string, indent: string) =>
-      text
-        .trimEnd()
-        .split("\n")
-        .map((line) => (line === "" ? "" : `${indent}${line}`))
-        .join("\n");
-    // GitHub refuses a step whose `run` is longer than 21000 characters, so what core gives for the
-    // release command is in a variable, and the step puts it back in its place.
-    const script = serverDeployScript(input.containerPort ?? 3000, healthPath, references, release)
-      .split(release?.program ?? "\0")
-      .map((part) => lines(part, "          "))
-      .join(`
-          OPSCREW_SERVER
-            printf '%s\\n' "$RELEASE_PROGRAM"
-            cat <<'OPSCREW_SERVER'
-`);
-    deployStep = `      - name: Deploy the image to the app's server, which reads the app's values itself
-        env:
-          RG_NAME: ${yamlString(rgName)}
+    const server = serverDeployScript(input.containerPort ?? 3000, healthPath, references);
+    const script = server
+      .split("\n")
+      .map((line) => (line === "" ? "" : `          ${line}`))
+      .join("\n");
+    const env = `          RG_NAME: ${yamlString(rgName)}
           VM_NAME: ${yamlString(appResourceName)}
           ADDRESS_NAME: ${yamlString(azureServerAddressName(input.appName, input.environment))}
           IMAGE_REF: \${{ steps.build.outputs.image }}
@@ -401,13 +392,14 @@ ${WEBAPP_FUNCTIONS}
           REGISTRY: ${yamlString(registryServer)}
           TENANT_ID: \${{ vars.${tenantIdVar} }}`
               : ""
-          }${vaultEnv}${
-            release === undefined
-              ? ""
-              : `
-          RELEASE_PROGRAM: |
-${lines(release.program, "            ")}`
-          }
+          }${vaultEnv}`;
+    const releaseStep =
+      input.release === undefined
+        ? ""
+        : serverReleaseStep({ release: input.release, script: server, env, given });
+    deployStep = `${releaseStep}      - name: Deploy the image to the app's server, which reads the app's values itself
+        env:
+${env}
         run: |
           set -euo pipefail
           deploy="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"

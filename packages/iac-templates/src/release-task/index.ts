@@ -7,68 +7,175 @@ import { plainWords } from "../runtime/components";
 
 /**
  * Runs its arguments and prints what they print, without the app's secrets, then a last line with
- * their exit status, and ends with it: `sh -c <this> opscrew "<names of the secrets>" <words…>`.
- * It runs in the app's own container, the only place that has the values, so none of them is ever
- * in the cloud's logs or in the deploy's. A database quotes rows in its errors, and they go too.
+ * their exit status, and ends with it:
+ * `sh -c <this> opscrew "<names of the secrets>" <word nobody can guess> <words…>`. It runs in the
+ * app's own container, the only place that has the values, so none of them is ever in the cloud's
+ * logs or in the deploy's. A database quotes rows in its errors, and they go too.
+ *
+ * - The command's end is the line with that word, which the command doesn't get: what it prints
+ *   can't look like its end, and a process that it leaves in the background holds up nothing.
+ * - Known values are taken out as they are and with the escapes of JSON and of a quoted text; in a
+ *   JSON value also each text of eight characters or more.
+ * - A line is cut to 1000 characters, only after the values in that part are out of it, and
+ *   before the patterns, whose time grows with the square of a line's length in mawk (Debian).
  */
-const CLEANED = String.raw`names=$1
-shift
+const CLEANED = String.raw`opscrew_names=$1 opscrew_end=$2 opscrew_read=
+shift 2
+# mawk waits for a whole block of input otherwise, and a command that hangs would show nothing.
+case $(awk -W version 2>&1 </dev/null) in mawk*) opscrew_read='-W interactive' ;; esac
 {
   "$@" 2>&1
-  printf '\nopscrew-release ended %s\n' "$?"
-} | LC_ALL=C awk -F '\n' -v names="$names" '
-function hide(text, at) {
-  if (length(text) < 4) return
-  for (at = ++count; at > 1 && length(secret[at - 1]) < length(text); at--) secret[at] = secret[at - 1]
-  secret[at] = text
+  printf '\n%s ended %s\n' "$opscrew_end" "$?"
+} | LC_ALL=C awk $opscrew_read -F '\n' -v names="$opscrew_names" -v end="$opscrew_end" '
+function put(text) {
+  if (length(text) < 4 || (text in known)) return
+  known[text] = 1
+  secret[++count] = text
+  if (length(text) > longest) longest = length(text)
+}
+function escaped(text, one, out, at) {
+  while ((at = index(text, one)) > 0) {
+    out = out substr(text, 1, at - 1) "\\" one
+    text = substr(text, at + 1)
+  }
+  return out text
+}
+function hide(text, plain, json) {
+  sub(/\r$/, "", text)
+  put(text)
+  plain = escaped(text, "\\")
+  json = escaped(plain, "\"")
+  put(json)
+  put(escaped(json, "/"))
+  put(escaped(plain, "\047"))
 }
 function decoded(text, out, at) {
   while ((at = index(text, "%")) > 0) {
-    out = out substr(text, 1, at - 1) char[toupper(substr(text, at, 3))]
+    out = out substr(text, 1, at - 1) char[toupper(substr(text, at + 1, 2))]
     text = substr(text, at + 3)
   }
   return out text
 }
-function hide_password(text, at, end) {
-  if ((at = index(text, "://")) == 0) return
-  text = substr(text, at + 3)
-  for (at = 1; at <= length(text); at++) if (substr(text, at, 1) == "@") end = at
-  if ((at = index(text, ":")) == 0 || at > end) return
-  text = substr(text, at + 1, end - at - 1)
+function hide_word(text) {
   hide(text)
   if (index(text, "%") > 0) hide(decoded(text))
 }
-function clean(line, one, at, out) {
-  for (one = 1; one <= count; one++) {
-    out = ""
-    while ((at = index(line, secret[one])) > 0) {
-      out = out substr(line, 1, at - 1) "***"
-      line = substr(line, at + length(secret[one]))
-    }
-    line = out line
+function hide_password(text, at, last, rest) {
+  if ((at = index(text, "://")) == 0) return
+  text = substr(text, at + 3)
+  if ((at = index(text, ":")) == 0) return
+  text = substr(text, at + 1)
+  if ((last = index(text, "@")) == 0) return
+  hide_word(substr(text, 1, last - 1))
+  rest = substr(text, last + 1)
+  while ((at = index(rest, "@")) > 0) {
+    last += at
+    rest = substr(rest, at + 1)
   }
-  gsub("://[^/@ ]*@", "://***@", line)
+  hide_word(substr(text, 1, last - 1))
+}
+function hide_rows(text, least, rows, row, at) {
+  rows = split(text, row, "\n")
+  for (at = 1; at <= rows; at++) {
+    if (length(row[at]) < least) continue
+    hide(row[at])
+    hide_password(row[at])
+  }
+}
+function unescaped(text, out, at, one) {
+  while ((at = index(text, "\\")) > 0) {
+    one = substr(text, at + 1, 1)
+    out = out substr(text, 1, at - 1)
+    if (one == "u" && substr(text, at + 2, 2) == "00") {
+      out = out char[toupper(substr(text, at + 4, 2))]
+      at += 4
+    } else if (one == "n") out = out "\n"
+    else if (one == "t") out = out "\t"
+    else if (one != "r") out = out one
+    text = substr(text, at + 2)
+  }
+  return out text
+}
+function hide_json(text, at, one) {
+  while ((at = index(text, "\"")) > 0) {
+    text = substr(text, at + 1)
+    if (match(text, /^([^"\\]|\\.)*"/) == 0) return
+    one = substr(text, 1, RLENGTH - 1)
+    text = substr(text, RLENGTH + 1)
+    if (length(one) < 8 || text ~ /^[ \t\r\n]*:/) continue
+    put(one)
+    hide_rows(unescaped(one), 8)
+  }
+}
+function clean(line, all, out, seen, one, at, from, to, size, more, cut) {
+  all = length(line)
+  while (line != "" && length(out) < limit) {
+    # A value that starts before the limit is all in this part, so none is ever cut in two.
+    seen = substr(line, 1, limit + longest)
+    from = 0
+    for (one = 1; one <= count; one++) {
+      at = index(seen, secret[one])
+      if (at == 0 || (from > 0 && at > from)) continue
+      if (at != from || length(secret[one]) > size) size = length(secret[one])
+      from = at
+    }
+    if (from == 0 || from > limit) {
+      out = out substr(line, 1, limit)
+      line = substr(line, limit + 1)
+      continue
+    }
+    # Another value can start in this one and end after it.
+    to = from + size
+    do {
+      more = 0
+      for (one = 1; one <= count; one++) {
+        size = length(secret[one])
+        seen = substr(line, from + 1, to - from - 2 + size)
+        at = index(seen, secret[one])
+        if (at > 0 && from + at + size > to) {
+          to = from + at + size
+          more = 1
+        }
+      }
+    } while (more)
+    out = out substr(line, 1, from - 1) "***"
+    line = substr(line, to)
+  }
+  cut = line != "" || length(out) > limit
+  line = substr(out, 1, limit)
+  gsub("://[^/ ]*@", "://***@", line)
   gsub("[)]=[(][^)]*[)]", ")=(***)", line)
   gsub("row contains [(].*", "row contains (***)", line)
   gsub("Duplicate entry \047.*\047 for", "Duplicate entry \047***\047 for", line)
   gsub("[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+([.][A-Za-z0-9-]+)*[.][A-Za-z][A-Za-z]+", "***", line)
+  if (cut) {
+    # What the patterns would have found with the rest of the line.
+    sub("://[^/ ]*$", "://***", line)
+    sub("[)]=[(][^)]*$", ")=(***", line)
+    sub("Duplicate entry \047[^\047]*$", "Duplicate entry \047***", line)
+    sub("[^ ]+@[^ ]*$", "***", line)
+    line = line " [cut: the line has " all " characters]"
+  }
+  if (index(line, "opscrew-release ended ") == 1) line = " " line
   return line
 }
 BEGIN {
-  for (one = 1; one < 256; one++) char["%" sprintf("%02X", one)] = sprintf("%c", one)
+  limit = 1000
+  status = 1
+  for (one = 1; one < 256; one++) char[sprintf("%02X", one)] = sprintf("%c", one)
   many = split(names, name, " ")
   for (one = 1; one <= many; one++) {
     value = ENVIRON[name[one]]
-    hide(value)
-    hide_password(value)
-    rows = split(value, row, "\n")
-    for (at = 1; rows > 1 && at <= rows; at++) hide(row[at])
+    hide_rows(value, 4)
+    if (value ~ /^[ \t\r\n]*[[{]/) hide_json(value)
   }
-  status = 1
 }
-/^opscrew-release ended [0-9]+$/ { status = substr($0, 23) + 0; last = $0; next }
+index($0, end " ended ") == 1 {
+  status = substr($0, length(end) + 8) + 0
+  exit
+}
 $0 != "" { print clean($0); fflush() }
-END { print last; exit status }'
+END { print "opscrew-release ended " status; exit status }'
 `;
 
 /** The name of the command's container, job or task, and of what OpsCrew makes for it. */
@@ -111,7 +218,7 @@ def release_words(image, command, names):
     probe = ["docker", "run", "--rm", "--network", "none", "--entrypoint", "sh", image, "-c", "command -v awk"]
     if subprocess.run(probe, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
         return words, False
-    return ["sh", "-c", CLEANED, "opscrew", " ".join(names), *words], True
+    return ["sh", "-c", CLEANED, "opscrew", " ".join(names), os.urandom(16).hex(), *words], True
 
 
 def until(done, minutes=MINUTES, seconds=10):
@@ -128,7 +235,8 @@ def ended(lines):
 
 
 def show(lines):
-    lines = [line[:500] for line in lines if line.strip() and not ended([line])][-40:]
+    lines = [line for line in lines if line.strip() and not ended([line])][-40:]
+    lines = [line if len(line) <= 500 else line[:500] + " [cut]" for line in lines]
     while sum(len(line.encode()) + 1 for line in lines) > 3000:
         lines.pop(0)
     if lines:
@@ -158,12 +266,16 @@ def in_compose(compose, image, command, names, log, env=None, service="app", nam
     """How the command ended (its exit status, or None when it took too long). What it wrote is in
     the file log, for its owner only, and its last lines are shown when they are clean."""
     quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
-    # One that a cancelled deploy left ends first: two never run at once.
-    try:
-        subprocess.run(["docker", "wait", name], timeout=MINUTES * 60, **quiet)
-    except subprocess.TimeoutExpired:
-        pass
-    subprocess.run(["docker", "rm", "--force", name], **quiet)
+    # One that a cancelled deploy left ends first: two never run at once. By its id, as the name can
+    # be another deploy's by then.
+    known = ["docker", "container", "inspect", "--format", "{{.Id}}", name]
+    left = subprocess.run(known, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    for one in left.stdout.split():
+        try:
+            subprocess.run(["docker", "wait", one], timeout=MINUTES * 60, **quiet)
+        except subprocess.TimeoutExpired:
+            pass
+        subprocess.run(["docker", "rm", "--force", one], **quiet)
     words, clean = release_words(image, command, names)
     start = ["run", "--rm", "--no-deps", "-T", "--name", name, "--entrypoint", words[0], service, *words[1:]]
     status = None
@@ -172,8 +284,8 @@ def in_compose(compose, image, command, names, log, env=None, service="app", nam
             both = {"stdin": subprocess.DEVNULL, "stdout": file, "stderr": subprocess.STDOUT}
             status = subprocess.run([*compose, *start], env=env, timeout=MINUTES * 60, **both).returncode
         except subprocess.TimeoutExpired:
-            pass
-        subprocess.run(["docker", "rm", "--force", name], **quiet)
+            # Until now it runs, so the name is still its own.
+            subprocess.run(["docker", "rm", "--force", name], **quiet)
         file.seek(0)
         if status == 0:
             print("The release command (app.releaseCommand) finished.", flush=True)

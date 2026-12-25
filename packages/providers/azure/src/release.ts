@@ -3,7 +3,8 @@
  * The app's release command on Azure (feature 104, plan.md decision 12). On Container Apps, and on
  * App Service with an environment for it, it is a Container Apps job in the infrastructure, which a
  * deploy gives the new image and the app's settings and starts before the app gets that image. On a
- * virtual machine the deploy's own program runs it (`server.ts`).
+ * virtual machine the start of the deploy's own script (`server.ts`) and then the command run in a
+ * step of their own.
  */
 import type { ManagedCloudAppServices, ManagedCloudRelease } from "@opscrew/contracts";
 import type { AzureTarget } from "@opscrew/plan-schema";
@@ -43,8 +44,29 @@ export function requireAzureRelease(
   }
 }
 
-/** Runs the app's release command once the server has the new image, and before anything changes. */
-export const serverReleaseBlock = (release: ManagedCloudRelease): string => `
+/** Where the server's deploy script stops being the release command's too: the new image is there. */
+const PULLED = `
+    if not docker(*compose, "pull", "--quiet"):
+        stop("The server couldn't pull the images. The app stays as it was.")
+`;
+
+/**
+ * What runs the release command on the app's virtual machine: `script`, its deploy script
+ * (`server.ts`), as far as the new image's pull, and then the command. The deploy runs `script`
+ * itself in a later step: Azure can't cancel what runs on the server, so a run that is cancelled
+ * during the command starts no new version. {@link RELEASE_PLACE} stands for core's program. It
+ * prints `opscrew-released <OPSCREW_DEPLOY>` once the command finished.
+ */
+function serverReleaseScript(script: string, release: ManagedCloudRelease): string {
+  const [before, after] = script.split(PULLED);
+  const [setup, program] = before?.split("<<'OPSCREW_PROGRAM'\n") ?? [];
+  if (after === undefined || setup === undefined || program === undefined) {
+    throw new Error("The server's deploy script doesn't pull the new image.");
+  }
+  return `${setup}<<'OPSCREW_PROGRAM'
+${RELEASE_PLACE}
+
+${program}${PULLED}
     for index, (variable, _) in enumerate(SECRETS, 1):
         env[f"OPSCREW_SECRET_{index}"] = values.get(variable, "")
     log = FOLDER + "/release.log"
@@ -52,7 +74,87 @@ export const serverReleaseBlock = (release: ManagedCloudRelease): string => `
     status = in_compose(["docker", *compose], given["OPSCREW_IMAGE"], ${JSON.stringify(release.command).replaceAll("${{", "$\\u007b{")}, names, log, env)
     if status != 0:
         how = LATE if status is None else f"The release command (app.releaseCommand) ended with status {status}."
-        stop(f"{how} {RELEASE_FAILED} All it wrote is on the server: in the Azure portal, open the server's Run command, and run \`cat {log}\` with RunShellScript.")`;
+        stop(f"{how} {RELEASE_FAILED} All it wrote is on the server: in the Azure portal, open the server's Run command, and run \`cat {log}\` with RunShellScript.")
+
+print("opscrew-released " + given["OPSCREW_DEPLOY"])
+OPSCREW_PROGRAM`;
+}
+
+const RELEASE_PLACE = "# OpsCrew's program for the release command";
+
+/** The step's own program for a virtual machine: Azure runs one script on it at a time. */
+const ON_SERVER = `
+asked = ["az", "vm", "run-command", "invoke", "--resource-group", os.environ["RG_NAME"]]
+asked += ["--name", os.environ["VM_NAME"], "--command-id", "RunShellScript", "--output", "tsv"]
+asked += ["--query", "value[0].message", "--scripts", "@" + os.environ["RUNNER_TEMP"] + "/opscrew-release.sh"]
+BUSY = ("Conflict", "in progress")
+
+
+def invoked():
+    done = subprocess.run(asked, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    # What a deploy that was cancelled runs there goes on, its release command too.
+    return None if done.returncode != 0 and any(word in done.stderr for word in BUSY) else done
+
+
+done = until(invoked, MINUTES + 5, 20)
+if done is None:
+    stop("Azure still runs a script of an earlier deploy on the server. Run this workflow again once that has ended.", ran=False)
+print(done.stdout + done.stderr, flush=True)
+# Azure reports a script that failed as a success, so the script says so once the command finished.
+if done.returncode != 0 or f"opscrew-released {os.environ['OPSCREW_DEPLOY']}" not in done.stdout:
+    print("::error title=The release command did not finish::Its messages above say why. The new version was not started.")
+    sys.exit(1)`;
+
+/** The step that runs the release command on the app's virtual machine, before its deploy step. */
+export function serverReleaseStep(input: {
+  readonly release: ManagedCloudRelease;
+  /** The server's deploy script. */
+  readonly script: string;
+  /** The lines of the deploy step's `env`. */
+  readonly env: string;
+  /** Each of the script's own variables: its name, and the shell's word for its value. */
+  readonly given: readonly (readonly string[])[];
+}): string {
+  const lines = (text: string) =>
+    text
+      .trimEnd()
+      .split("\n")
+      .map((line) => (line === "" ? "" : `          ${line}`))
+      .join("\n");
+  const [before = "", after = ""] = serverReleaseScript(input.script, input.release).split(
+    `${RELEASE_PLACE}\n`,
+  );
+  return `      # In a step of its own: a run that is cancelled now starts no new version.
+      - name: Run the release command (app.releaseCommand) on the server
+        env:
+${input.env}
+          # GitHub takes no step longer than 21000 characters, and this is most of it.
+          RELEASE_PROGRAM: |
+${lines(input.release.program).replaceAll(/^ {10}/gm, "            ")}
+        run: |
+          set -euo pipefail
+          export OPSCREW_DEPLOY="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          deploy="$OPSCREW_DEPLOY"
+          server_name=$(az network public-ip show --resource-group "$RG_NAME" --name "$ADDRESS_NAME" --query dnsSettings.fqdn --output tsv)
+          {
+${input.given.map(([name, value]) => `            printf "export %s='%s'\\n" ${name} "${value}"`).join("\n")}
+            cat <<'OPSCREW_SERVER'
+${lines(before)}
+          OPSCREW_SERVER
+            printf '%s\\n' "$RELEASE_PROGRAM"
+            cat <<'OPSCREW_SERVER'
+${lines(after)}
+          OPSCREW_SERVER
+          } >"$RUNNER_TEMP/opscrew-release.sh"
+          {
+            printf '%s\\n' "$RELEASE_PROGRAM"
+            cat <<'OPSCREW_STEP'
+${lines(ON_SERVER)}
+          OPSCREW_STEP
+          } | python3 -u -
+
+`;
+}
 
 /** The start of both steps' programs, after core's (`ManagedCloudRelease.program`). */
 const ASKING = `
@@ -134,10 +236,14 @@ def settled():
 
 if until(settled, 10) != "Succeeded":
     stop("Azure didn't take the new image and the app's settings for it.", ran=False)
+before = executions()
+if before is None:
+    stop("Azure didn't say which release commands ran before it.", ran=False)
+known = [one["name"] for one in before]
 name = az("post", its("/start")).get("name")
 if not name:
-    begun = lambda: next((one["name"] for one in executions() or [] if not over(one)), None)
-    name = until(begun, 2)
+    # It can have ended already.
+    name = until(lambda: next((one["name"] for one in executions() or [] if one["name"] not in known), None), 2)
 if not name:
     stop("Azure took it and doesn't show it. Run this workflow again.", ran=False)
 with open(os.environ["GITHUB_OUTPUT"], "a") as output:
