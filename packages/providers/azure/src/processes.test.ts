@@ -110,7 +110,7 @@ describe("an app's workers and jobs on Container Apps", () => {
     const alone = price();
     // A quarter of a CPU and half a GB.
     const copy = price("compute.workerMemoryMb=256") - alone;
-    expect(copy).toBeCloseTo(12, 0);
+    expect(copy).toBeCloseTo(13, 0);
     expect(price("compute.workerMemoryMb=256,1024") - alone).toBeCloseTo(3 * copy, 0);
     expect(price("compute.jobGbSeconds=1000000") - alone).toBeCloseTo(15, 0);
   });

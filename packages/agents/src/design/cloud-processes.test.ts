@@ -245,6 +245,8 @@ describe("the lean design of an app with workers and jobs", () => {
         facts: { cronJobs: FACTS.cronJobs, services: [], docker: { dockerfile: "Dockerfile" } },
       });
       await writeFile(join(deps.paths.root, "Dockerfile"), "FROM scratch\n");
+      // The project's own design is of a compute that runs jobs on Azure, and has said it already.
+      await rm(deps.paths.files.plan);
       for (const _again of [1, 2]) {
         const { plan, warnings } = await design(id, deps, { preset: "lean" });
         const { compute } = plan.target as { compute?: string };
