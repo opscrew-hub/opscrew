@@ -17,6 +17,7 @@ import {
   readPortainerConnection,
   recordPortainerConnection,
 } from "../../shared";
+import { withOwnDatabase } from "../../snapshot/__fixtures__/own-database";
 import {
   createProject,
   createTestPhaseDeps,
@@ -387,6 +388,28 @@ describe("the Portainer side of a move", () => {
       ["db", "app", "worker", "caddy"].map((service) => idOf(h.docker, STACK, service)),
     );
     expect(h.portainer.mutations()).toEqual([]);
+  });
+
+  it("stops the companions after the app, and starts them in their order before it (#617)", async () => {
+    const h = await harness();
+    for (const service of ["pg", "search"]) stackContainer(h.docker, service);
+    const session = {
+      ...h.session,
+      plan: { ...h.session.plan, companions: withOwnDatabase(testPlan()).companions },
+    } as MoveSession;
+    const calls = (verb: "stop" | "start") =>
+      h.docker.calls
+        .filter((call) => new RegExp(`^POST /containers/[^/]+/${verb}`).test(call))
+        .map((call) => call.split("/")[2] ?? "");
+    await h.side.stopApp(session);
+    expect(calls("stop").slice(-2)).toEqual(
+      ["search", "pg"].map((service) => idOf(h.docker, STACK, service)),
+    );
+    expect(stateOf(h.docker, STACK, "pg")).toBe("exited");
+    await h.side.startApp(session);
+    expect(calls("start")).toEqual(
+      ["pg", "search", "app", "worker"].map((service) => idOf(h.docker, STACK, service)),
+    );
   });
 
   it("lists the app's volumes and its services' by their path in the container, with their sizes", async () => {

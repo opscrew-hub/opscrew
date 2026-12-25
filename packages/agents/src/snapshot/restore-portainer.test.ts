@@ -4,6 +4,7 @@ import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { PORTAINER_HOST, portainerPlan } from "../testing";
 import { FakeBucket, OFFSITE_ENV, OFFSITE_KEY } from "./__fixtures__/bucket";
+import { withOwnDatabase } from "./__fixtures__/own-database";
 import { DB_SECRET, type PortainerWorld, portainerWorld, STOPPED } from "./__fixtures__/portainer";
 import { SH_AVAILABLE } from "./__fixtures__/server";
 import { everythingShown, RUNNING, stagingPlan } from "./__fixtures__/world";
@@ -528,5 +529,48 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore in the user's Portainer", () => 
     );
     expect(unreadable.hint).toContain("remove the folder by hand");
     expect(world.volume().get(`${ID}/about.json`)?.data?.toString()).toBe("{broken\n");
+  });
+});
+
+describe.skipIf(!SH_AVAILABLE)("a restore of an app with companions in Portainer (#617)", () => {
+  it("stops them after the app before the files change, and starts them before it", async () => {
+    const own = withOwnDatabase(plan(), { pgdata: "live" });
+    const world = await portainerWorld(own);
+    world.probe.version = RUNNING;
+    const app = container(world, "app");
+    if (app === undefined) throw new Error("no app");
+    for (const service of ["pg", "search"]) {
+      const id = `${STACK}-${service}`.padEnd(64, "0");
+      world.docker.containers.set(id, {
+        ...app,
+        id,
+        name: `${STACK}-${service}-1`,
+        labels: { ...app.labels, "com.docker.compose.service": service },
+      });
+    }
+    world.docker.addVolume(`${STACK}_vol_pgdata`);
+    world.store(OLD, {
+      ...record(),
+      id: OLD,
+      services: [{ name: "vol_pgdata", kind: "volume", file: "volumes/pgdata.tar.gz", size: 4 }],
+    });
+    const states: string[] = [];
+    const started: string[] = [];
+    const start = world.docker.onStart;
+    world.docker.onStart = (each) => {
+      const service = each.labels["com.docker.compose.service"];
+      if (service !== undefined) started.push(service);
+      else if ((each.cmd[2] ?? "").includes(`/snapshots/${OLD}/volumes/pgdata.tar.gz`)) {
+        states.push(["app", "search", "pg"].map((name) => container(world, name)?.state).join(" "));
+      }
+      return start?.(each);
+    };
+
+    await restoreSnapshot(world.deps, OLD, { services: world.services });
+
+    expect(states.length).toBeGreaterThan(0);
+    expect(new Set(states)).toEqual(new Set(["exited exited exited"]));
+    expect(started).toEqual(["pg", "search", "app"]);
+    expect(container(world, "app")?.state).toBe("running");
   });
 });

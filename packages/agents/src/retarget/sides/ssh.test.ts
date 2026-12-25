@@ -7,6 +7,7 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { monitoredPlan } from "../../network/__fixtures__/plans";
 import { ensureDeployKey } from "../../shared";
+import { withOwnDatabase } from "../../snapshot/__fixtures__/own-database";
 import {
   BUILT_IMAGE,
   type MoveHarness,
@@ -389,5 +390,32 @@ describe.skipIf(!findExecutable("git"))("a side over SSH", () => {
     for (const secret of [NEW.ipv4, NEW.ipv6, OLD_IPV4, key.trim(), ...Object.values(TOKENS)]) {
       expect(seen).not.toContain(secret);
     }
+  });
+});
+
+describe.skipIf(!findExecutable("git"))("the companions of a moved app (#617)", () => {
+  it("stop cleanly after the app, and start in their order, each ready, before it", async () => {
+    const h = await moveHarness();
+    const { session } = await moving(h);
+    const own = {
+      ...session,
+      plan: {
+        ...session.plan,
+        companions: withOwnDatabase(h.plan).companions,
+      },
+    } as MoveSession;
+    const side = cloudSide("old");
+    await side.stopApp(own);
+    await side.startApp(own);
+    await side.startCompanions(own);
+    expect(ops(h, OLD_IPV4)).toEqual([
+      "stop app",
+      expect.stringContaining("docker compose stop -t 120 pg search"),
+      expect.stringContaining("docker compose up -d --no-deps --wait pg"),
+      expect.stringContaining("docker compose up -d --no-deps --wait search"),
+      "start app",
+      expect.stringContaining("--wait pg"),
+      expect.stringContaining("--wait search"),
+    ]);
   });
 });
