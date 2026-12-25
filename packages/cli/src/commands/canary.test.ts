@@ -1,13 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { CanaryGitHubApi, DriftReport } from "@opscrew/agents";
 import { DEPLOYED_AT, FakeGitHub, testPlan } from "@opscrew/agents/testing";
 import { type HostPlan, hostPlanHash } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
-import { resolveProjectPaths } from "@opscrew/core";
+import { RunReportSchema, resolveProjectPaths } from "@opscrew/core";
 import { CANARY_INPUTS, ROLLBACK_INPUTS } from "@opscrew/iac-templates";
 import { writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
@@ -136,6 +136,83 @@ describe("opscrew canary (Feature 058 Wave A)", () => {
     expect(ctx.output).toContain("promote");
     expect(ctx.output).toContain("abort");
     expect(ctx.output).toContain("status");
+  });
+
+  it("reports the image and hash of set, abort and promote plans, and refuses another --image (#605)", async () => {
+    const { cwd, github } = await setup();
+    const applied: HostPlan[] = [];
+    let image = DIGEST;
+    const services = {
+      canary: {
+        github,
+        drift: cleanDrift,
+        remote: async (server: string): Promise<RemoteExec> => ({
+          host: server,
+          run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+        }),
+        apply: async (_r: RemoteExec, plan: HostPlan, opts: { approvedHash: string }) => {
+          if (opts.approvedHash !== hostPlanHash(plan)) throw new Error("hash mismatch");
+          applied.push(plan);
+          return { applied: plan.steps.map((s) => s.id), skipped: [] };
+        },
+        readStatus: async () => ({
+          app: "shop",
+          activeTargets: ["shop-app-1:3000"],
+          rolloutEnabled: true,
+          rolloutPercentage: 20,
+          rolloutTargets: ["shop-canary-1:3000"],
+          canaryContainer: "shop-canary-1",
+          canaryRunning: true,
+          canaryImage: image,
+          canaryRestarts: 0,
+        }),
+      },
+    };
+    const canary = async (...args: string[]) => {
+      const ctx = withServices(createTestContext({ cwd }), services);
+      const file = join(cwd, "report.json");
+      const code = await main(["node", "opscrew", "--report", file, "canary", ...args], ctx);
+      const report = RunReportSchema.parse(JSON.parse(await readFile(file, "utf8")));
+      return { code, ctx, report };
+    };
+
+    for (const args of [["set", "--percent", "50"], ["abort"], ["promote"]]) {
+      const planned = await canary(...args, "--plan-only");
+      expect(planned.code, planned.ctx.errors).toBe(0);
+      expect(planned.report.status).toBe("needs-approval");
+      expect(planned.report.plans).toHaveLength(1);
+      expect(planned.report.plans[0]).toMatchObject({
+        kind: "host-apply",
+        title: expect.stringContaining(DIGEST),
+        planHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+        approved: false,
+      });
+      expect(planned.ctx.output).toContain(
+        `opscrew canary ${args.join(" ")} --approve ${planned.report.plans[0]?.planHash}`,
+      );
+    }
+    expect(applied).toEqual([]);
+
+    // Approved for one canary, run once another replaced it: nothing changes.
+    const aborting = await canary("abort", "--plan-only");
+    const hash = aborting.report.plans[0]?.planHash ?? "";
+    image = `${REPO}@sha256:${"e".repeat(64)}`;
+    const replaced = await canary("abort", "--approve", hash);
+    expect(replaced.code).toBe(1);
+    expect(replaced.report.status).not.toBe("ok");
+    for (const args of [["set", "--percent", "50"], ["abort"]]) {
+      const refused = await canary(...args, "--image", DIGEST);
+      expect(refused.code).toBe(1);
+      expect(refused.report.failure?.code).toBe("PHASE_PRECONDITION");
+      expect(refused.ctx.errors).toContain(image);
+    }
+    expect(applied).toEqual([]);
+
+    image = DIGEST;
+    const aborted = await canary("abort", "--image", DIGEST, "--approve", hash);
+    expect(aborted.code, aborted.ctx.errors).toBe(0);
+    expect(aborted.report.status).toBe("ok");
+    expect(applied).toHaveLength(1);
   });
 
   it("dispatches canary start via deploy workflow with --approve <hash>, reads status, and promotes via workflow", async () => {

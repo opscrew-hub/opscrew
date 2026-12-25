@@ -167,6 +167,233 @@ async function writeWorkflow(root: string, plan: DeployPlan, github: FakeCanaryG
   github.workflowFiles.set(plan.cicd.workflowPath, WORKFLOW_CONTENT);
 }
 
+/** A provisioned plan with canaries on, whose app also runs on the copy server `web2`. */
+function twoServerPlan(): DeployPlan {
+  const base = testPlan();
+  const key = () => randomBytes(32).toString("base64");
+  return {
+    ...base,
+    scaling: { canary: { enabled: true } },
+    app: { ...base.app, servers: ["web2"] },
+    servers: [
+      {
+        name: "web2",
+        target: {
+          provider: "hetzner",
+          mode: "vps-compose",
+          location: "fsn1",
+          serverType: "cx22",
+          backups: false,
+        },
+      },
+    ],
+    network: {
+      range: "10.200.4.0/24",
+      members: [
+        { name: "app", address: "10.200.4.1", port: 51820, publicKey: key() },
+        { name: "web2", address: "10.200.4.2", port: 51820, publicKey: key() },
+      ],
+      devices: [],
+      grants: [],
+      publicSsh: true,
+    },
+    deployment: { ...base.deployment, lastApplyAt: DEPLOYED_AT },
+  };
+}
+
+/** `runCanary`'s services for the two servers, each with the status `statuses` gives it. */
+function twoServers(statuses: Record<string, CanaryStatus | Error>) {
+  const applied: HostPlan[] = [];
+  const services: CanaryServices = {
+    expectedImageRepo: REPO,
+    github: null,
+    remote: async (server) => ({
+      host: server,
+      run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+    }),
+    readStatus: async (remote) => {
+      const status = statuses[remote.host];
+      if (status === undefined || status instanceof Error) {
+        throw status ?? new Error(`no status for ${remote.host}`);
+      }
+      return status;
+    },
+    apply: async (_remote, plan, options): Promise<ApplyResult> => {
+      if (options.approvedHash !== hostPlanHash(plan)) throw new Error("hash mismatch");
+      applied.push(plan);
+      return { applied: ["canary-rollout"], skipped: [] };
+    },
+  };
+  return { applied, services };
+}
+
+describe("the canary's image in the plans of set and abort (#605)", () => {
+  const OTHER = `${REPO}@sha256:${"e".repeat(64)}`;
+  const setup = async (allow: (planHash: string | undefined) => boolean = () => true) => {
+    const handler = new ScriptedApprovalHandler((request) => allow(request.planHash));
+    const deps = await createTestPhaseDeps({ approvalHandler: handler });
+    tempRoot = deps.paths.root;
+    await writeArtifact("plan", deps.paths.files.plan, twoServerPlan());
+    return { deps, handler };
+  };
+
+  it("names each server's own canary, in its plan and in the result", async () => {
+    const { deps, handler } = await setup();
+    const { applied, services } = twoServers({
+      app: runningStatus("shop"),
+      web2: runningStatus("shop", { canaryImage: OTHER }),
+    });
+    for (const action of ["set", "abort"] as const) {
+      applied.length = 0;
+      const planned = await runCanary(deps, { action, percent: 50, planOnly: true, services });
+      expect(applied).toEqual([]);
+      expect(planned.applied).toBe(false);
+      expect(planned.hostPlans).toEqual([
+        {
+          server: "app",
+          image: DIGEST,
+          hash: planned.hostPlanHashes[0],
+          title: expect.any(String),
+        },
+        {
+          server: "web2",
+          image: OTHER,
+          hash: planned.hostPlanHashes[1],
+          title: expect.any(String),
+        },
+      ]);
+      expect(planned.hostPlans?.[0]?.title).toContain(DIGEST);
+      expect(planned.hostPlans?.[1]?.title).toContain(OTHER);
+      expect(planned.approveCommand).toBe(
+        `opscrew canary ${action}${action === "set" ? " --percent 50" : ""} --approve ${planned.hostPlanHashes[0]} --approve ${planned.hostPlanHashes[1]}`,
+      );
+      const done = await runCanary(deps, { action, percent: 50, services });
+      expect(done.hostPlanHashes).toEqual(planned.hostPlanHashes);
+      expect(applied.map((plan) => plan.steps[0]?.params.image)).toEqual([DIGEST, OTHER]);
+    }
+    expect(handler.requests[1]?.title).toContain(OTHER);
+  });
+
+  it("refuses with --image, before anything changes, when one server's canary is another", async () => {
+    const { deps, handler } = await setup();
+    const { applied, services } = twoServers({
+      app: runningStatus("shop"),
+      web2: runningStatus("shop", { canaryImage: OTHER }),
+    });
+    for (const action of ["set", "abort"] as const) {
+      await expect(
+        runCanary(deps, { action, percent: 50, image: DIGEST, services }),
+      ).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringMatching(new RegExp(`server web2 runs ${OTHER}`)),
+      });
+      await expect(
+        runCanary(deps, { action, percent: 50, image: `${REPO}:latest`, services }),
+      ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    }
+    expect(applied).toEqual([]);
+    expect(handler.requests).toEqual([]);
+  });
+
+  it("takes --image when every canary runs that digest", async () => {
+    const { deps } = await setup();
+    const { applied, services } = twoServers({
+      app: runningStatus("shop"),
+      web2: runningStatus("shop"),
+    });
+    const planned = await runCanary(deps, {
+      action: "set",
+      percent: 50,
+      image: DIGEST,
+      planOnly: true,
+      services,
+    });
+    expect(planned.approveCommand).toContain(`--percent 50 --image ${DIGEST} --approve `);
+    // The option changes no plan: the image is in it either way.
+    const without = await runCanary(deps, { action: "set", percent: 50, services });
+    expect(without.hostPlanHashes).toEqual(planned.hostPlanHashes);
+    expect(applied).toHaveLength(2);
+  });
+
+  it("changes no server until every server's plan is approved", async () => {
+    let first: string | undefined;
+    const { deps } = await setup((hash) => {
+      first ??= hash;
+      return hash === first;
+    });
+    const { applied, services } = twoServers({
+      app: runningStatus("shop"),
+      web2: runningStatus("shop", { canaryImage: OTHER }),
+    });
+    await expect(runCanary(deps, { action: "abort", services })).rejects.toMatchObject({
+      code: "APPROVAL_REFUSED",
+      // The command to run next approves the first server's plan as well.
+      hint: expect.stringMatching(/opscrew canary abort --approve [0-9a-f]{64} --approve /),
+    });
+    expect(applied).toEqual([]);
+  });
+
+  it("makes no plan of set without a canary whose digest it can name on every server", async () => {
+    const { deps, handler } = await setup();
+    const cases: Array<[CanaryStatus | Error, RegExp]> = [
+      [idleStatus("shop"), /No canary was found on server web2/],
+      [
+        runningStatus("shop", { canaryImage: `${REPO}:latest` }),
+        /server web2 runs ghcr\.io\/acme\/shop:latest, which names no digest/,
+      ],
+      [new Error("app-proxy is down"), /app-proxy is down/],
+    ];
+    for (const [web2, message] of cases) {
+      const { applied, services } = twoServers({ app: runningStatus("shop"), web2 });
+      await expect(runCanary(deps, { action: "set", percent: 50, services })).rejects.toThrow(
+        message,
+      );
+      expect(applied).toEqual([]);
+    }
+    expect(handler.requests).toEqual([]);
+  });
+
+  it("aborts what it can't name: no canary, a tag, or a server it can't read", async () => {
+    const { deps } = await setup();
+    const cases: Array<[CanaryStatus | Error, string]> = [
+      [idleStatus("shop"), "none"],
+      [runningStatus("shop", { canaryImage: `${REPO}:latest` }), "unknown"],
+      [new Error("app-proxy is down"), "unknown"],
+    ];
+    for (const [web2, image] of cases) {
+      const { applied, services } = twoServers({ app: runningStatus("shop"), web2 });
+      const done = await runCanary(deps, { action: "abort", services });
+      expect(done.hostPlans?.map((plan) => plan.image)).toEqual([DIGEST, image]);
+      expect(applied.map((plan) => plan.steps[0]?.params.image)).toEqual([DIGEST, image]);
+      // --image: a server without a canary is fine, one that can't be checked is not.
+      const checked = runCanary(deps, { action: "abort", image: DIGEST, services });
+      if (image === "none") await expect(checked).resolves.toMatchObject({ applied: true });
+      else await expect(checked).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+    }
+  });
+
+  it("still aborts on the servers it reaches when another can't be reached", async () => {
+    const { deps } = await setup();
+    const { applied, services } = twoServers({ app: runningStatus("shop") });
+    const remote = services.remote;
+    services.remote = async (server) => {
+      if (server === "web2" || remote === undefined) throw new Error("web2 is unreachable");
+      return remote(server);
+    };
+    services.apply = async (shell, plan): Promise<ApplyResult> => {
+      await shell.run("true");
+      applied.push(plan);
+      return { applied: ["canary-rollout"], skipped: [] };
+    };
+    await expect(runCanary(deps, { action: "abort", services })).rejects.toThrow(
+      "web2 is unreachable",
+    );
+    expect(applied.map((plan) => plan.steps[0]?.params.server)).toEqual(["app"]);
+    const saved = await readArtifact("plan", deps.paths.files.plan);
+    expect(saved.approvals).toHaveLength(1);
+  });
+});
+
 describe("058 runCanary & canaryStatus (Wave A)", () => {
   it("refuses unsupported targets (portainer, localhost, serverless, previews) and unprovisioned plans", async () => {
     const deps = await createTestPhaseDeps({
@@ -563,6 +790,7 @@ describe("058 runCanary & canaryStatus (Wave A)", () => {
       action: "set",
       server: "app",
       percent: 50,
+      image: DIGEST,
       runAs: "login",
     });
 
@@ -586,7 +814,11 @@ describe("058 runCanary & canaryStatus (Wave A)", () => {
     // 5. abort applies a hash-approved host plan.
     const aborted = await runCanary(deps, { action: "abort", services });
     expect(aborted.applied).toBe(true);
-    expect(applied[2]?.plan.steps[0]?.params).toMatchObject({ action: "abort", server: "app" });
+    expect(applied[2]?.plan.steps[0]?.params).toMatchObject({
+      action: "abort",
+      server: "app",
+      image: DIGEST,
+    });
 
     // 6. Read-only status makes zero approvals.
     const beforeReqs = handler.requests.length;
@@ -734,36 +966,7 @@ describe("058 runCanary & canaryStatus (Wave A)", () => {
     const handler = new ScriptedApprovalHandler(() => true);
     const deps = await createTestPhaseDeps({ approvalHandler: handler });
     tempRoot = deps.paths.root;
-    const base = testPlan();
-    const key = () => randomBytes(32).toString("base64");
-    await writeArtifact("plan", deps.paths.files.plan, {
-      ...base,
-      scaling: { canary: { enabled: true } },
-      app: { ...base.app, servers: ["web2"] },
-      servers: [
-        {
-          name: "web2",
-          target: {
-            provider: "hetzner",
-            mode: "vps-compose",
-            location: "fsn1",
-            serverType: "cx22",
-            backups: false,
-          },
-        },
-      ],
-      network: {
-        range: "10.200.4.0/24",
-        members: [
-          { name: "app", address: "10.200.4.1", port: 51820, publicKey: key() },
-          { name: "web2", address: "10.200.4.2", port: 51820, publicKey: key() },
-        ],
-        devices: [],
-        grants: [],
-        publicSsh: true,
-      },
-      deployment: { ...base.deployment, lastApplyAt: DEPLOYED_AT },
-    });
+    await writeArtifact("plan", deps.paths.files.plan, twoServerPlan());
 
     const seenPlans: HostPlan[] = [];
     const services: CanaryServices = {
@@ -780,6 +983,7 @@ describe("058 runCanary & canaryStatus (Wave A)", () => {
         }
         return { applied: ["canary-rollout"], skipped: [] };
       },
+      readStatus: async () => runningStatus("shop"),
     };
 
     await expect(runCanary(deps, { action: "set", percent: 25, services })).rejects.toThrow(

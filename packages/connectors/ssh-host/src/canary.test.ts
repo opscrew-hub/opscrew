@@ -15,6 +15,7 @@ import {
 import { hostPlanHash } from "./hash";
 
 const DIGEST_A = `ghcr.io/acme/shop@sha256:${"a".repeat(64)}`;
+const DIGEST_B = `ghcr.io/acme/shop@sha256:${"b".repeat(64)}`;
 
 /**
  * Stateful `docker` + `kamal-proxy` shim inside `ShellHarness`, implementing:
@@ -84,6 +85,8 @@ if [ "$1" = "compose" ]; then
   sub="$1"; shift
   case "$sub" in
     ps)
+      # As Compose: a container that exited is only listed with -a.
+      if [ "$(cat "$S/canary_running" 2>/dev/null || echo true)" = false ] && [ "$1" != "-a" ]; then exit 0; fi
       cat "$S/canary_cid" 2>/dev/null || true
       exit 0
       ;;
@@ -212,6 +215,7 @@ describe("canary rollout host plans & JSON parsing (058)", () => {
       server: "app",
       action: "set",
       percent: 25,
+      image: DIGEST_A,
       port: 3000,
     });
     const onCopy = planCanaryRollout({
@@ -219,6 +223,7 @@ describe("canary rollout host plans & JSON parsing (058)", () => {
       server: "web-2",
       action: "set",
       percent: 25,
+      image: DIGEST_A,
       port: 3000,
     });
     expect(onApp.purpose).toBe("canary");
@@ -235,7 +240,7 @@ describe("canary rollout host plans & JSON parsing (058)", () => {
         server: "app",
         action,
         ...(action === "set" ? { percent: 50 } : {}),
-        ...(action === "promote" ? { image: DIGEST_A } : {}),
+        image: DIGEST_A,
       });
       const step = plan.steps[0];
       expect(step).toBeDefined();
@@ -256,8 +261,44 @@ describe("canary rollout host plans & JSON parsing (058)", () => {
     }
   });
 
+  it("names the canary's image in every plan and its hash (#605)", () => {
+    const base = { app: "shop", server: "app", port: 3000 };
+    const planFor = (action: "set" | "abort", image: string) =>
+      planCanaryRollout({ ...base, action, image, ...(action === "set" ? { percent: 25 } : {}) });
+    for (const action of ["set", "abort"] as const) {
+      const a = planFor(action, DIGEST_A);
+      expect(a.steps[0]?.params.image).toBe(DIGEST_A);
+      expect(a.steps[0]?.title).toContain(DIGEST_A);
+      expect(hostPlanHash(a)).not.toBe(hostPlanHash(planFor(action, DIGEST_B)));
+      // No plan without the image: one made before this version is refused.
+      expect(
+        CanaryRolloutParamsSchema.safeParse({ ...base, action, percent: 25 }).success,
+        action,
+      ).toBe(false);
+      expect(
+        CanaryRolloutParamsSchema.safeParse({
+          ...base,
+          action,
+          percent: 25,
+          image: "ghcr.io/acme/shop:latest",
+        }).success,
+        action,
+      ).toBe(false);
+    }
+    // Only an abort goes on without knowing the image, and its plan says so.
+    expect(planFor("abort", "unknown").steps[0]?.title).toContain("unknown image");
+    expect(planFor("abort", "none").steps[0]?.title).toContain("no canary");
+    for (const action of ["set", "promote"] as const) {
+      for (const image of ["unknown", "none"]) {
+        expect(
+          CanaryRolloutParamsSchema.safeParse({ ...base, action, percent: 25, image }).success,
+        ).toBe(false);
+      }
+    }
+  });
+
   it("drains up to a PHP runtime's longest request timeout (3600 s), and no longer (083)", () => {
-    const params = { app: "shop", server: "app", action: "abort" as const };
+    const params = { app: "shop", server: "app", action: "abort" as const, image: DIGEST_A };
     expect(CanaryRolloutParamsSchema.safeParse({ ...params, drainSeconds: 3600 }).success).toBe(
       true,
     );
@@ -275,7 +316,7 @@ describe("canary rollout host plans & JSON parsing (058)", () => {
         server: "app",
         action,
         drainSeconds,
-        ...(action === "promote" ? { image: `ghcr.io/acme/shop@sha256:${"a".repeat(64)}` } : {}),
+        image: DIGEST_A,
       }).steps[0];
       if (step === undefined) throw new Error("no step");
       return canaryRolloutStepScripts(step).timeoutMs;
@@ -368,6 +409,7 @@ describe.skipIf(!BASH_AVAILABLE)(
         server: "app",
         action: "set",
         percent: 25,
+        image: DIGEST_A,
         port: 3000,
       });
       await applyHostPlan(remote, set25, {
@@ -383,6 +425,7 @@ describe.skipIf(!BASH_AVAILABLE)(
         server: "app",
         action: "set",
         percent: 50,
+        image: DIGEST_A,
         port: 3000,
       });
       await applyHostPlan(remote, set50, {
@@ -397,6 +440,7 @@ describe.skipIf(!BASH_AVAILABLE)(
         app: "shop",
         server: "app",
         action: "abort",
+        image: DIGEST_A,
         port: 3000,
       });
       const abortRes = await applyHostPlan(remote, abortPlan, {
@@ -433,6 +477,7 @@ describe.skipIf(!BASH_AVAILABLE)(
         app: "shop",
         server: "app",
         action: "abort",
+        image: DIGEST_A,
         port: 3000,
       });
       await expect(
@@ -448,7 +493,6 @@ describe.skipIf(!BASH_AVAILABLE)(
     it("clears rollout and removes canary container on promote when image matches, and refuses when digest changed", async () => {
       const harness = setup(true);
       const remote = shellRemote(harness, "root");
-      const otherDigest = `ghcr.io/acme/shop@sha256:${"b".repeat(64)}`;
 
       // Promote plan binds the image digest into the SHA-256 hash.
       const planA = planCanaryRollout({
@@ -462,7 +506,7 @@ describe.skipIf(!BASH_AVAILABLE)(
         app: "shop",
         server: "app",
         action: "promote",
-        image: otherDigest,
+        image: DIGEST_B,
         port: 3000,
       });
       expect(hostPlanHash(planA)).not.toBe(hostPlanHash(planB));
@@ -492,6 +536,103 @@ describe.skipIf(!BASH_AVAILABLE)(
       expect(after.canaryRunning).toBe(false);
     });
 
+    const planOf = (action: "set" | "abort", image: string, percent = 50) =>
+      planCanaryRollout({
+        app: "shop",
+        server: "app",
+        action,
+        image,
+        ...(action === "set" ? { percent } : {}),
+        port: 3000,
+      });
+    const applyPlan = (harness: ShellHarness, plan: ReturnType<typeof planOf>) =>
+      applyHostPlan(shellRemote(harness, "root"), plan, {
+        approvedHash: hostPlanHash(plan),
+        command: "opscrew canary",
+        verifyLogin: async () => true,
+      });
+    /** The kamal-proxy calls that change something. */
+    const changes = (harness: ShellHarness) =>
+      (harness.read("/state/kamal.log") ?? "").split("\n").filter((l) => l.includes("rollout"));
+
+    it("refuses set and abort when another canary runs than the approved one (#605)", async () => {
+      const harness = setup(true);
+      // The split is already at 10%: another image is still not the approved one.
+      for (const plan of [
+        planOf("set", DIGEST_B),
+        planOf("set", DIGEST_B, 10),
+        planOf("abort", DIGEST_B),
+      ]) {
+        await expect(applyPlan(harness, plan)).rejects.toThrow(
+          /not the approved (set|abort) image/,
+        );
+      }
+      expect(changes(harness)).toEqual([]);
+      expect(harness.exists("/state/canary_cid")).toBe(true);
+      expect((await readCanaryStatus(shellRemote(harness), "shop")).rolloutPercentage).toBe(10);
+    });
+
+    it("compares digests: a tag that may have moved is never the approved image (#605)", async () => {
+      const harness = setup(true);
+      harness.write("/state/canary_image", "ghcr.io/acme/shop:latest");
+      await expect(applyPlan(harness, planOf("set", DIGEST_A))).rejects.toThrow(/not the approved/);
+      await expect(applyPlan(harness, planOf("abort", DIGEST_A))).rejects.toThrow(
+        /not the approved/,
+      );
+      // An image that can't be read is not taken for the approved one either.
+      harness.write("/state/canary_image", "");
+      await expect(applyPlan(harness, planOf("abort", DIGEST_A))).rejects.toThrow(
+        /could not read the image/i,
+      );
+      expect(changes(harness)).toEqual([]);
+      // The same digest under a tagged name is the same image.
+      harness.write("/state/canary_image", DIGEST_A.replace("@", ":v2@"));
+      await applyPlan(harness, planOf("set", DIGEST_A));
+      expect((await readCanaryStatus(shellRemote(harness), "shop")).rolloutPercentage).toBe(50);
+    });
+
+    it("refuses set on a server whose canary is gone, and counts an abort there as done (#605)", async () => {
+      const harness = setup(false);
+      await expect(applyPlan(harness, planOf("set", DIGEST_A))).rejects.toThrow(/No canary/);
+      for (const image of [DIGEST_A, "none", "unknown"]) {
+        const res = await applyPlan(harness, planOf("abort", image));
+        expect(res.applied, image).toEqual([]);
+      }
+      expect(changes(harness)).toEqual([]);
+      // The split without its canary is still taken away.
+      harness.write("/state/rollout_target", "shop-canary-1:3000");
+      harness.write("/state/rollout_enabled", "true");
+      expect((await applyPlan(harness, planOf("abort", DIGEST_A))).applied).toEqual([
+        "canary-rollout",
+      ]);
+      expect(harness.exists("/state/rollout_target")).toBe(false);
+    });
+
+    it("refuses an abort planned without a canary once one runs, and aborts an unknown one (#605)", async () => {
+      const harness = setup(true);
+      await expect(applyPlan(harness, planOf("abort", "none"))).rejects.toThrow(
+        /where the approved plan found none/,
+      );
+      expect(changes(harness)).toEqual([]);
+      harness.write("/state/canary_image", "");
+      expect((await applyPlan(harness, planOf("abort", "unknown"))).applied).toEqual([
+        "canary-rollout",
+      ]);
+      expect(harness.exists("/state/canary_cid")).toBe(false);
+    });
+
+    it("reads and aborts a canary whose container exited (#605)", async () => {
+      const harness = setup(true);
+      harness.write("/state/canary_running", "false");
+      const status = await readCanaryStatus(shellRemote(harness), "shop");
+      expect(status).toMatchObject({ canaryRunning: false, canaryImage: DIGEST_A });
+      await expect(applyPlan(harness, planOf("abort", DIGEST_B))).rejects.toThrow(
+        /not the approved abort image/,
+      );
+      await applyPlan(harness, planOf("abort", DIGEST_A));
+      expect(harness.exists("/state/canary_cid")).toBe(false);
+    });
+
     it("refuses canary set while a deploy holds .start.lock", async () => {
       const harness = setup(true);
       harness.stub("flock", "#!/bin/sh\nexit 1");
@@ -501,6 +642,7 @@ describe.skipIf(!BASH_AVAILABLE)(
         server: "app",
         action: "set",
         percent: 50,
+        image: DIGEST_A,
         port: 3000,
       });
       await expect(
