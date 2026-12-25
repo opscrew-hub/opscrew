@@ -31,6 +31,7 @@ import {
   isServerlessTarget,
   linuxGsmOf,
   linuxGsmRconGame,
+  linuxGsmRconToken,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { followsBranch, workflowBranch } from "../environments/branches";
@@ -131,7 +132,7 @@ function rconRestart(plan: DeployPlan): string {
  */
 export function rotatesNativeRcon(plan: DeployPlan, names: readonly string[]): boolean {
   const variable = nativeRconVariable(plan);
-  if (variable === undefined || names.length === 0) return false;
+  if (variable === undefined || linuxGsmRconToken(plan) || names.length === 0) return false;
   const alone = plan.app.env.every((v) => v.source !== "generated" || v.name === variable);
   return names.every((name) => name === `app:${variable}` || (name === "app" && alone));
 }

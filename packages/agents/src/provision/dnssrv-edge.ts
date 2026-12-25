@@ -6,7 +6,6 @@
  * names in OpsCrew Managed DNS go to the server.
  */
 
-import { join } from "node:path";
 import {
   type AppTlsLook,
   planDnssrvAcmeTls,
@@ -19,7 +18,6 @@ import {
   isUserFacingError,
   listText,
   OpsCrewError,
-  readTextIfExists,
   realSleep,
   sha256Hex,
 } from "@opscrew/core";
@@ -41,8 +39,11 @@ import type { PhaseDeps } from "../context";
 import { requireDnssrvAcmeToken, requireProviderAcmeToken } from "../dnssrv/acme-token";
 import { DNSSRV_DEFAULT_URL, type DnssrvClient } from "../dnssrv/client";
 import {
+  committedFile,
+  committedInfrastructure,
   edgeHostnames,
   edgesDeleted,
+  readServedNames,
   recordCertificate,
   recordClosedFor,
   recordedCertificate,
@@ -51,6 +52,7 @@ import { type LeftAtEdge, leftNote } from "../dnssrv/left";
 import { type DnssrvRecordsOutcome, syncDnssrvRecords } from "../dnssrv/records";
 import { approveAndApplyHostPlan, type HostPlanOutcome } from "../shared/host-plan";
 import { lookupPublicAddresses, type PublicAddressLookup } from "../shared/public-dns";
+import { committableUrl } from "../shared/server-address";
 import type { ServerAddress } from "../shared/server-record";
 import { pollUntil } from "../shared/wait";
 import type { NetworkServer } from "./network";
@@ -377,6 +379,8 @@ export async function namesBeforeEdgeGoes(
     server: () => Promise<NetworkServer>;
     /** The names the plan leaves at that edge: with all of them left, none goes to the server. */
     left?: LeftAtEdge | undefined;
+    /** Where the app's names pointed before ({@link syncDnssrvRecords}). */
+    ours?: readonly string[];
     planOnly?: boolean;
   },
 ): Promise<DnssrvRecordsOutcome | undefined> {
@@ -399,6 +403,7 @@ export async function namesBeforeEdgeGoes(
     client: input.client,
     plan: withoutEdge(plan),
     address,
+    ...(input.ours === undefined ? {} : { ours: input.ours }),
     planOnly: input.planOnly === true,
     command,
     phase: input.phase,
@@ -408,6 +413,55 @@ export async function namesBeforeEdgeGoes(
   });
   if (input.planOnly !== true) await recordClosedFor(deps.paths, leaving);
   return outcome;
+}
+
+/**
+ * A stop of the infrastructure plan after the server got its certificate for a new edge, which
+ * comes before that plan's approval.
+ */
+export function afterCertificate(error: unknown): unknown {
+  if (!(error instanceof OpsCrewError)) return error;
+  const message = error.message.replace(/Nothing was changed/g, "Nothing else was changed");
+  if (message !== error.message) {
+    error.message = `${message} The server's new certificate and its daily renewal are on the server already, and the next run goes on with them.`;
+  }
+  return error;
+}
+
+/**
+ * The URL the plan records as deployed: `output`, the infrastructure's, when it names a domain.
+ * With the names in OpsCrew Managed DNS at the server's own address the infrastructure knows only
+ * that address, so the domain is the plan's; also once the DNS moved elsewhere, while the server
+ * still serves the names OpsCrew wrote. It tells every computer which name is this app's.
+ */
+export async function deployedUrl(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+  output: string | undefined,
+): Promise<string | undefined> {
+  const url = committableUrl(output);
+  const { domain, provider } = plan.dns;
+  if (url !== undefined || domain === undefined || plan.environment?.previews !== undefined) {
+    return url ?? (output === undefined ? plan.deployment.url : undefined);
+  }
+  const names = await readServedNames(deps.paths);
+  if (provider === "dnssrv" || names?.domain === domain) return `https://${domain}`;
+  return output === undefined ? plan.deployment.url : undefined;
+}
+
+/** A stop of {@link namesBeforeEdgeGoes} after the records of the older `names` were deleted. */
+export function afterOlderNames(error: unknown, names: readonly string[]): unknown {
+  if (!(error instanceof OpsCrewError)) return error;
+  const deleted = `Only the records of ${listText(names)} were deleted`;
+  const message = error.message.replace(
+    /Nothing(?: in OpsCrew Managed DNS)? was changed(?=[.:])/g,
+    deleted,
+  );
+  return new OpsCrewError(
+    error.code,
+    message.includes(deleted) ? message : `${message} ${deleted}.`,
+    { ...(error.hint === undefined ? {} : { hint: error.hint }), cause: error },
+  );
 }
 
 /**
@@ -586,17 +640,6 @@ export async function replaceOriginCertificateToken(
   });
 }
 
-/** A file as last committed, or as it is on disk without a commit. */
-export async function committedFile(
-  { paths: { root }, runner }: Pick<PhaseDeps, "paths" | "runner">,
-  path: string,
-): Promise<string | undefined> {
-  const shown = await runner
-    .run("git", ["show", `HEAD:${path}`], { cwd: root })
-    .catch(() => undefined);
-  return shown?.exitCode === 0 ? shown.stdout : await readTextIfExists(join(root, path));
-}
-
 /**
  * The edge that proxied the app's names in the infrastructure as last committed, or as it is on
  * disk without a commit: a run that only planned has written the files already.
@@ -607,12 +650,7 @@ export async function deployedEdge(
 ): Promise<string | undefined> {
   const { lastApplyAt, destroyedAt } = plan.deployment;
   if (lastApplyAt === undefined || destroyedAt !== undefined) return undefined;
-  const mainFile = rootMainFile(plan);
-  const read = (path: string) => committedFile(deps, path);
-  const [main, values] = [
-    await read(mainFile),
-    await read(mainFile.replace(/main\.tf$/, "terraform.tfvars.json")),
-  ];
+  const { main, values } = await committedInfrastructure(deps, plan);
   // DNS only: the edge's module is there, and no visitor goes through it.
   if (/"[a-z]+_proxied": false/.test(values ?? "")) return undefined;
   const module = /module "edge" \{\s+source = "\.\.\/modules\/([a-z0-9-]+)"/.exec(main ?? "")?.[1];

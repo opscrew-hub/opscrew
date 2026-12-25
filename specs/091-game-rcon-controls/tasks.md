@@ -506,3 +506,16 @@ reuse them.
     - no entry counts as checked live before a live test.
   - **Verify:** `pnpm check`.
   - **Effort:** max.
+- [x] T9118 The consoles of GoldSrc, Quake's family, Rust, 7 Days to Die and Satisfactory (#601)
+  - **Owns:** T9117's files; `packages/agents/src/values`; ADR 0043's #601 amendment.
+  - **Reads:** plan.md D10, research.md R11, #601.
+  - **Depends:** T9117.
+  - **Accept:**
+    - RCON on a public port passes for the games marked `port: public` alone, and the approval, the design
+      summary, SecOps and the guide say that the port is public;
+    - a generated password of 32 characters, used only inside the server; one somebody set stays;
+    - a refused password isn't sent again before the game's next start; a used-up limit is `unknown`;
+    - Rust's and 7 Days to Die's ports stay private as T9117's do;
+    - Satisfactory's token is the owner's, and the agent runs without it.
+  - **Verify:** `pnpm check`.
+  - **Effort:** max.

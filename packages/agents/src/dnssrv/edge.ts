@@ -4,17 +4,18 @@
  * outputs have the same names for every edge (`@opscrew/iac-templates`, `infra`).
  */
 import { join } from "node:path";
-import type { ResourceChange } from "@opscrew/contracts";
+import type { CommandRunner, ResourceChange } from "@opscrew/contracts";
 import {
   ensureStateDir,
   listText,
+  normalizeHostName,
   OpsCrewError,
   type ProjectPaths,
   readTextIfExists,
   writeFileAtomic,
 } from "@opscrew/core";
 import { EDGE_PROVIDERS, edgeProvider } from "@opscrew/edge-providers";
-import { certificateLaterHosts, proxyingEdge } from "@opscrew/iac-templates";
+import { certificateLaterHosts, proxyingEdge, rootMainFile } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { z } from "zod";
 
@@ -230,15 +231,33 @@ export async function recordServedNames(
   });
 }
 
-/** The edge in front of the plan's domain as the last apply here left it, when it is known. */
+/** The domain the app was last deployed at, from any computer; undefined at an address. */
+export function servedDomain(
+  plan: Pick<DeployPlan, "deployment">,
+  url: unknown = plan.deployment.url,
+): string | undefined {
+  if (typeof url !== "string" || !URL.canParse(url)) return undefined;
+  const { hostname: domain } = new URL(url);
+  return /[a-z]$/i.test(domain) ? normalizeHostName(domain) : undefined;
+}
+
+/** True for an edge's hostname that OpsCrew named for one app: the apps of an account share others. */
+export const isOwnEdgeAddress = (cname: string): boolean => cname.startsWith("opscrew-");
+
+/**
+ * The edge in front of the plan's domain as the last apply here left it, when it is known. At an
+ * address that apps share, only for the domain deployed last: since then the app may have moved
+ * from another computer, and another app may serve this name there.
+ */
 export async function readDnssrvEdge(
   paths: Pick<ProjectPaths, "stateDir">,
-  plan: Pick<DeployPlan, "dns">,
+  plan: Pick<DeployPlan, "dns" | "deployment">,
 ): Promise<DnssrvEdge | undefined> {
   const edge = await readRecordedEdge(paths);
   if (edge === undefined || edge.id !== plan.dns.edge || edge.domain !== plan.dns.domain) {
     return undefined;
   }
+  if (!isOwnEdgeAddress(edge.cname) && servedDomain(plan) !== edge.domain) return undefined;
   const { id: _id, domain: _domain, www: _www, ...found } = edge;
   return found;
 }
@@ -265,6 +284,58 @@ export async function recordDnssrvEdge(
             validation: [...edge.validation],
           },
   });
+}
+
+/** What reads the project's committed files. */
+interface CommittedDeps {
+  paths: Pick<ProjectPaths, "root">;
+  runner: CommandRunner;
+}
+
+/** A file as last committed, or as it is on disk without a commit. */
+export async function committedFile(
+  { paths: { root }, runner }: CommittedDeps,
+  path: string,
+): Promise<string | undefined> {
+  const shown = await runner
+    .run("git", ["show", `HEAD:${path}`], { cwd: root })
+    .catch(() => undefined);
+  return shown?.exitCode === 0 ? shown.stdout : await readTextIfExists(join(root, path));
+}
+
+/**
+ * The infrastructure's root files as last committed, or as they are on disk without a commit: a
+ * run that only planned has written them already.
+ */
+export async function committedInfrastructure(
+  deps: CommittedDeps,
+  plan: Pick<DeployPlan, "infra">,
+): Promise<{ main: string | undefined; values: string | undefined }> {
+  const mainFile = rootMainFile(plan);
+  return {
+    main: await committedFile(deps, mainFile),
+    values: await committedFile(deps, mainFile.replace(/main\.tf$/, "terraform.tfvars.json")),
+  };
+}
+
+const ValuesSchema = z.object({ domain: z.string(), www: z.boolean() });
+
+/**
+ * Whether the committed infrastructure serves `www.` of `domain`; undefined when it doesn't say, or
+ * serves another domain.
+ */
+export async function committedWww(
+  deps: CommittedDeps,
+  plan: Pick<DeployPlan, "infra">,
+  domain: string,
+): Promise<boolean | undefined> {
+  const { values } = await committedInfrastructure(deps, plan);
+  try {
+    const found = ValuesSchema.safeParse(JSON.parse(values ?? "")).data;
+    return found?.domain === domain ? found.www : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The names of the certificate the server renews through the domain's DNS, as recorded here. */

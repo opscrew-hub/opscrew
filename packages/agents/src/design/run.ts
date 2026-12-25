@@ -81,6 +81,7 @@ import {
   type LocalhostDeployTarget,
   linuxGsmOf,
   linuxGsmRconGame,
+  linuxGsmRconToken,
   type MonitoringSettings,
   type Observability,
   type OwnDeployTarget,
@@ -4549,12 +4550,12 @@ function sharedGameSummary(
 /**
  * Applies `declared.game` on a fresh plan (no previous `plan.yaml`), defaulting strategy to
  * `recreate` for LinuxGSM, with RCON's password variable a generated secret
- * ({@link rconPasswordVariable}).
+ * ({@link rconSecretVariable}).
  */
 function withFreshDeclaredGame(fresh: DeployPlan, declared: DeclaredApp | undefined): DeployPlan {
   if (declared?.game?.runtime !== "linuxgsm" || declared.game.linuxgsm === undefined) return fresh;
   const gameServer = withDeclaredGameServer(undefined, declared.game);
-  const rconPassword = rconPasswordVariable(gameServer, declared, fresh);
+  const rconPassword = rconSecretVariable(gameServer, declared, fresh);
   return {
     ...fresh,
     app: { ...fresh.app, env: withRconPassword(fresh.app.env, rconPassword) },
@@ -4564,43 +4565,47 @@ function withFreshDeclaredGame(fresh: DeployPlan, declared: DeclaredApp | undefi
 }
 
 /**
- * The name of RCON's password variable for an agent with `rcon`, whatever its console or runtime
- * (ADR 0043, 2026-12-11 amendment; feature 091, spec FR-9110, FR-9181), else undefined. The
- * password is OpsCrew's, so a declared app that names the variable itself is refused.
+ * RCON's password variable for an agent with `rcon`, whatever its console or runtime
+ * (ADR 0043, 2026-12-11 amendment; feature 091, spec FR-9110, FR-9181), else undefined: a
+ * generated secret. A game that makes its console's token itself (#601) has the user's there, who
+ * can give it only once the game runs. The variable is OpsCrew's to add, so a declared app that
+ * names it itself is refused.
  * @throws OpsCrewError `INVALID_INPUT` when `declared`'s `app.env` names the variable.
  */
-function rconPasswordVariable(
+function rconSecretVariable(
   gameServer: DeployPlan["gameServer"],
   declared: DeclaredApp | undefined,
   plan: DeployPlan,
-): string | undefined {
+): DeployPlan["app"]["env"][number] | undefined {
   const agent = gameServer?.agent;
+  const token = linuxGsmRconToken({ gameServer });
   if (agent?.rcon === undefined) return undefined;
   const name = agent.rcon.passwordVar;
   if (declared?.app?.env?.some((variable) => variable.name === name)) {
     const file = declaredFile(plan.app.key);
     throw new OpsCrewError(
       "INVALID_INPUT",
-      `${file} declares ${name} in app.env, but OpsCrew generates RCON's password in it (gameServer.agent.rcon.passwordVar). plan.yaml was not changed.`,
+      `${file} declares ${name} in app.env, but ${token ? "OpsCrew adds it for the token of the game's console" : "OpsCrew generates RCON's password in it"} (gameServer.agent.rcon.passwordVar). plan.yaml was not changed.`,
       { hint: `Remove ${name} from app.env in ${file}, then run \`opscrew design\` again.` },
     );
   }
-  return name;
+  return token
+    ? { name, secret: true, source: "user", optional: true }
+    : { name, secret: true, source: "generated" };
 }
 
 /**
- * `env` with the variable `name` as a generated secret, in place of any of that name: OpsCrew
- * generates its value once at provision and keeps it from then on. `env` as it is without `name`.
+ * `env` with RCON's `password` variable ({@link rconSecretVariable}) in place of any of that name:
+ * OpsCrew generates its value once at provision and keeps it from then on. `env` as it is without.
  */
 function withRconPassword(
   env: DeployPlan["app"]["env"],
-  name: string | undefined,
+  password: DeployPlan["app"]["env"][number] | undefined,
 ): DeployPlan["app"]["env"] {
-  if (name === undefined) return env;
-  const generated = { name, secret: true, source: "generated" as const };
-  return env.some((variable) => variable.name === name)
-    ? env.map((variable) => (variable.name === name ? generated : variable))
-    : [...env, generated];
+  if (password === undefined) return env;
+  return env.some((variable) => variable.name === password.name)
+    ? env.map((variable) => (variable.name === password.name ? password : variable))
+    : [...env, password];
 }
 
 /**
@@ -4633,7 +4638,7 @@ function withRconPassword(
  * storage, the web process's memory) are already the user's: `fresh` was made from
  * `designComponents` with this previous plan. `gameServer` is kept too (not on a server-less
  * target), its agent taking `declared`'s `game` when it is set ({@link declaredGameAgent}); with
- * `rcon`, RCON's password variable is a generated secret ({@link rconPasswordVariable}).
+ * `rcon`, RCON's password variable is a generated secret ({@link rconSecretVariable}).
  */
 function keepPlanSettings(
   fresh: DeployPlan,
@@ -4707,7 +4712,7 @@ function keepPlanSettings(
     previous.dns.provider === "none" &&
     fresh.target.provider === "cloudflare-workers" &&
     fresh.dns.provider === "cloudflare";
-  const rconPassword = serverless ? undefined : rconPasswordVariable(gameServer, declared, fresh);
+  const rconPassword = serverless ? undefined : rconSecretVariable(gameServer, declared, fresh);
   requireMovingZoneKept(fresh, previous);
   const kept = DeployPlanSchema.safeParse({
     ...fresh,
@@ -4800,7 +4805,9 @@ function keepPlanSettings(
   });
   if (kept.success) {
     // RCON's password is OpsCrew's now, never one the user added by hand.
-    const names = added.map((variable) => variable.name).filter((name) => name !== rconPassword);
+    const names = added
+      .map((variable) => variable.name)
+      .filter((name) => name !== rconPassword?.name);
     const notes = leavingWorkersDev
       ? [
           "Now that the site uses a custom domain on Cloudflare, target.workersDev is turned off and security.wafCustomRules is turned on.",

@@ -101,14 +101,21 @@ import {
   recordCertificate,
   recordClosedFor,
   recordDnssrvEdge,
+  recordServedNames,
+  servedDomain,
 } from "../dnssrv/edge";
 import {
+  doubtfulAtEdge,
+  doubtfulAtServer,
+  doubtfulNote,
   edgeInState,
   type LeftAtEdge,
   leftAtEdge,
   leftAtServer,
   leftNote,
+  notedTargets,
   removeLeftAtEdge,
+  servedWww,
 } from "../dnssrv/left";
 import {
   type DnssrvRecordsOutcome,
@@ -116,6 +123,7 @@ import {
   preflightDnssrv,
   replacedForMs,
   syncDnssrvRecords,
+  targetsOf,
 } from "../dnssrv/records";
 import { mailDnsPlanFile } from "../domain/mail-dns";
 import { builderBranch, followsBranch, workflowBranch } from "../environments/branches";
@@ -177,7 +185,6 @@ import {
   approveAndWriteRenderedFiles,
   chooseEngine,
   closedPlan,
-  committableUrl,
   continuesHint,
   createsServer,
   ensureDeployKey,
@@ -317,10 +324,13 @@ import {
   tfvarsText,
 } from "./disk-guard";
 import {
+  afterCertificate,
+  afterOlderNames,
   beforeNamesNote,
   certificateFirst,
   closedServerNote,
   deployedEdge,
+  deployedUrl,
   edgeApprovalNotes,
   edgeCertificateStep,
   leavesEdgeNote,
@@ -1360,7 +1370,9 @@ async function provisionFlow(
   // never taken for the infrastructure plan's among `--approve` hashes.
   const dnssrv =
     plan.dns.provider === "dnssrv" ? (services.dnssrv ?? createDnssrvClient(deps)) : undefined;
-  let dnssrvHash: string | undefined;
+  const dnssrvHashes: string[] = [];
+  // Where the app's names pointed before this run, which changes what this computer notes of it.
+  const pointedAt = await notedTargets(deps.paths, plan);
   if (dnssrv !== undefined) {
     await preflightDnssrv(deps, { client: dnssrv, plan });
     const known = (await readServerAddresses(deps.paths)).deployment;
@@ -1368,8 +1380,13 @@ async function provisionFlow(
     // An edge not on record yet: the names may go to the server first, before the one it replaces.
     if (known !== undefined) {
       const target = edge === undefined ? withoutEdge(plan) : plan;
-      dnssrvHash = (await dnssrvRecordsPlan(dnssrv, target, known, undefined, undefined, edge)).plan
-        .planHash;
+      // The state may tell later that a `www.` is the app's (`pointedAt`), and that is another hash.
+      for (const ours of [pointedAt, "any"] as const) {
+        const found = await dnssrvRecordsPlan(
+          ...([dnssrv, target, known, undefined, undefined, edge, ours] as const),
+        );
+        dnssrvHashes.push(found.plan.planHash);
+      }
     }
   }
   // The names an edit of the plan leaves at an edge: their records go before the infrastructure.
@@ -1398,7 +1415,7 @@ async function provisionFlow(
   const saved = await savedInfrastructureHashes(deps, options, plan, [
     ...cloudflarePlanHashes(shared),
     ...uptimeHashes,
-    ...(dnssrvHash === undefined ? [] : [dnssrvHash]),
+    ...dnssrvHashes,
     ...(left?.planHash === undefined ? [] : [left.planHash]),
     ...(certificateHash === undefined ? [] : [certificateHash]),
   ]);
@@ -2100,27 +2117,55 @@ async function provisionFlow(
   /** The app's server while its edge goes, before this run's own steps on it. */
   const edgeServer = () =>
     serverForNetwork(deps, { plan, services, phase, ownRun, extraOwn }, APP_SERVER);
-  // Without this computer's record of the edge, the state says where the names pointed (#599).
+  // Without this computer's record of the edge, or with one from before the app was deployed at
+  // another domain, the state says where the names pointed (#599).
+  const noted = await readRecordedEdge(deps.paths);
+  const edgeId = edgeBefore ?? noted?.id;
+  let stateOutputs: ReturnType<typeof infrastructureOutputs> | undefined;
   const unknownEdge =
-    edgeBefore !== undefined && (await readRecordedEdge(deps.paths)) === undefined
-      ? {
-          id: edgeBefore,
-          outputs: () =>
-            infrastructureOutputs(deps, plan, { engine: async () => engine, engineEnv }),
-        }
-      : undefined;
+    edgeId === undefined || (noted !== undefined && noted.domain === servedDomain(plan))
+      ? undefined
+      : {
+          id: edgeId,
+          outputs: () => {
+            stateOutputs ??= infrastructureOutputs(deps, plan, {
+              engine: async () => engine,
+              engineEnv,
+            });
+            return stateOutputs;
+          },
+        };
   if (unknownEdge !== undefined) {
-    left = await leftAtEdge(deps, { plan, client: managedDns, state: unknownEdge });
-  } else if (left === undefined && edgeBefore === undefined && hadDeployment) {
+    const found = await leftAtEdge(deps, { plan, client: managedDns, state: unknownEdge });
+    if (edgeBefore !== undefined || found !== undefined) left = found;
+  }
+  if (left === undefined && edgeBefore === undefined && hadDeployment) {
     // Another computer's app: the state has the server's address (#607).
     const outputs = () =>
       infrastructureOutputs(deps, plan, { engine: async () => engine, engineEnv });
     left = await leftAtServer(deps, { plan, client: managedDns, state: { outputs } });
   }
-  const stillServed =
-    unknownEdge === undefined || dnssrv !== undefined || thirdPartyEdgeId(plan) !== edgeBefore
+  const doubtful = previews
+    ? undefined
+    : await doubtfulAtEdge(deps, {
+        ...{ plan, client: managedDns, left },
+        ...(unknownEdge === undefined ? {} : { state: unknownEdge }),
+      });
+  const doubtfulHere =
+    previews || edgeBefore !== undefined
       ? undefined
-      : await edgeInState(plan, unknownEdge);
+      : await doubtfulAtServer(deps, { plan, client: managedDns, left });
+  for (const names of [doubtful, doubtfulHere]) {
+    if (names !== undefined) deps.reporter.warn(doubtfulNote(names, plan.app.name));
+  }
+  const inState = unknownEdge === undefined ? undefined : await edgeInState(plan, unknownEdge);
+  if (inState?.domain === plan.dns.domain) pointedAt.push(...targetsOf(undefined, inState));
+  const servedNow =
+    dnssrv !== undefined || thirdPartyEdgeId(plan) !== edgeBefore ? undefined : inState;
+  const stillServed =
+    servedNow === undefined
+      ? undefined
+      : { ...servedNow, www: await servedWww(deps, plan, servedNow) };
   /** When resolvers have let go of the records this run replaced. */
   let settledAt = 0;
   const now = services.now ?? Date.now;
@@ -2144,6 +2189,7 @@ async function provisionFlow(
   let ownDnsSaid = false;
   const newEdge = previews ? [] : newEdgeNotes(plan, edgeBefore);
   let certificateDone = false;
+  let certificateAdded = false;
   /** The certificate a new edge checks, while the app's names still are where they were (#607). */
   const certificateBeforeNames = async (saved: SavedPlan): Promise<void> => {
     if (
@@ -2165,6 +2211,7 @@ async function provisionFlow(
         phase,
       });
       certificateDone = true;
+      certificateAdded = outcome?.applied === true;
       if (outcome?.approval) approvals.push(approvalEntry(outcome.approval));
     } catch (error) {
       deps.reporter.warn(beforeNamesNote(plan));
@@ -2232,6 +2279,12 @@ async function provisionFlow(
       // user ordered is adopted, by the id the approved plan holds.
       beforeApply: async (saved) => {
         // First of all: refused, nothing has changed yet.
+        const leaves = left;
+        const older = await settleLeft(false, ({ displayName, edge, names }) =>
+          edge === undefined
+            ? `Nothing was changed: the app keeps working at ${listText(names)}.`
+            : `Nothing was changed: ${displayName} is still in front of the app, which keeps working.`,
+        );
         if (dnssrv !== undefined) {
           const namesFirst = await namesBeforeEdgeGoes(deps, {
             plan,
@@ -2241,15 +2294,13 @@ async function provisionFlow(
             command: rerun,
             phase,
             server: edgeServer,
-            left,
+            left: leaves,
+            ours: pointedAt,
+          }).catch((error: unknown) => {
+            throw older?.applied === true ? afterOlderNames(error, leaves?.names ?? []) : error;
           });
           replacedNames(namesFirst);
         }
-        await settleLeft(false, ({ displayName, edge, names }) =>
-          edge === undefined
-            ? `Nothing was changed: the app keeps working at ${listText(names)}.`
-            : `Nothing was changed: ${displayName} is still in front of the app, which keeps working.`,
-        );
         // The certificate went with the server it was on.
         if (replacesAppServer(plan, saved)) await recordCertificate(deps.paths, undefined);
         await first.hooks.beforeApply(saved);
@@ -2303,7 +2354,8 @@ async function provisionFlow(
     if (!ownServer && isUserFacingError(error) && error.code === "ENGINE_FAILED") {
       await refreshServerAddress(deps, engine, dir, engineEnv);
     }
-    throw first.stopped(error);
+    const stop = first.stopped(error);
+    throw certificateAdded ? afterCertificate(stop) : stop;
   }
   // A plan that asked for no approval (`--plan-only`, or nothing to change) said nothing of it yet.
   if (ownDns !== undefined && !ownDnsSaid) deps.reporter.warn(ownDns);
@@ -2442,6 +2494,7 @@ async function provisionFlow(
         phase,
         server: edgeServer,
         left,
+        ours: pointedAt,
         planOnly: true,
       });
       dnsRecordsPlanHash = before?.pendingHash;
@@ -2461,6 +2514,7 @@ async function provisionFlow(
             plan,
             address: known,
             ...(edge === undefined ? {} : { edge }),
+            ours: pointedAt,
             planOnly: true,
             command: rerun,
             phase,
@@ -2920,7 +2974,7 @@ async function provisionFlow(
       : undefined;
   const recordOf = deploymentRecord(deps, {
     plan,
-    url: outputUrl === undefined ? plan.deployment.url : committableUrl(outputUrl),
+    url: await deployedUrl(deps, plan, outputUrl),
     iac: applied,
     approvals,
     setupFee,
@@ -2938,10 +2992,14 @@ async function provisionFlow(
       `The records of ${listText(names)} still point at ${displayName}, which ${edge === undefined ? "stops serving them with the next deploy" : "no longer serves them"}.`,
   );
 
+  // Said once: the outdated record has no more to tell. Behind an edge the next lines write it anew.
+  if (doubtful !== undefined) await recordDnssrvEdge(deps.paths, plan, undefined);
+  if (doubtfulHere !== undefined) await recordServedNames(deps.paths, plan, undefined);
+
   // The DNS moved elsewhere and the same edge stays: a later run has to find its names again.
   if (stillServed !== undefined && stillServed.domain === plan.dns.domain) {
-    const { id, domain, www: _www, ...edge } = stillServed;
-    const at = { dns: { ...plan.dns, domain, www: true, edge: id as DeployPlan["dns"]["edge"] } };
+    const { id, domain, www, ...edge } = stillServed;
+    const at = { dns: { ...plan.dns, domain, www, edge: id as DeployPlan["dns"]["edge"] } };
     await recordDnssrvEdge(deps.paths, at, edge);
   }
 
@@ -2959,6 +3017,7 @@ async function provisionFlow(
           plan,
           address,
           ...(edge === undefined ? {} : { edge }),
+          ours: pointedAt,
           planOnly: false,
           command: rerun,
           phase,

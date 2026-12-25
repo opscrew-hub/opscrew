@@ -55,15 +55,15 @@ async function game(
   const run = (
     command: string,
     password = PASSWORD,
-    o: Partial<Pick<SourceConsoleOptions, "zeroId" | "mask">> = {},
+    o: Partial<Pick<SourceConsoleOptions, "zeroId" | "mask" | "limits">> = {},
   ) =>
     runSourceCommand(
       {
+        limits: { ...SOURCE_CONSOLE_LIMITS, loginMs: 300, answerMs: 400, quietMs: 200 },
         ...o,
         connectTcp: connect,
         host: LOOPBACK,
         port,
-        limits: { ...SOURCE_CONSOLE_LIMITS, loginMs: 300, answerMs: 400, quietMs: 200 },
       },
       command,
       password,
@@ -144,6 +144,60 @@ describe("runSourceCommand", () => {
       receipt: "none",
       code: "login-refused",
     });
+  });
+
+  it("waits long enough for HumanitZ, whose login and answers have id 0 and take 3 seconds", async () => {
+    const humanitz = () =>
+      game(
+        (socket) => setTimeout(() => socket.write(packet(0, 0, "2 connected.\r\n")), 3000),
+        (socket) =>
+          setTimeout(() => {
+            socket.write(packet(0, 0, "None"));
+            socket.write(packet(0, 2, ""));
+          }, 3000),
+      );
+    const limits = SOURCE_CONSOLE_LIMITS;
+    expect(await (await humanitz()).run("info", PASSWORD, { zeroId: true, limits })).toEqual({
+      receipt: "answered",
+      answer: "2 connected.\r\n",
+    });
+    expect(await (await humanitz()).run("info", PASSWORD, { limits })).toEqual({
+      receipt: "none",
+      code: "login-timeout",
+    });
+  }, 30_000);
+
+  it("takes Conan Exiles' answers: the login's id or 0, and the login's type", async () => {
+    let first = 0;
+    const conan = (type: number, answerId: () => number) =>
+      game(
+        (socket) => socket.end(packet(answerId(), type, "Successfully executed: broadcast hi")),
+        (socket, id, password) => {
+          first = id;
+          socket.write(packet(password === PASSWORD ? 0 : -1, 2, "Authenticated."));
+        },
+      );
+    for (const type of [0, 2]) {
+      for (const answerId of [() => first, () => 0]) {
+        const { run } = await conan(type, answerId);
+        expect(await run("broadcast hi", PASSWORD, { zeroId: true })).toEqual({
+          receipt: "answered",
+          answer: "Successfully executed: broadcast hi",
+        });
+      }
+    }
+    const { run, commands } = await conan(2, () => first);
+    expect(await run("help", "wrong", { zeroId: true })).toEqual({
+      receipt: "none",
+      code: "login-refused",
+    });
+    expect(commands).toEqual([]);
+    // Every other game's answer has the command's id and type 0.
+    const other = await game((socket) => {
+      socket.write(packet(1, 0, "login"));
+      socket.write(packet(2, 2, "login"));
+    });
+    expect(await other.run("status")).toMatchObject({ receipt: "unknown" });
   });
 
   it("masks the answer before it cuts it", async () => {
