@@ -139,6 +139,32 @@ describe("the public address of an app's server on Google Cloud (#575)", () => {
     expect(deps.reporter.text()).toContain("Your reserved address shop-ip stays");
   });
 
+  it("keeps the name when the server isn't found, unless Google Cloud no longer lists it", async () => {
+    let status = answer("RUNNING", LENT, "shop-ip");
+    const made = await provisioned([SERVER, ...OTHERS], async () => status);
+    const { deps, plan, engine, cloud, compute } = made;
+    engine.resources = [SERVER, `data.${RESERVED}`, ...OTHERS];
+    const again = async (addressReservedAs?: string | false) => {
+      status = answer("HTTP 404");
+      status = {
+        ...status,
+        compute: {
+          ...status.compute,
+          ...(addressReservedAs === undefined ? {} : { addressReservedAs }),
+        },
+      };
+      await provisionManagedCloud("gcp", deps, { plan, engine, secrets: [] });
+      return readFile(join(deps.paths.root, plan.infra.dir, "compute.tf"), "utf8");
+    };
+    // The list of reserved addresses wasn't answered, or still has it.
+    expect(await again()).toBe(compute);
+    expect(await again("shop-ip")).toBe(compute);
+    const asked = cloud.calls.findLast(({ method }) => method === "readStatus")?.input;
+    expect(asked).toMatchObject({ reservedAs: "shop-ip" });
+    // The user deleted it, and every plan that reads it would fail.
+    expect(await again(false)).not.toContain("shop-ip");
+  });
+
   it("no longer names the user's once the server has none", async () => {
     let status = answer("RUNNING", LENT, "shop-ip");
     const { deps, plan, engine } = await provisioned([SERVER, ...OTHERS], async () => status);
