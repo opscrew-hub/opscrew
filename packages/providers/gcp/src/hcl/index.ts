@@ -61,6 +61,8 @@ export interface RenderGcpHclContext {
   readonly dataTask?: ManagedCloudDataTask;
   /** The rules already on the bucket (the contract's `fileRules`). */
   readonly fileRules?: ManagedCloudFileRules;
+  /** The app's bucket that is there already (the contract's `keptBucket`). */
+  readonly keptBucket?: string;
   /** What the state holds (the contract's `stateResources`). */
   readonly stateResources?: readonly string[];
   readonly github: {
@@ -841,6 +843,13 @@ export function gcpFilesKeptDays(target: Pick<GcpTarget, "components">): number 
   return typeof days === "number" ? Math.max(days, 7) : 7;
 }
 
+/** `text` as a label's value, which Google takes in few characters. */
+export const gcpLabel = (text: string): string =>
+  text
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, "-")
+    .slice(0, 63);
+
 /** The name of a bucket that OpsCrew 0.2.17 or before made. */
 export const gcpFilesBucket = (appName: string, environment: string) =>
   hashedGcpId("opscrew", `${appName}-${environment}-assets`, 63);
@@ -903,13 +912,30 @@ function renderStorageTf(ctx: RenderGcpHclContext): string | undefined {
   if (storage === undefined) return undefined;
   const publicAccess = ctx.target.guardrails.privateStorage === false;
 
-  return `# Single-region GCS bucket co-located with Cloud Run (uniform access + public prevention)
+  const kept =
+    ctx.keptBucket === undefined
+      ? ""
+      : `# The app's bucket from before is still there, with its files.
+import {
+  to = google_storage_bucket.app
+  id = ${hclString(ctx.keptBucket)}
+}
+
+`;
+  return `${kept}# Single-region GCS bucket co-located with Cloud Run (uniform access + public prevention)
 resource "google_storage_bucket" "app" {
   name                        = ${bucketName(ctx)}
   location                    = var.region
   uniform_bucket_level_access = true
   public_access_prevention    = ${hclString(publicAccess ? "inherited" : "enforced")}
   force_destroy               = false
+
+  # By these OpsCrew knows the bucket as this app's once nothing else of the app is left.
+  labels = {
+    managed-by  = "opscrew"
+    app         = ${hclString(gcpLabel(ctx.appName))}
+    environment = ${hclString(gcpLabel(ctx.environment))}
+  }
 
   # A replaced or deleted file can be put back for as long as the database's backups are kept.
   versioning {

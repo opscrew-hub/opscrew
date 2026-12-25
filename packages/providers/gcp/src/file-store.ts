@@ -29,12 +29,12 @@ interface Answer {
 /** `again`: an earlier try of the same call may have done it, and its answer got lost. */
 type Told = Answer & { readonly again: boolean };
 
-const recordOf = (value: unknown): Record<string, unknown> =>
+export const recordOf = (value: unknown): Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {};
 
-interface Tools {
+export interface Tools {
   readonly fetch: (method: "GET" | "POST" | "DELETE", url: string) => Promise<Answer>;
   readonly refused: (what: string, answer: Answer, permission?: string) => Error;
   readonly deps: Pick<ManagedCloudConnectorDeps, "redactor">;
@@ -110,23 +110,9 @@ export async function gcpFileRules(
   return { yours, ...(days === undefined ? {} : { days }) };
 }
 
-/** The connector's `fileStore`. */
-export function gcpFileStore(tools: Tools, files: unknown): ManagedCloudFileStore {
-  const { bucket } = recordOf(files);
-  if (typeof bucket !== "string" || !BUCKET_NAME.test(bucket)) {
-    throw new GcpProviderError(
-      "PHASE_PRECONDITION",
-      "The app's bucket doesn't keep old versions of its files yet. Nothing was changed.",
-      {
-        hint: "Run `opscrew provision`: its plan turns that on. Files can go back to a moment after it.",
-      },
-    );
-  }
-  const objects = `${API}/${bucket}/o`;
-  // One part of the address, slashes too, so any name is only that file.
-  const object = (name: string) => `${objects}/${encodeURIComponent(name)}`;
-
-  async function ask(...call: Parameters<typeof tools.fetch>): Promise<Told> {
+/** One call, tried again while Google Cloud is busy. */
+export function asking(tools: Tools) {
+  return async (...call: Parameters<typeof tools.fetch>): Promise<Told> => {
     for (let tries = 1; ; tries++) {
       try {
         const answer = await tools.fetch(...call);
@@ -143,7 +129,26 @@ export function gcpFileStore(tools: Tools, files: unknown): ManagedCloudFileStor
       }
       await tools.sleep(1000 * 2 ** (tries - 1));
     }
+  };
+}
+
+/** The connector's `fileStore`. */
+export function gcpFileStore(tools: Tools, files: unknown): ManagedCloudFileStore {
+  const { bucket } = recordOf(files);
+  if (typeof bucket !== "string" || !BUCKET_NAME.test(bucket)) {
+    throw new GcpProviderError(
+      "PHASE_PRECONDITION",
+      "The app's bucket doesn't keep old versions of its files yet. Nothing was changed.",
+      {
+        hint: "Run `opscrew provision`: its plan turns that on. Files can go back to a moment after it.",
+      },
+    );
   }
+  const objects = `${API}/${bucket}/o`;
+  // One part of the address, slashes too, so any name is only that file.
+  const object = (name: string) => `${objects}/${encodeURIComponent(name)}`;
+
+  const ask = asking(tools);
   /** The file as it is now, after a write whose answer got lost. */
   const live = async (name: string) => {
     const { status, json } = await ask("GET", `${object(name)}?fields=size,crc32c`);

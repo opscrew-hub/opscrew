@@ -247,6 +247,8 @@ export interface RenderAwsHclContext {
   readonly dataTask?: ManagedCloudDataTask;
   /** The rules already on the bucket (the contract's `fileRules`). */
   readonly fileRules?: ManagedCloudFileRules;
+  /** The app's bucket that is there already (the contract's `keptBucket`). */
+  readonly keptBucket?: string;
   /** What the state holds (the contract's `stateResources`). */
   readonly stateResources?: readonly string[];
 }
@@ -2241,13 +2243,25 @@ resource "terraform_data" "files_since" {
 `;
 }
 
+/** Takes over the app's bucket that an earlier destroy kept, with the files in it. */
+const keptBucket = ({ keptBucket: name }: RenderAwsHclContext): string =>
+  name === undefined
+    ? ""
+    : `# The app's bucket from before is still there, with its files.
+import {
+  to = aws_s3_bucket.uploads
+  id = "${hclString(name)}"
+}
+
+`;
+
 function renderStorageTf(ctx: RenderAwsHclContext): string | undefined {
   if (ctx.target.components.storage === undefined) return undefined;
   const served =
     awsAppBucket(ctx.target) === undefined
       ? "(served via CloudFront OAC)"
       : "for the app's files: only the app's own role reads and writes them";
-  return `# Private S3 bucket with Block Public Access and AES-256 encryption at rest ${served}.
+  return `${keptBucket(ctx)}# Private S3 bucket with Block Public Access and AES-256 encryption at rest ${served}.
 resource "aws_s3_bucket" "uploads" {
   ${bucketNameAttribute(ctx.target)}
 }

@@ -375,6 +375,32 @@ export interface ManagedCloudConnector {
     readonly account: string;
     readonly idVariable: string;
   }): ManagedCloudFileKeys;
+  /**
+   * The app's file bucket as the cloud shows it, from calls that only read and cost nothing;
+   * `undefined` when there is none (feature 109). Without `name` it is the one that `target`'s
+   * infrastructure would make, for a bucket that outlived the infrastructure: `undefined` too where
+   * only the cloud knows that name. Optional.
+   */
+  bucket?(input: {
+    readonly region: string;
+    readonly appName: string;
+    readonly environment: string;
+    readonly target: unknown;
+    readonly name?: string;
+    /** Who the app signs in to it as, and the right it has there, as the infrastructure's state says. */
+    readonly access?: { readonly identity: string; readonly right?: string };
+  }): Promise<ManagedCloudBucket | undefined>;
+  /**
+   * Deletes every version of every file in the bucket, for good, and with `remove` the bucket too. Run
+   * again, it goes on with what is left. Called only after an approval that names the bucket. Optional.
+   */
+  emptyBucket?(input: {
+    readonly region: string;
+    readonly appName: string;
+    readonly environment: string;
+    readonly name: string;
+    readonly remove: boolean;
+  }): Promise<void>;
   listSnapshots(input: {
     readonly region: string;
     readonly identifierPrefix: string;
@@ -394,6 +420,25 @@ export interface ManagedCloudConnector {
     readonly dbSubnetGroupName?: string;
     readonly vpcSecurityGroupIds?: readonly string[];
   }): Promise<ManagedCloudRestoreDrillResult>;
+}
+
+/** An app's file bucket as its cloud shows it. What the cloud didn't say is absent. */
+export interface ManagedCloudBucket {
+  readonly name: string;
+  /**
+   * `app`: in the app's account, with the marks OpsCrew gives this app's bucket. `unmarked`: in that
+   * account, without them. `closed`: of another account, or not for these credentials to read.
+   */
+  readonly whose: "app" | "unmarked" | "closed";
+  /** Nobody on the internet can be let into it. */
+  readonly private?: boolean;
+  /** Whether the app has its right to the files. */
+  readonly reachable?: boolean;
+  /** What it holds by the cloud's own count, old versions included, which can be a day old. */
+  readonly bytes?: number;
+  readonly files?: number;
+  /** What holding that costs a month. */
+  readonly monthlyUsd?: number;
 }
 
 /** What the data task runs, from core: the images by digest, and the programs `sh -c` runs in them. */
@@ -753,6 +798,11 @@ export interface ManagedCloudProviderDefinition {
      * `stateResources` holds. Absent: OpsCrew's own rule ends the old versions.
      */
     readonly fileRules?: ManagedCloudFileRules;
+    /**
+     * The name of the app's file bucket that is there and that the state doesn't hold, which the
+     * files take over with what is in it (feature 109). Absent: they make a new one.
+     */
+    readonly keptBucket?: string;
   }) => readonly ManagedCloudRenderedFile[];
   /** Pure keyless OIDC GitHub Actions deploy workflow renderer. */
   readonly renderWorkflow?: (input: {

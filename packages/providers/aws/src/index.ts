@@ -181,6 +181,7 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.wafCustomRules === false ? { wafCustomRules: false } : {}),
       ...(input.dataTask === undefined ? {} : { dataTask: input.dataTask }),
       ...(input.fileRules === undefined ? {} : { fileRules: input.fileRules }),
+      ...(input.keptBucket === undefined ? {} : { keptBucket: input.keptBucket }),
       ...(input.stateResources === undefined ? {} : { stateResources: input.stateResources }),
     });
   },

@@ -29,6 +29,9 @@ const REDIS_API_VERSION = "2025-07-01";
 const VAULT_API_VERSION = "7.4";
 const CONTAINER_APPS_API_VERSION = "2024-03-01";
 const STORAGE_API_VERSION = "2023-05-01";
+const GROUPS_API_VERSION = "2021-04-01";
+/** The role "Storage Blob Data Contributor", by its id, which every subscription shares. */
+const BLOB_CONTRIBUTOR = "ba92f5b4-2d11-453d-a403-e96b0029c9fe";
 /** OpsCrew's own rule in the lifecycle policy of the app's storage, by its name there. */
 export const OLD_VERSIONS_RULE = "old-versions";
 /** Azure gives a new role in up to ten minutes: how long a first write waits for it. */
@@ -388,6 +391,12 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
     }
     return { status: res.status, json, text, headers: res.headers };
   }
+
+  const storageError = (what: string, res: { status: number; text: string }) =>
+    new AzureProviderError(
+      "COMMAND_FAILED",
+      `Azure ${what} (HTTP ${res.status}): ${answered(res.text)}`,
+    );
 
   const succeeded = (status: number) => status >= 200 && status < 300;
 
@@ -1173,6 +1182,94 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
         },
         input,
       ),
+
+    async bucket({ appName, environment, access, ...input }) {
+      const name = input.name ?? uniqueNames(appName, environment).storage;
+      const group = `/subscriptions/{subscriptionId}/resourceGroups/${encodeURIComponent(azureResourceGroupName(appName, environment))}`;
+      const account = `${group}/providers/Microsoft.Storage/storageAccounts/${encodeURIComponent(name)}`;
+      const its = await armRequest("GET", `${account}?api-version=${STORAGE_API_VERSION}`);
+      if (its.status === 404) return undefined;
+      if (its.status === 403) return { name, whose: "closed" };
+      const holder = await armRequest("GET", `${group}?api-version=${GROUPS_API_VERSION}`);
+      for (const res of [its, holder]) {
+        if (!succeeded(res.status)) throw storageError("didn't show the app's storage", res);
+      }
+      const tags = objectOf(objectOf(holder.json).tags);
+      const marked =
+        tags.managed_by === "opscrew" && tags.app === appName && tags.environment === environment;
+      const settings = objectOf(objectOf(its.json).properties);
+
+      /** What `read` gives, or nothing when Azure refuses it: a part of a status, not the status. */
+      const ifRead = async <T>(read: () => Promise<T>) => read().catch(() => undefined);
+      const latest = async (of: string, metric: string): Promise<number | undefined> => {
+        const end = now();
+        const query = new URLSearchParams({
+          "api-version": "2023-10-01",
+          metricnames: metric,
+          aggregation: "Average",
+          interval: "PT1H",
+          timespan: `${new Date(end.getTime() - 48 * HOUR_MS).toISOString()}/${end.toISOString()}`,
+        });
+        const res = await armRequest("GET", `${of}/providers/Microsoft.Insights/metrics?${query}`);
+        const [found] = listOf(objectOf(res.json).value);
+        const [series] = listOf(found?.timeseries);
+        return listOf(series?.data)
+          .flatMap(({ average }) => (typeof average === "number" ? [average] : []))
+          .at(-1);
+      };
+      const reachable =
+        access === undefined
+          ? undefined
+          : await ifRead(async () => {
+              const query = new URLSearchParams({
+                "api-version": "2022-04-01",
+                $filter: `principalId eq '${access.identity}'`,
+              });
+              const res = await armRequest(
+                "GET",
+                `${account}/providers/Microsoft.Authorization/roleAssignments?${query}`,
+              );
+              return succeeded(res.status)
+                ? listOf(objectOf(res.json).value).some(({ properties }) =>
+                    String(objectOf(properties).roleDefinitionId).endsWith(BLOB_CONTRIBUTOR),
+                  )
+                : undefined;
+            });
+      const blobs = `${account}/blobServices/default`;
+      const bytes = await ifRead(() => latest(blobs, "BlobCapacity"));
+      const files = await ifRead(() => latest(blobs, "BlobCount"));
+      return {
+        name,
+        whose: marked ? "app" : "unmarked",
+        private:
+          settings.publicNetworkAccess === "Disabled" || settings.allowBlobPublicAccess === false,
+        ...(reachable === undefined ? {} : { reachable }),
+        ...(bytes === undefined ? {} : { bytes }),
+        ...(files === undefined ? {} : { files }),
+      };
+    },
+
+    /** Azure deletes a storage account with what is in it. */
+    async emptyBucket({ appName, environment, name, remove }) {
+      if (!remove) return;
+      const group = `/subscriptions/{subscriptionId}/resourceGroups/${encodeURIComponent(azureResourceGroupName(appName, environment))}`;
+      const account = `${group}/providers/Microsoft.Storage/storageAccounts/${encodeURIComponent(name)}`;
+      const gone = await armRequest("DELETE", `${account}?api-version=${STORAGE_API_VERSION}`);
+      if (!succeeded(gone.status) && gone.status !== 404) {
+        throw storageError(`didn't delete the storage account ${name}`, gone);
+      }
+      await finished(gone, `the deletion of the storage account ${name}`);
+      // The group stayed for it alone: with something else in it, it stays.
+      const rest = await armRequest("GET", `${group}/resources?api-version=${GROUPS_API_VERSION}`);
+      if (rest.status === 404) return;
+      const { value } = objectOf(rest.json);
+      if (!succeeded(rest.status) || !Array.isArray(value) || value.length > 0) return;
+      const removed = await armRequest("DELETE", `${group}?api-version=${GROUPS_API_VERSION}`);
+      if (!succeeded(removed.status) && removed.status !== 404) {
+        throw storageError("didn't delete the app's empty resource group", removed);
+      }
+      await finished(removed, "the deletion of the app's resource group");
+    },
 
     async fileRules({ appName, environment, outputs }) {
       const { storage_url: url } = outputs;

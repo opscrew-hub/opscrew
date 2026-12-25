@@ -46,7 +46,7 @@ interface Asked {
   readonly conflictEnds?: true;
 }
 
-const encode = (text: string) =>
+export const encode = (text: string) =>
   encodeURIComponent(text).replace(
     /[!'()*]/g,
     (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
@@ -61,9 +61,9 @@ const plain = (xml: string) =>
     .replaceAll("&gt;", ">")
     .replace(/&#x?22;|&#34;/g, '"')
     .replaceAll("&amp;", "&");
-const escaped = (text: string) =>
+export const escaped = (text: string) =>
   text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-const tag = (xml: string, name: string) => {
+export const tag = (xml: string, name: string) => {
   const value = new RegExp(`<${name}>([^<]*)</${name}>`).exec(xml)?.[1];
   return value === undefined ? undefined : plain(value);
 };
@@ -87,7 +87,7 @@ export interface Tools {
 const succeeded = ({ status }: Answer) => status >= 200 && status < 300;
 
 /** The calls to one bucket. */
-function bucketCalls(tools: Tools, bucket: string) {
+export function bucketCalls(tools: Tools, bucket: string) {
   /** One call, tried again while S3 is busy. */
   async function ask(input: Asked): Promise<Answer> {
     const { method, headers = {}, body = "" } = input;
@@ -100,7 +100,12 @@ function bucketCalls(tools: Tools, bucket: string) {
         const answer = { ...(await tools.send({ method, path, headers, body })), again: tries > 1 };
         const code = errorCode(answer);
         // S3 can find out that a copy fails after it said 200.
-        const late = answer.status === 200 && code !== undefined && method !== "GET";
+        const late =
+          answer.status === 200 &&
+          code !== undefined &&
+          method !== "GET" &&
+          // What it says of single files, in a list of them, is the caller's to read.
+          !/<DeleteResult[\s>]/.test(answer.text);
         if (late && code === "PreconditionFailed") return { ...answer, status: 412 };
         const busy =
           late ||

@@ -18,6 +18,8 @@ import type {
   ManagedCloudStatusSummary,
   ManagedRunningVariable,
 } from "@opscrew/contracts";
+import type { GcpTarget } from "@opscrew/plan-schema";
+import { emptyGcpBucket, gcpBucketName, readGcpBucket } from "./bucket";
 import { runGcpDataTask } from "./data-task";
 import { gcpFileKeys } from "./file-keys";
 import { gcpFileRules, gcpFileStore } from "./file-store";
@@ -597,6 +599,24 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
             secretValue(gcpSecretId(appName, environment, idVariable), idVariable, false),
         },
       ),
+
+    bucket: async ({ target, name, ...input }) =>
+      readGcpBucket(
+        { fetch: gcpFetch, refused, deps, sleep, now },
+        {
+          ...input,
+          name:
+            name ??
+            gcpBucketName(
+              target as GcpTarget,
+              readCredentials(deps.env).projectId,
+              input.region,
+              input,
+            ),
+        },
+      ),
+
+    emptyBucket: (input) => emptyGcpBucket({ fetch: gcpFetch, refused, deps, sleep }, input),
 
     fileRules: (input) => gcpFileRules({ fetch: gcpFetch, refused, deps, sleep }, input),
 
