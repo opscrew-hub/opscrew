@@ -24,7 +24,7 @@
 import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
-import { CADDY_RELOAD, EDGE_DIR } from "./constants";
+import { CADDY_FORCED_RELOAD, EDGE_DIR } from "./constants";
 import { APT_FUNCTIONS, buildScript } from "./shell";
 import type { StepScripts } from "./steps";
 import {
@@ -200,7 +200,7 @@ mv -f "$TMP_KEY" "$TLS_DIR/origin.key"
 if command -v docker >/dev/null 2>&1; then
   CADDY_CID=$(docker ps --filter "label=com.docker.compose.project=opscrew-edge" --filter "label=com.docker.compose.service=caddy" -q 2>/dev/null | head -n 1 || true)
   if [ -n "$CADDY_CID" ]; then
-    docker exec "$CADDY_CID" ${CADDY_RELOAD} >/dev/null 2>&1 || true
+    docker exec "$CADDY_CID" ${CADDY_FORCED_RELOAD} >/dev/null 2>&1 || true
   fi
 fi
 `;
@@ -243,11 +243,7 @@ export function appTlsDir(app: string): string {
   return `${EDGE_DIR}/tls/.dns01-${app}`;
 }
 
-/**
- * {@link renderDnssrvTlsScript} for an app's own names, reloading whichever proxy the edge runs.
- * Caddy skips a configuration that didn't change and keeps the old certificate in memory:
- * `must-revalidate` makes it load the same one again, and with it the new files.
- */
+/** {@link renderDnssrvTlsScript} for an app's own names, reloading whichever proxy the edge runs. */
 export function renderAppTlsScript(): string {
   const wildcard = renderDnssrvTlsScript();
   const reload = wildcard.slice(wildcard.indexOf("# Reload the shared edge proxy"));
@@ -260,7 +256,7 @@ if command -v docker >/dev/null 2>&1; then
     CID=$(docker ps --filter "label=com.docker.compose.project=opscrew-edge" --filter "label=com.docker.compose.service=$PROXY" -q 2>/dev/null | head -n 1 || true)
     [ -n "$CID" ] || continue
     case "$PROXY" in
-      caddy) docker exec "$CID" ${CADDY_RELOAD} -H Cache-Control:must-revalidate >/dev/null 2>&1 || true ;;
+      caddy) docker exec "$CID" ${CADDY_FORCED_RELOAD} >/dev/null 2>&1 || true ;;
       nginx) docker exec "$CID" sh -c 'nginx -t -q && nginx -s reload' >/dev/null 2>&1 || true ;;
       openlitespeed) docker exec "$CID" sh /etc/opscrew/reload.sh >/dev/null 2>&1 || true ;;
     esac
@@ -536,7 +532,7 @@ export function planDnssrvAcmeTls(options: PlanDnssrvAcmeTlsOptions): HostPlan {
     title: `Configure wildcard Let's Encrypt TLS (*.${options.domain}) via OpsCrew Managed DNS ACME DNS-01`,
     scope: "app",
     state: "change",
-    reason: `Installs root-owned ${DNSSRV_ACME_HOOK_SCRIPT}, ${DNSSRV_ACME_ENV_FILE} (0600, root-only), daily renewal timer (${dnssrvTlsTimer(options.app)}), and obtains *.${options.domain} for /srv/edge/tls/${options.app}/origin.pem.`,
+    reason: `Installs root-owned ${DNSSRV_ACME_HOOK_SCRIPT}, ${DNSSRV_ACME_ENV_FILE} (0600, root-only), daily renewal timer (${dnssrvTlsTimer(options.app)}), and obtains *.${options.domain} for /srv/edge/tls/${options.app}/origin.pem. After a renewal the proxy loads each renewed certificate; before, it went on with the old one until it restarted.`,
     params: {
       app: options.app,
       domain: options.domain,

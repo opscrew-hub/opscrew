@@ -33,6 +33,7 @@ import {
   appDirs,
   BACKUP_DIR,
   BESZEL_TOKEN_PLACEHOLDER,
+  CADDY_FORCED_RELOAD,
   CADDY_RELOAD,
   CHECK_KEY_LINE_RE,
   checkKeyComment,
@@ -5434,7 +5435,7 @@ if [ -L "$TLS_DIR" ]; then fail "$TLS_DIR is a symbolic link; OpsCrew does not f
 install -d -m 0700 "$TLS_DIR"${
       externalTls
         ? `\n[ -s "$TLS_DIR/origin.pem" ] && [ ! -L "$TLS_DIR/origin.pem" ] && [ -s "$TLS_DIR/origin.key" ] && [ ! -L "$TLS_DIR/origin.key" ] || fail "The wildcard certificate in $TLS_DIR was not installed by dnssrv-acme-tls."`
-        : `\nprintf '%s' "$cert" | base64 -d | put "$TLS_DIR/origin.pem" 0644\nprintf '%s' "$key" | base64 -d | put "$TLS_DIR/origin.key" 0600\nkey=''`
+        : `\nprintf '%s' "$cert" | base64 -d | put "$TLS_DIR/origin.pem" 0644\nprintf '%s' "$key" | base64 -d | put "$TLS_DIR/origin.key" 0600\nkey=''\n# The running previews' sites name the same files, so Caddy loads them only when told to.\ndocker compose -p opscrew-edge exec -T caddy ${CADDY_FORCED_RELOAD} </dev/null >/dev/null 2>&1 || true`
     }${
       hasBasicAuth
         ? `\nprintf '%s' "$ba" | base64 -d | put "$TLS_DIR/basic-auth.caddy" 0600\nba=''`

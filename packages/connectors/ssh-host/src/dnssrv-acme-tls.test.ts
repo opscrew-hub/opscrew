@@ -415,7 +415,7 @@ describe("the app's own names (dnssrv-acme-tls for an app behind an edge, #599)"
     expect(Object.keys(step.params)).not.toContain("names");
     expect(step.reason).toContain("the proxy loads each renewed certificate");
     expect(sha256Hex(JSON.stringify([step, dnssrvAcmeTlsStepScripts(step)]))).toBe(
-      "3b32284504c3da7cc63d047d11b2a61410dfb20af5dc3c21de506457d7b52534",
+      "54b34145eb8efc4f6e6343a5d3c52b849d6cb231347e2c312f0d70fef1811ffe",
     );
     const removal = stepOf({ app: "shop-preview", remove: true });
     expect(sha256Hex(JSON.stringify([removal, dnssrvAcmeTlsStepScripts(removal)]))).toBe(

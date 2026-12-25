@@ -212,6 +212,12 @@ edge, and `verify` skipped the domain checks for both and for `none`.
   the DNS module, at the apex too.
 - **Bunny's two infrastructure plans** now apply to every new app behind it, since a new hostname never
   points there yet. An app that is already deployed keeps its one plan and its bytes.
+- **A replaced certificate is loaded.** Caddy skips a configuration that didn't change, and the old
+  certificate stays in its memory. Whatever replaces a certificate's files (a renewal, for previews too;
+  a deploy with another origin certificate; the previews' setup) makes it load the same configuration
+  again with `Cache-Control: must-revalidate`. A deploy does so only when the files differ, since a
+  reload ends the open connections of the server's other apps. nginx and OpenLiteSpeed read them on
+  every reload.
 - **`status` and `verify`** read the renewing certificate's end date and its last renewal's result on
   the server, read-only, for apps and previews.
 

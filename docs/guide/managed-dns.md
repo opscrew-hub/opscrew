@@ -303,6 +303,9 @@ OpsCrew Managed DNS without a Cloudflare account:
   (`0600`, `deploy:deploy`). Because only the single wildcard name appears in public Certificate
   Transparency logs, individual preview hostnames (`pr-<number>-<random>.preview.example.com`) are
   not published.
+  Provision with OpsCrew 0.2.17 or older installed a renewal whose certificate Caddy loads only after
+  its next change or restart: run `opscrew provision --env preview` once more, with the token, to
+  replace it.
 - **ACME token isolation:** Create a dedicated `OPSCREW_DNSSRV_ACME_TOKEN` (`dnssrv_acme_...`)
   scoped strictly to `_acme-challenge.<previews.domain>` — never reuse production's ACME token,
   because OpsCrew validates the `dnssrv_acme_` prefix locally and cannot prove the token's

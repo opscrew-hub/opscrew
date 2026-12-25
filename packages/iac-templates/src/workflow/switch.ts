@@ -2172,6 +2172,7 @@ function selfSignedCertificate(plan: DeployPlan, restoreRoute: readonly string[]
     `      echo "The server could not make the certificate it serves to its edge, so the site stays as it was. Install openssl on the server (apt-get install openssl), then deploy again."`,
     "      exit 1",
     "    fi",
+    ...(edgeProxy(plan) === "caddy" ? [`    ${NEW_CERTIFICATE}=yes`] : []),
     "  fi",
   ];
 }
@@ -2326,6 +2327,14 @@ const RELOAD: Record<EdgeProxy, string> = {
   nginx: "edge exec -T nginx sh -c 'nginx -t -q && nginx -s reload' < /dev/null",
   openlitespeed: `edge exec -T openlitespeed ${OPENLITESPEED_COMMAND.reload} < /dev/null`,
 };
+
+/**
+ * Set by the deploy while the certificate's files differ from the ones the running Caddy read
+ * (#607). It skips a configuration that didn't change, and with it the new files, unless told to
+ * load it again; a reload for nothing would end the open connections of the server's other apps.
+ */
+const NEW_CERTIFICATE = "_new_certificate";
+const CADDY_RELOAD_FILES = `edge exec -T caddy ${CADDY_RELOAD} \${${NEW_CERTIFICATE}:+-H Cache-Control:must-revalidate} < /dev/null`;
 
 /** What the upload left for the app's edge besides its site. */
 export interface EdgeFiles {
@@ -2525,6 +2534,8 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
   ];
   /** The upload left new TLS files as `<file>.new`. */
   const newTls = local || o.originTls;
+  const replacesCertificate =
+    proxy === "caddy" && (newTls || usesSelfSignedOriginCertificate(plan));
   const stamp = (key: string, file: string) => `sed -n 's/^${key}: //p' ${file}`;
   /** Puts `previous` back as `file`, or removes `file` when it had none. */
   const restore = (previous: string, file: string) =>
@@ -2669,6 +2680,7 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
     `  ${takeEdgeLock(plan)}`,
     `  docker network inspect ${EDGE_PROJECT} > /dev/null 2>&1 || docker network create ${EDGE_PROJECT} > /dev/null`,
     ...deployUser,
+    ...(replacesCertificate ? [`  ${NEW_CERTIFICATE}=`] : []),
     ...(usesSelfSignedOriginCertificate(plan) ? selfSignedCertificate(plan, restoreRoute) : []),
     `  uploaded="$(${stamp(EDGE_VERSION_KEY, "edge/compose.yaml")})"`,
     `  current="$(${stamp(EDGE_VERSION_KEY, `${EDGE}/compose.yaml`)} 2> /dev/null || true)"`,
@@ -2775,7 +2787,14 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
     `  if [ -f ${additions} ]; then cp ${additions} ${PREVIOUS_ADDITIONS}; fi`,
     ...installSite,
     o.additions ? `  cp additions.${proxy} ${additions}` : `  rm -f ${additions}`,
-    `  if ! edge up -d --wait --remove-orphans || ! ${RELOAD[proxy]}; then`,
+    ...(replacesCertificate && newTls
+      ? [
+          `  for f in ${tlsFiles}; do`,
+          `    [ ! -f ${tls}/$f ] || cmp -s ${tls}/$f ${tls}/$f.previous || ${NEW_CERTIFICATE}=yes`,
+          "  done",
+        ]
+      : []),
+    `  if ! edge up -d --wait --remove-orphans || ! ${replacesCertificate ? CADDY_RELOAD_FILES : RELOAD[proxy]}; then`,
     ...restoreFiles("    "),
     `    if [ -f ${PREVIOUS_EDGE} ]; then`,
     ...restoreEdge("      "),
