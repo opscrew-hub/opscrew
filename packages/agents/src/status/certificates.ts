@@ -26,6 +26,7 @@ import {
   renewalAdvice,
 } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
+import { edgeCertificateNote } from "../dnssrv/edge";
 import { localStatusLines } from "../localhost/status";
 import { clientCertificateWarning, deployLogin } from "../provision/origin-tls";
 import { readCloudflareRecord } from "../provision/shared-cloudflare";
@@ -238,6 +239,8 @@ export async function tlsStatusReport(
     const remote = await deployShell(deps, plan, options.services);
     warnings.push(proxyRenewalAdvice(plan, await readRenewalFailure(deps, plan, remote)));
   }
+  const edgeNote = edgeCertificateNote(plan);
+  if (edgeNote !== undefined) warnings.push(`${edgeNote.problem} ${edgeNote.fix}`);
   if (certificates.length > 0) lines.push("Certificates:", ...certificates);
   lines.push(...warnings.map((warning) => `  Warning: ${warning}`));
   lines.push(...(await copyLines(deps)));

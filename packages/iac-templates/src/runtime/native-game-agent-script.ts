@@ -3,6 +3,8 @@ import {
   GAME_CONFIG_LIMITS,
   type GameServerAction,
   gameServerAgentOf,
+  linuxGsmOf,
+  linuxGsmRconGame,
 } from "@opscrew/plan-schema";
 import { GAME_CONFIG_SCRIPT, GAME_CONTROLS_SCRIPT, GAME_QUERY_SCRIPT } from "@opscrew/server-agent";
 import {
@@ -14,10 +16,24 @@ import {
 } from "./game-agent-script";
 import { hasRemoteServices } from "./linuxgsm";
 import { renderNativeGameData } from "./native-game-data";
+import {
+  KEEP_FILE,
+  LINUXGSM_RCON_AGENT,
+  LINUXGSM_RCON_SYNC,
+  linuxGsmRconConsole,
+  linuxGsmRconHeader,
+  RCON_REFUSAL,
+} from "./native-game-rcon";
 
 /** Shared Bash ERE and JS regexp. Allow URI path characters and percent escapes,
  * but never credentials in the authority, a query string or a fragment. */
 export const NATIVE_GAME_URL_PATTERN = String.raw`^wss://([a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(:[0-9]{1,5})?(/([a-zA-Z0-9_.!$&'()*+,~;=:@/-]|%[a-fA-F0-9]{2})*)?$`;
+
+/**
+ * The form of a token a game makes for its own console (#601, Satisfactory's application token): a
+ * payload in base64, a point and a key in hexadecimal digits. Shared Bash ERE and JS regexp.
+ */
+export const GAME_CONSOLE_TOKEN_FORM = String.raw`[A-Za-z0-9+/_=-]{8,512}\.[A-Fa-f0-9]{32,256}`;
 
 /** Only actions with an explicit target-enforced native backend. */
 const NATIVE_GAME_ACTIONS: readonly GameServerAction[] = [
@@ -220,15 +236,20 @@ ${GAME_RUNNING}  async function typedEdit(raw, token) {
  * Controls mode's module-level part (feature 091): the controls and RCON fragment and the check of
  * version 3 bounds. Built only when controls mode renders.
  */
-function controlsHeader(typed: boolean): string {
+function controlsHeader(typed: boolean, linuxGsmRcon: boolean): string {
   return `${typed ? "" : `\nconst require = createRequire(import.meta.url);\n${STALE_BOUNDS}`}
 // Game controls and RCON (feature 091): OpsCrew's control core and RCON adapters, which set only
 // globalThis.OpsCrewGameControls and reach only the game's RCON on the loopback address.
 ${GAME_CONTROLS_SCRIPT.replace(/\n$/, "")}
 const GAME_CONTROLS = globalThis.OpsCrewGameControls;
-// RCON's passwords read since the start: a rotated one may still be in the game's output.
+${linuxGsmRcon ? linuxGsmRconHeader() : ARMA_RCON_HEADER}`;
+}
+
+/** RCON of Arma Reforger's dialect at module level, and what no RCON at all renders too. */
+const ARMA_RCON_HEADER = `// RCON's passwords read since the start: a rotated one may still be in the game's output.
 const rconPasswords = new Set();
 
+${KEEP_FILE}
 // RCON natively is a dialect's own protocol and LinuxGSM server, for controls alone.
 function validateControlBounds(b) {
   requireSafe(b.controls === undefined || Array.isArray(b.controls));
@@ -240,7 +261,6 @@ function validateControlBounds(b) {
     (rcon.permission === "monitor" || rcon.permission === "admin"));
 }
 `;
-}
 
 /**
  * Controls mode's part of the agent (feature 091, plan.md D3, D4), inside `createAgent`: the sync
@@ -248,27 +268,42 @@ function validateControlBounds(b) {
  * own actions and RCON. `console-command` stays on the game's tmux; no command goes from one to the
  * other.
  */
-const CONTROLS_AGENT = String.raw`  // An action's last entry: one the log can't take, as on a full disk, never hides what the action
+const CONTROLS_AGENT = (linuxGsmRcon: boolean, rconScript?: string): string =>
+  linuxGsmRcon
+    ? `${RECORD_LAST}${LINUXGSM_RCON_AGENT}${READ_GAME_START}${LINUXGSM_RCON_SYNC}${rconScript === undefined ? "" : linuxGsmRconConsole(rconScript)}${NO_DIALECT}${CONTROL_CORE}`
+    : `${RECORD_LAST}${ARMA_RCON_STATE}${READ_GAME_START}${ARMA_RCON_AGENT}${CONTROL_CORE}`;
+
+/** The moderation handlers come only with a dialect. */
+const NO_DIALECT = `  const rconDialect = undefined;
+  const rconPort = undefined;
+`;
+
+const RECORD_LAST = String.raw`  // An action's last entry: one the log can't take, as on a full disk, never hides what the action
   // did. Its requested entry came first.
   function recordLast(entry) {
     try {
       record(entry);
     } catch {}
   }
-  // RCON's settings reach the game's config through the game user's data helper, at the start and
+`;
+
+const ARMA_RCON_STATE = String.raw`  // RCON's settings reach the game's config through the game user's data helper, at the start and
   // when the deploy delivers another password. The game reads its config only when it starts.
   let rconPassword;
   let rconSynced = bounds.rcon === undefined && !updatePins;
   let rconSyncing = false;
   let rconSyncAt = 0;
   let rconSyncFailed = false;
-  // The running game's start on systemd's monotonic clock, "" while it doesn't run.
-  let gameStart = "";
+  // The running game's start on systemd's monotonic clock, "" while it doesn't run, undefined
+  // before the first look.
+  let gameStart;
   // The start of the game that still has RCON's settings from before, or that refused the password.
   let rconStaleStart;
   let rconRefusedStart;
+${RCON_REFUSAL}
+`;
 
-  // Unprivileged. False when systemd doesn't answer, or while the game starts or stops.
+const READ_GAME_START = String.raw`  // Unprivileged. False when systemd doesn't answer, or while the game starts or stops.
   async function readGameStart() {
     const shown = await execute(SYSTEMCTL, ["show", "--property=ActiveState", "--property=ActiveEnterTimestampMonotonic", unit], 4000);
     const state = /^ActiveState=([a-z-]+)$/m.exec(shown.stdout)?.[1];
@@ -277,14 +312,20 @@ const CONTROLS_AGENT = String.raw`  // An action's last entry: one the log can't
     gameStart = state === "active" ? entered : "";
     return ["active", "inactive", "failed"].includes(state);
   }
-  // Starts the sync when one is due. Its password goes on the helper's standard input alone.
+`;
+
+const ARMA_RCON_AGENT = String.raw`  // Starts the sync when one is due. Its password goes on the helper's standard input alone.
   function syncRconConfig(password) {
     if (bounds.rcon !== undefined && password !== rconPassword) {
       rconPassword = password;
       rconRefusedStart = undefined;
       rconSynced = false;
       rconSyncAt = 0;
-      if (password !== undefined) rconPasswords.add(password);
+      if (password !== undefined) {
+        rconPasswords.add(password);
+        rconRefusedStart = readRefusal(password);
+        if (rconRefusedStart === undefined) setRefusal(undefined);
+      }
     }
     if (rconSynced || rconSyncing || mutating || now() < rconSyncAt || (bounds.rcon !== undefined && password === undefined)) return;
     rconSyncing = mutating = true;
@@ -319,7 +360,7 @@ const CONTROLS_AGENT = String.raw`  // An action's last entry: one the log can't
   // Each of the two states lasts until the game has started again (spec FR-9114, FR-9115).
   function rconState() {
     if (bounds.rcon === undefined || rconPassword === undefined) return "off";
-    if (rconRefusedStart !== undefined && rconRefusedStart !== gameStart) rconRefusedStart = undefined;
+    if (rconRefusedStart !== undefined && gameStart !== undefined && rconRefusedStart !== gameStart) setRefusal(undefined);
     if (rconStaleStart !== undefined && rconStaleStart !== gameStart) rconStaleStart = undefined;
     // Said first: the sync that follows a refused login changes nothing until the game's next start.
     if (rconRefusedStart !== undefined) return "refused";
@@ -393,7 +434,7 @@ const CONTROLS_AGENT = String.raw`  // An action's last entry: one the log can't
         if (reply.code === "login-refused" && password === rconPassword) {
           // The game runs with another password than its config should hold: write the settings
           // again, so that its next start reads the right one.
-          rconRefusedStart = start;
+          setRefusal(start ?? "", password);
           rconSynced = false;
           rconSyncAt = 0;
         }
@@ -404,7 +445,9 @@ const CONTROLS_AGENT = String.raw`  // An action's last entry: one the log can't
       }
     },
   };
-  const dispatchControl = GAME_CONTROLS.createControlDispatcher(bounds, {
+`;
+
+const CONTROL_CORE = String.raw`  const dispatchControl = GAME_CONTROLS.createControlDispatcher(bounds, {
     // The WebSocket loop has already counted this request.
     withinRateLimit: () => count <= 60,
     hostBusy: () => mutating || pending >= 4,
@@ -467,6 +510,16 @@ const QUERY_STATUS = `        if (bounds.query !== undefined && result.ok) {
         }
 `;
 
+/** `console-command` in the game's tmux session, or over its RCON (#600); never one for the other. */
+const TMUX_COMMAND = `        const helper = "/usr/local/libexec/opscrew-linuxgsm-send-" + app;
+        const sent = await execute(SUDO, ["-n", "-u", user, helper], 5000, command + "\\n");
+        result = sent.code === 0
+          ? { ok: true, delivery: "console" }
+          : { ...result, delivery: "console" };
+`;
+const RCON_COMMAND = `        result = await rconCommand(command, token, entry);
+`;
+
 /**
  * Held mode's reader (feature 093): what OpsCrew's hold in the app's folder says, or undefined
  * without one. An unreadable one counts as a hold.
@@ -514,6 +567,10 @@ const HOLD_REFUSAL = `    if (action === "start" || action === "restart" || acti
  * the sync of RCON's settings into the game's config, and `controls` and `rcon` in the hello. It
  * adds no sudo rule: the sync goes through the data helper's own.
  *
+ * For a game of plan-schema's `LINUXGSM_RCON_GAMES` (#600), controls mode renders the game's own
+ * RCON in place of the dialect's: the sync of its settings, and with `console: rcon` the command
+ * over RCON, without the helper for its tmux session.
+ *
  * Held mode (feature 093) renders only when `plan` runs a service of the game on another server:
  * `start`, `restart` and `game-update` are refused while OpsCrew's hold is in the app's folder.
  *
@@ -525,7 +582,15 @@ export function renderNativeGameAgentScript(plan?: DeployPlan): string {
   const agent = plan === undefined ? undefined : gameServerAgentOf(plan);
   const typed = (agent?.writableConfigs ?? []).some((entry) => "fields" in entry);
   const query = agent?.query !== undefined;
-  const controls = agent !== undefined && usesControls(agent);
+  const native = plan === undefined ? undefined : linuxGsmOf(plan);
+  const controls = agent !== undefined && usesControls(agent, native !== undefined);
+  // #600, #601: a game whose RCON OpsCrew sets up, and whether console-command goes over it. A game
+  // whose console needs only a token has nothing to take back without RCON.
+  const rconGame = controls ? linuxGsmRconGame(native?.serverScript) : undefined;
+  const rconConsole = rconGame !== undefined && agent?.console === "rcon";
+  const linuxGsmRcon = rconConsole || (rconGame !== undefined && rconGame.writes.length > 0);
+  const rconSecret =
+    rconConsole && rconGame.token === true ? GAME_CONSOLE_TOKEN_FORM : "[A-Za-z0-9]{24,128}";
   const held = plan !== undefined && hasRemoteServices(plan);
   const version = controls ? 3 : typed ? 2 : 1;
   return String.raw`// Generated by OpsCrew (ADR 0043). Runs unprivileged under systemd.
@@ -541,7 +606,7 @@ const MAX_BYTES = 65536;
 const SYSTEMCTL = "/usr/bin/systemctl";
 const SUDO = "/usr/bin/sudo";
 const noLinks = fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;
-${typed ? typedHeader() : ""}${controls ? controlsHeader(typed) : ""}${query ? queryHeader() : ""}${renderNativeGameData(typed, controls)}
+${typed ? typedHeader() : ""}${controls ? controlsHeader(typed, linuxGsmRcon) : ""}${query ? queryHeader() : ""}${renderNativeGameData(typed, controls, linuxGsmRcon)}
 
 function read(file, credentials) {
   const fd = fs.openSync(file, fs.constants.O_RDONLY | noLinks);
@@ -609,7 +674,7 @@ function loadBounds(env, read) {
   const text = read(env.OPSCREW_GAME_BOUNDS_FILE, false);
   if (createHash("sha256").update(text).digest("hex") !== hash) throw new Error("Bounds changed.");
   const b = JSON.parse(text);
-${typed || controls ? `  if (b.schemaVersion !== ${version}) throw new Error(STALE_BOUNDS);\n` : ""}  if (b.schemaVersion !== ${version} || b.app !== app || b.service !== unit || b.console !== "linuxgsm" ||
+${typed || controls ? `  if (b.schemaVersion !== ${version}) throw new Error(STALE_BOUNDS);\n` : ""}  if (b.schemaVersion !== ${version} || b.app !== app || b.service !== unit || ${linuxGsmRcon ? '!["linuxgsm", "rcon"].includes(b.console)' : 'b.console !== "linuxgsm"'} ||
       typeof b.environment !== "string" || !b.environment || !Array.isArray(b.allowedActions) ||
       !b.allowedActions.length || b.allowedActions.some((a) => !ACTIONS.has(a))) {
     throw new Error("Invalid approved actions.");
@@ -703,14 +768,14 @@ function gameStartedAt(controlGroup, unit, readKernel) {
   }
 }
 
-function createAgent({ env, read, execute, audit, WebSocket, now = Date.now, readKernel = readKernelFile${held ? ", readHold: heldBy = readHold" : ""}${controls ? ", monotonic = () => Number(process.hrtime.bigint() / 1000n)" : ""} }) {
+function createAgent({ env, read, execute, audit, WebSocket, now = Date.now, readKernel = readKernelFile${held ? ", readHold: heldBy = readHold" : ""}${controls ? ", monotonic = () => Number(process.hrtime.bigint() / 1000n)" : ""}${controls ? ", keep = keepFile" : ""} }) {
   const bounds = loadBounds(env, read);
   const app = bounds.app;
   const unit = bounds.service;
   const user = env.OPSCREW_GAME_USER;
   function credentials() {
     const text = read(env.OPSCREW_GAME_CREDENTIALS_FILE, true);
-    const match = /^OPSCREW_GAME_AGENT_URL=([^\r\n]+)\nOPSCREW_GAME_AGENT_TOKEN=(opscrew_game_agent_[a-zA-Z0-9_-]{43,128})\n${controls ? "(?:OPSCREW_GAME_RCON_PASSWORD=([A-Za-z0-9]{24,128})\\n)?" : ""}$/.exec(text);
+    const match = /^OPSCREW_GAME_AGENT_URL=([^\r\n]+)\nOPSCREW_GAME_AGENT_TOKEN=(opscrew_game_agent_[a-zA-Z0-9_-]{43,128})\n${controls ? `(?:OPSCREW_GAME_RCON_PASSWORD=(${rconSecret})\\n)?` : ""}$/.exec(text);
     if (!match || match[0] !== text || !ENDPOINT.test(match[1])) throw new Error("Missing or malformed credentials.");
     const url = new URL(match[1]);
     if (!url.hostname || url.username || url.password || url.search || url.hash) throw new Error("Invalid game endpoint.");
@@ -728,7 +793,7 @@ function createAgent({ env, read, execute, audit, WebSocket, now = Date.now, rea
   let mutating = false;
   let windowStart = now();
   let count = 0;
-${typed ? TYPED_AGENT : ""}${controls && !typed ? GAME_RUNNING : ""}${controls ? CONTROLS_AGENT : ""}  async function dispatch(request, token) {
+${typed ? TYPED_AGENT : ""}${controls && !typed ? GAME_RUNNING : ""}${controls ? CONTROLS_AGENT(linuxGsmRcon, rconConsole ? native?.serverScript : undefined) : ""}  async function dispatch(request, token) {
     const { requestId, action } = request;
 ${controls ? '    // A control is no action: the controls in the bounds are its grant (spec FR-9143).\n    if (action === "control") return handleControl(request);\n' : ""}    const allowed = bounds.allowedActions.includes(action);
     const entry = { requestId, action: ACTIONS.has(action) ? action : "unknown" };
@@ -785,7 +850,7 @@ ${query ? QUERY_STATUS : ""}${controls ? CONTROLS_STATUS : ""}        if (result
           result = { ...result, at: new Date(now()).toISOString(), ...(startedAt ? { startedAt } : {}) };
         }
       } else if (action === "start" || action === "stop" || action === "restart") {
-        const changed = await execute(SUDO, ["-n", SYSTEMCTL, action, unit], action === "restart" ? 125000 : 60000);
+        const changed = await ${linuxGsmRcon ? "runService(action)" : 'execute(SUDO, ["-n", SYSTEMCTL, action, unit], action === "restart" ? 125000 : 60000)'};
         if (changed.code === 0) result = { ok: true, status: 204 };
       } else if (action === "config-edit" || action === "world-backup") {
         const data = action === "config-edit" ? { action, path: request.path, updates: request.updates }
@@ -807,17 +872,12 @@ ${query ? QUERY_STATUS : ""}${controls ? CONTROLS_STATUS : ""}        if (result
           else entry.pin = "failed";
         }
       } else if (action === "console-command") {
-        const helper = "/usr/local/libexec/opscrew-linuxgsm-send-" + app;
-        const sent = await execute(SUDO, ["-n", "-u", user, helper], 5000, command + "\n");
-        result = sent.code === 0
-          ? { ok: true, delivery: "console" }
-          : { ...result, delivery: "console" };
-      } else if (action === "console-stream") {
+${rconConsole ? RCON_COMMAND : TMUX_COMMAND}      } else if (action === "console-stream") {
         const helper = "/usr/local/libexec/opscrew-linuxgsm-tail-" + app;
         const tail = await execute(SUDO, ["-n", "-u", user, helper], 5000);
         if (tail.code === 0) {
           const limit = Number.isInteger(request.tail) ? Math.max(1, Math.min(200, request.tail)) : 100;
-          const lines = maskKeyLines(redact(tail.stdout, token).trimEnd().split(/\r?\n/)).slice(-limit)
+          const lines = maskKeyLines(${rconConsole ? "wholeLines(redact(tail.stdout, token))" : "redact(tail.stdout, token)"}.trimEnd().split(/\r?\n/)).slice(-limit)
             .map((line) => line.slice(0, 4096));
           while (lines.length && Buffer.byteLength(JSON.stringify(lines)) > MAX_BYTES - 512) lines.shift();
           result = { ok: true, lines };

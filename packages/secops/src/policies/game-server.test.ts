@@ -649,6 +649,25 @@ describe("evaluateGameServerPolicies with RCON protocols, dialects and controls 
     } as unknown as DeployPlan;
   }
 
+  /** A native game whose console commands go over its own RCON (#600). */
+  function nativeRcon(
+    serverScript: string,
+    port: number,
+    protocol: string | undefined = "source",
+    more: Record<string, unknown> = {},
+    app: Record<string, unknown> = {},
+  ): DeployPlan {
+    const agent = {
+      console: "rcon",
+      rcon: { port, passwordVar: "RCON_PASSWORD", protocol, ...more },
+      allowedActions: ["status", "console-command", "world-backup"],
+      worldDir: "world",
+      backupLimits: { dir: "copies", maxCount: 3, minFreeDiskMb: 1024 },
+      controls: undefined,
+    };
+    return nativePlan(app, agent, serverScript);
+  }
+
   const rule = (plan: DeployPlan, policyId: string) =>
     evaluateGameServerPolicies(plan).find((result) => result.policyId === policyId);
 
@@ -680,6 +699,8 @@ describe("evaluateGameServerPolicies with RCON protocols, dialects and controls 
       ],
       ["docker, console: attach, controls only", dockerPlan()],
       ["native arma-reforger, controls only", nativePlan()],
+      ["native Counter-Strike: Source, console: rcon (#600)", nativeRcon("cssserver", 27015)],
+      ["native DayZ, console: rcon over BattlEye (#600)", nativeRcon("dayzserver", 2305, "bercon")],
     ];
     for (const [name, plan] of rows) {
       const results = evaluateGameServerPolicies(plan);
@@ -725,6 +746,99 @@ describe("evaluateGameServerPolicies with RCON protocols, dialects and controls 
       expect(result?.message).toContain("gameServer.agent.rcon");
       expect(result?.message).toContain(expected);
     }
+  });
+
+  it("lets only the games listed by name answer on the port players use (#601)", () => {
+    const at = (port: number, protocol: "tcp" | "udp") => ({ publicPorts: [{ port, protocol }] });
+    const [port, password] = [
+      "game-server-rcon-port-private",
+      "game-server-rcon-password-generated",
+    ];
+    const cs = nativeRcon("csserver", 27015, "goldsrc", {}, at(27015, "udp"));
+    expect(blockingPolicyFailures(evaluateGameServerPolicies(cs))).toEqual([]);
+    expect(rule(cs, port)?.message).toContain(
+      "RCON answers on the game's own public port 27015/udp, which players reach from the internet",
+    );
+    expect(rule(cs, port)?.message).toContain("32 random characters");
+    expect(rule(cs, "game-server-linuxgsm-console")?.message).toContain(
+      "answers on the game's public port",
+    );
+    // Every other game keeps the rule, whatever protocol the plan names.
+    for (const plan of [
+      nativeRcon("rustserver", 28016, "webrcon", {}, at(28016, "tcp")),
+      nativeRcon("sdtdserver", 8081, "telnet", {}, at(8081, "tcp")),
+      nativeRcon("cssserver", 27015, "goldsrc", {}, at(27015, "tcp")),
+      nativeRcon("armarserver", 19999, "bercon", {}, at(19999, "udp")),
+      dockerPlan(at(19999, "udp"), {}),
+    ]) {
+      expect(rule(plan, port)?.passed).toBe(false);
+    }
+    const docker = dockerPlan({}, { console: "rcon", rcon: { ...BERCON, protocol: "goldsrc" } });
+    expect(rule(docker, "game-server-rcon-combination")?.passed).toBe(false);
+
+    const sf = (env: object) =>
+      nativeRcon("sfserver", 7777, "satisfactory", {}, { ...at(7777, "tcp"), env: [env] });
+    const token = sf({ name: "RCON_PASSWORD", secret: true, source: "user", optional: true });
+    expect(blockingPolicyFailures(evaluateGameServerPolicies(token))).toEqual([]);
+    expect(rule(token, port)?.message).toContain("Only the game's own token protects it");
+    expect(rule(sf(GENERATED), password)).toMatchObject({ passed: false });
+    expect(rule(sf(GENERATED), password)?.message).toContain("source: user, secret: true");
+  });
+
+  it("holds a native game's console: rcon to its own entry (#600)", () => {
+    for (const [plan, policy, message] of [
+      [
+        nativeRcon("cssserver", 27015, "bercon"),
+        "game-server-rcon-combination",
+        "cssserver speaks source; set protocol: source",
+      ],
+      [
+        nativeRcon("dayzserver", 2305, "source"),
+        "game-server-rcon-combination",
+        "dayzserver speaks bercon; set protocol: bercon",
+      ],
+      [
+        nativeRcon("cssserver", 27015, "source", { dialect: "arma-reforger" }),
+        "game-server-rcon-combination",
+        "dialect goes with no console: rcon on bare metal",
+      ],
+      [
+        nativeRcon("qlserver", 28960),
+        "game-server-linuxgsm-console",
+        'can\'t be "rcon" for "qlserver" on bare metal',
+      ],
+      [
+        nativeRcon(
+          "cssserver",
+          27015,
+          "source",
+          {},
+          {
+            publicPorts: [{ port: 27015, protocol: "tcp" }],
+          },
+        ),
+        "game-server-rcon-port-private",
+        "remove it from app.publicPorts",
+      ],
+    ] as const) {
+      expect(rule(plan, policy)?.passed, message).toBe(false);
+      expect(rule(plan, policy)?.message).toContain(message);
+    }
+    // Players' own UDP port has the same number.
+    const played = nativeRcon(
+      "cssserver",
+      27015,
+      "source",
+      {},
+      {
+        publicPorts: [{ port: 27015, protocol: "udp" }],
+      },
+    );
+    expect(rule(played, "game-server-rcon-port-private")).toMatchObject({
+      passed: true,
+      message: expect.stringContaining("closed in the server's firewall"),
+    });
+    expect(rule(played, "game-server-linuxgsm-console")?.message).toContain("cssserver's own RCON");
   });
 
   it("matches the public-port check to the RCON port's transport: UDP for bercon, TCP for source", () => {

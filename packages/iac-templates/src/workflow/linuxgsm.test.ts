@@ -243,12 +243,13 @@ describe("bare-metal LinuxGSM deployment (#367)", () => {
 
   it("delivers RCON's password with the agent's credentials only for a plan with rcon (feature 091)", () => {
     const base = nativePlan();
-    const planWith = (more: object) =>
+    const planWith = (more: object, linuxgsm = base.gameServer?.linuxgsm) =>
       DeployPlanSchema.parse({
         ...base,
         environment: { runner: "server" },
         gameServer: {
           ...base.gameServer,
+          linuxgsm,
           agent: {
             enabled: true,
             console: "linuxgsm",
@@ -266,8 +267,8 @@ describe("bare-metal LinuxGSM deployment (#367)", () => {
       protocol: "bercon",
       dialect: "arma-reforger",
     };
-    const stepOf = (more: object) => {
-      const [workflow] = renderWorkflowFiles(planWith(more), testContext());
+    const stepOf = (more: object, linuxgsm?: { serverScript: string }) => {
+      const [workflow] = renderWorkflowFiles(planWith(more, linuxgsm), testContext());
       return parse(workflow.content).jobs.deploy.steps.find(
         (s: { env?: Record<string, string> }) => s.env?.OPSCREW_GAME_AGENT_TOKEN,
       );
@@ -306,7 +307,7 @@ describe("bare-metal LinuxGSM deployment (#367)", () => {
     const file = join(dir, "game-agent.env");
     const token = `opscrew_game_agent_${randomBytes(32).toString("base64url")}`;
     const url = "wss://dashboard.example.com/game-agent";
-    const run = (value: string) => {
+    const run = (value: string, script: string = step.run) => {
       const result = spawnSync(bash, ["-e"], {
         cwd: dir,
         env: {
@@ -315,7 +316,7 @@ describe("bare-metal LinuxGSM deployment (#367)", () => {
           OPSCREW_GAME_AGENT_TOKEN: token,
           OPSCREW_GAME_RCON_PASSWORD: value,
         },
-        input: `systemctl() { return 0; }\n${step.run.replaceAll("/srv/apps/bot", ".")}`,
+        input: `systemctl() { return 0; }\n${script.replaceAll("/srv/apps/bot", ".")}`,
         encoding: "utf8",
       });
       const output = result.stdout + result.stderr;
@@ -332,6 +333,30 @@ describe("bare-metal LinuxGSM deployment (#367)", () => {
         const refused = run(bad);
         expect(refused.status).toBe(1);
         expect(refused.output).toContain("isn't 24 to 128 letters and digits");
+        expect(existsSync(file)).toBe(false);
+      }
+
+      // A game that makes its console's token itself (#601): the agent runs without it meanwhile.
+      const own = stepOf(
+        {
+          console: "rcon",
+          rcon: { port: 7777, passwordVar: "RCON_PASSWORD", protocol: "satisfactory" },
+        },
+        { serverScript: "sfserver" },
+      );
+      const waiting = run("", own.run);
+      expect(waiting.status).toBe(0);
+      expect(waiting.output).toContain("::warning::The game's remote console waits for its token.");
+      expect(waiting.output).toContain("opscrew values set RCON_PASSWORD");
+      const connection = `OPSCREW_GAME_AGENT_URL=${url}\nOPSCREW_GAME_AGENT_TOKEN=${token}\n`;
+      expect(readFileSync(file, "utf8")).toBe(connection);
+      const key = `${Buffer.from('{"pl":"APIToken"}').toString("base64")}.${"AB12".repeat(32)}`;
+      expect(run(key, own.run).status).toBe(0);
+      expect(readFileSync(file, "utf8")).toBe(`${connection}OPSCREW_GAME_RCON_PASSWORD=${key}\n`);
+      for (const bad of [good, `${key}\nOTHER=1`, `${key}"`]) {
+        const refused = run(bad, own.run);
+        expect(refused.status).toBe(1);
+        expect(refused.output).toContain("doesn't look like one the game makes");
         expect(existsSync(file)).toBe(false);
       }
     } finally {

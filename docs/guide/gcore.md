@@ -1,8 +1,9 @@
 # Gcore edge proxy and DNS
 
 OpsCrew can serve your app through **Gcore CDN** instead of Cloudflare's proxy — either with Gcore
-hosting your DNS (`dns.provider: gcore`) or with an external DNS provider (`dns.provider: none`
-with `dns.edge: gcore`).
+hosting your DNS (`dns.provider: gcore`), with
+[OpsCrew Managed DNS](managed-dns.md#an-edge-proxy-in-front) (`dns.provider: dnssrv` with
+`dns.edge: gcore`) or with an external DNS provider (`dns.provider: none` with `dns.edge: gcore`).
 
 > **Note:** Interactive selection in `opscrew interview` / `opscrew design` is not wired for Gcore
 > yet, and combining `dns.provider: cloudflare` with `dns.edge: gcore` is refused until Cloudflare
@@ -45,6 +46,10 @@ dns:
 security:
   httpAllowedFrom: edge
 ```
+
+With OpsCrew Managed DNS, set `provider: dnssrv` and `edge: gcore`.
+[Its guide](managed-dns.md#an-edge-proxy-in-front) says how the certificates come, and how long HTTPS
+may fail meanwhile.
 
 ## Origin protection: shared header vs mTLS + CIDR firewall
 
@@ -123,3 +128,5 @@ and preview environments (`environment.previews`).
 2. Verify `https://<domain>/.env` returns HTTP `403` at Gcore's edge without hitting the origin.
 3. Verify a direct request to `https://<server-ip>` without `X-OpsCrew-Origin-Token` returns HTTP `403`.
 4. Run `opscrew rotate edge-origin-token` and verify zero failed requests during and after rotation.
+5. With `dns.provider: dnssrv`, confirm that Gcore issues its certificate after the records point at
+   it, and how long that takes.

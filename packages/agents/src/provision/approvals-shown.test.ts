@@ -94,6 +94,8 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "provision/crash-loop.ts": { planned: 1 },
   "provision/data-encryption.ts": { planned: 5 },
   "provision/deploy-branch.ts": { applying: 1 },
+  // The certificate an edge issues only later (#599) is named: a plan of the infrastructure again.
+  "provision/dnssrv-edge.ts": { planned: 2 },
   "provision/edge-origin-token.ts": { planned: 1 },
   "provision/fastly-origin-mtls.ts": { planned: 1 },
   "provision/game-agent.ts": { planned: 1 },

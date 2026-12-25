@@ -34,8 +34,13 @@ import {
   gameServerWritableConfigPathIssue,
   isSecretGameConfigKey,
   isSecretGameControlParam,
+  LINUXGSM_RCON_PROTOCOLS,
   LINUXGSM_SERVER_SCRIPT_RE,
   LinuxGsmPortSchema,
+  type LinuxGsmRconGame,
+  linuxGsmRconGame,
+  linuxGsmRconRefusal,
+  linuxGsmRconTransport,
   normalizeGameRelativePath,
   onOneServer,
   parseGameConfigPointer,
@@ -73,18 +78,23 @@ function rawRcon(agent: Record<string, unknown>): Record<string, unknown> | unde
 
 /**
  * The RCON checks of an agent with `console: rcon` or `rcon` (spec FR-9122, FR-9170): its port is
- * no public port of the app with its transport (TCP for `source`, UDP for `bercon`; on either side
- * of a mapping), and its password variable is a generated secret in `app.env`, which OpsCrew
+ * no public port of the app with its transport (TCP or UDP by its protocol; on either side of a
+ * mapping), except for a bare-metal game whose entry (`own`) says that its console answers on the
+ * players' port (#601); and its password variable is a generated secret in `app.env`, which OpsCrew
  * generates with at least {@link GAME_RCON_PASSWORD_MIN_LENGTH} characters; a value the plan can't
- * show is held to that length by the agent itself.
+ * show is held to that length by the agent itself. A game that makes its console's token has the
+ * user's secret there instead.
  */
 function rconPolicies(
   agent: Record<string, unknown>,
   app: DeployPlan["app"] | undefined,
   native: boolean,
+  own?: LinuxGsmRconGame,
 ): PolicyResult[] {
   const rcon = rawRcon(agent) ?? {};
-  const transport = rcon.protocol === "bercon" ? "udp" : "tcp";
+  const transport =
+    own !== undefined ? linuxGsmRconTransport(own) : rcon.protocol === "bercon" ? "udp" : "tcp";
+  const onPublicPort = own?.port === "public";
   const port = Number.isInteger(rcon.port) && Number(rcon.port) >= 1 ? Number(rcon.port) : 0;
   const variable = typeof rcon.passwordVar === "string" ? rcon.passwordVar : undefined;
   const publicPorts = Array.isArray(app?.publicPorts) ? app.publicPorts : [];
@@ -93,32 +103,42 @@ function rconPolicies(
       entry.protocol === transport &&
       (entry.port === port || (entry.containerPort ?? entry.port) === port),
   );
-  const portOk = port > 0 && port <= 65535 && exposed.length === 0;
+  const portOk = port > 0 && port <= 65535 && (onPublicPort || exposed.length === 0);
   const env = Array.isArray(app?.env) ? app.env : [];
   const generated =
     variable !== undefined &&
     env.some((entry) => entry.name === variable && entry.source === "generated" && entry.secret);
   const name = variable ?? "gameServer.agent.rcon.passwordVar";
+  const token =
+    own?.token !== true
+      ? undefined
+      : env.some((entry) => entry.name === variable && entry.source === "user" && entry.secret);
   return [
     policy(
       "game-server-rcon-port-private",
       "Game-server RCON port stays off the public ports",
       "critical",
       portOk,
-      portOk
-        ? `RCON's port ${port}/${transport} is reached only on ${native ? "the server's loopback address" : "the game-server agent's private network"}.`
-        : port === 0 || port > 65535
-          ? `gameServer.agent.rcon.port must be a ${transport.toUpperCase()} port from 1 to 65535 with ${agent.console === "rcon" ? "console: rcon" : "rcon"}.`
-          : `RCON's port ${port}/${transport} is also a public port in app.publicPorts (${exposed.map((entry) => `${entry.port}${entry.containerPort === undefined ? "" : `->${entry.containerPort}`}/${transport}`).join(", ")}), which would let anyone on the internet try its password; remove it from app.publicPorts, or give RCON another port.`,
+      portOk && onPublicPort
+        ? `RCON answers on the game's own public port ${port}/${transport}, which players reach from the internet: OpsCrew allows that only for the games it lists by name, this one among them. ${own?.token === true ? "Only the game's own token protects it." : "Only its password, 32 random characters, protects it."} The agent uses it only inside the server.`
+        : portOk
+          ? `RCON's port ${port}/${transport} is ${native && agent.console === "rcon" ? "closed in the server's firewall and reached only from the server itself" : `reached only on ${native ? "the server's loopback address" : "the game-server agent's private network"}`}.`
+          : port === 0 || port > 65535
+            ? `gameServer.agent.rcon.port must be a ${transport.toUpperCase()} port from 1 to 65535 with ${agent.console === "rcon" ? "console: rcon" : "rcon"}.`
+            : `RCON's port ${port}/${transport} is also a public port in app.publicPorts (${exposed.map((entry) => `${entry.port}${entry.containerPort === undefined ? "" : `->${entry.containerPort}`}/${transport}`).join(", ")}), which would let anyone on the internet try its password; remove it from app.publicPorts, or give RCON another port.`,
     ),
     policy(
       "game-server-rcon-password-generated",
       "Game-server RCON password is a generated secret",
       "critical",
-      generated,
-      generated
-        ? `${name} is a generated secret in app.env: OpsCrew generates it with at least ${GAME_RCON_PASSWORD_MIN_LENGTH} characters, and the agent refuses a shorter one.`
-        : `${name} must be a generated secret in app.env (source: generated, secret: true), so RCON's password is OpsCrew's, at least ${GAME_RCON_PASSWORD_MIN_LENGTH} characters, and nobody else's; run \`opscrew design\`, which adds it that way.`,
+      token ?? generated,
+      token !== undefined
+        ? token
+          ? `${name} is a secret of yours in app.env: the token the game makes for its own console, which OpsCrew can't generate.`
+          : `${name} must be a secret of yours in app.env (source: user, secret: true), since the game makes the token of its console itself; run \`opscrew design\`, which adds it that way.`
+        : generated
+          ? `${name} is a generated secret in app.env: OpsCrew generates it with at least ${GAME_RCON_PASSWORD_MIN_LENGTH} characters, and the agent refuses a shorter one.`
+          : `${name} must be a generated secret in app.env (source: generated, secret: true), so RCON's password is OpsCrew's, at least ${GAME_RCON_PASSWORD_MIN_LENGTH} characters, and nobody else's; run \`opscrew design\`, which adds it that way.`,
     ),
   ];
 }
@@ -136,7 +156,11 @@ function rconCombinationPolicy(
 ): PolicyResult {
   const issues: string[] = [];
   const dialects: Readonly<Record<string, GameRconDialect>> = GAME_RCON_DIALECTS;
-  const protocols: readonly unknown[] = GAME_RCON_PROTOCOLS;
+  const nativeConsole = gameServer?.runtime === "linuxgsm" && agent.console === "rcon";
+  // Some protocols only games on bare metal speak (#601).
+  const protocols: readonly unknown[] = nativeConsole
+    ? [...GAME_RCON_PROTOCOLS, ...LINUXGSM_RCON_PROTOCOLS]
+    : GAME_RCON_PROTOCOLS;
   const dialectList = GAME_RCON_DIALECT_IDS.join(", ");
   const protocol = rcon.protocol ?? "source";
   const dialectId = rcon.dialect;
@@ -146,7 +170,7 @@ function rconCombinationPolicy(
       : undefined;
   if (!protocols.includes(protocol)) {
     issues.push(
-      `gameServer.agent.rcon.protocol is ${JSON.stringify(String(protocol).slice(0, 64))}; set one of ${GAME_RCON_PROTOCOLS.join(", ")}, or leave it out for source`,
+      `gameServer.agent.rcon.protocol is ${JSON.stringify(String(protocol).slice(0, 64))}; set one of ${protocols.join(", ")}, or leave it out for source`,
     );
   }
   if (dialectId !== undefined && dialect === undefined) {
@@ -164,7 +188,21 @@ function rconCombinationPolicy(
       gameServer.linuxgsm !== null && typeof gameServer.linuxgsm === "object"
         ? (gameServer.linuxgsm as Record<string, unknown>)
         : {};
-    if (dialectId === undefined) {
+    const own = linuxGsmRconGame(
+      typeof lgsm.serverScript === "string" ? lgsm.serverScript : undefined,
+    );
+    if (agent.console === "rcon" && own !== undefined) {
+      // #600: the game's own entry says its protocol, and it needs no dialect.
+      if (dialectId !== undefined) {
+        issues.push(
+          "gameServer.agent.rcon.dialect goes with no console: rcon on bare metal; remove it",
+        );
+      } else if (protocols.includes(protocol) && protocol !== own.protocol) {
+        issues.push(
+          `gameServer.agent.rcon.protocol is ${rcon.protocol === undefined ? "left out, which means source" : String(protocol)}, but ${String(lgsm.serverScript)} speaks ${own.protocol}; set protocol: ${own.protocol}`,
+        );
+      }
+    } else if (dialectId === undefined) {
       issues.push(
         `natively, gameServer.agent.rcon serves only controls, which need its dialect; set gameServer.agent.rcon.dialect (${dialectList}) with its protocol, or remove rcon`,
       );
@@ -618,16 +656,25 @@ export function evaluateGameServerPolicies(
         : undefined;
     const agentEnabledForRuntime = rawAgentForRuntime?.enabled === true;
     const consoleVal = rawAgentForRuntime?.console;
+    // #600: over RCON only for a game OpsCrew sets RCON up for.
+    const overRcon = consoleVal === "rcon" && linuxGsmRconGame(script) !== undefined;
     const consoleOk =
-      consoleVal === "linuxgsm" || (consoleVal === undefined && !agentEnabledForRuntime);
+      consoleVal === "linuxgsm" ||
+      overRcon ||
+      (consoleVal === undefined && !agentEnabledForRuntime);
     results.push({
       policyId: "game-server-linuxgsm-console",
-      title: "Bare-metal LinuxGSM uses linuxgsm console delivery (never attach or rcon)",
+      title:
+        "Bare-metal LinuxGSM uses linuxgsm console delivery, or RCON for a game OpsCrew sets it up for (never attach)",
       severity: "high",
       passed: consoleOk,
-      message: consoleOk
-        ? 'Bare-metal LinuxGSM uses "linuxgsm" (direct tmux) console delivery.'
-        : 'gameServer.agent.console must be explicitly "linuxgsm" (never omitted, "attach" or "rcon") when gameServer.runtime is "linuxgsm"; use runtime: "docker" to reach a game over RCON.',
+      message: overRcon
+        ? `Console commands go over ${script}'s own RCON, ${linuxGsmRconGame(script)?.port === "public" ? "which answers on the game's public port" : "whose port stays off the public ports"}.`
+        : consoleOk
+          ? 'Bare-metal LinuxGSM uses "linuxgsm" (direct tmux) console delivery.'
+          : consoleVal === "rcon"
+            ? `gameServer.agent.console can't be "rcon" for ${JSON.stringify(script.slice(0, 64))} on bare metal: ${linuxGsmRconRefusal(script)}; set it to "linuxgsm", or use runtime: "docker" to reach the game over RCON.`
+            : 'gameServer.agent.console must be explicitly "linuxgsm" (never omitted or "attach") when gameServer.runtime is "linuxgsm".',
       resource: "gameServer.linuxgsm",
     });
     const target = deployPlan.target as { provider?: string; shares?: unknown } | undefined;
@@ -972,7 +1019,13 @@ export function evaluateGameServerPolicies(
   //    the findings it always had.
   const rcon = rawRcon(agent);
   if (agent.console === "rcon" || rcon !== undefined) {
-    results.push(...rconPolicies(agent, deployPlan.app, rawRuntime === "linuxgsm"));
+    const native = rawRuntime === "linuxgsm";
+    const lgsm = rawGameServer?.linuxgsm as { serverScript?: unknown } | null | undefined;
+    const own =
+      native && agent.console === "rcon" && typeof lgsm?.serverScript === "string"
+        ? linuxGsmRconGame(lgsm.serverScript)
+        : undefined;
+    results.push(...rconPolicies(agent, deployPlan.app, native, own));
   }
   if (
     rcon !== undefined &&

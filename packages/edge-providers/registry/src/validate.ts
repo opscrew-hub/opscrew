@@ -51,6 +51,7 @@ const terraform = z.object({
           tlsValidationRecords: z.string().min(1).optional(),
         })
         .optional(),
+      certificateNeedsDns: z.boolean().optional(),
       render: fn,
     })
     .optional(),

@@ -231,8 +231,9 @@ game:
 Run `opscrew design` and review `gameServer.agent` in the generated plan. List each action
 explicitly. You can grant just `status` for read-only access. Add `console-stream` to read the
 console or `console-command` to send commands through LinuxGSM's tmux session. The native
-agent uses `console: linuxgsm` by default and requires that setting if you specify a console.
-It does not support RCON. For `config-edit`, specify the exact files and keys in
+agent uses `console: linuxgsm` by default. For the games OpsCrew sets RCON up for, it also takes
+`console: rcon` with `rcon` (see [RCON on bare metal](game-server-agent.md#rcon-on-bare-metal)). For
+`config-edit`, specify the exact files and keys in
 `writableConfigs`. Both `world-backup` and `game-update` require `worldDir` and `backupLimits`.
 Updates also require `updateLimits` with `requireBackupFirst: true`.
 
@@ -283,7 +284,7 @@ user's home folder instead: see
 | `game.linuxgsm` | Native launcher settings, including the required `serverScript`. |
 | `game.agent` | Optional native action agent. Enabling it requires a nonempty list of distinct `allowedActions`. |
 | `game.writableConfigs` | Native only, and never beside `game.agent`: the config files and fields the dashboard may change, with the agent's other settings left to the plan. |
-| `game.console` | The native agent uses `linuxgsm` for direct tmux access. Docker games can use `attach` (stdin), `linuxgsm` (tmux through the console relay) or `rcon`. |
+| `game.console` | The native agent uses `linuxgsm` for direct tmux access; for RCON on bare metal set `console: rcon` in `game.agent` instead. Docker games can use `attach` (stdin), `linuxgsm` (tmux through the console relay) or `rcon`. |
 | `game.rcon` | In Docker: required with `console: rcon`, and used by controls with any console once it has a `dialect`. `port` is the port the game listens on for RCON inside its container (TCP, or UDP with `protocol: bercon`), and `passwordVar` the variable the game reads RCON's password from (such as `RCON_PASSWORD`). On bare metal set `game.agent.rcon` instead. See [RCON protocols and game controls](game-server-agent.md#rcon-protocols-and-game-controls-rconprotocol-rcondialect-and-controls). |
 
 When `opscrew/plan.yaml` has `gameServer.agent`, design writes any declared console settings into
@@ -294,7 +295,9 @@ other than `rcon` removes the plan's `rcon`). Console settings alone never enabl
 
 RCON's password is OpsCrew's: design adds `passwordVar` to the plan's `app.env` as a generated
 secret, so `opscrew provision` generates it once and keeps it. Don't list that variable in
-`app.env` here: design refuses a declared app that does, and plan.yaml stays as it was.
+`app.env` here: design refuses a declared app that does, and plan.yaml stays as it was. For Satisfactory,
+design adds it as your own optional secret, because the game makes its console's token itself (see
+[Consoles on the game's public port](game-server-agent.md#consoles-on-the-games-public-port)).
 
 ```yaml
 schemaVersion: 1

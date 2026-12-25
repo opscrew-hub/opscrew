@@ -485,3 +485,37 @@ reuse them.
       representative server listed there as steps for the founder.
   - **Verify:** `OPSCREW_DOCKER_TESTS=1 pnpm --filter @opscrew/iac-templates exec vitest run src/runtime/game-rcon.docker.test.ts --maxWorkers=2`.
   - **Effort:** high.
+
+## Wave 5: the LinuxGSM games' own RCON (#600)
+
+- [x] T9117 `console: rcon` on bare metal for the games in `LINUXGSM_RCON_GAMES`
+  - **Owns:** `packages/plan-schema/src/linuxgsm-rcon.ts` and the native rules in `game-server.ts`;
+    `packages/server-agent/src/game-rcon-native/**`; `packages/iac-templates/src/runtime/native-game-rcon.ts`
+    and the native agent's scripts; the bounds and the `ufw` step in `packages/connectors/ssh-host`;
+    `packages/secops/src/policies/game-server.ts`; design, provision and rotate in `packages/agents`; the
+    guide; ADR 0043's 2026-12-25 amendment.
+  - **Reads:** plan.md D9, research.md R10, #600.
+  - **Depends:** T9112.
+  - **Accept:**
+    - every entry is written, written again without a change, preserves the rest of its file, is turned off
+      and refuses a malformed file;
+    - the plan, SecOps and the bounds refuse another protocol, a dialect, a public or taken port and a game
+      left out, with the reason;
+    - `ok` only when the game answered, one login and one command, never the tmux session instead;
+    - plans without it keep their bytes, but for unreleased ones with `controls` and no RCON;
+    - no entry counts as checked live before a live test.
+  - **Verify:** `pnpm check`.
+  - **Effort:** max.
+- [x] T9118 The consoles of GoldSrc, Quake's family, Rust, 7 Days to Die and Satisfactory (#601)
+  - **Owns:** T9117's files; `packages/agents/src/values`; ADR 0043's #601 amendment.
+  - **Reads:** plan.md D10, research.md R11, #601.
+  - **Depends:** T9117.
+  - **Accept:**
+    - RCON on a public port passes for the games marked `port: public` alone, and the approval, the design
+      summary, SecOps and the guide say that the port is public;
+    - a generated password of 32 characters, used only inside the server; one somebody set stays;
+    - a refused password isn't sent again before the game's next start; a used-up limit is `unknown`;
+    - Rust's and 7 Days to Die's ports stay private as T9117's do;
+    - Satisfactory's token is the owner's, and the agent runs without it.
+  - **Verify:** `pnpm check`.
+  - **Effort:** max.

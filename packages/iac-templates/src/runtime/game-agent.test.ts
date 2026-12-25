@@ -1212,6 +1212,9 @@ describe("controls and RCON protocols (feature 091)", () => {
       "reached only on the server's loopback address; the firewall never opens its port.",
     );
     expect(nativeLine).toContain(
+      "A password the game refuses isn't sent again until the game has started again or a deploy delivers another, also after the agent itself restarts: for that the agent keeps a salted hash of it on the server, never the password.",
+    );
+    expect(nativeLine).toContain(
       "OpsCrew sets the game's RCON permission to admin: whoever holds RCON's password can run any RCON command, beyond the granted controls, including any kick, ban, restart or shutdown.",
     );
     expect(nativeLine).toContain("RCON's password is in the game's config");

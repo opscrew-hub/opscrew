@@ -2,10 +2,12 @@ import { BlockList, isIP, isIPv6, type LookupFunction } from "node:net";
 import { tunnelProject } from "@opscrew/connector-ssh-host";
 import type { CheckResult, FetchLike } from "@opscrew/contracts";
 import { certificateCoversHost, normalizeHostName, upperFirst } from "@opscrew/core";
+import { edgeProvider } from "@opscrew/edge-providers";
 import { homeMode, runtimeDir, tunnelMode } from "@opscrew/iac-templates";
 import { type DeployPlan, requireWebProcess } from "@opscrew/plan-schema";
 import { CERTIFICATE_WARN_DAYS, daysLeft, type TcpConnect } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
+import { edgeCertificateNote } from "../dnssrv/edge";
 import { type ProviderProfile, planProvider, providerProfile } from "../providers";
 import { namedEnvironmentFlag } from "../runners/words";
 import {
@@ -301,6 +303,16 @@ export function siteUrl(plan: DeployPlan, server?: ServerAddress): string | unde
   return server ? `http://${server.ipv4}` : undefined;
 }
 
+/** The edge in front of a domain in OpsCrew Managed DNS (#599), by its name; undefined without. */
+function managedDnsEdge(plan: DeployPlan): string | undefined {
+  const { provider, edge } = plan.dns;
+  return provider === "dnssrv" && edge !== undefined ? edgeProvider(edge).displayName : undefined;
+}
+
+/** What to do about the records of a domain in OpsCrew Managed DNS, which `opscrew dns` leaves alone. */
+const MANAGED_DNS_FIX =
+  "Run `opscrew provision` to write the records in OpsCrew Managed DNS, and check in the OpsCrew dashboard that the zone is active (DNS changes can take a few minutes).";
+
 /** The address ranges (CIDRs) of `ranges`, to check addresses against. */
 export function rangeList(ranges: CloudflareRanges): BlockList {
   const list = new BlockList();
@@ -352,7 +364,9 @@ async function dnsCheck(
       remediation:
         ctx.plan.target.provider === "portainer" && !tunnel
           ? `OpsCrew creates no DNS record for ${host} in this setup: create one that points it at your Portainer host (an A record, and AAAA for IPv6, to its public address, or a CNAME to its dynamic-DNS name).`
-          : "Run `opscrew dns` to create the records, and check that the domain's nameservers point to Cloudflare.",
+          : ctx.plan.dns.provider === "dnssrv"
+            ? MANAGED_DNS_FIX
+            : "Run `opscrew dns` to create the records, and check that the domain's nameservers point to Cloudflare.",
       target: host,
     },
   );
@@ -391,7 +405,9 @@ async function dnsRecords(
       `Could not look up ${host}: ${errorText(error)}.`,
       {
         remediation:
-          "Check that the domain's nameservers point to Cloudflare, then try again in a few minutes.",
+          plan.dns.provider === "dnssrv"
+            ? MANAGED_DNS_FIX
+            : "Check that the domain's nameservers point to Cloudflare, then try again in a few minutes.",
         target: host,
       },
     );
@@ -412,6 +428,8 @@ async function dnsRecords(
     );
   }
   if (plan.dns.proxied || tunnel) {
+    const managed = managedDnsEdge(plan);
+    const edge = managed ?? "Cloudflare";
     const exposed = addresses.filter(
       (address) =>
         (ipv4 !== undefined && sameIp(address, ipv4)) ||
@@ -424,11 +442,13 @@ async function dnsRecords(
         "high",
         "fail",
         own
-          ? `${host} resolves to your server itself, so Cloudflare's proxy is bypassed and your server's address is public.`
-          : `${host} resolves to the server itself${shown(exposed)}, so Cloudflare's proxy is bypassed and the server's IP is public.`,
+          ? `${host} resolves to your server itself, so ${edge}'s proxy is bypassed and your server's address is public.`
+          : `${host} resolves to the server itself${shown(exposed)}, so ${edge}'s proxy is bypassed and the server's IP is public.`,
         {
           remediation:
-            "Turn the proxy (orange cloud) back on for the record, or run `opscrew dns`.",
+            managed !== undefined
+              ? MANAGED_DNS_FIX
+              : "Turn the proxy (orange cloud) back on for the record, or run `opscrew dns`.",
           target: host,
         },
       );
@@ -454,6 +474,16 @@ async function dnsRecords(
           },
         );
       }
+    }
+    if (managed !== undefined) {
+      return checkResult(
+        id,
+        title,
+        "high",
+        "pass",
+        `${host} resolves elsewhere than to the server${shown(addresses)}, as ${managed}'s proxy in front of it needs. OpsCrew does not compare the addresses with ${managed}'s.`,
+        { target: host },
+      );
     }
     return checkResult(
       id,
@@ -504,7 +534,9 @@ async function dnsRecords(
           : `${host} resolves to ${addresses.join(", ")} but the server is ${expected}.`,
       {
         remediation:
-          "Run `opscrew dns` to point the records at the server (DNS changes can take a few minutes).",
+          plan.dns.provider === "dnssrv"
+            ? MANAGED_DNS_FIX
+            : "Run `opscrew dns` to point the records at the server (DNS changes can take a few minutes).",
         target: host,
       },
     );
@@ -630,6 +662,13 @@ export async function checkTls(
 ): Promise<CheckResult> {
   const id = "tls-certificate";
   const title = `HTTPS certificate for ${host} is valid`;
+  const edge = managedDnsEdge(ctx.plan);
+  // The edge serves the certificate, not the server: what to do about it is there (#599).
+  const atEdge =
+    edge === undefined
+      ? undefined
+      : (edgeCertificateNote(ctx.plan)?.fix ??
+        `${edge} serves this certificate and renews it: check its state in your ${edge} account, and with \`opscrew drift\` that the domain's records still point there.`);
   let cert: TlsCertificateInfo;
   try {
     cert = await ctx.tlsConnect(host, { port, timeoutMs: ctx.timeoutMs ?? 10_000 });
@@ -642,13 +681,14 @@ export async function checkTls(
       `Could not open an HTTPS connection to ${host}: ${errorText(error)}.`,
       {
         remediation:
-          tunnelMode(ctx.plan) || portainerWeb(ctx.plan) === "tunnel"
+          atEdge ??
+          (tunnelMode(ctx.plan) || portainerWeb(ctx.plan) === "tunnel"
             ? "Cloudflare answers HTTPS for the tunnel: check that the domain uses Cloudflare's nameservers and that the record is proxied, then run `opscrew provision` to see what is missing."
             : portainerWeb(ctx.plan) === "proxy"
               ? "Your reverse proxy answers HTTPS for the app and manages its certificate: check that it serves this name."
               : portainerWeb(ctx.plan) === "caddy"
                 ? `Check that ports 80 and 443 of your Portainer host are reachable from the internet and that Caddy runs (its logs in your Portainer: Stacks → opscrew-${ctx.plan.app.name} → the caddy container).`
-                : "Check that ports 80 and 443 are open and that Caddy is running (`docker compose logs caddy`).",
+                : "Check that ports 80 and 443 are open and that Caddy is running (`docker compose logs caddy`)."),
         target: host,
       },
     );
@@ -664,6 +704,7 @@ export async function checkTls(
       `The certificate is for ${names.filter(Boolean).join(", ") || "no names"}, not ${host} (issued by ${cert.issuer}).`,
       {
         remediation:
+          atEdge ??
           "Check that the domain in opscrew/plan.yaml matches the site address in the Caddyfile and redeploy; Caddy then requests a matching certificate.",
         target: host,
       },
@@ -697,7 +738,8 @@ export async function checkTls(
       {
         remediation: managed
           ? await renewal()
-          : "Check Caddy's logs (`docker compose logs caddy`) for renewal errors; renewal needs port 80 or 443 reachable from the internet.",
+          : (atEdge ??
+            "Check Caddy's logs (`docker compose logs caddy`) for renewal errors; renewal needs port 80 or 443 reachable from the internet."),
         target: host,
       },
     );
@@ -723,7 +765,8 @@ export async function checkTls(
       {
         remediation: managed
           ? await renewal()
-          : "Caddy renews 30 days ahead, so renewal is failing: check `docker compose logs caddy` on the server.",
+          : (atEdge ??
+            "Caddy renews 30 days ahead, so renewal is failing: check `docker compose logs caddy` on the server."),
         target: host,
       },
     );

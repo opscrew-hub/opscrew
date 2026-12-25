@@ -28,6 +28,7 @@ const OTHER_TOKEN_NAMES = [
   "ghcr",
   "ntfy",
   "dns-updater",
+  "dnssrv-acme",
 ] as const;
 
 /** The name a user's token has in `opscrew rotate`: a cloud provider's id, or another token's. */

@@ -66,13 +66,102 @@ const typedConfigSchema = z.strictObject({
  * RCON and the controls of version 3 bounds (feature 091). The plan's schema checked them and the
  * agent checks them again. The game's config file is a fixed name of its LinuxGSM server.
  */
-const rconSchema = z.strictObject({
+const dialectRconSchema = z.strictObject({
   port: z.int().min(1).max(65535),
   passwordVar: z.string().min(1),
   protocol: z.literal("bercon"),
   dialect: z.literal("arma-reforger"),
   configFile: z.literal("armarserver_config.json"),
   permission: z.enum(["monitor", "admin"]),
+});
+
+/**
+ * The files with RCON's settings of a game OpsCrew sets RCON up for (#600), as plan-schema's
+ * `LINUXGSM_RCON_GAMES` has them: config files in the game user's home folder, by a relative path
+ * whose parts start with a letter, a digit or an underscore, so no hidden file is among them.
+ */
+const pointer = z
+  .string()
+  .max(201)
+  .regex(/^\/[ -~]+$/);
+const rconFiles = {
+  writes: z
+    .array(
+      z.strictObject({
+        root: z.enum(["data", "home"]),
+        file: z
+          .string()
+          .max(200)
+          .regex(
+            /^(?:[A-Za-z0-9_][A-Za-z0-9._-]*\/)*[A-Za-z0-9_][A-Za-z0-9._-]*\.(?:cfg|config|eco|ini|properties|xml)$/,
+          ),
+        format: z.enum([
+          "cvars",
+          "ini",
+          "properties",
+          "keyvalue",
+          "json",
+          "packed",
+          "battleye",
+          "linuxgsm",
+          "xml",
+        ]),
+        password: pointer.optional(),
+        port: pointer.optional(),
+        defaultPort: z.int().min(1).max(65535).optional(),
+        enabled: z
+          .strictObject({
+            pointer,
+            text: z.tuple([
+              z.string().regex(/^[A-Za-z0-9]{1,16}$/),
+              z.string().regex(/^[A-Za-z0-9]{1,16}$/),
+            ]),
+          })
+          .optional(),
+        address: pointer.optional(),
+        create: z.literal(true).optional(),
+      }),
+    )
+    .max(4),
+  whenStopped: z.literal(true).optional(),
+  emptyIsOff: z.literal(true).optional(),
+  adminPassword: z.literal(true).optional(),
+  keepPassword: z.literal(true).optional(),
+  logsPassword: z.literal(true).optional(),
+  token: z.literal(true).optional(),
+  zeroId: z.literal(true).optional(),
+};
+const rconFilesSchema = z
+  .strictObject(rconFiles)
+  .refine((game) => (game.writes.length === 0) === (game.token === true), {
+    message: "must name a file, except for a game whose console takes a token",
+    path: ["writes"],
+  });
+const consoleRconSchema = z.strictObject({
+  port: z.int().min(1).max(65535),
+  passwordVar: z.string().min(1),
+  protocol: z.enum([
+    "source",
+    "bercon",
+    "goldsrc",
+    "quake",
+    "quakeworld",
+    "darkplaces",
+    "webrcon",
+    "telnet",
+    "satisfactory",
+  ]),
+  game: rconFilesSchema,
+});
+/** Either of the two, by its settings files, so that a refusal names the field that doesn't fit. */
+const rconSchema = z.unknown().transform((value, ctx) => {
+  const files = value !== null && typeof value === "object" && "game" in value;
+  const parsed = (files ? consoleRconSchema : dialectRconSchema).safeParse(value);
+  if (parsed.success) return parsed.data;
+  for (const { path, message } of parsed.error.issues) {
+    ctx.addIssue({ code: "custom", path: [...path], message });
+  }
+  return z.NEVER;
 });
 const controlSchema = z.strictObject({
   id: z.string().regex(/^[a-z][a-z0-9-]{1,31}\.[a-z][a-z0-9-]{1,31}$/),
@@ -88,7 +177,8 @@ const boundsSchema = z
     app: AppNameSchema,
     service: z.string(),
     environment: z.string().min(1),
-    console: z.literal("linuxgsm"),
+    // rcon only with #600's bounds: its game's settings files beside it.
+    console: z.enum(["linuxgsm", "rcon"]),
     allowedActions: z
       .array(
         z.enum([
@@ -137,6 +227,8 @@ const boundsSchema = z
       .optional(),
     // Feature 091: RCON on the loopback address and the controls, from the agent's own process.
     rcon: rconSchema.optional(),
+    // Without RCON, the settings files the agent turns off after an earlier plan's RCON (#600).
+    rconOff: rconFilesSchema.optional(),
     controls: z.array(controlSchema).max(32).optional(),
   })
   // The agent's script loads only its own version: 3 with RCON or controls (feature 091), else 2
@@ -151,6 +243,21 @@ const boundsSchema = z
         message: controls
           ? "must be 3 with rcon or controls"
           : "must be 2 with a typed writableConfigs entry and 1 without",
+      });
+    }
+    const overRcon = bounds.rcon !== undefined && "game" in bounds.rcon;
+    if ((bounds.console === "rcon") !== overRcon) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["console"],
+        message: "must be rcon with the settings files of the game's RCON, and only then",
+      });
+    }
+    if (bounds.rconOff !== undefined && (bounds.rcon !== undefined || !controls)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["rconOff"],
+        message: "goes only with controls and without rcon",
       });
     }
     // The helper that writes RCON's settings into the game's config comes, with its sudo rule, only
@@ -379,6 +486,8 @@ function content(app: string, serverScript: string, agent: DesiredNativeAgent) {
   const data = actions.includes("config-edit") || actions.includes("world-backup");
   const update = actions.includes("game-update");
   const backup = update || actions.includes("world-backup");
+  // Over RCON the agent reaches the game itself: no helper and no sudo rule for its tmux session.
+  const send = actions.includes("console-command") && bounds.console === "linuxgsm";
   if (
     (backup && (!bounds.worldDir || !bounds.backupLimits)) ||
     (update && !bounds.updateLimits) ||
@@ -393,6 +502,7 @@ function content(app: string, serverScript: string, agent: DesiredNativeAgent) {
   if (update) sudoers.push(`deploy ALL=(root) NOPASSWD: ${p.AGENT_UPDATE} ""`);
   for (const action of actions) {
     if (action === "config-edit" || action === "world-backup" || action === "game-update") continue;
+    if (action === "console-command" && !send) continue;
     if (action === "console-command" || action === "console-stream") {
       const helper = action === "console-command" ? p.AGENT_SEND : p.AGENT_TAIL;
       sudoers.push(`deploy ALL=(${linuxGsmUser(app)}) NOPASSWD: ${helper} ""`);
@@ -408,9 +518,7 @@ function content(app: string, serverScript: string, agent: DesiredNativeAgent) {
     AGENT_JS: agent.script,
     AGENT_BOUNDS: agent.boundsJson,
     AGENT_SUDO: `${sudoers.join("\n")}\n`,
-    AGENT_SEND: actions.includes("console-command")
-      ? renderLinuxGsmSendHelper(app, serverScript)
-      : undefined,
+    AGENT_SEND: send ? renderLinuxGsmSendHelper(app, serverScript) : undefined,
     AGENT_TAIL: actions.includes("console-stream")
       ? renderLinuxGsmSendHelper(app, serverScript, true)
       : undefined,
@@ -563,7 +671,7 @@ if [ -e "$AGENT_UNIT_PATH" ] || systemctl is-active --quiet "$AGENT_UNIT"; then
 fi
 rm -f ${files}
 if [ -d "$AGENT_APP_DIR" ]; then
-  runuser -u deploy -- rm -f -- "$AGENT_APP_DIR/game-agent.env"
+  runuser -u deploy -- rm -f -- "$AGENT_APP_DIR/game-agent.env" "$AGENT_APP_DIR/game-agent.rcon-refused"
 fi
 rmdir "$AGENT_DIR" 2>/dev/null || true
 systemctl daemon-reload`,

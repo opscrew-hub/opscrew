@@ -6,6 +6,8 @@
 
 /** The part of Node's `net.Socket` the `source` adapter uses. */
 export interface RconTcpSocket {
+  /** This end's port, once connected. */
+  readonly localPort?: number | undefined;
   write(data: Uint8Array): unknown;
   on(event: "connect", listener: () => void): unknown;
   on(event: "data", listener: (chunk: Uint8Array) => void): unknown;

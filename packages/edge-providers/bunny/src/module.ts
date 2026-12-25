@@ -43,6 +43,12 @@ variable "origin_host" {
   default     = ""
 }
 
+variable "certificate_later" {
+  description = "Hostnames that don't point at Bunny.net yet: Bunny refuses a certificate for them, so they are served over HTTP until a later plan."
+  type        = list(string)
+  default     = []
+}
+
 variable "waf_custom_rules" {
   description = "Add Bunny's free BlockRequest Edge Rule for common secret and admin-panel probes."
   type        = bool
@@ -156,16 +162,16 @@ resource "bunnynet_pullzone_hostname" "domain" {
   count       = var.proxied ? 1 : 0
   pullzone    = bunnynet_pullzone.this[0].id
   name        = var.domain
-  tls_enabled = true
-  force_ssl   = true
+  tls_enabled = !contains(var.certificate_later, var.domain)
+  force_ssl   = !contains(var.certificate_later, var.domain)
 }
 
 resource "bunnynet_pullzone_hostname" "www" {
   count       = var.proxied && var.www ? 1 : 0
   pullzone    = bunnynet_pullzone.this[0].id
   name        = "www.\${var.domain}"
-  tls_enabled = true
-  force_ssl   = true
+  tls_enabled = !contains(var.certificate_later, "www.\${var.domain}")
+  force_ssl   = !contains(var.certificate_later, "www.\${var.domain}")
 }
 
 # Included free on every Pull Zone: blocks common secret and admin-panel probes at the edge.
