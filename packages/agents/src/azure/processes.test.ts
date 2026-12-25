@@ -364,7 +364,7 @@ async function azureAfter(
         .replace(/\$\{\{ [^}]+ \}\}/g, "x")
         .replaceAll("\u0000", "${{");
     for (const step of mine) {
-      if (step.if !== undefined && !failed) continue;
+      if ((step.if !== undefined) !== failed) continue;
       const env = Object.entries(step.env ?? {}).map(([name, value]) => [name, filled(value)]);
       const ran = await run("bash", ["-c", step.run ?? ""], {
         env: {
