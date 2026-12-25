@@ -959,6 +959,8 @@ describe.skipIf(reason !== undefined).each(VERSIONS)(
         expect(move.sh(loginsSetup("db")).output).toBe("");
         expect(db.owner(OWNER_SIDE).output).toBe("");
         expect(db.runtime(RUNTIME_SIDE).output).toBe("7\nt\n");
+        // PostgreSQL gives a range type's constructors to the superuser: the next deploy moves them.
+        expect(db.sh(loginsSetup("db")).output).toBe("");
         expect(db.checks()).toBe(true);
         runtimeWork(db);
         before = owned(db);
