@@ -1016,6 +1016,12 @@ async function checkHttps(check, t, read, io) {
     if (attempt > 1) await io.sleep(t.retrySeconds * 1000);
     outcome = await httpsOnce(url, t.timeoutSeconds, io.fetch);
     io.log(`${url}: ${outcome.text} (try ${attempt} of ${t.tries})`);
+    if (outcome.closed === true) {
+      io.log(
+        `${hostname}: ${appLabel(check.key)} is closed for maintenance and shows its page; skipping site-down alert.`,
+      );
+      return undefined;
+    }
     if (outcome.status !== undefined && outcome.status < 400) return null;
     if (check.environment.crypt !== undefined && outcome.lockedPage === true) {
       io.log(
@@ -1048,7 +1054,9 @@ async function httpsOnce(url, timeoutSeconds, fetch) {
       response.status === 503 &&
       response.headers.get("retry-after") === "300" &&
       response.headers.get("cache-control") === "no-store";
-    return { status: response.status, text: `HTTP ${response.status}`, lockedPage };
+    // `opscrew maintenance on` (feature 107): 503 with the page, or 200 for a load balancer's check.
+    const closed = response.headers.get("x-opscrew-maintenance") === "on";
+    return { status: response.status, text: `HTTP ${response.status}`, lockedPage, closed };
   } catch (error) {
     const code = errorCode(error);
     return {

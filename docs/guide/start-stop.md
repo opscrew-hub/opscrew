@@ -2,7 +2,8 @@
 
 When you need to take an environment offline for maintenance, pause a staging server without
 deleting its data, or bounce a stuck worker without running a new deploy, use `opscrew start`,
-`opscrew stop` and `opscrew restart`.
+`opscrew stop` and `opscrew restart`. To close an app for a while and show its visitors a page
+instead, see [Closing your app for maintenance](maintenance.md).
 
 ```bash
 npx opscrew stop                                # stop the whole app, keeping every volume

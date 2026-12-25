@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { testContext, testPlan, testServices } from "../__fixtures__/plans";
 import { renderEdgeCompose } from "../edge";
+import { withoutClosed } from "../edge/__fixtures__/closed";
 import { IMAGES } from "../pins";
 import { renderCaddyfile, renderCompose, renderTunnelConnectorCompose } from "./index";
 
@@ -239,11 +240,15 @@ describe("renderCaddyfile (the app's site on the shared edge)", () => {
     );
     expect(content).not.toContain("ops@example.com");
     expect(content).not.toContain("client_auth");
+    // `opscrew maintenance` closes no preview.
+    expect(content).not.toContain("opscrew_closed");
     // As the same site with the app's own origin certificate, but for these.
-    const origin = renderCaddyfile(p, {
-      ...ctx,
-      originTls: { hostnames: ["pr-42-a1b2c3d4e5.example.net"] },
-    }).content;
+    const origin = withoutClosed(
+      renderCaddyfile(p, {
+        ...ctx,
+        originTls: { hostnames: ["pr-42-a1b2c3d4e5.example.net"] },
+      }).content,
+    );
     expect(
       content
         .replaceAll(/\t+X-Robots-Tag "noindex"\n/g, "")
@@ -261,7 +266,7 @@ describe("renderCaddyfile (the app's site on the shared edge)", () => {
     expect(file.path).toBe("opscrew/runtime/edge/sites/shop.caddy");
     const content = file.content;
     expect(content).toContain("\nexample.com {\n");
-    expect(content).toContain(
+    expect(withoutClosed(content)).toContain(
       "\nwww.example.com {\n\ttls ops@example.com\n\tredir https://example.com{uri} 308\n}",
     );
     expect(content).toContain("\ttls ops@example.com\n");

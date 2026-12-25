@@ -79,7 +79,10 @@ export {
   type AppControlStep,
   type ApplyAppControlInput,
   applyAppControl,
+  type ClosedMarker,
+  ClosedMarkerSchema,
   containersFingerprint,
+  MAX_CLOSED_REASON,
   parseReadAppControlOutput,
   readAppControl,
   renderApplyAppControlScript,
@@ -785,6 +788,16 @@ export {
   planMailcowRestore,
   withMailcowSnapshots,
 } from "./mailcow-data";
+export {
+  closedMarkerLines,
+  type MaintenanceFacts,
+  type MaintenanceSite,
+  type MaintenanceStep,
+  readMaintenance,
+  renderMaintenanceStep,
+  renderReadMaintenanceScript,
+  runMaintenanceStep,
+} from "./maintenance";
 export { type DesiredNativeAgent, nativeAgentFiles } from "./native-game-agent";
 export {
   type NativeGameAction,

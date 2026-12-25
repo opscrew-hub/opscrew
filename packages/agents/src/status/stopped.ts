@@ -1,13 +1,19 @@
 /**
  * Feature 079 (T7910): reads whether an app was stopped on purpose (`.stopped` marker on servers /
  * localhost, or stack status 2 on standalone Portainer) and formats the `opscrew status` lines.
+ * With it, whether `opscrew maintenance on` closed the app, since when and why (feature 107).
  */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { appDirs, STOPPED_MARKER, StoppedMarkerSchema } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { listText } from "@opscrew/core";
-import { portainerStackName, portainerTarget, shellQuote } from "@opscrew/iac-templates";
+import {
+  maintenanceServers,
+  portainerStackName,
+  portainerTarget,
+  shellQuote,
+} from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, webProcessOf } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
@@ -16,6 +22,7 @@ import { localRoots } from "../localhost/services";
 import { requirePortainerConnection, requirePortainerToken } from "../provision/portainer";
 import { portainerClientFor } from "../shared";
 import { isPromotionMarker } from "../shared/app-hold";
+import { closedReadLines, parseClosedReading, type ServerClosedReading } from "../shared/closed";
 import { appServers } from "../shared/servers";
 import type { ComponentStatusOptions } from "./run";
 import { serverShell } from "./servers";
@@ -24,6 +31,9 @@ import { serverShell } from "./servers";
 export const STOPPED_READ_PRESENT = "---OPSCREW-STOPPED-PRESENT---";
 /** Sentinel printed by {@link stoppedReadCommand} when `.stopped` is absent. */
 export const STOPPED_READ_ABSENT = "---OPSCREW-STOPPED-ABSENT---";
+
+/** Where {@link closedReadLines}' part of {@link stoppedReadCommand}'s output begins. */
+const CLOSED_SECTION = /\n---OPSCREW-CLOSED-[A-Z]+---\n/;
 
 const READ_TIMEOUT_MS = 15_000;
 
@@ -45,9 +55,28 @@ export type AppStoppedStatus =
   | { kind: "unreadable"; servers: string[] }
   | { kind: "portainer-stopped" };
 
+/** An app `opscrew maintenance on` closed, for `opscrew status` and its JSON (feature 107). */
+export interface AppClosedStatus {
+  /** Since when (UTC); absent when no server's marker can be read. */
+  since?: string;
+  /** Why, as `--reason` said it. */
+  reason?: string;
+  /** The servers it is closed on. */
+  servers: string[];
+  /** Servers with a web copy or workers it isn't closed on: closing or opening stopped on its way. */
+  open?: string[];
+}
+
+/** What one server says of the app: stopped on purpose, or closed for maintenance. */
+interface ServerReading {
+  stopped: ServerStoppedReading;
+  closed?: ServerClosedReading;
+}
+
 /**
  * Read-only POSIX sh command that checks `<appDir>/.stopped` with unambiguous sentinels so
- * arbitrary command output is never misread as an unreadable marker.
+ * arbitrary command output is never misread as an unreadable marker, and then whether the app is
+ * closed for maintenance ({@link closedReadLines}).
  */
 export function stoppedReadCommand(app: string): string {
   const path = shellQuote(`${appDirs(app).app}/${STOPPED_MARKER}`);
@@ -58,6 +87,7 @@ export function stoppedReadCommand(app: string): string {
     "else",
     `  printf '%s\\n' ${shellQuote(STOPPED_READ_ABSENT)}`,
     "fi",
+    ...closedReadLines(app),
   ].join("\n");
 }
 
@@ -81,7 +111,7 @@ export function parseStoppedMarkerText(text: string): ServerStoppedReading {
 
 /** Parses stdout from {@link stoppedReadCommand}. */
 export function parseStoppedReadOutput(stdout: string): ServerStoppedReading {
-  const normalized = stdout.replace(/\r\n/g, "\n");
+  const [normalized = ""] = stdout.replace(/\r\n/g, "\n").split(CLOSED_SECTION);
   if (normalized.startsWith(`${STOPPED_READ_PRESENT}\n`)) {
     return parseStoppedMarkerText(normalized.slice(STOPPED_READ_PRESENT.length + 1));
   }
@@ -141,54 +171,100 @@ async function readPortainerStopped(
   return { kind: "absent" };
 }
 
-async function readServerStopped(
+/** What one server says; undefined when it can't be read. */
+async function readServer(
   deps: PhaseDeps,
   plan: DeployPlan,
   serverName: string,
   options: ComponentStatusOptions,
   shells?: ReadonlyMap<string, RemoteExec>,
-): Promise<ServerStoppedReading> {
+): Promise<ServerReading | undefined> {
   try {
     const existing = shells?.get(serverName);
     const remote = existing ?? (await serverShell(deps, plan, serverName, options.services)).remote;
     const result = await remote.run(stoppedReadCommand(plan.app.name), {
       timeoutMs: READ_TIMEOUT_MS,
     });
-    return result.exitCode === 0 ? parseStoppedReadOutput(result.stdout) : { kind: "absent" };
+    if (result.exitCode !== 0) return undefined;
+    const closed = parseClosedReading(result.stdout);
+    return {
+      stopped: parseStoppedReadOutput(result.stdout),
+      ...(closed === undefined ? {} : { closed }),
+    };
   } catch {
-    return { kind: "absent" };
+    return undefined;
   }
+}
+
+/** The app's closed state from what its servers say; undefined for an open app. */
+function closedStatus(
+  plan: DeployPlan,
+  readings: ReadonlyMap<string, ServerReading>,
+): AppClosedStatus | undefined {
+  const closed = [...readings].flatMap(([name, { closed }]) =>
+    closed === undefined ? [] : [{ name, closed }],
+  );
+  if (closed.length === 0) return undefined;
+  // Every server has the same marker, the app's own first.
+  const marker = closed.map((each) => each.closed).find((each) => each !== "unreadable");
+  const open = maintenanceServers(plan)
+    .map(({ name }) => name)
+    .filter((name) => readings.has(name) && readings.get(name)?.closed === undefined);
+  return {
+    ...(marker === undefined ? {} : { since: marker.closedAt }),
+    ...(marker?.reason === undefined ? {} : { reason: marker.reason }),
+    servers: closed.map(({ name }) => name),
+    ...(open.length === 0 ? {} : { open }),
+  };
 }
 
 /**
  * Reads whether the environment's app was stopped on purpose (`.stopped` on servers / localhost,
- * or stack status 2 on standalone Portainer). Never throws so `opscrew status` stays resilient.
+ * or stack status 2 on standalone Portainer) or closed for maintenance. Never throws so
+ * `opscrew status` stays resilient.
  */
-export async function readAppStoppedStatus(
+async function readAppState(
   deps: PhaseDeps,
   plan: DeployPlan,
-  options: ComponentStatusOptions = {},
+  options: ComponentStatusOptions,
   shells?: ReadonlyMap<string, RemoteExec>,
-): Promise<AppStoppedStatus> {
+): Promise<{ stopped: AppStoppedStatus; closed?: AppClosedStatus }> {
   if (plan.target.provider === "portainer") {
-    return readPortainerStopped(deps, plan, options);
+    return { stopped: await readPortainerStopped(deps, plan, options) };
   }
   if (plan.target.provider === "localhost") {
     const local = await readLocalStopped(deps, plan, options);
     if (local.kind === "stopped") {
-      return { kind: "stopped", since: local.since, servers: [APP_SERVER], unreadable: [] };
+      return {
+        stopped: { kind: "stopped", since: local.since, servers: [APP_SERVER], unreadable: [] },
+      };
     }
-    if (local.kind === "unreadable") {
-      return { kind: "unreadable", servers: [APP_SERVER] };
-    }
-    return { kind: "absent" };
+    return {
+      stopped:
+        local.kind === "unreadable"
+          ? { kind: "unreadable", servers: [APP_SERVER] }
+          : { kind: "absent" },
+    };
   }
+  const readings = new Map<string, ServerReading>();
+  for (const name of appServers(plan)) {
+    const reading = await readServer(deps, plan, name, options, shells);
+    if (reading !== undefined) readings.set(name, reading);
+  }
+  const closed = closedStatus(plan, readings);
+  return {
+    stopped: stoppedStatus(readings),
+    ...(closed === undefined ? {} : { closed }),
+  };
+}
+
+/** The app's stopped state from what its servers say. */
+function stoppedStatus(readings: ReadonlyMap<string, ServerReading>): AppStoppedStatus {
   const stoppedServers: string[] = [];
   const unreadableServers: string[] = [];
   let since: string | undefined;
   let marked: MarkedBy = {};
-  for (const name of appServers(plan)) {
-    const reading = await readServerStopped(deps, plan, name, options, shells);
+  for (const [name, { stopped: reading }] of readings) {
     if (reading.kind === "stopped") {
       stoppedServers.push(name);
       if (name === APP_SERVER || since === undefined) since = reading.since;
@@ -211,6 +287,26 @@ export async function readAppStoppedStatus(
     return { kind: "unreadable", servers: unreadableServers };
   }
   return { kind: "absent" };
+}
+
+/** The lines of `opscrew status` on an app closed for maintenance (feature 107). */
+export function closedStatusLines(
+  plan: DeployPlan,
+  status: AppClosedStatus,
+  flags: string,
+): string[] {
+  const { since, reason, servers, open = [] } = status;
+  const workers = maintenanceServers(plan).some((server) => server.workers.length > 0);
+  const lines = [
+    `The app: closed for maintenance${since === undefined ? "" : ` (since ${formatUtc(since)})`} on ${listText(servers)}${reason === undefined ? "" : `: ${reason}`}${reason !== undefined && /[.!?]$/.test(reason) ? "" : "."} Visitors get its maintenance page, and a deploy leaves it closed. Open it with \`opscrew maintenance off${flags}\`.`,
+    `  The web copies${workers ? ", workers and cron" : ""} are stopped meanwhile: that is expected, not a fault.`,
+  ];
+  if (open.length > 0) {
+    lines.push(
+      `  It is not closed on ${listText(open)}: closing or opening it stopped on its way. Run \`opscrew maintenance on${flags}\` to finish closing it, or \`opscrew maintenance off${flags}\` to open it.`,
+    );
+  }
+  return lines;
 }
 
 /**
@@ -259,18 +355,22 @@ export function stoppedStatusLines(
   return lines;
 }
 
-/** Reads the app's stopped state and renders its status lines for `status/run.ts`. */
+/** Reads the app's stopped and closed state and renders its status lines for `status/run.ts`. */
 export async function appStoppedReport(
   deps: PhaseDeps,
   plan: DeployPlan,
   options: ComponentStatusOptions = {},
   shells?: ReadonlyMap<string, RemoteExec>,
-): Promise<{ status: AppStoppedStatus; lines: string[] }> {
-  const status = await readAppStoppedStatus(deps, plan, options, shells);
-  if (status.kind === "absent") return { status, lines: [] };
+): Promise<{ status: AppStoppedStatus; closed?: AppClosedStatus; lines: string[] }> {
+  const { stopped: status, closed } = await readAppState(deps, plan, options, shells);
+  if (status.kind === "absent" && closed === undefined) return { status, lines: [] };
   const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   return {
     status,
-    lines: stoppedStatusLines(plan, status, flags).map((line) => deps.redactor.redact(line)),
+    ...(closed === undefined ? {} : { closed }),
+    lines: [
+      ...stoppedStatusLines(plan, status, flags),
+      ...(closed === undefined ? [] : closedStatusLines(plan, closed, flags)),
+    ].map((line) => deps.redactor.redact(line)),
   };
 }

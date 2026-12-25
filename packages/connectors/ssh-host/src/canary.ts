@@ -19,7 +19,7 @@
  * `internal/server/router.go`, `internal/server/rollout_controller.go`).
  */
 import type { RemoteExec } from "@opscrew/contracts";
-import { HELD_MESSAGE, holdTest, OpsCrewError } from "@opscrew/core";
+import { CLOSED_MESSAGE, closedTest, HELD_MESSAGE, holdTest, OpsCrewError } from "@opscrew/core";
 import { z } from "zod";
 import { probePrivilege } from "./inspect";
 import { callOptions, readFailure, rootCall } from "./privilege";
@@ -245,6 +245,7 @@ take_deploy_lock() {
     flock -n 7 || fail "A deploy is currently running for $APP on server $SERVER; wait for it to finish before changing the canary rollout."
   fi
   if ${holdTest()}; then fail "${HELD_MESSAGE}"; fi
+  if ${closedTest()}; then fail "${CLOSED_MESSAGE}"; fi
 }
 # No hold stops an abort: it only takes the canary away.
 take_abort_lock() {

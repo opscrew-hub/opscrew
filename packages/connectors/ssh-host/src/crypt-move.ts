@@ -20,6 +20,7 @@
 import type { RemoteExec } from "@opscrew/contracts";
 import {
   APP_WAITS_FNS,
+  CLOSED_MESSAGE,
   canonicalJson,
   HELD_MESSAGE,
   holdLine,
@@ -746,6 +747,8 @@ exec 8>"$LOCK_FILE"
 flock -w 120 8 || fail "Could not acquire $LOCK_FILE within 120 seconds."
 if ${otherHoldTest("$APP_DIR")}; then fail "${HELD_MESSAGE}"; fi
 ${APP_WAITS_FNS}
+# The move starts the whole app on its data's new place.
+if app_closed "$APP_DIR"; then fail "${CLOSED_MESSAGE}"; fi
 # A canary is no container that Compose starts again, and the proxy sends it a part of the traffic.
 if canary_runs "$APP"; then fail "A canary takes part of the app's traffic, so nothing was changed. Finish it with opscrew canary promote or end it with opscrew canary abort, then run the command again."; fi
 # An app that OpsCrew 0.2.12 or older deployed is behind the server's own proxy, which only a deploy

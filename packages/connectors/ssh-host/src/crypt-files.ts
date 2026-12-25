@@ -11,6 +11,7 @@
  * - SHA-256 helpers for hash-bound host plans.
  */
 import {
+  CLOSED_FILE,
   describeHold,
   HOLD_FILE,
   holdLine,
@@ -22,7 +23,7 @@ import { z } from "zod";
 import { APPS_DIR, OPSCREW_DIR } from "./constants";
 
 /** Script and unit format version: a step never silently replaces a newer copy on the server. */
-export const CRYPT_SCRIPT_VERSION = 2;
+export const CRYPT_SCRIPT_VERSION = 3;
 
 /** Parent directory of every encrypted environment's mount point (`/srv/crypt/<app>`). */
 export const CRYPT_DIR = "/srv/crypt";
@@ -296,7 +297,9 @@ const HOLDER_ARMS = (
 /**
  * Renders `/usr/local/sbin/opscrew-unlock <app> <check|deploy|user>` (POSIX `sh`, `set -eu`,
  * never `set -x`). While something but its own encryption holds the app ({@link otherHoldTest}), it
- * opens the data, starts nothing and says who holds it: the hold's end starts the app. Passes standard input straight through to `cryptsetup open --key-file=-`
+ * opens the data, starts nothing and says who holds it: the hold's end starts the app. While the app
+ * is closed ({@link CLOSED_FILE}) it starts only what closing it didn't stop, its databases included:
+ * `opscrew maintenance off` starts the rest. Passes standard input straight through to `cryptsetup open --key-file=-`
  * without ever reading or storing the key in the script.
  */
 export function renderUnlockScript(): string {
@@ -304,7 +307,7 @@ export function renderUnlockScript(): string {
 # opscrew-unlock version ${CRYPT_SCRIPT_VERSION}
 # Managed by OpsCrew: opens one app's LUKS2 data container with the key on standard input,
 # mounts it at ${CRYPT_DIR}/<app>, verifies its marker, writes ${UNLOCKED_DIR}/<app>, starts
-# opscrew-crypt-<app>.service unless ${STOPPED_MARKER} or ${HOLD_FILE} exists, and records one log line.
+# opscrew-crypt-<app>.service unless ${STOPPED_MARKER}, ${CLOSED_FILE} or ${HOLD_FILE} exists, and records one log line.
 set -eu
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
@@ -323,7 +326,18 @@ UNIT="opscrew-crypt-$APP.service"
 APP_DIR="${APPS_DIR}/$APP"
 LOG_FILE="$APP_DIR/${CRYPT_LOG}"
 STOPPED_FILE="$APP_DIR/${STOPPED_MARKER}"
+CLOSED_FILE="$APP_DIR/${CLOSED_FILE}"
 EXPECTED_MARKER="opscrew-crypt 1 $APP"
+
+# A closed app's databases run on: all that closing it didn't stop starts, as its marker says.
+start_closed() {
+  if [ -f "$STOPPED_FILE" ] || ! grep -qF '"services"' "$CLOSED_FILE"; then return 0; fi
+  for _service in $(docker compose --project-directory "$APP_DIR" ps -a --services 2>/dev/null); do
+    if ! grep -qF "\\"$_service\\"" "$CLOSED_FILE"; then
+      docker compose --project-directory "$APP_DIR" start "$_service" >/dev/null 2>&1 || true
+    fi
+  done
+}
 
 log_outcome() {
   [ ! -L "$APP_DIR" ] && [ ! -L "$APP_DIR/.crypt" ] && [ ! -L "$LOG_FILE" ] || exit 1
@@ -352,6 +366,8 @@ if [ -f "$UNLOCKED_FILE" ] && [ -e "$MAPPER_DEV" ] && mountpoint -q "$MNT"; then
   cat >/dev/null
   if ${otherHoldTest("$APP_DIR")}; then
     say_held
+  elif [ -f "$CLOSED_FILE" ]; then
+    start_closed
   elif [ ! -f "$STOPPED_FILE" ] && ! systemctl is-active --quiet "$UNIT"; then
     systemctl start "$UNIT" >/dev/null 2>&1 || true
   fi
@@ -417,6 +433,8 @@ fi
 (umask 022 && printf '%s %s\\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$SOURCE" > "$UNLOCKED_FILE")
 if ${otherHoldTest("$APP_DIR")}; then
   say_held
+elif [ -f "$CLOSED_FILE" ]; then
+  start_closed
 elif [ ! -f "$STOPPED_FILE" ]; then
   if ! systemctl start "$UNIT"; then
     log_outcome failed

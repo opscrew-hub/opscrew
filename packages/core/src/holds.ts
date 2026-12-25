@@ -9,6 +9,9 @@
 /** The file in the app's folder that says who holds the app while its data changes. */
 export const HOLD_FILE = ".snapshots/.held";
 
+/** The file in the app's folder while `opscrew maintenance on` keeps the app closed (feature 107). */
+export const CLOSED_FILE = ".maintenance";
+
 /** What OpsCrew's scripts do with an app's containers, as {@link APP_MARKERS} names it. */
 export type MarkerStops =
   /** The controllers: they start, stop and roll back copies by themselves. */
@@ -56,6 +59,13 @@ export const APP_MARKERS = {
     means: "`opscrew stop` stopped the app on purpose",
     // A deploy starts the app again and removes it.
     stops: ["controllers"],
+  },
+  closed: {
+    file: CLOSED_FILE,
+    means: "`opscrew maintenance on` closed the app",
+    // A deploy goes on: it changes the release and leaves the app closed. No hold is taken for it, so a
+    // restore or a rotation takes its own beside it.
+    stops: ["controllers", "copy-command", "app-control"],
   },
   locked: {
     file: ".crypt",
@@ -105,6 +115,15 @@ export function otherHoldTest(dir?: string): string {
 export const HELD_MESSAGE =
   "A restore, a credential rotation, a move, a database promotion or a pull request that turns encryption on and isn't merged yet holds the app, so nothing was changed. Finish, undo or merge it first, then try again.";
 
+/** The sh test that the app is closed ({@link CLOSED_FILE}), relative to its folder or below `dir`. */
+export function closedTest(dir?: string): string {
+  return `[ -f ${markerPath(CLOSED_FILE, dir)} ]`;
+}
+
+/** What a script says when it changes nothing because {@link closedTest} is true. */
+export const CLOSED_MESSAGE =
+  "The app is closed for maintenance, so nothing was changed. Open it with opscrew maintenance off first, then try again.";
+
 /** The sh test that a move's marker still holds the app, relative to its folder or below `dir`. */
 export function moveWaitingTest(dir?: string): string {
   const file = markerPath(APP_MARKERS.move.file, dir);
@@ -116,6 +135,7 @@ const controllerTests = (): Record<Exclude<AppMarkerName, "canary">, string> => 
   hold: holdTest("$1"),
   move: moveWaitingTest("$1"),
   stopped: `[ -f ${markerPath(APP_MARKERS.stopped.file, "$1")} ]`,
+  closed: closedTest("$1"),
   locked: `[ -d ${markerPath(APP_MARKERS.locked.file, "$1")} ] && [ ! -f "${UNLOCKED_DIR_SH}/$2" ]`,
   paused: `[ -f ${markerPath(APP_MARKERS.paused.file, "$1")} ]`,
 });
@@ -124,7 +144,8 @@ const controllerTests = (): Record<Exclude<AppMarkerName, "canary">, string> => 
  * Shell functions for the controllers, on `$1` (the app's folder) and `$2` (its name):
  * - `app_held`: a hold or a move's marker is there, so the app's data is changing;
  * - `data_locked`: its encrypted data is not open;
- * - `app_stopped`: `opscrew stop` stopped it;
+ * - `app_closed`: `opscrew maintenance on` closed it;
+ * - `app_stopped`: `opscrew stop` stopped it, or it is closed: nothing may start its copies;
  * - `deploys_paused`: deploys wait after an automatic rollback;
  * - `canary_runs` (`$1` is the app's name): a canary's container runs, or kamal-proxy still sends requests to one;
  * - `app_waits`: any of them, so a controller changes nothing.
@@ -141,8 +162,11 @@ app_held() {
 data_locked() {
   ${tests.locked}
 }
+app_closed() {
+  ${tests.closed}
+}
 app_stopped() {
-  ${tests.stopped}
+  ${tests.stopped} || app_closed "$1"
 }
 deploys_paused() {
   ${tests.paused}

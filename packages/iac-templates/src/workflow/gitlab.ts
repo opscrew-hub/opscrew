@@ -20,6 +20,7 @@ import {
   readVar,
   serverSteps,
   sshPreamble,
+  unlessClosedPage,
 } from "./pipeline-shell";
 import {
   cpuCheck,
@@ -324,7 +325,12 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
       webProcessOf(plan) === undefined
         ? 'echo "The app has no web process: the start step checked it on the server."'
         : plan.dns.domain
-          ? `${homeCheck.before}curl -fsS${homeCheck.resolve} --retry 5 --retry-delay 3 "https://${plan.dns.domain}${healthPath(plan)}" > /dev/null`
+          ? `${homeCheck.before}${unlessClosedPage(
+              plan,
+              `https://${plan.dns.domain}${healthPath(plan)}`,
+              `curl -fsS${homeCheck.resolve} --retry 5 --retry-delay 3 "https://${plan.dns.domain}${healthPath(plan)}" > /dev/null`,
+              homeCheck.resolve,
+            )}`
           : 'echo "No public domain configured; health check verified by kamal-proxy on the server."',
     ],
   };

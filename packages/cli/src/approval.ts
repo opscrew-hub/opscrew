@@ -2,6 +2,7 @@ import { userInfo } from "node:os";
 import {
   approvalRequestLines,
   isAppControlRequest,
+  isAppMaintenanceRequest,
   isCryptUnlockRequest,
   isMaintenanceWindowRequest,
   isNewServerRepairRequest,
@@ -252,6 +253,7 @@ export class NonInteractiveApprovalHandler implements ApprovalHandler {
       !isServerRebootRequest(request) &&
       !isCryptUnlockRequest(request) &&
       !isAppControlRequest(request) &&
+      !isAppMaintenanceRequest(request) &&
       !isPublishRequest(request) &&
       !isResumeRequest(request)
     ) {

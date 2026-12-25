@@ -45,6 +45,8 @@ describe("Feature 041: --plan-only parity across mutating commands", () => {
       ["start", "--help"],
       ["stop", "--help"],
       ["restart", "--help"],
+      ["maintenance", "on", "--help"],
+      ["maintenance", "off", "--help"],
     ];
     for (const args of cases) {
       const ctx = createTestContext({ cwd: dir });
