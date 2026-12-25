@@ -6,6 +6,7 @@ import {
   webProcessOf,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { readServedNames } from "../dnssrv/edge";
 import { parseHostName } from "../domain/common";
 import { insideDomain, recordRequirements } from "../domain/project";
 import { commandFlags } from "../environments/choice";
@@ -102,7 +103,9 @@ export async function runDns(deps: PhaseDeps, options: DnsOptions = {}): Promise
   }
   const updated = plan;
   const running = hasDeployment(plan);
-  const switching = running && switchesRunningServer(plan, domain, changed);
+  // Its names in OpsCrew Managed DNS, as this computer wrote them: Cloudflare isn't in front yet.
+  const managedDns = (await readServedNames(deps.paths)) !== undefined;
+  const switching = running && switchesRunningServer(plan, domain, changed || managedDns);
 
   /** Saves the plan change once the flow's checks passed (a stop leaves the files as they were). */
   const ready = async (): Promise<void> => {
@@ -137,9 +140,11 @@ function runningServerNote(domain: string, app: string): string {
 /**
  * True when applying moves the running server behind Cloudflare (or to a new domain): this run
  * changed the domain, or the recorded URL is not yet the domain's (an earlier `--plan-only` run
- * changed it; without a domain no URL is recorded).
+ * changed it; without a domain no URL is recorded), or the last apply left the server open to
+ * others than Cloudflare: the URL is recorded for a domain without Cloudflare too.
  */
 function switchesRunningServer(plan: DeployPlan, domain: string, changed: boolean): boolean {
   if (!plan.dns.proxied || plan.security.httpAllowedFrom !== "edge") return false;
-  return changed || plan.deployment.url !== `https://${domain}`;
+  const { url, webPortsOpenTo = "cloudflare" } = plan.deployment;
+  return changed || url !== `https://${domain}` || webPortsOpenTo !== "cloudflare";
 }

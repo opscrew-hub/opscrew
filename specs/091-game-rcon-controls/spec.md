@@ -46,7 +46,8 @@ This feature adds:
   and a repeatable check of LinuxGSM's catalog.
 
 **Added on 2026-12-25 (#600, ADR 0043's amendment of that day):** `console: rcon` natively for the games in
-`LINUXGSM_RCON_GAMES`, both protocols, for console commands and without a dialect. See plan.md D9.
+`LINUXGSM_RCON_GAMES`, both protocols, for console commands and without a dialect. See plan.md D9. #601 adds seven protocols that only
+games on bare metal speak, and consoles on the players' port for the games the founder approved: plan.md D10.
 
 **Out:**
 - The hosted dashboard's screens. This repository defines the plan, the protocol and the agent.

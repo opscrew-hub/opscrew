@@ -93,6 +93,7 @@ import {
   ACME_TOKEN,
   EDGE_KEY,
   EDGE_ORIGIN_TOKEN,
+  edgeAttributes,
   FakeCertificateHost,
   FakeEdgeApi,
   type MoveEdgeKind,
@@ -673,10 +674,15 @@ export class FakeMoveEngine implements IacEngine {
         for (const [type, name] of names) {
           const address = `module.edge.${type}.${name}[0]`;
           effect.changes.push({ address, type, name, provider: edge.id, action: "update" });
+          const before = this.edgeServer()?.ipv4 ?? "";
           details.push({
             address,
             type,
-            change: { actions: ["update"], before: { name: APP }, after: { name: APP } },
+            change: {
+              actions: ["update"],
+              before: edgeAttributes(type, before),
+              after: edgeAttributes(type, servers[config.edge]?.ipv4 ?? ""),
+            },
           });
         }
       }
@@ -1425,7 +1431,7 @@ export class FakeHosts {
   hasData: (ip: string) => boolean = (ip) => this.host(ip).db !== "empty";
 
   /** What a third-party edge's origin asks of each request: its secret header, or its certificate. */
-  edgeProof: { header?: string; mtls?: true; selfSigned?: true } | undefined;
+  edgeProof: { header?: string; mtls?: true; selfSigned?: true; noTls?: true } | undefined;
 
   /** What the move asked of the carriers' path lists, in order ({@link DeltaCall}). */
   readonly deltas: DeltaCall[] = [];
@@ -1451,6 +1457,7 @@ export class FakeHosts {
     const h = this.host(ip);
     if (!h.caddy) return "000 7\n";
     const proof = this.edgeProof;
+    if (proof?.noTls === true) return "000 35\n";
     if (proof?.mtls === true) return "000 56\n";
     const trusts = command.includes(" -k ");
     if (!trusts && proof?.selfSigned !== true && h.certificate === false) return "000 60\n";

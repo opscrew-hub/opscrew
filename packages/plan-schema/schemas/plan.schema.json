@@ -5323,7 +5323,17 @@
                 },
                 "protocol": {
                   "type": "string",
-                  "enum": ["source", "bercon"]
+                  "enum": [
+                    "source",
+                    "bercon",
+                    "goldsrc",
+                    "quake",
+                    "quakeworld",
+                    "darkplaces",
+                    "webrcon",
+                    "telnet",
+                    "satisfactory"
+                  ]
                 },
                 "dialect": {
                   "type": "string",
@@ -5999,7 +6009,17 @@
                         },
                         "protocol": {
                           "type": "string",
-                          "enum": ["source", "bercon"]
+                          "enum": [
+                            "source",
+                            "bercon",
+                            "goldsrc",
+                            "quake",
+                            "quakeworld",
+                            "darkplaces",
+                            "webrcon",
+                            "telnet",
+                            "satisfactory"
+                          ]
                         },
                         "dialect": {
                           "type": "string",

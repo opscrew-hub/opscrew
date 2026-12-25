@@ -108,21 +108,25 @@ export function isDnsRecordCountMove(move: ResourceMove): boolean {
 
 /**
  * A plan check that stops (`PHASE_PRECONDITION`, before any approval) with `lead` and `hint`
- * unless every change is one `change` lets through and every state move one `move` lets through:
+ * unless every change is one `change` lets through (a text says what is in the way) and every state
+ * move one `move` lets through:
  * without `change` no change is allowed, without `move` no move but the DNS records' one-time
  * rename ({@link isDnsRecordCountMove}), which always passes.
  */
 export function planBounded(bounds: {
   lead: string;
-  change?: (change: ResourceChange) => boolean;
+  change?: (change: ResourceChange, planJson: unknown) => boolean | string;
   move?: (move: ResourceMove) => boolean;
   hint: string;
-}): (saved: Pick<SavedPlan, "changes" | "moves">) => void {
+}): (saved: Pick<SavedPlan, "changes" | "moves" | "planJson">) => void {
   return (saved) => {
     const problems = [
-      ...saved.changes
-        .filter((change) => bounds.change?.(change) !== true)
-        .map((change) => `${change.action} ${change.address}`),
+      ...saved.changes.flatMap((change) => {
+        const passes = bounds.change?.(change, saved.planJson);
+        if (passes === true) return [];
+        const why = typeof passes === "string" ? ` (${passes})` : "";
+        return [`${change.action} ${change.address}${why}`];
+      }),
       ...(saved.moves ?? [])
         .filter((move) => !isDnsRecordCountMove(move) && bounds.move?.(move) !== true)
         .map((move) => `move ${move.from} → ${move.to}`),

@@ -4,7 +4,7 @@ import { DnssrvApiError } from "../dnssrv/client";
 import { FakeDnssrv } from "../dnssrv/testing";
 import { OLD_IPV4 } from "../testing";
 import { NEW_IPV4, pairHarness } from "./__fixtures__/pairs";
-import { pointDnssrvBack, restoreDnssrvTtl } from "./dnssrv";
+import { pointDnssrvBack, restoreDnssrvTtl, switchDnssrvRecords } from "./dnssrv";
 import { oldServer } from "./servers";
 import { moveOf, newServer } from "./session";
 import { switchStep } from "./switch";
@@ -66,6 +66,34 @@ describe.skipIf(!findExecutable("git"))("opscrew retarget with OpsCrew Managed D
     expect(await switchStep(h.session, {})).toBeUndefined();
     expect(moveOf(h.session).step).toBe("switched");
     expect(aRecord(dns)).toEqual([`${NEW_IPV4} 60`]);
+  });
+
+  it("records the domain's URL once switched, as a deploy does", async () => {
+    const { h, later } = await dnssrvMove();
+    await switchStep(h.session, {});
+    later(FIVE_MINUTES);
+    await switchStep(h.session, {});
+    expect(h.session.plan.deployment.url).toBe("https://shop.example.com");
+  });
+
+  it("without dns.www, deletes www. where it points at either side, and leaves another", async () => {
+    const elsewhere = "203.0.113.77";
+    for (const [at, left] of [
+      [OLD_IPV4, []],
+      [elsewhere, [`${elsewhere} 300`]],
+    ] as const) {
+      const { h, dns } = await dnssrvMove();
+      dns.add("www.shop.example.com", "A", at);
+      await switchDnssrvRecords(
+        h.session,
+        newServer(h.session),
+        "the new server",
+        [],
+        async () => {},
+      );
+      expect(aRecord(dns, "www.shop.example.com")).toEqual(left);
+      expect(aRecord(dns)).toEqual([`${NEW_IPV4} 60`]);
+    }
   });
 
   it("puts the 300-second TTL back at --finish, and points back at the old side on --abort", async () => {

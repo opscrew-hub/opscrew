@@ -24,7 +24,11 @@ import {
 } from "@opscrew/iac-templates";
 import { type DeployPlan, requireWebProcess } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { originCertificateStep, requireTokenForNewServer } from "../provision/dnssrv-edge";
+import {
+  certificateInstalled,
+  originCertificateStep,
+  requireTokenForNewServer,
+} from "../provision/dnssrv-edge";
 import { edgeOriginStep } from "../provision/edge-origin-step";
 import { readEdgeOriginToken } from "../provision/edge-origin-token";
 import { readOriginTlsValues } from "../provision/origin-tls";
@@ -33,8 +37,10 @@ import { reasonOf } from "../shared/errors";
 import { isLostMove } from "./lost";
 import { sideServer } from "./network";
 import type { MoveServer } from "./removal";
+import { AppClosedError } from "./server-ops";
 import {
   auditMove,
+  type MoveBase,
   type MoveSession,
   moveOf,
   saveMove,
@@ -44,7 +50,7 @@ import {
 } from "./session";
 import { composeProject, moveSide, sideTarget, sideWords } from "./sides";
 import { appliesNow, pendingStop } from "./steps";
-import { edgeName, RUN_COMMAND } from "./texts";
+import { edgeName, FINISH_COMMAND, RUN_COMMAND } from "./texts";
 import type { RetargetResult } from "./types";
 
 const MINUTE = 60_000;
@@ -122,7 +128,18 @@ export function refuseEdgeMove(plan: DeployPlan, to: string | undefined): void {
 export async function requireEdgeSecrets(session: MoveSession): Promise<void> {
   const { deps, plan, command } = session;
   requireTokenForNewServer(deps, plan, edgeZone(session), command);
-  await originHeader(session);
+  await requireEdgeValues(session);
+}
+
+/**
+ * Before a move is recorded, and again before the window stops the app, which may be on another
+ * computer: the values the edge proves itself with, which the new server has to know.
+ */
+export async function requireEdgeValues({
+  deps,
+  plan,
+}: Pick<MoveSession, "deps" | "plan">): Promise<void> {
+  await originHeader({ deps, plan });
   if (!usesOriginMtls(plan)) return;
   const { ORIGIN_PULL_CERT: cert, ORIGIN_PULL_KEY: key } = await readOriginTlsValues(deps);
   if (cert !== undefined && key !== undefined) return;
@@ -166,6 +183,27 @@ function edgeZone({ thirdPartyEdge }: Pick<MoveSession, "thirdPartyEdge">) {
 }
 
 /**
+ * Before the new server's certificate plan: the new server's address, when the token it gets could be
+ * limited to addresses. Only in the terminal: no file, audit entry or approval has the address.
+ */
+function sayTokenAddress(session: MoveSession): void {
+  const { deps, plan, servers } = session;
+  const { provider } = plan.dns;
+  if (provider === "dnssrv" || servers.next === undefined) return;
+  const { displayName, acmeDns01 } = edgeProvider(provider);
+  if (acmeDns01?.addressLimit === undefined) return;
+  const { addressLimit, envVar } = acmeDns01;
+  const { ipv4, ipv6 } = servers.next;
+  const at = ipv6 === undefined ? ipv4 : `${ipv4} and ${ipv6}`;
+  const old = isLostMove(session)
+    ? "Then delete the old key."
+    : `Keep the old key until \`${FINISH_COMMAND}\`: the old server still renews its certificate with it.`;
+  deps.reporter.warn(
+    `The address of ${sideWords(plan.target, "new")} is ${at}. If you limited the key in ${envVar} to other addresses (${addressLimit} at ${displayName}), the server can't use it. Then don't approve the next plan: create another such key that allows this address, at ${acmeDns01.createUrl}, set ${envVar} to it and run \`${session.command}\` again. ${old}`,
+  );
+}
+
+/**
  * Before the new server's deploy: the host plan with which it gets the certificate its edge checks,
  * through the domain's DNS. Undefined once it is there, or for an app without one.
  */
@@ -182,6 +220,7 @@ export async function newOriginCertificate(
     command,
     phase: "retarget",
   } as const;
+  if (!(await certificateInstalled(deps, plan, input.server))) sayTokenAddress(session);
   if (!deps.interactive) {
     const shown = await originCertificateStep(deps, { ...input, planOnly: true });
     if (
@@ -233,6 +272,15 @@ const succeeded = ({ status }: OwnAnswer): boolean => status >= 200 && status < 
 
 /** What curl's exit codes mean where it reached no proxy at all. */
 const NO_PROXY = new Set([6, 7, 28]);
+
+/**
+ * True when the proxy refused a request because it came without the client certificate. As the web
+ * servers we ship do it (`client-certificate.docker.test.ts` in iac-templates, 2026-12-25): nginx
+ * 1.30.6 answers HTTP 400; Caddy 2.11.7 and OpenLiteSpeed 1.9.4 end the connection after the TLS 1.3
+ * handshake, curl's exit 56. A name without a certificate, or a port without TLS, is curl's exit 35.
+ */
+const refusedCertificate = ({ status, exit }: OwnAnswer): boolean =>
+  exit === 56 || (exit === 0 && status === 400);
 
 /** How long the new server's proxy may take to start and to load its certificate. */
 const OWN_WAIT_MS = 2 * MINUTE;
@@ -287,10 +335,11 @@ export async function checkNewOrigin(session: MoveSession): Promise<void> {
       const bare = await ask(undefined);
       if (bare.exit === 127) return "it has no curl to check with";
       if (NO_PROXY.has(bare.exit)) return `its web server does not answer (curl: ${bare.exit})`;
-      // A 5xx is an answer of what is behind the proxy: it let the request through too.
-      return succeeded(bare) || bare.status >= 500
-        ? `it also answers a request without ${name}'s client certificate`
-        : undefined;
+      if (refusedCertificate(bare)) return undefined;
+      // Any other status is an answer of what is behind the proxy: it let the request through.
+      return bare.status > 0
+        ? `it also answers a request without ${name}'s client certificate (HTTP ${bare.status})`
+        : `its TLS doesn't work for ${domain} (curl: ${bare.exit})`;
     }
     const answer = await ask(
       token === undefined || headerName === undefined
@@ -437,6 +486,65 @@ async function answers({ deps }: MoveSession, url: string, name: string): Promis
   }
 }
 
+/** Since when the old side's app is stopped for {@link proveEdge}'s check; undefined otherwise. */
+export async function stoppedForCheck(deps: Pick<PhaseDeps, "paths">): Promise<string | undefined> {
+  return (await readServerAddresses(deps.paths)).retarget?.edgeOrigin?.checking;
+}
+
+/** Marks that the old side's app is stopped for the check (`since`), or no longer. */
+async function markCheck(
+  { deps }: Pick<MoveSession, "deps">,
+  since: string | undefined,
+): Promise<void> {
+  await updateServerAddresses(deps.paths, (current) => {
+    const { checking: _before, ...origin } = current.retarget?.edgeOrigin ?? { at: "new" as const };
+    const edgeOrigin = { ...origin, ...(since === undefined ? {} : { checking: since }) };
+    return { ...current, retarget: { ...current.retarget, edgeOrigin } };
+  });
+}
+
+/** Starts the old side's app that {@link proveEdge} stopped, then clears the mark; or why not. */
+async function startOldAgain(session: MoveBase, detail: string): Promise<Unsettled | undefined> {
+  const { plan } = session;
+  const old = sideWords(moveOf(session).from.target, "old");
+  session.deps.reporter.step(`Starting the app on ${old} again`);
+  let said = detail;
+  try {
+    await moveSide(session, "old").startApp(session);
+  } catch (error) {
+    // Closed since then: `opscrew maintenance off` opens it.
+    if (!(error instanceof AppClosedError)) {
+      return {
+        problem: `OpsCrew could not start the app on ${old} again, which it had stopped to see whether ${edgeName(plan)} still needs it (${reasonOf(error)}), so your visitors may get errors until it runs`,
+        hint: `Start it as deploy on ${old} (\`cd ${appDir(plan)} && docker compose up -d app\`), or run \`${session.command}\` again: OpsCrew starts it first.`,
+      };
+    }
+    said = "it is closed for maintenance now";
+  }
+  await markCheck(session, undefined);
+  await auditMove(session, {
+    kind: "remote-exec",
+    action: "start app",
+    target: old,
+    decision: "approved",
+    detail: said,
+  });
+  return undefined;
+}
+
+/**
+ * After a run that ended while the old side's app was stopped for {@link proveEdge}'s check: starts
+ * it again before anything else, because the edge may still send visitors there. Undefined once it
+ * runs, or with nothing to start.
+ */
+export async function startAfterCheck(session: MoveBase): Promise<Unsettled | undefined> {
+  if ((await stoppedForCheck(session.deps)) === undefined) return undefined;
+  session.deps.reporter.warn(
+    `An earlier run stopped the app on ${sideWords(moveOf(session).from.target, "old")} for a check and didn't get to start it again. OpsCrew starts it first.`,
+  );
+  return startOldAgain(session, "an earlier run ended during the edge's check");
+}
+
 const requestName = () => `opscrew-move-${randomBytes(12).toString("hex")}`;
 
 /** How many answers that neither server's log shows end the look at the logs. */
@@ -531,14 +639,22 @@ export async function proveEdge(session: MoveSession, url: string): Promise<Unse
       hint: `Stop it there as deploy (\`cd ${appDir(plan)} && docker compose stop app\`), then ${again}.`,
     };
   }
+  let stopped: string | undefined;
   if (runs) {
     deps.reporter.step(`Stopping the app on ${old}, to see that ${name} doesn't need it`);
-    // Recorded first: a run that dies in between knows why the app there is stopped.
-    await saveMove(session, {
-      ...moveOf(session),
-      oldAppStoppedAt: deps.clock.now().toISOString(),
-    });
-    await moveSide(session, "old").stopApp(session);
+    // Marked first: a run that dies before the check ends has the next one start the app again.
+    stopped = deps.clock.now().toISOString();
+    await markCheck(session, stopped);
+    try {
+      await moveSide(session, "old").stopApp(session);
+    } catch (error) {
+      // Part of it may have stopped.
+      const offline = await startOldAgain(session, "it could not be stopped for the edge's check");
+      return {
+        problem: `OpsCrew could not stop the app on ${old} (${reasonOf(error)}), so it can't tell which server ${name} serves it from${offline === undefined ? "" : `; and ${offline.problem}`}`,
+        hint: offline?.hint ?? `Check that ${old} is on and answers, then ${again}.`,
+      };
+    }
     await auditMove(session, {
       kind: "remote-exec",
       action: "stop app",
@@ -550,27 +666,18 @@ export async function proveEdge(session: MoveSession, url: string): Promise<Unse
     async () => ((await answers(session, url, requestName())) ? true : undefined),
     { timeoutMs: MINUTE / 2, intervalMs: 5000, ...waits },
   );
-  if (without === true) return proven("the app answers while the old side's is stopped");
-  if (!runs) return stillOld;
-  deps.reporter.step(`Starting the app on ${old} again`);
-  try {
-    await moveSide(session, "old").startApp(session);
-  } catch (error) {
-    return {
-      problem: `${stillOld.problem}, and starting the app there again failed (${reasonOf(error)})`,
-      hint: `Start it as deploy on ${old} (\`cd ${appDir(plan)} && docker compose up -d app\`), then ${again}.`,
-    };
+  if (without === true) {
+    await proven("the app answers while the old side's is stopped");
+    if (stopped !== undefined) {
+      await saveMove(session, { ...moveOf(session), oldAppStoppedAt: stopped });
+    }
+    return undefined;
   }
-  const { oldAppStoppedAt: _started, ...running } = moveOf(session);
-  await saveMove(session, running);
-  await auditMove(session, {
-    kind: "remote-exec",
-    action: "start app",
-    target: old,
-    decision: "approved",
-    detail: `${name} still used it`,
-  });
-  return stillOld;
+  if (!runs) return stillOld;
+  const offline = await startOldAgain(session, `${name} still used it`);
+  return offline === undefined
+    ? stillOld
+    : { problem: `${stillOld.problem}, and ${offline.problem}`, hint: offline.hint };
 }
 
 /** What a stop after the switch says of the edge (`fresh`: the new side in words). */

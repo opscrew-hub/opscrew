@@ -24,6 +24,7 @@ const acmeDns01 = z
     createUrl: PlainUrlSchema,
     create: z.string().min(1),
     reach: z.string().min(1),
+    addressLimit: z.string().min(1).optional(),
     apiUrl: z.string().regex(/^https:\/\/[a-z0-9./-]+[a-z0-9]$/, "must be an https:// address"),
     authHeader: z.string().regex(/^[A-Za-z-]+: (?:[A-Za-z]+ )?$/, "must be a header's start"),
     script: z.string().min(1),

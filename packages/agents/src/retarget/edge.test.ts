@@ -125,6 +125,132 @@ describe.skipIf(!findExecutable("git"))("opscrew retarget behind a third-party e
     expect(gcore.certificateHost.applies).toEqual([]);
   });
 
+  it("says before the certificate's plan which address a limited Bunny.net key must allow", async () => {
+    const h = await harness(BUNNY);
+    // What the terminal had shown when each approval was asked.
+    const shown: { kind: string; text: string }[] = [];
+    const request = h.deps.approvals.request.bind(h.deps.approvals);
+    h.deps.approvals.request = async (asked) => {
+      shown.push({ kind: asked.kind, text: h.reporter.text() });
+      return request(asked);
+    };
+    await run(h, { to: "digitalocean" });
+    const fresh = h.newServer.ipv4;
+    const text = shown.find(({ kind }) => kind === "host-apply")?.text ?? "";
+    expect(text).toContain("Allowed IPs");
+    expect(text).toContain(fresh);
+    expect(text).toContain("OPSCREW_BUNNY_ACME_KEY");
+    expect(text).toContain("Keep the old key until");
+    // The terminal alone has the address.
+    expect(JSON.stringify(h.audit.entries)).not.toContain(fresh);
+    expect(h.handler.requests.map(({ details }) => details).join("\n")).not.toContain(fresh);
+    expect(await readFile(h.paths.files.plan, "utf8")).not.toContain(fresh);
+  });
+
+  it("says nothing of addresses for a token that can't be limited to them", async () => {
+    const h = await harness(behind("bunny", "gcore"));
+    h.deps.env.OPSCREW_GCORE_ACME_TOKEN = `4321$${"k7".repeat(16)}`;
+    h.deps.env.GCORE_PERMANENT_API_TOKEN = EDGE_KEY;
+    await run(h, { to: "digitalocean" });
+    expect(h.certificateHost.applies).toHaveLength(1);
+    expect(h.reporter.text()).not.toContain("Keep the old key");
+  });
+
+  describe("a switch's plan that would change more than where visitors go", () => {
+    interface Detail {
+      address: string;
+      type: string;
+      change: { actions: string[]; before: unknown; after: Record<string, unknown> };
+    }
+    /** Has the switch's plan, and no other, changed by `change`. */
+    const tampered = async (
+      dns: DeployPlan["dns"],
+      change: (details: Detail[], changes: { address: string }[]) => void,
+    ) => {
+      const h = await harness(dns);
+      h.engine.tamper = (effect) => {
+        if (effect.edgeTo === undefined) return;
+        change(
+          (effect.planJson as { resource_changes: Detail[] }).resource_changes,
+          effect.changes,
+        );
+      };
+      const error = await caught(run(h, { to: "digitalocean" }));
+      expect(error.message).toContain("Nothing was changed");
+      expect(error.hint).toContain("`opscrew drift`");
+      expect(error.hint).toContain("`opscrew provision`");
+      expect(switches(h)).toEqual([]);
+      expect(h.edgeLeadsTo()).toBe(OLD_IPV4);
+      expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+      expect(trail(h.events)).not.toContain(`${OLD_IPV4} stop app`);
+      return error;
+    };
+    const originOf = (details: Detail[]) => {
+      const found = details.find(({ address }) => address.startsWith("module.edge."));
+      if (found === undefined) throw new Error("no origin in the plan");
+      return found.change.after;
+    };
+
+    it("stops when another resource of the edge changes too", async () => {
+      const [type, name] = ["bunnynet_pullzone_edgerule", "block_probes"];
+      const address = `module.edge.${type}.${name}[0]`;
+      const error = await tampered(BUNNY, (details, changes) => {
+        changes.push({ address, type, name, provider: "bunny", action: "update" } as never);
+        details.push({
+          address,
+          type,
+          change: { actions: ["update"], before: { enabled: true }, after: { enabled: false } },
+        });
+      });
+      expect(error.message).toContain(`update ${address}`);
+    });
+
+    it("stops when a DNS record changes behind the edge", async () => {
+      const [type, name] = ["bunnynet_dns_record", "pullzone"];
+      const address = `module.edge.${type}.${name}[0]`;
+      const error = await tampered(BUNNY, (_details, changes) => {
+        changes.push({ address, type, name, provider: "bunny", action: "update" } as never);
+      });
+      expect(error.message).toContain(`update ${address}`);
+    });
+
+    it.each([
+      ["Bunny.net", BUNNY, "bunnynet_pullzone"],
+      ["Gcore", GCORE, "gcore_cdn_origingroup"],
+    ] as const)(
+      "stops when another setting of %s's origin changes too",
+      async (_name, dns, type) => {
+        const setting = type === "bunnynet_pullzone" ? "cache_enabled" : "use_next";
+        const outside = await tampered(dns, (details) => {
+          const after = originOf(details);
+          after[setting] = after[setting] !== true;
+        });
+        expect(outside.message).toContain(`update module.edge.${type}.this[0] (${setting})`);
+
+        const inside = await tampered(dns, (details) => {
+          const { origin: block } = originOf(details);
+          const one = (Array.isArray(block) ? block[0] : block) as Record<string, unknown>;
+          one[type === "bunnynet_pullzone" ? "verify_ssl" : "enabled"] = false;
+        });
+        expect(inside.message).toContain(`update module.edge.${type}.this[0] (origin)`);
+      },
+    );
+
+    it("stops when a record's other settings change with its address", async () => {
+      const error = await tampered(RECORDS, (details) => {
+        originOf(details).ttl = 60;
+      });
+      expect(error.message).toContain("update module.edge.bunnynet_dns_record.a[0] (ttl)");
+    });
+
+    it("stops when the plan doesn't say what changes", async () => {
+      const error = await tampered(BUNNY, (details) => {
+        details.length = 0;
+      });
+      expect(error.message).toContain("could not tell which settings change");
+    });
+  });
+
   it("needs the certificate's token before anything is changed", async () => {
     const h = await harness(BUNNY);
     delete h.deps.env.OPSCREW_BUNNY_ACME_KEY;
@@ -196,7 +322,150 @@ describe.skipIf(!findExecutable("git"))("opscrew retarget behind a third-party e
     expect(h.hosts.host(OLD_IPV4).app).toBe(true);
   });
 
+  it("does not switch to a server whose TLS doesn't work, which is no refusal", async () => {
+    const h = await harness(FASTLY);
+    h.hosts.edgeProof = { noTls: true };
+    const error = await caught(run(h, { to: "digitalocean" }));
+    expect(error.message).toContain("TLS");
+    expect(h.edgeApi.calls).toEqual([]);
+    expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+  });
+
+  it("goes on after Fastly's lost answer without opening the new server before the switch is known", async () => {
+    const h = await harness(FASTLY);
+    h.edgeApi.loseAnswer = true;
+    await caught(run(h, { to: "digitalocean" }));
+    const fresh = h.newServer.ipv4;
+    expect(h.edgeLeadsTo()).toBe(fresh);
+    expect(await origin(h)).toBe("switching");
+    expect((await moveOnDisk(h))?.step).toBe("deployed");
+
+    h.edgeApi.loseAnswer = false;
+    const before = h.events.length;
+    expect(await run(h, {})).toMatchObject({ step: "switched", done: true });
+    const later = trail(h.events.slice(before));
+    // Visitors reach the new server already: its proxy starts once, on the data copied last.
+    expect(later.filter((line) => line === `${fresh} start caddy`)).toHaveLength(1);
+    expect(later).not.toContain(`${fresh} origin?`);
+    expect(h.edgeApi.calls).toHaveLength(1);
+  });
+
+  describe("on a computer without the edge's secrets, before the app stops", () => {
+    const without = async (dns: DeployPlan["dns"], forget: (values: never) => void) => {
+      const h = await harness(dns);
+      crashOn(h, "retarget deployed");
+      await run(h, { to: "digitalocean" }).catch(() => undefined);
+      expect((await moveOnDisk(h))?.step).toBe("deployed");
+      const file = generatedValuesFile({ paths: h.paths });
+      const values = JSON.parse(await readFile(file, "utf8"));
+      forget(values as never);
+      await writeFile(file, JSON.stringify(values));
+      const error = await caught(run(h, {}));
+      expect(trail(h.events)).not.toContain(`${OLD_IPV4} stop app`);
+      expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+      return error;
+    };
+
+    it("Fastly's client certificate", async () => {
+      const error = await without(FASTLY, (values: { originTls: Record<string, string> }) => {
+        delete values.originTls.ORIGIN_PULL_KEY;
+      });
+      expect(error.message).toContain("the client certificate Fastly proves itself with");
+    });
+
+    it("Gcore's secret header", async () => {
+      const error = await without(GCORE, (values: { edgeOriginToken?: unknown }) => {
+        delete values.edgeOriginToken;
+      });
+      expect(error.message).toContain("the secret header Gcore proves itself with");
+    });
+  });
+
   describe("the proof that the edge serves from the new server", () => {
+    /** An app without data behind an edge that hides the request's name and still uses the old one. */
+    const stillOld = async () => {
+      const h = await harness(GCORE, { postgres: false });
+      h.edgeApi.forwards = false;
+      const fetch = h.deps.fetch;
+      /** Whether the old app ran, at each request through the domain. */
+      const ran: boolean[] = [];
+      h.deps.fetch = async () => {
+        const { app } = h.hosts.host(OLD_IPV4);
+        ran.push(app);
+        return new Response("", { status: app ? 200 : 502 });
+      };
+      return { h, fetch, ran };
+    };
+    const checking = async (h: MoveHarness) =>
+      (await readServerAddresses(h.paths)).retarget?.edgeOrigin?.checking;
+
+    it("starts the old app first when the run before died while it was stopped for the check", async () => {
+      const { h, ran } = await stillOld();
+      crashOn(h, "stop app");
+      await run(h, { to: "digitalocean" }).catch(() => undefined);
+      expect(h.hosts.host(OLD_IPV4).app).toBe(false);
+      expect(await checking(h)).toEqual(expect.any(String));
+      expect((await moveOnDisk(h))?.oldAppStoppedAt).toBeUndefined();
+
+      ran.length = 0;
+      const error = await caught(run(h, {}));
+      // Visitors were served before OpsCrew waited for anything.
+      expect(ran[0]).toBe(true);
+      expect(error.message).toContain("Gcore still sends visitors to the old server");
+      expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+      expect(await checking(h)).toBeUndefined();
+    });
+
+    it("starts it before --finish waits for anything too", async () => {
+      const { h, ran } = await stillOld();
+      crashOn(h, "stop app");
+      await run(h, { to: "digitalocean" }).catch(() => undefined);
+      ran.length = 0;
+      const error = await caught(
+        finishRetarget(h.deps, { services: h.services, confirm: h.confirm }),
+      );
+      expect(ran[0]).toBe(true);
+      expect(error.message).toContain("nothing was removed");
+      expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+    });
+
+    it("takes a stop that fails for no proof, and a later run goes on", async () => {
+      const { h, fetch } = await stillOld();
+      h.hosts.fail = (ip, op) =>
+        ip === OLD_IPV4 && op === "stop app"
+          ? { exitCode: 1, stdout: "", stderr: "daemon busy" }
+          : undefined;
+      const error = await caught(run(h, { to: "digitalocean" }));
+      expect(error.message).toContain("could not stop the app on the old server");
+      expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+      expect((await moveOnDisk(h))?.oldAppStoppedAt).toBeUndefined();
+      expect(await checking(h)).toBeUndefined();
+
+      h.hosts.fail = undefined;
+      h.deps.fetch = fetch;
+      expect((await run(h, {})).done).toBe(true);
+      expect(h.hosts.host(OLD_IPV4).app).toBe(false);
+      expect((await moveOnDisk(h))?.oldAppStoppedAt).toEqual(expect.any(String));
+    });
+
+    it("keeps the mark while the old app can't be started again", async () => {
+      const { h } = await stillOld();
+      h.hosts.fail = (ip, op) =>
+        ip === OLD_IPV4 && op === "start app"
+          ? { exitCode: 1, stdout: "", stderr: "daemon busy" }
+          : undefined;
+      await caught(run(h, { to: "digitalocean" }));
+      expect(await checking(h)).toEqual(expect.any(String));
+      const error = await caught(run(h, {}));
+      expect(error.message).toContain("could not start the app on the old server");
+      expect(error.hint).toContain("docker compose up -d app");
+
+      h.hosts.fail = undefined;
+      await caught(run(h, {}));
+      expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+      expect(await checking(h)).toBeUndefined();
+    });
+
     it("is the stopped old app when the edge doesn't pass the request's name on", async () => {
       const h = await harness(GCORE);
       h.edgeApi.forwards = false;

@@ -586,21 +586,57 @@ export async function dnssrvRecordsPlan(
   reporter?: Pick<PhaseDeps["reporter"], "warn">,
   ttl?: number,
   edge?: DnssrvEdge,
+  ours: readonly string[] | "any" = [],
 ): Promise<{
   request: { app: string; zone: string; wanted: DnssrvHostRecords[] };
   plan: DnssrvRecordsPlan;
+  /** The `www.` records left alone, since they don't point at this app. */
+  kept: DnssrvRecord[];
 }> {
   if (plan.dns.edge !== undefined && edge === undefined) throw unknownEdge(plan);
   const zone = await findDnssrvZone(client, plan, reporter);
   if (plan.dns.edge !== undefined) refuseOldService(plan, zone);
   const zoned: DeployPlan = { ...plan, dns: { ...plan.dns, zone: zone.zone } };
   const wanted = wantedDnssrvRecords(zoned, address, ttl, edge);
+  const kept =
+    ours === "any" ? [] : await foreignWww(client, zoned, [...targetsOf(address, edge), ...ours]);
+  const others = kept.flatMap(({ fqdn }) => [fqdn, `${CHALLENGE}${fqdn}`]);
   const request = {
     app: plan.app.name,
     zone: zone.zone,
-    wanted: [...wanted, ...leftoverValidation(zone, plan.dns.domain, wanted)],
+    wanted: [...wanted, ...leftoverValidation(zone, plan.dns.domain, wanted)].filter(
+      ({ hostname }) => !others.includes(hostname),
+    ),
   };
-  return { request, plan: await planDnssrvRecords(client, request) };
+  return { request, plan: await planDnssrvRecords(client, request), kept };
+}
+
+/** What the records of an app at `address`, or behind `edge`, point at. */
+export const targetsOf = (
+  address: { ipv4: string; ipv6?: string | undefined } | undefined,
+  edge: Pick<DnssrvEdge, "cname" | "ipv4" | "ipv6"> | undefined,
+): string[] =>
+  [address?.ipv4, address?.ipv6, edge?.cname, ...(edge?.ipv4 ?? []), ...(edge?.ipv6 ?? [])].filter(
+    (target) => target !== undefined,
+  );
+
+/**
+ * Without `dns.www`, the records OpsCrew manages at `www.` unless they all point at this app
+ * (`targets`): another app of the project may serve that name, so they stay.
+ */
+async function foreignWww(
+  client: Pick<DnssrvClient, "records">,
+  plan: DeployPlan,
+  targets: readonly string[],
+): Promise<DnssrvRecord[]> {
+  const { domain, zone, www } = plan.dns;
+  if (domain === undefined || zone === undefined || www || domain.startsWith("www.")) return [];
+  if (plan.environment?.previews !== undefined) return [];
+  const there = (await client.records(zone, `www.${domain}`)).filter(replaceable);
+  const addressed = there.filter(({ type }) => type !== "CAA");
+  const normal = (content: string) => content.trim().replace(/\.+$/, "").toLowerCase();
+  const own = addressed.length > 0 && addressed.every((r) => targets.includes(normal(r.content)));
+  return own ? [] : there;
 }
 
 /**
@@ -624,6 +660,8 @@ export async function syncDnssrvRecords(
      * set up and only its records are not written.
      */
     unchanged?: string;
+    /** Where the app's names pointed before, besides `address` and `edge`: a `www.` there is its own. */
+    ours?: readonly string[];
     /** The addresses' TTL (default 300; 60 during a move's cutover). */
     ttl?: number;
     /** What the approval asks to do, in words (default: write the records). */
@@ -640,14 +678,24 @@ export async function syncDnssrvRecords(
   const { client, plan, command } = input;
   const unchanged = input.unchanged ?? "Nothing in OpsCrew Managed DNS was changed.";
   if (dnssrvTargetDomain(plan) === undefined) return { applied: false };
-  const { request, plan: planned } = await dnssrvRecordsPlan(
+  const {
+    request,
+    plan: planned,
+    kept,
+  } = await dnssrvRecordsPlan(
     client,
     plan,
     input.address,
     deps.reporter,
     input.ttl,
     input.edge,
+    input.ours,
   );
+  if (kept.length > 0) {
+    deps.reporter.warn(
+      `www.${plan.dns.domain} has records in OpsCrew Managed DNS (${kept.map(({ type, content }) => `${type} ${content}`).join(", ")}) that don't point at ${plan.app.name}, which doesn't use that name, so OpsCrew left them. If no other app uses them, delete them in the OpsCrew dashboard.`,
+    );
+  }
   // Which names are at the server, for the day one of them leaves the plan (#607).
   const served = () =>
     recordServedNames(deps.paths, plan, input.edge === undefined ? input.address : undefined);

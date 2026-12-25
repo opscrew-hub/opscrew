@@ -113,11 +113,14 @@ export function droppedRconNote(
   if (current.nativeAgentRcon !== true) return undefined;
   const agent = gameServerAgentOf(plan);
   if (linuxGsmOf(plan) === undefined || agent?.rcon !== undefined) return undefined;
+  const game = linuxGsmRconGame(linuxGsmOf(plan)?.serverScript);
+  if (game?.token === true) {
+    return "Note: this plan no longer has gameServer.agent.rcon. OpsCrew takes the token of the game's console out of the agent's credentials file, but the token works until you end it: run server.InvalidateAPITokens in the game's own console, which ends every token. The game's API itself stays on the game's port.";
+  }
   const empties =
     agent?.controls !== undefined &&
     agent.allowedActions.some((action) => action === "config-edit" || action === "world-backup");
   if (empties) return undefined;
-  const game = linuxGsmRconGame(linuxGsmOf(plan)?.serverScript);
   if (game !== undefined) {
     return `Note: this plan no longer has gameServer.agent.rcon. OpsCrew takes the RCON password out of the agent's credentials file, but the game's own config keeps RCON on with its last password. To turn RCON off in the game too, stop the game, ${rconOffWords(game, linuxGsmHomeDir(plan.app.name))}, and start the game. Or keep an empty controls list (controls: []) with world-backup or config-edit in the plan, and the agent does it.`;
   }
@@ -126,14 +129,18 @@ export function droppedRconNote(
 
 /** How the user turns RCON of `game` off by hand in its files under `home` (#600). */
 function rconOffWords(game: LinuxGsmRconGame, home: string): string {
-  const name = (pointer: string) => pointer.split("/").at(-1)?.replaceAll("~1", "/") ?? pointer;
+  const name = (pointer: string) =>
+    /\[@name=([^\]]+)\]\/@value$/.exec(pointer)?.[1] ??
+    pointer.split("/").at(-1)?.replaceAll("~1", "/") ??
+    pointer;
   return listText(
     game.writes.flatMap((write) => {
       const path = `${home}/${write.root === "data" ? "serverfiles/" : ""}${write.file}`;
       if (write.format === "linuxgsm") return [`remove OpsCrew's block at the end of ${path}`];
       if (write.format === "battleye") return [`remove RConPassword and RConPort from ${path}`];
       const changes = [
-        ...(write.enabled === undefined
+        // One with the same text on and off stays: the game needs its console without RCON too.
+        ...(write.enabled === undefined || write.enabled.text[0] === write.enabled.text[1]
           ? []
           : [`set ${name(write.enabled.pointer)} to ${write.enabled.text[1]}`]),
         ...(write.password === undefined

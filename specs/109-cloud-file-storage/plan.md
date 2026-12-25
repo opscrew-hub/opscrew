@@ -36,6 +36,10 @@ Facts and sources: `research.md`. Code goes in `packages/providers/{aws,gcp}/src
    goes into Secret Manager in the same step. A run that stopped between the two deletes the key it
    can't use and makes another. `rotate storage` makes, stores, deploys, checks, then deletes the old
    one. `destroy` deletes it. An organisation that forbids such keys gets that said, with the way out.
+   Decided in the review (2026-12-25): one run at a time changes the key, through a label on the secret
+   that holds its id, set with that secret's etag and valid for at most 10 minutes by Google's clock.
+   A run that was cut off can block another for that long. The secret is written first and the id last,
+   so a kill between the two leaves the old id, and the next run repairs it with a whole new key.
 7. **Links on AWS live as long as the role's sign-in,** a few hours. `design` says so when the app
    signs links, and the guide shows what to do instead (sign when the page is opened). No long-lived
    key is made for it.

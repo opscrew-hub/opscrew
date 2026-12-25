@@ -14,13 +14,8 @@ import { type DeployPlan, isCloudProvider, requireWebProcess } from "@opscrew/pl
 import { z } from "zod";
 import { DNSSRV_CUTOVER_TTL, DNSSRV_STANDARD_TTL } from "../dnssrv/client";
 import { commandFlags } from "../environments/choice";
-import {
-  committableUrl,
-  pollUntil,
-  recordServerAddress,
-  type ServerAddress,
-  sameIp,
-} from "../shared";
+import { deployedUrl } from "../provision/dnssrv-edge";
+import { pollUntil, recordServerAddress, type ServerAddress, sameIp } from "../shared";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
 import { letsIn, movedSiteLines, siteWebPorts } from "../shares/web-ports";
 import { ClosedOldSide, requireOldSideOpen, stillClosed } from "./closed";
@@ -40,15 +35,24 @@ import {
   edgeSwitchedNote,
   proveEdge,
   recordEdgeOrigin,
+  requireEdgeValues,
+  startAfterCheck,
   type Unsettled,
 } from "./edge";
+import { edgeSwitchChange } from "./edge-plan";
 import { giveUpCommand, needsOldSide } from "./gave-up";
 import { oldSideTarget } from "./layouts";
 import { asksOldSide, isLostMove, rotationText, slotLines } from "./lost";
 import { LOST_FLAG } from "./lost-refusals";
 import { restoreLost } from "./lost-restore";
 import { pointMonitoringAfterWindow } from "./network";
-import { applyInfraPlan, type InfraPlanInput, planBounded, prepareInfraPlan } from "./plans";
+import {
+  applyInfraPlan,
+  type InfraPlanInput,
+  planBounded,
+  prepareInfraPlan,
+  quietly,
+} from "./plans";
 import { oldServer } from "./servers";
 import {
   auditMove,
@@ -67,7 +71,6 @@ import { appliesNow, pendingStop } from "./steps";
 import {
   AAAA_RECORD,
   ABORT_COMMAND,
-  EDGE_AAAA_RECORD,
   edgeName,
   FINISH_COMMAND,
   managedDns,
@@ -93,10 +96,6 @@ function publicUrl(plan: DeployPlan, ipv4: string): string {
 const dnsUpdate = (change: ResourceChange): boolean =>
   change.address.startsWith("module.dns.") && change.action === "update";
 
-/** The same of a third-party provider's resources (#607): its origin server, or its records. */
-const edgeUpdate = (change: ResourceChange): boolean =>
-  /^module\.(edge|dns)\./.test(change.address) && change.action === "update";
-
 /**
  * What a DNS switch or restore plan may change when the records go from one side to the other
  * (`from`, `to`: whether the records have the AAAA record on that side, {@link sideAaaa}): the
@@ -105,18 +104,15 @@ const edgeUpdate = (change: ResourceChange): boolean =>
  * or replacement, nothing outside DNS, no moves but the records' one-time rename to their count's
  * index, which `planBounded` lets through.
  */
-export function dnsSwitchChange(
-  from: boolean,
-  to: boolean,
-  thirdParty = false,
-): (change: ResourceChange) => boolean {
-  const family = from === to ? undefined : from ? "delete" : "create";
-  const aaaa = ({ address }: ResourceChange) =>
-    thirdParty ? EDGE_AAAA_RECORD.test(address) : address === AAAA_RECORD;
+export function dnsSwitchChange(from: boolean, to: boolean): (change: ResourceChange) => boolean {
+  const family = familyChange(from, to);
   return (change) =>
-    (thirdParty ? edgeUpdate(change) : dnsUpdate(change)) ||
-    (aaaa(change) && change.action === family);
+    dnsUpdate(change) || (change.address === AAAA_RECORD && change.action === family);
 }
+
+/** What happens to the AAAA record between two sides; undefined when both or neither have it. */
+const familyChange = (from: boolean, to: boolean): "create" | "delete" | undefined =>
+  from === to ? undefined : from ? "delete" : "create";
 
 /**
  * Whether the app's AAAA record exists while its DNS records point at the `which` side of the move
@@ -142,7 +138,8 @@ export const dnsOnlyLead = (what: string, updates = "the DNS records"): string =
 
 /**
  * A DNS plan that points the records at the `to` side of the move (the switch: `new`; an abort's
- * restore: `old`): its check, {@link dnsSwitchChange} between both sides' {@link sideAaaa}
+ * restore: `old`): its check, {@link dnsSwitchChange} (at a third-party provider
+ * {@link edgeSwitchChange}) between both sides' {@link sideAaaa}
  * (stopping with the `what` plan's lead and `hint`), and the approval note when it creates or
  * deletes the AAAA record.
  */
@@ -157,15 +154,19 @@ export function dnsSwitchPlan(
   const target = to === "new" ? session.plan.target : moveOf(session).from.target;
   const where = sideWords(target, to);
   const domain = session.plan.dns.domain;
+  const behind = edgeMove(session.plan);
   const note = next
     ? `The AAAA record of ${domain} is created: ${where} is reached on IPv6 too.`
     : `The AAAA record of ${domain} is deleted: ${where} is reached on IPv4 only.`;
   return {
     check: planBounded({
-      lead: edgeMove(session.plan)
+      lead: behind
         ? dnsOnlyLead(what, `${edgeName(session.plan)}'s origin server`)
         : dnsOnlyLead(what),
-      change: dnsSwitchChange(from, next, thirdPartyEdgeId(session.plan) !== undefined),
+      change:
+        thirdPartyEdgeId(session.plan) === undefined
+          ? dnsSwitchChange(from, next)
+          : edgeSwitchChange(behind ? "origin" : "records", familyChange(from, next)),
       hint,
     }),
     notes: from === next ? [] : [note],
@@ -306,7 +307,7 @@ async function recordSwitched(
     : { approvals: session.plan.approvals, deployment: session.plan.deployment };
   const { url: _previous, ...deployment } = recorded.deployment;
   // Without a domain the URL is the new side's IP address, which is never committed.
-  const url = committableUrl(input.url);
+  const url = await deployedUrl(deps, session.plan, input.url);
   await saveMove(
     session,
     { ...move, step: "switched" },
@@ -394,7 +395,11 @@ async function switchManagedDns(
     behind ? "origin server's switch" : "DNS switch",
     lost || givenUp
       ? `The infrastructure no longer matches what OpsCrew applied. Look at the changes above and at ${behind ? `the origin server in ${edgeName(plan)}'s dashboard` : `the records in ${recordsPlace(plan)}`}, put back what someone changed there, then run \`${givenUp ? session.command : RUN_COMMAND}\` again.${givenUp ? ` ${await goneTooHint(session)}` : ""}`
-      : `The infrastructure no longer matches what OpsCrew applied. Run \`${ABORT_COMMAND}\` to undo the move, then \`opscrew drift\` to see the differences.${goneHint}`,
+      : `The infrastructure no longer matches what OpsCrew applied. ${
+          thirdPartyEdgeId(plan) === undefined
+            ? `Run \`${ABORT_COMMAND}\` to undo the move, then \`opscrew drift\` to see the differences.`
+            : `If someone changed what is listed above in ${edgeName(plan)}'s dashboard, put it back there and run \`${RUN_COMMAND}\` again. Otherwise run \`${ABORT_COMMAND}\` to undo the move, \`opscrew drift\` to see the differences and \`opscrew provision\` to settle them, then start the move again.`
+        }${goneHint}`,
   );
   const adopted =
     session.adoptRecords !== undefined
@@ -612,6 +617,7 @@ export async function switchStep(
   // Stops before the window and the switch when the new side's address is unknown here.
   const next = newServer(session);
   const lost = isLostMove(session);
+  await requireEdgeValues(session);
   await requireVisitorsReach(session);
   // A lost side's data comes back from its copy before anything is switched, with no window.
   if (lost && moveOf(session).step === "deployed") {
@@ -726,7 +732,11 @@ async function switchEdgeOrigin(
   if (monitored !== undefined) return monitored;
   if (hash !== undefined) appliesNow(session, hash);
   try {
-    if ((await edgeOriginAt(session)) !== "new") await checkNewOrigin(session);
+    // The change of a run before may have been made although its answer got lost. Then visitors are
+    // sent to the new server already, and starting its proxy for a check would let them in.
+    const quiet = { ...session, deps: quietly(deps) };
+    const left = await edgeApiStep(quiet, "new", { planOnly: true });
+    if (left.hash !== undefined) await checkNewOrigin(session);
     const { written } = await edgeApiStep(session, "new", {
       beforeWrite: () => requireOldSideOpen(session, "switch"),
     });
@@ -839,6 +849,11 @@ async function settleSwitch(
   const site = publicUrl(plan, next.ipv4);
   const check = `${site}${requireWebProcess(plan, "the move cutover").healthPath}`;
   const logs = logsHint(session);
+  // Users first: a run that died during the edge's check left the old app stopped.
+  if (!isLostMove(session) && session.gaveUp === undefined) {
+    const offline = await startAfterCheck(session);
+    if (offline !== undefined) throw refuse(offline);
+  }
   deps.reporter.step(`Starting ${label} on ${fresh}`);
   try {
     await moveSide(session, "new").startEdge(session);

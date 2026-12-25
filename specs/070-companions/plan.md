@@ -44,3 +44,30 @@
 - **Principle VII (Test-first and verifiable):** Every schema rule, cycle check, secret-key guard,
   port collision check, sizing calculation, design/declared carry-through, and Wave 1 fail-closed
   guard is covered by deterministic unit tests.
+
+## Apps that bring their own database (#617, 2026-12-25)
+
+Decided by the lead. `T7010` to `T7013` in `tasks.md`.
+
+1. **A drill starts the companions** in their `dependsOn` order, after the restored services and
+   before the app, on the restored folders only. They get the drill's own network without a way out,
+   and publish no port. One that doesn't get healthy makes the drill fail as `start`, and names it.
+2. **A new folder gets the companion's owner.** Before the first start, a folder that is missing or
+   empty gets the numeric `user` of the companion that mounts it read-write. A folder with content
+   is never changed. When the app and companions share it, the present rule for the app's image wins.
+3. **`storage.volumes[].snapshot`:** `live` (default, as today), `stopped` or `none`.
+   - `stopped`: the containers that mount the folder stop for its copy and start again, also when the
+     copy fails, with the way that parts with `online: false` already have. The approval of a
+     snapshot and of a schedule says that the app isn't reachable meanwhile.
+   - `none`: the folder isn't in snapshots nor in the copy off the server. A restore leaves the live
+     one as it is, a drill starts with an empty one, a move still copies it, and the summaries say so.
+   - `design` and `advise` name a companion whose image is a known database server and whose folder is
+     copied `live`. No dump command of the user's own: a stopped copy covers every engine without one
+     more command that runs with the database's password.
+4. **`companions[].shmSizeMb`:** 64 to 4096, at most the companion's memory, as Compose's `shm_size`.
+5. **`deploy.healthTimeoutSeconds`:** 60 to 900. Absent keeps today's 60 seconds, or 120 for PHP. It
+   holds wherever a new copy is waited for: the deploy, a rollback, a canary, a copy the autoscaler
+   adds, a drill and Swarm. With `deploy.strategy: recreate`, visitors may wait longer than an edge
+   does (Cloudflare gives up after 100 seconds); the design's notes say so.
+
+An app that uses none of the new fields renders the same bytes, except where 1 and 2 fix it.

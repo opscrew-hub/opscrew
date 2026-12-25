@@ -7,9 +7,8 @@ import { edgeProvider } from "@opscrew/edge-providers";
 import { proxyingEdge, rootMainFile } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { edgeHostnames } from "../dnssrv/edge";
-import { servedDomain } from "../dnssrv/left";
-import { committedFile, deployedEdge } from "./dnssrv-edge";
+import { committedFile, edgeHostnames, servedDomain } from "../dnssrv/edge";
+import { deployedEdge } from "./dnssrv-edge";
 
 /**
  * What an approval says of the names in the user's own DNS that the infrastructure served and the

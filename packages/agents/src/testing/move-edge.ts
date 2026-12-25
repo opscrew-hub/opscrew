@@ -37,6 +37,32 @@ export function moveEdgeOf(
   return { id, kind: originAuth === "mtls-client-cert" ? "api" : "origin" };
 }
 
+/**
+ * The attributes that a provider's plan shows for what a switch changes (`type`), while it leads to
+ * `address`: as OpsCrew's modules set them.
+ */
+export function edgeAttributes(type: string, address: string): Record<string, unknown> {
+  switch (type) {
+    case "bunnynet_pullzone":
+      return {
+        name: "shop",
+        cache_enabled: false,
+        origin: { type: "OriginUrl", url: `https://${address}`, verify_ssl: true },
+        routing: { tier: "Standard" },
+      };
+    case "gcore_cdn_origingroup":
+      return {
+        name: "shop",
+        use_next: true,
+        origin: [{ source: address, enabled: true, backup: false }],
+      };
+    case "gcore_dns_zone_record":
+      return { domain: "shop.example.com", ttl: 300, resource_record: [{ content: address }] };
+    default:
+      return { name: "shop", ttl: 300, value: address };
+  }
+}
+
 /** The provider's API as a move asks it, with Fastly's service, whose backend it changes there. */
 export class FakeEdgeApi {
   /** Fastly's backend: where it sends visitors. */
@@ -45,6 +71,8 @@ export class FakeEdgeApi {
   readonly calls: string[] = [];
   /** Makes the change of Fastly's backend fail. */
   fail = false;
+  /** Fastly makes the change, and its answer never arrives. */
+  loseAnswer = false;
   #version = 1;
   #backend: Record<string, unknown> = {};
 
@@ -96,6 +124,7 @@ export class FakeEdgeApi {
       this.#version += 1;
       this.address = this.#pending;
       this.calls.push(`backend ${this.address}`);
+      if (this.loseAnswer) throw new TypeError("fetch failed");
       return answer({ number: this.#version, active: true });
     }
     return answer({ msg: "not found" }, 404);
