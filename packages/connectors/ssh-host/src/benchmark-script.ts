@@ -127,11 +127,11 @@ clean_folder() { # <run id>
  * The shell functions over the ids that ran. Only the run at work adds its own, and a start and a
  * removal look at them under their lock while none is at work.
  */
-export const ID_FUNCTIONS = `IDS=${BENCHMARK_IDS_FILE}
-used() { grep -qsx -- "$1" "$IDS"; } # <run id>
+export const ID_FUNCTIONS = `RAN=${BENCHMARK_IDS_FILE}
+used() { grep -qsx -- "$1" "$RAN"; } # <run id>
 keep_ids() { # <run id> [<last line>]: without the id, then with the line
-  ( umask 077; { grep -vsx -- "$1" "$IDS" || true; [ -z "\${2:-}" ] || echo "$2"; } | tail -n ${BENCHMARK_IDS_KEPT} > "$IDS.new" )
-  if [ -s "$IDS.new" ]; then mv -f -- "$IDS.new" "$IDS"; else rm -f -- "$IDS.new" "$IDS"; fi
+  ( umask 077; { grep -vsx -- "$1" "$RAN" || true; [ -z "\${2:-}" ] || echo "$2"; } | tail -n ${BENCHMARK_IDS_KEPT} > "$RAN.new" )
+  if [ -s "$RAN.new" ]; then mv -f -- "$RAN.new" "$RAN"; else rm -f -- "$RAN.new" "$RAN"; fi
 }`;
 
 /** `docker run`'s flags that every container of a run gets. */
