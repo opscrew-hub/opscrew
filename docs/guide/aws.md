@@ -141,8 +141,7 @@ variables.
   `database.connect=false` takes that choice back. When OpsCrew can't see where the variable points,
   on EC2 + Compose from a computer that never deployed the app, say, `provision` stops before it
   plans anything and asks you to name it.
-- **Migrations:** OpsCrew doesn't run them on AWS. Run them in the app's start command, before the
-  app itself.
+- **Migrations:** each deploy runs them with [the release command](#the-release-command).
 
 Design doesn't offer what OpsCrew can't set up and connect: Aurora, DocumentDB, Keyspaces, a
 database on the instance's own disk, S3 buckets, SES, EventBridge schedules, and a database or cache
@@ -153,6 +152,38 @@ of your own and give the app its settings. OpsCrew runs no cron jobs on AWS (fro
 starts, with node-cron or APScheduler for example, run where the app runs all the time, once in each
 copy of it; on Lambda they don't run on time, and `design` says so. **An app that already has a
 bucket of OpsCrew's keeps it**, also when you run `design` again.
+
+### The release command
+
+When the app has a release command (`app.releaseCommand` in `opscrew/plan.yaml`, its database migrations
+for example), each deploy runs it once, before the new version gets any visitor. `design` finds the
+usual ones, such as `prisma migrate deploy`; set another in
+[`opscrew/declared.yaml`](declared-app.md) or in the plan.
+
+- **Where it runs:** on ECS (Fargate or EC2) as a task of its own in the app's cluster, with the new
+  image and the app's size, network, settings and secrets. On one EC2 server with Compose, the deploy
+  runs it as on [any server](when-a-deploy-fails.md): without a time limit, and what it wrote stays on
+  the server, in `release.log` in the app's folder.
+- **When it fails,** or takes longer than 30 minutes on ECS, the deploy stops there. The new version isn't
+  started, and the one before it goes on. What a migration changed until then stays: fix it and push
+  again.
+- **What it wrote on ECS:** the run on GitHub shows its last lines when it fails. The app's secrets, the
+  passwords in its addresses, e-mail addresses and the rows that a database quotes in its errors are
+  taken out inside the app's own container, before anything is logged. An image without a shell and
+  `awk` can't take them out: then the run shows nothing of it and says so. All of it
+  is in CloudWatch, in the app's log group.
+- **Never two at once:** a deploy waits for the one before it, also for a release command that a
+  cancelled run left.
+- **The version before keeps running meanwhile,** its workers too, on the changed database. So a
+  migration has to work with both: add first, and take away in a later deploy. See
+  [Migrations and the previous version](when-a-deploy-fails.md#migrations-and-the-previous-version).
+- **Going back** is a commit that reverts the change, and a push. That deploy runs the older code's
+  release command, which undoes no migration: the database stays as the newer version made it.
+- **An app from before this** gets it with its next `design` and `provision`, whose approval names the
+  command. If the app's start command runs the migrations too, take them out of there.
+- **Not on Lambda or Lightsail Containers:** they run an image only to answer requests. `design` warns
+  when it finds a release command there, and refuses one that you set yourself. Run it yourself before a
+  deploy that needs it, or choose ECS or one server.
 
 ### The data task
 
