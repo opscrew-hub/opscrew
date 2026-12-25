@@ -60,8 +60,8 @@ through a `TXT` record at `_acme-challenge.<domain>`, for which it keeps a key o
 | OpsCrew Managed DNS | `OPSCREW_DNSSRV_ACME_TOKEN` | See [its guide](managed-dns.md#the-servers-own-certificate). |
 
 Set the variable before provision. OpsCrew installs the renewal through a host plan you approve, and
-keeps the key on the server in a file only root can read. It never goes to GitHub Actions or into the
-app's containers. OpsCrew refuses the key that provision itself uses, because that one can change your
+keeps the key on the server in a file of root's. Whoever holds the app's deploy key can become root on
+that server, and so read it too. It never goes to GitHub Actions or into the app's containers. OpsCrew refuses the key that provision itself uses, because that one can change your
 whole account.
 
 - **What someone with that key could do:** Bunny.net's key can change every record of that zone. Gcore's
@@ -78,6 +78,17 @@ Bunny.net issues the visitors' certificate only once your domain points at it. S
 shows a second plan, which asks for the certificate. Until you approve it, visitors get a certificate
 error. If the run stops in between, run `opscrew provision` again: it goes on there. An app that was
 already behind Bunny.net keeps its single plan.
+
+### Moving an app people use to Bunny.net
+
+1. **The server's certificate comes first.** `opscrew provision` shows its host plan before the plan that
+   moves the names, and installs it while your site runs on. If you refuse it or it fails, your names
+   still point where they did. It comes after that plan instead when the domain's DNS moves in the same
+   run, or when the app leaves Fastly, whose record holds the name of the check.
+2. **Then the names move.** Bunny.net can ask for the visitors' certificate only once your domain points
+   at it ([its documentation](https://bunny.net/docs/cdn/ssl-setup)), so from here HTTPS fails until you
+   have approved the second plan and the certificate is there: usually some minutes, up to about half an
+   hour. The approval says so. Pick a quiet time, and stay until the end of the run.
 
 ## Origin protection: shared header vs mTLS + CIDR firewall
 

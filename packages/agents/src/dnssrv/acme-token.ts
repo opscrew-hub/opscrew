@@ -51,7 +51,7 @@ export function requireProviderAcmeToken(
   }
   const { envVar, tokenPattern, createUrl, create, reach } = acmeDns01;
   const unchanged = "Nothing on the server was changed.";
-  const hint = `Create ${create.replaceAll("{zone}", input.zone)}, at ${createUrl}. ${reach} It is kept on the server in a file only root can read. Then set ${envVar} and run \`${input.command}\` again.`;
+  const hint = `Create ${create.replaceAll("{zone}", input.zone)}, at ${createUrl}. ${reach} It is kept on the server in a file of root's; whoever holds the app's deploy key can become root there and read it. Then set ${envVar} and run \`${input.command}\` again.`;
   const token = deps.env[envVar]?.trim();
   if (!token) {
     throw new OpsCrewError(

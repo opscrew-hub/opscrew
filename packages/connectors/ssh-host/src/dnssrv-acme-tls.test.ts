@@ -571,9 +571,17 @@ describe("the app's own names (dnssrv-acme-tls for an app behind an edge, #599)"
         ],
       ] as const) {
         const root = makeTempDir("opscrew-tls-reload-");
-        const [bin, live, tls] = [join(root, "bin"), join(root, "live"), join(root, "edge/tls", dir)];
+        const [bin, live, tls] = [
+          join(root, "bin"),
+          join(root, "live"),
+          join(root, "edge/tls", dir),
+        ];
         mkdirSync(bin, { recursive: true });
-        const [envFile, hook, script] = [join(root, "env"), join(root, "hook"), join(root, "tls.sh")];
+        const [envFile, hook, script] = [
+          join(root, "env"),
+          join(root, "hook"),
+          join(root, "tls.sh"),
+        ];
         writeFileSync(envFile, "", { mode: 0o600 });
         writeFileSync(hook, TEST_HOOK, { mode: 0o755 });
         writeFileSync(script, render(), { mode: 0o755 });

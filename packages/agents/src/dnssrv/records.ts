@@ -10,7 +10,11 @@
 import type { PhaseName } from "@opscrew/contracts";
 import { canonicalJson, listText, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
-import { caaIssuers, usesDns01OriginCertificate } from "@opscrew/iac-templates";
+import {
+  caaIssuers,
+  edgeCertificateNeedsDns,
+  usesDns01OriginCertificate,
+} from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { requestApproval } from "../shared/approvals";
@@ -414,7 +418,7 @@ function edgeNotes(
         puts.some((put) => put.hostname === hostname),
     );
     notes.push(
-      `HTTPS at ${hosts}: ${edge.displayName} gets the certificate only once the name points at it. ${live ? "The app is served there directly now, so from this change until then HTTPS fails for its visitors" : "Until then HTTPS fails there"}: usually some minutes, up to about half an hour (resolvers keep the old records for up to 5 minutes, then the certificate is issued).${live ? " Pick a quiet time." : ""}`,
+      `HTTPS at ${hosts}: ${edge.displayName} gets the certificate only once the name points at it. ${live ? "The app is served there directly now, so from this change until then HTTPS fails for its visitors" : "Until then HTTPS fails there"}: usually some minutes, up to about half an hour (resolvers keep the old records for up to 5 minutes, then the certificate is issued).${edgeCertificateNeedsDns(plan) ? ` ${edge.displayName} is asked for it by a second infrastructure plan that comes later in this run: stay to approve it.` : ""}${live ? " Pick a quiet time." : ""}`,
     );
   }
   const alias = puts.find(({ type }) => type === "ALIAS");

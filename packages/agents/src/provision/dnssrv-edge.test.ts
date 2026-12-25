@@ -47,7 +47,17 @@ import {
   writeFakeState,
 } from "../testing";
 import { noOtherApps } from "../testing/other-apps";
-import { certificateFirst, deployedEdge, edgeApprovalNotes, leavesEdgeNote, namesBeforeEdgeGoes, newEdgeNotes, originCertificateStep, preflightOriginCertificate, withServedEdgeNames } from "./dnssrv-edge";
+import {
+  certificateFirst,
+  deployedEdge,
+  edgeApprovalNotes,
+  leavesEdgeNote,
+  namesBeforeEdgeGoes,
+  newEdgeNotes,
+  originCertificateStep,
+  preflightOriginCertificate,
+  withServedEdgeNames,
+} from "./dnssrv-edge";
 import { runProvision } from "./run";
 import type { ProvisionServices } from "./types";
 
@@ -1123,7 +1133,11 @@ describe("an app that changes its edge (#607)", () => {
           }),
         },
       } as Parameters<typeof createTestPhaseDeps>[0]);
-      return certificateFirst(deps, planOf({ provider: "gcore", edge: "bunny" }, { lastApplyAt: at }), undefined);
+      return certificateFirst(
+        deps,
+        planOf({ provider: "gcore", edge: "bunny" }, { lastApplyAt: at }),
+        undefined,
+      );
     };
     expect(await main('module "edge" {\n  source = "../modules/gcore-edge"\n')).toBe(true);
     expect(await main('module "dns" {\n  source = "../modules/cloudflare-dns"\n')).toBe(false);

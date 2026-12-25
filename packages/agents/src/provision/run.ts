@@ -309,12 +309,15 @@ import {
   tfvarsText,
 } from "./disk-guard";
 import {
+  beforeNamesNote,
+  certificateFirst,
   closedServerNote,
   deployedEdge,
   edgeApprovalNotes,
   edgeCertificateStep,
   leavesEdgeNote,
   namesBeforeEdgeGoes,
+  newEdgeNotes,
   originCertificateStep,
   preflightOriginCertificate,
   requireOnlyEdge,
@@ -2114,6 +2117,35 @@ async function provisionFlow(
           pending: (await readPendingPromotion(deps.paths)) !== undefined,
         })
       : [];
+  const newEdge = previews ? [] : newEdgeNotes(plan, edgeBefore);
+  let certificateDone = false;
+  /** The certificate a new edge checks, while the app's names still are where they were (#607). */
+  const certificateBeforeNames = async (saved: SavedPlan): Promise<void> => {
+    if (
+      previews ||
+      ownServer ||
+      replacesAppServer(plan, saved) ||
+      createsServer(saved.changes, providerProfile(planProvider(plan))) ||
+      !(await certificateFirst(deps, plan, edgeBefore))
+    ) {
+      return;
+    }
+    try {
+      const outcome = await originCertificateStep(deps, {
+        plan,
+        zone: edgeZone,
+        before: edgeBefore,
+        server: async () => sharedRun?.network ?? (await edgeServer()),
+        command: rerun,
+        phase,
+      });
+      certificateDone = true;
+      if (outcome?.approval) approvals.push(approvalEntry(outcome.approval));
+    } catch (error) {
+      deps.reporter.warn(beforeNamesNote(plan));
+      throw error;
+    }
+  };
   try {
     applied = await planAndApply(deps, {
       engine,
@@ -2147,10 +2179,12 @@ async function provisionFlow(
         if (nativeToDockerNote !== undefined) nativeToDockerNoteShown = true;
         // The server is still there, so what couldn't be read of it stops this run as before.
         if (runnerUnread !== undefined && !remakesLostServer(plan, saved)) throw runnerUnread.error;
+        await certificateBeforeNames(saved);
         return [
           ...(await lostNotes(saved)),
           ...first.hooks.approvalNotes(saved),
           ...edgeApprovalNotes(plan, saved.changes, left),
+          ...newEdge,
           ...seen,
           ...warnClosed(saved),
           ...(nativeToDockerNote === undefined ? [] : [nativeToDockerNote]),
@@ -2252,7 +2286,7 @@ async function provisionFlow(
   }
   if (options.planOnly === true && applied.plan !== undefined) {
     await lookAtPlan(applied.plan);
-    for (const note of edgeApprovalNotes(plan, applied.plan.changes, left)) {
+    for (const note of [...edgeApprovalNotes(plan, applied.plan.changes, left), ...newEdge]) {
       deps.reporter.warn(note);
     }
     for (const note of await lostNotes(applied.plan)) deps.reporter.warn(note);
@@ -3213,14 +3247,16 @@ async function provisionFlow(
   // domain's DNS, before the deploy brings the site that serves it; then the certificate the edge
   // issues only now that the names point at it, an infrastructure plan of its own.
   if (!ownServer) {
-    const certificate = await originCertificateStep(deps, {
-      plan,
-      zone: edgeZone,
-      before: edgeBefore,
-      server: () => appServer(plan),
-      command,
-      phase,
-    });
+    const certificate = certificateDone
+      ? undefined
+      : await originCertificateStep(deps, {
+          plan,
+          zone: edgeZone,
+          before: edgeBefore,
+          server: () => appServer(plan),
+          command,
+          phase,
+        });
     if (certificate?.approval) {
       approvals.push(approvalEntry(certificate.approval));
       plan = record(certificate.applied || host?.applied === true);

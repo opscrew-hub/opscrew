@@ -159,8 +159,8 @@ function requireToken(
 
 /**
  * Before anything is created: a way for the server to get the certificate its edge checks (#607),
- * and the token that needs, unless the server renews it already. An app that is deployed already
- * keeps running as it did, so there the missing way is a warning.
+ * and the token that needs, unless the server renews it already. An app that ran behind that edge
+ * already keeps running as it did, so there the missing way is a warning.
  */
 export async function preflightOriginCertificate(
   deps: PhaseDeps,
@@ -178,7 +178,7 @@ export async function preflightOriginCertificate(
       ({ id, displayName }) => `${displayName} (dns.provider "${id}")`,
     );
     const fix = `Move the domain's DNS to ${[...hosts, 'OpsCrew Managed DNS (dns.provider "dnssrv")'].join(", ").replace(/, ([^,]*)$/, " or $1")}, or use another edge.`;
-    if (deployed) {
+    if ((await deployedEdge(deps, plan)) === proxyingEdge(plan)) {
       deps.reporter.warn(
         `${problem} Once the server's certificate ends, visitors get an error. ${fix}`,
       );
@@ -275,6 +275,74 @@ function managedEdgeNotes(
     `Once this plan is applied, the server takes web traffic from ${displayName} only, so nobody reaches the app at ${listText(edgeHostnames(plan))} until its names point at ${displayName} and the deploy that follows this run has finished. Pick a quiet time, approve the records plan that comes next, and merge the pull request right after this run.`,
   ];
 }
+
+/** An app that people use, and an edge in front of it that wasn't there `before`. */
+const movesBehind = (plan: DeployPlan, before: string | undefined): string | undefined => {
+  const { lastApplyAt, destroyedAt } = plan.deployment;
+  const edge = proxyingEdge(plan);
+  return lastApplyAt === undefined || destroyedAt !== undefined || edge === before
+    ? undefined
+    : edge;
+};
+
+/**
+ * What the approval that puts an edge in front of an app people use says (#607): from when to when
+ * its visitors get an error. With OpsCrew Managed DNS the names move by a records plan of their
+ * own, which says it.
+ */
+export function newEdgeNotes(plan: DeployPlan, before?: string): string[] {
+  const edge = movesBehind(plan, before);
+  if (edge === undefined || plan.dns.provider === "dnssrv") return [];
+  const { displayName, terraform } = edgeProvider(edge);
+  const names = listText(edgeHostnames(plan));
+  const pick = "Pick a quiet time";
+  if (terraform.root?.edgeDnsOutputs?.tlsValidationRecords !== undefined) {
+    const closed = usesCompactEdgeCidrs(plan)
+      ? ` From this plan on the server takes web traffic from ${displayName} only.`
+      : "";
+    return [
+      `This plan points ${names} at ${displayName}, which issues the certificate for visitors only once it sees its record in the domain's DNS: usually some minutes later, sometimes up to an hour.${closed} Visitors get an error until the certificate is there and the deploy that follows this run has finished. ${pick}, and merge the pull request right after this run.`,
+    ];
+  }
+  const moves =
+    plan.dns.provider === "none"
+      ? `Once you point ${names} at ${displayName} at your DNS provider`
+      : `Once this plan points ${names} at ${displayName}`;
+  const next = edgeCertificateNeedsDns(plan)
+    ? " and you have approved the second infrastructure plan, which asks for it and comes later in this run"
+    : "";
+  return [
+    `${moves}, HTTPS fails for its visitors until ${displayName} has its certificate for them, which it gets only for a name that points at it${next}: usually some minutes, up to about half an hour. ${pick}${next === "" ? "" : " and stay until the end of the run"}.`,
+  ];
+}
+
+/**
+ * True when the server of an app people use can get its certificate by DNS-01 before the names move
+ * to the new edge (#607): a failure then stops the run while the app still works as it did. That
+ * takes a domain whose DNS is at the plan's provider already, and no record of the edge `before` at
+ * the name of the check. Else the certificate follows the infrastructure plan.
+ */
+export async function certificateFirst(
+  deps: Pick<PhaseDeps, "paths" | "runner">,
+  plan: DeployPlan,
+  before: string | undefined,
+): Promise<boolean> {
+  if (!usesDns01OriginCertificate(plan) || movesBehind(plan, before) === undefined) return false;
+  if (
+    before !== undefined &&
+    edgeProvider(before).terraform.root?.edgeDnsOutputs?.tlsValidationRecords !== undefined
+  ) {
+    return false;
+  }
+  if (plan.dns.provider === "dnssrv") return true;
+  const module = edgeProvider(plan.dns.provider).terraform.module?.name;
+  const main = await committed(deps, rootMainFile(plan));
+  return module !== undefined && main?.includes(`../modules/${module}"`) === true;
+}
+
+/** What a stop of {@link certificateFirst}'s host plan adds: nothing has moved yet. */
+export const beforeNamesNote = (plan: DeployPlan): string =>
+  `The names of ${plan.app.name} still point where they did, and the app keeps working.`;
 
 /** What a stop before the records are written says of a server that takes the edge's traffic only. */
 export function closedServerNote(plan: DeployPlan): string {
@@ -489,7 +557,7 @@ export async function originCertificateStep(
     ...planOnly,
     intro: [
       `${edgeName(plan)} connects to the server over HTTPS and checks its certificate. The server gets and renews it from Let's Encrypt by a TXT record at _acme-challenge.${wanted.domain}.`,
-      `${variable}${elsewhere === undefined ? ", which can write only that record," : ""} is kept on the server in a file only root can read. It never goes to GitHub Actions or into the app's containers.${elsewhere === undefined ? "" : ` ${elsewhere.reach} When it expires, set a new one and run \`opscrew provision\`.`}`,
+      `${variable}${elsewhere === undefined ? ", which can write only that record," : ""} is kept on the server in a file of root's; whoever holds the app's deploy key can become root there and read it. It never goes to GitHub Actions or into the app's containers.${elsewhere === undefined ? "" : ` ${elsewhere.reach} When it expires, set a new one and run \`opscrew provision\`.`}`,
     ],
     secrets: async () =>
       elsewhere === undefined ? { dnssrvAcmeToken: token } : { acmeDns01Token: token },
@@ -518,6 +586,17 @@ export async function replaceOriginCertificateToken(
   });
 }
 
+/** A file as last committed, or as it is on disk without a commit. */
+async function committed(
+  { paths: { root }, runner }: Pick<PhaseDeps, "paths" | "runner">,
+  path: string,
+): Promise<string | undefined> {
+  const shown = await runner
+    .run("git", ["show", `HEAD:${path}`], { cwd: root })
+    .catch(() => undefined);
+  return shown?.exitCode === 0 ? shown.stdout : await readTextIfExists(join(root, path));
+}
+
 /**
  * The edge that proxied the app's names in the infrastructure as last committed, or as it is on
  * disk without a commit: a run that only planned has written the files already.
@@ -529,13 +608,7 @@ export async function deployedEdge(
   const { lastApplyAt, destroyedAt } = plan.deployment;
   if (lastApplyAt === undefined || destroyedAt !== undefined) return undefined;
   const mainFile = rootMainFile(plan);
-  const read = async (path: string) => {
-    const { root } = deps.paths;
-    const shown = await deps.runner
-      .run("git", ["show", `HEAD:${path}`], { cwd: root })
-      .catch(() => undefined);
-    return shown?.exitCode === 0 ? shown.stdout : await readTextIfExists(join(root, path));
-  };
+  const read = (path: string) => committed(deps, path);
   const [main, values] = [
     await read(mainFile),
     await read(mainFile.replace(/main\.tf$/, "terraform.tfvars.json")),

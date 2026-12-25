@@ -222,9 +222,19 @@ edge, and `verify` skipped the domain checks for both and for `none`.
 - **A replaced certificate is loaded.** Caddy skips a configuration that didn't change, and the old
   certificate stays in its memory. Whatever replaces a certificate's files (a renewal, for previews too;
   a deploy with another origin certificate; the previews' setup) makes it load the same configuration
-  again with `Cache-Control: must-revalidate`. A deploy does so only when the files differ, since a
-  reload ends the open connections of the server's other apps. nginx and OpenLiteSpeed read them on
-  every reload.
+  again with `Cache-Control: must-revalidate`. It does so only when the files differ, since a reload
+  ends the open connections of the server's other apps. A folder `.reload` beside the certificate is
+  there from before its files change until a reload has succeeded, so a run that was cut off, or a
+  reload that failed, is made up for by the next deploy or daily renewal. nginx and OpenLiteSpeed read
+  the files on every reload.
+- **An app people use gets the server's certificate before its names move** to Bunny: DNS-01 needs no
+  traffic at the server, so a failure stops the run with the app as it was. It comes after the
+  infrastructure plan when the domain's DNS moves in the same run, or when the app leaves Fastly, whose
+  record holds `_acme-challenge`. The visitors' certificate can't come first:
+  [Bunny](https://bunny.net/docs/cdn/ssl-setup) issues it only for a name that points at it. The approval
+  that moves the names says how long HTTPS fails, for each edge.
+- **The DNS-01 credential on the server** is in a file of root's. Whoever holds the app's deploy key can
+  become root there, so it is no secret from them; that is why it is a second, smaller one.
 - **`status` and `verify`** read the renewing certificate's end date and its last renewal's result on
   the server, read-only, for apps and previews.
 

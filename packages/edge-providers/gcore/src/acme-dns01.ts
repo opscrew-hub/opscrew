@@ -10,7 +10,7 @@ import { GCORE_API_BASE, GCORE_API_TOKEN_URL } from "./client";
 
 export const GCORE_ACME_DNS01: EdgeProviderAcmeDns01 = {
   envVar: "OPSCREW_GCORE_ACME_TOKEN",
-  tokenPattern: /^[0-9]+\$[0-9A-Za-z_.-]{16,400}$/,
+  tokenPattern: /^[0-9]+[$_][0-9A-Za-z_$.-]{16,400}$/,
   createUrl: GCORE_API_TOKEN_URL,
   create:
     "a second API token whose only role is the one that can change records in Managed DNS, with an expiry date you will renew it before",

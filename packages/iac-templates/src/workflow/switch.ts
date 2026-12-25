@@ -2165,14 +2165,13 @@ function selfSignedCertificate(plan: DeployPlan, restoreRoute: readonly string[]
     "    if ! (",
     `      umask 077 && mkdir -p ${dir} &&`,
     `        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -sha256 -days 3650 -subj ${shellQuote(`/CN=${plan.app.name}`)} -addext ${san} -keyout ${dir}/origin.key.new -out ${dir}/origin.pem.new 2> /dev/null &&`,
-    `        mv -f ${dir}/origin.key.new ${dir}/origin.key && mv -f ${dir}/origin.pem.new ${dir}/origin.pem &&`,
+    `        mkdir -p ${dir}/${RELOAD_MARKER} && mv -f ${dir}/origin.key.new ${dir}/origin.key && mv -f ${dir}/origin.pem.new ${dir}/origin.pem &&`,
     `        printf '%s\\n' ${names} > ${dir}/names`,
     "    ); then",
     ...restoreRoute.map((line) => `      ${line}`),
     `      echo "The server could not make the certificate it serves to its edge, so the site stays as it was. Install openssl on the server (apt-get install openssl), then deploy again."`,
     "      exit 1",
     "    fi",
-    ...(edgeProxy(plan) === "caddy" ? [`    ${NEW_CERTIFICATE}=yes`] : []),
     "  fi",
   ];
 }
@@ -2329,9 +2328,16 @@ const RELOAD: Record<EdgeProxy, string> = {
 };
 
 /**
- * Set by the deploy while the certificate's files differ from the ones the running Caddy read
- * (#607). It skips a configuration that didn't change, and with it the new files, unless told to
- * load it again; a reload for nothing would end the open connections of the server's other apps.
+ * A folder beside a certificate that is there from before its files change until the proxy has
+ * loaded them (#607), so that a deploy cut off in between, or a reload that failed, is made up for.
+ * The server's own renewals keep one of the same name.
+ */
+const RELOAD_MARKER = ".reload";
+
+/**
+ * Set by the deploy while a certificate has its {@link RELOAD_MARKER}: Caddy skips a configuration
+ * that didn't change, and with it the new files, unless told to load it again; a reload for nothing
+ * would end the open connections of the server's other apps.
  */
 const NEW_CERTIFICATE = "_new_certificate";
 const CADDY_RELOAD_FILES = `edge exec -T caddy ${CADDY_RELOAD} \${${NEW_CERTIFICATE}:+-H Cache-Control:must-revalidate} < /dev/null`;
@@ -2536,6 +2542,9 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
   const newTls = local || o.originTls;
   const replacesCertificate =
     proxy === "caddy" && !local && (o.originTls || usesSelfSignedOriginCertificate(plan));
+  const marker = `${
+    usesSelfSignedOriginCertificate(plan) ? `${EDGE}/tls/${originCertificateFolder(plan)}` : tls
+  }/${RELOAD_MARKER}`;
   const stamp = (key: string, file: string) => `sed -n 's/^${key}: //p' ${file}`;
   /** Puts `previous` back as `file`, or removes `file` when it had none. */
   const restore = (previous: string, file: string) =>
@@ -2732,6 +2741,9 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
         ? [
             // A local rollback (.controllers/start.sh) brings no uploaded .new files: keep the live ones.
             `    if [ -f ${tls}/$f.new ]; then`,
+            ...(replacesCertificate && o.originTls
+              ? [`      cmp -s ${tls}/$f.new ${tls}/$f || mkdir -p ${marker}`]
+              : []),
             `      if [ -f ${tls}/$f ]; then mv -f ${tls}/$f ${tls}/$f.previous; else rm -f ${tls}/$f.previous; fi`,
             `      mv -f ${tls}/$f.new ${tls}/$f`,
             `    elif [ -f ${tls}/$f ]; then`,
@@ -2787,13 +2799,7 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
     `  if [ -f ${additions} ]; then cp ${additions} ${PREVIOUS_ADDITIONS}; fi`,
     ...installSite,
     o.additions ? `  cp additions.${proxy} ${additions}` : `  rm -f ${additions}`,
-    ...(replacesCertificate && o.originTls
-      ? [
-          `  for f in ${tlsFiles}; do`,
-          `    [ ! -f ${tls}/$f ] || cmp -s ${tls}/$f ${tls}/$f.previous || ${NEW_CERTIFICATE}=yes`,
-          "  done",
-        ]
-      : []),
+    ...(replacesCertificate ? [`  if [ -d ${marker} ]; then ${NEW_CERTIFICATE}=yes; fi`] : []),
     `  if ! edge up -d --wait --remove-orphans || ! ${replacesCertificate ? CADDY_RELOAD_FILES : RELOAD[proxy]}; then`,
     ...restoreFiles("    "),
     `    if [ -f ${PREVIOUS_EDGE} ]; then`,
@@ -2803,6 +2809,9 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
     `    echo ${shellMessage(edgeFailed(plan, o.additions))}`,
     "    exit 1",
     "  fi",
+    ...(replacesCertificate || usesSelfSignedOriginCertificate(plan)
+      ? [`  rmdir ${marker} 2> /dev/null || true`]
+      : []),
     ...certificate,
     // Only now: a switch that failed above puts the previous proxy back with these files.
     `  rm -f ${replacedProxies(proxy)

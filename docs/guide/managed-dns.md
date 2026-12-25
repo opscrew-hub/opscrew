@@ -195,6 +195,9 @@ and `httpAllowedFrom: any`, and run it to serve the app directly.
 
 ### Without HTTPS for a while
 
+For an app people use, provision gets the certificate that Bunny.net checks on the server before the
+names move, through a host plan of its own.
+
 Bunny.net and Gcore get a certificate for your domain only once it points at them, and Fastly only
 once it sees the record that proves the domain:
 

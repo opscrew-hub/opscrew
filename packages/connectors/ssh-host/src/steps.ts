@@ -5376,6 +5376,8 @@ rm -rf "$DIR" "$TLS_DIR"`,
   [ -s "$TLS_DIR/origin.pem" ] && [ ! -L "$TLS_DIR/origin.pem" ] || return 1
   c="$TLS_DIR/origin.key"
   [ -s "$c" ] && [ ! -L "$c" ] && [ "$(stat -c %a "$c")" = 600 ] || return 1${
+    externalTls ? "" : `\n  [ ! -d "$TLS_DIR/.reload" ] || return 1`
+  }${
     hasBasicAuth
       ? `\n  ba="$TLS_DIR/basic-auth.caddy"\n  [ -s "$ba" ] && [ ! -L "$ba" ] && [ "$(stat -c %a "$ba")" = 600 ] || return 1`
       : ""
@@ -5435,7 +5437,7 @@ if [ -L "$TLS_DIR" ]; then fail "$TLS_DIR is a symbolic link; OpsCrew does not f
 install -d -m 0700 "$TLS_DIR"${
       externalTls
         ? `\n[ -s "$TLS_DIR/origin.pem" ] && [ ! -L "$TLS_DIR/origin.pem" ] && [ -s "$TLS_DIR/origin.key" ] && [ ! -L "$TLS_DIR/origin.key" ] || fail "The wildcard certificate in $TLS_DIR was not installed by dnssrv-acme-tls."`
-        : `\nprintf '%s' "$cert" | base64 -d | put "$TLS_DIR/origin.pem" 0644\nprintf '%s' "$key" | base64 -d | put "$TLS_DIR/origin.key" 0600\nkey=''\n# The running previews' sites name the same files, so Caddy loads them only when told to.\ndocker compose -p opscrew-edge exec -T caddy ${CADDY_FORCED_RELOAD} </dev/null >/dev/null 2>&1 || true`
+        : `\n# The marker stays until Caddy has loaded the files: while it is there, this step is planned again.\nmkdir -p "$TLS_DIR/.reload"\nprintf '%s' "$cert" | base64 -d | put "$TLS_DIR/origin.pem" 0644\nprintf '%s' "$key" | base64 -d | put "$TLS_DIR/origin.key" 0600\nkey=''\n# The running previews' sites name the same files, so Caddy loads them only when told to.\nif cid=$(docker ps --filter label=com.docker.compose.project=opscrew-edge --filter label=com.docker.compose.service=caddy -q 2>/dev/null) &&\n  { [ -z "$cid" ] || docker exec "$cid" ${CADDY_FORCED_RELOAD} </dev/null >/dev/null 2>&1; }; then\n  rmdir "$TLS_DIR/.reload"\nfi`
     }${
       hasBasicAuth
         ? `\nprintf '%s' "$ba" | base64 -d | put "$TLS_DIR/basic-auth.caddy" 0600\nba=''`
