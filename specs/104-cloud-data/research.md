@@ -210,6 +210,33 @@ the server. Azure: physical backups cannot be exported [Z1][Z2]. For a small app
 is enough and needs no extra paid service (inference). From a server outside, the database is
 private, so the dump must travel through a bucket or the in-network runner (inference).
 
+## 8. Stopping an app at its cloud and starting it again
+
+For a move away from a cloud (T10406) and `opscrew stop` / `start` there (#575, T11005). Read
+2026-12-25. "Keeps" is what has to be noted before the stop to put the app back exactly.
+
+| Compute | Stop | Start | Keeps | What the docs say |
+| --- | --- | --- | --- | --- |
+| ECS (Fargate, EC2) | Suspend the service's scaling (`RegisterScalableTarget`, `SuspendedState`, all three), then `UpdateService` with `desiredCount: 0` | `UpdateService` with the count, then the suspended state as it was | desired count, suspended state | A stopped task gets SIGTERM, and SIGKILL after 30 seconds [C1]. A suspended policy neither adds nor removes capacity, and policies and schedules stay [C2]. A worker is one more service, stopped the same way. |
+| App Runner | `PauseService` | `ResumeService` | nothing | Capacity goes to zero; resuming runs the version from before, without a build, at the same address. No deployment or update while paused [C3]. Closed to new customers. |
+| Lambda | `PutFunctionConcurrency` with 0 | The number before, or `DeleteFunctionConcurrency` without one | the reserved concurrency, if any | "This stops your Event Function from processing any events until you remove the limit" [C4]. Queued asynchronous events are tried again for up to 6 hours [C5]. |
+| Lightsail containers | `UpdateContainerService` with `isDisabled: true` | the same with `false` | nothing | `DISABLED`: "its active deployment and containers, if any, are shut down" [C6]. It is still billed [C7]. |
+| Container Apps | `POST .../containerApps/{name}/stop` | `POST .../start` | nothing | A 202 is still going on; `runningStatus` says `Stopped` [C8]. Jobs have calls of their own. |
+| App Service | `POST .../sites/{name}/stop` | `POST .../start` | nothing | The plan's machines are still billed [C9, C10]. |
+| Cloud Run | `scaling.scalingMode: MANUAL`, `manualInstanceCount: 0` | the scaling before | the service's `scaling` | "Specify a value of 0 to disable the service"; requests in flight end, new ones fail. No new revision. Revisions with a traffic tag of their own aren't affected [C11]. |
+
+Open, to check before each is built:
+- Lambda: the page doesn't say what becomes of invocations that run while the limit goes to 0. The
+  stop has to wait for the function's timeout, or for `ConcurrentExecutions` to be 0.
+- App Service: the page of the call doesn't say whether a WebJob goes on. OpsCrew makes none.
+- Cloud Run: a revision with a tag would go on serving at the tag's own address.
+
+**Reading one object of a bucket on Google Cloud.** A Credential Access Boundary takes an OAuth
+access token down to a role on one bucket, with a condition on the object's name
+(`resource.name.startsWith('projects/_/buckets/<bucket>/objects/<object>')`); it is for Cloud
+Storage only [C12]. The page doesn't say how long the token lasts, nor whether the bucket needs
+uniform access: to check before it is built.
+
 ## What I could not find
 - Price per GiB-month for RDS and Azure backup storage; Azure per-hour wording on a current page.
 - Cloud SQL PITR freshness and log-retention range.
@@ -272,5 +299,17 @@ private, so the dump must travel through a bucket or the in-network runner (infe
 - F1 https://docs.aws.amazon.com/cli/latest/reference/s3/sync.html
 - F2 https://learn.microsoft.com/en-us/azure/storage/common/storage-use-azcopy-blobs-synchronize
 - F3 https://docs.cloud.google.com/sdk/gcloud/reference/storage/rsync
+- C1 https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_UpdateService.html
+- C2 https://docs.aws.amazon.com/autoscaling/application/userguide/application-auto-scaling-suspend-resume-scaling.html
+- C3 https://docs.aws.amazon.com/apprunner/latest/dg/manage-pause.html
+- C4 https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html
+- C5 https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-error-handling.html
+- C6 https://docs.aws.amazon.com/lightsail/2016-11-28/api-reference/API_ContainerService.html
+- C7 https://docs.aws.amazon.com/lightsail/latest/userguide/amazon-lightsail-container-services.html
+- C8 https://learn.microsoft.com/en-us/rest/api/resource-manager/containerapps/container-apps/stop
+- C9 https://learn.microsoft.com/en-us/rest/api/appservice/web-apps/stop
+- C10 https://learn.microsoft.com/en-us/azure/app-service/overview-hosting-plans
+- C11 https://docs.cloud.google.com/run/docs/configuring/services/manual-scaling
+- C12 https://docs.cloud.google.com/iam/docs/downscoping-short-lived-credentials
 
-H1, H2, Z8, M1-M3 come from search-result summaries or a page only partly read; recheck before quoting.
+C7, C9, H1, H2, Z8, M1-M3 come from search-result summaries or a page only partly read; recheck before quoting.
