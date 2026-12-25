@@ -242,7 +242,9 @@ describe.each(SERVERS)("provision of an app on $id's $compute", ({ id, compute, 
     expect(after).toContain("supercronic");
     expect(await provision(plan)).toEqual([]);
 
-    expect(await provision({ ...plan, processes: made.plan.processes })).toEqual([]);
+    expect(
+      await provision({ ...plan, app: made.plan.app, processes: made.plan.processes }),
+    ).toEqual([]);
     expect(await written(made)).toBe(before);
   });
 });

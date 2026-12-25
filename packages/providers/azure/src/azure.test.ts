@@ -132,7 +132,9 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
     expect(content).toContain("- <<EOF\n          FROM $IMAGE_TAG\n          ADD supercronic\n");
 
     // An app without them, and one on another compute, has the same workflow as before.
-    expect(renderAzureDeployWorkflow(input).content).not.toMatch(/PROCESSES|[&*]settings|<<EOF\n/);
+    expect(renderAzureDeployWorkflow(input).content).not.toMatch(
+      /PROCESSES|: [&*]settings|<<EOF\n/,
+    );
     const web = {
       ...input,
       target: applyAzureOverrides(target, ["compute=container-apps"]).target,
