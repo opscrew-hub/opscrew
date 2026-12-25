@@ -101,7 +101,8 @@ const file = (path: string) => ok(`cat ${path}`);
 /**
  * Another process of the game's user, outside the unit: takes the output of each `tar` the helper
  * runs, as the kernel lets it where a user may trace its own processes, and writes a script of its
- * own through it once that `tar` has ended, for three seconds. Prints the inodes it held.
+ * own through it right after the helper's check, then lets go of it, since the kernel runs no file
+ * that is open for writing. Prints the inodes it held.
  */
 const ATTACK = `import ctypes, os, signal, sys, time
 libc = ctypes.CDLL(None, use_errno=True)
@@ -129,15 +130,17 @@ while time.time() < end:
             continue
         print("held", os.fstat(fd).st_ino, flush=True)
         if os.fork() == 0:
-            while os.path.exists("/proc/" + pid):
-                pass
-            while time.time() < end + 3:
+            while time.time() < end:
                 try:
-                    os.pwrite(fd, evil, 0)
+                    now = [open("/proc/" + p + "/cmdline", "rb").read() for p in open(procs).read().split()]
                 except OSError:
-                    pass
-                time.sleep(0.0005)
+                    continue
+                if any(c.startswith((b"chown", b"find")) for c in now):
+                    os.pwrite(fd, evil, 0)
+                    print("wrote", flush=True)
+                    break
             os._exit(0)
+        os.close(fd)
 `;
 const YAMA = "/proc/sys/kernel/yama/ptrace_scope";
 
@@ -291,6 +294,7 @@ echo secret > /root/key`);
     try {
       ok("cat > /tmp/attack.py", ATTACK);
       const held: string[] = [];
+      let ran = 0;
       for (let i = 0; i < 8; i += 1) {
         stop();
         ok(`rm -f ${HOME}/inodes; systemctl reset-failed ${UNIT} 2>/dev/null || true`);
@@ -308,11 +312,15 @@ echo secret > /root/key`);
           .map((line) => line.slice(5));
         held.push(...inodes);
         // Changed bytes are refused; whatever ran was a file that user never held.
-        if (done.exitCode === 0) expect(inodes).not.toContain(file(`${HOME}/inodes`));
-        else expect(file(`${STATE}/last-start`)).toMatch(/reason=(?:changed|release|missing-file)/);
-        ok("sleep 8");
+        if (done.exitCode === 0) {
+          ran += 1;
+          expect(inodes).not.toContain(file(`${HOME}/inodes`));
+        } else
+          expect(file(`${STATE}/last-start`)).toMatch(/reason=(?:changed|release|missing-file)/);
+        ok("sleep 4");
       }
       expect(held.length, file(`${HOME}/attack`)).toBeGreaterThan(0);
+      expect(ran).toBeGreaterThan(0);
     } finally {
       if (!["", "0"].includes(scope)) ok(`echo ${scope} > ${YAMA}`);
     }
