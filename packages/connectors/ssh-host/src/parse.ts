@@ -558,8 +558,11 @@ const SERVICE_PORTS: Readonly<Record<string, number>> = {
   http: 80,
   https: 443,
 };
-/** The loopback interface, container bridges and VPN interfaces: nobody on the internet uses them. */
-const PRIVATE_INTERFACE = /^(?:lo|docker0|br-[0-9a-f]{12}|wg[\w-]*|tailscale\d+)$/;
+/**
+ * The loopback interface, container bridges and VPN interfaces (WireGuard, Tailscale, ZeroTier's
+ * `zt…`, and `tun` and `tap` as OpenVPN names them): nobody on the internet uses them.
+ */
+const PRIVATE_INTERFACE = /^(?:lo|docker0|br-[0-9a-f]{12}|wg[\w-]*|tailscale\d+|tun\d+|tap\d+|zt[a-z0-9]+)$/;
 
 /** Every address or most of them: `0.0.0.0/0`, `::/0`, or one half of either. */
 function wideSource(source: string): boolean {

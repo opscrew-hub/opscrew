@@ -356,7 +356,7 @@ export function hostFindings(command: string) {
     }),
     rconPortOpen: (port: string, rules: readonly string[]): HostFinding => ({
       code: "public-port-conflict",
-      message: `The game's RCON answers on ${port}, and the server's firewall lets every address in there (${listText(rules)}). Only the firewall keeps the internet from trying its password.`,
+      message: `The server's firewall lets every address reach ${port}, the port of the game's RCON (${listText(rules)}). RCON is for this server alone, and where a game listens for it on every address, only the firewall keeps the internet from trying its password.`,
       hint: `Delete ${rules.length === 1 ? "that rule" : "those rules"} with "sudo ufw delete ${rules[0] ?? ""}" (players need only the game's udp ports), or set gameServer.agent.console to linuxgsm and remove its rcon, ${rerun}.`,
     }),
     rconPortOpenOverIpv6: (port: string): HostFinding => ({

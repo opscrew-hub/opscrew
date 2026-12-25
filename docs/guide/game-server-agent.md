@@ -1725,7 +1725,9 @@ doesn't follow those files. Then the login is refused: remove that line.
 - **Some games listen on every address** of the server. There the server's firewall (ufw), which OpsCrew
   sets to refuse what no rule allows, keeps RCON private. When a rule of yours lets the internet reach the port,
   `opscrew provision` stops and names the rule. A rule for some source addresses, for the loopback
-  address or for a private interface (a VPN's, Docker's) is fine. When OpsCrew can't tell, as with a rule
+  address or for a private interface is fine. OpsCrew counts Docker's and VPN interfaces as private: names
+  that start with `wg`, and `tailscale0`, `tun0`, `tap0` or ZeroTier's `zt…`. If yours leads to people you
+  don't trust, limit the rule to some addresses yourself. When OpsCrew can't tell, as with a rule
   by an application profile's name, the plan has a note instead: read it. With `IPV6=no` in
   `/etc/default/ufw` nothing filters IPv6, and the plan says that too. Provision also stops on a server
   with another firewall, as for every app.

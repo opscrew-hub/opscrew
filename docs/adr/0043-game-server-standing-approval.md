@@ -826,7 +826,7 @@ default, and nothing picks RCON by itself.
   its transport, and another app's port on the same server. RCON is bound to the loopback address where the
   game has a setting for it. Elsewhere the server's firewall is what closes it, and provision stops while a
   rule in the server's ufw lets the internet reach it: only a rule for some source addresses, for the
-  loopback address or for a private interface doesn't. It also stops when ufw leaves IPv6 unfiltered and the
+  loopback address or for a private interface (Docker's or a VPN's, told by its name) doesn't. It also stops when ufw leaves IPv6 unfiltered and the
   game already listens there. Where it can't tell (a rule by an application profile's name, or unfiltered
   IPv6 with nothing listening yet), the plan says so in a note.
 - **A command.** The agent finds the address in the kernel's list of listeners and sends the password only
