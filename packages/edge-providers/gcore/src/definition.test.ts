@@ -12,6 +12,7 @@ describe("@opscrew/edge-provider-gcore", () => {
       originAuthHeader: "X-OpsCrew-Origin-Token",
       originIpFiltering: "dynamic-ips",
       realIpHeader: "X-Forwarded-For",
+      originCertificate: "any",
     });
     expect(definition.credentials.envVars).toEqual(["GCORE_PERMANENT_API_TOKEN"]);
     expect(definition.terraform.provider).toEqual({
