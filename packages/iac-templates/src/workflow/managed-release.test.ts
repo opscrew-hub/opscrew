@@ -222,7 +222,11 @@ esac`,
   });
 
   it.skipIf(skip).each([
-    ["answers after a while", `if [ "$(wc -l < "$WORK/looked")" -lt 3 ]; then ${row(36)}; else ${row(0)}; fi`, 3],
+    [
+      "answers after a while",
+      `if [ "$(wc -l < "$WORK/looked")" -lt 3 ]; then ${row(36)}; else ${row(0)}; fi`,
+      3,
+    ],
     ["can't be looked at", "exit 1", 1],
   ])("goes on when the run's connection %s", (_what, connection, looks) => {
     const ran = run("true", { connection });
