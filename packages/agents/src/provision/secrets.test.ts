@@ -958,7 +958,8 @@ describe("each environment's own app values (FR-1538)", () => {
       networkPresharedKeys: { "app:laptop": randomBytes(32).toString("base64") },
     };
     await changeGenerated(deps, () => left);
-    await buildAppEnvironment(deps, testPlan({ postgres: false }), {});
+    const plan = testPlan({ postgres: false });
+    await buildAppEnvironment(deps, { ...plan, app: { ...plan.app, env: [] } }, {});
     const file = JSON.parse(await readFile(generatedValuesFile(deps), "utf8"));
     expect(file).toMatchObject(left);
   });

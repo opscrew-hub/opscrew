@@ -84,10 +84,12 @@ import {
   generatedValuesFile,
   MonitoringValuesSchema,
   registerAppSecrets,
+  withLeftPasswords,
 } from "../shared/app-secrets";
 import { codeOf, hintOf } from "../shared/errors";
 import {
   type DatedRepository,
+  forgetSecretDate,
   keepSecretDate,
   secretStored,
   storeDated,
@@ -320,9 +322,14 @@ export async function buildAppEnvironment(
     environment.values.services,
     GeneratedValuesSchema.shape.grants.safeParse(previous?.grants).data ?? {},
   );
+  // A managed cloud deletes a database that leaves the plan; elsewhere its data stays.
+  const generated =
+    options.store === undefined
+      ? withLeftPasswords(environment.generated, previous)
+      : environment.generated;
   await writeFileAtomic(
     generatedValuesFile(deps),
-    `${JSON.stringify({ ...environment.generated, ...kept })}\n`,
+    `${JSON.stringify({ ...generated, ...kept })}\n`,
   );
   await registerAppSecrets(deps, plan, environment);
   if (options.store !== undefined) return environment;
@@ -1429,11 +1436,31 @@ export async function storeNativeRconPassword(
 }
 
 /**
- * Deletes GitHub's secret at `place` (a missing one counts as deleted); audited by name (with the
- * phase it belongs to, when one).
+ * This computer's records no longer say that the Git host has the secret at `place`, once it was
+ * deleted there: one that comes back to the plan is a new one (#580).
+ */
+export async function forgetSecretAt(
+  deps: Pick<PhaseDeps, "paths">,
+  place: SecretPlace,
+): Promise<void> {
+  await forgetSecretDate(deps.paths, place);
+  const record = await readSecretsRecord(deps);
+  // Another place of the same name still has its secret.
+  if (place.environment !== undefined && place.environment !== record?.environment) return;
+  if (record?.names.includes(place.name) !== true) return;
+  const names = record.names.filter((name) => name !== place.name);
+  await writeFileAtomic(
+    deps.paths.files.deploySecrets,
+    `${JSON.stringify({ ...record, names })}\n`,
+  );
+}
+
+/**
+ * Deletes GitHub's secret at `place` (a missing one counts as deleted), and forgets that it has it
+ * ({@link forgetSecretAt}); audited by name (with the phase it belongs to, when one).
  */
 export async function deleteSecretAt(
-  deps: Pick<PhaseDeps, "audit"> & Partial<Pick<PhaseDeps, "sealedSecrets">>,
+  deps: Pick<PhaseDeps, "audit" | "paths"> & Partial<Pick<PhaseDeps, "sealedSecrets">>,
   github: {
     api: Pick<GitHubClient, "deleteActionsSecret" | "deleteEnvironmentSecret">;
     owner: string;
@@ -1450,6 +1477,7 @@ export async function deleteSecretAt(
         ? { kind: "repo" }
         : { kind: "environment", environment: place.environment },
     );
+    await forgetSecretAt(deps, place);
     await auditSecret(deps, "delete", `${owner}/${repo}`, place, phase);
     return;
   }
@@ -1458,6 +1486,7 @@ export async function deleteSecretAt(
   } else {
     await api.deleteEnvironmentSecret(owner, repo, place.environment, place.name);
   }
+  await forgetSecretAt(deps, place);
   await auditSecret(deps, "delete", `${owner}/${repo}`, place, phase);
 }
 

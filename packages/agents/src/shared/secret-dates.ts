@@ -93,6 +93,22 @@ export async function keepSecretDate(
   });
 }
 
+/** Forgets the date of a secret that was deleted, under every name the repository had. */
+export async function forgetSecretDate(paths: Paths, place: Place): Promise<void> {
+  const dates = (await readSecretDates(paths)) ?? {};
+  const key = keyOf(place);
+  if (!Object.values(dates).some((secrets) => Object.hasOwn(secrets, key))) return;
+  const next = Object.entries(dates).map(([repository, { [key]: _gone, ...others }]) => [
+    repository,
+    others,
+  ]);
+  await writeFileAtomic(
+    join(paths.projectHomeDir, SECRET_DATES_FILE),
+    secretDatesText(Object.fromEntries(next)),
+    { mode: 0o600 },
+  );
+}
+
 /**
  * True when GitHub still holds exactly `value` at `place`: this computer (or the one its recovery
  * copy is from) stored it, and nothing stored the secret since. A secret deleted or set by hand on

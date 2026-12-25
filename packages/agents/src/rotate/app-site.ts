@@ -32,7 +32,12 @@ import { commandFlags } from "../environments/choice";
 import { type RunningReads, runningInputs } from "../promote/running";
 import { moveInProgress, requireNoCloudflareMove } from "../provision/guard";
 import { requireNewestValues } from "../provision/known-values";
-import { deploySecretPlace, type SecretPlace, setSecretAt } from "../provision/secrets";
+import {
+  deploySecretPlace,
+  forgetSecretAt,
+  type SecretPlace,
+  setSecretAt,
+} from "../provision/secrets";
 import type { ProvisionServices } from "../provision/types";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import { registerAppSecrets } from "../shared/app-secrets";
@@ -216,6 +221,7 @@ async function setSecrets(
       continue;
     }
     await api.deleteActionsSecret(owner, repo, name);
+    await forgetSecretAt(deps, place);
     await deps.audit.append({
       kind: "secret-set",
       actor: "opscrew",

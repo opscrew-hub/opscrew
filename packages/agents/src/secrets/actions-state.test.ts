@@ -14,6 +14,7 @@ import {
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it, vi } from "vitest";
 import { deleteSecretAt, setSecretAt } from "../provision/secrets";
+import { createTestPhaseDeps } from "../testing";
 import { provisionedFiles, recoveryWorld, writeLocal } from "./__fixtures__/world";
 import { refreshRecoveryCopy } from "./copy";
 
@@ -115,9 +116,10 @@ describe("Feature 041: sealed secrets & first-run recovery key sealing", () => {
     const { sink } = fakeSink(redactor);
     const deleteActionsSecret = vi.fn();
     const deleteEnvironmentSecret = vi.fn();
+    const { paths } = await createTestPhaseDeps();
 
     await deleteSecretAt(
-      { audit: { append: async () => {} }, sealedSecrets: sink },
+      { audit: { append: async () => {} }, paths, sealedSecrets: sink },
       { api: { deleteActionsSecret, deleteEnvironmentSecret }, owner: "acme", repo: "app" },
       { name: "OPSCREW_OLD_ENV", environment: "production" },
       "provision",
