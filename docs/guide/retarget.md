@@ -16,6 +16,8 @@ npx opscrew retarget --finish            # after the switch: remove the old side
 npx opscrew retarget --abort             # before the switch: back to the old side
 ```
 
+It works only for a repository on GitHub so far, and stops before anything happens elsewhere.
+
 If the old server is gone for good, see [When the old server is lost](#when-the-old-server-is-lost).
 
 | `--to` | Moves the app to |

@@ -40,6 +40,24 @@ export const environmentInput = {
   environment: z.string().min(1).optional(),
 };
 
+/** The `set` input of the tools that write a plan for a repository that isn't on GitHub (#594). */
+export const cicdSetInput = {
+  set: z
+    .array(
+      z
+        .string()
+        .regex(
+          /^cicd\.[A-Za-z]+=.+$/,
+          "write each as cicd.<field>=<value>, such as cicd.pool=mine",
+        ),
+    )
+    .max(3)
+    .optional()
+    .describe(
+      "Only when a result asks for it and the user gives the value: cicd.registryHost=<registry address>, cicd.pool=<agent pool>, or cicd.provider=<the CI of origin's Git host> to move an existing plan there.",
+    ),
+};
+
 /** The `app` input of the tools that act on one of the repository's apps (default the first). */
 export const appInput = {
   app: z.string().min(1).optional(),

@@ -27,12 +27,7 @@ import {
 import type { RemoteExec } from "@opscrew/contracts";
 import { findExecutable } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import {
-  type Architecture,
-  DeployPlanSchema,
-  readArtifact,
-  writeArtifact,
-} from "@opscrew/plan-schema";
+import { type Architecture, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { runDesign } from "../design";
 import { runDestroy } from "../destroy";
@@ -697,16 +692,14 @@ describe.skipIf(!findExecutable("git"))(
       const ownServer = await inspectOwnServerForDesign(deps, {
         services: { host: server, remote: (connection) => gameRemote(connection.host) },
       });
-      const { plan } = await runDesign(deps, { ownServer });
-      const { branch } = plan.cicd;
-      const cicd = { provider: "gitlab-ci", registry: "gitlab-registry", branch };
       // The game's agent needs GitHub Actions, so a game on another platform runs without it.
-      const gameServer = { ...plan.gameServer, agent: undefined };
-      await writeArtifact(
-        "plan",
-        paths.files.plan,
-        DeployPlanSchema.parse({ ...plan, cicd, gameServer }),
-      );
+      await expect(runDesign(deps, { ownServer })).rejects.toMatchObject({
+        code: "INVALID_INPUT",
+        hint: expect.stringContaining("remove game.agent"),
+      });
+      await writeFile(paths.files.declared, VALHEIM.slice(0, VALHEIM.indexOf("  agent:")));
+      const { plan } = await runDesign(deps, { ownServer });
+      expect(plan.cicd).toMatchObject({ provider: "gitlab-ci", registry: "gitlab-registry" });
       const gitPlatform = Object.assign(new FakeGitPlatform(), {
         restrictPipelineVariables: async () => undefined,
       }).client;

@@ -8,6 +8,7 @@ import {
 import type { PhaseDeps } from "../context";
 import { writePlan } from "../shared";
 import { changeGenerated } from "../shared/app-secrets";
+import { promotesNothing } from "../shared/git-platform";
 import { gitClient } from "../shared/github";
 import { refuseMailServer } from "../shared/mail-server";
 import { refuseOnCloud } from "../shared/managed-cloud";
@@ -69,6 +70,12 @@ export async function setEnvironment(
       "deploy an environment with another one's releases",
       `It deploys each push to its branch: \`opscrew env set ${paths.environment} --branch <branch>\` chooses which.`,
     );
+    const why = promotesNothing(plan.cicd.provider, paths.environment, settings.from);
+    if (why !== undefined) {
+      throw new OpsCrewError("INVALID_INPUT", `${why} Nothing was changed.`, {
+        hint: "Give it a branch of its own instead: `--from main --branch <branch>`.",
+      });
+    }
   }
   if (settings.from !== undefined) {
     plan = await withDeploySource(paths, plan, settings.from);

@@ -26,7 +26,9 @@ import {
   deploySecretName,
   deploySecretNamesFor,
   FORGE_REGISTRY_TOKEN_SECRET,
+  forgeHosts,
   gitlabEnvironmentName,
+  onForge,
   REGISTRY_USER_SECRET,
   type RenderedFile,
 } from "@opscrew/iac-templates";
@@ -312,6 +314,7 @@ export async function setPlatformDeploySecrets(
     branch: plan.cicd.branch,
   });
   const registryUser = deploySecretName(plan, REGISTRY_USER_SECRET);
+  const registryToken = deploySecretName(plan, FORGE_REGISTRY_TOKEN_SECRET);
   const approval = await deps.approvals.request({
     kind: "github-secrets",
     title: `Store ${names.length} deploy secrets in ${setup.platform.displayName} ${setup.platform.texts.pipelineNoun} for ${setup.remote.fullPath}`,
@@ -322,9 +325,13 @@ export async function setPlatformDeploySecrets(
         `The app environment contains: ${variableNames.length > 0 ? variableNames.join(", ") : "no variables"}.`,
       ...(placed.has(registryUser)
         ? [
-            `The pipeline pushes the image to your registry ${plan.cicd.registry} (${plan.cicd.registryHost}), logging in with ${registryUser} and ${deploySecretName(plan, FORGE_REGISTRY_TOKEN_SECRET)}.`,
+            `The pipeline pushes the image to your registry ${plan.cicd.registry} (${plan.cicd.registryHost}), logging in with ${registryUser} and ${registryToken}.`,
           ]
-        : []),
+        : placed.has(registryToken) && onForge(plan)
+          ? [
+              `The pipeline pushes the image to the registry ${forgeHosts(plan).registryHost}, logging in with ${registryToken}.`,
+            ]
+          : []),
       ...(secretsNotice === undefined ? [] : [secretsNotice]),
       ...(pipeline === undefined || pipelineAccess === undefined
         ? []

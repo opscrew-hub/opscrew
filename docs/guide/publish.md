@@ -77,11 +77,16 @@ archives; the plan says how many there are.
 
 ## Moving from GitHub to another host
 
-Once the project's `origin` is on the new host, set the `cicd` block in `opscrew/plan.yaml` as that
-host's guide says ([GitLab](gitlab.md), [Forgejo](forgejo.md), [Gitea](gitea.md),
-[Azure DevOps](azure-devops.md), [Bitbucket](bitbucket.md)) and run `npx opscrew provision`. Do it
-for each app and environment.
+A new plan takes the host `origin` is on by itself. A plan you already have keeps its own, so once
+`origin` is on the new host, run `npx opscrew design --set cicd.provider=<provider>`, with
+`gitlab-ci`, `forgejo-actions`, `gitea-actions`, `azure-pipelines` or `bitbucket-pipelines`, then
+`npx opscrew provision`. Do it for each app and environment. Design names the exact command, and
+says what else that host needs or can't do ([GitLab](gitlab.md), [Forgejo](forgejo.md),
+[Gitea](gitea.md), [Azure DevOps](azure-devops.md), [Bitbucket](bitbucket.md)).
 
+- **The order.** On GitLab, move the first app's prod first: its pipeline runs the others. On Forgejo
+  and Gitea, move an environment before the ones promoted from it, which run its image. OpsCrew stops
+  and names the step when the order is wrong.
 - **The old workflow goes.** The change that provision opens also removes that environment's own
   `.github/workflows/opscrew-deploy….yml` (or its preview workflow), if OpsCrew wrote it. Otherwise
   a copy of the repository on GitHub would run it too, and deploy with older settings.

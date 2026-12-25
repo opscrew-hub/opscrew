@@ -38,7 +38,10 @@ OpsCrew uses `FORGEJO_TOKEN` only for `codeberg.org` and the host in `FORGEJO_HO
 
 ## Plan fields
 
-In `opscrew/plan.yaml`:
+When the repository's `origin` is on Forgejo, `opscrew design` writes these fields into a new
+`opscrew/plan.yaml` (all but `registryHost`). For your own Forgejo, set `FORGEJO_HOST` in your environment
+first: OpsCrew recognises the host by it, and uses your token only there and on `codeberg.org`, whatever
+`cicd.host` says.
 
 ```yaml
 cicd:
@@ -48,10 +51,15 @@ cicd:
   branch: main
   # For your own Forgejo (leave it out on codeberg.org):
   host: git.example.com
-  # Only when images go to another registry than Forgejo's own:
+  # Only when your Forgejo's own registry is at another address (host[:port]):
   registryHost: registry.example.com
 ```
 
+- **What Forgejo can't have is left out or refused with the reason:** signed images, deploy tags,
+  previews, encryption at rest, and every target but a cloud server, a server you already have and
+  this computer.
+- **A plan that exists keeps its platform.** When it still names GitHub and `origin` is on Forgejo
+  now, design and provision say so. `npx opscrew design --set cicd.provider=forgejo-actions` changes it.
 - **`host`:** the hostname your Forgejo is served at over `https://`, with its port when it has one
   (`git.example.com:3000`). The workflow uses the registry and the API there. `opscrew design` fills
   it in from `origin`.
@@ -150,6 +158,8 @@ answer from Forgejo, let a running deploy end before you reboot or restore one o
 - **Deploy tags:** `cicd.deployTags` is refused.
 - **`opscrew rollback` and `opscrew promote`:** they stop before anything happens and name the
   workflow to start by hand ([above](#roll-back-or-promote)).
+- **`opscrew retarget`:** it stops before anything happens. OpsCrew moves an app to another server
+  only for a repository on GitHub.
 - **`opscrew rotate <name>`:** it stops before anything happens. It has to replace the deploy secrets and pause
   the deploys, which OpsCrew does only on GitHub. Give the app a new value of one of its own secrets
   with `npx opscrew values set <name>`. `opscrew rotate controller-token` works here too.
