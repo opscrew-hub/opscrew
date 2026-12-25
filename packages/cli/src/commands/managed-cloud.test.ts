@@ -126,7 +126,9 @@ describe.each(MANAGED_CLOUDS)("109 the flags for the app's bucket on %s", (id) =
     const ctx = await deployed();
     await runDestroyCommand(ctx, { deleteData: true, confirm: ["shop-api"] }, destroy);
     expect(asked).toMatchObject([{ deleteData: true }]);
-    await runDestroyCommand(ctx, { undoHost: true, confirm: ["shop-api"] }, destroy);
+    await expect(
+      runDestroyCommand(ctx, { undoHost: true, confirm: ["shop-api"] }, destroy),
+    ).rejects.toMatchObject({ exitCode: 2 });
     expect(ctx.errors).toContain("--undo-host applies only to a server you already own");
     expect(asked).toHaveLength(1);
   });

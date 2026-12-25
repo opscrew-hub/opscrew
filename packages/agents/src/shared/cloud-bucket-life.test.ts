@@ -15,7 +15,8 @@ import { runAwsDrift, runAwsStatus } from "../aws";
 import { runAzureDrift, runAzureStatus } from "../azure";
 import { runDestroy } from "../destroy";
 import { runGcpDrift, runGcpStatus } from "../gcp";
-import { ScriptedApprovalHandler } from "../testing/deps";
+import { readRestoreRecord, writeRestoreRecord } from "../snapshot/cloud-restore-record";
+import { ScriptedApprovalHandler, type TestPhaseDeps } from "../testing/deps";
 import { fakeFileKeys } from "../testing/file-keys";
 import {
   MANAGED_CLOUDS,
@@ -205,6 +206,13 @@ async function app(
   return { ...made, bucket, infra, asked, destroy, empty, files };
 }
 
+/** A restore of the app's files that began on this computer and hasn't ended. */
+const restoring = async (deps: TestPhaseDeps) =>
+  writeRestoreRecord(deps, {
+    ...(await readRestoreRecord(deps)),
+    files: { of: "backup-1", withDatabase: false, began: "2026-12-24T10:00:00.000Z" },
+  });
+
 const lastDetails = (asked: ScriptedApprovalHandler) =>
   asked.requests.filter(({ kind }) => kind === "iac-apply").at(-1)?.details ?? "";
 
@@ -289,6 +297,21 @@ describe.each(MANAGED_CLOUDS)("109 opscrew destroy of an app with files on %s", 
     }
   });
 
+  it("stops while a restore of the app's files hasn't ended", async () => {
+    for (const deleteData of [false, true]) {
+      const { destroy, asked, bucket, deps } = await app(id);
+      await restoring(deps);
+      await expect(destroy(deleteData)).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringMatching(
+          /restore of the app's files .* to backup-1 .*hasn't ended, so OpsCrew doesn't destroy the app now\. Nothing was changed\./,
+        ),
+        hint: expect.stringContaining("`opscrew restore backup-1 --only files`"),
+      });
+      expect([asked.requests, bucket.done]).toEqual([[], []]);
+    }
+  });
+
   it("says how to go on when the cloud stops halfway through the files", async () => {
     const bucket = bucketAt();
     bucket.fails = true;
@@ -368,6 +391,19 @@ describe.each(["aws", "gcp"] as const)("109 a design without the bucket on %s", 
     expect(bucket.done).toEqual([]);
   });
 
+  it("deletes nothing while a restore of the app's files hasn't ended", async () => {
+    const { provision, asked, bucket, deps } = await dropping();
+    await restoring(deps);
+    await expect(provision()).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(
+        /hasn't ended, so OpsCrew doesn't delete the app's bucket now/,
+      ),
+    });
+    expect(asked.requests.filter(({ kind }) => kind === "iac-apply")).toEqual([]);
+    expect(bucket.done).toEqual([]);
+  });
+
   it("names it in a plan alone, for the script that approves it later", async () => {
     const { provision, bucket, deps } = await dropping();
     expect(await provision(true)).toMatchObject({ typedName: NAME });
@@ -415,7 +451,15 @@ const drift = (id: Cloud, made: Awaited<ReturnType<typeof app>>) => {
 
 describe.each(MANAGED_CLOUDS)("109 a new provision on %s beside a kept bucket", (id) => {
   const again = async (bucket: ReturnType<typeof bucketAt>) => {
-    const made = await app(id, { bucket, inState: false });
+    const stored = new Set<string>();
+    const cloud: Partial<ManagedCloudConnector> = {
+      writeSecrets: async ({ secrets }) => {
+        for (const { name } of secrets) stored.add(name);
+        return { written: secrets.map(({ name }) => name) };
+      },
+      storedSecrets: async ({ names }) => names.filter((name) => stored.has(name)),
+    };
+    const made = await app(id, { bucket, inState: false, cloud });
     const { deps, plan, engine } = made;
     const { type, name } = BUCKET[id];
     engine.pending = [{ address: addressOf(id), type, name, provider: "x", action: "update" }];
@@ -480,7 +524,7 @@ describe.each(MANAGED_CLOUDS)("109 a new provision on %s beside a kept bucket", 
     const made = await again(bucketAt("none"));
     await made.provision();
     expect(await made.files()).not.toContain("import {");
-    expect(lastDetails(made.asked)).not.toMatch(/again/);
+    expect(lastDetails(made.asked)).not.toMatch(/connects the app to it again/);
   });
 });
 
