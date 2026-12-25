@@ -331,6 +331,17 @@ describe.skipIf(!findExecutable("git"))("moving an app from a server to AWS (fea
     expect(h.infra.up).toBe(false);
   });
 
+  it("copies a MySQL database, and takes the trial out with a dump of nothing", async () => {
+    const h = await cloudHarness({ kind: "mysql" });
+    expect(await toSwitch(h)).toMatchObject({ step: "switched", done: true });
+    expect(h.sent).toEqual(["move-trial.sql", "move-empty.sql", "move-window.sql"]);
+    expect(h.app.saw).toEqual(["empty", expect.stringContaining("orders.ibd")]);
+    expect(old(h).app).toBe(false);
+    // Before and after the switch the old side's data is as it was.
+    expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+    expect(old(h).app).toBe(true);
+  });
+
   it("moves an app without a database with no window, and stops the old one after the switch", async () => {
     const h = await cloudHarness({ postgres: false });
     expect(await toSwitch(h)).toMatchObject({ step: "switched", done: true });

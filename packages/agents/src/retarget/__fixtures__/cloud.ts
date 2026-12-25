@@ -13,7 +13,8 @@ import type { IacEngine, ManagedCloudDataTaskRun, ResourceChange } from "@opscre
 import { registerBundledManagedProvider } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DATA_TASK_MARK, IMAGES } from "@opscrew/iac-templates";
-import { writeArtifact } from "@opscrew/plan-schema";
+import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
+import { generatedValuesFile } from "../../shared/app-secrets";
 import { loadAwsPlugin } from "../../aws/loader";
 import { writeRenderedFiles } from "../../shared";
 import {
@@ -21,6 +22,7 @@ import {
   DOMAIN,
   deployedResources,
   ScriptedDestroyEngine,
+  type MoveHarness,
   type MoveHarnessOptions,
   makeFacts,
   moveHarness,
@@ -53,8 +55,33 @@ interface CloudData {
   at: "none" | "loaded";
 }
 
+/** The harness's app with MySQL in the place of PostgreSQL. */
+async function onMysql(h: MoveHarness): Promise<MoveHarness> {
+  const service = { kind: "mysql", version: "8.4", memoryMb: 512, reason: "mysql2" };
+  const plan = DeployPlanSchema.parse({
+    ...h.plan,
+    services: [{ ...service, licence: "GPL-2.0" }],
+    app: { ...h.plan.app, env: h.plan.app.env.filter(({ name }) => name !== "DATABASE_URL") },
+  });
+  await writeArtifact("plan", h.paths.files.plan, plan);
+  const password = fakeSecret("generic-password", "mysql root");
+  await writeFile(
+    generatedValuesFile(h),
+    `${JSON.stringify({ env: { SESSION_SECRET: "a".repeat(64) }, services: { mysql: { "root-password": password } } })}\n`,
+  );
+  const { containers } = h.hosts.docker(SERVER_IPV4);
+  for (const [id, { labels }] of containers) {
+    if (labels["com.docker.compose.service"] === "db") containers.delete(id);
+  }
+  h.hosts.services = ["mysql"];
+  const own = { type: "file", mode: 0o640, uid: 999, gid: 999 } as const;
+  h.hosts.seed(SERVER_IPV4, { "app/orders.ibd": { ...own, data: Buffer.alloc(4096, "o") } });
+  return { ...h, plan };
+}
+
 export async function cloudHarness(options: CloudHarnessOptions = {}) {
-  const h = await moveHarness(options);
+  const provisioned = await moveHarness(options);
+  const h = options.kind === "mysql" ? await onMysql(provisioned) : provisioned;
   const dns = options.dns ?? "cloudflare";
   const { kind = "postgres" } = options;
   const holdsData = options.postgres !== false;

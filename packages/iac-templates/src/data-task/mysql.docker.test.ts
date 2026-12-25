@@ -12,6 +12,7 @@ import { IMAGES } from "../pins";
 import { skipReason } from "../workflow/__fixtures__/sh";
 import { type After, type CutState, walk } from "./__fixtures__/states";
 import { cut, DataTaskWorld, PASSWORD } from "./__fixtures__/world";
+import { EMPTY_MYSQL_DUMP } from "./mysql";
 
 const reason = skipReason();
 if (reason) console.warn(`[iac-templates] skipping the data task on MySQL: ${reason}`);
@@ -534,6 +535,29 @@ ALTER DATABASE app CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;`,
     expect(sql(live, "SELECT note LIKE '%DEFINER=`a`@`b`%' FROM orders WHERE id = 1;", "app")).toBe(
       "1",
     );
+  });
+
+  it("takes everything out again with a dump of nothing, and leaves the owner and settings", () => {
+    fresh(live, 0);
+    const before = look();
+    fresh(live, 40);
+    run("dump", { DATA_FILE: "nothing.sql" });
+    const given = world.script.replace(
+      "same_file\n",
+      () => `same_file\n  cat > "$file" << 'NOTHING'\n${EMPTY_MYSQL_DUMP}NOTHING\n`,
+    );
+    const load = {
+      DATA_FILE: "nothing.sql",
+      DATA_RUN: "move-empty",
+      DATA_DISK_BYTES: DISK,
+      DATA_SOURCE_BYTES: String(EMPTY_MYSQL_DUMP.length),
+      DATA_OWNERS: "drop",
+      DATA_WAY: "in-place",
+    };
+    expect(run("load", load, given).last).toBe("done job=load tables=0 rows=0");
+    expect(run("finish", { DATA_RUN: "move-empty" }).last).toBe("done job=finish");
+    expect(look()).toBe(before);
+    expect(run("check").last).toBe("done job=check databases=1 tables=0 rows=0");
   });
 
   it("refuses what it can't load, before any change", () => {

@@ -1,6 +1,18 @@
 import { PRELUDE } from "./common";
 
 /**
+ * A MySQL dump of a database with nothing in it. MySQL loads a dump in the place of what is there,
+ * and has nothing to go back to afterwards: loading this one is how a copy goes away.
+ */
+export const EMPTY_MYSQL_DUMP = `-- MySQL dump 10.13  Distrib 8.4.0, for Linux (x86_64)
+--
+-- Host: localhost    Database: app
+-- ------------------------------------------------------
+-- Server version\t8.4.0
+-- Dump completed
+`;
+
+/**
  * The data task on MySQL, which can't rename a database: a copy or a load locks the app's user out,
  * empties the database, loads it and lets the user in again (plan.md decision 4).
  *
