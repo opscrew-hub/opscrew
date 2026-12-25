@@ -86,8 +86,8 @@ The next deploy brings both to the server. A value of another form stops the dep
 changes on the server.
 
 The two are one variable because someone allowed to start a pipeline can replace a variable for
-that run. With one, a run can't send the stored token to another address. It can still replace the
-whole value, and so connect the agent to another dashboard with that one's token, which can then use
+that run. With one, changing only the address isn't possible. A run can still replace the whole
+value, and so connect the agent to another dashboard with that one's token, which can then use
 [the actions you allowed](game-server-agent.md#what-the-agent-can-do-target-enforced-bounds) until
 your next deploy. Let only people you trust with the game start pipelines. On Bitbucket Premium that
 can include people who can't push to the deploy branch, so
