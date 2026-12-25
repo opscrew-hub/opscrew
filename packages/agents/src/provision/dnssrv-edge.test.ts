@@ -1189,7 +1189,7 @@ describe("an app that changes its edge (#607)", () => {
         teardown: true,
       });
       expect(behind).toMatch(/Gcore.*before you confirm/);
-      const direct = await committed("");
+      const direct = await committed("", "{}");
       const plan = (domain: string) =>
         planOf({ provider: "none", edge: undefined, proxied: false, domain }, served);
       expect(await ownDnsNote(direct, plan(DOMAIN), { teardown: true })).toMatch(/the server/);
