@@ -830,7 +830,7 @@ function linuxGsmRconLine(
       : []),
     ...(game.logsPassword === true
       ? [
-          "The game writes each command with its password to its own log on the server, so RCON stays off while the game's config sends that log to another server (logaddress or logaddress_add).",
+          "The game writes each command with its password to its own log on the server. Before each command the agent reads the game's config, autoexec.cfg and the configs they run (exec), and RCON stays off while one of them sends that log to another server (logaddress or logaddress_add) or can't be read. It doesn't see what a plugin, a map's own config, a start parameter or a command typed in the game's console sends away: check those yourself.",
         ]
       : []),
     ...(game.startParameter === true

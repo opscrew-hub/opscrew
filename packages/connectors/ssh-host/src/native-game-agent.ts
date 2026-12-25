@@ -671,7 +671,7 @@ if [ -e "$AGENT_UNIT_PATH" ] || systemctl is-active --quiet "$AGENT_UNIT"; then
 fi
 rm -f ${files}
 if [ -d "$AGENT_APP_DIR" ]; then
-  runuser -u deploy -- rm -f -- "$AGENT_APP_DIR/game-agent.env"
+  runuser -u deploy -- rm -f -- "$AGENT_APP_DIR/game-agent.env" "$AGENT_APP_DIR/game-agent.rcon-refused"
 fi
 rmdir "$AGENT_DIR" 2>/dev/null || true
 systemctl daemon-reload`,

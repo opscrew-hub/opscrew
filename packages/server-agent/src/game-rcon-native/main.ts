@@ -13,7 +13,7 @@ import { type ConsoleResult, runSourceCommand } from "./console";
 import { DATAGRAM_PROTOCOLS, type DatagramProtocol, runDatagramCommand } from "./datagram";
 import { runHttpsCommand } from "./https";
 import { rconEndpoint } from "./listeners";
-import { setRconFiles } from "./settings";
+import { gameLog, setRconFiles } from "./settings";
 import { runTelnetCommand } from "./telnet";
 import { runWebCommand, type WebOptions } from "./web";
 
@@ -57,6 +57,7 @@ let last: Promise<unknown> = Promise.resolve();
 
 const api = Object.freeze({
   setRconFiles,
+  gameLog,
   rconEndpoint,
   /** One command at a time: some games drop a second one that comes too soon, without a word. */
   runCommand: (o: ConsoleOptions, command: string, password: string): Promise<ConsoleResult> => {

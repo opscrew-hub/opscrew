@@ -1,6 +1,6 @@
 import { LINUXGSM_RCON_GAMES, type LinuxGsmRconGame } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { type RconGame, type RconSettings, setRconFiles } from "./settings";
+import { gameLog, type RconGame, type RconSettings, setRconFiles } from "./settings";
 
 /** RCON's settings in each LinuxGSM game's own files (#600, #601): a table test over every entry. */
 
@@ -230,7 +230,6 @@ const gameOf = (game: LinuxGsmRconGame): RconGame => ({
   ...(game.emptyIsOff ? { emptyIsOff: true } : {}),
   ...(game.adminPassword ? { adminPassword: true } : {}),
   ...(game.keepPassword ? { keepPassword: true } : {}),
-  ...(game.logsPassword ? { logsPassword: true } : {}),
 });
 
 /** The new bytes, or a failure that names the refusal. */
@@ -379,30 +378,34 @@ describe("what a file may hold", () => {
     expect(off.files[0]?.changed).toBe(false);
   });
 
-  it("refuses a GoldSrc config that sends the game's log to another server (#601)", () => {
+  it("finds what a GoldSrc config does with the game's log, and the files it runs (#601)", () => {
     for (const line of [
       "logaddress 203.0.113.7 27500",
       "  LogAddress_Add 203.0.113.7:27500",
       'log on; logaddress_add "203.0.113.7" 27500',
+      'alias away "logaddress_add 203.0.113.7 27500"',
+      "sv_downloadurl http://example.com/x; logaddress_add 203.0.113.7 27500",
+      'hostname "a // b"; logaddress 203.0.113.7 27500',
+      // The game ends a comment at a semicolon.
+      "// mine; logaddress_add 203.0.113.7 27500",
     ]) {
-      expect(refused("csserver", `${SOURCE_CFG}${line}\n`), line).toEqual({
-        refused: "remote-log",
-      });
-      // It is no reason to leave RCON on.
-      const off = setRconFiles(
-        entry("csserver"),
-        [bytes(`rcon_password "${PASSWORD}"\nlogaddress 203.0.113.7 27500\n`)],
-        { off: RANDOM },
-        PASSWORD,
-      );
-      expect(off).toHaveProperty("files");
+      expect(gameLog(bytes(`${SOURCE_CFG}${line}\n`)).away, line).toBe(true);
     }
-    for (const line of ["// logaddress 203.0.113.7 27500", "logaddress_delall", "log on"]) {
-      expect(
-        setRconFiles(entry("csserver"), [bytes(`${SOURCE_CFG}${line}\n`)], ON),
-        line,
-      ).toHaveProperty("files");
+    for (const line of [
+      "// logaddress 203.0.113.7 27500",
+      "log on // logaddress 203.0.113.7 27500",
+      "logaddress_delall",
+      "logaddress_del 203.0.113.7 27500",
+      "log on",
+    ]) {
+      expect(gameLog(bytes(`${SOURCE_CFG}${line}\n`)).away, line).toBe(false);
     }
+    const text =
+      'exec banned.cfg\r\nlog on;EXEC "sub/My.cfg"\n// exec no.cfg\nmapchangecfgfile map.cfg\n';
+    expect(gameLog(bytes(text))).toEqual({
+      away: false,
+      runs: ["banned.cfg", "sub/My.cfg", "map.cfg"],
+    });
   });
 
   it("leaves an admin password OpsCrew didn't write when it turns RCON off", () => {

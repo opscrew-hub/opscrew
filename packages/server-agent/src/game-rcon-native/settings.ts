@@ -52,7 +52,6 @@ export interface RconGame {
   readonly emptyIsOff?: true;
   readonly adminPassword?: true;
   readonly keepPassword?: true;
-  readonly logsPassword?: true;
 }
 
 export interface RconSettings {
@@ -61,10 +60,9 @@ export interface RconSettings {
 }
 
 /**
- * Why nothing is written. `password-in-use` is a password OpsCrew didn't write and leaves,
- * `remote-log` a game that would send its log, with RCON's password in it, to another server.
+ * Why nothing is written. `password-in-use` is a password OpsCrew didn't write and leaves.
  */
-export type RconFileRefusal = ConfigRefusal["code"] | "password-in-use" | "remote-log";
+export type RconFileRefusal = ConfigRefusal["code"] | "password-in-use";
 
 export type RconFilesResult =
   | { readonly files: readonly { readonly bytes: Uint8Array; readonly changed: boolean }[] }
@@ -85,8 +83,27 @@ const ADAPTERS = {
   json: jsonAdapter,
 } as unknown as Readonly<Record<string, GameConfigAdapter<ParsedConfig>>>;
 
-/** A GoldSrc command that sends the game's log to another server, on its own or after another. */
-const REMOTE_LOG = /^(?:[^\n]*;)?[ \t]*"?logaddress(?:_add)?"?[ \t]+[^\s;/]/im;
+/** Text in quotes, or a comment, which the game ends at a semicolon too. */
+const QUOTED_OR_COMMENT = /("[^"\r\n]*"?)|(^|[\s;])\/\/[^;\r\n]*/gm;
+/** A GoldSrc command that sends the game's log to another server, also inside an alias. */
+const LOG_AWAY = /(?:^|[\s;"])logaddress(?:_add)?"?[ \t]+"?[^\s;"]/im;
+/** A GoldSrc command or setting that names a config to run. */
+const RUNS =
+  /(?:^|[\s;"])(?:exec|servercfgfile|mapchangecfgfile)"?[ \t]+(?:"([^"\r\n]*)"|([^\s;"]+))/gim;
+
+/**
+ * What a GoldSrc config does with the game's log, which holds RCON's password: whether it sends the
+ * log to another server, and the other configs it runs, which may do so too.
+ */
+export function gameLog(bytes: Uint8Array): { readonly away: boolean; readonly runs: string[] } {
+  const text = new TextDecoder("latin1")
+    .decode(bytes)
+    .replace(QUOTED_OR_COMMENT, (_, quoted?: string, before?: string) => quoted ?? before ?? "");
+  return {
+    away: LOG_AWAY.test(text),
+    runs: [...text.matchAll(RUNS)].map(([, quoted, plain]) => quoted ?? plain ?? ""),
+  };
+}
 
 /** A setting to write: its pointer, its value, and whether the old value already means the same. */
 interface Wanted {
@@ -121,14 +138,6 @@ export function setRconFiles(
     const current = files[index];
     let write = entry;
     if (current === undefined && !write.create) return { refused: "missing-file" };
-    if (
-      game.logsPassword &&
-      !("off" in settings) &&
-      current !== undefined &&
-      REMOTE_LOG.test(new TextDecoder().decode(current).replace(/^[ \t]*\/\/.*$/gm, ""))
-    ) {
-      return { refused: "remote-log" };
-    }
     if ((game.adminPassword || game.keepPassword) && current !== undefined) {
       const there = passwordIn(current, write);
       if (typeof there === "object") return { refused: there.code };

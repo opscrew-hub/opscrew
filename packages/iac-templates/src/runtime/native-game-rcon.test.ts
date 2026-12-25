@@ -17,6 +17,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import https from "node:https";
 import { createServer, type Server, type Socket as TcpSocket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -300,6 +301,65 @@ describe("what the helper decides", () => {
     expect(f.text()).toBe(text);
   });
 
+  it("reads the configs a GoldSrc game runs from there too, and says when it can't", () => {
+    const f = home("csserver");
+    const run = (since?: number) =>
+      native.runData(f.env, bounds("csserver"), "--data", request(since)).state;
+    const away = "logaddress_add 192.0.2.1 7130\n";
+    const cfg = (name: string, text?: string) => {
+      const file = join(f.data, name);
+      mkdirSync(dirname(file), { recursive: true });
+      if (text === undefined) rmSync(file, { force: true });
+      else writeFileSync(file, text);
+    };
+    writeFileSync(f.file, 'rcon_password ""\nexec banned.cfg\nexec more/Log.cfg\n');
+    // A file that isn't there does nothing.
+    expect(run()).toBe("ready");
+    for (const name of [
+      "cstrike/autoexec.cfg",
+      "cstrike/banned.cfg",
+      "cstrike/more/log.cfg",
+      "valve/banned.cfg",
+    ]) {
+      cfg(name, away);
+      expect(run(), name).toBe("logged");
+      cfg(name);
+      expect(run(), name).toBe("ready");
+    }
+    // The game finds its own folder's file first.
+    cfg("cstrike/banned.cfg", "exec next.cfg\n");
+    cfg("valve/banned.cfg", away);
+    expect(run()).toBe("ready");
+    cfg("cstrike/next.cfg", away);
+    expect(run()).toBe("logged");
+    cfg("cstrike/next.cfg", "exec next.cfg\n");
+    expect(run()).toBe("ready");
+    linkSync(join(f.data, "cstrike/next.cfg"), join(f.data, "cstrike/autoexec.cfg"));
+    expect(run()).toBe("unread");
+    cfg("cstrike/autoexec.cfg");
+    cfg("cstrike/next.cfg", "exec ../other.cfg\n");
+    expect(run()).toBe("unread");
+    cfg("cstrike/next.cfg", "x".repeat(1_048_577));
+    expect(run()).toBe("unread");
+  });
+
+  it("wants a restart after such a line has gone, since the running game still follows it", () => {
+    const f = home("csserver");
+    const run = (since?: number) =>
+      native.runData(f.env, bounds("csserver"), "--data", request(since)).state;
+    expect(run()).toBe("ready");
+    const clean = f.text();
+    const marker = join(f.root, MARKER);
+    const since = Date.now() - 60_000;
+    utimesSync(marker, new Date(since - 60_000), new Date(since - 60_000));
+    expect(run(since)).toBe("ready");
+    writeFileSync(f.file, `${clean}logaddress_add 192.0.2.1 7130\n`);
+    expect(run(since)).toBe("logged");
+    writeFileSync(f.file, clean);
+    expect(run(since)).toBe("restart");
+    expect(run(Date.now() + 1000)).toBe("ready");
+  });
+
   it("keeps 7 Days to Die's console on without RCON, since LinuxGSM stops the game through it", () => {
     const f = home("sdtdserver");
     native.runData(f.env, bounds("sdtdserver"), "--data", request());
@@ -382,7 +442,13 @@ const tcpRow = (port: number, uid: number, state = "0A") =>
 const HEAD = "  sl  local_address rem_address   st\n";
 
 /** An agent over a real home folder, whose data helper runs in process. */
-function agent(plan: DeployPlan, f: ReturnType<typeof home>, password: string | undefined) {
+function agent(
+  plan: DeployPlan,
+  f: ReturnType<typeof home>,
+  password: string | undefined,
+  /** The agent's own files, which the next agent finds again. */
+  files: Record<string, string | undefined> = {},
+) {
   const module =
     plan.gameServer?.agent?.rcon === undefined
       ? withoutRcon
@@ -456,7 +522,14 @@ function agent(plan: DeployPlan, f: ReturnType<typeof home>, password: string | 
       OPSCREW_GAME_CREDENTIALS_FILE: "credentials",
       OPSCREW_GAME_AUDIT_LOG: "audit",
     },
-    read: (key: keyof typeof inputs) => inputs[key],
+    read: (key: string) => {
+      const text = key in inputs ? inputs[key as keyof typeof inputs] : files[key];
+      if (text === undefined) throw Object.assign(new Error("no such file"), { code: "ENOENT" });
+      return text;
+    },
+    keep: (key: string, text?: string) => {
+      files[key] = text;
+    },
     audit,
     execute,
     WebSocket: FakeSocket,
@@ -719,6 +792,62 @@ describe("the agent of a game with console: rcon", () => {
     expect(await socket.ask(command("status"))).toMatchObject({ ok: true });
   });
 
+  it("remembers a refused password when the agent itself restarts, without keeping it", async () => {
+    const { port, received } = await sourceGame(() => ROTATED);
+    const f = home("cssserver");
+    const files: Record<string, string | undefined> = {};
+    const plan = planOf("cssserver", { rcon: port });
+    const start = async (password: string, at: string) => {
+      const a = agent(plan, f, password, files);
+      a.game.start = at;
+      return { a, socket: await a.open() };
+    };
+    const first = agent(plan, f, PASSWORD, files);
+    const socket = await first.open();
+    first.game.start = RESTARTED;
+    expect(await socket.ask(command("status"))).toMatchObject({ code: "login-refused" });
+    expect(Object.keys(files)).toEqual(["game-agent.rcon-refused"]);
+    const [kept = ""] = Object.values(files);
+    expect(kept).not.toContain(PASSWORD);
+    expect(kept).not.toContain(sha256Hex(PASSWORD));
+
+    const again = await start(PASSWORD, RESTARTED);
+    expect(again.socket.frames[0]?.rcon).toMatchObject({ state: "refused" });
+    expect(await again.socket.ask(command("status"))).toMatchObject({ code: "rcon-refused" });
+    expect(received).toEqual(["refused login"]);
+
+    // The game's next start, or another password, ends it.
+    const later = String(Number(RESTARTED) + 1);
+    const restarted = await start(PASSWORD, later);
+    expect(await restarted.socket.ask(command("status"))).toMatchObject({ code: "login-refused" });
+    const rotated = await start(ROTATED, later);
+    await vi.waitFor(() => expect(Object.values(files)).toEqual([undefined]));
+    rotated.a.game.start = String(Number(later) + 1);
+    expect(await rotated.socket.ask(command("status"))).toMatchObject({ ok: true });
+  });
+
+  linux("keeps the refusal in a file only the agent's user reads", async () => {
+    const script = renderNativeGameAgentScript(planOf("cssserver", { rcon: 27015 }));
+    const main = script.indexOf("// Start the approved service or one of its fixed helpers.");
+    const file = join(dir, "keep.mjs");
+    writeFileSync(file, `${script.slice(0, main)}export { keepFile };\n`);
+    const { keepFile } = (await import(pathToFileURL(file).href)) as {
+      keepFile: (file: string, text?: string) => void;
+    };
+    const kept = join(mkdtempSync(join(dir, "keep-")), "refused");
+    const other = `${kept}-other`;
+    writeFileSync(other, "mine");
+    symlinkSync(other, `${kept}.new`);
+    keepFile(kept, "one");
+    keepFile(kept, "two");
+    expect(readFileSync(kept, "utf8")).toBe("two");
+    expect(statSync(kept).mode & 0o777).toBe(0o600);
+    expect(readFileSync(other, "utf8")).toBe("mine");
+    keepFile(kept);
+    keepFile(kept);
+    expect(existsSync(kept)).toBe(false);
+  });
+
   it("follows a rotated password, which the game reads at its next start", async () => {
     const { port } = await sourceGame(() => ROTATED);
     const f = home("cssserver");
@@ -914,15 +1043,64 @@ describe("the agent of a console on the game's public port, or with a protocol o
     expect(await socket.ask(command("status"))).toMatchObject({ code: "login-refused" });
   });
 
-  it("counts a command as unconfirmed when outsiders may have used up the game's limit", async () => {
-    const { port } = await udpGame(() => "nBad rcon_password.\n");
-    const { socket } = await ready("qwserver", port);
-    for (let i = 0; i < 2; i++) {
-      const reply = await socket.ask(command("status"));
-      expect(reply).toMatchObject({ ok: false, receipt: "unknown", code: "refused-or-limited" });
-      expect(reply.error).toContain("most likely didn't run");
-      expect(reply.error).toContain("never sends a command twice");
+  it("counts a command as unconfirmed when outsiders may have caused the refusal", async () => {
+    for (const [script, answer] of [
+      ["qwserver", "nBad rcon_password.\n"],
+      ["xntserver", "n^1server denied rcon access to x\n"],
+    ] as const) {
+      const { port, received } = await udpGame((text) =>
+        text === "getchallenge" ? "challenge AbCdEfGhIjK\0" : answer,
+      );
+      const { socket } = await ready(script, port);
+      for (let i = 0; i < 2; i++) {
+        const reply = await socket.ask(command("status"));
+        expect(reply).toMatchObject({ ok: false, receipt: "unknown", code: "refused-or-limited" });
+        expect(reply.error).toContain("most likely didn't run");
+        expect(reply.error).toContain("never sends a command twice");
+      }
+      expect(received).toHaveLength(script === "qwserver" ? 2 : 4);
     }
+  });
+
+  it("looks before each command whether the game's log goes to another server", async () => {
+    const { port, received } = await udpGame((text) =>
+      text.startsWith("challenge") ? "challenge rcon 42\n" : "lok",
+    );
+    const { a, f, socket } = await ready("csserver", port);
+    // The game started a minute ago, long after the settings were written.
+    const old = new Date(Date.now() - 7_200_000);
+    utimesSync(join(f.root, MARKER), old, old);
+    a.game.start = String(MONOTONIC - 60_000_000);
+    expect(await socket.ask(command("status"))).toMatchObject({ ok: true });
+    const clean = f.text();
+    writeFileSync(f.file, `${clean}logaddress_add 192.0.2.1 7130\n`);
+    const refused = await socket.ask(command("status"));
+    expect(refused).toMatchObject({ ok: false, receipt: "none", code: "rcon-off" });
+    expect(refused.error).toContain("sends that log to another server");
+    expect(await stateOf(socket)).toMatchObject({ state: "off", reason: "remote-log" });
+
+    // The line has gone, but the running game still follows it.
+    writeFileSync(f.file, clean);
+    expect(await socket.ask(command("status"))).toMatchObject({ code: "restart-needed" });
+    a.game.start = RESTARTED;
+    expect(await socket.ask(command("status"))).toMatchObject({ ok: true });
+
+    // A config nobody can check isn't a clean one, and neither is a check that fails.
+    writeFileSync(f.file, `${clean}exec ../x.cfg\n`);
+    const unread = await socket.ask(command("status"));
+    expect(unread.error).toContain("couldn't read every config");
+    expect(await stateOf(socket)).toMatchObject({ state: "off", reason: "log-unchecked" });
+    expect(received.filter((text) => !text.startsWith("challenge"))).toHaveLength(2);
+  });
+
+  it("looks again after each start of a game that logs the password", async () => {
+    const { a, f, socket } = await ready("csserver", 27015);
+    writeFileSync(join(dirname(f.file), "autoexec.cfg"), "logaddress_add 192.0.2.1 7130\n");
+    a.game.start = String(Number(RESTARTED) + 1);
+    await a.later(11_000, () =>
+      expect(a.entries().at(-1)).toMatchObject({ action: "rcon-config", reason: "remote-log" }),
+    );
+    expect(await stateOf(socket)).toMatchObject({ state: "off", reason: "remote-log" });
   });
 
   it("sends nothing to a UDP port another user of the server holds", async () => {
@@ -968,6 +1146,39 @@ describe("the agent of a console on the game's public port, or with a protocol o
     }
   });
 
+  it("reports a command the game says failed as failed, with the game's reason", async () => {
+    const token = `${Buffer.from('{"pl":"APIToken"}').toString("base64")}.${"AB12".repeat(32)}`;
+    const a = agent(planOf("sfserver", { rcon: 7777 }), { ...home("cssserver") }, token);
+    const socket = await a.open();
+    vi.spyOn(https, "request").mockImplementation(((
+      _: unknown,
+      onResponse: (response: EventEmitter) => void,
+    ) => {
+      const request = new EventEmitter();
+      return Object.assign(request, {
+        destroy: () => {},
+        end: () => {
+          const response = Object.assign(new EventEmitter(), { statusCode: 400 });
+          onResponse(response);
+          const body = { errorCode: "wrong", errorMessage: `No such command ${token}` };
+          response.emit("data", Buffer.from(JSON.stringify(body)));
+          response.emit("end");
+        },
+      });
+    }) as never);
+    const reply = await socket.ask(command("nope"));
+    vi.restoreAllMocks();
+    expect(reply).toMatchObject({
+      ok: false,
+      delivery: "rcon",
+      receipt: "answered",
+      code: "command-failed",
+    });
+    expect(reply.error).toContain("The game says that the command failed: wrong: No such command");
+    expect(a.entries().at(-1)).toMatchObject({ outcome: "failed", code: "command-failed" });
+    expect(JSON.stringify([a.entries(), socket.frames])).not.toContain(token);
+  });
+
   it("waits for the token of a game that makes it itself, and writes nothing", async () => {
     const f = { ...home("cssserver") };
     const token = `${Buffer.from('{"pl":"APIToken"}').toString("base64")}.${"AB12".repeat(32)}`;
@@ -1011,6 +1222,7 @@ describe("the bounds and the script", () => {
             OPSCREW_GAME_APP: "bot",
             OPSCREW_GAME_USER: "gamesrv-bot",
             OPSCREW_GAME_BOUNDS_SHA256: sha256Hex(json),
+            OPSCREW_GAME_CREDENTIALS_FILE: "credentials",
           },
           read: () => json,
         });
@@ -1097,6 +1309,7 @@ describe("the bounds and the script", () => {
     const note = (script: string) =>
       gameAgentApprovalNote(planOf(script, { rcon: RCON_PORT(script) })) ?? "";
     expect(note("csserver")).toContain("logaddress or logaddress_add");
+    expect(note("csserver")).toContain("a plugin, a map's own config, a start parameter");
     expect(note("qwserver")).toContain("send again within a minute");
     expect(note("xntserver")).toContain("that works once");
     expect(note("sfserver")).toContain("open to the internet with or without OpsCrew");

@@ -760,7 +760,7 @@ function gameStartedAt(controlGroup, unit, readKernel) {
   }
 }
 
-function createAgent({ env, read, execute, audit, WebSocket, now = Date.now, readKernel = readKernelFile${held ? ", readHold: heldBy = readHold" : ""}${controls ? ", monotonic = () => Number(process.hrtime.bigint() / 1000n)" : ""} }) {
+function createAgent({ env, read, execute, audit, WebSocket, now = Date.now, readKernel = readKernelFile${held ? ", readHold: heldBy = readHold" : ""}${controls ? ", monotonic = () => Number(process.hrtime.bigint() / 1000n)" : ""}${linuxGsmRcon ? ", keep = keepFile" : ""} }) {
   const bounds = loadBounds(env, read);
   const app = bounds.app;
   const unit = bounds.service;
