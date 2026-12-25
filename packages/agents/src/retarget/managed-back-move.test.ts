@@ -1,0 +1,288 @@
+import { findExecutable } from "@opscrew/core";
+import { describe, expect, it } from "vitest";
+import { APP, DOMAIN } from "../testing";
+import { caught, crashOn, everythingPrinted, run } from "./__fixtures__/assert";
+import { CLOUD_ADDRESS, planOf, visits } from "./__fixtures__/cloud";
+import { type BackHarness, type BackHarnessOptions, backHarness } from "./__fixtures__/cloud-back";
+import { abortRetarget, finishRetarget } from "./index";
+import type { RetargetOptions, RetargetResult } from "./types";
+
+const DATA = "orders before the move";
+
+const finish = (h: BackHarness, options: RetargetOptions = {}) =>
+  finishRetarget(h.deps, { services: h.services, confirm: h.confirm, ...options });
+
+const abort = (h: BackHarness, options: RetargetOptions = {}) => {
+  h.undoing.on = true;
+  return abortRetarget(h.deps, { services: h.services, confirm: h.confirm, ...options }).finally(
+    () => {
+      h.undoing.on = false;
+    },
+  );
+};
+
+/** A move whose new server is made and whose workflow is merged: the window is next. */
+async function ready(options: BackHarnessOptions = {}): Promise<BackHarness> {
+  const h = await backHarness(options);
+  expect(await run(h, { to: h.to })).toMatchObject({ step: "created", done: false });
+  await h.merge();
+  return h;
+}
+
+async function switched(options: BackHarnessOptions = {}): Promise<BackHarness> {
+  const h = await ready(options);
+  expect(await run(h)).toMatchObject({ step: "switched", done: true });
+  return h;
+}
+
+const atServer = (h: BackHarness, where = "") => {
+  expect([h.host().app, h.runs.web], where).toEqual([true, 0]);
+  expect(h.host().db, where).toContain(DATA);
+  expect(visits(h).sort(), where).toEqual([
+    `A ${h.server.ipv4}`,
+    ...(h.server.ipv6 === undefined ? [] : [expect.stringMatching(/^AAAA /)]),
+  ]);
+};
+
+const atCloud = (h: BackHarness, where = "") => {
+  expect([h.host().app, h.runs.web, h.infra.up], where).toEqual([false, 1, true]);
+  expect(h.data.app, where).toBe(DATA);
+  expect(visits(h), where).toEqual([`CNAME ${CLOUD_ADDRESS}`]);
+};
+
+const revive = (h: BackHarness) =>
+  Object.assign(h.kill, {
+    at: Number.POSITIVE_INFINITY,
+    on: undefined,
+    after: false,
+    dead: false,
+  });
+
+describe.skipIf(!findExecutable("git"))("a move from AWS to a server (feature 104)", () => {
+  it("makes the server, fills it in the window, switches the domain and finishes", async () => {
+    const h = await backHarness();
+    const first = await run(h, { to: h.to });
+    expect(first).toMatchObject({ step: "created", done: false });
+    // The app at the cloud serves until the window, which comes after the workflow's merge.
+    expect(h.runs.web).toBe(1);
+    expect(visits(h)).toEqual([`CNAME ${CLOUD_ADDRESS}`]);
+    expect((await planOf(h)).retarget?.from.plan).toEqual(h.plan);
+    await h.merge();
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    atServer(h);
+    // Once as a trial, once in the window; no dump stays anywhere.
+    expect(h.jobs.filter((job) => job.startsWith("dump"))).toEqual([
+      "dump move-trial",
+      "dump move-window",
+    ]);
+    expect([...h.bucket.keys()]).toEqual([]);
+    const stop = h.kill.seen.indexOf("stopApp");
+    expect(stop).toBeGreaterThan(h.kill.seen.indexOf("runDataTask dump"));
+    expect(stop).toBeLessThan(h.kill.seen.lastIndexOf("runDataTask dump"));
+    expect(h.clashes).toEqual([]);
+    // Run again it changes nothing.
+    const seen = h.kill.seen.length;
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect(h.kill.seen.length).toBe(seen);
+
+    expect(await finish(h)).toMatchObject({ step: "finished", done: true });
+    atServer(h);
+    expect(h.infra.up).toBe(false);
+    expect(h.imported.filter((one) => /\.(a|aaaa)\[0\]$/.test(one)).length).toBeGreaterThan(0);
+    const plan = await planOf(h);
+    expect(plan.retarget).toBeUndefined();
+    expect(plan.target).toMatchObject({ provider: h.to, mode: "vps-compose" });
+    expect(plan.infra.dir).toBe(h.plan.infra.dir);
+    // Every secret stays out of what it printed.
+    expect(everythingPrinted(h)).not.toContain("https://bucket.example/");
+  });
+
+  it("aborts before the window and after the switch", async () => {
+    const early = await ready();
+    expect(await abort(early)).toMatchObject({ step: "aborted", done: true });
+    atCloud(early);
+    expect(await planOf(early)).toMatchObject({ target: early.plan.target });
+    expect((await planOf(early)).retarget).toBeUndefined();
+    expect(early.undo.applied.map(({ kind }) => kind)).toContain("destroy");
+
+    const late = await switched();
+    expect(await abort(late)).toMatchObject({ step: "aborted", done: true });
+    atCloud(late);
+    const asked = late.handler.requests.find(({ title }) => title.startsWith("Go back to"));
+    expect(asked).toMatchObject({ kind: "cloudflare-apply", confirmPhrase: APP });
+    expect(asked?.details).toContain("is lost with that");
+    expect(late.clashes).toEqual([]);
+  });
+
+  it("runs the release command once, in the window", async () => {
+    const h = await switched({ release: true });
+    expect(h.host().db).toBe(`${DATA} (migrated)`);
+  });
+
+  it("starts the app at the cloud again when the window fails, and repeats it", async () => {
+    const h = await ready();
+    crashOn(h, "load db");
+    await caught(run(h));
+    // That was the trial: nothing had stopped.
+    expect(h.kill.seen).not.toContain("stopApp");
+    h.fail.job = (job, name) => (job === "dump" && name === "move-window" ? "server" : undefined);
+    expect((await caught(run(h))).message).toContain("The maintenance window failed");
+    atCloud(h);
+    h.fail.job = undefined;
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    atServer(h);
+    expect(h.clashes).toEqual([]);
+  });
+
+  it.each(["goes on", "is aborted"])(
+    "starts it first after a kill in the window, when the move %s",
+    async (then) => {
+      const h = await ready();
+      Object.assign(h.kill, { on: "stopApp", after: true });
+      await run(h).catch(() => undefined);
+      expect(h.kill.dead).toBe(true);
+      expect(h.runs.web).toBe(0);
+      revive(h);
+      const seen = h.kill.seen.length;
+      const result = then === "goes on" ? await run(h) : await abort(h);
+      expect(result).toMatchObject({ done: true });
+      expect(h.kill.seen[seen]).toBe("startApp");
+      if (then === "goes on") atServer(h);
+      else atCloud(h);
+      expect(h.clashes).toEqual([]);
+    },
+  );
+
+  it("goes on or back from every cut of the window and the switch", {
+    timeout: 240_000,
+  }, async () => {
+    const whole = await ready();
+    whole.kill.seen.length = 0;
+    expect(await run(whole)).toMatchObject({ done: true });
+    const changes = [...whole.kill.seen];
+    expect(changes).toContain("stopApp");
+    for (const [i, change] of changes.entries()) {
+      for (const after of [false, true]) {
+        const back = (i + Number(after)) % 2 === 0;
+        const where = `cut ${after ? "after" : "before"} ${change} (${i + 1} of ${changes.length}), then ${back ? "--abort" : "again"}`;
+        const h = await ready();
+        h.kill.seen.length = 0;
+        Object.assign(h.kill, { at: i + 1, after });
+        await run(h).catch(() => undefined);
+        expect(h.kill.dead, where).toBe(true);
+        revive(h);
+        const result = await (back ? abort(h) : run(h)).catch((e: Error) => e.message);
+        expect(result, where).toMatchObject({ done: true });
+        expect(h.clashes, where).toEqual([]);
+        if (back) atCloud(h, where);
+        else atServer(h, where);
+      }
+    }
+  });
+
+  it("ends from every cut of --abort and --finish", { timeout: 240_000 }, async () => {
+    for (const [act, ended] of [
+      [abort, atCloud],
+      [finish, atServer],
+    ] as const) {
+      const whole = await switched();
+      whole.kill.seen.length = 0;
+      expect(await act(whole)).toMatchObject({ done: true });
+      const changes = [...whole.kill.seen];
+      expect(changes.length).toBeGreaterThan(1);
+      for (const [i, change] of changes.entries()) {
+        for (const after of [false, true]) {
+          const where = `${act.name} cut ${after ? "after" : "before"} ${change} (${i + 1} of ${changes.length})`;
+          const h = await switched();
+          h.kill.seen.length = 0;
+          Object.assign(h.kill, { at: i + 1, after });
+          const first = await act(h).catch(() => undefined);
+          expect(h.kill.dead, where).toBe(true);
+          revive(h);
+          const result = first?.done === true ? first : await act(h).catch((e: Error) => e.message);
+          expect(result, where).toMatchObject({ done: true });
+          expect(h.clashes, where).toEqual([]);
+          ended(h, where);
+        }
+      }
+    }
+  });
+
+  it("copies the files, the changed ones again in the window", async () => {
+    const h = await ready({ files: { "a.png": "one", "b.png": "two" } });
+    const { openDump } = h.cloud;
+    let dumps = 0;
+    // The app writes a file and deletes one between the copy before the window and its stop.
+    const { answer } = h.handler;
+    h.handler.answer = (request) => {
+      if (request.title.includes("Maintenance window")) {
+        dumps += 1;
+        h.put("c.png", "three");
+        const gone = h.versions.find(({ name }) => name === "b.png");
+        if (gone !== undefined) Object.assign(gone, { current: false });
+      }
+      return answer(request);
+    };
+    expect(openDump).toBeDefined();
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect(dumps).toBe(1);
+    expect(Object.fromEntries(h.newBucket)).toEqual({ "a.png": "one", "c.png": "three" });
+    expect(everythingPrinted(h)).not.toContain("https://files.example/");
+
+    // A file that only the cloud has stops the end, and so does a bucket that isn't empty.
+    h.put("d.png", "four");
+    expect((await caught(finish(h))).message).toContain(
+      "1 file in the app's bucket on AWS changed",
+    );
+    for (const one of h.versions) if (one.name === "d.png") Object.assign(one, { current: false });
+    expect((await caught(finish(h))).message).toContain("deletes a bucket only once it is empty");
+    expect(h.infra.up).toBe(true);
+    h.versions.length = 0;
+    expect(await finish(h)).toMatchObject({ step: "finished", done: true });
+    expect(h.infra.up).toBe(false);
+  });
+
+  it("goes by hashes alone in a script, and by the user's own DNS", async () => {
+    const h = await backHarness({ dns: "other", interactive: false });
+    const go = async (
+      act: (h: BackHarness, options: RetargetOptions) => Promise<RetargetResult>,
+      options: RetargetOptions = {},
+    ) => {
+      h.cli.approve = undefined;
+      h.cli.confirm = APP;
+      h.cli.allowDowntime = options.allowDowntime;
+      let result = await act(h, options);
+      for (let i = 0; i < 6 && result.pendingPlanHash !== undefined; i += 1) {
+        h.cli.approve = result.pendingPlanHash;
+        result = await act(h, { ...options, approvePlanHash: result.pendingPlanHash });
+      }
+      return result;
+    };
+    expect(await go(run, { to: h.to })).toMatchObject({ step: "created", done: false });
+    await h.merge();
+    const window = await go(run);
+    expect(window.next.join("\n")).toContain("--allow-downtime");
+    expect(h.runs.web).toBe(1);
+    const waits = await go(run, { allowDowntime: true });
+    expect(waits).toMatchObject({ step: "migrated", done: false });
+    expect(waits.next.join("\n")).toContain(h.server.ipv4);
+    expect([h.host().app, h.runs.web]).toEqual([true, 0]);
+    h.byHand.moved = false;
+    expect(await go(run, { dnsSwitched: true })).toMatchObject({ step: "switched", done: true });
+    // Back again: it waits for the user's own record.
+    const back = await go(abort);
+    expect(back.done).toBe(false);
+    expect(back.next.join("\n")).toContain(`CNAME ${DOMAIN}`);
+    expect([h.host().app, h.runs.web]).toEqual([false, 1]);
+    h.byHand.moved = true;
+    expect(await go(abort)).toMatchObject({ step: "aborted", done: true });
+    expect(h.infra.up).toBe(true);
+    expect(h.clashes).toEqual([]);
+  });
+
+  it("moves MySQL too", async () => {
+    const h = await switched({ kind: "mysql" });
+    expect([h.host().app, h.runs.web]).toEqual([true, 0]);
+    expect(h.clashes).toEqual([]);
+  });
+});

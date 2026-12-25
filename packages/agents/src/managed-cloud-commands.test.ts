@@ -9,7 +9,7 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { renderAdviceReport, runAdvise } from "./advise";
 import { type LogOptions, readLogs } from "./logs";
-import { startMove } from "./retarget/start";
+import { runRetarget } from "./retarget/run";
 import { rollback } from "./rollback";
 import { cloudRotationLine, rotateCloudAppSecrets } from "./rotate/cloud";
 import { runSecure } from "./secure";
@@ -563,12 +563,12 @@ describe.each(MANAGED_CLOUDS)("opscrew rollback on %s", (id) => {
 });
 
 describe.each(MANAGED_CLOUDS)("opscrew retarget from %s", (id) => {
-  it("is refused with how to move instead, changing nothing", async () => {
-    const { deps, plan, cloud } = await managedCloudProject(id);
-    await expect(startMove(deps, plan, {})).rejects.toMatchObject({
+  it("asks for a place to go to, changing nothing", async () => {
+    const { deps, cloud } = await managedCloudProject(id);
+    await expect(runRetarget(deps, {})).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
-      message: expect.stringContaining(`away from ${CLOUD_FACTS[id].name} yet`),
-      hint: expect.stringContaining("opscrew destroy"),
+      message: expect.stringContaining(`already runs on ${CLOUD_FACTS[id].name}`),
+      hint: expect.stringContaining("--to"),
     });
     expect(cloud.calls).toEqual([]);
   });

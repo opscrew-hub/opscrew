@@ -25,7 +25,6 @@ import {
   ScriptedRunner,
 } from "../testing";
 import { planBack } from "./managed-back";
-import { runRetarget } from "./run";
 import type { RetargetOptions, RetargetSummary } from "./types";
 
 const OWN: OwnServerAnswers = {
@@ -97,7 +96,7 @@ async function deployed(id: Cloud, options: ManagedCloudProjectOptions & { look?
       },
       ...more,
     });
-  return { ...project, back, all, shown: () => shown };
+  return { ...project, back, shown: () => shown };
 }
 
 /** What a refusal leaves as it was: the plan, and nothing of a new side. */
@@ -169,13 +168,6 @@ describe.skipIf(!findExecutable("git"))("the start of a move from a cloud to a s
       const before = await left(deps);
       await expect(back("hetzner")).rejects.toThrow("doesn't load into an older one");
       expect(await left(deps)).toEqual(before);
-    });
-
-    it("still ends `opscrew retarget` before anything, until the move itself is built", async () => {
-      const { deps, all } = await deployed(id);
-      await expect(runRetarget(deps, { to: "hetzner", services: all })).rejects.toThrow(
-        `away from ${name} yet`,
-      );
     });
   });
 
