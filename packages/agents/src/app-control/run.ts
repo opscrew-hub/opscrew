@@ -7,8 +7,10 @@ import {
   type AppControlMarkerAction,
   applyAppControl,
   containersFingerprint,
+  KEEPS_RESTARTING_HINT,
   MAILCOW_DIR,
   readAppControl,
+  startedSinceStop,
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec, RemoteRunOptions } from "@opscrew/contracts";
 import {
@@ -37,7 +39,9 @@ import {
   type AppControlVerb,
   appControlHash,
   appControlRequest,
+  appProcesses,
   hashListed,
+  isDown,
   selection,
   steps,
   targetRefusal,
@@ -311,7 +315,7 @@ export async function controlApp(
         .flatMap((a) => a.steps.flatMap((s) => s.services)),
     );
     const containers = (facts?.containers ?? []).filter((c) => wanted.has(c.service));
-    return containers.every((c) => c.state !== "running");
+    return containers.every((c) => isDown(c.state));
   });
 
   const anyMarkerPresent = involvedServers.some((s) => {
@@ -319,14 +323,21 @@ export async function controlApp(
     return f !== undefined && hasAnyMarker(f);
   });
 
+  // The app ran after that stop, so its marker says nothing about why it is down now (#590).
+  const outdated = (name: string, facts: AppControlFacts) =>
+    startedSinceStop(facts, appProcesses(plan, name));
+
   const allHaveValidMarker = involvedServers.every((s) => {
     const f = factsByServer.get(s);
-    return f !== undefined && hasValidMarker(f);
+    return f !== undefined && hasValidMarker(f) && !outdated(s, f);
   });
 
-  const markerState = (facts: AppControlFacts | undefined): "absent" | "valid" | "invalid" => {
+  const markerState = (name: string): "absent" | "valid" | "invalid" => {
+    const facts = factsByServer.get(name);
     if (facts === undefined || !hasAnyMarker(facts)) return "absent";
-    return hasValidMarker(facts) ? "valid" : "invalid";
+    return hasValidMarker(facts) && !(verb === "stop" && outdated(name, facts))
+      ? "valid"
+      : "invalid";
   };
 
   const planHash = appControlHash({
@@ -337,7 +348,7 @@ export async function controlApp(
     ...(service !== undefined ? { service } : {}),
     servers: involvedServers.map((name) => ({
       name,
-      marker: markerState(factsByServer.get(name)),
+      marker: markerState(name),
       containers: factsByServer.get(name)?.containers ?? [],
     })),
     ...(created.length > 0 ? { created } : {}),
@@ -353,7 +364,7 @@ export async function controlApp(
       "PLAN_HASH_MISMATCH",
       `The app changed since that plan was made (a deploy, a start, a stop or a restart), so ${NOTHING_CHANGED.toLowerCase()}`,
       {
-        hint: `Run \`opscrew ${verb}${service === undefined ? "" : ` --service ${service}`}${flags} --plan-only\` to make a new plan.`,
+        hint: `Run \`opscrew ${verb}${service === undefined ? "" : ` --service ${service}`}${flags} --plan-only\` to make a new plan.${verb === "stop" ? ` ${KEEPS_RESTARTING_HINT}` : ""}`,
       },
     );
   }
