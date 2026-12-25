@@ -78,7 +78,7 @@ describe("the database and cache OpsCrew makes on Google Cloud (#540)", () => {
     expect(usd(sized(110, ha)) - usd(ha)).toBeCloseTo(34, 1);
     const file = render(sized(64))("database.tf") ?? "";
     expect(file).toMatch(/disk_size\s+= 64\n/);
-    expect(file).toMatch(/ignore_changes = \[settings\[0\]\.disk_size\]/);
+    expect(file).toMatch(/ignore_changes = \[database_version, settings\[0\]\.disk_size\]/);
     expect(render(target)("database.tf")).toMatch(/disk_size\s+= 10\n/);
     for (const gb of ["9", "20.5", "70000", "big"]) {
       expect(() => sized(gb)).toThrow(/diskGb is .*whole number from 10 to 65536/);
@@ -109,6 +109,33 @@ describe("the database and cache OpsCrew makes on Google Cloud (#540)", () => {
     // The app's own user is made by the API; a connected app must not block a destroy.
     expect(file("database.tf")).toContain('deletion_policy = "ABANDON"');
     expect(file("database.tf")?.match(/resource "google_sql_user"/g)).toHaveLength(1);
+  });
+
+  it.each([
+    ["postgres", undefined, "POSTGRES_17"],
+    ["postgres", { engine: "postgres", version: "POSTGRES_16" }, "POSTGRES_16"],
+    ["mysql", undefined, "MYSQL_8_4"],
+    ["mysql", { engine: "mysql", version: "MYSQL_8_0" }, "MYSQL_8_0"],
+  ] as const)(
+    "makes a new %s database with its version of today, and one that is there keeps its own (%o)",
+    (engine, deployedDatabase, version) => {
+      const { target } = design([engine]);
+      for (const sets of [[], ["database.requireTls=true"], ["database.requireTls=false"]]) {
+        const extra = deployedDatabase === undefined ? {} : { deployedDatabase };
+        const file = render(applyGcpOverrides(target, sets).target, extra)("database.tf");
+        expect(file).toContain(`database_version    = "${version}"`);
+        // No later plan upgrades it, whatever the file says.
+        expect(file).toContain("ignore_changes = [database_version, ");
+        expect(file).toMatch(/edition\s+= "ENTERPRISE"/);
+      }
+    },
+  );
+
+  it("lets Google refuse to turn an instance into another engine's", () => {
+    const deployedDatabase = { engine: "postgres", version: "POSTGRES_16" } as const;
+    const file = render(design(["mysql"]).target, { deployedDatabase })("database.tf");
+    expect(file).toContain('"MYSQL_8_4"');
+    expect(file).toContain("ignore_changes = [settings[0].disk_size]");
   });
 
   it("asks for TLS as the plan says, and always from the internet", () => {

@@ -301,6 +301,7 @@ function selectDatabase(
         storageGb: 20,
         multiAz,
         encrypted: true,
+        backupRetentionDays: 7,
       },
     };
   }
@@ -320,6 +321,7 @@ function selectDatabase(
         storageGb: 20,
         multiAz,
         encrypted: true,
+        backupRetentionDays: 7,
       },
     };
   }

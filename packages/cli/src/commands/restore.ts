@@ -1,4 +1,9 @@
-import { drillSnapshot, restoreServerSnapshot, restoreSnapshot } from "@opscrew/agents";
+import {
+  drillSnapshot,
+  restoreServerSnapshot,
+  restoreSnapshot,
+  undoRestore,
+} from "@opscrew/agents";
 import type { ApprovalHandler, Clock } from "@opscrew/contracts";
 import { isPlanHash, OpsCrewError } from "@opscrew/core";
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
@@ -6,11 +11,12 @@ import { type Command, Option } from "commander";
 import { FlagConfirmation } from "../approval";
 import type { CliContext } from "../context";
 import { createPhaseDeps, servicesOf } from "../deps";
-import { CliExit, REFUSED_EXIT_CODE } from "../exit";
+import { CliExit, exitCodeFor, printError, REFUSED_EXIT_CODE } from "../exit";
 import { quietReporter } from "../reporter";
-import { refusePlanOnlyWithApprove, runApprovalPlanOnly } from "../ui/deploy";
+import { collect, refusePlanOnlyWithApprove, runApprovalPlanOnly } from "../ui/deploy";
 import { type AppEnvFlags, addEnvOption, chooseEnvironment, givenFlags } from "../ui/environment";
 import { printNextSteps } from "../ui/output";
+import { endProcess, stopSignal } from "../ui/stop";
 import { skipOtherAppsOption } from "./provision";
 import { readKeyFile } from "./secrets";
 
@@ -28,8 +34,12 @@ interface RestoreFlags extends AppEnvFlags {
   keyFile?: string;
   /** `--confirm <name>`: in a script, the name typed to approve the restore. */
   confirm?: string;
-  /** `--approve <hash>`: in a script, the restore's hash an earlier run showed. */
-  approve?: string;
+  /** `--approve <hash>`: in a script, the hash an earlier run showed, once per approval. */
+  approve?: string[];
+  /** `--files`: at a cloud, the app's files go back too. */
+  files?: boolean;
+  /** `--undo`: puts back what the app had before a restore at a cloud that was cut. */
+  undo?: boolean;
   /** `--drill`: restore the snapshot into a throwaway copy to prove it, never the app's data. */
   drill?: boolean;
   /** `--keep`: with --drill, the copy stays for inspection. */
@@ -88,17 +98,41 @@ function checkDrillFlags(flags: RestoreFlags, id: string | undefined, given: str
   );
 }
 
+/** `--undo` ends whichever restore was cut, so it takes nothing but its own approval. */
+function checkUndoFlags(flags: RestoreFlags, raw: string | undefined, given: string): string[] {
+  const extra = [
+    [raw !== undefined, "snapshot id"],
+    [flags.drill === true, "--drill"],
+    [flags.server === true, "--server"],
+    [flags.only !== undefined, "--only"],
+    [flags.allowOtherVersion === true, "--allow-other-version"],
+    [flags.files === true, "--files"],
+    [flags.from !== undefined, "--from"],
+    [flags.keyFile !== undefined, "--key-file"],
+    [flags.skipOtherAppsCheck === true, "--skip-other-apps-check"],
+  ] as const;
+  const named = extra.filter(([set]) => set).map(([, name]) => name);
+  const approve = (flags.approve ?? []).map((hash) => hash.trim());
+  const wrong =
+    named.length > 0
+      ? `--undo takes no ${named.join(", ")}: it undoes the restore that hasn't ended.`
+      : approve.some((hash) => !isPlanHash(hash))
+        ? "--approve expects the 64-character SHA-256 hash an earlier run showed."
+        : undefined;
+  if (wrong === undefined) return approve;
+  throw new OpsCrewError("INVALID_INPUT", wrong, {
+    hint: `Run \`opscrew restore --undo${given}\`.`,
+  });
+}
+
 /**
  * Refuses flags that don't go together, before any work (exit code 2), and returns the trimmed
  * `--approve` hash. `given` holds the `--app`/`--env` flags the user gave, for the hints. Only a
  * drill goes without the snapshot's id (then the latest).
  */
-function checkFlags(
-  flags: RestoreFlags,
-  raw: string | undefined,
-  given: string,
-): string | undefined {
+function checkFlags(flags: RestoreFlags, raw: string | undefined, given: string): string[] {
   checkDrillFlags(flags, raw, given);
+  if (flags.undo === true) return checkUndoFlags(flags, raw, given);
   const drill = flags.drill === true;
   if (raw === undefined && !drill) {
     throw new OpsCrewError("INVALID_INPUT", "opscrew restore needs the snapshot's id.", {
@@ -110,8 +144,8 @@ function checkFlags(
     ? `opscrew restore --drill${raw === undefined ? "" : ` ${raw}`}${given}`
     : `opscrew restore${flags.server === true ? " --server" : ""} ${id}${given}`;
   const what = drill ? "drill" : "restore";
-  const approve = flags.approve?.trim();
-  if (approve !== undefined && !isPlanHash(approve)) {
+  const approve = (flags.approve ?? []).map((hash) => hash.trim());
+  if (approve.some((hash) => !isPlanHash(hash))) {
     throw new OpsCrewError(
       "INVALID_INPUT",
       `--approve expects the 64-character SHA-256 ${what} hash an earlier run showed.`,
@@ -125,10 +159,22 @@ function checkFlags(
       { hint: `Run \`${command}\` without it.` },
     );
   }
+  if (flags.files === true && (drill || flags.only !== undefined)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      drill
+        ? "--drill takes no --files: it proves that the database's snapshot restores."
+        : "--files puts the files back beside the database, so it takes no --only.",
+      {
+        hint: `Run \`${command}\` without it${drill ? "" : ", or with `--only files` for the files alone"}.`,
+      },
+    );
+  }
   if (drill) return approve;
   const data = [
     [flags.only !== undefined, "--only"],
     [flags.allowOtherVersion === true, "--allow-other-version"],
+    [flags.files === true, "--files"],
     [flags.from !== undefined, "--from"],
     [flags.keyFile !== undefined, "--key-file"],
   ] as const;
@@ -170,7 +216,7 @@ function checkFlags(
 function restoreApprovals(
   ctx: CliContext,
   confirm: string | undefined,
-  approve: string | undefined,
+  approve: readonly string[],
 ): (base: ApprovalHandler, clock: Clock) => ApprovalHandler {
   return (base, clock) =>
     new FlagConfirmation(base, {
@@ -178,7 +224,7 @@ function restoreApprovals(
       kinds: ["remote-exec", "stack-apply", "host-apply"],
       what: "a restore",
       names: confirm === undefined ? [] : [confirm],
-      hashes: approve === undefined ? [] : [approve],
+      hashes: approve,
       interactive: ctx.isInteractive,
       print: ctx.stdout,
       clock,
@@ -200,7 +246,8 @@ const SUMMARY =
  * - `opscrew restore --drill [<id>] [--only <service>] [--keep] [--allow-other-version] [--json]`
  *   (029 US7): the snapshot, the latest by default, restored into a throwaway copy where it is,
  *   with no internet and none of the production `.env`, the app started on it and checked, then
- *   the copy removed; `opscrew restore --drill --remove` removes a kept copy.
+ *   the copy removed; `opscrew restore --drill --remove` removes a kept copy. At a managed cloud
+ *   the copy is a paid database server, which Ctrl-C removes too.
  * Destroy-grade: a terminal asks for the name (the app's, with `--server` the server's, with
  * `--drill` `<app>-drill`); a script gives `--confirm <name>` and `--approve <hash>`, which an
  * earlier run showed; `--yes` never approves it. Exit codes: 0 restored (a drill healthy, or its
@@ -222,13 +269,26 @@ export function register(program: Command, ctx: CliContext): void {
         "With --drill, the snapshot is restored into a throwaway copy where it is, with no",
         "internet, no published port and none of your production .env; the app starts on it and",
         "is checked, then the copy goes. You approve it by typing <app>-drill.",
+        "",
+        "On AWS, Azure and Google Cloud, a restore loads the snapshot's data into the app's own",
+        "database through a throwaway database server, which costs money until the restore has",
+        "ended. Cut anywhere, the same command goes on, and --undo puts back what the app had",
+        "where that is still there.",
+        "",
+        "On AWS, Azure and Google Cloud, a drill makes a throwaway database server, which costs",
+        "money while it runs (the approval shows the price), reads every table of it and deletes",
+        "it. It doesn't start the app. --remove deletes one that a stopped drill left.",
       ].join("\n"),
     )
     .argument(
       "[id]",
       "The snapshot's id, as `opscrew snapshot list` shows it (with --drill, the latest by default)",
     )
-    .option("--only <service>", "Put back only this service's data")
+    .option("--only <service>", "Put back only this service's data (files: the app's files alone)")
+    .option(
+      "--files",
+      "On AWS, Azure and Google Cloud: put the app's files back to the snapshot's time too, after the database",
+    )
     .option(
       "--allow-other-version",
       "Put back the data alone of a snapshot taken while another version ran (the version that runs stays)",
@@ -251,8 +311,12 @@ export function register(program: Command, ctx: CliContext): void {
       "--drill",
       "Prove the snapshot restores: restore it into a throwaway copy with no internet, start the app on it and check it, then remove the copy",
     )
+    .option(
+      "--undo",
+      "On AWS, Azure and Google Cloud: put back what the app had before a restore that was cut, and delete what that one left",
+    )
     .option("--keep", "With --drill: keep the copy for you to look at")
-    .option("--remove", "With --drill: remove a copy kept with --keep")
+    .option("--remove", "With --drill: remove a copy kept with --keep, or left at a cloud")
     .option("--json", "With --drill: print the drill's report as JSON")
     .option(
       "--confirm <name>",
@@ -264,7 +328,8 @@ export function register(program: Command, ctx: CliContext): void {
     )
     .option(
       "--approve <hash>",
-      "In a script: restore exactly as the restore with this hash, which an earlier run showed",
+      "In a script: restore exactly as the restore with this hash, which an earlier run showed; with --files, once per approval",
+      collect,
     )
     .addOption(skipOtherAppsOption("With --server"));
   addEnvOption(command)
@@ -276,6 +341,9 @@ export function register(program: Command, ctx: CliContext): void {
         "  opscrew restore <id>                          put a snapshot's data back",
         "  opscrew restore <id> --only db                only the service db",
         "  opscrew restore <id> --from offsite --key-file <path>   from the copy off the server",
+        "  opscrew restore <id> --files                  at a cloud: the database and the app's files",
+        "  opscrew restore <id or time> --only files     at a cloud: the app's files alone",
+        "  opscrew restore --undo                        undo a restore at a cloud that was cut",
         "  opscrew restore --server <id>                 rebuild the server from it",
         "  opscrew restore --drill                       prove the latest snapshot restores",
         "  opscrew restore --drill --remove              remove a copy kept with --keep",
@@ -285,7 +353,7 @@ export function register(program: Command, ctx: CliContext): void {
       const trimmed = raw?.trim();
       const given = givenFlags(flags);
       const approve = checkFlags(flags, trimmed, given);
-      refusePlanOnlyWithApprove(flags.planOnly, approve, `opscrew restore${given}`);
+      refusePlanOnlyWithApprove(flags.planOnly, approve[0], `opscrew restore${given}`);
       const id = trimmed ?? "";
       const json = flags.json === true;
       const { app, name, flag } = await chooseEnvironment(ctx, flags, "restore");
@@ -300,19 +368,35 @@ export function register(program: Command, ctx: CliContext): void {
       });
       const services = servicesOf(ctx).snapshot;
       const withServices = services === undefined ? {} : { services };
+      if (flags.undo === true) {
+        const undone = await runApprovalPlanOnly(ctx, flags.planOnly, () =>
+          undoRestore(deps, withServices),
+        );
+        if (undone === "undone") {
+          printNextSteps(ctx, [`run \`opscrew verify${flag}\` to check the app.`]);
+        }
+        return;
+      }
       if (flags.drill === true) {
         const only = flags.only?.trim();
+        let stopping: ReturnType<typeof stopSignal> | undefined;
         const report = await runApprovalPlanOnly(ctx, flags.planOnly, () =>
           drillSnapshot(deps, trimmed, {
             ...(only === undefined ? {} : { only }),
             ...(flags.keep === true ? { keep: true } : {}),
             ...(flags.remove === true ? { remove: true } : {}),
             ...(flags.allowOtherVersion === true ? { allowOtherVersion: true } : {}),
+            stop: () => {
+              stopping = stopSignal(ctx);
+              return stopping;
+            },
             ...withServices,
           }),
         );
         if (report === undefined) return;
         if (json) ctx.stdout(`${JSON.stringify(report, null, 2)}\n`);
+        // What a stopped drill waited for would keep the process alive for hours.
+        if (stopping?.signal.aborted === true) endProcess(ctx);
         if (!["healthy", "removed", "none"].includes(report.outcome)) {
           throw new CliExit(REFUSED_EXIT_CODE);
         }
@@ -334,16 +418,29 @@ export function register(program: Command, ctx: CliContext): void {
       const only = flags.only?.trim();
       const identity =
         flags.keyFile === undefined ? undefined : await readKeyFile(ctx, flags.keyFile);
+      let stopping: ReturnType<typeof stopSignal> | undefined;
       const restored = await runApprovalPlanOnly(ctx, flags.planOnly, async () => {
         await restoreSnapshot(deps, id, {
+          stop: () => {
+            stopping = stopSignal(ctx);
+            return stopping;
+          },
           ...(only === undefined ? {} : { only }),
+          ...(flags.files === true ? { files: true } : {}),
           ...(flags.allowOtherVersion === true ? { allowOtherVersion: true } : {}),
           ...(flags.from === undefined ? {} : { from: flags.from }),
           ...(identity === undefined ? {} : { identity }),
           ...withServices,
         });
         return true;
+      }).catch((error: unknown) => {
+        if (stopping?.signal.aborted !== true) throw error;
+        // What a stopped restore waited for would keep the process alive for hours.
+        endProcess(ctx);
+        printError(ctx, error);
+        throw new CliExit(exitCodeFor(error), error);
       });
+      if (stopping?.signal.aborted === true) endProcess(ctx);
       if (restored === undefined) return;
       printNextSteps(ctx, [`run \`opscrew verify${flag}\` to check the app.`]);
     });

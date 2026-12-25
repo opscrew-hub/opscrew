@@ -54,6 +54,7 @@ export type {
 } from "./catalog/types";
 export * from "./check";
 export * from "./compiled";
+export * from "./data-task";
 export * from "./dependabot";
 export * from "./docker";
 export * from "./drill";
@@ -157,6 +158,7 @@ export {
   type SizedPythonRuntime,
 } from "./python/sizer";
 export { imageDigest } from "./registry";
+export * from "./release-task";
 export * from "./render";
 export type { RubyBuiltApp } from "./ruby/dockerfile";
 export { rubySizing } from "./ruby/sizer";
