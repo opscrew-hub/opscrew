@@ -26,7 +26,7 @@ export function withOwnDatabase(
     companions?: readonly object[];
   } = {},
 ): DeployPlan {
-  const onServer = plan.target.mode === "vps-compose";
+  const onServer = "mode" in plan.target && plan.target.mode === "vps-compose";
   return DeployPlanSchema.parse({
     ...plan,
     app: {
