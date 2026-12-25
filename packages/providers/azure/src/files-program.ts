@@ -15,20 +15,24 @@ export const FILES_MARK = "opscrew-files";
  *
  * Azure keeps with a copy the address it was made from, version included, until the file is written
  * again. That a copy follows the very version it was made from shows that the file was gone when the
- * copy was made, but not since when: so it counts only for the moment just before a run's first
- * copy, which is the one the run's result names to undo it. Any other moment would make a second
- * run to the same moment remove what the first brought back.
+ * copy was made, but not since when: so it counts only when the moment is the one just before a run
+ * and that same run made the copy, before it ended (`FILES_UNDOES`). A copy of a later run, the
+ * undo's own included, says nothing of that moment. For a week Azure still lists a version that
+ * someone deleted, so until then no other version was between the two; after it, nothing is gone.
  * https://learn.microsoft.com/en-us/rest/api/storageservices/get-blob-properties
  *
  * Its variables: `FILES_URL` (the storage's address), `FILES_MOMENT`, `FILES_THROUGH` (a file written
  * after it is left alone; absent: now, by the storage's clock), `FILES_COMPLETE` (`yes`: a file
- * without a version then wasn't there, for the first two hours) and `FILES_JOB` (`count` or `run`).
+ * without a version then wasn't there, for the first two hours), `FILES_JOB` (`count` or `run`) and
+ * `FILES_UNDOES` (when the run ended whose `undo` is the moment; absent for any other moment).
  */
 export const FILES_PROGRAM = String.raw`// OpsCrew's files task. OpsCrew starts it; nothing else does.
 const env = process.env;
 const base = env.FILES_URL.replace(/\/+$/, "");
 const moment = Date.parse(env.FILES_MOMENT);
 const RUN_MS = 2 * 60 * 60 * 1000;
+const KEPT_MS = 7 * 24 * 60 * 60 * 1000;
+const undone = Date.parse(env.FILES_UNDOES || "");
 const started = Date.now();
 const complete = () =>
   env.FILES_COMPLETE === "yes" && Date.now() - started < Number(env.FILES_SURE_MS || RUN_MS);
@@ -167,24 +171,16 @@ const fromVersion = (one, id) => {
   }
 };
 
-let began;
-/** Whether a run's first copy was made right after the moment: then the moment is there to undo it. */
-const undoes = () =>
-  (began ??= (async () => {
-    for await (const one of versions()) if (one.at === moment + 1 && fromVersion(one)) return true;
-    return false;
-  })());
-
 /** The file with its version at the moment; "gone" when it surely wasn't there. */
-async function settled(file) {
+function settled(file) {
   const { now, old, next } = file;
   if (now !== undefined && now.at <= moment) return { ...file, old: now };
   const gone =
     old !== undefined &&
     next !== undefined &&
     fromVersion(next, old.id) &&
-    next.at - moment < RUN_MS &&
-    (await undoes());
+    next.at <= undone &&
+    clock - moment < KEPT_MS;
   return gone ? { ...file, old: undefined, gone } : file;
 }
 
@@ -196,7 +192,7 @@ async function* files() {
   let file;
   for await (const one of versions()) {
     if (file === undefined || file.name !== one.name || file.container !== one.container) {
-      if (file !== undefined) yield await settled(file);
+      if (file !== undefined) yield settled(file);
       file = { container: one.container, name: one.name, touched: 0 };
     }
     file.touched = Math.max(file.touched, one.at);
@@ -205,7 +201,7 @@ async function* files() {
       if (file.next === undefined || later(file.next, one)) file.next = one;
     } else if (file.old === undefined || later(one, file.old)) file.old = one;
   }
-  if (file !== undefined) yield await settled(file);
+  if (file !== undefined) yield settled(file);
 }
 
 const same = (old, now) =>
@@ -225,8 +221,9 @@ const changedSince = (answer) =>
   (answer.status === 412 && /^(?:Target)?ConditionNotMet$/.test(answer.code)) ||
   (answer.status === 409 && answer.code === "BlobAlreadyExists");
 
-/** When the first copy was made. */
+/** When the first copy was made, and the last. */
 let copied = Infinity;
+let last = 0;
 
 async function putBack(file) {
   const { old, now } = file;
@@ -249,6 +246,7 @@ async function putBack(file) {
   if (!answer.ok) throw new Error(why(answer));
   const at = Date.parse(answer.headers.get("x-ms-version-id"));
   if (at < copied) copied = at;
+  if (at > last) last = at;
   while (answer.headers.get("x-ms-copy-status") === "pending") {
     await wait(pause * 2);
     answer = await call("HEAD", url, {});
@@ -341,9 +339,11 @@ try {
 await Promise.all(running);
 result.through = new Date(Number.isNaN(through) ? (first ?? Date.now()) : through).toISOString();
 if (result.done.change + result.done.back + result.done.remove > 0) {
-  // Exactly before the first copy, by which another run knows this moment (see "undoes").
+  // Exactly before the first copy, which then isn't there yet.
   const undo = copied < Infinity ? copied - 1 : Math.floor(begun / 1000) * 1000 - 1000;
   result.undo = new Date(undo).toISOString();
+  // The record by which an undo knows this run's copies. Azure's Date has whole seconds only.
+  result.ended = new Date(Math.max(last, clock)).toISOString();
 }
 console.log("${FILES_MARK} " + JSON.stringify(result));
 `;

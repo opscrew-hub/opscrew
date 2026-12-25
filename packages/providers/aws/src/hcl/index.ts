@@ -15,6 +15,7 @@
 import { createHash } from "node:crypto";
 import type {
   ManagedCloudDataTask,
+  ManagedCloudFileRules,
   ManagedCloudRenderedFile,
   ManagedCloudWorker,
 } from "@opscrew/contracts";
@@ -235,8 +236,8 @@ export interface RenderAwsHclContext {
   readonly createOidcProvider?: boolean;
   /** What the data task of the app's RDS database runs (feature 104). Absent: no such task. */
   readonly dataTask?: ManagedCloudDataTask;
-  /** Whether the bucket has a lifecycle rule of the user's (the contract's `ownFileRules`). */
-  readonly ownFileRules?: boolean;
+  /** The rules already on the bucket (the contract's `fileRules`). */
+  readonly fileRules?: ManagedCloudFileRules;
   /** What the state holds (the contract's `stateResources`). */
   readonly stateResources?: readonly string[];
 }
@@ -2142,7 +2143,7 @@ removed {
 
 /** Where the app's files are and what is known of their old versions, for `opscrew restore`. */
 const filesOutputs = (ctx: RenderAwsHclContext) =>
-  ctx.ownFileRules === true
+  ctx.fileRules?.yours === true
     ? `output "files" {
   value = {
     bucket    = aws_s3_bucket.uploads.bucket
@@ -2171,9 +2172,9 @@ output "files_kept_days" {
  * bucket, and this resource replaces all of it: with a rule of the user's in it, it is left alone.
  */
 function oldVersionsRule(ctx: RenderAwsHclContext): string {
-  if (ctx.ownFileRules === true) {
+  if (ctx.fileRules?.yours === true) {
     return `# The bucket has a lifecycle rule of yours, so OpsCrew adds none and changes none: S3 has one list of
-# them per bucket. Old versions are kept until a rule of yours deletes them.
+# them per bucket. Old versions are kept until a rule there deletes them.
 ${letGo(["aws_s3_bucket_lifecycle_configuration.uploads", "terraform_data.files_since"], ctx.stateResources)}`;
   }
   return `# A replaced or deleted file can be put back for as long as the database's backups are kept.

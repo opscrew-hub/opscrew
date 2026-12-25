@@ -354,17 +354,17 @@ export interface ManagedCloudConnector {
     input: ManagedCloudFilesAsk & { readonly region: string; readonly files: unknown },
   ): Promise<ManagedCloudFilesResult>;
   /**
-   * Whether the app's file bucket has a lifecycle rule that isn't OpsCrew's own (feature 104). It
-   * only reads. `outputs` are the infrastructure's from its last apply, also from before the bucket
-   * kept old versions. False for a bucket that is no longer there. Optional.
+   * The lifecycle rules on the app's file bucket (feature 104). It only reads. `outputs` are the
+   * infrastructure's from its last apply, also from before the bucket kept old versions. A bucket
+   * that is no longer there has none. Optional.
    */
-  ownFileRules?(input: {
+  fileRules?(input: {
     readonly region: string;
     readonly appName: string;
     readonly environment: string;
     readonly target: unknown;
     readonly outputs: Readonly<Record<string, unknown>>;
-  }): Promise<boolean>;
+  }): Promise<ManagedCloudFileRules>;
   listSnapshots(input: {
     readonly region: string;
     readonly identifierPrefix: string;
@@ -445,6 +445,19 @@ export interface ManagedCloudFileVersion {
 /** `changed`: something else wrote the file since the caller looked, so it was left as it is. */
 export type ManagedCloudFileWrite = "done" | "changed";
 
+/** What the lifecycle rules on an app's file bucket are. */
+export interface ManagedCloudFileRules {
+  /** One of them isn't OpsCrew's own. */
+  readonly yours: boolean;
+  /**
+   * There is a policy without a rule of the user's, which a new one can't be made beside (Azure): the
+   * infrastructure takes it over when its state doesn't hold it.
+   */
+  readonly left?: true;
+  /** After how many days OpsCrew's own rule deletes an old version, where only that tells it (Google). */
+  readonly days?: number;
+}
+
 /** The app's file bucket. Every write keeps what was there as an old version. */
 export interface ManagedCloudFileStore {
   /** The time now by the cloud's own clock, which dates the versions (ISO 8601). */
@@ -475,6 +488,11 @@ export interface ManagedCloudFilesAsk {
    * may be new, or have lost its old version.
    */
   readonly complete: boolean;
+  /**
+   * When the run ended that `moment` was just before, so that this undoes it: the count's `undoes`.
+   * Azure needs it to tell which files that run brought back.
+   */
+  readonly undoes?: string;
   /** Puts the files back; false only counts. */
   readonly write: boolean;
 }
@@ -512,6 +530,10 @@ export interface ManagedCloudFilesResult {
   readonly through: string;
   /** The moment to put the files back to that undoes this run. Absent when it wrote nothing. */
   readonly undo?: string;
+  /** When the run that `undo` undoes had made its last write, by the cloud's clock (Azure). */
+  readonly ended?: string;
+  /** The `ended` of the run that this undoes; absent for none that is known (Azure). */
+  readonly undoes?: string;
   /** Why it ended before the last file, redacted. */
   readonly stopped?: string;
 }
@@ -674,11 +696,11 @@ export interface ManagedCloudProviderDefinition {
      */
     readonly filesImage?: string;
     /**
-     * True when the app's file bucket has a lifecycle rule of the user's (`ownFileRules`): the files
-     * then leave every rule as it is and add none, and let go of the one `stateResources` holds.
-     * Absent or false: OpsCrew's own rule ends the old versions.
+     * What `fileRules` found, when there is something to do about it. With a rule of the user's
+     * (`yours`), the files leave every rule as it is and add none, and let go of the one
+     * `stateResources` holds. Absent: OpsCrew's own rule ends the old versions.
      */
-    readonly ownFileRules?: boolean;
+    readonly fileRules?: ManagedCloudFileRules;
   }) => readonly ManagedCloudRenderedFile[];
   /** Pure keyless OIDC GitHub Actions deploy workflow renderer. */
   readonly renderWorkflow?: (input: {

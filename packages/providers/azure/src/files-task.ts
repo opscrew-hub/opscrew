@@ -37,6 +37,7 @@ const ResultSchema = z.object({
   firstFailed: z.array(z.object({ name: z.string(), why: z.string() })),
   through: z.string(),
   undo: z.string().optional(),
+  ended: z.string().optional(),
   stopped: z.string().optional(),
 });
 
@@ -113,6 +114,40 @@ export async function runAzureFilesTask(
     );
   }
 
+  /**
+   * The lines that runs of the task printed in the app's log. A workspace that no container has
+   * written to yet has no such table: `undefined`.
+   */
+  async function printed(runs: string, having: string): Promise<string[] | undefined> {
+    const url = `https://api.loganalytics.io/v1/workspaces/${encodeURIComponent(String(workspace))}/query`;
+    const query = `ContainerAppConsoleLogs_CL | where ContainerGroupName_s startswith ${JSON.stringify(runs)} | where Log_s startswith ${JSON.stringify(FILES_MARK)}${having} | project Log_s`;
+    const answer = await tools.call("https://api.loganalytics.io/.default", "POST", url, { query });
+    if (answer.status === 400) return undefined;
+    if (!succeeded(answer)) {
+      throw refused("Log Analytics didn't show what the files task printed", answer, group ?? "");
+    }
+    return listOf(recordOf(listOf(recordOf(answer.json).tables)[0]).rows).flatMap((row) => {
+      const [line] = listOf(row);
+      return typeof line === "string" ? [deps.redactor.redact(line.slice(FILES_MARK.length))] : [];
+    });
+  }
+  /**
+   * When the run ended whose undo is the moment, from that run's own line: it is there also when the
+   * run stopped half-way or OpsCrew stopped waiting for it, on every computer.
+   */
+  async function endOfUndone(): Promise<string | undefined> {
+    const lines = await printed(
+      `${job}`.split("/").at(-1) + "-",
+      ` | where Log_s contains ${JSON.stringify(`"undo":"${input.moment}"`)}`,
+    );
+    return lines
+      ?.map(parsed)
+      .flatMap((one) => (one?.undo === input.moment && one.ended !== undefined ? [one.ended] : []))
+      .sort()[0];
+  }
+  // A run does what its plan said.
+  const undoes = input.write ? input.undoes : await endOfUndone();
+
   const its = recordOf(
     recordOf(await arm("Azure didn't show the files task", "GET", jobUrl())).properties,
   );
@@ -123,6 +158,7 @@ export async function runAzureFilesTask(
     FILES_MOMENT: input.moment,
     ...(input.through === undefined ? {} : { FILES_THROUGH: input.through }),
     FILES_COMPLETE: input.complete ? "yes" : "no",
+    ...(undoes === undefined ? {} : { FILES_UNDOES: undoes }),
   };
   // What a start names takes the place of the job's own container, for this run alone.
   const started = await arm("Azure didn't start the files task", "POST", jobUrl("/start"), {
@@ -175,27 +211,17 @@ export async function runAzureFilesTask(
       "PROVIDER_ERROR",
       "The files task still runs at Azure, and OpsCrew stopped waiting for it.",
       {
-        hint: "It goes on by itself. Once it ended, run this command again: it counts what is left to put back.",
+        hint: "It goes on by itself. Once it ended, run this command again: it counts what is left to put back. What it did is then in the app's Log Analytics workspace, in the line that starts with opscrew-files, with the moment that undoes it (undo).",
       },
     );
   }
 
-  const url = `https://api.loganalytics.io/v1/workspaces/${encodeURIComponent(workspace)}/query`;
-  const query = `ContainerAppConsoleLogs_CL | where ContainerGroupName_s startswith ${JSON.stringify(name)} | where Log_s startswith ${JSON.stringify(FILES_MARK)} | project Log_s`;
   // A run that failed printed nothing for OpsCrew, or did it well before the end.
   for (let poll = 0; poll < (status === "Succeeded" ? LOG_POLLS : 4); poll++) {
     if (poll > 0) await sleep(POLL_MS);
-    const answer = await tools.call("https://api.loganalytics.io/.default", "POST", url, { query });
-    // A workspace no container has written to yet has no such table.
-    if (answer.status === 400) continue;
-    if (!succeeded(answer)) {
-      throw refused("Log Analytics didn't show what the files task printed", answer, group);
-    }
-    const [row] = listOf(recordOf(listOf(recordOf(answer.json).tables)[0]).rows);
-    const [line] = listOf(row);
-    if (typeof line !== "string") continue;
-    const result = parsed(deps.redactor.redact(line.slice(FILES_MARK.length)));
-    if (result !== undefined) return result;
+    const [line] = (await printed(name, "")) ?? [];
+    const result = line === undefined ? undefined : parsed(line);
+    if (result !== undefined) return { ...result, ...(undoes === undefined ? {} : { undoes }) };
   }
   throw new AzureProviderError(
     "PROVIDER_ERROR",
@@ -207,10 +233,11 @@ export async function runAzureFilesTask(
 /** The task's own line, checked. */
 function parsed(text: string): ManagedCloudFilesResult | undefined {
   try {
-    const { stopped, undo, ...result } = ResultSchema.parse(JSON.parse(text));
+    const { stopped, undo, ended, ...result } = ResultSchema.parse(JSON.parse(text));
     return {
       ...result,
       ...(undo === undefined ? {} : { undo }),
+      ...(ended === undefined ? {} : { ended }),
       ...(stopped === undefined ? {} : { stopped }),
     };
   } catch {

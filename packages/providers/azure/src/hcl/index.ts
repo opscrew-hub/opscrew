@@ -18,7 +18,11 @@
  * - The domain's binding and managed certificate on Container Apps or App Service
  *   (`custom-domain.tf`) once `compute.config.customDomain` is set
  */
-import type { ManagedCloudDataTask, ManagedCloudRenderedFile } from "@opscrew/contracts";
+import type {
+  ManagedCloudDataTask,
+  ManagedCloudFileRules,
+  ManagedCloudRenderedFile,
+} from "@opscrew/contracts";
 import type { AzureTarget } from "@opscrew/plan-schema";
 import {
   AzureProviderError,
@@ -72,8 +76,8 @@ export interface RenderAzureHclContext {
   readonly dataTask?: ManagedCloudDataTask;
   /** Node's image, for the task that puts files back (feature 104). Absent: no such task. */
   readonly filesImage?: string;
-  /** Whether the bucket has a lifecycle rule of the user's (the contract's `ownFileRules`). */
-  readonly ownFileRules?: boolean;
+  /** The rules already on the bucket (the contract's `fileRules`). */
+  readonly fileRules?: ManagedCloudFileRules;
   /** What the state holds (the contract's `stateResources`). */
   readonly stateResources?: readonly string[];
   readonly github: {
@@ -1349,12 +1353,23 @@ removed {
  * lifecycle policy, so with a rule of the user's in it, it is left alone.
  */
 function oldVersionsRule(ctx: RenderAzureHclContext): string {
-  if (ctx.ownFileRules === true) {
+  if (ctx.fileRules?.yours === true) {
     return `# The storage has a lifecycle rule of yours, so OpsCrew adds none and changes none: Azure has one
-# policy per storage account. Old versions are kept until a rule of yours deletes them.
+# policy per storage account. Old versions are kept until a rule there deletes them.
 ${letGo(["azurerm_storage_management_policy.app", "terraform_data.files_since"], ctx.stateResources)}`;
   }
-  return `resource "azurerm_storage_management_policy" "app" {
+  const policy = "azurerm_storage_management_policy.app";
+  const taken =
+    ctx.fileRules?.left === true && ctx.stateResources?.includes(policy) !== true
+      ? `# OpsCrew's own policy from before is still there, and Azure has one per storage account.
+import {
+  to = ${policy}
+  id = "\${azurerm_storage_account.app.id}/managementPolicies/default"
+}
+
+`
+      : "";
+  return `${taken}resource "azurerm_storage_management_policy" "app" {
   storage_account_id = azurerm_storage_account.app.id
 
   rule {
@@ -1697,7 +1712,7 @@ output "runtime_client_id" {
 output "files" {
   value = {
     url       = azurerm_storage_account.app.primary_blob_endpoint
-    ${ctx.ownFileRules === true ? "own_rules = true" : "since     = terraform_data.files_since.output"}
+    ${ctx.fileRules?.yours === true ? "own_rules = true" : "since     = terraform_data.files_since.output"}
     workspace = azurerm_log_analytics_workspace.app.workspace_id${
       filesTaskPlace(ctx) === undefined
         ? ""
@@ -1708,7 +1723,7 @@ output "files" {
 }
 
 ${
-  ctx.ownFileRules === true
+  ctx.fileRules?.yours === true
     ? `output "files_rules" {
   value = "yours"
 }`

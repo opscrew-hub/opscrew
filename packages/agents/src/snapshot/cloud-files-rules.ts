@@ -3,7 +3,7 @@
  * before a provision renders its files, because a cloud has one list of rules per bucket, which
  * OpsCrew's rule would replace, or be refused beside.
  */
-import type { ManagedCloudConnector } from "@opscrew/contracts";
+import type { ManagedCloudConnector, ManagedCloudFileRules } from "@opscrew/contracts";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { beforeChanges } from "../shared/managed-cloud";
@@ -21,19 +21,28 @@ const LET_GO = [
   "terraform_data.files_since",
 ];
 
-/** What the provider's `renderHcl` gets for the user's own rules. */
+/** What the provider's `renderHcl` gets for the rules that are there. */
 export interface FileRulesInput {
-  readonly ownFileRules?: true;
+  readonly fileRules?: ManagedCloudFileRules;
   readonly stateResources?: readonly string[];
 }
 
-/** Each way a provision may have rendered the bucket's rules, for `opscrew drift`. */
-export function fileRulesRenders(target: {
-  readonly components: { readonly storage?: unknown };
-}): readonly FileRulesInput[] {
-  return target.components.storage === undefined
-    ? [{}]
-    : [{}, { ownFileRules: true }, { ownFileRules: true, stateResources: LET_GO }];
+/**
+ * Each way a provision may have rendered the bucket's rules, for `opscrew drift`. `days` is the
+ * infrastructure's output `files_rule_days`.
+ */
+export function fileRulesRenders(
+  target: { readonly components: { readonly storage?: unknown } },
+  days?: unknown,
+): readonly FileRulesInput[] {
+  if (target.components.storage === undefined) return [{}];
+  const fileRules = { yours: true, ...(typeof days === "number" ? { days } : {}) };
+  return [
+    {},
+    { fileRules },
+    { fileRules, stateResources: LET_GO },
+    { fileRules: { yours: false, left: true } },
+  ];
 }
 
 /** The input for a provision: nothing while OpsCrew's rule is the only one. */
@@ -41,7 +50,7 @@ export async function fileRulesInput(
   deps: Pick<PhaseDeps, "paths" | "redactor" | "reporter">,
   input: {
     readonly plan: DeployPlan;
-    readonly connector: Pick<ManagedCloudConnector, "ownFileRules">;
+    readonly connector: Pick<ManagedCloudConnector, "fileRules">;
     /** The infrastructure's outputs and the addresses in its state, from before this run. */
     readonly outputs: Readonly<Record<string, unknown>>;
     readonly held: readonly string[];
@@ -51,20 +60,23 @@ export async function fileRulesInput(
   const { target } = plan;
   if (!("components" in target) || target.components.storage === undefined) return {};
   if (!held.some((address) => BUCKETS.includes(address))) return {};
-  const own = await beforeChanges(
-    deps,
-    async () =>
-      (await connector.ownFileRules?.({
-        region: target.region,
-        appName: plan.app.name,
-        environment: deps.paths.environment,
-        target,
-        outputs,
-      })) === true,
+  const fileRules = await beforeChanges(deps, async () =>
+    connector.fileRules?.({
+      region: target.region,
+      appName: plan.app.name,
+      environment: deps.paths.environment,
+      target,
+      outputs,
+    }),
   );
-  if (!own) return {};
+  if (fileRules === undefined) return {};
+  if (!fileRules.yours) {
+    const taken =
+      fileRules.left === true && !held.includes("azurerm_storage_management_policy.app");
+    return taken ? { fileRules, stateResources: held } : {};
+  }
   deps.reporter.info(
     "The app's file storage has a lifecycle rule of yours, so OpsCrew leaves its rules as they are and adds none of its own for old versions of files.",
   );
-  return { ownFileRules: true, stateResources: held };
+  return { fileRules, stateResources: held };
 }

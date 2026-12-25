@@ -179,7 +179,7 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.wordpressXmlrpc === true ? { wordpressXmlrpc: true } : {}),
       ...(input.wafCustomRules === false ? { wafCustomRules: false } : {}),
       ...(input.dataTask === undefined ? {} : { dataTask: input.dataTask }),
-      ...(input.ownFileRules === true ? { ownFileRules: true } : {}),
+      ...(input.fileRules === undefined ? {} : { fileRules: input.fileRules }),
       ...(input.stateResources === undefined ? {} : { stateResources: input.stateResources }),
     });
   },
