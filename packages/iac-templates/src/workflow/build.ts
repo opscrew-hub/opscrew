@@ -11,7 +11,7 @@ import {
 } from "@opscrew/plan-schema";
 import { appRoot } from "../app-root";
 import { SECRET_FILE_PATTERNS } from "../docker";
-import { supercronicAdd } from "../docker/stacks";
+import { supercronic, supercronicAdd } from "../docker/stacks";
 import { ACTIONS, IMAGES, TOOLS, toolDownloadUrl } from "../pins";
 import { railpackLaravel } from "../railpack-laravel";
 import { onForge } from "./forgejo-gitea";
@@ -31,6 +31,7 @@ import {
   imageFolder,
   imageSubpath,
   job,
+  planFilePath,
   run,
   secret,
   sqliteFolder,
@@ -349,6 +350,16 @@ function finalBuild(name: string, inputs: readonly string[], cache: string): str
     `    cache-from: type=gha${cache === "" ? "" : `,${cache}`}`,
     `    cache-to: type=gha,mode=${cache === "" ? "max" : `min,${cache}`}`,
   ];
+}
+
+/**
+ * `dockerfile`, whose last stage is the app's image, with supercronic in it when the plan has cron
+ * jobs: for the images whose own renderer doesn't add it. Only root can write the file, whoever the
+ * image runs as.
+ */
+export function withSupercronic(plan: DeployPlan, dockerfile: string): string {
+  const lines = supercronic(supercronicArch(plan), planFilePath(plan));
+  return lines.length === 0 ? dockerfile : `${dockerfile.trimEnd()}\n\n${lines.join("\n")}\n`;
 }
 
 /** The Dockerfile line that adds supercronic to the plan's image; none without cron jobs. */

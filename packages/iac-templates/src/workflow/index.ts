@@ -218,7 +218,12 @@ export {
   renderAzurePipeline,
 } from "./azure-pipelines";
 export { renderBitbucketPipeline } from "./bitbucket-pipelines";
-export { dockerfileIgnorePath, railpackConfigPath, supercronicLine } from "./build";
+export {
+  dockerfileIgnorePath,
+  railpackConfigPath,
+  supercronicLine,
+  withSupercronic,
+} from "./build";
 export {
   CLOUDFLARE_DEPLOY_SECRETS,
   CLOUDFLARE_DEPLOY_SECRETS_NEW,
