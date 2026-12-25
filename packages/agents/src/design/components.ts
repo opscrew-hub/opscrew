@@ -5,8 +5,11 @@
  */
 import { canonicalJson, formatMoney, isUserFacingError, listText } from "@opscrew/core";
 import {
+  callsHttpsWith,
+  callsRoutesWith,
   cloudProcesses,
   DRAGONFLY_MIN_VCPUS,
+  jobStart,
   portainerHostSettingProblem,
   renderPortainerStack,
   renderRuntimeFiles,
@@ -38,6 +41,7 @@ import { appMemoryLimits, type MemoryLimit, SYSTEM_RESERVE_MB } from "../shared/
 import { backgroundJobLibraries } from "./background-jobs";
 import { runtimeLanguageOf } from "./builder";
 import { convertMoney } from "./cost";
+import { schedulerOf } from "./idle-processes";
 import { mailServerMemoryText } from "./mail-server";
 import {
   loginsUpgradeNotice,
@@ -976,7 +980,8 @@ const STACK_CONTEXT = {
  * True when the plan's image can call the app's routes with a cron job's secret, by the target's
  * renderer's own rule (the server's runtime files or the Portainer stack; each refuses a route job
  * otherwise): rendering one route job tells. On Azure's and Google Cloud's servers, the renderer
- * is the one of a cloud's processes.
+ * is the one of a cloud's processes; where the cloud starts the jobs, a job calls the app's HTTPS
+ * address.
  */
 function callsRoutes(plan: DeployPlan): boolean {
   const job = { name: "route", schedule: "@daily", route: "/", enabled: true };
@@ -989,7 +994,9 @@ function callsRoutes(plan: DeployPlan): boolean {
   };
   try {
     if (plan.target.provider === "portainer") renderPortainerStack(probe, STACK_CONTEXT);
-    else if (plan.target.provider === "azure" || plan.target.provider === "gcp") {
+    else if (isManagedCloudTarget(plan.target) && schedulerOf(plan.target.compute) !== undefined) {
+      jobStart(probe, job);
+    } else if (plan.target.provider === "azure" || plan.target.provider === "gcp") {
       cloudProcesses(probe);
     } else renderRuntimeFiles(probe);
     return true;
@@ -1022,19 +1029,27 @@ export function newRouteJobs(
 
 /** `The cron job tick calls the app's routes, but` why an image of `builder` can't do that. */
 export function routeJobsWhy(names: readonly string[], builder: ImageBuilder | undefined): string {
-  const jobs = `${names.length === 1 ? "The cron job" : "The cron jobs"} ${listText([...names])}`;
   const why =
     builder === "own-dockerfile"
       ? "your own Dockerfile builds the image, so OpsCrew knows no tool in it that can call a route with the job's secret"
       : "the image is a static site served by Caddy, whose busybox wget cannot send the job's secret, and a static site answers no route";
-  return `${jobs} ${names.length === 1 ? "calls" : "call"} the app's routes, but ${why}`;
+  return `${routeJobsAre(names)} the app's routes, but ${why}`;
 }
+
+const routeJobsAre = (names: readonly string[]) =>
+  names.length === 1
+    ? `The cron job ${names[0]} calls`
+    : `The cron jobs ${listText([...names])} call`;
 
 /** Why the route jobs `names` are turned off, and what makes them run, for the plan's builder. */
 export function routeJobsOffText(names: readonly string[], plan: DeployPlan): string {
   const command =
     "give each job a command that runs its code in the image instead of the route; then set enabled: true.";
-  const off = `${routeJobsWhy(names, plan.app.build?.builder)}, so OpsCrew turned ${names.length === 1 ? "it" : "them"} off in opscrew/plan.yaml (processes.cron). To run ${names.length === 1 ? "it" : "them"}, `;
+  const bash = callsRoutesWith(plan.app.build?.probe) && !callsHttpsWith(plan.app.build?.probe);
+  const why = bash
+    ? `${routeJobsAre(names)} the app's routes, which on this compute have an HTTPS address, and the image has only bash, which can't call one`
+    : routeJobsWhy(names, plan.app.build?.builder);
+  const off = `${why}, so OpsCrew turned ${names.length === 1 ? "it" : "them"} off in opscrew/plan.yaml (processes.cron). To run ${names.length === 1 ? "it" : "them"}, `;
   // A cloud's workflow builds the image from a Dockerfile in any case.
   if (isManagedCloudTarget(plan.target)) return `${off}${command}`;
   const fix =

@@ -88,6 +88,8 @@ const PART_TYPES: Readonly<Record<string, AzurePart>> = {
 };
 
 function partOf({ type, name }: Pick<Held, "type" | "name">): AzurePart | undefined {
+  // The app's own, not one of its workers.
+  if (type === "azurerm_container_app" && name !== "app") return undefined;
   if (COMPUTE_TYPES[type] !== undefined) return "compute";
   // The cache and its database.
   if (type === "azapi_resource") return name.startsWith("cache") ? "cache" : undefined;
@@ -208,6 +210,7 @@ function partsOf(resources: readonly Held[], to?: AzureComputeKind): AzureParts 
   let own = false;
   for (const { type, name, attributes } of resources) {
     const kind = COMPUTE_TYPES[type];
+    if (type === "azurerm_container_app" && name !== "app") continue;
     if (type === "azurerm_virtual_network") own = true;
     if (type === "azurerm_subnet" && name === "app") subnet = valuesOf(attributes);
     const part = partOf({ type, name });

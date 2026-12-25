@@ -39,6 +39,7 @@ export const AZURE_RENDERED_FILES = [
   "main.tf",
   "network.tf",
   "outputs.tf",
+  "processes.tf",
   "secrets.tf",
   "storage.tf",
   "variables.tf",

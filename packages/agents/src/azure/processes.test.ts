@@ -1,0 +1,401 @@
+/**
+ * An app's workers and scheduled jobs on Azure Container Apps (feature 110, T11003): what design
+ * plans and prices, what provision writes, and the deploy's steps run against an Azure that isn't
+ * there (`__fixtures__/az.mjs`).
+ */
+import { execFile, execFileSync } from "node:child_process";
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import {
+  type DeclaredApp,
+  DeclaredAppSchema,
+  type DeployPlan,
+  writeArtifact,
+} from "@opscrew/plan-schema";
+import { afterEach, describe, expect, it } from "vitest";
+import { parse } from "yaml";
+import type { TestPhaseDeps } from "../testing/deps";
+import {
+  managedCloudProject,
+  provisionManagedCloud,
+  writeManagedState,
+} from "../testing/managed-cloud";
+import { runAzureDesign } from "./design";
+import { runAzureDrift, runAzureStatus } from "./operations";
+
+const run = promisify(execFile);
+const HAS_JQ = (() => {
+  try {
+    execFileSync("jq", ["--version"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+const app = (processes: unknown): DeclaredApp =>
+  DeclaredAppSchema.parse({ schemaVersion: 1, processes });
+
+const DECLARED = app({
+  workers: [
+    { name: "mailer", command: "node m.js", count: 2, memoryMb: 700, stopGraceSeconds: 90 },
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the worker's own text.
+    { name: "beat", command: "node b.js --at '${{ x }}' $HOME", single: true },
+  ],
+  cron: [
+    { name: "report", schedule: "@daily", command: "node r.js" },
+    { name: "tick", schedule: "*/5 * * * *", command: "node t.js && node u.js" },
+  ],
+});
+
+const ON_APPS = ["compute=container-apps"];
+const design = (
+  deps: TestPhaseDeps,
+  options: { preset?: string; setFlags?: string[]; declared?: DeclaredApp } = {},
+) => {
+  const { preset = "balanced", ...rest } = options;
+  return runAzureDesign(deps, {
+    optionId: `azure-${preset}`,
+    allowWorkspaceFallback: true,
+    ...rest,
+  });
+};
+const computeOf = ({ target }: DeployPlan) => {
+  if (target.provider !== "azure" || target.components.compute === undefined) {
+    throw new Error("not Azure's plan");
+  }
+  return target.components.compute;
+};
+
+describe("the design of an app with workers and jobs on Azure Container Apps", () => {
+  it("plans them there, with their price and how long a job may run", async () => {
+    const { deps } = await managedCloudProject("azure", { deployed: false });
+    const alone = await design(deps, { setFlags: ON_APPS });
+    const { plan, warnings, lines } = await design(deps, { setFlags: ON_APPS, declared: DECLARED });
+    expect(plan.processes.workers.map(({ name }) => name)).toEqual(["mailer", "beat"]);
+    expect(plan.processes.cron.map(({ name }) => name)).toEqual(["report", "tick"]);
+    expect(warnings.join("\n")).not.toContain("won't run there");
+    expect(lines.join("\n")).toContain("report after 24 hours and tick after 5 minutes");
+    // Three copies, one of them of half a GB, and 8,796 runs a month of a minute at half a GB.
+    const { config, monthlyCostUsd } = computeOf(plan);
+    expect(config).toMatchObject({ workerMemoryMb: "700,700,256" });
+    const beside = monthlyCostUsd - computeOf(alone.plan).monthlyCostUsd;
+    expect(beside).toBeGreaterThan(60);
+    expect(beside).toBeLessThan(80);
+    expect(computeOf(alone.plan).config).not.toHaveProperty("workerMemoryMb");
+    expect(alone.lines.join("\n")).not.toContain("scheduled job");
+  });
+
+  it("refuses a schedule that Azure can't say, and names the job and the server", async () => {
+    const { deps } = await managedCloudProject("azure", { deployed: false });
+    const declared = app({
+      cron: [{ name: "payday", schedule: "0 9 15 * 1", command: "node p.js" }],
+    });
+    const refused = design(deps, { setFlags: ON_APPS, declared });
+    await expect(refused).rejects.toMatchObject({
+      message: expect.stringMatching(/"payday".*days of the month and days of the week/),
+      hint: expect.stringContaining("--set compute=vm-compose"),
+    });
+    const lean = await design(deps, { preset: "lean", declared });
+    expect(lean.plan.target).toMatchObject({ compute: "vm-compose" });
+  });
+
+  it("refuses a worker that is too large for it", async () => {
+    const { deps } = await managedCloudProject("azure", { deployed: false });
+    const declared = app({ workers: [{ name: "big", command: "node b.js", memoryMb: 9000 }] });
+    await expect(design(deps, { setFlags: ON_APPS, declared })).rejects.toThrow(
+      /big gets 9000 MB .*at most 8192 MB/,
+    );
+  });
+
+  it("makes the lean design of whichever costs less, and names the other's price", async () => {
+    const { deps } = await managedCloudProject("azure", { deployed: false });
+    const small = computeOf((await design(deps, { preset: "lean", declared: DECLARED })).plan);
+    expect(small.service).toBe("vm-compose");
+    const other = small.alternatives.find(({ service }) => service === "container-apps");
+    expect(other?.monthlyCostUsd).toBeGreaterThan(small.monthlyCostUsd);
+    expect(other?.whyNot).toContain("mailer");
+
+    // A job with much memory needs a large server all month, and Container Apps for a minute a day.
+    const { plan } = await managedCloudProject("azure", { deployed: false });
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...plan,
+      app: { ...plan.app, memoryMb: 7000 },
+    });
+    const declared = app({ cron: [{ name: "report", schedule: "@daily", command: "node r.js" }] });
+    const large = computeOf((await design(deps, { preset: "lean", declared })).plan);
+    expect(large.service).toBe("container-apps");
+    expect(large.why).toContain("report");
+    const server = large.alternatives.find(({ service }) => service === "vm-compose");
+    expect(server?.monthlyCostUsd).toBeGreaterThan(large.monthlyCostUsd);
+  });
+});
+
+const made: string[] = [];
+afterEach(async () => {
+  for (const folder of made.splice(0)) await rm(folder, { recursive: true, force: true });
+});
+
+interface Step {
+  name: string;
+  if?: string;
+  env?: Record<string, string>;
+  run?: string;
+}
+
+/** The provisioned project's deploy workflow and infrastructure files, and what provision said. */
+async function provisioned(declared: DeclaredApp | undefined, setFlags = ON_APPS) {
+  const project = await managedCloudProject("azure", { deployed: false, setFlags });
+  const { deps, engine } = project;
+  const { plan } = await design(deps, {
+    setFlags,
+    ...(declared === undefined ? {} : { declared }),
+  });
+  await provisionManagedCloud("azure", deps, { plan, engine, secrets: [] });
+  const infra = (file: string) =>
+    readFile(join(deps.paths.root, plan.infra.dir, file), "utf8").catch(() => undefined);
+  const workflow = await readFile(join(deps.paths.root, plan.cicd.workflowPath), "utf8");
+  return { ...project, plan, infra, workflow };
+}
+
+describe("provision of an app with workers and jobs on Azure Container Apps", () => {
+  it("writes a Container App for each worker and a job for each schedule", async () => {
+    const { infra, workflow } = await provisioned(DECLARED);
+    const tf = (await infra("processes.tf")) ?? "";
+    expect(tf).toContain('"mailer" = { app = "worker-mailer", mode = "Single" }');
+    expect(tf).toContain('"beat" = { app = "worker-beat", mode = "Multiple" }');
+    expect(tf).toContain(
+      '"report" = { job = "job-report", schedule = "0 0 * * *", timeout = 86400 }',
+    );
+    expect(tf).toContain('"tick" = { job = "job-tick", schedule = "*/5 * * * *", timeout = 300 }');
+    expect(tf).toMatch(/replica_retry_limit\s+= 0/);
+    expect(tf).not.toContain("ingress");
+    // The deploy's right is on each job alone, and nothing there is a value of the app's.
+    expect(tf).toMatch(/scope\s+= azurerm_container_app_job\.job\[each\.key\]\.id/);
+    expect(tf).not.toMatch(/node m\.js|DATABASE_URL/);
+    // No program that starts jobs goes into the image: Azure starts them.
+    expect(workflow).not.toContain("supercronic");
+  });
+
+  it("writes the same files as before for an app without them", async () => {
+    const { infra, workflow } = await provisioned(undefined);
+    expect(await infra("processes.tf")).toBeUndefined();
+    expect(workflow).not.toMatch(/PROCESSES|workers|scheduled job/);
+  });
+
+  it("names what it adds to an app that runs, once", async () => {
+    const { deps, engine, plan } = await provisioned(undefined);
+    engine.resources = ["azurerm_container_app.app"];
+    await writeManagedState(deps, plan, {
+      resources: [
+        {
+          mode: "managed",
+          type: "azurerm_container_app",
+          name: "app",
+          instances: [{ attributes: {} }],
+        },
+      ],
+    });
+    const { plan: next } = await design(deps, { declared: DECLARED });
+    const said = async (options: { planOnly?: boolean } = {}) => {
+      deps.reporter.lines.length = 0;
+      await provisionManagedCloud("azure", deps, { plan: next, engine, secrets: [], ...options });
+      return deps.reporter.lines
+        .map(({ message }) => message)
+        .filter((one) => one.startsWith("This adds to"));
+    };
+    const added =
+      "This adds to the app, beside its web process: the workers mailer and beat and the cron jobs report and tick. They start with the next deploy.";
+    expect(await said({ planOnly: true })).toEqual([added]);
+    expect(await said()).toEqual([added]);
+    expect(await said()).toEqual([]);
+    // As on another computer, which has only the repository's files.
+    await rm(join(deps.paths.stateDir), { recursive: true, force: true });
+    expect(await said()).toEqual([]);
+  });
+
+  it("compares them with what Azure has (drift)", async () => {
+    const { deps, engine, plan } = await provisioned(DECLARED);
+    const drifted = async () => {
+      const input = { plan, engine, githubRepo: "acme/shop", allowWorkspaceFallback: true };
+      const { files } = await runAzureDrift(deps, input);
+      return [...files.changed, ...files.created].filter((one) => /processes/.test(one));
+    };
+    expect(await drifted()).toEqual([]);
+    const file = join(deps.paths.root, plan.infra.dir, "processes.tf");
+    await writeFile(file, "# Nothing.\n");
+    expect(await drifted()).toEqual([expect.stringContaining("processes.tf")]);
+  });
+
+  it("asks after each of them for a status", async () => {
+    const { deps, plan, cloud, engine } = await provisioned(DECLARED);
+    await runAzureStatus(deps, { plan, connector: cloud, engine, allowWorkspaceFallback: true });
+    expect(cloud.calls.findLast(({ method }) => method === "readStatus")?.input).toMatchObject({
+      workers: ["mailer", "beat"],
+      jobs: ["report", "tick"],
+    });
+  });
+});
+
+/** What the fake Azure has: see `__fixtures__/az.mjs`. */
+interface FakeState {
+  fails: string[];
+  twice: string[];
+  apps: Record<
+    string,
+    { mode: string; revisions: { image: string; active: boolean; template: Template }[] }
+  >;
+  jobs: Record<string, { properties: { template: Template; configuration: JobConfiguration } }>;
+}
+interface Template {
+  terminationGracePeriodSeconds?: number;
+  scale?: { minReplicas: number; maxReplicas: number };
+  containers: {
+    name: string;
+    image: string;
+    args?: string[];
+    resources: { cpu: number; memory: string };
+    env: { name: string; value?: string; secretRef?: string }[];
+  }[];
+}
+interface JobConfiguration {
+  replicaTimeout: number;
+  scheduleTriggerConfig: { cronExpression: string };
+  secrets: { name: string; keyVaultUrl: string; identity: string }[];
+}
+
+const FAKE_AZ = fileURLToPath(new URL("./__fixtures__/az.mjs", import.meta.url));
+
+/** Deploys each image in turn against one fake Azure, and undoes one that fails. */
+async function azureAfter(
+  workflow: string,
+  images: readonly string[],
+  fails: readonly string[] = [],
+) {
+  const folder = (await mkdtemp(join(tmpdir(), "opscrew-az-"))).replaceAll("\\", "/");
+  made.push(folder);
+  await mkdir(join(folder, "bin"));
+  await copyFile(FAKE_AZ, join(folder, "bin/az"));
+  await writeFile(join(folder, "bin/sleep"), "#!/bin/sh\n");
+  for (const program of ["az", "sleep"]) await chmod(join(folder, "bin", program), 0o755);
+  const steps = (parse(workflow) as { jobs: { deploy: { steps: Step[] } } }).jobs.deploy.steps;
+  const mine = steps.filter(({ name }) => /workers|jobs/.test(name));
+  expect(mine).toHaveLength(2);
+  const state = join(folder, "state.json");
+  await writeFile(state, JSON.stringify({ fails, twice: [], apps: {}, jobs: {} }));
+  const logs: string[] = [];
+  let failed = false;
+  for (const [at, image] of images.entries()) {
+    failed = false;
+    const temp = `${folder}/run-${at}`;
+    await mkdir(temp);
+    const filled = (text: string) =>
+      text
+        .replaceAll("${{ '${{' }}", "\u0000")
+        .replaceAll("${{ steps.build.outputs.image }}", image)
+        .replace(/\$\{\{ [^}]+ \}\}/g, "x")
+        .replaceAll("\u0000", "${{");
+    for (const step of mine) {
+      if (step.if !== undefined && !failed) continue;
+      const env = Object.entries(step.env ?? {}).map(([name, value]) => [name, filled(value)]);
+      const ran = await run("bash", ["-c", step.run ?? ""], {
+        env: {
+          ...process.env,
+          ...Object.fromEntries(env),
+          PATH: `${folder}/bin:${process.env.PATH}`,
+          FAKE_AZURE: state,
+          RUNNER_TEMP: temp,
+          GITHUB_RUN_ID: "77",
+          GITHUB_RUN_ATTEMPT: String(at + 1),
+        },
+      }).catch((error: { stdout: string; stderr: string }) => {
+        failed = true;
+        return error;
+      });
+      logs.push(ran.stdout + ran.stderr);
+    }
+  }
+  const now = JSON.parse(await readFile(state, "utf8")) as FakeState;
+  const running = (name: string) =>
+    (now.apps[name]?.revisions ?? []).filter(({ active }) => active).map(({ image }) => image);
+  return { now, running, failed, log: logs.join("\n") };
+}
+
+describe.skipIf(!HAS_JQ)(
+  "a deploy of the workers and jobs of an app on Container Apps",
+  {
+    timeout: 60_000,
+  },
+  () => {
+    it("gives each the release, with its command, size and settings", async () => {
+      const { workflow } = await provisioned(DECLARED);
+      const { now, running, failed, log } = await azureAfter(workflow, ["app:1", "app:2"]);
+      expect(failed, log).toBe(false);
+      expect(running("worker-mailer")).toEqual(["app:2"]);
+      expect(running("worker-beat")).toEqual(["app:2"]);
+      expect(now.twice).toEqual([]);
+
+      const mailer = now.apps["worker-mailer"]?.revisions.at(-1)?.template;
+      expect(mailer).toMatchObject({
+        terminationGracePeriodSeconds: 90,
+        scale: { minReplicas: 2, maxReplicas: 2 },
+        containers: [
+          { name: "mailer", args: ["node", "m.js"], resources: { cpu: 0.5, memory: "1Gi" } },
+        ],
+      });
+      const env = mailer?.containers[0]?.env ?? [];
+      expect(env).toContainEqual({ name: "OPSCREW_DEPLOY", value: "77-2" });
+      expect(env.map(({ name }) => name)).toContain("PORT");
+      const beat = now.apps["worker-beat"]?.revisions.at(-1)?.template.containers[0];
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: the worker's own text.
+      expect(beat?.args).toEqual(["sh", "-c", "exec node b.js --at '${{ x }}' $HOME"]);
+
+      const tick = now.jobs["job-tick"]?.properties;
+      expect(tick?.template.containers[0]).toMatchObject({
+        name: "tick",
+        image: "app:2",
+        args: ["sh", "-c", "node t.js && node u.js"],
+      });
+      expect(tick?.configuration).toMatchObject({
+        replicaTimeout: 300,
+        scheduleTriggerConfig: { cronExpression: "*/5 * * * *" },
+      });
+    });
+
+    it("puts everything back when one worker of the release doesn't start", async () => {
+      const { workflow } = await provisioned(DECLARED);
+      const { now, running, failed, log } = await azureAfter(
+        workflow,
+        ["app:1", "app:2"],
+        ["worker-beat app:2"],
+      );
+      expect(failed).toBe(true);
+      expect(log).toContain("The worker mailer has the version before it again");
+      expect(log).toContain("The worker beat has the version before it again");
+      expect(log).toContain("The worker beat didn't start");
+      expect(running("worker-mailer")).toEqual(["app:1"]);
+      expect(running("worker-beat")).toEqual(["app:1"]);
+      expect(now.twice).toEqual([]);
+      // Its turn was after that worker's.
+      expect(now.jobs["job-tick"]?.properties.template.containers[0]?.image).toBe("app:1");
+    });
+
+    it("puts the workers and the first job back when Azure doesn't take the second one", async () => {
+      const { workflow } = await provisioned(DECLARED);
+      const { now, running, log } = await azureAfter(
+        workflow,
+        ["app:1", "app:2"],
+        ["job-tick app:2"],
+      );
+      expect(log).toContain("The scheduled job tick wasn't changed");
+      expect(running("worker-beat")).toEqual(["app:1"]);
+      for (const job of ["job-report", "job-tick"]) {
+        expect(now.jobs[job]?.properties.template.containers[0]?.image).toBe("app:1");
+      }
+      expect(now.twice).toEqual([]);
+    });
+  },
+);

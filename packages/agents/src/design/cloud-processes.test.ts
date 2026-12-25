@@ -30,7 +30,8 @@ const SERVERS = [
     id: "azure",
     compute: "vm-compose",
     address: "azurerm_linux_virtual_machine.app",
-    web: "container-apps",
+    // Its Container Apps runs both too (../azure/processes.test.ts).
+    web: "app-service",
   },
   {
     id: "gcp",
@@ -74,6 +75,7 @@ const text = (plan: DeployPlan, deps: TestPhaseDeps) =>
 describe.each(SERVERS)("design of an app with workers and jobs on $id's $compute", (cloud) => {
   const { id, compute, web } = cloud;
   const setFlags = [`compute=${compute}`];
+  const onWeb = { setFlags: [`compute=${web}`] };
 
   it("plans both, with the jobs' secret and a server that is large enough", async () => {
     const { deps } = await managedCloudProject(id, { deployed: false, facts: FACTS });
@@ -160,7 +162,7 @@ describe.each(SERVERS)("design of an app with workers and jobs on $id's $compute
 
   it("keeps the plan's own ones in a move to it, and says what another compute drops", async () => {
     const { deps } = await managedCloudProject(id, { deployed: false });
-    const { plan } = await design(id, deps);
+    const { plan } = await design(id, deps, onWeb);
     expect(plan.target).toMatchObject({ compute: web });
     const processes = {
       workers: [
@@ -176,7 +178,7 @@ describe.each(SERVERS)("design of an app with workers and jobs on $id's $compute
     expect(moved.plan.processes).toMatchObject(processes);
 
     await writeArtifact("plan", deps.paths.files.plan, { ...plan, processes });
-    const stayed = await design(id, deps);
+    const stayed = await design(id, deps, onWeb);
     expect(stayed.plan.processes.cron).toEqual([]);
     const dropped =
       id === "aws"
@@ -190,7 +192,7 @@ describe.each(SERVERS)("design of an app with workers and jobs on $id's $compute
 
   it("keeps them out of the plan on its other compute, and says so", async () => {
     const { deps } = await managedCloudProject(id, { deployed: false, facts: FACTS });
-    const { plan, warnings } = await design(id, deps);
+    const { plan, warnings } = await design(id, deps, onWeb);
     expect(plan.target).toMatchObject({ compute: web });
     expect(plan.processes.cron).toEqual([]);
     expect(plan.processes.workers.map(({ name }) => name)).toEqual(id === "aws" ? ["worker"] : []);

@@ -72,6 +72,26 @@ export const azureContainerAppSize = (config: Config) => ({
   zoneRedundant: config.zoneRedundant === true,
 });
 
+/** What a container has: Azure takes memory in steps of half a GB, with half as many CPUs. */
+export function azureContainerSize(memoryMb: number): { cpu: number; memoryGb: number } {
+  const memoryGb = Math.max(1, Math.ceil(memoryMb / 512)) / 2;
+  return { cpu: memoryGb / 2, memoryGb };
+}
+
+/**
+ * What runs beside the app on Container Apps, as OpsCrew's design writes it for the price: the memory
+ * of each copy of a worker in MB (`512`, or `512,256`), and what a month of its scheduled jobs takes.
+ */
+export function azureProcessLoad(config: Config) {
+  return {
+    workers: String(config.workerMemoryMb ?? "")
+      .split(",")
+      .filter((mb) => Number(mb) > 0)
+      .map((mb) => azureContainerSize(Number(mb))),
+    jobGbSeconds: numberOr(config.jobGbSeconds, 0),
+  };
+}
+
 export const azureCacheSize = (config: Config) => ({
   sku: textOr(config.sku, "Balanced_B0"),
   highAvailability: config.highAvailability === true,

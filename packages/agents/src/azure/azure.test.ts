@@ -1091,7 +1091,7 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
     it("names the workers and cron jobs that won't run", async () => {
       const { deps, design } = await setUp();
       const idle = async (declared?: DeclaredApp) =>
-        (await design(["compute=container-apps"], declared)).warnings.filter((one) =>
+        (await design(["compute=app-service"], declared)).warnings.filter((one) =>
           /only the web process/.test(one),
         );
       expect(await idle()).toEqual([]);

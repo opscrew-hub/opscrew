@@ -20,9 +20,11 @@ export {
   type AzureCredentials,
   AzureProviderError,
   azureAppResourceName,
+  azureJobName,
   azureResourceGroupName,
   azureUniqueNames,
   azureUniquePart,
+  azureWorkerName,
   createAzureConnector,
 } from "./connector";
 export {
@@ -157,6 +159,8 @@ export const AZURE_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.appEnv === undefined ? {} : { appEnv: input.appEnv }),
       ...(input.secretNames === undefined ? {} : { secretNames: input.secretNames }),
       ...(input.stopGraceSeconds === undefined ? {} : { stopGraceSeconds: input.stopGraceSeconds }),
+      ...(input.workers === undefined ? {} : { workers: input.workers }),
+      ...(input.jobs === undefined ? {} : { jobs: input.jobs }),
       github: {
         owner,
         repo,
@@ -185,6 +189,8 @@ export const AZURE_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.secretNames === undefined ? {} : { secretNames: input.secretNames }),
       ...(input.appEnv === undefined ? {} : { appEnv: input.appEnv }),
       ...(input.processes === undefined ? {} : { processes: input.processes }),
+      ...(input.workers === undefined ? {} : { workers: input.workers }),
+      ...(input.jobs === undefined ? {} : { jobs: input.jobs }),
     }),
   workflowTemplate: { id: "azure-deploy", revision: 2 },
 };

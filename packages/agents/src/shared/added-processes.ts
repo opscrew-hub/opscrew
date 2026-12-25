@@ -53,6 +53,23 @@ function deployedServices(workflow: string): string[] {
   }
 }
 
+const ProcessListSchema = z.array(
+  z.looseObject({ kind: z.enum(["worker", "job"]), name: z.string() }),
+);
+
+/** What a workflow for Azure Container Apps deploys beside the app: its step has the list as JSON. */
+function processList(workflow: string): string[] {
+  const [, json] = /^ +PROCESSES: (".*")$/m.exec(workflow) ?? [];
+  if (json === undefined) return [];
+  try {
+    return ProcessListSchema.parse(JSON.parse(JSON.parse(json))).map(({ kind, name }) =>
+      keyOf(kind === "job" ? "cron job" : "worker", name),
+    );
+  } catch {
+    return [];
+  }
+}
+
 /** Those of `processes` that the deploy `files` under `root` run. */
 async function inFiles(root: string, files: DeployFiles, processes: ReturnType<typeof enabledOf>) {
   const read = async (file: string) => (await readTextIfExists(join(root, file))) ?? "";
@@ -67,11 +84,13 @@ async function inFiles(root: string, files: DeployFiles, processes: ReturnType<t
   } else {
     const text = await read(files.workflow);
     const services = deployedServices(text);
+    const list = processList(text);
     // Each job has a comment line of its own in the crontab, which the workflow has as a string.
     runs = ({ kind, name }) =>
-      kind === "worker"
+      list.includes(keyOf(kind, name)) ||
+      (kind === "worker"
         ? services.includes(name)
-        : services.includes("cron") && new RegExp(`# ${name}(?![\\w-])`).test(text);
+        : services.includes("cron") && new RegExp(`# ${name}(?![\\w-])`).test(text));
   }
   return processes.filter(runs).map(({ kind, name }) => keyOf(kind, name));
 }
@@ -80,16 +99,17 @@ const keptOf = async (deps: Pick<PhaseDeps, "paths">) =>
   (await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema))?.serverProcesses;
 
 /**
- * What the next deploy adds to the server of an app that is deployed on a managed cloud (feature
- * 110): the plan's enabled workers and scheduled jobs that the last whole `provision` didn't have
- * ({@link keepProcesses}). An app that was provisioned before OpsCrew kept them, or on another
- * computer, has them in its deploy `files`, as they are before this run writes them. Undefined when
- * it adds none.
+ * What the next deploy adds to an app that is deployed on a managed cloud (feature 110), on its
+ * server or on Azure Container Apps: the plan's enabled workers and scheduled jobs that the last
+ * whole `provision` didn't have ({@link keepProcesses}). An app that was provisioned before OpsCrew
+ * kept them, or on another computer, has them in its deploy `files`, as they are before this run
+ * writes them. Undefined when it adds none.
  */
 export async function addedProcesses(
   deps: Pick<PhaseDeps, "paths">,
   plan: Processes,
   files: DeployFiles,
+  to: "the app's server" | "the app" = "the app's server",
 ): Promise<string | undefined> {
   const planned = enabledOf(plan);
   let before = await keptOf(deps);
@@ -110,16 +130,16 @@ export async function addedProcesses(
       ? []
       : [`the ${kind}${names.length === 1 ? "" : "s"} ${listText(names)}`];
   });
-  return `This adds to the app's server, beside its web process: ${parts.join(" and ")}. ${added.length === 1 ? "It starts" : "They start"} with the next deploy.`;
+  return `This adds to ${to}, beside its web process: ${parts.join(" and ")}. ${added.length === 1 ? "It starts" : "They start"} with the next deploy.`;
 }
 
-/** Keeps which workers and scheduled jobs a whole `provision` of `plan` has: none without a server. */
+/** Keeps which workers and scheduled jobs a whole `provision` of `plan` has: none on a compute without. */
 export async function keepProcesses(
   deps: Pick<PhaseDeps, "paths">,
   plan: Processes,
-  onServer: boolean,
+  runsThem: boolean,
 ): Promise<void> {
-  const now = onServer ? enabledOf(plan).map(({ kind, name }) => keyOf(kind, name)) : [];
+  const now = runsThem ? enabledOf(plan).map(({ kind, name }) => keyOf(kind, name)) : [];
   const kept = await keptOf(deps);
   if (JSON.stringify(kept ?? []) === JSON.stringify(now)) return;
   await changeGenerated(deps, (values) => ({ ...values, serverProcesses: now }));

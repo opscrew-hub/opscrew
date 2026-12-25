@@ -31,6 +31,7 @@ import { managedRenderInputs } from "../design/managed-php";
 import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
 import { forgetDatabaseLogin, managedStoreNames } from "../provision/managed-values";
+import { cloudWorkerAndJobNames, cloudWorkersAndJobs } from "../shared/cloud-jobs";
 import { addressUrl, readManagedAddress, readOwnId } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
@@ -97,6 +98,7 @@ export async function runAzureStatus(
     environment: deps.paths.environment,
     region: target.region,
     computeKind: target.compute,
+    ...cloudWorkerAndJobNames(plan),
   });
   const address = await readManagedAddress(deps, plan, ADDRESS_OUTPUTS, options.engine);
   const lines = [
@@ -197,6 +199,7 @@ export async function runAzureVerify(
     environment: deps.paths.environment,
     region: target.region,
     computeKind: target.compute,
+    ...cloudWorkerAndJobNames(plan),
   });
   checks.push({
     id: "azure-compute",
@@ -268,6 +271,7 @@ export async function runAzureDrift(
       containerPort: port,
       secretNames,
       ...managedRenderInputs(plan),
+      ...cloudWorkersAndJobs(plan),
     });
 
   const renders = [target, withBinding(target, false), withBinding(target, true)].map(render);

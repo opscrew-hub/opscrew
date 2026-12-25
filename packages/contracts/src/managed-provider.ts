@@ -78,6 +78,29 @@ export interface ManagedCloudWorker {
   readonly memoryMb?: number;
   /** Seconds a stopping copy gets to finish its job; absent: the platform's default. */
   readonly stopGraceSeconds?: number;
+  /**
+   * How the app's image starts it: the arguments its container gets, as they are. A renderer that
+   * doesn't take them starts `command` itself.
+   */
+  readonly start?: readonly string[];
+}
+
+/**
+ * One of the app's enabled scheduled jobs (the plan's `processes.cron`), for a cloud that starts a
+ * container of the app's image at the job's times (feature 110).
+ */
+export interface ManagedCloudJob {
+  /** The job's name: lower-case letters, digits and hyphens. */
+  readonly name: string;
+  /** Its times in UTC, in the cloud's own syntax. */
+  readonly schedule: string;
+  /** How the app's image starts it, as {@link ManagedCloudWorker.start}. */
+  readonly start: readonly string[];
+  readonly memoryMb: number;
+  /** Seconds after which the cloud stops a run: the next one is due then. */
+  readonly timeoutSeconds: number;
+  /** Whether it calls the app, at the address its deploy gives it in `OPSCREW_APP_URL`. */
+  readonly callsApp: boolean;
 }
 
 /**
@@ -253,6 +276,8 @@ export interface ManagedCloudConnector {
     readonly computeKind: string;
     /** The app's enabled workers, by name, for a compute that runs each as a service of its own. */
     readonly workers?: readonly string[];
+    /** Its enabled scheduled jobs, by name, for a compute whose cloud starts them. */
+    readonly jobs?: readonly string[];
   }): Promise<ManagedCloudStatusSummary>;
   /**
    * How long the cloud's autoscaling has kept the app at `most` copies. Read-only. `undefined`
@@ -471,6 +496,8 @@ export interface ManagedCloudProviderDefinition {
     readonly secretNames?: readonly string[];
     /** The app's enabled workers (the plan's `processes.workers`). */
     readonly workers?: readonly ManagedCloudWorker[];
+    /** The app's enabled scheduled jobs, for a compute whose cloud starts them. */
+    readonly jobs?: readonly ManagedCloudJob[];
     /**
      * The app's newest image in its own registry (`repository@sha256:…`, from the connector's
      * `latestImage`), for a compute that can't start without it: until it is set, that compute is
@@ -557,6 +584,8 @@ export interface ManagedCloudProviderDefinition {
     readonly secretNames?: readonly string[];
     /** The app's enabled workers, as `renderHcl`'s `workers`. */
     readonly workers?: readonly ManagedCloudWorker[];
+    /** The app's enabled scheduled jobs, as `renderHcl`'s `jobs`. */
+    readonly jobs?: readonly ManagedCloudJob[];
     /** What runs beside the app's web process on a server with Docker Compose. */
     readonly processes?: ManagedCloudProcesses;
     /**

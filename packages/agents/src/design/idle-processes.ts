@@ -5,6 +5,7 @@ import type {
   DeployPlan,
   GcpTarget,
   ProjectFacts,
+  ScheduleTarget,
 } from "@opscrew/plan-schema";
 import { workerName } from "./components";
 
@@ -18,6 +19,8 @@ interface Runs {
   readonly cron: boolean;
   /** The same cloud's compute that runs all of them. */
   readonly server: "ec2-compose" | "vm-compose" | "compute-engine";
+  /** The cloud whose own scheduler starts the jobs there; a server's are supercronic's. */
+  readonly scheduler?: ScheduleTarget;
 }
 
 const AWS_WEB = { workers: false, cron: false, server: "ec2-compose" } as const;
@@ -38,9 +41,10 @@ const COMPUTES: Readonly<Record<CloudCompute, Runs>> = {
   "vm-compose": { place: "an Azure server", workers: true, cron: true, server: "vm-compose" },
   "container-apps": {
     place: "Azure Container Apps",
-    workers: false,
-    cron: false,
+    workers: true,
+    cron: true,
     server: "vm-compose",
+    scheduler: "azure",
   },
   "app-service": { place: "Azure App Service", workers: false, cron: false, server: "vm-compose" },
   "compute-engine": {
@@ -55,6 +59,17 @@ const COMPUTES: Readonly<Record<CloudCompute, Runs>> = {
 /** Whether `compute` runs the app's workers, and its scheduled jobs. */
 export const computeRuns = (compute: CloudCompute): { workers: boolean; cron: boolean } =>
   COMPUTES[compute];
+
+/** Whether `compute` is a server that runs them in Docker Compose, as OpsCrew's own servers do. */
+export const runsOnServer = (compute: CloudCompute): boolean =>
+  COMPUTES[compute].server === compute;
+
+/** The same cloud's compute that is a server. */
+export const serverOf = (compute: CloudCompute): CloudCompute => COMPUTES[compute].server;
+
+/** The cloud whose own scheduler starts the app's jobs on `compute`; none on a server. */
+export const schedulerOf = (compute: CloudCompute): ScheduleTarget | undefined =>
+  COMPUTES[compute].scheduler;
 
 /**
  * The warning that names the app's enabled workers and cron jobs that nothing runs on `compute`,

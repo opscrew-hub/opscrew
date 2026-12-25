@@ -14,9 +14,11 @@ import {
 import {
   type AwsTarget,
   type AzureTarget,
+  cloudSchedule,
   type DeclaredApp,
   type DeployPlan,
   type GcpTarget,
+  isManagedCloudTarget,
   type ProjectFacts,
   type Requirements,
   readSchedule,
@@ -32,7 +34,13 @@ import {
   routeJobsWhy,
   uncallableRouteJobs,
 } from "./components";
-import { type CloudCompute, computeRuns, idleProcesses } from "./idle-processes";
+import {
+  type CloudCompute,
+  computeRuns,
+  idleProcesses,
+  schedulerOf,
+  serverOf,
+} from "./idle-processes";
 
 type Processes = DeployPlan["processes"];
 
@@ -148,16 +156,46 @@ export function processWarnings(
 /**
  * `processes` as far as `compute` runs them, for the plan, and those that are off, so they stay off
  * on another compute.
- * @throws in plain English, naming the job, for a schedule that no server runs.
+ * @throws in plain English, naming the job, for a schedule that the server, or the cloud's own
+ *   scheduler, can't run at those times.
  */
 export function processesOn(compute: CloudCompute, { planned, all }: CloudProcesses): Processes {
   const runs = computeRuns(compute);
-  if (runs.cron) for (const job of all.cron) if (job.enabled) readSchedule(job);
+  if (runs.cron) {
+    for (const job of all.cron.filter(({ enabled }) => enabled)) cloudJobSchedule(job, compute);
+  }
   const off = ({ enabled }: { enabled: boolean }) => !enabled;
   return {
     workers: runs.workers ? planned.workers : planned.workers.filter(off),
     cron: runs.cron ? planned.cron : planned.cron.filter(off),
   };
+}
+
+/**
+ * `job`'s schedule in the syntax of what starts it on `compute`: the cloud, or a server's own.
+ * @throws OpsCrewError `INVALID_INPUT` naming the job and what to write instead, when the cloud can't
+ *   run it at the same times as a server.
+ */
+export function cloudJobSchedule(
+  job: { name: string; schedule: string },
+  compute: CloudCompute,
+): string {
+  const cloud = schedulerOf(compute);
+  if (cloud === undefined) {
+    readSchedule(job);
+    return job.schedule;
+  }
+  try {
+    return cloudSchedule(job, cloud);
+  } catch (error) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      error instanceof Error ? error.message : String(error),
+      {
+        hint: `Change the schedule where the job is declared, or run the app on a server, which starts its jobs itself (\`opscrew design --set compute=${serverOf(compute)}\`).`,
+      },
+    );
+  }
 }
 
 /** Names the workers that only `opscrew/plan.yaml` has: one taken out of the declared file runs on. */
@@ -306,6 +344,8 @@ export async function requireCronInImage(root: string, plan: DeployPlan): Promis
   const { build, dockerfile } = plan.app;
   if (build?.builder !== "generated-dockerfile") return;
   if (!plan.processes.cron.some(({ enabled }) => enabled)) return;
+  // A cloud's own scheduler starts the job's command itself.
+  if (isManagedCloudTarget(plan.target) && schedulerOf(plan.target.compute) !== undefined) return;
   const text = await readTextIfExists(join(root, dockerfile));
   if (text === undefined || /^[^#\n]*supercronic/m.test(text)) return;
   throw new OpsCrewError(

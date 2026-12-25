@@ -19,7 +19,6 @@ const SERVERS = ["ec2-compose", "vm-compose", "compute-engine"] as const;
 describe("the workers and cron jobs a managed cloud's compute doesn't run", () => {
   it.each([
     ["cloud-run", "Cloud Run", "compute-engine"],
-    ["container-apps", "Azure Container Apps", "vm-compose"],
     ["app-service", "Azure App Service", "vm-compose"],
     ["lambda-web", "AWS Lambda", "ec2-compose"],
     ["lightsail-containers", "Amazon Lightsail", "ec2-compose"],
@@ -37,8 +36,8 @@ describe("the workers and cron jobs a managed cloud's compute doesn't run", () =
     expect(idleProcesses(compute, NONE, processes(["worker"], []))).toBeUndefined();
   });
 
-  it("says nothing on a server, which runs both", () => {
-    for (const compute of SERVERS) {
+  it("says nothing on a server and on Azure Container Apps, which run both", () => {
+    for (const compute of [...SERVERS, "container-apps"] as const) {
       expect(computeRuns(compute)).toMatchObject({ workers: true, cron: true });
       expect(
         idleProcesses(compute, LIBRARY, processes(["worker"], ["cleanup"])),

@@ -33,7 +33,7 @@ import {
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { databaseTlsText } from "../design/database-tls";
-import { computeRuns } from "../design/idle-processes";
+import { computeRuns, runsOnServer } from "../design/idle-processes";
 import { managedRenderInputs } from "../design/managed-php";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
 import {
@@ -51,6 +51,7 @@ import { type RunningCompute, runningVariables } from "../provision/running-vari
 import type { ProvisionServices } from "../provision/types";
 import { addedProcesses, keepProcesses } from "../shared/added-processes";
 import { resizedServerTexts } from "../shared/cloud-data";
+import { cloudWorkerAndJobNames, cloudWorkersAndJobs } from "../shared/cloud-jobs";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
@@ -311,6 +312,8 @@ export async function runAzureProvision(
   // While the app moves to another compute, the old one is still what it runs on.
   const computes = COMPUTES.filter(({ address }) => held.includes(address));
   const runs = computes.find((one) => one.computeKind !== target.compute) ?? computes[0];
+  // Those that the last design had are gone with their settings.
+  const { workers } = runs?.computeKind === "container-apps" ? cloudWorkerAndJobNames(plan) : {};
   /** A deploy only adds to the settings of a web app that stays, so none of the others get lost. */
   const adds =
     runs?.computeKind === "app-service" && target.compute === "app-service" && !earlierWebApp;
@@ -338,6 +341,7 @@ export async function runAzureProvision(
       engine: options.engine,
       region: target.region,
       runs,
+      ...(workers === undefined ? {} : { workers }),
       stored: vault,
       again,
     }),
@@ -352,7 +356,11 @@ export async function runAzureProvision(
       connector: vault,
       outputs: withCache(before),
       held,
-      ...(runs === undefined ? {} : { runs: { computeKind: runs.computeKind } }),
+      ...(runs === undefined
+        ? {}
+        : {
+            runs: { computeKind: runs.computeKind, ...(workers === undefined ? {} : { workers }) },
+          }),
       running,
       server,
       unread: async () => earlierServer,
@@ -423,11 +431,18 @@ export async function runAzureProvision(
   // `round()` runs (since `round()` can run twice when binding a custom domain, a declined
   // hand-edited workflow must not be asked about a second time).
   const web = requireWebProcess(plan, "the Azure render");
-  const processes = computeRuns(target.compute).cron ? cloudProcesses(plan) : undefined;
+  const processes = runsOnServer(target.compute) ? cloudProcesses(plan) : undefined;
+  // On Container Apps, a Container App or a job each.
+  const beside = cloudWorkersAndJobs(plan);
   const added =
-    processes === undefined || held.length === 0
+    !computeRuns(target.compute).cron || held.length === 0
       ? undefined
-      : await addedProcesses(deps, plan, { workflow: plan.cicd.workflowPath });
+      : await addedProcesses(
+          deps,
+          plan,
+          { workflow: plan.cicd.workflowPath },
+          runsOnServer(target.compute) ? "the app's server" : "the app",
+        );
   const workflowFile = plugin.renderWorkflow({
     appName: plan.app.name,
     environment: deps.paths.environment,
@@ -441,6 +456,7 @@ export async function runAzureProvision(
     ...managedRenderInputs(plan),
     ...managedCloudVariableInputs(plan),
     ...(processes === undefined ? {} : { processes }),
+    ...beside,
     imageRegistry: target.components.registry === undefined ? "ghcr" : "acr",
   });
   if (target.components.registry === undefined) {
@@ -475,6 +491,7 @@ export async function runAzureProvision(
       containerPort: web.port,
       secretNames: values.names,
       ...managedRenderInputs(plan),
+      ...beside,
     });
     for (const file of hclFiles) safeRepoPath(infraDir, file.path);
     await mkdir(infraDir, { recursive: true });
@@ -624,7 +641,7 @@ export async function runAzureProvision(
         });
 
   const planOnly = options.planOnly === true;
-  if (!planOnly) await keepProcesses(deps, plan, processes !== undefined);
+  if (!planOnly) await keepProcesses(deps, plan, computeRuns(target.compute).cron);
   const address = addressOf(last.outputs);
   const staticIp = last.outputs.static_ip;
   const dns = await syncManagedDns(deps, {

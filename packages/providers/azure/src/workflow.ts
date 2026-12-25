@@ -19,6 +19,7 @@ import {
   azureServerAddressName,
   azureUniqueNames,
 } from "./connector";
+import { type AzureProcesses, processSteps } from "./processes";
 import { serverDeployScript } from "./server";
 import { azureSecretReferences, hasOwnRegistry } from "./services";
 
@@ -53,6 +54,9 @@ export interface RenderAzureWorkflowInput {
   readonly secretNames?: readonly string[];
   /** What the app's own server runs beside its web process. */
   readonly processes?: ManagedCloudProcesses;
+  /** The app's enabled workers and scheduled jobs, which Container Apps runs beside the app. */
+  readonly workers?: AzureProcesses["workers"];
+  readonly jobs?: AzureProcesses["jobs"];
   /** The app's plain settings, for Container Apps. */
   readonly appEnv?: Readonly<Record<string, string>>;
 }
@@ -435,6 +439,14 @@ ${script}
     const env = `          RG_NAME: ${yamlString(rgName)}
           CONTAINER_APP: ${yamlString(appResourceName)}
           HEALTH_PATH: ${literal(healthPath)}`;
+    const beside = processSteps(input, {
+      env,
+      plain,
+      references,
+      identity: runtimeIdentity,
+      vaultEnv,
+      literal,
+    });
     deployStep = `      - name: Deploy the image and the app's settings to Azure Container Apps
         env:
 ${env}
@@ -479,7 +491,7 @@ ${command("          az containerapp update", [
             echo "::error title=The new version didn't start::$latest listens, but answered $HEALTH_PATH with $status. ${CONTAINER_APP_LOGS}"
             exit 1
           fi
-
+${beside.deploy}
       - name: Put the version before it back
         if: \${{ failure() || cancelled() }}
         env:
@@ -539,7 +551,7 @@ ${CONTAINER_APP_FUNCTIONS}
             echo "::error title=The app may be down::The version before it, $previous, isn't back. $why, so the new version has the visitors until a deploy works. ${CONTAINER_APP_LOGS}"
           else
             echo "::error title=The app is down::The version before it, $previous, doesn't work either. $why. The app is down until a deploy works. ${CONTAINER_APP_LOGS}"
-          fi`;
+          fi${beside.back}`;
   }
 
   const signIn = `      - name: Authenticate to Azure via GitHub OIDC (keyless)

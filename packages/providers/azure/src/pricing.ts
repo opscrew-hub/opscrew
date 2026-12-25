@@ -12,6 +12,7 @@ import {
   azureCacheSize,
   azureContainerAppSize,
   azureDatabaseSize,
+  azureProcessLoad,
   azureServicePlanSku,
   azureStorageReplication,
   azureVmSize,
@@ -50,6 +51,8 @@ export const AZURE_UNIT_RATES_USD = {
    */
   containerAppsCpuMonthly: 32.2,
   containerAppsGbMonthly: 7.9,
+  /** A second of a run of a job, for each GB of memory: with half a CPU, which Azure bills as busy. */
+  containerAppsJobGbSecond: 0.000015,
   /**
    * What Azure bills beside an environment in a network of its own: a Standard load balancer and two
    * public addresses. https://learn.microsoft.com/azure/container-apps/custom-virtual-networks#managed-resources
@@ -223,7 +226,15 @@ function componentPrice(
     const copy = cpu * rates.containerAppsCpuMonthly + memoryGb * rates.containerAppsGbMonthly;
     // One that sleeps when nobody visits it: a third of a copy that never does.
     const copies = minReplicas > 0 ? minReplicas : 1 / 3;
-    return { monthlyUsd: copy * copies + rates.containerAppsNetworkMonthly };
+    const { workers, jobGbSeconds } = azureProcessLoad(config);
+    const beside = workers.reduce(
+      (sum, worker) =>
+        sum +
+        worker.cpu * rates.containerAppsCpuMonthly +
+        worker.memoryGb * rates.containerAppsGbMonthly,
+      jobGbSeconds * rates.containerAppsJobGbSecond,
+    );
+    return { monthlyUsd: copy * copies + beside + rates.containerAppsNetworkMonthly };
   }
   if (name === "database" && (service === "flexible-postgres" || service === "flexible-mysql")) {
     const { sku, zoneRedundant, storageGb } = azureDatabaseSize(service, config);
