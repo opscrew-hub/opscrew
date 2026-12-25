@@ -169,7 +169,8 @@ export interface ManagedCloudStatusSummary {
     readonly address?: string;
     /**
      * The name of the reservation that keeps `address`; false when the cloud only lends it. Absent:
-     * nobody could tell.
+     * nobody could tell. Without an answer about the server: whether the reservation that the
+     * question names is still there.
      */
     readonly addressReservedAs?: string | false;
   };
@@ -283,6 +284,8 @@ export interface ManagedCloudConnector {
     readonly workers?: readonly string[];
     /** Its enabled scheduled jobs, by name, for a compute whose cloud starts them. */
     readonly jobs?: readonly string[];
+    /** The user's reservation that the server's files name, asked about when the server isn't found. */
+    readonly reservedAs?: string;
   }): Promise<ManagedCloudStatusSummary>;
   /**
    * How long the cloud's autoscaling has kept the app at `most` copies. Read-only. `undefined`

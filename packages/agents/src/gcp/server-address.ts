@@ -16,8 +16,8 @@ export interface ServerAddress {
 /**
  * Google Cloud lends a server an address until it stops; one from OpsCrew 0.2.17 or older has such
  * an address. Reserving that same address keeps it, so it is read from Google Cloud itself: the
- * last apply's may have changed since. One that the user reserved is used as it is. Empty when there is nothing to look up: no server yet, or
- * its address is reserved.
+ * last apply's may have changed since. One that the user reserved is used as it is. Empty when there
+ * is nothing to look up: no server yet, or its address is reserved.
  */
 export async function serverAddress(
   deps: Pick<PhaseDeps, "redactor">,
@@ -44,6 +44,7 @@ export async function serverAddress(
       environment: app.environment,
       region: app.region,
       computeKind: app.compute,
+      ...(input.reservedAs === undefined ? {} : { reservedAs: input.reservedAs }),
     });
     if (typeof compute.addressReservedAs === "string") {
       return { reservedAs: compute.addressReservedAs };
@@ -51,7 +52,10 @@ export async function serverAddress(
     if (compute.address !== undefined && compute.addressReservedAs === false) {
       return { present: compute.address };
     }
-    answered = compute.address === undefined && !compute.status.startsWith("HTTP ");
+    // A server that isn't found says nothing of the reservation; the list of them may.
+    answered =
+      compute.address === undefined &&
+      (!compute.status.startsWith("HTTP ") || compute.addressReservedAs === false);
     found =
       compute.address === undefined
         ? `the server's state there is ${compute.status}`
