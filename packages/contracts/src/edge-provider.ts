@@ -160,10 +160,11 @@ export interface EdgeRootInput {
    */
   dependsOnDnsModule?: boolean;
   /**
-   * Given only when the domain's DNS records are written outside this root (OpsCrew Managed DNS,
-   * #599): the hostnames the edge must not ask a certificate for yet, because they don't point at
-   * it; empty when there are none. The root then has no DNS module either, so the edge leaves out
-   * what waits for one. Absent, the root contribution is what it was before this field existed.
+   * The hostnames the edge must not ask a certificate for yet, because they don't point at it.
+   * Given when the domain's DNS records are written outside this root (OpsCrew Managed DNS, #599),
+   * empty with none: the root then has no DNS module, so the edge leaves out what waits for one.
+   * With the records in this root, given only to an edge with `certificateNeedsDns` and with such
+   * hostnames (#607). Absent, the root contribution is what it was before this field existed.
    */
   certificateLater?: readonly string[];
 }

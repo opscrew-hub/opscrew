@@ -14,7 +14,7 @@ import {
 import { LOCALHOST_TLS } from "../edge/localhost";
 import { LETSENCRYPT } from "../edge/nginx";
 import { OPENLITESPEED_SITE_FILES } from "../edge/openlitespeed";
-import { dnssrvOriginFolder, usesDnssrvOriginCertificate } from "../predicates";
+import { originCertificateFolder } from "../predicates";
 import { shellQuote } from "../runtime/services";
 import { runtimeDir } from "../runtime-dir";
 import {
@@ -62,9 +62,11 @@ function localLeaf(plan: DeployPlan, tls: string): string[] {
   ];
 }
 
-/** A placeholder for the certificate the server gets by DNS-01 (#599). */
-function dns01Placeholder(app: string): string[] {
-  const dir = `${CHECK}/tls/${dnssrvOriginFolder(app)}`;
+/** A placeholder for the certificate behind an edge that proves itself with a header (#599). */
+function ownPlaceholder(plan: DeployPlan): string[] {
+  const folder = originCertificateFolder(plan);
+  if (folder === undefined) return [];
+  const dir = `${CHECK}/tls/${folder}`;
   return [`    mkdir -p ${dir}`, placeholder(`${dir}/origin.key`, `${dir}/origin.pem`)];
 }
 
@@ -131,7 +133,7 @@ export function edgeCheckStep(plan: DeployPlan, o: EdgeFiles): string[] {
           `    cp ${originPullPem(plan)} ${tls}/pull.pem`,
         ]
       : []),
-    ...(usesDnssrvOriginCertificate(plan) ? dns01Placeholder(app) : []),
+    ...ownPlaceholder(plan),
     ...(plan.target.provider === "localhost" ? localLeaf(plan, tls) : []),
     ...(certbot
       ? [`    mkdir -p ${live}`, placeholder(`${live}/privkey.pem`, `${live}/fullchain.pem`)]

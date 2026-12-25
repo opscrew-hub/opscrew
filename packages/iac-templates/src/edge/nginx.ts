@@ -6,7 +6,6 @@
  */
 import { edgeProvider } from "@opscrew/edge-providers";
 import type { LoadBalancerPolicy } from "@opscrew/plan-schema";
-import { dnssrvOriginFolder } from "../predicates";
 import { BASELINE_HEADERS, HSTS, shellQuote, splitByOrigin } from "../runtime/services";
 import type { BasicAuthSite } from "./basic-auth";
 import { nginxClosedLines } from "./closed";
@@ -242,10 +241,10 @@ export interface NginxSite {
   /** `direct` mode: the hostnames among `hosts` served with the app's Cloudflare origin certificate. */
   origin?: readonly string[] | undefined;
   /**
-   * `direct` mode: every hostname is served with the certificate the server gets by DNS-01, from
-   * its own folder (`dnssrvOriginFolder`), without a client certificate (#599).
+   * `direct` mode: every hostname is served with the certificate in this folder beside the app's
+   * (`originCertificateFolder`), without a client certificate (#599).
    */
-  dns01?: boolean;
+  ownCertificate?: string | undefined;
   /** `client_max_body_size`, in MB (`app.maxBodyMb`). */
   maxBodyMb: number;
   /**
@@ -583,8 +582,8 @@ export function nginxSite(site: NginxSite): string[] {
       ]),
     ];
   }
-  if (site.dns01 === true) {
-    const own = nginxTlsDir(dnssrvOriginFolder(site.app));
+  if (site.ownCertificate !== undefined) {
+    const own = nginxTlsDir(site.ownCertificate);
     return [
       ...lines,
       ...redirectServer(site.hosts, false),

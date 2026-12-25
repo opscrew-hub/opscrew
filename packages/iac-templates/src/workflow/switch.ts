@@ -74,6 +74,7 @@ import {
   phpRequestTimeoutSeconds,
   phpRuntimeOf,
 } from "../php/server";
+import { originCertificateFolder, usesSelfSignedOriginCertificate } from "../predicates";
 import { pythonKamalProxyFlags } from "../python/server";
 import { rubyKamalProxyFlags } from "../ruby/server";
 import {
@@ -2150,6 +2151,32 @@ const PREVIOUS_ADDITIONS = ".additions.previous";
 const PREVIOUS_EDGE = ".edge.previous";
 
 /**
+ * Makes the certificate the server signs itself (`usesSelfSignedOriginCertificate`, #607), under the
+ * edge's lock: when there is none, when the site's hostnames changed, and a year before it ends.
+ */
+function selfSignedCertificate(plan: DeployPlan, restoreRoute: readonly string[]): string[] {
+  const dir = `${EDGE}/tls/${originCertificateFolder(plan)}`;
+  const hosts = siteHosts(plan);
+  const names = shellQuote(hosts.join(" "));
+  const san = shellQuote(`subjectAltName=${hosts.map((host) => `DNS:${host}`).join(",")}`);
+  return [
+    `  if [ ! -s ${dir}/origin.key ] || [ "$(cat ${dir}/names 2> /dev/null)" != ${names} ] ||`,
+    `    ! openssl x509 -checkend 31536000 -noout -in ${dir}/origin.pem > /dev/null 2>&1; then`,
+    "    if ! (",
+    `      umask 077 && mkdir -p ${dir} &&`,
+    `        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -sha256 -days 3650 -subj ${shellQuote(`/CN=${plan.app.name}`)} -addext ${san} -keyout ${dir}/origin.key.new -out ${dir}/origin.pem.new 2> /dev/null &&`,
+    `        mv -f ${dir}/origin.key.new ${dir}/origin.key && mv -f ${dir}/origin.pem.new ${dir}/origin.pem &&`,
+    `        printf '%s\\n' ${names} > ${dir}/names`,
+    "    ); then",
+    ...restoreRoute.map((line) => `      ${line}`),
+    `      echo "The server could not make the certificate it serves to its edge, so the site stays as it was. Install openssl on the server (apt-get install openssl), then deploy again."`,
+    "      exit 1",
+    "    fi",
+    "  fi",
+  ];
+}
+
+/**
  * The uploaded edge Compose file with the server's larger Caddy memory limit
  * ({@link caddyLimitCommands}), which the deploy compares and installs in its place.
  */
@@ -2642,6 +2669,7 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
     `  ${takeEdgeLock(plan)}`,
     `  docker network inspect ${EDGE_PROJECT} > /dev/null 2>&1 || docker network create ${EDGE_PROJECT} > /dev/null`,
     ...deployUser,
+    ...(usesSelfSignedOriginCertificate(plan) ? selfSignedCertificate(plan, restoreRoute) : []),
     `  uploaded="$(${stamp(EDGE_VERSION_KEY, "edge/compose.yaml")})"`,
     `  current="$(${stamp(EDGE_VERSION_KEY, `${EDGE}/compose.yaml`)} 2> /dev/null || true)"`,
     `  proxy="$(${stamp(EDGE_PROXY_KEY, `${EDGE}/compose.yaml`)} 2> /dev/null || true)"`,
