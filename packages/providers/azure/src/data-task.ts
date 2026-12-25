@@ -226,6 +226,12 @@ export async function runAzureDataTask(
   async function ended(name: string): Promise<string> {
     let silent = 0;
     for (let poll = 0; poll < (deps.maxPollAttempts ?? POLLS); poll++) {
+      if (input.stop?.aborted === true) {
+        throw new AzureProviderError(
+          "COMMAND_FAILED",
+          "OpsCrew stopped waiting for the data task.",
+        );
+      }
       // Two hours outlast a lost connection.
       const its = await arm(
         "Azure didn't show the run of the data task",
@@ -272,6 +278,7 @@ export async function runAzureDataTask(
   }
 
   let name = await running();
+  if (input.lookOnly === true) return { lines: [] };
   try {
     name ??= await start();
     const status = await ended(name);

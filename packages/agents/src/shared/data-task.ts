@@ -364,6 +364,23 @@ export function requireDataTask(
 }
 
 /**
+ * Stops before a change that a run of the data task has to follow, while another one is under way:
+ * two never run at once, so that one would be refused after the change. Read-only.
+ */
+export async function requireFreeDataTask(input: {
+  readonly connector: Pick<ManagedCloudConnector, "runDataTask">;
+  readonly appName: string;
+  readonly environment: string;
+  readonly region: string;
+  readonly outputs: Readonly<Record<string, unknown>>;
+}): Promise<void> {
+  const { connector, outputs, ...place } = input;
+  const { task, runs } = requireDataTask(connector, outputs);
+  const variables = { DATA_JOB: "check" };
+  await runs({ ...place, task, run: "look", variables, password: "", lookOnly: true });
+}
+
+/**
  * Runs `job` in the app's cloud and waits for it, for up to two hours. The same `run` again waits
  * for one that still runs, or goes on where a `copy` or a `load` was cut. The caller has the
  * approval of a job that changes the database, and writes the audit entry.
@@ -381,6 +398,8 @@ export async function runDataTask(input: {
   /** Names the run: at most 60 letters, digits and hyphens. */
   readonly run: string;
   readonly job: DataTaskJob;
+  /** Once aborted, it waits no longer, takes the login back and throws. */
+  readonly stop?: AbortSignal;
 }): Promise<DataTaskResult> {
   const { job } = input;
   const { database, task, runs } = requireDataTask(input.connector, input.outputs);
@@ -392,6 +411,7 @@ export async function runDataTask(input: {
     run: input.run,
     variables: variables(job, database),
     password: input.password,
+    ...(input.stop === undefined ? {} : { stop: input.stop }),
   });
   return dataTaskResult(job.job, end);
 }

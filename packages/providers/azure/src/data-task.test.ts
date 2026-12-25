@@ -401,6 +401,21 @@ describe("a run of the data task on Azure (feature 104)", () => {
     expect(long.did("GET", "/executions")).toHaveLength(481);
   });
 
+  it("only looks when it is asked to, and refuses beside another run", async () => {
+    const free = cloud({ states: [] });
+    expect(await free.run({ lookOnly: true })).toEqual({ lines: [] });
+    expect(free.calls.map(({ method }) => method)).toEqual(["GET"]);
+    const busy = cloud({ states: [], there: [execution("Running", "copy", "snap-2", "other")] });
+    await expect(busy.run({ lookOnly: true })).rejects.toThrow("still runs at Azure");
+  });
+
+  it("waits no longer once it is stopped, and takes the login back", async () => {
+    const azure = cloud({ states: ["Running"] });
+    await expect(azure.run({ stop: AbortSignal.abort() })).rejects.toThrow("stopped waiting");
+    expect(azure.versions.length).toBeGreaterThan(0);
+    expect(azure.versions.every(({ enabled }) => !enabled)).toBe(true);
+  });
+
   it("starts nothing without its infrastructure, and nothing that needs a file", async () => {
     const azure = cloud({ states: [] });
     await expect(azure.run({ task: undefined })).rejects.toMatchObject({
