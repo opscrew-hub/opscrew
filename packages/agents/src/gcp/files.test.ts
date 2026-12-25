@@ -339,7 +339,10 @@ describe("109 when an app that runs moves to its bucket on Google Cloud", () => 
   });
 
   it("says nothing of it for an app that doesn't run yet", async () => {
-    const { deps, plan, engine } = await project(GOOGLE, { outputs: {} });
+    const { deps, plan, engine } = await project(GOOGLE, {
+      outputs: {},
+      env: { APP_NAME: "shop" },
+    });
     await provisionWithValues("gcp", deps, { plan, engine });
     const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
     expect(JSON.stringify(requests)).not.toMatch(/new copies/i);
@@ -369,6 +372,7 @@ describe("109 what the design says of the app's keys and files on Google Cloud",
       outputs,
       cloud: fake.cloud,
       edit: () => plan,
+      env: { APP_NAME: "shop" },
     });
     server.engine.pending = [
       {
