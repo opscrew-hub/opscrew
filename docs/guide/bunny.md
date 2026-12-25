@@ -162,7 +162,8 @@ It works between servers OpsCrew creates at cloud providers:
 another one. OpsCrew shows the new server's address in the terminal before the plan for its certificate.
 Don't approve that plan yet: create a second key that allows the new address, set the variable to it and
 run `npx opscrew retarget` again. Keep the old key until `npx opscrew retarget --finish`, because the old
-server still renews its certificate with it, then delete it.
+server still renews its certificate with it, then delete it. If you undo the move with
+`npx opscrew retarget --abort` instead, set the variable back to the old key and delete the second one.
 
 ## What stays Cloudflare-only
 

@@ -27,6 +27,7 @@ import { followsBranch } from "../environments/branches";
 import { readRequirements } from "../provision";
 import { requireSiteValues } from "../serverless/shared";
 import { carryRecords, hasDeployment } from "../shared";
+import { requireProvisionedDomain } from "./domain";
 import { auditStep, moveOf, saveMove, warnUnusedApproval } from "./session";
 import {
   hostWords,
@@ -258,6 +259,7 @@ async function startSiteMove(
     );
   }
   if (plan.deployment.destroyedAt !== undefined || !hasDeployment(plan)) throw nothingLive(plan);
+  await requireProvisionedDomain(deps, plan, {});
   if (to === "github-pages") await requirePagesMove(deps, plan);
   requireBuildsItself(deps, plan);
   const next = await siteOn(deps, plan, to);

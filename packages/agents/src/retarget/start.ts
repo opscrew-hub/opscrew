@@ -97,6 +97,7 @@ import {
   syncMinutes,
 } from "./bucket";
 import { dnssrvMove } from "./dnssrv";
+import { requireProvisionedDomain } from "./domain";
 import { edgeMove, refuseEdgeMove, requireEdgeSecrets } from "./edge";
 import {
   approveLost,
@@ -1307,6 +1308,7 @@ export async function startMove(
     );
   }
   requireAddressedOldSide(plan);
+  await requireProvisionedDomain(deps, plan, options);
   refuseEdgeMove(plan, options.to);
   // A start that was cut off left the old side's connection set aside, and maybe the new side's in
   // its place: back as it was, before anyone is asked.

@@ -431,7 +431,9 @@ creates at two cloud providers.
    checks that the app answers while the one on the old server is stopped. It never says the edge
    serves from the new server without one of these proofs, and `--finish` checks it again before it
    removes the old server. If the run ends while that app is stopped for the check, the next
-   `npx opscrew retarget` or `--finish` starts it before anything else.
+   `npx opscrew retarget` or `--finish` on the same computer starts it before anything else. Another
+   computer doesn't know that it was stopped: start it yourself then, as `deploy` on the old server, in
+   the app's folder, with `docker compose up -d app`.
 
 If the edge still sends visitors to the old server after 5 minutes, OpsCrew says so and keeps that
 server: run `npx opscrew retarget` again later, which only checks again. If changing the origin server
@@ -790,6 +792,9 @@ offers a snapshot first), so back up your data first and restore it on the new t
   subdomain off first (`npx opscrew portainer disable`, `npx opscrew addon disable beszel`), and on
   again afterwards. To use a tunnel on the new side, move first, then change its answers and run
   `design` and `provision`.
+- **A domain you changed in `opscrew/plan.yaml` but haven't provisioned,** when OpsCrew writes the
+  app's DNS records or its edge's settings: run `npx opscrew provision` first, then move. Off a lost
+  server, put the domain before back, move, and change it after.
 - **Portainer behind your own proxy, with Cloudflare DNS:** serve the app with the stack's Caddy
   first (`portainer.web: caddy`, then `interview`, `design` and `provision`), then move.
 - **[Bunny.net](bunny.md), [Gcore](gcore.md) or [Fastly](fastly.md) in front of the app,** or the

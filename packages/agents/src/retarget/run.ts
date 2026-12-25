@@ -1,5 +1,5 @@
 import { appDirs } from "@opscrew/connector-ssh-host";
-import { exists, listText, OpsCrewError, upperFirst } from "@opscrew/core";
+import { exists, listText, OpsCrewError } from "@opscrew/core";
 import {
   type DeployPlan,
   gameServerAgentOf,
@@ -30,7 +30,6 @@ import { requireNoUnfinishedRestore } from "../snapshot/cloud-restore-record";
 import { requireOldSideOpen } from "./closed";
 import { byItsData } from "./copied";
 import { dnssrvMove } from "./dnssrv";
-import { startAfterCheck, stoppedForCheck } from "./edge";
 import { givesUp, giveUpOldSide, needsOldSide } from "./gave-up";
 import {
   inPlace,
@@ -47,6 +46,7 @@ import { cloudProviders, placeWords, sideWords } from "./sides";
 import { runSiteMove } from "./site";
 import { nativeServersNoMove, siteServerNoMove, startMove } from "./start";
 import { deployStep, prepareStep, renameStep } from "./steps";
+import { startStoppedApp } from "./stopped-app";
 import { completeSwitch, manualRecords, switchStep } from "./switch";
 import {
   ABORT_COMMAND,
@@ -129,18 +129,11 @@ async function continueMove(
     current = base.plan;
   }
   // The same after a run that died while the edge's check (#607) had the old app stopped.
-  if (!gone && move.lost === undefined && (await stoppedForCheck(deps)) !== undefined) {
-    const base = await moveBase(deps, current, {
+  if (!gone) {
+    await startStoppedApp(deps, current, {
       command: RUN_COMMAND,
       services,
       ...(options.engine !== undefined ? { engine: options.engine } : {}),
-    });
-    await needsOldSide(base, async () => {
-      const offline = await startAfterCheck(base);
-      if (offline === undefined) return;
-      throw new OpsCrewError("COMMAND_FAILED", `${upperFirst(offline.problem)}.`, {
-        hint: offline.hint,
-      });
     });
   }
   // The app serves on the old side, with nothing of a window left: the move goes no further while
