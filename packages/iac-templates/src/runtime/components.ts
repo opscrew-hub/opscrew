@@ -747,32 +747,93 @@ function doubleQuoted(text: string): string {
   return `"${text.replace(/[\\"`$]/g, "\\$&")}"`;
 }
 
+type RouteTool = "node" | "bun" | "deno" | "python" | "ruby" | "php";
+
+/** A JavaScript runtime's call of `url`, which reads its variables with `env`. */
+const fetchCall = (runtime: "process" | "Deno", url: string, secret: string) =>
+  `fetch(${url},{headers:{Authorization:'Bearer '+${secret}}}).then(r=>${runtime}.exit(r.ok?0:1),()=>${runtime}.exit(1))`;
+
 /**
- * The crontab command of a `route` job for each probe tool: a GET of `http://app:<port><route>`
- * with `Authorization: Bearer $CRON_SECRET` (as Vercel sends it), failing on a status other than
- * 2xx. The tools are the image's own (research "Spike results" 6).
+ * How each tool of an image calls the address `url`, an expression in the tool's own language, with
+ * `Authorization: Bearer $CRON_SECRET` (as Vercel sends it), failing on a status other than 2xx. The
+ * tools are the image's own (research "Spike results" 6). `allow` is what Deno may read and reach.
  */
-const ROUTE_CALLS: Record<
-  "node" | "bun" | "deno" | "python" | "ruby" | "php" | "bash",
-  (port: number, route: string) => string
-> = {
-  node: (port, route) =>
-    `node -e ${doubleQuoted(`fetch(${scriptLiteral(`http://app:${port}${route}`)},{headers:{Authorization:'Bearer '+process.env.CRON_SECRET}}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))`)}`,
-  bun: (port, route) =>
-    `bun -e ${doubleQuoted(`fetch(${scriptLiteral(`http://app:${port}${route}`)},{headers:{Authorization:'Bearer '+process.env.CRON_SECRET}}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))`)}`,
-  deno: (port, route) =>
-    `${DENO_SCRIPT.join(" ")} --allow-net=app:${port} --allow-env=CRON_SECRET ${doubleQuoted(denoScript(`fetch(${scriptLiteral(`http://app:${port}${route}`)},{headers:{Authorization:'Bearer '+Deno.env.get('CRON_SECRET')}}).then(r=>Deno.exit(r.ok?0:1),()=>Deno.exit(1))`))}`,
-  python: (port, route) =>
-    `python -c ${doubleQuoted(`import os,urllib.request as u;u.urlopen(u.Request(${scriptLiteral(`http://app:${port}${route}`)},headers={'Authorization':'Bearer '+os.environ['CRON_SECRET']}))`)}`,
-  ruby: (port, route) =>
-    `${RUBY_WITHOUT_RUBYOPT.join(" ")} ruby -rnet/http -e ${doubleQuoted(`exit Net::HTTP.get_response(URI(${scriptLiteral(`http://app:${port}${route}`)}),{'Authorization'=>'Bearer '+ENV['CRON_SECRET']}).is_a?(Net::HTTPSuccess)`)}`,
-  php: (port, route) =>
-    `php -r ${doubleQuoted(`exit(@file_get_contents(${scriptLiteral(`http://app:${port}${route}`)},false,stream_context_create(['http'=>['header'=>'Authorization: Bearer '.getenv('CRON_SECRET')]]))===false?1:0);`)}`,
-  bash: (port, route) =>
-    `bash -c ${shellQuote(
-      `exec 3<>/dev/tcp/app/${port} && printf 'GET %s HTTP/1.1\\r\\nHost: app\\r\\nAuthorization: Bearer %s\\r\\nConnection: close\\r\\n\\r\\n' ${shellQuote(route)} "$CRON_SECRET" >&3 && read -r _ code _ <&3 && [ "\${code#2}" != "$code" ]`,
-    )}`,
+const CALLS: Record<RouteTool, (url: string, allow: { net: string; env: string }) => string> = {
+  node: (url) => `node -e ${doubleQuoted(fetchCall("process", url, "process.env.CRON_SECRET"))}`,
+  bun: (url) => `bun -e ${doubleQuoted(fetchCall("process", url, "process.env.CRON_SECRET"))}`,
+  deno: (url, { net, env }) =>
+    `${DENO_SCRIPT.join(" ")} --allow-net${net} --allow-env=${env} ${doubleQuoted(denoScript(fetchCall("Deno", url, "Deno.env.get('CRON_SECRET')")))}`,
+  python: (url) =>
+    `python -c ${doubleQuoted(`import os,urllib.request as u;u.urlopen(u.Request(${url},headers={'Authorization':'Bearer '+os.environ['CRON_SECRET']}))`)}`,
+  ruby: (url) =>
+    `${RUBY_WITHOUT_RUBYOPT.join(" ")} ruby -rnet/http -e ${doubleQuoted(`exit Net::HTTP.get_response(URI(${url}),{'Authorization'=>'Bearer '+ENV['CRON_SECRET']}).is_a?(Net::HTTPSuccess)`)}`,
+  php: (url) =>
+    `php -r ${doubleQuoted(`exit(@file_get_contents(${url},false,stream_context_create(['http'=>['header'=>'Authorization: Bearer '.getenv('CRON_SECRET')]]))===false?1:0);`)}`,
 };
+
+/** The crontab command of a `route` job: a GET of `http://app:<port><route>` ({@link CALLS}). */
+function routeCall(probe: RouteTool | "bash", port: number, route: string): string {
+  if (probe !== "bash") {
+    return CALLS[probe](scriptLiteral(`http://app:${port}${route}`), {
+      net: `=app:${port}`,
+      env: "CRON_SECRET",
+    });
+  }
+  return `bash -c ${shellQuote(
+    `exec 3<>/dev/tcp/app/${port} && printf 'GET %s HTTP/1.1\\r\\nHost: app\\r\\nAuthorization: Bearer %s\\r\\nConnection: close\\r\\n\\r\\n' ${shellQuote(route)} "$CRON_SECRET" >&3 && read -r _ code _ <&3 && [ "\${code#2}" != "$code" ]`,
+  )}`;
+}
+
+/** The variable that tells a job on a cloud the app's own address there, such as `https://…`. */
+export const APP_URL_VARIABLE = "OPSCREW_APP_URL";
+
+/** The address of `route` at {@link APP_URL_VARIABLE}, in each tool's language. */
+const AT_APP_URL: Record<RouteTool, (route: string) => string> = {
+  node: (route) => `process.env.${APP_URL_VARIABLE}+${route}`,
+  bun: (route) => `process.env.${APP_URL_VARIABLE}+${route}`,
+  deno: (route) => `Deno.env.get('${APP_URL_VARIABLE}')+${route}`,
+  python: (route) => `os.environ['${APP_URL_VARIABLE}']+${route}`,
+  ruby: (route) => `ENV['${APP_URL_VARIABLE}']+${route}`,
+  php: (route) => `getenv('${APP_URL_VARIABLE}').${route}`,
+};
+
+type Probe = NonNullable<DeployPlan["app"]["build"]>["probe"] | undefined;
+
+/** Whether an image with this probe tool can call an HTTPS address: bash alone can't. */
+export const callsHttpsWith = (probe: Probe): probe is RouteTool =>
+  callsRoutesWith(probe) && probe !== "bash";
+
+/**
+ * How a container of the app's image runs the scheduled `job` where the cloud starts it (feature
+ * 110): its command, or a call of its route at the address in {@link APP_URL_VARIABLE}.
+ * @throws OpsCrewError `INVALID_INPUT` for a route when the image has no tool to call it.
+ */
+export function jobStart(
+  plan: DeployPlan,
+  job: DeployPlan["processes"]["cron"][number],
+): readonly string[] {
+  if (job.route === undefined) return imageStart(plan, job.command ?? "", { exec: true });
+  const probe = plan.app.build?.probe;
+  if (!callsHttpsWith(probe)) throw noRouteTool(plan, job.name, job.route, "call an HTTPS address");
+  const url = AT_APP_URL[probe](scriptLiteral(job.route));
+  const call = CALLS[probe](url, { net: "", env: `CRON_SECRET,${APP_URL_VARIABLE}` });
+  return imageStart(plan, call, { exec: true });
+}
+
+function noRouteTool(plan: DeployPlan, name: string, route: string, what: string): OpsCrewError {
+  const file = planFilePath(plan);
+  return new OpsCrewError(
+    "INVALID_INPUT",
+    `The cron job ${name} calls the app's route ${route}, but the app's image has no tool OpsCrew can ${what} with (app.build.probe is ${plan.app.build?.probe ?? "none"} in ${file}).`,
+    {
+      hint: `Give the job a command instead of a route in ${file} (processes.cron), one that runs the job's code in the app's image, then run the command again.`,
+    },
+  );
+}
+
+/** Whether an image with this probe tool can call a route with the job's secret. */
+export const callsRoutesWith = (probe: Probe): probe is RouteTool | "bash" =>
+  probe !== undefined && probe !== "none" && probe !== "wget";
 
 /**
  * The crontab (`<runtimeDir>/crontab` on a server), the cron service's jobs for supercronic:
@@ -795,20 +856,13 @@ export function crontab(plan: DeployPlan): string {
       lines.push("", `# ${job.name}`, `${job.schedule} ${job.command}`);
       continue;
     }
-    if (probe === "none" || probe === "wget") {
-      throw new OpsCrewError(
-        "INVALID_INPUT",
-        `The cron job ${job.name} calls the app's route ${route}, but the app's image has no tool OpsCrew can send the job's Authorization header with (app.build.probe is ${probe} in ${file}).`,
-        {
-          hint: `Give the job a command instead of a route in ${file} (processes.cron), one that runs the job's code in the app's image, then run the command again.`,
-        },
-      );
-    }
+    if (!callsRoutesWith(probe))
+      throw noRouteTool(plan, job.name, route, "send the job's Authorization header");
     const { port } = requireWebProcess(plan, "a cron route");
     lines.push(
       "",
       `# ${job.name}: GET ${route} with the CRON_SECRET bearer token`,
-      `${job.schedule} ${ROUTE_CALLS[probe](port, route)}`,
+      `${job.schedule} ${routeCall(probe, port, route)}`,
     );
   }
   return `${lines.join("\n")}\n`;
@@ -892,6 +946,16 @@ export function oneOffShell(plan: DeployPlan): readonly string[] {
 }
 
 /**
+ * The arguments with which a container of the app's image runs `script`, as {@link oneOffStart} says
+ * it, for a compute that isn't Docker Compose: each is the text itself, with no `$` escaped.
+ */
+export function imageStart(plan: DeployPlan, script: string, o: { exec?: boolean } = {}): string[] {
+  const shell = oneOffShell(plan);
+  const words = shell.length > 0 ? plainWords(script) : undefined;
+  return words ?? [...shell, o.exec === true ? execScript(script) : script];
+}
+
+/**
  * How a container of the app's image runs `script` (a worker's command, the release command, a
  * preview's seed) per builder ({@link oneOffShell}): with `sh -c`, plain words ({@link plainWords})
  * run in exec form instead, so the image's own `ENTRYPOINT` gets the command itself; otherwise the
@@ -904,12 +968,7 @@ export function oneOffStart(
   script: string,
   o: { exec?: boolean } = {},
 ): { entrypoint?: string[]; command: string[] } {
-  const shell = oneOffShell(plan);
-  const words = shell.length > 0 ? plainWords(script) : undefined;
-  const command = words ?? [
-    ...shell,
-    composeLiteral(o.exec === true ? execScript(script) : script),
-  ];
+  const command = imageStart(plan, script, o).map(composeLiteral);
   return plan.app.build?.builder === "buildpacks"
     ? { entrypoint: ["/cnb/lifecycle/launcher"], command }
     : { command };
@@ -1007,7 +1066,7 @@ export function renderProcesses(
       worker.enabled &&
       (server === APP_SERVER ? true : (worker.servers?.includes(server) ?? false)),
   );
-  const readOnly =
+  const readOnly: { read_only?: true; tmpfs?: string[] } =
     base.allowTmpfs === false
       ? {}
       : { ...elixirReadOnly(plan), ...elixirTmpfs(plan), ...jsRuntimeSecurity(plan) };
@@ -1029,6 +1088,8 @@ export function renderProcesses(
   // Cron jobs run on the primary app server only — never duplicated across copy servers (033).
   const cronMb = server === APP_SERVER ? cronMemoryMb(plan) : undefined;
   if (cronMb !== undefined) {
+    // Compose writes an inline config into the container, and refuses that beside a read-only root.
+    const { read_only: _root, ...writable } = readOnly;
     services.cron = {
       image: base.image,
       ...base.pull,
@@ -1037,7 +1098,7 @@ export function renderProcesses(
       ...cronStart(plan),
       ...base.crontab,
       ...appVolumes(plan, "volumes" in base.crontab ? base.crontab.volumes : []),
-      ...readOnly,
+      ...("configs" in base.crontab ? writable : readOnly),
       // supercronic reads its crontab once, when it starts.
       ...configLabel(crontab(plan)),
       stop_grace_period: "10s",

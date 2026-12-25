@@ -16,6 +16,7 @@ import type {
   ManagedCloudStatusSummary,
   ManagedRunningVariable,
 } from "@opscrew/contracts";
+import { z } from "zod";
 import { runGcpDataTask } from "./data-task";
 import { gcpDatabaseCopies } from "./database-copy";
 import { gcpFileRules, gcpFileStore } from "./file-store";
@@ -89,6 +90,22 @@ function readCredentials(env: Readonly<Record<string, string | undefined>>): Gcp
   }
   return { projectId, accessToken };
 }
+
+/** Compute Engine's answer about a server: the public addresses it has now, none while stopped. */
+const ServerSchema = z.looseObject({
+  networkInterfaces: z.array(
+    z.looseObject({
+      accessConfigs: z.array(z.looseObject({ natIP: z.ipv4().optional() })).optional(),
+    }),
+  ),
+});
+
+/** Compute Engine's answer about the reserved addresses that a filter finds. */
+const ReservedSchema = z.looseObject({
+  items: z
+    .array(z.looseObject({ name: z.string().regex(/^[a-z][-a-z0-9]*$/), address: z.string() }))
+    .optional(),
+});
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -259,6 +276,22 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     return value;
   };
 
+  /** The name of the region's reservation that `is`; false without one, undefined unanswered. */
+  async function reservationOf(
+    is: { readonly address: string } | { readonly name: string },
+    { region }: { readonly region: string },
+  ): Promise<string | false | undefined> {
+    const [field, value] =
+      "name" in is ? (["name", is.name] as const) : (["address", is.address] as const);
+    const filter = encodeURIComponent(`${field}="${value}"`);
+    const url = `https://compute.googleapis.com/compute/v1/projects/{projectId}/regions/${encodeURIComponent(region)}/addresses?filter=${filter}`;
+    const res = await gcpFetch("GET", url).catch(() => undefined);
+    if (res === undefined || res.status < 200 || res.status >= 300) return undefined;
+    const found = ReservedSchema.safeParse(res.json);
+    if (!found.success) return undefined;
+    return found.data.items?.find((one) => one[field] === value)?.name ?? false;
+  }
+
   return {
     async signInEndsAt() {
       const { accessToken } = readCredentials(deps.env);
@@ -324,11 +357,25 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
           isObject(res.json) && typeof res.json.status === "string"
             ? res.json.status
             : `HTTP ${res.status}`;
+        const address = ServerSchema.safeParse(res.json)
+          .data?.networkInterfaces[0]?.accessConfigs?.map(({ natIP }) => natIP)
+          .find((one) => one !== undefined);
+        const reservedAs =
+          address !== undefined
+            ? await reservationOf({ address }, input)
+            : succeeded(res) || input.reservedAs === undefined
+              ? undefined
+              : await reservationOf({ name: input.reservedAs }, input);
         return {
           healthy: res.status >= 200 && res.status < 300 && state === "RUNNING",
           region: input.region,
           accountId: res.projectId,
-          compute: { kind: "compute-engine", status: state },
+          compute: {
+            kind: "compute-engine",
+            status: state,
+            ...(address === undefined ? {} : { address }),
+            ...(reservedAs === undefined ? {} : { addressReservedAs: reservedAs }),
+          },
           services: [],
           alarms: [],
         };

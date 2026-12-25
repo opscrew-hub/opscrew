@@ -54,7 +54,10 @@ function choicesOf(earlier: CloudTarget): string[] {
 }
 
 /** Settings that say what the design found in the app, or what the database has, and no choice. */
-const NEVER_KEPT = ["workerTasks", "workerMemoryMb", "maxmemoryPolicy", "requireTls"];
+const NEVER_KEPT = [
+  ...["workerTasks", "workerMemoryMb", "jobGbSeconds"],
+  ...["maxmemoryPolicy", "requireTls"],
+];
 
 /** `component`'s settings in `target` as flags, but those `left` names. */
 function settingsOf(target: CloudTarget, component: string, left: (path: string) => boolean) {

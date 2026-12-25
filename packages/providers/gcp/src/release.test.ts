@@ -1,7 +1,7 @@
 /** The release command on Google Cloud (feature 104): its job, and what an app without one gets. */
 import { describe, expect, it } from "vitest";
 import { RELEASE } from "./__fixtures__/release";
-import { DEPLOY_PROGRAM } from "./compute-engine";
+import { deployProgram } from "./compute-engine";
 import { GCP_MANAGED_PROVIDER } from "./index";
 import { serverReleaseProgram } from "./release";
 
@@ -72,7 +72,7 @@ describe("the release command on Google Cloud (feature 104)", () => {
   );
 
   it("is the start of a server's program as far as the image, and then the command", () => {
-    const program = serverReleaseProgram(DEPLOY_PROGRAM, RELEASE);
+    const program = serverReleaseProgram(deployProgram(), RELEASE);
     expect(program.indexOf('"pull", "app"')).toBeLessThan(program.indexOf("status = in_compose("));
     expect(program).not.toContain('"up", "-d"');
     // Its values are in a file of its own: a deploy that still waits for its app moves next.json.
@@ -80,7 +80,7 @@ describe("the release command on Google Cloud (feature 104)", () => {
     expect(program).not.toContain('"next.json"');
     // The deploy program restarts Caddy only when it finds another Caddyfile there.
     expect(program).not.toContain('write("Caddyfile"');
-    expect(DEPLOY_PROGRAM).toContain('caddy = write("Caddyfile"');
+    expect(deployProgram()).toContain('caddy = write("Caddyfile"');
     expect(() => serverReleaseProgram("print()", RELEASE)).toThrow(/doesn't pull the new image/);
   });
 });
