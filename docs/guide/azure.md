@@ -336,6 +336,27 @@ the same region and subscription. Several apps can share one. When the id names 
   accounts and caches stay as they are.
 - A network with DNS servers of its own must pass these names on to Azure's (`168.63.129.16`).
 
+### The data task
+
+OpsCrew's data task is one container inside the app's network. It reads the app's database to check a
+restored copy, or puts a copy in the database's place. `provision` makes it with the infrastructure of
+an app whose database is OpsCrew's, and its approval says so; an app from before gets it with its next
+`provision`.
+
+- **On Container Apps** it is a job in the app's own environment, and costs only while it runs.
+- **On App Service and on a virtual machine you ask for it,** because it needs a Container Apps
+  environment of its own there. Azure charges about 22 USD a month for that one, also while nothing
+  runs, and the design's price has it. Turn it on with
+  `npx opscrew design --set network.dataSubnetCidr=10.42.14.0/27`, then run `npx opscrew provision`. In
+  a network of your own, choose a free range of it, a `/27` or larger. Without the task, a command that
+  checks or restores the database starts nothing and says this.
+- **It runs only for a command of yours** that checks or restores the database, and ends by itself.
+  Nothing can connect to it.
+- **The database's password** is in a Key Vault of the task's own, and turned off there as soon as
+  Azure's log shows that the task has started, or at the latest when it ends. OpsCrew says so when it
+  can't turn it off.
+- **It writes no file yet.** Checking a restored copy and putting it in the database's place need none.
+
 ### An app on a virtual machine
 
 With `--set compute=vm-compose`, the app runs on one Ubuntu server with Docker Compose, behind Caddy.
