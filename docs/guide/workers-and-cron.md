@@ -7,8 +7,10 @@ container with a memory limit. They cost no more than the server memory they tak
 shows with its share of the server's price (see [Components](components.md)).
 
 They run on every server OpsCrew deploys to, also one at [AWS](aws.md) (EC2 + Compose), [Azure](azure.md#workers-and-cron-jobs)
-(`vm-compose`) or [Google Cloud](gcp.md#workers-and-cron-jobs) (`compute-engine`). Amazon ECS runs the
-workers. On the clouds' other computes only the web process runs, and design names what won't.
+(`vm-compose`) or [Google Cloud](gcp.md#workers-and-cron-jobs) (`compute-engine`).
+[Azure Container Apps](azure.md#on-container-apps) runs both too, in its own way: each has a price there,
+and Azure stops a job's run when the next one is due. Amazon ECS runs the workers. On the clouds' other
+computes only the web process runs, and design names what won't. The rest of this page is about servers.
 
 ## Where workers come from
 
