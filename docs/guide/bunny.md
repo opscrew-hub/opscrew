@@ -1,8 +1,9 @@
 # Bunny.net edge proxy and DNS
 
 OpsCrew can serve your app through **Bunny.net** instead of Cloudflare's proxy — either with Bunny
-hosting your DNS (`dns.provider: bunny`) or with an external DNS provider (`dns.provider: none`
-with `dns.edge: bunny`).
+hosting your DNS (`dns.provider: bunny`), with
+[OpsCrew Managed DNS](managed-dns.md#an-edge-proxy-in-front) (`dns.provider: dnssrv` with
+`dns.edge: bunny`) or with an external DNS provider (`dns.provider: none` with `dns.edge: bunny`).
 
 > **Note:** Interactive selection in `opscrew interview` / `opscrew design` is not wired for
 > Bunny.net yet, and combining `dns.provider: cloudflare` with `dns.edge: bunny` is refused until
@@ -43,6 +44,10 @@ dns:
 security:
   httpAllowedFrom: edge
 ```
+
+With OpsCrew Managed DNS, set `provider: dnssrv` and `edge: bunny`.
+[Its guide](managed-dns.md#an-edge-proxy-in-front) says how the certificates come, in two
+infrastructure plans, and how long HTTPS may fail meanwhile.
 
 ## Origin protection: shared header vs mTLS + CIDR firewall
 
@@ -125,3 +130,6 @@ pass with a real Bunny.net account to confirm end-to-end:
 4. Verify `https://<domain>/.env` returns HTTP `403` at Bunny's edge without hitting the origin.
 5. Verify a direct request to `https://<server-ip>` without `X-OpsCrew-Origin-Token` returns HTTP `403`.
 6. Run `opscrew rotate edge-origin-token` and verify zero failed requests during and after rotation.
+7. With `dns.provider: dnssrv`, confirm that the first plan creates the hostname without a
+   certificate, that the second one gets it once the name points at Bunny.net, and that Bunny.net
+   accepts the server's certificate from the DNS-01 renewal.
