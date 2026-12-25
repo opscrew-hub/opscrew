@@ -564,15 +564,26 @@ describe.each(MANAGED_CLOUDS)("TLS to the app's database on %s (#540)", (id) => 
 });
 
 describe("the sign-in to MySQL (#540)", () => {
-  it.each(MANAGED_CLOUDS)("needs another driver only where it changed: %s", async (id) => {
-    const { deps } = await project(id, {
+  it.each(MANAGED_CLOUDS)("needs another driver on MySQL 8.4: %s", async (id) => {
+    const { deps, plan } = await project(id, {
       facts: appFacts(["DB_HOST"], [["mysql", "mysql"]]),
       appServices: { database: { engine: "mysql" } },
     });
     const said = deps.reporter.text();
-    // Cloud SQL's MySQL 8.0 keeps the old sign-in.
-    if (id === "gcp") expect(said).not.toContain("can't sign in");
-    else expect(said).toMatch(/`mysql`, can't sign in to MySQL 8\.4/);
+    expect(said).toMatch(/`mysql`, can't sign in to MySQL 8\.4/);
+    if (id !== "gcp") return;
+    // Cloud SQL's MySQL 8.0, which OpsCrew made before, keeps the old sign-in.
+    const attributes = { database_version: "MYSQL_8_0" };
+    const type = "google_sql_database_instance";
+    await writeManagedState(deps, plan, {
+      resources: [
+        { mode: "managed", type, name: "app", provider: "example", instances: [{ attributes }] },
+      ],
+    });
+    await runDesign(deps, {});
+    const again = deps.reporter.text().slice(said.length);
+    expect(again).toContain("runs MySQL 8.0");
+    expect(again).not.toContain("can't sign in");
   });
 });
 

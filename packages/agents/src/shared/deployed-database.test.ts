@@ -181,6 +181,7 @@ describe("the version of a database on a cloud (feature 104)", () => {
         },
       },
     });
+    await one.provision();
     await one.holds(attributesOf(id, "postgres", held));
     await one.provision();
     expect(await one.version()).toBe(now);
@@ -207,6 +208,7 @@ describe("the version of a database on a cloud (feature 104)", () => {
 
   it("is the new engine's own when the app moves to another engine on AWS", async () => {
     const one = await app("aws", "mysql");
+    await one.provision();
     await one.holds(attributesOf("aws", "postgres", "16.4"));
     await one.provision();
     expect(await one.version()).toBe("8.4");
