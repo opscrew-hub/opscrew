@@ -6,6 +6,7 @@
 import { cp, mkdir, rename, rm } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { OPSCREW_MANAGED_COMMENT } from "@opscrew/connector-cloudflare";
+import type { ApprovalRequest } from "@opscrew/contracts";
 import {
   canonicalJson,
   exists,
@@ -41,6 +42,7 @@ import { pollUntil } from "../shared/wait";
 import { reportAborted } from "./abort";
 import { openCloudMove, recordedSide } from "./managed";
 import { finishCloud } from "./managed-copy";
+import { restCloud } from "./managed-rest";
 import {
   type CloudMove,
   type CloudSide,
@@ -54,12 +56,14 @@ import {
   phasesOf,
   readMoveRecord,
   type SavedDnsRecord,
+  stateIn,
 } from "./managed-side";
 import { clearInterrupted, lostByAbort, requireServed } from "./managed-switch";
 import { endMoveServers } from "./servers";
 import {
   auditMove,
   auditStep,
+  type MoveBase,
   type MoveSession,
   moveOf,
   planFilePath,
@@ -78,7 +82,7 @@ import type {
   RetargetResult,
   RetargetServices,
 } from "./types";
-import { removeLeftoverDumps, restartOldApp, stepBefore } from "./window";
+import { removeLeftoverDumps, restartOldApp, stepBefore, withoutAddresses } from "./window";
 
 const sidesOf = (side: Pick<CloudSide, "plan">, old: DeployPlan) => ({
   from: old.target.provider,
@@ -103,6 +107,10 @@ function destroyServices(services: RetargetServices, old: DeployPlan): DestroySe
   ) as DestroyServices;
 }
 
+/** Whether `request`, of the old side's removal, deletes something: from there on it only goes on. */
+const removes = ({ allowDestroy, kind }: ApprovalRequest): boolean =>
+  allowDestroy === true || kind === "host-apply" || kind === "stack-apply";
+
 /** Deletes the old side as `opscrew destroy` does; a finished one is recorded in its plan's file. */
 async function destroyOldSide(
   side: CloudSide,
@@ -125,8 +133,21 @@ async function destroyOldSide(
     // The app itself stays provisioned, at the cloud.
     markPhase: async () => deps.state.read(),
   });
+  // `--abort` stays possible until the removal itself is approved.
+  const approvals: PhaseDeps["approvals"] = Object.assign(Object.create(deps.approvals), {
+    request: async (request: ApprovalRequest) => {
+      const record = await deps.approvals.request(request);
+      if (record.approved && removes(request)) await noteMove(side, { finishing: true });
+      return record;
+    },
+  });
   const { remaining, snapshotId } = await runDestroy(
-    { ...deps, state, paths: { ...deps.paths, files: { ...deps.paths.files, plan: file } } },
+    {
+      ...deps,
+      state,
+      approvals,
+      paths: { ...deps.paths, files: { ...deps.paths.files, plan: file } },
+    },
     {
       services: destroyServices(services, old),
       ...(options.snapshot === undefined ? {} : { snapshot: options.snapshot }),
@@ -140,9 +161,6 @@ async function destroyOldSide(
     ...(snapshotId === undefined ? {} : { snapshotId }),
   };
 }
-
-/** What is deployed from the new side's folder, from its state. */
-const stateIn = (root: string, dir: string) => join(root, dir, "terraform.tfstate");
 
 /** The new side's infrastructure files in the place of the old side's, with their state. */
 async function swapInfrastructure(root: string, dir: string): Promise<void> {
@@ -360,7 +378,55 @@ async function recordsToBring(zone: ManagedDnsZone, before: readonly SavedDnsRec
   };
 }
 
-/** After the switch: asks once for the way back, starts the old app and brings its records back. */
+/**
+ * Whether visitors may be at the cloud: after the switch, but also when a run was cut between the
+ * change of the domain's records and its note, or when the user changed them without saying so.
+ */
+async function visitorsThere(side: CloudSide, old: DeployPlan): Promise<boolean> {
+  const { base } = side;
+  const { step, oldAppStoppedAt } = moveOf(base);
+  if (step === "switched") return true;
+  const { before } = await readMoveRecord(side);
+  const early = stepBefore(step, "migrated");
+  // Neither OpsCrew nor the user had a record to change yet.
+  if (early && before === undefined) return false;
+  const { domain } = old.dns;
+  try {
+    const zone = await cloudZone(side);
+    if (zone !== undefined) {
+      return before !== undefined && (await recordsToBring(zone, before)) !== undefined;
+    }
+    if (early) return false;
+    // Without a domain the users may have been given the new address.
+    if (domain === undefined) return oldAppStoppedAt !== undefined;
+    return !(await leadsToOld(base, domain));
+  } catch (error) {
+    const clean = await withoutAddresses(base);
+    const reason = base.deps.redactor.redact(clean(reasonOf(error)));
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `OpsCrew couldn't read where ${domain ?? "the domain"} leads (${reason}), so it doesn't know whether visitors are on ${side.cloud} already. It changed and started nothing.`,
+      { hint: `Run \`${ABORT_COMMAND}\` again in a few minutes.`, cause: error },
+    );
+  }
+}
+
+/** The old side's addresses, as far as OpsCrew knows them. */
+const oldAddresses = ({ servers }: Pick<MoveBase, "servers">) =>
+  [servers.from?.ipv4, servers.from?.ipv6].filter((ip) => ip !== undefined);
+
+/** Whether `domain` leads to the old side from this computer. */
+async function leadsToOld(base: MoveBase, domain: string): Promise<boolean> {
+  const resolve = base.services.resolve ?? systemResolve;
+  const old = oldAddresses(base);
+  return (await resolve(domain).catch(() => [])).some((ip) => old.includes(ip));
+}
+
+/**
+ * With visitors at the cloud: asks once for the way back, stops the app there, starts the old one and
+ * brings its records back. From the approval on the move counts as switched, so that a run that is
+ * cut goes on here.
+ */
 async function goBack(move: CloudMove, old: DeployPlan): Promise<RetargetResult | undefined> {
   const { base, cloud } = move;
   const { deps } = base;
@@ -378,6 +444,8 @@ async function goBack(move: CloudMove, old: DeployPlan): Promise<RetargetResult 
   }
   const records = zone === undefined ? undefined : await recordsToBring(zone, before);
   // Asked once: from then on the old app may take writes again.
+  const byHand = zone === undefined && domain !== undefined;
+  let approved: string | undefined;
   if (moveOf(base).abort === undefined || records !== undefined) {
     const body = {
       action: "retarget-go-back",
@@ -389,12 +457,18 @@ async function goBack(move: CloudMove, old: DeployPlan): Promise<RetargetResult 
     const hash = sha256Hex(canonicalJson(body));
     const details = [
       `Going back to ${words}:`,
-      `  1. Start the app on ${words}, with its data as it was before the switch.${lostByAbort(move)}`,
+      `  1. Stop the app on ${cloud}.${lostByAbort(move)}`,
+      `  2. Start the app on ${words}, with its data as it was before the switch.`,
       ...(records === undefined
         ? []
         : [
-            `  2. In Cloudflare, in one step: ${records.create.map(({ type, name, content }) => `${type} ${name} → ${content}`).join(", ")}${records.remove.length === 0 ? "" : `, in the place of ${records.remove.map(({ type, content }) => `${type} → ${content}`).join(", ")}`}.`,
+            `  3. In Cloudflare, in one step: ${records.create.map(({ type, name, content }) => `${type} ${name} → ${content}`).join(", ")}${records.remove.length === 0 ? "" : `, in the place of ${records.remove.map(({ type, content }) => `${type} → ${content}`).join(", ")}`}.`,
           ]),
+      ...(byHand
+        ? [
+            `  3. You point ${domain} at ${words} again at your DNS provider. Visitors who still reach ${cloud} until then get an error.`,
+          ]
+        : []),
       `Plan hash (SHA-256): ${hash}`,
     ].join("\n");
     deps.reporter.info(details);
@@ -413,8 +487,13 @@ async function goBack(move: CloudMove, old: DeployPlan): Promise<RetargetResult 
         { hint: `Run \`${ABORT_COMMAND}\` again, or \`${FINISH_COMMAND}\` to keep the app there.` },
       );
     }
-    await saveMove(base, { ...moveOf(base), abort: { step: "started" } });
-    await restartOldApp(base, "", false);
+    approved = hash;
+    await saveMove(base, { ...moveOf(base), step: "switched", abort: { step: "started" } });
+  }
+  await restCloud(move);
+  await restartOldApp(base, "", false);
+  if (approved !== undefined) {
+    const hash = approved;
     if (zone !== undefined && records !== undefined) {
       await deps.approvals.assertApprovedCloudflarePlan(hash);
       const again = await recordsToBring(zone, before);
@@ -447,8 +526,7 @@ async function goBack(move: CloudMove, old: DeployPlan): Promise<RetargetResult 
       deps.reporter.success(`${domain} leads to ${words} again.`);
     }
   }
-  if (zone !== undefined || domain === undefined) return undefined;
-  return awaitOldRecord(move, domain, words);
+  return byHand ? awaitOldRecord(move, domain, words) : undefined;
 }
 
 /** The user's own record leads back before the side that it leads to now is deleted. */
@@ -457,10 +535,9 @@ async function awaitOldRecord(
   domain: string,
   words: string,
 ): Promise<RetargetResult | undefined> {
-  const { servers, services, deps } = base;
-  const old = [servers.from?.ipv4, servers.from?.ipv6].filter((ip) => ip !== undefined);
-  const resolve = services.resolve ?? systemResolve;
-  const leads = async () => (await resolve(domain).catch(() => [])).some((ip) => old.includes(ip));
+  const { services, deps } = base;
+  const old = oldAddresses(base);
+  const leads = () => leadsToOld(base, domain);
   if (old.length === 0 || (await leads())) return undefined;
   const lines = [
     `Point ${domain} at ${words} again at your DNS provider:`,
@@ -480,7 +557,7 @@ async function awaitOldRecord(
     step: moveOf(base).step,
     done: false,
     next: [
-      `The app runs on ${words} again, and the one on ${cloud} until your domain leads back.`,
+      `The app runs on ${words} again, and is stopped on ${cloud}: visitors who reach ${cloud} get an error until your domain leads back.`,
       ...lines,
       `Then run \`${ABORT_COMMAND}\` again: it deletes what the move made on ${cloud}.`,
     ],
@@ -501,7 +578,7 @@ async function adoptRecords(move: CloudMove): Promise<void> {
   const { base } = move;
   const { deps, engine, env, dir } = base;
   const zone = await cloudZone(move);
-  const { before = [] } = await readMoveRecord(move);
+  const { before = [], inState } = await readMoveRecord(move);
   const [first] = before;
   if (zone === undefined || first === undefined) return;
   try {
@@ -509,11 +586,14 @@ async function adoptRecords(move: CloudMove): Promise<void> {
     const listed = await zone.client.listDnsRecords(zone.zoneId, { name });
     await reinit(base);
     const known = await engine.stateResources(tfstateFile(deps.paths), { env });
+    // Noted first: a run that is cut between the two calls leaves the state without the record.
+    const had = inState ?? known.filter((one) => one === IN_STATE.A || one === IN_STATE.AAAA);
+    if (inState === undefined) await noteMove(move, { inState: had });
     for (const type of ["A", "AAAA"] as const) {
       const address = IN_STATE[type];
       const record = listed.find((one) => one.type === type);
-      if (record === undefined || !known.includes(address)) continue;
-      await engine.stateRemove(dir, [address], { env });
+      if (record === undefined || !had.includes(address)) continue;
+      if (known.includes(address)) await engine.stateRemove(dir, [address], { env });
       await engine.importResource(dir, address, `${zone.zoneId}/${record.id}`, { env });
     }
   } catch (error) {
@@ -547,12 +627,12 @@ async function oldWorkflow(
   };
 }
 
-async function abort(move: CloudMove, old: DeployPlan): Promise<RetargetResult> {
+async function abort(move: CloudMove, old: DeployPlan, sent: boolean): Promise<RetargetResult> {
   const { base, cloud } = move;
   const { deps } = base;
   const { root } = deps.paths;
   const words = sideWords(old.target, "old");
-  if (moveOf(base).step === "switched") {
+  if (sent) {
     const waits = await goBack(move, old);
     if (waits !== undefined) return waits;
     await adoptRecords(move);
@@ -564,7 +644,7 @@ async function abort(move: CloudMove, old: DeployPlan): Promise<RetargetResult> 
   let left: readonly string[] = [];
   if (await exists(stateIn(root, moving))) {
     deps.reporter.step(`Deleting what the move made on ${cloud}`);
-    const gone = await destroyCloud(move);
+    const gone = await destroyCloud(move, words);
     if ("stop" in gone) return gone.stop;
     left = gone.value;
   }
@@ -610,7 +690,7 @@ export async function abortCloudMove(
   refuseLost(options);
   return runPhase(deps, "retarget", async () => {
     const { side, old } = await recordedSide(deps, plan, { ...options, command: ABORT_COMMAND });
-    if (await exists(oldPlanFile(side))) {
+    if ((await readMoveRecord(side)).finishing === true) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
         `\`${FINISH_COMMAND}\` already began to remove the app from ${sideWords(old.target, "old")}, so the move can no longer be aborted.`,
@@ -618,16 +698,20 @@ export async function abortCloudMove(
       );
     }
     const { step, oldAppStoppedAt } = moveOf(side.base);
-    // Users first: nothing else is needed to start the old app again before the switch.
-    await clearInterrupted(side);
-    if (step === "migrated" && oldAppStoppedAt !== undefined) {
-      await restartOldApp(side.base, "", false);
+    const sent = await visitorsThere(side, old);
+    if (!sent) {
+      // Users first: nothing else is needed to start the old app again before the switch.
+      await clearInterrupted(side);
+      if (step === "migrated" && oldAppStoppedAt !== undefined) {
+        await restCloud(side);
+        await restartOldApp(side.base, "", false);
+      }
     }
-    if (stepBefore(step, "migrated") && oldAppStoppedAt === undefined) {
+    if (!sent && moveOf(side.base).oldAppStoppedAt === undefined) {
       await removeLeftoverDumps(side.base, ["old"]);
     }
-    const move = await openCloudMove(side, old, options);
-    const result = await abort(move, old);
+    const move = await openCloudMove(side, old, options, sent);
+    const result = await abort(move, old, sent);
     warnUnusedApproval(move.base);
     return result;
   });

@@ -13,7 +13,8 @@ import type { IacEngine, ManagedCloudDataTaskRun, ResourceChange } from "@opscre
 import { registerBundledManagedProvider } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DATA_TASK_MARK, IMAGES } from "@opscrew/iac-templates";
-import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import { expect } from "vitest";
 import { generatedValuesFile } from "../../shared/app-secrets";
 import { loadAwsPlugin } from "../../aws/loader";
 import { loadAzurePlugin } from "../../azure/loader";
@@ -38,8 +39,11 @@ import {
   fakeDatabaseServers,
   writeManagedState,
 } from "../../testing/managed-cloud";
+import { abortRetarget, finishRetarget } from "../index";
 import type { CloudProbeInput } from "../managed-probe";
 import { openSession, renderFiles } from "../session";
+import type { RetargetOptions, RetargetResult } from "../types";
+import { run } from "./assert";
 
 const ROLE_ARN = "arn:aws:iam::123456789012:role/opscrew-shop-prod-deploy";
 const POOL = "projects/1/locations/global/workloadIdentityPools/opscrew/providers/github";
@@ -105,6 +109,8 @@ export interface CloudHarnessOptions extends MoveHarnessOptions {
   /** The cloud the app moves to; AWS by default. */
   cloud?: keyof typeof CLOUDS;
   kind?: "postgres" | "mysql";
+  /** The app's workers: ones the analysis found and one named only in the plan. */
+  workers?: { found?: string; own?: string };
 }
 
 /** The database at the cloud, as its data task leaves it. */
@@ -139,9 +145,40 @@ async function onMysql(h: MoveHarness): Promise<MoveHarness> {
   return { ...h, plan };
 }
 
+/** The harness's app with the workers of `names` in its plan. */
+async function withWorkers(
+  h: MoveHarness,
+  names: NonNullable<CloudHarnessOptions["workers"]>,
+): Promise<MoveHarness> {
+  const worker = (name: string, source: string) => ({
+    name,
+    command: `node ${name}.js`,
+    source,
+    count: 2,
+    single: false,
+    stopGraceSeconds: 30,
+    memoryMb: 256,
+    enabled: true,
+  });
+  const plan = DeployPlanSchema.parse({
+    ...h.plan,
+    processes: {
+      workers: [
+        ...(names.found === undefined ? [] : [worker(names.found, "procfile")]),
+        ...(names.own === undefined ? [] : [worker(names.own, "user")]),
+      ],
+      cron: [],
+    },
+  });
+  await writeArtifact("plan", h.paths.files.plan, plan);
+  return { ...h, plan };
+}
+
 export async function cloudHarness(options: CloudHarnessOptions = {}) {
   const provisioned = await moveHarness(options);
-  const h = options.kind === "mysql" ? await onMysql(provisioned) : provisioned;
+  const based = options.kind === "mysql" ? await onMysql(provisioned) : provisioned;
+  const { workers = {} } = options;
+  const h = Object.keys(workers).length === 0 ? based : await withWorkers(based, workers);
   const dns = options.dns ?? "cloudflare";
   const { kind = "postgres", cloud: id = "aws" } = options;
   const there = CLOUDS[id];
@@ -157,6 +194,19 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
       services: holdsData
         ? [{ kind, evidence: ["DATABASE_URL"], variable: "DATABASE_URL" }]
         : [],
+      ...(workers.found === undefined
+        ? {}
+        : {
+            workers: [
+              {
+                name: workers.found,
+                command: `node ${workers.found}.js`,
+                evidence: ["Procfile"],
+                source: "procfile" as const,
+                single: false,
+              },
+            ],
+          }),
     }),
     summary: "A shop.",
     risks: [],
@@ -185,12 +235,52 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
   const data: CloudData = { app: "empty", run: undefined, at: "none" };
   /** Whether the app's release runs at the cloud, and what its database had at each deploy. */
   const app = { deployed: false, saw: [] as string[] };
+  /** The copies that run there: the web process's, and each worker's. */
+  const runs = { web: 0, workers: {} as Record<string, number> };
+  const works = () => app.deployed && runs.web > 0;
+
+  /**
+   * Kills a run at its `at`-th change of anything outside this computer, before it or right after it:
+   * from there on nothing answers, so no way back of the run's own works either.
+   */
+  const kill = {
+    at: Number.POSITIVE_INFINITY,
+    /** Or at the first change whose name begins with this. */
+    on: undefined as string | undefined,
+    after: false,
+    dead: false,
+    seen: [] as string[],
+  };
+  /** Each change after which the app worked on the copied data at both sides. */
+  const clashes: string[] = [];
+  const die = (): never => {
+    kill.dead = true;
+    throw new Error("killed");
+  };
+  const alive = () => {
+    if (kill.dead) die();
+  };
+  const effect = async <T>(name: string, run: () => Promise<T>): Promise<T> => {
+    alive();
+    const nth = kill.seen.push(name);
+    const mine = nth === kill.at || (kill.on !== undefined && name.startsWith(kill.on));
+    if (mine && !kill.after) die();
+    const result = await run();
+    if (h.hosts.host(SERVER_IPV4).app && works() && data.app !== "empty") clashes.push(name);
+    if (mine) die();
+    return result;
+  };
   /** The parts the old server sent, and the runs of the data task, in order. */
   const sent: string[] = [];
   const jobs: string[] = [];
   /** The dumps in the task's bucket, by name. */
   const bucket = new Map<string, string>();
-  const fail: { job?: (job: string, run: string) => string | undefined; send?: boolean } = {};
+  const fail: {
+    job?: (job: string, run: string) => string | undefined;
+    send?: boolean;
+    stop?: boolean;
+    deleteDump?: boolean;
+  } = {};
   let sending = "";
 
   const runDataTask = async ({ run, variables, lookOnly }: ManagedCloudDataTaskRun) => {
@@ -251,10 +341,56 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
         cancel: async () => undefined,
       };
     },
-    deleteDump: async ({ file }) => void bucket.delete(file),
+    deleteDump: async ({ file }) => {
+      if (fail.deleteDump === true) throw new Error("the bucket is closed");
+      bucket.delete(file);
+    },
+    stopApp: async ({ keepWeb, note }) => {
+      if (fail.stop === true) throw new Error("the cloud doesn't answer");
+      const counts = Object.entries(runs.workers).filter(([, count]) => count > 0);
+      const web = keepWeb === true ? 0 : runs.web;
+      if (web + counts.length > 0) {
+        await note({
+          ...(web > 0 ? { web: { count: web } } : {}),
+          ...(counts.length > 0
+            ? { workers: Object.fromEntries(counts.map(([name, count]) => [name, { count }])) }
+            : {}),
+        });
+      }
+      if (keepWeb !== true) runs.web = 0;
+      for (const name of Object.keys(runs.workers)) runs.workers[name] = 0;
+    },
+    startApp: async ({ stopped }) => {
+      if (stopped.web !== undefined) runs.web = Number(stopped.web.count);
+      for (const [name, part] of Object.entries(stopped.workers ?? {})) {
+        runs.workers[name] = Number(part.count);
+      }
+    },
   });
+  const changes = ["stopApp", "startApp", "deleteDump", "writeSecrets", "setDatabasePassword"];
+  const wired = Object.fromEntries(
+    Object.entries(cloud).map(([name, call]) => [
+      name,
+      typeof call !== "function"
+        ? call
+        : async (input: never) => {
+            alive();
+            const job = (input as { variables?: { DATA_JOB?: string } } | undefined)?.variables
+              ?.DATA_JOB;
+            const changing = changes.includes(name) || (job !== undefined && job !== "look");
+            const run = async () => (call as (input: never) => unknown)(input);
+            return changing ? effect(`${name}${job === undefined ? "" : ` ${job}`}`, run) : run();
+          },
+    ]),
+  ) as unknown as typeof cloud;
   const plugin = await there.load(h.deps, { allowWorkspaceFallback: true });
-  registerBundledManagedProvider({ ...plugin, createConnector: () => cloud });
+  registerBundledManagedProvider({ ...plugin, createConnector: () => wired });
+  const onHost = h.hosts.run.bind(h.hosts);
+  h.hosts.run = async (ip, command) => {
+    alive();
+    const what = /docker compose (stop|up -d)\b.*$/.exec(command)?.[0];
+    return what === undefined ? onHost(ip, command) : effect(what, () => onHost(ip, command));
+  };
 
   // The old server's Docker also runs the program that sends the dump.
   const docker = h.hosts.docker(SERVER_IPV4);
@@ -330,11 +466,16 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
       if (approval.allowDestroy === true) {
         infra.up = false;
         made.resources = [];
+        Object.assign(runs, { web: 0, workers: {} });
         current = undefined;
         await writeManagedState(h.deps, { infra: { dir: relativeDir(dir) } } as never, {
           resources: [],
         });
         return { ok: true, outputs: {}, log: "Destroy complete!" };
+      }
+      if (!infra.up) {
+        const names = Object.values(workers).filter((name) => name !== undefined);
+        Object.assign(runs, { web: 1, workers: Object.fromEntries(names.map((n) => [n, 2])) });
       }
       infra.up = true;
       infra.bound = (await textOf(dir)).includes('"azurerm_container_app_custom_domain"');
@@ -361,8 +502,13 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
       const old = Reflect.get(target, name, target) as unknown;
       const theirs = (engine as unknown as Record<PropertyKey, unknown>)[name];
       if (typeof old !== "function" || typeof theirs !== "function") return old;
-      return (...args: unknown[]) =>
-        moving(args[0]) ? theirs(...args) : (old as (...a: unknown[]) => unknown).apply(target, args);
+      return (...args: unknown[]) => {
+        const at = moving(args[0]);
+        const run = async () =>
+          at ? theirs(...args) : (old as (...a: unknown[]) => unknown).apply(target, args);
+        const changing = ["apply", "stateRemove", "importResource"].includes(String(name));
+        return changing ? effect(`${String(name)} ${at ? "there" : "here"}`, run) : run();
+      };
     },
   });
 
@@ -379,10 +525,21 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
   }
   /** Where the user's own DNS sends the domain, and whether it proves the domain to the cloud. */
   const byHand = { proved: false, moved: false };
+  /** Cloudflare answers no question. */
+  const lost: { reads?: boolean } = {};
   const atCloud = () =>
     dns === "cloudflare"
       ? zone.records.some(({ type, content }) => type === there.record && content === there.address)
       : byHand.moved;
+  const atCloudflare: typeof accounts.fetch = async (input, init) => {
+    const { method = "GET" } = init ?? {};
+    if (method !== "GET") {
+      return effect(`Cloudflare ${method}`, () => accounts.fetch(input, init));
+    }
+    alive();
+    if (lost.reads === true) throw new Error("Cloudflare doesn't answer");
+    return accounts.fetch(input, init);
+  };
   const { sleep, now } = h.services;
   const provedHere = () =>
     dns === "cloudflare"
@@ -392,7 +549,7 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
   const probes: CloudProbeInput[] = [];
   Object.assign(h.services, {
     engine: async () => both,
-    sharedCloudflare: new CloudflareClient({ token, fetch: accounts.fetch, sleep: async () => {} }),
+    sharedCloudflare: new CloudflareClient({ token, fetch: atCloudflare, sleep: async () => {} }),
     resolve: async () =>
       atCloud() ? ["198.51.100.77"] : dns === "cloudflare" ? ["104.16.0.1"] : [SERVER_IPV4],
     resolveCname: async (name: string) => {
@@ -410,7 +567,7 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     },
     cloudProbe: async (input: CloudProbeInput) => {
       probes.push(input);
-      return app.deployed ? 200 : 503;
+      return works() ? 200 : 503;
     },
     sleep,
     now,
@@ -420,12 +577,12 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
   const outside = h.deps.fetch;
   h.deps.fetch = async (input, init) => {
     const { hostname } = new URL(String(input));
-    if (hostname === "api.cloudflare.com") return accounts.fetch(input, init);
+    if (hostname === "api.cloudflare.com") return atCloudflare(input, init);
     if (id === "azure" && hostname === DOMAIN && atCloud() && !infra.bound) {
       throw new Error("no certificate for this name");
     }
     if (hostname === there.address || (hostname === DOMAIN && atCloud())) {
-      return new Response("ok", { status: app.deployed ? 200 : 503 });
+      return new Response("ok", { status: works() ? 200 : 503 });
     }
     return outside(input, init);
   };
@@ -463,6 +620,7 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     applied,
     bucket,
     byHand,
+    clashes,
     cloud,
     data,
     deploys,
@@ -472,6 +630,9 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     failApply,
     infra,
     jobs,
+    kill,
+    lost,
+    runs,
     probes,
     sent,
     workflow,
@@ -489,3 +650,38 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
 }
 
 export type CloudHarness = Awaited<ReturnType<typeof cloudHarness>>;
+
+/** Runs the move until it is switched, merging the workflow's pull request on the way. */
+export async function toSwitch(
+  h: CloudHarness,
+  options: RetargetOptions = {},
+): Promise<RetargetResult> {
+  const first = await run(h, { to: "aws", ...options });
+  expect(first).toMatchObject({ step: "created", done: false });
+  await h.merge();
+  return run(h);
+}
+
+export const planOf = (h: CloudHarness): Promise<DeployPlan> =>
+  readArtifact("plan", h.paths.files.plan);
+
+/** The old server. */
+export const old = (h: CloudHarness) => h.hosts.host(SERVER_IPV4);
+
+/** The domain's records that send visitors somewhere. */
+export const visits = (h: CloudHarness) =>
+  h.zone.records
+    .filter(({ name, type }) => name === DOMAIN && type !== "CAA")
+    .map(({ type, content }) => `${type} ${content}`);
+
+export const finish = (h: CloudHarness, options = {}) => {
+  h.ending.on = true;
+  return finishRetarget(h.deps, { services: h.services, confirm: h.confirm, ...options }).finally(
+    () => {
+      h.ending.on = false;
+    },
+  );
+};
+
+export const abort = (h: CloudHarness, options = {}) =>
+  abortRetarget(h.deps, { services: h.services, confirm: h.confirm, ...options });

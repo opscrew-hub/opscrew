@@ -207,10 +207,13 @@ const push = (chunk, offset) => {
 });
 `;
 
-/** What to send: a file of the dump's volume, or `data`, which goes the same way. */
+/**
+ * What to send: a file of the dump's volume, or `data`, which goes the same way. A container of
+ * `data` that a killed run left is removed with the volume that it `goesWith`.
+ */
 export type SentDump =
   | { readonly volume: string; readonly name: string }
-  | { readonly data: Buffer };
+  | { readonly data: Buffer; readonly goesWith?: string | undefined };
 
 /** Runs `spec`, whose container `before` may give what the cloud's upload needs: never left behind. */
 async function oneOff(
@@ -337,7 +340,9 @@ export async function sendDump(
           ...(sealed === undefined ? [SEND_PROGRAM, PARTS] : [SEAL_PROGRAM, PARTS, SIGN_IN]),
         ],
         ...("data" in dump
-          ? {}
+          ? dump.goesWith === undefined
+            ? {}
+            : { labels: { [LABEL]: dump.goesWith } }
           : {
               labels: { [LABEL]: dump.volume },
               mounts: [{ type: "volume", source: dump.volume, target: MOUNT, readOnly: true }],

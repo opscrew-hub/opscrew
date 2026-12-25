@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { findExecutable } from "@opscrew/core";
-import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import { writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { runDestroy } from "../destroy/run";
 import { runDrift } from "../drift/run";
@@ -10,39 +10,20 @@ import { runProvision } from "../provision/run";
 import { rotateCloudAppSecrets } from "../rotate/cloud";
 import { APP, DOMAIN, SERVER_IPV4 } from "../testing";
 import { caught, crashAfter, crashOn, everythingPrinted, run } from "./__fixtures__/assert";
-import { CLOUD_ADDRESS, CLOUDS, type CloudHarness, cloudHarness } from "./__fixtures__/cloud";
-import { abortRetarget, finishRetarget } from "./index";
-import type { RetargetOptions, RetargetResult } from "./types";
+import {
+  abort,
+  CLOUD_ADDRESS,
+  CLOUDS,
+  cloudHarness,
+  finish,
+  old,
+  planOf,
+  toSwitch,
+  visits,
+} from "./__fixtures__/cloud";
+import type { RetargetOptions } from "./types";
 
 const DATA = "orders before the move";
-
-/** Runs the move until it is switched, merging the workflow's pull request on the way. */
-async function toSwitch(h: CloudHarness, options: RetargetOptions = {}): Promise<RetargetResult> {
-  const first = await run(h, { to: "aws", ...options });
-  expect(first).toMatchObject({ step: "created", done: false });
-  await h.merge();
-  return run(h);
-}
-
-const planOf = (h: CloudHarness): Promise<DeployPlan> => readArtifact("plan", h.paths.files.plan);
-
-const old = (h: CloudHarness) => h.hosts.host(SERVER_IPV4);
-
-const visits = (h: CloudHarness) =>
-  h.zone.records
-    .filter(({ name, type }) => name === DOMAIN && type !== "CAA")
-    .map(({ type, content }) => `${type} ${content}`);
-
-const finish = (h: CloudHarness, options = {}) => {
-  h.ending.on = true;
-  return finishRetarget(h.deps, { services: h.services, confirm: h.confirm, ...options }).finally(
-    () => {
-      h.ending.on = false;
-    },
-  );
-};
-const abort = (h: CloudHarness, options = {}) =>
-  abortRetarget(h.deps, { services: h.services, confirm: h.confirm, ...options });
 
 describe.skipIf(!findExecutable("git"))("moving an app from a server to AWS (feature 104)", () => {
   it("copies the data in a window, switches the domain, and finishes by deleting the server", async () => {

@@ -19,6 +19,7 @@ import type {
   ManagedRunningApp,
   ManagedRunningVariable,
 } from "@opscrew/contracts";
+import { startAzureApp, stopAzureApp } from "./app-stop";
 import { runAzureDataTask } from "./data-task";
 import { azureDatabaseCopies } from "./database-copy";
 import { deleteAzureDump, startAzureDumpUpload } from "./dump-upload";
@@ -1212,6 +1213,9 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
         },
         input,
       ),
+
+    stopApp: (input) => stopAzureApp({ arm: armRequest, refused, finished, sleep }, input),
+    startApp: (input) => startAzureApp({ arm: armRequest, refused, finished, sleep }, input),
 
     startDumpUpload: (input) => startAzureDumpUpload(dumpTools, input),
     deleteDump: (input) => deleteAzureDump(dumpTools, input),

@@ -431,7 +431,11 @@ export async function runGcpAdvise(
  */
 export async function runGcpDestroy(
   deps: PhaseDeps,
-  options: GcpPlanInput & { readonly engine: IacEngine },
+  options: GcpPlanInput & {
+    readonly engine: IacEngine;
+    /** The place, in words, that the domain leads to again: a move there was undone. */
+    readonly backAt?: string;
+  },
 ): Promise<{
   readonly planSummary: PlanSummary;
   readonly destroyed: boolean;
@@ -506,6 +510,7 @@ export async function runGcpDestroy(
           : undefined,
   });
   const { left } = await removeManagedDns(deps, {
+    ...(options.backAt === undefined ? {} : { backAt: options.backAt }),
     plan,
     provider: "Google Cloud",
     ...written,

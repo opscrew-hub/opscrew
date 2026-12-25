@@ -52,6 +52,8 @@ export interface CloudDatabase {
   readonly diskGb: number;
   /** The cloud's name, for messages. */
   readonly cloud: string;
+  /** The old side's dump volume, with which a one-off container that was left there goes. */
+  readonly dumpVolume?: string;
   readonly sleep?: ((ms: number) => Promise<void>) | undefined;
 }
 
@@ -127,7 +129,7 @@ async function dropDump(db: CloudDatabase, file: string): Promise<void> {
   await db.connector.deleteDump(placeOf(db, file)).catch((error: unknown) => {
     const why = db.deps.redactor.redact(errorText(error)).replace(/\.?$/, ".");
     db.deps.reporter.warn(
-      `OpsCrew couldn't delete the database's copy that OpsCrew's data task on ${db.cloud} loads from: ${why}${inRegistry(db) ? "" : " Its bucket deletes the copy after a week."}`,
+      `OpsCrew couldn't delete the database's copy ${file} that its data task on ${db.cloud} loads from: ${why}${inRegistry(db) ? "" : " Its bucket deletes the copy after a week."}`,
     );
   });
 }
@@ -163,7 +165,7 @@ export async function clearCloud(
   const run = !whole && found.run !== undefined ? found.run : MOVE_RUNS.empty;
   const data = Buffer.from(EMPTY_MYSQL_DUMP);
   const file = fileOf(db, MOVE_RUNS.empty);
-  await sendDump(old, db.connector, placeOf(db, file), { data }, db.cloud);
+  await sendDump(old, db.connector, placeOf(db, file), { data, goesWith: db.dumpVolume }, db.cloud);
   try {
     await must(
       db,
