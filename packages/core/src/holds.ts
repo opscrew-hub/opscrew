@@ -12,6 +12,16 @@ export const HOLD_FILE = ".snapshots/.held";
 /** The file in the app's folder while `opscrew maintenance on` keeps the app closed (feature 107). */
 export const CLOSED_FILE = ".maintenance";
 
+/**
+ * What `opscrew canary promote` leaves in the app's folder when it takes the canary away: its
+ * image, and the release the server had then. It holds nothing. It counts until another release
+ * finishes there, so a promote that stopped before every server was done, or before its deploy, can
+ * be repeated. A copy server keeps no record of its releases, so its file alone can't tell: it
+ * counts only while the app server says the same. `opscrew canary abort` and every start of a
+ * canary remove it.
+ */
+export const CANARY_PROMOTED_FILE = ".canary.promoted";
+
 /** What OpsCrew's scripts do with an app's containers, as {@link APP_MARKERS} names it. */
 export type MarkerStops =
   /** The controllers: they start, stop and roll back copies by themselves. */
@@ -147,7 +157,9 @@ const controllerTests = (): Record<Exclude<AppMarkerName, "canary">, string> => 
  * - `app_closed`: `opscrew maintenance on` closed it;
  * - `app_stopped`: `opscrew stop` stopped it, or it is closed: nothing may start its copies;
  * - `deploys_paused`: deploys wait after an automatic rollback;
- * - `canary_runs` (`$1` is the app's name): a canary's container runs, or kamal-proxy still sends requests to one;
+ * - `canary_runs` (`$1` is the app's name): a canary's container runs, or kamal-proxy still sends
+ *   requests to one. When Docker can't say, or kamal-proxy can't while a canary's container is there
+ *   in any state, it counts as one: nobody changes the app then;
  * - `app_waits`: any of them, so a controller changes nothing.
  */
 export const APP_WAITS_FNS = /* @__PURE__ */ appWaitsFns();
@@ -172,10 +184,17 @@ deploys_paused() {
   ${tests.paused}
 }
 canary_runs() {
-  if [ -n "$(docker ps --filter "label=com.docker.compose.project=$1" --filter "label=com.docker.compose.service=canary" --filter "status=running" -q 2>/dev/null | head -n 1)" ]; then return 0; fi
-  _cr_proxy=$(docker ps --filter "label=com.docker.compose.project=$1" --filter "label=com.docker.compose.service=app-proxy" --filter "status=running" -q 2>/dev/null | head -n 1 || true)
+  _cr_ids=$(docker ps --filter "label=com.docker.compose.project=$1" --filter "label=com.docker.compose.service=canary" --filter "status=running" -q 2>/dev/null) || return 0
+  if [ -n "$_cr_ids" ]; then return 0; fi
+  _cr_proxy=$(docker ps --filter "label=com.docker.compose.project=$1" --filter "label=com.docker.compose.service=app-proxy" --filter "status=running" -q 2>/dev/null) || return 0
+  _cr_proxy=$(printf '%s\\n' "$_cr_proxy" | head -n 1)
   if [ -z "$_cr_proxy" ]; then return 1; fi
-  _cr_list=$(docker exec "$_cr_proxy" kamal-proxy list --json 2>/dev/null | tr -d ' \\t\\r\\n' || true)
+  if ! _cr_list=$(docker exec "$_cr_proxy" kamal-proxy list --json 2>/dev/null); then
+    _cr_ids=$(docker ps -a --filter "label=com.docker.compose.project=$1" --filter "label=com.docker.compose.service=canary" -q 2>/dev/null) || return 0
+    if [ -n "$_cr_ids" ]; then return 0; fi
+    return 1
+  fi
+  _cr_list=$(printf '%s' "$_cr_list" | tr -d ' \\t\\r\\n')
   case "$_cr_list" in *'"rollout":'*) ;; *) return 1 ;; esac
   case "\${_cr_list#*'"rollout":'}" in *'"enabled":true'* | *'"targets":["'*) return 0 ;; esac
   return 1

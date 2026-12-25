@@ -323,6 +323,10 @@ export function registerStatusTool(
             ...(components?.stopped === undefined ? {} : { stopped: components.stopped }),
             // Closed by `opscrew maintenance on`: since when, why and where (107).
             ...(components?.closed === undefined ? {} : { closed: components.closed }),
+            // A canary's promotion that never finished, and what to run (#605).
+            ...(components?.unfinishedPromotion === undefined
+              ? {}
+              : { unfinishedPromotion: components.unfinishedPromotion }),
             ...(components?.cloud === undefined ? {} : { cloud: components.cloud }),
             ...(components?.resources === undefined ? {} : { resources: components.resources }),
             ...(components?.check === undefined ? {} : { check: components.check }),

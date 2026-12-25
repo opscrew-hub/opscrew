@@ -416,15 +416,24 @@ npx opscrew canary abort      # stops routing to the canary and removes the cana
     refuses the plan when a server runs another canary.
   - **Before it changes a server,** OpsCrew compares the digest there again and stops when it is
     another one. A tag never counts as the same image, because a tag can move.
-  - **`set`** makes no plan when a server has no canary or its image can't be read.
+  - **`set`** makes no plan when a server has no canary, a stopped one, or one whose image can't be
+    read. The server checks again that the canary runs.
   - **`abort`** still works then. Where no canary is found, its plan says so: an abort on a server
     whose canary is gone is done, and one that finds a new canary stops. Where the image can't be
     read, the plan says it is unknown, and approving it removes whatever canary runs there by then.
-  - **`promote`** needs the same canary on every server. It refuses before anything changes, and
-    names each server that runs another canary or none.
+    When it fails on one server it goes on with the others, then names each server that isn't done:
+    run it again for those.
+  - **`promote`** needs the same running canary on every server. It refuses before anything changes,
+    and names each server that runs another canary, a stopped one or none.
+  - **When Docker can't say** whether a canary is on a server, nothing changes there. OpsCrew finds
+    the canary by its container, also when `compose.yaml` no longer has the `canary` service.
   - **A `promote` that stopped half-way,** or whose deploy failed, can be run again with the same
-    hashes. A server where that image was already promoted counts as done, until another release
-    finishes there or you abort.
+    hashes. A server where that image was already promoted counts as done. That ends when another
+    release finishes on the app's own server (a rollback is one), when you abort, or when you start a
+    new canary. A copy server counts only while the app's own server does, or once that server runs
+    the image as its release.
+  - **`opscrew status` and `opscrew canary status` say when a promotion is unfinished,** where it is
+    done and what to run. [Below](#an-unfinished-promotion-in-status---json) is its JSON.
   - **A hash from an older OpsCrew** no longer matches: make the plan again.
 - **Plan-hash-bound approvals:** `canary start` requires approval bound to the SHA-256 hash of its
   workflow dispatch inputs, and `set`, `promote`, and `abort` require approval bound to the
@@ -432,6 +441,29 @@ npx opscrew canary abort      # stops routing to the canary and removes the cana
   `promote`, or `abort` pull images or send registry tokens. `opscrew canary status` is strictly
   read-only. Canary rollouts do not apply to Portainer, localhost, previews, hosting accounts, or
   serverless sites.
+
+### An unfinished promotion in `status --json`
+
+When a `promote` stopped before every server was done, or before its deploy finished,
+`opscrew status --json` (and the `opscrew_status` tool) has:
+
+```json
+{
+  "unfinishedPromotion": {
+    "image": "ghcr.io/acme/shop@sha256:<digest>",
+    "promoted": ["app"],
+    "waiting": ["web-2"],
+    "command": "opscrew canary promote"
+  }
+}
+```
+
+- `promoted` lists the servers whose canary was already taken away for it, and those that run the image
+  as their release. `waiting` lists the others. It is empty when only the deploy is left.
+- `command` finishes it: `opscrew canary promote`, or `opscrew canary abort` when a promote would be
+  refused. It is there while the promotion's own deploy runs too, so look at that first.
+- `unfinishedPromotion` is left out when nothing is unfinished, when a server couldn't be read (the
+  text of `opscrew status` says so) and for a plan without canaries.
 
 ## Bounded autoscaling (version 1: kept server pool)
 

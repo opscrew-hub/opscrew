@@ -269,6 +269,9 @@ export function register(program: Command, ctx: CliContext): void {
             ...(components?.status !== undefined ? { components: components.status } : {}),
             ...(components?.stopped !== undefined ? { stopped: components.stopped } : {}),
             ...(components?.closed !== undefined ? { closed: components.closed } : {}),
+            ...(components?.unfinishedPromotion !== undefined
+              ? { unfinishedPromotion: components.unfinishedPromotion }
+              : {}),
             ...(components?.cloud !== undefined ? { cloud: components.cloud } : {}),
             ...(components?.resources !== undefined ? { resources: components.resources } : {}),
             ...(components?.deploys !== undefined ? { deploys: components.deploys } : {}),

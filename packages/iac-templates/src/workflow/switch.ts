@@ -2,6 +2,7 @@
 
 import {
   APP_MARKERS,
+  CANARY_PROMOTED_FILE,
   CLOSED_FILE,
   closedTest,
   HOLD_FILE,
@@ -1571,6 +1572,23 @@ function heldRefusal(
 }
 
 /**
+ * `$_proxy_id`: the app's running kamal-proxy, empty without one. From Docker, by Compose's labels:
+ * on the first deploy Compose can't read the project yet. When Docker can't say, `refusal` is
+ * printed and the script ends.
+ */
+function appProxyId(plan: DeployPlan, refusal: string): string[] {
+  const labels = [`project=${plan.app.name}`, `service=${APP_KAMAL_PROXY_SERVICE}`]
+    .map((label) => `--filter label=com.docker.compose.${label}`)
+    .join(" ");
+  return [
+    `if ! _proxy_id="$(docker ps -q --filter status=running ${labels})"; then`,
+    `  echo ${shellQuote(refusal)}`,
+    "  exit 1",
+    "fi",
+  ];
+}
+
+/**
  * Refuses a deploy or canary start while a canary rollout is active on this app's `app-proxy`
  * (058), so a push never overwrites an in-flight rollout or leaves an orphan canary container
  * behind. Rendered only when `scaling.canary.enabled` is true.
@@ -1581,7 +1599,11 @@ function activeRolloutRefusal(plan: DeployPlan, o: ScriptOptions = {}): string[]
   const abortCmd = opscrew(plan, "canary abort");
   const statusCmd = opscrew(plan, "status");
   return [
-    `if [ -n "$(docker compose ps --status running -q ${APP_KAMAL_PROXY_SERVICE} 2> /dev/null)" ]; then`,
+    ...appProxyId(
+      plan,
+      `::error::Docker could not say whether ${APP_KAMAL_PROXY_SERVICE} runs, so OpsCrew can't tell whether a canary rollout is active. It refused this deploy and changed nothing. Check \`${statusCmd}\` and try again.`,
+    ),
+    'if [ -n "$_proxy_id" ]; then',
     `  if ! _rollout_json="$(${kamalProxy("list --json")} 2> /dev/null)"; then`,
     `    echo ${shellQuote(`::error::OpsCrew could not read kamal-proxy state from ${APP_KAMAL_PROXY_SERVICE} to check for an active canary rollout, so it refused this deploy and changed nothing. Check \`${statusCmd}\` and try again.`)}`,
     "    exit 1",
@@ -1667,6 +1689,8 @@ function canaryStartLines(plan: DeployPlan, agent: boolean): string[] {
     "    exit 1",
     "  fi",
     `  echo canary > ${START_OUTCOME}`,
+    // This canary is promoted by itself: an earlier one's promotion says nothing of it.
+    `  rm -f ${CANARY_PROMOTED_FILE}`,
     '  CANARY_IMAGE="$APP_IMAGE" docker compose --profile canary up -d --no-deps --force-recreate canary',
     '  _canary_id="$(CANARY_IMAGE="$APP_IMAGE" docker compose --profile canary ps -q canary | head -n 1)"',
     '  if [ -z "$_canary_id" ]; then',
@@ -1714,7 +1738,12 @@ export function canaryRollbackCommands(plan: DeployPlan): string[] {
     "  echo unchanged",
     "  exit 0",
     "fi",
-    `if [ -n "$(docker compose ps -q ${APP_KAMAL_PROXY_SERVICE} 2> /dev/null)" ]; then`,
+    // Without the split's removal the proxy would send visitors to a canary that is gone.
+    ...appProxyId(
+      plan,
+      `::error::Docker could not say whether ${APP_KAMAL_PROXY_SERVICE} runs, so the canary cleanup changed nothing. Run \`${opscrew(plan, "canary abort")}\` to take the canary away.`,
+    ),
+    'if [ -n "$_proxy_id" ]; then',
     `  ${kamalProxy(`rollout disable ${app}`)} > /dev/null 2>&1 || true`,
     `  ${kamalProxy(`rollout remove ${app} --drain-timeout ${drain}`)} > /dev/null 2>&1 || true`,
     "fi",

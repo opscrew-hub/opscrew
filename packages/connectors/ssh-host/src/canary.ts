@@ -3,7 +3,8 @@
  * Canary / percentage rollouts via `kamal-proxy` v0.10.2 native rollout commands (Feature 058, Wave A):
  * - Runs against the app's Compose project in `/srv/apps/<app>` (`docker compose exec -T app-proxy
  *   kamal-proxy ... < /dev/null`) and the Compose `canary` profile (`profiles: ["canary"]`).
- * - `set`: updates the percentage split (`kamal-proxy rollout set <app> --percent <N>`).
+ * - `set`: updates the percentage split (`kamal-proxy rollout set <app> --percent <N>`) of a canary
+ *   that runs.
  * - `promote`: clears the rollout split (`rollout disable`/`remove`) and removes the `canary`
  *   Compose container so `runCanary` can hand off to a normal release workflow deploy of the
  *   canary's digest (refuses if the canary is already the active target). A server where the same
@@ -13,8 +14,9 @@
  *   disables/removes the rollout, and stops/removes the `canary` container.
  *
  * Every plan names the canary's image (#605), and each server refuses before it changes anything
- * when the canary there runs another digest, so an approval given later never reaches a canary that
- * replaced the reviewed one. Only an abort's plan may name none (`UNNAMED_CANARY_IMAGES`).
+ * when the canary there runs another digest or Docker can't say what is there, so an approval given
+ * later never reaches a canary that replaced the reviewed one. Only an abort's plan may name none
+ * (`UNNAMED_CANARY_IMAGES`).
  *
  * Starting a canary (`opscrew canary start`) runs through the deploy workflow with `mode: canary`
  * so the runner pulls with `secrets.GITHUB_TOKEN`, takes the release snapshot, and runs the
@@ -24,7 +26,14 @@
  * `internal/server/router.go`, `internal/server/rollout_controller.go`).
  */
 import type { RemoteExec } from "@opscrew/contracts";
-import { CLOSED_MESSAGE, closedTest, HELD_MESSAGE, holdTest, OpsCrewError } from "@opscrew/core";
+import {
+  CANARY_PROMOTED_FILE,
+  CLOSED_MESSAGE,
+  closedTest,
+  HELD_MESSAGE,
+  holdTest,
+  OpsCrewError,
+} from "@opscrew/core";
 import { z } from "zod";
 import { probePrivilege } from "./inspect";
 import { callOptions, readFailure, rootCall } from "./privilege";
@@ -158,13 +167,6 @@ export function canaryRolloutFields(
   };
 }
 
-/**
- * What `promote` leaves in the app's folder when it takes the canary away: its image, and the
- * release the server had then. It counts until another release finishes there, so a promote that
- * stopped before every server was done, or before its deploy, can be repeated. `abort` removes it.
- */
-const PROMOTED_FILE = ".canary.promoted";
-
 const MINUTE = 60_000;
 
 /**
@@ -238,41 +240,51 @@ rollout_has_percent() {
     *) return 1 ;;
   esac
 }
-# With -a: a canary that exited is still there, with its image.
-canary_cid() {
-  docker compose --profile canary ps -a -q canary 2>/dev/null | head -n 1
+# The canary's container in any state: its id, whether it runs, its image and its name, all empty
+# without one. From Docker, by Compose's labels: Compose lists no canary that compose.yaml doesn't
+# name any more. Never call it in $(...), where its fail would end only the subshell.
+find_canary() {
+  CANARY_ID='' CANARY_RUNNING='' CANARY_IMAGE='' CANARY_NAME=''
+  _cids=$(docker ps -a -q --no-trunc --filter "label=com.docker.compose.project=$APP" --filter 'label=com.docker.compose.service=canary') || fail "Docker could not say whether a canary of $APP is on server $SERVER, so nothing was changed there. Run 'opscrew canary $ACTION' again."
+  CANARY_ID=$(printf '%s\\n' "$_cids" | head -n 1)
+  if [ -z "$CANARY_ID" ]; then return 0; fi
+  _seen=$(docker inspect --format '{{.State.Running}}|{{.Config.Image}}|{{.Name}}' "$CANARY_ID") || fail "Docker could not say what the canary of $APP on server $SERVER runs, so nothing was changed there. Run 'opscrew canary $ACTION' again."
+  CANARY_RUNNING="\${_seen%%|*}"
+  _seen="\${_seen#*|}"
+  CANARY_IMAGE="\${_seen%%|*}"
+  CANARY_NAME="\${_seen#*|}"
+  CANARY_NAME="\${CANARY_NAME#/}"
 }
-canary_name() {
-  _cid=$(canary_cid)
-  if [ -z "$_cid" ]; then printf ''; return 0; fi
-  docker inspect --format '{{.Name}}' "$_cid" 2>/dev/null | sed 's|^/||'
-}
-canary_image() {
-  _cid=$(canary_cid)
-  if [ -z "$_cid" ]; then printf ''; return 0; fi
-  docker inspect --format '{{.Config.Image}}' "$_cid" 2>/dev/null
+# By the id that was checked, with the container's own grace period.
+remove_canary() {
+  if [ -z "$CANARY_ID" ]; then return 0; fi
+  docker stop "$CANARY_ID" >/dev/null || fail "The canary on server $SERVER could not be stopped. Run 'opscrew canary $ACTION' again."
+  docker rm "$CANARY_ID" >/dev/null || fail "The canary on server $SERVER is stopped but could not be removed. Run 'opscrew canary $ACTION' again."
 }
 # Compares digests: a reference without one (a tag, which can move) is never the same.
 same_canary_image() {
-  _actual=$(canary_image) || _actual=''
-  if [ -z "$_actual" ]; then
+  if [ -z "$CANARY_IMAGE" ]; then
     fail "Could not read the image of the canary on server $SERVER, so OpsCrew can't tell whether it is the approved $IMAGE; nothing was changed there. Run 'opscrew canary $ACTION' again."
   fi
-  if [ "\${_actual##*@}" != "\${IMAGE##*@}" ]; then
-    fail "The running canary on server $SERVER is $_actual, not the approved $ACTION image $IMAGE; run 'opscrew canary $ACTION' again to approve the current canary."
+  if [ "\${CANARY_IMAGE##*@}" != "\${IMAGE##*@}" ]; then
+    fail "The canary on server $SERVER is $CANARY_IMAGE, not the approved $ACTION image $IMAGE; run 'opscrew canary $ACTION' again to approve the current canary."
   fi
 }
-require_canary_image() {
-  if [ -z "$(canary_cid)" ]; then
+# Set: the approved canary, and one that runs. A stopped one gets no larger share of the visitors.
+require_running_canary() {
+  if [ -z "$CANARY_ID" ]; then
     fail "No canary container was found for $APP on server $SERVER to $ACTION ($IMAGE)."
   fi
   same_canary_image
+  if [ "$CANARY_RUNNING" != true ]; then
+    fail "The canary on server $SERVER is stopped, so its share was not changed. Take it away with 'opscrew canary abort'."
+  fi
 }
 # An abort where no canary is left is done, whatever its plan named.
 check_abort_image() {
-  if [ "$IMAGE" = unknown ] || [ -z "$(canary_cid)" ]; then return 0; fi
+  if [ "$IMAGE" = unknown ] || [ -z "$CANARY_ID" ]; then return 0; fi
   if [ "$IMAGE" = none ]; then
-    fail "A canary of $APP runs on server $SERVER, where the approved plan found none; run 'opscrew canary abort' again to approve removing it."
+    fail "A canary of $APP is on server $SERVER, where the approved plan found none; run 'opscrew canary abort' again to approve removing it."
   fi
   same_canary_image
 }
@@ -280,24 +292,31 @@ release_image() {
   sed -n 's/^APP_IMAGE=//p' .env 2>/dev/null | head -n 1
 }
 # The release's image and its finished record: a failed deploy that was taken back changes neither.
+# A copy server has no record, so there only the image counts.
 release_state() {
   printf '%s %s' "$(release_image)" "$(cat .release 2>/dev/null | cksum | tr ' ' ':')"
 }
 # The image promoted here with no release finished since.
 promoted_image() {
-  [ -f ${PROMOTED_FILE} ] || return 0
-  if [ -n "$(release_image)" ] && grep -qxF "release=$(release_state)" ${PROMOTED_FILE}; then
-    sed -n 's/^image=//p' ${PROMOTED_FILE} | head -n 1
+  [ -f ${CANARY_PROMOTED_FILE} ] || return 0
+  if [ -n "$(release_image)" ] && grep -qxF "release=$(release_state)" ${CANARY_PROMOTED_FILE}; then
+    sed -n 's/^image=//p' ${CANARY_PROMOTED_FILE} | head -n 1
   fi
 }
+promoted_here() {
+  _done=$(promoted_image)
+  [ "\${_done##*@}" = "\${IMAGE##*@}" ]
+}
+# A canary that stopped counts only where this image's promotion already began.
 check_promote_image() {
-  if [ -n "$(canary_cid)" ]; then
+  if [ -n "$CANARY_ID" ]; then
     same_canary_image
-    return 0
+    if [ "$CANARY_RUNNING" = true ] || promoted_here; then return 0; fi
+    fail "The canary on server $SERVER is stopped, so it was not promoted and nothing was changed there. Take it away with 'opscrew canary abort'."
   fi
-  for _done in "$(promoted_image)" "$(release_image)"; do
-    if [ "\${_done##*@}" = "\${IMAGE##*@}" ]; then return 0; fi
-  done
+  if promoted_here; then return 0; fi
+  _done=$(release_image)
+  if [ "\${_done##*@}" = "\${IMAGE##*@}" ]; then return 0; fi
   fail "No canary container was found for $APP on server $SERVER to promote, and $IMAGE was not promoted there before; run 'opscrew canary status' to see what runs."
 }
 take_deploy_lock() {
@@ -352,9 +371,10 @@ export function canaryRolloutStepScripts(step: HostStep): StepScripts {
         `${CANARY_HELPERS}
 enter_app_dir
 compact=$(read_proxy_compact)
+find_canary
 echo "prev.app=$APP"
 echo "prev.action=$ACTION"
-require_canary_image
+require_running_canary
 if rollout_has_any_target "$compact" && rollout_is_enabled "$compact" && rollout_has_percent "$compact" "$PERCENT"; then
   echo state=in-place
   exit 0
@@ -368,7 +388,8 @@ echo state=change`,
 enter_app_dir
 take_deploy_lock
 compact=$(read_proxy_compact)
-require_canary_image
+find_canary
+require_running_canary
 rollout_has_any_target "$compact" || fail "No active canary rollout target exists for $APP on server $SERVER. Start one first with 'opscrew canary start'."
 proxy_exec rollout set "$APP" --percent "$PERCENT"
 proxy_exec rollout enable "$APP"`,
@@ -396,11 +417,11 @@ rollout_has_percent "$compact" "$PERCENT" || fail "kamal-proxy rollout percentag
         `${CANARY_HELPERS}
 enter_app_dir
 compact=$(read_proxy_compact)
-cid=$(canary_cid)
+find_canary
 echo "prev.app=$APP"
 echo "prev.action=$ACTION"
 check_promote_image
-if ! rollout_has_any_target "$compact" && ! rollout_is_enabled "$compact" && [ -z "$cid" ]; then
+if ! rollout_has_any_target "$compact" && ! rollout_is_enabled "$compact" && [ -z "$CANARY_ID" ]; then
   echo state=in-place
   exit 0
 fi
@@ -413,13 +434,13 @@ echo state=change`,
 enter_app_dir
 take_deploy_lock
 compact=$(read_proxy_compact)
+find_canary
 check_promote_image
-cname=$(canary_name)
-if [ -n "$cname" ] && active_has_target "$compact" "$cname:$PORT"; then
+if [ -n "$CANARY_NAME" ] && active_has_target "$compact" "$CANARY_NAME:$PORT"; then
   fail "The canary container is already the active target for $APP on server $SERVER; refusing to remove it."
 fi
-if [ -n "$(canary_cid)" ]; then
-  (umask 077; printf 'image=%s\\nrelease=%s\\n' "$IMAGE" "$(release_state)" > ${PROMOTED_FILE})
+if [ -n "$CANARY_ID" ]; then
+  (umask 077; printf 'image=%s\\nrelease=%s\\n' "$IMAGE" "$(release_state)" > ${CANARY_PROMOTED_FILE})
 fi
 if rollout_is_enabled "$compact"; then
   proxy_exec rollout disable "$APP"
@@ -427,9 +448,7 @@ fi
 if rollout_has_any_target "$compact"; then
   proxy_exec rollout remove "$APP" --drain-timeout "\${DRAIN_SECONDS}s"
 fi
-if [ -n "$(canary_cid)" ]; then
-  docker compose --profile canary rm -sf canary
-fi`,
+remove_canary`,
       ),
       verify: buildScript(
         "canary-rollout.promote.verify",
@@ -440,7 +459,8 @@ compact=$(read_proxy_compact)
 if rollout_is_enabled "$compact" || rollout_has_any_target "$compact"; then
   fail 'kamal-proxy still lists a rollout after clearing it for promote.' 5
 fi
-if [ -n "$(canary_cid)" ]; then
+find_canary
+if [ -n "$CANARY_ID" ]; then
   fail 'Canary container is still present after clearing rollout for promote.' 5
 fi`,
       ),
@@ -458,10 +478,10 @@ fi`,
       `${CANARY_HELPERS}
 enter_app_dir
 compact=$(read_proxy_compact)
-cid=$(canary_cid)
+find_canary
 echo "prev.app=$APP"
 echo "prev.action=$ACTION"
-if ! rollout_has_any_target "$compact" && ! rollout_is_enabled "$compact" && [ -z "$cid" ] && [ ! -e ${PROMOTED_FILE} ]; then
+if ! rollout_has_any_target "$compact" && ! rollout_is_enabled "$compact" && [ -z "$CANARY_ID" ] && [ -z "$(promoted_image)" ]; then
   echo state=in-place
   exit 0
 fi
@@ -475,9 +495,9 @@ echo state=change`,
 enter_app_dir
 take_abort_lock
 compact=$(read_proxy_compact)
+find_canary
 check_abort_image
-cname=$(canary_name)
-if [ -n "$cname" ] && active_has_target "$compact" "$cname:$PORT"; then
+if [ -n "$CANARY_NAME" ] && active_has_target "$compact" "$CANARY_NAME:$PORT"; then
   fail "Cannot abort: the canary container is already the active target serving live traffic for $APP on server $SERVER. Use 'opscrew rollback' to revert to an earlier release."
 fi
 if rollout_is_enabled "$compact"; then
@@ -486,10 +506,8 @@ fi
 if rollout_has_any_target "$compact"; then
   proxy_exec rollout remove "$APP" --drain-timeout "\${DRAIN_SECONDS}s"
 fi
-if [ -n "$(canary_cid)" ]; then
-  docker compose --profile canary rm -sf canary
-fi
-rm -f ${PROMOTED_FILE}`,
+remove_canary
+rm -f ${CANARY_PROMOTED_FILE}`,
     ),
     verify: buildScript(
       "canary-rollout.abort.verify",
@@ -500,7 +518,8 @@ compact=$(read_proxy_compact)
 if rollout_is_enabled "$compact" || rollout_has_any_target "$compact"; then
   fail 'kamal-proxy still lists a rollout after abort.' 5
 fi
-if [ -n "$(canary_cid)" ]; then
+find_canary
+if [ -n "$CANARY_ID" ]; then
   fail 'Canary container is still present after abort.' 5
 fi`,
     ),
@@ -591,19 +610,29 @@ const PROXY_JSON_MARK = "---OPSCREW_PROXY_JSON---";
 export async function readCanaryStatus(
   remote: RemoteExec,
   app: string,
-  opts: { runAs?: "login"; rootImage?: string } = {},
+  opts: {
+    runAs?: "login";
+    rootImage?: string;
+    /** The plan's name of the server, for the messages. */
+    server?: string;
+  } = {},
 ): Promise<CanaryStatus> {
   const validApp = AppNameSchema.parse(app);
   const script = buildScript(
     "canary-rollout.status",
-    { APP: validApp, SERVER: "app", APP_DIR: `/srv/apps/${validApp}` },
+    {
+      APP: validApp,
+      SERVER: opts.server ?? "app",
+      ACTION: "status",
+      APP_DIR: `/srv/apps/${validApp}`,
+    },
     `${CANARY_HELPERS}
 enter_app_dir
-json=$(proxy_exec list --json) || fail "Could not read kamal-proxy state from app-proxy; check that app-proxy is running."
-cid=$(canary_cid)
+json=$(proxy_exec list --json) || fail "Could not read kamal-proxy state from app-proxy on server $SERVER; check that app-proxy is running."
+find_canary
 printf '%s\\n' '${CANARY_MARK}'
-if [ -n "$cid" ]; then
-  docker inspect --format '{{.State.Running}}|{{.Config.Image}}|{{.RestartCount}}|{{.Name}}|{{.Created}}' "$cid"
+if [ -n "$CANARY_ID" ]; then
+  docker inspect --format '{{.State.Running}}|{{.Config.Image}}|{{.RestartCount}}|{{.Name}}|{{.Created}}' "$CANARY_ID" || fail "Docker could not say what the canary of $APP on server $SERVER runs."
 else
   echo 'false||0|'
 fi

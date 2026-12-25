@@ -48,8 +48,12 @@
      - Every server's plan is approved before the first server changes, for `promote` too.
      - An `abort` that can't read the image, or can't reach a server, plans `unknown` there and removes whatever canary runs at apply time: a broken canary must always be removable. Its plan says so.
      - An `abort` that found no canary plans `none` and refuses one that started since.
-     - `promote` writes `.canary.promoted` in the app's folder before it takes a canary away: the image, `.env`'s `APP_IMAGE` and a checksum of `.release`. A repeat counts such a server as done while both still match, so a stop before the last server or before the deploy can be finished, and a later release or rollback ends it. A server whose release is that image is done too. `abort` removes the file.
-     - A canary that exited is read with `docker compose ps -a`, so `abort` names and removes it.
+     - `promote` writes `.canary.promoted` in the app's folder before it takes a canary away: the image, `.env`'s `APP_IMAGE` and a checksum of `.release`. A repeat counts such a server as done while both still match, so a stop before the last server or before the deploy can be finished, and a later release or rollback ends it. A server whose release is that image is done too. `abort` and every start of a canary remove the file, on each server.
+     - A copy server has no `.release`, so its file matches again after a rollback. `runCanary` and the status count it only while `app`'s own file counts for the same image, or `app` runs that image as its release. A copy's deploy can't end it instead: a deploy that is taken back later would leave the promotion impossible to repeat.
+     - The canary is found by its Compose labels with `docker ps -a`, stopped or not, and removed by the id that was checked. Compose lists none once `compose.yaml` has no `canary` service. A look that fails is a failure, never "no canary": here, in the deploy's check for an active rollout, in the cleanup after a failed start, and in the controllers, which wait.
+     - `promote` and `set` need a canary that runs. `promote` takes a stopped one only where its own promotion already began.
+     - `abort` goes through every server and then names each one where it failed. `set` and `promote` stop at the first failure.
+     - `status`, its JSON (`unfinishedPromotion`) and `canary status` show a promotion that never finished and the command that finishes it.
      - `--plan-only` puts these plans and hashes in `report.json` (`plans[]`), the image in `title`. No new report field: the schema is bundled into the controllers' program, whose hash the servers hold.
      - The controllers (ADR 0042) never run a `canary-rollout` step and only wait while a canary runs, so their recipes name no canary image.
 6. **Docs (`docs/guide/scaling.md`):** Document `scaling.canary.enabled: true`, workflow-backed `start`, expand-only migrations requirement, and unblocked `abort`.

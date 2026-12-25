@@ -1,4 +1,9 @@
-import { type CanaryRunResult, canaryStatus, runCanary } from "@opscrew/agents";
+import {
+  type CanaryRunResult,
+  canaryStatusReport,
+  runCanary,
+  unfinishedPromotionLines,
+} from "@opscrew/agents";
 import { OpsCrewError } from "@opscrew/core";
 import type { Command } from "commander";
 import type { CliContext } from "../context";
@@ -223,7 +228,15 @@ export function register(program: Command, ctx: CliContext): void {
       );
       if (res !== undefined && flags.planOnly === true) printCanaryPlans(ctx, res);
       else if (res?.applied === true) {
-        ctx.stdout(`Aborted canary rollout across ${res.servers.join(", ")}.\n`);
+        const { abortedOn = [], clearedOn = [] } = res;
+        if (abortedOn.length > 0) {
+          ctx.stdout(`Aborted canary rollout across ${abortedOn.join(", ")}.\n`);
+        }
+        if (clearedOn.length > 0) {
+          ctx.stdout(
+            `No canary was on ${clearedOn.join(", ")}: only what an earlier one left there was cleared.\n`,
+          );
+        }
       } else if (res !== undefined) {
         ctx.stdout(`No canary was left on ${res.servers.join(", ")}: nothing was changed.\n`);
       }
@@ -236,8 +249,8 @@ export function register(program: Command, ctx: CliContext): void {
     await runPhaseCommand(ctx, async () => {
       const { app, name } = await chooseEnvironment(ctx, flags, "canary status");
       const deps = createPhaseDeps(ctx, { ai: false, app, environment: name });
-      const rows = await canaryStatus(deps, servicesOf(ctx).canary);
-      for (const { server, status } of rows) {
+      const report = await canaryStatusReport(deps, servicesOf(ctx).canary);
+      for (const { server, status } of report.servers) {
         ctx.stdout(
           `Server ${server}: canary=${status.canaryRunning ? "running" : status.canaryImage !== null ? "stopped" : "absent"}${
             status.canaryImage !== null ? ` image=${status.canaryImage}` : ""
@@ -253,6 +266,11 @@ export function register(program: Command, ctx: CliContext): void {
         ctx.stdout(
           `  rollout=${rolloutText} rolloutTargets=${rolloutTargets} activeTargets=${activeTargets}\n`,
         );
+      }
+      if (report.unfinishedPromotion !== undefined) {
+        for (const line of unfinishedPromotionLines(report.unfinishedPromotion)) {
+          ctx.stdout(`${line}\n`);
+        }
       }
     });
   });
