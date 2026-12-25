@@ -31,6 +31,7 @@ import {
   hasWorkerDbEnv,
   provisionCommand,
   RELEASE_DB_ENV,
+  SSH_KEEP_ALIVE,
   serviceEnvSecret,
   WORKER_DB_ENV,
 } from "./shared";
@@ -125,7 +126,7 @@ export function sshPreamble(
     `chmod 600 ${dir}/id_deploy`,
     ...knownHostsLines,
     `chmod 644 ${dir}/known_hosts`,
-    `SSH_OPTS="-i ${dir}/id_deploy -p ${sshPort} -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${dir}/known_hosts"`,
+    `SSH_OPTS="-i ${dir}/id_deploy -p ${sshPort} -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${dir}/known_hosts ${SSH_KEEP_ALIVE}"`,
     deployHostLine,
   ];
 }

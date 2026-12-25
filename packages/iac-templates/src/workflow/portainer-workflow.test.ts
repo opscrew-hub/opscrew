@@ -162,6 +162,30 @@ describe("renderWorkflow for a Portainer target", () => {
     expect(portainerHealthUrl(updaterPlan)).toBe("https://shop.example.com/api/health");
   });
 
+  it("waits 20 minutes with a release command, in both redeploy modes, and changes nothing else", () => {
+    for (const [redeploy, attempts] of [
+      ["updater", 60],
+      ["cloudflare", 30],
+    ] as const) {
+      const without = portainerTestPlan({ redeploy });
+      const release = portainerTestPlan({ redeploy, releaseCommand: "npm run migrate" });
+      expect(renderWorkflow(release, ctx).content).toBe(
+        renderWorkflow(without, ctx)
+          .content.replace(`$(seq 1 ${attempts})`, "$(seq 1 120)")
+          .replaceAll(`fter ${attempts / 6} minutes`, "fter 20 minutes")
+          .replaceAll(`within ${attempts / 6} minutes`, "within 20 minutes"),
+      );
+      // A Swarm's release command is another feature's (#619).
+      const swarm = (plan: typeof release) => ({
+        ...plan,
+        target: { ...plan.target, swarm: true } as typeof plan.target,
+      });
+      expect(renderWorkflow(swarm(release), ctx).content).toBe(
+        renderWorkflow(swarm(without), ctx).content,
+      );
+    }
+  });
+
   it("rolls back only after it changed the branch, also when the run is cancelled, and always fails the run", () => {
     for (const doc of [updaterDoc, cloudflareDoc]) {
       const rollback = step(doc, "Roll back to the previous version");

@@ -100,7 +100,7 @@ pipelines:
                     198.51.100.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestHostKeyForBitbucket062
                     OPSCREW_PINNED_HOSTS_EOF
                   - chmod 644 $OPSCREW_SSH_DIR/known_hosts
-                  - SSH_OPTS="-i $OPSCREW_SSH_DIR/id_deploy -p 22 -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts"
+                  - SSH_OPTS="-i $OPSCREW_SSH_DIR/id_deploy -p 22 -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10"
                   - DEPLOY_HOST='198.51.100.10'
                   - REGISTRY_HOST='crg.apkg.io'
                   - APP_IMAGE_BASE='crg.apkg.io/acme/shop'
@@ -662,7 +662,7 @@ pipelines:
               198.51.100.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestHostKeyForBitbucket062
               OPSCREW_PINNED_HOSTS_EOF
             - chmod 644 $OPSCREW_SSH_DIR/known_hosts
-            - SSH_OPTS="-i $OPSCREW_SSH_DIR/id_deploy -p 22 -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts"
+            - SSH_OPTS="-i $OPSCREW_SSH_DIR/id_deploy -p 22 -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10"
             - DEPLOY_HOST='198.51.100.10'
             - REGISTRY_HOST='crg.apkg.io'
             - APP_IMAGE_BASE='crg.apkg.io/acme/shop'
@@ -1274,7 +1274,7 @@ pipelines:
                     198.51.100.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestHostKeyForBitbucket062
                     OPSCREW_PINNED_HOSTS_EOF
                   - chmod 644 $OPSCREW_SSH_DIR/known_hosts
-                  - SSH_OPTS="-i $OPSCREW_SSH_DIR/id_deploy -p 22 -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts"
+                  - SSH_OPTS="-i $OPSCREW_SSH_DIR/id_deploy -p 22 -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10"
                   - DEPLOY_HOST='198.51.100.10'
                   - REGISTRY_HOST='docker.io'
                   - APP_IMAGE_BASE='docker.io/acme/shop'
@@ -1836,7 +1836,7 @@ pipelines:
               198.51.100.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestHostKeyForBitbucket062
               OPSCREW_PINNED_HOSTS_EOF
             - chmod 644 $OPSCREW_SSH_DIR/known_hosts
-            - SSH_OPTS="-i $OPSCREW_SSH_DIR/id_deploy -p 22 -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts"
+            - SSH_OPTS="-i $OPSCREW_SSH_DIR/id_deploy -p 22 -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10"
             - DEPLOY_HOST='198.51.100.10'
             - REGISTRY_HOST='docker.io'
             - APP_IMAGE_BASE='docker.io/acme/shop'
@@ -2448,7 +2448,7 @@ pipelines:
                     198.51.100.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestHostKeyForBitbucket062
                     OPSCREW_PINNED_HOSTS_EOF
                   - chmod 644 $OPSCREW_SSH_DIR/known_hosts
-                  - SSH_OPTS="-i $OPSCREW_SSH_DIR/id_deploy -p 22 -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts"
+                  - SSH_OPTS="-i $OPSCREW_SSH_DIR/id_deploy -p 22 -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10"
                   - DEPLOY_HOST='198.51.100.10'
                   - REGISTRY_HOST='ghcr.io'
                   - APP_IMAGE_BASE='ghcr.io/acme/shop'
@@ -3010,7 +3010,7 @@ pipelines:
               198.51.100.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestHostKeyForBitbucket062
               OPSCREW_PINNED_HOSTS_EOF
             - chmod 644 $OPSCREW_SSH_DIR/known_hosts
-            - SSH_OPTS="-i $OPSCREW_SSH_DIR/id_deploy -p 22 -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts"
+            - SSH_OPTS="-i $OPSCREW_SSH_DIR/id_deploy -p 22 -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10"
             - DEPLOY_HOST='198.51.100.10'
             - REGISTRY_HOST='ghcr.io'
             - APP_IMAGE_BASE='ghcr.io/acme/shop'

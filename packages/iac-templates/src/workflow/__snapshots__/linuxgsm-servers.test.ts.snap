@@ -116,7 +116,7 @@ jobs:
           HOST: \${{ secrets.OPSCREW_HOST }}
         run: |
           set -euo pipefail
-          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o Port=2222)
+          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o Port=2222)
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s <<'REMOTE'
           set -eu
           if ! ( systemctl is-active --quiet opscrew-gamesrv-bot.service && systemctl show --property=TasksCurrent --value opscrew-gamesrv-bot.service | grep -Eq "^[1-9][0-9]*$" ); then
@@ -187,7 +187,7 @@ jobs:
           HOST: \${{ secrets.OPSCREW_HOST }}
         run: |
           set -euo pipefail
-          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o Port=2222)
+          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o Port=2222)
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s <<'REMOTE'
           set -eu
           if ! ( systemctl is-active --quiet opscrew-gamesrv-bot.service && systemctl show --property=TasksCurrent --value opscrew-gamesrv-bot.service | grep -Eq "^[1-9][0-9]*$" ); then
@@ -1242,7 +1242,7 @@ jobs:
           HOST: \${{ secrets.OPSCREW_HOST }}
         run: |
           set -euo pipefail
-          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o Port=2222)
+          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o Port=2222)
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s <<'REMOTE'
           set -eu
           cd /srv/apps/bot
@@ -1257,7 +1257,7 @@ jobs:
 
 === opscrew/deploy-steps/deploy-upload.sh
 set -euo pipefail
-ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o Port=2222)
+ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o Port=2222)
 hold="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'if [ -f /srv/apps/bot/.snapshots/.held ]; then echo held $(cat /srv/apps/bot/.snapshots/.held); fi')"
 if [[ "$hold" == held* ]]; then
   case "$hold" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${hold#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac
@@ -2198,7 +2198,7 @@ jobs:
           _token="\${OPSCREW_GAME_AGENT_TOKEN:-}"
           export -n _url _token
           unset OPSCREW_GAME_AGENT_URL OPSCREW_GAME_AGENT_TOKEN
-          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o Port=2222)
+          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o Port=2222)
           _endpoint='^wss://([a-zA-Z0-9.-]+|\\[[0-9a-fA-F:]+\\])(:[0-9]{1,5})?(/([a-zA-Z0-9_.!$&'\\''()*+,~;=:@/-]|%[a-fA-F0-9]{2})*)?$'
           if [[ -z "$_token" ]]; then
             ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'cd /srv/apps/bot && rm -f -- game-agent.env'
@@ -2217,7 +2217,7 @@ jobs:
           HOST: \${{ secrets.OPSCREW_HOST }}
         run: |
           set -euo pipefail
-          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o Port=2222)
+          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o Port=2222)
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s <<'REMOTE'
           set -eu
           if ! ( systemctl is-active --quiet opscrew-gamesrv-bot.service && systemctl show --property=TasksCurrent --value opscrew-gamesrv-bot.service | grep -Eq "^[1-9][0-9]*$" ); then

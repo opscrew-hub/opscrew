@@ -58,11 +58,24 @@ export const PORTAINER_DEPLOY_SECRETS_NEW = {
 
 /**
  * Seconds between two health checks, and their number per redeploy mode: the updater asks
- * Portainer once a minute, so a new version may take that minute plus the image pull and the
- * release command; the webhook call through Cloudflare starts the redeploy at once.
+ * Portainer once a minute, so a new version may take that minute plus the image pull; the webhook
+ * call through Cloudflare starts the redeploy at once.
  */
 const HEALTH_INTERVAL = 10;
 const HEALTH_ATTEMPTS = { updater: 60, cloudflare: 30 } as const;
+
+/** The fewest checks with a release command: 20 minutes for the image pull and a migration (#622). */
+const RELEASE_ATTEMPTS = 120;
+
+/**
+ * How many checks the deploy waits for a new version. Portainer starts the app only once the
+ * release command ended, however long that takes, and answers the webhook before.
+ */
+function healthAttempts(plan: DeployPlan): number {
+  const { redeploy, swarm } = portainerTarget(plan.target);
+  const release = plan.app.releaseCommand !== undefined && swarm !== true;
+  return Math.max(HEALTH_ATTEMPTS[redeploy], release ? RELEASE_ATTEMPTS : 0);
+}
 
 /**
  * URL the deploy job checks for a Portainer target: the health path on the app's domain. Without a
@@ -378,7 +391,7 @@ export function renderPortainerWorkflow(
       `    URL: ${url}`,
       `    VERSION_URL: https://${plan.dns.domain}${PORTAINER_VERSION_PATH}`,
       image,
-      ...run(healthScript(plan, HEALTH_ATTEMPTS[target.redeploy])),
+      ...run(healthScript(plan, healthAttempts(plan))),
       // Runs only when the branch was changed (not when the version was already there), also when
       // the run is cancelled, so the new version never stays on the branch; it always fails the job.
       "- name: Roll back to the previous version",

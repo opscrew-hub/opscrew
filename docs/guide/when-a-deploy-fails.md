@@ -153,6 +153,12 @@ cat /srv/apps/shop/release.log
 `opscrew rollback` doesn't help here: the previous version already runs, and a rollback goes to an
 earlier version than the one running.
 
+**A migration that takes long** isn't a failure: on a server, the deploy waits until the release
+command ends, up to the time limit your Git host gives a job. In your Portainer it gives the new
+version 20 minutes, the image pull and the migration together, then writes the previous version
+back (see [How new versions reach Portainer](portainer-target.md#how-new-versions-reach-portainer)).
+Run a longer migration in steps.
+
 ## The snapshot before the release fails
 
 On environments that take [snapshots before each release](rollback.md#snapshots-before-each-release)

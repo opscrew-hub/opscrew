@@ -69,17 +69,6 @@ describe("the release command on EC2 with Compose", () => {
       for (const { run = "" } of steps) expect(run.length).toBeLessThanOrEqual(MAX_RUN_LENGTH);
   });
 
-  it("keeps the connection open while the command is silent", () => {
-    const text = (one: DeployPlan) =>
-      renderWorkflowFiles(one, testContext()).find(({ path }) => path === one.cicd.workflowPath)
-        ?.content ?? "";
-    const options = text(plan).match(/ssh_opts=\(.*/g) ?? [];
-    expect(options.length).toBeGreaterThan(0);
-    for (const one of options) expect(one).toMatch(/ -o ServerAliveInterval=30\)$/);
-    expect(text(own)).not.toContain("ServerAliveInterval");
-    expect(text(onEc2(testPlan()))).not.toContain("ServerAliveInterval");
-  });
-
   const python = spawnSync("python3", ["-c", "import sys; sys.exit(sys.version_info < (3, 8))"]);
   const skip = python.status !== 0 || !shWorks();
 

@@ -194,6 +194,12 @@ the stack file with the new image to the `opscrew-deploy` branch. Then it checks
 When the check fails, it writes the previous image back, so the previous version runs again, and the
 run fails.
 
+The check ends as soon as the new version answers. It gives a new version up to 10 minutes in
+redeploy mode `updater` and 5 in `cloudflare`, or 20 minutes in both when the app has a release
+command, since Portainer starts the app only once that command finished. A release command that
+fails is therefore noticed only after those 20 minutes: Portainer shows its output under **Stacks**
+→ `opscrew-<app>`, in the `release` container's logs.
+
 Behind your own reverse proxy, GitHub Actions can check the site only when it can reach it from the
 internet. When the app has no domain, or its domain answers only on your own network, the run skips
 the health check and the rollback: it records the new image and finishes. Check such a site
