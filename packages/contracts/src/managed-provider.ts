@@ -218,6 +218,17 @@ export interface ManagedRunningApp {
   readonly workers?: readonly string[];
 }
 
+/** What one part of an app had before it was stopped, in the provider's own words; JSON as it is. */
+export type ManagedStoppedPart = Readonly<Record<string, string | number | boolean>>;
+
+/** What {@link ManagedCloudConnector.stopApp} stopped, which the way back takes. */
+export interface ManagedStoppedApp {
+  /** The web process. */
+  readonly web?: ManagedStoppedPart;
+  /** The workers, by name. */
+  readonly workers?: Readonly<Record<string, ManagedStoppedPart>>;
+}
+
 /** One variable the running app has on its compute, compared with what OpsCrew has for it. */
 export interface ManagedRunningVariable {
   readonly name: string;
@@ -304,6 +315,25 @@ export interface ManagedCloudConnector {
     readonly environment: string;
     readonly names: readonly string[];
   }): Promise<readonly string[]>;
+  /**
+   * Stops the app's web process and its `workers`, without a change of its infrastructure, and
+   * returns once none of them runs. `note` gets what ran, before anything stops: a part that was
+   * stopped already isn't in it, so a caller keeps what it noted earlier. Asked again it changes
+   * nothing. An app that isn't there runs nothing. Throws where the compute can't be stopped, or
+   * when something still runs. Optional.
+   */
+  stopApp?(
+    input: ManagedRunningApp & {
+      /** Stops the workers alone. */
+      readonly keepWeb?: boolean;
+      readonly note: (ran: ManagedStoppedApp) => Promise<void>;
+    },
+  ): Promise<void>;
+  /**
+   * Starts the parts that `stopped` names, each as it was; the version is the last one deployed.
+   * Returns once the cloud took it, which may be before they answer. With {@link stopApp}. Optional.
+   */
+  startApp?(input: ManagedRunningApp & { readonly stopped: ManagedStoppedApp }): Promise<void>;
   /**
    * The app's values in the store that keeps each by itself, whoever wrote them, each registered with
    * the redactor: for an app whose values move from there. Read-only. Optional.
