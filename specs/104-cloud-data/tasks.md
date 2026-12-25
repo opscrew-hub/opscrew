@@ -39,7 +39,13 @@ Starts once #540 is merged. One pull request for T10401 to T10404 and T10408
   - **Accept:** decision 9; US1.3; FR-10407. An existing bucket gets versioning without being
     replaced.
   - **Effort:** high.
-- [ ] T10405 Moving to a cloud (after T10403 and T10404)
+- [ ] T10409 The same database versions on the clouds (before T10405)
+  - **Owns:** the three clouds' database HCL, their extension lists and prices, how a deployed
+    database's version is read, their tests, the guides of the three clouds
+  - **Accept:** FR-10413. Tests: an app deployed by 0.2.17 on each cloud, with and without
+    `requireTls`, plans no change of its version; a new one gets 17 or 8.4; the design's price is right.
+  - **Effort:** high.
+- [ ] T10405 Moving to a cloud (after T10403, T10404 and T10409)
   - **Owns:** `packages/agents/src/retarget/managed*.ts` and the places in `start.ts`, `run.ts`,
     `finish.ts` and `abort.ts` that choose it, their tests, `docs/guide/retarget.md`
   - **Accept:** decision 10; US4; FR-10409, FR-10410. Every refusal comes before anything is made.
