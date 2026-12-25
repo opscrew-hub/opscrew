@@ -25,7 +25,10 @@ export interface AwsProcessSteps {
   readonly region: string;
   readonly workers: readonly string[];
   /** Each job with its task definition, whose image, role and ARNs the step fills in. */
-  readonly jobs: readonly { readonly name: string; readonly taskDefinition: unknown }[];
+  readonly jobs: readonly {
+    readonly name: string;
+    readonly taskDefinition: { readonly containerDefinitions: readonly object[] };
+  }[];
   /** The Secrets Manager secret of the app's values, where that is their store. */
   readonly secretName: string | undefined;
   /** The step that signs in to AWS once more after a failure. */
@@ -187,7 +190,7 @@ try:
         task = json.loads(os.environ["JOB_TASK_DEFINITIONS"])[part["name"]]
         task["executionRoleArn"] = f"arn:{partition}:iam::{account}:role/{APP}-ecs-exec"
         container = task["containerDefinitions"][0]
-        container["image"] = os.environ["IMAGE_URI"]
+        container.update(json.loads(os.environ["JOB_SETTINGS"]), image=os.environ["IMAGE_URI"])
         for one in container.get("secrets", []):
             one["valueFrom"] = start + one["valueFrom"]
         said = aws("ecs", "register-task-definition", "--cli-input-json", json.dumps(task))
@@ -294,8 +297,16 @@ ${`${PROGRAM}${own}`
       : workers.length === 0
         ? "the scheduled jobs"
         : "the workers and the scheduled jobs";
+  // Every job has all of the app's settings, which a variable of the step holds only once: Linux
+  // takes 128 KB for one.
+  let settings = {};
   const definitions = Object.fromEntries(
-    jobs.map(({ name, taskDefinition }) => [name, taskDefinition]),
+    jobs.map(({ name, taskDefinition }) => {
+      const [first = {}, ...others] = taskDefinition.containerDefinitions;
+      const { secrets, environment, ...own } = first as Record<string, unknown>;
+      settings = { secrets, environment };
+      return [name, { ...taskDefinition, containerDefinitions: [own, ...others] }];
+    }),
   );
   return {
     check: `
@@ -310,7 +321,7 @@ ${step(
     : "Give the scheduled jobs the image and the app's settings",
   jobs.length === 0
     ? ""
-    : `${line("JOB_TASK_DEFINITIONS", JSON.stringify(definitions))}${secretName === undefined ? "" : line("APP_SECRET_ID", secretName)}`,
+    : `${line("JOB_TASK_DEFINITIONS", JSON.stringify(definitions))}${line("JOB_SETTINGS", JSON.stringify(settings))}${secretName === undefined ? "" : line("APP_SECRET_ID", secretName)}`,
   DEPLOY,
 )}
 
