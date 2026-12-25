@@ -865,7 +865,7 @@ loosens no other bound.
 part. In Docker, the image's entrypoint does that at each start. On bare-metal LinuxGSM nothing of a
 release reached the server, so nothing there could.
 
-**Decision (the core's lead, 2026-12-25, #609).** A native game's plan may name one script of its
+**Decision (the core's lead, 2026-12-25, #609; approved by the founder the same day).** A native game's plan may name one script of its
 repository and up to 16 files the script reads (`gameServer.linuxgsm.startScript`), and the server runs that
 script before each start of the game. Without the setting, a game's host plan, its hash, its unit and its
 agent stay as they were.
