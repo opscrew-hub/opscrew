@@ -1,4 +1,4 @@
-import type { FetchLike } from "@opscrew/contracts";
+import type { FetchLike, ManagedCloudDeployedDatabase } from "@opscrew/contracts";
 import type { AwsTarget } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { createAwsConnector } from "./connector";
@@ -30,7 +30,11 @@ function design(
   });
 }
 
-function render(target: AwsTarget, appName = "shop") {
+function render(
+  target: AwsTarget,
+  appName = "shop",
+  deployedDatabase?: ManagedCloudDeployedDatabase,
+) {
   const files = renderAwsHcl({
     appName,
     environment: "prod",
@@ -38,6 +42,7 @@ function render(target: AwsTarget, appName = "shop") {
     target,
     github: { owner: "acme", repo: "shop", environmentName: "prod" },
     sshAllowedCidrs: ["0.0.0.0/0"],
+    ...(deployedDatabase === undefined ? {} : { deployedDatabase }),
   });
   return (name: string) => files.find(({ path }) => path === `infra/${name}`)?.content;
 }
@@ -138,11 +143,33 @@ describe("the database and cache OpsCrew makes on AWS (#540)", () => {
       // AWS raises the version itself; that must never undo it.
       expect(database).toMatch(/ignore_changes = \[[^\]]*engine_version/);
     }
-    // A database from before keeps its files, and so its version and its group.
-    const before = render(target)("database.tf") ?? "";
-    expect(before).not.toMatch(/parameter_group|engine_version/);
+    // A database from before keeps AWS's own group: another one takes a restart.
+    expect(render(target)("database.tf")).not.toContain("parameter_group");
     expect(() => applyAwsOverrides(target, ["database.requireTls=maybe"])).toThrow(/true or false/);
   });
+
+  it.each([
+    ["postgres", "17", undefined, "17", "postgres17"],
+    ["postgres", "17", { engine: "postgres", version: "16.4" }, "16", "postgres16"],
+    ["mysql", "8.4", undefined, "8.4", "mysql8.4"],
+    ["mysql", "8.4", { engine: "mysql", version: "8.0.39" }, "8.0", "mysql8.0"],
+    // The plan moves the app to the other engine: a new database.
+    ["mysql", "8.4", { engine: "postgres", version: "16.4" }, "8.4", "mysql8.4"],
+  ] as const)(
+    "makes a new %s database with %s, and one that is there keeps its version (%o)",
+    (engine, _new, deployed, version, family) => {
+      const { target } = design([engine]);
+      for (const sets of [[], ["database.requireTls=true"], ["database.requireTls=false"]]) {
+        const file =
+          render(applyAwsOverrides(target, sets).target, "shop", deployed)("database.tf") ?? "";
+        expect(file).toMatch(new RegExp(`engine_version\\s+= "${version}"`));
+        // No later plan upgrades it, whatever the file says.
+        expect(file).toMatch(/ignore_changes = \[[^\]]*\bengine_version/);
+        const its = /family\s+= "([^"]+)"/.exec(file)?.[1];
+        expect(its).toBe(sets.length === 0 ? undefined : family);
+      }
+    },
+  );
 
   it("keeps the cache's id within AWS's 40 characters, one per app", () => {
     const { target } = design(["redis"]);

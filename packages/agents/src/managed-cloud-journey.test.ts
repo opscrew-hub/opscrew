@@ -83,6 +83,12 @@ function fakeStore() {
   const cloud: Partial<ManagedCloudConnector> = {
     storedSecrets: async ({ names }) => names.filter((name) => values.has(name)),
     storedValues: async () => [...values].map(([name, value]) => ({ name, value })),
+    readDatabase: async ({ service }) => ({
+      size: "small",
+      storageGb: 20,
+      keepsDays: 7,
+      version: service.startsWith("cloud-sql") ? "POSTGRES_16" : "16",
+    }),
     setDatabasePassword: async ({ password }) => {
       if (failing === "password") throw new Error("the database is not ready");
       passwords.push(password);
@@ -786,6 +792,12 @@ const MADE_BY_0217 = {
   ],
 } as const;
 
+/** What the state says of the database that OpsCrew 0.2.17 made, by its type. */
+const DATABASE_0217: Readonly<Record<string, Record<string, unknown>>> = {
+  google_sql_database_instance: { database_version: "POSTGRES_16" },
+  azurerm_postgresql_flexible_server: { version: "16" },
+};
+
 const CLOUD_OF_0217: Record<keyof typeof MADE_BY_0217, ManagedCloudProviderId> = {
   "compute-engine": "gcp",
   "cloud-run": "gcp",
@@ -842,7 +854,14 @@ async function from0217(
     });
   cloud.earlierSecrets = async ({ names }) =>
     Object.entries(set).flatMap(([name, value]) => (names.includes(name) ? { name, value } : []));
-  await writeManagedState(deps, plan);
+  const databases = MADE_BY_0217[runs].flatMap((address) => {
+    const [type = "", name = ""] = address.split(".");
+    const attributes = DATABASE_0217[type];
+    return attributes === undefined
+      ? []
+      : [{ mode: "managed", type, name, provider: "example", instances: [{ attributes }] }];
+  });
+  await writeManagedState(deps, plan, databases.length === 0 ? {} : { resources: databases });
   engine.resources = [...MADE_BY_0217[runs]];
   const after = engine.outputs;
   const { apply } = engine;
@@ -2466,7 +2485,12 @@ describe("a value the running app has, wherever its values move (#540)", () => {
             type,
             name,
             provider: 'provider["registry.opentofu.org/hashicorp/aws"]',
-            instances: [{ attributes: {} }],
+            instances: [
+              {
+                attributes:
+                  address === DATABASE ? { engine: "postgres", engine_version: "17.5" } : {},
+              },
+            ],
           };
         }),
       });

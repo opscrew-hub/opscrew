@@ -29,6 +29,7 @@ function azure(o: {
     systemData: { createdAt: "2026-12-25T10:00:00Z" },
     properties: {
       state: "Ready",
+      version: "16",
       fullyQualifiedDomainName: `${name}.example`,
       storage: { storageSizeGB: 32 },
       backup: { backupRetentionDays: 7 },
@@ -211,10 +212,15 @@ describe("the throwaway copy of an Azure Flexible Server (feature 104)", () => {
 });
 
 describe("a Flexible Server's backups and price (feature 104)", () => {
-  it("reads the server's size, disk, days and price", async () => {
+  it("reads the server's size, disk, days, price and version", async () => {
     const { connector, at } = azure({});
     const facts = await connector.readDatabase?.(at);
-    expect(facts).toMatchObject({ size: "B_Standard_B1ms", storageGb: 32, keepsDays: 7 });
+    expect(facts).toMatchObject({
+      size: "B_Standard_B1ms",
+      storageGb: 32,
+      keepsDays: 7,
+      version: "16",
+    });
     expect(facts?.monthlyUsd).toBeGreaterThan(5);
   });
 

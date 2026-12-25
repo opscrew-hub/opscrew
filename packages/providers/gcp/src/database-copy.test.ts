@@ -243,9 +243,14 @@ describe("the throwaway copy of a Cloud SQL database (feature 104)", () => {
 });
 
 describe("a Cloud SQL database's backups and price (feature 104)", () => {
-  it("reads the instance's size, disk, days and price", async () => {
+  it("reads the instance's size, disk, days, price and version", async () => {
     const facts = await cloudSql().connector.readDatabase?.(AT);
-    expect(facts).toMatchObject({ size: "db-f1-micro", storageGb: 10, keepsDays: 7 });
+    expect(facts).toMatchObject({
+      size: "db-f1-micro",
+      storageGb: 10,
+      keepsDays: 7,
+      version: "POSTGRES_17",
+    });
     expect(facts?.monthlyUsd).toBeGreaterThan(5);
   });
 

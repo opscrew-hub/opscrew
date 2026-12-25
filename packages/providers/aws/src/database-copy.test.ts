@@ -27,7 +27,7 @@ function rds(o: {
   };
   const calls: Record<string, string>[] = [];
   const xml = ([id, its]: [string, Server]) =>
-    `<DBInstance><DBInstanceIdentifier>${id}</DBInstanceIdentifier><DBInstanceStatus>${its.status}</DBInstanceStatus><DBInstanceClass>db.t4g.micro</DBInstanceClass><AllocatedStorage>20</AllocatedStorage><BackupRetentionPeriod>7</BackupRetentionPeriod><InstanceCreateTime>2026-12-25T10:00:00Z</InstanceCreateTime><PendingModifiedValues><DBInstanceClass>db.t4g.small</DBInstanceClass></PendingModifiedValues>${its.status === "creating" ? "" : `<Endpoint><Address>${id}.rds</Address><Port>5432</Port></Endpoint>`}<TagList>${Object.entries(
+    `<DBInstance><DBInstanceIdentifier>${id}</DBInstanceIdentifier><DBInstanceStatus>${its.status}</DBInstanceStatus><DBInstanceClass>db.t4g.micro</DBInstanceClass><AllocatedStorage>20</AllocatedStorage><EngineVersion>16.4</EngineVersion><BackupRetentionPeriod>7</BackupRetentionPeriod><InstanceCreateTime>2026-12-25T10:00:00Z</InstanceCreateTime><PendingModifiedValues><DBInstanceClass>db.t4g.small</DBInstanceClass><EngineVersion>17.5</EngineVersion></PendingModifiedValues>${its.status === "creating" ? "" : `<Endpoint><Address>${id}.rds</Address><Port>5432</Port></Endpoint>`}<TagList>${Object.entries(
       its.tags,
     )
       .map(([key, value]) => `<Tag><Key>${key}</Key><Value>${value}</Value></Tag>`)
@@ -195,9 +195,15 @@ describe("the throwaway copy of an RDS database (feature 104)", () => {
 });
 
 describe("an RDS database's backups and price (feature 104)", () => {
-  it("reads the server's size, disk, days and price", async () => {
+  it("reads the server's size, disk, days, price and version", async () => {
     const facts = await rds({}).connector.readDatabase?.(AT);
-    expect(facts).toMatchObject({ size: "db.t4g.micro", storageGb: 20, keepsDays: 7 });
+    expect(facts).toMatchObject({
+      size: "db.t4g.micro",
+      storageGb: 20,
+      keepsDays: 7,
+      // Not the upgrade that waits.
+      version: "16.4",
+    });
     expect(facts?.monthlyUsd).toBeGreaterThan(5);
   });
 

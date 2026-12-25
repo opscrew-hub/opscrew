@@ -230,6 +230,24 @@ describe("the infrastructure of an app on Azure (#540)", () => {
     }
   });
 
+  it.each([
+    ["postgres", undefined, "17"],
+    ["postgres", { engine: "postgres", version: "16" }, "16"],
+    ["mysql", undefined, "8.4"],
+    ["mysql", { engine: "mysql", version: "8.0.21" }, "8.0.21"],
+    // The plan moves the app to the other engine: a new server.
+    ["mysql", { engine: "postgres", version: "16" }, "8.4"],
+  ] as const)(
+    "makes a new %s server with its version of today, and one that is there keeps its own (%o)",
+    (kind, deployedDatabase, version) => {
+      for (const sets of [[], ["database.requireTls=true"], ["database.requireTls=false"]]) {
+        const extra = deployedDatabase === undefined ? {} : { deployedDatabase };
+        const file = files(design([kind], sets), extra)["database.tf"];
+        expect(file).toMatch(new RegExp(`\n  version\\s+= "${version}"\n`));
+      }
+    },
+  );
+
   it("makes a database with the disk that is asked for, of a size that Azure has (#558)", () => {
     const disk = (kind: string, ...sets: string[]) =>
       /(?:storage_mb|size_gb)\s+= (\d+)/.exec(
