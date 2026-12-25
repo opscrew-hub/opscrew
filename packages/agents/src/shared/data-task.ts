@@ -106,7 +106,12 @@ export type DataTaskJob =
   /** After a `copy` or a `load` with the same `run`: deletes what was kept for the way back. */
   | { readonly job: "finish" }
   /** After a `copy` or a `load` with the same `run`: puts back what the app had. */
-  | { readonly job: "undo" };
+  | { readonly job: "undo" }
+  /**
+   * PostgreSQL alone, after a `copy` or a `load` with the same `run` that loaded all and was cut once it
+   * had closed the app's database: opens that again, and keeps what was loaded.
+   */
+  | { readonly job: "open" };
 
 /** Tables and their rows. */
 export interface DataTaskCounts {
@@ -133,6 +138,8 @@ export interface DataTaskFound {
   /** The size of the app's database, and of all others on the server; absent while it is locked. */
   readonly bytes?: number;
   readonly others?: number;
+  /** PostgreSQL has a subscription or a logical replication slot there, so no `copy` or `load` begins. */
+  readonly replicates?: true;
 }
 
 /** A run that did its job. */
@@ -181,9 +188,9 @@ const gb = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1)} GB`;
 const AGAIN = "Run the same command again: it goes on where this one stopped.";
 
 /** What each word of the task's means, and what to do; `values` are its line's own figures. */
-function explained(
+export function explained(
   reason: string,
-  values: Readonly<Record<string, string>>,
+  values: Readonly<Record<string, string>> = {},
 ): readonly [message: string, hint: string] {
   const figure = (name: string) => gb(Number(values[name] ?? 0));
   switch (reason) {
@@ -215,7 +222,7 @@ function explained(
     case "login":
       return [
         "The database refused the app's password.",
-        "Run `opscrew rotate database`, which sets a new one everywhere, then run this command again.",
+        "Bring the right one here with `opscrew secrets restore`. If it is nowhere any more, `opscrew rotate database` sets a new one everywhere. Then run this command again.",
       ];
     case "bad-job":
       return [
@@ -274,8 +281,15 @@ function explained(
       ];
     case "other-job":
       return [
-        "Another check, restore or copy of this database is still running, so this one changed nothing.",
+        "Another restore, undo or dump of this database is still running, so this one changed nothing.",
         "Wait until it ends, then run this command again.",
+      ];
+    case "connection-lost":
+      return ["The database broke off its connection to the data task, or had none free.", AGAIN];
+    case "held-up":
+      return [
+        "The data task waited five minutes for a table that something else kept locked, such as a FLUSH TABLES or a change of the table, and stopped.",
+        AGAIN,
       ];
     case "busy-source":
       return [
@@ -364,6 +378,7 @@ function foundOf(values: Readonly<Record<string, string>>): DataTaskFound {
     free: values.free === "yes",
     ...(bytes === undefined ? {} : { bytes }),
     ...(others === undefined ? {} : { others }),
+    ...(values.replicates === "yes" ? { replicates: true as const } : {}),
   };
 }
 

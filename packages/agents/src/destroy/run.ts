@@ -2,7 +2,7 @@ import { join } from "node:path";
 import type { ApprovalRecord, ResourceChange } from "@opscrew/contracts";
 import { exists, listText, lowerFirst, OpsCrewError, plural, tfstateFile } from "@opscrew/core";
 import { engineLabel } from "@opscrew/iac-engine";
-import { cloudTarget, runnerLabel } from "@opscrew/iac-templates";
+import { cloudTarget, runnerLabel, usesDnssrvOriginCertificate } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type DeployPlan,
@@ -16,6 +16,7 @@ import { runAwsDestroy } from "../aws";
 import { runAzureDestroy } from "../azure";
 import { planUptimeTeardown, type UptimeStep } from "../check/uptime";
 import type { PhaseDeps } from "../context";
+import { recordCertificate } from "../dnssrv/edge";
 import { commandFlags } from "../environments/choice";
 import { hasGameMigration, requireNoGameMigration } from "../game-migrate";
 import { runGcpDestroy } from "../gcp";
@@ -125,7 +126,7 @@ import {
   savePlan,
   snapshotKeptNote,
 } from "./deletion";
-import { removeDeploymentRecords } from "./dnssrv";
+import { removeDeploymentRecords, removeNamesBeforeEdge, withoutNames } from "./dnssrv";
 import { mailDnsRemovalText, planMailDnsRemoval, removeMailDns, withoutMailDns } from "./mail-dns";
 import { leaveSharedMonitoring, requireNoMonitoringSenders } from "./monitoring";
 import { destroyOwnServer, offsiteCopiesStay } from "./own";
@@ -1019,7 +1020,16 @@ async function destroyDeployment(
   let monitoringApprovals: ApprovalRecord[] = [];
   let mailDnsApproval: ApprovalRecord | undefined;
   let serverGone = false;
+  let names: Awaited<ReturnType<typeof removeNamesBeforeEdge>>;
   try {
+    // An edge in front of OpsCrew Managed DNS (#599): no name may be left at an edge that is gone.
+    names = await removeNamesBeforeEdge(deps, plan, {
+      client: services.dnssrv,
+      address,
+      changes: preview.changes,
+      outputs: () => engine.output(session.dir, { env }),
+      command,
+    });
     // The servers autoscaling made, while `app` can still delete them: if any is left, nothing else
     // is deleted.
     poolApprovals = await removeCreatedServers(deps, poolRemoval);
@@ -1080,6 +1090,7 @@ async function destroyDeployment(
       services,
     });
   } catch (error) {
+    if (names?.deleted === true && !serverGone) throw withoutNames(error);
     throw mailDnsApproval !== undefined && !serverGone ? withoutMailDns(deps, error) : error;
   } finally {
     if (bucket !== undefined) await discardBucketDeletion(bucket);
@@ -1122,7 +1133,15 @@ async function destroyDeployment(
   await removeSnapshotRecord(deps, "destroy");
   // 8b. OpsCrew Managed DNS (#187): the records OpsCrew wrote, now that the server is gone, through
   // their own removal plan. A refusal or failure leaves them listed: the teardown stands.
-  const dnsLeft = await removeDeploymentRecords(deps, plan, services.dnssrv, address);
+  const dnsLeft =
+    names?.left ?? (await removeDeploymentRecords(deps, plan, services.dnssrv, address));
+  // The server and the ACME token on it are gone; the token itself ends in the dashboard (#599).
+  if (usesDnssrvOriginCertificate(plan)) {
+    await recordCertificate(deps.paths, undefined);
+    dnsLeft.push(
+      `the ACME token of _acme-challenge.${plan.dns.domain} in OpsCrew Managed DNS: its copy went with the server; revoke it in the OpsCrew dashboard`,
+    );
+  }
   const snapshotNames = new Set([
     ...extras.map((server) => server.resource),
     ...snapshots.flatMap((s) => (s.server !== APP_SERVER && s.name !== undefined ? [s.name] : [])),

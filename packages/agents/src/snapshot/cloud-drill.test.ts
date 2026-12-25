@@ -98,6 +98,7 @@ describe.each(MANAGED_CLOUDS)("a restore drill on %s", (id) => {
       "the terminal or AI app it runs in is closed",
       { aws: "AWS_SESSION_TOKEN", azure: "AZURE_ACCESS_TOKEN", gcp: "lasts an hour at most" }[id],
       "The app isn't started",
+      "FOR REAL, for as long as it exists",
       "opscrew restore --drill --remove",
     ]) {
       expect(request?.details).toContain(said);

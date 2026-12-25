@@ -13,6 +13,7 @@ import {
   serviceSecrets,
   serviceSpec,
   tunnelMode,
+  usesDnssrvOriginCertificate,
   usesSharedOriginHeader,
   usesTunnel,
 } from "@opscrew/iac-templates";
@@ -263,6 +264,12 @@ export const USER_TOKENS: readonly UserTokenEntry[] = [
     name: "dns-updater",
     vars: [UPDATER_TOKEN_VAR],
     uses: (plan) => addressUpdaterName(plan) !== undefined,
+  },
+  // The token of the server's certificate behind an edge (#599), which only the server holds.
+  {
+    name: "dnssrv-acme",
+    vars: ["OPSCREW_DNSSRV_ACME_TOKEN"],
+    uses: usesDnssrvOriginCertificate,
   },
 ];
 

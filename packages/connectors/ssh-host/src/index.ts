@@ -208,6 +208,7 @@ export {
   parseKamalProxyList,
   planCanaryRollout,
   readCanaryStatus,
+  UNNAMED_CANARY_IMAGES,
 } from "./canary";
 export {
   ADDON_PROJECTS,
@@ -515,6 +516,8 @@ export {
   renderDnsUpdaterScript,
 } from "./dns-updater";
 export {
+  type AppTlsLook,
+  appTlsLookCommand,
   DNSSRV_ACME_ENV_DIR,
   DNSSRV_ACME_ENV_FILE,
   DNSSRV_ACME_HOOK_SCRIPT,
@@ -535,6 +538,7 @@ export {
   dnssrvTlsTimer,
   type PlanDnssrvAcmeTlsOptions,
   planDnssrvAcmeTls,
+  readAppTls,
   renderDnssrvTlsScript,
 } from "./dnssrv-acme-tls";
 export {

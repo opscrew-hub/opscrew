@@ -40,6 +40,8 @@ export interface SnapshotRun {
   /** ` [--app <key>] [--env <env>]`: the flags of the commands the hints name. */
   flags: string;
   services: SnapshotServices;
+  /** At a cloud: the snapshot whose restore puts the app's files back too. */
+  withFiles?: string;
   /**
    * Set by {@link requireNoDeployOrMove} when the repository's host, which isn't GitHub, can't say
    * whether a deploy runs: the sentence each approval shows ({@link unseenDeployLines}).

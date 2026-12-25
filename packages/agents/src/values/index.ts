@@ -10,8 +10,10 @@ import {
   DEPLOY_SECRETS,
   deploySecretName,
   deploySecretNamesFor,
+  GAME_RCON_PASSWORD_SECRET,
   gitlabEnvironmentName,
   isBuildValue,
+  nativeRconVariable,
   providerBucket,
   siteEnvSecret,
   VALUES_ONLY_INPUT,
@@ -24,6 +26,7 @@ import {
   isClientExposedEnvName,
   isHostingTarget,
   isServerlessTarget,
+  linuxGsmRconToken,
   publicServiceVariableNames,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -364,6 +367,15 @@ async function serverSecrets(
         );
       }
     }
+  }
+  // The token of a bare-metal game's own console (#601): its agent's step reads it from a secret of
+  // its own.
+  const token = linuxGsmRconToken(plan) ? nativeRconVariable(plan) : undefined;
+  if (token !== undefined && after.app[token] !== before.app[token]) {
+    changes.push({
+      ...deploySecretPlace(plan, GAME_RCON_PASSWORD_SECRET),
+      value: after.app[token],
+    });
   }
   for (const [name, secret] of [
     [DEPLOY_SECRETS.buildEnv, false],

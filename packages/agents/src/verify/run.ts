@@ -24,6 +24,7 @@ import { runAwsVerify } from "../aws";
 import { runAzureVerify } from "../azure";
 import type { PhaseDeps } from "../context";
 import { withRanPlacement } from "../design/moves";
+import { edgeCertificateNote } from "../dnssrv/edge";
 import { builderBranch, followsBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { runGcpVerify } from "../gcp";
@@ -467,6 +468,20 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
         {
           ...(error.hint !== undefined ? { remediation: error.hint } : {}),
         },
+      ),
+    );
+  }
+  // An edge that has no certificate for the domain yet (#599): HTTPS isn't ready there.
+  const edgeNote = edgeCertificateNote(plan);
+  if (edgeNote !== undefined) {
+    checked.push(
+      checkResult(
+        "edge-certificate",
+        "The edge has the domain's certificate",
+        "high",
+        "fail",
+        edgeNote.problem,
+        { remediation: edgeNote.fix },
       ),
     );
   }

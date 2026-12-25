@@ -245,5 +245,23 @@ describe("autoscalingRules", () => {
     expect(
       rules(readingsOf(scaledPlan(), { canary: { ...canary, startedAt: afterAt(-2) } })),
     ).toEqual([]);
+
+    // One that keeps restarting can't be promoted, so only an abort is offered (#611, finding 15).
+    const [broken] = rules(
+      readingsOf(scaledPlan(), {
+        canary: { ...canary, trouble: "is restarting (7 restarts)" },
+        flags: " --env staging",
+      }),
+    );
+    expect(broken).toMatchObject({
+      id: "reliability.app.canary-left-running",
+      title: "Take the canary release away: it doesn't run properly",
+      apply: {
+        kind: "manual",
+        text: expect.stringContaining("opscrew canary abort --env staging"),
+      },
+    });
+    expect(JSON.stringify(broken)).not.toContain("canary promote");
+    expect(texts(broken)).toContain("The canary is restarting (7 restarts)");
   });
 });

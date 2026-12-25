@@ -44,6 +44,10 @@ try=opscrew_data_try
 kept=opscrew_data_events
 # What a connection that only holds something says, so that the server knows it is there.
 beat="DO 1;"
+opening=
+# Nothing the server sets ends a connection of this script's or cuts what it reads. A wait for a lock
+# has an end: a FLUSH TABLES waits for the ones held here.
+session="SET SESSION wait_timeout = 86400, SESSION interactive_timeout = 86400, SESSION net_read_timeout = 86400, SESSION net_write_timeout = 86400, SESSION max_execution_time = 0, SESSION lock_wait_timeout = 300, SESSION innodb_lock_wait_timeout = 300, SESSION sql_big_selects = 1, SESSION sql_select_limit = 18446744073709551615, SESSION autocommit = 1, SESSION transaction_read_only = 0"
 # The password of the app's user now: its own, or one that lets in this run alone.
 key=$DATA_PASSWORD
 err="$work/err"
@@ -52,7 +56,7 @@ err="$work/err"
 client() {
   program=$1
   shift
-  "$program" --no-defaults --protocol=TCP --ssl-mode=REQUIRED --default-character-set=utf8mb4 "$@"
+  "$program" --no-defaults --protocol=TCP --ssl-mode=REQUIRED --init-command="$session" --default-character-set=utf8mb4 "$@"
 }
 # SQL from stdin as the user $1 on the live instance; as the app's on the one a copy comes from.
 as() {
@@ -296,6 +300,7 @@ proved() {
   loads=$?
   cp "$err" "$work/try.err"
   drop_try || broke "$err"
+  [ -e "$work/made" ] || source_broke "$work/made.err"
   [ "$loads" = 0 ] || broke "$work/try.err"
   [ -e "$work/made" ] || broke "$work/made.err"
 }
@@ -386,11 +391,13 @@ SQL
     # Cut before the database was emptied, the app has all it had.
     if [ "$state $locked" = "$DATA_RUN:locked yes" ]; then let_in; fi
     step=load
+    source_broke "$work/made.err"
     [ ! -s "$work/load.err" ] || broke "$work/load.err"
     broke "$work/made.err"
   fi
 }
 opened() {
+  still_alone
   note ready | keep || broke "$err"
   let_in
 }

@@ -6,6 +6,7 @@
  */
 import { edgeProvider } from "@opscrew/edge-providers";
 import type { LoadBalancerPolicy } from "@opscrew/plan-schema";
+import { dnssrvOriginFolder } from "../predicates";
 import { BASELINE_HEADERS, HSTS, shellQuote, splitByOrigin } from "../runtime/services";
 import type { BasicAuthSite } from "./basic-auth";
 import { nginxClosedLines } from "./closed";
@@ -240,6 +241,11 @@ export interface NginxSite {
   hosts: readonly string[];
   /** `direct` mode: the hostnames among `hosts` served with the app's Cloudflare origin certificate. */
   origin?: readonly string[] | undefined;
+  /**
+   * `direct` mode: every hostname is served with the certificate the server gets by DNS-01, from
+   * its own folder (`dnssrvOriginFolder`), without a client certificate (#599).
+   */
+  dns01?: boolean;
   /** `client_max_body_size`, in MB (`app.maxBodyMb`). */
   maxBodyMb: number;
   /**
@@ -574,6 +580,17 @@ export function nginxSite(site: NginxSite): string[] {
       ...tlsServer(site, site.hosts, [
         `\tssl_certificate ${dir}/${LOCALHOST_TLS.certificate};`,
         `\tssl_certificate_key ${dir}/${LOCALHOST_TLS.key};`,
+      ]),
+    ];
+  }
+  if (site.dns01 === true) {
+    const own = nginxTlsDir(dnssrvOriginFolder(site.app));
+    return [
+      ...lines,
+      ...redirectServer(site.hosts, false),
+      ...tlsServer(site, site.hosts, [
+        `\tssl_certificate ${own}/origin.pem;`,
+        `\tssl_certificate_key ${own}/origin.key;`,
       ]),
     ];
   }

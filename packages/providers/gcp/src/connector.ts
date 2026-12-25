@@ -641,14 +641,16 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       const engine = dbService.includes("mysql") ? "mysql" : "postgres";
       const snapshots: ManagedCloudSnapshotEntry[] = items.filter(isObject).map((item) => ({
         id: String(item.id ?? "unknown"),
+        ...(typeof item.description === "string" && item.description !== ""
+          ? { name: item.description }
+          : {}),
         service: dbService,
         engine,
         createdAt:
-          typeof item.windowStartTime === "string"
-            ? item.windowStartTime
-            : typeof item.enqueuedTime === "string"
-              ? item.enqueuedTime
-              : now().toISOString(),
+          // The window of a daily one opens up to four hours before it is taken.
+          [item.startTime, item.windowStartTime, item.enqueuedTime].find(
+            (time): time is string => typeof time === "string",
+          ) ?? now().toISOString(),
         status: typeof item.status === "string" ? item.status : "SUCCESSFUL",
         ...(item.type === "AUTOMATED" ? { automatic: true } : {}),
       }));
@@ -673,6 +675,7 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       return {
         // The backup's own id, which the list shows; ours is its description.
         id: isObject(run) && run.backupId !== undefined ? String(run.backupId) : input.snapshotId,
+        name: input.snapshotId,
         service: input.service,
         engine: input.service.includes("mysql") ? "mysql" : "postgres",
         createdAt: now().toISOString(),

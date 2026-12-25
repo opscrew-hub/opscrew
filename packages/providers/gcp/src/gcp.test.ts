@@ -243,7 +243,12 @@ describe("@opscrew/provider-gcp (Wave 2: T3902, T3903, T3905)", () => {
           JSON.stringify({
             items: [
               { id: "100", windowStartTime: "2026-11-26T00:00:00Z", status: "SUCCESSFUL" },
-              { id: "200", windowStartTime: "2026-11-27T00:00:00Z", status: "SUCCESSFUL" },
+              {
+                id: "200",
+                windowStartTime: "2026-11-27T00:00:00Z",
+                startTime: "2026-11-27T02:10:00Z",
+                status: "SUCCESSFUL",
+              },
             ],
           }),
           { status: 200 },
@@ -292,6 +297,8 @@ describe("@opscrew/provider-gcp (Wave 2: T3902, T3903, T3905)", () => {
     });
     expect(snaps.map((s) => s.id)).toEqual(["200", "100"]);
     expect(snaps[0]?.engine).toBe("mysql");
+    // When it was taken, not when its window opened.
+    expect(snaps[0]?.createdAt).toBe("2026-11-27T02:10:00Z");
 
     expect(GCP_MANAGED_PROVIDER.id).toBe("gcp");
   });
@@ -437,6 +444,39 @@ describe("Google Cloud errors (issue #531, review of #539)", () => {
         connector.writeSecrets({ region: "europe-west1", secrets }),
       ).rejects.toMatchObject({ code: "COMMAND_FAILED", written: ["ONE"] });
     }
+  });
+});
+
+describe("Google Cloud's name of a backup (feature 104, finding 46)", () => {
+  const name = "opscrew-acme-prod-db-before-restore-20261225t100000z";
+
+  it("says the name OpsCrew gave beside Google's own id, when it takes one and lists them", async () => {
+    const { connector } = connectorWith((url) =>
+      url.endsWith("/backupRuns")
+        ? new Response(
+            JSON.stringify({
+              backupContext: { backupId: "1760000001" },
+              items: [
+                { id: "1760000001", description: name, startTime: "2026-12-25T10:00:00Z" },
+                { id: "1760000000", description: "", startTime: "2026-12-24T10:00:00Z" },
+              ],
+            }),
+            { status: 200 },
+          )
+        : new Response("Not Found", { status: 404 }),
+    );
+    const region = "europe-west1";
+    const service = "cloud-sql-postgres";
+    const taken = await connector.takeSnapshot({
+      region,
+      service,
+      instanceId: "db",
+      snapshotId: name,
+    });
+    expect(taken).toMatchObject({ id: "1760000001", name });
+    const [own, other] = await connector.listSnapshots({ region, identifierPrefix: "db" });
+    expect(own).toMatchObject({ id: "1760000001", name });
+    expect(other).not.toHaveProperty("name");
   });
 });
 

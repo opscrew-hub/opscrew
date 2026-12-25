@@ -15,9 +15,9 @@ const LOOPBACK = "127.0.0.1";
 const REACHES_LOOPBACK = /^(?:0100007F|0{8}|0{32}|0{16}FFFF0000(?:0100007F|0{8}))$/;
 const IPV4 = /^(?:0{16}FFFF0000)?([0-9A-F]{8})$/;
 
-/** `tables` are `/proc/net/tcp` and `tcp6` for `source`, `udp` and `udp6` for `bercon`. */
+/** `tables` are `/proc/net/tcp` and `tcp6`, or `udp` and `udp6`. */
 export function rconEndpoint(
-  protocol: "source" | "bercon",
+  transport: "tcp" | "udp",
   port: number,
   uid: number,
   tables: readonly string[],
@@ -32,7 +32,7 @@ export function rconEndpoint(
         const fields = line.trim().split(/\s+/);
         const [address = "", at] = (fields[1] ?? "").split(":");
         // 0A is a listening TCP socket.
-        if (at !== wanted || (protocol === "source" && fields[3] !== "0A")) return [];
+        if (at !== wanted || (transport === "tcp" && fields[3] !== "0A")) return [];
         return [{ address, own: fields[7] === String(uid) }];
       }),
   );

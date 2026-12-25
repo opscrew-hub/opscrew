@@ -233,8 +233,9 @@ that one, since what the app wrote before the run then stays. You approve how ma
 file that the app writes after OpsCrew looked is left as it is. When a run stops halfway, the same
 command does what is left.
 
-**The command for it isn't in OpsCrew yet**: `opscrew restore` gets it together with the restore of the
-database. Until then, copy an old version back in S3's console (Show versions).
+`npx opscrew restore <snapshot id or moment> --only files` does it, and `npx opscrew restore <id> --files`
+puts the database back first, then the files: see
+[A restore on AWS, Azure or Google Cloud](snapshots.md#a-restore-on-aws-azure-or-google-cloud).
 
 What can't come back:
 

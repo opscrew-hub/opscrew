@@ -267,17 +267,20 @@ describe.each(MANAGED_CLOUDS)("opscrew snapshot schedule on %s", (id) => {
   });
 });
 
-it("a plan of AWS's with days that RDS doesn't take says what is kept", async () => {
-  const edit = (plan: DeployPlan) => {
-    const target = structuredClone(plan.target) as unknown as {
-      components: { database: { config: Record<string, unknown> } };
+it.each(MANAGED_CLOUDS.flatMap((id) => [366, 9.5].map((days) => [id, days] as const)))(
+  "a plan on %s with %s days, which no cloud takes, says what is kept",
+  async (id, days) => {
+    const edit = (plan: DeployPlan) => {
+      const target = structuredClone(plan.target) as unknown as {
+        components: { database: { config: Record<string, unknown> } };
+      };
+      target.components.database.config.backupRetentionDays = days;
+      return { ...plan, target } as unknown as DeployPlan;
     };
-    target.components.database.config.backupRetentionDays = 90;
-    return { ...plan, target } as unknown as DeployPlan;
-  };
-  const { deps } = await deployed("aws", {}, { edit });
-  expect((await snapshotScheduleOn(deps, {})).lines[0]).toContain("for 7 days");
-});
+    const { deps } = await deployed(id, {}, { edit });
+    expect((await snapshotScheduleOn(deps, {})).lines[0]).toContain("for 7 days");
+  },
+);
 
 it("needs AWS's daily backups on before it changes how long they are kept", async () => {
   const off = (plan: DeployPlan) => {

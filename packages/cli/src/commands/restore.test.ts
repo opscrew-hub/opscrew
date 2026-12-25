@@ -95,6 +95,8 @@ describe("opscrew restore: the flags, checked before any work", () => {
       "--server takes no --allow-other-version, --from",
     ],
     [[ID, "--key-file", "age.txt"], "--key-file goes only with --from offsite"],
+    [[ID, "--files", "--only", "db"], "so it takes no --only"],
+    [["--server", "9001", "--files"], "--server takes no --files"],
     [[ID, "--from", "bucket"], "Allowed choices are offsite."],
     [
       [ID, "--from", "offsite"],
@@ -367,6 +369,7 @@ describe("opscrew restore --drill", () => {
     ],
     [["--drill", "--remove", ID], "--drill --remove takes no snapshot id"],
     [["--drill", "--remove", "--keep", "--only", "db"], "--drill --remove takes no --only, --keep"],
+    [["--drill", "--files"], "--drill takes no --files"],
     [["--drill", "--approve", "abc"], "--approve expects the 64-character SHA-256 drill hash"],
     [[], "opscrew restore needs the snapshot's id."],
   ])("refuses %j", async (flags, message) => {

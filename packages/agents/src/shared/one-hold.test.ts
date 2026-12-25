@@ -134,7 +134,8 @@ describe("the one hold", () => {
       app: "shop",
       server: "app",
       action,
-      ...(action === "set" ? { percent: 5 } : { image: `ghcr.io/acme/shop@${DIGEST}` }),
+      image: `ghcr.io/acme/shop@${DIGEST}`,
+      ...(action === "set" ? { percent: 5 } : {}),
     }).steps;
     if (step === undefined) throw new Error("no canary step");
     return canaryRolloutStepScripts(step).apply;

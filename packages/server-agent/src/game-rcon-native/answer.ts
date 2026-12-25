@@ -46,3 +46,13 @@ export function maskedAnswer(
   while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
   return { answer: bytes.toString("utf8", 0, end), truncated: true };
 }
+
+/** The game's whole answer as a result: masked, cut, and `acknowledged` when nothing is in it. */
+export function answerResult(
+  text: string,
+  o: Parameters<typeof maskedAnswer>[1],
+): { readonly receipt: "answered" | "acknowledged"; answer?: string; truncated?: true } {
+  const { answer, truncated } = maskedAnswer(text, o);
+  if (answer.trim() === "") return { receipt: "acknowledged" };
+  return { receipt: "answered", answer, ...(truncated ? { truncated } : {}) };
+}

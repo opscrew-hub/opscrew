@@ -93,6 +93,10 @@ export function priceText(
 export const named = ({ id, createdAt }: ManagedCloudDatabaseCopy) =>
   createdAt === undefined ? id : `${id} (made ${formatUtc(createdAt)})`;
 
+/** What goes on in a copy of a database by itself, for an approval. */
+export const runsItself = (kind: "postgres" | "mysql") =>
+  `What runs by itself in the database runs in that server too, FOR REAL, for as long as it exists: ${kind === "mysql" ? "MySQL's events" : "jobs of pg_cron and subscriptions"}. A job there that sends mail, calls an address or writes to another server does so a second time.${kind === "mysql" ? "" : " An enabled subscription in it can take changes meant for the app's own database, which are then lost to that one."} If that would do harm, turn it off in the app's database, take a new snapshot and use that one.`;
+
 /** How long a stopped run waits for the request under way, and for a login's clean-up. */
 const SETTLE_MS = 60_000;
 
@@ -420,6 +424,7 @@ async function approved(
         : [
             `  It first deletes ${listText(leftovers.map(named))}, which earlier drills left. If one of those drills runs now on another computer, this stops it.`,
           ]),
+      `  ${runsItself(engineOf(service))}`,
       `  It proves that the snapshot restores and that every table in it can be read. The app isn't started, and its own database is not touched.`,
       `Its bounds: OpsCrew waits two hours at most for the server, for the reading and for the deletion, and deletes the server after a failure too. ${o.canStop ? "Ctrl-C deletes it as well. " : ""}The drill runs from here: if this computer stops, or the terminal or AI app it runs in is closed, it ends halfway, and the server stays and costs money until \`${remove}\` or the next drill.`,
       `${signInLine(provider, o.signInEndsAt)} run \`${remove}\`.`,

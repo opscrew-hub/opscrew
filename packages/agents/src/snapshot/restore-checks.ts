@@ -35,6 +35,8 @@ export interface RestoreSnapshotOptions {
    * ran, or one that records no version or no service's image.
    */
   allowOtherVersion?: boolean;
+  /** `--files`, at a cloud: the app's files go back to the snapshot's time too, after the database. */
+  files?: boolean;
   /** `--from offsite`: the copy in the off-server bucket, downloaded and decrypted here. */
   from?: "offsite";
   /** The recovery copy's age key, or its key file's text, for `--from offsite`. */
@@ -56,6 +58,8 @@ export interface RestoredSnapshot {
   services: { name: string; server?: string }[];
   /** The snapshot each machine took of its data just before, by server (`app` for one machine). */
   saved: Record<string, string>;
+  /** When a cloud's was taken: its id may not say it, as a server's does. */
+  savedAt?: string;
 }
 
 /** One machine's part of a snapshot to restore: its record, what runs there, what goes back. */
