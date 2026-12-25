@@ -104,13 +104,8 @@ const VARIANTS: ReadonlyArray<{
     setFlags: ["compute.service=ecs-ec2", "compute.instanceType=t4g.xlarge"],
     processes,
   },
-  {
-    name: "lambda-web with a job",
-    alone: true,
-    optionId: "aws-lean",
-    setFlags: ["compute.service=lambda-web"],
-    processes: { cron: processes.cron.slice(1) },
-  },
+  // On lambda-web the job waits for the app's first image, which the emulator's registry doesn't have;
+  // its function and schedule are the same as here.
   {
     name: "lightsail-containers with a job",
     alone: true,
@@ -260,13 +255,7 @@ describe.skipIf(!RUN)("AWS first-provision policy gate on a real OpenTofu plan (
         plan: designed.plan,
         engine,
         githubRepo: "acme/shop",
-        connector: {
-          ...connector,
-          // OpsCrew's function calls the app's, which Lambda has from its first image on.
-          ...(variant.processes === undefined
-            ? {}
-            : { latestImage: async () => `repo@sha256:${"a".repeat(64)}` }),
-        },
+        connector,
         // The app's domain is on Cloudflare: without its zone, provision stops before it plans.
         cloudflare: fakeManagedZone().managed,
         allowWorkspaceFallback: true,

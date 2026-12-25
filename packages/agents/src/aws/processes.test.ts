@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { type DeclaredApp, DeclaredAppSchema, type DeployPlan } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { generatedValuesFile } from "../shared/app-secrets";
 import type { ScriptedApprovalHandler } from "../testing";
 import type { TestPhaseDeps } from "../testing/deps";
 import {
@@ -108,7 +109,11 @@ describe("the design of an app with workers and jobs on AWS", () => {
   it.each(["lambda-web", "lightsail-containers"])(
     "plans a job on a route on %s, and names the commands that don't run there",
     async (compute) => {
-      const { deps } = await managedCloudProject("aws", { deployed: false });
+      // Neither compute reaches a database of OpsCrew's.
+      const { deps } = await managedCloudProject("aws", {
+        deployed: false,
+        facts: { services: [] },
+      });
       const both = app({
         cron: [
           { name: "call", schedule: "@hourly", route: "/api/call" },
@@ -213,7 +218,7 @@ describe("provision of an app with workers and jobs on AWS", () => {
     ]);
     expect(await said()).toEqual([]);
     // As on another computer, which has only the repository's files.
-    await rm(join(deps.paths.stateDir), { recursive: true, force: true });
+    await rm(generatedValuesFile(deps));
     expect(await said()).toEqual([]);
   });
 
@@ -221,7 +226,7 @@ describe("provision of an app with workers and jobs on AWS", () => {
     const { deps, engine, plan, workflow } = await provisioned(DECLARED);
     engine.resources = ["aws_ecs_service.app"];
     await writeManagedState(deps, plan);
-    await rm(join(deps.paths.stateDir), { recursive: true, force: true });
+    await rm(generatedValuesFile(deps));
     // That version's workflow has no list of its own.
     const old = workflow.replaceAll(/^ +PROCESSES: .*$/gm, "");
     await writeFile(join(deps.paths.root, plan.cicd.workflowPath), old);
@@ -313,12 +318,13 @@ async function cloudAfter(
   const steps = stepsOf(workflow);
   const mine = steps.slice(steps.findIndex(({ name }) => name.startsWith("Check that")));
   const listed = JSON.parse(mine[0]?.env?.PROCESSES ?? "[]") as { name: string; id: string }[];
+  const app = mine[0]?.env?.SERVICE_NAME ?? "";
   /** What the app, a worker or a job is called at AWS. */
   const idOf = (name: string) =>
-    name === "web" ? "opscrew-shop-prod" : (listed.find((one) => one.name === name)?.id ?? name);
+    name === "web" ? app : (listed.find((one) => one.name === name)?.id ?? name);
   const state = `${folder}/state.json`;
   const read = async () => JSON.parse(await readFile(state, "utf8")) as FakeState;
-  const start = { clock: 1000, changes: [], tasks: {}, services: {}, schedules: {} };
+  const start = { app, clock: 1000, changes: [], tasks: {}, services: {}, schedules: {} };
   await writeFile(state, JSON.stringify(start));
   const logs: string[] = [];
   let failed = false;
@@ -400,21 +406,21 @@ describe.skipIf(python === undefined)("a deploy of the workers and jobs on ECS",
     expect(failed, log).toBe(false);
     expect(all()).toEqual(everywhere("app:2"));
     expect(now.changes.map((one) => one.split(" ").slice(0, 2).join(" "))).toEqual([
-      "service opscrew-shop-prod",
-      "service opscrew-shop-prod-mailer",
-      "service opscrew-shop-prod-beat",
+      "service opscrew-shop-api-prod",
+      "service opscrew-shop-api-prod-mailer",
+      "service opscrew-shop-api-prod-beat",
       "schedule report",
       "schedule tick",
     ]);
     const { schedule, task } = job("tick");
     expect(schedule?.Target.EcsParameters.TaskDefinitionArn).toMatch(
-      /:task-definition\/opscrew-shop-prod_job_tick:3$/,
+      /:task-definition\/opscrew-shop-api-prod_job_tick:3$/,
     );
     // The rest of it is still the infrastructure's.
     expect(schedule?.Target).toMatchObject({ RetryPolicy: { MaximumRetryAttempts: 0 } });
     expect(schedule?.ScheduleExpression).toBe("cron(0 0 * * ? *)");
     expect(task?.executionRoleArn).toBe(
-      "arn:aws:iam::123456789012:role/opscrew-shop-prod-ecs-exec",
+      "arn:aws:iam::123456789012:role/opscrew-shop-api-prod-ecs-exec",
     );
     const [own, limit] = task?.containerDefinitions ?? [];
     // biome-ignore lint/suspicious/noTemplateCurlyInString: the job's own text.

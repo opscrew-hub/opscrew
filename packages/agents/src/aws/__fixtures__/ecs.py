@@ -9,7 +9,7 @@ import atexit, copy, json, os, subprocess, time
 
 with open(os.environ["FAKE_CLOUD"]) as file:
     CLOUD = json.load(file)
-APP_ID, ACCOUNT = "opscrew-shop-prod", "123456789012"
+APP_ID, ACCOUNT = CLOUD["app"], "123456789012"
 time.time = time.monotonic = lambda: CLOUD["clock"]
 
 
