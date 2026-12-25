@@ -14,6 +14,7 @@ import { promisify } from "node:util";
 import type { ProjectFacts, Requirements } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { DATA_TASK } from "./__fixtures__/data-task";
+import { RELEASE } from "./__fixtures__/release";
 import { applyAzureOverrides, designAzureTarget, renderAzureHcl } from "./index";
 
 const execFileAsync = promisify(execFile);
@@ -109,6 +110,7 @@ describe.skipIf(!IT_ENABLED)(
         domain: "app.example.com",
         dnsProvider: "cloudflare",
         dataTask: DATA_TASK,
+        release: RELEASE,
         github: { owner: "acme", repo: "web", environmentName: "prod" },
       });
       const result = await runTofuValidate(files);
@@ -138,6 +140,7 @@ describe.skipIf(!IT_ENABLED)(
           environment: "staging",
           target: appService,
           dataTask: DATA_TASK,
+          release: RELEASE,
           github: { owner: "acme", repo: "web", environmentName: "staging" },
         }),
       );
