@@ -20,7 +20,7 @@ import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterAll, describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
 import { docker, hasImage } from "../__fixtures__/docker";
-import { noWebCommandPlan } from "../__fixtures__/plans";
+import { testPlan, withBuild } from "../__fixtures__/plans";
 import { DRILL_APPROVAL_FILE, drillApprovalLine, drillRecord, renderDrill } from "../drill";
 import { onThisComputer } from "../edge/__fixtures__/localhost";
 import { IMAGES } from "../pins";
@@ -56,22 +56,22 @@ function ownPlan(): DeployPlan {
   const [repository = "", rest = ""] = IMAGES.busybox.ref.split(":", 2);
   const digest = IMAGES.busybox.ref.split("@")[1];
   const busybox = { repository, tag: rest.split("@")[0], digest };
-  const plan = onThisComputer(
-    noWebCommandPlan('test "$(psql "$SHOP_DB" -Atc "SELECT count(*) FROM orders")" -ge 50'),
+  const own = withOwnDatabase(
+    withBuild(onThisComputer(testPlan()), "railpack", { language: "node", version: "22" }),
   );
-  const own = withOwnDatabase(plan);
   return DeployPlanSchema.parse({
     ...own,
     app: {
       ...own.app,
       name: APP,
+      build: { ...own.app.build, probe: "wget" },
       env: [...own.app.env, { name: "SHOP_DB", secret: true, source: "user", optional: false }],
     },
     companions: own.companions
       ?.filter((companion) => companion.name !== "idle")
       .map((companion) =>
         companion.name === "pg"
-          ? { ...companion, publicPorts: undefined }
+          ? companion
           : {
               ...companion,
               image: busybox,
@@ -125,13 +125,14 @@ describe.skipIf(reason !== undefined)(
         OPSCREW_EDGE_DIR: `${root}/edge`,
       };
 
-      // The app: psql in its health check, as another user than the database's.
+      // The app, as another user than the database's: its health check's wget asks the database.
       const context = `${root}/image`;
       mkdirSync(context, { recursive: true });
       writeFileSync(
         join(context, "Dockerfile"),
         [
           `FROM ${POSTGRES}`,
+          `RUN printf '%s\\n' '#!/bin/sh' 'test "$(psql "$SHOP_DB" -Atc "SELECT count(*) FROM orders")" -ge 50' > /usr/local/bin/wget && chmod 755 /usr/local/bin/wget`,
           "USER nobody",
           "ENTRYPOINT []",
           `CMD ["sh", "-c", "trap 'exit 0' TERM; while :; do sleep 1; done"]`,

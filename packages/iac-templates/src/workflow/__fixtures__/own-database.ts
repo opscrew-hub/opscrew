@@ -16,7 +16,7 @@ const SEARCH_IMAGE = {
 /**
  * `plan` as an app that brings its own database (#617): the companion `pg` runs as 999:999 with
  * `pgdata`, `indexer` needs it and reads it, `idle` mounts nothing. `pgdata` stops for its copy,
- * `uploads` is copied live and `scratch` not at all.
+ * `uploads` is copied live and `scratch` not at all. On a server `pg` also has a public port.
  */
 export function withOwnDatabase(
   plan: DeployPlan,
@@ -26,6 +26,7 @@ export function withOwnDatabase(
     companions?: readonly object[];
   } = {},
 ): DeployPlan {
+  const onServer = plan.target.mode === "vps-compose";
   return DeployPlanSchema.parse({
     ...plan,
     app: {
@@ -65,7 +66,9 @@ export function withOwnDatabase(
           { volume: "pgdata", target: "/data" },
           { volume: "scratch", target: "/scratch" },
         ],
-        publicPorts: [{ port: 5433, containerPort: 5432, protocol: "tcp", purpose: "SQL" }],
+        ...(onServer
+          ? { publicPorts: [{ port: 5433, containerPort: 5432, protocol: "tcp", purpose: "SQL" }] }
+          : {}),
         healthCheck: { command: ["pg_isready", "-h", "127.0.0.1", "-U", "postgres"] },
       },
       { name: "idle", image: SEARCH_IMAGE, memoryMb: 64 },

@@ -227,7 +227,11 @@ describe.skipIf(!shWorks())("snapshot.sh take with a stopped folder", { timeout:
       expect(running()).toEqual(ALL);
       expect(policies()).toEqual(POLICIES);
       expect(existsSync(`${dir()}/${STOPPED_CONTAINERS}`)).toBe(false);
-      expect(snapshots()).toEqual([]);
+      // The unfinished folder is no snapshot; the next one clears it.
+      expect(snapshots().filter((name) => !name.endsWith(".taking"))).toEqual([]);
+      const next = take();
+      expect(next.status, next.output).toBe(0);
+      expect(snapshots()).toEqual([next.id]);
     },
   );
 

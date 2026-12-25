@@ -22,7 +22,8 @@ import { companionsInOrder } from "./companions";
 import { renderCompose } from "./index";
 
 const NODE = { language: "node", version: "22" } as const;
-const SERVER = withOwnDatabase(withBuild(testPlan(), "railpack", NODE));
+const BASE = withBuild(testPlan(), "railpack", NODE);
+const SERVER = withOwnDatabase(BASE);
 const image = (repository: string) => ({
   repository,
   tag: "1",
@@ -96,7 +97,7 @@ describe("companionFolders", () => {
 
 describe("the owner of a new folder", () => {
   it("is set after Compose made the volumes and before a deploy starts the companions", () => {
-    for (const plan of [SERVER, onThisComputer(SERVER)]) {
+    for (const plan of [SERVER, withOwnDatabase(onThisComputer(BASE))]) {
       const lines = companionFolderLines(plan);
       expect(lines[0]).toBe("docker compose up --no-start --no-deps indexer pg idle");
       const own = lines.at(-1) ?? "";
