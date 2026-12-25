@@ -14,6 +14,7 @@ import type {
   ManagedCloudProviderId,
 } from "@opscrew/contracts";
 import {
+  exists,
   OpsCrewError,
   type ProjectFiles,
   type ProjectPaths,
@@ -43,9 +44,12 @@ import { managedCloudName, managedDatabase, previousOutputs } from "../shared/ma
 import type { ManagedDnsRecord, ManagedDnsZone } from "../shared/managed-dns";
 import { placedEngine } from "../shared/managed-place";
 import { databaseAt } from "../snapshot/cloud";
+import { movedDatabase } from "./managed-check";
 import type { CloudDatabase } from "./managed-copy";
 import { type MoveBase, type MoveSession, moveOf } from "./session";
+import { mysqlDumpVolume } from "./sides/mysql";
 import { pendingStop } from "./steps";
+import { ABORT_COMMAND, RUN_COMMAND } from "./texts";
 import type { RetargetOptions, RetargetResult, RetargetServices } from "./types";
 
 /** The folder, in OpsCrew's own ones, of what the new side has until the move is finished. */
@@ -128,6 +132,8 @@ const SavedRecord = z.strictObject({
   comment: z.string().optional(),
 });
 
+const StoppedPart = z.record(z.string(), z.union([z.string(), z.number(), z.boolean()]));
+
 const RecordSchema = z.strictObject({
   /** The move's own start, so that what another move left is never read as this one's. */
   startedAt: z.string(),
@@ -155,6 +161,17 @@ const RecordSchema = z.strictObject({
   files: z.array(z.string()).optional(),
   /** The domain's records before the switch. */
   before: z.array(SavedRecord).optional(),
+  /** What OpsCrew stopped of the app there, as it was. */
+  stopped: z
+    .strictObject({
+      web: StoppedPart.optional(),
+      workers: z.record(z.string(), StoppedPart).optional(),
+    })
+    .optional(),
+  /** On the way back: the domain's records that the old side's infrastructure state had. */
+  inState: z.array(z.string()).optional(),
+  /** `--finish` may remove the old side: from here on there is no way back. */
+  finishing: z.boolean().optional(),
 });
 export type CloudMoveRecord = z.infer<typeof RecordSchema>;
 export type SavedDnsRecord = z.infer<typeof SavedRecord>;
@@ -184,6 +201,32 @@ export async function forgetMovingFiles(deps: Pick<PhaseDeps, "paths">): Promise
   for (const root of [deps.paths.stateDir, deps.paths.projectHomeDir]) {
     await rm(join(root, MOVING), { recursive: true, force: true });
   }
+}
+
+/** What is deployed from the infrastructure folder `dir`, from its state. */
+export const stateIn = (root: string, dir: string): string => join(root, dir, "terraform.tfstate");
+
+/**
+ * Stops a new move while the new side of another one is still recorded beside a plan that names no
+ * move: a move under way whose `opscrew/plan.yaml` was put back or lost.
+ */
+export async function requireNoMoveLeft(deps: PhaseDeps, dir: string): Promise<void> {
+  const left = movingDir(dir);
+  if (!(await exists(stateIn(deps.paths.root, left)))) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${left} still has the infrastructure of an earlier move to a cloud, which opscrew/plan.yaml doesn't name any more. Nothing was changed.`,
+    {
+      hint: `Put opscrew/plan.yaml back as it was during that move (from Git), then run \`${ABORT_COMMAND}\` to undo it or \`${RUN_COMMAND}\` to go on. If nothing of it is left at that cloud, delete the folder ${left} instead.`,
+    },
+  );
+}
+
+/** Deletes what a move that ended left, when it was cut between its last files. */
+export async function clearEndedMove(deps: PhaseDeps, dir: string): Promise<void> {
+  await requireNoMoveLeft(deps, dir);
+  await forgetMovingFiles(deps);
+  await rm(join(deps.paths.root, movingDir(dir)), { recursive: true, force: true });
 }
 
 /** Writes `opscrew/plan.yaml`: the new side's plan with the move in it. */
@@ -264,7 +307,7 @@ interface CloudPhases {
   }>;
   destroy(
     deps: PhaseDeps,
-    input: Pick<ProvisionInput, "plan" | "engine">,
+    input: Pick<ProvisionInput, "plan" | "engine"> & { readonly backAt: string },
   ): Promise<{ recordsLeft: readonly string[] }>;
   plugin(
     deps: PhaseDeps,
@@ -431,12 +474,17 @@ export async function provisionCloud(
   return { value: { outputs: applyResult?.outputs ?? (await cloudOutputs(move)) } };
 }
 
-/** Deletes the new side's infrastructure, by its own approved plan. */
-export async function destroyCloud(move: CloudMove): Promise<OrStop<readonly string[]>> {
+/** Deletes the new side's infrastructure, by its own approved plan; the app is `backAt` the old one. */
+export async function destroyCloud(
+  move: CloudMove,
+  backAt: string,
+): Promise<OrStop<readonly string[]>> {
   const { base, fresh } = move;
   const plan = await writeMovingPlan(move);
   const engine = await engineOf(move);
-  const gone = await orStop(base, fresh, (deps) => phasesOf(move).destroy(deps, { plan, engine }));
+  const gone = await orStop(base, fresh, (deps) =>
+    phasesOf(move).destroy(deps, { plan, engine, backAt }),
+  );
   return "stop" in gone ? gone : { value: gone.value.recordsLeft };
 }
 
@@ -455,6 +503,7 @@ export async function cloudDatabaseOf(side: CloudSide): Promise<CloudDatabase | 
   const { base, fresh, plan, cloud } = side;
   const kind = managedDatabase(plan);
   if (kind === undefined) return undefined;
+  const moved = movedDatabase(base.plan);
   const outputs = await cloudOutputs(side);
   const password = await databasePassword(fresh);
   if (Object.keys(outputs).length === 0 || password === undefined) throw notHere(side);
@@ -486,6 +535,9 @@ export async function cloudDatabaseOf(side: CloudSide): Promise<CloudDatabase | 
     password,
     diskGb: storageGb,
     cloud,
+    ...(moved === undefined
+      ? {}
+      : { dumpVolume: mysqlDumpVolume({ app: plan.app.name, service: moved.name }) }),
     sleep: base.services.sleep,
   };
 }
