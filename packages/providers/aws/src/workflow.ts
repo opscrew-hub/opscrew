@@ -33,7 +33,7 @@ import {
 import {
   AWS_RELEASE_CONTAINER,
   AWS_RELEASE_FAMILY,
-  awsReleaseStep,
+  awsReleaseSteps,
   requireAwsRelease,
 } from "./release";
 
@@ -321,10 +321,9 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): string {
   const releaseStep =
     release === undefined
       ? ""
-      : `      # A sign-in lasts an hour, and the image's build can take most of it.
-${signInStep(input, "Sign in to AWS again")}
-${awsReleaseStep({
+      : `${awsReleaseSteps({
   release,
+  signIn: signInStep(input, "Sign in to AWS again"),
   serviceName,
   region: target.region,
   logGroup: refs.logGroup,

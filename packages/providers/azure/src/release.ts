@@ -313,7 +313,7 @@ export function jobReleaseSteps(input: {
     app: appName,
   }));
   const job = `${raw("JOB_ID", `${input.group}/providers/Microsoft.App/jobs/${input.job}`)}${raw("API_VERSION", input.apiVersion)}`;
-  return `      # The sign-in to Azure is good for an hour, and the image's build can take most of it.
+  return `      # The sign-in to Azure can end after an hour, and the image's build can take most of it.
 ${input.signIn}
       # In the new image, with the app's own settings. The version before it still runs.
       - name: Run the release command (app.releaseCommand)

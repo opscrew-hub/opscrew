@@ -211,6 +211,28 @@ export function renderAzureDeployWorkflow(
       : `
           VAULT_URL: ${yamlString(vaultUrl)}`;
 
+  const signInStep = (name: string, when = "") => `      - name: ${name}${when}
+        uses: ${AZURE_WORKFLOW_ACTIONS.azureLogin}
+        with:
+          client-id: \${{ vars.${clientIdVar} }}
+          tenant-id: \${{ vars.${tenantIdVar} }}
+          subscription-id: \${{ vars.${subscriptionIdVar} }}
+`;
+  const signIn = signInStep("Authenticate to Azure via GitHub OIDC (keyless)");
+  // A sign-in can end after an hour, and the release command and the wait for an earlier one can
+  // take more than that. A cancelled job has five minutes left, and there the sign-in from right
+  // before the deploy is still good.
+  const signInAgain = signInStep("Sign in to Azure again");
+  const released = input.release !== undefined;
+  const deployId = released ? "        id: deploy\n" : "";
+  const signInToPutBack = released
+    ? `${signInStep(
+        "Sign in to Azure again",
+        "\n        if: \${{ failure() && steps.deploy.outcome == 'failure' }}",
+      )}
+`
+    : "";
+
   let deployStep: string;
   if (input.target.compute === "app-service") {
     const settings = [
@@ -228,7 +250,7 @@ export function renderAzureDeployWorkflow(
           WEBAPP_NAME: ${yamlString(names.webApp)}
           HEALTH_PATH: ${literal(healthPath)}`;
     deployStep = `      - name: Deploy the image and the app's settings to Azure App Service
-        env:
+${deployId}        env:
 ${env}
           IMAGE_REF: \${{ steps.build.outputs.image }}${
             ownRegistry
@@ -276,7 +298,7 @@ ${WEBAPP_FUNCTIONS}
             exit 1
           fi
 
-      # Also when somebody cancels the run: the app is stopped for a part of it.
+${signInToPutBack}      # Also when somebody cancels the run: the app is stopped for a part of it.
       - name: Put the version before it back
         if: \${{ failure() || cancelled() }}
         env:
@@ -396,7 +418,10 @@ ${WEBAPP_FUNCTIONS}
     const releaseStep =
       input.release === undefined
         ? ""
-        : serverReleaseStep({ release: input.release, script: server, env, given });
+        : `      # The sign-in to Azure can end after an hour, and the image's build can take most of it.
+${signInAgain}
+${serverReleaseStep({ release: input.release, script: server, env, given })}${signInAgain}
+`;
     deployStep = `${releaseStep}      - name: Deploy the image to the app's server, which reads the app's values itself
         env:
 ${env}
@@ -446,7 +471,7 @@ ${script}
           CONTAINER_APP: ${yamlString(appResourceName)}
           HEALTH_PATH: ${literal(healthPath)}`;
     deployStep = `      - name: Deploy the image and the app's settings to Azure Container Apps
-        env:
+${deployId}        env:
 ${env}
           IMAGE_REF: \${{ steps.build.outputs.image }}${vaultEnv}${
             references.length === 0
@@ -490,7 +515,7 @@ ${command("          az containerapp update", [
             exit 1
           fi
 
-      - name: Put the version before it back
+${signInToPutBack}      - name: Put the version before it back
         if: \${{ failure() || cancelled() }}
         env:
 ${env}
@@ -552,13 +577,6 @@ ${CONTAINER_APP_FUNCTIONS}
           fi`;
   }
 
-  const signIn = `      - name: Authenticate to Azure via GitHub OIDC (keyless)
-        uses: ${AZURE_WORKFLOW_ACTIONS.azureLogin}
-        with:
-          client-id: \${{ vars.${clientIdVar} }}
-          tenant-id: \${{ vars.${tenantIdVar} }}
-          subscription-id: \${{ vars.${subscriptionIdVar} }}
-`;
   const releaseSteps =
     input.release === undefined || input.target.compute === "vm-compose"
       ? ""
@@ -572,8 +590,9 @@ ${CONTAINER_APP_FUNCTIONS}
           references,
           identity: runtimeIdentity,
           vaultUrl: references.length === 0 ? undefined : vaultUrl,
-          signIn,
+          signIn: signInAgain,
         });
+  if (releaseSteps !== "") deployStep = `${signInAgain}\n${deployStep}`;
   const unique = `      # The part of the app's names that no two Azure customers can share, as the infrastructure has it.
       - name: Work out the app's names at Azure
         id: names

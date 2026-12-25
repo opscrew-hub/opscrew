@@ -146,6 +146,8 @@ export function renderGcpDeployWorkflow(input: RenderGcpWorkflowInput): ManagedC
       : envLine("APP_SECRETS", secrets.map(([name, id]) => `${name}=${id}:latest`).join(",")),
   ].join("");
   const { release } = input;
+  // It needs no second sign-in: what google-github-actions/auth writes names GitHub's own address for
+  // tokens, and gcloud asks there for a new one whenever Google's has ended.
   const releaseStep =
     release === undefined
       ? ""
@@ -157,7 +159,7 @@ export function renderGcpDeployWorkflow(input: RenderGcpWorkflowInput): ManagedC
           variableLines,
         });
   /** A step that runs `program` on the server. */
-  const serverStep = (name: string, program: string) => `      - name: ${name}
+  const serverStep = (name: string, program: string, flag = "") => `      - name: ${name}
         env:
           INSTANCE_NAME: ${yamlString(serviceName)}
           REGION: ${yamlString(input.target.region)}
@@ -173,7 +175,7 @@ ${program
   .map((line) => (line === "" ? "" : `            ${line}`))
   .join("\n")}
         run: |
-          printf '%s\\n' "$PROGRAM" | gcloud compute ssh "$INSTANCE_NAME" --project "$PROJECT_ID" --zone "\${REGION}-a" --tunnel-through-iap --quiet --command "sudo python3 - '$IMAGE_REF' '$PROJECT_ID' '$APP_SECRETS' '$HEALTH_PATH'"`;
+          printf '%s\\n' "$PROGRAM" | gcloud compute ssh "$INSTANCE_NAME" --project "$PROJECT_ID" --zone "\${REGION}-a" --tunnel-through-iap${flag} --quiet --command "sudo python3 - '$IMAGE_REF' '$PROJECT_ID' '$APP_SECRETS' '$HEALTH_PATH'"`;
   const deployStep =
     input.target.compute === "compute-engine"
       ? [
@@ -183,6 +185,9 @@ ${program
                 serverStep(
                   "Run the release command (app.releaseCommand) on the server",
                   serverReleaseProgram(DEPLOY_PROGRAM, release),
+                  // Google's tunnel ends after an hour in which nothing is sent, and what runs there
+                  // can be silent for longer.
+                  ' --ssh-flag="-o ServerAliveInterval=30"',
                 ),
               ]),
           serverStep("Deploy container revision to Compute Engine via IAP SSH", DEPLOY_PROGRAM),
