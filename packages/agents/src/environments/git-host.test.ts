@@ -17,7 +17,12 @@ import {
   ScriptedRunner,
   type TestPhaseDeps,
 } from "../testing";
-import { type AddEnvironmentOptions, addEnvironment } from "./index";
+import {
+  type AddEnvironmentOptions,
+  addEnvironment,
+  type EnvironmentQuestion,
+  setEnvironment,
+} from "./index";
 
 const GITHUB = "https://github.com/acme/shop.git";
 const GITLAB = "https://gitlab.com/acme/shop.git";
@@ -225,5 +230,51 @@ describe("an environment promoted from one on another Git host (#594)", () => {
     const plan: DeployPlan = await readArtifact("plan", staging.paths.files.plan);
     expect(plan.cicd.provider).toBe("forgejo-actions");
     expect(design.plan.environment?.deploySource).toEqual({ from: "promote", source: "prod" });
+  });
+});
+
+describe("a promoted environment where the pipeline promotes nothing (#594)", () => {
+  const AZURE_REGISTRY = ["cicd.registryHost=acmeshop.azurecr.io"];
+
+  it.each([
+    ["GitLab", GITLAB, ["cicd.provider=gitlab-ci"], undefined],
+    ["Azure DevOps", AZURE, undefined, AZURE_REGISTRY],
+  ] as const)("is refused on %s, by env add and env set", async (name, origin, move, set) => {
+    const prod = await prodOnGitHub();
+    if (move !== undefined) {
+      await runDesign(await at(prod, origin), { catalog: euCatalog(), setFlags: [...move] });
+    }
+    const staging = await at(prod, origin, "staging");
+    const flags = set === undefined ? undefined : [...set];
+    const error = await refused(staging, add(staging, { ...HETZNER, from: "prod" }, flags));
+    expect(error.message).toContain(`${name} pipeline promotes no image`);
+    expect(error.message).toContain("Nothing was written.");
+    expect(error.hint).toContain("opscrew env add staging");
+    expect(error.hint).toContain("--from main --branch <branch>");
+
+    await add(staging, HETZNER, flags);
+    const setting = await setEnvironment(staging, { from: "prod" }).then(
+      () => undefined,
+      (thrown: unknown) => thrown as OpsCrewError,
+    );
+    expect(setting?.message).toContain(`${name} pipeline promotes no image`);
+    expect(setting?.message).toContain("Nothing was changed.");
+    const plan = await readArtifact("plan", staging.paths.files.plan);
+    expect(plan.environment?.deploySource).toEqual({ from: "main" });
+  });
+
+  it("isn't offered in a terminal there", async () => {
+    const prod = await prodOnGitHub();
+    const staging = await at(prod, AZURE, "staging");
+    const shown: EnvironmentQuestion[] = [];
+    await addEnvironment(staging, {
+      ask: async (questions) => {
+        shown.push(...questions);
+        return HETZNER;
+      },
+      design: { catalog: euCatalog(), setFlags: AZURE_REGISTRY },
+    });
+    const from = shown.find(({ id }) => id === "from");
+    expect(from?.options?.map(({ value }) => value)).toEqual(["main"]);
   });
 });

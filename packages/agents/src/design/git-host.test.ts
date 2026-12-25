@@ -16,7 +16,7 @@ import type { OwnServerFacts } from "../providers";
 import { setupGitPlatform } from "../provision/git-platform";
 import { deploymentRenderContext } from "../provision/render";
 import { runProvision } from "../provision/run";
-import { requirePlanRemote } from "../shared/git-platform";
+import { requirePlanRemote, requirePromotes } from "../shared/git-platform";
 import {
   createTestPhaseDeps,
   euCatalog,
@@ -678,6 +678,87 @@ describe("GitLab runs only the first app's prod's pipeline file (#594)", () => {
     expect(stop).toMatchObject({ code: "PHASE_PRECONDITION" });
     expect(stop.message).toContain("Nothing was changed.");
     expect(stop.hint).toContain("opscrew design --env prod --set cicd.provider=gitlab-ci");
+  });
+});
+
+describe("a promoted environment where the pipeline promotes nothing (#594)", () => {
+  const GITHUB = "https://github.com/acme/shop.git";
+  const GITLAB = "https://gitlab.com/acme/shop.git";
+  const STEP = "opscrew env set staging --from main --branch <branch>";
+
+  /** Staging, promoted from prod, both on `origin`'s host. */
+  async function promoted(origin: string, deployment: Partial<DeployPlan["deployment"]> = {}) {
+    const prod = await project(origin);
+    await design(prod);
+    const staging = await later(prod, origin, {}, "staging");
+    await design(staging);
+    const plan = await readArtifact("plan", staging.paths.files.plan);
+    await writeArtifact("plan", staging.paths.files.plan, {
+      ...plan,
+      environment: {
+        name: "staging",
+        runner: "github",
+        deploySource: { from: "promote", source: "prod" },
+      },
+      deployment: { ...plan.deployment, ...deployment },
+    });
+    return { prod, staging };
+  }
+
+  it("isn't moved there while its plan says that it is promoted", async () => {
+    const { prod, staging } = await promoted(GITHUB);
+    const bytes = await readFile(staging.paths.files.plan, "utf8");
+    await design(await later(prod, GITLAB), ["cicd.provider=gitlab-ci"]);
+    const moved = await later(prod, GITLAB, {}, "staging");
+    const error = await refusal(design(moved, ["cicd.provider=gitlab-ci"]));
+    expect(error.message).toContain("GitLab pipeline promotes no image");
+    expect(error.message).toContain("Nothing was written.");
+    expect(error.hint).toContain(STEP);
+    expect(await readFile(staging.paths.files.plan, "utf8")).toBe(bytes);
+  });
+
+  it("stops design and provision before it is deployed, and warns once it is", async () => {
+    const { staging } = await promoted(GITLAB);
+    const stop = await refusal(design(staging));
+    expect(stop.message).toContain("GitLab pipeline promotes no image");
+    expect(stop.hint).toContain(STEP);
+    const provision = await refusal(runProvision(staging, { planOnly: true }));
+    expect(provision).toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(provision.message).toContain("GitLab pipeline promotes no image");
+    expect(provision.message).toContain("Nothing was changed.");
+    expect(provision.hint).toContain(STEP);
+
+    const plan = await readArtifact("plan", staging.paths.files.plan);
+    const warning = await requirePromotes(
+      staging.paths,
+      { ...plan, deployment: { ...plan.deployment, lastApplyAt: "2026-10-12T10:00:00.000Z" } },
+      "Nothing was changed.",
+    );
+    expect(warning).toContain("Every push to main builds and deploys staging");
+    expect(warning).toContain(STEP);
+  });
+
+  it("changes nothing on GitHub and Forgejo, whose workflows run the source's image", async () => {
+    for (const origin of [GITHUB, "https://codeberg.org/acme/shop.git"]) {
+      const { staging } = await promoted(origin);
+      const { plan } = await design(staging);
+      expect(plan.environment?.deploySource).toEqual({ from: "promote", source: "prod" });
+    }
+  });
+
+  it("says on GitLab that the pipeline waits for prod's merge request until prod is deployed", async () => {
+    const WAITS = "starts only after prod's merge request is merged";
+    const prod = await project(GITLAB);
+    expect((await design(prod)).warnings.join("\n")).not.toContain("merge request");
+    const staging = await later(prod, GITLAB, {}, "staging");
+    expect((await design(staging)).warnings.join("\n")).toContain(WAITS);
+    const plan = await readArtifact("plan", prod.paths.files.plan);
+    const at = "2026-10-12T10:00:00.000Z";
+    await writeArtifact("plan", prod.paths.files.plan, {
+      ...plan,
+      deployment: { ...plan.deployment, lastApplyAt: at, firstDeployAt: at },
+    });
+    expect((await design(staging)).warnings.join("\n")).not.toContain("merge request");
   });
 });
 
