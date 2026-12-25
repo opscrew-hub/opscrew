@@ -196,6 +196,7 @@ import {
   gitHubOnlySettingWarnings,
   repositoryOf,
   requireOriginsPlatform,
+  requirePromotes,
   requireRootPipeline,
   requireSourceOnHost,
 } from "../shared/git-platform";
@@ -842,7 +843,12 @@ async function provisionFlow(
   // A plan for another Git host than origin's (#594); a mail server is deployed from none.
   if (plan.mailServer === undefined) {
     await requireOriginsPlatform(deps, plan);
-    await requireRootPipeline(deps.paths, plan.cicd.provider, "Nothing was changed.");
+    for (const warning of [
+      await requirePromotes(deps.paths, plan, "Nothing was changed."),
+      await requireRootPipeline(deps.paths, plan.cicd.provider, "Nothing was changed."),
+    ]) {
+      if (warning !== undefined) deps.reporter.warn(warning);
+    }
     const source = await sharedPartsSource(deps.paths, plan);
     if (source !== undefined) {
       await requireSourceOnHost(deps.paths, source, plan.cicd.provider, "Nothing was changed.");

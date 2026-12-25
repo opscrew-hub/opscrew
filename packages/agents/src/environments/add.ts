@@ -28,7 +28,7 @@ import {
 import { appFlag } from "../apps/choice";
 import { requireUniqueNames } from "../apps/names";
 import type { PhaseDeps } from "../context";
-import { isNoImageHere } from "../design/git-host";
+import { isNoImageHere, readOrigin } from "../design/git-host";
 import { ownServerServing } from "../design/own";
 import {
   type DesignResult,
@@ -69,6 +69,7 @@ import {
   sameIp,
   serverlessName,
 } from "../shared";
+import { promotesNothing } from "../shared/git-platform";
 import { refuseMailServer } from "../shared/mail-server";
 import { managedCloudName } from "../shared/managed-cloud";
 import { inspectOwnServerForDesign } from "../shared/own-server-design";
@@ -246,7 +247,8 @@ function defaultHostname(
  * default, or promoted from an existing environment) and where its deploy job runs (GitHub's
  * machines by default), with the project's `runnerHosts` (its runner machines' names) a runner
  * machine too and the question which one, and where its image is built. A setup chosen first
- * gives `from` its default and `branch`, the branch it follows from main.
+ * gives `from` its default and `branch`, the branch it follows from main. With `promotes` false (the
+ * Git host's pipelines promote nothing), only main is offered.
  */
 export function environmentQuestions(
   name: string,
@@ -257,6 +259,7 @@ export function environmentQuestions(
     runnerHosts?: readonly string[];
     from?: string;
     branch?: string;
+    promotes?: boolean;
     randomInt?: (max: number) => number;
   },
   facts: ProjectFacts,
@@ -308,7 +311,7 @@ export function environmentQuestions(
           value: "main",
           label: `Built and deployed on each push to ${context.branch ?? prodPlan.cicd.branch}`,
         },
-        ...environments.map((source) => ({
+        ...(context.promotes === false ? [] : environments).map((source) => ({
           value: source,
           label: `Promoted from ${source}`,
           hint: `deployed only by \`opscrew promote\`, with exactly the image ${source} runs`,
@@ -685,11 +688,16 @@ export async function addEnvironment(
   const runnerHosts = (await listRunnerHosts(deps)).map((machine) => machine.name);
   const ask = options.answers === undefined ? options.ask : undefined;
   const proposal = await branchProposal(deps, name, environments);
+  const onHost = (await readOrigin(deps)).found?.platform.cicdProvider ?? prodPlan.cicd.provider;
+  const promotes = promotesNothing(onHost, name, "prod") === undefined;
   // Interactive: the setup first, whose answer gives the deploy source's default and the branch.
+  // Where nothing is promoted, each environment follows its own branch.
   const chosen =
     ask !== undefined && proposal !== undefined
       ? setupDefaults(
-          text(await ask([setupQuestion(name, proposal, prodPlan.cicd.branch)]), "setup"),
+          promotes
+            ? text(await ask([setupQuestion(name, proposal, prodPlan.cicd.branch)]), "setup")
+            : "branches",
           proposal,
         )
       : {};
@@ -700,6 +708,7 @@ export async function addEnvironment(
       base,
       environments,
       runnerHosts,
+      promotes,
       ...chosen,
       ...(options.randomInt !== undefined ? { randomInt: options.randomInt } : {}),
     },

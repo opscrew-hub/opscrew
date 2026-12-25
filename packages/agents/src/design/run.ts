@@ -201,6 +201,8 @@ import { recordGeneratedEntries } from "../shared/app-secrets";
 import { reasonOf } from "../shared/errors";
 import {
   gitHubOnlySettingWarnings,
+  promotesNothing,
+  requirePromotes,
   requireRootPipeline,
   requireSourceOnHost,
   withInstanceHost,
@@ -1877,6 +1879,7 @@ async function design(
     previous: recorded,
     prod: prodPlan,
     set: cicdSet,
+    environment: options.environment,
   }).catch(async (error: unknown) => {
     // A plan with a mistake in it was read as none: its own error comes first.
     if (recorded === undefined) await readPlanWithEdits(paths.files.plan);
@@ -3522,7 +3525,8 @@ function environmentNames(
 
 /**
  * The Git host of the plan design makes for `inputs` ({@link designGitHost}), from origin, once
- * something there runs its pipeline ({@link requireRootPipeline}; a warning in a preview).
+ * something there runs its pipeline ({@link requireRootPipeline}) and it can be promoted when it
+ * is to be ({@link requirePromotes}); each is a warning in a preview.
  */
 async function gitHostFor(
   deps: PhaseDeps,
@@ -3530,7 +3534,7 @@ async function gitHostFor(
   input: Pick<
     Parameters<typeof designGitHost>[0],
     "previous" | "prod" | "set" | "preview" | "adding"
-  >,
+  > & { environment?: RunDesignOptions["environment"] },
 ): Promise<DesignedGitHost> {
   const { paths } = deps;
   // Another environment's plan that can't be read is a later step's to say, not this hint's.
@@ -3545,13 +3549,33 @@ async function gitHostFor(
     targetName: providerName(requirements.provider),
     flags: unnamed ? `${flags} --env ${paths.environment}` : flags,
   });
-  try {
-    await requireRootPipeline(paths, gitHost.provider, "Nothing was written.");
-  } catch (error) {
-    if (input.preview !== true || !(error instanceof OpsCrewError)) throw error;
-    return { ...gitHost, warnings: [...gitHost.warnings, `${error.message} ${error.hint}`] };
+  const { previous } = input;
+  const { provider } = gitHost;
+  const warnings = [...gitHost.warnings];
+  const check = async (said: Promise<string | undefined>) => {
+    try {
+      const warning = await said;
+      if (warning !== undefined) warnings.push(warning);
+    } catch (error) {
+      if (input.preview !== true || !(error instanceof OpsCrewError)) throw error;
+      warnings.push(`${error.message} ${error.hint}`);
+    }
+  };
+  if (previous !== undefined) {
+    // A plan that moves to this host now has nothing deployed from it.
+    const deployment = previous.cicd.provider === provider ? previous.deployment : {};
+    const cicd = { ...previous.cicd, provider };
+    const environment = input.environment ?? previous.environment;
+    await check(
+      requirePromotes(
+        paths,
+        { ...previous, cicd, deployment, environment } as DeployPlan,
+        "Nothing was written.",
+      ),
+    );
   }
-  return gitHost;
+  await check(requireRootPipeline(paths, provider, "Nothing was written."));
+  return { ...gitHost, warnings };
 }
 
 /**
@@ -3612,7 +3636,18 @@ export async function requireEnvironmentsGitHost(
   const environment = { ...input.environment, ...(name === undefined ? {} : { name }) };
   const answers = { environment, tunnel: input.tunnel === true, command };
   // What the host can't have at all comes before a value it needs.
-  if (onHost !== undefined) requireHostTakes(like, onHost, { ...answers, registry: false });
+  if (onHost !== undefined) {
+    requireHostTakes(like, onHost, { ...answers, registry: false });
+    const why =
+      deploySource.from === "promote"
+        ? promotesNothing(onHost.provider, paths.environment, deploySource.source)
+        : undefined;
+    if (why !== undefined) {
+      throw new OpsCrewError("INVALID_INPUT", `${why} Nothing was written.`, {
+        hint: `Give it a branch of its own, which deploys it on each push: run \`${command}\` again with \`--from main --branch <branch>\`.`,
+      });
+    }
+  }
   await decide(false);
   if (onHost !== undefined) {
     requireHostTakes(like, onHost, { ...answers, registry: true });
