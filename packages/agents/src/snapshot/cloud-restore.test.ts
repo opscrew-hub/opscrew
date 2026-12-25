@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import { runDestroy } from "../destroy";
 import { runProvision } from "../provision";
 import { keepDatabasePassword } from "../provision/managed-values";
+import { runRetarget } from "../retarget";
 import { rotateCloudAppSecrets } from "../rotate/cloud";
 import {
   CLOUD_FACTS,
@@ -20,7 +21,7 @@ import {
   ScriptedRunner,
   type TaskCut,
 } from "../testing";
-import { readRestoreRecord } from "./cloud-restore-record";
+import { readRestoreRecord, restoreRun, writeRestoreRecord } from "./cloud-restore-record";
 import { deleteSnapshot } from "./delete";
 import { restoreSnapshot, undoRestore } from "./restore";
 import type { RestoreSnapshotOptions } from "./restore-checks";
@@ -124,7 +125,7 @@ const KILLS: readonly Kill[] = [
   { what: "as it asks for the way back", method: "takeSnapshot", when: "before" },
   { what: "once the way back is asked for", method: "takeSnapshot", when: "after" },
   { what: "as it starts the load", method: "runDataTask", job: "copy", when: "before" },
-  ...(["loading", "ready", "emptied", "loaded"] as const).map(
+  ...(["loading", "ready", "closed", "locked", "emptied", "loaded"] as const).map(
     (cut): Kill => ({
       what: `with the data task cut at ${cut}`,
       method: "runDataTask",
@@ -151,11 +152,23 @@ const KILLS: readonly Kill[] = [
   { what: "as it deletes the server", method: "deleteDatabaseCopy", when: "before" },
   { what: "once the server is deleted", method: "deleteDatabaseCopy", when: "after" },
 ];
+const ENDED = KILLS.find(({ job, when, cut }) => job === "finish" && when === "after" && !cut);
 /** The states that a kind of database doesn't have. */
-const has = (engine: Engine, { cut }: Kill) => cut !== (engine === "mysql" ? "ready" : "emptied");
+const MISSING: Readonly<Record<Engine | "in place", readonly (TaskCut | undefined)[]>> = {
+  postgres: ["locked", "emptied"],
+  mysql: ["ready", "closed"],
+  // PostgreSQL without room for both.
+  "in place": ["closed"],
+};
+const has = (kind: Engine | "in place", { cut }: Kill) =>
+  cut === undefined || !MISSING[kind].includes(cut);
 
-/** Runs a restore until `kill`, and leaves it there for good. */
-async function killed(project: Project, kill: Kill): Promise<void> {
+/** Runs a restore, or `command`, until `kill`, and leaves it there for good. */
+async function killed(
+  project: Project,
+  kill: Kill,
+  command: () => Promise<unknown> = () => project.restore(),
+): Promise<void> {
   const cloud = project.cloud as unknown as Record<string, (input: unknown) => Promise<unknown>>;
   const real = cloud[kill.method] as (input: unknown) => Promise<unknown>;
   let hit = () => {};
@@ -175,7 +188,7 @@ async function killed(project: Project, kill: Kill): Promise<void> {
     hit();
     return new Promise(() => {});
   };
-  const run = project.restore().then(() => {
+  const run = command().then(() => {
     throw new Error(`the restore ended without ${kill.method}`);
   });
   await Promise.race([reached, run]);
@@ -275,7 +288,9 @@ describe.each(MANAGED_CLOUDS)("a restore on %s", (id) => {
         // Whatever it left, a database without data is never one the app reaches.
         expect(project.live.open && project.live.data === undefined).toBe(false);
         expect(await project.unfinished()).toMatchObject({ snapshot: ID });
-        await project.restore();
+        // It had ended just before, which this computer can't know.
+        if (kill === ENDED) await expect(project.restore()).rejects.toThrow(/has ended already/);
+        else await project.restore();
         expect(project.live).toEqual(ended(ID));
         expect(project.servers).toEqual([]);
         expect(await project.unfinished()).toBeUndefined();
@@ -342,12 +357,13 @@ describe("a restore without room for both databases", () => {
     expect(copy).toMatchObject({ DATA_WAY: "in-place", DATA_DISK_BYTES: String(5 * 1024 ** 3) });
   });
 
-  it.each(KILLS.filter((kill) => has("mysql", kill)))(
+  it.each(KILLS.filter((kill) => has("in place", kill)))(
     "killed $what, goes on when it is run again",
     async (kill) => {
       const project = await deployed("gcp", { disk });
       await killed(project, kill);
-      await project.restore();
+      if (kill === ENDED) await expect(project.restore()).rejects.toThrow(/has ended already/);
+      else await project.restore();
       expect(project.live).toEqual(ended(ID));
       expect(project.servers).toEqual([]);
     },
@@ -356,7 +372,7 @@ describe("a restore without room for both databases", () => {
   it("finds a snapshot larger than the app's data now, and knows it the next time", async () => {
     const project = await deployed("aws", { disk: 12, has: 2, holds: 8 });
     await expect(project.restore()).rejects.toMatchObject({
-      message: expect.stringMatching(/no room for a second copy.*The app has its database, with/s),
+      message: expect.stringMatching(/no room for a second copy.*changed nothing in the app's/s),
       hint: expect.stringContaining(`opscrew restore ${ID}`),
     });
     expect(project.live).toEqual(ended("own"));
@@ -443,7 +459,9 @@ describe("a restore that doesn't go well", () => {
     await expect(project.restore()).rejects.toMatchObject({
       code: "COMMAND_FAILED",
       message: expect.stringMatching(
-        new RegExp(`stopped before the load\\. ${why}.*The app has its database, with the data`),
+        new RegExp(
+          `stopped before the load\\. ${why}.*changed nothing in the app's database, which the app reaches`,
+        ),
       ),
       hint: `Run \`opscrew restore ${ID}\` to start it again.`,
     });
@@ -486,14 +504,16 @@ describe("a restore that doesn't go well", () => {
     twice.cuts.push("emptied", "emptied");
     await expect(twice.restore()).rejects.toMatchObject({
       message: expect.stringMatching(/THE APP CAN'T REACH ITS DATABASE now.*costs money until/),
-      hint: expect.stringMatching(/opscrew restore backup-1` again.*opscrew restore --undo`/),
+      hint: expect.stringMatching(
+        /opscrew restore backup-1` again.*What the app had before: `opscrew restore .*-before-restore-/,
+      ),
     });
     expect(twice.live).toMatchObject({ data: undefined, open: false });
     expect(twice.servers).toHaveLength(1);
     const snapshots = twice.snapshots.length;
     await twice.restore();
     expect(twice.live).toEqual(ended(ID));
-    expect(twice.details()).toMatch(/after it had emptied the app's database.*What the app had is/);
+    expect(twice.details()).toMatch(/after it had emptied the app's database.*What the app had: `/);
     // The paid server is used again, and an emptied database isn't taken for a way back.
     expect(twice.called("makeDatabaseCopy")).toHaveLength(1);
     expect(twice.snapshots).toHaveLength(snapshots);
@@ -561,7 +581,7 @@ describe("a restore that doesn't go well", () => {
     expect(project.live).toEqual(ended(ID));
     project.live.data = "written since";
     await project.restore();
-    expect(project.details()).toContain("This run only ends it");
+    expect(project.details()).toContain("This run only deletes what is left of it at the cloud");
     expect(project.live).toEqual(ended("written since"));
     expect(project.servers).toEqual([]);
 
@@ -604,11 +624,47 @@ describe("the app's own answer after the load", () => {
     return { ...project, states };
   }
 
+  it("is asked again by a repeat on another computer, which can then put it back", async () => {
+    const project = await answering("postgres");
+    await killed(project, KILLS.find(({ cut }) => cut === "ready") as Kill);
+    await project.onAnotherComputer();
+    await expect(project.restore()).rejects.toThrow(/answered before the restore and didn't/);
+    expect(project.live).toEqual(ended("own"));
+  });
+
+  it("keeps what the app had when Ctrl-C comes before it", async () => {
+    const project = await answering("postgres");
+    const controller = new AbortController();
+    const fetched = project.states;
+    const run = project.cloud.runDataTask as NonNullable<ManagedCloudConnector["runDataTask"]>;
+    const sleep = async () => {
+      if (project.live.at === "loaded" && fetched.fetched > 1) controller.abort();
+    };
+    project.services.sleep = sleep as typeof project.services.sleep;
+    const stop = () => ({ signal: controller.signal, release: () => undefined });
+    await expect(project.restore(ID, { stop })).rejects.toMatchObject({
+      message: expect.stringMatching(/stopped before the app answered.*still beside it/),
+      hint: expect.stringMatching(/`opscrew restore backup-1` only ends it.*restore --undo`/),
+    });
+    expect(project.live).toMatchObject({ data: ID, old: "own", at: "loaded", open: true });
+    expect(project.changes()).not.toContain("finish");
+    project.cloud.runDataTask = run;
+    await project.undo();
+    expect(project.live).toEqual(ended("own"));
+  });
+
+  it("is in the approval of a run that only ends the restore", async () => {
+    const project = await answering("postgres");
+    await killed(project, KILLS.find(({ cut }) => cut === "loaded") as Kill);
+    await project.restore();
+    expect(project.details()).toMatch(/THE APP DOESN'T ANSWER.*`opscrew restore --undo` still can/);
+  });
+
   it("puts back what the app had when it no longer answers", async () => {
     const project = await answering("postgres");
     await expect(project.restore()).rejects.toMatchObject({
       message: expect.stringMatching(
-        /answered before the restore and didn't.*with the data it had/,
+        /answered before the restore and didn't.*with the data it had before\. What was written to it since the change is lost/,
       ),
     });
     expect(project.changes()).toContain("undo");
@@ -674,8 +730,8 @@ describe("a restore stopped with Ctrl-C", () => {
   it("before the load deletes the server and changes nothing", async () => {
     for (const at of ["setDatabasePassword", "takeSnapshot"]) {
       const { error, said, live, servers, changes, unfinished } = await stoppedAt("postgres", at);
-      expect(said).toContain("Stopping: the app's database is as it was before this run");
-      expect(error?.message).toMatch(/stopped from here.*The app has its database, with the data/);
+      expect(said).toContain("Stopping: this run hasn't replaced anything in the app's database");
+      expect(error?.message).toMatch(/stopped from here.*This run changed nothing in the app's/);
       expect(live).toEqual(ended("own"));
       expect(servers).toEqual([]);
       expect(changes()).not.toContain("copy");
@@ -713,7 +769,7 @@ describe("another restore while one hasn't ended", () => {
     await expect(project.restore("backup-2")).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
       message: expect.stringMatching(/restore of the snapshot backup-1 on AWS hasn't ended/),
-      hint: expect.stringMatching(/`opscrew restore backup-1`, which only.*restore --undo`/),
+      hint: expect.stringMatching(/`opscrew restore backup-1` only ends it.*restore --undo`/),
     });
     expect(project.live).toEqual(now);
     expect(project.requests()).toHaveLength(asked);
@@ -783,7 +839,7 @@ describe("what the data task refuses", () => {
     answersWith(project, "copy", "step=source reason=busy-source app=in");
     await expect(project.restore()).rejects.toMatchObject({
       message: expect.stringMatching(
-        /kept writing.*same event or job: stop it there.*The app has its database, with the data/s,
+        /kept writing.*same event or job: stop it there.*This run changed nothing in the app's/s,
       ),
     });
     expect(project.live).toEqual(ended("own"));
@@ -859,6 +915,7 @@ describe("commands beside an unfinished restore", () => {
         () => rotateCloudAppSecrets(deps, plan, ["database"], { engine }),
       ],
       ["change the infrastructure", () => runProvision(deps, { services, push: false })],
+      ["move the app", () => runRetarget(deps, { to: "hetzner", services })],
       ["take a snapshot", () => takeSnapshot(deps, { services: project.services })],
       ["delete a snapshot", () => deleteSnapshot(deps, ID, { services })],
     ];
@@ -968,5 +1025,358 @@ describe("what the clouds do differently", () => {
       hint: expect.stringContaining("opscrew secrets restore"),
     });
     expect(project.changes()).toEqual([]);
+  });
+});
+
+/** A clock that goes on with each look at it, so that no two snapshots have one name. */
+function ticking(start = "2026-10-11T12:00:00.000Z") {
+  let now = Date.parse(start);
+  return {
+    now: () => {
+      now += 1000;
+      return new Date(now);
+    },
+    later: (hours: number) => {
+      now += hours * 3_600_000;
+    },
+  };
+}
+
+/** Runs `command`; all that the user was told by it, its approval included. */
+async function told(project: Project, command: () => Promise<unknown>) {
+  const reported = project.deps.reporter.text().length;
+  const asked = project.requests().length;
+  const error = await command().then(
+    () => undefined,
+    (failed: { message: string; hint?: string }) => failed,
+  );
+  const details = project
+    .requests()
+    .slice(asked)
+    .map((one) => one.details ?? "")
+    .join("\n");
+  const said = project.deps.reporter.text().slice(reported);
+  return {
+    error,
+    details,
+    said,
+    all: [details, said, error?.message ?? "", error?.hint ?? ""].join("\n"),
+  };
+}
+
+const UNDO_KILLS: readonly Kill[] = [
+  { what: "as the undo begins", method: "runDataTask", job: "undo", when: "before" },
+  ...(["undoing", "undone"] as const).map(
+    (cut): Kill => ({
+      what: `with the undo cut at ${cut}`,
+      method: "runDataTask",
+      job: "undo",
+      when: "after",
+      cut,
+    }),
+  ),
+  { what: "once the database has undone it", method: "runDataTask", job: "undo", when: "after" },
+  { what: "as the undo deletes the server", method: "deleteDatabaseCopy", when: "before" },
+  { what: "once the undo has deleted the server", method: "deleteDatabaseCopy", when: "after" },
+];
+
+describe.each([
+  { kind: "postgres", options: { engine: "postgres" } },
+  { kind: "in place", options: { engine: "postgres", disk: 5 } },
+  { kind: "mysql", options: { engine: "mysql" } },
+] as const)("what the app wrote, with $kind", ({ kind, options }) => {
+  const cuts = [
+    ...KILLS.filter((kill) => has(kind, kill)).map((kill) => ({ ...kill, undo: false })),
+    // Only what is still beside the snapshot's data can be undone once the app has that.
+    ...(kind === "postgres" ? UNDO_KILLS.map((kill) => ({ ...kill, undo: true })) : []),
+  ];
+  const cases = cuts.flatMap((kill) =>
+    (["restore", "undo"] as const).flatMap((next) =>
+      [true, false].map((record) => ({ ...kill, kill, next, record })),
+    ),
+  );
+
+  it.each(cases)(
+    "is there or in a snapshot that is named: killed $what, then $next (record: $record)",
+    async ({ kill, next, record }) => {
+      const clock = ticking();
+      const project = await deployed("aws", { ...options, project: { clock } });
+      const { live, contents } = project;
+      const writes = () => {
+        if (live.open && live.data !== undefined) live.data += "+";
+      };
+      if (kill.undo) {
+        await killed(project, KILLS.find(({ job }) => job === "finish") as Kill);
+        writes();
+        await killed(project, kill, () => project.undo());
+      } else {
+        await killed(project, kill);
+      }
+      clock.later(5);
+      writes();
+      if (!record) await project.onAnotherComputer();
+      const before = { ...live };
+      const { error, details, all } = await told(project, () =>
+        next === "undo" ? project.undo() : project.restore(),
+      );
+
+      const kept = (data: string | undefined) =>
+        data === undefined ||
+        live.data === data ||
+        [...contents].some(([id, what]) => what === data && all.includes(id));
+      // What the app wrote last. An undo gives it up for what it had before, and says so.
+      if (before.open && !(next === "undo" && before.at === "loaded")) {
+        expect(kept(before.data), all).toBe(true);
+      }
+      if (next === "undo" && before.at === "loaded" && before.old !== undefined) {
+        expect(details).toContain("WHAT IS LOST: everything that was written to the database");
+        expect(live).toEqual(ended(before.old));
+      }
+      // What it had before the restore.
+      const own = [live.data, ...contents.values()].some((data) => data?.startsWith("own"));
+      expect(own).toBe(true);
+      if (live.data?.startsWith(ID) && before.at !== "none") {
+        expect([...contents].some(([id, what]) => what.startsWith("own") && all.includes(id))).toBe(
+          true,
+        );
+      }
+
+      expect(all).not.toMatch(/undefined|\[object/);
+      if (/Restored backup-1 of/.test(all)) expect(live.data).toMatch(/^backup-1/);
+      if (/Undid the restore/.test(all)) expect(live.data).toMatch(/^own/);
+      if (error === undefined) {
+        expect(live).toEqual(ended(live.data ?? ""));
+        expect(live.data).toBeDefined();
+        expect(project.servers).toEqual([]);
+        expect(await project.unfinished()).toBeUndefined();
+      } else {
+        expect(live).toEqual(before);
+      }
+    },
+  );
+});
+
+describe("a repeat once all is loaded and the app went on with its own data", () => {
+  const ready = KILLS.find(({ cut }) => cut === "ready") as Kill;
+
+  it("takes a new way back, and says how old the loaded data is", async () => {
+    const clock = ticking();
+    const project = await deployed("gcp", { project: { clock } });
+    await killed(project, ready);
+    clock.later(72);
+    project.live.data = "written since";
+    const from = project.cloud.calls.length;
+    const { details } = await told(project, () => project.restore());
+    const calls = project.cloud.calls.slice(from).map(({ method }) => method);
+    expect(calls).toContain("takeSnapshot");
+    expect(calls).not.toContain("makeDatabaseCopy");
+    expect(project.contents.get(project.snapshots.at(-1)?.id ?? "")).toBe("written since");
+    for (const said of [
+      "THE LOADED DATA IS AS IT WAS 4 DAYS AGO",
+      "What the app wrote since is lost, but for the snapshot this run takes first",
+      "WHAT IS LOST",
+      "The way back: Before anything is changed",
+    ]) {
+      expect(details).toContain(said);
+    }
+    expect(project.live).toEqual(ended(ID));
+  });
+
+  it("looks for a deploy before the change, and keeps the app's data when one runs", async () => {
+    const project = await deployed("aws", { project: { clock: ticking() } });
+    await killed(project, ready);
+    project.live.data = "written since";
+    let runs: unknown[] = [];
+    project.services.github = {
+      listWorkflowRuns: async () => runs,
+    } as unknown as typeof project.services.github;
+    const take = project.cloud.takeSnapshot;
+    project.cloud.takeSnapshot = async (input) => {
+      runs = [{ id: 1, status: "in_progress", url: "https://github.com/acme/shop/actions/runs/1" }];
+      return take(input);
+    };
+    await expect(project.restore()).rejects.toThrow(/deploy workflow is queued.*The app has its/s);
+    expect(project.live).toEqual(ended("written since"));
+  });
+});
+
+describe("a restore that ended before", () => {
+  const deleted = KILLS.at(-1) as Kill;
+
+  it("isn't begun anew by the command that goes on with it", async () => {
+    const project = await deployed("aws", { project: { clock: ticking() } });
+    await killed(project, deleted);
+    project.live.data = "written since";
+    const asked = project.requests().length;
+    const jobs = project.jobs.length;
+    const { error, said } = await told(project, () => project.restore());
+    expect(error).toBeUndefined();
+    expect(said).toMatch(/restore of backup-1 on AWS had ended already.*wasn't changed now/);
+    expect(project.live).toEqual(ended("written since"));
+    expect(project.requests()).toHaveLength(asked);
+    expect(project.jobs.slice(jobs)).toEqual(["look"]);
+    expect(await project.unfinished()).toBeUndefined();
+    // Run once more, it is a new one.
+    await project.restore();
+    expect(project.live).toEqual(ended(ID));
+  });
+});
+
+describe("this computer's record of a restore that another one ended", () => {
+  /** Killed here with the data loaded, then `other` on another computer; the record here is back. */
+  async function elsewhere(other: (project: Project) => Promise<unknown>) {
+    const project = await deployed("aws", { project: { clock: ticking() } });
+    await killed(project, KILLS.find(({ job }) => job === "finish") as Kill);
+    const record = await readRestoreRecord(project.deps);
+    await project.onAnotherComputer();
+    await other(project);
+    await writeRestoreRecord(project.deps, record);
+    return project;
+  }
+
+  it.each([
+    ["ended", (project: Project) => project.restore()],
+    ["undone", (project: Project) => project.undo()],
+  ])("is dropped by the next command once it was %s", async (_what, other) => {
+    const project = await elsewhere(other);
+    const now = { ...project.live };
+    await takeSnapshot(project.deps, { services: project.services });
+    expect(project.deps.reporter.text()).toContain(
+      "restore of backup-1 that was begun here has ended",
+    );
+    expect(await project.unfinished()).toBeUndefined();
+    expect(project.live).toEqual(now);
+  });
+
+  it("keeps the command waiting while the database can't be asked, without a way that loses data", async () => {
+    const project = await elsewhere((one) => one.restore());
+    const run = project.cloud.runDataTask;
+    project.cloud.runDataTask = async () => {
+      throw new Error("the sign-in has ended");
+    };
+    const refused = takeSnapshot(project.deps, { services: project.services });
+    await expect(refused).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(/couldn't ask the database.*the sign-in has ended/),
+      hint: expect.not.stringContaining("--undo"),
+    });
+    expect(await project.unfinished()).toBeDefined();
+    project.cloud.runDataTask = run;
+    await takeSnapshot(project.deps, { services: project.services });
+  });
+
+  it("isn't dropped while the restore may be about to ask for its server", async () => {
+    const clock = ticking();
+    const project = await deployed("aws", { project: { clock } });
+    await killed(project, KILLS[0] as Kill);
+    const take = () => takeSnapshot(project.deps, { services: project.services });
+    await expect(take()).rejects.toMatchObject({
+      message: expect.stringContaining("may still run"),
+      hint: expect.stringContaining("`opscrew restore --undo` forgets it"),
+    });
+    clock.later(3);
+    await take();
+    expect(await project.unfinished()).toBeUndefined();
+  });
+});
+
+describe("what another computer does while a restore runs", () => {
+  it("an undo in the last minutes isn't called a restore", async () => {
+    for (const engine of ENGINES) {
+      const project = await deployed("aws", { engine });
+      let copied = false;
+      const run = project.cloud.runDataTask as NonNullable<ManagedCloudConnector["runDataTask"]>;
+      project.cloud.runDataTask = async (input) => {
+        if (copied) Object.assign(project.live, ended("own"));
+        const end = await run(input);
+        copied = input.variables.DATA_JOB === "copy";
+        return end;
+      };
+      const { error, said } = await told(project, () => project.restore());
+      expect(error?.message).toMatch(/was ended or undone from elsewhere while this run/);
+      expect(said).not.toContain("Restored");
+      expect(project.jobs).not.toContain("finish");
+      expect(project.servers).toEqual([]);
+    }
+  });
+
+  it("the data that it loaded isn't undone by a run that gives up", async () => {
+    const project = await deployed("aws", { snapshots: [ID, "backup-2"] });
+    const theirs = {
+      ...{ data: "backup-2", old: "own", open: true, at: "loaded" as const },
+      run: restoreRun("backup-2"),
+    };
+    const take = project.cloud.takeSnapshot;
+    project.cloud.takeSnapshot = async (input) => {
+      Object.assign(project.live, theirs);
+      return take(input);
+    };
+    const { error } = await told(project, () => project.restore());
+    expect(error?.message).toMatch(/isn't as it was when you approved.*has loaded its own data/s);
+    expect(error?.message).not.toContain("with the data it had before");
+    expect(error?.hint).toContain("`opscrew restore backup-2` only ends it");
+    expect(project.live).toEqual(theirs);
+    expect(project.changes()).not.toContain("undo");
+    expect(project.changes()).not.toContain("copy");
+  });
+});
+
+describe("texts of a restore", () => {
+  it("name the snapshots that earlier restores took, and the time of this one's", async () => {
+    const project = await deployed("aws", { project: { clock: ticking() } });
+    const first = await told(project, () => project.restore());
+    expect(first.details).not.toContain("Earlier restores took");
+    expect(first.said).toMatch(/The data as it was at 2026-10-11 12:\d\d UTC, before the change/);
+    const older = project.snapshots.at(-1)?.id ?? "";
+    const second = await told(project, () => project.restore());
+    for (const text of [second.details, second.said]) {
+      expect(text).toMatch(new RegExp(`Earlier restores took a snapshot first.*${older}.*money`));
+    }
+    expect(second.details).toContain("opscrew snapshot delete <its id>");
+  });
+
+  it("say that what runs by itself in the copy does so for real", async () => {
+    for (const [engine, what] of [
+      ["postgres", /jobs of pg_cron and subscriptions.*subscription in it can take changes meant/],
+      ["mysql", /MySQL's events.*a second time/],
+    ] as const) {
+      const project = await deployed("aws", { engine });
+      await project.restore();
+      expect(project.details()).toMatch(what);
+      expect(project.details()).toContain("FOR REAL");
+    }
+  });
+
+  it("say that what is written before OpsCrew puts the app's data back is lost", async () => {
+    const project = await deployed("aws");
+    await project.restore();
+    expect(project.details()).toContain(
+      "what was written to the database in those minutes is lost",
+    );
+  });
+
+  it("name what brings back an emptied database, by cloud, from another computer", async () => {
+    const emptied = KILLS.find(({ cut }) => cut === "emptied") as Kill;
+    for (const [id, options, what] of [
+      [
+        "azure",
+        { size: "B_Standard_B1ms" },
+        /`opscrew restore 20\d\d-[^`]*Z` puts it back, as it was when that restore made its/,
+      ],
+      [
+        "gcp",
+        { ownIds: true },
+        /`opscrew restore 176\d+` puts it back.*newest snapshot taken by hand/,
+      ],
+      ["aws", {}, /-before-restore-\d{8}t\d{6}z` puts it back, as it was at 20/],
+    ] as const) {
+      const project = await deployed(id, { engine: "mysql", ...options });
+      await killed(project, emptied);
+      await project.onAnotherComputer();
+      const undo = await told(project, () => project.undo());
+      expect(undo.error?.hint).toMatch(what);
+      await project.restore();
+      expect(project.details()).toMatch(what);
+    }
   });
 });

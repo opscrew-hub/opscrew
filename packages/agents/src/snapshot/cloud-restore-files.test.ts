@@ -175,7 +175,8 @@ describe.each(MANAGED_CLOUDS)("a restore of files on %s", (id) => {
     };
     const restored = await restore(ID, { files: true });
     expect(seen).toEqual([2, []]);
-    expect(jobs).toEqual(["look", "copy", "finish"]);
+    // The database is asked again right before each step that replaces or drops data.
+    expect(jobs).toEqual(["look", "look", "copy", "look", "finish"]);
     expect(live).toMatchObject({ data: ID, open: true, at: "none" });
     expect(has()).toEqual(THEN);
     expect((await project.record()).files).toBeUndefined();
@@ -258,7 +259,7 @@ describe.each(MANAGED_CLOUDS)("a restore of files on %s", (id) => {
       project.failing.add("a.png");
       await expect(project.restore(ID, { files: true })).rejects.toMatchObject({
         code: "COMMAND_FAILED",
-        message: `The database has the data of ${ID}, and its restore has ended. Not all of the app's files are back to that time.`,
+        message: `The database's restore of ${ID} has ended. Not all of the app's files are back to that time.`,
         hint: expect.stringContaining(`\`opscrew restore ${ID} --only files\`: it does only`),
       });
       expect(project.has()).toEqual({ "a.png": "new", "b.png": "deleted since" });
@@ -292,6 +293,47 @@ describe("a restore of the database and the files that is cut", () => {
     }
   });
 
+  it("goes on with the files alone once the database's restore had ended", async () => {
+    for (const more of [{ files: true }, { only: "files" }, {}]) {
+      const project = await deployed("aws");
+      const real = project.cloud.deleteDatabaseCopy as NonNullable<
+        typeof project.cloud.deleteDatabaseCopy
+      >;
+      const killed = new Promise<void>((hit) => {
+        project.cloud.deleteDatabaseCopy = async (input) => {
+          project.cloud.deleteDatabaseCopy = real;
+          await real(input);
+          hit();
+          return new Promise(() => {});
+        };
+      });
+      void project.restore(ID, { files: true });
+      await killed;
+      expect(project.written).toEqual([]);
+      project.live.data = "written since";
+      const jobs = project.jobs.length;
+      await project.restore(ID, more);
+      expect(project.live).toMatchObject({ data: "written since", at: "none" });
+      expect(project.jobs.slice(jobs).filter((job) => job !== "look")).toEqual([]);
+      expect(project.has()).toEqual(THEN);
+      expect(project.servers).toEqual([]);
+    }
+  });
+
+  it("doesn't say that all has ended while its server is still there", async () => {
+    const project = await deployed("aws");
+    project.failing.add("a.png");
+    project.cloud.deleteDatabaseCopy = async () => {
+      throw Object.assign(new Error("no right to delete it"), { hint: "Give the right." });
+    };
+    await expect(project.restore(ID, { files: true })).rejects.toMatchObject({
+      message: expect.stringMatching(
+        /throwaway server is still there and costs money.*restore --undo` deletes it/,
+      ),
+    });
+    expect(project.live).toMatchObject({ data: ID, at: "none" });
+  });
+
   it("is undone before the database has the data, and the files with it stay", async () => {
     const project = await deployed("gcp");
     const killed = killAt(project, "finish");
@@ -322,7 +364,9 @@ describe("a restore of the database and the files that is cut", () => {
     };
     const stop = () => ({ signal: controller.signal, release: () => undefined });
     await expect(project.restore(ID, { files: true, stop })).rejects.toMatchObject({
-      message: expect.stringMatching(/its restore has ended\..*files weren't put back.*stopped/),
+      message: expect.stringMatching(
+        /restore of backup-1 has ended\..*files weren't put back.*stopped/,
+      ),
       hint: expect.stringContaining(`opscrew restore ${ID} --only files`),
     });
     expect(project.live).toMatchObject({ data: ID, at: "none" });
