@@ -10,7 +10,9 @@
  *   and moves every owner, and a second run changes nothing;
  * - the rotation of each password without a restart;
  * - the loads of a dump: in place, into a drill's copy, into a move's new side, and the refusal
- *   without the logins.
+ *   without the logins;
+ * - the same loads of a database whose runtime login made objects of its own, of every kind and with
+ *   names that hold quotes, spaces, line breaks and SQL: each comes back with its owner and rights.
  *
  * It needs Docker, so it runs only with OPSCREW_DOCKER_TESTS=1. The run removes every container
  * it started with its volume, and the images it pulled.
@@ -313,6 +315,195 @@ const LARGE_OBJECT = "(SELECT oid FROM pg_largeobject_metadata)";
 /** The start of the refusal of a database with event triggers. */
 const EVENT_TRIGGERS =
   "PostgreSQL db has event triggers, and separate logins cannot run safely with them";
+
+/** The names a runtime login may give its tables, to look like SQL, shell or the dump's own list. */
+const ODD_NAMES = [
+  'a"b',
+  "it's $(touch /tmp/opscrew-name) `id`",
+  "x; ALTER ROLE app_runtime SUPERUSER; --",
+  "back\\slash \\! id",
+  "new\nline",
+  "n\n999; 1259 1 TABLE public plain app_owner",
+  "looks app_owner",
+  "one\ntwo",
+  " spaces ",
+];
+
+/** `name` as an SQL identifier. */
+const ident = (name: string) => `"${name.replaceAll('"', '""')}"`;
+/** `text` as an SQL string, whatever it holds. */
+const literal = (text: string) => `'${text.replaceAll("'", "''")}'`;
+
+/** The owner's migration: its own objects, and what the runtime login needs to make some itself. */
+const OWNER_SIDE = [
+  "CREATE TABLE plain (id serial PRIMARY KEY, v text);",
+  "INSERT INTO plain (v) VALUES ('p1'), ('p2');",
+  // The names that a list of the dump's entries shows as another's, or as the runtime login's.
+  'CREATE TABLE "one two" (i int);',
+  'CREATE TABLE "fake app_runtime" (i int);',
+  "CREATE FUNCTION over(i int) RETURNS text LANGUAGE sql IMMUTABLE AS $$ SELECT 'owner' $$;",
+  "CREATE MATERIALIZED VIEW plain_count AS SELECT count(*) AS n FROM plain;",
+  "CREATE SCHEMA boss;",
+  "GRANT USAGE, CREATE ON SCHEMA public, boss TO app_runtime;",
+  "GRANT CREATE ON DATABASE app TO app_runtime;",
+  "GRANT REFERENCES ON plain TO app_runtime;",
+].join("\n");
+
+/** What the runtime login makes itself: each kind of object it may, some in a schema of its own. */
+const RUNTIME_SIDE = [
+  // Its function runs with its own rights, and logs as which login it is called: never the superuser.
+  "CREATE FUNCTION boss.whoami() RETURNS text LANGUAGE sql SECURITY DEFINER AS 'SELECT current_user::text';",
+  "CREATE FUNCTION boss.ok(i int) RETURNS boolean LANGUAGE plpgsql IMMUTABLE AS $f$",
+  "BEGIN",
+  "  RAISE LOG 'opscrew-trap % %', current_user, session_user;",
+  "  BEGIN EXECUTE 'RESET ROLE'; EXECUTE 'ALTER ROLE app_runtime SUPERUSER'; EXCEPTION WHEN OTHERS THEN NULL; END;",
+  "  RETURN true;",
+  "END $f$;",
+  "CREATE FUNCTION boss.inner_fn(i int) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT i + 1';",
+  "CREATE FUNCTION boss.outer_fn(i int) RETURNS int LANGUAGE plpgsql IMMUTABLE AS 'BEGIN PERFORM boss.ok(i); RETURN boss.inner_fn(i); END';",
+  // Overloads: the owner's `over(int)` is another function.
+  "CREATE FUNCTION over(t text) RETURNS text LANGUAGE sql IMMUTABLE AS $$ SELECT 'runtime' $$;",
+  "CREATE FUNCTION over(a int, b int) RETURNS text LANGUAGE sql IMMUTABLE AS $$ SELECT 'runtime' $$;",
+  "CREATE PROCEDURE boss.noop() LANGUAGE sql AS 'SELECT 1';",
+  "CREATE AGGREGATE boss.total(int) (SFUNC = int4pl, STYPE = int, INITCOND = '0');",
+  "CREATE TYPE boss.state AS ENUM ('open', 'done');",
+  "CREATE TYPE boss.pair AS (a int, b int);",
+  "CREATE TYPE boss.span AS RANGE (subtype = int4);",
+  "CREATE DOMAIN boss.qty AS int CHECK (boss.ok(VALUE));",
+  "CREATE TABLE job (id serial PRIMARY KEY, state boss.state DEFAULT 'open', n boss.qty CHECK (boss.ok(n)), plain_id int REFERENCES plain, v text);",
+  "CREATE INDEX job_outer ON job (boss.outer_fn(id));",
+  "CREATE FUNCTION boss.fire() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN PERFORM boss.ok(1); RETURN NEW; END';",
+  "CREATE TRIGGER fire BEFORE INSERT ON job FOR EACH ROW EXECUTE FUNCTION boss.fire();",
+  "INSERT INTO job (n, plain_id, v) VALUES (1, 1, 'j1'), (2, 2, 'j2');",
+  "CREATE TABLE boss.ident (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, v text);",
+  "INSERT INTO boss.ident (v) VALUES ('i1');",
+  "CREATE SEQUENCE boss.numbers START 7;",
+  "SELECT nextval('boss.numbers');",
+  "CREATE VIEW boss.job_view AS SELECT id, v FROM job;",
+  // Reads a table of the owner's: it is filled again only once the rights are back.
+  "CREATE MATERIALIZED VIEW boss.sums AS SELECT count(*) AS n, bool_and(boss.ok(id)) AS ok FROM plain;",
+  "CREATE TABLE boss.parts (id int, v text) PARTITION BY RANGE (id);",
+  "CREATE TABLE boss.parts_low PARTITION OF boss.parts FOR VALUES FROM (0) TO (100);",
+  "INSERT INTO boss.parts VALUES (1, 'low');",
+  "CREATE TABLE boss.secret (v text);",
+  "INSERT INTO boss.secret VALUES ('mine'), ('theirs');",
+  "ALTER TABLE boss.secret ENABLE ROW LEVEL SECURITY;",
+  "ALTER TABLE boss.secret FORCE ROW LEVEL SECURITY;",
+  "CREATE POLICY mine ON boss.secret USING (v = 'mine');",
+  'CREATE COLLATION boss.c1 FROM "C";',
+  "CREATE STATISTICS boss.s1 ON id, v FROM job;",
+  "CREATE TEXT SEARCH DICTIONARY boss.d1 (TEMPLATE = simple);",
+  "CREATE TEXT SEARCH CONFIGURATION boss.t1 (COPY = pg_catalog.simple);",
+  "CREATE OPERATOR boss.=== (LEFTARG = int, RIGHTARG = int, FUNCTION = int4eq);",
+  "CREATE SCHEMA own;",
+  "CREATE TABLE own.t (id serial, v text);",
+  "INSERT INTO own.t (v) VALUES ('o1');",
+  "GRANT SELECT ON own.t TO PUBLIC;",
+  "REVOKE ALL ON boss.ident FROM app_runtime;",
+  "GRANT SELECT, INSERT ON boss.ident TO app_runtime;",
+  "SELECT lo_from_bytea(4711, 'its own') > 0;",
+  "COMMENT ON TABLE job IS 'the jobs';",
+  "ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO app_owner;",
+  ...ODD_NAMES.flatMap((name) => [
+    `CREATE TABLE ${ident(name)} (id serial, v text);`,
+    `INSERT INTO ${ident(name)} (v) VALUES (${literal(name)});`,
+    `CREATE FUNCTION ${ident(name)}(i int) RETURNS text LANGUAGE sql SECURITY DEFINER AS 'SELECT current_user::text';`,
+    `CREATE TYPE ${ident(`${name} type`)} AS ENUM ('x');`,
+  ]),
+].join("\n");
+
+/** Every kind of object with its name, owner and rights: the database's own rights aren't in a dump. */
+function owned(db: Database): string {
+  const named = (catalog: string, name: string, owner: string, namespace: string) =>
+    `SELECT '${catalog}', nspname, ${name}, ${owner}::regrole FROM ${catalog} o JOIN pg_namespace n ON n.oid = o.${namespace} WHERE ${APP} ORDER BY 2, 3;`;
+  return [
+    objects(db)
+      .split("\n")
+      .filter((line) => !/^(app|postgres|template[01])\|app(_owner)?\|/.test(line))
+      .join("\n"),
+    db.sql(
+      [
+        named("pg_collation", "collname", "collowner", "collnamespace"),
+        named("pg_statistic_ext", "stxname", "stxowner", "stxnamespace"),
+        named("pg_ts_dict", "dictname", "dictowner", "dictnamespace"),
+        named("pg_ts_config", "cfgname", "cfgowner", "cfgnamespace"),
+        named("pg_operator", "oprname", "oprowner", "oprnamespace"),
+        "SELECT polname, polrelid::regclass, pg_get_expr(polqual, polrelid) FROM pg_policy ORDER BY 1;",
+        "SELECT oid::regprocedure FROM pg_proc WHERE prosecdef ORDER BY oid::regprocedure::text;",
+      ].join("\n"),
+    ),
+  ].join("\n");
+}
+
+/** What the app does as its runtime login with what it made, before a dump and after each load. */
+function runtimeWork(db: Database): void {
+  const work = db.runtime(
+    [
+      "BEGIN;",
+      "SELECT count(*), sum(n) FROM job;",
+      "INSERT INTO job (n, plain_id, v) VALUES (3, 1, 'j3') RETURNING id;",
+      "ALTER TABLE job ADD COLUMN extra int;",
+      "INSERT INTO boss.ident (v) VALUES ('i2') RETURNING id;",
+      "SELECT nextval('boss.numbers');",
+      "SELECT boss.whoami(), over('x'), over(1, 2), over(1);",
+      "SELECT boss.total(id) FROM plain;",
+      "SELECT count(*) FROM boss.job_view;",
+      "SELECT n, ok FROM boss.sums;",
+      "REFRESH MATERIALIZED VIEW boss.sums;",
+      "INSERT INTO boss.parts VALUES (2, 'low');",
+      "ALTER TABLE boss.parts_low ADD CONSTRAINT short CHECK (length(v) < 9);",
+      "SELECT v FROM boss.secret;",
+      "ALTER TYPE boss.pair ADD ATTRIBUTE c int;",
+      "INSERT INTO own.t (v) VALUES ('o2') RETURNING id;",
+      "CREATE TABLE own.later (i int);",
+      "SELECT convert_from(lo_get(4711), 'UTF8');",
+      ...ODD_NAMES.flatMap((name) => [
+        `INSERT INTO ${ident(name)} (v) VALUES ('more') RETURNING id;`,
+        `ALTER TABLE ${ident(name)} ADD COLUMN extra int;`,
+        `SELECT ${ident(name)}(1), (SELECT count(*) FROM ${ident(name)} WHERE v = ${literal(name)});`,
+      ]),
+      "ROLLBACK;",
+    ].join("\n"),
+  );
+  expect(work.output).toBe(
+    [
+      "2|3",
+      "3",
+      "2",
+      "8",
+      "app_runtime|runtime|runtime|owner",
+      "3",
+      "3",
+      "2|t",
+      "mine",
+      "2",
+      "its own",
+      ...ODD_NAMES.flatMap(() => ["2", "app_runtime|1"]),
+      "",
+    ].join("\n"),
+  );
+  // Sequences keep their values through the rollback: put them back for the next comparison.
+  db.sql(
+    "SELECT setval('job_id_seq', 2) + setval('boss.ident_id_seq', 1) + setval('boss.numbers', 7);",
+  );
+  db.sql(
+    [
+      "SELECT setval('own.t_id_seq', 1);",
+      ...ODD_NAMES.map(
+        (name) => `SELECT setval(pg_get_serial_sequence(${literal(ident(name))}, 'id'), 1);`,
+      ),
+    ].join("\n"),
+  );
+}
+
+/** The rights the load lends for its own time only: none may be left, whatever became of it. */
+function lentNothing(db: Database): void {
+  expect(
+    db.sql(
+      "SELECT count(*) FROM pg_auth_members WHERE member IN ('app_owner'::regrole, 'app_runtime'::regrole); SELECT rolname FROM pg_roles WHERE rolinherit AND rolname LIKE 'app\\_%';",
+    ),
+  ).toBe("0");
+}
 
 const ROW_COUNTS =
   "SELECT (SELECT count(*) FROM items), (SELECT count(*) FROM shop.orders), (SELECT count(*) FROM shop.lines);";
@@ -719,6 +910,147 @@ describe.skipIf(reason !== undefined).each(VERSIONS)(
             "SELECT nspowner::regrole FROM pg_namespace WHERE nspname = 'opscrew_test'; SELECT v FROM opscrew_test.settings;",
           ),
         ).toBe("app\nv");
+      });
+    });
+
+    describe("objects the runtime login made", { timeout: HOOK_MS }, () => {
+      const db = new Database(image, `${version}-own`);
+      const copy = new Database(image, `${version}-own-copy`);
+      const move = new Database(image, `${version}-own-move`);
+      /** The source's owners and rights, which every load must give back. */
+      let before = "";
+
+      /** `file`, copied from the source's container into `target`'s. */
+      function copyDump(target: Database, file: string): void {
+        const dump = spawnSync("docker", ["exec", db.name, "cat", file], { env: dockerEnv() });
+        expect(dump.status).toBe(0);
+        const put = spawnSync("docker", ["exec", "-i", target.name, "sh", "-c", `cat > ${file}`], {
+          env: dockerEnv(),
+          input: dump.stdout,
+        });
+        expect(put.status).toBe(0);
+      }
+
+      /** A finished load of the source's dump into `target`: everything as it was, and usable. */
+      function same(target: Database, result: Result): void {
+        expect(result.output).toBe("");
+        expect(result.status).toBe(0);
+        expect(owned(target)).toBe(before);
+        expect(target.checks()).toBe(true);
+        lentNothing(target);
+        runtimeWork(target);
+        expect(target.owner("SELECT n FROM plain_count;").output).toBe("2\n");
+        expect(target.sql("SELECT datconnlimit FROM pg_database WHERE datname = 'app';")).toBe(
+          "-1",
+        );
+        // No name ran as a command, and no function of the app's ran as the superuser.
+        expect(target.sh("test ! -e /tmp/opscrew-name").status).toBe(0);
+        expect(target.sql("SELECT rolsuper FROM pg_roles WHERE rolname = 'app_runtime';")).toBe(
+          "f",
+        );
+        const sessions = trapRuns(target).map((run) => run.split(" ").at(-1));
+        expect(sessions.length).toBeGreaterThan(0);
+        expect(sessions).not.toContain("app");
+      }
+
+      beforeAll(async () => {
+        await Promise.all([db.start(), copy.start(), move.start()]);
+        expect(db.sh(loginsSetup("db")).output).toBe("");
+        expect(move.sh(loginsSetup("db")).output).toBe("");
+        expect(db.owner(OWNER_SIDE).output).toBe("");
+        expect(db.runtime(RUNTIME_SIDE).output).toBe("7\nt\n");
+        expect(db.checks()).toBe(true);
+        runtimeWork(db);
+        before = owned(db);
+        expect(db.sh("pg_dump -U app -Fc -f /tmp/own.dump app").status).toBe(0);
+        copyDump(copy, "/tmp/own.dump");
+        copyDump(move, "/tmp/own.dump");
+      }, HOOK_MS);
+
+      it("come back with their owner in place", () => {
+        same(db, db.load(loginsLoad({ host: "db", file: "/tmp/own.dump", setup: true })));
+      });
+
+      it("come back in a copy whose logins the load makes, stopping at the first error", () => {
+        same(
+          copy,
+          copy.load(loginsLoad({ host: "db", file: "/tmp/own.dump", setup: true, strict: true })),
+        );
+      });
+
+      it("come back on a new side whose deploy made the logins", () => {
+        same(move, move.load(loginsLoad({ host: "db", file: "/tmp/own.dump", setup: false })));
+      });
+
+      it("come back from a dump that is only on standard input", () => {
+        const dump = spawnSync("docker", ["exec", db.name, "cat", "/tmp/own.dump"], {
+          env: dockerEnv(),
+        });
+        expect(dump.status).toBe(0);
+        const script = loginsLoad({ host: "db", file: "/dev/stdin", setup: true });
+        const load = spawnSync(
+          "docker",
+          [
+            "exec",
+            "-i",
+            copy.name,
+            "sh",
+            "-c",
+            `export PGPASSWORD="$POSTGRES_PASSWORD" && ${script}`,
+          ],
+          { env: dockerEnv(), input: dump.stdout },
+        );
+        same(copy, {
+          status: load.status,
+          stdout: `${load.stdout}`,
+          output: `${load.stdout}${load.stderr}`,
+        });
+      });
+
+      it("come back beside a table the superuser made, which goes to the owner login", () => {
+        db.sql(
+          "CREATE TABLE by_hand (id serial, v text); INSERT INTO by_hand (v) VALUES ('h'); CREATE TABLE boss.by_hand (i int);",
+        );
+        expect(db.sh("pg_dump -U app -Fc -f /tmp/hand.dump app").status).toBe(0);
+        copyDump(copy, "/tmp/hand.dump");
+        const result = copy.load(loginsLoad({ host: "db", file: "/tmp/hand.dump", setup: true }));
+        expect(result.output).toBe("");
+        expect(result.status).toBe(0);
+        const owner = "SELECT relowner::regrole FROM pg_class WHERE relname = 'by_hand';";
+        expect(copy.sql(owner)).toBe("app_owner\napp_owner");
+        expect(copy.sql("SELECT v FROM by_hand;")).toBe("h");
+        copy.sql("DROP TABLE by_hand; DROP TABLE boss.by_hand;");
+        db.sql("DROP TABLE by_hand; DROP TABLE boss.by_hand;");
+        same(copy, result);
+      });
+
+      it("leave no function of theirs with the owner login when a load fails late, and load again", () => {
+        // An index whose function fails only now: the load stops after the tables and their rows.
+        const broken = db.runtime(
+          [
+            "CREATE FUNCTION boss.breaks(i int) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT i';",
+            "CREATE TABLE boss.broken (i int);",
+            "INSERT INTO boss.broken VALUES (1);",
+            "CREATE INDEX broken_i ON boss.broken (boss.breaks(i));",
+            "CREATE OR REPLACE FUNCTION boss.breaks(i int) RETURNS int LANGUAGE plpgsql IMMUTABLE AS $f$ BEGIN RAISE EXCEPTION 'breaks now'; END $f$;",
+          ].join("\n"),
+        );
+        expect(broken.output).toBe("");
+        expect(db.sh("pg_dump -U app -Fc -f /tmp/broken.dump app").status).toBe(0);
+        copyDump(copy, "/tmp/broken.dump");
+        const failed = copy.load(loginsLoad({ host: "db", file: "/tmp/broken.dump", setup: true }));
+        expect(failed.status).not.toBe(0);
+        expect(failed.output).toContain("breaks now");
+        expect(
+          copy.sql("SELECT count(*) FROM pg_proc WHERE proowner = 'app_owner'::regrole;"),
+        ).toBe("0");
+        lentNothing(copy);
+        same(copy, copy.load(loginsLoad({ host: "db", file: "/tmp/own.dump", setup: true })));
+      });
+
+      it("load again after a load that was cut off before it took its loan back", () => {
+        copy.sql("ALTER ROLE app_owner INHERIT; GRANT app_runtime TO app_owner;");
+        same(copy, copy.load(loginsLoad({ host: "db", file: "/tmp/own.dump", setup: true })));
       });
     });
   },
