@@ -74,7 +74,8 @@ const agentLines = (script: string) =>
   script
     .split("\n")
     .filter(
-      (line) => /cat > \S*\/game-agent\.env/.test(line) || line.includes("OPSCREW_DEPLOY_UID=%s"),
+      (line) =>
+        /cat > \S*\/game-agent\.env/.test(line) || line.includes("touch game-agent.audit.jsonl"),
     );
 
 describe.each(PROVIDERS)("a container game's agent from %s (#589)", (provider) => {
@@ -221,7 +222,7 @@ describe("what each platform needs of its own (#589)", () => {
     const plan = planOn("gitlab-ci", { agent: AGENT }, { name: "staging", runner: "server" });
     for (const script of uploads(plan)) {
       const lines = agentLines(script);
-      expect(lines.length).toBeGreaterThan(1);
+      expect(lines).toHaveLength(2);
       for (const line of lines) expect(line).not.toMatch(/\bssh\b/);
       expect(lines.join("\n")).toContain(
         "| ( umask 077 && cat > /srv/apps/shop-staging/game-agent.env )",
