@@ -167,7 +167,7 @@ describe("a start script in the LinuxGSM host step (#609)", () => {
     const unit = apply.indexOf('mv -f "$tmp_unit" "$UNIT_PATH"');
     expect(unit).toBeGreaterThan(0);
     for (const text of [
-      'install -d -m 0755 -o root -g root "$LIBEXEC_DIR"',
+      'install -d -m 0755 -o root -g root "$(dirname "$START_HELPER")"',
       'write_file "$START_HELPER"',
       `mv -fT -- ".$2.next"`,
     ]) {

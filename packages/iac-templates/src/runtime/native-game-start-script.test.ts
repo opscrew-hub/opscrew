@@ -64,7 +64,7 @@ interface Answer {
 }
 /** A connected agent whose commands `answer` replies to. */
 function connect(
-  last: string | undefined,
+  last: string | undefined | (() => string),
   answer: (args: string[]) => Answer | Promise<Answer>,
   waiting?: string,
   /** The service's state, for the look before a change. */
@@ -76,7 +76,6 @@ function connect(
     bounds,
     credentials: `OPSCREW_GAME_AGENT_URL=wss://dashboard.example.com/game-agent\nOPSCREW_GAME_AGENT_TOKEN=${token}\n`,
     "game-release.waiting": waiting,
-    [RECORD]: last?.replaceAll("{{TOKEN}}", token),
   };
   const execute = vi.fn(async (_file: string, args: string[], _timeout: number) => answer(args));
   const audit = vi.fn();
@@ -105,7 +104,10 @@ function connect(
     read: (file: string, own: boolean) => {
       // Root's record is read as root's: never as a file of the agent's own user.
       expect(own).toBe(["credentials", "game-release.waiting"].includes(file));
-      const text = files[file];
+      const text =
+        file === RECORD
+          ? (typeof last === "function" ? last() : last)?.replaceAll("{{TOKEN}}", token)
+          : files[file];
       if (text === undefined) throw new Error("no such file");
       return text;
     },
@@ -351,9 +353,24 @@ describe("the native agent of a game with a start script (#609)", () => {
     expect(line).not.toContain(token.slice(0, 19));
   });
 
+  it("waits for the script's end before it says what became of a cancelled start", async () => {
+    const files = { last: record("running") };
+    const { send } = connect(
+      () => files.last,
+      () => {
+        setTimeout(() => {
+          files.last = record("stopped");
+        }, 300);
+        return failed;
+      },
+    );
+    expect(await send("start")).toMatchObject({ ok: false, startScript: { state: "stopped" } });
+  });
+
   it("refuses a stop while an update hasn't come to its start", async () => {
-    const { send, end } = hanging("inactive");
+    const { send, end, execute } = hanging("inactive");
     const update = send("game-update", "r-update");
+    await vi.waitFor(() => expect(execute).toHaveBeenCalled());
     expect(await send("stop", "r-stop")).toMatchObject({
       ok: false,
       error: "Another game action is in progress.",

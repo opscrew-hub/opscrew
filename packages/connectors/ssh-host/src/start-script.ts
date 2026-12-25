@@ -605,7 +605,7 @@ cat > ".$2.next"
 [ "$(sha256sum ".$2.next" | cut -d " " -f 1)" = "$3" ]' sh "$START_RELEASE_DIR" "$START_RELEASE_FILE" "$START_RELEASE_SHA" ||
   fail "OpsCrew could not put the start script and its files in $START_RELEASE_DIR. Check the server's free disk space, then run the command again."
 `
-}install -d -m 0755 -o root -g root "$LIBEXEC_DIR" "$state_root" "$START_STATE"
+}install -d -m 0755 -o root -g root "$(dirname "$START_HELPER")" "$state_root" "$START_STATE"
 rm -f -- "$START_STATE/last-start"
 printf '%s' "$start_helper_b64" | base64 -d | write_file "$START_HELPER" 0755 root:root
 ${

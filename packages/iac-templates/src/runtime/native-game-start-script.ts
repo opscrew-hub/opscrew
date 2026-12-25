@@ -113,9 +113,18 @@ export const START_SCRIPT_AGENT = String.raw`  function lastStart(token) {
     return state.stdout.trim() === "activating" && starting === current;
   }
   // Only a record of this request's own start says why it failed. The record counts whole seconds.
-  function withStartScript(result, entry, since, token) {
-    const last = result.ok ? undefined : lastStart(token);
-    if (!last || last.state === "ok" || Date.parse(last.startedAt) < Math.floor(since / 1000) * 1000) return result;
+  async function withStartScript(result, entry, since, token) {
+    const own = () => {
+      const last = result.ok ? undefined : lastStart(token);
+      return last && Date.parse(last.startedAt) >= Math.floor(since / 1000) * 1000 ? last : undefined;
+    };
+    let last = own();
+    // A stop cancels the start at once, before the helper has ended the script and said so.
+    for (let i = 0; last?.state === "running" && i < 50; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      last = own();
+    }
+    if (!last || last.state === "ok") return result;
     entry.startScript = last.state;
     if (last.exitCode !== undefined) entry.startScriptExit = last.exitCode;
     return { ...result, error: startScriptError(last), startScript: last };

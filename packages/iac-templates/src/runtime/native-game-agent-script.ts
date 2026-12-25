@@ -853,7 +853,7 @@ ${start ? START_SCRIPT_STATUS : ""}        }
       } else if (action === "start" || action === "stop" || action === "restart") {
 ${start ? "        const since = now();\n" : ""}        const changed = await ${linuxGsmRcon ? "runService(action)" : `execute(SUDO, ["-n", SYSTEMCTL, action, unit], ${serviceWait(start)})`};
         if (changed.code === 0) result = { ok: true, status: 204 };
-${start ? '        else if (action !== "stop") result = withStartScript(result, entry, since, token);\n' : ""}      } else if (action === "config-edit" || action === "world-backup") {
+${start ? '        else if (action !== "stop") result = await withStartScript(result, entry, since, token);\n' : ""}      } else if (action === "config-edit" || action === "world-backup") {
         const data = action === "config-edit" ? { action, path: request.path, updates: request.updates }
           : { action, pinSeconds: request.pinSeconds, releasePin: request.releasePin };
         const timeout = action === "config-edit" ? 10000 : 16 * 60000;
@@ -864,7 +864,7 @@ ${start ? '        else if (action !== "stop") result = withStartScript(result, 
         const helper = "/usr/local/libexec/opscrew-linuxgsm-update-" + app;
         // Outlast the transient unit's RuntimeMaxSec (135 min) and TimeoutStopSec (6 min).
 ${start ? `        // Both, and this wait, are ${GAME_START_SCRIPT_MINUTES} min longer for the start script.\n        const since = now();\n` : ""}        const response = await execute(SUDO, ["-n", helper], 150 * 60000${wait});
-        result = ${start ? "withStartScript(" : ""}dataResult(action, response, entry)${start ? ", entry, since, token)" : ""};
+        result = ${start ? "await withStartScript(" : ""}dataResult(action, response, entry)${start ? ", entry, since, token)" : ""};
         // Also after a failed update, which is when its backup is needed.
         if (request.pinSeconds !== undefined && result.backupId) {
           const pin = { action, backupId: result.backupId, pinSeconds: request.pinSeconds };
