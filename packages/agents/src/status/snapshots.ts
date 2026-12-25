@@ -20,7 +20,14 @@ import {
   portainerPlaceListing,
 } from "../snapshot/list";
 import { offsiteText } from "../snapshot/offsite";
-import { portainerPlace } from "../snapshot/portainer";
+import {
+  deploysText,
+  type PortainerPlace,
+  partlyChanged,
+  portainerPlace,
+  readStopped,
+  stackContainers,
+} from "../snapshot/portainer";
 import { type SnapshotRun, snapshotTarget } from "../snapshot/run";
 import { SERVER_SNAPSHOTS } from "../snapshot/store";
 import type { SnapshotEntry, SnapshotServices } from "../snapshot/types";
@@ -48,6 +55,8 @@ export interface SnapshotStatus {
    * the copy is off.
    */
   offsite?: string;
+  /** In the user's Portainer: what a restore left partly changed, and the way back (#571). */
+  partly?: string;
 }
 
 /** The lines the probe prints after the listing. */
@@ -137,8 +146,11 @@ async function readSnapshotStatus(
   const places: PlaceListing[] = [];
   const scheduledFailures: ScheduledFailure[] = [];
   let drillLog: string | undefined;
+  let partly: string | undefined;
   if (snapshotTarget(run) === "portainer") {
-    places.push(await portainerPlaceListing(await portainerPlace(run)));
+    const place = await portainerPlace(run);
+    places.push(await portainerPlaceListing(place));
+    partly = await partlyText(run, place);
   } else {
     const scheduled = snapshotScheduleOf(run.plan) !== undefined;
     for (const server of dataServers(run.plan)) {
@@ -161,8 +173,24 @@ async function readSnapshotStatus(
     ...(last === undefined ? {} : { last }),
     scheduledFailures,
     ...(offsite === "off" ? {} : { offsite }),
+    ...(partly === undefined ? {} : { partly }),
   };
   return { status, ...(drillLog === undefined ? {} : { drillLog }) };
+}
+
+/**
+ * What a restore in the user's Portainer left partly changed, with the commands that put it back;
+ * or, after a cut, that only the mark on the data still says so.
+ */
+async function partlyText(run: SnapshotRun, place: PortainerPlace): Promise<string | undefined> {
+  const { parts, services, marked } = await readStopped(place, await stackContainers(place));
+  if (parts.size > 0) {
+    const { what, commands, older, keep } = partlyChanged(run, parts, services);
+    return `${what}. Run ${commands} to put that data back. ${older} ${keep} ${await deploysText(place)}`;
+  }
+  return marked
+    ? `The app's data is no longer partly changed, but its mark still keeps the next deploy from starting. \`opscrew restart${run.flags}\` removes the mark.`
+    : undefined;
 }
 
 /** A snapshot's result: every part copied, or which failed or were left out. */
@@ -190,6 +218,7 @@ export function snapshotStatusLines(status: SnapshotStatus, flags: string): stri
     last === undefined
       ? `Snapshots: none yet; \`opscrew snapshot${flags}\` takes one.`
       : `Last snapshot: ${last.id}, ${KIND_WORDS[last.kind]}, ${formatUtc(last.taken)}, ${resultText(last)}, ${last.where}${last.offsite ? ", copied off the server" : ""}.`,
+    ...(status.partly === undefined ? [] : [status.partly]),
     ...(status.offsite === undefined ? [] : [`Copies off the server: ${status.offsite}.`]),
     ...status.scheduledFailures.map((failure) => {
       const what =

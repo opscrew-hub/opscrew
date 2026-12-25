@@ -2,6 +2,7 @@ export { PORTAINER_VERSION_PATH } from "../runtime/services";
 export { renderPortainerDeployment } from "./deployment";
 export { renderNextConnectorStacks } from "./next-connector";
 export {
+  NO_VERSION_MARK,
   type PortainerSnapshotPart,
   portainerSnapshotParts,
   RESTORED_IMAGE_FILE,

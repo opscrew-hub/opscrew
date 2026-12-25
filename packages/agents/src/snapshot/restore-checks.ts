@@ -24,7 +24,7 @@ import { type Relogin, reloginLines } from "./generations";
 import { type NativeGame, nativeGameLines } from "./native-game";
 import { offsiteNoun, type RestoreServices } from "./restore-offsite";
 import { type SnapshotRun, unseenDeployLines } from "./run";
-import { type About, KIND_WORDS } from "./store";
+import { type About, KIND_WORDS, restorableNames } from "./store";
 
 /** `opscrew restore`'s options. */
 export interface RestoreSnapshotOptions {
@@ -126,9 +126,7 @@ export function chooseParts(
   const { environment, flags } = run;
   const chosen = holders
     .map((holder) => {
-      const copied = new Set(
-        holder.about.services.filter((entry) => "file" in entry).map((entry) => entry.name),
-      );
+      const copied = restorableNames(holder.about);
       const parts = holder.planParts.filter(
         (part) =>
           part.kind !== "crypt-header" &&
@@ -250,6 +248,11 @@ export interface RestoreApproval {
   relogins?: readonly Relogin[];
   /** A native LinuxGSM game (093), which the restore stops and starts again. */
   game?: NativeGame;
+  /**
+   * In the user's Portainer: that an earlier restore left some of these services partly changed, and
+   * what the app wrote to them since is replaced too.
+   */
+  earlier?: string;
   /** What an earlier restore left unfinished that this one doesn't put back, and its words. */
   left?: { services: readonly UnfinishedService[]; text: string };
 }
@@ -258,7 +261,7 @@ export interface RestoreApproval {
  * The SHA-256 the restore's approval is bound to: the environment, the snapshot's id, the services
  * put back on each machine, each machine's `about.json` bytes, where the copy comes from, and each
  * restored service rotated since with the generations it goes from and to (no value), what the
- * restore does with a native game's unit, and the services an earlier restore leaves unfinished.
+ * restore does with a native game's unit, and what it says of an earlier restore.
  */
 export function restoreHash(run: SnapshotRun, input: RestoreApproval): string {
   return sha256Hex(
@@ -286,6 +289,7 @@ export function restoreHash(run: SnapshotRun, input: RestoreApproval): string {
       ...(input.game === undefined
         ? {}
         : { game: { unit: input.game.unit, plan: input.game.plan } }),
+      ...(input.earlier === undefined ? {} : { earlier: input.earlier }),
       ...(input.left === undefined
         ? {}
         : {
@@ -317,6 +321,7 @@ export async function approveRestore(run: SnapshotRun, input: RestoreApproval): 
     `The snapshot ${id} ${KIND_WORDS[about.kind]}, ${formatUtc(about.taken)}${options.from === "offsite" ? `, from its copy in the off-server ${offsiteNoun(plan)}` : ""}.`,
     `It puts back exactly as they were then: ${listText(parts)}.`,
     `What is lost: everything written to ${listText(names)} since ${formatUtc(about.taken)}.`,
+    ...(input.earlier === undefined ? [] : [input.earlier]),
     // A PostgreSQL's restore is SQL on its primary, which its standby follows (057, plan 22.); a
     // cold one replaces the primary's data folder with a new generation, which it can't follow.
     ...names.flatMap((service) => {

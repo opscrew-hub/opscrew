@@ -1006,8 +1006,22 @@ export async function waitForDeploy(
   }
 }
 
+/**
+ * What a deploy that the stack's `snapshot` step stopped needs, by Portainer's `message`;
+ * `undefined` for any other. That step refuses while a restore or a rollback that did not end keeps
+ * versions off the data, and when the snapshot before the release fails.
+ */
+export function snapshotStepHint(message: string | undefined): string | undefined {
+  if (message === undefined || !/service "snapshot" didn't complete/.test(message)) {
+    return undefined;
+  }
+  return "The stack's `snapshot` step, which runs before every release, stopped this deploy, so the app did not start. Run `opscrew status`: when a restore left data partly changed, it names the command that puts it back. Otherwise the log of the stack's snapshot container in Portainer says why, and which command helps.";
+}
+
 /** Research R7: what Portainer leaves behind after a failed deploy. */
 function deployHint(message: string | undefined): string {
+  const held = snapshotStepHint(message);
+  if (held !== undefined) return `${held} Then run opscrew provision again.`;
   if (message !== undefined && /port is already allocated|address already in use/i.test(message)) {
     return "Another container uses that host port: Portainer recreated the stack's containers and left them stopped, so the app is down. Free the port (or choose another way to reach the app in `opscrew interview`), then run opscrew provision again.";
   }

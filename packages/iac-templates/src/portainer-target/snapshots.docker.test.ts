@@ -469,6 +469,28 @@ describe.skipIf(reason !== undefined)(
       );
       expect(output.split("\n")).toEqual(["r=0", "sqlite.skipped"]);
     });
+
+    it("records a database's dump that ends with 3 as failed, in its own image (#571)", () => {
+      if (spawnSync("docker", ["image", "inspect", IMAGES.postgres.ref]).status !== 0) {
+        pulled.push(IMAGES.postgres.ref);
+      }
+      const stack = parse(renderPortainerStack(plan(), testContext()).content) as {
+        services: Record<string, Service>;
+      };
+      const entrypoint = stack.services["snapshots-db"]?.entrypoint as string[] | undefined;
+      const lines = (entrypoint?.[2] ?? "").replaceAll("$$", "$").split("\n");
+      const take = lines.slice(0, lines.indexOf("}") + 1).join("\n");
+      const output = inside(
+        IMAGES.postgres.ref,
+        [],
+        `pg_dump() { return 3; }\n${take}\ntake /snapshots/slot.partial 2> /tmp/said; echo "r=$?"; ls /snapshots/slot.partial; cat /tmp/said`,
+      );
+      expect(output.split("\n")).toEqual([
+        "r=1",
+        "db.failed",
+        "OpsCrew: the snapshot of db failed; its output is above.",
+      ]);
+    });
   },
 );
 

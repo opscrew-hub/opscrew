@@ -76,7 +76,13 @@ import {
   RUN_COMMAND,
 } from "./texts";
 import type { AbortRetargetOptions, RetargetResult } from "./types";
-import { recoverInterruptedWindow, removeLeftoverDumps, restartOldApp, stepBefore } from "./window";
+import {
+  type HeldApp,
+  recoverInterruptedWindow,
+  removeLeftoverDumps,
+  restartOldApp,
+  stepBefore,
+} from "./window";
 
 /**
  * The old server's monthly cost, priced again from its provider's catalogue (the injected one,
@@ -371,7 +377,12 @@ export async function reportAborted(
   );
 }
 
-async function abort(session: MoveSession, options: AbortRetargetOptions): Promise<RetargetResult> {
+async function abort(
+  session: MoveSession,
+  options: AbortRetargetOptions,
+  /** The old side's app stays stopped, on data a restore left partly changed (#571). */
+  held?: HeldApp,
+): Promise<RetargetResult> {
   const { deps } = session;
   const app = session.plan.app.name;
   const flags = ["--confirm", app];
@@ -508,13 +519,15 @@ async function abort(session: MoveSession, options: AbortRetargetOptions): Promi
     deps.reporter.success(
       `The move is undone: opscrew/plan.yaml and this computer's records name ${sideWords(from, "old")} again. Nothing on it was changed, and ${app} is offline until that server runs again or you move it.`,
     );
-  } else await reportAborted(session, oldAddress);
+  } else if (held !== undefined) deps.reporter.warn(`The move is aborted. ${held.said}`);
+  else await reportAborted(session, oldAddress);
   // Deploy files the move merged for the new side go back to the old side's.
   const files = filesMoved ? await restoreDeployFiles(session, restored) : undefined;
   return {
     step: "aborted",
     done: true,
     next: [
+      ...(held === undefined ? [] : [held.next]),
       ...(files === undefined
         ? lost
           ? []
@@ -594,16 +607,21 @@ export async function abortRetarget(
   return runPhase(deps, "retarget", async () => {
     const services = options.services ?? {};
     // Users first: the old app runs again before anything else is checked (no provider token
-    // needed; the infrastructure state names the servers when the local record is gone).
+    // needed; the infrastructure state names the servers when the local record is gone). Not on
+    // data that a restore left partly changed: that restore is refused until the move is undone.
+    let held: HeldApp | undefined;
     if (move.oldAppStoppedAt !== undefined && !gone) {
       const base = await moveBase(deps, plan, {
         command: ABORT_COMMAND,
         services,
         ...(options.engine !== undefined ? { engine: options.engine } : {}),
       });
+      const onHeld = (app: HeldApp) => {
+        held = app;
+      };
       await needsOldSide(base, async () => {
-        if (stepBefore(move.step, "migrated")) await recoverInterruptedWindow(base);
-        else await restartOldApp(base);
+        if (stepBefore(move.step, "migrated")) await recoverInterruptedWindow(base, onHeld);
+        else await restartOldApp(base, "", undefined, onHeld);
       });
       plan = base.plan;
     }
@@ -629,7 +647,7 @@ export async function abortRetarget(
     ) {
       await removeLeftoverDumps(session, ["old"]);
     }
-    const result = await abort(session, options);
+    const result = await abort(session, options, held);
     warnUnusedApproval(session);
     return result;
   });

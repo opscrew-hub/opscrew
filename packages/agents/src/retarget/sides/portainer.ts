@@ -41,6 +41,7 @@ import {
 import { confirmDeletion } from "../../destroy/deletion";
 import { applyTeardown, approveTeardown, describeTeardown } from "../../destroy/portainer";
 import type { DestroyPreview } from "../../destroy/types";
+import { commandFlags } from "../../environments/choice";
 import { ensurePortainerValueKey, requirePortainerToken } from "../../provision/portainer";
 import { portainerInspect, recordedPortainerStacks } from "../../provision/portainer-flow";
 import { requireNoStackBlockers } from "../../provision/stack-plan";
@@ -53,6 +54,7 @@ import {
   pollUntil,
   portainerClientFor,
 } from "../../shared";
+import { partlyChanged, placeOf, readStopped, stackContainers } from "../../snapshot/portainer";
 import { auditMove, type MoveBase, type MoveSession, renderFiles, waitsOf } from "../session";
 import { pendingStop } from "../steps";
 import { sideTarget } from ".";
@@ -456,6 +458,18 @@ export function portainerSide(input: PortainerSideInput): MoveSide {
           );
         }
       }
+    },
+
+    async partlyChanged(session) {
+      const { plan, client, connection } = await connect(session);
+      const { root, environment, app } = session.deps.paths;
+      const place = placeOf(client, (await sideDocker(session)).client, {
+        plan,
+        recorded: connection.created.volumes,
+        flags: await commandFlags(root, environment, app),
+      });
+      const { parts, services } = await readStopped(place, await stackContainers(place));
+      return parts.size === 0 ? undefined : partlyChanged(place, parts, services);
     },
 
     async volumes(session) {

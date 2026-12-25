@@ -832,7 +832,8 @@ export async function waitForVersion(run: LiveRun, version: string, ms = minutes
 }
 
 /**
- * Whether the stack's `snapshots` volume holds the rollback's mark (`.restored`), read as root on
+ * Whether the stack's `snapshots` volume holds a mark that keeps versions off the data (`.restored`:
+ * a rollback's, or a restore's that left data partly changed), read as root on
  * the Portainer host with a read-only one-off of busybox that mounts it where the stack does.
  */
 export async function restoredMark(exec: ServerExec, plan: DeployPlan): Promise<boolean> {

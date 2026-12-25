@@ -118,7 +118,7 @@ const RCLONE_FAILED =
  * exit code 137 for those UNCLEAN names), `compose start` and `up` start them (`up` fails for
  * START_FAIL). One-offs play the copies and restores:
  * - `compose run … -v <folder>:/snapshot … <service> -c <script>`: a dump or `--rdb` copies the
- *   data to `<folder>/<file>` (failing for DUMP_FAIL), a restore copies the file back, Dragonfly's
+ *   data to `<folder>/<file>` (failing for DUMP_FAIL, with DUMP_CODE), a restore copies the file back, Dragonfly's
  *   `SAVE RDB` keeps the data as `<service>.saved`, its `DFLY LOAD` loads `<service>.placed`;
  * - busybox with `--volumes-from c-<service>`: a tar or `cat` of the saved file to stdout, and
  *   every write from stdin into the data (`<service>.placed` for Dragonfly's cache), and with
@@ -175,7 +175,7 @@ const FAKE_DOCKER = [
   ...COMPOSE_PROLOGUE,
   'd="$WORK/data"',
   'mkdir -p "$d" "$WORK/running"',
-  'dump_fail() { case " ${DUMP_FAIL:-} " in *" $1 "*) echo "copy failed at $SECRET_ROW" >&2; exit 1 ;; esac; }',
+  'dump_fail() { case " ${DUMP_FAIL:-} " in *" $1 "*) echo "copy failed at $SECRET_ROW" >&2; exit "${DUMP_CODE:-1}" ;; esac; }',
   'restore_fail() { if [ -n "${RESTORE_FAIL:-}" ] && grep -qE "$RESTORE_FAIL" "$1"; then echo partial > "$2"; echo "restore failed at $SECRET_ROW" >&2; exit 1; fi; }',
   'from_stdin() { cat > "$1.in"; restore_fail "$1.in" "$1"; mv "$1.in" "$1"; }',
   'case "$1 $2" in',
@@ -227,6 +227,7 @@ const FAKE_DOCKER = [
   '      p1="$arg"',
   "    done",
   '    case "$script" in',
+  '      "find /data -mindepth 1 -delete") : > "$d/$service" ;;',
   '      *"sys.stdout"*) dump_fail sqlite; if [ -s "$d/sqlite" ]; then cat "$d/sqlite"; else exit 3; fi ;;',
   '      *"-cf -"*) dump_fail "$service"; cat "$d/$service" ;;',
   '      *"cat > /data/opscrew-snapshot.rdb"*) cat > "$d/$service.placed" ;;',
@@ -605,6 +606,42 @@ describe.skipIf(!shWorks())("snapshot.sh", { timeout: 300_000 }, () => {
       }
     });
 
+    it("takes a copy whose tool ends with 3 for a failed one, never for nothing to copy (#571)", () => {
+      server();
+      // mysqldump has an exit code 3 of its own; only SQLite's copy says "empty" by it.
+      for (const part of PARTS.filter((name) => name !== "sqlite")) {
+        rmSync(at(".snapshots"), { recursive: true, force: true });
+        const result = snap(["take", "manual", "--stop", "kafka", "--stop", "mq"], {
+          DUMP_FAIL: part,
+          DUMP_CODE: "3",
+        });
+        expect(result.status, part).toBe(1);
+        expect(result.stderr).toContain(`The copy of ${part} failed.`);
+        expect(snapshots(), part).toEqual([]);
+      }
+    });
+
+    it("takes the kept folder's and a named volume's copy that ends with 3 for a failed one (#571)", () => {
+      const plan = DeployPlanSchema.parse({
+        ...BASE,
+        storage: {
+          ...BASE.storage,
+          files: { dir: "uploads" },
+          volumes: [{ name: "media", dir: "media" }],
+        },
+      });
+      const text = snapshotScript(plan).join("\n");
+      const from = text.indexOf("part_take() {");
+      const take = text.slice(from, text.indexOf("\n}\n", from));
+      const copies = take.split("\n").filter((line) => / > "?\.snapshots/.test(line));
+      expect(copies.length).toBeGreaterThan(2);
+      for (const line of copies) {
+        // SQLite's program alone says "empty" by its exit code.
+        if (line.includes("sqlite3")) expect(line).not.toContain("return 1");
+        else expect(line).toMatch(/ \|\| return 1$/);
+      }
+    });
+
     it("takes nothing when the disk has less than 1 GiB or 10% free", () => {
       server();
       const result = snap(["take", "manual"], { DISK_TOTAL_KB: "5000000", DISK_FREE_KB: "900000" });
@@ -901,6 +938,43 @@ describe.skipIf(!shWorks())("snapshot.sh", { timeout: 300_000 }, () => {
       expect(existsSync(`${work}/paused`)).toBe(false);
     });
 
+    it("empties a SQLite volume that was empty just before when it puts the data back, and starts the app (#571)", () => {
+      const id = taken();
+      write(`${work}/data/sqlite`, "");
+      approve(id);
+      const result = snap(["restore", id], { RESTORE_FAIL: "sqlite rows of before" });
+      expect(result.status, result.output).toBe(1);
+      expect(result.stderr).toContain("so OpsCrew put the data back as it was before the restore");
+      for (const part of PARTS) {
+        expect(data(part)).toBe(part === "sqlite" ? "" : `${part} rows of now`);
+      }
+      expect(running("app")).toBe(true);
+    });
+
+    it("empties no SQLite volume for a snapshot the user chose, only for a put-back from another machine's failure (#571)", () => {
+      server();
+      write(`${work}/data/sqlite`, "");
+      const empty = snap(["take", "manual"]).stdout;
+      write(`${work}/data/sqlite`, "sqlite rows of now");
+      approve(empty);
+      const chosen = snap(["restore", empty]);
+      expect(chosen.status, chosen.output).toBe(0);
+      expect(data("sqlite")).toBe("sqlite rows of now");
+
+      approve(empty);
+      const back = snap(["restore", empty], { SNAPSHOT_PUT_BACK: "1" });
+      expect(back.status, back.output).toBe(0);
+      expect(data("sqlite")).toBe("");
+
+      // One left out of the copy, though it held data, is never emptied.
+      write(`${work}/data/sqlite`, "sqlite rows of now");
+      const without = snap(["take", "manual", "--skip", "sqlite"]).stdout;
+      approve(without);
+      const left = snap(["restore", without], { SNAPSHOT_PUT_BACK: "1" });
+      expect(left.status, left.output).toBe(0);
+      expect(data("sqlite")).toBe("sqlite rows of now");
+    });
+
     it("leaves an app closed for maintenance closed, restored or not (107)", () => {
       const id = taken();
       writeFileSync(at(".maintenance"), "{}\n");
@@ -957,6 +1031,51 @@ describe.skipIf(!shWorks())("snapshot.sh", { timeout: 300_000 }, () => {
       expect(callAt("docker compose start app")).toBe(-1);
       expect(running("app")).toBe(false);
       expect(existsSync(`${work}/paused`)).toBe(false);
+    });
+
+    it("changes nothing when the copy just before ends with 3: no database goes with nothing to load (#571)", () => {
+      const id = taken();
+      approve(id);
+      const result = snap(["restore", id], { DUMP_FAIL: "db", DUMP_CODE: "3" });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(
+        "OpsCrew could not copy the current data before the restore, so nothing was changed.",
+      );
+      for (const part of PARTS) expect(data(part)).toBe(`${part} rows of now`);
+      expect(snapshots()).toEqual([id]);
+      expect(running("app")).toBe(true);
+    });
+
+    it("touches no part whose copy is missing or empty, and says so in the log (#571)", () => {
+      const id = taken();
+      const files = snapshotParts(BASE);
+      expect(files.map((part) => part.name).sort()).toEqual([...PARTS].sort());
+      for (const { name, file } of files) {
+        for (const without of ["empty", "missing"]) {
+          const path = at(`.snapshots/${id}/${file}`);
+          const copy = read(path) ?? "";
+          if (without === "empty") writeFileSync(path, "");
+          else rmSync(path);
+          rmSync(`${work}/docker.log`, { force: true });
+          const result = runSh(
+            [
+              `cd "$OPSCREW_APPS_DIR"/${APP}`,
+              SNAPSHOT_FUNCTIONS,
+              `rc=0; snapshot_restore ${id} ${name} || rc=$?`,
+              'echo "rc=$rc"',
+            ],
+            [],
+            { WORK: work, OPSCREW_APPS_DIR: appsDir() },
+          );
+          expect(result.stdout, `${name} ${without}`).toBe("rc=1");
+          expect(calls(), `${name} ${without}`).toEqual([]);
+          expect(data(name)).toBe(`${name} rows of now`);
+          expect(read(at(".snapshots/snapshot.log"))).toContain(
+            `OpsCrew: the snapshot ${id} has no usable copy of ${name} (its file is missing or empty), so its data was not touched.`,
+          );
+          write(path, copy);
+        }
+      }
     });
 
     it("holds the app and resumes it, with no approval, and a restore while held never starts it", () => {
@@ -1654,6 +1773,26 @@ describe.skipIf(!shWorks())("snapshot.sh", { timeout: 300_000 }, () => {
       // The copy taken just before the restore keeps the newer backups.
       const saved = snapshots().find((name) => name !== id) ?? "";
       expect(about(saved).services.at(-1)).toMatchObject({ file: "game-backups.tar" });
+    });
+
+    it("keeps the folder when the snapshot's copy of it is missing or empty (#571)", () => {
+      server(GAME);
+      write(at("game-backups/worlds/world-1/level.dat"), "world one");
+      write(at(".snapshots/20261107T100000Z/game-backups.tar"), "");
+      for (const id of ["20261107T100000Z", "20261107T110000Z"]) {
+        const result = runSh(
+          [
+            `cd "$OPSCREW_APPS_DIR"/${GAME.app.name}`,
+            SNAPSHOT_FUNCTIONS,
+            `rc=0; snapshot_restore ${id} game-backups || rc=$?`,
+            'echo "rc=$rc"',
+          ],
+          [],
+          { WORK: work, OPSCREW_APPS_DIR: appsDir() },
+        );
+        expect(result.stdout).toBe("rc=1");
+        expect(backups()).toEqual(["world-1"]);
+      }
     });
 
     it("skips the part while the folder does not exist yet", () => {

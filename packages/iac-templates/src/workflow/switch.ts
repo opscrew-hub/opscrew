@@ -140,6 +140,7 @@ import {
   holdsData,
   migratedParts,
   pgvectorUpgradeSnapshotStep,
+  putBackPrefix,
   queueServices,
   ROLLBACK_APPROVAL_FILE,
   RUNNING_FILE,
@@ -3045,7 +3046,7 @@ function databaseStep(plan: DeployPlan, others: boolean, o: ScriptOptions): stri
           ...(migrations === undefined
             ? []
             : ['    if [ -z "$saved" ]; then', ...noCopy.map((line) => `      ${line}`), "    fi"]),
-          '    if snapshot_restore "$saved" $parts; then',
+          `    if ${putBackPrefix(plan)}snapshot_restore "$saved" $parts; then`,
           `      printf ${printfFormat(`::error::%s failed, so OpsCrew put the database back as it was before the rollback, and the running version starts again: the rollback changed nothing. ${note} Fix the cause and run opscrew rollback again.`)} "$what" ${folder}`,
           `      ${giveUp.join("; ")}`,
           "    fi",
@@ -4048,7 +4049,7 @@ function databaseBack(
   const restore = !parts
     ? []
     : [
-        '  elif snapshot_restore "$saved"; then',
+        `  elif ${putBackPrefix(plan)}snapshot_restore "$saved"; then`,
         `    echo ${shellQuote("The earlier version failed after the rollback changed the database, so OpsCrew put the database back as it was before the rollback.")}`,
         "  else",
         `    printf ${printfFormat(failed)} ${folder} "$saved" ${folder}`,

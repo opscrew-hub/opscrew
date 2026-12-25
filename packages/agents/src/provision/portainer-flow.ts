@@ -16,7 +16,7 @@ import {
   valueFingerprint,
   valueFingerprints,
 } from "@opscrew/connector-portainer";
-import type { ApprovalRecord, PhaseName } from "@opscrew/contracts";
+import type { ApprovalRecord, DockerTransport, PhaseName } from "@opscrew/contracts";
 import { listText, OpsCrewError, plural, tfstateFile, writeFileAtomic } from "@opscrew/core";
 import {
   DRILL_LIMIT_SECONDS,
@@ -25,6 +25,7 @@ import {
   drillSlotText,
   PORTAINER_STACK_VARIABLES,
   portainerSecretVariables,
+  portainerSnapshotsVolume,
   portainerStackEnvKeys,
   portainerStackName,
   portainerStackVolumes,
@@ -34,6 +35,7 @@ import {
   renderBackups,
   renderStorage,
   siteHosts,
+  snapshotParts,
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
@@ -49,6 +51,7 @@ import type { PhaseDeps } from "../context";
 import { portainerNotes } from "../design/portainer";
 import { requirePostgisArch } from "../design/postgres-extensions";
 import { builderBranch } from "../environments/branches";
+import { commandFlags } from "../environments/choice";
 import {
   type PortainerSwarm,
   portainerSwarmStack,
@@ -87,8 +90,10 @@ import {
 } from "../shared";
 import { requireBasicAuthSecret } from "../shared/app-secrets";
 import { STACK_FOLLOWS } from "../shared/apply-command";
+import { reasonOf } from "../shared/errors";
 import { gitClient } from "../shared/github";
 import { connectorFirst, tunnelChange } from "../shared/tunnel-connections";
+import { placeOf, settleStopped } from "../snapshot/portainer";
 import { portainerAdditionsNote } from "./additions";
 import { reportServerAgent, serverAgentOf } from "./agent";
 import { caddyRecordNote, deletedRecordHosts, requireCaddyRecords } from "./caddy-records";
@@ -308,11 +313,22 @@ export interface PortainerStacksInput {
    */
   docker?: () => Pick<DockerClient, "listContainers">;
   /**
+   * How OpsCrew reaches the host's Docker instead of through Portainer's Docker proxy (tests). It
+   * reads and writes what an earlier restore noted in the app's snapshots volume.
+   */
+  transport?: () => DockerTransport;
+  /**
    * On a Docker Swarm (`target.swarm`, required there): the node the app's data stays on
    * (`swarmDataNode`), recorded once the app stack exists. The app stack is then the Swarm stack,
    * its settings files `external` configs the plan creates first.
    */
   swarm?: PortainerSwarm;
+}
+
+/** {@link PortainerStacksInput.transport} from provision's services. */
+function hostTransport(services: ProvisionServices): Pick<PortainerStacksInput, "transport"> {
+  const { docker } = services;
+  return docker === undefined ? {} : { transport: () => docker(APP_SERVER) };
 }
 
 /** A scheduled dump drill's service in a stack file, and its period in seconds. */
@@ -630,6 +646,30 @@ export function preparePortainerStacks(
     return { plan: stackPlan, hash, details, changes };
   };
 
+  /**
+   * Before the app's containers are replaced: writes down that somebody ran the app on data a
+   * restore left partly changed, which only those containers tell. Else the new ones would not start
+   * on it, and the restore they'd be refused for would replace what the app wrote since.
+   */
+  const settleRestore = async (): Promise<void> => {
+    const { created } = connection;
+    if (!hasAppStack(created) || snapshotParts(plan).length === 0) return;
+    const volume = portainerSnapshotsVolume(plan);
+    if (!(facts.volumes ?? []).some(({ name }) => name === volume)) return;
+    const { root, environment, app } = deps.paths;
+    const flags = await commandFlags(root, environment, app);
+    const docker = dockerClient(
+      input.transport?.() ?? client.dockerProxyTransport(target.environmentId),
+    );
+    try {
+      await settleStopped(placeOf(client, docker, { plan, recorded: created.volumes, flags }));
+    } catch (error) {
+      deps.reporter.warn(
+        `OpsCrew could not check whether the app ran on data that an earlier restore left partly changed: ${deps.redactor.redact(reasonOf(error))}. If the app doesn't start, \`opscrew status${flags}\` says whether that is why.`,
+      );
+    }
+  };
+
   const applyStep = async (
     planned: PlannedStacks,
     approval?: ApprovalRecord,
@@ -684,6 +724,7 @@ export function preparePortainerStacks(
     deps.reporter.step(
       `Changing your Portainer (${plural(planned.changes, "change")}; a stack's first deploy can take a few minutes)`,
     );
+    await settleRestore();
     stale = true;
     const result = await applyStackPlanAudited(deps, {
       client,
@@ -982,6 +1023,7 @@ export async function recordedPortainerStacks(
     publicImage: input.publicImage,
     committed: await headStackTemplate(deps, plan),
     services: input.portainer,
+    ...hostTransport(services),
     appEnvironment,
     ...(snapshotOffsiteOf(plan) !== undefined ? { offsite: offsiteStack } : {}),
     origin: () => ({
@@ -1346,6 +1388,7 @@ export async function provisionPortainer(
       ...(originBundle !== undefined ? { bundle: originBundle } : {}),
     }),
     docker: hostDocker,
+    ...hostTransport(services),
     ...(swarm === undefined ? {} : { swarm }),
   });
   const createsAppStack = stacks.preliminary.changes.some(

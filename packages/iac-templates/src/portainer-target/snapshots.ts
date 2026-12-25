@@ -67,6 +67,15 @@ export const RUNNING_IMAGE_FILE = `${DIR}/.running`;
  */
 export const RESTORED_IMAGE_FILE = `${DIR}/.restored`;
 
+/**
+ * The first line of {@link RESTORED_IMAGE_FILE} while a restore left data partly changed (#571): no
+ * image's digest is in it, so no version starts. The second line is then `opscrew status`, which
+ * names the restore that ends it, the third `partly`, and a rollback's own mark, if there is one,
+ * follows. {@link RESTORED_GUARD} has a sentence of its own for it; the one from before that reads
+ * "restored this stack's data for no version (a restore failed halfway)".
+ */
+export const NO_VERSION_MARK = "no version (a restore failed halfway)";
+
 /** The snapshots volume's mount in a service of the stack. */
 export const SNAPSHOTS_MOUNT = `${SNAPSHOTS_VOLUME}:${DIR}`;
 
@@ -196,8 +205,8 @@ export function portainerSnapshotParts(plan: DeployPlan): PortainerSnapshotPart[
 /**
  * The shell function `take <folder>` of one part (R7, S2), as root: makes the folder, writes the
  * copy as `<file>.tmp`, renames it, then touches
- * `<name>.done`; `<name>.skipped` when the copy exits 3 (nothing to copy yet), and
- * `<name>.failed` (returning 1) when it failed.
+ * `<name>.done`; `<name>.skipped` when SQLite's copy exits 3 (nothing to copy yet), and
+ * `<name>.failed` (returning 1) when it failed, which any other tool's exit code 3 says too (#571).
  */
 function takeFunction(part: PortainerSnapshotPart): string[] {
   const marker = (end: string) => `"$1"/${part.name}.${end}`;
@@ -209,8 +218,9 @@ function takeFunction(part: PortainerSnapshotPart): string[] {
     `  (umask 077 && ${part.copy}); r=$?`,
     `  if [ "$r" = 0 ] && mv "$t" "$1"/${part.file}; then`,
     `    touch ${marker("done")}`,
-    `  elif [ "$r" = 3 ]; then`,
-    `    rm -f "$t"; touch ${marker("skipped")}`,
+    ...(part.kind === "sqlite"
+      ? [`  elif [ "$r" = 3 ]; then`, `    rm -f "$t"; touch ${marker("skipped")}`]
+      : []),
     "  else",
     `    rm -f "$t"; touch ${marker("failed")}`,
     `    echo ${shellQuote(`OpsCrew: the snapshot of ${part.name} failed; its output is above.`)} >&2`,
@@ -238,10 +248,14 @@ const OUTGOING = [
 
 /**
  * Fails while {@link RESTORED_IMAGE_FILE} names another image than the one deployed, by its digest:
- * a rollback restored the data for that one.
+ * a rollback restored the data for that one. While it says {@link NO_VERSION_MARK}, it names none.
  */
 const RESTORED_GUARD = [
   `if [ -f ${RESTORED_IMAGE_FILE} ] && [ "$(sed -n '1s/.*@//p' ${RESTORED_IMAGE_FILE})" != "\${OPSCREW_APP_IMAGE##*@}" ]; then`,
+  `  if [ "$(sed -n 1p ${RESTORED_IMAGE_FILE})" = ${shellQuote(NO_VERSION_MARK)} ]; then`,
+  `    echo "OpsCrew: a restore failed halfway and left this stack's data partly changed, so no version starts on it. Run $(sed -n 2p ${RESTORED_IMAGE_FILE}) on your computer: it changes nothing and names the restore that puts the data back." >&2`,
+  "    exit 1",
+  "  fi",
   `  echo "OpsCrew: opscrew rollback restored this stack's data for $(sed -n 1p ${RESTORED_IMAGE_FILE}), so no other version starts on it until that rollback ends (${RESTORED_IMAGE_FILE} names it). If that rollback is stuck, run $(sed -n 2p ${RESTORED_IMAGE_FILE}) on the computer that ran it; it finishes the rollback and removes ${RESTORED_IMAGE_FILE}." >&2`,
   "  exit 1",
   "fi",

@@ -178,7 +178,9 @@ const FAKE_DOCKER = [
   '      p1="$arg"',
   "    done",
   '    case "$script" in',
-  '      *"sys.stdout"* | *"-cf -"*) cat "$WORK/db-$service" ;;',
+  '      "find /data -mindepth 1 -delete") : > "$WORK/db-$service" ;;',
+  '      *"sys.stdout"*) if [ -s "$WORK/db-$service" ]; then cat "$WORK/db-$service"; else exit 3; fi ;;',
+  '      *"-cf -"*) cat "$WORK/db-$service" ;;',
   '      *"sys.stdin"* | *"-xpf -"* | *"> /data/dump.rdb"* | *appendonlydir*) cat > "$WORK/db-$service" ;;',
   "    esac ;;",
   '  "compose exec")',
@@ -1111,6 +1113,26 @@ describe.skipIf(!shWorks())(
         expect(result.output).toContain(
           "failed, so OpsCrew put the database back as it was before the rollback",
         );
+        expect(read(".env")).toBe(`APP_IMAGE=${image(B)}\n`);
+      });
+
+      it.each([
+        ["when the restore fails", { RESTORE_FAIL: A }],
+        ["when the earlier version fails after it", { UNHEALTHY: image(A) }],
+      ])("puts a SQLite volume that was empty before back to empty %s (#571)", (_when, env) => {
+        deployedB();
+        setDb("", "sqlite");
+        write(at(".env.previous"), `APP_IMAGE=${image(B)}\n`);
+        approve(A, "snapshot");
+        const result = run(switchCommands(every, []), A, "rollback", env);
+        // The workflow's next step puts back what the earlier version ran on.
+        if ("UNHEALTHY" in env) {
+          const back = run(rollbackCommands(every), A);
+          expect(back.stdout, result.output + back.output).toBe("restored");
+        } else expect(result.status).toBe(1);
+        for (const part of ["db", "queue", "kafka"]) expect(db(part)).toBe(`${part} rows of B\n`);
+        expect(db("sqlite")).toBe("");
+        expect(result.output).not.toContain("failed too");
         expect(read(".env")).toBe(`APP_IMAGE=${image(B)}\n`);
       });
     });
@@ -2201,7 +2223,7 @@ describe("the kept folder's part of a snapshot", () => {
     );
     const lines = text.split("\n");
     expect(lines).toContain(
-      `      docker run --rm --network none -v "$_volume":/data:ro ${IMAGES.busybox.ref} sh -c 'tar -C /data -cf - .' < /dev/null > .snapshots/"$2"/files.tar 2>> .snapshots/snapshot.log`,
+      `      docker run --rm --network none -v "$_volume":/data:ro ${IMAGES.busybox.ref} sh -c 'tar -C /data -cf - .' < /dev/null > .snapshots/"$2"/files.tar 2>> .snapshots/snapshot.log || return 1`,
     );
     expect(lines).toContain(
       `      docker run --rm -i --network none -v "$_volume":/data ${IMAGES.busybox.ref} sh -c 'find /data -mindepth 1 -delete && tar -C /data -xpf -' < .snapshots/"$2"/files.tar >> .snapshots/snapshot.log 2>&1`,
@@ -2281,7 +2303,7 @@ describe("the game-server agent's world backups in a snapshot", () => {
     const own = snapshotFunctions(worlds, "app", '"$APPS_DIR"/shop-staging');
     expect(own).toContain("      [ -d game-backups/worlds ] || return 3");
     expect(own).toContain(
-      `      tar -C game-backups/worlds -cf - . < /dev/null > .snapshots/"$2"/game-backups.tar 2>> .snapshots/snapshot.log`,
+      `      tar -C game-backups/worlds -cf - . < /dev/null > .snapshots/"$2"/game-backups.tar 2>> .snapshots/snapshot.log || return 1`,
     );
     const restore = [
       "      _game_backups=game-backups/worlds",
@@ -2313,7 +2335,7 @@ describe("the game's shared data folder in a snapshot (#259)", () => {
     const own = snapshotFunctions(worlds, "app", '"$APPS_DIR"/shop-staging');
     expect(own).toContain("      [ -d game-data/data ] || return 3");
     expect(own).toContain(
-      `      docker run --rm --network none -v "$PWD"/game-data/data:/data:ro ${IMAGES.busybox.ref} sh -c 'tar -C /data -cf - .' < /dev/null > .snapshots/"$2"/game-data.tar 2>> .snapshots/snapshot.log`,
+      `      docker run --rm --network none -v "$PWD"/game-data/data:/data:ro ${IMAGES.busybox.ref} sh -c 'tar -C /data -cf - .' < /dev/null > .snapshots/"$2"/game-data.tar 2>> .snapshots/snapshot.log || return 1`,
     );
     const restore = [
       '      _game_data="$PWD"/game-data/data',
@@ -2416,7 +2438,11 @@ describe("the part restores in another project (a restore drill's copy)", () => 
       own.indexOf("part_restore() {"),
       own.indexOf("snapshot_running() {"),
     );
-    expect(text).toContain(ownRestore);
+    // Only the app's own puts back an empty SQLite volume (#571).
+    const putBack = / {2}if \[ -n "\$\{SNAPSHOT_PUT_BACK:-\}" \][\s\S]*?\n {2}fi\n/;
+    expect(ownRestore).toMatch(putBack);
+    expect(text).toContain(ownRestore.replace(putBack, ""));
+    expect(text).not.toContain("SNAPSHOT_PUT_BACK");
   });
 
   it("are none without a part on the server", () => {

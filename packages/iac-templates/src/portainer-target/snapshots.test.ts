@@ -26,6 +26,7 @@ import { SQLITE_COPY } from "../workflow/snapshots";
 import { portainerTestPlan } from "./__fixtures__/plans";
 import {
   fillPortainerStack,
+  NO_VERSION_MARK,
   PORTAINER_IMAGE_PLACEHOLDER,
   PORTAINER_RELEASE_PLACEHOLDER,
   portainerServiceEnvironment,
@@ -982,6 +983,18 @@ describe.skipIf(!SH)("the snapshot scripts under sh", () => {
       });
     });
 
+    it("lets no version start while a restore's data is partly changed, naming the restore (#571)", () => {
+      for (const image of [IMAGE, OLD, "ghcr.io/acme/shop:latest"]) {
+        const result = finalize(NO_VERSION_MARK, { OPSCREW_APP_IMAGE: image });
+        expect(result.status, image).toBe(1);
+        expect(result.stdout).toBe("");
+        // No rollback ran, and the command it names only says which restore puts the data back.
+        expect(result.stderr).toBe(
+          `OpsCrew: a restore failed halfway and left this stack's data partly changed, so no version starts on it. Run ${RESTORE} on your computer: it changes nothing and names the restore that puts the data back.\n`,
+        );
+      }
+    });
+
     it("lets the image the data was restored for start, by its digest", () => {
       expect(finalize(IMAGE, { OPSCREW_RELEASE: "skip" })).toMatchObject({ status: 0 });
       const other = `ghcr.io/Acme/shop@${IMAGE.split("@")[1]}`;
@@ -1026,6 +1039,23 @@ describe.skipIf(!SH)("the snapshot scripts under sh", () => {
         "sqlite.failed",
         "sqlite.tar",
       ]);
+    });
+
+    it("records a service's copy that ends with 3 as failed: only SQLite's means empty (#571)", () => {
+      const tools: Record<string, string> = { db: "pg_dump", queue: "valkey-cli" };
+      for (const prefix of ["snapshots", "snapshot"]) {
+        for (const [name, tool] of Object.entries(tools)) {
+          volume();
+          // A file, since dash takes no hyphen in a function's name.
+          mkdirSync(join(root, "bin"));
+          writeFileSync(join(root, "bin", tool), "#!/bin/sh\nexit 3\n", { mode: 0o755 });
+          const copy = shFunction(script(scheduled.stack.services[`${prefix}-${name}`]), "take");
+          const result = run(`PATH=/snapshots/bin:$PATH\n${copy}\ntake /snapshots/slot.partial`);
+          expect(result.status, `${prefix}-${name}`).toBe(1);
+          expect(result.stderr).toContain(`the snapshot of ${name} failed`);
+          expect(readdirSync(join(root, "slot.partial"))).toEqual([`${name}.failed`]);
+        }
+      }
     });
 
     it("writes about.json with each part's file and size, skipped or failed, and drops the markers", () => {
