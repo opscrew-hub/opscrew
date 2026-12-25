@@ -32,8 +32,9 @@ describe("@opscrew/edge-provider-bunny", () => {
     expect(main).toContain("cache_enabled = false");
     expect(main).toContain("verify_ssl          = true");
     expect(main).toContain("forward_host_header = true");
-    expect(main).toContain("tls_enabled = true");
-    expect(main).toContain("force_ssl   = true");
+    // On for every name but those whose certificate comes later (#599), of which there are none by default.
+    expect(main).toContain("tls_enabled = !contains(var.certificate_later, var.domain)");
+    expect(main).toContain("force_ssl   = !contains(var.certificate_later, var.domain)");
     expect(main).toContain('strcontains(var.origin_host, ":")');
     expect(main).toContain('type       = "BlockRequest"');
     for (const pattern of [

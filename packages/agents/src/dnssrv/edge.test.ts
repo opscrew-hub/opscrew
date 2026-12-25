@@ -190,8 +190,11 @@ describe("the preflight with an edge (#599)", () => {
       status: "pending_delegation",
       nameservers: ["ns1.example.net"],
     });
-    await expect(preflightDnssrv(deps, { client: dns, plan: plan("bunny") })).rejects.toThrow(
-      /ns1\.example\.net/,
+    await expect(preflightDnssrv(deps, { client: dns, plan: plan("bunny") })).rejects.toMatchObject(
+      {
+        message: expect.stringContaining("is not delegated"),
+        hint: expect.stringContaining("ns1.example.net"),
+      },
     );
   });
 
