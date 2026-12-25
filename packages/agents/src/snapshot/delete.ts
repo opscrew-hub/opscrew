@@ -23,7 +23,13 @@ import {
   offsiteBucket,
   type RestoreServices,
 } from "./restore-offsite";
-import { requireNoDeployOrMove, type SnapshotRun, snapshotRun, snapshotTarget } from "./run";
+import {
+  requireNoDeployOrMove,
+  type SnapshotRun,
+  snapshotRun,
+  snapshotTarget,
+  unseenDeployLines,
+} from "./run";
 import { KIND_WORDS, requireSnapshotId, SERVER_SNAPSHOTS, SNAPSHOT_ID } from "./store";
 import type { DeletedSnapshot, SnapshotCommandOptions, SnapshotEntry } from "./types";
 
@@ -158,10 +164,12 @@ export async function deleteSnapshot(
   const approval = await deps.approvals.request({
     kind: "remote-exec",
     title: `Delete the snapshot ${id} of ${environment} ${where}`,
-    details: (entry === undefined
-      ? bucketOnlyLines(id, offBucket ?? "")
-      : deletionLines(entry, provider !== undefined, offBucket)
-    ).join("\n"),
+    details: [
+      ...unseenDeployLines(run),
+      ...(entry === undefined
+        ? bucketOnlyLines(id, offBucket ?? "")
+        : deletionLines(entry, provider !== undefined, offBucket)),
+    ].join("\n"),
     allowDestroy: true,
     confirmPhrase: id,
   });

@@ -68,7 +68,13 @@ import { drillInPortainer } from "./drill-portainer";
 import { type DrillTarget, drillReport, drillSteps } from "./drill-report";
 import { dataHosts, hostFailure, READ_TIMEOUT_MS, type ScriptHost, scriptCommand } from "./hosts";
 import { partWords, typedApprovalRefused } from "./restore-checks";
-import { requireNoDeployOrMove, type SnapshotRun, snapshotRun, snapshotTarget } from "./run";
+import {
+  requireNoDeployOrMove,
+  type SnapshotRun,
+  snapshotRun,
+  snapshotTarget,
+  unseenDeployLines,
+} from "./run";
 import { type About, KIND_WORDS, requireSnapshotId } from "./store";
 import type { DrillReport, DrillRequest, DrillSnapshotOptions } from "./types";
 
@@ -254,6 +260,7 @@ async function approveDrill(
     common.health,
     ...common.values,
     `Its bounds, which ${SNAPSHOT_SCRIPT} keeps itself: only the names ${name} and .drill/, never production's containers, volumes or .env; skipped while a deploy, a snapshot or a restore runs, or with too little disk or memory; at most ${DRILL_LIMIT_SECONDS / 60} minutes, then the copy is removed.`,
+    ...unseenDeployLines(run),
     `Typing ${name} approves it. OpsCrew then leaves a one-time approval in the app's folder ${host.where}, valid for ${APPROVAL_SECONDS / 60} minutes, which the drill uses once.`,
     `Drill hash: ${hash}`,
   ];
@@ -519,6 +526,7 @@ async function storageDrillOn(
     details: [
       `Restores ${storagePart} from snapshot ${about.id} into the throwaway Compose project ${project} on storage server ${serverName} (internal network only, no published ports), verifies it, and removes the copy.`,
       "Production's live files and containers are not touched.",
+      ...unseenDeployLines(run),
       `Typing ${project} approves it.`,
       `Drill hash: ${hash}`,
     ].join("\n"),

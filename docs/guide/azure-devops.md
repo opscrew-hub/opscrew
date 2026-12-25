@@ -210,6 +210,19 @@ when the server already runs that image, or when the registry no longer keeps it
 doesn't start this pipeline in this release, as on GitLab: it stops before anything happens and
 names the pipeline and its parameters. Roll back from Azure DevOps or the dashboard.
 
+## Commands that wait for a running deploy
+
+Restart, start, stop, maintenance, reboot, snapshots and restores stop while a deploy is queued or
+running. OpsCrew asks Azure DevOps for that, with the token above. Without a token, or when Azure DevOps doesn't
+answer, the command goes on and its plan or approval says that OpsCrew can't see whether a deploy
+runs: let a running one end first.
+
+On the server, a deploy, a restart, maintenance, a data snapshot and a restore of one take the same
+lock, so two never change the app at once. No lock covers `opscrew reboot`,
+`opscrew snapshot --server --stop` and the restore of a whole server. When OpsCrew can't see the
+deploys, these look at that lock first and stop if a deploy holds it. If the server doesn't answer
+either, they go on only in a terminal, after you approve; a script is refused.
+
 ## What this release doesn't do
 
 - **What works only on GitHub:**
@@ -220,6 +233,9 @@ names the pipeline and its parameters. Roll back from Azure DevOps or the dashbo
     [a Worker in your Cloudflare account](alerts.md#in-your-cloudflare-account-instead-of-github-actions)
     checks the app instead.
   - `opscrew promote` stops before anything happens: this pipeline promotes no image.
+  - `opscrew rotate <name>` stops before anything happens: it has to replace the deploy secrets and pause the
+    deploys, which OpsCrew does only on GitHub. Give the app a new value of one of its own secrets with
+    `npx opscrew values set <name>`.
   - `opscrew verify` skips the check from outside a [server at home](home-hosting.md) and says how to
     check with your phone.
 - **No previews.** Azure Repos pipelines can't start on a pull request from the pipeline file (that

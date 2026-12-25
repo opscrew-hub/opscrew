@@ -436,7 +436,10 @@ describe("Gitea's runs of one workflow", () => {
         ],
       },
     }));
-    const client = giteaDefinition.createConnector({ token: giteaToken, fetch }).client;
+    const client = giteaDefinition.createConnector({
+      token: fakeSecret("gitea-token", "runs"),
+      fetch,
+    }).client;
     const runs = await client?.listPipelineRuns(remote, {
       workflowFile: ".gitea/workflows/opscrew-deploy.yml",
     });

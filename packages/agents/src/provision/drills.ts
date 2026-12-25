@@ -11,16 +11,16 @@ import {
   drillRecipe,
   scheduledDrillParts,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, ghcrImageFor } from "@opscrew/plan-schema";
+import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { gitClient, githubCoordinates } from "../shared";
+import { appImageName } from "../shared";
 import { drillEnvFor } from "../snapshot/drill-core";
 
 /**
  * The scheduled restore drills' part of the desired host: the copy's files as `drillRecipe`
  * renders them, by path in their folder on the server, the copy's generated values left as the
  * server's placeholders and the app's image named as the manual drill names it
- * (`ghcr.io/<owner>/<repo>[/<key>]`), and the SHA-256 of `.env.preview`'s values, which reach the
+ * (`appImageName`), and the SHA-256 of `.env.preview`'s values, which reach the
  * server only at apply ({@link drillEnv}). `undefined` without a schedule.
  */
 export async function desiredDrills(
@@ -28,10 +28,9 @@ export async function desiredDrills(
   plan: DeployPlan,
 ): Promise<DesiredHost["drills"]> {
   if (plan.snapshots?.drills?.schedule === undefined) return undefined;
-  const { owner, repo } = await githubCoordinates(gitClient(deps));
   const env = await drillEnv(deps, plan);
   const files = drillRecipe(plan, {
-    repository: ghcrImageFor(`${owner}/${repo}`, plan.app.key),
+    repository: await appImageName(deps, plan),
     env: env.templates,
     ...(env.values === "" ? {} : { previewValues: true }),
   });

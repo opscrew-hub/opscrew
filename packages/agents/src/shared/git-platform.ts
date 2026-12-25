@@ -11,7 +11,7 @@ import {
   gitPlatformByCicdProvider,
 } from "@opscrew/git-platforms";
 import { forgeHosts, onForge } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, ghcrImageFor } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { planFile } from "../runners/words";
 import { gitClient, githubCoordinates } from "./github";
@@ -67,6 +67,16 @@ export async function repositoryOf(
   if (plan.cicd.provider === "github-actions") return githubCoordinates(gitClient(deps));
   const { remote } = await requireGitPlatformRemote(deps);
   return { owner: remote.owner, repo: remote.repo };
+}
+
+/** The app's image, without a tag or digest, as the pipeline on `plan`'s Git host pushes it. */
+export async function appImageName(deps: GitPlatformDeps, plan: DeployPlan): Promise<string> {
+  if (plan.cicd.provider === "github-actions") {
+    const { owner, repo } = await githubCoordinates(gitClient(deps));
+    return ghcrImageFor(`${owner}/${repo}`, plan.app.key);
+  }
+  const { platform, remote } = await requirePlanRemote(deps, plan);
+  return platform.containerImage(remote, plan.app.key, plan.cicd.registryHost);
 }
 
 /** Whether `remote` is on `host`, whose https port an SSH address doesn't give. */

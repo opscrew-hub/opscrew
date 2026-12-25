@@ -46,7 +46,13 @@ import {
 } from "../shared/app-secrets";
 import { readValidJson } from "../shared/files";
 import { randomPassword } from "../shared/ssh-keys";
-import { requireNoDeployOrMove, type SnapshotRun, snapshotRun } from "../snapshot/run";
+import { requireNoDeployAtWork } from "../snapshot/deploy-at-work";
+import {
+  requireNoDeployOrMove,
+  type SnapshotRun,
+  snapshotRun,
+  unseenDeployLines,
+} from "../snapshot/run";
 import type { SnapshotServices } from "../snapshot/types";
 import { serverShell } from "../status/servers";
 
@@ -367,6 +373,7 @@ export async function installWordPress(
       `- Site: "${title}" at ${site}`,
       `- Admin: ${user} <${email}>, with ${reused ? "the random password an earlier unfinished run made" : "a new random password"} kept with OpsCrew's generated values on this computer and shown once after the install.`,
       "- Writes WordPress's tables and its first admin in the app's database; changes nothing else.",
+      ...unseenDeployLines(run).map((line) => `- ${line}`),
       "- This approval works once: a deploy, start, stop or restart changes the container and invalidates this hash.",
       `Plan hash: ${planHash}`,
     ].join("\n"),
@@ -381,6 +388,7 @@ export async function installWordPress(
     );
   }
   await deps.approvals.assertApprovedRemoteExec(planHash);
+  await requireNoDeployAtWork(run, [APP_SERVER], `opscrew wordpress install${flags}`);
 
   // Kept before the install, so a site whose install finished never has a password nobody knows.
   await keepAdmin(deps, { user, password, pending: true });
