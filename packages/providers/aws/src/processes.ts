@@ -60,7 +60,7 @@ def aws(*words, tries=1):
     )
     if done.returncode == 0:
         return json.loads(done.stdout or "{}")
-    said = " ".join(done.stderr.split()) or "no answer"
+    said = " ".join(done.stderr.split()).rstrip(".") or "no answer"
     if "An error occurred (" in said or tries < 2:
         raise Refused(said)
     time.sleep(5)
@@ -106,7 +106,7 @@ def move(part, revision):
 def says(service):
     """Why it doesn't run, as ECS wrote it last."""
     events = service.get("events") or [{}]
-    return " ".join(str(events[0].get("message") or "nothing yet").split())
+    return " ".join(str(events[0].get("message") or "nothing yet").split()).rstrip(".")
 
 
 def runs(service, revision):
@@ -167,9 +167,13 @@ with open(BEFORE, "w") as file:
     json.dump(before, file)`;
 
 const DEPLOY = `
-part = WEB
 try:
     now = running()
+except Refused as refused:
+    error("The new version can't be checked", f"AWS didn't say how it is: {refused}.")
+    sys.exit(1)
+part = WEB
+try:
     wanted = [(part, now[part["id"]]["taskDefinition"]) for part in services if part["id"] in now]
     good = work(wanted, 5)
     bad = [part for part in services if part["id"] not in good]
@@ -218,25 +222,25 @@ def first(revision):
 
 def returned(part, revision):
     if first(revision):
-        error(f"No version of {part['name']} ran before it", f"There is nothing to put back: the {part['what']} does nothing until a deploy works.")
+        error(f"No version of the {part['what']} ran before it", f"There is nothing to put back: the {part['what']} does nothing until a deploy works.")
     else:
         print(f"::notice title={part['name']} is back::The {part['what']} has the version before it again.")
 
 
-now, why = {}, "AWS doesn't have it"
+now = None
 try:
     now = running()
 except Refused as refused:
-    why = f"AWS didn't say how it is: {refused}"
+    print(f"AWS didn't say how the app is, so all of it goes back: {refused}.")
 # None of these waits for another: GitHub ends a cancelled run after about five minutes.
 for part in services:
-    revision, service = before[part["id"]], now.get(part["id"])
+    revision, service = before[part["id"]], (now or {}).get(part["id"])
     try:
-        if service is None:
-            raise Refused(why)
-        if service["taskDefinition"] == revision:
+        if now is not None and service is None:
+            raise Refused("AWS doesn't have it")
+        if service and service["taskDefinition"] == revision:
             continue
-        if not runs(service, service["taskDefinition"]):
+        if service and not runs(service, service["taskDefinition"]):
             error(f"The {part['what']} didn't get the new version", f"ECS says of it: {says(service)}")
         print(f"The {part['what']} goes back to {revision}.")
         aws("ecs", "update-service", "--cluster", APP, "--service", part["id"], "--task-definition", revision)

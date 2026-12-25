@@ -506,13 +506,14 @@ describe.skipIf(python === undefined)("a deploy of the workers and jobs on ECS",
     expect(job("tick").schedule?.ScheduleExpression).toBe("cron(0 9 * * ? *)");
   });
 
-  it("doesn't count a worker as running when AWS doesn't say so", async () => {
+  it("puts a worker back also when AWS doesn't say how it is, and doesn't count it as running", async () => {
     const { workflow } = await provisioned(DECLARED);
-    const { failed, log } = await cloudAfter(workflow, ["app:1", "app:2"], {
+    const { all, failed, log } = await cloudAfter(workflow, ["app:1", "app:2"], {
       1: { silent: ["mailer"] },
     });
     expect(failed).toBe(true);
     expect(log).toContain("AWS didn't say how it is: Could not connect");
+    expect(all(), log).toEqual(everywhere("app:1"));
     expect(log).toContain("mailer may not run");
     expect(log).not.toContain("mailer is back");
   });
@@ -528,7 +529,7 @@ describe.skipIf(python === undefined)("a deploy of the workers and jobs on ECS",
     expect(log).toContain("beat may not run");
     const first = await cloudAfter(workflow, ["app:1"], { 0: { refuses: ["tick"] } });
     expect(first.log).not.toContain("is back");
-    expect(first.log).toContain("No version of report ran before it");
+    expect(first.log).toContain("No version of the scheduled job report ran before it");
     expect(first.all()).toMatchObject({ report: "busybox", tick: "busybox" });
   });
 });
