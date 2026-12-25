@@ -158,6 +158,17 @@ the deploy branch builds the image on the agent, pushes it to your registry, dep
 your server, and checks the site. Deploys and rollbacks tag the running image `opscrew-<env>` in
 your registry (prod's is `opscrew-prod`), and the one before it `opscrew-<env>-previous`.
 
+### A game server's agent
+
+For a game in a container with [OpsCrew's agent](game-server-agent.md), add two variables to the
+group `opscrew-<repo>-<environment>` under **Pipelines > Library**:
+
+- `OPSCREW_GAME_AGENT_URL`, the dashboard's address (`wss://…`);
+- `OPSCREW_GAME_AGENT_TOKEN`, the agent's token, with the lock icon on so that it's secret. For
+  another environment its name has the environment's, such as `OPSCREW_STAGING_GAME_AGENT_TOKEN`.
+
+The next deploy brings them to the server. A later `opscrew provision` keeps both.
+
 ### Other settings worth turning on
 
 OpsCrew changes no other project setting. Under **Project settings > Pipelines > Settings**,

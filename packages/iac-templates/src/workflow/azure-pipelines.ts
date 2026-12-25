@@ -7,6 +7,7 @@ import { hasSupportingServices } from "../runtime/linuxgsm";
 import { shellQuote } from "../runtime/services";
 import type { RenderedFile } from "../types";
 import { FORGE_REGISTRY_TOKEN_SECRET } from "./forgejo-gitea";
+import { gameAgentVariables } from "./game-agent";
 import { gitlabEnvironmentName } from "./gitlab";
 import {
   dockerBuildLines,
@@ -260,6 +261,7 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
     secret(DEPLOY_SECRETS.knownHosts),
     ...registry,
     ...pipelineEnvFiles(plan).map((file) => file.variable),
+    ...gameAgentVariables(plan),
     ...(server.originTls ? [secret(DEPLOY_SECRETS.originTls)] : []),
   ].sort();
   const toServerEnv = {

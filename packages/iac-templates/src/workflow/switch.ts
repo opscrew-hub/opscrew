@@ -1406,6 +1406,15 @@ export function startLock(plan: DeployPlan, timedOut?: string): string[] {
 }
 
 /**
+ * Takes {@link START_LOCK} on the extra server `server` for the deploy's step there: at once when it
+ * is free, else it says what it waits for and waits as long as it takes, as {@link startLock} does.
+ */
+export function serverStartLock(server: string): string[] {
+  const waits = `A snapshot, a restore or another change of the app is at work on ${serverWords(server)}: this deploy waits until it ends.`;
+  return [`exec 7> ${START_LOCK}`, `flock -n 7 || { echo ${shellQuote(waits)}; flock 7; }`];
+}
+
+/**
  * The marker in the app's folder while the app is held, so nothing deploys, starts the app or
  * changes its data ({@link heldRefusal}). It says who holds it: empty while `opscrew restore` holds
  * the app (`snapshot.sh hold` leaves it and `resume` removes it), as its data may be partly
@@ -3541,7 +3550,8 @@ function serverLogWords(server: string): string {
  * The release snapshot on the extra server `server` (plan.md D7), before its services change:
  * in `MODE` `deploy`, when `$running` (the image the app's server runs, which the workflow read
  * there) is another version than `$target` (the new one), {@link SNAPSHOT_SCRIPT}'s
- * `take release --version` copies the server's data under the running version. A service with no
+ * `take release --version` copies the server's data under the running version, read for its
+ * functions ({@link SNAPSHOT_FUNCTIONS}) under the start lock the script holds. A service with no
  * container yet (new on the server) has nothing to copy and is left out. A failed copy stops the
  * deploy before anything changes; too little disk warns, and the deploy goes on without its part.
  */
@@ -3559,7 +3569,9 @@ function serverSnapshotStep(plan: DeployPlan, server: string): string[] {
     '    if [ -z "$(docker compose ps -aq "$part")" ]; then skip="$skip --skip $part"; fi',
     "  done",
     "  snap=0",
-    `  sh ./${SNAPSHOT_SCRIPT} take release --version "sha256:\${running##*@sha256:}" $skip > /dev/null || snap=$?`,
+    // In this shell, which holds the start lock: `snapshot.sh` as a script would wait for it.
+    `  ${SNAPSHOT_FUNCTIONS}`,
+    `  snapshot_cmd_take release --version "sha256:\${running##*@sha256:}" $skip > /dev/null || snap=$?`,
     '  case "$snap" in',
     `    0) echo ${shellQuote(`OpsCrew took a snapshot of the data on ${where} before this release: a rollback to the previous version can restore it.`)} ;;`,
     `    2) printf ${printfFormat(`::warning::The disk that holds %s on ${where} has less than 1 GiB or 10%% free, so OpsCrew takes no snapshot of the data there this time, and a rollback can't restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in ${planFilePath(plan)}).`)} ${folder} ;;`,
@@ -3573,9 +3585,11 @@ function serverSnapshotStep(plan: DeployPlan, server: string): string[] {
 
 /**
  * The script that updates the services on the extra server `server` (POSIX sh, in the app's folder
- * there, where the deploy uploaded the server's Compose file and its services' env files): pulls
- * their images, takes the server's part of the release snapshot when it has one
- * ({@link releaseSnapshotOn}, {@link serverSnapshotStep}), starts them (Compose recreates only what
+ * there, where the deploy uploaded the server's Compose file and its services' env files): takes
+ * the app's lock on that server ({@link serverStartLock}, waiting as long as it takes) and holds it until it ends, before the app's own step begins, so it never runs beside a
+ * restore, a snapshot or a drill there; pulls their images, takes the server's part of the release
+ * snapshot when it has one ({@link releaseSnapshotOn}, {@link serverSnapshotStep}), starts them
+ * (Compose recreates only what
  * changed and removes the containers of services that left the server) and waits until they are
  * healthy, repairs a port that came up unpublished ({@link portRepair}), runs their one-time setup
  * steps (`init`), then writes or removes the server's line for scheduled snapshots
@@ -3603,6 +3617,7 @@ export function serverCommands(
     ...SCRIPT_ROOTS,
     "set -eu",
     `cd ${appFolder(plan)}`,
+    ...serverStartLock(server),
     ...(rollbackServers(plan).includes(server) ? [`rm -f ${DATABASE_CHANGED}`] : []),
     ...(release
       ? [
@@ -3701,7 +3716,7 @@ export function serverRollbackCommands(plan: DeployPlan, server: string): string
     SNAPSHOT_FUNCTIONS,
     ...startLock(
       plan,
-      `::error::A snapshot on ${where} kept the app's start lock there for 15 minutes, so the rollback changed nothing there. Run opscrew rollback again.`,
+      `::error::A deploy, a snapshot or a restore on ${where} kept the app's start lock there for 15 minutes, so the rollback changed nothing there. Let it end, then run opscrew rollback again.`,
     ),
     "mark() {",
     `  (umask 077; printf 'target=%s\\nsaved=%s\\nchanged=%s\\nchoice=%s\\n' "$target" "$running" "$1" "$2" > ${marker})`,
