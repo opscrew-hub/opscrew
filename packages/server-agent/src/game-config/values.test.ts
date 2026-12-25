@@ -80,6 +80,7 @@ describe("isSecretConfigName", () => {
       "Engine.GameSessionKey",
       "authToken",
       "privatekey",
+      ...["script-debugger-passcode", "text-filtering-config", "keyPassphrase"],
       ...["pass", "rconpass", "serverPass", "lobbypass", "ByPass", "Bypass_Password"],
       ...["gamepass", "battlepass", "seasonpass", "mycompass", "compass_pass"],
     ]) {
@@ -124,6 +125,7 @@ describe("isSecretConfigName", () => {
         "hostname",
         "motd",
         "level-name",
+        "text-filtering-version",
         "Port",
         "Pwr",
         "Keys2",
