@@ -208,8 +208,7 @@ describe("applyDeclared", () => {
 
     it("stays where the declared parts make the app recreate", () => {
       const { plan } = apply({
-        app: { healthTimeoutSeconds: 300, healthCheck: { kind: "process" } },
-        services: [],
+        app: { healthTimeoutSeconds: 300, publicPorts: [{ port: 25, protocol: "tcp" }] },
       });
       expect(plan.deploy).toMatchObject({ strategy: "recreate", healthTimeoutSeconds: 300 });
     });

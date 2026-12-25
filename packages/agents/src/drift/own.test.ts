@@ -11,7 +11,6 @@ import { selfHostedServices } from "../design/sizing";
 import { desiredDrills } from "../provision/drills";
 import { recordedEdge, siteContext } from "../provision/render";
 import { lastHostSetup, passwordLoginChoice, recordOwnServer } from "../shared";
-import { withOwnDatabase } from "../snapshot/__fixtures__/own-database";
 import { CF_V4, CF_V6, filteredFacts, ownCloudflare, ownPlan, withOtherApp } from "../testing";
 import {
   ED25519_FINGERPRINT,
@@ -76,9 +75,16 @@ describe.skipIf(!findExecutable("git"))("runDrift: the kernel settings of the se
 
 describe.skipIf(!findExecutable("git"))("runDrift: the scheduled restore drill (#617)", () => {
   it("reports a recipe from before drills started the app's companions, and names provision", async () => {
-    const base = withOwnDatabase(ownPlan({ access: "public" }));
+    const base = ownPlan({ access: "public" });
     const plan = DeployPlanSchema.parse({
       ...base,
+      companions: [
+        {
+          name: "search",
+          image: { repository: "example/search", tag: "1", digest: `sha256:${"d".repeat(64)}` },
+          memoryMb: 128,
+        },
+      ],
       snapshots: { schedule: { every: "daily", keep: 2 }, drills: { schedule: "weekly" } },
     });
     const s = await ownProject({ plan });
