@@ -302,10 +302,8 @@ ${fields}`;
       },
     });
     const { plan } = docker.deps.paths.files;
-    const lines = (await readFile(plan, "utf8")).replace(
-      "  - path: b.ini",
-      "  # B\n  - path: b.ini",
-    );
+    const lines = (await readFile(plan, "utf8")).replace(/^( +)- path: b\.ini$/m, "$1# B\n$&");
+    expect(lines).toContain("# B\n");
     await writeFile(plan, `# Ours\n${lines}`);
     const before = await readFile(plan, "utf8");
     expect(await grantGameSettings(docker.deps, options)).toMatchObject({
