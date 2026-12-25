@@ -1044,6 +1044,12 @@ locals {
 `;
 }
 
+/** The versions that azurerm 5 takes in a Flexible Server's `version`. */
+const PROVIDER_VERSIONS = {
+  mysql: ["5.7", "8.0.21", "8.4"],
+  postgres: ["11", "12", "13", "14", "15", "16", "17", "18"],
+} as const;
+
 function renderDatabaseTf(ctx: RenderAzureHclContext): string | undefined {
   const db = ctx.target.components.database;
   if (db === undefined) return undefined;
@@ -1074,9 +1080,12 @@ function renderDatabaseTf(ctx: RenderAzureHclContext): string | undefined {
     : `\n  depends_on = [azurerm_private_dns_zone_virtual_network_link.db]\n`;
 
   // A new server gets the version of OpsCrew's own servers; one that is there keeps its own.
+  // The provider refuses files with a version it doesn't know, such as a preview that the user went
+  // to. Those say OpsCrew's then: `ignore_changes` leaves the server's version alone either way.
+  const kind = mysql ? "mysql" : "postgres";
   const deployedVersion =
-    ctx.deployedDatabase?.engine === (mysql ? "mysql" : "postgres")
-      ? ctx.deployedDatabase.version
+    ctx.deployedDatabase?.engine === kind
+      ? PROVIDER_VERSIONS[kind].find((one) => one === ctx.deployedDatabase?.version)
       : undefined;
 
   const firstPassword = `# The login OpsCrew connects the app with. This value is in neither the plan nor the state, and

@@ -235,6 +235,9 @@ describe("the infrastructure of an app on Azure (#540)", () => {
     ["postgres", { engine: "postgres", version: "16" }, "16"],
     ["mysql", undefined, "8.4"],
     ["mysql", { engine: "mysql", version: "8.0.21" }, "8.0.21"],
+    // Previews, which the provider's own check refuses in the files.
+    ["postgres", { engine: "postgres", version: "19" }, "17"],
+    ["mysql", { engine: "mysql", version: "9.5" }, "8.4"],
     // The plan moves the app to the other engine: a new server.
     ["mysql", { engine: "postgres", version: "16" }, "8.4"],
   ] as const)(
