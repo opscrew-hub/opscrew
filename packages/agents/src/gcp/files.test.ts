@@ -1,0 +1,360 @@
+/**
+ * A bucket for an app's files on Google Cloud, from the design to the values the app gets, and the
+ * key of one with an S3 client (feature 109). The infrastructure files are in
+ * `packages/providers/gcp/src/file-access.test.ts`.
+ */
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  type DeployPlan,
+  type ProjectFacts,
+  type Requirements,
+  readArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { ScriptedApprovalHandler } from "../testing/deps";
+import { fakeFileKeys } from "../testing/file-keys";
+import {
+  type ManagedCloudProjectOptions,
+  managedCloudProject,
+  provisionWithValues,
+  writeManagedState,
+} from "../testing/managed-cloud";
+import { runGcpDesign } from "./index";
+
+const variable = (name: string, secretLikely = false) => ({
+  name,
+  files: ["src/files.ts"],
+  clientExposed: false,
+  secretLikely,
+});
+
+const S3: Partial<ProjectFacts> = {
+  services: [{ kind: "s3", evidence: ["dependency:@aws-sdk/client-s3"] }],
+  objectStorage: {
+    client: "@aws-sdk/client-s3",
+    presignedUploads: false,
+    variables: ["S3_BUCKET", "S3_ENDPOINT"],
+  },
+  envVars: [
+    variable("AWS_ACCESS_KEY_ID", true),
+    variable("AWS_REGION"),
+    variable("AWS_SECRET_ACCESS_KEY", true),
+    variable("S3_BUCKET"),
+    variable("S3_ENDPOINT"),
+  ],
+};
+const GOOGLE: Partial<ProjectFacts> = {
+  services: [],
+  googleStorage: {
+    client: "@google-cloud/storage",
+    presignedUploads: false,
+    signsLinks: false,
+    variables: ["GCS_BUCKET"],
+  },
+  envVars: [variable("APP_NAME"), variable("GCS_BUCKET")],
+};
+
+const project = (facts: Partial<ProjectFacts>, options: ManagedCloudProjectOptions = {}) =>
+  managedCloudProject("gcp", { deployed: false, ...options, facts });
+type Project = Awaited<ReturnType<typeof project>>;
+
+async function answer(deps: Project["deps"], keep: Requirements["keepExternalServices"]) {
+  const { requirements } = deps.paths.files;
+  const before = await readArtifact("requirements", requirements);
+  await writeArtifact("requirements", requirements, { ...before, keepExternalServices: keep });
+}
+const design = (deps: Project["deps"], setFlags: string[] = []) =>
+  runGcpDesign(deps, { optionId: "gcp-balanced", setFlags, allowWorkspaceFallback: true });
+const bucketOf = (plan: DeployPlan) =>
+  plan.target.provider === "gcp" ? plan.target.components.storage : undefined;
+const env = (plan: DeployPlan) => Object.fromEntries(plan.app.env.map((one) => [one.name, one]));
+
+describe("109 opscrew design gives an app that keeps files a bucket on Google Cloud", () => {
+  it("lets Google's client in without a key, with the bucket's name alone", async () => {
+    const { plan, deps } = await project(GOOGLE);
+    expect(bucketOf(plan)).toMatchObject({
+      service: "cloud-storage",
+      config: { appAccess: true, s3Key: false, signsLinks: false, ownName: true, storageGb: 50 },
+    });
+    expect(env(plan)).toMatchObject({
+      GCS_BUCKET: { source: "derived", secret: false },
+      APP_NAME: { source: "user" },
+    });
+    expect(Object.keys(env(plan)).join(" ")).not.toMatch(/AWS_|S3_/);
+    expect((await design(deps)).warnings.join("\n")).not.toMatch(/bucket.*key/);
+  });
+
+  it("gives an S3 client a key and the settings Google's own endpoint needs", async () => {
+    const { plan, deps } = await project(S3);
+    expect(bucketOf(plan)?.config).toMatchObject({ appAccess: true, s3Key: true });
+    const open = { source: "derived", secret: false };
+    const hidden = { source: "derived", secret: true };
+    expect(env(plan)).toMatchObject({
+      AWS_ACCESS_KEY_ID: hidden,
+      AWS_SECRET_ACCESS_KEY: hidden,
+      AWS_DEFAULT_REGION: open,
+      AWS_ENDPOINT_URL_S3: open,
+      AWS_REGION: open,
+      AWS_REQUEST_CHECKSUM_CALCULATION: open,
+      AWS_RESPONSE_CHECKSUM_VALIDATION: open,
+      S3_BUCKET: open,
+      S3_ENDPOINT: open,
+    });
+    const said = (await design(deps)).warnings.join("\n");
+    expect(said).toMatch(/S3 client.*key.*rotate storage/s);
+    expect(said).not.toMatch(/gives the app no/);
+  });
+
+  it("goes by Google's client when the app has both, and says how to change that", async () => {
+    const { plan, deps } = await project({ ...S3, googleStorage: GOOGLE.googleStorage });
+    expect(bucketOf(plan)?.config.s3Key).toBe(false);
+    expect((await design(deps)).warnings.join("\n")).toMatch(/storage\.s3Key=true/);
+    const { plan: keyed } = await design(deps, ["storage.s3Key=true"]);
+    expect(bucketOf(keyed)?.config.s3Key).toBe(true);
+    expect(env(keyed)).toMatchObject({ AWS_SECRET_ACCESS_KEY: { source: "derived" } });
+    expect(env(keyed)).not.toHaveProperty("GCS_BUCKET.source", "derived");
+  });
+
+  it("names the variable it uses when the code reads no bucket's name", async () => {
+    const { plan, deps } = await project({
+      ...GOOGLE,
+      googleStorage: {
+        client: "google-cloud-storage",
+        presignedUploads: false,
+        signsLinks: false,
+        variables: [],
+      },
+      envVars: [],
+    });
+    expect(env(plan).GCS_BUCKET).toMatchObject({ source: "derived" });
+    expect((await design(deps)).warnings.join("\n")).toMatch(/GCS_BUCKET.*make the app read it/);
+  });
+
+  it("says that a key file in the code isn't needed, and plans the change", async () => {
+    const { deps } = await project(GOOGLE);
+    await mkdir(join(deps.paths.root, "src"), { recursive: true });
+    await writeFile(
+      join(deps.paths.root, "src/files.ts"),
+      'import { Storage } from "@google-cloud/storage";\nexport const s = new Storage({ keyFilename: "key.json" });\n',
+    );
+    const { plan, warnings } = await design(deps);
+    expect(warnings.join("\n")).toMatch(/src\/files\.ts.*key/);
+    expect(plan.codeChanges).toContainEqual(
+      expect.objectContaining({ id: "storage-sign-in-1", path: "src/files.ts" }),
+    );
+  });
+
+  it("says how long a signed link lasts, for each client", async () => {
+    const google = await project({
+      ...GOOGLE,
+      googleStorage: {
+        client: "@google-cloud/storage",
+        presignedUploads: true,
+        signsLinks: true,
+        variables: ["GCS_BUCKET"],
+      },
+    });
+    expect(bucketOf(google.plan)?.config).toMatchObject({ signsLinks: true, browserUploads: true });
+    expect((await design(google.deps)).warnings.join("\n")).toMatch(/12 hours/);
+  });
+
+  it("goes back to the app's own storage and keeps a bucket with files", async () => {
+    const { deps, plan } = await project(S3);
+    await writeManagedState(deps, plan, {
+      resources: [
+        {
+          mode: "managed",
+          type: "google_storage_bucket",
+          name: "app",
+          provider: 'provider["registry.opentofu.org/hashicorp/google"]',
+          instances: [
+            { schema_version: 0, attributes: { name: `opscrew-files-${"ab12".repeat(10)}` } },
+          ],
+        },
+      ],
+    });
+    expect(bucketOf((await design(deps)).plan)?.config).toMatchObject({ ownName: true });
+    await answer(deps, { s3: true });
+    const { plan: next, warnings } = await design(deps);
+    expect(bucketOf(next)?.config).toMatchObject({ appAccess: false, ownName: true });
+    expect(env(next)).toMatchObject({
+      AWS_SECRET_ACCESS_KEY: { source: "user", secret: true },
+      S3_BUCKET: { source: "user" },
+    });
+    expect(env(next)).not.toHaveProperty("AWS_REQUEST_CHECKSUM_CALCULATION");
+    expect(warnings.join("\n")).toMatch(/bucket stays/);
+  });
+
+  it("leaves an earlier bucket its name, and the app its storage until the user says", async () => {
+    const old = {
+      service: "cloud-storage",
+      why: "x",
+      monthlyCostUsd: 1,
+      config: {},
+      alternatives: [],
+    };
+    const { deps, plan } = await project(S3, {
+      edit: (one) => {
+        if (one.target.provider !== "gcp") throw new Error("a plan for Google Cloud");
+        const components = { ...one.target.components, storage: old };
+        return { ...one, target: { ...one.target, components } };
+      },
+    });
+    await writeManagedState(deps, plan, {
+      resources: [
+        {
+          mode: "managed",
+          type: "google_storage_bucket",
+          name: "app",
+          provider: 'provider["registry.opentofu.org/hashicorp/google"]',
+          instances: [
+            { schema_version: 0, attributes: { name: "opscrew-shop-api-prod-assets-1a2b3c" } },
+          ],
+        },
+      ],
+    });
+    expect(bucketOf((await design(deps)).plan)).toEqual(old);
+    await answer(deps, { s3: false });
+    expect(bucketOf((await design(deps)).plan)?.config).toMatchObject({
+      appAccess: true,
+      ownName: false,
+    });
+  });
+});
+
+const BUCKET = `opscrew-files-${"ab12".repeat(10)}`;
+const ACCOUNT = "files-shop-prod-1a2b3c@shop-project.iam.gserviceaccount.com";
+const outputs = {
+  files: { bucket: BUCKET, since: "2026-12-25T00:00:00Z" },
+  files_key_account: ACCOUNT,
+  app_endpoint: "https://shop-abc.run.app",
+};
+
+/** Every text of `root`'s files and of what the run said, asked and recorded. */
+async function everything(deps: Project["deps"]): Promise<string> {
+  const files = await readdir(deps.paths.root, { recursive: true, withFileTypes: true });
+  const texts = await Promise.all(
+    files
+      .filter((one) => one.isFile())
+      .map((one) => readFile(join(one.parentPath, one.name), "utf8")),
+  );
+  const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
+  return [
+    ...texts,
+    deps.reporter.text(),
+    JSON.stringify(requests),
+    JSON.stringify(deps.audit.entries),
+  ].join("\n");
+}
+
+describe("109 the key of an app with an S3 client", () => {
+  const started = async (fake: ReturnType<typeof fakeFileKeys>, more = {}) => {
+    const made = await project(S3, { outputs: {}, cloud: fake.cloud, ...more });
+    const run = () =>
+      provisionWithValues("gcp", made.deps, { plan: made.plan, engine: made.engine });
+    return { ...made, run, asked: () => made.deps.approvalHandler as ScriptedApprovalHandler };
+  };
+
+  it("makes it after the approved apply, and gives its secret to Secret Manager alone", async () => {
+    const fake = fakeFileKeys();
+    const { run, engine, deps, asked } = await started(fake, {
+      env: { AWS_ACCESS_KEY_ID: "the-terminals-own" },
+    });
+    const { apply } = engine;
+    engine.apply = async (...args) => {
+      expect(fake.done).toEqual([]);
+      engine.outputs = { ...engine.outputs, ...outputs };
+      return apply(...args);
+    };
+    await run();
+    expect(fake.done).toEqual(["made GOOG1KEY0", "wrote the secret", "wrote the id"]);
+    expect(Object.fromEntries(fake.store)).toMatchObject({
+      AWS_ACCESS_KEY_ID: "GOOG1KEY0",
+      AWS_SECRET_ACCESS_KEY: fake.secrets[0],
+      AWS_ENDPOINT_URL_S3: "https://storage.googleapis.com",
+      S3_ENDPOINT: "https://storage.googleapis.com",
+      AWS_REGION: "auto",
+      AWS_DEFAULT_REGION: "auto",
+      AWS_REQUEST_CHECKSUM_CALCULATION: "when_required",
+      AWS_RESPONSE_CHECKSUM_VALIDATION: "when_required",
+      S3_BUCKET: BUCKET,
+    });
+    const [approval] = asked().requests.slice(-1);
+    expect(approval?.details).toMatch(/makes? a key.*AWS_ACCESS_KEY_ID.*AWS_SECRET_ACCESS_KEY/);
+    const all = await everything(deps);
+    expect(all).not.toContain(fake.secrets[0]);
+    expect(all).not.toContain("opscrew.invalid");
+    expect(JSON.stringify(deps.audit.entries)).toContain("GOOG1KEY0");
+  });
+
+  it("asks nothing and makes nothing once it is there", async () => {
+    const fake = fakeFileKeys();
+    const { run, asked, engine } = await started(fake, { outputs });
+    await run();
+    const before = [asked().requests.length, engine.applied, fake.done.length];
+    await run();
+    expect([asked().requests.length, engine.applied, fake.done.length]).toEqual(before);
+  });
+
+  it.each(["make", "store"] as const)(
+    "deletes the key it can't use and makes another after a run that stopped after %s",
+    async (step) => {
+      const fake = fakeFileKeys();
+      fake.stopAfter = step;
+      const { run, asked } = await started(fake, { outputs });
+      await expect(run()).rejects.toMatchObject({
+        message: expect.stringMatching(/key/),
+        hint: expect.stringMatching(/provision.*again/),
+      });
+      await run();
+      expect(asked().requests.at(-1)?.details).toMatch(/GOOG1KEY0.*delete|delete.*GOOG1KEY0/);
+      expect(fake.keys.map(({ id }) => id)).toEqual(["GOOG1KEY1"]);
+      expect(fake.store.get("AWS_ACCESS_KEY_ID")).toBe("GOOG1KEY1");
+      expect(fake.store.get("AWS_SECRET_ACCESS_KEY")).toBe(fake.secrets[1]);
+    },
+  );
+
+  it("replaces a key that someone deleted in the console", async () => {
+    const fake = fakeFileKeys({
+      stored: { AWS_ACCESS_KEY_ID: "GOOG1GONE", AWS_SECRET_ACCESS_KEY: "gone" },
+    });
+    const { run } = await started(fake, { outputs });
+    await run();
+    expect(fake.store.get("AWS_ACCESS_KEY_ID")).toBe("GOOG1KEY0");
+  });
+
+  it("keeps the older key of a rotation that isn't finished, and says how to finish it", async () => {
+    const fake = fakeFileKeys({
+      keys: ["GOOG1OLD", "GOOG1NEW"],
+      stored: { AWS_ACCESS_KEY_ID: "GOOG1NEW", AWS_SECRET_ACCESS_KEY: "x" },
+    });
+    const { run, deps } = await started(fake, { outputs });
+    await run();
+    expect(fake.keys).toHaveLength(2);
+    expect(deps.reporter.text()).toMatch(/GOOG1OLD.*opscrew rotate storage/);
+  });
+
+  it("changes nothing without the approval", async () => {
+    const fake = fakeFileKeys({ keys: ["GOOG1LEFT"] });
+    const { run } = await started(fake, {
+      outputs,
+      approvalHandler: new ScriptedApprovalHandler(() => false),
+    });
+    await expect(run()).rejects.toThrow();
+    expect(fake.done).toEqual([]);
+  });
+
+  it("makes none for an app with Google's own client", async () => {
+    const fake = fakeFileKeys();
+    const { files, app_endpoint } = outputs;
+    const { deps, plan, engine, cloud } = await project(
+      { ...GOOGLE, envVars: [variable("GCS_BUCKET")] },
+      { outputs: { files, app_endpoint }, cloud: fake.cloud },
+    );
+    await provisionWithValues("gcp", deps, { plan, engine });
+    expect(Object.fromEntries(fake.store)).toEqual({ GCS_BUCKET: BUCKET });
+    expect(cloud.calls.some(({ method }) => method === "fileKeys")).toBe(false);
+  });
+});

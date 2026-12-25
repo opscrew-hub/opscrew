@@ -167,7 +167,7 @@ describe("the database and cache OpsCrew makes on Google Cloud (#540)", () => {
     expect(Object.keys(target.components)).not.toEqual(
       expect.arrayContaining([expect.stringMatching(/storage|queues/)]),
     );
-    expect(warnings.join("\n")).toMatch(/creates no bucket[\s\S]*message broker/);
+    expect(warnings.join("\n")).toMatch(/message broker/);
     // A load balancer serves a domain; without one there would be none to pay for.
     expect(design([], "production-ha").target.components.edge?.monthlyCostUsd).toBe(0);
     const withDomain = design([], "production-ha", "shop.example.com").target;

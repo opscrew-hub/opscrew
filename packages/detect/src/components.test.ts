@@ -907,6 +907,67 @@ describe("object storage", () => {
   });
 });
 
+describe("Google's own storage client (109)", () => {
+  it.each([
+    ["npm", "@google-cloud/storage"],
+    ["pypi", "google-cloud-storage"],
+  ] as const)("is one of its own, beside no S3 client (%s)", async (ecosystem, name) => {
+    const facts = await detect({
+      ...manifest(ecosystem, name),
+      ".env.example": "GCS_BUCKET=\nFIREBASE_STORAGE_BUCKET=\nS3_BUCKET=\nGCS_BUCKET_REGION=\n",
+    });
+    expect(facts.googleStorage).toEqual({
+      client: name,
+      presignedUploads: false,
+      signsLinks: false,
+      variables: ["GCS_BUCKET"],
+    });
+    expect(facts.objectStorage).toBeUndefined();
+  });
+
+  it("tells links that are signed from uploads that are", async () => {
+    const of = async (code: string) =>
+      (
+        await detect({
+          "package.json": JSON.stringify({
+            name: "a",
+            dependencies: { "@google-cloud/storage": "^7", express: "^4" },
+          }),
+          "src/files.js": code,
+        })
+      ).googleStorage;
+    const read = 'const [url] = await file.getSignedUrl({ action: "read", expires });\n';
+    expect(await of(read)).toMatchObject({ signsLinks: true, presignedUploads: false });
+    const write = 'const [url] = await file.getSignedUrl({ version: "v4", action: "write" });\n';
+    expect(await of(write)).toMatchObject({ signsLinks: true, presignedUploads: true });
+    expect(await of("await file.generateSignedPostPolicyV4({ expires });\n")).toMatchObject({
+      presignedUploads: true,
+    });
+    expect(await of("await bucket.upload(path);\n")).toMatchObject({
+      signsLinks: false,
+      presignedUploads: false,
+    });
+  });
+
+  it("finds django-storages' own backend for it", async () => {
+    const facts = await detect({
+      "requirements.txt": "django\ndjango-storages[google]\n",
+      "app/settings.py":
+        'import os\nDEFAULT_FILE_STORAGE = "storages.backends.gcloud.GoogleCloudStorage"\nGS_BUCKET_NAME = os.environ["GS_BUCKET_NAME"]\n',
+    });
+    expect(facts.googleStorage).toMatchObject({
+      client: "django-storages",
+      signsLinks: true,
+      variables: ["GS_BUCKET_NAME"],
+    });
+    expect(facts.objectStorage).toBeUndefined();
+  });
+
+  it("is absent without one", async () => {
+    expect(await detect(manifest("npm", "@aws-sdk/client-s3"))).not.toHaveProperty("googleStorage");
+  });
+});
+
 describe("review fixes", () => {
   const laravel = { "composer.json": JSON.stringify({ require: { "laravel/framework": "^10" } }) };
 

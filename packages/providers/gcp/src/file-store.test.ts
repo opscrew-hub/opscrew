@@ -323,6 +323,31 @@ describe("the files of a Cloud Storage bucket (feature 104)", () => {
     });
     expect(await look([mine(30)], { files_rule_days: 30 }).own).toEqual({ yours: false, days: 30 });
     expect(await look([mine(365)]).own).toEqual({ yours: true });
+  });
+
+  it("knows its rule for unfinished uploads only on a bucket the app is connected to (109)", async () => {
+    const abort = { action: { type: "AbortIncompleteMultipartUpload" }, condition: { age: 7 } };
+    const look = async (config: Record<string, unknown>, rule: unknown) => {
+      const { connector, calls } = storage(
+        {},
+        { answers: () => new Response(JSON.stringify({ lifecycle: { rule: [rule] } })) },
+      );
+      const found = await connector.fileRules?.({
+        region: "europe-west1",
+        appName: "shop",
+        environment: "prod",
+        target: { components: { storage: { config } } },
+        outputs: { files: { bucket: "opscrew-files-abc" } },
+      });
+      return { yours: found?.yours, path: calls[0]?.url.pathname };
+    };
+    expect(await look({ appAccess: true }, abort)).toEqual({
+      yours: false,
+      path: "/storage/v1/b/opscrew-files-abc",
+    });
+    expect((await look({}, abort)).yours).toBe(true);
+    const other = { ...abort, condition: { age: 2 } };
+    expect((await look({ appAccess: true }, other)).yours).toBe(true);
     expect(await look([mine(7), mine(365)]).own).toEqual({ yours: true, days: 7 });
     const archive = {
       action: { type: "SetStorageClass", storageClass: "ARCHIVE" },

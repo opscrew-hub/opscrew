@@ -213,6 +213,25 @@ describe("039 GCP SecOps plan policies (T3904)", () => {
     ).toHaveLength(2);
   });
 
+  it("keeps a bucket's key and rights to every bucket out of a plan (109)", () => {
+    const failed = (type: string, values: Record<string, unknown>) =>
+      evaluatePlanPolicies(makePlanJson([{ address: `${type}.x`, type, values }]), gcpPlan())
+        .filter(({ passed }) => !passed)
+        .map(({ policyId }) => policyId);
+    expect(failed("google_storage_hmac_key", { service_account_email: "a@b" })).toEqual([
+      "gcp-no-secret-in-state",
+    ]);
+    for (const role of ["roles/storage.admin", "roles/storage.objectUser"]) {
+      expect(failed("google_project_iam_member", { role, member: "serviceAccount:a@b" })).toEqual([
+        "gcp-iam-least-privilege",
+      ]);
+    }
+    const onBucket = (role: string) =>
+      failed("google_storage_bucket_iam_member", { role, member: "serviceAccount:a@b" });
+    expect(onBucket("roles/storage.admin")).toEqual(["gcp-iam-least-privilege"]);
+    expect(onBucket("roles/storage.objectUser")).toEqual([]);
+  });
+
   it("blocks CEL bypasses (B2), omitted/unknown firewall source_ranges (M1), and escalation/public IAM grants (M2)", () => {
     const planJson = makePlanJson([
       {

@@ -165,6 +165,29 @@ describe("the object storage questions (FR-1316a)", () => {
     );
   });
 
+  it("offer Google Cloud's bucket for either client, and say how the app signs in (109)", () => {
+    const gcp = makeRequirements({ provider: "gcp" });
+    const [s3Client, ...rest] = buildComponentQuestions(s3(), gcp);
+    expect(rest).toEqual([]);
+    expect(s3Client).toMatchObject({ id: "keepExternalServices.s3", default: false });
+    expect(s3Client?.help).toMatch(/private bucket.*Google Cloud.*key.*Secret Manager/);
+    const { objectStorage: _none, ...facts } = s3();
+    const google = {
+      ...facts,
+      googleStorage: {
+        client: "@google-cloud/storage",
+        presignedUploads: false,
+        signsLinks: false,
+        variables: ["GCS_BUCKET"],
+      },
+    };
+    expect(buildComponentQuestions(google, gcp)[0]?.help).toMatch(
+      /@google-cloud\/storage.*signs in.*no key/,
+    );
+    // It is no S3 client: nowhere else is there a bucket for it.
+    expect(buildComponentQuestions(google, makeRequirements({ provider: "aws" }))).toEqual([]);
+  });
+
   it("name the known host the app stores its files at", () => {
     const amazon = s3([{ kind: "s3", variable: "S3_ENDPOINT", provider: "Amazon S3" }]);
     const [keep] = buildComponentQuestions(amazon, makeRequirements());

@@ -314,6 +314,49 @@ describe.skipIf(!IT_ENABLED)("what a plan on Google Cloud does (#540)", () => {
   );
 });
 
+describe.skipIf(!IT_ENABLED)("connecting the bucket of an earlier OpsCrew (109)", () => {
+  it.each([{ signsLinks: true }, { s3Key: true }])(
+    "changes it in place and replaces nothing (%o)",
+    async (bucket) => {
+      const { target } = designGcpTarget({
+        facts: sampleFacts(),
+        requirements: sampleRequirements(),
+        preset: "lean",
+        appBucket: {
+          browserUploads: true,
+          storageGb: 50,
+          egressGbPerMonth: 250,
+          existing: true,
+          ...bucket,
+        },
+      });
+      const storage = target.components.storage;
+      if (storage === undefined) throw new Error("no bucket");
+      const before = { ...target.components, storage: { ...storage, config: {} } };
+      const files = (components: typeof target.components) =>
+        renderGcpHcl({
+          appName: "shop",
+          environment: "prod",
+          target: { ...target, components },
+          github: { owner: "acme", repo: "web", environmentName: "prod" },
+        });
+      let state: Held[] = [];
+      for (let round = 0; round < 3; round += 1) {
+        state = applied(await tofuPlan(files(before), state));
+      }
+      const plan = await tofuPlan(files(target.components), state);
+      const of = (address: string) =>
+        plan.resource_changes.find((one) => one.address === address)?.change.actions;
+      expect(of("google_storage_bucket.app")).toEqual(["update"]);
+      expect(of("google_storage_bucket_iam_member.runtime_object_user")).toEqual(["no-op"]);
+      expect(
+        plan.resource_changes.filter(({ change }) => change.actions.includes("delete")),
+      ).toEqual([]);
+    },
+    600_000,
+  );
+});
+
 describe.skipIf(!IT_ENABLED)("GCP HCL OpenTofu validation against hashicorp/google (T3908)", () => {
   it("validates full Cloud Run v2 + Artifact Registry + Secrets + Cloud SQL Postgres + Memorystore Valkey + PSC + Global ALB HCL, and what an earlier OpsCrew made", async () => {
     const { target } = designGcpTarget({
@@ -352,6 +395,33 @@ describe.skipIf(!IT_ENABLED)("GCP HCL OpenTofu validation against hashicorp/goog
       expect(result.valid, JSON.stringify(result.diagnostics, null, 2)).toBe(true);
     }
   }, 600_000);
+
+  it.each([
+    ["Google's client on Cloud Run", { signsLinks: true }, "cloud-run"],
+    ["an S3 client on Cloud Run", { s3Key: true }, "cloud-run"],
+    ["an S3 client on a server", { s3Key: true }, "compute-engine"],
+  ])(
+    "validates the app's bucket for %s (109)",
+    async (_what, bucket, compute) => {
+      const { target } = designGcpTarget({
+        facts: sampleFacts(),
+        requirements: sampleRequirements(),
+        preset: "lean",
+        appBucket: { browserUploads: true, storageGb: 50, egressGbPerMonth: 250, ...bucket },
+      });
+      const result = await runTofuValidate(
+        renderGcpHcl({
+          appName: "acme-gcp",
+          environment: "prod",
+          target: applyGcpOverrides(target, [`compute=${compute}`]).target,
+          secretNames: ["S3_BUCKET"],
+          github: { owner: "acme", repo: "web", environmentName: "prod" },
+        }),
+      );
+      expect(result.valid, JSON.stringify(result.diagnostics, null, 2)).toBe(true);
+    },
+    600_000,
+  );
 
   it("validates Compute Engine + Compose + Caddy + IAP + instance-scoped IAM + existingVpcId + MySQL + branch-mode WIF HCL", async () => {
     const base = designGcpTarget({
