@@ -239,15 +239,15 @@ describe("#509: a reader of the run can tell a started app from one a move holds
 
   it("gives a Docker game the waiting output and a health step with the web apps' condition", () => {
     const web = steps(testPlan()).find((s) => s.name === HEALTH);
-    expect(web?.if).toBe(
-      "steps.start.outputs.waiting != 'true' && steps.start.outputs.moved != 'true'",
-    );
+    const started = "steps.start.outputs.waiting != 'true' && steps.start.outputs.moved != 'true'";
+    // Only an app with a web part can be closed for maintenance.
+    expect(web?.if).toBe(`${started} && steps.start.outputs.closed != 'true'`);
     for (const withAgent of [true, false]) {
       const game = steps(dockerGamePlan({ withAgent }));
       const start = game.findIndex((s) => s.id === "start");
       const health = game.findIndex((s) => s.name === HEALTH);
       expect(health).toBeGreaterThan(start);
-      expect(game[health]?.if).toBe(web?.if);
+      expect(game[health]?.if).toBe(started);
       const run = game[start]?.run ?? "";
       expect(run).toContain(`grep -qxF ${shellQuote(MOVE_WAITING_NOTICE)}`);
       // On copied data the game does start here, so the run counts as a deploy.

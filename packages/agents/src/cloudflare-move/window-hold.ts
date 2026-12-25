@@ -65,7 +65,13 @@ export function windowHold(
     const { root, environment: name, app } = deps.paths;
     const flags = await commandFlags(root, name, app);
     const since = deps.clock.now().toISOString();
-    await takeHold(deps, on, plan, holder, { since, flags, stopped });
+    await takeHold(deps, on, plan, holder, {
+      since,
+      flags,
+      stopped,
+      // The window's end starts the app and lets visitors in.
+      refuseClosed: "move it to another Cloudflare account",
+    });
     await audit("hold the app for the maintenance window", on.name);
   };
   return {

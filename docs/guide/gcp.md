@@ -143,6 +143,12 @@ and the message says what to do. For files and a message broker, use a service o
 the app its settings. **An app that already has a bucket of OpsCrew's keeps it**, also when you run
 `design` again.
 
+### Workers and cron jobs
+
+On Google Cloud, OpsCrew runs only the app's web process. It doesn't run workers (a `Procfile`'s, or a
+job library's) or cron jobs (from `vercel.json`, `cron.php` or `opscrew/declared.yaml`): `design` names
+the ones it found. Run them somewhere else, or choose a server for the app, where OpsCrew runs them too.
+
 ### The app's settings
 
 `npx opscrew design` lists every environment variable the app reads under `app.env` in

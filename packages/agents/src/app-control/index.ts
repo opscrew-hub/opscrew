@@ -1,5 +1,25 @@
 /** Feature 079: `opscrew start`, `opscrew stop` and `opscrew restart`. */
 export {
+  isAppMaintenanceRequest,
+  type MaintenanceOptions,
+  type MaintenanceResult,
+  type MaintenanceServerResult,
+  type MaintenanceVerb,
+  maintainApp,
+  maintenanceHash,
+  maintenanceRefusal,
+  maintenanceRequest,
+} from "./maintenance";
+export {
+  MAX_PAGE_BYTES,
+  type MaintenancePage,
+  type MaintenancePageResult,
+  maintenancePagePath,
+  ownFiles,
+  readMaintenancePage,
+  writeMaintenancePage,
+} from "./maintenance-page";
+export {
   type AppControlHashInput,
   type AppControlRequestInput,
   type AppControlSelection,

@@ -32,6 +32,7 @@ import {
 } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
+import { databaseTlsText } from "../design/database-tls";
 import { managedRenderInputs } from "../design/managed-php";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
 import {
@@ -40,13 +41,21 @@ import {
   type ManagedStore,
   managedBuildInputs,
   managedValuesText,
+  requireListedVariables,
   storeManagedValues,
+  tooLong,
 } from "../provision/managed-values";
 import { managedCloudVariableInputs } from "../provision/publish";
+import { type RunningCompute, runningVariables } from "../provision/running-variables";
 import type { ProvisionServices } from "../provision/types";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
-import { previousOutputs, provisionCommand } from "../shared/managed-cloud";
+import {
+  beforeChanges,
+  previousOutputs,
+  provisionCommand,
+  stateAddresses,
+} from "../shared/managed-cloud";
 import {
   appRecord,
   type ManagedDnsRecord,
@@ -58,8 +67,11 @@ import {
   zoneHolds,
 } from "../shared/managed-dns";
 import { AZURE_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
+import { managedAddresses } from "../shared/managed-services";
+import { deletedParts, deployedParts, partsOfTarget, plannedChanges } from "./deployed";
 import {
   type AzurePluginOptions,
+  azureEngineEnv,
   loadAzurePlugin,
   requireAzureTarget,
   resolveAzureConnector,
@@ -111,6 +123,32 @@ export interface AzureProvisionResult {
 /** Where the app's values go. */
 const STORE = "Azure Key Vault";
 
+/** What can run the app and say which variables it has. */
+const COMPUTES: readonly RunningCompute[] = [
+  {
+    computeKind: "container-apps",
+    address: "azurerm_container_app.app",
+    title: "the app's Container App",
+    // Not with the deploy workflow in the repository, which may still set it.
+    removal: "in the Azure portal, with a new revision of the Container App",
+  },
+  {
+    computeKind: "app-service",
+    address: "azurerm_linux_web_app.app",
+    title: "the app's App Service web app",
+    removal: "on the web app's Environment variables page in the Azure portal",
+  },
+];
+
+/** A server with Docker Compose in the infrastructure's state. */
+const SERVER = "azurerm_linux_virtual_machine.app";
+
+/** Where the user set the variables of an app that OpsCrew 0.2.17 put on a server. */
+const SERVER_SETTINGS = "the app's server, with its /opt/opscrew/compose.yml";
+
+/** The cache of OpsCrew 0.2.17 in the infrastructure's state, whose outputs said nothing of it. */
+const EARLIER_CACHE = "azurerm_managed_redis.app";
+
 /** Where the app's values go: `connector` writes them. */
 export function azureValueStore(connector: ManagedCloudConnector, region: string): ManagedStore {
   return {
@@ -142,15 +180,16 @@ function safeRepoPath(root: string, rel: string): string {
 }
 
 /**
- * The target with the domain's binding on its hosting resource (`compute.config.customDomain`).
- * At the zone apex the managed certificate is validated over HTTP (`customDomainValidation`), as
- * Azure requires there; a subdomain's by its CNAME.
+ * The target with the domain's binding on its hosting resource (`compute.config.customDomain`), or
+ * without it for `bind` false. At the zone apex the managed certificate is validated over HTTP
+ * (`customDomainValidation`), as Azure requires there; a subdomain's by its CNAME.
  */
-export function withBinding(target: AzureTarget, apex: boolean): AzureTarget {
+export function withBinding(target: AzureTarget, apex: boolean, bind = true): AzureTarget {
   const draft = structuredClone(target);
   const compute = draft.components.compute;
   if (compute !== undefined) {
-    compute.config.customDomain = true;
+    compute.config.customDomain = bind;
+    if (!bind) return draft;
     if (apex) compute.config.customDomainValidation = "HTTP";
   }
   return draft;
@@ -188,6 +227,16 @@ async function verifiedInZone(
   return true;
 }
 
+/** Azure's words for a name that something else has. */
+const NAME_TAKEN =
+  /AlreadyExists|AlreadyTaken|AlreadyInUse|NameNotAvailable|DnsRecordInUse|already (?:exists|in use|taken|used)/i;
+
+/** What to do when a name the app needs at Azure is taken, from the failed apply's `log`. */
+function nameTakenAdvice(log: string, appName: string, group: string): string | undefined {
+  if (!NAME_TAKEN.test(log)) return undefined;
+  return `A name that the app needs at Azure is taken: the message above names it. The names have a part of their own for your subscription, app and environment, so it is probably left from an earlier deployment of this app: look for it in the Azure portal, in the resource group ${group}. If you need nothing in it, data included, delete it there (Azure can hold a deleted name for some days). Otherwise the app needs another name than ${appName}: run \`opscrew destroy\`, which deletes what OpsCrew made for it so far, data included, and change \`app.name\` in \`opscrew/plan.yaml\`. OpsCrew then plans everything under the new name.`;
+}
+
 /** One infrastructure plan, approved by its hash and applied (unless it changes nothing). */
 interface Round {
   planSummary: PlanSummary;
@@ -208,9 +257,10 @@ interface Round {
  * the domain on Cloudflare and no zone, stops before anything changes.
  */
 export async function runAzureProvision(
-  deps: PhaseDeps,
+  phase: PhaseDeps,
   options: RunAzureProvisionOptions,
 ): Promise<AzureProvisionResult> {
+  const deps: PhaseDeps = { ...phase, env: azureEngineEnv(phase.env) };
   const plan = options.plan ?? (await readArtifact("plan", deps.paths.files.plan));
   const target = requireAzureTarget(plan);
   const zone = options.cloudflare;
@@ -238,18 +288,83 @@ export async function runAzureProvision(
           envOverrides: { AZURE_KEY_VAULT_URL: outputs.key_vault_uri },
         })
       : connector;
-  const values = await gatherManagedValues(deps, {
-    plan,
-    plugin,
-    connector: vaultOf(await previousOutputs(options.engine, infraDir, deps.env)),
-    region: target.region,
-    appUrl: ({ app_fqdn: host }) =>
-      typeof host === "string" && host !== "" ? `https://${host}` : undefined,
-    planOnly: options.planOnly === true,
-    ...(options.valueServices === undefined ? {} : { services: options.valueServices }),
-    ...(options.secrets === undefined ? {} : { secrets: options.secrets }),
-    again,
-  });
+  const before = await previousOutputs(options.engine, infraDir, deps.env);
+  const runsAt = typeof before.app_fqdn === "string" ? before.app_fqdn : "";
+  // OpsCrew 0.2.17 gave a server no name at Azure, and its app no settings.
+  const earlierServer = /^\d+(?:\.\d+){3}$/.test(runsAt);
+  // Its web app had no part of its own in the name, so the apply makes another one.
+  const earlierWebApp = /\.azurewebsites\.net$/.test(runsAt) && !/-[0-9a-f]{8}\./.test(runsAt);
+  const held = (await stateAddresses(options.engine, infraDir, deps.env)) ?? [];
+  /** `outputs`, with where the cache of 0.2.17 is while the state has it. */
+  const withCache = (outputs: Record<string, unknown>) =>
+    held.includes(EARLIER_CACHE) && managedAddresses(outputs).cache === undefined
+      ? {
+          ...outputs,
+          cache_host: `amr-${plan.app.name}-${deps.paths.environment}.${target.region}.redis.azure.net`,
+          cache_port: 10_000,
+        }
+      : outputs;
+  const vault = vaultOf(before);
+  // While the app moves to another compute, the old one is still what it runs on.
+  const computes = COMPUTES.filter(({ address }) => held.includes(address));
+  const runs = computes.find((one) => one.computeKind !== target.compute) ?? computes[0];
+  /** A deploy only adds to the settings of a web app that stays, so none of the others get lost. */
+  const adds =
+    runs?.computeKind === "app-service" && target.compute === "app-service" && !earlierWebApp;
+  const server = held.includes(SERVER);
+  const applied = held.length > 0 || Object.keys(before).length > 0;
+  const there = await deployedParts(deps, plan, target.compute);
+  /** The apply makes the app anew, so its domain still points at the old one, or at none. */
+  const moves =
+    (applied && runs === undefined && !server) ||
+    earlierWebApp ||
+    (runs !== undefined && runs.computeKind !== target.compute) ||
+    (there !== undefined && deletedParts(there, partsOfTarget(target, plugin)).has("compute"));
+  const listed = new Set(plan.app.env.map(({ name }) => name));
+  const { runningVariables: read } = vault;
+  const running = await beforeChanges(deps, () =>
+    runningVariables(deps, {
+      plan,
+      connector:
+        adds && read !== undefined
+          ? {
+              runningVariables: async (input) =>
+                (await read(input))?.filter(({ name }) => listed.has(name)),
+            }
+          : vault,
+      engine: options.engine,
+      region: target.region,
+      runs,
+      stored: vault,
+      again,
+    }),
+  );
+  if (earlierServer) {
+    await requireListedVariables(deps, { plan, replaced: SERVER_SETTINGS, again });
+  }
+  const values = await beforeChanges(deps, () =>
+    gatherManagedValues(deps, {
+      plan,
+      plugin,
+      connector: vault,
+      outputs: withCache(before),
+      held,
+      ...(runs === undefined ? {} : { runs: { computeKind: runs.computeKind } }),
+      running,
+      server,
+      unread: async () => earlierServer,
+      ...(earlierServer ? { replaced: SERVER_SETTINGS } : {}),
+      region: target.region,
+      appUrl: ({ app_fqdn: host }) =>
+        typeof host === "string" && host !== "" ? `https://${host}` : undefined,
+      planOnly: options.planOnly === true,
+      refuses: (list) =>
+        tooLong(list, 25 * 1024, STORE, `Shorten it, then run \`${again}\` again.`),
+      ...(options.valueServices === undefined ? {} : { services: options.valueServices }),
+      ...(options.secrets === undefined ? {} : { secrets: options.secrets }),
+      again,
+    }),
+  );
 
   const domain = plan.dns.domain;
   const bindable =
@@ -260,9 +375,11 @@ export async function runAzureProvision(
     zone !== undefined &&
     domain !== undefined &&
     normalizeHostName(domain) === normalizeHostName(zone.zoneName);
-  // Azure wants a Container App's zone apex as an A record to the environment's IP (`static_ip`).
-  const apexIp = apex && target.compute === "container-apps";
-  const appType = apexIp ? "A" : "CNAME";
+  // An A record to `static_ip`: Azure wants it for a Container App's zone apex, and a server keeps
+  // its address while anyone could take its name at Azure once the server is gone.
+  const byAddress =
+    target.compute === "vm-compose" || (apex && target.compute === "container-apps");
+  const appType = byAddress ? "A" : "CNAME";
   /** {@link verifiedInZone} with the outputs an earlier apply left in the state (none at first). */
   async function verifiedEarlier(zone: ManagedDnsZone, name: string): Promise<boolean> {
     // Without a state the engine answers no outputs; a failure here is a real one, and going on
@@ -280,13 +397,16 @@ export async function runAzureProvision(
       });
     return verifiedInZone(zone, name, earlier, addressOf(earlier));
   }
-  /** Where the domain points: the environment's IP at a Container App's apex, else `app_fqdn`. */
+  /** Where the domain points: `static_ip` for an A record, else `app_fqdn`. */
   const addressOf = (outputs: Record<string, unknown>) =>
-    apexIp ? outputs.static_ip : outputs.app_fqdn;
+    byAddress ? outputs.static_ip : outputs.app_fqdn;
+  const chosenBinding = target.components.compute?.config.customDomain === true;
+  // Azure makes the certificate only for a domain that points at the app: the first plan of an app
+  // that moves can't have it.
   let bound =
     bindable &&
-    (target.components.compute?.config.customDomain === true ||
-      (zone !== undefined && (await verifiedEarlier(zone, domain))));
+    !moves &&
+    (chosenBinding || (zone !== undefined && (await verifiedEarlier(zone, domain))));
 
   const renderedFiles = new Set<string>();
   const writeRendered = async (baseDir: string, file: ManagedCloudRenderedFile): Promise<void> => {
@@ -299,16 +419,26 @@ export async function runAzureProvision(
   // Render and approve the deploy workflow ONCE before any infra write or removal, and before
   // `round()` runs (since `round()` can run twice when binding a custom domain, a declined
   // hand-edited workflow must not be asked about a second time).
+  const web = requireWebProcess(plan, "the Azure render");
   const workflowFile = plugin.renderWorkflow({
     appName: plan.app.name,
     environment: deps.paths.environment,
     target,
     branch: plan.cicd.branch,
+    ...(domain === undefined ? {} : { domain }),
     ...(values.names.length > 0 ? { secretNames: values.names } : {}),
     ...managedBuildInputs(plan, values),
+    containerPort: web.port,
+    healthPath: web.healthPath,
+    ...managedRenderInputs(plan),
     ...managedCloudVariableInputs(plan),
-    imageRegistry: plan.cicd.registry === "ghcr" ? "ghcr" : "acr",
+    imageRegistry: target.components.registry === undefined ? "ghcr" : "acr",
   });
+  if (target.components.registry === undefined) {
+    deps.reporter.warn(
+      "This plan is from before OpsCrew gave an app on Azure a container registry of its own. Azure can start the app's image from GitHub's registry only when that package is public. Run `opscrew design` again for a registry of its own (about $5 a month).",
+    );
+  }
   safeRepoPath(deps.paths.root, plan.cicd.workflowPath);
   const workflowRendered: RenderedFile = {
     path: plan.cicd.workflowPath,
@@ -323,7 +453,7 @@ export async function runAzureProvision(
 
   /** `binding` marks the round that follows the records, after this run already applied once. */
   const round = async (bind: boolean, binding = false): Promise<Round> => {
-    const rendered = bind ? withBinding(target, apex) : target;
+    const rendered = bind || chosenBinding ? withBinding(target, apex, bind) : target;
     const hclFiles = plugin.renderHcl({
       appName: plan.app.name,
       environment: deps.paths.environment,
@@ -332,7 +462,7 @@ export async function runAzureProvision(
       dnsProvider: plan.dns.provider,
       githubRepo: options.githubRepo,
       branch: plan.cicd.branch,
-      containerPort: requireWebProcess(plan, "the Azure render").port,
+      containerPort: web.port,
       secretNames: values.names,
       ...managedRenderInputs(plan),
     });
@@ -358,6 +488,14 @@ export async function runAzureProvision(
       ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
     });
     const planSummary = planned.summary;
+    const { text: changes, refused } = plannedChanges(planSummary, target);
+    if (refused !== undefined) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `${refused.message} Nothing was changed at Azure.`,
+        { hint: refused.hint },
+      );
+    }
 
     const policyResults = evaluatePlanPolicies(planSummary.planJson, plan);
     const failures = blockingPolicyFailures(policyResults);
@@ -387,9 +525,14 @@ export async function runAzureProvision(
     // The app's values are written only after an approved apply, so with one to write the plan is
     // asked and applied even when it changes nothing. The binding's round has none left to write.
     const earlier = await options.engine.output(infraDir, { env: deps.env });
+    // A new server has a first password that nobody knows, also where the app's stays the same.
+    values.newDatabase?.(planSummary.changes);
     const nothing =
       planChangesNothing(planSummary) && (binding || !(await hasManagedValues(values, earlier)));
+    const lost = changes.join(" ");
     if (options.planOnly === true || nothing) {
+      // The approval of a later run may only have this plan's hash.
+      if (lost !== "") deps.reporter.warn(`This plan changes the app that is deployed. ${lost}`);
       if (options.planOnly !== true) {
         deps.reporter.success(`The Azure infrastructure of ${plan.app.name} is up to date.`);
       }
@@ -398,7 +541,7 @@ export async function runAzureProvision(
     }
 
     const approvalTitle = `Apply Azure ${target.preset} plan for ${plan.app.name} (${target.region})`;
-    const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${binding ? "" : await managedValuesText(values, earlier, STORE)}`;
+    const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${lost === "" ? "" : ` ${lost}`}${databaseTlsText(target)}${binding ? "" : await managedValuesText(values, withCache(earlier), STORE)}`;
     const decision = await deps.approvals.request({
       kind: "iac-apply",
       title: approvalTitle,
@@ -422,6 +565,7 @@ export async function runAzureProvision(
       allowDestroy: planSummary.hasDestroy,
     });
 
+    if (!binding) await values.keep();
     deps.reporter.step("Applying approved Azure plan");
     const applyResult = await options.engine.apply(
       infraDir,
@@ -439,6 +583,12 @@ export async function runAzureProvision(
       appName: plan.app.name,
       planHash: planSummary.planHash,
       result: applyResult,
+      advice: (log) =>
+        nameTakenAdvice(
+          log,
+          plan.app.name,
+          `rg-opscrew-${plan.app.name}-${deps.paths.environment}`,
+        ),
     });
     await markManagedPlanApplied(deps, planned, policyResults);
     deps.reporter.success(
@@ -472,7 +622,7 @@ export async function runAzureProvision(
     zone,
     validation: asuidRecords(last.outputs),
     address: typeof address === "string" ? address : undefined,
-    noAddress: `The Azure ${target.compute} setup has no address (the \`${apexIp ? "static_ip" : "app_fqdn"}\` output) for ${domain} to point at, so OpsCrew wrote no record for the domain itself: the domain does not reach the app yet.`,
+    noAddress: `The Azure ${target.compute} setup has no address (the \`${byAddress ? "static_ip" : "app_fqdn"}\` output) for ${domain} to point at, so OpsCrew wrote no record for the domain itself: the domain does not reach the app yet.`,
     planOnly,
     // Without the zone OpsCrew can't tell a root domain, where a Container App needs an A record.
     ...(zone === undefined &&
@@ -503,6 +653,12 @@ export async function runAzureProvision(
       applyResult = last.applyResult ?? applyResult;
       bound = true;
     }
+  }
+
+  if (bindable && chosenBinding && !bound && !planOnly && zone === undefined) {
+    deps.reporter.warn(
+      `${domain} isn't bound to the app yet: the app has moved, and Azure binds a domain only once it points at the app. Change its records to those above, then run \`${again}\` again.`,
+    );
   }
 
   return {

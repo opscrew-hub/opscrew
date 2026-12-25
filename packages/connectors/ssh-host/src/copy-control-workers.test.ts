@@ -1,6 +1,6 @@
 // Feature 100 (T10005): the copy command's worker commands, and the key line that allows them.
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync } from "node:fs";
+import { chmodSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { FakeHost } from "./__fixtures__/fake-host";
@@ -222,6 +222,9 @@ describe.skipIf(!BASH_AVAILABLE)("a worker command while something else is at wo
     expect(run("worker-status mailer").status).toBe(0);
     harness.stub("flock", "exit 0", { log: false });
     harness.write("/srv/apps/shop/.snapshots/.held", "restore\n");
+    expect(run(`${command} mailer`)).toEqual(busy);
+    rmSync(harness.native("/srv/apps/shop/.snapshots/.held"));
+    harness.write("/srv/apps/shop/.maintenance", "{}\n");
     expect(run(`${command} mailer`)).toEqual(busy);
     expect(harness.exists("/state/compose.log")).toBe(false);
     expect(harness.exists(IDLE)).toBe(idle);

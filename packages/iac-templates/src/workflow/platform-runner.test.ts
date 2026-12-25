@@ -167,7 +167,10 @@ describe("GitLab on a runner of the user's own", () => {
       expect(job?.tags).toEqual([`opscrew-${plan.app.name}-prod`]);
       return job?.script?.[0];
     };
-    expect(verify("server")).toMatch(/^curl -fsS --resolve \S+:443:127\.0\.0\.1 /);
+    // The look for the page of a closed app (107), then the check itself.
+    expect(verify("server")).toMatch(
+      /^if curl -s --resolve \S+:443:127\.0\.0\.1 .*; else curl -fsS --resolve \S+:443:127\.0\.0\.1 /,
+    );
     expect(verify("host")).toMatch(
       /^EDGE="\$\(.*OPSCREW_HOST.*curl -fsS --resolve "\S+:443:\$EDGE" /,
     );

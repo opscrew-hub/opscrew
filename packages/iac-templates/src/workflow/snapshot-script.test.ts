@@ -901,6 +901,50 @@ describe.skipIf(!shWorks())("snapshot.sh", { timeout: 300_000 }, () => {
       expect(existsSync(`${work}/paused`)).toBe(false);
     });
 
+    it("leaves an app closed for maintenance closed, restored or not (107)", () => {
+      const id = taken();
+      writeFileSync(at(".maintenance"), "{}\n");
+      // As `opscrew maintenance on` left it: the web, workers and cron stopped, the data running.
+      for (const service of ["app", "worker"])
+        rmSync(`${work}/running/${service}`, { force: true });
+      approve(id);
+      const failed = snap(["restore", id], { RESTORE_FAIL: "kafka rows of before" });
+      expect(failed.status).toBe(1);
+      expect(failed.stderr).toContain(
+        ", and the app stays closed for maintenance: nothing changed.",
+      );
+      approve(id);
+      const restored = snap(["restore", id]);
+      expect(restored.status, restored.output).toBe(0);
+      for (const part of PARTS) expect(data(part)).toBe(`${part} rows of before`);
+      expect(callAt("docker compose start app")).toBe(-1);
+      expect(callAt("kamal-proxy pause")).toBe(-1);
+      expect(callAt("kamal-proxy resume")).toBe(-1);
+      expect(running("app")).toBe(false);
+      expect(running("worker")).toBe(false);
+      expect(existsSync(at(".maintenance"))).toBe(true);
+    });
+
+    it("ends an unfinished restore's hold and leaves an app closed for maintenance closed (107)", () => {
+      server();
+      writeFileSync(at(".maintenance"), "{}\n");
+      for (const service of ["app", "worker"])
+        rmSync(`${work}/running/${service}`, { force: true });
+      const names = "restore\ndata:db=20261107T120000Z\n";
+      write(at(".snapshots/.held"), names);
+      const held = snap(["hold"]);
+      expect(held.status, held.output).toBe(0);
+      expect(read(at(".snapshots/.held"))).toBe(names);
+      const resumed = snap(["resume"]);
+      expect(resumed.status, resumed.output).toBe(0);
+      expect(existsSync(at(".snapshots/.held"))).toBe(false);
+      expect(callAt("docker compose start app")).toBe(-1);
+      expect(callAt("kamal-proxy resume")).toBe(-1);
+      expect(running("app")).toBe(false);
+      expect(running("worker")).toBe(false);
+      expect(existsSync(at(".maintenance"))).toBe(true);
+    });
+
     it("starts no app on data it could not put back", () => {
       const id = taken();
       approve(id);

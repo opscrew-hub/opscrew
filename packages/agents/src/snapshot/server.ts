@@ -28,7 +28,12 @@ import {
   sha256Hex,
   taxLabel,
 } from "@opscrew/core";
-import { DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
+import {
+  CLOSED_PAGE_HTML,
+  canClose,
+  DEPLOY_PAUSED_VARIABLE,
+  maintenanceServers,
+} from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type CloudProvider,
@@ -38,6 +43,8 @@ import {
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import { defaultTcpConnect, formatUtc } from "@opscrew/secops";
+import { closeAgain } from "../app-control/maintenance";
+import { readMaintenancePage } from "../app-control/maintenance-page";
 import type { PhaseDeps } from "../context";
 import { destroyTexts } from "../destroy/texts";
 import { requireNoGameMigration } from "../game-migrate";
@@ -59,6 +66,7 @@ import {
   provisionedElsewhereHint,
   serverAddress,
 } from "../shared";
+import { askClosed, type ServerClosedReading } from "../shared/closed";
 import { codeOf } from "../shared/errors";
 import { cloudServerName } from "../shared/servers";
 import { pollUntil } from "../shared/wait";
@@ -659,7 +667,8 @@ function restoreLines(
 
 /**
  * The app's health endpoint, as `opscrew verify` checks it, polled until it answers 200 or 5
- * minutes have passed; `undefined` when this computer does not know where the app is.
+ * minutes have passed. `skip`: the app is closed for maintenance (feature 107) and its page answers.
+ * `undefined` when this computer does not know where the app is.
  */
 export async function appHealth(
   run: SnapshotRun,
@@ -690,7 +699,7 @@ export async function appHealth(
   await pollUntil(
     async () => {
       last = await checkHealth(url, ctx);
-      return last.status === "pass" ? true : undefined;
+      return last.status === "fail" ? undefined : true;
     },
     {
       timeoutMs: HEALTH_WAIT_MS,
@@ -780,6 +789,10 @@ export async function restoreServerSnapshot(
   };
   const relogin = await plannedRelogin(run, found.entry, repository);
   const standbys = restoredStandbys(run.plan, extra?.name ?? APP_SERVER, flags);
+  // The snapshot may be from before the app closed for maintenance (107).
+  const closed = await closedApp(run, extra?.name ?? APP_SERVER, services);
+  // Read now: the approval names it, and nothing about it can fail once the server is rebuilt.
+  const page = closed === undefined || closed === "open" ? undefined : await pageFor(run);
   const lines = restoreLines(
     found,
     snapshots,
@@ -790,6 +803,15 @@ export async function restoreServerSnapshot(
         `Then OpsCrew copies the standby of ${standby.service.name} again (\`opscrew db replica rebuild\`), since the restore replaced a data folder that replication can't follow:`,
         ...standby.lines,
       ]),
+      ...(closed === undefined
+        ? [
+            `OpsCrew can't tell now whether the app is closed for maintenance, since its servers don't answer. If it is, the rebuild may open it: close it again with \`opscrew maintenance on${flags}\` once the ${noun} is back.`,
+          ]
+        : closed === "open"
+          ? []
+          : [
+              `The app is closed for maintenance, and this snapshot may be from before it closed: the ${noun} may let visitors in and run the app's workers from its start until OpsCrew closes the app there again, right after the rebuild. It closes with ${page?.words}.`,
+            ]),
     ],
     // Only the app's server is ever one OpsCrew created for an own target (ADR 0029, D15).
     extra === undefined && createdTarget(run.plan)?.provider === server.provider,
@@ -869,6 +891,30 @@ export async function restoreServerSnapshot(
       server,
       ...(rebuildWarnings.length > 0 ? { warnings: rebuildWarnings } : {}),
     };
+    if (page !== undefined && closed !== undefined && closed !== "open") {
+      deps.reporter.step(`Closing the app again on the ${noun} ${server.name}`);
+      try {
+        const keeps = await closeAgain(deps, run.plan, extra?.name ?? APP_SERVER, closed, page, {
+          ...(services.remote === undefined ? {} : { remote: services.remote }),
+          ...(services.sleep === undefined ? {} : { sleep: services.sleep }),
+          ...(services.now === undefined ? {} : { now: services.now }),
+        });
+        await audit("app closed again", server.name);
+        if (keeps === false) {
+          deps.reporter.warn(
+            `The snapshot ${id} brought back OpsCrew's programs or the app's site from a version that can't keep an app closed, so visitors may not get the maintenance page, and a restart of the ${noun} may start the app. Run \`opscrew provision${flags}\` now: it updates them, and the app stays closed.`,
+          );
+        }
+      } catch (error) {
+        throw new OpsCrewError(
+          "COMMAND_FAILED",
+          deps.redactor.redact(
+            `Rebuilt the ${noun} ${server.name} from the snapshot ${id}, but could not close the app there again, so it may be open: ${errorText(error)}`,
+          ),
+          { hint: `Close it with \`opscrew maintenance on${flags}\`.` },
+        );
+      }
+    }
     // The services first: the app may not answer before they take its current values again.
     const given =
       relogin === undefined
@@ -880,7 +926,7 @@ export async function restoreServerSnapshot(
     }
     deps.reporter.step("Checking that the app answers (up to 5 minutes)");
     const health = await appHealth(run, services);
-    if (health !== undefined && health.status !== "pass") {
+    if (health?.status === "fail") {
       throw new OpsCrewError(
         "COMMAND_FAILED",
         deps.redactor.redact(
@@ -903,12 +949,12 @@ export async function restoreServerSnapshot(
     }
     deps.reporter.success(
       deps.redactor.redact(
-        `Rebuilt the ${noun} ${server.name} of ${environment} from the snapshot ${id}${note}, and the app answers: ${health.message}`,
+        `Rebuilt the ${noun} ${server.name} of ${environment} from the snapshot ${id}${note}${health.status === "skip" ? `. ${health.message}` : `, and the app answers: ${health.message}`}`,
       ),
     );
     const provision = restoredKeysNote(keys, flags);
     if (provision !== undefined) deps.reporter.info(provision);
-    return { ...result, checked: true };
+    return { ...result, checked: health.status === "pass" };
   };
   if (relogin === undefined) return rebuild();
   // Pausing the deploys replaces the pause there now.
@@ -927,6 +973,53 @@ export async function restoreServerSnapshot(
         throw keptPaused(error, again);
       }),
   );
+}
+
+/**
+ * How the app is closed for maintenance (107), as its servers say before `server` is rebuilt: `open`
+ * too for a server without a copy of the app, undefined when none of them answers.
+ */
+async function closedApp(
+  { deps, plan }: SnapshotRun,
+  server: string,
+  services: ServerSnapshotServices,
+): Promise<ServerClosedReading | "open" | undefined> {
+  const names = maintenanceServers(plan).map(({ name }) => name);
+  if (!canClose(plan) || !names.includes(server)) return "open";
+  const said = await Promise.all(
+    names.map(async (name) => {
+      const shell = await serverShell(
+        deps,
+        plan,
+        name,
+        services.remote === undefined ? {} : { remote: services.remote },
+      ).catch(() => undefined);
+      return shell === undefined ? undefined : askClosed(shell.remote, plan.app.name);
+    }),
+  );
+  const closed = said.filter(
+    (each): each is ServerClosedReading => each !== undefined && each !== "open",
+  );
+  return closed.find((each) => each !== "unreadable") ?? closed[0] ?? said.find((each) => each);
+}
+
+/**
+ * The page the rebuilt server closes the app with, and the approval's words for it: OpsCrew's when the
+ * user's own can't be used, so that the app closes all the same.
+ */
+async function pageFor({
+  deps,
+  plan,
+}: SnapshotRun): Promise<{ html: string; sha256: string; words: string }> {
+  const own = { html: CLOSED_PAGE_HTML, sha256: sha256Hex(CLOSED_PAGE_HTML) };
+  try {
+    const { html, sha256, file } = await readMaintenancePage(deps.paths, plan);
+    return { html, sha256, words: `${file ?? "OpsCrew's page"} (SHA-256 ${sha256})` };
+  } catch (error) {
+    if (!(error instanceof OpsCrewError)) throw error;
+    const why = error.message.replace(NOTHING_CHANGED, "").replace(/[.\s]+$/, "");
+    return { ...own, words: `OpsCrew's page (SHA-256 ${own.sha256}), since ${why}` };
+  }
 }
 
 /**

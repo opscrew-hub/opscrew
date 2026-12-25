@@ -14,6 +14,7 @@ import { edgeProvider } from "@opscrew/edge-providers";
 import type { EdgeProviderId } from "@opscrew/plan-schema";
 import { BASELINE_HEADERS, HSTS, shellQuote, splitByOrigin } from "../runtime/services";
 import type { BasicAuthSite } from "./basic-auth";
+import { openlitespeedClosed } from "./closed";
 import { appProxyAlias, appProxyUpstream } from "./index";
 import { httpsPortSuffix, LOCALHOST_TLS } from "./localhost";
 import { ACME_WEBROOT, certbotLive, MOZILLA_CIPHERS, RELOAD_DIR } from "./nginx";
@@ -259,16 +260,21 @@ export const OPENLITESPEED_ERROR_PAGE = [
   "",
 ].join("\n");
 
-/** A virtual host's error pages: the errors OpenLiteSpeed answers itself show OpsCrew's page. */
-const ERROR_PAGES = [
-  ...[400, 403, 404, 405, 408, 413, 500, 502, 503, 504].flatMap((code) =>
-    block(`errorPage ${code}`, [set("url", ERROR_PAGE)]),
-  ),
-  ...block(`context ${ERROR_PAGE}`, [
-    set("location", `${SERVED}${ERROR_PAGE}`),
-    set("allowBrowse", 1),
-  ]),
-];
+/**
+ * A virtual host's error pages: the errors OpenLiteSpeed answers itself show OpsCrew's page, and a
+ * 503 the one at `unavailable`.
+ */
+function errorPages(unavailable = ERROR_PAGE): string[] {
+  return [
+    ...[400, 403, 404, 405, 408, 413, 500, 502, 503, 504].flatMap((code) =>
+      block(`errorPage ${code}`, [set("url", code === 503 ? unavailable : ERROR_PAGE)]),
+    ),
+    ...block(`context ${ERROR_PAGE}`, [
+      set("location", `${SERVED}${ERROR_PAGE}`),
+      set("allowBrowse", 1),
+    ]),
+  ];
+}
 
 /**
  * The rewrite block of `rules`, none without rules. The error page is never rewritten: a refusal
@@ -288,7 +294,7 @@ export const OPENLITESPEED_CATCH_ALL = [
   "# Every hostname no OpsCrew app on this server serves: refused with 403.",
   set("docRoot", `${SERVED}/`).trim(),
   "",
-  ...ERROR_PAGES,
+  ...errorPages(),
   ...rewrite(["RewriteRule ^ - [F]"]),
 ].join("\n");
 
@@ -341,6 +347,8 @@ export interface OpenLiteSpeedSite {
    * on `context /`, leaving exact `context exp:^<healthPath>$` unauthenticated.
    */
   basicAuth?: BasicAuthSite | undefined;
+  /** The app whose page this site shows while `opscrew maintenance on` keeps it closed (107). */
+  closedApp?: string | undefined;
 }
 
 /** How the app's virtual host serves its hostnames. */
@@ -546,6 +554,10 @@ export function openlitespeedSite(
           set("respBuffer", 0),
         ]),
       ];
+  const closed =
+    site.closedApp === undefined
+      ? undefined
+      : openlitespeedClosed(site.closedApp, ERROR_PAGE, OPENLITESPEED_INPUT.sites, how.acme);
   const basicAuth = site.basicAuth;
   const realmBlock =
     basicAuth === undefined
@@ -573,7 +585,14 @@ export function openlitespeedSite(
     set("docRoot", `${SERVED}/`).trim(),
     set("enableGzip", 0).trim(),
     "",
-    ...ERROR_PAGES,
+    ...errorPages(closed?.url),
+    ...(closed === undefined
+      ? []
+      : block(closed.context.head, [
+          set("location", closed.context.location),
+          set("allowBrowse", 1),
+          ...heredoc("extraHeaders", closed.context.headers),
+        ])),
     ...processorBlocks,
     ...realmBlock,
     ...block("context /", [
@@ -608,7 +627,7 @@ export function openlitespeedSite(
           "# Upgrade handshakes are authenticated by the matching `context /` realm above.",
         ]),
     ...block("websocket /", [set("address", primaryAddress)]),
-    ...rewrite(rewriteRules(site, how)),
+    ...rewrite([...(closed?.rules ?? []), ...rewriteRules(site, how)]),
     ...(how.tls.length > 0 ? block("vhssl", [...how.tls, ...TLS_LINES]) : []),
     "# Off: an answer is kept only when the app asks for it (X-LiteSpeed-Cache-Control).",
     ...block("module cache", [

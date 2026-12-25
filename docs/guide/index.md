@@ -112,6 +112,7 @@ catalogue. Its schema is
 
 - [Your app's logs and resource figures](logs-and-status.md)
 - [Starting, stopping and restarting your app](start-stop.md)
+- [Closing your app for maintenance](maintenance.md)
 - [OpsCrew's agent on the server: live logs for the dashboard](server-agent.md)
 - [Game-server action agent: bounded day-to-day actions](game-server-agent.md)
 - [Advice on size, cost and upkeep](advise.md)

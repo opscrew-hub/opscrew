@@ -10,6 +10,7 @@ import {
   AGENT_PROXY_SERVICE,
   AGENT_SERVICE,
   appDir,
+  canClose,
   DEPLOY_SECRETS,
   deploySecretName,
   edgeProxy,
@@ -23,7 +24,9 @@ import { failureReason } from "../destroy/deletion";
 import { commandFlags } from "../environments/choice";
 import { type GitHubSetup, setupGitHub } from "../provision/credentials";
 import type { ProvisionServices } from "../provision/types";
+import { openCommand } from "../retarget/closed";
 import {
+  AppClosedError,
   copyDump,
   databaseSize,
   dumpDatabase,
@@ -40,6 +43,7 @@ import {
 } from "../retarget/server-ops";
 import { downtimeMinutes, MAINTENANCE_WINDOW_TITLE, sizeText } from "../retarget/texts";
 import { requireGitRepo, serverWords, writePlanIfChanged } from "../shared";
+import { askClosedAgain, closedRefusal } from "../shared/closed";
 import { codeOf, hintOf } from "../shared/errors";
 import {
   reloadAgent,
@@ -118,8 +122,50 @@ interface WindowSetup {
   target: CheckPauseTarget;
 }
 
+/**
+ * Stops a window of an app that `opscrew maintenance on` closed (feature 107): each one ends, or
+ * goes back, with the app running. A server that doesn't say so stops it too.
+ */
+async function requireOpenApp(run: MoveRun): Promise<void> {
+  const closed = await isClosed(run);
+  if (closed === false) return;
+  if (closed) throw await refusedClosed(run);
+  throw new OpsCrewError("COMMAND_FAILED", `${CLOSED_UNKNOWN}. Nothing was changed.`, {
+    hint: `Check that it is on and answers, then run \`${MOVE_COMMAND}\` again.`,
+  });
+}
+
+const CLOSED_UNKNOWN =
+  "The app's server did not say whether the app is closed for maintenance, so OpsCrew does not move its data";
+
+/** The refusal of a window of a closed app. */
+async function refusedClosed({ deps, move }: MoveRun): Promise<OpsCrewError> {
+  const { root, environment, app: key } = deps.paths;
+  return closedRefusal(
+    `move ${move.service} to ${serverWords(move.to)}`,
+    await commandFlags(root, environment, key),
+  );
+}
+
+/** What ends a window whose app closed after it began. */
+async function closedMeanwhile({ deps, plan }: MoveRun): Promise<OpsCrewError> {
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${plan.app.name} was closed for maintenance meanwhile`,
+    { hint: `Open it with \`${await openCommand(deps)}\`.` },
+  );
+}
+
+/** Whether the app is closed; undefined when its server doesn't say. */
+async function isClosed({ plan, app, services }: MoveRun): Promise<boolean | undefined> {
+  if (!canClose(plan)) return false;
+  const said = await askClosedAgain(app.remote, plan.app.name, services.sleep);
+  return said === undefined ? undefined : said !== "open";
+}
+
 async function windowSetup(run: MoveRun): Promise<WindowSetup> {
   const { deps, plan, move, services } = run;
+  await requireOpenApp(run);
   const github = await setupGitHub(deps, await requireGitRepo(deps), services);
   const service = plan.services.find((each) => each.name === move.service);
   return {
@@ -136,6 +182,7 @@ async function windowSetup(run: MoveRun): Promise<WindowSetup> {
 
 /**
  * The window, from `deployed` to `switched`:
+ * - refused while the app is closed for maintenance ({@link requireOpenApp}), then again once approved;
  * - before any change: the app's settings on its server read and their switch prepared (refused
  *   when they don't hold the database's address as OpsCrew writes it), the app started on the old
  *   copy when an earlier window stopped it before the switch, and for a copy the database's size
@@ -154,7 +201,8 @@ async function windowSetup(run: MoveRun): Promise<WindowSetup> {
  *   seen on the new copy), the old copy stopped, and the check and the deploys resumed.
  *
  * Before the app starts on the new copy, any failure puts the app's settings back, starts the app
- * on the old copy and stops with the cause and the next step; the step stays `deployed`. Once it
+ * on the old copy (not one closed meanwhile) and stops with the cause and the next step; the step
+ * stays `deployed`. Once it
  * has started there, the move only goes forward ({@link forwardFailure}), as does a window that
  * stopped after it switched the settings ({@link rollForward}).
  */
@@ -179,7 +227,11 @@ export async function moveWindow(run: MoveRun): Promise<DeployPlan> {
     deps.reporter.warn(
       "An earlier run stopped during the maintenance window, before the app's settings were switched. OpsCrew starts the app on the old copy again first; the window is repeated.",
     );
-    await startService(app.remote, "app", ops);
+    try {
+      await startService(app.remote, "app", ops);
+    } catch (error) {
+      throw error instanceof AppClosedError ? await refusedClosed(run) : error;
+    }
     await audited(deps, "start app", app.name, "the app runs again on the old copy");
   }
   // The app runs on the old copy here, with nothing copied yet.
@@ -200,6 +252,7 @@ export async function moveWindow(run: MoveRun): Promise<DeployPlan> {
   const sized = { ...run, plan };
   const approval = await approveWindow(sized, ops, env, copies ? size : undefined);
   return withDeploysPaused(deps, github, plan, run.services, "opscrew provision", async () => {
+    await requireOpenApp(sized);
     // Again with the deploys paused: one that ended since may have started a copy.
     await requireCopiesStopped(deps, plan, run.services, words);
     // The scheduled check opens no issue while the app is offline for the window.
@@ -211,6 +264,10 @@ export async function moveWindow(run: MoveRun): Promise<DeployPlan> {
       await stopService(app.remote, "app", ops);
       await audited(deps, "stop app", app.name);
       if (copies) await copyDatabase(sized, ops, size);
+      // From a checkout that doesn't record this move, say: the start below would open it.
+      const closed = await isClosed(sized);
+      if (closed) throw await closedMeanwhile(sized);
+      if (closed === undefined) throw new OpsCrewError("COMMAND_FAILED", CLOSED_UNKNOWN);
       // A copy started elsewhere meanwhile wrote to the old copy after its dump.
       await requireCopiesStopped(deps, plan, run.services, words, true);
       if (changes) {
@@ -267,6 +324,7 @@ async function rollForward(
   );
   const approval = await approveWindow(run, ops, { ...env, switched: true }, undefined);
   return withDeploysPaused(deps, github, plan, run.services, "opscrew provision", async () => {
+    await requireOpenApp(run);
     await changeCheckPause(deps, target, plan, "retarget", "provision", approval);
     try {
       if (env.after !== env.before) await storeAppEnv(deps, github, plan, env, "after");
@@ -309,18 +367,21 @@ async function forwardFailure(
 
 /**
  * Starts the app, its workers and cron on the app's server, and waits until it is healthy;
- * `done.appStarted` is set just before the start.
+ * `done.appStarted` is set just before the start, and unset when the app closed before it.
  */
-async function startOnNewCopy(
-  { deps, plan, move, app, to, services }: MoveRun,
-  ops: ServerOpOptions,
-  done: { appStarted: boolean },
-) {
+async function startOnNewCopy(run: MoveRun, ops: ServerOpOptions, done: { appStarted: boolean }) {
+  const { deps, plan, move, app, to, services } = run;
   deps.reporter.step(
     `Starting ${plan.app.name} against ${move.service} on ${serverWords(to.name)}`,
   );
   done.appStarted = true;
-  await startService(app.remote, "app", ops);
+  try {
+    await startService(app.remote, "app", ops);
+  } catch (error) {
+    if (!(error instanceof AppClosedError)) throw error;
+    done.appStarted = error.started;
+    throw await closedMeanwhile(run);
+  }
   await audited(deps, "start app", app.name);
   await waitAppReady(app.remote, plan, {
     ...ops,
@@ -601,10 +662,22 @@ async function rollBack(run: MoveRun, cause: unknown, done: WindowDone): Promise
     }
     await reloadAgent(deps, app, plan);
   }
+  // One that `opscrew maintenance on` closed meanwhile (107) stays stopped, and closed.
+  // When the server doesn't say, its own look in the start decides.
   try {
+    if (await isClosed(run)) throw new AppClosedError(false);
     await startService(app.remote, "app", done.ops);
   } catch (error) {
     await resumeCheck(deps, done.target, plan, done.approval);
+    if (error instanceof AppClosedError) {
+      return new OpsCrewError(
+        codeOf(cause),
+        `The maintenance window failed: ${failureReason(cause)}. The app is still closed for maintenance, on ${old}; the new copy on ${serverWords(move.to)} is not used.`,
+        {
+          hint: `Open the app with \`${await openCommand(deps)}\`, then run \`${MOVE_COMMAND}\` again.`,
+        },
+      );
+    }
     return new OpsCrewError(
       "COMMAND_FAILED",
       `The maintenance window failed (${failureReason(cause)}), and OpsCrew could not start the app on ${old} again: ${failureReason(error)}. Your app may be offline.`,

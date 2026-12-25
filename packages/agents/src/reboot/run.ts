@@ -35,6 +35,7 @@ import { NOTHING_CHANGED } from "../promote/shared";
 import { providerProfile } from "../providers";
 import { type DataEncryptionKey, readDataKey } from "../provision/data-encryption";
 import { provisionedElsewhereHint } from "../shared";
+import { parseClosedReading } from "../shared/closed";
 import { holdUnit } from "../shared/hold-unit";
 import { pollUntil } from "../shared/wait";
 import { otherAppsOnServer } from "../shares/guard";
@@ -182,10 +183,11 @@ async function readServerState(
   server: AppServer,
   noun: string,
   services: RebootServices,
-): Promise<{ bootId: string | undefined; stopped: ServerStoppedReading }> {
+): Promise<{ bootId: string | undefined; stopped: ServerStoppedReading; closed: boolean }> {
   const { deps, plan } = run;
   let bootId: string | undefined;
   let stopped: ServerStoppedReading = { kind: "absent" };
+  let closed = false;
   try {
     const { remote } = await serverShell(
       deps,
@@ -201,6 +203,7 @@ async function readServerState(
       .catch(() => undefined);
     if (stopRead !== undefined && stopRead.exitCode === 0) {
       stopped = parseStoppedReadOutput(stopRead.stdout);
+      closed = parseClosedReading(stopRead.stdout) !== undefined;
     }
   } catch {
     // Unreachable or no deploy login here: the approval is left to the terminal.
@@ -213,7 +216,7 @@ async function readServerState(
     decision: "allow",
     detail: bootId === undefined ? "boot id: not read" : `boot id: ${bootId}`,
   });
-  return { bootId, stopped };
+  return { bootId, stopped, closed };
 }
 
 /** The other OpsCrew apps on the app's server, sorted, or why they could not be looked for. */
@@ -327,7 +330,7 @@ export async function rebootServer(
   const { noun, console: where } = destroyTexts(provider);
 
   await requireNoRestore(run, noun);
-  const { bootId, stopped } = await readServerState(run, which, server, noun, services);
+  const { bootId, stopped, closed } = await readServerState(run, which, server, noun, services);
   const beside = await appsBeside(run, which, services);
   const others = "apps" in beside ? beside.apps : undefined;
   const bound = bootId !== undefined && others !== undefined;
@@ -389,7 +392,9 @@ export async function rebootServer(
           `- OpsCrew could not look for other apps on this ${noun} (${beside.reason}); any app on it is offline with it.`,
         ]),
     checksApp
-      ? "- OpsCrew then waits up to 5 minutes for the app's health endpoint to answer."
+      ? closed
+        ? "- The app is closed for maintenance and stays closed: OpsCrew waits up to 5 minutes for its maintenance page."
+        : "- OpsCrew then waits up to 5 minutes for the app's health endpoint to answer."
       : appStopped
         ? "- The app's health is not checked: the app is stopped and stays stopped."
         : !wait
@@ -497,6 +502,10 @@ export async function rebootServer(
     deps.reporter.warn(
       `${rebooted}, but OpsCrew does not know the server's address on this computer, so it did not check the app: ${provisionedElsewhereHint(`opscrew verify${flags}`)}.`,
     );
+    return { ...result, checked: false };
+  }
+  if (health.status === "skip") {
+    deps.reporter.success(deps.redactor.redact(`${rebooted}. ${health.message}`));
     return { ...result, checked: false };
   }
   if (health.status !== "pass") {

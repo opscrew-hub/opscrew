@@ -1,5 +1,5 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell syntax, not JavaScript templates.
-import { NOT_DEPLOYED_REASONS } from "@opscrew/core";
+import { CLOSED_FILE, NOT_DEPLOYED_REASONS } from "@opscrew/core";
 import { APP_SERVER, type DeployPlan, servicesOn, snapshotOffsiteOf } from "@opscrew/plan-schema";
 import { initStepsFor } from "../catalog";
 import {
@@ -9,6 +9,8 @@ import {
   basicAuthShellCheck,
   basicAuthShellRender,
   basicAuthSiteFor,
+  CLOSED_HEADER,
+  canClose,
   EDGE_DIR,
   edgeProxy,
 } from "../edge";
@@ -280,7 +282,7 @@ function basicAuthWriteLines(plan: DeployPlan, on: (cmd: string) => string): str
   const tlsDir = `${EDGE_DIR}/tls/${plan.app.name}`;
   const file = BASIC_AUTH_FILE[proxy];
   const missing = `Missing or invalid ${authVar} (expected <username>:<bcrypt-hash>). Run \\\`${provisionCommand(plan)}\\\` again to set it, then deploy again.`;
-  const render = basicAuthShellRender(proxy, site);
+  const render = basicAuthShellRender(proxy, site, [], canClose(plan) ? plan.app.name : undefined);
   return [
     [
       `BASIC_AUTH_CONTENT="$(${readVar(authVar)})"`,
@@ -343,6 +345,8 @@ export interface ServerSteps {
    * a digest, of an image the server doesn't run now; `$TARGET_IMAGE` is then that image.
    */
   rollbackChecks(noun: string): string[];
+  /** `check` from outside, unless `opscrew maintenance on` keeps the app closed on the server (107). */
+  unlessClosed(check: string): string;
   /** The rollback's check that the registry keeps `$TARGET_IMAGE`, then its images in `report`. */
   rollbackPulled(report: string): string[];
 }
@@ -485,6 +489,10 @@ export function serverSteps(
       `OUTCOME="$( ${onTarget(`cat ${targetDir}/${START_OUTCOME} 2> /dev/null || true`)})"`,
       `if [ "$OUTCOME" = finished ]; then printf 'SWITCHED=yes\\n' >> ${report}; fi`,
     ],
+    unlessClosed: (check) =>
+      canClose(plan)
+        ? `if ${onTarget(`test -f ${targetDir}/${CLOSED_FILE}`)}; then echo ${shellQuote(STAYS_CLOSED)}; else ${check}; fi`
+        : check,
     deployed: (image) =>
       pipelineDeployedLines(plan, {
         image,
@@ -532,6 +540,25 @@ export function serverSteps(
       `printf 'APP_IMAGE=%s\\nPREVIOUS_IMAGE=%s\\n' "$TARGET_IMAGE" "$RUNNING_IMAGE" > ${report}`,
     ],
   };
+}
+
+/** What a pipeline says instead of its check from outside while the app is closed (107). */
+const STAYS_CLOSED =
+  "The app is closed for maintenance and stays closed. The server checked the new version itself.";
+
+/**
+ * `check`, a pipeline's check of `url` from outside, unless the app answers with the page of
+ * `opscrew maintenance on` (107): its 503 is no failure, and its `Retry-After` would hold curl's retries
+ * for minutes. `options` are curl's, with a space before them.
+ */
+export function unlessClosedPage(
+  plan: DeployPlan,
+  url: string,
+  check: string,
+  options = "",
+): string {
+  if (!canClose(plan)) return check;
+  return `if curl -s${options} --max-time 30 -o /dev/null -D - "${url}" | grep -qi '^${CLOSED_HEADER}: on'; then echo ${shellQuote(STAYS_CLOSED)}; else ${check}; fi`;
 }
 
 /**

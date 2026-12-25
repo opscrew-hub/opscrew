@@ -148,8 +148,11 @@ Design doesn't offer what OpsCrew can't set up and connect: Aurora, DocumentDB, 
 database on the instance's own disk, S3 buckets, SES, EventBridge schedules, and a database or cache
 beside Lambda or Lightsail, which don't reach the private network. A plan that names one is refused
 before the apply, and the message says what to do. For files, mail and scheduled jobs, use a service
-of your own and give the app its settings. **An app that already has a bucket of OpsCrew's keeps
-it**, also when you run `design` again.
+of your own and give the app its settings. OpsCrew runs no cron jobs on AWS (from `vercel.json`,
+`cron.php` or `opscrew/declared.yaml`): `design` names the ones it found. Jobs that the app's own code
+starts, with node-cron or APScheduler for example, run where the app runs all the time, once in each
+copy of it; on Lambda they don't run on time, and `design` says so. **An app that already has a
+bucket of OpsCrew's keeps it**, also when you run `design` again.
 
 ## 4. Built-in cost traps & security guardrails
 
@@ -212,11 +215,11 @@ service: your app's image with the worker's command and the web task's secrets, 
 and no port, as many copies as its `count`. It gets its own `memoryMb` (on Fargate, the smallest
 size AWS allows that holds it, at the web task's CPU or more) and waits `stopGraceSeconds` for a
 stopping copy: on Fargate at most 120 seconds, ECS's limit there; on EC2 the full time. Design
-adds the workers it finds with their command, keeps your edits on a re-design, and prices a task
-for each copy that runs, at its own size. A worker marked `single` (a scheduler) stops its old
-copy before the new one starts, so it never runs twice. Lambda and Lightsail run only the web
-process, so design picks another compute for an app with workers, your own included, and refuses
-them when you set one. A worker command ending in `&` is refused: it would start in the background
+adds the workers it finds with their command and those of `opscrew/declared.yaml`, keeps your edits
+on a re-design, and prices a task for each copy that runs, at its own size. A worker marked `single`
+(a scheduler) stops its old copy before the new one starts, so it never runs twice. Lambda and
+Lightsail run only the web process, so design picks another compute for an app with workers, your
+own included, and refuses them when you set one. A worker command ending in `&` is refused: it would start in the background
 and its container would end at once.
 
 Until the first deploy, ECS runs a small placeholder (busybox from Amazon ECR Public) that answers

@@ -13,7 +13,7 @@
  *   forced-command `authorized_keys` line while enforcing ADR 0042 D4 isolation (`otherApps` empty
  *   and public key never placed outside this app's copies or without its forced command).
  */
-import { holdTest, OpsCrewError, sha256Hex } from "@opscrew/core";
+import { closedTest, holdTest, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import { appDirs } from "./constants";
 import { type HostFacts, otherActiveApps } from "./facts";
@@ -30,10 +30,10 @@ import {
 } from "./types";
 
 /** Current version of the `opscrew-copy-control` script (line 2 comment). */
-export const COPY_CONTROL_VERSION = 3;
+export const COPY_CONTROL_VERSION = 5;
 
 /** The version installed on a server whose key line names workers (feature 100). */
-export const COPY_CONTROL_WORKERS_VERSION = 4;
+export const COPY_CONTROL_WORKERS_VERSION = 6;
 
 /**
  * In an app's folder on a copy server: an empty file per worker the controller stopped there. A
@@ -218,13 +218,13 @@ export const COPY_CONTROL_BUSY_EXIT = 75;
 
 /**
  * Takes the server's deploy lock for a start or a stop, which change nothing while a deploy has it
- * or something holds the app: a deploy watches the containers it started, and one stopped under it
+ * or something holds or closed the app: a deploy watches the containers it started, and one stopped under it
  * would read as a crash. `$1` is what the answer says besides the app.
  */
 export const TAKE_LOCK = `take_lock() {
   if [ -L "$APP_DIR/.start.lock" ] || [ -L "$APP_DIR/.snapshots" ]; then refuse symlink 2; fi
   exec 9>"$APP_DIR/.start.lock"
-  if ! flock -n 9 || ${holdTest("$APP_DIR")}; then
+  if ! flock -n 9 || ${holdTest("$APP_DIR")} || ${closedTest("$APP_DIR")}; then
     printf '{"app":"%s",%s"action":"busy"}\\n' "$APP" "$1"
     exit ${COPY_CONTROL_BUSY_EXIT}
   fi

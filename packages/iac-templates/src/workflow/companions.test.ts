@@ -93,7 +93,9 @@ describe("multi-container companion workflow lifecycle (Feature 070 Wave 3)", ()
 
     // stopApp and startApp quiesce and restart enabled companions around restore/retarget/rollback.
     expect(stopApp(plan)).toBe("docker compose stop app rspamd postfix dovecot");
-    expect(startApp(plan)).toBe("docker compose start app rspamd postfix dovecot");
+    expect(startApp(plan)).toBe(
+      "if [ -f .maintenance ]; then docker compose start rspamd postfix dovecot; else docker compose start rspamd postfix dovecot app; fi",
+    );
   });
 
   it("recreates only companions with envFrom during app.env secret rotation (both apply and undo)", () => {

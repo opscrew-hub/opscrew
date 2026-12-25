@@ -6,7 +6,7 @@
  * own zod schemas (`AwsTargetSchema`, `DeployPlanSchema`).
  */
 import type { ManagedCloudCostLine } from "@opscrew/contracts";
-import { OpsCrewError, toPosixRelative } from "@opscrew/core";
+import { listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
 import {
   AWS_CLOUDFRONT_EDGE_SERVICE,
   type AwsPreset,
@@ -25,10 +25,17 @@ import {
 } from "@opscrew/plan-schema";
 import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
-import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
+import {
+  applyDeclared,
+  declaredForTarget,
+  readDeclared,
+  withDeclaredComponents,
+  withDeclaredFacts,
+} from "../declared";
 import { applyCloudChoices, withKeptGuardrails } from "../design/cloud-choices";
 import { designWorkers } from "../design/components";
 import { withDatabaseTls } from "../design/database-tls";
+import { idleProcesses } from "../design/idle-processes";
 import { withManagedApp } from "../design/managed-app";
 import { managedPhpBuild, managedPhpNotes, planPhpFieldsNotUsed } from "../design/managed-php";
 import { phpSetFlags, wordpressProbeNote, wordpressXmlrpcIgnored } from "../design/php-runtime";
@@ -243,15 +250,23 @@ export async function runAwsDesign(
     "managed-cloud",
     "AWS",
     declaredPath,
+    { workers: true },
   );
   const facts = withDeclaredFacts(rawFacts, declared);
   const requirements = options.requirements ?? (await readEnvironmentRequirements(deps.paths));
   const plugin = await loadAwsPlugin(deps, options);
   const nowIso = deps.clock.now().toISOString();
-  // The app's workers (#87): those the analysis found with a command, the previous plan's edits
-  // and the user's own; a worker task priced for each copy of those that run, at its own memory.
+  // The app's workers (#87): those the analysis found with a command, the previous plan's edits,
+  // the user's own and the declared ones (`applyDeclared` puts those in the plan); a worker task
+  // priced for each copy of those that run, at its own memory.
   const designed = designWorkers({ facts, requirements, previous });
-  const running = designed.workers.filter((worker) => worker.enabled);
+  const { processes } = withDeclaredComponents(
+    { app: { memoryMb: 0 }, processes: { workers: designed.workers, cron: [] }, services: [] },
+    declared,
+    rawFacts,
+    deps.paths.app,
+  );
+  const running = processes.workers.filter((worker) => worker.enabled);
   const load = workerLoad(running);
 
   const recommendedPreset = defaultPresetFor(requirements);
@@ -404,8 +419,19 @@ export async function runAwsDesign(
       "INVALID_INPUT",
       `The app's workers (${names.join(", ")}) would never run: OpsCrew runs only the web process on ${finalTarget.compute}.`,
       {
-        hint: "Pick a compute that runs them (--set compute.service=ecs-fargate), or turn them off with enabled: false in processes.workers of opscrew/plan.yaml, then run opscrew design again.",
+        hint: "Pick a compute that runs them (--set compute.service=ecs-fargate), or turn them off with enabled: false in processes.workers of opscrew/plan.yaml (of opscrew/declared.yaml for one that is there), then run opscrew design again.",
       },
+    );
+  }
+  const idle = idleProcesses("aws", rawFacts, rawDeclared);
+  if (idle !== undefined) warnings.push(idle);
+  // A library in the app's code starts these. Where the app runs all the time, so do they.
+  if (
+    finalTarget.compute.startsWith("lambda") &&
+    facts.services.some(({ kind }) => kind === "cron")
+  ) {
+    warnings.push(
+      "The app's code starts scheduled jobs itself. On Lambda they don't run on time, because Lambda runs the app only while it answers a request. Choose a compute that runs it all the time (--set compute.service=ec2-compose), or start the jobs yourself, for example with Amazon EventBridge Scheduler.",
     );
   }
   const php = managedPhpNotes({
@@ -545,7 +571,20 @@ export async function runAwsDesign(
     previous?.target.provider === "aws"
       ? planPhpFieldsNotUsed("AWS", previous.app.build, plan.app.build)
       : [];
-  for (const line of [...applied.lines, ...notUsed, ...planNotUsed]) {
+  // As on a server: one that was taken out of the declared file still runs.
+  const ownWorkers = designed.workers.filter(
+    ({ name, source, enabled }) =>
+      enabled &&
+      source === "user" &&
+      !declared?.processes?.workers?.some((worker) => worker.name === name),
+  );
+  const keptWorkers =
+    ownWorkers.length === 0
+      ? []
+      : [
+          `Kept from opscrew/plan.yaml, as only that file names ${ownWorkers.length === 1 ? "it" : "them"}: the ${ownWorkers.length === 1 ? "worker" : "workers"} ${listText(ownWorkers.map(({ name }) => name))}. To stop one, take it out of processes.workers there and run opscrew design again.`,
+        ];
+  for (const line of [...applied.lines, ...keptWorkers, ...notUsed, ...planNotUsed]) {
     const redacted = deps.redactor.redact(line);
     lines.push(redacted);
     deps.reporter.info(redacted);

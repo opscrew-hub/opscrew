@@ -14,7 +14,7 @@ import {
   renderCryptMoveOutScript,
   renderWordPressScript,
 } from "@opscrew/connector-ssh-host";
-import { holdTest } from "@opscrew/core";
+import { closedTest, holdTest } from "@opscrew/core";
 import { renderDeployment } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -186,7 +186,9 @@ describe("the one hold", () => {
     for (const workers of [false, true]) {
       const script = renderCopyControlScript({ workers });
       expect(locks(script).map((lock) => lock.checked)).toEqual([true]);
-      expect(script).toContain(`if ! flock -n 9 || ${holdTest("$APP_DIR")}; then`);
+      expect(script).toContain(
+        `if ! flock -n 9 || ${holdTest("$APP_DIR")} || ${closedTest("$APP_DIR")}; then`,
+      );
     }
   });
 

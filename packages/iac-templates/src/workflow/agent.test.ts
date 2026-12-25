@@ -247,7 +247,7 @@ describe("the deploy with the agent", () => {
   it("keeps the progress and the ids in a recreate's hold and a rollback's database step", () => {
     const recreate = stepOf(withPlan(server, { deploy: { strategy: "recreate" } }), "on", "start");
     expect(recreate.run).toMatch(
-      /trap '[^']*kamal-proxy resume shop[^']*; progress_exit; docker logout ghcr\.io > \/dev\/null 2>&1' EXIT/,
+      /trap '[^']*kamal-proxy resume shop[^']*; progress_exit; [^']*docker logout ghcr\.io > \/dev\/null 2>&1' EXIT/,
     );
     // The shared plan snapshots its database, so a rollback can restore it: that step is the
     // rollback's `release`.

@@ -4,6 +4,7 @@ import type { ApprovalRequest, RemoteExec } from "@opscrew/contracts";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { recordServerAddress } from "../shared";
+import { CLOSED_READ_PRESENT } from "../shared/closed";
 import { STOPPED_READ_ABSENT, STOPPED_READ_PRESENT } from "../status/stopped";
 import { createTestPhaseDeps, ScriptedApprovalHandler, SERVER_IPV4, testPlan } from "../testing";
 import { isCryptUnlockRequest, unlockCommand, unlockData } from "./unlock";
@@ -54,6 +55,8 @@ async function setupUnlock(options: {
   hasKey?: boolean;
   /** The plan has encryption turned off, and the server still has the volume. */
   off?: boolean;
+  /** `opscrew maintenance on` closed the app. */
+  closed?: boolean;
   /** The server has no volume. */
   noVolume?: boolean;
   /** What holds the app: the script then starts nothing. */
@@ -95,7 +98,7 @@ async function setupUnlock(options: {
           exitCode: 0,
           stdout: options.stopped
             ? `${STOPPED_READ_PRESENT}\n${JSON.stringify({ stoppedAt: "2026-12-13T04:00:00Z", runId: options.stoppedBy ?? "local-0123456789ab" })}\n`
-            : `${STOPPED_READ_ABSENT}\n`,
+            : `${STOPPED_READ_ABSENT}\n${options.closed === true ? `\n${CLOSED_READ_PRESENT}\n${JSON.stringify({ closedAt: "2026-12-13T04:00:00Z", runId: "1-1" })}\n` : ""}`,
           stderr: "",
         };
       }
@@ -255,6 +258,15 @@ describe("unlockData (T8115, SC-8105)", () => {
     const result = await unlockData(s.deps, { services: s.services });
     expect(result.stopped).toBe(true);
     expect(s.requests[0]?.details).toContain("stays stopped");
+  });
+
+  it("starts the databases of a closed app and says that it stays closed (107)", async () => {
+    const s = await setupUnlock({ closed: true });
+    const result = await unlockData(s.deps, { services: s.services });
+    expect(result).toMatchObject({ outcome: "unlocked", stopped: false });
+    expect(s.requests[0]?.details).toContain("starts the app's databases, caches and queues");
+    expect(s.deps.reporter.text()).toContain("the app stays closed for maintenance");
+    expect(s.deps.reporter.text()).not.toContain("and started the app");
   });
 
   it("doesn't call an app stopped that a promotion holds", async () => {

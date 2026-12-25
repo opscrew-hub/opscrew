@@ -27,6 +27,7 @@ import {
   type UnfinishedService,
 } from "@opscrew/core";
 import {
+  canClose,
   RESTORE_APPROVAL_FILE,
   RESTORE_STUCK,
   restoreApprovalLine,
@@ -614,7 +615,7 @@ function stuckError(
     : listText(servers.map((server) => `on ${serverWords(server)}`));
   const then =
     game === undefined
-      ? "That starts the app again."
+      ? `That starts the app again${canClose(run.plan) ? ", unless it is closed for maintenance" : ""}.`
       : `That lets deploys through again${game.starts ? " and starts the game" : `; then start the game on its server with \`${game.start}\``}.`;
   return new OpsCrewError(
     "COMMAND_FAILED",

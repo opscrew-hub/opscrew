@@ -81,7 +81,7 @@ import {
 import { readLinks, readPublishedPorts, serverShell, unpublishedOnNetwork } from "./servers";
 import { siteStatusReport } from "./site";
 import { type SnapshotStatus, snapshotStatusReport } from "./snapshots";
-import { type AppStoppedStatus, appStoppedReport } from "./stopped";
+import { type AppClosedStatus, type AppStoppedStatus, appStoppedReport } from "./stopped";
 import { emailTerminationStatusReport, type PendingEmailTermination } from "./termination";
 
 /** Options of {@link readServerContainers} and {@link readComponentStatus}. */
@@ -283,6 +283,8 @@ export interface ComponentStatusReport {
   controllers?: ControllersStatus;
   /** Whether the app was stopped on purpose (`.stopped` marker or Portainer status 2, 079). */
   stopped?: AppStoppedStatus;
+  /** `opscrew maintenance on` closed the app: since when, why and on which servers (107). */
+  closed?: AppClosedStatus;
   /** Servers at a `confirm-by-email` provider still awaiting email confirmation of termination. */
   awaitingTermination?: PendingEmailTermination[];
   /** Encryption at rest container state when `plan.dataEncryption` is enabled (081, FR-8119). */
@@ -459,6 +461,7 @@ async function serverStatusReport(
       ...(stopped !== undefined && stopped.status.kind !== "absent"
         ? { stopped: stopped.status }
         : {}),
+      ...(stopped?.closed === undefined ? {} : { closed: stopped.closed }),
     };
     // Nothing runs on a server, in Portainer or on this computer before provision ran.
     if (hasDeployment(plan) && linuxGsmOf(plan) === undefined) {

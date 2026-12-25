@@ -961,6 +961,39 @@ describe("controlApp on servers and localhost (T7903)", () => {
     expect(applied[2]?.[1]).toContain("'cache'");
   });
 
+  it.each(["start", "stop", "restart"] as const)(
+    "refuses to %s an app that is closed for maintenance right after its read, and asks nothing (107)",
+    async (verb) => {
+      const plan = splitStagingPlan();
+      const world = await snapshotWorld(plan, { answer: () => true });
+      world.deps.fetch = okFetch;
+      const { remote, executed } = makeFakeHostFactory({
+        [SERVER_IPV4]: { containers: [] },
+        // Closed on one server only: a deploy or an `on` cut on its way.
+        [DATA_IPV4]: {
+          containers: [],
+          closed: { closedAt: "2026-12-24T08:00:00Z", runId: "1-1" },
+        },
+      });
+      await expect(
+        controlApp(world.deps, {
+          verb,
+          services: {
+            remote,
+            otherApps: otherAppsStub(remote),
+            github: world.services.github,
+          },
+        }),
+      ).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("closed for maintenance"),
+        hint: expect.stringContaining("opscrew maintenance off"),
+      });
+      expect(world.handler.requests).toEqual([]);
+      expect(executed.map(({ kind }) => kind)).toEqual(["read", "read"]);
+    },
+  );
+
   it("includes marker state in the hash so marker-only stop/start replays fail with PLAN_HASH_MISMATCH (L3) and avoids duplicated read error prefix (N1)", async () => {
     const plan = stagingPlan([]);
     const world = await snapshotWorld(plan, { answer: () => true });

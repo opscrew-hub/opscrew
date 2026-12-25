@@ -14,7 +14,7 @@ export const CONTROLLER_RUN_RESULTS = [
   "new",
   /** A deploy, a snapshot or another command has the app's lock (or a copy's own server is at work). */
   "busy",
-  /** The app is stopped on purpose (feature 079). */
+  /** The app is stopped on purpose (feature 079), or closed for maintenance (feature 107). */
   "stopped",
   /** A restore, a rotation, a move or a promotion holds the app. */
   "held",

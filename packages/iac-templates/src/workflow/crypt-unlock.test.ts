@@ -375,7 +375,13 @@ describe("deploy workflow unlock step (081, T8109)", () => {
       expect(ends).toHaveLength(1);
       // The deploy's last act: a run that fails before it leaves the hold.
       const at = lines.indexOf(ends[0] ?? "");
-      expect(lines[at + 1]).toBe("echo finished > .start.outcome");
+      const last = lines.indexOf("echo finished > .start.outcome", at);
+      // Only an app closed for maintenance does something in between: it stops again.
+      expect(lines[at + 1]).toBe("if [ -f .maintenance ]; then");
+      expect(lines[last - 1]).toBe("fi");
+      const between = lines.slice(at + 1, last).join("\n");
+      expect(between).toContain("docker compose stop app");
+      expect(between).not.toMatch(/compose (up|start|restart|run)|kamal-proxy (deploy|resume)/);
       await run(ends[0] ?? "", "encryption 1\n");
       expect(existsSync(held)).toBe(false);
       await run(ends[0] ?? "", "promotion 1\n");
