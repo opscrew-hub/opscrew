@@ -203,7 +203,7 @@ packages/agents/src/provision/git-platform.ts, run.ts; shared/git-platform.ts; i
 ### Run statuses
 
 From the Build API (`build/builds`): `notStarted` and `postponed` → `queued`; `inProgress` →
-`running`; `cancelling` → `cancelled`; `completed` with `succeeded` → `success`, `failed` or
+`running`, and so does `cancelling` (its script may still work on the server, #587); `completed` with `succeeded` → `success`, `failed` or
 `partiallySucceeded` → `failed`, `canceled` → `cancelled`; anything else `unknown`. `url` is
 `_links.web.href`, `ref` the branch without `refs/heads/`, `sha` `sourceVersion`, `createdAt`
 `queueTime`.
