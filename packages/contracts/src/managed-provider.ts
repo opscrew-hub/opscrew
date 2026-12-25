@@ -170,6 +170,15 @@ export interface ManagedCloudDatabaseFacts {
   readonly keepsDays: number;
   /** What one server of this size and disk costs a month. Absent: OpsCrew has no price for it. */
   readonly monthlyUsd?: number;
+  /** The version it runs, as the cloud writes it (`17.5`, `POSTGRES_16`). Absent: not said. */
+  readonly version?: string;
+}
+
+/** The database that an app has already, before its infrastructure files are rendered again. */
+export interface ManagedCloudDeployedDatabase {
+  readonly engine: "postgres" | "mysql";
+  /** The version it runs, as the cloud writes it (`17.5`, `POSTGRES_16`). */
+  readonly version: string;
 }
 
 /** What a throwaway copy of a database is marked with (tags, or labels), by name. */
@@ -778,6 +787,11 @@ export interface ManagedCloudProviderDefinition {
      * `stateResources` holds. Absent: OpsCrew's own rule ends the old versions.
      */
     readonly fileRules?: ManagedCloudFileRules;
+    /**
+     * The database that the app has already: the files keep its version. Absent: it has none, and a
+     * new one gets the version that OpsCrew runs on a server.
+     */
+    readonly deployedDatabase?: ManagedCloudDeployedDatabase;
   }) => readonly ManagedCloudRenderedFile[];
   /** Pure keyless OIDC GitHub Actions deploy workflow renderer. */
   readonly renderWorkflow?: (input: {
