@@ -1,7 +1,8 @@
 /**
  * What the clouds change of a database by themselves, or its user in the cloud's console (issue
  * #540): a larger disk, its automatic growth, another zone after the standby took over, a newer
- * minor version. A later plan of the real AWS and Google providers must leave the database alone.
+ * minor version. A later plan of the real AWS and Google providers must leave the database alone. The
+ * same for Azure is in `azure/plan.docker.test.ts`: its provider signs in before it plans anything.
  *
  * Runs only with `OPSCREW_DOCKER_TESTS=1` and OpenTofu (`OPSCREW_TOFU_BIN` or `tofu` on PATH), which
  * downloads the providers. They sign in with made-up credentials: a plan that doesn't refresh asks
