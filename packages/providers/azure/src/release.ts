@@ -258,7 +258,9 @@ def its_end():
 end = until(its_end, MINUTES + 10)
 if end is None:
     az("post", its(f"/executions/{name}/stop"), needed=False)
-    stop(LATE)
+    if until(its_end, 5):
+        stop(LATE)
+    stop(f"{TOO_LONG}, and Azure didn't confirm that it was stopped. It may still run.")
 if status(end) != "Succeeded":
     stop(f"The release command (app.releaseCommand) failed, or took longer than {MINUTES} minutes: Azure says {status(end)} of it. The next step shows what it wrote.")
 print("The release command (app.releaseCommand) finished.")`;
@@ -313,7 +315,7 @@ export function jobReleaseSteps(input: {
     app: appName,
   }));
   const job = `${raw("JOB_ID", `${input.group}/providers/Microsoft.App/jobs/${input.job}`)}${raw("API_VERSION", input.apiVersion)}`;
-  return `      # The sign-in to Azure is good for an hour, and the image's build can take most of it.
+  return `      # The sign-in to Azure can end after an hour, and the image's build can take most of it.
 ${input.signIn}
       # In the new image, with the app's own settings. The version before it still runs.
       - name: Run the release command (app.releaseCommand)

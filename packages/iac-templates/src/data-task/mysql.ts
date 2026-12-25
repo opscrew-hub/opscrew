@@ -31,6 +31,10 @@ try=opscrew_data_try
 kept=opscrew_data_events
 # What a connection that only holds something says, so that the server knows it is there.
 beat="DO 1;"
+opening=
+# Nothing the server sets ends a connection of this script's or cuts what it reads. A wait for a lock
+# has an end: a FLUSH TABLES waits for the ones held here.
+session="SET SESSION wait_timeout = 86400, SESSION interactive_timeout = 86400, SESSION net_read_timeout = 86400, SESSION net_write_timeout = 86400, SESSION max_execution_time = 0, SESSION lock_wait_timeout = 300, SESSION innodb_lock_wait_timeout = 300, SESSION sql_big_selects = 1, SESSION sql_select_limit = 18446744073709551615, SESSION autocommit = 1, SESSION transaction_read_only = 0"
 # The password of the app's user now: its own, or one that lets in this run alone.
 key=$DATA_PASSWORD
 err="$work/err"
@@ -39,7 +43,7 @@ err="$work/err"
 client() {
   program=$1
   shift
-  "$program" --no-defaults --protocol=TCP --ssl-mode=REQUIRED --default-character-set=utf8mb4 "$@"
+  "$program" --no-defaults --protocol=TCP --ssl-mode=REQUIRED --init-command="$session" --default-character-set=utf8mb4 "$@"
 }
 # SQL from stdin as the user $1 on the live instance; as the app's on the one a copy comes from.
 as() {
@@ -72,6 +76,11 @@ quoted() { printf %s "$1" | sed "s/[\\\\']/\\\\&/g"; }
 size() { "$1" << SQL
 SET SESSION information_schema_stats_expiry = 0;
 SELECT COALESCE(SUM(DATA_LENGTH + INDEX_LENGTH), 0) FROM information_schema.TABLES WHERE TABLE_SCHEMA = '$DATA_NAME';
+SQL
+}
+others() { live << SQL
+SET SESSION information_schema_stats_expiry = 0;
+SELECT COALESCE(SUM(DATA_LENGTH + INDEX_LENGTH), 0) FROM information_schema.TABLES WHERE TABLE_SCHEMA <> '$DATA_NAME';
 SQL
 }
 # The version as a number: 8.4 is 804.
@@ -138,6 +147,24 @@ readable() {
   [ "$locked" = no ] || fail locked "$work/refused"
   case "$state" in *:emptied) fail unfinished ;; esac
 }
+# How far a run came: "loaded" is what the app has, or gets as soon as it is let in.
+job_look() {
+  look
+  at=- back=yes free=yes who=-
+  case "$state" in
+    *:locked) at=part ;;
+    *:emptied) at=part back=no ;;
+    *:ready) at=loaded back=no free=no ;;
+  esac
+  [ "$state" = - ] || who=\${state%:*}
+  has=- held=-
+  step=space
+  if [ "$locked" = no ]; then
+    has=$(size live) || broke "$err"
+    held=$(others) || broke "$err"
+  fi
+  say "done job=look run=$who at=$at app=$app back=$back free=$free bytes=$has others=$held"
+}
 note() { echo "ALTER USER '$keeper'@'%' COMMENT '$DATA_RUN:$1:$(echo "$charset" | cut -d " " -f 3,5 | tr " " :)';"; }
 let_in() {
   keep << SQL || { app=out; broke "$err"; }
@@ -190,11 +217,7 @@ SQL
     [ "$trusted" = 1 ] || fail no-triggers
   fi
   step=space
-  held=$(live << SQL
-SET SESSION information_schema_stats_expiry = 0;
-SELECT COALESCE(SUM(DATA_LENGTH + INDEX_LENGTH), 0) FROM information_schema.TABLES WHERE TABLE_SCHEMA <> '$DATA_NAME';
-SQL
-) || broke "$err"
+  held=$(others) || broke "$err"
   needs=$(awk -v a="$held" -v b="$(roomy "$2")" 'BEGIN { printf "%.0f", a + b }')
   ! more "$needs" "$DATA_DISK_BYTES" || fail no-space "" "needs=$needs disk=$DATA_DISK_BYTES"
 }
@@ -264,6 +287,7 @@ proved() {
   loads=$?
   cp "$err" "$work/try.err"
   drop_try || broke "$err"
+  [ -e "$work/made" ] || source_broke "$work/made.err"
   [ "$loads" = 0 ] || broke "$work/try.err"
   [ -e "$work/made" ] || broke "$work/made.err"
 }
@@ -354,11 +378,13 @@ SQL
     # Cut before the database was emptied, the app has all it had.
     if [ "$state $locked" = "$DATA_RUN:locked yes" ]; then let_in; fi
     step=load
+    source_broke "$work/made.err"
     [ ! -s "$work/load.err" ] || broke "$work/load.err"
     broke "$work/made.err"
   fi
 }
 opened() {
+  still_alone
   note ready | keep || broke "$err"
   let_in
 }

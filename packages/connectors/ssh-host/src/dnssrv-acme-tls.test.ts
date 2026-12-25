@@ -16,12 +16,15 @@ import { sha256Hex } from "@opscrew/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { applyHostPlan } from "./apply";
 import {
+  appTlsLookCommand,
   DNSSRV_ACME_ENV_FILE,
   DNSSRV_ACME_HOOK_SCRIPT,
   DNSSRV_TLS_SCRIPT,
   dnssrvAcmeTlsStepScripts,
   dnssrvTlsTimer,
   planDnssrvAcmeTls,
+  readAppTls,
+  renderAppTlsScript,
   renderDnssrvTlsScript,
 } from "./dnssrv-acme-tls";
 import { hostPlanHash } from "./hash";
@@ -360,6 +363,8 @@ printf '%s\\n' "$@" > "${dockerArgsLog.replace(/\\/g, "/")}"
       const dockerArgs = readFileSync(dockerArgsLog, "utf8").trim().split("\n");
       expect(dockerArgs.slice(0, 3)).toEqual(["exec", "caddy-container-123", "curl"]);
       expect(dockerArgs).toContain("http://127.0.0.1:2019/load");
+      // The configuration is the same as before the renewal: Caddy loads it only when told to.
+      expect(dockerArgs).toContain("Cache-Control:must-revalidate");
 
       // Negative: invalid app name is refused before calling certbot.
       const badApp = spawnSync("sh", [toSh(scriptPath)], {
@@ -380,4 +385,317 @@ printf '%s\\n' "$@" > "${dockerArgsLog.replace(/\\/g, "/")}"
       expect(badApp.stderr).toContain("invalid OPSCREW_APP");
     },
   );
+});
+
+describe("the app's own names (dnssrv-acme-tls for an app behind an edge, #599)", () => {
+  const base = {
+    names: "app" as const,
+    app: "shop",
+    domain: "shop.example.com",
+    www: true,
+    dnssrvUrl: "https://dns.opscrew.dev",
+    tokenSha256: sha256Hex(TEST_TOKEN),
+    hookScript: TEST_HOOK,
+  };
+  const stepOf = (options: Parameters<typeof planDnssrvAcmeTls>[0]) => {
+    const step = planDnssrvAcmeTls(options).steps[0];
+    if (step === undefined) throw new Error("expected step");
+    return step;
+  };
+
+  it("pins the previews' plan, hash and scripts, and says why their renewal changed (#607)", () => {
+    const wildcard = {
+      app: "shop-preview",
+      domain: "preview.example.com",
+      dnssrvUrl: "https://dns.opscrew.dev",
+      tokenSha256: "a".repeat(64),
+      hookScript: TEST_HOOK,
+    };
+    const step = stepOf(wildcard);
+    expect(Object.keys(step.params)).not.toContain("names");
+    expect(step.reason).toContain("the proxy loads the new certificate");
+    expect(sha256Hex(JSON.stringify([step, dnssrvAcmeTlsStepScripts(step)]))).toBe(
+      "257768d2a717974fe90315680cc88a606727eaab90ffda27e0c197ba81b02468",
+    );
+    const removal = stepOf({ app: "shop-preview", remove: true });
+    expect(sha256Hex(JSON.stringify([removal, dnssrvAcmeTlsStepScripts(removal)]))).toBe(
+      "8bf17a86b5c60e946bd81dba4064e5047b9875d1ba7bafde15c06368c8136952",
+    );
+  });
+
+  it("has a token file, hook, script, timer and folder of its own, never the previews'", () => {
+    const step = stepOf(base);
+    const scripts = dnssrvAcmeTlsStepScripts(step);
+    const removal = dnssrvAcmeTlsStepScripts(stepOf({ names: "app", app: "shop", remove: true }));
+    for (const text of [scripts.check, scripts.apply, scripts.verify, removal.apply]) {
+      expect(text).toContain("/etc/opscrew/dnssrv-acme-shop.env");
+      expect(text).toContain("opscrew-app-tls@$APP.timer");
+      expect(text).toContain("/srv/edge/tls/.dns01-shop");
+      expect(text).not.toContain(DNSSRV_ACME_ENV_FILE);
+      expect(text).not.toContain(`'${DNSSRV_ACME_HOOK_SCRIPT}'`);
+      expect(text).not.toContain("opscrew-dnssrv-tls");
+    }
+    expect(JSON.stringify(step)).not.toContain(TEST_TOKEN);
+    expect(step.title).toContain("shop.example.com");
+    expect(step.title).not.toContain("wildcard");
+    expect(hostPlanHash(planDnssrvAcmeTls({ ...base, www: false }))).not.toBe(
+      hostPlanHash(planDnssrvAcmeTls(base)),
+    );
+  });
+
+  /** The zone at a DNS provider instead of OpsCrew Managed DNS (#607). */
+  const { dnssrvUrl: _url, ...names } = base;
+  const elsewhere = {
+    ...names,
+    dns: { id: "bunny", displayName: "Bunny.net", zone: "example.com", zoneId: 4321 },
+  };
+
+  it("takes a zone at another DNS provider, with a hook and a token of that provider (#607)", () => {
+    const step = stepOf(elsewhere);
+    const scripts = dnssrvAcmeTlsStepScripts(step);
+    expect(scripts.secrets?.names).toEqual(["acmeDns01Token"]);
+    expect(step.title).toContain("Bunny.net");
+    for (const text of [scripts.check, scripts.apply]) {
+      expect(text).toContain("/usr/local/lib/opscrew/opscrew-acme-dns01-bunny");
+      expect(text).toContain("4321/example.com");
+      expect(text).toContain("OPSCREW_ACME_DNS01_TOKEN=");
+      expect(text).toContain("OPSCREW_ACME_DNS01_ZONE=");
+      expect(text).not.toMatch(/OPSCREW_DNSSRV_ACME_TOKEN|DNSSRV_URL|dnssrv_acme_\*/);
+    }
+    // The timer's runs find the same hook through the unit's drop-in.
+    const dropIn = Buffer.from(scripts.payload?.trimEnd().split("\n").at(-1) ?? "", "base64");
+    expect(dropIn.toString("utf8")).toContain(
+      "Environment=OPSCREW_ACME_HOOK=/usr/local/lib/opscrew/opscrew-acme-dns01-bunny",
+    );
+    expect(JSON.stringify(step)).not.toContain(TEST_TOKEN);
+    // Another zone or provider is another plan.
+    expect(hostPlanHash(planDnssrvAcmeTls(elsewhere))).not.toBe(
+      hostPlanHash(planDnssrvAcmeTls({ ...elsewhere, dns: { ...elsewhere.dns, zoneId: 1 } })),
+    );
+  });
+
+  it("removes every provider's hook with the last app", () => {
+    const { apply } = dnssrvAcmeTlsStepScripts(stepOf({ names: "app", app: "shop", remove: true }));
+    expect(apply).toContain("/usr/local/lib/opscrew/opscrew-acme-dns01-*");
+  });
+
+  it("refuses a zone that could change the token's file", () => {
+    expect(() =>
+      stepOf({ ...elsewhere, dns: { ...elsewhere.dns, zone: "example.com\nX=1" } }),
+    ).toThrow();
+    expect(() => stepOf({ ...elsewhere, dns: { ...elsewhere.dns, id: "../x" } })).toThrow();
+  });
+
+  it.skipIf(!HAVE_SH)("every script of it passes POSIX sh -n", () => {
+    const install = dnssrvAcmeTlsStepScripts(stepOf(base));
+    const provider = dnssrvAcmeTlsStepScripts(stepOf(elsewhere));
+    const removal = dnssrvAcmeTlsStepScripts(stepOf({ names: "app", app: "shop", remove: true }));
+    for (const script of [
+      renderAppTlsScript(),
+      provider.check,
+      provider.apply,
+      provider.verify,
+      install.check,
+      install.apply,
+      install.verify,
+      removal.check,
+      removal.apply,
+      removal.verify,
+    ]) {
+      const res = spawnSync("sh", ["-n"], { input: script, encoding: "utf8", timeout: 60_000 });
+      expect(res.status, res.stderr).toBe(0);
+    }
+  });
+
+  it.skipIf(!HAVE_SH || process.platform === "win32").each([
+    ["yes", ["shop.example.com", "*.shop.example.com"], "caddy"],
+    ["no", ["shop.example.com"], "nginx"],
+    ["no", ["shop.example.com"], "openlitespeed"],
+  ])("gets the domain (www: %s) as %j and reloads %s", (www, names, proxy) => {
+    const root = makeTempDir("opscrew-app-tls-");
+    const bin = join(root, "bin");
+    const live = join(root, "live");
+    mkdirSync(bin, { recursive: true });
+    const envFile = join(root, "acme.env");
+    writeFileSync(envFile, "", { mode: 0o600 });
+    const hook = join(root, "hook");
+    writeFileSync(hook, TEST_HOOK, { mode: 0o755 });
+    const script = join(root, "tls.sh");
+    writeFileSync(script, renderAppTlsScript(), { mode: 0o755 });
+    writeFileSync(
+      join(bin, "certbot"),
+      `#!/bin/sh\nprintf '%s\\n' "$@" > "${root}/args"\nmkdir -p "${live}/shop-dns01"\necho cert > "${live}/shop-dns01/fullchain.pem"\necho key > "${live}/shop-dns01/privkey.pem"\n`,
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      join(bin, "docker"),
+      `#!/bin/sh\nif [ "$1" = ps ]; then case "$*" in *service=${proxy}*) echo cid ;; esac; exit 0; fi\necho "$*" >> "${root}/docker"\n`,
+      { mode: 0o755 },
+    );
+    const res = spawnSync("sh", [script], {
+      encoding: "utf8",
+      timeout: 60_000,
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+        OPSCREW_APP: "shop",
+        OPSCREW_DOMAIN: "shop.example.com",
+        OPSCREW_DOMAIN_WWW: www,
+        OPSCREW_DNSSRV_ACME_ENV: envFile,
+        OPSCREW_ACME_HOOK: hook,
+        OPSCREW_EDGE_DIR: join(root, "edge"),
+        OPSCREW_LE_LIVE_DIR: live,
+      },
+    });
+    expect(res.status, res.stderr).toBe(0);
+    const args = readFileSync(join(root, "args"), "utf8").trimEnd().split("\n");
+    expect(args.flatMap((arg, i) => (args[i - 1] === "-d" ? [arg] : []))).toEqual(names);
+    expect(readFileSync(join(root, "edge/tls/.dns01-shop/origin.pem"), "utf8")).toBe("cert\n");
+    expect(statSync(join(root, "edge/tls/.dns01-shop/origin.key")).mode & 0o777).toBe(0o600);
+    const reloads = readFileSync(join(root, "docker"), "utf8").trimEnd().split("\n");
+    expect(reloads).toHaveLength(1);
+    // Caddy skips a configuration it has already, and with it the new certificate's files.
+    if (proxy === "caddy") expect(reloads[0]).toContain("-H Cache-Control:must-revalidate");
+  });
+
+  it.skipIf(!HAVE_SH || process.platform === "win32")(
+    "reloads for a new certificate only, and tries a reload that failed again (#607)",
+    () => {
+      for (const [render, variables, cert, dir] of [
+        [renderAppTlsScript, { OPSCREW_DOMAIN: "shop.example.com" }, "shop-dns01", ".dns01-shop"],
+        [
+          renderDnssrvTlsScript,
+          { OPSCREW_WILDCARD_DOMAIN: "preview.example.com" },
+          "shop-wildcard",
+          "shop",
+        ],
+      ] as const) {
+        const root = makeTempDir("opscrew-tls-reload-");
+        const [bin, live, tls] = [
+          join(root, "bin"),
+          join(root, "live"),
+          join(root, "edge/tls", dir),
+        ];
+        mkdirSync(bin, { recursive: true });
+        const [envFile, hook, script] = [
+          join(root, "env"),
+          join(root, "hook"),
+          join(root, "tls.sh"),
+        ];
+        writeFileSync(envFile, "", { mode: 0o600 });
+        writeFileSync(hook, TEST_HOOK, { mode: 0o755 });
+        writeFileSync(script, render(), { mode: 0o755 });
+        writeFileSync(
+          join(bin, "certbot"),
+          `#!/bin/sh\nmkdir -p "${live}/${cert}"\ncat "${root}/issued" > "${live}/${cert}/fullchain.pem"\necho key > "${live}/${cert}/privkey.pem"\n`,
+          { mode: 0o755 },
+        );
+        writeFileSync(
+          join(bin, "docker"),
+          `#!/bin/sh\nif [ "$1" = ps ]; then [ ! -e "${root}/daemon-down" ] || exit 1; case "$*" in *service=caddy*) [ -e "${root}/stopped" ] || echo cid ;; esac; exit 0; fi\necho reload >> "${root}/docker"\n[ ! -e "${root}/broken" ]\n`,
+          { mode: 0o755 },
+        );
+        const run = (issued: string, env = {}) => {
+          writeFileSync(join(root, "issued"), issued);
+          rmSync(join(root, "docker"), { force: true });
+          const res = spawnSync("sh", [script], {
+            encoding: "utf8",
+            timeout: 60_000,
+            env: {
+              ...process.env,
+              PATH: `${bin}:${process.env.PATH ?? ""}`,
+              OPSCREW_APP: "shop",
+              OPSCREW_DNSSRV_ACME_ENV: envFile,
+              OPSCREW_ACME_HOOK: hook,
+              OPSCREW_EDGE_DIR: join(root, "edge"),
+              OPSCREW_LE_LIVE_DIR: live,
+              ...variables,
+              ...env,
+            },
+          });
+          expect(res.status, res.stderr).toBe(0);
+          return {
+            reloads: existsSync(join(root, "docker")) ? 1 : 0,
+            waiting: existsSync(join(tls, ".reload")),
+          };
+        };
+        const flag = (name: string, on: boolean) =>
+          on ? writeFileSync(join(root, name), "") : rmSync(join(root, name));
+        expect(run("one")).toEqual({ reloads: 1, waiting: false });
+        // Nothing new: the connections of the server's other apps stay open.
+        expect(run("one")).toEqual({ reloads: 0, waiting: false });
+        flag("broken", true);
+        expect(run("two")).toEqual({ reloads: 1, waiting: true });
+        flag("broken", false);
+        expect(run("two")).toEqual({ reloads: 1, waiting: false });
+        flag("daemon-down", true);
+        expect(run("three")).toEqual({ reloads: 0, waiting: true });
+        flag("daemon-down", false);
+        expect(run("three")).toEqual({ reloads: 1, waiting: false });
+        // A run cut off after the files and before the reload left the marker.
+        mkdirSync(join(tls, ".reload"));
+        expect(run("three")).toEqual({ reloads: 1, waiting: false });
+        // A proxy that doesn't run reads the files when it starts.
+        flag("stopped", true);
+        expect(run("four")).toEqual({ reloads: 0, waiting: false });
+        flag("stopped", false);
+        // Installed by a host plan: an earlier script may have left the old certificate loaded.
+        expect(run("four", { OPSCREW_TLS_RELOAD: "yes" })).toEqual({ reloads: 1, waiting: false });
+      }
+    },
+  );
+
+  it("makes Caddy read the certificate again although its configuration is the same", () => {
+    expect(renderAppTlsScript()).toContain("-H Cache-Control:must-revalidate");
+  });
+
+  it("reads through which DNS provider the server renews its certificate (#607)", async () => {
+    const run = async () => ({
+      exitCode: 0,
+      stdout:
+        "look=app-tls\nEnvironment=OPSCREW_DOMAIN=shop.example.com\nEnvironment=OPSCREW_DOMAIN_WWW=no\nEnvironment=OPSCREW_ACME_HOOK=/usr/local/lib/opscrew/opscrew-acme-dns01-bunny\ntimer=yes\nfiles=yes\ncertificate=yes\n",
+      stderr: "",
+    });
+    expect((await readAppTls({ host: "server", run }, "shop"))?.renews).toEqual({
+      domain: "shop.example.com",
+      www: false,
+      dns: "bunny",
+    });
+  });
+
+  it("refuses a step that names only part of a zone (#607)", () => {
+    const step = stepOf(elsewhere);
+    const { dnsZoneId: _id, ...params } = step.params;
+    expect(() => dnssrvAcmeTlsStepScripts({ ...step, params })).toThrow(/neither the zone nor/);
+  });
+
+  it("reads which certificate the server renews, and what is left of one", async () => {
+    const look = (stdout: string, exitCode = 0) =>
+      readAppTls({ host: "server", run: async () => ({ exitCode, stdout, stderr: "" }) }, "shop");
+    const dropIn =
+      "[Service]\nEnvironment=OPSCREW_DOMAIN=shop.example.com\nEnvironment=OPSCREW_DOMAIN_WWW=yes\n";
+    expect(await look(`look=app-tls\n${dropIn}timer=yes\nfiles=yes\ncertificate=yes\n`)).toEqual({
+      renews: { domain: "shop.example.com", www: true },
+      left: true,
+      files: true,
+    });
+    // Without the certificate or the timer nothing is renewed, but something is left.
+    expect(await look(`look=app-tls\n${dropIn}files=yes\n`)).toEqual({ left: true, files: true });
+    expect(await look("look=app-tls\nfiles=yes\ncertificate=yes\n")).toEqual({
+      left: true,
+      files: true,
+    });
+    expect(await look("look=app-tls\n")).toEqual({ left: false, files: false });
+    expect(await look("ready\n")).toBeUndefined();
+    expect(await look("look=app-tls\n", 255)).toBeUndefined();
+  });
+
+  it.skipIf(!HAVE_SH)("the look at the server passes POSIX sh -n", () => {
+    const res = spawnSync("sh", ["-n"], {
+      input: appTlsLookCommand("shop"),
+      encoding: "utf8",
+      timeout: 60_000,
+    });
+    expect(res.status, res.stderr).toBe(0);
+  });
 });

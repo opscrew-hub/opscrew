@@ -485,7 +485,7 @@ export function changesText(
     }
     if (smaller("database.backupRetentionDays")) {
       said.push(
-        `Its database's backups go back ${now("database.backupRetentionDays")} days instead of ${had.settings["database.backupRetentionDays"]}${keeps(["database.backupRetentionDays"])}.`,
+        `Its database's backups go back ${now("database.backupRetentionDays")} days instead of ${had.settings["database.backupRetentionDays"]}${keeps(["database.backupRetentionDays"])}. Azure deletes the older ones, also those you took by hand with \`opscrew snapshot\`.`,
       );
     }
   }

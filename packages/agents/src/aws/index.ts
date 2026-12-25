@@ -18,7 +18,6 @@ export {
   runAwsDestroy,
   runAwsDrift,
   runAwsLogs,
-  runAwsRestoreDrill,
   runAwsRotateSecrets,
   runAwsSnapshotList,
   runAwsSnapshotTake,

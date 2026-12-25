@@ -97,14 +97,19 @@ export function renderFastlyRoot(input: EdgeRootInput): EdgeRootContribution {
       : []),
   ];
   const moduleName = input.moduleName ?? "edge";
-  const validationLines = [
-    "# Completes Fastly's managed TLS ACME validation once the DNS records are created.",
-    `resource "fastly_tls_subscription_validation" "${moduleName}" {`,
-    `  subscription_id = module.${moduleName}.tls_subscription_id`,
-    ...(input.dependsOnDnsModule === true ? ["  depends_on      = [module.dns]"] : []),
-    "}",
-    "",
-  ];
+  // A record written after the apply (OpsCrew Managed DNS, #599) can't be waited for inside it:
+  // Fastly validates the name by itself once the record is there.
+  const validationLines =
+    input.certificateLater !== undefined
+      ? []
+      : [
+          "# Completes Fastly's managed TLS ACME validation once the DNS records are created.",
+          `resource "fastly_tls_subscription_validation" "${moduleName}" {`,
+          `  subscription_id = module.${moduleName}.tls_subscription_id`,
+          ...(input.dependsOnDnsModule === true ? ["  depends_on      = [module.dns]"] : []),
+          "}",
+          "",
+        ];
   return {
     mainLines: [
       ...formatModuleBlock(

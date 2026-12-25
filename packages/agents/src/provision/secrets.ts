@@ -49,6 +49,7 @@ import {
   environmentsOf,
   isHostingTarget,
   isServerlessProvider,
+  linuxGsmRconToken,
   poolServers,
   postgresExtensions,
   postgresLogins,
@@ -1360,7 +1361,7 @@ const NATIVE_RCON_PASSWORD = /^[A-Za-z0-9]{24,128}$/;
 /**
  * What {@link storeNativeRconPassword} will do for `plan`: the secret's name in GitHub, and whether
  * this computer already holds RCON's password (`kept`) or a new one is generated. `undefined` for a
- * plan without RCON on bare metal. Changes nothing.
+ * plan without RCON on bare metal, or whose game makes its console's token itself. Changes nothing.
  * @throws OpsCrewError `ARTIFACT_INVALID` when the generated values are damaged; `INVALID_INPUT`
  * when the password there can't go to a native game's agent.
  */
@@ -1369,7 +1370,8 @@ export async function nativeRconPasswordPlan(
   plan: DeployPlan,
 ): Promise<{ readonly place: SecretPlace; readonly kept: boolean } | undefined> {
   const variable = nativeRconVariable(plan);
-  if (variable === undefined) return undefined;
+  // A game that makes its console's token itself gets none from OpsCrew (#601).
+  if (variable === undefined || linuxGsmRconToken(plan)) return undefined;
   const value = await keptGeneratedValue(deps, variable);
   if (value !== undefined && !NATIVE_RCON_PASSWORD.test(value)) {
     throw new OpsCrewError(

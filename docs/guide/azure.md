@@ -208,7 +208,15 @@ kind of compute.
   without it, only from the app's private network. `design` and the approval say which one it is.
   `npx opscrew design --set database.requireTls=true` (or `false`) changes it, without a restart. A
   database that an earlier OpsCrew made takes only connections with TLS until you set `false`.
-- **A MySQL database runs 8.4**, where
+- **A new database runs PostgreSQL 17 or MySQL 8.4**, as on a server. One that is there keeps its
+  version (OpsCrew 0.2.17 made PostgreSQL 16 and MySQL 8.0): OpsCrew never upgrades it, and `provision`
+  stops when it can't read which one it is. To upgrade it, use the Azure portal
+  ([PostgreSQL](https://learn.microsoft.com/en-us/azure/postgresql/configure-maintain/concepts-major-version-upgrade),
+  [MySQL](https://learn.microsoft.com/en-us/azure/mysql/flexible-server/how-to-upgrade)), and later
+  plans leave the new version alone. From February 1, 2027,
+  [Azure charges extra for MySQL 8.0](https://learn.microsoft.com/en-us/azure/mysql/concepts-version-policy),
+  and `design` says so when your app has it.
+- **On MySQL 8.4**,
   [new logins](https://learn.microsoft.com/en-us/azure/mysql/concepts-version-policy) sign in with
   `caching_sha2_password`. Older drivers, such as Node's `mysql`, can't: `design` names the one your app
   has, and which to use instead.
@@ -352,6 +360,79 @@ Azure's own SDK, or keep the S3 storage you have and give the app its settings.
   name (`https://<account>.blob.core.windows.net`, the `storage_url` output).
 - There are no storage keys. The app signs in with its managed identity: give Azure's SDK the
   `runtime_client_id` output as the client id. That identity may also create the containers it needs.
+
+#### Old versions of the app's files
+
+The storage keeps the old version of each file that the app replaces or deletes, for as long as
+the database's backups are kept and never for less than 7 days. The next `opscrew provision` of an app
+from before turns this on: its approval says so, and it replaces nothing. Old versions cost storage like
+any other file. To keep deleted files too, OpsCrew turns on Azure's soft
+delete, with which this kind of storage no longer answers at its Data Lake address
+(`dfs.core.windows.net`): an app that uses that one has to use the blob address.
+
+That approval takes the app's name typed when it can delete old versions that are kept today: the first
+time on a storage that was there before, whenever the time gets shorter, and when the plan sets OpsCrew's
+rule again because someone removed or changed it outside OpsCrew.
+
+**A lifecycle rule of your own stays.** OpsCrew looks for one before the plan. When the storage has one,
+OpsCrew changes no rule and adds none, and says so. Old versions are then kept until a rule there deletes
+them. A rule that OpsCrew added before stays beside yours and goes on deleting: Azure has one list of
+rules, which OpsCrew would have to write anew, yours included, to take its own away. Delete it yourself
+if you want only yours. OpsCrew can't tell a new file from one whose old version a rule deleted, so
+putting files back then removes no file as new. Undoing a run still removes what that run brought back.
+OpsCrew knows its own rule by its name, `old-versions`. When you take your own rule away and OpsCrew's is
+still there, the next `opscrew provision` takes it over.
+
+Putting files back to an earlier moment copies old versions on top and deletes the files that weren't
+there then, which leaves their versions too. So it can be undone the same way while the storage keeps
+those versions: **the result names the moment that undoes it**, just before its first change. Give exactly
+that one, since what the app wrote before the run then stays. You approve how many files change, come back and are removed, with the first names. A
+file that the app writes after OpsCrew looked is left as it is. When a run stops halfway, the same
+command does what is left.
+
+`npx opscrew restore <snapshot id or moment> --only files` does it, and `npx opscrew restore <id> --files`
+puts the database back first, then the files: see
+[A restore on AWS, Azure or Google Cloud](snapshots.md#a-restore-on-aws-azure-or-google-cloud).
+
+What can't come back:
+
+- A file whose old version is gone: replaced or deleted longer ago than those days, or before the storage kept versions.
+- For a moment longer ago than about 7 days, or from before the storage kept versions, OpsCrew can't tell a new file from
+  one whose old version is gone. It then leaves every file without a version from that moment as it is,
+  and says how many. It does the same with what is left of a run after two hours.
+- A container that was deleted: its files' versions go with it.
+- A file's index tags. Its properties and metadata do come back.
+
+**Azure doesn't say when a file was deleted.** So while an old version of a file is kept:
+
+- One that was deleted before the moment comes back too.
+- One that was deleted before the moment and made again since gets back what it had first.
+- One that the app deletes after the plan comes back without having been counted. The result says when a
+  run did more than you approved.
+
+The approval says all three. **To undo a run**, give exactly the moment that its result names. OpsCrew then
+looks up in the app's Log Analytics workspace when that run ended, and removes again the files that this run
+brought back, by the version that Azure says each was copied from. What a later run brought back stays, so
+the same undo can run twice, and an undo can be undone. A file that the app itself deleted while the run went
+on, and that the run then brought back, goes too, because Azure can't tell it from the others. The approval
+says so. These files stay:
+
+- All that a run brought back, when there is no record of it: for another moment than the one named, a run
+  that Azure cut off before it could say what it did, or a workspace that no longer has its line (it keeps
+  the app's logs for a month unless you chose longer). Azure also shows a new line only after some minutes. The approval says that there is no record.
+- All that a run brought back, once the moment is longer than 7 days ago. The approval says so.
+- One that came back with a content from before its last one: it gets the last one instead.
+
+**What an app writes in place isn't put back.** Azure keeps no old version of what is added to an append blob
+(a log, say) or changed inside a page blob (a disk). The approval says so.
+
+Only the app's network reaches the storage, so a container there does the work: OpsCrew's files task, a
+Container Apps job that costs only while it runs. It also runs to count, before you approve anything.
+The first names of the files, and of those that failed, are then in the app's Log Analytics workspace.
+On Container Apps, every app with a storage has the task. On App Service and a virtual machine it shares
+the environment of the database's data task, which you ask for with
+`--set network.dataSubnetCidr=10.42.14.0/27` (about $22 a month). An app there without a database of
+OpsCrew's has no files task.
 
 ### Workers and cron jobs
 
@@ -588,7 +669,7 @@ that address when there's no domain.
 - `opscrew drift`: compares the infrastructure files with your plan and names what was changed at Azure outside OpsCrew, setting by setting, the fewest and most copies (`minReplicas`, `maxReplicas`) included. It changes nothing.
 - `opscrew advise`: advice on cost and safety, and to raise the most copies once autoscaling has run all of them for 24 hours. It changes nothing.
 - `opscrew secure`: scans the repository and your domain's settings. Azure runs the servers, so there is no server check.
-- `opscrew snapshot list` and `opscrew snapshot`: list the backups Azure keeps of the app's Flexible Server database, and take one once you approve its hash. The approval names your Azure subscription, the database and the backup, and OpsCrew checks the subscription again right before it takes it. Restore, delete, schedule and test them in the Azure portal (the database's Backup and restore page): OpsCrew doesn't do that on Azure yet, and refuses those commands.
+- `opscrew snapshot list` and `opscrew snapshot`: list the backups Azure keeps of the app's Flexible Server database, and take one once you approve its hash. The approval names your Azure subscription, the database and the backup, and OpsCrew checks the subscription again right before it takes it. `opscrew restore --drill` proves that one restores, in a throwaway database server that costs money while it runs, `opscrew snapshot delete <id>` deletes one you took, and `opscrew snapshot schedule on --keep <days>` sets how long Azure keeps its daily ones: see [Snapshots and restores](snapshots.md#on-aws-azure-and-google-cloud). `opscrew restore <id>` puts one back in the app's own database, which keeps its address and login: see [A restore on AWS, Azure or Google Cloud](snapshots.md#a-restore-on-aws-azure-or-google-cloud).
 - `opscrew rotate app:<NAME>`: writes a secret's new value to the app's Key Vault once you approve its hash, which also names the vault and your Azure subscription. Set the variable to the new value in your terminal first, and start a deploy afterwards; for a value OpsCrew generates, set nothing: it makes a new one. OpsCrew keeps no old value, so there is no undo. If Azure stops answering halfway, OpsCrew says which secrets were written and which aren't confirmed; run the same command again, which is safe. `opscrew rotate database` gives the database a new password first, then writes it to the vault. The running app may keep the old value for up to 30 minutes on Container Apps and a day on App Service, and on VM + Compose until the next deploy; a deploy gives it the new one at once. After a new database password, start that deploy right away: the old one no longer works. A name's underscores are dashes there (`APP-SECRET` for `APP_SECRET`).
 - The infrastructure's state (`terraform.tfstate`, beside the files in the app's infrastructure folder) stays on the computer that ran `opscrew provision`, and the [recovery copy](secrets-recovery.md) doesn't hold it: keep a copy of it yourself. On a computer without it, `status`, `drift`, `advise`, `snapshot` and `rotate` say so and read nothing.
 - Not on Azure: `opscrew rollback` (revert the commit and push instead), `opscrew start`, `stop` and `restart`, and `opscrew retarget`. To move the app away, copy its data out yourself, run `opscrew destroy`, then `opscrew interview`, `opscrew design` and `opscrew provision` for the new place.

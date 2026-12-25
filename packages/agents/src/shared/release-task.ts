@@ -44,7 +44,7 @@ export function serverReleaseText(plan: Pick<DeployPlan, "app" | "target">): str
 
 /** What the deploy may do for it, by the kind of resource that has it. */
 const RIGHTS: Record<string, string> = {
-  aws: "The deploy may start and stop tasks of it for that, look at the tasks of the app's cluster, and read what the command wrote.",
+  aws: "The deploy may start tasks of it for that, look at and stop any task of the app's cluster, and read what the command wrote.",
   azurerm_container_app_job:
     "The deploy may change and start its job for that, and read the app's logs, to show what it wrote.",
   google_cloud_run_v2_job:

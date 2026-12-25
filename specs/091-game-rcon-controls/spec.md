@@ -45,12 +45,17 @@ This feature adds:
 - **SecOps rules, the approval note, the design summary, the guide** with a compatibility matrix,
   and a repeatable check of LinuxGSM's catalog.
 
+**Added on 2026-12-25 (#600, ADR 0043's amendment of that day):** `console: rcon` natively for the games in
+`LINUXGSM_RCON_GAMES`, both protocols, for console commands and without a dialect. See plan.md D9. #601 adds seven protocols that only
+games on bare metal speak, and consoles on the players' port for the games the founder approved: plan.md D10.
+
 **Out:**
 - The hosted dashboard's screens. This repository defines the plan, the protocol and the agent.
 - The catalog's per-game audit and descriptors (templates#42, templates#45). The catalog proposes;
   the plan grants.
 - Aggregate player counts (090). See "The boundary with 090".
-- BattlEye's own RCon service (`BEServer_x64.cfg`). OpsCrew uses the game's own RCON.
+- BattlEye's own RCon service (`BEServer_x64.cfg`) for Arma Reforger. OpsCrew uses the game's own RCON.
+  (#600 uses BattlEye's for Arma 3 and DayZ, which have no other.)
 - Game-specific controls other than moderation (#391: "No game-specific controls in this
   proposal").
 

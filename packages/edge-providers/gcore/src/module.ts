@@ -67,6 +67,12 @@ variable "manage_dns" {
   default     = false
 }
 
+variable "external_dns" {
+  description = "True when the domain's records are written outside this module, which then need the CNAME target (cdn_cname_target)."
+  type        = bool
+  default     = false
+}
+
 variable "dns_zone" {
   description = "Gcore DNS zone name (for example example.com) when manage_dns is true."
   type        = string
@@ -131,7 +137,7 @@ const MAIN_TF = `# Gcore CDN origin group, automated Let's Encrypt certificate, 
 # redirect, TLS 1.2+). The shared origin-verification header is applied outside Terraform via the
 # Gcore API so its secret never enters Terraform state (ADR 0038 D6).
 data "gcore_cdn_client" "this" {
-  count = var.manage_dns && var.proxied ? 1 : 0
+  count = (var.manage_dns || var.external_dns) && var.proxied ? 1 : 0
 }
 
 resource "gcore_cdn_origingroup" "this" {
@@ -361,6 +367,11 @@ resource "gcore_dns_zone_record" "tls_validation" {
 const OUTPUTS_TF = `output "cdn_resource_id" {
   description = "Numeric Gcore CDN resource id (null when DNS-only)."
   value       = one(gcore_cdn_resource.this[*].id)
+}
+
+output "cdn_cname_target" {
+  description = "Gcore CDN target hostname of the account (null unless external_dns or manage_dns reads it)."
+  value       = one(data.gcore_cdn_client.this[*].cname)
 }
 
 output "url" {

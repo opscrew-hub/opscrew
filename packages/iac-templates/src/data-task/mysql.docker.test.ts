@@ -11,7 +11,7 @@ import { hasImage } from "../__fixtures__/docker";
 import { IMAGES } from "../pins";
 import { skipReason } from "../workflow/__fixtures__/sh";
 import { type After, type CutState, walk } from "./__fixtures__/states";
-import { cut, DataTaskWorld, PASSWORD, until } from "./__fixtures__/world";
+import { cut, DataTaskWorld, inject, PASSWORD, until, words } from "./__fixtures__/world";
 
 const reason = skipReason();
 if (reason) console.warn(`[iac-templates] skipping the data task on MySQL: ${reason}`);
@@ -215,6 +215,40 @@ GRANT ${RIGHTS} ON *.* TO opscrew WITH GRANT OPTION;`,
     expect(orders()).toBe("25");
   });
 
+  it("empties the database while several copies of the app keep connecting", () => {
+    fresh(live, 40);
+    // Each opens a connection, writes, and opens the next at once, whatever it was told.
+    const write = "INSERT INTO orders (item, note) VALUES (1, 'again')";
+    const again = `until [ -e /tmp/stop ]; do mysql -h127.0.0.1 -uopscrew app -e "${write}"; done`;
+    const apps = Array.from({ length: 6 }, () =>
+      world.background(live, ["sh", "-c", again], { MYSQL_PWD: PASSWORD }),
+    );
+    try {
+      // Nothing they write while it loads gets in: the counts are the copy's.
+      expect(copies().last).toMatch(/^done job=copy tables=3 rows=\d+$/);
+      const had = Number(orders());
+      expect(had).toBeGreaterThanOrEqual(25);
+      sql(live, "SELECT SLEEP(2);");
+      expect(Number(orders())).toBeGreaterThan(had);
+    } finally {
+      world.exec(live, ["touch", "/tmp/stop"], "");
+      for (const one of apps) one.kill();
+    }
+    sql(live, "SELECT SLEEP(1);");
+    world.exec(live, ["rm", "/tmp/stop"], "");
+    run("finish", { DATA_RUN: "snap-1" });
+  });
+
+  it("says how large the databases are, and changes nothing", () => {
+    fresh(live, 40);
+    const before = look();
+    expect(run("look").last).toMatch(
+      /^done job=look run=- at=- app=in back=yes free=yes bytes=\d{4,} others=\d+$/,
+    );
+    expect(look()).toBe(before);
+    expect(run("look", { DATA_HOST: "nowhere" }).last).toContain("reason=unreachable app=unknown");
+  });
+
   it.each([
     ["before its own user is made", "make_keeper() {", false, true],
     ["with the app locked out and nothing changed", "  note emptied", true, true],
@@ -373,6 +407,11 @@ GRANT ${RIGHTS} ON *.* TO opscrew WITH GRANT OPTION;`,
       /reason=not-loadable .*text=.*stale/,
     ],
     [
+      "such a view, named like a connection that ended",
+      "CREATE TABLE gone (v INT); CREATE VIEW `Lost connection to MySQL server` AS SELECT v FROM gone; DROP TABLE gone;",
+      /reason=not-loadable /,
+    ],
+    [
       "a routine of a user the live server may not name",
       "CREATE DEFINER = 'root'@'localhost' PROCEDURE theirs() SELECT 1;",
       /reason=permission /,
@@ -509,6 +548,156 @@ ALTER DATABASE app CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;`,
       expect(last).toContain("failed job=copy step=source reason=busy-source app=in");
       expect(finds()).toBe("40");
     });
+  });
+
+  it("isn't ended by what the databases' owner set for every session", () => {
+    fresh(live, 40);
+    fresh(copy, 25);
+    // More than a pipe holds, so that the dump waits for the load.
+    sql(
+      copy,
+      "INSERT INTO orders (note) SELECT REPEAT('x', 60000) FROM items; INSERT INTO `odd ``name` SELECT note FROM orders;",
+      "app",
+      "opscrew",
+    );
+    const limits: [name: string, value: string][] = [
+      ...["wait_timeout", "interactive_timeout", "net_read_timeout", "net_write_timeout"],
+      ...["lock_wait_timeout", "innodb_lock_wait_timeout", "max_execution_time", "max_join_size"],
+      ...["sql_select_limit", "transaction_read_only"],
+    ].map((name) => [name, "1"]);
+    const set = (value: (one: [string, string]) => string) =>
+      [...limits, ["autocommit", "0"] as [string, string]]
+        .map((one) => `SET GLOBAL ${one[0]} = ${value(one)};`)
+        .join("\n");
+    // Long waits of the load's connection and of the dump's, and a long read.
+    const held = world.script.replace(
+      'suited "$DATA_NAME" < "$work/pipe"',
+      '{ sleep 3; suited "$DATA_NAME"; } < "$work/pipe"',
+    );
+    expect(held).not.toBe(world.script);
+    const slow = [
+      ['    if ! tally keep "$DATA_NAME" "$work/after"; then', "    sleep 3\n"],
+      [
+        "  step=versions\n",
+        '  echo "SELECT SLEEP(2) FROM information_schema.SCHEMATA LIMIT 1;" | origin > /dev/null || broke "$err"\n',
+      ],
+    ].reduce((script, [at = "", more = ""]) => inject(script, at, more), held);
+    for (const host of [live, copy])
+      sql(
+        host,
+        set(([, value]) => value),
+      );
+    let last = "";
+    let dumped = "";
+    try {
+      last = copies({}, slow).last;
+      dumped = run("dump", { DATA_FILE: "slow.sql" }).last;
+    } finally {
+      for (const host of [live, copy]) {
+        sql(
+          host,
+          set(([name]) => (name === "autocommit" ? "1" : "DEFAULT")),
+        );
+      }
+    }
+    expect(last).toBe("done job=copy tables=3 rows=125");
+    expect(dumped).toContain("done job=dump tables=3 rows=125");
+    expect(orders()).toBe("50");
+    run("finish", { DATA_RUN: "snap-1" });
+    fresh(copy, 25);
+  });
+
+  it.each([
+    ["while the copy is counted", "  bytes=$(size origin)", "in"],
+    ["with the app out", '  cat "$work/anew"\n', "out"],
+  ])("ends when FLUSH TABLES waits for the copy, %s, and goes on", (_name, at, app) => {
+    fresh(live, 40);
+    fresh(copy, 25);
+    // Its output is closed, or the load's connection would wait for it as for more of the dump.
+    const flush =
+      '  ( err=/dev/null; echo "SET SESSION lock_wait_timeout = 600; FLUSH TABLES;" | origin ) > /dev/null &\n  sleep 2\n';
+    const soon = world.script.replace("lock_wait_timeout = 300", "lock_wait_timeout = 3");
+    expect(soon).not.toBe(world.script);
+    const { last } = copies({}, inject(soon, at, flush));
+    expect(last).toMatch(new RegExp(`reason=held-up app=${app}`));
+    expect(finds()).toBe(app === "in" ? "40" : "out");
+    expect(copies().last).toBe("done job=copy tables=3 rows=50");
+    run("finish", { DATA_RUN: "snap-1" });
+  });
+
+  it("lets the app in only while its own lock holds", () => {
+    fresh(live, 40);
+    const gone = inject(
+      world.script.replace("while sleep 1 &&", 'while sleep 1 && [ ! -e "$work/let-go" ] &&'),
+      "  note ready | keep",
+      '  : > "$work/let-go"; sleep 4\n',
+    );
+    // Before the check that the lock holds.
+    const checked = gone.replace(
+      /(opened\(\) \{\n)([\s\S]*?)( {2}: > "\$work\/let-go"; sleep 4\n)/,
+      "$1$3$2",
+    );
+    expect(copies({}, checked).last).toMatch(/^failed job=copy .* app=out/);
+    expect(finds()).toBe("out");
+    expect(copies().last).toBe("done job=copy tables=3 rows=50");
+    run("finish", { DATA_RUN: "snap-1" });
+  });
+
+  it("tells a connection that ended from an error that only names one", () => {
+    fresh(live, 40);
+    const texts: [text: string, word: string][] = [
+      [
+        "ERROR 2013 (HY000) at line 3: Lost connection to MySQL server during query",
+        "connection-lost",
+      ],
+      [
+        "ERROR 4031 (HY000): The client was disconnected by the server because of inactivity.",
+        "connection-lost",
+      ],
+      [
+        "mysqldump: Error 2013: Lost connection to MySQL server when dumping table `t` at row: 5",
+        "connection-lost",
+      ],
+      [
+        "mysqldump: Couldn't execute 'SHOW TABLES': MySQL server has gone away (2006)",
+        "connection-lost",
+      ],
+      ["mysqldump: Got error: 1205: Lock wait timeout exceeded when using LOCK TABLES", "held-up"],
+      [
+        "mysqldump: Couldn't execute 'SHOW FIELDS FROM `gone away (2006)`': View 'x' references (1356)",
+        "error",
+      ],
+      [
+        "ERROR 1644 (45000) at line 1: Lost connection to MySQL server, disk full, command denied",
+        "error",
+      ],
+      [
+        "ERROR 1227 (42000) at line 1: Access denied; you need (at least one of) the SUPER",
+        "permission",
+      ],
+      ["ERROR 1044 (42000): Access denied for user 'a'@'%' to database 'b'", "permission"],
+      ["ERROR 1045 (28000): Access denied for user 'a'@'%' (using password: YES)", "login"],
+      ["ERROR 3118 (HY000): Access denied for user 'a'@'%'. Account is locked.", "locked"],
+      ["ERROR 1114 (HY000) at line 1: The table 't' is full", "no-space"],
+      ["ERROR 2003 (HY000): Can't connect to MySQL server on 'live:3306' (111)", "unreachable"],
+    ];
+    const { output } = run(
+      "check",
+      {},
+      words(
+        world.script,
+        texts.map(([text]) => text),
+      ),
+    );
+    expect(output.trim().split("\n")).toEqual(texts.map(([, word]) => word));
+    // One that really ends while the source is tried.
+    const ends = world.script.replace(
+      "without_rows() { from_copy --no-data",
+      'without_rows() { client mysql -h "$DATA_SOURCE_HOST" -P "$DATA_SOURCE_PORT" -u "$DATA_USER" -e "KILL CONNECTION_ID();"',
+    );
+    expect(ends).not.toBe(world.script);
+    expect(copies({}, ends).last).toMatch(/step=schema reason=connection-lost app=in/);
+    expect(finds()).toBe("40");
   });
 
   it("leaves the live database's own events as they are when a restore is undone", () => {

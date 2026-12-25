@@ -69,13 +69,30 @@ describe("the release command on EC2 with Compose", () => {
       for (const { run = "" } of steps) expect(run.length).toBeLessThanOrEqual(MAX_RUN_LENGTH);
   });
 
+  it("keeps the connection open while the command is silent", () => {
+    const text = (one: DeployPlan) =>
+      renderWorkflowFiles(one, testContext()).find(({ path }) => path === one.cicd.workflowPath)
+        ?.content ?? "";
+    const options = text(plan).match(/ssh_opts=\(.*/g) ?? [];
+    expect(options.length).toBeGreaterThan(0);
+    for (const one of options) expect(one).toMatch(/ -o ServerAliveInterval=30\)$/);
+    expect(text(own)).not.toContain("ServerAliveInterval");
+    expect(text(onEc2(testPlan()))).not.toContain("ServerAliveInterval");
+  });
+
   const python = spawnSync("python3", ["-c", "import sys; sys.exit(sys.version_info < (3, 8))"]);
   const skip = python.status !== 0 || !shWorks();
 
   /** Runs the lines in an app's folder on a server where `migrate` is the app's own command. */
   const run = (
     migrate: string,
-    o: { minutes?: number; bare?: boolean; cancelled?: boolean } = {},
+    o: {
+      minutes?: number;
+      bare?: boolean;
+      cancelled?: boolean;
+      /** What `ss` prints of the run's connection, in shell; without it nothing came over SSH. */
+      connection?: string;
+    } = {},
   ) => {
     const work = mkdtempSync(join(process.env.OPSCREW_TEST_TMP ?? tmpdir(), "ec2-release-"));
     try {
@@ -96,6 +113,9 @@ esac`,
         "docker-entrypoint.sh":
           '#!/bin/sh\necho "entrypoint $*"\n[ "$1" = bin/migrate ] && shift\nexec migrate "$@"',
         migrate: `#!/bin/sh\n${migrate}`,
+        ...(o.connection === undefined
+          ? {}
+          : { ss: `#!/bin/sh\necho "$*" >> "$WORK/looked"\n${o.connection}` }),
       });
       write(
         `${work}/shop/app.env`,
@@ -104,22 +124,32 @@ esac`,
       write(`${work}/shop/release.db.env`, "MIGRATOR=the-owners-login\n");
       const env = [{ name: "NODE_ENV", secret: false }] as DeployPlan["app"]["env"];
       const lines = managedReleaseCommands({ ...plan, app: { ...plan.app, env } }, COMMAND).map(
-        (line) => (line === "MINUTES = 30" ? `MINUTES = ${o.minutes ?? 30}` : line),
+        (line) =>
+          line === "MINUTES = 30"
+            ? `MINUTES = ${o.minutes ?? 30}`
+            : line === "GONE = 2"
+              ? "GONE = 0.05"
+              : line,
       );
       const script = [`cd "$WORK/shop"`, 'export APP_IMAGE="$1"', ...lines, "echo goes on"];
       write(`${work}/left`, "");
       const image = "ghcr.io/acme/shop@sha256:new";
       // A cancelled run closes the connection, so nobody reads what the script prints.
       const inner = "script.sh";
+      const came = o.connection === undefined ? "" : "203.0.113.7 50514 10.0.0.5 22";
+      const server = { WORK: work, SSH_CONNECTION: came };
       write(`${work}/${inner}`, `${[...script, 'echo yes > "$WORK/went-on"'].join("\n")}\n`);
       const ran = o.cancelled
-        ? runSh([`sh "$WORK/${inner}" "$1" 2>&1 | true`, "sleep 2"], [image], { WORK: work })
-        : runSh(script, [image], { WORK: work });
+        ? runSh([`sh "$WORK/${inner}" "$1" 2>&1 | true`, "sleep 2"], [image], server)
+        : runSh(script, [image], server);
       return {
         ...ran,
         wentOn: existsSync(`${work}/went-on`),
         calls: readFileSync(`${work}/calls`, "utf8").split("\n"),
         log: readFileSync(`${work}/shop/release.log`, "utf8"),
+        looked: existsSync(`${work}/looked`)
+          ? readFileSync(`${work}/looked`, "utf8").trim().split("\n")
+          : [],
       };
     } finally {
       rmSync(work, { recursive: true, force: true });
@@ -174,6 +204,34 @@ esac`,
     const ran = run("sleep 1; echo changed the database", { cancelled: true });
     expect(ran.log).toContain("changed the database\nopscrew-release ended 0\n");
     expect(ran.wentOn).toBe(false);
+  });
+
+  const row = (unanswered: number, state = "ESTAB") =>
+    `echo "${state} 0 ${unanswered} 10.0.0.5:22 203.0.113.7:50514"`;
+
+  it.skipIf(skip).each([
+    ["never answers", row(36)],
+    ["is gone", ":"],
+    ["is closing", row(0, "CLOSE-WAIT")],
+  ])("starts no new version when the run's connection %s", (_what, connection) => {
+    const ran = run("echo changed the database", { connection });
+    expect(ran.log).toContain("opscrew-release ended 0\n");
+    expect(ran.output).toContain("so the new version was not started");
+    expect(ran.output).not.toContain("goes on");
+    expect(ran.status).toBe(1);
+  });
+
+  it.skipIf(skip).each([
+    [
+      "answers after a while",
+      `if [ "$(wc -l < "$WORK/looked")" -lt 3 ]; then ${row(36)}; else ${row(0)}; fi`,
+      3,
+    ],
+    ["can't be looked at", "exit 1", 1],
+  ])("goes on when the run's connection %s", (_what, connection, looks) => {
+    const ran = run("true", { connection });
+    expect(ran.output).toContain("goes on");
+    expect(ran.looked).toEqual(Array(looks).fill("-Htn sport = :22 and dport = :50514"));
   });
 
   it.skipIf(skip)("shows nothing of an image that can't clean it", () => {

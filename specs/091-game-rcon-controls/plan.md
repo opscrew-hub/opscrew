@@ -326,6 +326,51 @@ export interface RconResult {
 091 reads nothing of 090. The hello is the only shared message, and each feature adds its own field.
 If 090 lands first, 091 keeps 090's hello field as it is; if 091 lands first, 090 does the same.
 
+### D9. The LinuxGSM games' own RCON on bare metal (#600, 2026-12-25)
+
+- **One table,** `LINUXGSM_RCON_GAMES` in `packages/plan-schema/src/linuxgsm-rcon.ts`, keyed by server
+  script: protocol, whose port, the files and settings, and flags (`whenStopped`, `emptyIsOff`,
+  `adminPassword`, `startParameter`, `deprecated`), `evidence` and `checkedLive`. The errors for games left
+  out are beside it. A further protocol adds a value to `protocol` and an adapter.
+- **Separate code for these games** (`native-game-rcon.ts`, `server-agent/src/game-rcon-native`), rendered
+  only for them, so that every other plan's script stays the same.
+- **`rcon.game` and `rconOff` in the bounds:** the game's entry with RCON, and without RCON in a plan that
+  keeps `controls`, the files where the agent turns off what an earlier plan turned on.
+- **The marker** `.opscrew-rcon` beside `serverfiles` holds SHA-256 hashes of the password OpsCrew wrote
+  last, never the password. That is how a later agent knows its own from a user's.
+- **`whenStopped`:** the agent looks at the game's start and stop about every 10 seconds, writes while it is
+  stopped, and looks again 2 minutes after a start, because some games write their config soon after it.
+  Until the game has started with the settings, the state is `restart-needed`.
+- **cs2's address** comes from `/proc/net/tcp`, since the game may listen on LinuxGSM's `-ip` address alone.
+  Whether the game needs `-usercon` is open: the error for a port nobody listens on names it, and OpsCrew
+  changes no start parameters.
+- **BattlEye's folder** (Arma 3, DayZ) is `serverfiles/battleye`. BattlEye documents the file's name and
+  "your BE working directory" only, so the folder is inferred from where the games ship it. A wrong folder
+  shows as `rcon-not-listening`, never as ready to use.
+
+### D10. Consoles on the players' port, WebSocket, Telnet and HTTPS (#601, 2026-12-25)
+
+- **`port: public` in the table** is the founder's exception, by game. `checkLinuxGsmRconPort` then wants the
+  game's own public port instead of refusing it, and SecOps names the exception. No plan setting reaches it.
+- **Seven protocols for bare metal alone** (`LINUXGSM_RCON_PROTOCOLS`), refused in Docker and for any game
+  whose entry doesn't have them. One UDP client serves the four datagram ones.
+- **The end of an answer is a pause** of 600 ms, not an `echo` marker: these servers send an answer in one
+  go, and a second command would count against the game's limit, or arrive inside it and be dropped. Commands
+  run one after another for the same reason.
+- **`refused-or-limited`** (QuakeWorld, Xonotic) is `unknown` and sets no lock, because outsiders can cause it. Rust
+  closing the connection after the command does set the lock, because a wrong password looks the same.
+- **The lock outlasts the agent:** `game-agent.rcon-refused` beside `game-agent.env` holds a salt, the
+  password's salted hash and the game's start. Arma Reforger's own path uses the same file and code (FR-9115).
+- **`keepPassword`** is the reason `password-in-use`. **`logsPassword`** has the data helper read the configs a
+  GoldSrc game runs before each command and after each start: `remote-log` when one sends the log away,
+  `log-unchecked` when one can't be read (a link, a path outside the game's folder, over 1 MiB, over 32 files). The marker's
+  time then moves on, so that RCON waits for the game's next start: the running game still follows the line.
+- **`command-failed`** has the receipt `answered` and `ok: false`: Satisfactory says when a command failed.
+- **Satisfactory's token** uses `passwordVar` as a user's optional secret, and the same deploy secret and line
+  in `game-agent.env`. The bounds say `writes: []` with `token: true`, and the data helper is never called.
+- **`rconweb` and `TelnetEnabled`** have the same text on and off: the console stays on, and without RCON its
+  password becomes a random one.
+
 ## Security model
 
 - **Who grants:** the owner, by approving the plan's hash. The approval note and a line of the

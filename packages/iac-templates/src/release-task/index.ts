@@ -12,8 +12,10 @@ import { plainWords } from "../runtime/components";
  * app's own container, the only place that has the values, so none of them is ever in the cloud's
  * logs or in the deploy's. A database quotes rows in its errors, and they go too.
  *
- * - The command's end is the line with that word, which the command doesn't get: what it prints
- *   can't look like its end, and a process that it leaves in the background holds up nothing.
+ * - The command's end is the line with that word, which the command isn't given: what it prints
+ *   doesn't look like its end by chance, and a process that it leaves in the background holds up
+ *   nothing. It could read the word from the arguments of the shell above it. That gives it nothing:
+ *   a command that wants to look finished can end with 0 just as well.
  * - Known values are taken out as they are and with the escapes of JSON and of a quoted text; in a
  *   JSON value also each text of eight characters or more.
  * - A line is cut to 1000 characters, only after the values in that part are out of it, and
@@ -205,7 +207,8 @@ MINUTES = 30
 UNCHANGED = "The new version was not started, and what ran before it still runs."
 RELEASE_FAILED = UNCHANGED + " A migration that stopped halfway may have changed a part of the database, and that stays. Fix it and push again."
 UNCLEAN = "The app's image has no shell with awk, so OpsCrew can't take the app's secrets out of what the command wrote, and doesn't show it here."
-LATE = f"The release command (app.releaseCommand) took longer than {MINUTES} minutes, so it was stopped."
+TOO_LONG = f"The release command (app.releaseCommand) took longer than {MINUTES} minutes"
+LATE = f"{TOO_LONG}, so it was stopped."
 CLEANED = ${JSON.stringify(CLEANED)}
 
 

@@ -49,6 +49,7 @@ import {
 import { poolRecordFor } from "../testing/created-servers";
 import { withCreatedCopies } from "../testing/on-demand";
 import { readAppValues, writeAppValues } from "../values/record";
+import { rotatesNativeRcon } from "./app-site";
 import { rotateGrant } from "./network-grant";
 import { rotationContext, serviceSteps } from "./plan";
 import { credentialsRecordFile, recordRotation } from "./record";
@@ -1286,6 +1287,28 @@ describe("rotateServices of a native LinuxGSM game (093)", () => {
     expect(error.message).toContain("has no app.env");
     expect(error.message).toContain("Nothing was changed.");
     expect(error.hint ?? "").not.toContain("Deploy the app");
+    expect(w.log).toEqual([]);
+  });
+
+  it("says how to replace a token the game makes for its own console (#601)", async () => {
+    const plan = {
+      ...grantedPlan(),
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "sfserver" },
+        agent: {
+          enabled: true,
+          console: "rcon",
+          rcon: { port: 7777, passwordVar: "RCON_PASSWORD", protocol: "satisfactory" },
+        },
+      },
+    } as unknown as DeployPlan;
+    const w = await world(grantedPlan());
+    expect(rotatesNativeRcon(plan, ["app:RCON_PASSWORD"])).toBe(false);
+    const error = await failure(rotateServices(w.deps, plan, ["app:RCON_PASSWORD"], serversOf(w)));
+    expect(error.message).toContain("OpsCrew can't make a new one. Nothing was changed.");
+    expect(error.hint).toContain("server.InvalidateAPITokens");
+    expect(error.hint).toContain("opscrew values set RCON_PASSWORD");
     expect(w.log).toEqual([]);
   });
 });

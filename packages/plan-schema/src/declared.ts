@@ -34,6 +34,7 @@ import {
   checkGameRuntime,
   checkGameWritableConfigs,
   checkLinuxGsmPortGrants,
+  checkLinuxGsmRconGrants,
   GameServerAgentSchema,
   GameServerConsoleSchema,
   GameServerRconSchema,
@@ -46,6 +47,7 @@ import {
 } from "./game-server";
 import { HealthCheckSchema } from "./health-check";
 import { JS_BUILD_FIELDS, jsBuildIssues } from "./js-runtime";
+import { linuxGsmRconGame, linuxGsmRconRefusal } from "./linuxgsm-rcon";
 import { MailServerSchema } from "./mail-server";
 import { PHP_BUILD_FIELDS, phpBuildIssues } from "./php-runtime";
 import { AppBuildSchema, AppVariableSchema, MaxBodyMbSchema } from "./plan";
@@ -512,7 +514,7 @@ export const DeclaredAppSchema = z
             "Native LinuxGSM only, and never beside game.agent. The config files and fields the action agent may change, replacing the plan's list and keeping its other bounds: a non-empty list allows config-edit (creating an agent with status and config-edit when the plan has none), [] takes the grants away, and leaving it out keeps the plan's.",
           ),
         console: GameServerConsoleSchema.optional().describe(
-          'How console-command reaches the game: "linuxgsm" (tmux session; default on bare-metal LinuxGSM), "rcon" (the game\'s RCON, Docker runtime only), or "attach" (Docker container stdin, Docker runtime only).',
+          'How console-command reaches the game: "linuxgsm" (tmux session; default on bare-metal LinuxGSM), "rcon" (the game\'s RCON; on bare metal only for the games OpsCrew sets RCON up for, in game.agent), or "attach" (Docker container stdin, Docker runtime only).',
         ),
         rcon: GameServerRconSchema.optional().describe(
           "RCON's settings in Docker: the port the game listens on for RCON (TCP for source, UDP for bercon) and the variable it reads RCON's password from, which OpsCrew generates (never declare that variable in app.env), with the protocol and the dialect when the game needs them. It serves console-command with console: rcon, and controls under any console with a dialect. Natively, set game.agent.rcon instead.",
@@ -561,7 +563,28 @@ export const DeclaredAppSchema = z
             });
           }
           const agentConsole = "console" in game.agent ? game.agent.console : undefined;
-          if (
+          if (game.runtime === "linuxgsm" && agentConsole === "rcon") {
+            // #600: the agent's own console and rcon, for a game OpsCrew sets RCON up for.
+            const script = game.linuxgsm?.serverScript;
+            if (script !== undefined && linuxGsmRconGame(script) === undefined) {
+              ctx.addIssue({
+                code: "custom",
+                path: ["agent", "console"],
+                message: `cannot be "rcon" for ${script} on bare metal: ${linuxGsmRconRefusal(script)}. Set it to "linuxgsm" and remove game.agent.rcon`,
+              });
+            }
+            if (game.console !== undefined || game.rcon !== undefined) {
+              ctx.addIssue({
+                code: "custom",
+                path: [game.console === undefined ? "rcon" : "console"],
+                message:
+                  "can't be set beside game.agent with console: rcon, which holds RCON's settings itself; remove it, and keep console and rcon in game.agent",
+              });
+            }
+            if ("allowedActions" in game.agent) {
+              checkLinuxGsmRconGrants({ linuxgsm: game.linuxgsm, agent: game.agent }, ctx);
+            }
+          } else if (
             (agentConsole !== undefined && agentConsole !== "linuxgsm") ||
             (game.console !== undefined && game.console !== "linuxgsm")
           ) {

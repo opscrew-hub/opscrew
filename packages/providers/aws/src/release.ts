@@ -77,10 +77,9 @@ export function hclReleaseStatements(): string {
       }`;
 }
 
-/** The step's own program, after core's (`ManagedCloudRelease.program`). */
-const PROGRAM = `
-service, image, region = (os.environ[name] for name in ("SERVICE_NAME", "IMAGE_URI", "AWS_REGION"))
-group = os.environ["LOG_GROUP"]
+/** The start of both steps' programs, after core's (`ManagedCloudRelease.program`). */
+const ASKING = `
+service, region = os.environ["SERVICE_NAME"], os.environ["AWS_REGION"]
 
 
 def aws(*words, needed=True):
@@ -93,30 +92,15 @@ def aws(*words, needed=True):
     if needed:
         stop("AWS refused what the lines above say.", ran=False)
     return None
+`;
 
-
-identity = aws("sts", "get-caller-identity")
-account, partition = identity["Account"], identity["Arn"].split(":")[1]
-names = os.environ["SECRET_NAMES"].split()
-words, clean = release_words(image, json.loads(os.environ["RELEASE_COMMAND"]), names)
-task = json.loads(os.environ["TASK_DEFINITION"])
-task["executionRoleArn"] = f"arn:{partition}:iam::{account}:role/{service}-ecs-exec"
-container = task["containerDefinitions"][0]
-container.update(image=image, entryPoint=words[:1], command=words[1:])
-secret = os.environ.get("APP_SECRET_ID")
-if secret:
-    start = aws("secretsmanager", "describe-secret", "--secret-id", secret)["ARN"]
-else:
-    start = f"arn:{partition}:ssm:{region}:{account}:"
-for one in container.get("secrets", []):
-    one["valueFrom"] = start + one["valueFrom"]
-
+const WAIT = `
 
 def earlier():
     """Those of earlier deploys whose containers aren't gone: one that is stopped has up to 30 seconds."""
     known = []
     for wanted in ("RUNNING", "STOPPED"):
-        which = ["--family", task["family"], "--desired-status", wanted]
+        which = ["--family", os.environ["TASK_FAMILY"], "--desired-status", wanted]
         found = aws("ecs", "list-tasks", "--cluster", service, *which, needed=False)
         if found is None:
             return None
@@ -132,7 +116,25 @@ until(lambda: earlier() == [], MINUTES)
 for left in earlier() or []:
     aws("ecs", "stop-task", "--cluster", service, "--task", left, "--reason", "It took too long", needed=False)
 if not until(lambda: earlier() == [], 5):
-    stop("The release command of an earlier deploy still runs, or AWS didn't say whether it does.", ran=False)
+    stop("The release command of an earlier deploy still runs, or AWS didn't say whether it does.", ran=False)`;
+
+const RUN = `
+image, group = os.environ["IMAGE_URI"], os.environ["LOG_GROUP"]
+identity = aws("sts", "get-caller-identity")
+account, partition = identity["Account"], identity["Arn"].split(":")[1]
+names = os.environ["SECRET_NAMES"].split()
+words, clean = release_words(image, json.loads(os.environ["RELEASE_COMMAND"]), names)
+task = json.loads(os.environ["TASK_DEFINITION"])
+task["executionRoleArn"] = f"arn:{partition}:iam::{account}:role/{service}-ecs-exec"
+container = task["containerDefinitions"][0]
+container.update(image=image, entryPoint=words[:1], command=words[1:])
+secret = os.environ.get("APP_SECRET_ID")
+if secret:
+    start = aws("secretsmanager", "describe-secret", "--secret-id", secret)["ARN"]
+else:
+    start = f"arn:{partition}:ssm:{region}:{account}:"
+for one in container.get("secrets", []):
+    one["valueFrom"] = start + one["valueFrom"]
 
 made = aws("ecs", "register-task-definition", "--cli-input-json", json.dumps(task))
 # Where the app itself runs, as the infrastructure has it.
@@ -185,32 +187,54 @@ where = f"All it wrote is in CloudWatch, in the log group {group} under {stream}
 how = f"The release command (app.releaseCommand) ended with status {status}."
 if status is None:
     how = f"AWS stopped the release command (app.releaseCommand) before its end: {why}."
-stop(f"{LATE if late else how} {where}")`;
+if late:
+    how = LATE if end else f"{TOO_LONG}, and AWS didn't confirm that it was stopped. It may still run."
+stop(f"{how} {where}")`;
 
-/** The step that runs the release command, between the image's push and its rollout. */
-export function awsReleaseStep(input: {
+const block = (program: string) =>
+  program
+    .split("\n")
+    .map((text) => (text === "" ? "" : `          ${text}`))
+    .join("\n");
+
+/**
+ * The steps that run the release command, between the image's push and its rollout. A sign-in to
+ * AWS ends after an hour, and each of these waits can take more than half of it: for the command
+ * of an earlier deploy, for this one, and for the rollout.
+ */
+export function awsReleaseSteps(input: {
   readonly release: ManagedCloudRelease;
   readonly serviceName: string;
   readonly region: string;
   readonly logGroup: string;
   /** The release task's definition, whose image, role and ARNs the step fills in. */
-  readonly taskDefinition: unknown;
+  readonly taskDefinition: { readonly family: string };
   readonly secretNames: readonly string[];
   /** The Secrets Manager secret of the app's values, where that is their store. */
   readonly secretName: string | undefined;
+  /** The step that signs in to AWS once more. */
+  readonly signIn: string;
 }): string {
   const line = (name: string, value: string) =>
     `\n          ${name}: ${JSON.stringify(value).replaceAll("${{", "${{ '${{' }}")}`;
-  const program = `${input.release.program}${PROGRAM}`
-    .split("\n")
-    .map((text) => (text === "" ? "" : `          ${text}`))
-    .join("\n");
-  return `      # In the new image, with the app's own settings. The service still runs the version before it.
+  const place = `${line("SERVICE_NAME", input.serviceName)}${line("AWS_REGION", input.region)}`;
+  const { program } = input.release;
+  return `      # A sign-in lasts an hour, and the image's build can take most of it, as can each step below.
+${input.signIn}
+      - name: Wait for the release command of an earlier deploy
+        shell: python3 -u {0}
+        env:${place}${line("TASK_FAMILY", input.taskDefinition.family)}
+        run: |
+${block(`${program}${ASKING}${WAIT}`)}
+
+${input.signIn}
+      # In the new image, with the app's own settings. The service still runs the version before it.
       - name: Run the release command (app.releaseCommand)
         shell: python3 -u {0}
-        env:${line("SERVICE_NAME", input.serviceName)}${line("AWS_REGION", input.region)}${line("LOG_GROUP", input.logGroup)}${line("RELEASE_COMMAND", JSON.stringify(input.release.command))}${line("SECRET_NAMES", input.secretNames.join(" "))}${input.secretName === undefined ? "" : line("APP_SECRET_ID", input.secretName)}${line("TASK_DEFINITION", JSON.stringify(input.taskDefinition))}
+        env:${place}${line("LOG_GROUP", input.logGroup)}${line("RELEASE_COMMAND", JSON.stringify(input.release.command))}${line("SECRET_NAMES", input.secretNames.join(" "))}${input.secretName === undefined ? "" : line("APP_SECRET_ID", input.secretName)}${line("TASK_DEFINITION", JSON.stringify(input.taskDefinition))}
         run: |
-${program}
+${block(`${program}${ASKING}${RUN}`)}
 
+${input.signIn}
 `;
 }

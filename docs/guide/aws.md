@@ -113,7 +113,18 @@ variables.
   OpsCrew makes the database. Later, enlarge it in the RDS console (Modify, then Allocated storage),
   while the app runs, or turn on its storage autoscaling there: OpsCrew leaves both alone, and
   `design` refuses another size. AWS can't make a disk smaller.
-- **A MySQL database runs 8.4**, whose sign-in (`caching_sha2_password`) needs TLS or the server's
+- **A new database runs PostgreSQL 17 or MySQL 8.4**, as on a server. One that is there keeps its
+  version: OpsCrew never upgrades it, and `provision` stops when it can't read which one it is. To
+  upgrade it, use the RDS console
+  ([PostgreSQL](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_UpgradeDBInstance.PostgreSQL.html),
+  [MySQL](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_UpgradeDBInstance.MySQL.html)),
+  and later plans leave the new version alone. OpsCrew's parameter group (`opscrew-<app>-<environment>-db`,
+  on a database with the TLS setting above) fits one major version. For a new major version, choose
+  AWS's default group for it in the console. Then run `npx opscrew provision`: it replaces OpsCrew's
+  group with one for the new version, which asks you to approve a deletion, and attaches it. The
+  database uses it once you restart it. Until then AWS's default group holds, which can refuse
+  connections without TLS.
+- **MySQL 8.4's sign-in** (`caching_sha2_password`) needs TLS or the server's
   RSA key. Drivers get the key by themselves (PHP's from 7.4.4, Go's, Elixir's MyXQL, Ruby's
   `trilogy` from 2.11) or use TLS when the server has it (mysqlclient, Ruby's `mysql2`,
   Connector/J, .NET's). Two need a change, and `design` says so: Node's `mysql`
@@ -178,7 +189,9 @@ usual ones, such as `prisma migrate deploy`; set another in
 - **Never two at once:** a deploy waits for the one before it, also for a release command that a
   cancelled run left.
 - **When you cancel the run** during the command, the command goes on to its end, and the new version
-  isn't started. The next deploy waits for that end, on ECS for up to 30 minutes, and then stops it.
+  isn't started. On EC2 that is so too when GitHub's machine vanishes during the command: the server
+  looks whether the run still answers before it starts the new version.
+  The next deploy waits for that end, on ECS for up to 30 minutes, and then stops it.
   Until that next deploy, a command that hangs on ECS goes on, and AWS bills its task: stop it in the
   console, under the cluster's tasks, when no deploy follows.
 - **The version before keeps running meanwhile,** its workers too, on the changed database. So a
@@ -191,6 +204,62 @@ usual ones, such as `prisma migrate deploy`; set another in
 - **Not on Lambda or Lightsail Containers:** they run an image only to answer requests. `design` warns
   when it finds a release command there, and refuses one that you set yourself. Run it yourself before a
   deploy that needs it, or choose ECS or one server.
+
+### Old versions of the app's files
+
+OpsCrew's own S3 bucket keeps the old version of each file that the app replaces or deletes, for as long as
+the database's backups are kept and never for less than 7 days. The next `opscrew provision` of an app
+from before turns this on: its approval says so, and it replaces nothing. Old versions cost storage like
+any other file.
+
+That approval takes the app's name typed when it can delete old versions that are kept today: the first
+time on a bucket that was there before, whenever the time gets shorter, and when the plan sets OpsCrew's
+rule again because someone removed or changed it outside OpsCrew.
+
+**A lifecycle rule of your own stays.** OpsCrew looks for one before the plan. When the bucket has one,
+OpsCrew changes no rule and adds none, and says so. Old versions are then kept until a rule there deletes
+them. A rule that OpsCrew added before stays beside yours and goes on deleting: S3 has one list of rules,
+which OpsCrew would have to write anew, yours included, to take its own away. Delete it yourself if you
+want only yours. OpsCrew can't tell a new file from one whose old version a rule deleted, so putting
+files back then removes no file as new. OpsCrew knows its own rule by its name, `old-versions`.
+
+**Until now S3 kept every old version without an end.** From that provision on, the versions that were
+replaced or deleted more than that many days ago are deleted for good.
+
+Putting files back to an earlier moment copies old versions on top and deletes the files that weren't
+there then, which leaves their versions too. So it can be undone the same way while the bucket keeps
+those versions: **the result names the moment that undoes it**, just before its first change. Give exactly
+that one, since what the app wrote before the run then stays. You approve how many files change, come back and are removed, with the first names. A
+file that the app writes after OpsCrew looked is left as it is. When a run stops halfway, the same
+command does what is left.
+
+`npx opscrew restore <snapshot id or moment> --only files` does it, and `npx opscrew restore <id> --files`
+puts the database back first, then the files: see
+[A restore on AWS, Azure or Google Cloud](snapshots.md#a-restore-on-aws-azure-or-google-cloud).
+
+What can't come back:
+
+- A file whose old version is gone: replaced or deleted longer ago than those days.
+- The content type or metadata of a file, when only those changed: OpsCrew compares what is in the files.
+- For a moment longer ago than about 7 days, or from before OpsCrew added its rule, OpsCrew can't tell a new file from
+  one whose old version is gone. It then leaves every file without a version from that moment as it is,
+  and says how many. It does the same with what is left of a run after two hours.
+- A file in S3 Glacier, until you restore it there, and one whose path has `.` or `..` as a part. OpsCrew
+  names the first files that it couldn't put back.
+
+A file that was uploaded in parts is copied in parts of the same size, so that S3 gives the copy the same
+checksum (ETag) and a next run sees that it is back. S3 doesn't document how it makes that checksum. When
+it comes out different, the next run copies the file again, which costs a copy and changes nothing.
+
+When such a copy fails and S3 doesn't delete the parts that were done either, or the run is cut off, those
+parts stay in the bucket and cost storage. OpsCrew's rule deletes them after 7 days. With a rule of your
+own, add one that deletes incomplete multipart uploads. OpsCrew says so when it couldn't delete them.
+
+S3 dates a file that is uploaded in parts from the start of its upload. So a file whose upload began
+before the moment counts as there then, and one whose upload was running while OpsCrew looked can be
+replaced although it was finished later; it stays in the bucket as an old version.
+
+`opscrew destroy` can delete the bucket only once it is empty, old versions included.
 
 ### The data task
 
@@ -780,8 +849,12 @@ task or a deployment starts.
 - **Snapshots:** `npx opscrew snapshot list` lists the backups of the app's RDS database, and
   `npx opscrew snapshot` takes one once you approve its hash. The approval names your AWS account,
   the database and the backup, and OpsCrew checks the account again right before it takes it.
-  Restore, delete, schedule and test them in the RDS console: OpsCrew doesn't do that on AWS yet, and
-  refuses those commands.
+  `npx opscrew restore --drill` proves that one restores, in a throwaway database server that costs
+  money while it runs. `npx opscrew snapshot delete <id>` deletes one you took, and
+  `npx opscrew snapshot schedule on --keep <days>` sets how long AWS keeps its daily ones. See
+  [Snapshots and restores](snapshots.md#on-aws-azure-and-google-cloud). `npx opscrew restore <id>`
+  puts one back in the app's own database, which keeps its address and login: see
+  [A restore on AWS, Azure or Google Cloud](snapshots.md#a-restore-on-aws-azure-or-google-cloud).
 - **Secrets:** `npx opscrew rotate app:<NAME>` writes a secret's new value to the store of section 7
   once you approve its hash, which also names your AWS account. Set the variable to the new value in
   your terminal first, and start a deploy afterwards; for a value OpsCrew generates, set nothing: it

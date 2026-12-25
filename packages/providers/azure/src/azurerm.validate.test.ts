@@ -103,29 +103,44 @@ describe.skipIf(!IT_ENABLED)(
         requirements: sampleRequirements(),
         preset: "production-ha",
       });
-      const files = renderAzureHcl({
-        appName: "acme-az",
-        environment: "prod",
-        target,
-        domain: "app.example.com",
-        dnsProvider: "cloudflare",
-        dataTask: DATA_TASK,
-        release: RELEASE,
-        github: { owner: "acme", repo: "web", environmentName: "prod" },
-        workers: [
-          { name: "mailer", command: "node m.js", count: 2, single: false },
-          { name: "beat", command: "node b.js", count: 1, single: true },
-        ],
-        jobs: [
-          {
-            ...{ name: "report", schedule: "0 3 * * *", start: ["node", "r.js"] },
-            ...{ memoryMb: 512, timeoutSeconds: 86_400, callsApp: false },
-          },
-        ],
-      });
-      expect(files.map((file) => file.path)).toContain("processes.tf");
-      const result = await runTofuValidate(files);
-      expect(result.valid, JSON.stringify(result.diagnostics, null, 2)).toBe(true);
+      for (const fileRules of [
+        undefined,
+        { yours: true },
+        {
+          yours: false,
+          left: "stshop1a2b",
+        },
+      ]) {
+        const files = renderAzureHcl({
+          appName: "acme-az",
+          environment: "prod",
+          target,
+          domain: "app.example.com",
+          dnsProvider: "cloudflare",
+          dataTask: DATA_TASK,
+          release: RELEASE,
+          filesImage: "node@sha256:0",
+          ...(fileRules === undefined ? {} : { fileRules }),
+          stateResources:
+            fileRules?.yours === false
+              ? []
+              : ["azurerm_storage_management_policy.app", "terraform_data.files_since"],
+          github: { owner: "acme", repo: "web", environmentName: "prod" },
+          workers: [
+            { name: "mailer", command: "node m.js", count: 2, single: false },
+            { name: "beat", command: "node b.js", count: 1, single: true },
+          ],
+          jobs: [
+            {
+              ...{ name: "report", schedule: "0 3 * * *", start: ["node", "r.js"] },
+              ...{ memoryMb: 512, timeoutSeconds: 86_400, callsApp: false },
+            },
+          ],
+        });
+        expect(files.map((file) => file.path)).toContain("processes.tf");
+        const result = await runTofuValidate(files);
+        expect(result.valid, JSON.stringify(result.diagnostics, null, 2)).toBe(true);
+      }
     }, 600_000);
 
     it("validates App Service + existingVnetId and VM + Compose HCL", async () => {
@@ -152,6 +167,7 @@ describe.skipIf(!IT_ENABLED)(
           target: appService,
           dataTask: DATA_TASK,
           release: RELEASE,
+          filesImage: "node@sha256:0",
           github: { owner: "acme", repo: "web", environmentName: "staging" },
         }),
       );
@@ -169,6 +185,7 @@ describe.skipIf(!IT_ENABLED)(
           environment: "dev",
           target: vmCompose,
           dataTask: DATA_TASK,
+          filesImage: "node@sha256:0",
           github: { owner: "acme", repo: "web", environmentName: "dev" },
         }),
       );

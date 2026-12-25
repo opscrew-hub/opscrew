@@ -416,6 +416,7 @@ export class FakeHost implements RemoteExec {
   swarm = false;
   /** /etc/default/ufw policies. */
   ufwDefaults = { incoming: "deny", outgoing: "allow", routed: "deny" };
+  ufwIpv6 = "yes";
   users = new Map<string, { uid: number; password: boolean; keys: string[]; groups: string[] }>();
   dirs = new Map<string, { owner: string; group: string; mode: string; entries: number }>();
   /** Each app's files in /srv/apps/<app> by name (the deploy workflow's copies). */
@@ -803,6 +804,7 @@ export class FakeHost implements RemoteExec {
       `DEFAULT_INPUT_POLICY="${word[this.ufwDefaults.incoming]}"`,
       `DEFAULT_OUTPUT_POLICY="${word[this.ufwDefaults.outgoing]}"`,
       `DEFAULT_FORWARD_POLICY="${word[this.ufwDefaults.routed]}"`,
+      `IPV6=${this.ufwIpv6}`,
     ].join("\n");
   }
 

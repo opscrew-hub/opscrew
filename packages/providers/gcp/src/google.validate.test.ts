@@ -398,35 +398,47 @@ describe.skipIf(!IT_ENABLED)("GCP HCL OpenTofu validation against hashicorp/goog
       requirements: sampleRequirements(),
       preset: "production-ha",
     });
-    const files = renderGcpHcl({
-      appName: "acme-gcp",
-      environment: "prod",
-      target,
-      domain: "app.example.com",
-      dnsProvider: "cloudflare",
-      secretNames: ["APP_SECRET", "DATABASE_URL"],
-      appEnv: { APP_ENV: "prod" },
-      stateResources: [
-        'google_secret_manager_secret.app["APP_SECRET"]',
-        'google_secret_manager_secret_iam_member.runtime_accessor["APP_SECRET"]',
-        "google_memorystore_instance.app",
-      ],
-      dataTask: DATA_TASK,
-      release: RELEASE,
-      workers: [
-        { name: "mailer", command: "node m.js", count: 2, single: false },
-        { name: "beat", command: "node b.js", count: 1, single: true },
-      ],
-      jobs: [
-        {
-          ...{ name: "tick", schedule: "*/5 * * * *", start: ["node", "t.js"] },
-          ...{ memoryMb: 512, timeoutSeconds: 300, callsApp: true },
-        },
-      ],
-      github: { owner: "acme", repo: "web", environmentName: "prod" },
-    });
-    const result = await runTofuValidate(files);
-    expect(result.valid, JSON.stringify(result.diagnostics, null, 2)).toBe(true);
+    // The bucket of an app that an earlier OpsCrew designed.
+    target.components.storage = {
+      service: "cloud-storage",
+      why: "fixture",
+      monthlyCostUsd: 0.5,
+      config: {},
+      alternatives: [],
+    };
+    for (const fileRules of [undefined, { yours: true, days: 30 }]) {
+      const files = renderGcpHcl({
+        appName: "acme-gcp",
+        environment: "prod",
+        target,
+        domain: "app.example.com",
+        dnsProvider: "cloudflare",
+        secretNames: ["APP_SECRET", "DATABASE_URL"],
+        appEnv: { APP_ENV: "prod" },
+        stateResources: [
+          'google_secret_manager_secret.app["APP_SECRET"]',
+          'google_secret_manager_secret_iam_member.runtime_accessor["APP_SECRET"]',
+          "google_memorystore_instance.app",
+          "terraform_data.files_since",
+        ],
+        ...(fileRules === undefined ? {} : { fileRules }),
+        dataTask: DATA_TASK,
+        release: RELEASE,
+        workers: [
+          { name: "mailer", command: "node m.js", count: 2, single: false },
+          { name: "beat", command: "node b.js", count: 1, single: true },
+        ],
+        jobs: [
+          {
+            ...{ name: "tick", schedule: "*/5 * * * *", start: ["node", "t.js"] },
+            ...{ memoryMb: 512, timeoutSeconds: 300, callsApp: true },
+          },
+        ],
+        github: { owner: "acme", repo: "web", environmentName: "prod" },
+      });
+      const result = await runTofuValidate(files);
+      expect(result.valid, JSON.stringify(result.diagnostics, null, 2)).toBe(true);
+    }
   }, 600_000);
 
   it("validates Compute Engine + Compose + Caddy + IAP + instance-scoped IAM + existingVpcId + MySQL + branch-mode WIF HCL", async () => {

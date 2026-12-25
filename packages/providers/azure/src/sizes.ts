@@ -102,6 +102,13 @@ export const azureStorageReplication = (config: Config): "GRS" | "LRS" =>
 
 const isMysql = (service: string) => service === "flexible-mysql";
 
+/** The days Azure keeps a database's backups: 7 for a number it doesn't take, as for none. */
+function backupDays(service: string, config: Config): number {
+  const days = numberOr(config.backupRetentionDays, 7);
+  const least = isMysql(service) ? 1 : 7;
+  return Number.isInteger(days) && days >= least && days <= 35 ? days : 7;
+}
+
 export function azureDatabaseSize(service: string, config: Config) {
   const zoneRedundant = config.zoneRedundant === true;
   const sku = textOr(config.sku, "B_Standard_B1ms");
@@ -110,7 +117,7 @@ export function azureDatabaseSize(service: string, config: Config) {
     // Azure has no standby in another zone for the small sizes.
     sku: zoneRedundant && sku.startsWith("B_") ? larger : sku,
     zoneRedundant,
-    backupRetentionDays: numberOr(config.backupRetentionDays, 7),
+    backupRetentionDays: backupDays(service, config),
     geoRedundantBackup:
       typeof config.geoRedundantBackup === "boolean" ? config.geoRedundantBackup : zoneRedundant,
     storageGb: numberOr(config.storageGb, 32),

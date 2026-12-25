@@ -35,7 +35,6 @@ import { fakeManagedZone } from "../shared/__fixtures__/cloudflare-zone";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import { writeManagedState } from "../testing/managed-cloud";
 import {
-  gcpStandingRestoreDrillHash,
   planGcpRetarget,
   runGcpAdvise,
   runGcpDesign,
@@ -43,7 +42,6 @@ import {
   runGcpDrift,
   runGcpLogs,
   runGcpProvision,
-  runGcpRestoreDrill,
   runGcpRotateSecrets,
   runGcpSnapshotList,
   runGcpSnapshotTake,
@@ -223,15 +221,6 @@ function fakeConnector(overrides?: Partial<ManagedCloudConnector>): ManagedCloud
       engine: "postgres",
       createdAt: "2026-11-28T00:00:00.000Z",
       status: "SUCCESSFUL",
-    })),
-    runRestoreDrill: vi.fn(async ({ snapshotId, service }) => ({
-      snapshotId,
-      service,
-      verified: true,
-      durationMs: 280,
-      cleanedUp: true,
-      detail:
-        "Restored private throwaway Cloud SQL clone, verified RUNNABLE, and confirmed deleted.",
     })),
     ...overrides,
   };
@@ -491,15 +480,6 @@ describe("GCP core phase orchestration (Feature 039 T3906)", () => {
     });
     expect(taken.id).toContain("opscrew-shop-api-prod-db");
 
-    const drill = await runGcpRestoreDrill(deps, {
-      plan: designed.plan,
-      connector,
-      snapshotId: "2026-11-28T00:00:00Z",
-      allowWorkspaceFallback: true,
-    });
-    expect(drill.verified).toBe(true);
-    expect(drill.cleanedUp).toBe(true);
-
     engine.stateResources = async () => ['google_secret_manager_secret.env["JWT_SECRET"]'];
     const rotated = await runGcpRotateSecrets(deps, {
       plan: designed.plan,
@@ -553,58 +533,6 @@ describe("GCP core phase orchestration (Feature 039 T3906)", () => {
       }),
     ).rejects.toThrow(OpsCrewError);
     expect(badEngine.applied).toBe(false);
-  });
-
-  it("enforces ADR 0034 standing-approval hash binding and rejects drill overrides (B1)", async () => {
-    const { deps } = await createTestDeps();
-    const designed = await runGcpDesign(deps, {
-      optionId: "gcp-balanced",
-      allowWorkspaceFallback: true,
-    });
-    const connector = fakeConnector();
-
-    // Wrong standing hash rejected before touching connector.
-    await expect(
-      runGcpRestoreDrill(deps, {
-        plan: designed.plan,
-        connector,
-        standingApprovalHash: "a".repeat(64),
-        allowWorkspaceFallback: true,
-      }),
-    ).rejects.toThrow(/does not match/);
-
-    // Custom drillInstanceId rejected in standing mode.
-    const validStandingHash = gcpStandingRestoreDrillHash({
-      app: designed.plan.app.name,
-      environment: deps.paths.environment,
-      region: designed.target.region,
-      drillInstanceId: "opscrew-shop-api-prod-db-drill",
-    });
-    await expect(
-      runGcpRestoreDrill(deps, {
-        plan: designed.plan,
-        connector,
-        drillInstanceId: "opscrew-shop-api-prod-db-custom-drill",
-        standingApprovalHash: validStandingHash,
-        allowWorkspaceFallback: true,
-      }),
-    ).rejects.toThrow(/cannot override drillInstanceId/);
-
-    // Valid pre-approved standing hash resolves latest snapshot automatically.
-    await deps.approvals.request({
-      kind: "remote-exec",
-      title: "Install standing GCP restore drill",
-      details: "ADR 0034 standing drill",
-      planHash: validStandingHash,
-    });
-    const drill = await runGcpRestoreDrill(deps, {
-      plan: designed.plan,
-      connector,
-      standingApprovalHash: validStandingHash,
-      allowWorkspaceFallback: true,
-    });
-    expect(drill.verified).toBe(true);
-    expect(drill.snapshotId).toBe("1732752000000");
   });
 
   it("asks for and applies a plan without changes when there are secrets to write, and writes them", async () => {

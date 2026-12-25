@@ -126,4 +126,26 @@ describe("Gcore infrastructure rendering (036 PR 3)", () => {
     expect(tfvars.gcore_dns_zone).toBeUndefined();
     expect(tfvars.http_allowed_cidrs).toEqual(["0.0.0.0/0", "::/0"]);
   });
+
+  it.each([
+    ["bunny", "gcore", "module.edge.cdn_cname_target"],
+    ["gcore", "bunny", "module.edge.pullzone_hostname"],
+  ] as const)(
+    "points a name in %s's DNS at %s's edge, at the apex too (#607)",
+    (dns, edge, target) => {
+      const base = makeGcorePlan({ domain: "example.com" });
+      const plan = DeployPlanSchema.parse({ ...base, dns: { ...base.dns, provider: dns, edge } });
+      const files = renderInfra(plan, {
+        ...baseCtx(),
+        edge: { dnsZoneId: 4321, dnsZoneName: "example.com" },
+      });
+      const main = files.find((f) => f.path.endsWith("/main.tf") && !f.path.includes("modules"));
+      expect(main?.content).toMatch(
+        new RegExp(`edge_cname_target\\s+= ${target.replaceAll(".", "\\.")}`),
+      );
+      expect(main?.content).toMatch(/split_dns\s+= true/);
+      // Bunny.net asks for its certificate only once the names point at it.
+      expect(main?.content.includes("certificate_later")).toBe(edge === "bunny");
+    },
+  );
 });

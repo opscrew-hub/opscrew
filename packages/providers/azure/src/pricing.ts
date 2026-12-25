@@ -155,6 +155,21 @@ function databaseServerUsd(service: string, sku: string): number | undefined {
   return roundUsd(byCore[family as keyof typeof byCore] * Number(cores) * HOURS);
 }
 
+/**
+ * What one database server costs a month in `region`, without a standby; undefined for a size that
+ * OpsCrew has no price for.
+ */
+export function azureDatabaseServerUsd(
+  service: string,
+  sku: string,
+  storageGb: number,
+  region: string,
+): number | undefined {
+  const server = databaseServerUsd(service, sku);
+  if (server === undefined) return undefined;
+  return regionalUsd(server + storageGb * AZURE_UNIT_RATES_USD.databaseGbMonthly, region);
+}
+
 export function roundUsd(amount: number): number {
   return Math.round(amount * 100) / 100;
 }

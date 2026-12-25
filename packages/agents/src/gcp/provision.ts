@@ -44,6 +44,7 @@ import { changeGenerated, GeneratedValuesSchema, generatedValuesFile } from "../
 import { deletedDataTexts, resizedServerTexts } from "../shared/cloud-data";
 import { cloudWorkerAndJobNames, cloudWorkersAndJobs } from "../shared/cloud-jobs";
 import { dataTaskInput, dataTaskText } from "../shared/data-task";
+import { deployedDatabaseInput } from "../shared/deployed-database";
 import { approveAndWriteRenderedFiles, readValidJson } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
@@ -63,6 +64,8 @@ import {
 import { GCP_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
 import { placeOf } from "../shared/managed-place";
 import { releaseTaskText, serverReleaseText } from "../shared/release-task";
+import { fileRulesInput } from "../snapshot/cloud-files-rules";
+import { deletesOldVersions, fileVersionsText } from "../snapshot/cloud-files-text";
 import {
   type GcpPluginOptions,
   loadGcpPlugin,
@@ -349,6 +352,14 @@ export async function runGcpProvision(
     ...(held.length > 0 ? { stateResources: held } : {}),
     ...(address.unknown === undefined ? {} : { serverAddressUnknown: true }),
     ...(address.reservedAs === undefined ? {} : { serverAddressReservedAs: address.reservedAs }),
+    ...(await fileRulesInput(deps, { plan, connector, outputs, held })),
+    ...(await deployedDatabaseInput(deps, {
+      plan,
+      connector,
+      engine: options.engine,
+      infraDir,
+      outputs,
+    })),
   });
 
   const processes = runsOnServer(target.compute) ? cloudProcesses(plan) : undefined;
@@ -527,13 +538,14 @@ export async function runGcpProvision(
 
   const project = plannedProject(plan, planSummary.planJson);
   const letGo = earlierResources(held);
+  const deletes = planSummary.hasDestroy || deletesOldVersions(planSummary);
   const decision = await deps.approvals.request({
     kind: "iac-apply",
     title: `Apply GCP ${target.preset} plan for ${plan.app.name} (${target.region})`,
-    details: `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${project === undefined ? "" : ` In the Google Cloud project ${project}.`}${effects.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${releaseTaskText(plan, planSummary)}${databaseTlsText(target)}${letGo.before}${await managedValuesText(values, earlier, STORE)}`,
+    details: `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${project === undefined ? "" : ` In the Google Cloud project ${project}.`}${effects.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${releaseTaskText(plan, planSummary)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${letGo.before}${await managedValuesText(values, earlier, STORE)}`,
     planHash: planSummary.planHash,
     policy: policyResults,
-    ...(planSummary.hasDestroy ? { allowDestroy: true, confirmPhrase: plan.app.name } : {}),
+    ...(deletes ? { allowDestroy: true, confirmPhrase: plan.app.name } : {}),
   });
   if (!decision.approved) {
     throw new OpsCrewError(
@@ -542,7 +554,7 @@ export async function runGcpProvision(
     );
   }
   await deps.approvals.assertApprovedPlan(planSummary.planHash, {
-    allowDestroy: planSummary.hasDestroy,
+    allowDestroy: deletes,
   });
 
   await values.keep();

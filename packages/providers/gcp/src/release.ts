@@ -11,6 +11,35 @@ import type { ManagedCloudRelease } from "@opscrew/contracts";
 const quoted = (value: unknown) => JSON.stringify(value).replaceAll("${{", "$\\u007b{");
 
 /**
+ * The start of both programs that a deploy with a release command runs on a Compute Engine server.
+ * What a cancelled run left goes on over there, and two at once would run the command twice, or give
+ * one deploy's files to the other. A step that hangs holds the lock too, so the wait has an end. A
+ * run that was itself cancelled while it waited has no connection to print to, and ends at that line.
+ */
+const ALONE = `import fcntl, sys, time
+
+held = open("/run/opscrew-release.lock", "w")
+for attempt in range(211):
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except OSError:
+        if attempt == 0:
+            print("Another deploy is still at work on the server. This one goes on once that has ended.", flush=True)
+        time.sleep(10)
+else:
+    sys.exit("Another deploy was still at work on the server after 35 minutes, so the new version was not started. Run this workflow again once that has ended. If it doesn't end, restart the server in the Google Cloud console: the app starts again with it.")
+if attempt > 0:
+    print("The other deploy has ended.", flush=True)
+
+`;
+
+/** `program`, the deploy program of a Compute Engine server, for an app with a release command. */
+export function aloneOnServer(program: string): string {
+  return `${ALONE}${program}`;
+}
+
+/**
  * What runs the release command on a Compute Engine server: `program`, its deploy program, as far as
  * the new image's pull, and then the command. The deploy runs `program` itself in a later step, so
  * a run that is cancelled during the command, which goes on over there, starts no new version.
@@ -23,28 +52,14 @@ export function serverReleaseProgram(program: string, release: ManagedCloudRelea
   if (rest === undefined || after === undefined) {
     throw new Error("The server's deploy program doesn't pull the new image.");
   }
-  return `${release.program}
-import fcntl
-
-held = open("/run/opscrew-release.lock", "w")
-
-
-def free():
-    try:
-        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return True
-    except OSError:
-        return False
-
-
-# A deploy that was cancelled goes on here until its release command ended.
-if not until(free, MINUTES + 5):
-    sys.exit("An earlier deploy still runs its release command on the server, so this one changed nothing. Run this workflow again once that has ended.")
-
-${before}${after}${pulled}status = in_compose(compose("next.json"), image, ${quoted(release.command)}, list(secrets), HOME + "/release.log")
+  // The new version's file is the deploy step's: what runs there, or ran, is told by it.
+  const own = `${before}${after}${pulled}`.replaceAll('"next.json"', '"release.json"');
+  return aloneOnServer(`${release.program}
+${own}status = in_compose(compose("release.json"), image, ${quoted(release.command)}, list(secrets), HOME + "/release.log")
+os.remove(HOME + "/release.json")
 if status != 0:
     how = LATE if status is None else f"The release command (app.releaseCommand) ended with status {status}."
-    sys.exit(f"{how} {RELEASE_FAILED} All it wrote is on the server, in {HOME}/release.log.")`;
+    sys.exit(f"{how} {RELEASE_FAILED} All it wrote is on the server, in {HOME}/release.log.")`);
 }
 
 /** The step's own program on Cloud Run, after core's (`ManagedCloudRelease.program`). */
@@ -101,17 +116,21 @@ def lines():
 
 # Google itself stops it after {MINUTES} minutes; the rest is for its container to start.
 end = until(its_end, MINUTES + 10)
-if end is None:
+late = end is None
+if late:
     gcloud("run", "jobs", "executions", "cancel", name, *place, needed=False)
+    end = until(its_end, 5)
 done = next((one for one in (end or {}).get("status", {}).get("conditions", []) if one["type"] == "Completed"), {})
-if done.get("status") == "True":
+if done.get("status") == "True" and not late:
     print("The release command (app.releaseCommand) finished.")
     sys.exit(0)
 if clean:
     show(gathered(lines, 3))
 else:
     print(UNCLEAN)
-how = LATE if end is None else f"The release command (app.releaseCommand) failed. Google Cloud says of it: {done.get('message')}"
+how = f"The release command (app.releaseCommand) failed. Google Cloud says of it: {done.get('message')}"
+if late:
+    how = LATE if end else f"{TOO_LONG}, and Google Cloud didn't confirm that it was stopped. It may still run."
 stop(f"{how} All it wrote is in the Google Cloud console: Cloud Run, Jobs, {job}, {name}.")`;
 
 /** The step that runs the release command on Cloud Run, between the image's push and its deploy. */

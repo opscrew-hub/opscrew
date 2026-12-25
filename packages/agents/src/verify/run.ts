@@ -24,6 +24,7 @@ import { runAwsVerify } from "../aws";
 import { runAzureVerify } from "../azure";
 import type { PhaseDeps } from "../context";
 import { withRanPlacement } from "../design/moves";
+import { edgeCertificateNote } from "../dnssrv/edge";
 import { builderBranch, followsBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { runGcpVerify } from "../gcp";
@@ -61,6 +62,7 @@ import {
   readRenewalFailure,
   recordCertificateCheck,
 } from "../status/certificates";
+import { originRenewalChecks } from "../status/origin-renewal";
 import { tuningChecks } from "../tuning";
 import {
   type CloudflareRanges,
@@ -467,6 +469,29 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
         {
           ...(error.hint !== undefined ? { remediation: error.hint } : {}),
         },
+      ),
+    );
+  }
+  // The certificate the server gets by DNS-01 for the edge in front of it (#607).
+  checked.push(
+    ...(await originRenewalChecks(
+      deps,
+      plan,
+      () => deployShell(deps, plan, options.remote ? { remote: options.remote } : {}),
+      flag,
+    )),
+  );
+  // An edge that has no certificate for the domain yet (#599): HTTPS isn't ready there.
+  const edgeNote = edgeCertificateNote(plan);
+  if (edgeNote !== undefined) {
+    checked.push(
+      checkResult(
+        "edge-certificate",
+        "The edge has the domain's certificate",
+        "high",
+        "fail",
+        edgeNote.problem,
+        { remediation: edgeNote.fix },
       ),
     );
   }

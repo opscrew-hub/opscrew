@@ -89,7 +89,7 @@ describe("Bunny.net infrastructure rendering (036 PR 2)", () => {
     // Vendored bunny-edge module is emitted beside infra/ and holds no origin-token secret.
     const moduleMain = byPath("modules/bunny-edge/main.tf");
     expect(moduleMain).toContain('resource "bunnynet_pullzone" "this"');
-    expect(moduleMain).toContain("tls_enabled = true");
+    expect(moduleMain).toContain("tls_enabled = !contains(var.certificate_later, var.domain)");
     expect(moduleMain).toContain('type       = "BlockRequest"');
     expect(moduleMain).not.toContain("SetRequestHeader");
     expect(moduleMain).not.toContain("X-OpsCrew-Origin-Token");

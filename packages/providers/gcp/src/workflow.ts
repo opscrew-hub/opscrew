@@ -19,7 +19,7 @@ import { deployProgram } from "./compute-engine";
 import { GcpProviderError, gcpSecretId, gcpServiceName } from "./connector";
 import { gcpReleaseJobName } from "./hcl/release";
 import { processSteps } from "./processes";
-import { cloudRunReleaseStep, serverReleaseProgram } from "./release";
+import { aloneOnServer, cloudRunReleaseStep, serverReleaseProgram } from "./release";
 
 /** Commit-pinned official GitHub Actions (avoiding mutable tags; `# vX.Y.Z` for Dependabot & pin carry). */
 export const GCP_WORKFLOW_ACTIONS = {
@@ -163,6 +163,8 @@ export function renderGcpDeployWorkflow(input: RenderGcpWorkflowInput): ManagedC
   ].join("");
   const { release } = input;
   const program = deployProgram(processes);
+  // It needs no second sign-in: what google-github-actions/auth writes names GitHub's own address for
+  // tokens, and gcloud asks there for a new one whenever Google's has ended.
   const releaseStep =
     release === undefined
       ? ""
@@ -186,8 +188,8 @@ export function renderGcpDeployWorkflow(input: RenderGcpWorkflowInput): ManagedC
       : {}),
     line: envLine,
   });
-  /** A step that runs `program` on the server. */
-  const serverStep = (name: string, runs: string) => `      - name: ${name}
+  /** A step that runs a program on the server. */
+  const serverStep = (name: string, runs: string, flag = "") => `      - name: ${name}
         env:
           INSTANCE_NAME: ${yamlString(serviceName)}
           REGION: ${yamlString(input.target.region)}
@@ -203,7 +205,7 @@ ${runs
   .map((line) => (line === "" ? "" : `            ${line}`))
   .join("\n")}
         run: |
-          printf '%s\\n' "$PROGRAM" | gcloud compute ssh "$INSTANCE_NAME" --project "$PROJECT_ID" --zone "\${REGION}-a" --tunnel-through-iap --quiet --command "sudo python3 - '$IMAGE_REF' '$PROJECT_ID' '$APP_SECRETS' '$HEALTH_PATH'"`;
+          printf '%s\\n' "$PROGRAM" | gcloud compute ssh "$INSTANCE_NAME" --project "$PROJECT_ID" --zone "\${REGION}-a" --tunnel-through-iap${flag} --quiet --command "sudo python3 - '$IMAGE_REF' '$PROJECT_ID' '$APP_SECRETS' '$HEALTH_PATH'"`;
   const deployStep =
     input.target.compute === "compute-engine"
       ? [
@@ -213,9 +215,15 @@ ${runs
                 serverStep(
                   "Run the release command (app.releaseCommand) on the server",
                   serverReleaseProgram(program, release),
+                  // Google's tunnel ends after an hour in which nothing is sent, and what runs there
+                  // can be silent for longer.
+                  ' --ssh-flag="-o ServerAliveInterval=30"',
                 ),
               ]),
-          serverStep("Deploy container revision to Compute Engine via IAP SSH", program),
+          serverStep(
+            "Deploy container revision to Compute Engine via IAP SSH",
+            release === undefined ? program : aloneOnServer(program),
+          ),
         ].join("\n\n")
       : `${beside.check}${releaseStep}      - name: Deploy container revision to Google Cloud Run
         env:

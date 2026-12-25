@@ -305,8 +305,6 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
   });
 
   it("verifies credentials, reads status/logs, writes Key Vault secrets out-of-band, lists backups newest-first, and completes honest PITR restore drills", async () => {
-    let pollCount = 0;
-    let deleted = false;
     const calls: string[] = [];
 
     const fakeFetch: FetchLike = async (input, init) => {
@@ -362,29 +360,6 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
           { status: 200 },
         );
       }
-      if (url.includes("/flexibleServers/opscrew-acme-prod-0a1b2c3d-db-drill")) {
-        if (method === "PUT") {
-          const parsedBody = JSON.parse(String(init?.body ?? "{}")) as {
-            properties?: { network?: { publicNetworkAccess?: string } };
-          };
-          expect(parsedBody.properties?.network?.publicNetworkAccess).toBe("Disabled");
-          return new Response(JSON.stringify({ properties: { state: "Creating" } }), {
-            status: 202,
-          });
-        }
-        if (method === "DELETE") {
-          deleted = true;
-          return new Response("", { status: 202 });
-        }
-        if (deleted) {
-          return new Response("", { status: 404 });
-        }
-        pollCount += 1;
-        return new Response(
-          JSON.stringify({ properties: { state: pollCount >= 2 ? "Ready" : "Creating" } }),
-          { status: 200 },
-        );
-      }
       return new Response("Not Found", { status: 404 });
     };
 
@@ -430,15 +405,6 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
     });
     expect(snaps.map((s) => s.id)).toEqual(["bkp-new", "bkp-old"]);
 
-    const badDrill = await connector.runRestoreDrill({
-      region: "westeurope",
-      snapshotId: "not-a-timestamp",
-      service: "flexible-postgres",
-      drillInstanceId: "opscrew-acme-prod-0a1b2c3d-db-drill",
-    });
-    expect(badDrill.verified).toBe(false);
-    expect(badDrill.cleanedUp).toBe(false);
-
     await expect(
       connector.writeSecrets({
         region: "westeurope",
@@ -449,14 +415,6 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
       }),
     ).rejects.toThrow(/collision/);
 
-    const drill = await connector.runRestoreDrill({
-      region: "westeurope",
-      snapshotId: "2026-11-27T00:00:00Z",
-      service: "flexible-postgres",
-      drillInstanceId: "opscrew-acme-prod-0a1b2c3d-db-drill",
-    });
-    expect(drill.verified).toBe(true);
-    expect(drill.cleanedUp).toBe(true);
     expect(AZURE_MANAGED_PROVIDER.id).toBe("azure");
   });
 });
@@ -640,32 +598,6 @@ describe("Azure backups by engine (issue #531, review of #539)", () => {
       expect(asked.map((call) => call.body)).toEqual(["", ""]);
     },
   );
-
-  it.each([
-    ["flexible-postgres", "2024-08-01", "pointInTimeUTC"],
-    ["flexible-mysql", "2024-12-30", "restorePointInTime"],
-  ])("restores a %s drill with that engine's own field", async (service, version, field) => {
-    const at = "2026-11-27T00:00:00Z";
-    const { connector, asked } = connectorWith((_url, method) =>
-      method === "DELETE"
-        ? new Response("", { status: 404 })
-        : new Response(JSON.stringify({ properties: { state: "Ready" } }), { status: 200 }),
-    );
-    await connector.runRestoreDrill({
-      region: "westeurope",
-      snapshotId: at,
-      service,
-      drillInstanceId: "opscrew-acme-staging-0a1b2c3d-db-drill",
-    });
-    expect(asked[0]?.url).toContain(`api-version=${version}`);
-    expect(JSON.parse(asked[0]?.body ?? "{}")).toMatchObject({
-      properties: {
-        createMode: "PointInTimeRestore",
-        [field]: at,
-        sourceServerResourceId: expect.stringContaining("/resourceGroups/rg-opscrew-acme-staging/"),
-      },
-    });
-  });
 
   it("asks Azure for the resource group of a server whose name was cut", async () => {
     const server = `${`opscrew-${"a".repeat(41)}`.slice(0, 45)}-0a1b2c3d-db`;

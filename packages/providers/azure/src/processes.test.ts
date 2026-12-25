@@ -113,6 +113,19 @@ describe("an app's workers and jobs on Container Apps", () => {
     expect(places).toEqual([...places].sort((a, b) => a - b));
   });
 
+  it("go back after a fresh sign-in, also when only their own step failed", () => {
+    const text = workflow({ workers: [worker] }, { release: RELEASE });
+    const names = [...text.matchAll(/- name: (.*)/g)].map(([, name = ""]) => name);
+    const deploy = names.findIndex((name) => name.startsWith("Give the workers"));
+    expect(names.slice(deploy + 1)).toEqual([
+      "Sign in to Azure again",
+      "Put the workers and jobs before it back",
+      "Put the version before it back",
+    ]);
+    expect(text).toContain("if: ${{ failure() && steps.deploy.outcome != 'skipped' }}");
+    expect(names.filter((name) => name.startsWith("Run the release command"))).toHaveLength(1);
+  });
+
   it("get at most 8 GB of memory", () => {
     for (const beside of [
       { workers: [{ ...worker, memoryMb: 8193 }] },

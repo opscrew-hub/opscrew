@@ -47,3 +47,14 @@
   companion containers and shared volumes cleanly (including alongside `068` worker-only apps)
 - [x] T7009 Add multi-container fixture tests (mail-suite shape) and `docs/guide/companions.md`;
   verify `pnpm check` and `tofu validate` across all 11 cloud providers
+
+## Wave 4: Apps that bring their own database (#617; plan.md, "Apps that bring their own database")
+
+- [ ] T7010 A restore drill starts the companions (decision 1), proven in containers with a database
+  as a companion: data written, snapshot, drill, the app healthy on the restored data, nothing live touched
+- [ ] T7011 A companion's new folder belongs to its `user` (decision 2), on every target that has
+  companions, proven in containers with a PostgreSQL that runs as `999:999`
+- [ ] T7012 `storage.volumes[].snapshot` (decision 3) in snapshots, schedules, copies off the server,
+  restores, drills and moves; the containers start again after a failed or cut copy; the guide
+- [ ] T7013 `companions[].shmSizeMb` and `deploy.healthTimeoutSeconds` (decisions 4 and 5) on every
+  target; the guides

@@ -19,19 +19,28 @@ import { PRELUDE } from "./common";
 export const POSTGRES_SCRIPT = `${PRELUDE}${String.raw`
 export PGPASSWORD="$DATA_PASSWORD" PGUSER="$DATA_USER" PGCONNECT_TIMEOUT=15 PGAPPNAME=opscrew-data-task
 export PGSSLMODE="\${PGSSLMODE:-require}" PGREQUIREAUTH="!password"
-# Over what the database itself sets, which a load copies too.
-export PGOPTIONS="-c statement_timeout=0 -c lock_timeout=0 -c idle_in_transaction_session_timeout=0 -c default_transaction_read_only=off -c client_min_messages=warning"
+# Over what the server, the database and the user set, which a load copies too: nothing of theirs ends a
+# connection of this script's.
+export PGOPTIONS="-c statement_timeout=0 -c lock_timeout=0 -c idle_in_transaction_session_timeout=0 -c idle_session_timeout=0 -c tcp_user_timeout=0 -c default_transaction_read_only=off -c default_transaction_isolation=read\ committed -c client_min_messages=warning"
+# PostgreSQL 16 doesn't know this one, and refuses a connection that names it. pg_dump turns it off itself.
+opening="SELECT set_config(name, '0', false) FROM pg_settings WHERE name = 'transaction_timeout' \g /dev/null"
+opened=
 new=opscrew_data_new
 old=opscrew_data_old
 base=opscrew_data_base
 # What a connection that only holds something says, so that both ends know that it is there.
 beat="SELECT 1 WHERE false;"
+# The copy's snapshot that a run reads, once it has one.
+snapshot=
 err="$work/err"
 : > "$err"
 
 # SQL from stdin on the database $1 of the live instance, or of the one a copy comes from.
 conn() { printf "dbname='%s'" "$(printf %s "$1" | sed "s/[\\\\']/\\\\&/g")"; }
-sql() { psql -X -q -At -F " " -v ON_ERROR_STOP=1 -v db="$DATA_NAME" -v run="$DATA_RUN" -v way="$DATA_WAY" "$@" 2> "$err"; }
+sql() {
+  if [ -n "$opened" ]; then ask "$@"; else { printf '%s\n' "$opening" && cat; } | ask "$@"; fi
+}
+ask() { psql -X -q -At -F " " -v ON_ERROR_STOP=1 -v db="$DATA_NAME" -v run="$DATA_RUN" -v way="$DATA_WAY" "$@" 2> "$err"; }
 live() { sql -h "$DATA_HOST" -p "$DATA_PORT" -d "$(conn "$1")"; }
 origin() { sql -h "$DATA_SOURCE_HOST" -p "$DATA_SOURCE_PORT" -d "$(conn "$1")"; }
 
@@ -58,6 +67,15 @@ snaps() {
   holds "$work/snapshot" "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SELECT pg_export_snapshot();" "$1" "$DATA_NAME"
   waits_for '^[0-9A-F][0-9A-F-]*$' "$work/snapshot" || broke "$work/snapshot.err"
   snapshot=$(head -n 1 "$work/snapshot")
+}
+# Stops when the copy's snapshot is gone.
+still_there() {
+  [ -n "$snapshot" ] || return 0
+  origin "$DATA_NAME" << SQL > /dev/null && return
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SET TRANSACTION SNAPSHOT '$snapshot';
+SQL
+  broke "$err"
 }
 size() { "$1" "$2" << 'SQL'
 SELECT pg_database_size(current_database());
@@ -107,6 +125,47 @@ look() {
 readable() {
   look
   [ "$app" != out ] || fail unfinished
+}
+
+# How many subscriptions and logical replication slots the live database has. Neither follows a
+# database that gives its name away, and PostgreSQL drops none that has one.
+replicates() { live postgres << 'SQL'
+SELECT (SELECT count(*) FROM pg_subscription s JOIN pg_database d ON d.oid = s.subdbid WHERE d.datname = :'db')
+  + (SELECT count(*) FROM pg_replication_slots WHERE database = :'db');
+SQL
+}
+
+# How far a run came: "ready" is loaded and hasn't the app's name, "loaded" is what the app has.
+job_look() {
+  look
+  [ "$is_live" != - ] || [ "$app" = out ] || fail no-database
+  at=- back=yes free=yes who=$is_new
+  if [ "$is_old $live_is" != "- -" ]; then
+    at=loaded free=no who=$live_is
+    [ "$is_old" = old ] || back=no
+  else
+    case "$is_new" in
+      opscrew:*:ready) at=ready ;;
+      -) ;;
+      *) at=part ;;
+    esac
+    if [ "$is_live" = - ]; then
+      back=no
+      if [ "$at" = ready ]; then free=no; else at=part; fi
+    fi
+  fi
+  case "$who" in opscrew:*) who=\${who#opscrew:} who=\${who%:*} ;; *) who=- ;; esac
+  step=space
+  sizes=$(live postgres << 'SQL'
+SELECT coalesce(sum(pg_database_size(datname)) FILTER (WHERE datname = :'db'), 0),
+  coalesce(sum(pg_database_size(datname)) FILTER (WHERE datname <> :'db'), 0)
+FROM pg_database WHERE has_database_privilege(datname, 'CONNECT') AND datname <> 'opscrew_data_new';
+SQL
+) || broke "$err"
+  uses=$(replicates) || broke "$err"
+  also=
+  [ "$uses" = 0 ] || also=" replicates=yes"
+  say "done job=look run=$who at=$at app=$app back=$back free=$free bytes=\${sizes% *} others=\${sizes#* }$also"
 }
 
 # Makes the new, empty database as $1 is: encoding, locale, owner, rights and settings.
@@ -167,20 +226,15 @@ fill() {
 # Runs the producer in $@ into the new database; the producer's errors count as the load's own.
 through() {
   rm -f "$work/made"
-  { "$@" 2> "$work/made.err" && : > "$work/made"; } | fill || { [ ! -s "$err" ] || broke "$err"; broke "$work/made.err"; }
+  { "$@" 2> "$work/made.err" && : > "$work/made"; } | fill || { source_broke "$work/made.err"; [ ! -s "$err" ] || broke "$err"; broke "$work/made.err"; }
   [ -e "$work/made" ] || broke "$work/made.err"
 }
 
 # What has to hold before anything is changed: $1 is the source's version, $2 its size; its
 # extensions are in $work/extensions.
 may_load() {
-  # Neither follows a database that gives its name away, and PostgreSQL drops none that has one.
   step=replication
-  uses=$(live postgres << 'SQL'
-SELECT (SELECT count(*) FROM pg_subscription s JOIN pg_database d ON d.oid = s.subdbid WHERE d.datname = :'db')
-  + (SELECT count(*) FROM pg_replication_slots WHERE database = :'db');
-SQL
-) || broke "$err"
+  uses=$(replicates) || broke "$err"
   [ "$uses" = 0 ] || fail logical-replication
   step=versions
   to=$(version live postgres) || broke "$err"
@@ -232,6 +286,7 @@ SQL
   step=drop
   if [ "$DATA_WAY" = in-place ]; then
     still_alone
+    still_there
     app=out
     live postgres << 'SQL' > /dev/null || lost
 DROP DATABASE IF EXISTS :"db" WITH (FORCE);
@@ -453,6 +508,20 @@ FROM pg_database WHERE datname = :'db' AND shobj_description(oid, 'pg_database')
 SQL
   drop_base
   say "done job=finish"
+}
+
+# Opens the live database that a cut run of this name closed; what that one loaded stays beside it.
+# MySQL has no such state.
+job_open() {
+  look
+  step=open
+  case "$is_old $live_is $is_live $is_new" in
+    "- - closed opscrew:$DATA_RUN:ready" | "- - open opscrew:$DATA_RUN:ready") ;;
+    *) fail other-run ;;
+  esac
+  open_live || broke "$err"
+  app=in
+  say "done job=open"
 }
 
 job_undo() {
