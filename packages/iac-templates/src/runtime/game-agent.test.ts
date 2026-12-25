@@ -235,7 +235,7 @@ describe("when gameServer.agent is enabled", () => {
     expect(agent.cap_drop).toEqual(["ALL"]);
     expect(agent.cap_add).toBeUndefined();
     expect(agent.security_opt).toEqual(["no-new-privileges:true"]);
-    expect([agent.mem_limit, agent.memswap_limit]).toEqual(["64m", "64m"]);
+    expect([agent.mem_limit, agent.memswap_limit]).toEqual(["96m", "96m"]);
 
     // Never raw Docker socket on agent; proxy has network_mode: none
     expect(
