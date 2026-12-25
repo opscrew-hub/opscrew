@@ -312,11 +312,22 @@ Azure's own SDK, or keep the S3 storage you have and give the app its settings.
 The storage keeps the old version of each file that the app replaces or deletes, for as long as
 the database's backups are kept and never for less than 7 days. The next `opscrew provision` of an app
 from before turns this on: its approval says so, and it replaces nothing. Old versions cost storage like
-any other file.
+any other file. To keep deleted files too, OpsCrew turns on Azure's soft
+delete, with which this kind of storage no longer answers at its Data Lake address
+(`dfs.core.windows.net`): an app that uses that one has to use the blob address.
+
+That approval takes the app's name typed when it can delete old versions that are kept today: the first
+time on a storage that was there before, and whenever the time gets shorter.
+
+**A lifecycle rule of your own stays.** OpsCrew looks for one before the plan. When the storage has one,
+OpsCrew changes no rule and adds none, says so, and old versions are kept until a rule of yours deletes
+them. OpsCrew then can't tell a new file from one whose old version your rule deleted, so putting files
+back removes none. OpsCrew knows its own rule by its name, `old-versions`.
 
 Putting files back to an earlier moment copies old versions on top and deletes the files that weren't
 there then, which leaves their versions too. So it can be undone the same way while the storage keeps
-those versions. You approve how many files change, come back and are removed, with the first names. A
+those versions: **the result names the moment that undoes it**, just before its first change. Give exactly
+that one, since what the app wrote before the run then stays. You approve how many files change, come back and are removed, with the first names. A
 file that the app writes after OpsCrew looked is left as it is. When a run stops halfway, the same
 command does what is left.
 
@@ -328,12 +339,21 @@ What can't come back:
 - A file whose old version is gone: replaced or deleted longer ago than those days, or before the storage kept versions.
 - For a moment longer ago than about 7 days, or from before the storage kept versions, OpsCrew can't tell a new file from
   one whose old version is gone. It then leaves every file without a version from that moment as it is,
-  and says how many.
+  and says how many. It does the same with what is left of a run after two hours.
 - A container that was deleted: its files' versions go with it.
 - A file's index tags. Its properties and metadata do come back.
 
-**Azure doesn't say when a file was deleted.** So a file that was deleted before the moment comes back
-too, while an old version of it is kept. The approval says so.
+**Azure doesn't say when a file was deleted.** So while an old version of a file is kept:
+
+- One that was deleted before the moment comes back too.
+- One that was deleted before the moment and made again since gets back what it had first.
+- One that the app deletes after the plan comes back without having been counted. The result says when a
+  run did more than you approved.
+
+The approval says all three. **To undo a run**, OpsCrew recognises the files that the run brought back, by
+the version that Azure says each was copied from, and removes them again. That works only with the exact
+moment that the result names. Two kinds stay: a file brought back later than two hours into the run, and
+one that came back with a content from before its last one, which gets the last one instead.
 
 Only the app's network reaches the storage, so a container there does the work: OpsCrew's files task, a
 Container Apps job that costs only while it runs. It also runs to count, before you approve anything.
