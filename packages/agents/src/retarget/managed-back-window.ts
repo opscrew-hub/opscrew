@@ -28,6 +28,7 @@ import type { BackMove, BackSide, OldDatabase } from "./managed-back-side";
 import { startOld, stopOld, stopTakes } from "./managed-back-stop";
 import { MOVE_RUNS } from "./managed-copy";
 import { type CloudRunOptions, noteMove, readMoveRecord } from "./managed-side";
+import type { MoveServers } from "./servers";
 import { auditMove, auditStep, moveOf, newServer, saveMove } from "./session";
 import { moveSide, sideWords } from "./sides";
 import type { SideDocker } from "./sides/types";
@@ -63,13 +64,16 @@ import {
   withoutAddresses,
 } from "./window";
 
-const newWords = ({ base }: Pick<BackSide, "base">) => sideWords(base.plan.target, "new");
+export const newWords = ({ base }: Pick<BackSide, "base">) => sideWords(base.plan.target, "new");
 
 /** Said after a failure before the window: where the users are. */
 const serves = ({ cloud }: Pick<BackSide, "cloud">) => `The app on ${cloud} still serves.`;
 
 /** The app's Cloudflare zone; `undefined` with the DNS elsewhere. */
-export const serverZone = ({ base, fresh }: BackSide): Promise<ManagedDnsZone | undefined> =>
+export const serverZone = ({
+  base,
+  fresh,
+}: Pick<BackSide, "base" | "fresh">): Promise<ManagedDnsZone | undefined> =>
   managedCloudflareZone(fresh, base.plan, base.services);
 
 /** The authorities the server gets the domain's certificate from, where the zone has to name them. */
@@ -89,11 +93,13 @@ async function authorities({ base }: BackMove, zone: ManagedDnsZone): Promise<re
 }
 
 /** The records that lead the domain to the new server, as its design has them. */
-export function visitorRecords({ base }: BackSide): ManagedDnsRecord[] {
+export function visitorRecords(
+  { base }: Pick<BackSide, "base">,
+  { ipv4, ipv6 }: NonNullable<MoveServers["next"]> = newServer(base),
+): ManagedDnsRecord[] {
   const { plan } = base;
   const { domain, proxied, www } = plan.dns;
   if (domain === undefined) return [];
-  const { ipv4, ipv6 } = newServer(base);
   const at = { name: domain, proxied, purpose: `leads visitors to ${newWords({ base })}` };
   return [
     { ...at, type: "A", content: ipv4 },
@@ -142,7 +148,7 @@ async function approveRecords(move: BackMove, flags: string[]): Promise<Switch> 
  * Whether the domain's records at Cloudflare send visitors to the new server: a write whose answer
  * was lost may have reached it. Before a first attempt none was written.
  */
-async function sentAlready(move: BackSide): Promise<boolean> {
+export async function sentAlready(move: BackSide): Promise<boolean> {
   if ((await readMoveRecord(move)).before === undefined) return false;
   const zone = await serverZone(move);
   if (zone === undefined) return false;
@@ -152,10 +158,12 @@ async function sentAlready(move: BackSide): Promise<boolean> {
 
 /** Notes the domain's records as they are, for the way back, unless an earlier attempt wrote. */
 async function noteRecordsBefore(move: BackMove, zone: ManagedDnsZone): Promise<void> {
-  const { domain } = move.base.plan.dns;
-  if (domain === undefined || (await sentAlready(move))) return;
-  const listed = await zone.client.listDnsRecords(zone.zoneId, { name: domain });
-  const before = listed.flatMap(({ type, name, content, proxied, comment }) =>
+  if (await sentAlready(move)) return;
+  const names = [...new Set(visitorRecords(move).map(({ name }) => name))];
+  const listed = await Promise.all(
+    names.map((name) => zone.client.listDnsRecords(zone.zoneId, { name })),
+  );
+  const before = listed.flat().flatMap(({ type, name, content, proxied, comment }) =>
     ADDRESS_TYPES.has(type)
       ? [
           {

@@ -32,6 +32,7 @@ import {
   managedDeployed,
   requireManagedAccess,
 } from "../shared/managed-cloud";
+import { planManagedDns } from "../shared/managed-dns";
 import { requireOwnPlace } from "../shared/managed-place";
 import { inspectOwnServerForDesign } from "../shared/own-server-design";
 import { olderPackage, restoredDatabase } from "../snapshot/cloud";
@@ -46,6 +47,7 @@ import {
 } from "./managed-back-check";
 import { type BackMove, backDeps, oldDatabase } from "./managed-back-side";
 import { requireStoppable } from "./managed-back-stop";
+import { serverZone, visitorRecords } from "./managed-back-window";
 import { lookAtCloud } from "./managed-copy";
 import { currentFiles, uncopyable } from "./managed-files";
 import {
@@ -558,6 +560,18 @@ export async function startBack(
       },
     );
     const { github } = session;
+    const base = session;
+    const zone = await serverZone({ base, fresh });
+    if (zone !== undefined) {
+      // Its records are OpsCrew's own ones, or the switch couldn't take their place.
+      await planManagedDns(zone.client, {
+        app: old.app.name,
+        zoneId: zone.zoneId,
+        records: visitorRecords({ base }, { ipv4: "192.0.2.1" }),
+        command: again,
+        takesOver: true,
+      });
+    }
     await requireNewestValues(deps, old, github, { again, sets });
     await requireNoOtherPause(deps, github, old, {
       branch: workflowBranch(old, github.defaultBranch),

@@ -78,6 +78,8 @@ export interface RetargetServices
     | "otherApps"
     // The firewalls a provider's connector applies (ADR 0029, D8).
     | "firewalls"
+    // The object storage a server's design orders, in a move from a managed cloud (104).
+    | "objectStorage"
     // OpsCrew Managed DNS (#187): the domain's records at the cutover.
     | "dnssrv"
     // A lost app server's servers on demand, deleted from this computer (100, 105).

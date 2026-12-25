@@ -337,7 +337,6 @@ function adoptingImports(shape: RootShape, ctx: RenderContext): string[] {
     ...block("a[0]", ids.a),
     ...(ids.aaaa === undefined ? [] : block("aaaa[0]", ids.aaaa)),
     ...(ids.www === undefined ? [] : block("www[0]", ids.www)),
-    ...Object.entries(ids.caa ?? {}).flatMap(([issuer, id]) => block(`caa["${issuer}"]`, id)),
   ];
 }
 

@@ -312,11 +312,19 @@ export async function copyBucketFiles(
   });
 }
 
-/** The files at the cloud that no copy of this move took: what `--finish` would lose. */
-export async function filesLeft(side: BackSide): Promise<number> {
+/**
+ * What the app's bucket at the cloud still holds: the files that no copy of this move took, which
+ * `--finish` would lose, and whether anything is in it, old versions too.
+ */
+export async function filesLeft(side: BackSide): Promise<{ uncopied: number; any: boolean }> {
   const store = await filesAt(side);
-  if (store === undefined) return 0;
+  if (store === undefined) return { uncopied: 0, any: false };
   const kept = await readValidJson(copiedFile(side), CopiedSchema);
   const copied = new Map(kept?.startedAt === moveOf(side.base).startedAt ? kept.files : []);
-  return (await currentFiles(store)).filter(({ name, id }) => copied.get(name) !== id).length;
+  const left = { uncopied: 0, any: false };
+  for await (const { current, deletion, id, name } of store.versions()) {
+    left.any = true;
+    if (current && deletion !== true && copied.get(name) !== id) left.uncopied += 1;
+  }
+  return left;
 }

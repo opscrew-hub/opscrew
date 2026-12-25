@@ -647,8 +647,7 @@ describe("the layout of a move from a managed cloud (feature 104)", () => {
   });
 
   it("ends as the server's own root, with the records it takes over", () => {
-    const caa = { "letsencrypt.org": "d".repeat(32) };
-    const ids = { a: "a".repeat(32), www: "c".repeat(32), caa };
+    const ids = { a: "a".repeat(32), www: "c".repeat(32) };
     const main = content(root("hetzner", false, { adoptRecords: ids }), "/prod/main.tf");
     const own = content(
       renderInfra(
@@ -662,7 +661,6 @@ describe("the layout of a move from a managed cloud (feature 104)", () => {
     }
     expect(main).toContain("to = module.dns.cloudflare_dns_record.a[0]");
     expect(main).toContain("to = module.dns.cloudflare_dns_record.www[0]");
-    expect(main).toContain('to = module.dns.cloudflare_dns_record.caa["letsencrypt.org"]');
   });
 
   it("holds the address of a server the user owns", () => {

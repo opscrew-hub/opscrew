@@ -43,6 +43,8 @@ import {
 } from "./lost";
 import { dropKeptState } from "./lost-state";
 import { inCloudMove } from "./managed";
+import { finishBackMove } from "./managed-back-end";
+import { inBackMove } from "./managed-back-side";
 import { finishCloudMove } from "./managed-end";
 import { endMoveKey, leaveMoveNetwork } from "./network";
 import { clearPending } from "./pending";
@@ -439,6 +441,7 @@ export async function finishRetarget(
   // A site's move between site hosts finishes in steps of its own (plan.md "6.").
   if (isServerlessTarget(plan.target)) return finishSiteMove(deps, plan, options);
   if (inCloudMove(plan)) return finishCloudMove(deps, plan, options);
+  if (inBackMove(plan)) return finishBackMove(deps, plan, options);
   if (move.abort !== undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",

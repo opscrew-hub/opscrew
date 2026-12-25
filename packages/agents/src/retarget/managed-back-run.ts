@@ -3,13 +3,9 @@
  * decision 10): each step of `opscrew/plan.yaml`, from where the last run stopped.
  */
 import { OpsCrewError } from "@opscrew/core";
-import {
-  type DeployPlan,
-  isManagedCloudProvider,
-  isManagedCloudTarget,
-} from "@opscrew/plan-schema";
+import { type DeployPlan, isManagedCloudTarget } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { readRequirements } from "../shared";
+import { readRequirements } from "../provision/render";
 import { startBack } from "./managed-back";
 import { arriveStep } from "./managed-back-make";
 import { type BackMove, inBackMove, openBack, recordedBack } from "./managed-back-side";
@@ -125,7 +121,7 @@ async function runSteps(move: BackMove, options: RetargetOptions): Promise<Retar
 
 /**
  * Where a run of `opscrew retarget` takes an app that runs on a managed cloud: the recorded move's
- * server, else `--to`'s, else the interview's; `undefined` for every other move.
+ * server, else what `--to` says, else the interview; `undefined` for every other move.
  */
 export async function backMoveOf(
   deps: PhaseDeps,
@@ -134,6 +130,5 @@ export async function backMoveOf(
 ): Promise<string | undefined> {
   if (inBackMove(plan)) return plan.target.provider;
   if (plan.retarget !== undefined || !isManagedCloudTarget(plan.target)) return undefined;
-  const wanted = to ?? (await readRequirements(deps))?.provider;
-  return wanted === undefined || isManagedCloudProvider(wanted) ? undefined : wanted;
+  return to ?? (await readRequirements(deps))?.provider ?? plan.target.provider;
 }

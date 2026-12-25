@@ -5,7 +5,6 @@ export { finishRetarget } from "./finish";
 export { isServerLostRequest, LOST_NAME } from "./lost";
 export { runRetarget } from "./run";
 export { placeWords, sideWords } from "./sides";
-export { cloudNoMove } from "./start";
 export {
   ABORT_COMMAND,
   FINISH_COMMAND,

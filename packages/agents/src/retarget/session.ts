@@ -126,7 +126,7 @@ export interface MoveSession {
    * A Portainer old side whose DNS records on Cloudflare are still the user's: their ids, which
    * the move's layouts adopt into `module "dns"` with `import` blocks.
    */
-  adoptRecords?: UserRecords["ids"] & { caa?: Readonly<Record<string, string>> };
+  adoptRecords?: UserRecords["ids"];
   /** `--confirm-off app` in this run: a machine at a lost server's address isn't that server. */
   confirmedOff?: boolean;
   /** `--key-file` in this run: the age key that opens a lost server's copies. Never logged. */

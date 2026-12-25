@@ -28,15 +28,15 @@ import type { StorageLogin } from "../shared";
 import { createFirstBucket } from "./bucket";
 import type { BackMove } from "./managed-back-side";
 import { noteMove, orStop, readMoveRecord } from "./managed-side";
-import type { MoveSession } from "./session";
+import { type MoveSession, renderFiles } from "./session";
 import { deploymentBranchSnapshot, deployStep, pendingStop } from "./steps";
 import { RUN_COMMAND } from "./texts";
 import type { RetargetOptions, RetargetResult } from "./types";
 
-/** Keeps the deploy workflow that the branch has, before the first pull request could change it. */
-async function noteWorkflow(move: BackMove): Promise<void> {
+/** Keeps the branch's deploy files before the first pull request changes them, for the way back. */
+async function noteReplaced(move: BackMove): Promise<void> {
   const { base, cloud } = move;
-  if ((await readMoveRecord(move)).workflow !== undefined) return;
+  if ((await readMoveRecord(move)).replaced !== undefined) return;
   const { deps, github, plan } = base;
   const branch = workflowBranch(plan, github.defaultBranch);
   const { sha, read } = await deploymentBranchSnapshot(deps, branch);
@@ -47,7 +47,11 @@ async function noteWorkflow(move: BackMove): Promise<void> {
       { hint: `Check that \`git fetch\` works here, then run \`${RUN_COMMAND}\` again.` },
     );
   }
-  await noteMove(move, { workflow: (await read(plan.cicd.workflowPath)) ?? null });
+  const replaced: Record<string, string | null> = {};
+  for (const { kind, path } of await renderFiles(base)) {
+    if (kind === "workflow" || kind === "runtime") replaced[path] = (await read(path)) ?? null;
+  }
+  await noteMove(move, { replaced });
 }
 
 /** The bucket of the server's design, by its own approved plan. */
@@ -114,7 +118,7 @@ export async function arriveStep(
   options: Pick<RetargetOptions, "hostKey" | "publicImage">,
 ): Promise<RetargetResult | undefined> {
   const { base } = move;
-  await noteWorkflow(move);
+  await noteReplaced(move);
   return (
     (await makeBucket(base)) ?? (await makeCertificate(base)) ?? (await deployStep(base, options))
   );
