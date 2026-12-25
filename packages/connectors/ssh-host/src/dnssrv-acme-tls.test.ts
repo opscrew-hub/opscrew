@@ -438,11 +438,58 @@ describe("the app's own names (dnssrv-acme-tls for an app behind an edge, #599)"
     );
   });
 
+  /** The zone at a DNS provider instead of OpsCrew Managed DNS (#607). */
+  const { dnssrvUrl: _url, ...names } = base;
+  const elsewhere = {
+    ...names,
+    dns: { id: "bunny", displayName: "Bunny.net", zone: "example.com", zoneId: 4321 },
+  };
+
+  it("takes a zone at another DNS provider, with a hook and a token of that provider (#607)", () => {
+    const step = stepOf(elsewhere);
+    const scripts = dnssrvAcmeTlsStepScripts(step);
+    expect(scripts.secrets?.names).toEqual(["acmeDns01Token"]);
+    expect(step.title).toContain("Bunny.net");
+    for (const text of [scripts.check, scripts.apply]) {
+      expect(text).toContain("/usr/local/lib/opscrew/opscrew-acme-dns01-bunny");
+      expect(text).toContain("4321/example.com");
+      expect(text).toContain("OPSCREW_ACME_DNS01_TOKEN=");
+      expect(text).toContain("OPSCREW_ACME_DNS01_ZONE=");
+      expect(text).not.toMatch(/OPSCREW_DNSSRV_ACME_TOKEN|DNSSRV_URL|dnssrv_acme_\*/);
+    }
+    // The timer's runs find the same hook through the unit's drop-in.
+    const dropIn = Buffer.from(scripts.payload?.trimEnd().split("\n").at(-1) ?? "", "base64");
+    expect(dropIn.toString("utf8")).toContain(
+      "Environment=OPSCREW_ACME_HOOK=/usr/local/lib/opscrew/opscrew-acme-dns01-bunny",
+    );
+    expect(JSON.stringify(step)).not.toContain(TEST_TOKEN);
+    // Another zone or provider is another plan.
+    expect(hostPlanHash(planDnssrvAcmeTls(elsewhere))).not.toBe(
+      hostPlanHash(planDnssrvAcmeTls({ ...elsewhere, dns: { ...elsewhere.dns, zoneId: 1 } })),
+    );
+  });
+
+  it("removes every provider's hook with the last app", () => {
+    const { apply } = dnssrvAcmeTlsStepScripts(stepOf({ names: "app", app: "shop", remove: true }));
+    expect(apply).toContain("/usr/local/lib/opscrew/opscrew-acme-dns01-*");
+  });
+
+  it("refuses a zone that could change the token's file", () => {
+    expect(() =>
+      stepOf({ ...elsewhere, dns: { ...elsewhere.dns, zone: "example.com\nX=1" } }),
+    ).toThrow();
+    expect(() => stepOf({ ...elsewhere, dns: { ...elsewhere.dns, id: "../x" } })).toThrow();
+  });
+
   it.skipIf(!HAVE_SH)("every script of it passes POSIX sh -n", () => {
     const install = dnssrvAcmeTlsStepScripts(stepOf(base));
+    const provider = dnssrvAcmeTlsStepScripts(stepOf(elsewhere));
     const removal = dnssrvAcmeTlsStepScripts(stepOf({ names: "app", app: "shop", remove: true }));
     for (const script of [
       renderAppTlsScript(),
+      provider.check,
+      provider.apply,
+      provider.verify,
       install.check,
       install.apply,
       install.verify,

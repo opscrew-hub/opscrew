@@ -31,6 +31,7 @@ import {
   testPlan,
 } from "../testing";
 import { noOtherApps } from "../testing/other-apps";
+import { deployedEdge, leavesEdgeNote, withServedEdgeNames } from "./dnssrv-edge";
 import { runProvision } from "./run";
 import type { ProvisionServices } from "./types";
 
@@ -43,7 +44,7 @@ const HCLOUD = fakeSecret("hcloud-token");
 const BUNNY_KEY = fakeSecret("generic-password", "bunny-key");
 const acmeToken = (digit: string) => ["dnssrv", "acme", `testtoken${digit.repeat(16)}`].join("_");
 
-function bunnyPlan() {
+function bunnyPlan(dns: Record<string, unknown> = {}) {
   const base = testPlan({ domain: DOMAIN });
   return DeployPlanSchema.parse({
     ...base,
@@ -54,6 +55,7 @@ function bunnyPlan() {
       zone: "example.com",
       proxied: true,
       www: false,
+      ...dns,
     },
     security: { ...base.security, httpAllowedFrom: "edge" },
   });
@@ -74,7 +76,7 @@ function bunnyApi(): FetchLike {
     }
     const body = href.includes("/pullzone/55")
       ? { Id: 55, Name: "opscrew-shop", EdgeRules: rules }
-      : { Items: [] };
+      : { Items: [{ Id: 4321, Domain: "example.com" }] };
     return new Response(JSON.stringify(body), {
       status: 200,
       headers: { "Content-Type": "application/json" },
@@ -87,10 +89,17 @@ interface World {
   resolves?: () => string;
   answer?: (request: ApprovalRequest) => boolean;
   token?: string | null;
+  dns?: Record<string, unknown>;
+  env?: Record<string, string>;
+  deployment?: Record<string, unknown>;
 }
 
 async function setup(world: World = {}) {
-  const project = await createProject(bunnyPlan());
+  const planned = bunnyPlan(world.dns);
+  const project = await createProject({
+    ...planned,
+    deployment: { ...planned.deployment, ...world.deployment },
+  });
   await writeFile(
     join(project.root, "production.env"),
     `STRIPE_SECRET_KEY=${fakeSecret("stripe-live-key")}\n`,
@@ -102,6 +111,7 @@ async function setup(world: World = {}) {
     HCLOUD_TOKEN: HCLOUD,
     BUNNYNET_API_KEY: BUNNY_KEY,
     OPSCREW_APP_ENV_FILE: "production.env",
+    ...world.env,
   };
   delete env.OPSCREW_DNSSRV_ACME_TOKEN;
   if (world.token !== null) env.OPSCREW_DNSSRV_ACME_TOKEN = world.token ?? acmeToken("a");
@@ -287,3 +297,133 @@ describe.skipIf(!findExecutable("git"))(
     });
   },
 );
+
+/** A scoped Bunny key as its API makes them; put together so no secret-shaped text is in here. */
+const bunnyAcmeKey = ["bnyscpd", `testkey${"c".repeat(24)}`].join("_");
+
+describe.skipIf(!findExecutable("git"))(
+  "opscrew provision with Bunny.net and the DNS elsewhere (#607)",
+  () => {
+    const dns = { provider: "bunny", edge: undefined };
+
+    it("gets the server's certificate through Bunny DNS, and the edge's in a second plan", async () => {
+      const w = await setup({ dns, token: null, env: { OPSCREW_BUNNY_ACME_KEY: bunnyAcmeKey } });
+      await runProvision(w.deps, { services: w.services });
+      const [step] = w.acmeSteps();
+      expect(step?.options.secrets).toEqual({ acmeDns01Token: bunnyAcmeKey });
+      expect(step?.plan.steps[0]?.params).toMatchObject({
+        dns: { id: "bunny", zone: "example.com", zoneId: 4321 },
+      });
+      expect(JSON.stringify([step?.plan, w.handler.requests])).not.toContain(bunnyAcmeKey);
+      expect(w.deps.reporter.text()).not.toContain(bunnyAcmeKey);
+      expect(w.engine.applied).toHaveLength(2);
+      expect(w.dns.writes).toEqual([]);
+      expect((await w.plan()).deployment.edgeNames).toMatchObject({
+        edge: "bunny",
+        hostnames: [DOMAIN],
+        at: expect.any(String),
+      });
+      expect(await w.mainFile()).not.toContain("certificate_later");
+    });
+
+    it("keeps asking later while the name doesn't point at the edge", async () => {
+      const w = await setup({
+        dns,
+        token: null,
+        env: { OPSCREW_BUNNY_ACME_KEY: bunnyAcmeKey },
+        resolves: () => SERVER_IPV4,
+      });
+      await runProvision(w.deps, { services: w.services });
+      expect(w.engine.applied).toHaveLength(1);
+      expect((await w.plan()).deployment.edgeNames).toEqual({ edge: "bunny", hostnames: [] });
+      expect(await w.mainFile()).toContain("certificate_later");
+      expect(edgeCertificateNote(await w.plan())?.problem).toContain("HTTPS isn't ready yet");
+      expect(w.deps.reporter.text()).toContain("Bunny.net's name servers");
+    });
+
+    it.each([
+      ["no key", {}, /OPSCREW_BUNNY_ACME_KEY is missing/],
+      ["the account's key", { OPSCREW_BUNNY_ACME_KEY: BUNNY_KEY }, /same key as BUNNYNET_API_KEY/],
+      ["something else", { OPSCREW_BUNNY_ACME_KEY: "x".repeat(30) }, /doesn't look like/],
+    ])("stops before anything is created with %s", async (_name, env, message) => {
+      const w = await setup({ dns, token: null, env });
+      await expect(runProvision(w.deps, { services: w.services })).rejects.toThrow(message);
+      expect(w.engine.applied).toEqual([]);
+      expect(w.host.applies).toEqual([]);
+    });
+
+    it("refuses DNS that OpsCrew can't write for a new app, and names what works", async () => {
+      const w = await setup({ dns: { provider: "none" }, token: null });
+      await expect(runProvision(w.deps, { services: w.services })).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining('dns.provider "none"'),
+        hint: expect.stringContaining('Gcore (dns.provider "gcore")'),
+      });
+      expect(w.engine.applied).toEqual([]);
+    });
+
+    it("only warns for an app that is deployed like that already", async () => {
+      const w = await setup({
+        dns: { provider: "none" },
+        token: null,
+        deployment: { lastApplyAt: "2026-12-01T00:00:00.000Z" },
+      });
+      await runProvision(w.deps, { services: w.services });
+      expect(w.deps.reporter.text()).toContain("Once the server's certificate ends");
+      expect(w.acmeSteps()).toEqual([]);
+    });
+  },
+);
+
+describe("an app that changes its edge (#607)", () => {
+  const at = "2026-12-01T00:00:00.000Z";
+  const planOf = (dns: Record<string, unknown>, deployment: Record<string, unknown>) =>
+    DeployPlanSchema.parse({ ...bunnyPlan(dns), deployment });
+
+  it("is recorded without certificates at Bunny.net unless it was behind it already", () => {
+    const plan = planOf({ provider: "bunny", edge: undefined }, { lastApplyAt: at });
+    expect(withServedEdgeNames(plan, "bunny").deployment.edgeNames).toBeUndefined();
+    for (const before of ["gcore", undefined]) {
+      expect(withServedEdgeNames(plan, before).deployment.edgeNames).toEqual({
+        edge: "bunny",
+        hostnames: [],
+      });
+    }
+    const gone = planOf(
+      { provider: "gcore", edge: undefined },
+      { lastApplyAt: at, edgeNames: { edge: "bunny", hostnames: [DOMAIN], at } },
+    );
+    expect(withServedEdgeNames(gone, "bunny").deployment.edgeNames).toBeUndefined();
+  });
+
+  it("says that the site fails until the deploy when it leaves Gcore", () => {
+    const deployed = { lastApplyAt: at };
+    const bunny = planOf({ provider: "bunny", edge: undefined }, deployed);
+    const direct = planOf({ provider: "gcore", edge: undefined, proxied: false }, deployed);
+    const gcore = planOf({ provider: "gcore", edge: undefined }, deployed);
+    expect(leavesEdgeNote(bunny, "gcore")).toContain("a certificate it signed itself");
+    expect(leavesEdgeNote(direct, "gcore")).toContain("let the deploy run right after");
+    expect(leavesEdgeNote(direct, "bunny")).toContain("only to Bunny.net, so");
+    // Gcore takes the certificate the server has, and sends the same header.
+    expect(leavesEdgeNote(gcore, "bunny")).toBeUndefined();
+    expect(leavesEdgeNote(gcore, "gcore")).toBeUndefined();
+    expect(leavesEdgeNote(gcore, undefined)).toBeUndefined();
+  });
+
+  it("reads the edge it was behind from the committed infrastructure", async () => {
+    const deps = await createTestPhaseDeps({
+      runner: {
+        run: async (_command: string, args: readonly string[]) => ({
+          exitCode: 0,
+          stderr: "",
+          stdout: args.at(-1)?.endsWith("main.tf")
+            ? 'module "edge" {\n  source = "../modules/gcore-edge"\n'
+            : '{ "gcore_proxied": true }',
+        }),
+      },
+    } as Parameters<typeof createTestPhaseDeps>[0]);
+    const plan = planOf({ provider: "bunny", edge: undefined }, { lastApplyAt: at });
+    expect(await deployedEdge(deps, plan)).toBe("gcore");
+    expect(await deployedEdge(deps, { ...plan, deployment: {} })).toBeUndefined();
+  });
+});

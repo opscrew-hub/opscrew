@@ -550,6 +550,33 @@ describe.skipIf(!shWorks())(
       expect(failed.status).toBe(1);
       expect(read(tokenPath)).toBe("respond @bad_origin_token 403 # token-v2\n");
     });
+
+    it("makes the server's own certificate behind Gcore once, and again when the names change", () => {
+      const base = testPlan({ domain: "shop.example.com" });
+      const deploy = (www: boolean) => {
+        const gcore = DeployPlanSchema.parse({
+          ...base,
+          dns: { ...base.dns, provider: "gcore", zone: "example.com", proxied: true, www },
+          security: { ...base.security, httpAllowedFrom: "edge" },
+        });
+        const dir = runtimeDir(gcore);
+        for (const file of [
+          renderCompose(gcore),
+          ...renderRuntimeFiles(gcore),
+          ...renderEdgeSite(gcore, testContext()),
+        ]) {
+          write(`${appsDir()}/shop/${file.path.slice(dir.length + 1)}`, file.content);
+        }
+        const result = run(switchCommands(gcore, [], { originTls: false, additions: false }));
+        expect(result.status, result.output).toBe(0);
+        return read(`${edgeDir()}/tls/.self-shop/origin.pem`);
+      };
+      const first = deploy(false);
+      expect(first).toContain("BEGIN CERTIFICATE");
+      expect(read(`${edgeDir()}/tls/.self-shop/origin.key`)).toContain("PRIVATE KEY");
+      expect(deploy(false)).toBe(first);
+      expect(deploy(true)).not.toBe(first);
+    });
   },
 );
 
