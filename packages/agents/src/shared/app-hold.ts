@@ -5,7 +5,12 @@
  * meanwhile. Each write and removal takes the app's start lock there. The same operation run again
  * takes its own hold on, so running its command again always ends it.
  */
-import { runningBenchmark, STOPPED_MARKER, StoppedMarkerSchema } from "@opscrew/connector-ssh-host";
+import {
+  APP_CONTROL_RUN_ID_ERE,
+  runningBenchmark,
+  STOPPED_MARKER,
+  StoppedMarkerSchema,
+} from "@opscrew/connector-ssh-host";
 import {
   closedTest,
   describeHold,
@@ -233,12 +238,18 @@ export function stoppedBy(holder: Holder): string {
 }
 
 /**
- * Whether the stopped marker with this run id is a promotion's ({@link stoppedBy}). The app runs on
- * under that one: only its controllers take it for stopped.
+ * What else than `opscrew stop` left a stopped marker, by its run id ({@link stoppedBy}):
+ * - `promotion`: the app runs on under it, and only its controllers take it for stopped;
+ * - `move`: a move to another Cloudflare account, whose deploy alone may start the app;
+ * - `other`: anything else, such as the server of a lost move that answered again.
  */
-export function isPromotionMarker(runId: string): boolean {
-  const by: Holder["by"] = "promotion";
-  return runId.startsWith(`${by}-`);
+export type OtherMarker = "promotion" | "move" | "other";
+
+/** Whose stopped marker has this run id; undefined for `opscrew stop`'s own. */
+export function otherMarker(runId: string): OtherMarker | undefined {
+  if (new RegExp(`^${APP_CONTROL_RUN_ID_ERE}$`).test(runId)) return undefined;
+  if (runId.startsWith("promotion-")) return "promotion";
+  return runId === "move-cloudflare" ? "move" : "other";
 }
 
 function stoppedText(holder: Holder, since: string): string {

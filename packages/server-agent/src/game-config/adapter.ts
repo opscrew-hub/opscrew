@@ -150,7 +150,7 @@ export const MAX_CONFIG_BYTES = 1024 * 1024;
 
 /**
  * The most lines, marks, names and values an adapter keeps of one file. In Docker the agent has
- * a 32 MiB heap, which a megabyte of one-character lines or tags would fill; no game's default file
+ * a 48 MiB heap, which a megabyte of one-character lines or tags would fill; no game's default file
  * comes near this.
  */
 export const MAX_CONFIG_ITEMS = 16_000;

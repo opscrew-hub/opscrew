@@ -490,7 +490,10 @@ describe("controlApp on servers and localhost (T7903)", () => {
           github: world.services.github,
         },
       }),
-    ).rejects.toMatchObject({ code: "PLAN_HASH_MISMATCH" });
+    ).rejects.toMatchObject({
+      code: "PLAN_HASH_MISMATCH",
+      hint: expect.stringContaining("If a container keeps restarting, `opscrew logs` shows why."),
+    });
   });
 
   it("removes .stopped on parked autoscaler copies on whole-app start without starting app (Finding 5)", async () => {
@@ -993,6 +996,74 @@ describe("controlApp on servers and localhost (T7903)", () => {
       expect(executed.map(({ kind }) => kind)).toEqual(["read", "read"]);
     },
   );
+
+  it.each(["restarting", "paused"])(
+    "stops an app whose container is %s, not only its mark (#590)",
+    async (state) => {
+      const world = await snapshotWorld(stagingPlan([]), { answer: () => true });
+      const fake = makeFakeHostFactory({
+        [SERVER_IPV4]: {
+          containers: [
+            {
+              id: "aaaaaaaaaaaa111111111111",
+              service: "app",
+              state,
+              startedAt: "2026-12-11T10:30:00Z",
+              image: "sha256:111111111111",
+            },
+          ],
+          // Also with the mark of an earlier stop, which it ran after.
+          marker: { stoppedAt: "2026-12-11T09:00:00Z", runId: "1-1" },
+        },
+      });
+      await controlApp(world.deps, {
+        verb: "stop",
+        services: {
+          remote: fake.remote,
+          otherApps: otherAppsStub(fake.remote),
+          github: world.services.github,
+        },
+      });
+      const [apply] = fake.executed.filter((e) => e.kind === "apply");
+      expect(apply?.command).toContain("docker compose stop 'app'");
+      expect(apply?.command).toContain("mktemp .stopped");
+      const details = world.handler.requests.at(-1)?.details ?? "";
+      expect(details).toContain("Stops the selected containers without removing them");
+      expect(details).toContain(state);
+      expect(details).not.toContain("already stopped");
+    },
+  );
+
+  it("marks the stop again when the app ran after the last one and is down now (#590)", async () => {
+    const world = await snapshotWorld(stagingPlan([]), { answer: () => true });
+    const fake = makeFakeHostFactory({
+      [SERVER_IPV4]: {
+        containers: [
+          {
+            id: "aaaaaaaaaaaa111111111111",
+            service: "app",
+            state: "exited",
+            startedAt: "2026-12-11T10:30:00Z",
+            image: "sha256:111111111111",
+          },
+        ],
+        marker: { stoppedAt: "2026-12-11T09:00:00Z", runId: "1-1" },
+      },
+    });
+    const result = await controlApp(world.deps, {
+      verb: "stop",
+      services: {
+        remote: fake.remote,
+        otherApps: otherAppsStub(fake.remote),
+        github: world.services.github,
+      },
+    });
+    expect(result.changed).toBe(true);
+    const applies = fake.executed.filter((e) => e.kind === "apply");
+    expect(applies).toHaveLength(1);
+    expect(applies[0]?.command).toContain("mktemp .stopped");
+    expect(applies[0]?.command).not.toContain("docker compose stop");
+  });
 
   it("includes marker state in the hash so marker-only stop/start replays fail with PLAN_HASH_MISMATCH (L3) and avoids duplicated read error prefix (N1)", async () => {
     const plan = stagingPlan([]);
