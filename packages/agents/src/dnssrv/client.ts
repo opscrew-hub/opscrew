@@ -127,7 +127,11 @@ const ErrorSchema = z.object({
 export interface DnssrvClient {
   /** The zone (its apex name), its status and its name servers. */
   zone(zone: string): Promise<DnssrvZone>;
-  /** The zone's records of the types OpsCrew manages, or one hostname's of any type. */
+  /**
+   * The zone's records of the types OpsCrew manages, or one hostname's of any type. The answer is
+   * never split: the service lists the whole zone at once and has no pages to ask for. One that ever
+   * pages has to be read to its last page here, since names an app left are looked for in this list.
+   */
   records(zone: string, hostname?: string): Promise<DnssrvRecord[]>;
   /**
    * Replaces the OpsCrew-managed records of the types in `records` at `hostname`, and in the same

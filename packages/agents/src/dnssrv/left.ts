@@ -3,21 +3,26 @@
  * moved out of OpsCrew Managed DNS. The records plan of the new domain never looks at them. So their
  * records go before the infrastructure plan that takes them off the edge, through a removal plan of
  * their own. This computer's record of the last apply says which names those are; without it, the
- * infrastructure state's outputs do ({@link edgeInState}).
+ * infrastructure state's outputs do ({@link edgeInState}). Both are this computer's, so they may be
+ * out of date: at an address that the apps of an account share, only the domain the plan was last
+ * deployed at counts, and another name there is said and left ({@link doubtfulAtEdge}).
  */
 import type { PhaseName } from "@opscrew/contracts";
 import { listText, OpsCrewError, orText } from "@opscrew/core";
 import { thirdPartyEdgeId } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import type { DnssrvClient } from "./client";
+import { DnssrvApiError, type DnssrvClient } from "./client";
 import {
+  committedWww,
   type DnssrvEdge,
   dnssrvEdgeOf,
   edgeHostnames,
   edgeRecordFile,
+  isOwnEdgeAddress,
   readRecordedEdge,
   recordDnssrvEdge,
+  servedDomain,
   validationNames,
 } from "./edge";
 import {
@@ -111,7 +116,7 @@ async function otherNamesAt(
   domain: string,
   cname: string,
 ): Promise<string[]> {
-  if (!cname.startsWith("opscrew-")) return [];
+  if (!isOwnEdgeAddress(cname)) return [];
   const { zone } = await findDnssrvZone(client, { dns: { domain } as DeployPlan["dns"] });
   return (await client.records(zone))
     .filter(
@@ -138,37 +143,108 @@ const removalOf = (plan: DeployPlan, left: Pick<LeftAtEdge, "domain" | "hostname
   };
 };
 
+/** What {@link leftAtEdge} and {@link doubtfulAtEdge} look at. */
+interface LeftInput {
+  plan: DeployPlan;
+  client: () => DnssrvClient;
+  /** True when the edge itself goes, whatever the plan says of it. */
+  teardown?: true;
+  state?: EdgeState;
+}
+
+/** What this computer knows of names at an edge. */
+interface EdgeClaims {
+  record: RecordedEdge | undefined;
+  /** The edge with the domain deployed last; undefined when nothing here says it. */
+  sure: RecordedEdge | undefined;
+  /** The others, which may be out of date. */
+  others: RecordedEdge[];
+}
+
+async function edgeClaims(
+  deps: Pick<PhaseDeps, "paths">,
+  { plan, state }: Pick<LeftInput, "plan" | "state">,
+): Promise<EdgeClaims> {
+  const record = await readRecordedEdge(deps.paths);
+  const served = servedDomain(plan);
+  if (record !== undefined && record.domain === served) return { record, sure: record, others: [] };
+  const inState = state === undefined ? undefined : await edgeInState(plan, state);
+  const outdated = record === undefined ? [] : [record];
+  if (inState !== undefined && (served === undefined || inState.domain === served)) {
+    return { record, sure: inState, others: outdated };
+  }
+  const others = [...(inState === undefined ? [] : [inState]), ...outdated];
+  const [edge] = others;
+  if (served === undefined || edge === undefined) return { record, sure: undefined, others };
+  // The apps' address outlives a change of domain, so it tells whether the name points there.
+  const { www: _www, ...at } = edge;
+  return { record, sure: { ...at, domain: served, validation: [] }, others };
+}
+
+/** Whether the app served `www.` of the domain of `known`: the committed infrastructure says so. */
+export async function servedWww(
+  deps: Pick<PhaseDeps, "paths" | "runner">,
+  plan: DeployPlan,
+  known: Pick<RecordedEdge, "domain" | "www" | "cname">,
+): Promise<boolean> {
+  if (known.domain.startsWith("www.")) return false;
+  const committed = await committedWww(deps, plan, known.domain);
+  // At the app's own address every name is the app's, also one an earlier run left.
+  const recorded = committed === undefined || isOwnEdgeAddress(known.cname);
+  return committed === true || (recorded && known.www === true);
+}
+
 /**
  * The names that `plan` leaves at the edge as the last apply here recorded it, read-only; undefined
- * with none there. Without a record they are looked up by the edge's address in `state`. With
- * `teardown` the edge itself goes, whatever the plan says of it.
+ * with none there. Without a record they are looked up by the edge's address in `state`. A record
+ * or state that names another domain than the one deployed last counts only at an address that is
+ * this app's alone.
  */
 export async function leftAtEdge(
-  deps: Pick<PhaseDeps, "paths">,
-  input: { plan: DeployPlan; client: () => DnssrvClient; teardown?: true; state?: EdgeState },
+  deps: Pick<PhaseDeps, "paths" | "runner">,
+  input: LeftInput,
+): Promise<LeftAtEdge | undefined> {
+  const { record, sure, others } = await edgeClaims(deps, input);
+  if (sure !== undefined) {
+    const found = await leftOf(deps, input, sure, sure === record);
+    if (found !== undefined) return found;
+  }
+  for (const known of others.filter(({ cname }) => isOwnEdgeAddress(cname))) {
+    try {
+      const found = await leftOf(deps, input, known, known === record);
+      if (found?.planHash !== undefined) return found;
+    } catch (error) {
+      // An outdated note stops nothing: {@link doubtfulAtEdge} says what couldn't be read.
+      if (!(error instanceof OpsCrewError)) throw error;
+    }
+  }
+  return undefined;
+}
+
+async function leftOf(
+  deps: Pick<PhaseDeps, "paths" | "runner">,
+  input: LeftInput,
+  known: RecordedEdge,
+  recorded: boolean,
 ): Promise<LeftAtEdge | undefined> {
   const { plan } = input;
-  const record = await readRecordedEdge(deps.paths);
-  const known =
-    record ?? (input.state === undefined ? undefined : await edgeInState(plan, input.state));
-  if (known === undefined) return undefined;
-  const { id, domain, www, ...edge } = known;
+  const { id, domain, www: _www, ...edge } = known;
   const settled = settledNames(id, plan, input.teardown === true);
   const hostnames = [
     domain,
-    ...(www === false || domain.startsWith("www.") ? [] : [`www.${domain}`]),
+    ...((await servedWww(deps, plan, known)) ? [`www.${domain}`] : []),
     ...edge.validation.map(({ name }) => name),
   ].filter((name) => !settled.has(name));
-  if (hostnames.length === 0 && record !== undefined) return undefined;
+  if (hostnames.length === 0 && recorded) return undefined;
   const found = {
     displayName: edge.displayName,
     whole: hostnames.includes(domain),
     ...{ domain, hostnames, edge },
   };
   try {
-    if (record === undefined) {
-      const others = await otherNamesAt(input.client(), domain, edge.cname);
-      hostnames.push(...others.filter((name) => !settled.has(name) && !hostnames.includes(name)));
+    if (!recorded) {
+      const more = await otherNamesAt(input.client(), domain, edge.cname);
+      hostnames.push(...more.filter((name) => !settled.has(name) && !hostnames.includes(name)));
       if (hostnames.length === 0) return undefined;
     }
     const { plan: planned } = await dnssrvRemovalPlan(input.client(), removalOf(plan, found));
@@ -177,7 +253,7 @@ export async function leftAtEdge(
     const names = there.filter((name) => !name.startsWith("_acme-challenge."));
     return { ...found, names: names.length > 0 ? names : there, planHash: planned.planHash };
   } catch (error) {
-    const blind = record === undefined && plan.dns.provider !== "dnssrv";
+    const blind = !recorded && plan.dns.provider !== "dnssrv";
     if (error instanceof NoDnssrvZoneError || (blind && error instanceof OpsCrewError)) {
       return hostnames.length === 0 ? undefined : { ...found, names: [domain], unseen: true };
     }
@@ -191,6 +267,77 @@ export async function leftAtEdge(
       },
     );
   }
+}
+
+/** Names at an edge that were this app's once, by an outdated note on this computer. */
+export interface DoubtfulNames {
+  names: string[];
+  displayName: string;
+  cname: string;
+  /** True when OpsCrew couldn't look whether they still point there. */
+  unseen?: true;
+}
+
+/**
+ * The names that this computer notes for the app, that still point at the edge's address, and that
+ * may be another app's by now: neither `plan` nor `left` settles them. Nothing deletes them;
+ * {@link doubtfulNote} says so. Read-only; undefined with none.
+ */
+export async function doubtfulAtEdge(
+  deps: Pick<PhaseDeps, "paths" | "runner">,
+  input: LeftInput & { left?: LeftAtEdge | undefined },
+): Promise<DoubtfulNames | undefined> {
+  const { plan, left } = input;
+  const { sure, others } = await edgeClaims(deps, input);
+  const teardown = input.teardown === true;
+  const served = servedDomain(plan);
+  const names = new Set<string>();
+  let unseen = false;
+  for (const claim of [...(sure === undefined ? [] : [sure]), ...others]) {
+    // A teardown doesn't delete the plan's name where another domain was deployed last.
+    const undeployed = teardown && served !== undefined && served !== plan.dns.domain;
+    const settled = undeployed ? new Set<string>() : settledNames(claim.id, plan, teardown);
+    const { domain, www, cname, ipv4, ipv6 } = claim;
+    const targets = new Set([cname, ...ipv4, ...ipv6]);
+    for (const name of [domain, ...(www === true ? [`www.${domain}`] : [])]) {
+      if (settled.has(name) || left?.hostnames.includes(name) === true) continue;
+      try {
+        const { zone } = await findDnssrvZone(input.client(), {
+          dns: { domain } as DeployPlan["dns"],
+        });
+        const there = await input.client().records(zone, name);
+        const ours = there.some(
+          ({ managedBy, content }) =>
+            managedBy === "opscrew" &&
+            targets.has(content.trim().replace(/\.+$/, "").toLowerCase()),
+        );
+        if (ours) names.add(name);
+      } catch (error) {
+        if (!(error instanceof OpsCrewError)) throw error;
+        // Another project's name is not this app's.
+        if (error instanceof DnssrvApiError && error.apiCode === "hostname_not_allowed") continue;
+        names.add(name);
+        unseen = true;
+      }
+    }
+  }
+  const at = sure ?? others[0];
+  if (names.size === 0 || at === undefined) return undefined;
+  const { displayName, cname } = at;
+  return { names: [...names], displayName, cname, ...(unseen ? { unseen } : {}) };
+}
+
+/** What a run says of {@link doubtfulAtEdge}. */
+export function doubtfulNote(
+  { names, displayName, cname, unseen }: DoubtfulNames,
+  app: string,
+): string {
+  const one = names.length === 1;
+  const now =
+    unseen === true
+      ? "OpsCrew can't look now whether"
+      : `${one ? "It still does" : "They still do"}, and OpsCrew can't tell whether`;
+  return `${listText(names)} pointed at ${displayName} (${cname}) in OpsCrew Managed DNS when this computer last set ${app} up, and ${app} was deployed at another name since. ${now} ${unseen === true ? `${one ? "it still does, or" : "they still do, or"} ` : ""}another app uses ${one ? "it" : "them"} by now, so it deleted nothing there. If no app does, delete ${one ? "its record" : "their records"} in the OpsCrew dashboard.`;
 }
 
 /** Why the names go, for each approval that has to do with it. */
