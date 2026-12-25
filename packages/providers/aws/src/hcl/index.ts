@@ -13,7 +13,12 @@
  *   private encrypted databases, S3 Block Public Access + SSE, and explicit CloudWatch `retention_in_days`.
  */
 import { createHash } from "node:crypto";
-import type { ManagedCloudRenderedFile, ManagedCloudWorker } from "@opscrew/contracts";
+import type {
+  ManagedCloudDataTask,
+  ManagedCloudRelease,
+  ManagedCloudRenderedFile,
+  ManagedCloudWorker,
+} from "@opscrew/contracts";
 import type { AwsTarget } from "@opscrew/plan-schema";
 import {
   type AwsAppSecrets,
@@ -56,12 +61,14 @@ import {
   ecsWorkerStopTimeout,
   ecsWorkerTaskSettings,
 } from "../ecs-task";
+import { AWS_RELEASE_FAMILY, hclReleaseStatements, requireAwsRelease } from "../release";
 import {
   acmCertificateResources,
   CLOUDFRONT_ORIGIN_SECURITY_GROUP,
   cloudFrontLive,
   renderCloudFrontTf,
 } from "./cloudfront";
+import { renderDataTask } from "./data-task";
 
 /** Pinned AWS Terraform provider constraint (verified v6.74.0 in `specs/034-aws/research.md` R5). */
 export const AWS_PROVIDER_VERSION = "~> 6.0" as const;
@@ -227,6 +234,10 @@ export interface RenderAwsHclContext {
    * lookup so existing AWS accounts do not fail with `EntityAlreadyExists`).
    */
   readonly createOidcProvider?: boolean;
+  /** What the data task of the app's RDS database runs (feature 104). Absent: no such task. */
+  readonly dataTask?: ManagedCloudDataTask;
+  /** The app's release command: the deploy role may then run it. Absent: the app has none. */
+  readonly release?: ManagedCloudRelease;
 }
 
 /** Builds the exact, wildcard-free GitHub OIDC `sub` claim (research R4). */
@@ -677,7 +688,11 @@ ${hclSecretsReadStatement(secrets, "ReadAppSecretsForDeployment")}`
   }
   // The app's cluster holds the worker services too; each worker's task definition family is
   // named one by one, never by a wildcard another app's family could match (#87).
-  const families = ["", ...checkedWorkers(ctx.workers).map((worker) => `-${worker.name}`)].map(
+  const families = [
+    "",
+    ...checkedWorkers(ctx.workers).map((worker) => `-${worker.name}`),
+    ...(ctx.release === undefined ? [] : [AWS_RELEASE_FAMILY]),
+  ].map(
     (suffix) =>
       `,\n          "arn:\${local.partition}:ecs:\${var.aws_region}:\${local.account_id}:task-definition/\${local.resource_name}${suffix}:*"`,
   );
@@ -708,7 +723,7 @@ ${hclSecretsReadStatement(secrets, "ReadAppSecretsForDeployment")}`
           ? `,
 ${hclSecretDescribeStatement("DescribeAppSecret")}`
           : ""
-      }`;
+      }${ctx.release === undefined ? "" : hclReleaseStatements()}`;
 }
 
 /**
@@ -908,7 +923,7 @@ function ec2WebIngress(
     .map(
       ([what, port, protocol]) => `
   ingress {
-    description = "${what} ${proxied ? "from Cloudflare's proxy" : "from the internet"} to Caddy"
+    description = "${what} ${proxied ? "from the proxy of Cloudflare" : "from the internet"} to Caddy"
     from_port   = ${port}
     to_port     = ${port}
     protocol    = "${protocol}"
@@ -1808,7 +1823,7 @@ ${hclSecretsReadStatement(secrets, "ReadAppSecrets")}
     const appIngress = web
       ? `
   ingress {
-    description     = "${ec2 ? "The tasks' host ports" : "The app port"} from the load balancer only"
+    description     = "${ec2 ? "The host ports of the tasks" : "The app port"} from the load balancer only"
     from_port       = ${targets.from}
     to_port         = ${targets.to}
     protocol        = "tcp"
@@ -1973,6 +1988,18 @@ resource "aws_security_group" "db" {
     to_port         = ${dbPort}
     protocol        = "tcp"
     security_groups = [aws_security_group.app.id]
+  }${
+    ctx.dataTask === undefined
+      ? ""
+      : `
+
+  ingress {
+    description     = "Database access from the data task, which runs only when OpsCrew starts it"
+    from_port       = ${dbPort}
+    to_port         = ${dbPort}
+    protocol        = "tcp"
+    security_groups = [aws_security_group.data_task.id]
+  }`
   }
 }
 ${parameterGroup}
@@ -2271,6 +2298,7 @@ ${ctx.target.components.storage !== undefined ? `\noutput "uploads_bucket_name" 
 /** Renders the complete set of vendored, standalone AWS HCL files under `ctx.infraDir`. */
 export function renderAwsHcl(ctx: RenderAwsHclContext): ManagedCloudRenderedFile[] {
   requireAwsAppServices(ctx.target);
+  requireAwsRelease(ctx.target, ctx.release);
   const workers = checkedWorkers(ctx.workers);
   const { compute } = ctx.target;
   if (workers.length > 0 && (compute === "lambda-web" || compute === "lightsail-containers")) {
@@ -2294,6 +2322,7 @@ export function renderAwsHcl(ctx: RenderAwsHclContext): ManagedCloudRenderedFile
   const dbTf = renderDatabaseTf(ctx);
   if (dbTf !== undefined) {
     files.push({ path: `${dir}/database.tf`, content: dbTf, kind: "iac" });
+    files.push(...renderDataTask(ctx, dir));
   }
   const cacheTf = renderCacheTf(ctx);
   if (cacheTf !== undefined) {

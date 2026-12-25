@@ -9,6 +9,8 @@ import path from "node:path";
 import { promisify } from "node:util";
 import type { ProjectFacts, Requirements } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
+import { DATA_TASK } from "./__fixtures__/data-task";
+import { RELEASE } from "./__fixtures__/release";
 import { applyGcpOverrides, designGcpTarget, renderGcpHcl } from "./index";
 
 const execFileAsync = promisify(execFile);
@@ -388,6 +390,8 @@ describe.skipIf(!IT_ENABLED)("GCP HCL OpenTofu validation against hashicorp/goog
         'google_secret_manager_secret_iam_member.runtime_accessor["APP_SECRET"]',
         "google_memorystore_instance.app",
       ],
+      dataTask: DATA_TASK,
+      release: RELEASE,
       github: { owner: "acme", repo: "web", environmentName: "prod" },
     });
     const result = await runTofuValidate(files);
@@ -412,6 +416,7 @@ describe.skipIf(!IT_ENABLED)("GCP HCL OpenTofu validation against hashicorp/goog
         target: gce,
         domain: "dev.example.com",
         secretNames: ["DATABASE_URL"],
+        dataTask: DATA_TASK,
         github: { owner: "acme", repo: "web", branch: "main" },
       }),
     );

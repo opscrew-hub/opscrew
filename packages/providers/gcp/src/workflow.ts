@@ -7,10 +7,16 @@
  * Engine can pull directly via IAM, and pins `environment: <env>` to match
  * `google_iam_workload_identity_pool_provider`'s strict CEL `attribute_condition`.
  */
-import type { ManagedCloudProcesses, ManagedCloudRenderedFile } from "@opscrew/contracts";
+import type {
+  ManagedCloudProcesses,
+  ManagedCloudRelease,
+  ManagedCloudRenderedFile,
+} from "@opscrew/contracts";
 import type { GcpTarget } from "@opscrew/plan-schema";
 import { deployProgram } from "./compute-engine";
 import { GcpProviderError, gcpSecretId, gcpServiceName } from "./connector";
+import { gcpReleaseJobName } from "./hcl/release";
+import { cloudRunReleaseStep, serverReleaseProgram } from "./release";
 
 /** Commit-pinned official GitHub Actions (avoiding mutable tags; `# vX.Y.Z` for Dependabot & pin carry). */
 export const GCP_WORKFLOW_ACTIONS = {
@@ -42,6 +48,8 @@ export interface RenderGcpWorkflowInput {
   readonly wifProviderVar?: string;
   readonly deployServiceAccountVar?: string;
   readonly projectIdVar?: string;
+  /** The app's release command, as the HCL's `release`. */
+  readonly release?: ManagedCloudRelease;
 }
 
 /** `name`, once it can only be a GitHub variable's: anything else could end the expression. */
@@ -145,6 +153,19 @@ export function renderGcpDeployWorkflow(input: RenderGcpWorkflowInput): ManagedC
       ? ""
       : envLine("APP_SECRETS", secrets.map(([name, id]) => `${name}=${id}:latest`).join(",")),
   ].join("");
+  const { release } = input;
+  const program = deployProgram(processes);
+  const serverProgram = release === undefined ? program : serverReleaseProgram(program, release);
+  const releaseStep =
+    release === undefined
+      ? ""
+      : cloudRunReleaseStep({
+          release,
+          job: gcpReleaseJobName(input.appName, input.environment),
+          region: input.target.region,
+          secretNames: secrets.map(([name]) => name),
+          variableLines,
+        });
   const deployStep =
     input.target.compute === "compute-engine"
       ? `      - name: Deploy container revision to Compute Engine via IAP SSH
@@ -157,14 +178,14 @@ export function renderGcpDeployWorkflow(input: RenderGcpWorkflowInput): ManagedC
           # Names only: the server reads the values itself, with its own identity.
           APP_SECRETS: '${JSON.stringify(Object.fromEntries(secrets))}'
           PROGRAM: |
-${deployProgram(processes)
+${serverProgram
   .trimEnd()
   .split("\n")
   .map((line) => (line === "" ? "" : `            ${line}`))
   .join("\n")}
         run: |
           printf '%s\\n' "$PROGRAM" | gcloud compute ssh "$INSTANCE_NAME" --project "$PROJECT_ID" --zone "\${REGION}-a" --tunnel-through-iap --quiet --command "sudo python3 - '$IMAGE_REF' '$PROJECT_ID' '$APP_SECRETS' '$HEALTH_PATH'"`
-      : `      - name: Deploy container revision to Google Cloud Run
+      : `${releaseStep}      - name: Deploy container revision to Google Cloud Run
         env:
           SERVICE_NAME: ${yamlString(serviceName)}
           REGION: ${yamlString(input.target.region)}

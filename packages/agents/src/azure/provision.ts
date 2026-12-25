@@ -52,6 +52,7 @@ import type { ProvisionServices } from "../provision/types";
 import { addedProcesses, keepProcesses } from "../shared/added-processes";
 import { resizedServerTexts } from "../shared/cloud-data";
 import { cloudWorkerAndJobNames, cloudWorkersAndJobs } from "../shared/cloud-jobs";
+import { dataTaskInput, dataTaskText } from "../shared/data-task";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
@@ -72,6 +73,7 @@ import {
 } from "../shared/managed-dns";
 import { AZURE_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
 import { managedAddresses } from "../shared/managed-services";
+import { releaseTaskText } from "../shared/release-task";
 import { deletedParts, deployedParts, partsOfTarget, plannedChanges } from "./deployed";
 import {
   type AzurePluginOptions,
@@ -489,6 +491,7 @@ export async function runAzureProvision(
       githubRepo: options.githubRepo,
       branch: plan.cicd.branch,
       containerPort: web.port,
+      ...dataTaskInput(plugin, target),
       secretNames: values.names,
       ...managedRenderInputs(plan),
       ...beside,
@@ -568,7 +571,7 @@ export async function runAzureProvision(
     }
 
     const approvalTitle = `Apply Azure ${target.preset} plan for ${plan.app.name} (${target.region})`;
-    const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${lost === "" ? "" : ` ${lost}`}${databaseTlsText(target)}${binding ? "" : await managedValuesText(values, withCache(earlier), STORE)}`;
+    const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${lost === "" ? "" : ` ${lost}`}${dataTaskText(planSummary.changes)}${releaseTaskText(plan, planSummary)}${databaseTlsText(target)}${binding ? "" : await managedValuesText(values, withCache(earlier), STORE)}`;
     const decision = await deps.approvals.request({
       kind: "iac-apply",
       title: approvalTitle,

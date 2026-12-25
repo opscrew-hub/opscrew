@@ -11,6 +11,8 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { DATA_TASK } from "./__fixtures__/data-task";
+import { RELEASE } from "./__fixtures__/release";
 import { applyAwsOverrides, designAwsTarget, renderAwsHcl } from "./index";
 
 const execFileAsync = promisify(execFile);
@@ -239,7 +241,8 @@ describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute 
   for (const variant of VARIANTS) {
     it(variant.name, async () => {
       for (const name of await readdir(dir)) {
-        if (name.endsWith(".tf") || name === "cloud-init.yaml") await rm(path.join(dir, name));
+        if (name.endsWith(".tf") || ["cloud-init.yaml", "data-task.sh"].includes(name))
+          await rm(path.join(dir, name));
       }
       const { target } = designAwsTarget({
         facts: {
@@ -271,6 +274,11 @@ describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute 
         github: { owner: "acme", repo: "shop", environmentName: "prod" },
         containerPort: 3000,
         secretNames: ["API_KEY"],
+        dataTask: DATA_TASK,
+        // Those two can't run one.
+        ...(variant.sets.some((set) => /=(lambda|lightsail)-/.test(set))
+          ? {}
+          : { release: RELEASE }),
         // ec2-compose's SSH rule, with both address families (the plan's default).
         sshAllowedCidrs: ["0.0.0.0/0", "::/0"],
         ...(variant.appImage === true

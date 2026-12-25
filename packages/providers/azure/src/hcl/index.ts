@@ -18,11 +18,16 @@
  * - The domain's binding and managed certificate on Container Apps or App Service
  *   (`custom-domain.tf`) once `compute.config.customDomain` is set
  */
-import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
+import type {
+  ManagedCloudDataTask,
+  ManagedCloudRelease,
+  ManagedCloudRenderedFile,
+} from "@opscrew/contracts";
 import type { AzureTarget } from "@opscrew/plan-schema";
 import {
   AzureProviderError,
   azureAppResourceName,
+  azureLogWorkspaceName,
   azureResourceGroupName,
   azureRuntimeIdentityName,
   azureServerAddressName,
@@ -30,6 +35,7 @@ import {
 } from "../connector";
 import { azurePostgresExtensions } from "../extensions";
 import { type AzureProcesses, renderProcessesTf } from "../processes";
+import { requireAzureRelease } from "../release";
 import { azureDatabaseTls, hasOwnRegistry } from "../services";
 import {
   azureCacheSize,
@@ -39,10 +45,14 @@ import {
   azureStorageReplication,
   azureVmSize,
   checkAzureDatabaseDisk,
+  DATA_SUBNET,
 } from "../sizes";
 import { hclString } from "../text";
 
 export { hclString };
+
+import { renderDataTask } from "./data-task";
+import { hasOwnEnvironment, inJob, renderRelease } from "./release";
 
 export const AZURE_PROVIDER_VERSION = "~> 5.0";
 
@@ -71,6 +81,10 @@ export interface RenderAzureHclContext {
   /** The app's enabled workers and scheduled jobs, which Container Apps runs beside the app. */
   readonly workers?: AzureProcesses["workers"];
   readonly jobs?: AzureProcesses["jobs"];
+  /** What the data task of the app's database runs (feature 104). Absent: no such task. */
+  readonly dataTask?: ManagedCloudDataTask;
+  /** The app's release command, which runs in a job of its own. Absent: the app has none. */
+  readonly release?: ManagedCloudRelease;
   readonly github: {
     readonly owner: string;
     readonly repo: string;
@@ -125,6 +139,12 @@ const SUBNETS = {
     range: "10.42.12.0/24",
     what: "The range of the subnet with the private addresses of the storage and the cache.",
   },
+  data: {
+    variable: "data_subnet_cidr",
+    setting: DATA_SUBNET.setting,
+    range: DATA_SUBNET.range,
+    what: "The range of the subnet that only OpsCrew's data task is in.",
+  },
 } as const;
 
 /**
@@ -158,7 +178,8 @@ function subnetRange(ctx: RenderAzureHclContext, subnet: (typeof SUBNETS)[keyof 
 }
 
 /** The Azure services the target's resources belong to: a new subscription has few of them on. */
-function resourceProviders(target: AzureTarget): string[] {
+function resourceProviders(ctx: RenderAzureHclContext): string[] {
+  const { target } = ctx;
   const { database, cache, storage, edge } = target.components;
   const compute = {
     "container-apps": "Microsoft.App",
@@ -167,6 +188,7 @@ function resourceProviders(target: AzureTarget): string[] {
   }[target.compute];
   return [
     compute,
+    ...(hasOwnEnvironment(ctx) ? ["Microsoft.App"] : []),
     ...(cache === undefined ? [] : ["Microsoft.Cache"]),
     ...(edge?.service === "azure-front-door" ? ["Microsoft.Cdn"] : []),
     ...(hasOwnRegistry(target) ? ["Microsoft.ContainerRegistry"] : []),
@@ -221,7 +243,7 @@ provider "azurerm" {
 
   # Turned on in the subscription when they aren't yet.
   resource_providers_to_register = [
-${resourceProviders(ctx.target)
+${resourceProviders(ctx)
   .map((name) => `    ${hclString(name)},`)
   .join("\n")}
   ]
@@ -274,10 +296,11 @@ variable "container_port" {
 }
 
 ${Object.values(SUBNETS)
+  .filter((subnet) => subnet !== SUBNETS.data || hasOwnEnvironment(ctx))
   .map(
     (subnet) => `variable "${subnet.variable}" {
   type        = string
-  description = ${hclString(subnet.what)}
+  description = ${hclString(subnet === SUBNETS.data && inJob(ctx) ? "The range of the subnet that only OpsCrew's own jobs are in." : subnet.what)}
   default     = ${hclString(subnetRange(ctx, subnet))}
 }
 `,
@@ -293,7 +316,7 @@ variable "ssh_public_key" {
 
 function renderMainTf(ctx: RenderAzureHclContext): string {
   const rgName = azureResourceGroupName(ctx.appName, ctx.environment);
-  const logName = `log-opscrew-${ctx.appName}-${ctx.environment}`.slice(0, 63);
+  const logName = azureLogWorkspaceName(ctx.appName, ctx.environment);
   const retention = ctx.target.observability.logsRetentionDays;
 
   return `data "azurerm_client_config" "current" {}
@@ -351,7 +374,7 @@ const hasPrivateEndpoints = (target: AzureTarget) =>
 function renderNetworkCheck(
   subnets: readonly (keyof typeof SUBNETS)[],
   names: readonly string[],
-  containerApps: boolean,
+  containerApps: "app" | "data" | undefined,
 ) {
   const same = (a: string, b: string, length: string) =>
     `cidrhost("${"$"}{split("/", ${a})[0]}/${"$"}{${length}}", 0) == cidrhost("${"$"}{split("/", ${b})[0]}/${"$"}{${length}}", 0)`;
@@ -360,8 +383,9 @@ function renderNetworkCheck(
   );
   const width = Math.max(...settings.map(([setting]) => setting.length));
   const length = (range: string) => `tonumber(split("/", ${range})[1])`;
-  const app = `var.${SUBNETS.app.variable}`;
-  const refused = `network.${SUBNETS.app.setting} (${"$"}{${app}})`;
+  const { variable, setting } = SUBNETS[containerApps ?? "app"];
+  const app = `var.${variable}`;
+  const refused = `network.${setting} (${"$"}{${app}})`;
   const forContainerApps = containerApps
     ? `
     [
@@ -417,16 +441,16 @@ function renderNetworkTf(ctx: RenderAzureHclContext): string {
   // Several apps can be in a network that was there before them.
   const subnetName = (subnet: keyof typeof SUBNETS) =>
     `snet-${subnet}${existingVnetId === undefined ? "" : `-${ctx.appName}-${ctx.environment}`}`;
-  const subnets = (["app", "db", "pe"] as const).filter(
-    (one) => one === "app" || (one === "db" ? needsPrivateDbSubnet : privateEndpoints),
-  );
+  const ownData = hasOwnEnvironment(ctx);
+  const wanted = { app: true, db: needsPrivateDbSubnet, pe: privateEndpoints, data: ownData };
+  const subnets = (["app", "db", "pe", "data"] as const).filter((one) => wanted[one]);
   const networkCheck =
     existingVnetId === undefined
       ? ""
       : renderNetworkCheck(
           subnets,
           subnets.map(subnetName),
-          ctx.target.compute === "container-apps",
+          ctx.target.compute === "container-apps" ? "app" : ownData ? "data" : undefined,
         );
   const refusal =
     existingVnetId === undefined
@@ -582,6 +606,25 @@ resource "azurerm_subnet" "private_endpoints" {
 `
     : "";
 
+  const dataBlock = ownData
+    ? `
+resource "azurerm_subnet" "data_task" {
+  name                 = ${hclString(subnetName("data"))}
+  resource_group_name  = local.active_vnet_rg
+  virtual_network_name = local.active_vnet_name
+  address_prefixes     = [var.data_subnet_cidr]
+
+  delegation {
+    name = "aca-delegation"
+    service_delegation {
+      name    = "Microsoft.App/environments"
+      actions = ["Microsoft.Network/virtualNetworks/subnets/join/action"]
+    }
+  }
+}
+`
+    : "";
+
   const natBlock = natEnabled
     ? `
 resource "azurerm_public_ip" "nat" {
@@ -636,7 +679,7 @@ resource "azurerm_network_security_group" "app" {
     destination_address_prefix = "*"
   }${httpRule}
 }
-${nsgAssoc}${dbBlock}${peBlock}${natBlock}`;
+${nsgAssoc}${dbBlock}${peBlock}${dataBlock}${natBlock}`;
 }
 
 function renderIamTf(ctx: RenderAzureHclContext): string {
@@ -1635,6 +1678,7 @@ export function checkedAzureAppEnv(
 
 export function renderAzureHcl(ctx: RenderAzureHclContext): readonly ManagedCloudRenderedFile[] {
   checkedAzureAppEnv(ctx);
+  requireAzureRelease(ctx.target, ctx.release);
   const files: ManagedCloudRenderedFile[] = [
     { path: "versions.tf", content: renderVersionsTf(ctx), kind: "iac" },
     { path: "variables.tf", content: renderVariablesTf(ctx), kind: "iac" },
@@ -1660,6 +1704,7 @@ export function renderAzureHcl(ctx: RenderAzureHclContext): readonly ManagedClou
 
   const db = renderDatabaseTf(ctx);
   if (db !== undefined) files.push({ path: "database.tf", content: db, kind: "iac" });
+  files.push(...renderDataTask(ctx, uniqueNames(ctx).dataVault), ...renderRelease(ctx));
 
   const cache = renderCacheTf(ctx);
   if (cache !== undefined) files.push({ path: "cache.tf", content: cache, kind: "iac" });

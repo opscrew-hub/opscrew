@@ -5,6 +5,7 @@
  * provider once into `TF_PLUGIN_CACHE_DIR`). Validates Container Apps + PostgreSQL + Azure Managed
  * Redis + Key Vault + Storage, App Service + existingVnetId, and VM + Compose HCL outputs.
  */
+
 import { execFile } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -12,6 +13,8 @@ import path from "node:path";
 import { promisify } from "node:util";
 import type { ProjectFacts, Requirements } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
+import { DATA_TASK } from "./__fixtures__/data-task";
+import { RELEASE } from "./__fixtures__/release";
 import { applyAzureOverrides, designAzureTarget, renderAzureHcl } from "./index";
 
 const execFileAsync = promisify(execFile);
@@ -106,6 +109,8 @@ describe.skipIf(!IT_ENABLED)(
         target,
         domain: "app.example.com",
         dnsProvider: "cloudflare",
+        dataTask: DATA_TASK,
+        release: RELEASE,
         github: { owner: "acme", repo: "web", environmentName: "prod" },
         workers: [
           { name: "mailer", command: "node m.js", count: 2, single: false },
@@ -138,12 +143,15 @@ describe.skipIf(!IT_ENABLED)(
         "compute=app-service",
         "database.extensions=vector",
         "database.requireTls=false",
+        "network.dataSubnetCidr=10.1.14.0/27",
       ]).target;
       const appServiceResult = await runTofuValidate(
         renderAzureHcl({
           appName: "acme-az",
           environment: "staging",
           target: appService,
+          dataTask: DATA_TASK,
+          release: RELEASE,
           github: { owner: "acme", repo: "web", environmentName: "staging" },
         }),
       );
@@ -151,12 +159,16 @@ describe.skipIf(!IT_ENABLED)(
         true,
       );
 
-      const vmCompose = applyAzureOverrides(base, ["compute=vm-compose"]).target;
+      const vmCompose = applyAzureOverrides(base, [
+        "compute=vm-compose",
+        "network.dataSubnetCidr=10.1.14.0/27",
+      ]).target;
       const vmResult = await runTofuValidate(
         renderAzureHcl({
           appName: "acme-az",
           environment: "dev",
           target: vmCompose,
+          dataTask: DATA_TASK,
           github: { owner: "acme", repo: "web", environmentName: "dev" },
         }),
       );

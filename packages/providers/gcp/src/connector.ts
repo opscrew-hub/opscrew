@@ -19,6 +19,7 @@ import type {
   ManagedRunningVariable,
 } from "@opscrew/contracts";
 import { z } from "zod";
+import { runGcpDataTask } from "./data-task";
 
 export class GcpProviderError extends Error {
   readonly code: string;
@@ -59,6 +60,11 @@ export function gcpDbInstanceName(appName: string, environment: string): string 
 /** The id of an app variable's secret: its app and environment, as a project may hold several. */
 export function gcpSecretId(appName: string, environment: string, name: string): string {
   return `opscrew_${appName}_${environment}_${name}`.replace(/[^a-zA-Z0-9_-]/g, "_");
+}
+
+/** The id of the secret with the database's login while the data task runs. */
+export function gcpDataLoginId(appName: string, environment: string): string {
+  return `opscrew-data_${appName}_${environment}_password`.replace(/[^a-zA-Z0-9_-]/g, "_");
 }
 
 function readCredentials(env: Readonly<Record<string, string | undefined>>): GcpCredentials {
@@ -143,7 +149,7 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
   const answered = (text: string) => deps.redactor.redact(text).slice(0, 200);
 
   async function gcpFetch(
-    method: "GET" | "POST" | "PUT" | "DELETE",
+    method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
     url: string,
     payload?: unknown,
   ): Promise<{ status: number; json?: unknown; text: string; projectId: string }> {
@@ -580,6 +586,9 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       }
       throw late();
     },
+
+    runDataTask: (input) =>
+      runGcpDataTask({ fetch: gcpFetch, refused, secretUrl, deps, sleep }, input),
 
     async listSnapshots(input): Promise<readonly ManagedCloudSnapshotEntry[]> {
       const items: unknown[] = [];

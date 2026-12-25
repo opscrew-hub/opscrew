@@ -19,11 +19,17 @@
  * - Complete Global External ALB + Certificate Manager map + URL map + HTTPS proxy + global IP
  */
 import { createHash } from "node:crypto";
-import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
+import type {
+  ManagedCloudDataTask,
+  ManagedCloudRelease,
+  ManagedCloudRenderedFile,
+} from "@opscrew/contracts";
 import type { GcpTarget } from "@opscrew/plan-schema";
 import { gcpAppServiceOutputs, gcpDatabaseDiskGb, requireGcpAppServices } from "../app-services";
 import { serverMetadata } from "../compute-engine";
 import { GcpProviderError, gcpDbInstanceName, gcpSecretId, gcpServiceName } from "../connector";
+import { renderDataTask } from "./data-task";
+import { renderRelease } from "./release";
 
 export const GCP_PROVIDER_VERSION = "~> 8.0";
 
@@ -45,6 +51,10 @@ export interface RenderGcpHclContext {
    * grace is fixed (10 seconds after SIGTERM), so the contract's `stopGraceSeconds` isn't taken.
    */
   readonly appEnv?: Readonly<Record<string, string>>;
+  /** What the data task of the app's Cloud SQL database runs (feature 104). Absent: no such task. */
+  readonly dataTask?: ManagedCloudDataTask;
+  /** The app's release command, for which Cloud Run needs a job. Absent: the app has none. */
+  readonly release?: ManagedCloudRelease;
   /** What the state holds (the contract's `stateResources`). */
   readonly stateResources?: readonly string[];
   /** The contract's: the server keeps the address Google Cloud lent it. */
@@ -74,7 +84,7 @@ function shortHash(value: string): string {
 }
 
 /** Deterministic GCP ID with a 6-char hash suffix clamped to `maxLen` to avoid collisions across envs/re-provisions. */
-function hashedGcpId(prefix: string, raw: string, maxLen: number): string {
+export function hashedGcpId(prefix: string, raw: string, maxLen: number): string {
   const hash = shortHash(`${prefix}:${raw}`);
   const clean = `${prefix}-${raw}`
     .toLowerCase()
@@ -1110,6 +1120,7 @@ export function renderGcpHcl(ctx: RenderGcpHclContext): readonly ManagedCloudRen
 
   const db = renderDatabaseTf(ctx);
   if (db !== undefined) files.push({ path: "database.tf", content: db, kind: "iac" });
+  files.push(...renderDataTask(ctx), ...renderRelease(ctx));
 
   const cache = renderCacheTf(ctx);
   if (cache !== undefined) files.push({ path: "cache.tf", content: cache, kind: "iac" });

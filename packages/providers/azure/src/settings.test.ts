@@ -76,13 +76,17 @@ describe("the services an app on Azure is connected to (#540)", () => {
 
   it("are its managed database and cache, on every compute", () => {
     for (const compute of ["container-apps", "app-service", "vm-compose"]) {
-      const sets = [`compute=${compute}`];
-      expect(services(design([], sets))).toEqual({});
-      expect(services(design(["postgres", "redis"], sets))).toEqual({
+      const connected = (...kinds: Parameters<typeof design>[0]) => {
+        const { releaseCommand: _, ...rest } =
+          services(design(kinds, [`compute=${compute}`])) ?? {};
+        return rest;
+      };
+      expect(connected()).toEqual({});
+      expect(connected("postgres", "redis")).toEqual({
         database: { engine: "postgres" },
         cache: { tls: true },
       });
-      expect(services(design(["mysql"], sets))).toEqual({ database: { engine: "mysql" } });
+      expect(connected("mysql")).toEqual({ database: { engine: "mysql" } });
     }
   });
 });

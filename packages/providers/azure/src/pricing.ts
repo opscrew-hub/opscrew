@@ -16,6 +16,7 @@ import {
   azureServicePlanSku,
   azureStorageReplication,
   azureVmSize,
+  DATA_SUBNET,
 } from "./sizes";
 
 export const AZURE_PRICES_AS_OF = "2026-12-24";
@@ -58,6 +59,8 @@ export const AZURE_UNIT_RATES_USD = {
    * public addresses. https://learn.microsoft.com/azure/container-apps/custom-virtual-networks#managed-resources
    */
   containerAppsNetworkMonthly: 25.55,
+  /** The same for the data task's own environment, which has one address: nothing reaches it. */
+  dataTaskNetworkMonthly: 21.9,
   /** The 32 GB disk of a server, and its public address. */
   vmDiskMonthly: 1.54,
   vmAddressMonthly: 3.65,
@@ -207,7 +210,10 @@ function componentPrice(
 ): ComponentPrice | undefined {
   const rates = AZURE_UNIT_RATES_USD;
   if (name === "network") {
-    return { monthlyUsd: config.natGateway === true ? rates.natGatewayMonthly : 0 };
+    const nat = config.natGateway === true ? rates.natGatewayMonthly : 0;
+    // Only an app that isn't on Container Apps has it (`switchCompute`).
+    const dataTask = config[DATA_SUBNET.setting] === undefined ? 0 : rates.dataTaskNetworkMonthly;
+    return { monthlyUsd: nat + dataTask };
   }
   if (name === "edge") {
     return { monthlyUsd: service === "azure-front-door" ? rates.frontDoorStandardMonthly : 0 };

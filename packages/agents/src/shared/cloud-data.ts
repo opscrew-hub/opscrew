@@ -8,6 +8,7 @@ import { OpsCrewError } from "@opscrew/core";
 import type { AwsTarget, AzureTarget, DeployPlan, GcpTarget } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { DATA_TASK_NAME } from "./data-task";
 import { managedCloudName } from "./managed-cloud";
 import { type DeployedResource, deployedResources } from "./managed-place";
 
@@ -59,6 +60,10 @@ function deletesText(kind: CloudData, cloud: string, again: boolean): string {
   return `deletes the app's ${what}${again ? `, and makes ${one} in its place` : ""}`;
 }
 
+/** Whether a resource holds the app's own data of `kind`: the data task's bucket has only dumps. */
+const holds = (kind: CloudData, one: { readonly type: string; readonly name?: string }) =>
+  HOLDS[one.type] === kind && one.name !== DATA_TASK_NAME;
+
 const deletes = (action: ResourceChange["action"]) => action === "delete" || action === "replace";
 const makes = ({ action }: Pick<ResourceChange, "action">) =>
   action === "create" || action === "replace";
@@ -66,11 +71,11 @@ const makes = ({ action }: Pick<ResourceChange, "action">) =>
 /** What the engine's plan deletes with the app's data in it, a text for each; empty when nothing. */
 export function deletedDataTexts(
   plan: Pick<DeployPlan, "target">,
-  changes: readonly Pick<ResourceChange, "type" | "action">[],
+  changes: readonly (Pick<ResourceChange, "type" | "action"> & { readonly name?: string })[],
 ): string[] {
   const cloud = managedCloudName(plan.target.provider) ?? plan.target.provider;
   return KINDS.flatMap((kind) => {
-    const its = changes.filter(({ type }) => HOLDS[type] === kind);
+    const its = changes.filter((one) => holds(kind, one));
     return its.some(({ action }) => deletes(action))
       ? [`This plan ${deletesText(kind, cloud, its.some(makes))}.`]
       : [];
@@ -223,7 +228,7 @@ export async function designLossTexts(
     ({ type, name }) => type !== "google_memorystore_instance" || name !== "app",
   );
   return KINDS.flatMap((kind) => {
-    const its = resources.filter(({ type }) => HOLDS[type] === kind);
+    const its = resources.filter((one) => holds(kind, one));
     if (its.length === 0) return [];
     if (!keeps(target, kind)) {
       return [
@@ -325,6 +330,21 @@ export async function requireDeployedDisk(
       },
     );
   }
+}
+
+/**
+ * The size in bytes of the disk of the app's deployed database, as the last apply left it: a disk
+ * enlarged since only has more room. `undefined` without a database in the state.
+ */
+export async function databaseDiskBytes(
+  paths: Pick<PhaseDeps["paths"], "root">,
+  plan: Pick<DeployPlan, "infra">,
+): Promise<number | undefined> {
+  for (const { type, attributes } of await deployedResources(paths, plan)) {
+    const has = DISKS[type]?.gb(attributes);
+    if (typeof has === "number") return has * 1024 ** 3;
+  }
+  return undefined;
 }
 
 /** The computes the state has the app on: two of them while a move between them is unfinished. */

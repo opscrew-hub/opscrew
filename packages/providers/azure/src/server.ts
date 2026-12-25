@@ -5,7 +5,8 @@
  * reads the app's values from the Key Vault and its image from the registry with its own managed
  * identity, so the workflow holds no value and no password.
  */
-import type { ManagedCloudProcesses } from "@opscrew/contracts";
+import type { ManagedCloudProcesses, ManagedCloudRelease } from "@opscrew/contracts";
+import { serverReleaseBlock } from "./release";
 import type { AzureSecretReference } from "./services";
 
 /** Caddy, as OpsCrew's own servers run it (`@opscrew/iac-templates`' `pins.ts`). */
@@ -150,7 +151,8 @@ const deployProgram = (
   healthPath: string,
   secrets: readonly AzureSecretReference[],
   processes: ManagedCloudProcesses | undefined,
-) => `import json
+  release: ManagedCloudRelease | undefined,
+) => `${release === undefined ? "" : `${release.program}\n\n`}import json
 import os
 import subprocess
 import sys
@@ -350,7 +352,7 @@ with tempfile.TemporaryDirectory(dir="/run") as config:
         )
 
     if not docker(*compose, "pull", "--quiet"):
-        stop("The server couldn't pull the images. The app stays as it was.")
+        stop("The server couldn't pull the images. The app stays as it was.")${release === undefined ? "" : serverReleaseBlock(release)}
     good = last_good()
     settings = {} if good is None else container_settings()
     names = [variable for variable, _ in SECRETS]
@@ -382,13 +384,15 @@ print("opscrew-ready " + given["OPSCREW_DEPLOY"])`;
  * \`OPSCREW_TENANT\`. It prints \`opscrew-ready <OPSCREW_DEPLOY>\` once the app runs: Azure reports a
  * script that failed as a success. The app runs once it answers on \`port\` at \`healthPath\` and
  * goes on doing so, and its workers and scheduled jobs (`processes`) start after that and must run
- * on too. When one of them doesn't, the last version that did is started again.
+ * on too. When one of them doesn't, the last version that did is started again. `release` runs
+ * before all of that, and when it fails nothing else happens.
  */
 export function serverDeployScript(
   port: number,
   healthPath: string,
   secrets: readonly AzureSecretReference[],
   processes?: ManagedCloudProcesses,
+  release?: ManagedCloudRelease,
 ): string {
   return `set -eu
 # The first deploy can come while the server is still starting for the first time.
@@ -404,6 +408,6 @@ cat >/opt/opscrew/compose.yml <<'OPSCREW_COMPOSE'
 ${composeFile(port, secrets, processes)}
 OPSCREW_COMPOSE
 exec python3 - <<'OPSCREW_PROGRAM'
-${deployProgram(port, healthPath, secrets, processes)}
+${deployProgram(port, healthPath, secrets, processes, release)}
 OPSCREW_PROGRAM`;
 }

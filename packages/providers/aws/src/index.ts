@@ -180,6 +180,8 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.wordpress === true ? { wordpress: true } : {}),
       ...(input.wordpressXmlrpc === true ? { wordpressXmlrpc: true } : {}),
       ...(input.wafCustomRules === false ? { wafCustomRules: false } : {}),
+      ...(input.dataTask === undefined ? {} : { dataTask: input.dataTask }),
+      ...(input.release === undefined ? {} : { release: input.release }),
     });
   },
   renderWorkflow: (input) =>
@@ -195,6 +197,7 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.workers === undefined ? {} : { workers: input.workers }),
       ...(input.appEnv === undefined ? {} : { appEnv: input.appEnv }),
       ...(input.stopGraceSeconds === undefined ? {} : { stopGraceSeconds: input.stopGraceSeconds }),
+      ...(input.release === undefined ? {} : { release: input.release }),
       ...(input.dockerfile === undefined ? {} : { dockerfile: input.dockerfile }),
       ...(input.buildArgs === undefined ? {} : { buildArgs: input.buildArgs }),
       ...(input.roleArnVar === undefined ? {} : { roleArnVar: input.roleArnVar }),

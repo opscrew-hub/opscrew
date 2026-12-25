@@ -20,12 +20,13 @@ import type {
   ManagedRunningApp,
   ManagedRunningVariable,
 } from "@opscrew/contracts";
+import { runAzureDataTask } from "./data-task";
 
 const ARM_BASE = "https://management.azure.com";
 /** The keys of an Azure Managed Redis are read with this version of its API. */
 const REDIS_API_VERSION = "2025-07-01";
 const VAULT_API_VERSION = "7.4";
-const CONTAINER_APPS_API_VERSION = "2024-03-01";
+export const CONTAINER_APPS_API_VERSION = "2024-03-01";
 /** Azure gives a new role in up to ten minutes: how long a first write waits for it. */
 const ROLE_WAIT = { tries: 40, ms: 15_000 };
 const LOG_ANALYTICS_BASE = "https://api.loganalytics.io";
@@ -85,6 +86,11 @@ function containerAppName(name: string): string {
 export const azureWorkerName = (name: string): string => containerAppName(`worker-${name}`);
 export const azureJobName = (name: string): string => containerAppName(`job-${name}`);
 
+/** The Log Analytics workspace that has the app's logs. */
+export function azureLogWorkspaceName(appName: string, environment: string): string {
+  return `log-opscrew-${appName}-${environment}`.slice(0, 63);
+}
+
 /** The public address of the app's virtual machine, which has the server's name at Azure. */
 export function azureServerAddressName(appName: string, environment: string): string {
   return `pip-${azureAppResourceName(appName, environment)}`;
@@ -124,6 +130,8 @@ export function azureUniqueNames(appName: string, environment: string, unique: s
   return {
     /** Up to 24 characters. */
     vault: `${dashed("kv", 15)}-${unique}`,
+    /** The data task's own, up to 24 characters. */
+    dataVault: `${dashed("kd", 15)}-${unique}`,
     /** Up to 63, with `-drill` after it; what is before `unique` is the resource group's too. */
     database: `${`opscrew-${appName}-${environment}`
       .toLowerCase()
@@ -556,6 +564,32 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
       });
     }
     return { runs, services };
+  }
+
+  /** A call to a service that takes a token of its own (`scope`), not Azure's management API's. */
+  async function serviceCall(
+    scope: string,
+    method: "GET" | "PUT" | "PATCH" | "POST",
+    url: string,
+    payload?: unknown,
+  ): Promise<{ status: number; json?: unknown; text: string }> {
+    const { token } = await acquireToken(scope);
+    const res = await deps.fetch(url, {
+      method,
+      headers: {
+        authorization: `Bearer ${token}`,
+        ...(payload === undefined ? {} : { "content-type": "application/json" }),
+      },
+      ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
+    });
+    const text = await res.text();
+    let json: unknown;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = undefined;
+    }
+    return { status: res.status, json, text };
   }
 
   /** The value of the Key Vault's secret at `url`, hidden from then on; `undefined` without one. */
@@ -1196,6 +1230,21 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
           : `Azure didn't give the access key of the cache ${cache} (HTTP ${res.status}): ${answered(res.text)}`,
       );
     },
+
+    runDataTask: (input) =>
+      runAzureDataTask(
+        {
+          arm: armRequest,
+          call: serviceCall,
+          finished,
+          refused,
+          vaultRoleHint,
+          apiVersions: { containerApps: CONTAINER_APPS_API_VERSION, vault: VAULT_API_VERSION },
+          deps,
+          sleep,
+        },
+        input,
+      ),
 
     async listSnapshots(input): Promise<readonly ManagedCloudSnapshotEntry[]> {
       const service = input.service ?? "flexible-postgres";

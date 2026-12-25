@@ -141,8 +141,7 @@ variables.
   `database.connect=false` takes that choice back. When OpsCrew can't see where the variable points,
   on EC2 + Compose from a computer that never deployed the app, say, `provision` stops before it
   plans anything and asks you to name it.
-- **Migrations:** OpsCrew doesn't run them on AWS. Run them in the app's start command, before the
-  app itself.
+- **Migrations:** each deploy runs them with [the release command](#the-release-command).
 
 Design doesn't offer what OpsCrew can't set up and connect: Aurora, DocumentDB, Keyspaces, a
 database on the instance's own disk, S3 buckets, SES, EventBridge schedules, and a database or cache
@@ -153,6 +152,72 @@ give the app its settings. OpsCrew runs the app's [cron jobs](workers-and-cron.m
 the ones that won't run. Jobs that the app's own code starts, with node-cron or APScheduler for example, run where the app runs all the time, once in each
 copy of it; on Lambda they don't run on time, and `design` says so. **An app that already has a
 bucket of OpsCrew's keeps it**, also when you run `design` again.
+
+### The release command
+
+When the app has a release command (`app.releaseCommand` in `opscrew/plan.yaml`, its database migrations
+for example), each deploy runs it once, before the new version gets any visitor. `design` finds the
+usual ones, such as `prisma migrate deploy`; set another in
+[`opscrew/declared.yaml`](declared-app.md) or in the plan.
+
+- **Where it runs:** on ECS (Fargate or EC2) as a task of its own in the app's cluster, with the new
+  image and the app's size, network, settings and secrets. On one EC2 server with Compose, the deploy
+  runs it as on [any server](when-a-deploy-fails.md): without a time limit, and what it wrote stays on
+  the server, in `release.log` in the app's folder.
+- **When it fails,** or takes longer than 30 minutes on ECS, the deploy stops there. The new version isn't
+  started, and the one before it goes on. What a migration changed until then stays: fix it and push
+  again.
+- **What it wrote on ECS:** the run on GitHub shows its last lines when it fails. The app's secrets, the
+  passwords in its addresses, e-mail addresses and the rows that a database quotes in its errors are
+  taken out inside the app's own container, before anything is logged. An image without a shell and
+  `awk` can't take them out: then the run shows nothing of it and says so. All of it
+  is in CloudWatch, in the app's log group.
+- **Never two at once:** a deploy waits for the one before it, also for a release command that a
+  cancelled run left.
+- **The version before keeps running meanwhile,** its workers too, on the changed database. So a
+  migration has to work with both: add first, and take away in a later deploy. See
+  [Migrations and the previous version](when-a-deploy-fails.md#migrations-and-the-previous-version).
+- **Going back** is a commit that reverts the change, and a push. That deploy runs the older code's
+  release command, which undoes no migration: the database stays as the newer version made it.
+- **An app from before this** gets it with its next `design` and `provision`, whose approval names the
+  command. If the app's start command runs the migrations too, take them out of there.
+- **Not on Lambda or Lightsail Containers:** they run an image only to answer requests. `design` warns
+  when it finds a release command there, and refuses one that you set yourself. Run it yourself before a
+  deploy that needs it, or choose ECS or one server.
+
+### The data task
+
+OpsCrew's data task is one container inside the app's network. It reads the app's database to check a
+restored copy, or puts a copy in the database's place. `provision` makes it with the infrastructure of
+an app whose database is OpsCrew's, and its approval says so; an app from before gets it with its next
+`provision`.
+
+- **It runs only for a command of yours** that checks or restores the database, on Fargate, and ends by
+  itself. Between two runs nothing of it runs. A run costs what a Fargate task of 1 vCPU and 2 GB costs
+  for its minutes, and AWS bills its few log lines.
+- **Nothing can connect to it.** Its security group lets nothing in, and lets it out only to the
+  database and over HTTPS (its images, its login, its log and its dumps).
+- **Without a NAT gateway it has a public address while it runs,** because that is its only way to its
+  image and to AWS's own services. The address is for its own outgoing traffic: the security group still
+  lets nothing in. With a NAT gateway (`--set network.natGateway=true`) it runs in the private subnets,
+  without one.
+- **The database's password** is in Parameter Store under `/opscrew-data/<app>/<environment>/password`
+  only until the task has started. OpsCrew says so when it can't delete it.
+- **Its bucket** keeps a dump of the database for a week at most, and nothing else.
+- **While it restores,** nobody else starts one: a second restore, undo or dump of the same database
+  waits a few seconds and stops, also from another computer. Checks go on.
+- **What runs by itself in the database** (MySQL's events, jobs of `pg_cron`) also runs on the restored
+  copy, because that is a running server. OpsCrew turns the copy's MySQL events off, locks its tables while
+  it reads them, and makes the events in the app's database, each on or off as it was, once all rows are
+  there. On PostgreSQL it reads one moment of the copy, whatever writes there meanwhile. But a job that
+  sends mail or calls an address does so from the copy too, as long as the copy exists.
+- **PostgreSQL with logical replication:** a restore stops before any change when the app's database has a
+  subscription or a logical replication slot. Drop it, restore, and set it up again.
+- **MySQL that remembers old passwords:** a restore needs `password_history` and
+  `password_reuse_interval` at 0, and stops before any change when they aren't.
+- **Names that are OpsCrew's:** the databases `opscrew_data_try`, `opscrew_data_events`,
+  `opscrew_data_new`, `opscrew_data_old` and `opscrew_data_base`, and the MySQL user `opscrew_data`.
+  Don't use them for your own: a restore deletes what has one of these names.
 
 ## 4. Built-in cost traps & security guardrails
 

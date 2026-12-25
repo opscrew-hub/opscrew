@@ -11,6 +11,7 @@ const MANAGED_CLOUD_APP_FIELDS = new Set<keyof DeclaredWeb>([
   "port",
   "healthPath",
   "healthCheck",
+  "releaseCommand",
   "env",
 ]);
 const SERVERLESS_APP_FIELDS = new Set<keyof DeclaredWeb>([
@@ -54,8 +55,8 @@ const APP_FIELD_ORDER: readonly (keyof DeclaredWeb)[] = [
  * `app.healthCheck` is kept on every target (never stripped or reported as "not used") so design
  * refuses unsupported targets plainly with the no-web reason (FR-6803).
  * - `managed-cloud` (AWS, Azure, Google Cloud): keeps only `app.port`, `app.healthPath`,
- *   `app.healthCheck`, `app.env` and the PHP fields of `app.build` (083: the managed design
- *   builds the PHP runtime's image from them); the rest of `app.build` is reported per field.
+ *   `app.healthCheck`, `app.releaseCommand`, `app.env` and the PHP fields of `app.build` (083: the
+ *   managed design builds the PHP runtime's image from them); the rest of `app.build` is reported per field.
  * - Every kind strips `app.capAdd`: none runs a container of the app to add capabilities to.
  * - `serverless` (server-rendered Cloudflare hosting): strips `processes`, `services`, `storage`,
  *   and image/server-only `app` fields (`dockerfile`, `releaseCommand`, `memoryMb`, `maxBodyMb`, `build`).
