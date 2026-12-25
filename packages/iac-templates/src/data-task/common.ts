@@ -74,16 +74,40 @@ redacted() {
     }' "$1"
 }
 
-# The fixed word for the error in $1.
+# The fixed word for the error in $1. What a server says of its own statement may hold any text, a
+# view's name or a message of the app's, so of that only MySQL's number counts, or how PostgreSQL starts.
 reason() {
+  code=$(sed -nE -e 's/^ERROR ([0-9]+) .*/\1/p' -e 's/^mysqldump: (Got error: |Error )([0-9]+): .*/\2/p' -e 's/^mysqldump: .* \(([0-9]+)\)$/\1/p' "$1" | head -n 1)
+  case "$code" in
+    "") ;;
+    3118) echo locked ;;
+    1045 | 1698) echo login ;;
+    2002 | 2003 | 2005) echo unreachable ;;
+    1021 | 1114) echo no-space ;;
+    1044 | 1142 | 1143 | 1227 | 1370) echo permission ;;
+    1205 | 1213) echo held-up ;;
+    1040 | 1053 | 1077 | 1079 | 1080 | 1152 | 115[89] | 116[01] | 1184 | 1203 | 1317 | 1927 | 2006 | 2012 | 2013 | 2055 | 3024 | 3169 | 4031) echo connection-lost ;;
+    3 | 1026 | 1030) if grep -q "No space left on device" "$1"; then echo no-space; else echo error; fi ;;
+    *) echo error ;;
+  esac
+  [ -z "$code" ] || return 0
+  raised=$(sed -nE 's/^(pg_dump: .*: |psql:[^ ]* )?(ERROR:  .*)$/\2/p' "$1" | head -n 1)
+  case "$raised" in
+    "") ;;
+    "ERROR:  permission denied for "* | "ERROR:  permission denied to "* | "ERROR:  must be owner of "*) echo permission ;;
+    *": No space left on device") echo no-space ;;
+    # Only pg_dump names a snapshot.
+    'ERROR:  invalid snapshot identifier: "'*[0-9A-F]\" | 'ERROR:  snapshot "'*'" does not exist') echo connection-lost ;;
+    *) echo error ;;
+  esac
+  [ -z "$raised" ] || return 0
   case "$(cat "$1")" in
-    *"Account is locked"*) echo locked ;;
-    *"Access denied for user"*" to database "*) echo permission ;;
-    *"password authentication failed"* | *"Access denied for user"*) echo login ;;
-    *"could not translate host"* | *"Connection refused"* | *"timeout expired"* | *"Can't connect to"* | *"Unknown MySQL server host"* | *"could not connect"* | *"No route to host"*) echo unreachable ;;
+    *"password authentication failed"*) echo login ;;
+    *"could not translate host"* | *"Connection refused"* | *"timeout expired"* | *"failed: Connection timed out"* | *"could not connect"* | *"No route to host"*) echo unreachable ;;
     *"No space left"* | *"disk full"* | *"is full"*) echo no-space ;;
     *"server version mismatch"*) echo newer-engine ;;
-    *"permission denied"* | *"command denied"* | *"must be owner"* | *"you need (at least one of)"* | *"Access denied; "*) echo permission ;;
+    *"permission denied"*) echo permission ;;
+    *"server closed the connection"* | *"terminating connection"* | *"connection to server was lost"* | *"no connection to the server"* | *"SSL connection has been closed"* | *"SSL SYSCALL error"* | *"could not receive data from server"* | *"could not send data to server"* | *"Connection reset by peer"* | *"Connection timed out"* | *"the database system is "* | *"too many clients"* | *"too many connections"* | *"remaining connection slots"*) echo connection-lost ;;
     *) echo error ;;
   esac
 }
@@ -105,6 +129,12 @@ broke() {
     *" locked") why=unfinished-source ;;
   esac
   fail "$why" "$1"
+}
+
+# Stops with the error in $1, of what makes the data, when that broke off: whatever the database says of
+# the half that came is only what follows from it.
+source_broke() {
+  case "$(reason "$1")" in connection-lost | held-up | unreachable) broke "$1" ;; esac
 }
 
 plain() { case "$1" in "" | *[!A-Za-z0-9_-]*) return 1 ;; esac; }
@@ -147,7 +177,8 @@ case "$DATA_OWNERS" in keep | drop) ;; *) fail bad-owners ;; esac
 
 # Runs the SQL $2 in a connection of its own, the client $3 with its arguments, which stays open for
 # as long as this script runs: the server ends what it holds with it, however the script ends. What it
-# prints goes to $1 and its error to $1.err; $1.ended says that it is gone.
+# prints goes to $1 and its error to $1.err; $1.ended says that it is gone. The engine's "opening" is what
+# every connection of its client starts with.
 holds() {
   into=$1
   first=$2
@@ -155,10 +186,10 @@ holds() {
   rm -f "$into.ended"
   : > "$into"
   {
-    printf '%s\n' "$first"
+    printf '%s\n' "$opening" "$first"
     while sleep 1 && kill -0 "$$" 2> /dev/null; do echo "$beat"; done
   } | {
-    err="$into.err"
+    err="$into.err" opened=yes
     "$@" > "$into"
     : > "$into.ended"
   } 2> /dev/null &
