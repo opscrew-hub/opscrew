@@ -20,9 +20,9 @@
  */
 import type {
   ManagedCloudDataTask,
-  ManagedCloudRelease,
   ManagedCloudDeployedDatabase,
   ManagedCloudFileRules,
+  ManagedCloudRelease,
   ManagedCloudRenderedFile,
 } from "@opscrew/contracts";
 import type { AzureTarget } from "@opscrew/plan-schema";

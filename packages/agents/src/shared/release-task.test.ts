@@ -322,7 +322,7 @@ describe.each(MANAGED_CLOUDS)("the release command on %s", (id) => {
     expect(before(start)).toBe(again);
     expect(steps[start - 1]).not.toHaveProperty("if");
     expect(before(release)).toMatch(/^Sign in|^Authenticate/);
-    const signs = steps.filter(({ uses }) => /login@|credentials@/.test(uses ?? ""));
+    const signs = steps.filter(({ uses }) => /azure\/login@|aws-credentials@/.test(uses ?? ""));
     // The same identity each time.
     expect(new Set(signs.map((step) => JSON.stringify(step.with))).size).toBe(1);
     if (id === "aws") {

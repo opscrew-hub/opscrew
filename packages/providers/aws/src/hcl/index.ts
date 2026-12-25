@@ -15,9 +15,9 @@
 import { createHash } from "node:crypto";
 import type {
   ManagedCloudDataTask,
-  ManagedCloudRelease,
   ManagedCloudDeployedDatabase,
   ManagedCloudFileRules,
+  ManagedCloudRelease,
   ManagedCloudRenderedFile,
   ManagedCloudWorker,
 } from "@opscrew/contracts";
@@ -63,8 +63,8 @@ import {
   ecsWorkerStopTimeout,
   ecsWorkerTaskSettings,
 } from "../ecs-task";
-import { AWS_RELEASE_FAMILY, hclReleaseStatements, requireAwsRelease } from "../release";
 import { OLD_VERSIONS_RULE } from "../file-store";
+import { AWS_RELEASE_FAMILY, hclReleaseStatements, requireAwsRelease } from "../release";
 import {
   acmCertificateResources,
   CLOUDFRONT_ORIGIN_SECURITY_GROUP,

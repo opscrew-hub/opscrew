@@ -322,23 +322,24 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): string {
     release === undefined
       ? ""
       : `${awsReleaseSteps({
-  release,
-  signIn: signInStep(input, "Sign in to AWS again"),
-  serviceName,
-  region: target.region,
-  logGroup: refs.logGroup,
-  // The web task's own, but for the port: nothing connects to it.
-  taskDefinition: taskDefinitionOf(
-    `${serviceName}${AWS_RELEASE_FAMILY}`,
-    task,
-    ecsAppContainer({ ...task, port: undefined }, refs, secrets.names, {
-      name: AWS_RELEASE_CONTAINER,
-      environment: appEnv,
-    }),
-  ),
-  secretNames: secrets.names,
-  secretName: hasSecrets && secrets.store === "secrets-manager" ? secrets.secretName : undefined,
-})}`;
+          release,
+          signIn: signInStep(input, "Sign in to AWS again"),
+          serviceName,
+          region: target.region,
+          logGroup: refs.logGroup,
+          // The web task's own, but for the port: nothing connects to it.
+          taskDefinition: taskDefinitionOf(
+            `${serviceName}${AWS_RELEASE_FAMILY}`,
+            task,
+            ecsAppContainer({ ...task, port: undefined }, refs, secrets.names, {
+              name: AWS_RELEASE_CONTAINER,
+              environment: appEnv,
+            }),
+          ),
+          secretNames: secrets.names,
+          secretName:
+            hasSecrets && secrets.store === "secrets-manager" ? secrets.secretName : undefined,
+        })}`;
   return `${releaseStep}      - name: Register the release's ECS task definition${workers.length === 0 ? "" : "s"} and roll ${workers.length === 0 ? "it" : "them"} out
         env:
           SERVICE_NAME: ${yamlString(serviceName)}

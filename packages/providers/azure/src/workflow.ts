@@ -228,7 +228,7 @@ export function renderAzureDeployWorkflow(
   const signInToPutBack = released
     ? `${signInStep(
         "Sign in to Azure again",
-        "\n        if: \${{ failure() && steps.deploy.outcome == 'failure' }}",
+        "\n        if: ${{ failure() && steps.deploy.outcome == 'failure' }}",
       )}
 `
     : "";
