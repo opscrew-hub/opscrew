@@ -6,6 +6,7 @@
 import type { DockerClient, VolumeCarrier } from "@opscrew/connector-docker";
 import type { RemoteExec } from "@opscrew/contracts";
 import type { DestroyPreview } from "../../destroy/types";
+import type { partlyChanged } from "../../snapshot/portainer";
 import type { DeployedState, MoveMarker } from "../server-ops";
 import type { MoveBase, MoveSession } from "../session";
 import type { RetargetResult } from "../types";
@@ -114,6 +115,11 @@ export interface MoveSide {
   startEdge(session: MoveBase): Promise<void>;
   /** Whether the app answers its health route on this side. */
   healthy(session: MoveBase): Promise<boolean>;
+  /**
+   * Portainer's side: what an earlier restore left partly changed there, with the commands that put
+   * it back; `undefined` when the data is whole. It throws when it can't tell.
+   */
+  partlyChanged?(session: MoveBase): Promise<ReturnType<typeof partlyChanged> | undefined>;
   /** The app's data mounts on this side: its services', its own and its monitoring stack's. */
   volumes(session: MoveBase): Promise<SideVolume[]>;
   /**

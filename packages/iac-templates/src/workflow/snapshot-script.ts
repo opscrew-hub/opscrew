@@ -29,6 +29,7 @@ import { shellQuote } from "../runtime/services";
 import { planFilePath, printfFormat, said } from "./shared";
 import {
   holdsData,
+  putBackPrefix,
   SNAPSHOT_LOG,
   SNAPSHOT_SCRIPT,
   SNAPSHOTS_DIR,
@@ -524,7 +525,7 @@ function restoreCommand(plan: DeployPlan, server: string): string[] {
     "    return 0",
     "  fi",
     '  SNAPSHOT_NO_WAIT=""',
-    '  if snapshot_restore "$_saved" $_parts; then',
+    `  if ${app ? putBackPrefix(plan) : ""}snapshot_restore "$_saved" $_parts; then`,
     ...start,
     `    ${said(`Restoring the snapshot %s failed, so OpsCrew put the data back as it was before the restore (the snapshot %s)${app ? "%s" : ""}: nothing changed. ${note}`)} "$_id" "$_saved" ${app ? '"$_starts" ' : ""}${folder} >&2`,
     "    return 1",

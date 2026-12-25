@@ -63,10 +63,11 @@ import {
 } from "./database";
 import type { RollbackResult } from "./index";
 import {
+  clearStaleHold,
   finishPortainerRestore,
   offerPortainerRestore,
   PutBackFailedError,
-  readMark,
+  readHold,
   undoPortainerRestore,
 } from "./portainer";
 import {
@@ -684,7 +685,8 @@ async function dispatchRollback(
  *    the one its plan generates (`requireApplied`), which a workflow from before 019 is not;
  * 4. no run of its deploy workflow is queued or in progress (ADR 0023 D6); in the user's
  *    Portainer, while a rollback that did not end left the data marked (`RESTORED_IMAGE_FILE`),
- *    only the mark's way out goes ahead, the keep rollback to the version it names (D19);
+ *    only the mark's way out goes ahead, the keep rollback to the version it names (D19), and
+ *    while a restore left data partly changed, none does (#571);
  * 5. the version: the one before the running one, or `--to`'s, among its versions
  *    (`listVersions`, `chooseVersion`), with the services it ran with still in the plan, and how
  *    to treat the database ({@link databaseStep});
@@ -766,7 +768,16 @@ export async function rollbackServer(run: RollbackRun): Promise<RollbackResult> 
   }
 
   // In the user's Portainer, data a rollback restored and marked: only its way out goes ahead.
-  const mark = plan.target.provider === "portainer" ? await readMark(run) : undefined;
+  const hold = plan.target.provider === "portainer" ? await readHold(run) : {};
+  if (hold.partly !== undefined) {
+    const { what, commands, older } = hold.partly;
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${what} in your Portainer, and no version may start on it, so OpsCrew does not roll back. ${NOTHING_CHANGED}`,
+      { hint: `Run ${commands} first, then roll back again. ${older}` },
+    );
+  }
+  const { mark } = hold;
   // The one rollback a mark lets go ahead, with keep: to the version its way out names, or to the
   // image whose snapshot the data is, whole.
   const markedTo =
@@ -896,6 +907,8 @@ export async function rollbackServer(run: RollbackRun): Promise<RollbackResult> 
     ...(database.portainer?.saved !== undefined ? { saved: database.portainer.saved } : {}),
     ...(unmarks ? { unmark: true as const } : {}),
   });
+
+  if (hold.stale === true) await clearStaleHold(run);
 
   // 7. The pause, then the workflow with the digest, and its run.
   deps.reporter.step(`Pausing ${environment}'s deploys`);

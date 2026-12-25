@@ -14,7 +14,7 @@ import {
   secrets,
   UPDATER_COMPOSE,
 } from "./__fixtures__/scenario";
-import { type ApplyStackOptions, applyStackPlan, StackApplyError } from "./apply";
+import { type ApplyStackOptions, applyStackPlan, StackApplyError, snapshotStepHint } from "./apply";
 import type { PortainerClient } from "./client";
 import { portainerClient } from "./client";
 import { inspectPortainer } from "./inspect";
@@ -479,6 +479,15 @@ describe("applyStackPlan: setup", () => {
     const app = w.fake.state.stacks.find((stack) => stack.Id === 101);
     expect(app?.containers).toBe("stopped");
     expect(app?.Env.map((pair) => pair.name)).toEqual(["DATABASE_URL"]);
+  });
+
+  it("names the stack's snapshot step when that stopped the deploy, by Compose's own words", () => {
+    const said =
+      'failed to deploy a stack: compose up operation failed: service "snapshot" didn\'t complete successfully: exit 1';
+    expect(snapshotStepHint(said)).toContain("Run `opscrew status`");
+    for (const other of [undefined, "manifest unknown", said.replace("snapshot", "release")]) {
+      expect(snapshotStepHint(other)).toBeUndefined();
+    }
   });
 
   it("waits only as long as allowed and says what is known", async () => {

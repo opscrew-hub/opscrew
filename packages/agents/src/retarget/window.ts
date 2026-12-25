@@ -98,6 +98,7 @@ import {
   untilSwitched,
 } from "./texts";
 import type { RetargetOptions, RetargetResult } from "./types";
+import { requireWholeData } from "./whole-data";
 
 /** Steps in order; a step at or after `migrated` has the data on the new side. */
 const STEPS: readonly Retarget["step"][] = [
@@ -760,6 +761,8 @@ export async function maintenanceWindow(
     await startWithoutCopy(session, fresh, waiting);
     return "done";
   }
+  // Before the first copy, and again once the window begins.
+  await requireWholeData(session, old, "copy");
   // The plan has no copies on other servers here, but one it had may still run until its deploy,
   // or until provision removes its server: found before any copy.
   const words = { again: `${RUN_COMMAND}${flags}`, abort: abortWords(plan, flags) };
@@ -848,6 +851,8 @@ export async function maintenanceWindow(
       await requireOldSideOpen(session, "window");
       // Again with the deploys paused: one that ended since may have started a copy.
       await requireCopiesStopped(deps, plan, session.services, words);
+      // A restore from a computer that doesn't know of the move may have failed since.
+      await requireWholeData(session, old, "copy");
       // The scheduled check opens no issue while the app is offline for the window. Paused last: a
       // window that never opens leaves it on.
       if (
@@ -1462,6 +1467,11 @@ function startByHand(session: MoveBase, closed: boolean): string {
  * this computer's record says that the copy is whole (`copied.ts`), so with the old side gone for
  * good `--server-lost app` goes on from it ({@link startOnWholeCopy}).
  *
+ * Data that an earlier restore left partly changed there keeps the app stopped (#571): only the
+ * services start, for that restore, and the mark stays. That stops the move with the way out, unless
+ * `onHeld` takes it: `--abort` goes on, and says what is left to do. The same when OpsCrew can't read
+ * whether it is: nobody is told to start the app by hand then.
+ *
  * An app that `opscrew maintenance on` closed there stays stopped (107): only its services start, and
  * the mark goes, so `opscrew maintenance off` opens it. Returns whether it is closed. A server that
  * doesn't say so counts as a failed start.
@@ -1471,6 +1481,7 @@ export async function restartOldApp(
   before = "",
   /** False when the caller has just stopped the new side's app and set its marker. */
   hold = !stepBefore(moveOf(session).step, "deployed"),
+  onHeld?: (held: HeldApp) => void,
 ): Promise<boolean> {
   let move = moveOf(session);
   if (move.oldAppStoppedAt === undefined) return (await oldSideClosed(session)) === true;
@@ -1495,14 +1506,34 @@ export async function restartOldApp(
   let what = closed ? "the app's services" : "the app";
   const old = moveSide(session, "old");
   let failure: unknown;
+  let unread: { reason: string } | undefined;
+  // Asked before a service starts, which changes what it says. Unknown data starts no app either.
+  let changed: Awaited<ReturnType<NonNullable<typeof old.partlyChanged>>>;
+  try {
+    changed = await old.partlyChanged?.(session);
+  } catch (error) {
+    unread = { reason: failureReason(error) };
+  }
   if (closed === undefined) {
-    failure = new OpsCrewError("COMMAND_FAILED", closedUnknown(words));
+    failure ??= new OpsCrewError("COMMAND_FAILED", closedUnknown(words));
   } else {
-    deps.reporter.step(`Starting ${what} on ${words} again`);
+    deps.reporter.step(
+      `Starting ${changed === undefined && unread === undefined ? what : "the app's services"} on ${words} again`,
+    );
     try {
       await old.startServices(session, statefulServices(session.plan));
     } catch (error) {
-      failure = error;
+      failure ??= error;
+    }
+    const data = changed ?? unread;
+    if (data !== undefined) {
+      const held = await heldApp(session, { words, data, failure });
+      if (onHeld === undefined) {
+        throw new OpsCrewError("PHASE_PRECONDITION", `${before}${held.said}`, { hint: held.hint });
+      }
+      deps.reporter.warn(held.said);
+      onHeld(held);
+      return false;
     }
     // The app starts even when a service didn't: it may serve without it. The failure is said.
     try {
@@ -1555,6 +1586,66 @@ export async function restartOldApp(
     );
   }
   return closed === true;
+}
+
+/**
+ * The old side's app, left stopped on data that a restore left partly changed, or may have (#571).
+ */
+export interface HeldApp {
+  /** What is wrong, as sentences. */
+  said: string;
+  /** What to do about it while the move goes on. */
+  hint: string;
+  /** What to do about it once the move is undone. */
+  next: string;
+}
+
+/**
+ * {@link restartOldApp} on partly changed data, or data OpsCrew can't tell that of: the services were
+ * started, and the app was not.
+ */
+async function heldApp(
+  session: MoveBase,
+  held: {
+    words: string;
+    /** What is partly changed, or why OpsCrew can't tell. */
+    data: { what: string; commands: string; older: string; keep: string } | { reason: string };
+    /** Why a service did not start. */
+    failure: unknown;
+  },
+): Promise<HeldApp> {
+  const { root, environment, app } = session.deps.paths;
+  const { words, data, failure } = held;
+  const flags = await commandFlags(root, environment, app);
+  await auditMove(session, {
+    kind: "remote-exec",
+    action: "start app",
+    target: words,
+    decision: "refused",
+    detail:
+      "reason" in data
+        ? `OpsCrew could not read whether a restore left data on the old side partly changed, so only its services were started: ${data.reason}`
+        : "a restore left data on the old side partly changed, so only its services were started",
+  });
+  const services =
+    failure === undefined
+      ? "Its databases and other services were started."
+      : `Not all of its services started either: ${failureReason(failure).replace(/\.$/, "")}.`;
+  const abort = abortWords(session.plan, flags).command;
+  if ("reason" in data) {
+    return {
+      said: `OpsCrew can't tell whether an earlier restore left the app's data on ${words} partly changed, so it did not start the app there again: ${data.reason.replace(/\.$/, "")}. ${services} Your app is offline until it runs again.`,
+      hint: `Don't start the app by hand: its data may be partly changed. Once ${words} answers, run \`${RUN_COMMAND}${flags}\` (or \`${abort}\`); OpsCrew looks at the data again first.`,
+      next: `The app's data may be partly changed, so don't start the app by hand yet. Once ${words} answers, run \`opscrew status${flags}\`: it names the restore to run when the data is partly changed. After that, or when the data is whole, start the app with \`opscrew restart${flags}\`.`,
+    };
+  }
+  const { what, commands, older, keep } = data;
+  const way = `run ${commands}, then \`opscrew restart${flags}\` to start the app. ${older} ${keep}`;
+  return {
+    said: `OpsCrew did not start the app on ${words} again: ${what}. ${services} Your app is offline until that data is back.`,
+    hint: `OpsCrew restores nothing while the app moves: undo the move with \`${abort}\` first, then ${way}`,
+    next: `To put the data back, ${way}`,
+  };
 }
 
 /**
@@ -1660,7 +1751,10 @@ export async function removeLeftoverDumps(
  * removes leftover dump volumes, so users are served while the window is repeated from a fresh
  * copy.
  */
-export async function recoverInterruptedWindow(session: MoveBase): Promise<void> {
+export async function recoverInterruptedWindow(
+  session: MoveBase,
+  onHeld?: (held: HeldApp) => void,
+): Promise<void> {
   const move = moveOf(session);
   if (move.oldAppStoppedAt === undefined || !stepBefore(move.step, "migrated")) return;
   const stopped = (await hasWholeCopy(session.deps, move))
@@ -1669,7 +1763,7 @@ export async function recoverInterruptedWindow(session: MoveBase): Promise<void>
   session.deps.reporter.warn(
     `An earlier run stopped ${stopped}. OpsCrew starts the app on the old side again first; the window is repeated with a fresh copy.`,
   );
-  await restartOldApp(session);
+  await restartOldApp(session, "", undefined, onHeld);
   await removeLeftoverDumps(session, stepBefore(move.step, "deployed") ? ["old"] : ["old", "new"]);
 }
 

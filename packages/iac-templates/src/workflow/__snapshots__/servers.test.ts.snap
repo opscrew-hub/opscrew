@@ -250,15 +250,19 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           part_take() {
             case "$1" in
               db)
-                snapshot_run "$2" rw db 'umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && pg_dump -h db -U app -Fc -f /snapshot/db.dump app'
+                snapshot_run "$2" rw db 'umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && pg_dump -h db -U app -Fc -f /snapshot/db.dump app' || return 1
                 ;;
               docs)
-                snapshot_run "$2" rw docs 'umask 077 && printf "password: '\\''%s'\\''\\n" "$MONGO_INITDB_ROOT_PASSWORD" > /tmp/opscrew-mongo.yaml && mongodump --host docs --username app --authenticationDatabase admin --config /tmp/opscrew-mongo.yaml --db app --archive=/snapshot/docs.dump --gzip'
+                snapshot_run "$2" rw docs 'umask 077 && printf "password: '\\''%s'\\''\\n" "$MONGO_INITDB_ROOT_PASSWORD" > /tmp/opscrew-mongo.yaml && mongodump --host docs --username app --authenticationDatabase admin --config /tmp/opscrew-mongo.yaml --db app --archive=/snapshot/docs.dump --gzip' || return 1
                 ;;
               *) return 1 ;;
             esac
           }
           part_restore() {
+            if [ ! -s .snapshots/"$2"/"$(part_file "$1")" ]; then
+              printf 'OpsCrew: the snapshot %s has no usable copy of %s (its file is missing or empty), so its data was not touched.\\n' "$2" "$1" >> .snapshots/snapshot.log
+              return 1
+            fi
             case "$1" in
               db)
                 snapshot_run "$2" ro db 'umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && psql -X -q -h db -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app" && pg_restore -h db -U app -d app --no-owner --single-transaction /snapshot/db.dump'
@@ -759,12 +763,16 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           part_take() {
             case "$1" in
               orders)
-                snapshot_run "$2" rw orders 'umask 077 && export MYSQL_PWD="$MYSQL_ROOT_PASSWORD" && mysqldump -h orders -u root --single-transaction --routines --events --triggers --no-tablespaces app > /snapshot/orders.dump'
+                snapshot_run "$2" rw orders 'umask 077 && export MYSQL_PWD="$MYSQL_ROOT_PASSWORD" && mysqldump -h orders -u root --single-transaction --routines --events --triggers --no-tablespaces app > /snapshot/orders.dump' || return 1
                 ;;
               *) return 1 ;;
             esac
           }
           part_restore() {
+            if [ ! -s .snapshots/"$2"/"$(part_file "$1")" ]; then
+              printf 'OpsCrew: the snapshot %s has no usable copy of %s (its file is missing or empty), so its data was not touched.\\n' "$2" "$1" >> .snapshots/snapshot.log
+              return 1
+            fi
             case "$1" in
               orders)
                 snapshot_run "$2" ro orders 'umask 077 && export MYSQL_PWD="$MYSQL_ROOT_PASSWORD" && mysql -h orders -u root -e "DROP DATABASE IF EXISTS app; CREATE DATABASE app" && mysql -h orders -u root app < /snapshot/orders.dump'
@@ -1246,12 +1254,16 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           part_take() {
             case "$1" in
               cache)
-                snapshot_run "$2" rw cache 'umask 077 && export REDISCLI_AUTH="$VALKEY_PASSWORD" && valkey-cli -h cache --rdb /snapshot/cache.rdb'
+                snapshot_run "$2" rw cache 'umask 077 && export REDISCLI_AUTH="$VALKEY_PASSWORD" && valkey-cli -h cache --rdb /snapshot/cache.rdb' || return 1
                 ;;
               *) return 1 ;;
             esac
           }
           part_restore() {
+            if [ ! -s .snapshots/"$2"/"$(part_file "$1")" ]; then
+              printf 'OpsCrew: the snapshot %s has no usable copy of %s (its file is missing or empty), so its data was not touched.\\n' "$2" "$1" >> .snapshots/snapshot.log
+              return 1
+            fi
             case "$1" in
               cache)
                 docker compose stop -t 120 cache >> .snapshots/snapshot.log 2>&1 || return 1
@@ -1583,6 +1595,10 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
               snapshot_start "$1"
             }
             part_restore() {
+              if [ ! -s .snapshots/"$2"/"$(part_file "$1")" ]; then
+                printf 'OpsCrew: the snapshot %s has no usable copy of %s (its file is missing or empty), so its data was not touched.\\n' "$2" "$1" >> "$_drill_dir"/restore.log
+                return 1
+              fi
               case "$1" in
                 cache)
                   docker compose -p shop-drill -f "$_drill_dir"/compose.yaml stop -t 120 cache >> "$_drill_dir"/restore.log 2>&1 || return 1

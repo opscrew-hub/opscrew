@@ -19,6 +19,8 @@ import { runProvision } from "../provision/run";
 import type { ProvisionServices } from "../provision/types";
 import { generatedValuesFile } from "../shared/app-secrets";
 import { recordPortainerConnection } from "../shared/server-record";
+import { markedDocker, STOPPED } from "../snapshot/__fixtures__/portainer";
+import { SH_AVAILABLE } from "../snapshot/__fixtures__/server";
 import {
   createProject,
   createTestPhaseDeps,
@@ -461,6 +463,54 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices", () => {
     });
     expect(await exists(pendingRotationFile(w.deps))).toBe(false);
   });
+
+  it.skipIf(!SH_AVAILABLE)(
+    "refuses before anything changes while a restore's data is partly changed: the app would not start (#571)",
+    async () => {
+      const w = await world();
+      const name = `${portainerStackName(w.plan)}_snapshots`;
+      w.portainer.volumes.push({
+        Name: name,
+        Labels: { "com.docker.compose.project": portainerStackName(w.plan) },
+      });
+      const { docker, files } = markedDocker(
+        w.plan,
+        { [STOPPED]: "part db 20261011T120000Z\n" },
+        { state: "exited", startedAt: "0001-01-01T00:00:00Z" },
+      );
+      w.services.docker = () => docker;
+      const mutations = w.portainer.mutations().length;
+      const error = await failure(w.rotate(["db"]));
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(error.message).toBe(
+        "An earlier restore left db partly changed in your Portainer, and no version may start on it, so OpsCrew does not rotate or undo a rotation: the app would not start. Nothing was changed.",
+      );
+      expect(error.hint).toContain("opscrew restore 20261011T120000Z");
+      expect(error.hint).toContain("then run the same command again");
+      expect(w.docker.execs).toEqual([]);
+      expect(w.portainer.mutations()).toHaveLength(mutations);
+      expect(rotationRequests(w)).toEqual([]);
+
+      // An undo sets the stack up again too.
+      files.delete(STOPPED);
+      w.docker.answer = () => 7;
+      await failure(w.rotate(["db"]));
+      files.set(STOPPED, {
+        type: "file",
+        mode: 0o600,
+        uid: 0,
+        gid: 0,
+        data: Buffer.from("part db 20261011T120000Z\n"),
+      });
+      const undo = await failure(w.rotate(["db"], { undo: true }));
+      expect(undo.message).toContain("so OpsCrew does not rotate or undo a rotation");
+      expect(undo.hint).toContain("then run the same command again");
+      expect(undo.hint).not.toContain("rotate again");
+      files.delete(STOPPED);
+      w.docker.answer = () => 0;
+      expect(await w.rotate(["db"])).toMatchObject({ hash: expect.any(String) });
+    },
+  );
 
   it("refuses an undo once it began to drop the old values, and finishes when run again", async () => {
     const w = await world();
