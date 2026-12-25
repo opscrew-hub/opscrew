@@ -33,8 +33,14 @@ const visits = (h: CloudHarness) =>
     .filter(({ name, type }) => name === DOMAIN && type !== "CAA")
     .map(({ type, content }) => `${type} ${content}`);
 
-const finish = (h: CloudHarness, options = {}) =>
-  finishRetarget(h.deps, { services: h.services, confirm: h.confirm, ...options });
+const finish = (h: CloudHarness, options = {}) => {
+  h.ending.on = true;
+  return finishRetarget(h.deps, { services: h.services, confirm: h.confirm, ...options }).finally(
+    () => {
+      h.ending.on = false;
+    },
+  );
+};
 const abort = (h: CloudHarness, options = {}) =>
   abortRetarget(h.deps, { services: h.services, confirm: h.confirm, ...options });
 
@@ -69,7 +75,7 @@ describe.skipIf(!findExecutable("git"))("moving an app from a server to AWS (fea
 
     const finished = await finish(h);
     expect(finished).toMatchObject({ step: "finished", done: true });
-    expect(h.engine.state.servers).toEqual({});
+    expect(h.destroyer.applied.map(({ kind }) => kind)).toContain("destroy");
     expect(h.infra.up).toBe(true);
     const plan = await planOf(h);
     expect(plan.retarget).toBeUndefined();
@@ -246,9 +252,9 @@ describe.skipIf(!findExecutable("git"))("moving an app from a server to AWS (fea
   it("can no longer be aborted once --finish began, and --finish goes on", async () => {
     const h = await cloudHarness();
     await toSwitch(h);
-    h.engine.failApply = () => "Error: the server can't be deleted now";
-    await finish(h).catch(() => undefined);
-    h.engine.failApply = undefined;
+    h.destroyer.script.applyOk = { destroy: false };
+    expect((await caught(finish(h))).message).toContain("server is locked");
+    h.destroyer.script.applyOk = {};
     expect((await caught(abort(h))).message).toContain("can no longer be aborted");
     expect(await finish(h)).toMatchObject({ step: "finished", done: true });
     expect((await planOf(h)).target.provider).toBe("aws");

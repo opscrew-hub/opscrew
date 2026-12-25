@@ -19,6 +19,8 @@ import { writeRenderedFiles } from "../../shared";
 import {
   cliAnswer,
   DOMAIN,
+  deployedResources,
+  ScriptedDestroyEngine,
   type MoveHarnessOptions,
   makeFacts,
   moveHarness,
@@ -245,10 +247,17 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
   };
   const relativeDir = (dir: string) => join("opscrew", "infra", basename(dir));
 
-  // One engine for both sides, told apart by the folder.
+  // One engine for both sides, told apart by the folder. `--finish` deletes the old one whole.
+  const oldId = h.engine.state.servers.server?.id;
+  const destroyer = new ScriptedDestroyEngine({
+    resources: deployedResources({ dns: dns === "cloudflare", provider: h.from }),
+    ...(oldId === undefined ? {} : { serverId: oldId }),
+  });
+  const ending = { on: false };
   const moving = (dir: unknown) => typeof dir === "string" && dir.includes("-moving");
   const both = new Proxy(h.engine as unknown as IacEngine, {
-    get: (target, name) => {
+    get: (server, name) => {
+      const target = ending.on ? destroyer : server;
       const old = Reflect.get(target, name, target) as unknown;
       const theirs = (engine as unknown as Record<PropertyKey, unknown>)[name];
       if (typeof old !== "function" || typeof theirs !== "function") return old;
@@ -339,6 +348,8 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     cloud,
     data,
     deploys,
+    destroyer,
+    ending,
     fail,
     failApply,
     infra,
