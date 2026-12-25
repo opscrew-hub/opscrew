@@ -241,7 +241,7 @@ describe.each(["aws", "gcp"] as const)("what a plan on %s deletes (#540)", (id) 
   });
 
   it.each(["delete", "replace"] as const)(
-    "never plans to %s the bucket: it stops, and names it",
+    "never plans to %s the bucket of a design that has it: it stops, and names it",
     async (action) => {
       const { deps, engine, plan, provision } = await deployed(id);
       const [type = "", name = ""] = BUCKET[id].split(".");

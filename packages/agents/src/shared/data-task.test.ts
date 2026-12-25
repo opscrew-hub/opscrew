@@ -10,7 +10,8 @@ import {
   provisionWithValues,
   writeManagedState,
 } from "../testing/managed-cloud";
-import { databaseDiskBytes, requireBucketKept } from "./cloud-data";
+import { requireBucketKept } from "./cloud-bucket-life";
+import { databaseDiskBytes } from "./cloud-data";
 import { type DataTaskJob, dataTaskResult, dataTaskText, runDataTask } from "./data-task";
 
 const line = (text: string) => `${DATA_TASK_MARK} ${text}`;

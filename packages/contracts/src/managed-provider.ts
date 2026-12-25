@@ -526,6 +526,11 @@ export interface ManagedCloudFileStore {
   ): Promise<ManagedCloudFileWrite>;
   /** Deletes the file while it is `current`, which stays as an old version. */
   remove(current: ManagedCloudFileVersion): Promise<ManagedCloudFileWrite>;
+  /**
+   * How many uploads in parts nobody finished: the cloud keeps and bills their parts, and no version
+   * shows them (feature 109). Optional.
+   */
+  unfinished?(): Promise<number>;
 }
 
 /** The moment files go back to, and what is known of it. */

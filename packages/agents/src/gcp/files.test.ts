@@ -403,6 +403,21 @@ describe("109 what the design says of the app's keys and files on Google Cloud",
     expect(bucketOf(off)?.config.signsLinks).toBe(false);
   });
 
+  it("keeps the key that the user asked for, for an app with both clients", async () => {
+    const { deps, plan } = await project({ ...S3, googleStorage: GOOGLE.googleStorage as never });
+    expect(bucketOf(plan)?.config.s3Key).toBe(false);
+    const { plan: keyed } = await design(deps, ["storage.s3Key=true"]);
+    expect(bucketOf(keyed)?.config.s3Key).toBe(true);
+    expect(env(keyed)).toHaveProperty("AWS_ACCESS_KEY_ID");
+    const { plan: again } = await design(deps);
+    expect(bucketOf(again)).toEqual(bucketOf(keyed));
+    expect(env(again)).toEqual(env(keyed));
+    const { plan: off } = await design(deps, ["storage.s3Key=false"]);
+    expect(bucketOf(off)?.config.s3Key).toBe(false);
+    expect(env(off)).not.toHaveProperty("AWS_ACCESS_KEY_ID");
+    expect(bucketOf((await design(deps)).plan)?.config.s3Key).toBe(false);
+  });
+
   it("says what Rails needs to sign links without a key", async () => {
     const { deps } = await project({
       ...GOOGLE,

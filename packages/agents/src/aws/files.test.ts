@@ -13,6 +13,7 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { appKeepsOwnStorage } from "../design/cloud-storage";
+import type { ScriptedApprovalHandler } from "../testing/deps";
 import {
   type ManagedCloudProjectOptions,
   managedCloudProject,
@@ -486,6 +487,48 @@ describe("109 the app gets the bucket's name by the road its other settings take
     expect(compute).toMatch(/name\s+= "S3_BUCKET"/);
     expect(compute).not.toContain(BUCKET);
     expect(compute).not.toContain("opscrew.invalid");
+  });
+
+  describe("when the app runs already", () => {
+    const approval = async (creates: boolean, setFlags: string[] = [], runs = true) => {
+      const { deps, plan, engine } = await project({
+        edit,
+        setFlags,
+        outputs: creates ? { app_endpoint: outputs.app_endpoint } : outputs,
+        cloud: { storedSecrets: async () => [], runningVariables: async () => [] },
+      });
+      if (runs) {
+        engine.resources = [
+          setFlags.length > 0 ? "aws_instance.app" : "aws_ecs_service.app",
+          ...(creates ? [] : ["aws_s3_bucket.uploads"]),
+        ];
+      }
+      const bucket = { type: "aws_s3_bucket", name: "uploads", provider: "aws" };
+      engine.pending = creates
+        ? [{ ...bucket, address: "aws_s3_bucket.uploads", action: "create" }]
+        : [];
+      const { apply } = engine;
+      engine.apply = async (...args) => {
+        engine.outputs = outputs;
+        return apply(...args);
+      };
+      await provisionWithValues("aws", deps, { plan, engine });
+      const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
+      return requests.find(({ kind }) => kind === "iac-apply")?.details ?? "";
+    };
+
+    it("the approval says that new copies use it right after the apply, and the order", async () => {
+      expect(await approval(false)).toMatch(
+        /new copies.*right after this apply.*copy the files.*before you approve.*deploy/is,
+      );
+      expect(await approval(true)).toMatch(
+        /new copies.*right after this apply.*empty.*copy the files.*as soon as.*deploy/is,
+      );
+    });
+
+    it("and nothing of it for one that doesn't run yet", async () => {
+      expect(await approval(true, [], false)).not.toMatch(/new copies/i);
+    });
   });
 
   it("names the old keys that stay in the store", async () => {
