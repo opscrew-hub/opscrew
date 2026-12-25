@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { ManagedCloudDataTaskRun, ManagedCloudProviderId } from "@opscrew/contracts";
 import { DATA_TASK_MARK, dataTask } from "@opscrew/iac-templates";
 import { describe, expect, it } from "vitest";
+import { deployedParts, plannedChanges } from "../azure/deployed";
 import type { ScriptedApprovalHandler } from "../testing/deps";
 import {
   managedCloudProject,
@@ -67,6 +68,38 @@ describe.each(CLOUDS)(
     });
   },
 );
+
+describe("the data task's own parts on Azure", () => {
+  const environment = { type: "azurerm_container_app_environment", name: "data_task" };
+  const vault = { type: "azurerm_key_vault", name: "data_task" };
+
+  it("aren't the app's compute or its Key Vault", async () => {
+    const { deps, plan } = await managedCloudProject("azure");
+    const held = ({ type, name }: { type: string; name: string }) => ({
+      mode: "managed",
+      type,
+      name,
+      instances: [{ attributes: { name: "x" } }],
+    });
+    const app = { type: "azurerm_linux_web_app", name: "app" };
+    await writeManagedState(deps, plan, { resources: [environment, vault, app].map(held) });
+    const is = await deployedParts(deps, plan);
+    expect(is?.compute).toBe("app-service");
+    expect([...(is?.has ?? [])]).toEqual(["compute"]);
+
+    const { target } = plan;
+    if (target.provider !== "azure") throw new Error("not Azure's plan");
+    const changes = [environment, vault].map((one) => ({
+      ...one,
+      address: `${one.type}.${one.name}`,
+      provider: "x",
+      action: "delete" as const,
+    }));
+    const { deleted, text } = plannedChanges({ changes, planJson: {} }, target);
+    expect([...deleted]).toEqual([]);
+    expect(text).toEqual([]);
+  });
+});
 
 describe("what the approval says of the data task", () => {
   const text = (action: "create" | "update" | "replace" | "delete" | "no-op") =>
