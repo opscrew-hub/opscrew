@@ -222,9 +222,10 @@ export async function requireBucketKept(
   const cloud = nameOf(plan);
   const name = await appBucketName(deps.paths, plan);
   const { connector, region, planOnly } = options;
-  const kept =
-    "To keep it, run `opscrew design`, which puts the bucket back in the plan, or put `target.components.storage` back in opscrew/plan.yaml from an earlier commit.";
   const again = lost.action === "replace";
+  const kept = again
+    ? "A cloud makes a bucket anew when a setting changes that it can't change in place, such as the region. To keep it, put `target.region`, or what else changed under `target`, in opscrew/plan.yaml back as it is in an earlier commit."
+    : "To keep it, run `opscrew design`, which puts the bucket back in the plan, or put `target.components.storage` back in opscrew/plan.yaml from an earlier commit.";
   if (
     again ||
     name === undefined ||
