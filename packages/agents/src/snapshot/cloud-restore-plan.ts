@@ -219,7 +219,7 @@ function goesOn(o: RestorePlanFacts): string[] {
       ];
     case "swap":
       return [
-        `An earlier run of this restore loaded the data, and ${live.app === "in" ? `the app doesn't have it: it went on with its own. ${now}` : `closed the app's database, but stopped before the app had it. ${now} This one first lets the app in again, so that the snapshot it takes then has all that the app wrote.`} THE LOADED DATA IS AS IT WAS ${age.toUpperCase()} AGO. This run puts it in the place of what the app has now, and doesn't load it anew.${written} What the app wrote since is lost, but for the snapshot this run takes first.`,
+        `An earlier run of this restore loaded the data${live.app === "in" ? `, and the app doesn't have it: it went on with its own. ${now}` : ` and closed the app's database, but stopped before the app had it. ${now} This one first lets the app in again, so that the snapshot it takes then has all that the app wrote.`} THE LOADED DATA IS AS IT WAS ${age.toUpperCase()} AGO. This run puts it in the place of what the app has now, and doesn't load it anew.${written} What the app wrote since is lost, but for the snapshot this run takes first.`,
       ];
     case "give":
       return [

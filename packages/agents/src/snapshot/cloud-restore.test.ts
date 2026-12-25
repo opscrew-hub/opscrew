@@ -678,7 +678,7 @@ describe("the app's own answer after the load", () => {
   it("keeps both on another computer, which can't know whether it answered before", async () => {
     for (const next of ["restore", "undo"] as const) {
       const project = await answering("postgres");
-      await killed(project, KILLS.find(({ job }) => job === "finish") as Kill);
+      await killed(project, KILLS.find(({ cut }) => cut === "loaded") as Kill);
       await killed(project, UNDO_KILLS.find(({ cut }) => cut === "undoing") as Kill, () =>
         project.undo(),
       );
@@ -1014,6 +1014,7 @@ describe.each([
     const at = cut ?? (engine === "mysql" ? "locked" : "closed");
     await killed(project, KILLS.find((kill) => kill.cut === at) as Kill);
     if (!record) await project.onAnotherComputer();
+    project.cloud.calls.length = 0;
     const looks = answersWith(project, "look", "step=alone reason=login app=unknown");
     const rotate = () =>
       rotateCloudAppSecrets(project.deps, project.plan, ["database"], { engine: project.engine });
@@ -1088,7 +1089,7 @@ describe.each([
     looks.on = false;
     await project.restore();
     const password = await databasePassword(project.deps);
-    expect(project.called("makeDatabaseCopy")).toHaveLength(1);
+    expect(project.called("makeDatabaseCopy")).toEqual([]);
     expect(project.called("setDatabasePassword").at(-1)?.input).toMatchObject({
       instance: server,
       password,
@@ -1317,7 +1318,9 @@ describe("a repeat once all is loaded and the app went on with its own data", ()
     project.live.data = "written since";
     const from = project.changes().length;
     const { details } = await told(project, () => project.restore());
-    expect(details).toMatch(/closed the database.*first lets the app in again.*WHAT IS LOST/s);
+    expect(details).toMatch(
+      /closed the app's database.*first lets the app in again.*WHAT IS LOST/s,
+    );
     expect(project.changes().slice(from)).toEqual([
       "open",
       "takeSnapshot",
