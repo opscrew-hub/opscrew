@@ -339,10 +339,10 @@ describe("109 when an app that runs moves to its bucket on Google Cloud", () => 
   });
 
   it("says nothing of it for an app that doesn't run yet", async () => {
-    const { deps, plan, engine } = await project(GOOGLE, {
-      outputs: {},
-      env: { APP_NAME: "shop" },
-    });
+    const { deps, plan, engine } = await project(
+      { ...GOOGLE, envVars: [variable("GCS_BUCKET")] },
+      { outputs: {} },
+    );
     await provisionWithValues("gcp", deps, { plan, engine });
     const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
     expect(JSON.stringify(requests)).not.toMatch(/new copies/i);
@@ -359,7 +359,11 @@ describe("109 when an app that runs moves to its bucket on Google Cloud", () => 
 
 describe("109 what the design says of the app's keys and files on Google Cloud", () => {
   it.each([
-    ["Google's client", GOOGLE, /signs in to the bucket as one, so every container/],
+    [
+      "Google's client",
+      { ...GOOGLE, envVars: [variable("GCS_BUCKET")] },
+      /signs in to the bucket as one, so every container/,
+    ],
     ["an S3 client", S3, /key of the bucket.*every container/],
   ])("says who else on the app's server gets at the files, with %s", async (_what, facts, says) => {
     const { deps } = await project(facts);
@@ -372,7 +376,6 @@ describe("109 what the design says of the app's keys and files on Google Cloud",
       outputs,
       cloud: fake.cloud,
       edit: () => plan,
-      env: { APP_NAME: "shop" },
     });
     server.engine.pending = [
       {
