@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { ManagedCloudConnector, ManagedCloudDataTaskRun } from "@opscrew/contracts";
+import { DATA_TASK_MARK } from "@opscrew/iac-templates";
 import { describe, expect, it } from "vitest";
 import { runDestroy } from "../destroy";
 import { runProvision } from "../provision";
@@ -725,6 +726,105 @@ describe("another restore while one hasn't ended", () => {
     expect(project.details()).toContain("It first deletes");
     expect(project.live).toEqual(ended("backup-2"));
     expect(project.servers).toEqual([]);
+  });
+});
+
+/** The data task ends `job` with `said`, for as long as `on`. */
+function answersWith(project: Project, job: string, said: string) {
+  const run = project.cloud.runDataTask as NonNullable<ManagedCloudConnector["runDataTask"]>;
+  const state = { on: true };
+  project.cloud.runDataTask = async (input) =>
+    state.on && input.lookOnly !== true && input.variables.DATA_JOB === job
+      ? { lines: [`${DATA_TASK_MARK} failed job=${job} ${said}`] }
+      : run(input);
+  return state;
+}
+
+describe("what the data task refuses", () => {
+  it("a load while another job is at work leaves all to that one", async () => {
+    const project = await deployed("aws");
+    const other = answersWith(project, "copy", "step=alone reason=other-job app=unknown");
+    await expect(project.restore()).rejects.toMatchObject({
+      code: "COMMAND_FAILED",
+      message: expect.stringMatching(/still running.*depends on that one.*costs money until/s),
+      hint: expect.stringMatching(/^Wait until it ends, then run `opscrew restore backup-1` again/),
+    });
+    expect(project.changes()).not.toContain("undo");
+    expect(project.servers).toHaveLength(1);
+    other.on = false;
+    await project.restore();
+    expect(project.live).toEqual(ended(ID));
+    expect(project.servers).toEqual([]);
+  });
+
+  it("a restore, an undo and a new password while another job is at work", async () => {
+    const project = await deployed("gcp");
+    const looks = answersWith(project, "look", "step=alone reason=other-job app=unknown");
+    const asked = project.requests().length;
+    const wait = expect.stringMatching(/^Wait until it ends, then run/);
+    const { deps, plan, engine } = project;
+    for (const command of [
+      () => project.restore(),
+      () => project.undo(),
+      () => rotateCloudAppSecrets(deps, plan, ["database"], { engine }),
+    ]) {
+      await expect(command()).rejects.toMatchObject({ code: "PHASE_PRECONDITION", hint: wait });
+    }
+    expect(project.requests()).toHaveLength(asked);
+    expect(project.changes()).toEqual([]);
+    looks.on = false;
+    await killed(project, KILLS.find(({ cut }) => cut === "ready") as Kill);
+    answersWith(project, "undo", "step=alone reason=other-job app=unknown");
+    await expect(project.undo()).rejects.toMatchObject({ hint: wait });
+  });
+
+  it("a copy that something keeps writing to, which goes with its server", async () => {
+    const project = await deployed("azure", { engine: "mysql" });
+    answersWith(project, "copy", "step=source reason=busy-source app=in");
+    await expect(project.restore()).rejects.toMatchObject({
+      message: expect.stringMatching(
+        /kept writing.*same event or job: stop it there.*The app has its database, with the data/s,
+      ),
+    });
+    expect(project.live).toEqual(ended("own"));
+    expect(project.servers).toEqual([]);
+  });
+
+  it("logical replication stops a restore before there is a server", async () => {
+    const project = await deployed("aws", { replicates: true });
+    const asked = project.requests().length;
+    await expect(project.restore()).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(/subscription or a logical replication slot.*Nothing was/s),
+      hint: expect.stringContaining("DROP SUBSCRIPTION"),
+    });
+    expect(project.requests()).toHaveLength(asked);
+    expect(project.changes()).toEqual([]);
+  });
+});
+
+describe("a throwaway server from an earlier run", () => {
+  it("is made anew while the app has its own data", async () => {
+    const project = await deployed("gcp");
+    await killed(project, KILLS.find(({ cut }) => cut === "loading") as Kill);
+    await project.restore();
+    expect(project.details()).toContain("It first deletes");
+    expect(project.called("makeDatabaseCopy")).toHaveLength(2);
+  });
+
+  it("is used only by the same restore of an app that is out, and the approval says so", async () => {
+    // Without room for both, PostgreSQL's own is emptied first.
+    const project = await deployed("gcp", { has: 10, holds: 10, snapshots: [ID, "backup-2"] });
+    await killed(project, KILLS.find(({ cut }) => cut === "emptied") as Kill);
+    await project.restore();
+    expect(project.details()).toMatch(/an earlier run made.*pg_cron.*has gone on in it since/);
+    expect(project.called("makeDatabaseCopy")).toHaveLength(1);
+
+    const other = await deployed("gcp", { has: 10, holds: 10, snapshots: [ID, "backup-2"] });
+    await killed(other, KILLS.find(({ cut }) => cut === "emptied") as Kill);
+    await other.restore("backup-2");
+    expect(other.called("makeDatabaseCopy")).toHaveLength(2);
+    expect(other.live).toEqual(ended("backup-2"));
   });
 });
 

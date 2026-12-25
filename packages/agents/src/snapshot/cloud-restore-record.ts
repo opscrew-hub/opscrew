@@ -152,7 +152,7 @@ export async function requireNoUnfinishedRestore(
 /**
  * Asks the database itself, before its password changes: a restore that was cut has a user there with
  * the old one, which alone lets the app in again.
- * @throws OpsCrewError `PHASE_PRECONDITION` while there is something of a restore.
+ * @throws OpsCrewError `PHASE_PRECONDITION` while there is something of a restore, or one is at work.
  */
 export async function requireNoCutRestore(
   deps: Pick<PhaseDeps, "paths" | "redactor" | "reporter">,
@@ -181,6 +181,13 @@ export async function requireNoCutRestore(
   if (cut) {
     const flags = await commandFlags(root, environment, app);
     throw unfinishedStop(plan, what, flags);
+  }
+  if (!result.ok && result.reason === "other-job") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `A restore or a copy of the app's database is at work now, so OpsCrew doesn't ${what}. Nothing was changed.`,
+      { hint: "Wait until it ends, then run this command again." },
+    );
   }
   // A new password is what helps a database that refuses this one.
   if (!result.ok && result.reason !== "login") {

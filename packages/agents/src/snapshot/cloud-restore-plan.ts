@@ -202,7 +202,7 @@ export function restoreLines(o: RestorePlanFacts): string[] {
       ? []
       : [
           o.reused
-            ? `It copies the data from the throwaway database server ${o.copyId}, which an earlier run made, and deletes that server at the end. Price: ${priceText(provider, facts)}`
+            ? `It copies the data from the throwaway database server ${o.copyId}, which an earlier run made, and deletes that server at the end.${o.kind === "postgres" ? ` What runs by itself in the database (jobs of pg_cron, a subscription) has gone on in it since. To have it made anew instead, delete it in ${managedCloudName(provider)}'s console and run this command again.` : ""} Price: ${priceText(provider, facts)}`
             : `It makes the throwaway database server ${o.copyId} from ${o.point ? "that time" : "the snapshot"}, as large as the app's own, copies the data from it and deletes it. It has no public address. Price: ${priceText(provider, facts)} Making it often takes 15 to 60 minutes, longer with much data.`,
         ]),
     ...(o.leftovers.length === 0

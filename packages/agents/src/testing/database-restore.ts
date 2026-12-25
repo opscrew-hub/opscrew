@@ -40,6 +40,8 @@ export function fakeRestorableDatabase(
     holds?: number;
     disk?: number;
     size?: string;
+    /** The app's database has a subscription or a logical replication slot. */
+    replicates?: boolean;
   } = {},
 ) {
   const engine = o.engine ?? "postgres";
@@ -193,7 +195,7 @@ export function fakeRestorableDatabase(
         if (job !== "look") return failed(job, "bad-job");
         const locked = engine === "mysql" && !live.open;
         return say(
-          `done job=look run=${live.run ?? "-"} at=${live.at === "none" ? "-" : live.at} app=${live.open ? "in" : "out"} back=${back() ? "yes" : "no"} free=${free() ? "yes" : "no"} bytes=${locked ? "-" : has * GB} others=${locked ? "-" : GB}`,
+          `done job=look run=${live.run ?? "-"} at=${live.at === "none" ? "-" : live.at} app=${live.open ? "in" : "out"} back=${back() ? "yes" : "no"} free=${free() ? "yes" : "no"} bytes=${locked ? "-" : has * GB} others=${locked ? "-" : GB}${o.replicates === true ? " replicates=yes" : ""}`,
         );
       } catch (error) {
         if (error instanceof Cut) return { lines: [], stopped: "The host went away" };

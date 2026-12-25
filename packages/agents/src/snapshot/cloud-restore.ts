@@ -28,6 +28,7 @@ import {
   type DataTaskFound,
   type DataTaskJob,
   type DataTaskResult,
+  explained,
   requireDataTask,
   requireFreeDataTask,
   runDataTask,
@@ -411,9 +412,16 @@ export async function restoreAtCloud(
   const mine = live.run === name;
   if (!live.free && !mine) throw await otherRun(s);
   const loaded = live.at === "ready" || live.at === "loaded";
+  // Not only once the server is there: a subscription in it could take what is meant for the app's.
+  if (!loaded && live.replicates === true) {
+    const [message, hint] = explained("logical-replication");
+    throw new OpsCrewError("PHASE_PRECONDITION", `${message} ${NOTHING_CHANGED}`, { hint });
+  }
   const picked = way(s, kind, backup.id);
+  // What runs by itself in a copy has gone on in it, so only an app that waits for its data gets that
+  // of a server from an earlier run; otherwise it is made anew.
   const server =
-    earlier?.run === name && copies.own.some((one) => one.id === earlier.server?.id)
+    !live.back && earlier?.run === name && copies.own.some((one) => one.id === earlier.server?.id)
       ? earlier.server
       : undefined;
   const leftovers = copies.own.filter((one) => one.id !== server?.id || loaded);
@@ -825,6 +833,17 @@ async function transfer(
     await keep(s, { ...s.record, size: { snapshot, bytes: result.bytes } });
     said = `${result.message} OpsCrew knows the size of the snapshot's data now, and works out the way to load it anew.`;
   }
+  if (result?.ok === false && result.reason === "other-job") {
+    throw failure(
+      `The snapshot ${snapshot} wasn't loaded: ${result.message} Whether the app reaches its database now depends on that one. The throwaway server stays until the next run, and costs money until then.`,
+      `Wait until it ends, then run \`${again(run, snapshot)}\` again: it goes on from what it finds. \`${undoing(run)}\` puts back what the app had, where that is still there.`,
+    );
+  }
+  if (result?.ok === false && result.reason === "busy-source" && result.app === "in") {
+    // The copy goes, so nobody can look into it.
+    said =
+      "Something kept writing to the throwaway server's data, so its rows couldn't be counted. The app's own database has the same event or job: stop it there, take a new snapshot and restore that one, or choose another.";
+  }
   if (result?.ok === false && result.reason === "other-run") {
     const left = await removeServers(
       s,
@@ -849,7 +868,7 @@ async function transfer(
   }
   const state = found === undefined ? "MAY NOT REACH ITS DATABASE" : "CAN'T REACH ITS DATABASE now";
   throw failure(
-    `The load of the snapshot ${snapshot} stopped. ${said} THE APP ${state}. The throwaway server stays for the next run, and costs money until then.`,
+    `The load of the snapshot ${snapshot} stopped. ${said} THE APP ${state}. The throwaway server stays until the next run, and costs money until then.`,
     `Run \`${again(run, snapshot)}\` again: it goes on, and the app gets the snapshot's data. \`${undoing(run)}\` puts back what the app had, where that is still there.${s.record.unfinished?.wayBack === undefined ? "" : ` What the app had is also in ${s.record.unfinished.wayBack}.`}`,
   );
 }
@@ -1037,7 +1056,9 @@ export async function undoAtCloud(run: SnapshotRun): Promise<UndoneRestore> {
     if (!result.ok) {
       throw failure(
         `The restore wasn't undone. ${result.message} The app ${result.app === "in" ? "has its database" : result.app === "out" ? "CAN'T REACH ITS DATABASE" : "MAY NOT REACH ITS DATABASE"}.`,
-        `Run \`${undoing(run)}\` again. ${result.hint}`.trim(),
+        result.reason === "other-job"
+          ? `Wait until it ends, then run \`${undoing(run)}\` again.`
+          : `Run \`${undoing(run)}\` again. ${result.hint}`.trim(),
       );
     }
   }
