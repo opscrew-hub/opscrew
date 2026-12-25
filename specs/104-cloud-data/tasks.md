@@ -55,4 +55,7 @@ Starts once #540 is merged. One pull request for T10401 to T10404 and T10408
   Azure, check that a deleted file's versions are listed (`include=versions`).
   On Azure, bring a deleted file back, then restore to the moment the run printed: the file goes.
   Run that undo once more: nothing changes. Check too that an old version still has its copy source.
+  Also on Azure: undo a run a few minutes after it ended, and the approval names that run. Delete a
+  replaced version by hand, then undo: it comes back. Take your own lifecycle rule away, then
+  provision: the plan imports the policy.
   On each cloud, provision an app whose bucket has a lifecycle rule of the user's: the rule stays.
