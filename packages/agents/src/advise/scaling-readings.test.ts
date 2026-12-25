@@ -37,11 +37,12 @@ const ago = (minutes: number) =>
   new Date(NOW.getTime() - minutes * 60_000).toISOString().replace(/\.\d+Z$/, "Z");
 
 const CANARY = "---OPSCREW_CANARY---";
+const RELEASE = "---OPSCREW_RELEASE---";
 const PROXY = "---OPSCREW_PROXY_JSON---";
 
 function canaryOutput(line: string, enabled = true): string {
   const rollout = { enabled, percentage: enabled ? 10 : 0 };
-  return `${CANARY}\n${line}\n${PROXY}\n${JSON.stringify({ shop: { rollout } })}\n`;
+  return `${CANARY}\n${line}\n${RELEASE}\n\n\n${PROXY}\n${JSON.stringify({ shop: { rollout } })}\n`;
 }
 
 /** The scenario whose app's server has `autoscaler` (none: no state) and answers the canary read. */

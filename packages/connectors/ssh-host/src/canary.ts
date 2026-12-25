@@ -6,7 +6,8 @@
  * - `set`: updates the percentage split (`kamal-proxy rollout set <app> --percent <N>`).
  * - `promote`: clears the rollout split (`rollout disable`/`remove`) and removes the `canary`
  *   Compose container so `runCanary` can hand off to a normal release workflow deploy of the
- *   canary's digest (refuses if the canary is already the active target).
+ *   canary's digest (refuses if the canary is already the active target). A server where the same
+ *   image was already promoted counts as done, so a promote that stopped half-way can be repeated.
  * - `abort`: reads `kamal-proxy list --json` and refuses if the canary is already the active
  *   target; otherwise waits for `.start.lock` (`flock -w 60`) instead of failing immediately,
  *   disables/removes the rollout, and stops/removes the `canary` container.
@@ -157,6 +158,13 @@ export function canaryRolloutFields(
   };
 }
 
+/**
+ * What `promote` leaves in the app's folder when it takes the canary away: its image, and the
+ * release the server had then. It counts until another release finishes there, so a promote that
+ * stopped before every server was done, or before its deploy, can be repeated. `abort` removes it.
+ */
+const PROMOTED_FILE = ".canary.promoted";
+
 const MINUTE = 60_000;
 
 /**
@@ -268,6 +276,30 @@ check_abort_image() {
   fi
   same_canary_image
 }
+release_image() {
+  sed -n 's/^APP_IMAGE=//p' .env 2>/dev/null | head -n 1
+}
+# The release's image and its finished record: a failed deploy that was taken back changes neither.
+release_state() {
+  printf '%s %s' "$(release_image)" "$(cat .release 2>/dev/null | cksum | tr ' ' ':')"
+}
+# The image promoted here with no release finished since.
+promoted_image() {
+  [ -f ${PROMOTED_FILE} ] || return 0
+  if [ -n "$(release_image)" ] && grep -qxF "release=$(release_state)" ${PROMOTED_FILE}; then
+    sed -n 's/^image=//p' ${PROMOTED_FILE} | head -n 1
+  fi
+}
+check_promote_image() {
+  if [ -n "$(canary_cid)" ]; then
+    same_canary_image
+    return 0
+  fi
+  for _done in "$(promoted_image)" "$(release_image)"; do
+    if [ "\${_done##*@}" = "\${IMAGE##*@}" ]; then return 0; fi
+  done
+  fail "No canary container was found for $APP on server $SERVER to promote, and $IMAGE was not promoted there before; run 'opscrew canary status' to see what runs."
+}
 take_deploy_lock() {
   exec 7> .start.lock
   if command -v flock >/dev/null 2>&1; then
@@ -367,11 +399,11 @@ compact=$(read_proxy_compact)
 cid=$(canary_cid)
 echo "prev.app=$APP"
 echo "prev.action=$ACTION"
+check_promote_image
 if ! rollout_has_any_target "$compact" && ! rollout_is_enabled "$compact" && [ -z "$cid" ]; then
   echo state=in-place
   exit 0
 fi
-require_canary_image
 echo state=change`,
       ),
       apply: buildScript(
@@ -381,10 +413,13 @@ echo state=change`,
 enter_app_dir
 take_deploy_lock
 compact=$(read_proxy_compact)
-require_canary_image
+check_promote_image
 cname=$(canary_name)
 if [ -n "$cname" ] && active_has_target "$compact" "$cname:$PORT"; then
   fail "The canary container is already the active target for $APP on server $SERVER; refusing to remove it."
+fi
+if [ -n "$(canary_cid)" ]; then
+  (umask 077; printf 'image=%s\\nrelease=%s\\n' "$IMAGE" "$(release_state)" > ${PROMOTED_FILE})
 fi
 if rollout_is_enabled "$compact"; then
   proxy_exec rollout disable "$APP"
@@ -426,7 +461,7 @@ compact=$(read_proxy_compact)
 cid=$(canary_cid)
 echo "prev.app=$APP"
 echo "prev.action=$ACTION"
-if ! rollout_has_any_target "$compact" && ! rollout_is_enabled "$compact" && [ -z "$cid" ]; then
+if ! rollout_has_any_target "$compact" && ! rollout_is_enabled "$compact" && [ -z "$cid" ] && [ ! -e ${PROMOTED_FILE} ]; then
   echo state=in-place
   exit 0
 fi
@@ -453,7 +488,8 @@ if rollout_has_any_target "$compact"; then
 fi
 if [ -n "$(canary_cid)" ]; then
   docker compose --profile canary rm -sf canary
-fi`,
+fi
+rm -f ${PROMOTED_FILE}`,
     ),
     verify: buildScript(
       "canary-rollout.abort.verify",
@@ -479,6 +515,10 @@ export const CanaryStatusSchema = z.strictObject({
   app: AppNameSchema,
   canaryRunning: z.boolean(),
   canaryImage: z.string().nullable(),
+  /** The image last promoted there, until a later release finishes or an abort: one to finish. */
+  promotedImage: z.string().optional(),
+  /** The image of the release the server was last given (`.env`). */
+  releaseImage: z.string().optional(),
   canaryRestarts: z.number().int().min(0),
   canaryContainer: z.string().nullable(),
   /** When the canary's container was created (ISO 8601); absent without one. */
@@ -540,6 +580,7 @@ export function planCanaryRollout(params: CanaryRolloutParams): HostPlan {
 }
 
 const CANARY_MARK = "---OPSCREW_CANARY---";
+const RELEASE_MARK = "---OPSCREW_RELEASE---";
 const PROXY_JSON_MARK = "---OPSCREW_PROXY_JSON---";
 
 /**
@@ -566,6 +607,7 @@ if [ -n "$cid" ]; then
 else
   echo 'false||0|'
 fi
+printf '%s\\n%s\\n%s\\n' '${RELEASE_MARK}' "$(release_image)" "$(promoted_image)"
 printf '%s\\n' '${PROXY_JSON_MARK}'
 printf '%s\\n' "$json"`,
   );
@@ -617,15 +659,20 @@ printf '%s\\n' "$json"`,
 
   const out = result.stdout;
   const canaryIdx = out.indexOf(CANARY_MARK);
+  const releaseIdx = out.indexOf(RELEASE_MARK);
   const proxyIdx = out.indexOf(PROXY_JSON_MARK);
-  if (canaryIdx === -1 || proxyIdx === -1 || proxyIdx <= canaryIdx) {
+  if (canaryIdx === -1 || releaseIdx <= canaryIdx || proxyIdx <= releaseIdx) {
     throw new OpsCrewError(
       "COMMAND_FAILED",
       "OpsCrew received malformed output while reading canary status.",
       { hint: "Run `opscrew canary status` again." },
     );
   }
-  const canaryLine = out.slice(canaryIdx + CANARY_MARK.length, proxyIdx).trim();
+  const canaryLine = out.slice(canaryIdx + CANARY_MARK.length, releaseIdx).trim();
+  const [, releaseImage = "", promotedImage = ""] = out
+    .slice(releaseIdx, proxyIdx)
+    .split("\n")
+    .map((line) => line.trim());
   const proxyJson = out.slice(proxyIdx + PROXY_JSON_MARK.length).trim();
   const list = parseKamalProxyList(proxyJson);
   const service = list[validApp];
@@ -638,6 +685,8 @@ printf '%s\\n' "$json"`,
     app: validApp,
     canaryRunning: runningRaw.trim() === "true",
     canaryImage: imageRaw.trim() !== "" ? imageRaw.trim() : null,
+    ...(promotedImage !== "" ? { promotedImage } : {}),
+    ...(releaseImage !== "" ? { releaseImage } : {}),
     canaryRestarts: Math.max(0, Number.parseInt(restartsRaw.trim(), 10) || 0),
     canaryContainer: containerName !== "" ? containerName : null,
     ...(Number.isNaN(createdMs) ? {} : { canaryCreatedAt: new Date(createdMs).toISOString() }),

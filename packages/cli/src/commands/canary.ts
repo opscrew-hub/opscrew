@@ -57,7 +57,7 @@ function startPlanOptions(cmd: Command): Command {
     );
 }
 
-/** `--image` of `set` and `abort`: optional, since their plan names the canary's image anyway. */
+/** `--image` of `set`, `promote` and `abort`: optional, since their plan names the canary's image anyway. */
 const IMAGE_OPTION = [
   "--image <digest>",
   "Refuse unless the canary runs this image (<image>@sha256:<64 hex>) on every server",
@@ -163,7 +163,8 @@ export function register(program: Command, ctx: CliContext): void {
       .command("promote")
       .description(
         "Clear the canary rollout and hand off the canary image to the normal release deploy workflow",
-      ),
+      )
+      .option(...IMAGE_OPTION),
   ).action(async (flags: CanaryFlags) => {
     await runPhaseCommand(ctx, async () => {
       refusePlanOnlyWithApprove(flags.planOnly, flags.approve, "opscrew canary promote");
@@ -178,6 +179,7 @@ export function register(program: Command, ctx: CliContext): void {
       const res = await runApprovalPlanOnly(ctx, flags.planOnly, () =>
         runCanary(deps, {
           action: "promote",
+          ...(flags.image !== undefined ? { image: flags.image } : {}),
           ...(flags.planOnly === true ? { planOnly: true } : {}),
           ...(servicesOf(ctx).canary !== undefined ? { services: servicesOf(ctx).canary } : {}),
         }),

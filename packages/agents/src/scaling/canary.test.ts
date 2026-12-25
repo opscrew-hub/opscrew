@@ -231,7 +231,10 @@ describe("the canary's image in the plans of set and abort (#605)", () => {
   const OTHER = `${REPO}@sha256:${"e".repeat(64)}`;
   const setup = async (allow: (planHash: string | undefined) => boolean = () => true) => {
     const handler = new ScriptedApprovalHandler((request) => allow(request.planHash));
-    const deps = await createTestPhaseDeps({ approvalHandler: handler });
+    const deps = await createTestPhaseDeps({
+      approvalHandler: handler,
+      runner: gitOriginRunner(),
+    });
     tempRoot = deps.paths.root;
     await writeArtifact("plan", deps.paths.files.plan, twoServerPlan());
     return { deps, handler };

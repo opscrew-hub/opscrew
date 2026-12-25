@@ -10,7 +10,8 @@
  *   their SHA-256 hash (`approveHostPlan`, then `applyApprovedHostPlan`). They pull no images and
  *   send no tokens. Every server's plan names the canary's image there (#605), every plan is
  *   approved before the first server changes, and each server checks the image again.
- * - `promote` clears the rollout and hands off the canary's pinned digest to the normal release
+ * - `promote` reads every web server first (each runs the same canary, or was already promoted to
+ *   that image by a promote that stopped half-way), clears the rollout and hands off the canary's pinned digest to the normal release
  *   deploy workflow.
  * - `abort` is never blocked by a running deploy workflow check and waits briefly on `.start.lock`.
  * - `status` is strictly read-only.
@@ -86,8 +87,8 @@ export interface CanaryRunOptions {
   action: CanaryCommandAction;
   percent?: number;
   /**
-   * `start`: the image to start. `set` and `abort`: the canary they are meant for; a server that
-   * runs another refuses the plan.
+   * `start`: the image to start. The others: the canary they are meant for; a server that runs
+   * another refuses the plan.
    */
   image?: string;
   planOnly?: boolean;
@@ -322,7 +323,7 @@ function digestOf(image: string): string {
   return image.slice(image.indexOf("@") + 1);
 }
 
-/** `--image` of `set` and `abort`, checked. */
+/** `--image` of `set`, `promote` and `abort`, checked. */
 function wantedImage(image: string, command: string): string {
   const parsed = PinnedImageDigestSchema.safeParse(image);
   if (parsed.success) return parsed.data;
@@ -414,14 +415,79 @@ function requirePlannedCanaries(
   );
 }
 
+function sameImage(a: string | null | undefined, b: string): boolean {
+  return a !== null && a !== undefined && digestOf(a) === digestOf(b);
+}
+
+/**
+ * The one image `promote` is about, once every web server fits: it runs that canary, or the same
+ * image was promoted there already (or is its release) by a promote that stopped half-way.
+ * @throws PHASE_PRECONDITION naming every server that doesn't, before anything changes.
+ */
+function promotableImage(
+  statuses: ReadonlyMap<string, CanaryStatus>,
+  wanted: string | undefined,
+  flag: string,
+): string {
+  const all = [...statuses.values()];
+  const image =
+    wanted ??
+    all.find((status) => status.canaryImage !== null)?.canaryImage ??
+    all.find((status) => status.promotedImage !== undefined)?.promotedImage;
+  if (image === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `No running canary container was found on ${[...statuses.keys()].map((name) => `server ${name}`).join(", ")} to promote.`,
+      {
+        hint: `Start a canary first with \`opscrew canary start --image <digest>${flag}\`, or inspect the server with \`opscrew canary status${flag}\`.`,
+      },
+    );
+  }
+  const problems: string[] = [];
+  for (const [server, status] of statuses) {
+    const canary = status.canaryImage;
+    if (canary === null) {
+      if (!sameImage(status.promotedImage, image) && !sameImage(status.releaseImage, image)) {
+        problems.push(`No canary was found on server ${server}.`);
+      }
+    } else if (!PinnedImageDigestSchema.safeParse(canary).success) {
+      problems.push(
+        `The canary on server ${server} runs ${canary}, which names no digest, so OpsCrew can't tell which version it is.`,
+      );
+    } else if (!sameImage(canary, image)) {
+      problems.push(`The canary on server ${server} runs ${canary}, not ${image}.`);
+    } else if (!status.canaryRunning && !sameImage(status.promotedImage, image)) {
+      problems.push(`The canary on server ${server} is stopped.`);
+    } else if (
+      status.canaryContainer !== null &&
+      status.activeTargets.some((target) => target.startsWith(`${status.canaryContainer}:`))
+    ) {
+      problems.push(
+        `The canary container on server ${server} is already an active target serving live traffic, so OpsCrew refuses to remove it.`,
+      );
+    }
+  }
+  if (problems.length > 0) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${problems.join(" ")} Nothing was changed on any server.`,
+      {
+        hint: `See what runs with \`opscrew canary status${flag}\`. To promote, every server must run the same canary: take these away with \`opscrew canary abort${flag}\`, then start it again with \`opscrew canary start${flag}\`.`,
+      },
+    );
+  }
+  return image;
+}
+
 /**
  * Runs a mutating canary action (`start`, `set`, `promote`, or `abort`) across every web server of
  * the app (`app` plus any `app.servers[]` copies).
  *
  * - `start` requires `scaling.canary.enabled: true` and dispatches the environment's deploy
  *   workflow with `mode: canary`, `digest`, and `canary_percent`, bound to a SHA-256 approval hash.
- * - `set` and `abort` name each server's canary in its plan and refuse, before anything changes,
- *   when one runs another image than `options.image`.
+ * - `set`, `promote` and `abort` read every server first, name the canary in each plan and refuse,
+ *   before anything changes, when one runs another image than `options.image` (`promote`: than the
+ *   others).
  * - `set` and `promote` check for an in-progress deploy workflow and apply hash-approved host
  *   plans; `promote` then dispatches the normal deploy workflow for the canary's digest.
  * - `abort` skips the running-deploy check and applies a hash-approved host plan that waits on
@@ -587,43 +653,31 @@ export async function runCanary(
   const hostAction: CanaryAction = options.action;
   const apply = services.apply ?? applyHostPlan;
 
+  const wanted = options.image !== undefined ? wantedImage(options.image, command) : undefined;
+  const readCanary = async (server: string) => {
+    const remote = await remoteOf(server);
+    const runAs = canaryRunAs(plan, server);
+    const status = await readStatus(remote, plan.app.name, {
+      ...(runAs !== undefined ? { runAs } : {}),
+    });
+    return { remote, status };
+  };
+
+  let canaries: ReadonlyMap<string, PlannedCanary> | undefined;
   let promotedImage: { image: string; repo: string; digest: string } | undefined;
   let promoteWorkflow: Awaited<ReturnType<typeof prepareWorkflowDispatch>> | undefined;
 
   if (hostAction === "promote") {
-    const appRemote = await remoteOf(APP_SERVER);
-    const appRunAs = canaryRunAs(plan, APP_SERVER);
-    const status = await readStatus(appRemote, plan.app.name, {
-      ...(appRunAs !== undefined ? { runAs: appRunAs } : {}),
-    });
-    if (!status.canaryRunning || status.canaryImage === null) {
-      throw new OpsCrewError(
-        "PHASE_PRECONDITION",
-        `No running canary container was found on server ${APP_SERVER} to promote.`,
-        {
-          hint: `Start a canary first with \`opscrew canary start --image <digest>${flag}\`, or inspect the server with \`opscrew canary status${flag}\`.`,
-        },
-      );
-    }
-    if (
-      status.canaryContainer !== null &&
-      status.activeTargets.some((t) => t.startsWith(`${status.canaryContainer}:`))
-    ) {
-      throw new OpsCrewError(
-        "PHASE_PRECONDITION",
-        `The canary container on server ${APP_SERVER} is already an active target serving live traffic, so OpsCrew refuses to remove it.`,
-        {
-          hint: `Inspect traffic with \`opscrew canary status${flag}\` or run the normal deploy workflow to replace the active container.`,
-        },
-      );
-    }
-    promotedImage = await validateCanaryImage(deps, plan, status.canaryImage, services);
+    const read = new Map<string, Awaited<ReturnType<typeof readCanary>>>();
+    for (const server of servers) read.set(server, await readCanary(server));
+    const image = promotableImage(
+      new Map([...read].map(([server, { status }]) => [server, status])),
+      wanted,
+      flag,
+    );
+    promotedImage = await validateCanaryImage(deps, plan, image, services);
+    canaries = new Map([...read].map(([server, { remote }]) => [server, { image, remote }]));
   }
-
-  const wanted =
-    hostAction !== "promote" && options.image !== undefined
-      ? wantedImage(options.image, command)
-      : undefined;
 
   // `abort` is never blocked by a running deploy workflow; `set` and `promote` check first.
   if (hostAction === "promote" && options.planOnly !== true && promotedImage !== undefined) {
@@ -639,16 +693,8 @@ export async function runCanary(
     await checkNoRunningDeploy(deps, plan, services, environment, command);
   }
 
-  let canaries: ReadonlyMap<string, PlannedCanary> | undefined;
   if (hostAction !== "promote") {
-    canaries = await readPlannedCanaries(deps, servers, hostAction, async (server) => {
-      const remote = await remoteOf(server);
-      const runAs = canaryRunAs(plan, server);
-      const status = await readStatus(remote, plan.app.name, {
-        ...(runAs !== undefined ? { runAs } : {}),
-      });
-      return { remote, status };
-    });
+    canaries = await readPlannedCanaries(deps, servers, hostAction, readCanary);
     requirePlannedCanaries(canaries, hostAction, wanted, flag);
   }
 
@@ -728,7 +774,6 @@ export async function runCanary(
   if (
     hostAction === "promote" &&
     options.planOnly !== true &&
-    applied &&
     promotedImage !== undefined &&
     promoteWorkflow !== undefined
   ) {
@@ -748,8 +793,8 @@ export async function runCanary(
       detail: `${workflowFile} on ${branch} with ${promotedImage.digest} (canary promote)`,
       waits: "the canary's version was not deployed, and the canary is stopped",
       unknown: "OpsCrew doesn't count the canary's version as deployed",
-      next: `Then start the canary again with \`opscrew canary start${flag}\`, and promote it.`,
-      unknownNext: `Then look at \`opscrew status${flag}\`: if the canary's version runs, its promotion is done. If it doesn't, start the canary again with \`opscrew canary start${flag}\`, and promote it.`,
+      next: `Then run \`${command}\` again.`,
+      unknownNext: `Then look at \`opscrew status${flag}\`: if the canary's version runs, its promotion is done. If it doesn't, run \`${command}\` again.`,
       sleep: services.sleep,
       verifies: plan.supplyChain.sign
         ? "the image's provenance and signature"
@@ -765,7 +810,8 @@ export async function runCanary(
     hostPlanHashes,
     hostPlans,
     approveCommand: approving(hostPlans),
-    applied,
+    // A repeated promote may find every server done and still start the deploy.
+    applied: applied || deployRunUrl !== undefined,
     ...(promotedImage !== undefined ? { promotedDigest: promotedImage.digest } : {}),
     ...(deployRunUrl !== undefined ? { deployRunUrl } : {}),
     ...(deployStatus !== undefined ? { deployStatus } : {}),
