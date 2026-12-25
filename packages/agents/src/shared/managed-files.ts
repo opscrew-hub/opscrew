@@ -17,6 +17,8 @@ export const AWS_RENDERED_FILES = [
   "cloud-init.yaml",
   "cloudfront.tf",
   "compute.tf",
+  "data-task.sh",
+  "data-task.tf",
   "database.tf",
   "iam-oidc.tf",
   "observability.tf",

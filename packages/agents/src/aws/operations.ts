@@ -32,6 +32,7 @@ import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
 import { forgetDatabaseLogin, managedStoreNames } from "../provision/managed-values";
 import { writePlanIfChanged } from "../shared";
+import { dataTaskInput } from "../shared/data-task";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
@@ -328,6 +329,7 @@ export async function runAwsDrift(
       : {}),
     ...(target.createOidcProvider === true ? { createOidcProvider: true } : {}),
     ...managedRenderInputs(plan),
+    ...dataTaskInput(plugin, target),
     ...((await isWordPressSite(deps.paths)) ? { wordpress: true } : {}),
     ...probeRenderInputs(plan),
   });

@@ -75,6 +75,7 @@ import type { ProvisionServices } from "../provision/types";
 import { ensureDeployKey, writePlanIfChanged } from "../shared";
 import type { AppEnvironment } from "../shared/app-env";
 import { deletedDataTexts } from "../shared/cloud-data";
+import { dataTaskInput, dataTaskText } from "../shared/data-task";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
@@ -1491,6 +1492,7 @@ export async function runAwsProvision(
       : {}),
     ...(createOidcProvider ? { createOidcProvider: true } : {}),
     ...managedRenderInputs(plan),
+    ...dataTaskInput(plugin, target),
     // CloudFront's probe rule leaves a WordPress site's sign-in open (T8313).
     ...((await isWordPressSite(deps.paths)) ? { wordpress: true } : {}),
     ...probeRenderInputs(plan),
@@ -1730,7 +1732,7 @@ export async function runAwsProvision(
     ? `${plan.app.name}-${deps.paths.environment}`
     : plan.app.name;
   const approvalTitle = `Apply AWS ${target.preset} plan for ${plan.app.name} (${target.region})`;
-  const baseDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${deleted.map((text) => ` ${text}`).join("")}${databaseTlsText(target)}${await managedValuesText(values, previous, STORE)}`;
+  const baseDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${deleted.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${databaseTlsText(target)}${await managedValuesText(values, previous, STORE)}`;
   const approvalDetails =
     autoscale === undefined ? baseDetails : `${baseDetails} ${autoscale.summary}`;
   const decision = await deps.approvals.request({
