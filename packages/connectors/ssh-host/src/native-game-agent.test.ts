@@ -864,6 +864,28 @@ describe("controls and RCON bounds (feature 091, T9112)", () => {
     );
   });
 
+  it("accepts the other games' protocols, and no settings file only with a token (#601)", () => {
+    const accepts = (rcon: object) =>
+      installed(agentWith(overRcon({ ...CONSOLE, ...rcon }), ["config-edit", "console-command"]));
+    const kept = { ...GAME, keepPassword: true, logsPassword: true };
+    for (const protocol of ["goldsrc", "quake", "quakeworld", "darkplaces", "webrcon"]) {
+      expect(() => accepts({ protocol, game: kept }), protocol).not.toThrow();
+    }
+    const xml = {
+      root: "data",
+      file: "sdtdserver.xml",
+      format: "xml",
+      password: "/ServerSettings/property[@name=TelnetPassword]/@value",
+    };
+    expect(() => accepts({ protocol: "telnet", game: { writes: [xml] } })).not.toThrow();
+    const token = { protocol: "satisfactory", game: { writes: [], token: true } };
+    expect(() => accepts(token)).not.toThrow();
+    const message = "must name a file, except for a game whose console takes a token";
+    expect(() => accepts({ ...token, game: { ...GAME, token: true } })).toThrow(message);
+    expect(() => accepts({ ...token, game: { writes: [] } })).toThrow(message);
+    expect(() => accepts({ protocol: "zeromq" })).toThrow("rcon.protocol");
+  });
+
   it("refuses settings files outside the game's own, and any mix of the two ways (#600)", () => {
     const write = GAME.writes[0];
     const files = (more: object) =>
