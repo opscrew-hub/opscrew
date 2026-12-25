@@ -280,6 +280,8 @@ export async function runAwsDesign(
   const needsContainer =
     running.length > 0 ||
     processes.runs.cron.some(({ enabled, route }) => enabled && route === undefined);
+  // The app checks the secret of such a call, so it reads a variable, which Lambda can't give it.
+  const callsRoute = processes.all.cron.some((job) => job.enabled && job.route !== undefined);
   const appMemoryMb = previous?.app.memoryMb ?? 512;
   const onFargate = processLoad(processes, appMemoryMb, ECS_FARGATE);
   const load = workerLoad(running, onFargate.flags);
@@ -299,7 +301,15 @@ export async function runAwsDesign(
     // The plan's workers and jobs, the user's own too, steer the compute to one that runs them (lean
     // away from Lambda and Lightsail, which run only jobs on a route); only detected ones (facts.workers) add a queue cache.
     const raw = plugin.designTarget({
-      facts,
+      facts: callsRoute
+        ? {
+            ...facts,
+            envVars: [
+              ...facts.envVars,
+              { name: "CRON_SECRET", files: [], clientExposed: false, secretLikely: true },
+            ],
+          }
+        : facts,
       requirements,
       preset,
       runsWorkers: needsContainer,
@@ -465,7 +475,7 @@ export async function runAwsDesign(
     : [];
   if (called.length > 0) {
     lines.push(
-      `A small function beside the app calls ${listText(called.map(({ name, route }) => `${route} (${name})`))} at the times of ${called.length === 1 ? "that job" : "those jobs"}. ${finalTarget.compute === "lambda-web" ? "Lambda gives the app 30 seconds for each answer, as for every request" : "It waits at most 15 minutes for an answer"}: a job that takes longer has to answer first and do its work in smaller parts, or run on a server (\`opscrew design --set compute=ec2-compose\`).`,
+      `A small function beside the app calls ${listText(called.map(({ name, route }) => `${route} (${name})`))} at the times of ${called.length === 1 ? "that job" : "those jobs"}. ${finalTarget.compute === "lambda-web" ? "Lambda gives the app 30 seconds for each answer, as for every request" : "It waits at most 15 minutes for an answer"}: a job that takes longer has to answer first and do its work in smaller parts, or run on a server (\`opscrew design --set compute=ec2-compose\`).${finalTarget.compute === "lambda-web" ? " Each call sends CRON_SECRET. Lambda gives the app no secret in its environment, so the app reads that one from AWS's store, as its others." : ""}`,
     );
   }
   // A library in the app's code starts these. Where the app runs all the time, so do they.
