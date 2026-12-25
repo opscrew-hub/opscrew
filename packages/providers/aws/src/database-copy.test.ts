@@ -17,6 +17,8 @@ interface Server {
 /** RDS with the app's server and `servers`; `answer` may answer a call instead. */
 function rds(o: {
   servers?: Record<string, Server>;
+  /** The state a restored server gets. */
+  made?: string;
   answer?: (action: string) => string | undefined;
 }) {
   const servers: Record<string, Server> = {

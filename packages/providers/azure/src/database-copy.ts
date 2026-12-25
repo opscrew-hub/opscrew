@@ -83,8 +83,8 @@ export function azureDatabaseCopies(tools: {
     if (!succeeded(answer)) {
       throw refused(`Azure didn't show the database server ${id}`, answer, where.group);
     }
-    const { properties, ...its } = recordOf(answer.json);
-    return { ...its, properties: recordOf(properties) };
+    const { id: path, location, sku, properties } = recordOf(answer.json);
+    return { id: path, location, sku, properties: recordOf(properties) };
   }
 
   async function copies(input: ManagedCloudDatabase, marks: ManagedCloudMarks) {

@@ -13,14 +13,14 @@ const KINDS = [
 /** Azure with the app's server and `servers`; `answer` may answer a call instead. */
 function azure(o: {
   service?: string;
-  servers?: Record<string, { tags: Record<string, string>; state?: string }>;
+  servers?: Record<string, { tags: Record<string, string> }>;
   answer?: (call: string) => Response | undefined;
   network?: Record<string, unknown>;
 }) {
   const { service = "flexible-postgres" } = o;
   const [, namespace] = KINDS.find(([name]) => name === service) ?? KINDS[0];
   const base = `https://management.azure.com/subscriptions/sub-123/resourceGroups/rg-opscrew-shop-prod/providers/${namespace}/flexibleServers`;
-  const show = (name: string, tags: Record<string, string>, state = "Ready") => ({
+  const show = (name: string, tags: Record<string, string>) => ({
     id: `${base.slice("https://management.azure.com".length)}/${name}`,
     name,
     location: "westeurope",
@@ -28,7 +28,7 @@ function azure(o: {
     sku: { name: "Standard_B1ms", tier: "Burstable" },
     systemData: { createdAt: "2026-12-25T10:00:00Z" },
     properties: {
-      state,
+      state: "Ready",
       fullyQualifiedDomainName: `${name}.example`,
       storage: { storageSizeGB: 32 },
       backup: { backupRetentionDays: 7 },
@@ -39,12 +39,8 @@ function azure(o: {
       },
     },
   });
-  const servers = new Map(
-    Object.entries({ [LIVE]: { tags: { app: "shop" } }, ...o.servers }).map(([name, its]) => [
-      name,
-      show(name, its.tags, "state" in its ? its.state : undefined),
-    ]),
-  );
+  const first: NonNullable<typeof o.servers> = { [LIVE]: { tags: { app: "shop" } }, ...o.servers };
+  const servers = new Map(Object.entries(first).map(([name, its]) => [name, show(name, its.tags)]));
   const calls: { call: string; body?: Record<string, unknown> }[] = [];
   const fetch: FetchLike = async (input, init) => {
     const [url, method] = [String(input), init?.method ?? "GET"];

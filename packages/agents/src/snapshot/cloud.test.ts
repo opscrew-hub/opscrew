@@ -179,7 +179,19 @@ describe.each(MANAGED_CLOUDS)("opscrew snapshot schedule on %s", (id) => {
 });
 
 it("needs AWS's daily backups on before it changes how long they are kept", async () => {
-  const { deps } = await deployed("aws", {}, { setFlags: ["guardrails.automatedBackups=false"] });
+  const off = (plan: DeployPlan) => {
+    const target = structuredClone(plan.target) as {
+      guardrails: Record<string, boolean>;
+      exceptions?: unknown[];
+    };
+    target.guardrails.automatedBackups = false;
+    target.exceptions = [
+      ...(target.exceptions ?? []),
+      { guardrail: "automatedBackups", reason: "a test" },
+    ];
+    return { ...plan, target } as unknown as DeployPlan;
+  };
+  const { deps } = await deployed("aws", {}, { deployed: false, edit: off });
   await expect(snapshotScheduleOn(deps, { keep: 9 })).rejects.toMatchObject({
     code: "PHASE_PRECONDITION",
     hint: expect.stringContaining("guardrails.automatedBackups=true"),
