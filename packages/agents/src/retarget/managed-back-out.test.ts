@@ -209,20 +209,21 @@ describe.skipIf(!findExecutable("git"))("the way back of a move to a cloud (feat
     await run(h, { to: "aws" });
     await h.merge();
     h.fail.stop = true;
-    h.deploys.conclusion = "failure";
+    crashOn(h, "load db");
     expect((await caught(run(h))).message).toContain("still serves");
     expect([old(h).app, h.runs.web, h.data.app]).toEqual([true, 1, "empty"]);
     expect(everythingPrinted(h)).toContain("so it took the copied data out of its database there");
     expect(h.clashes).toEqual([]);
 
     h.fail.job = (job) => (job === "undo" ? "server" : undefined);
+    crashOn(h, "load db");
     const error = await caught(run(h));
     expect(error.message).toContain("could neither stop the app on AWS");
     expect(error.message).toContain("didn't start the app on");
     expect(old(h).app).toBe(false);
     // Once the cloud answers again, the next run brings the old app back first.
     Object.assign(h.fail, { stop: false, job: undefined });
-    h.deploys.conclusion = "failure";
+    crashOn(h, "load db");
     await caught(run(h));
     expect(old(h).app).toBe(true);
     expect(h.clashes).toEqual([]);
