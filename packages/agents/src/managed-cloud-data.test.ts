@@ -270,6 +270,39 @@ describe.each(["aws", "gcp"] as const)("what a plan on %s deletes (#540)", (id) 
   });
 });
 
+describe("a plan that changes the size of an app's server (#575)", () => {
+  const RESIZES = {
+    aws: ["aws_instance.app", "instance_type", "t4g.small", "t4g.medium"],
+    azure: ["azurerm_linux_virtual_machine.app", "size", "Standard_B2s", "Standard_B2ms"],
+    gcp: ["google_compute_instance.app", "machine_type", "e2-small", "e2-medium"],
+  } as const;
+
+  it.each(["aws", "azure", "gcp"] as const)("says that %s stops and starts it", async (id) => {
+    const { deps, engine, provision, approval } = await deployed(id);
+    const [address, field, small, large] = RESIZES[id];
+    const said = async (action: Action, before: string, after: string) => {
+      engine.pending = [change(address, action)];
+      const type = address.split(".")[0] ?? "";
+      const values = { before: { [field]: before }, after: { [field]: after } };
+      engine.pendingJson = [{ address, type, change: values }];
+      const start = deps.reporter.text().length;
+      await provision({ planOnly: true });
+      const alone = deps.reporter.text().slice(start);
+      await provision();
+      return [alone, approval()];
+    };
+    for (const text of await said("update", small, large)) {
+      expect(text).toContain(`the size of the app's server from ${small} to ${large}`);
+      expect(text).toContain("stops and starts it, and the app is down for that time");
+      // Only Google Cloud's server has no address of its own to keep.
+      expect(text.includes("another address")).toBe(id === "gcp");
+    }
+    // Another change of the server leaves it running, and one made anew is another text.
+    for (const text of await said("update", small, small)) expect(text).not.toContain("stops and");
+    for (const text of await said("replace", small, large)) expect(text).not.toContain("stops and");
+  });
+});
+
 describe("what a plan on azure deletes (#540)", () => {
   const PARTS = [
     [DATABASE.azure, "Its database is deleted"],

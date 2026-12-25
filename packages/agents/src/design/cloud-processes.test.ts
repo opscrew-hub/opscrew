@@ -221,6 +221,11 @@ describe.each(SERVERS)("provision of an app on $id's $compute", ({ id, compute, 
     expect(await provision(made.plan)).toEqual([]);
     const before = await written(made);
     expect(before).not.toMatch(/PROCESSES|supercronic/);
+    if (id === "gcp") {
+      // Without it, Google Cloud refuses every other size for the server.
+      const hcl = join(deps.paths.root, made.plan.infra.dir, "compute.tf");
+      expect(await readFile(hcl, "utf8")).toContain("allow_stopping_for_update = true");
+    }
     const [type = "", name = ""] = address.split(".");
     await writeManagedState(deps, made.plan, {
       resources: [{ mode: "managed", type, name, instances: [{ attributes: {} }] }],

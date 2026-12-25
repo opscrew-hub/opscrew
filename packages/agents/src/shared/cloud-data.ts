@@ -6,6 +6,7 @@
 import type { ResourceChange } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import type { AwsTarget, AzureTarget, DeployPlan, GcpTarget } from "@opscrew/plan-schema";
+import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { managedCloudName } from "./managed-cloud";
 import { type DeployedResource, deployedResources } from "./managed-place";
@@ -73,6 +74,48 @@ export function deletedDataTexts(
     return its.some(({ action }) => deletes(action))
       ? [`This plan ${deletesText(kind, cloud, its.some(makes))}.`]
       : [];
+  });
+}
+
+/** Where each cloud's server has its size. */
+const SIZE_FIELDS: Readonly<Record<string, string>> = {
+  aws_instance: "instance_type",
+  azurerm_linux_virtual_machine: "size",
+  google_compute_instance: "machine_type",
+};
+
+const SidesSchema = z.record(z.string(), z.unknown()).nullish();
+const PlannedValuesSchema = z.looseObject({
+  resource_changes: z.array(
+    z.looseObject({
+      address: z.string(),
+      type: z.string(),
+      change: z.looseObject({ before: SidesSchema, after: SidesSchema }),
+    }),
+  ),
+});
+
+/** What another size does to the app's server that the engine's plan keeps; empty without one. */
+export function resizedServerTexts({
+  changes,
+  planJson,
+}: {
+  changes: readonly Pick<ResourceChange, "address" | "action">[];
+  planJson: unknown;
+}): string[] {
+  const values = PlannedValuesSchema.safeParse(planJson).data?.resource_changes ?? [];
+  return values.flatMap(({ address, type, change }) => {
+    const field = SIZE_FIELDS[type];
+    const updates = changes.some((one) => one.address === address && one.action === "update");
+    if (field === undefined || !updates) return [];
+    const [before, after] = [change.before?.[field], change.after?.[field]];
+    if (typeof before !== "string" || typeof after !== "string" || before === after) return [];
+    const says = `This plan changes the size of the app's server from ${before} to ${after}, which stops and starts it, and the app is down for that time.`;
+    return [
+      type === "google_compute_instance"
+        ? `${says} It gets another address with that, which its domain has to point at: OpsCrew checks the domain's record right after.`
+        : says,
+    ];
   });
 }
 

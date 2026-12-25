@@ -116,6 +116,8 @@ export interface FakeCloudEngine extends IacEngine {
   /** The values before and after of each entry of `drift`, as the plan's JSON has them. */
   driftJson: { address: string; change: { before: unknown; after: unknown } }[];
   pending: ResourceChange[];
+  /** The values before and after of its next normal plan's changes, as the plan's JSON has them. */
+  pendingJson: { address: string; type: string; change: { before: unknown; after: unknown } }[];
   outputs: Record<string, unknown>;
   /** The addresses its state holds. */
   resources: string[];
@@ -129,6 +131,7 @@ export function fakeCloudEngine(outputs: Record<string, unknown> = {}): FakeClou
     drift: [],
     driftJson: [],
     pending: [],
+    pendingJson: [],
     outputs,
     resources: [],
     planned: [],
@@ -148,7 +151,11 @@ export function fakeCloudEngine(outputs: Record<string, unknown> = {}): FakeClou
         changes: refreshOnly ? [] : engine.pending,
         counts: { create: 0, update: 0, delete: 0, replace: 0 },
         hasDestroy: false,
-        planJson: refreshOnly ? { resource_drift: engine.driftJson } : {},
+        planJson: refreshOnly
+          ? { resource_drift: engine.driftJson }
+          : engine.pendingJson.length === 0
+            ? {}
+            : { resource_changes: engine.pendingJson },
         ...(refreshOnly ? { drift: engine.drift } : {}),
       };
     },

@@ -538,6 +538,9 @@ docker compose -f /opt/opscrew/compose.yml up -d
   zone         = "\${var.region}-a"
   tags         = ["opscrew-web"]
 
+  # Google Cloud changes a server's size only while it is stopped; the plan's approval says so.
+  allow_stopping_for_update = true
+
   metadata = {
     enable-oslogin = "TRUE"
     # What each deploy runs; the script below only installs Docker and starts a sample app.${metadata.join("")}

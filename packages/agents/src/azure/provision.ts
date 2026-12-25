@@ -50,6 +50,7 @@ import { managedCloudVariableInputs } from "../provision/publish";
 import { type RunningCompute, runningVariables } from "../provision/running-variables";
 import type { ProvisionServices } from "../provision/types";
 import { addedProcesses } from "../shared/added-processes";
+import { resizedServerTexts } from "../shared/cloud-data";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
@@ -538,7 +539,7 @@ export async function runAzureProvision(
     values.newDatabase?.(planSummary.changes);
     const nothing =
       planChangesNothing(planSummary) && (binding || !(await hasManagedValues(values, earlier)));
-    const lost = changes.join(" ");
+    const lost = [...changes, ...resizedServerTexts(planSummary)].join(" ");
     if (options.planOnly === true || nothing) {
       // The approval of a later run may only have this plan's hash.
       if (lost !== "") deps.reporter.warn(`This plan changes the app that is deployed. ${lost}`);

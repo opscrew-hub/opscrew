@@ -76,7 +76,7 @@ import type { ProvisionServices } from "../provision/types";
 import { ensureDeployKey, writePlanIfChanged } from "../shared";
 import { addedProcesses } from "../shared/added-processes";
 import type { AppEnvironment } from "../shared/app-env";
-import { deletedDataTexts } from "../shared/cloud-data";
+import { deletedDataTexts, resizedServerTexts } from "../shared/cloud-data";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
@@ -1684,12 +1684,15 @@ export async function runAwsProvision(
 
   // Saved like a server target's plan, so the hash shown can be approved by a later run.
   await saveManagedPlan(deps, planned, policyResults);
-  const deleted = deletedDataTexts(plan, planSummary.changes);
+  const effects = [
+    ...deletedDataTexts(plan, planSummary.changes),
+    ...resizedServerTexts(planSummary),
+  ];
 
   values.newDatabase?.(planSummary.changes);
   const dnsInput = { plan, target: rendered, zone: options.cloudflare };
   if (options.planOnly === true) {
-    for (const text of deleted) deps.reporter.warn(text);
+    for (const text of effects) deps.reporter.warn(text);
     // The records plan of what an earlier apply left in the state, so a script can approve it too.
     const dns = await syncAwsDns(deps, {
       ...dnsInput,
@@ -1740,7 +1743,7 @@ export async function runAwsProvision(
     ? `${plan.app.name}-${deps.paths.environment}`
     : plan.app.name;
   const approvalTitle = `Apply AWS ${target.preset} plan for ${plan.app.name} (${target.region})`;
-  const baseDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${deleted.map((text) => ` ${text}`).join("")}${databaseTlsText(target)}${await managedValuesText(values, previous, STORE)}`;
+  const baseDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${effects.map((text) => ` ${text}`).join("")}${databaseTlsText(target)}${await managedValuesText(values, previous, STORE)}`;
   const approvalDetails =
     autoscale === undefined ? baseDetails : `${baseDetails} ${autoscale.summary}`;
   const decision = await deps.approvals.request({
