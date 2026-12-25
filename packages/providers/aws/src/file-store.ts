@@ -17,6 +17,12 @@ const PART = GIB / 2;
 const PARTS = 10_000;
 /** The tries of one call that S3 is too busy for: about a minute in all. */
 const TRIES = 7;
+/** The parts of one copy that S3 makes at once. */
+const PARTS_AT_ONCE = 8;
+/** How often a copy in parts begins again after another write got in its way. */
+const COPIES = 4;
+/** OpsCrew's own lifecycle rule, by its id in the bucket. */
+export const OLD_VERSIONS_RULE = "old-versions";
 /** What a copy in parts doesn't take from the old version by itself. */
 const PROPERTIES =
   /^(?:content-(?:type|disposition|encoding|language)|cache-control|expires|x-amz-meta-.+|x-amz-website-redirect-location)$/;
@@ -25,6 +31,8 @@ interface Answer {
   readonly status: number;
   readonly headers: Headers;
   readonly text: string;
+  /** An earlier try of the same call may have done it, and its answer got lost. */
+  readonly again?: boolean;
 }
 interface Asked {
   readonly method: "GET" | "HEAD" | "PUT" | "POST" | "DELETE";
@@ -33,6 +41,8 @@ interface Asked {
   readonly query?: Readonly<Record<string, string>>;
   readonly headers?: Readonly<Record<string, string>>;
   readonly body?: string;
+  /** Not tried again after a 409: what it ends has to begin anew. */
+  readonly conflictEnds?: true;
 }
 
 const encode = (text: string) =>
@@ -59,33 +69,24 @@ const tag = (xml: string, name: string) => {
 const errorCode = ({ text }: Answer) =>
   /<Error>/.test(text) ? (tag(text, "Code") ?? "unknown") : undefined;
 
-/** The connector's `fileStore`. */
-export function awsFileStore(
-  tools: {
-    /** Signs and sends one call to S3. */
-    readonly send: (input: {
-      readonly method: Asked["method"];
-      /** The path and the query, encoded. */
-      readonly path: string;
-      readonly headers: Readonly<Record<string, string>>;
-      readonly body: string;
-    }) => Promise<Answer>;
-    readonly permissionHint: (text: string, action: string) => { hint: string } | undefined;
-    readonly deps: Pick<ManagedCloudConnectorDeps, "redactor">;
-    readonly sleep: (ms: number) => Promise<void>;
-  },
-  files: unknown,
-): ManagedCloudFileStore {
-  const bucket =
-    typeof files === "object" && files !== null && "bucket" in files ? files.bucket : undefined;
-  if (typeof bucket !== "string" || !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket)) {
-    throw new AwsProviderError(
-      "INVALID_INPUT",
-      "The app's infrastructure doesn't say which bucket keeps its files. Nothing was changed.",
-      { hint: "Run `opscrew provision`: its plan adds that. Then run this command again." },
-    );
-  }
+interface Tools {
+  /** Signs and sends one call to S3. */
+  readonly send: (input: {
+    readonly method: Asked["method"];
+    /** The path and the query, encoded. */
+    readonly path: string;
+    readonly headers: Readonly<Record<string, string>>;
+    readonly body: string;
+  }) => Promise<Omit<Answer, "again">>;
+  readonly permissionHint: (text: string, action: string) => { hint: string } | undefined;
+  readonly deps: Pick<ManagedCloudConnectorDeps, "redactor">;
+  readonly sleep: (ms: number) => Promise<void>;
+}
 
+const succeeded = ({ status }: Answer) => status >= 200 && status < 300;
+
+/** The calls to one bucket. */
+function bucketCalls(tools: Tools, bucket: string) {
   /** One call, tried again while S3 is busy. */
   async function ask(input: Asked): Promise<Answer> {
     const { method, headers = {}, body = "" } = input;
@@ -95,7 +96,7 @@ export function awsFileStore(
     const path = `/${bucket}${input.path ?? ""}${query === "" ? "" : `?${query}`}`;
     for (let tries = 1; ; tries++) {
       try {
-        const answer = await tools.send({ method, path, headers, body });
+        const answer = { ...(await tools.send({ method, path, headers, body })), again: tries > 1 };
         const code = errorCode(answer);
         // S3 can find out that a copy fails after it said 200.
         const late = answer.status === 200 && code !== undefined && method !== "GET";
@@ -105,7 +106,9 @@ export function awsFileStore(
           answer.status >= 500 ||
           answer.status === 429 ||
           answer.status === 408 ||
-          (answer.status === 409 && code === "ConditionalRequestConflict");
+          (answer.status === 409 &&
+            code === "ConditionalRequestConflict" &&
+            input.conflictEnds !== true);
         if (!busy) return answer;
         if (tries === TRIES) return late ? { ...answer, status: 500 } : answer;
       } catch (error) {
@@ -120,7 +123,6 @@ export function awsFileStore(
       await tools.sleep(1000 * 2 ** (tries - 1));
     }
   }
-  const succeeded = ({ status }: Answer) => status >= 200 && status < 300;
   function refused(what: string, answer: Answer, action: string): Error {
     const why = tag(answer.text, "Message") ?? answer.text;
     return new AwsProviderError(
@@ -134,6 +136,40 @@ export function awsFileStore(
     if (!succeeded(answer)) throw refused(what, answer, action);
     return answer;
   }
+  return { ask, refused, must };
+}
+
+/** The connector's `ownFileRules`: whether the bucket has a rule beside OpsCrew's. */
+export async function awsOwnFileRules(tools: Tools, bucket: unknown): Promise<boolean> {
+  if (typeof bucket !== "string" || bucket === "") return false;
+  const { ask, refused } = bucketCalls(tools, bucket);
+  const answer = await ask({ method: "GET", query: { lifecycle: "" } });
+  // No rule at all, or no such bucket any more.
+  if (answer.status === 404) return false;
+  if (!succeeded(answer)) {
+    throw refused(
+      "S3 didn't show the lifecycle rules of the app's file bucket",
+      answer,
+      "s3:GetLifecycleConfiguration",
+    );
+  }
+  return [...answer.text.matchAll(/<Rule>([\s\S]*?)<\/Rule>/g)].some(
+    ([, rule = ""]) => tag(rule, "ID") !== OLD_VERSIONS_RULE,
+  );
+}
+
+/** The connector's `fileStore`. */
+export function awsFileStore(tools: Tools, files: unknown): ManagedCloudFileStore {
+  const bucket =
+    typeof files === "object" && files !== null && "bucket" in files ? files.bucket : undefined;
+  if (typeof bucket !== "string" || !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket)) {
+    throw new AwsProviderError(
+      "INVALID_INPUT",
+      "The app's infrastructure doesn't say which bucket keeps its files. Nothing was changed.",
+      { hint: "Run `opscrew provision`: its plan adds that. Then run this command again." },
+    );
+  }
+  const { ask, refused, must } = bucketCalls(tools, bucket);
 
   function object(name: string): string {
     if (name.split("/").some((part) => part === "." || part === "..")) {
@@ -150,29 +186,63 @@ export function awsFileStore(
   const overtaken = (answer: Answer) =>
     answer.status === 412 || (answer.status === 404 && errorCode(answer) === "NoSuchKey");
 
-  /** A copy S3 makes only in parts. */
+  /** Whether the file now has the content of `version`, after a write whose answer got lost. */
+  async function hasContent({ name, checksum, bytes }: ManagedCloudFileVersion): Promise<boolean> {
+    const { status, headers } = await ask({ method: "HEAD", path: object(name) });
+    return (
+      status === 200 &&
+      headers.get("etag") === checksum &&
+      Number(headers.get("content-length")) === bytes
+    );
+  }
+
+  /**
+   * How to copy `version` in parts, for one that S3 doesn't copy at once or that was uploaded in
+   * parts: S3 makes the ETag of such a file from its parts, so only the same parts give the copy the
+   * same one, by which a next run knows that the file has its content. S3 doesn't document how;
+   * with another ETag the file is only copied again.
+   */
+  async function partsOf(
+    version: ManagedCloudFileVersion,
+  ): Promise<{ headers: Headers; size: number } | undefined> {
+    const count = /-(\d+)"?$/.exec(version.checksum)?.[1];
+    if (count === undefined && version.bytes <= ONE_COPY) return undefined;
+    const { headers } = await must("S3 didn't show the old version", "s3:GetObjectVersion", {
+      method: "HEAD",
+      path: object(version.name),
+      query: {
+        versionId: version.id,
+        // Its answer has the size of that part.
+        ...(count === undefined ? {} : { partNumber: "1" }),
+      },
+    });
+    const size = Number(headers.get("content-length"));
+    if (count !== undefined && Math.ceil(version.bytes / size) === Number(count)) {
+      return { headers, size };
+    }
+    return version.bytes > ONE_COPY
+      ? { headers, size: Math.max(PART, Math.ceil(version.bytes / PARTS)) }
+      : undefined;
+  }
+
+  /** A copy of `version` in parts of `size` bytes, as `current` is still the file. */
   async function copyInParts(
     version: ManagedCloudFileVersion,
     source: string,
     current: ManagedCloudFileVersion | undefined,
+    { headers: its, size }: { headers: Headers; size: number },
   ): Promise<Answer> {
     const path = object(version.name);
-    const old = { versionId: version.id };
-    const head = await must("S3 didn't show the old version", "s3:GetObjectVersion", {
-      method: "HEAD",
-      path,
-      query: old,
-    });
     const headers: Record<string, string> = {};
-    head.headers.forEach((value, name) => {
+    its.forEach((value, name) => {
       if (PROPERTIES.test(name)) headers[name] = value;
     });
     if (version.storageClass !== undefined) headers["x-amz-storage-class"] = version.storageClass;
-    if (Number(head.headers.get("x-amz-tagging-count") ?? 0) > 0) {
+    if (Number(its.get("x-amz-tagging-count") ?? 0) > 0) {
       const { text } = await must("S3 didn't show the tags", "s3:GetObjectVersionTagging", {
         method: "GET",
         path,
-        query: { tagging: "", ...old },
+        query: { tagging: "", versionId: version.id },
       });
       headers["x-amz-tagging"] = [...text.matchAll(/<Tag>([\s\S]*?)<\/Tag>/g)]
         .map(
@@ -192,10 +262,9 @@ export function awsFileStore(
     }
     let ended: Answer | undefined;
     try {
-      const size = Math.max(PART, Math.ceil(version.bytes / PARTS));
-      const parts: string[] = [];
-      for (let from = 0; from < version.bytes; from += size) {
-        const partNumber = String(parts.length + 1);
+      const copyPart = async (index: number): Promise<string> => {
+        const partNumber = String(index + 1);
+        const from = index * size;
         const part = await must("S3 didn't copy a part of the old version", "s3:PutObject", {
           method: "PUT",
           path,
@@ -206,13 +275,26 @@ export function awsFileStore(
           },
         });
         const etag = escaped(tag(part.text, "ETag") ?? "");
-        parts.push(`<Part><PartNumber>${partNumber}</PartNumber><ETag>${etag}</ETag></Part>`);
+        return `<Part><PartNumber>${partNumber}</PartNumber><ETag>${etag}</ETag></Part>`;
+      };
+      const count = Math.ceil(version.bytes / size);
+      const parts: string[] = [];
+      while (parts.length < count) {
+        const next = Math.min(PARTS_AT_ONCE, count - parts.length);
+        const some = await Promise.allSettled(
+          Array.from({ length: next }, (_, index) => copyPart(parts.length + index)),
+        );
+        for (const one of some) {
+          if (one.status === "rejected") throw one.reason;
+          parts.push(one.value);
+        }
       }
       ended = await ask({
         method: "POST",
         path,
         query: { uploadId },
         headers: { "content-type": "application/xml", ...only(current) },
+        conflictEnds: true,
         body: `<CompleteMultipartUpload xmlns="http://s3.amazonaws.com/doc/2006-03-01/">${parts.join("")}</CompleteMultipartUpload>`,
       });
       return ended;
@@ -225,6 +307,15 @@ export function awsFileStore(
   }
 
   return {
+    async time() {
+      const { headers } = await must("S3 didn't answer", "s3:ListBucketVersions", {
+        method: "GET",
+        query: { "max-keys": "1", versions: "" },
+      });
+      const at = Date.parse(headers.get("date") ?? "");
+      return new Date(Number.isNaN(at) ? Date.now() : at).toISOString();
+    },
+
     async *versions() {
       let next: Record<string, string> = {};
       for (;;) {
@@ -267,10 +358,11 @@ export function awsFileStore(
     async putBack(version, current) {
       const path = object(version.name);
       const source = `/${bucket}${path}?versionId=${encode(version.id)}`;
-      const answer =
-        version.bytes > ONE_COPY
-          ? await copyInParts(version, source, current)
-          : await ask({
+      const parts = await partsOf(version);
+      const copy = () =>
+        parts !== undefined
+          ? copyInParts(version, source, current, parts)
+          : ask({
               method: "PUT",
               path,
               headers: {
@@ -281,7 +373,16 @@ export function awsFileStore(
                 ...only(current),
               },
             });
-      if (overtaken(answer)) return "changed";
+      let answer = await copy();
+      // S3 ends an upload that another write got in the way of: its parts have to be copied anew.
+      for (let copies = 1; answer.status === 409 && copies < COPIES; copies++) {
+        await tools.sleep(1000 * 2 ** (copies - 1));
+        answer = await copy();
+      }
+      const ended = answer.status === 404 && errorCode(answer) === "NoSuchUpload";
+      if (overtaken(answer) || (ended && answer.again === true)) {
+        return answer.again === true && (await hasContent(version)) ? "done" : "changed";
+      }
       if (!succeeded(answer)) {
         throw refused("S3 didn't copy the old version", answer, "s3:PutObject");
       }
@@ -294,7 +395,11 @@ export function awsFileStore(
         path: object(current.name),
         headers: only(current),
       });
-      if (overtaken(answer)) return "changed";
+      if (overtaken(answer)) {
+        const gone = async () =>
+          (await ask({ method: "HEAD", path: object(current.name) })).status === 404;
+        return answer.again === true && (await gone()) ? "done" : "changed";
+      }
       if (!succeeded(answer)) {
         throw refused("S3 didn't delete the file", answer, "s3:DeleteObject");
       }

@@ -19,7 +19,7 @@ import type {
   ManagedRunningVariable,
 } from "@opscrew/contracts";
 import { runGcpDataTask } from "./data-task";
-import { gcpFileStore } from "./file-store";
+import { gcpFileStore, gcpOwnFileRules } from "./file-store";
 
 export class GcpProviderError extends Error {
   readonly code: string;
@@ -143,7 +143,13 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
     url: string,
     payload?: unknown,
-  ): Promise<{ status: number; json?: unknown; text: string; projectId: string }> {
+  ): Promise<{
+    status: number;
+    json?: unknown;
+    text: string;
+    headers: Headers;
+    projectId: string;
+  }> {
     const creds = readCredentials(deps.env);
     const resolvedUrl = url.replace("{projectId}", encodeURIComponent(creds.projectId));
     const res = await deps.fetch(resolvedUrl, {
@@ -162,7 +168,7 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     } catch {
       json = undefined;
     }
-    return { status: res.status, json, text, projectId: creds.projectId };
+    return { status: res.status, json, text, headers: res.headers, projectId: creds.projectId };
   }
 
   /** The error for an answer of Google Cloud's that isn't what `what` needs. */
@@ -575,6 +581,8 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       runGcpDataTask({ fetch: gcpFetch, refused, secretUrl, deps, sleep }, input),
 
     fileStore: ({ files }) => gcpFileStore({ fetch: gcpFetch, refused, deps, sleep }, files),
+
+    ownFileRules: (input) => gcpOwnFileRules({ fetch: gcpFetch, refused, deps, sleep }, input),
 
     async listSnapshots(input): Promise<readonly ManagedCloudSnapshotEntry[]> {
       const items: unknown[] = [];

@@ -35,6 +35,8 @@ const ResultSchema = z.object({
   newer: count,
   failed: count,
   firstFailed: z.array(z.object({ name: z.string(), why: z.string() })),
+  through: z.string(),
+  undo: z.string().optional(),
   stopped: z.string().optional(),
 });
 
@@ -119,7 +121,7 @@ export async function runAzureFilesTask(
   const settings = {
     FILES_JOB: input.write ? "run" : "count",
     FILES_MOMENT: input.moment,
-    FILES_THROUGH: input.through,
+    ...(input.through === undefined ? {} : { FILES_THROUGH: input.through }),
     FILES_COMPLETE: input.complete ? "yes" : "no",
   };
   // What a start names takes the place of the job's own container, for this run alone.
@@ -205,8 +207,12 @@ export async function runAzureFilesTask(
 /** The task's own line, checked. */
 function parsed(text: string): ManagedCloudFilesResult | undefined {
   try {
-    const { stopped, ...result } = ResultSchema.parse(JSON.parse(text));
-    return stopped === undefined ? result : { ...result, stopped };
+    const { stopped, undo, ...result } = ResultSchema.parse(JSON.parse(text));
+    return {
+      ...result,
+      ...(undo === undefined ? {} : { undo }),
+      ...(stopped === undefined ? {} : { stopped }),
+    };
   } catch {
     return undefined;
   }

@@ -27,7 +27,7 @@ import type {
   ManagedRunningVariable,
 } from "@opscrew/contracts";
 import { runAwsDataTask } from "./data-task";
-import { awsFileStore } from "./file-store";
+import { awsFileStore, awsOwnFileRules } from "./file-store";
 
 /** Standalone user-facing error matching OpsCrew's `{ code, message, hint }` contract without importing `@opscrew/core`. */
 export class AwsProviderError extends Error {
@@ -275,6 +275,37 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
 } {
   const now = () => deps.now?.() ?? new Date();
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  /** What the calls to the app's file bucket need. */
+  const s3Tools = (region: string) => ({
+    async send(call: {
+      method: string;
+      path: string;
+      headers: Readonly<Record<string, string>>;
+      body: string;
+    }) {
+      const { method, path, headers, body } = call;
+      const url = `${endpointFor(deps, "s3", region)}${path}`;
+      const signed = signAwsV4Request({
+        method,
+        url,
+        service: "s3",
+        region,
+        body,
+        headers,
+        credentials: readAwsCredentials(deps),
+        now: now(),
+      });
+      const res = await deps.fetch(url, {
+        method,
+        headers: signed,
+        ...(body === "" ? {} : { body }),
+      });
+      return { status: res.status, headers: res.headers, text: await res.text() };
+    },
+    permissionHint,
+    deps,
+    sleep,
+  });
   const maxPollAttempts = deps.maxPollAttempts ?? 12;
   const passwordPolls = deps.maxPollAttempts ?? 120;
   const defaultRegion = deps.env.AWS_REGION?.trim() || "us-east-1";
@@ -1005,34 +1036,10 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
 
     runDataTask: (input) => runAwsDataTask({ call: callJsonApi, deps, sleep }, input),
 
-    fileStore: ({ region, files }) =>
-      awsFileStore(
-        {
-          async send({ method, path, headers, body }) {
-            const url = `${endpointFor(deps, "s3", region)}${path}`;
-            const signed = signAwsV4Request({
-              method,
-              url,
-              service: "s3",
-              region,
-              body,
-              headers,
-              credentials: readAwsCredentials(deps),
-              now: now(),
-            });
-            const res = await deps.fetch(url, {
-              method,
-              headers: signed,
-              ...(body === "" ? {} : { body }),
-            });
-            return { status: res.status, headers: res.headers, text: await res.text() };
-          },
-          permissionHint,
-          deps,
-          sleep,
-        },
-        files,
-      ),
+    fileStore: ({ region, files }) => awsFileStore(s3Tools(region), files),
+
+    ownFileRules: ({ region, outputs }) =>
+      awsOwnFileRules(s3Tools(region), outputs.uploads_bucket_name),
 
     async takeSnapshot(input): Promise<ManagedCloudSnapshotEntry> {
       const xml = await callQueryApi({

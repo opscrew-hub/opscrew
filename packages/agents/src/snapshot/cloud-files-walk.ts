@@ -5,7 +5,7 @@
  *
  * Azure's storage is reached only from the app's network, where the program of the files task
  * (`packages/providers/azure/src/files-program.ts`) does the same: a rule that changes here changes
- * there.
+ * there. Both run the cases of `@opscrew/contracts/testing`.
  */
 import type {
   ManagedCloudFileCounts,
@@ -16,6 +16,8 @@ import type {
 } from "@opscrew/contracts";
 import { errorText } from "@opscrew/core";
 
+/** For how long into a run the bucket surely keeps every version from the moment (`complete`). */
+export const RUN_MS = 2 * 60 * 60 * 1000;
 /** The files written at once. */
 const AT_ONCE = 16;
 /** The files that a plan and a result name. */
@@ -39,6 +41,15 @@ interface FileThenAndNow {
 const real = (version: ManagedCloudFileVersion | undefined) =>
   version?.deletion === true ? undefined : version;
 
+/**
+ * `file` with its version at the moment. The current one is it when its date says so, whatever the
+ * others' say: S3 dates an upload in parts from its beginning, before a version it replaced.
+ */
+function settled(file: FileThenAndNow, moment: number): FileThenAndNow {
+  const { now } = file;
+  return now !== undefined && Date.parse(now.at) <= moment ? { ...file, old: now } : file;
+}
+
 /** Each file, from its versions. */
 async function* filesOf(
   versions: AsyncIterable<ManagedCloudFileVersion>,
@@ -50,7 +61,7 @@ async function* filesOf(
   for await (const version of versions) {
     if (++count % SAY_EVERY === 0) looked(count);
     if (file?.name !== version.name) {
-      if (file !== undefined) yield file;
+      if (file !== undefined) yield settled(file, moment);
       file = { name: version.name, touched: 0 };
     }
     const at = Date.parse(version.at);
@@ -61,8 +72,15 @@ async function* filesOf(
     // Of two from the same second, the one listed first is S3's newer one.
     if (file.old === undefined || at > Date.parse(file.old.at)) file.old = version;
   }
-  if (file !== undefined) yield file;
+  if (file !== undefined) yield settled(file, moment);
 }
+
+/**
+ * A moment surely before a write that comes after `time`: clouds say it, and S3 dates versions, in
+ * whole seconds.
+ */
+const before = (time: string) =>
+  new Date(Math.floor(Date.parse(time) / 1000) * 1000 - 1000).toISOString();
 
 /** A file's name, or an error, for a person: nothing in it moves the cursor or hides a part. */
 export function shownName(name: string, most = 200): string {
@@ -81,10 +99,15 @@ export async function walkFiles(
     readonly redact: (text: string) => string;
     /** Told now and then how far it is. */
     readonly progress?: (text: string) => void;
+    /** Milliseconds that pass. Absent: this computer's clock. */
+    readonly clock?: () => number;
   },
 ): Promise<ManagedCloudFilesResult> {
   const moment = Date.parse(ask.moment);
-  const through = Date.parse(ask.through);
+  const { clock = Date.now } = o;
+  const started = clock();
+  const looked = ask.through ?? (await store.time());
+  const through = Date.parse(looked);
   const none = (): Record<What, number> => ({ change: 0, back: 0, remove: 0 });
   const found = none();
   const done = none();
@@ -92,6 +115,7 @@ export async function walkFiles(
   const firstFailed: { name: string; why: string }[] = [];
   let [same, unknown, bytes, newer, failed, inARow] = [0, 0, 0, 0, 0, 0];
   let stopped: string | undefined;
+  let undo: string | undefined;
 
   async function act(name: string, write: () => Promise<"done" | "changed">, what: What) {
     try {
@@ -112,11 +136,11 @@ export async function walkFiles(
 
   const running = new Set<Promise<void>>();
   try {
-    const looked = (count: number) =>
+    const say = (count: number) =>
       o.progress?.(
         `Looked at ${count} versions of files${ask.write ? ` and wrote ${done.change + done.back + done.remove} files` : ""} so far`,
       );
-    for await (const file of filesOf(store.versions(), moment, looked)) {
+    for await (const file of filesOf(store.versions(), moment, say)) {
       const old = real(file.old);
       const now = real(file.now);
       if (old === undefined && now === undefined) continue;
@@ -133,7 +157,8 @@ export async function walkFiles(
         continue;
       }
       // A deletion's mark from before the moment says that the file wasn't there.
-      if (old === undefined && file.old === undefined && !ask.complete) {
+      const complete = ask.complete && clock() - started < RUN_MS;
+      if (old === undefined && file.old === undefined && !complete) {
         unknown++;
         continue;
       }
@@ -146,6 +171,7 @@ export async function walkFiles(
         stopped = `${FAILED_IN_A_ROW} files in a row failed`;
         break;
       }
+      undo ??= before(await store.time());
       const write = () =>
         old !== undefined ? store.putBack(old, now) : store.remove(now as ManagedCloudFileVersion);
       const work: Promise<void> = act(file.name, write, what).finally(() => running.delete(work));
@@ -167,6 +193,8 @@ export async function walkFiles(
     newer,
     failed,
     firstFailed,
+    through: looked,
+    ...(undo === undefined || done.change + done.back + done.remove === 0 ? {} : { undo }),
     ...(stopped === undefined ? {} : { stopped }),
   };
 }

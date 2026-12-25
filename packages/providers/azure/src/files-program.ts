@@ -5,28 +5,38 @@ export const FILES_MARK = "opscrew-files";
  * The files task's program (feature 104), for Node: finds each file's version at `FILES_MOMENT`, and
  * with `FILES_JOB=run` copies it on top and deletes what wasn't there. It is `walkFiles` of
  * `@opscrew/agents` in the one place that reaches an app's storage on Azure, and prints the same
- * result (the contract's `ManagedCloudFilesResult`) in one line.
+ * result (the contract's `ManagedCloudFilesResult`) in one line. Both run the cases of
+ * `@opscrew/contracts/testing`: a rule that changes here changes there.
  *
  * Azure's own ways: a version's id is the time it was written; a deleted file only has no current
  * version, and Azure doesn't say since when; a version that the storage's rule deleted comes back
  * with the file's other ones (Undelete Blob) before it is copied. The program never deletes a
  * version, and its role couldn't.
  *
+ * Azure keeps with a copy the address it was made from, version included, until the file is written
+ * again. That a copy follows the very version it was made from shows that the file was gone when the
+ * copy was made, but not since when: so it counts only for the moment just before a run's first
+ * copy, which is the one the run's result names to undo it. Any other moment would make a second
+ * run to the same moment remove what the first brought back.
+ * https://learn.microsoft.com/en-us/rest/api/storageservices/get-blob-properties
+ *
  * Its variables: `FILES_URL` (the storage's address), `FILES_MOMENT`, `FILES_THROUGH` (a file written
- * after it is left alone), `FILES_COMPLETE` (`yes`: a file without a version then wasn't there),
- * `FILES_JOB` (`count` or `run`) and `FILES_RUN`.
+ * after it is left alone; absent: now, by the storage's clock), `FILES_COMPLETE` (`yes`: a file
+ * without a version then wasn't there, for the first two hours) and `FILES_JOB` (`count` or `run`).
  */
 export const FILES_PROGRAM = String.raw`// OpsCrew's files task. OpsCrew starts it; nothing else does.
 const env = process.env;
 const base = env.FILES_URL.replace(/\/+$/, "");
 const moment = Date.parse(env.FILES_MOMENT);
-const through = Date.parse(env.FILES_THROUGH);
-const complete = env.FILES_COMPLETE === "yes";
+const RUN_MS = 2 * 60 * 60 * 1000;
+const started = Date.now();
+const complete = () =>
+  env.FILES_COMPLETE === "yes" && Date.now() - started < Number(env.FILES_SURE_MS || RUN_MS);
 const write = env.FILES_JOB === "run";
 const AT_ONCE = 16;
 const NAMED = 10;
 const FAILED_IN_A_ROW = 20;
-if (Number.isNaN(moment) || Number.isNaN(through)) throw new Error("no moment");
+if (Number.isNaN(moment)) throw new Error("no moment");
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const pause = Number(env.FILES_PAUSE_MS || 1000);
@@ -48,7 +58,14 @@ async function signIn() {
   return value;
 }
 
-/** The answer to one call; what is only busy is asked again, for about a minute. */
+// The storage's clock: at its first answer and at its last.
+let first;
+let clock;
+
+/**
+ * The answer to one call; what is only busy is asked again, for about a minute. "again" is set
+ * when an earlier try may have done it.
+ */
 async function call(method, url, headers) {
   for (let tries = 1; ; tries++) {
     let answer;
@@ -64,9 +81,13 @@ async function call(method, url, headers) {
         },
       });
       const text = await answer.text();
+      const date = Date.parse(answer.headers.get("date"));
+      if (!Number.isNaN(date)) clock = date;
+      first ??= clock;
       const code = answer.headers.get("x-ms-error-code") || (/<Code>([^<]+)/.exec(text) || [])[1] || "";
       if (answer.status < 500 && answer.status !== 429 && answer.status !== 408) {
-        return { ok: answer.ok, status: answer.status, code, text, headers: answer.headers };
+        const { ok, status, headers } = answer;
+        return { ok, status, code, text, headers, again: tries > 1 };
       }
       failure = "HTTP " + answer.status + " " + code;
     } catch (error) {
@@ -137,27 +158,56 @@ async function* versions() {
   }
 }
 
-/** Each file with its version at the moment and the one it has now. */
-async function* files() {
-  let file;
-  for await (const one of versions()) {
-    if (file === undefined || file.name !== one.name || file.container !== one.container) {
-      if (file !== undefined) yield file;
-      file = { container: one.container, name: one.name, old: undefined, now: undefined };
-    }
-    if (one.current) file.now = one;
-    if (one.at <= moment && (file.old === undefined || one.at >= file.old.at)) file.old = one;
-  }
-  if (file !== undefined) yield file;
-}
-
 const fromVersion = (one, id) => {
   try {
-    return id !== "" && new URL(one.from).searchParams.get("versionid") === id;
+    const from = new URL(one.from).searchParams.get("versionid");
+    return id === undefined ? from !== null : id !== "" && from === id;
   } catch {
     return false;
   }
 };
+
+let began;
+/** Whether a run's first copy was made right after the moment: then the moment is there to undo it. */
+const undoes = () =>
+  (began ??= (async () => {
+    for await (const one of versions()) if (one.at === moment + 1 && fromVersion(one)) return true;
+    return false;
+  })());
+
+/** The file with its version at the moment; "gone" when it surely wasn't there. */
+async function settled(file) {
+  const { now, old, next } = file;
+  if (now !== undefined && now.at <= moment) return { ...file, old: now };
+  const gone =
+    old !== undefined &&
+    next !== undefined &&
+    fromVersion(next, old.id) &&
+    next.at - moment < RUN_MS &&
+    (await undoes());
+  return gone ? { ...file, old: undefined, gone } : file;
+}
+
+/** Whether "one" was written after "other". */
+const later = (one, other) => one.at > other.at || (one.at === other.at && one.id > other.id);
+
+/** Each file with its version at the moment, the one after that and the one it has now. */
+async function* files() {
+  let file;
+  for await (const one of versions()) {
+    if (file === undefined || file.name !== one.name || file.container !== one.container) {
+      if (file !== undefined) yield await settled(file);
+      file = { container: one.container, name: one.name, touched: 0 };
+    }
+    file.touched = Math.max(file.touched, one.at);
+    if (one.current) file.now = one;
+    if (one.at > moment) {
+      if (file.next === undefined || later(file.next, one)) file.next = one;
+    } else if (file.old === undefined || later(one, file.old)) file.old = one;
+  }
+  if (file !== undefined) yield await settled(file);
+}
+
 const same = (old, now) =>
   old === now ||
   (old.bytes === now.bytes &&
@@ -172,8 +222,11 @@ const address = ({ container, name }) => {
 
 /** Whether Azure refused a write because the file isn't what it was in the listing. */
 const changedSince = (answer) =>
-  (answer.status === 412 && answer.code === "ConditionNotMet") ||
+  (answer.status === 412 && /^(?:Target)?ConditionNotMet$/.test(answer.code)) ||
   (answer.status === 409 && answer.code === "BlobAlreadyExists");
+
+/** When the first copy was made. */
+let copied = Infinity;
 
 async function putBack(file) {
   const { old, now } = file;
@@ -186,8 +239,16 @@ async function putBack(file) {
     "x-ms-copy-source": url + "?versionid=" + encodeURIComponent(old.id),
     ...(now === undefined ? { "if-none-match": "*" } : { "if-match": now.etag }),
   });
-  if (changedSince(answer)) return false;
+  if (changedSince(answer) || (answer.again && answer.code === "PendingCopyOperation")) {
+    if (!answer.again) return false;
+    // An earlier try may have made the copy, and its answer got lost.
+    answer = await call("HEAD", url, {});
+    const from = answer.headers.get("x-ms-copy-source") || "";
+    if (!fromVersion({ from }, old.id)) return false;
+  }
   if (!answer.ok) throw new Error(why(answer));
+  const at = Date.parse(answer.headers.get("x-ms-version-id"));
+  if (at < copied) copied = at;
   while (answer.headers.get("x-ms-copy-status") === "pending") {
     await wait(pause * 2);
     answer = await call("HEAD", url, {});
@@ -200,7 +261,11 @@ async function putBack(file) {
 
 async function remove(file) {
   const answer = await call("DELETE", address(file), { "if-match": file.now.etag });
-  if (changedSince(answer) || answer.status === 404) return false;
+  if (changedSince(answer) || answer.status === 404) {
+    // An earlier try may have deleted it, and its answer got lost.
+    if (!answer.again) return false;
+    return answer.status === 404 || (await call("HEAD", address(file), {})).status === 404;
+  }
   if (!answer.ok) throw new Error(why(answer));
   return true;
 }
@@ -236,19 +301,23 @@ async function act(file, what) {
 }
 
 const running = new Set();
+// By the storage's clock, as the versions' dates are.
+let through = Date.parse(env.FILES_THROUGH || "");
+let begun;
 try {
   for await (const file of files()) {
+    if (Number.isNaN(through)) through = first;
     const { old, now } = file;
     if (old === undefined && now === undefined) continue;
     if (old !== undefined && now !== undefined && same(old, now)) {
       result.same++;
       continue;
     }
-    if (now !== undefined && now.at > through) {
+    if (file.touched > through) {
       result.newer++;
       continue;
     }
-    if (old === undefined && !complete) {
+    if (old === undefined && !file.gone && !complete()) {
       result.unknown++;
       continue;
     }
@@ -261,6 +330,7 @@ try {
       result.stopped = FAILED_IN_A_ROW + " files in a row failed";
       break;
     }
+    begun ??= clock;
     const work = act(file, what).finally(() => running.delete(work));
     running.add(work);
     if (running.size >= AT_ONCE) await Promise.race(running);
@@ -269,5 +339,11 @@ try {
   result.stopped = String(error.message).slice(0, 200);
 }
 await Promise.all(running);
+result.through = new Date(Number.isNaN(through) ? (first ?? Date.now()) : through).toISOString();
+if (result.done.change + result.done.back + result.done.remove > 0) {
+  // Exactly before the first copy, by which another run knows this moment (see "undoes").
+  const undo = copied < Infinity ? copied - 1 : Math.floor(begun / 1000) * 1000 - 1000;
+  result.undo = new Date(undo).toISOString();
+}
 console.log("${FILES_MARK} " + JSON.stringify(result));
 `;

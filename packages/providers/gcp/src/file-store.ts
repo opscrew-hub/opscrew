@@ -9,7 +9,9 @@ import type {
   ManagedCloudFileStore,
   ManagedCloudFileVersion,
 } from "@opscrew/contracts";
+import type { GcpTarget } from "@opscrew/plan-schema";
 import { GcpProviderError } from "./connector";
+import { gcpFilesBucket, gcpFilesKeptDays } from "./hcl/index";
 
 const API = "https://storage.googleapis.com/storage/v1/b";
 const FIELDS = "nextPageToken,items(name,generation,timeCreated,timeDeleted,size,crc32c)";
@@ -20,23 +22,67 @@ interface Answer {
   readonly status: number;
   readonly json?: unknown;
   readonly text: string;
+  readonly headers?: Headers;
 }
+/** `again`: an earlier try of the same call may have done it, and its answer got lost. */
+type Told = Answer & { readonly again: boolean };
 
 const recordOf = (value: unknown): Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {};
 
-/** The connector's `fileStore`. */
-export function gcpFileStore(
-  tools: {
-    readonly fetch: (method: "GET" | "POST" | "DELETE", url: string) => Promise<Answer>;
-    readonly refused: (what: string, answer: Answer, permission?: string) => Error;
-    readonly deps: Pick<ManagedCloudConnectorDeps, "redactor">;
-    readonly sleep: (ms: number) => Promise<void>;
+interface Tools {
+  readonly fetch: (method: "GET" | "POST" | "DELETE", url: string) => Promise<Answer>;
+  readonly refused: (what: string, answer: Answer, permission?: string) => Error;
+  readonly deps: Pick<ManagedCloudConnectorDeps, "redactor">;
+  readonly sleep: (ms: number) => Promise<void>;
+}
+
+const succeeded = ({ status }: Answer) => status >= 200 && status < 300;
+
+/**
+ * The connector's `ownFileRules`: whether the bucket has a rule beside OpsCrew's. Google's rules have
+ * no name, so OpsCrew's is known by what it does: it deletes the versions that were replaced as many
+ * days ago as the last apply or this design says, and has no other condition.
+ */
+export async function gcpOwnFileRules(
+  tools: Tools,
+  input: {
+    readonly appName: string;
+    readonly environment: string;
+    readonly target: unknown;
+    readonly outputs: Readonly<Record<string, unknown>>;
   },
-  files: unknown,
-): ManagedCloudFileStore {
+): Promise<boolean> {
+  const { appName, environment, target, outputs } = input;
+  const bucket = gcpFilesBucket(appName, environment);
+  const answer = await tools.fetch("GET", `${API}/${bucket}?fields=lifecycle`);
+  // No such bucket any more.
+  if (answer.status === 404) return false;
+  if (!succeeded(answer)) {
+    throw tools.refused(
+      "Google Cloud didn't show the lifecycle rules of the app's file bucket",
+      answer,
+      "storage.buckets.get",
+    );
+  }
+  const days = [outputs.files_kept_days, gcpFilesKeptDays(target as GcpTarget)];
+  const { rule: rules } = recordOf(recordOf(answer.json).lifecycle);
+  return (Array.isArray(rules) ? rules : []).some((rule) => {
+    const { daysSinceNoncurrentTime, isLive, ...more } = recordOf(recordOf(rule).condition);
+    const own =
+      recordOf(recordOf(rule).action).type === "Delete" &&
+      typeof daysSinceNoncurrentTime === "number" &&
+      days.includes(daysSinceNoncurrentTime) &&
+      isLive === false &&
+      Object.keys(more).length === 0;
+    return !own;
+  });
+}
+
+/** The connector's `fileStore`. */
+export function gcpFileStore(tools: Tools, files: unknown): ManagedCloudFileStore {
   const { bucket } = recordOf(files);
   if (typeof bucket !== "string" || !/^[a-z0-9][a-z0-9._-]{1,221}$/.test(bucket)) {
     throw new GcpProviderError(
@@ -51,12 +97,12 @@ export function gcpFileStore(
   // One part of the address, slashes too, so any name is only that file.
   const object = (name: string) => `${objects}/${encodeURIComponent(name)}`;
 
-  async function ask(...call: Parameters<typeof tools.fetch>): Promise<Answer> {
+  async function ask(...call: Parameters<typeof tools.fetch>): Promise<Told> {
     for (let tries = 1; ; tries++) {
       try {
         const answer = await tools.fetch(...call);
         const busy = answer.status >= 500 || answer.status === 429 || answer.status === 408;
-        if (!busy || tries === TRIES) return answer;
+        if (!busy || tries === TRIES) return { ...answer, again: tries > 1 };
       } catch (error) {
         if (error instanceof GcpProviderError) throw error;
         if (tries === TRIES) {
@@ -69,9 +115,22 @@ export function gcpFileStore(
       await tools.sleep(1000 * 2 ** (tries - 1));
     }
   }
-  const succeeded = ({ status }: Answer) => status >= 200 && status < 300;
+  /** The file as it is now, after a write whose answer got lost. */
+  const live = async (name: string) => {
+    const { status, json } = await ask("GET", `${object(name)}?fields=size,crc32c`);
+    return { status, ...recordOf(json) } as { status: number; size?: unknown; crc32c?: unknown };
+  };
 
   return {
+    async time() {
+      const answer = await ask("GET", `${objects}?maxResults=1&fields=nextPageToken`);
+      if (!succeeded(answer)) {
+        throw tools.refused("Cloud Storage didn't answer", answer, "storage.objects.list");
+      }
+      const at = Date.parse(answer.headers?.get("date") ?? "");
+      return new Date(Number.isNaN(at) ? Date.now() : at).toISOString();
+    },
+
     async *versions() {
       let page: unknown;
       do {
@@ -119,7 +178,11 @@ export function gcpFileStore(
           "POST",
           token === "" ? url : `${url}&rewriteToken=${encodeURIComponent(token)}`,
         );
-        if (answer.status === 412) return "changed";
+        if (answer.status === 412) {
+          if (!answer.again) return "changed";
+          const { size, crc32c } = await live(version.name);
+          return crc32c === version.checksum && Number(size) === version.bytes ? "done" : "changed";
+        }
         if (!succeeded(answer)) {
           throw tools.refused(
             "Cloud Storage didn't copy the old version",
@@ -144,7 +207,9 @@ export function gcpFileStore(
         "DELETE",
         `${object(current.name)}?ifGenerationMatch=${encodeURIComponent(current.id)}`,
       );
-      if (answer.status === 412 || answer.status === 404) return "changed";
+      if (answer.status === 412 || answer.status === 404) {
+        return answer.again && (await live(current.name)).status === 404 ? "done" : "changed";
+      }
       if (!succeeded(answer)) {
         throw tools.refused(
           "Cloud Storage didn't delete the file",

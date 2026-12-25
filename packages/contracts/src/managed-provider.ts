@@ -353,6 +353,18 @@ export interface ManagedCloudConnector {
   putFilesBack?(
     input: ManagedCloudFilesAsk & { readonly region: string; readonly files: unknown },
   ): Promise<ManagedCloudFilesResult>;
+  /**
+   * Whether the app's file bucket has a lifecycle rule that isn't OpsCrew's own (feature 104). It
+   * only reads. `outputs` are the infrastructure's from its last apply, also from before the bucket
+   * kept old versions. False for a bucket that is no longer there. Optional.
+   */
+  ownFileRules?(input: {
+    readonly region: string;
+    readonly appName: string;
+    readonly environment: string;
+    readonly target: unknown;
+    readonly outputs: Readonly<Record<string, unknown>>;
+  }): Promise<boolean>;
   listSnapshots(input: {
     readonly region: string;
     readonly identifierPrefix: string;
@@ -435,6 +447,8 @@ export type ManagedCloudFileWrite = "done" | "changed";
 
 /** The app's file bucket. Every write keeps what was there as an old version. */
 export interface ManagedCloudFileStore {
+  /** The time now by the cloud's own clock, which dates the versions (ISO 8601). */
+  time(): Promise<string>;
   /** Every version, those of one file together and the newest of them first or last. */
   versions(): AsyncIterable<ManagedCloudFileVersion>;
   /** Copies `version` on top of the file while that is `current` (absent: while there is none). */
@@ -450,11 +464,15 @@ export interface ManagedCloudFileStore {
 export interface ManagedCloudFilesAsk {
   /** ISO 8601. */
   readonly moment: string;
-  /** When the plan looked: a file written after it is left as it is. */
-  readonly through: string;
   /**
-   * Whether the bucket still has every version that was there at the moment. Without it, a file
-   * with no version from then is left as it is: it may be new, or have lost its old version.
+   * When the plan looked, by the cloud's clock: a file written after it is left as it is. Absent for
+   * the count that makes the plan, which looks now.
+   */
+  readonly through?: string;
+  /**
+   * Whether the bucket still has every version that was there at the moment, and keeps it for two
+   * hours more. Without it, or after those, a file with no version from then is left as it is: it
+   * may be new, or have lost its old version.
    */
   readonly complete: boolean;
   /** Puts the files back; false only counts. */
@@ -476,7 +494,7 @@ export interface ManagedCloudFilesResult {
   readonly found: ManagedCloudFileCounts;
   /** Has the same content now as then. */
   readonly same: number;
-  /** Without a version from then, where `complete` is false. */
+  /** Without a version from then, where `complete` is false or the run took over two hours. */
   readonly unknown: number;
   /** What the copies add up to. */
   readonly bytes: number;
@@ -490,6 +508,10 @@ export interface ManagedCloudFilesResult {
   readonly newer: number;
   readonly failed: number;
   readonly firstFailed: readonly { readonly name: string; readonly why: string }[];
+  /** When it looked by the cloud's clock, or the ask's own `through`. */
+  readonly through: string;
+  /** The moment to put the files back to that undoes this run. Absent when it wrote nothing. */
+  readonly undo?: string;
   /** Why it ended before the last file, redacted. */
   readonly stopped?: string;
 }
@@ -651,6 +673,12 @@ export interface ManagedCloudProviderDefinition {
      * (feature 104). Ignored by every other, and for an app without a file bucket.
      */
     readonly filesImage?: string;
+    /**
+     * True when the app's file bucket has a lifecycle rule of the user's (`ownFileRules`): the files
+     * then leave every rule as it is and add none, and let go of the one `stateResources` holds.
+     * Absent or false: OpsCrew's own rule ends the old versions.
+     */
+    readonly ownFileRules?: boolean;
   }) => readonly ManagedCloudRenderedFile[];
   /** Pure keyless OIDC GitHub Actions deploy workflow renderer. */
   readonly renderWorkflow?: (input: {

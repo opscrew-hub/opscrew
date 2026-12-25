@@ -32,19 +32,19 @@ import {
   requireSameAccount,
 } from "../shared/managed-cloud";
 import { requireOwnPlace } from "../shared/managed-place";
-import { walkFiles } from "./cloud-files-walk";
+import { RUN_MS, walkFiles } from "./cloud-files-walk";
 import { typedApprovalRefused } from "./restore-checks";
 import type { SnapshotRun } from "./run";
 
 /**
- * How long each cloud's bucket keeps an old version at the least, whatever the design says, and the
- * time a run may take within it: for a moment in it, no version from then is missing.
+ * How long each cloud's bucket keeps an old version at the least, whatever the design says: for a
+ * moment in it, less the time of a run (`RUN_MS`), no version from then is missing.
  */
 const KEPT_MS = 7 * 24 * 60 * 60 * 1000;
-const RUN_MS = 2 * 60 * 60 * 1000;
 
 /** What putting the files back to `moment` does, as {@link planCloudFiles} found it. */
 export interface CloudFilesPlan extends Omit<ManagedCloudFilesAsk, "write"> {
+  readonly through: string;
   /** What an approval binds: the bucket, the moment, the counts, the size and the first names. */
   readonly hash: string;
   readonly found: ManagedCloudFileCounts;
@@ -115,11 +115,10 @@ async function atCloud(
 
 /** Whether the bucket still has every version there was at `moment`. */
 function hasAll(files: unknown, moment: number, now: number): boolean {
-  // Absent: the bucket has kept versions since it was made.
-  const since = (files as { since?: unknown }).since;
-  return (
-    moment >= now - KEPT_MS + RUN_MS && (since === undefined || moment >= Date.parse(String(since)))
-  );
+  const { since, own_rules: own } = files as { since?: unknown; own_rules?: unknown };
+  // A rule of the user's may delete a version whenever it says.
+  if (own === true) return false;
+  return moment >= now - KEPT_MS + RUN_MS && moment >= Date.parse(String(since));
 }
 
 function sizeText(bytes: number): string {
@@ -139,10 +138,22 @@ function countsText(counts: ManagedCloudFileCounts): string {
   return `${plural(counts.change, "file")} changed back, ${counts.back} brought back and ${counts.remove} removed`;
 }
 
+/** What a run did more of than its plan had counted; empty for nothing. */
+function moreThan(planned: ManagedCloudFileCounts, done: ManagedCloudFileCounts): string {
+  const did = { change: "changed back", back: "brought back", remove: "removed" } as const;
+  return (["change", "back", "remove"] as const)
+    .filter((what) => done[what] > planned[what])
+    .map(
+      (what) =>
+        `${plural(done[what], "file")} ${done[what] === 1 ? "was" : "were"} ${did[what]} where the plan counted ${planned[what]}`,
+    )
+    .join(", ");
+}
+
 function planLines(
   run: SnapshotRun,
   result: ManagedCloudFilesResult,
-  ask: Pick<CloudFilesPlan, "moment" | "through" | "complete">,
+  ask: Pick<CloudFilesPlan, "moment" | "complete">,
 ): string[] {
   const cloud = managedCloudName(run.plan.target.provider);
   const { found, first } = result;
@@ -173,18 +184,18 @@ function planLines(
     ...(ask.complete
       ? []
       : [
-          `The bucket no longer has every version from then: it is longer ago than old versions are surely kept, or from before the bucket kept them. ${result.unknown === 0 ? "A file" : plural(result.unknown, "file")} without a version from then stay${result.unknown > 1 ? "" : "s"} as now, and a file that was deleted and has no version left can't be brought back.`,
+          `OpsCrew can't be sure that the bucket still has every version from then: that is longer ago than old versions are surely kept, from before OpsCrew had the bucket keep them, or a rule of yours decides how long they are kept. ${result.unknown === 0 ? "A file" : plural(result.unknown, "file")} without a version from then stay${result.unknown > 1 ? "" : "s"} as now, and a file that was deleted and has no version left can't be brought back.`,
         ]),
     ...(run.plan.target.provider === "azure"
       ? [
-          "Azure doesn't say when a file was deleted: one that was deleted before that moment comes back too, while an old version of it is kept.",
+          "Azure doesn't say when a file was deleted. So while an old version of it is kept, a file that was deleted before that moment comes back too, one that was deleted before it and made again since gets back what it had first, and one that the app deletes from now on comes back without being counted here.",
         ]
       : []),
     ...(total === 0
       ? []
       : [
-          `A file written after ${formatUtc(ask.through)}, when OpsCrew looked, stays as it is${result.newer === 0 ? "" : ` (${result.newer} so far)`}.`,
-          "What each file has now stays in the bucket as an old version, for as long as the bucket keeps them, so this can be undone the same way.",
+          `A file written after ${formatUtc(result.through)}, when OpsCrew looked, stays as it is${result.newer === 0 ? "" : ` (${result.newer} so far)`}.`,
+          `What each file has now stays in the bucket as an old version, for as long as the bucket keeps them, so this can be undone the same way: the result names the moment for it.${run.plan.target.provider === "azure" && found.back > 0 ? " A file that comes back with a content from before its last one then gets the last one, instead of going again." : ""}`,
         ]),
   ];
 }
@@ -239,13 +250,12 @@ export async function planCloudFiles(
   const its = await cloudOf(run);
   const account = await requireManagedAccount(deps, its.plugin, its.connector);
   const moment = new Date(at).toISOString();
-  const through = now.toISOString();
   const complete = hasAll(files, at, now.getTime());
   const { region } = target;
-  const ask = { moment, through, complete };
   const result = await beforeChanges(deps, () =>
-    atCloud(run, its, { ...ask, write: false, region, files }),
+    atCloud(run, its, { moment, complete, write: false, region, files }),
   );
+  const ask = { moment, through: result.through, complete };
   if (result.stopped !== undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -348,24 +358,44 @@ export async function runCloudFiles(
     await audit(`not known how far it got: ${errorText(error)}`);
     throw error;
   }
-  const { done, newer, failed, firstFailed, stopped } = result;
+  const { done, newer, failed, firstFailed, stopped, undo } = result;
+  const more = moreThan(files.found, done);
+  // Only then: the plan has said how many it can't know about.
+  const unsure = complete ? result.unknown : 0;
   await audit(
-    `${countsText(done)}; ${newer} written meanwhile and left; ${failed} failed${stopped === undefined ? "" : `; stopped: ${stopped}`}`,
+    `${countsText(done)}${more === "" ? "" : `, more than the plan counted (${countsText(files.found)})`}; ${newer} written meanwhile and left; ${failed} failed${unsure === 0 ? "" : `; ${unsure} without a version from then left`}${stopped === undefined ? "" : `; stopped: ${stopped}`}${undo === undefined ? "" : `; undone by ${undo}`}`,
   );
+  if (more !== "") {
+    deps.reporter.warn(
+      `It did more than the plan counted, because the app deleted or wrote files meanwhile: ${more}.`,
+    );
+  }
+  if (unsure > 0) {
+    deps.reporter.warn(
+      `${plural(unsure, "file")} without a version from then stayed as ${unsure === 1 ? "it is" : "they are"}: the run took over two hours, and after that OpsCrew can't tell a new file from one whose old version has gone. Run the command again to look at ${unsure === 1 ? "it" : "them"} anew.`,
+    );
+  }
   if (newer > 0) {
     deps.reporter.info(
       `${plural(newer, "file")} written since the plan stayed as ${newer === 1 ? "it is" : "they are"}.`,
     );
   }
+  // Never the plan's own time: what the app wrote until the run would go back too.
+  const undoing =
+    undo === undefined
+      ? ""
+      : ` To undo this, put the files back to ${undo}, the moment just before it, while the bucket keeps what they had.`;
   if (failed === 0 && stopped === undefined) {
-    deps.reporter.success(`The app's files are back to ${formatUtc(moment)}: ${countsText(done)}.`);
+    deps.reporter.success(
+      `The app's files are back to ${formatUtc(moment)}: ${countsText(done)}.${undoing}`,
+    );
     return result;
   }
   deps.reporter.warn(
     [
       `Not all files are back${stopped === undefined ? "" : `, because it stopped: ${deps.redactor.redact(stopped).replace(/\.$/, "")}`}. So far: ${countsText(done)}, and ${failed} failed.`,
       ...firstFailed.map(({ name, why }) => deps.redactor.redact(`  ${name}: ${why}`)),
-      "Run the same command again: it does only what is left. The files that are not back have what they had before.",
+      `Run the same command again: it does only what is left. The files that are not back have what they had before.${undoing}`,
     ].join("\n"),
   );
   return result;
