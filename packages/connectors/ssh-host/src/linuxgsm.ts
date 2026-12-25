@@ -79,6 +79,24 @@ import {
   verifyNoRestoreGuard,
 } from "./restore-guard";
 import { APT_FUNCTIONS, buildScript, FAIL_FUNCTION } from "./shell";
+import {
+  type DesiredStartScript,
+  INSPECT_START_SCRIPT,
+  parseStartScriptFacts,
+  REMOVE_START_SCRIPT,
+  START_SCRIPT_FACTS,
+  START_SCRIPT_MINUTES,
+  START_SCRIPT_PARAMS,
+  type StartScriptGame,
+  startScriptInPlace,
+  startScriptLines,
+  startScriptParams,
+  startScriptParamsIssue,
+  startScriptPaths,
+  startScriptTitle,
+  startScriptUnitLines,
+  startScriptVariables,
+} from "./start-script";
 import type { StepScripts } from "./steps";
 import {
   AppNameSchema,
@@ -358,6 +376,8 @@ export interface LinuxGsmUnitInput {
    * never stops the game.
    */
   afterPrivateNetwork?: boolean | undefined;
+  /** Run the approved start script first (issue #609, `start-script.ts`). */
+  startScript?: boolean | undefined;
 }
 
 /** Renders the hardened systemd unit file for a bare-metal LinuxGSM game server. */
@@ -367,6 +387,8 @@ export function renderLinuxGsmUnit(input: LinuxGsmUnitInput): string {
   const user = linuxGsmUser(input.app);
   const home = linuxGsmHomeDir(input.app);
   const tmuxDir = linuxGsmTmuxDir(input.app);
+  const start =
+    input.startScript === true ? startScriptUnitLines(input.app) : { before: [], writable: [] };
   const lines = [
     LINUXGSM_UNIT_HEADER,
     "[Unit]",
@@ -384,6 +406,7 @@ export function renderLinuxGsmUnit(input: LinuxGsmUnitInput): string {
     `Group=${user}`,
     `WorkingDirectory=${home}`,
     `Environment=TMUX_TMPDIR=${tmuxDir}`,
+    ...start.before,
     // tmux uses SHELL to launch the game: never the account's nologin shell.
     `ExecStart=/usr/bin/env SHELL=/bin/bash ${home}/${input.serverScript} start`,
     `ExecStop=/usr/bin/env SHELL=/bin/bash ${home}/${input.serverScript} stop`,
@@ -392,6 +415,7 @@ export function renderLinuxGsmUnit(input: LinuxGsmUnitInput): string {
     "ProtectHome=true",
     "PrivateTmp=true",
     `ReadWritePaths=${home}`,
+    ...start.writable,
     "TasksMax=512",
   ];
   if (input.memoryMb !== undefined) {
@@ -543,6 +567,11 @@ export function renderLinuxGsmJournalSudoers(app: string, user = "deploy"): stri
   ].join("\n");
 }
 
+/** The game a start script's helper is rendered for. */
+function startScriptGame(app: string, serverScript: string): StartScriptGame {
+  return { app, user: linuxGsmUser(app), home: linuxGsmHomeDir(app), serverScript };
+}
+
 /** Validated `linuxgsm` install step parameters (all bound into `hostPlanHash`). */
 const LinuxGsmInstallParamsSchema = z
   .strictObject({
@@ -567,9 +596,14 @@ const LinuxGsmInstallParamsSchema = z
       })
       .optional(),
     ...LINUXGSM_PORT_PARAMS,
+    ...START_SCRIPT_PARAMS,
   })
   .superRefine((p, ctx) => {
     checkLinuxGsmPortParams(p, ctx);
+    const startIssue = startScriptParamsIssue(startScriptGame(p.app, p.serverScript), p);
+    if (startIssue !== undefined) {
+      ctx.addIssue({ code: "custom", path: ["startScript"], message: startIssue });
+    }
     if (p.baseAptPackages !== baseAptPackages(p.serverScript)) {
       ctx.addIssue({
         code: "custom",
@@ -592,6 +626,7 @@ const LinuxGsmInstallParamsSchema = z
         memoryMb: p.memoryMb,
         cpuQuotaPercent: p.cpuQuotaPercent,
         afterPrivateNetwork: p.afterPrivateNetwork,
+        startScript: p.startScript !== undefined,
       }),
     );
     if (p.unitSha256 !== expectedUnit) {
@@ -673,6 +708,7 @@ export const LinuxGsmFactsSchema = z.strictObject({
   updateHelperSha256: Sha256Schema.optional(),
   sendHelperSha256: Sha256Schema.optional(),
   ...LINUXGSM_PORT_FACTS,
+  ...START_SCRIPT_FACTS,
 });
 export type LinuxGsmFacts = z.infer<typeof LinuxGsmFactsSchema>;
 
@@ -720,6 +756,7 @@ export function parseLinuxGsmFacts(stdout: string): LinuxGsmFacts {
     ...optional("updateHelperSha256", sha("update_helper_sha256")),
     ...optional("sendHelperSha256", sha("send_helper_sha256")),
     ...parseLinuxGsmPortFacts(map),
+    ...parseStartScriptFacts(map),
   });
 }
 
@@ -787,6 +824,7 @@ export async function inspectLinuxGsm(
         : linuxGsmPortScriptParams(portParams, portPaths(app, serverScript))),
       PORTS_HELPER_PATH: linuxGsmPortsHelperPath(app),
       UFW_COMMENT: linuxGsmUfwComment(app),
+      ...startScriptPaths(app),
     },
     `${GAME_FILES_PROBE}
 ${LGSM_SHA_FUNCTION}
@@ -854,6 +892,7 @@ if command -v ufw >/dev/null 2>&1; then
   echo "ufw_open=$(ufw_rules open)"
   echo "ufw_own=$(ufw_rules own)"
 fi
+${INSPECT_START_SCRIPT}
 ${nativeAgentProbe}`,
   );
   const res = await readAsRoot(
@@ -874,7 +913,7 @@ ${nativeAgentProbe}`,
 
 /**
  * True when the server still has the app's LinuxGSM service or files an agent or older version
- * left beside it, its ports helper, or ufw rules under its own comment: what a removal stops and
+ * left beside it, its ports or start-script helper, or ufw rules under its own comment: what a removal stops and
  * deletes, the game's own files aside.
  */
 export function linuxGsmInstalled(facts: LinuxGsmFacts): boolean {
@@ -890,6 +929,7 @@ export function linuxGsmInstalled(facts: LinuxGsmFacts): boolean {
     facts.sendHelperSha256 !== undefined ||
     facts.envPresent === true ||
     facts.portsHelperSha256 !== undefined ||
+    facts.startScriptHelperSha256 !== undefined ||
     (facts.ufwOwn?.length ?? 0) > 0
   );
 }
@@ -921,6 +961,8 @@ export type PlanLinuxGsmOptions =
        * a game without public ports, so the step deletes the rules an earlier plan left.
        */
       ufwPublicPorts?: readonly string[] | undefined;
+      /** The repository's script that runs before each start (issue #609). */
+      startScript?: DesiredStartScript | undefined;
       current?: LinuxGsmFacts | undefined;
     }
   | {
@@ -1046,6 +1088,7 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
     memoryMb: options.memoryMb,
     cpuQuotaPercent: options.cpuQuotaPercent,
     afterPrivateNetwork: options.afterPrivateNetwork,
+    startScript: options.startScript !== undefined,
   });
   const unitSha256 = sha256Hex(unitText);
   const journalHelperSha256 = sha256Hex(renderLinuxGsmJournalHelper(options.app));
@@ -1076,6 +1119,11 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
       // The agent's step installs Node.js after this one: only one already there brings it.
       agentBringsNodejs: options.nativeAgent !== undefined && current?.nativeAgentPresent === true,
     }),
+    ...startScriptParams(
+      startScriptGame(options.app, options.serverScript),
+      options.startScript,
+      current,
+    ),
   };
 
   const parsed = LinuxGsmInstallParamsSchema.safeParse(rawParams);
@@ -1097,6 +1145,7 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
   // The same checks as the step's check script: owners and modes included.
   const inPlace =
     ports.inPlace &&
+    startScriptInPlace(parsed.data, cur) &&
     cur?.userPresent === true &&
     cur.userIds !== undefined &&
     cur.homeStat === `${cur.userIds}:750` &&
@@ -1135,7 +1184,7 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
     id: "linuxgsm",
     title: inPlace
       ? `Keep bare-metal LinuxGSM runtime (${options.serverScript}) for "${options.app}"`
-      : `Install bare-metal LinuxGSM and dependencies (including sudo${nodejs}) for "${options.app}", ${gameFiles}, install a read-only journal helper that deploy may run through sudo${portWords}, then enable and start the service${
+      : `Install bare-metal LinuxGSM and dependencies (including sudo${nodejs}) for "${options.app}", ${gameFiles}, install a read-only journal helper that deploy may run through sudo${portWords}${startScriptTitle(parsed.data, linuxGsmUser(options.app))}, then enable and start the service${
           parsed.data.afterPrivateNetwork === true
             ? restart
               ? ", which starts after the private network"
@@ -1200,6 +1249,7 @@ export function linuxGsmStepScripts(step: HostStep): StepScripts {
       SEND_HELPER_PATH: linuxGsmSendHelperPath(app),
       PORTS_HELPER_PATH: linuxGsmPortsHelperPath(app),
       UFW_COMMENT: linuxGsmUfwComment(app),
+      ...startScriptPaths(app),
       PURGE_DATA: purge,
     };
     return {
@@ -1207,7 +1257,7 @@ export function linuxGsmStepScripts(step: HostStep): StepScripts {
         "linuxgsm.remove.check",
         scriptParams,
         `${UFW_RULES_FUNCTION}
-if ! systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null && [ ! -e "$UNIT_PATH" ] && ! ${restoreGuardThere(linuxGsmUnitPath(app))} && [ ! -e "$JOURNAL_HELPER_PATH" ] && [ ! -e "$JOURNAL_SUDOERS_PATH" ] && [ ! -e "$SUDOERS_PATH" ] && [ ! -e "$UPDATE_HELPER_PATH" ] && [ ! -e "$SEND_HELPER_PATH" ] && [ ! -e "$PORTS_HELPER_PATH" ] && [ ! -e "$ENV_PATH" ] && [ -z "$(ufw_rules own)" ]; then
+if ! systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null && [ ! -e "$UNIT_PATH" ] && ! ${restoreGuardThere(linuxGsmUnitPath(app))} && [ ! -e "$JOURNAL_HELPER_PATH" ] && [ ! -e "$JOURNAL_SUDOERS_PATH" ] && [ ! -e "$SUDOERS_PATH" ] && [ ! -e "$UPDATE_HELPER_PATH" ] && [ ! -e "$SEND_HELPER_PATH" ] && [ ! -e "$PORTS_HELPER_PATH" ] && [ ! -e "$START_HELPER" ] && [ ! -e "$START_STATE" ] && [ ! -e "$ENV_PATH" ] && [ -z "$(ufw_rules own)" ]; then
   if [ "$PURGE_DATA" != "1" ] || { [ ! -e "$HOME_DIR" ] && ! id -u "$GAME_USER" >/dev/null 2>&1; }; then
     echo state=in-place
     exit 0
@@ -1232,7 +1282,7 @@ if command -v systemctl >/dev/null 2>&1; then
 fi
 # The ports helper, the agent files and the empty environment file of older versions go too.
 rm -f "$UNIT_PATH" "$JOURNAL_HELPER_PATH" "$JOURNAL_SUDOERS_PATH" "$SUDOERS_PATH" "$UPDATE_HELPER_PATH" "$SEND_HELPER_PATH" "$PORTS_HELPER_PATH" "$ENV_PATH"
-# So does the drop-in a restore left beside the unit, with its folder when nothing else is there.
+${REMOVE_START_SCRIPT}# So does the drop-in a restore left beside the unit, with its folder when nothing else is there.
 ${removeRestoreGuard(linuxGsmUnitPath(app))}
 if command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload >/dev/null 2>&1 || true
@@ -1274,6 +1324,7 @@ fi`,
 ${UFW_RULES_FUNCTION}
 ${linuxGsmUfwVerify(parsed.data.retainPorts !== undefined)}
 [ ! -e "$PORTS_HELPER_PATH" ] || fail "Ports helper $PORTS_HELPER_PATH still exists." 5
+[ ! -e "$START_HELPER" ] && [ ! -e "$START_STATE" ] || fail "The start script's helper $START_HELPER or its folder $START_STATE still exists." 5
 ! systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null || fail "Service $UNIT_NAME still runs." 5
 [ ! -e "$UNIT_PATH" ] || fail "Systemd unit $UNIT_PATH still exists." 5
 ${verifyNoRestoreGuard(linuxGsmUnitPath(app))}
@@ -1319,6 +1370,7 @@ fi`,
     memoryMb: data.memoryMb,
     cpuQuotaPercent: data.cpuQuotaPercent,
     afterPrivateNetwork: data.afterPrivateNetwork,
+    startScript: data.startScript !== undefined,
   });
   const journalHelperText = renderLinuxGsmJournalHelper(data.app);
   const journalSudoersText = renderLinuxGsmJournalSudoers(data.app);
@@ -1357,9 +1409,12 @@ fi`,
     UPDATE_HELPER_PATH: linuxGsmUpdateHelperPath(data.app),
     SEND_HELPER_PATH: linuxGsmSendHelperPath(data.app),
     ...linuxGsmPortScriptParams(data, portPaths(data.app, data.serverScript)),
+    ...startScriptVariables(data.app, data),
   };
   // Empty for a plan without ports and public ports, whose scripts stay as they were.
   const ports = linuxGsmPortScripts(data);
+  // So is this one without a start script.
+  const start = startScriptLines(startScriptGame(data.app, data.serverScript), data);
 
   const checkAndVerifyParams =
     seedFrom === undefined
@@ -1648,7 +1703,7 @@ if [ "$SEPARATE_AGENT" != "1" ]; then
     [ ! -e "$file" ] && [ ! -L "$file" ] || ok=0
   done
 fi
-${ports.check}if [ "$ok" = "1" ]; then
+${ports.check}${start.check}if [ "$ok" = "1" ]; then
   echo state=in-place
   exit 0
 fi
@@ -1660,7 +1715,7 @@ echo state=change`,
       `${APT_FUNCTIONS}
 ${GAME_FILES_PROBE}
 ${LGSM_SHA_FUNCTION}${seedHelpersHeader}
-${ports.functions}${ports.applyStart}[ ! -L "$ROOT_DIR" ] || fail "$ROOT_DIR must not be a symlink."
+${ports.functions}${ports.applyStart}${start.read}[ ! -L "$ROOT_DIR" ] || fail "$ROOT_DIR must not be a symlink."
 [ ! -L "$HOME_DIR" ] || fail "$HOME_DIR must not be a symlink."
 [ ! -L "$ETC_DIR" ] || fail "$ETC_DIR must not be a symlink."
 [ ! -L "$PENDING_INSTALL" ] || fail "$PENDING_INSTALL must not be a symlink."
@@ -1784,8 +1839,8 @@ fi
 # A restore's drop-in keeps the game stopped only while a restore holds the app: a stale one goes.
 ${restoreHolds(data.app)} || ${removeRestoreGuard(linuxGsmUnitPath(data.app))}
 
-${ports.applyUfw}systemctl daemon-reload
-systemctl enable --now "$UNIT_NAME" || fail "Could not start $UNIT_NAME. Check its journal and retry."`,
+${ports.applyUfw}${start.apply}systemctl daemon-reload
+systemctl enable --now "$UNIT_NAME" || fail "${start.startFailure}"`,
     ),
     verify: buildScript(
       "linuxgsm.install.verify",
@@ -1824,14 +1879,23 @@ if [ "$SEPARATE_AGENT" != "1" ]; then
   for file in "$SUDOERS_PATH" "$UPDATE_HELPER_PATH" "$SEND_HELPER_PATH"; do
     [ ! -e "$file" ] && [ ! -L "$file" ] || fail "The old agent file $file still exists." 5
   done
-fi${ports.verify}`,
+fi${ports.verify}${start.verify}`,
     ),
-    // The ports helper is too large for the script: it follows on standard input, as base64.
-    ...(data.portsHelper === undefined
+    // The ports helper and the start script are too large for the script: they follow on standard
+    // input, as base64.
+    ...(data.portsHelper === undefined && start.payload === ""
       ? {}
-      : { payload: `${Buffer.from(data.portsHelper, "utf8").toString("base64")}\n` }),
+      : {
+          payload: `${
+            data.portsHelper === undefined
+              ? ""
+              : `${Buffer.from(data.portsHelper, "utf8").toString("base64")}\n`
+          }${start.payload}`,
+        }),
     doing: `installing bare-metal LinuxGSM runtime (${data.serverScript}) for ${data.app}`,
     // Allow time for apt, bootstrapping and service startup beyond the remote download limit.
-    timeoutMs: (INSTALL_TIMEOUT_MINUTES + 30) * 60_000,
+    timeoutMs:
+      (INSTALL_TIMEOUT_MINUTES + 30 + (data.startScript === undefined ? 0 : START_SCRIPT_MINUTES)) *
+      60_000,
   };
 }
