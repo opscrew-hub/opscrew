@@ -17,49 +17,55 @@ const result = (job: DataTaskJob["job"], ...lines: string[]) =>
   dataTaskResult(job, { lines: ["psql: a notice", ...lines.map(line)] });
 
 /** The clouds whose infrastructure has the task, and the resource that is it. */
-const CLOUDS: readonly { id: ManagedCloudProviderId; task: string }[] = [
-  { id: "aws", task: "aws_ecs_task_definition" },
+const CLOUDS: readonly { id: ManagedCloudProviderId; task: string; files: string }[] = [
+  { id: "aws", task: "aws_ecs_task_definition", files: "aws_s3_bucket" },
+  { id: "gcp", task: "google_cloud_run_v2_job", files: "google_storage_bucket" },
 ];
 
-describe.each(CLOUDS)("the data task of an app on $id (feature 104)", ({ id, task }) => {
-  const outputs = {
-    database_host: "db.internal",
-    database_port: 5432,
-    database_name: "app",
-    database_user: "opscrew",
-    database_instance: "shop-api-prod-db",
-  };
+describe.each(CLOUDS)(
+  "the data task of an app on $id (feature 104)",
+  ({ id, task, files: type }) => {
+    const outputs = {
+      database_host: "db.internal",
+      database_port: 5432,
+      database_name: "app",
+      database_user: "opscrew",
+      database_instance: "shop-api-prod-db",
+    };
 
-  it("comes with the next provision, whose approval names it", async () => {
-    const { deps, plan, engine } = await managedCloudProject(id, {
-      outputs,
-      cloud: { setDatabasePassword: async () => {}, storedSecrets: async ({ names }) => names },
+    it("comes with the next provision, whose approval names it", async () => {
+      const { deps, plan, engine } = await managedCloudProject(id, {
+        outputs,
+        cloud: { setDatabasePassword: async () => {}, storedSecrets: async ({ names }) => names },
+      });
+      const change = { address: `${task}.data_task`, type: task, name: "data_task" };
+      engine.pending = [{ ...change, provider: "x", action: "create" }];
+      const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
+      const asked = requests.length;
+      await provisionWithValues(id, deps, { plan, engine });
+      const approval = requests.slice(asked).find(({ kind }) => kind === "iac-apply");
+      expect(approval?.details).toContain("It adds OpsCrew's data task: one container");
+      const dir = join(deps.paths.root, plan.infra.dir);
+      expect(await readFile(join(dir, "data-task.sh"), "utf8")).toBe(dataTask("postgres").script);
+      expect(await readFile(join(dir, "data-task.tf"), "utf8")).toContain(
+        dataTask("postgres").image,
+      );
     });
-    const change = { address: `${task}.data_task`, type: task, name: "data_task" };
-    engine.pending = [{ ...change, provider: "x", action: "create" }];
-    const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
-    const asked = requests.length;
-    await provisionWithValues(id, deps, { plan, engine });
-    const approval = requests.slice(asked).find(({ kind }) => kind === "iac-apply");
-    expect(approval?.details).toContain("It adds OpsCrew's data task: one container");
-    const dir = join(deps.paths.root, plan.infra.dir);
-    expect(await readFile(join(dir, "data-task.sh"), "utf8")).toBe(dataTask("postgres").script);
-    expect(await readFile(join(dir, "data-task.tf"), "utf8")).toContain(dataTask("postgres").image);
-  });
 
-  it("isn't there for an app without a database of the cloud's", async () => {
-    const { deps, plan } = await managedCloudProject(id, { facts: { services: [] } });
-    const files = await readdir(join(deps.paths.root, plan.infra.dir));
-    expect(files.filter((name) => name.startsWith("data-task"))).toEqual([]);
-  });
+    it("isn't there for an app without a database of the cloud's", async () => {
+      const { deps, plan } = await managedCloudProject(id, { facts: { services: [] } });
+      const files = await readdir(join(deps.paths.root, plan.infra.dir));
+      expect(files.filter((name) => name.startsWith("data-task"))).toEqual([]);
+    });
 
-  it("isn't data that a plan loses", () => {
-    const target = { provider: id } as Parameters<typeof deletedDataTexts>[0]["target"];
-    const bucket = (name: string) => ({ type: "aws_s3_bucket", name, action: "delete" as const });
-    expect(deletedDataTexts({ target }, [bucket("data_task")])).toEqual([]);
-    expect(deletedDataTexts({ target }, [bucket("uploads")])).toHaveLength(1);
-  });
-});
+    it("isn't data that a plan loses", () => {
+      const target = { provider: id } as Parameters<typeof deletedDataTexts>[0]["target"];
+      const bucket = (name: string) => ({ type, name, action: "delete" as const });
+      expect(deletedDataTexts({ target }, [bucket("data_task")])).toEqual([]);
+      expect(deletedDataTexts({ target }, [bucket("uploads")])).toHaveLength(1);
+    });
+  },
+);
 
 describe("what the approval says of the data task", () => {
   const text = (action: "create" | "update" | "replace" | "delete" | "no-op") =>

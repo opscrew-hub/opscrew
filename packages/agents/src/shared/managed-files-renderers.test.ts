@@ -175,6 +175,7 @@ describe("the lists of files OpsCrew renders into a managed-cloud root", () => {
             githubRepo: "acme/shop",
             containerPort: 3000,
             secretNames: ["APP_SECRET"],
+            ...dataTaskInput(gcp, target),
             stateResources: ['google_secret_manager_secret.app["APP_SECRET"]'],
           }) ?? []),
         ]);
