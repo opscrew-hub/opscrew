@@ -19,6 +19,7 @@ import { listText, OpsCrewError } from "@opscrew/core";
 import { MAILCOW, renderBackups, rootMainFile, withServerImports } from "@opscrew/iac-templates";
 import {
   backupsBucketOf,
+  type CloudProvider,
   type DeployPlan,
   isCloudTarget,
   type MailServer,
@@ -89,7 +90,7 @@ import {
   withCurrentAddress,
 } from "./created";
 import { checkProvider, setupCloudflare, setupGitHub } from "./credentials";
-import { requireNoSmallerDisk } from "./disk-guard";
+import { judgedByPlan, refuseFixedResize, requireNoSmallerDisk, tfvarsText } from "./disk-guard";
 import { mailcowApplySecrets, mailcowSecretsFile, readMailcowSecrets } from "./mailcow-secrets";
 import { checkOffsiteWriteOnServers } from "./offsite-check";
 import { rebuildOrdered, resolveEarlierOrder } from "./ordered";
@@ -104,6 +105,7 @@ import {
 import { findSavedPlan, planAndApply } from "./plan-apply";
 import { plannedImports } from "./plan-json";
 import { deploymentFiles, deploymentRenderContext, requireSavedWebPorts } from "./render";
+import { type LastRootFiles, lastRootFiles } from "./root-files";
 import { sharedCloudflareClient } from "./shared-cloudflare";
 import {
   currentOutputs,
@@ -127,7 +129,7 @@ import {
   NOTHING_LOST,
   takeoverNotes,
 } from "./takeover";
-import type { MailServerOutcome, ProvisionOptions, ProvisionResult } from "./types";
+import type { MailServerOutcome, ProvisionOptions, ProvisionResult, SavedPlan } from "./types";
 
 /** What provision's own flow hands over once its first checks passed. */
 export interface MailServerRun {
@@ -136,6 +138,8 @@ export interface MailServerRun {
   requirements: Requirements | undefined;
   git: GitClient;
   phase: ProvisionPhase;
+  /** Puts the last run's infrastructure files back when this run stops before its plan. */
+  lastFiles: LastRootFiles;
   /** The command again for this environment. */
   command: string;
   /** The saved infrastructure plan the `--approve` hashes name. */
@@ -321,16 +325,25 @@ export async function provisionMailServer(
     `Checking the login to ${ownServer ? "your server" : `your ${profile.displayName} account`}${plan.dns.provider === "cloudflare" ? " and Cloudflare" : ""}`,
   );
   await checkProvider(deps, profile.id, services, plan);
-  const diskWarnings = await requireNoSmallerDisk({
+  const disks = {
     root,
     plan,
-    catalogFor: async (provider, location) =>
+    catalogFor: async (provider: CloudProvider, location?: string) =>
       location === undefined
         ? vpsConnector(provider, deps).catalog()
         : (await resolveCatalog(deps, provider, location)).catalog,
     command,
-  });
+  };
+  const diskWarnings = await requireNoSmallerDisk(disks);
   for (const warning of diskWarnings) deps.reporter.warn(warning);
+  // Again by the infrastructure plan, whose change the files may hold already (#583).
+  const before = await tfvarsText(root, plan);
+  const disksOfPlan = async (planned: SavedPlan): Promise<string[]> => {
+    const lines = await judgedByPlan(() => requireNoSmallerDisk({ ...disks, planned }));
+    const unsaid = lines.filter((line) => !diskWarnings.includes(line));
+    for (const line of unsaid) deps.reporter.warn(line);
+    return unsaid;
+  };
   // The off-server copy's key, and the age key the copies are encrypted to, before any change.
   const offsite = snapshotOffsiteOf(plan);
   const rotate = options.rotateStorageKey === true ? { rotate: true } : {};
@@ -461,6 +474,7 @@ export async function provisionMailServer(
   });
   const rendered = deploymentFiles(plan, context);
   const files = withServerImports(rendered, plan, lost.takeovers);
+  run.lastFiles.putBack = await lastRootFiles(deps, plan, files, renderBackups(plan, context));
   const written = await approveAndWriteRenderedFiles(
     deps,
     root,
@@ -493,7 +507,12 @@ export async function provisionMailServer(
         ...(services.remote !== undefined ? { remote: services.remote } : {}),
         ...(services.serverHost !== undefined ? { host: services.serverHost } : {}),
       },
-      approvalNotes: (planned) => [
+      planMade: async (planned) => {
+        await judgedByPlan(() => refuseFixedResize({ plan, command, planned, before }));
+        delete run.lastFiles.putBack;
+      },
+      approvalNotes: async (planned) => [
+        ...(await disksOfPlan(planned)),
         outgoing.port25.text,
         outgoing.reverseDns,
         ...cancelApprovalNotes(plan, planned),
@@ -527,6 +546,7 @@ export async function provisionMailServer(
     }
     throw error;
   }
+  if (options.planOnly === true && applied.plan !== undefined) await disksOfPlan(applied.plan);
   if (options.planOnly !== true) {
     plan = { ...plan, deployment: withAppliedWebPorts(plan.deployment, plan) };
     await writePlanIfChanged(deps, { ...plan, approvals: [...plan.approvals, ...approvals] });

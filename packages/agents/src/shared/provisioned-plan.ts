@@ -61,6 +61,16 @@ export function provisionedPlanSha256(plan: DeployPlan, version: string): string
 }
 
 /**
+ * True while `plan` is still the plan the last provision finished with, by its own record
+ * (`deployment.provisionedPlanSha256`), so what it asks for is what runs.
+ */
+export function asLastProvisioned(plan: DeployPlan): boolean {
+  const { provisionedPlanSha256: sha, provisionedBy } = plan.deployment;
+  if (sha === undefined || provisionedBy === undefined) return false;
+  return provisionedPlanSha256(plan, provisionedBy) === sha.toLowerCase();
+}
+
+/**
  * `deployment` once the infrastructure is as `plan` asks (applied, or nothing to change): with
  * whom the firewall of the server OpsCrew created opens the web ports to from then on. No record
  * for any other target, whose web ports no plan of OpsCrew's at a provider opens.
@@ -81,14 +91,9 @@ export function withAppliedWebPorts(
  * that is waiting, declined or failed leaves its values there too.
  */
 export function appliedWebPorts(plan: DeployPlan): WebPortsOpenTo | undefined {
-  const { webPortsOpenTo: recorded, provisionedPlanSha256: sha, provisionedBy } = plan.deployment;
+  const { webPortsOpenTo: recorded } = plan.deployment;
   if (recorded !== undefined) return recorded;
-  if (sha === undefined || provisionedBy === undefined || !isCloudTarget(plan.target)) {
-    return undefined;
-  }
-  return provisionedPlanSha256(plan, provisionedBy) === sha.toLowerCase()
-    ? webPortsOpenTo(plan)
-    : undefined;
+  return isCloudTarget(plan.target) && asLastProvisioned(plan) ? webPortsOpenTo(plan) : undefined;
 }
 
 /**
