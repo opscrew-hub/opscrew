@@ -250,7 +250,7 @@ export async function runGcpDrift(
     ...managedRenderInputs(plan),
   };
 
-  const infraDir = resolve(deps.paths.root, plan.infra.dir);
+  const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
   const { files_rule_days: days } = await previousOutputs(options.engine, infraDir, own.env);
   return managedDrift(own, {
     plan,

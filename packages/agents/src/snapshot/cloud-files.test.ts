@@ -590,7 +590,13 @@ describe.each(MANAGED_CLOUDS)("a provision on %s that ends old versions (feature
     if (!("components" in target) || target.components.compute === undefined) {
       throw new Error("no compute");
     }
-    target.components.compute.config.allowScaleInRemoval = true;
+    Object.assign(target.components.compute.config, {
+      minCopies: 1,
+      maxCopies: 2,
+      cpuTargetPercent: 75,
+      allowScaleInRemoval: true,
+    });
+    Object.assign(target.pins, { budgetCapUsd: 1000 });
     expect(await provision(true)).toMatchObject({ typedName: "shop-api-prod" });
   });
 
