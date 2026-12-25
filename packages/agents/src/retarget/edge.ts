@@ -27,6 +27,7 @@ import type { PhaseDeps } from "../context";
 import { originCertificateStep, requireTokenForNewServer } from "../provision/dnssrv-edge";
 import { edgeOriginStep } from "../provision/edge-origin-step";
 import { readEdgeOriginToken } from "../provision/edge-origin-token";
+import { readOriginTlsValues } from "../provision/origin-tls";
 import { pollUntil, readServerAddresses, updateServerAddresses } from "../shared";
 import { reasonOf } from "../shared/errors";
 import { isLostMove } from "./lost";
@@ -122,7 +123,18 @@ export async function requireEdgeSecrets(session: MoveSession): Promise<void> {
   const { deps, plan, command } = session;
   requireTokenForNewServer(deps, plan, edgeZone(session), command);
   await originHeader(session);
+  if (!usesOriginMtls(plan)) return;
+  const { ORIGIN_PULL_CERT: cert, ORIGIN_PULL_KEY: key } = await readOriginTlsValues(deps);
+  if (cert !== undefined && key !== undefined) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `This computer doesn't have the client certificate ${edgeName(plan)} proves itself with, which the new server has to accept. Nothing was changed.`,
+    { hint: elsewhere },
+  );
 }
+
+/** What to do on a computer without the edge's secrets. */
+const elsewhere = `Run \`${RUN_COMMAND}\` on the computer that provisioned the app (it keeps the value in OpsCrew's folder there).`;
 
 /**
  * The secret header's value that the edge sends and both servers check, as provision made it; a
@@ -141,9 +153,7 @@ async function originHeader({
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `This computer doesn't have the secret header ${name} proves itself with, which the new server has to know. Nothing was changed.`,
-    {
-      hint: `Run \`${RUN_COMMAND}\` on the computer that provisioned the app (it keeps the value in OpsCrew's folder there).`,
-    },
+    { hint: elsewhere },
   );
 }
 
