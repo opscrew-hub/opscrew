@@ -9,6 +9,7 @@ import {
   applyManagedDns,
   appRecord,
   approveManagedDns,
+  describeManagedDns,
   type ManagedDnsRecord,
   planChangesNothing,
   planManagedDns,
@@ -376,6 +377,37 @@ describe("a move to a cloud (feature 104)", () => {
         records: [{ ...APP_RECORD, type: "A", content: "203.0.113.9" }],
       }),
     ).rejects.toThrow("OpsCrew's own CNAME record");
+  });
+
+  it("puts a server's two addresses in the place of the cloud's one alias, proxied or not", async () => {
+    const { fake, zone, client, managed } = setup();
+    const deps = await createTestPhaseDeps({ approvalHandler: new ScriptedApprovalHandler() });
+    fake.addRecord(zone, own("CNAME", DOMAIN, "lb-1.eu-west-1.elb.amazonaws.com"));
+    const at = { name: DOMAIN, purpose: "x", proxied: true };
+    const input = {
+      app: APP,
+      records: [
+        { ...at, type: "A", content: "198.51.100.9" },
+        { ...at, type: "AAAA", content: "2001:db8::9" },
+      ],
+      planOnly: false,
+      command: COMMAND,
+      phase: "retarget",
+      takesOver: true,
+    } as const;
+    const { write, plan } = await approveManagedDns(deps, managed, input);
+    expect(describeManagedDns(plan as never, ZONE)).toContain("(behind Cloudflare's proxy)");
+    expect(describeManagedDns(plan as never, ZONE)).not.toContain("Every record is DNS only");
+    fake.calls.length = 0;
+    await write?.();
+    expect(writes(fake.calls)).toEqual(["POST"]);
+    expect(zone.records.map(({ type, content, proxied }) => [type, content, proxied])).toEqual([
+      ["A", "198.51.100.9", true],
+      ["AAAA", "2001:db8::9", true],
+    ]);
+    // Both are there now: neither is in the other's way.
+    const again = await planManagedDns(client, { ...input, zoneId: zone.id });
+    expect(again.records.map(({ change }) => change)).toEqual(["in-place", "in-place"]);
   });
 
   it("writes nothing over a record of the user's, nor one that changed since the approval", async () => {

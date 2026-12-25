@@ -45,6 +45,8 @@ export interface ManagedDnsRecord {
   purpose: string;
   /** Leave the content out of the plan's text (a verification ID the cloud marks sensitive). */
   hideContent?: boolean;
+  /** Behind Cloudflare's proxy, as a server's record can be; absent, the record is DNS only. */
+  proxied?: boolean;
 }
 
 /**
@@ -201,12 +203,27 @@ export async function planManagedDns(
     const listed = await client.listDnsRecords(input.zoneId, { name: record.name });
     if (record.type === "CAA") {
       const lets = listed.some((one) => one.type === "CAA" && allows(one.content, record.content));
-      const alias = listed.filter((one) => one.type === "CNAME");
+      // A move's switch deletes the old side's own alias in the same step.
+      const alias = listed.filter(
+        (one) =>
+          one.type === "CNAME" &&
+          !(input.takesOver === true && one.comment === OPSCREW_MANAGED_COMMENT),
+      );
       if (alias.length > 0) blocking.push(...alias);
       else records.push({ ...record, change: lets ? "in-place" : "create" });
       continue;
     }
-    const there = listed.filter((other) => clashes(record.type, other.type));
+    // An A record beside the AAAA record that the same plan wants is no clash.
+    const beside = (other: { type: string; content: string }) =>
+      input.takesOver === true &&
+      wanted.some(
+        (one) =>
+          one !== record &&
+          one.name === record.name &&
+          one.type === other.type &&
+          comparable(one.type, one.content) === comparable(other.type, other.content),
+      );
+    const there = listed.filter((other) => clashes(record.type, other.type) && !beside(other));
     const [only] = there;
     const same =
       there.length === 1 &&
@@ -257,7 +274,7 @@ export async function planManagedDns(
 export function describeManagedDns(plan: ManagedDnsPlan, zoneName: string): string {
   const items: AdapterPlanItem[] = plan.records.map((record) => {
     const content = record.hideContent === true ? "" : ` → ${record.content}`;
-    const title = `${record.type} ${record.name}${content} (DNS only)`;
+    const title = `${record.type} ${record.name}${content} (${record.proxied === true ? "behind Cloudflare's proxy" : "DNS only"})`;
     if (record.change === "in-place") return { title, state: "in-place" };
     const verb =
       record.change === "create"
@@ -271,7 +288,7 @@ export function describeManagedDns(plan: ManagedDnsPlan, zoneName: string): stri
     heading: `Cloudflare DNS records for ${plan.app} in ${zoneName}`,
     items,
     findings: [],
-    note: "Every record is DNS only (not proxied): the cloud serves the app's certificate itself and checks these records directly. OpsCrew changes only records it created and leaves every other record in the zone as it is.",
+    note: `${plan.records.some(({ proxied }) => proxied === true) ? "" : "Every record is DNS only (not proxied): the cloud serves the app's certificate itself and checks these records directly. "}OpsCrew changes only records it created and leaves every other record in the zone as it is.`,
     hashLabel: "Cloudflare records plan hash",
     hash: plan.planHash,
   });
@@ -391,7 +408,7 @@ export async function approveManagedDns(
     }
     const fields = (record: PlannedDnsRecord) => ({
       content: record.type === "TXT" ? quoteTxt(record.content) : record.content,
-      proxied: false,
+      proxied: record.proxied === true,
       comment: OPSCREW_MANAGED_COMMENT,
     });
     const creates = changes.filter(({ change }) => change === "create" || change === "replace");
@@ -407,7 +424,9 @@ export async function approveManagedDns(
             }
           : fields(record)),
       }));
-      const instead = creates.flatMap(({ replaces = [] }) => replaces.map(({ id }) => id));
+      const instead = [
+        ...new Set(creates.flatMap(({ replaces = [] }) => replaces.map(({ id }) => id))),
+      ];
       if (instead.length > 0) await client.createZoneRecords(zoneId, posts, instead);
       else await client.createZoneRecords(zoneId, posts);
     }

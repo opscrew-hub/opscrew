@@ -162,9 +162,12 @@ export interface RenderContext {
    * not true): the Cloudflare ids of those records, which the move's root adopts into
    * `module "dns"` with `import` blocks. `a` is the domain's A record, `aaaa` its AAAA record and
    * `www` the `www.` CNAME, each only when it exists and the root renders that record. The agents
-   * read them through the Cloudflare connector.
+   * read them through the Cloudflare connector. A move from a managed cloud (feature 104) wrote them
+   * itself; `caa` has its CAA records by the authority they name.
    */
-  adoptRecords?: { a: string; aaaa?: string; www?: string } | undefined;
+  adoptRecords?:
+    | { a: string; aaaa?: string; www?: string; caa?: Readonly<Record<string, string>> }
+    | undefined;
   /**
    * The app's server hosts this app alone (always so on a cloud server) and the app's private
    * network has devices: Beszel's hub and Portainer's web UI, whose files every app on a server
