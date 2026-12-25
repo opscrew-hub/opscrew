@@ -2995,6 +2995,12 @@ export const RetargetSchema = z.strictObject({
     running: z.array(CostItemSchema).optional(),
     /** `tuning` before the move, which `--abort` gives back: what the old server needed stays there. */
     tuning: TuningSchema.optional(),
+    /**
+     * In a move to AWS, Azure or Google Cloud, which changes more of the plan than its target: the
+     * whole plan of the old side. `--abort` gives it back, and `--finish` removes the old side by
+     * it. Whatever reads it parses it as a plan (`planOfOldSide`).
+     */
+    plan: z.record(z.string(), z.unknown()).optional(),
   }),
   /** Last completed step. */
   step: z.enum(["started", "renamed", "created", "deployed", "migrated", "switched"]),
