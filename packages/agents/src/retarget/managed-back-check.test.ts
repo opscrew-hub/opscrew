@@ -113,16 +113,16 @@ describe("what a move from a cloud takes (feature 104)", () => {
     expect(() => fits(cloud("aws", null), server(), {})).not.toThrow();
   });
 
-  it("names Azure's extensions that the server wouldn't have", () => {
-    const old = cloud("azure", null, {
-      database: {
-        service: "flexible-postgres",
-        config: { extensions: "PGCRYPTO, vector,postgis" },
-      },
-    });
-    expect(() => fits(old, server(POSTGRES))).toThrow("the extensions vector and postgis,");
+  it("names the extensions the app uses that the server wouldn't have, and what to do", () => {
+    const facts = { version: "17", extensions: ["pgcrypto", "vector", "postgis"] };
+    expect(() => fits(cloud(), server(POSTGRES), facts)).toThrow(
+      /the extensions vector and postgis, .*declared\.yaml/,
+    );
     const both = service("postgres", "db", "17", { extensions: ["vector", "postgis"] });
-    expect(() => fits(old, server(both))).not.toThrow();
+    expect(() => fits(cloud(), server(both), facts)).not.toThrow();
+    expect(() =>
+      fits(cloud(), server(POSTGRES), { version: "17", extensions: ["pg_cron"] }),
+    ).toThrow(/the extension pg_cron, .*DROP EXTENSION/);
   });
 
   it("asks before a queue's jobs are lost, and knows no other --empty", () => {

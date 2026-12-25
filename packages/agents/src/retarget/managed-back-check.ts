@@ -12,6 +12,7 @@ import {
   isServerlessProvider,
   type PlanService,
   POSTGRES_CONTRIB_EXTENSIONS,
+  POSTGRES_EXTENSIONS,
   postgresExtensions,
 } from "@opscrew/plan-schema";
 import { followsBranch } from "../environments/branches";
@@ -30,6 +31,8 @@ export interface CloudFiles {
 export interface CloudFacts {
   /** The database's version as the cloud words it: `17.5`, `POSTGRES_16`, `MYSQL_8_4`. */
   readonly version?: string | undefined;
+  /** What the live PostgreSQL uses; absent for MySQL. */
+  readonly extensions?: readonly string[] | undefined;
   /** Absent for an app without a bucket there. */
   readonly files?: CloudFiles | undefined;
 }
@@ -177,7 +180,7 @@ function databaseProblems(
   old: DeployPlan,
   next: DeployPlan,
   cloud: string,
-  version: string | undefined,
+  { version, extensions = [] }: CloudFacts,
 ): string[] {
   const kind = cloudKind(old);
   const databases = enabled(next).filter((service) => DATABASES.includes(service.kind));
@@ -216,16 +219,21 @@ function databaseProblems(
       `the app's database on ${cloud} is ${kind} ${has.join(".")}, and ${database.name} on the server would be ${database.version}: a newer database's data doesn't load into an older one. Set that version for ${database.name} in opscrew/declared.yaml`,
     );
   }
-  // Only Azure's plan says which extensions the app may use.
-  const listed = String(componentsOf(old)?.database?.config.extensions ?? "");
   const there = new Set<string>([...postgresExtensions(database), ...POSTGRES_CONTRIB_EXTENSIONS]);
-  const missing = listed
-    .split(",")
-    .map((name) => name.trim().toLowerCase())
-    .filter((name) => name !== "" && !there.has(name));
-  if (kind === "postgres" && missing.length > 0) {
+  const missing = extensions.filter((name) => !there.has(name));
+  const known: readonly string[] = POSTGRES_EXTENSIONS;
+  const declared = missing.filter((name) => known.includes(name));
+  const foreign = missing.filter((name) => !known.includes(name));
+  const uses = (names: readonly string[]) =>
+    `the app's database on ${cloud} uses the extension${names.length === 1 ? "" : "s"} ${listText(names)}, which ${database.name} on the server wouldn't have`;
+  if (declared.length > 0) {
     problems.push(
-      `the app's database on ${cloud} may use the extension${missing.length === 1 ? "" : "s"} ${listText(missing)}, which ${database.name} on the server wouldn't have. Name what the app uses in opscrew/declared.yaml (options.extensions of ${database.name})`,
+      `${uses(declared)}. Name ${declared.length === 1 ? "it" : "them"} in opscrew/declared.yaml (options.extensions of ${database.name})`,
+    );
+  }
+  if (foreign.length > 0) {
+    problems.push(
+      `${uses(foreign)}, and OpsCrew's PostgreSQL has none of that name. If the app doesn't need ${foreign.length === 1 ? "it" : "them"}, drop ${foreign.length === 1 ? "it" : "them"} in the database there (DROP EXTENSION)`,
     );
   }
   return problems;
@@ -256,10 +264,10 @@ export function requireFits(
   next: DeployPlan,
   input: CloudFacts & { readonly where: string; readonly empty?: readonly string[] | undefined },
 ): void {
-  const { where, empty = [], version, files } = input;
+  const { where, empty = [], files } = input;
   const cloud = cloudOf(old);
   requireCacheNames(next, empty);
-  const problems = databaseProblems(old, next, cloud, version);
+  const problems = databaseProblems(old, next, cloud, input);
   const cache = serverCache(next);
   const cached = componentsOf(old)?.cache !== undefined;
   if (cached && cache === undefined) {

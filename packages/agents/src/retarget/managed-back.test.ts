@@ -43,7 +43,11 @@ const VERSIONS = { aws: "17.5", azure: "17", gcp: "POSTGRES_17" } as const;
 
 /** The app at `id` with 8 MB in its PostgreSQL, and what a move to a server needs. */
 async function deployed(id: Cloud, options: ManagedCloudProjectOptions & { look?: string } = {}) {
-  const { look = "app=in back=no free=yes bytes=8000000 others=8000000", cloud, ...rest } = options;
+  const {
+    look = "app=in back=no free=yes bytes=8000000 others=8000000 extensions=-",
+    cloud,
+    ...rest
+  } = options;
   const lines = [`${DATA_TASK_MARK} done job=look run=- at=- ${look}`];
   const servers = fakeDatabaseServers().cloud;
   const project = await managedCloudProject(id, {
@@ -181,7 +185,7 @@ describe.skipIf(!findExecutable("git"))("the start of a move from a cloud to a s
 
   it("refuses the user's server without room for the copy", async () => {
     const { back } = await deployed("aws", {
-      look: "app=in back=no free=yes bytes=90000000000 others=0",
+      look: "app=in back=no free=yes bytes=90000000000 others=0 extensions=-",
     });
     await expect(back("own")).rejects.toThrow("40 GB of free disk");
   });
@@ -191,6 +195,18 @@ describe.skipIf(!findExecutable("git"))("the start of a move from a cloud to a s
     const before = await left(deps);
     await expect(back("hetzner")).rejects.toThrow("in the middle of something of OpsCrew's");
     expect(await left(deps)).toEqual(before);
+  });
+
+  it("refuses an extension the server wouldn't have, and a task that doesn't tell", async () => {
+    const look = "app=in back=no free=yes bytes=8000000 others=8000000";
+    const lacking = await deployed("aws", { look: `${look} extensions=citext,vector` });
+    const before = await left(lacking.deps);
+    await expect(lacking.back("hetzner")).rejects.toThrow("the extension vector, which");
+    expect(await left(lacking.deps)).toEqual(before);
+    const older = await deployed("aws", { look });
+    await expect(older.back("hetzner")).rejects.toMatchObject({
+      hint: expect.stringContaining("opscrew provision"),
+    });
   });
 
   it("refuses a computer without the app's values, by their names alone", async () => {

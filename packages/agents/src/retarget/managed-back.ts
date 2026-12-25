@@ -244,7 +244,9 @@ async function databaseAtCloud(
   at: ManagedDatabaseAt,
   outputs: Readonly<Record<string, unknown>>,
   options: RetargetOptions,
-): Promise<{ version: string | undefined; bytes: number } | undefined> {
+): Promise<
+  { version: string | undefined; bytes: number; extensions?: readonly string[] } | undefined
+> {
   const kind = cloudKind(old);
   if (kind === undefined) return undefined;
   const cloud = managedCloudName(old.target.provider) ?? old.target.provider;
@@ -288,7 +290,20 @@ async function databaseAtCloud(
       },
     );
   }
-  return { version, bytes: found.bytes };
+  if (kind === "postgres" && found.extensions === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The data task at ${cloud} is of an older OpsCrew than this one, and doesn't say which extensions the app's database uses. Nothing was changed.`,
+      {
+        hint: "Run `opscrew provision`: its plan changes the task. Then run the same command again.",
+      },
+    );
+  }
+  return {
+    version,
+    bytes: found.bytes,
+    ...(found.extensions === undefined ? {} : { extensions: found.extensions }),
+  };
 }
 
 /** Stops on a computer without the values that the app has at its cloud. */
@@ -460,6 +475,7 @@ export async function planBack(
       where,
       empty: options.empty,
       version: database?.version,
+      extensions: database?.extensions,
       files,
     });
     requireTakenPlan(plan, { lost: false, flags });

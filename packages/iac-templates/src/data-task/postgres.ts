@@ -165,6 +165,11 @@ SQL
   uses=$(replicates) || broke "$err"
   also=
   [ "$uses" = 0 ] || also=" replicates=yes"
+  if [ "$is_live" = open ]; then
+    has=$(extensions live "$DATA_NAME") || broke "$err"
+    has=$(printf '%s\n' "$has" | grep -vx plpgsql | tr -cd 'A-Za-z0-9_\n-' | tr '\n' , | sed 's/,$//')
+    also="$also extensions=\${has:--}"
+  fi
   say "done job=look run=$who at=$at app=$app back=$back free=$free bytes=\${sizes% *} others=\${sizes#* }$also"
 }
 

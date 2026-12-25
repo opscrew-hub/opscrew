@@ -271,7 +271,7 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     switch (job) {
       case "look":
         return says(
-          `done job=look run=${data.run ?? "-"} at=${data.at === "none" ? "-" : data.at} app=in back=${data.at === "loaded" ? "yes" : "no"} free=yes bytes=8000000 others=8000000`,
+          `done job=look run=${data.run ?? "-"} at=${data.at === "none" ? "-" : data.at} app=in back=${data.at === "loaded" ? "yes" : "no"} free=yes bytes=8000000 others=8000000${kind === "postgres" ? " extensions=-" : ""}`,
         );
       case "load": {
         const dump = bucket.get(variables.DATA_FILE ?? "");

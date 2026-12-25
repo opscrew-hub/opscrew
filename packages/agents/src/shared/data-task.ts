@@ -140,6 +140,11 @@ export interface DataTaskFound {
   readonly others?: number;
   /** PostgreSQL has a subscription or a logical replication slot there, so no `copy` or `load` begins. */
   readonly replicates?: true;
+  /**
+   * PostgreSQL's extensions in the app's database, but plpgsql; absent for MySQL, while the database is
+   * closed, and from a data task that an older OpsCrew put there.
+   */
+  readonly extensions?: readonly string[];
 }
 
 /** A run that did its job. */
@@ -374,6 +379,9 @@ function foundOf(values: Readonly<Record<string, string>>): DataTaskFound {
     ...(bytes === undefined ? {} : { bytes }),
     ...(others === undefined ? {} : { others }),
     ...(values.replicates === "yes" ? { replicates: true as const } : {}),
+    ...(values.extensions === undefined
+      ? {}
+      : { extensions: values.extensions === "-" ? [] : values.extensions.split(",") }),
   };
 }
 
