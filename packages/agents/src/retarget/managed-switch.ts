@@ -559,7 +559,7 @@ async function backToOld(move: CloudMove, error: unknown, what: string): Promise
           ? `${domain} leads to ${cloud} already.`
           : `It isn't known whether ${domain} leads to ${cloud} now (${reason}).`;
       const back =
-        at === "cloud" || (await cloudZone(move)) !== undefined
+        at === "cloud" || move.plan.dns.provider === "cloudflare"
           ? `\`${ABORT_COMMAND}\` goes back.`
           : `\`${ABORT_COMMAND}\` goes back; it asks you to type the domain where OpsCrew can't see that it leads there.`;
       return new OpsCrewError(cause.code, `${before}${where} ${started}`, {

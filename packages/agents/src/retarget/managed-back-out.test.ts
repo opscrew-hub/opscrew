@@ -522,7 +522,7 @@ describe.skipIf(!findExecutable("git"))("a way back that can't be walked (featur
     const app = container(h);
     app.lose();
     const error = await caught(abort(h));
-    expect(error.message).toContain("the app's container isn't on");
+    expect(error.message).toContain("The app's container isn't on");
     expect(error.message).toContain("Nothing was changed; the app stays on AWS");
     expect(error.hint).toContain("`opscrew retarget --finish` keeps the app on AWS");
     expect(h.handler.requests.some(({ title }) => title.startsWith("Go back to"))).toBe(false);
