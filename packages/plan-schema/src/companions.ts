@@ -22,6 +22,10 @@ import { StorageVolumeNameSchema } from "./storage-volumes";
 /** Maximum number of companion services one app may declare (covers mailcow with headroom). */
 export const MAX_COMPANIONS = 24;
 
+/** The bounds of a companion's shared memory in MB (`companions[].shmSizeMb`, #617). */
+const MIN_SHM_SIZE_MB = 64;
+const MAX_SHM_SIZE_MB = 4096;
+
 /**
  * Strictly allowlisted Linux capabilities a companion container may request after `cap_drop: [ALL]`.
  * Privileged capabilities (`SYS_ADMIN`, `NET_ADMIN`, `SYS_PTRACE`, `ALL`, etc.) are never allowed.
@@ -344,11 +348,26 @@ export const CompanionServiceSchema = z
       .max(8, { message: "supports at most 8 tmpfs mounts per companion" })
       .optional()
       .describe("Optional writable in-memory tmpfs paths (useful with readOnlyRoot: true)."),
+    shmSizeMb: z
+      .int()
+      .min(MIN_SHM_SIZE_MB)
+      .max(MAX_SHM_SIZE_MB)
+      .optional()
+      .describe(
+        "Size of the container's shared memory (/dev/shm) in MB, 64 to 4096 and at most memoryMb, whose limit it counts toward (Docker gives 64 when absent; PostgreSQL's parallel queries need more).",
+      ),
     capAdd: CapAddSchema.optional().describe(
       "Strictly allowlisted Linux capabilities added back after cap_drop: [ALL] (never SYS_ADMIN, NET_ADMIN, or ALL).",
     ),
   })
   .superRefine((companion, ctx) => {
+    if (companion.shmSizeMb !== undefined && companion.shmSizeMb > companion.memoryMb) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["shmSizeMb"],
+        message: `must be at most the companion's memoryMb (${companion.memoryMb}): shared memory counts toward the container's memory; lower shmSizeMb or raise memoryMb`,
+      });
+    }
     if (companion.envFrom !== undefined) {
       const seenEnvFrom = new Set<string>();
       for (const [i, name] of companion.envFrom.entries()) {

@@ -58,6 +58,23 @@ function issuesOf(result: {
 }
 
 describe("CompanionServiceSchema and helpers (Feature 070)", () => {
+  it("takes shared memory of 64 to 4096 MB, at most the companion's own memory (#617)", () => {
+    const shm = (shmSizeMb: number, memoryMb = 512) =>
+      CompanionServiceSchema.safeParse(makeCompanion({ memoryMb, shmSizeMb }));
+    expect(shm(64).success).toBe(true);
+    expect(shm(512).success).toBe(true);
+    expect(shm(4096, 8192).success).toBe(true);
+    expect(shm(63).success).toBe(false);
+    expect(shm(4097, 8192).success).toBe(false);
+    expect(issuesOf(shm(513))).toEqual([
+      {
+        path: "shmSizeMb",
+        message:
+          "must be at most the companion's memoryMb (512): shared memory counts toward the container's memory; lower shmSizeMb or raise memoryMb",
+      },
+    ]);
+  });
+
   it("parses valid digest-pinned companions with exec-form commands, non-secret env, envFrom, volumes, healthCheck, publicPorts, readOnlyRoot, tmpfs, and allowlisted capAdd", () => {
     const parsed = CompanionServiceSchema.parse(
       makeCompanion({

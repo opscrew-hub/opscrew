@@ -2434,6 +2434,11 @@
             "type": "string",
             "pattern": "^[a-z][a-z0-9-]*$"
           }
+        },
+        "healthTimeoutSeconds": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 900
         }
       },
       "additionalProperties": false
@@ -3700,6 +3705,11 @@
                 "minLength": 1,
                 "maxLength": 160,
                 "pattern": "^[^\\r\\n\\0]*$"
+              },
+              "snapshot": {
+                "description": "How a snapshot copies the folder. \"live\" (the default): while the app runs. \"stopped\": the app and every companion that mounts it stop for the copy and start again, as a database's files need; the app isn't reachable meanwhile. \"none\": never copied, so a restore leaves it as it is and a restore drill starts with an empty one.",
+                "type": "string",
+                "enum": ["live", "stopped", "none"]
               }
             },
             "required": ["name", "dir"],
@@ -4010,6 +4020,12 @@
               "maxLength": 240,
               "pattern": "^\\/[A-Za-z0-9._/-]+$"
             }
+          },
+          "shmSizeMb": {
+            "description": "Size of the container's shared memory (/dev/shm) in MB, 64 to 4096 and at most memoryMb, whose limit it counts toward (Docker gives 64 when absent; PostgreSQL's parallel queries need more).",
+            "type": "integer",
+            "minimum": 64,
+            "maximum": 4096
           },
           "capAdd": {
             "description": "Strictly allowlisted Linux capabilities added back after cap_drop: [ALL] (never SYS_ADMIN, NET_ADMIN, or ALL).",
@@ -7524,6 +7540,11 @@
                     "type": "string",
                     "pattern": "^[a-z][a-z0-9-]*$"
                   }
+                },
+                "healthTimeoutSeconds": {
+                  "type": "integer",
+                  "minimum": 60,
+                  "maximum": 900
                 }
               },
               "additionalProperties": false

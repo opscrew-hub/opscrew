@@ -103,7 +103,7 @@ import { PYTHON_BUILD_FIELDS, pythonBuildIssues } from "./python-runtime";
 import { RUBY_BUILD_FIELDS, rubyBuildIssues } from "./ruby-runtime";
 import { checkServiceVariablesUnique, serviceVariableEntries } from "./service-variables";
 import { StorageServerSchema } from "./storage-server";
-import { hasLocalStorage, storageDirsOverlap, storageVolumesOf } from "./storage-volumes";
+import { storageDirsOverlap, storageVolumeSnapshotOf, storageVolumesOf } from "./storage-volumes";
 import { TuningSchema, tuningIssues } from "./tuning";
 
 /** Services that conflict with a self-hosted Postgres container. */
@@ -2682,6 +2682,12 @@ export const DeploySettingsSchema = z.strictObject({
    * services, outside Portainer (read it with `snapshotStopOf`).
    */
   snapshotStop: z.array(ComponentNameSchema).optional(),
+  /**
+   * The longest a new copy may take to answer its health check, in seconds, wherever one is waited
+   * for: a deploy, a rollback, a canary, a copy the autoscaler adds, a restore drill (#617). Absent:
+   * 60, or 120 for a PHP app.
+   */
+  healthTimeoutSeconds: z.int().min(60).max(900).optional(),
 });
 
 /** How many versions' snapshots stay on the server: `deploy.keepSnapshots`, or 3. */
@@ -2936,7 +2942,8 @@ export function snapshotsByDefault(plan: Pick<DeployPlan, "environment">): boole
  * True when each release snapshots the app's data: on a cloud server, the user's own server, this
  * computer or the user's Portainer, outside a preview environment, with `deploy.snapshots` true or
  * absent ({@link snapshotsByDefault}), and something a release snapshot copies, on the
- * app's server or an extra one: the `sqlite` or kept-files volume, an enabled service of the
+ * app's server or an extra one: the `sqlite` or kept-files volume, a `storage.volumes` folder not set to
+ * `none`, an enabled service of the
  * {@link ONLINE_SNAPSHOT_KINDS}, or one of a stop-only kind {@link snapshotStopOf} names.
  */
 export function snapshotsOn(
@@ -2951,7 +2958,11 @@ export function snapshotsOn(
       service.enabled &&
       (ONLINE_SNAPSHOT_KINDS.some((kind) => kind === service.kind) || stop.includes(service.name)),
   );
-  if (!copied && !hasLocalStorage(plan)) {
+  const folders =
+    plan.storage?.sqlite !== undefined ||
+    plan.storage?.files !== undefined ||
+    storageVolumesOf(plan).some((volume) => storageVolumeSnapshotOf(volume) !== "none");
+  if (!copied && !folders) {
     return false;
   }
   return plan.deploy.snapshots ?? snapshotsByDefault(plan);
@@ -3808,6 +3819,7 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   checkCicd(plan, ctx);
   checkDatabaseRollback(plan, ctx);
   checkSnapshots(plan, ctx);
+  checkHealthTimeout(plan, ctx);
   checkEnvironmentProtection(plan, ctx);
   checkDataEncryption(plan, ctx);
   for (const { path, message } of tuningIssues(plan)) {
@@ -4275,6 +4287,26 @@ function checkDatabaseRollback(plan: DeployPlanFields, ctx: z.RefinementCtx): vo
   }
 }
 
+/** `deploy.healthTimeoutSeconds` only where OpsCrew waits for a new copy's health check. */
+function checkHealthTimeout(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
+  if (plan.deploy.healthTimeoutSeconds === undefined) return;
+  const { provider } = plan.target;
+  const where =
+    plan.mailServer !== undefined
+      ? "a mail server, which OpsCrew starts with mailcow's own files"
+      : plan.gameServer?.runtime === "linuxgsm"
+        ? "a game server on bare metal, which has no container to wait for"
+        : onOneServer(provider) || provider === "localhost" || provider === "portainer"
+          ? undefined
+          : `${targetName(provider)}, which has its own time for a new version to start`;
+  if (where === undefined) return;
+  ctx.addIssue({
+    code: "custom",
+    path: ["deploy", "healthTimeoutSeconds"],
+    message: `has no effect on ${where}; remove deploy.healthTimeoutSeconds`,
+  });
+}
+
 /**
  * The services a snapshot stops are the plan's, turned on, of the stop-only kinds. Scheduled
  * snapshots run on a server or a Portainer (which stops none: the stack has no Docker socket), not
@@ -4320,6 +4352,23 @@ function checkSnapshots(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
         message: `must be empty on a Portainer target: stopping a service needs Docker on the host, which the stack has no access to; snapshot those services by hand with opscrew snapshot, and remove ${path.join(".")}`,
       });
     }
+  }
+  const swarm =
+    (plan.target.provider === "own" || plan.target.provider === "portainer") &&
+    plan.target.swarm === true;
+  for (const [index, volume] of storageVolumesOf(plan).entries()) {
+    if (volume.snapshot !== "stopped") continue;
+    const refused = swarm
+      ? 'can\'t be "stopped" on a Docker Swarm: OpsCrew takes no snapshots there; use "none", or remove it'
+      : plan.target.provider === "portainer"
+        ? 'can\'t be "stopped" on a Portainer target: stopping the app for a copy needs Docker on the host, which the stack has no access to; use "none" and back the folder up yourself, or choose a server target'
+        : undefined;
+    if (refused === undefined) continue;
+    ctx.addIssue({
+      code: "custom",
+      path: ["storage", "volumes", index, "snapshot"],
+      message: refused,
+    });
   }
   const { snapshots } = plan;
   if (snapshots === undefined) return;
