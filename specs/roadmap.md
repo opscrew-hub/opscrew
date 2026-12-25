@@ -51,6 +51,13 @@ Docker Swarm in Portainer.
   page and stops the web copies and workers on every server while the database runs; deploys stay
   closed; the other opens the app once every copy is healthy.
   [specs/107-planned-maintenance/](107-planned-maintenance/).
+- **`109` File storage for apps on AWS and Google Cloud**
+  ([#574](https://github.com/opscrew-hub/opscrew/issues/574), 0.2.18). A private bucket with the app's
+  own sign-in, and `destroy` that keeps the files unless told otherwise.
+  [specs/109-cloud-file-storage/](109-cloud-file-storage/).
+- **`110` Workers and scheduled jobs on Azure, Google Cloud and AWS**
+  ([#575](https://github.com/opscrew-hub/opscrew/issues/575), 0.2.18), and `stop`, `start` and `restart`
+  there. [specs/110-cloud-workers-jobs/](110-cloud-workers-jobs/).
 
 - **Completed release blocker (2026-11-29).** The fix for [#96](https://github.com/opscrew-hub/opscrew/issues/96) landed
   before further feature work. GitHub rejected affected deploy workflows before starting
