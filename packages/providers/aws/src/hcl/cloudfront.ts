@@ -388,7 +388,7 @@ data "aws_ec2_managed_prefix_list" "cloudfront" {
 
 resource "aws_security_group" "cloudfront_origin" {
   name        = "opscrew-\${var.app_name}-\${var.environment}-cloudfront-origin"
-  description = "HTTPS from CloudFront's VPC origin only."
+  description = "HTTPS from the VPC origin of CloudFront only."
   vpc_id      = local.vpc_id
 }
 

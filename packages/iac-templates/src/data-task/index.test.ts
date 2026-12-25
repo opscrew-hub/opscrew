@@ -1,0 +1,88 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { IMAGES } from "../pins";
+import { fakeBin, shWorks } from "../workflow/__fixtures__/sh";
+import { DATA_TASK_MARK, dataTask } from "./index";
+
+const ENGINES = ["postgres", "mysql"] as const;
+
+describe("dataTask", () => {
+  it("runs the catalog's own images, by digest", () => {
+    for (const engine of ENGINES) {
+      const { image, transferImage } = dataTask(engine);
+      expect(image).toBe(`docker.io/library/${engine}@${IMAGES[engine].ref.split("@")[1]}`);
+      expect(transferImage).toBe(`docker.io/rclone/rclone@${IMAGES.rclone.ref.split("@")[1]}`);
+    }
+  });
+
+  it("is small enough for every cloud's task definition, and plain ASCII", () => {
+    for (const engine of ENGINES) {
+      const { script, transferScript } = dataTask(engine);
+      // Amazon's is 64 KB as a whole; a line break or a quote takes two characters there.
+      expect(JSON.stringify(script).length).toBeLessThan(32_000);
+      expect(`${script}${transferScript}`).toMatch(/^[\n -~]*$/);
+    }
+  });
+
+  it.skipIf(!shWorks())("is a script that any sh reads", () => {
+    for (const engine of ENGINES) {
+      const { script, transferScript } = dataTask(engine);
+      for (const input of [script, transferScript]) {
+        const { status, stderr } = spawnSync("sh", ["-n"], { input, encoding: "utf8" });
+        expect(stderr).toBe("");
+        expect(status).toBe(0);
+      }
+    }
+  });
+});
+
+describe.skipIf(!shWorks())("the transfer script", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "opscrew-data-task-")).replaceAll("\\", "/");
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  const run = (step: string, job: string, rclone: string, file = "a.dump") => {
+    fakeBin(dir, { rclone: `#!/bin/sh\n${rclone}` });
+    const { status, stdout } = spawnSync(
+      "sh",
+      [
+        "-c",
+        'PATH="$(cd "$WORK/bin" && pwd):$PATH"; export PATH; exec sh -c "$SCRIPT" - "$1"',
+        "-",
+        step,
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          WORK: dir,
+          SCRIPT: dataTask("postgres").transferScript,
+          DATA_JOB: job,
+          DATA_FILE: file,
+          DATA_DIR: "data",
+          DATA_REMOTE: "bucket:name/dumps",
+        },
+      },
+    );
+    return { status, stdout: stdout.trim() };
+  };
+
+  it("brings a load's file and takes a dump's, and does nothing for another job", () => {
+    const says = 'echo "$*" >> "$WORK/calls"; cat "$WORK/calls" >&2; echo AccessDenied; exit 1';
+    const failed = (job: string) =>
+      `${DATA_TASK_MARK} failed job=${job} step=bucket reason=bucket app=${job === "dump" ? "in" : "unknown"} answer=AccessDenied`;
+    expect(run("fetch", "load", says)).toEqual({ status: 1, stdout: failed("load") });
+    expect(run("store", "dump", says)).toEqual({ status: 1, stdout: failed("dump") });
+    expect(run("store", "load", says)).toEqual({ status: 0, stdout: "" });
+    expect(run("fetch", "check", says)).toEqual({ status: 0, stdout: "" });
+    const sent =
+      'case "$*" in "copyto --retries 3 bucket:name/dumps/a.dump data/a.dump") ;; *) exit 1 ;; esac';
+    expect(run("fetch", "load", sent)).toEqual({ status: 0, stdout: "" });
+    expect(run("fetch", "load", "exit 0", "../a").status).toBe(1);
+  });
+});

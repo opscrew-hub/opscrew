@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { DATA_TASK } from "./__fixtures__/data-task";
 import { applyAwsOverrides, designAwsTarget, renderAwsHcl } from "./index";
 
 /**
@@ -81,6 +82,7 @@ function renderVariant(variant: (typeof VARIANTS)[number], createOidcProvider: b
     // The app's secrets add the reads of them to the roles (#87).
     secretNames: ["DATABASE_URL", "API_KEY"],
     createOidcProvider,
+    dataTask: DATA_TASK,
   });
   return files.map((f) => f.content).join("\n");
 }
