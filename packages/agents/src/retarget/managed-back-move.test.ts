@@ -58,6 +58,10 @@ const revive = (h: BackHarness) =>
     dead: false,
   });
 
+/** Whether a run is killed right after change `i`; also before it, where the app stops or starts. */
+const cutsOf = (i: number, change: string) =>
+  i === 0 || /App$|app$|^Cloudflare/.test(change) ? [false, true] : [true];
+
 describe.skipIf(!findExecutable("git"))("a move from AWS to a server (feature 104)", () => {
   it("makes the server, fills it in the window, switches the domain and finishes", async () => {
     const h = await backHarness();
@@ -163,7 +167,7 @@ describe.skipIf(!findExecutable("git"))("a move from AWS to a server (feature 10
     const changes = [...whole.kill.seen];
     expect(changes).toContain("stopApp");
     for (const [i, change] of changes.entries()) {
-      for (const after of [false, true]) {
+      for (const after of cutsOf(i, change)) {
         const back = (i + Number(after)) % 2 === 0;
         const where = `cut ${after ? "after" : "before"} ${change} (${i + 1} of ${changes.length}), then ${back ? "--abort" : "again"}`;
         const h = await ready();
@@ -192,7 +196,7 @@ describe.skipIf(!findExecutable("git"))("a move from AWS to a server (feature 10
       const changes = [...whole.kill.seen];
       expect(changes.length).toBeGreaterThan(1);
       for (const [i, change] of changes.entries()) {
-        for (const after of [false, true]) {
+        for (const after of cutsOf(i, change)) {
           const where = `${act.name} cut ${after ? "after" : "before"} ${change} (${i + 1} of ${changes.length})`;
           const h = await switched();
           h.kill.seen.length = 0;

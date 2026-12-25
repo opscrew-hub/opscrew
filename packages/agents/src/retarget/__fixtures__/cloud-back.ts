@@ -3,6 +3,7 @@
  * to the fake cloud of `cloud.ts` and finished there, with the fakes turned round. From then on the
  * new server is the side the ordinary move's fakes play, and the cloud keeps the app's usual files.
  */
+import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { FakeContainer, FakeRun } from "@opscrew/connector-docker/testing";
@@ -183,6 +184,14 @@ export async function backHarness(options: BackHarnessOptions = {}) {
     resources: deployedResources({ provider: h.to }),
     serverId: server.id,
   });
+  // Like a real engine's, the same plan made again has the same hash.
+  const plans = undo.plan.bind(undo);
+  undo.plan = async (dir, file, how) => {
+    const made = await plans(dir, file, how);
+    const text = JSON.stringify([how?.destroy === true, made.changes]);
+    await writeFile(file, text);
+    return { ...made, planHash: createHash("sha256").update(text).digest("hex") };
+  };
   const ending = { on: false };
   const sides = new Proxy(h.engine as unknown as IacEngine, {
     get: (own, name) => {
