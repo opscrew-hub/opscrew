@@ -3,11 +3,11 @@
  * records point at the edge, the server's certificate comes through the domain's DNS, and an edge
  * that issues its certificate only then gets a second infrastructure plan with its own approval.
  */
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { HostFactsSchema } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest, FetchLike, ResourceChange } from "@opscrew/contracts";
-import { findExecutable, OpsCrewError } from "@opscrew/core";
+import { findExecutable, OpsCrewError, Redactor } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import {
   type DeployPlan,
@@ -16,10 +16,12 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { createDnssrvClient } from "../dnssrv/client";
 import { dnssrvDrift } from "../dnssrv/drift";
 import {
   closedFor,
   edgeCertificateNote,
+  edgeRecordFile,
   readDnssrvEdge,
   recordCertificate,
   recordDnssrvEdge,
@@ -42,6 +44,7 @@ import {
   SERVER_IPV4,
   SERVER_IPV6,
   testPlan,
+  writeFakeState,
 } from "../testing";
 import { noOtherApps } from "../testing/other-apps";
 import { edgeApprovalNotes, namesBeforeEdgeGoes, originCertificateStep } from "./dnssrv-edge";
@@ -608,7 +611,7 @@ describe.skipIf(!findExecutable("git"))(
         expect(noWww?.names).toEqual(["www.example.com"]);
       });
 
-      it("says what it can't see: a zone that isn't there, or a name this computer doesn't know", async () => {
+      it("says what it can't see: a zone that isn't there", async () => {
         const w = await setup();
         await recordDnssrvEdge(w.deps.paths, bunnyPlan(), EDGE);
         w.dns.zones.clear();
@@ -616,17 +619,103 @@ describe.skipIf(!findExecutable("git"))(
         const left = await leftAtEdge(w.deps, { plan, client: () => w.dns });
         expect(left?.unseen).toBe(true);
         expect(edgeApprovalNotes(plan, gone, left).join(" ")).toMatch(
-          /app\.example\.com.*can't see.*OpsCrew dashboard/,
+          /app\.example\.com.*can't read.*OpsCrew dashboard/,
         );
+      });
 
-        const live = moved(bunnyPlan());
-        const unknown: DeployPlan = {
-          ...live,
-          deployment: { ...live.deployment, url: `https://${DOMAIN}` },
+      describe("without this computer's record of the edge", () => {
+        const SHARED = "cl-ab12cd34.gcdn.co";
+        /** The first run's state, and a record file that is gone. */
+        const forgotten = async (world: World, change: (plan: DeployPlan) => DeployPlan) => {
+          const w = await setup(world);
+          await runProvision(w.deps, { services: w.services });
+          await w.edit(change);
+          await rm(edgeRecordFile(w.deps.paths));
+          await writeFakeState(w.deps.paths);
+          return w;
         };
-        expect(edgeApprovalNotes(unknown, kept).join(" ")).toMatch(
-          /app\.example\.com.*another computer.*OpsCrew dashboard/,
-        );
+        const state = (cname: string, id = "bunny") => ({
+          id,
+          outputs: async () => ({ url: `https://${DOMAIN}`, edge_cname_target: cname }),
+        });
+
+        for (const [what, change, last] of cases) {
+          it(`finds the names by the edge's address in the state: the domain ${what}`, async () => {
+            const w = await forgotten({ changes: changes(last) }, change);
+            // A name from an earlier edit, one that points elsewhere, and one of the user's own.
+            w.dns.add("old.example.com", "CNAME", EDGE_HOST);
+            w.dns.add("shop.example.com", "CNAME", "opscrew-other.b-cdn.net");
+            w.dns.add("mine.example.com", "CNAME", EDGE_HOST, "user");
+            const before = w.handler.requests.length;
+            await runProvision(w.deps, { services: w.services });
+
+            const there = w.atApply[2]?.join(" ") ?? "";
+            expect(there).not.toContain(` ${DOMAIN} `);
+            expect(there).not.toContain(" old.example.com ");
+            expect(there).toContain(" shop.example.com ");
+            expect(there).toContain(" mine.example.com ");
+            const asked = w.handler.requests.slice(before).filter((r) => r.kind === "iac-apply");
+            for (const name of [DOMAIN, "old.example.com", EDGE_HOST]) {
+              expect(asked[0]?.details).toContain(name);
+              expect(asked[1]?.details).toContain(name);
+            }
+            expect(asked[1]).toMatchObject({ allowDestroy: true, confirmPhrase: "shop" });
+          });
+        }
+
+        it("looks at the app's own names only at an address its other apps may share", async () => {
+          const w = await setup();
+          w.dns.add(DOMAIN, "CNAME", SHARED);
+          w.dns.add("shop.example.com", "CNAME", SHARED);
+          const plan = moved(bunnyPlan());
+          const left = await leftAtEdge(w.deps, {
+            ...{ plan, client: () => w.dns, state: state(SHARED, "gcore") },
+          });
+          expect(left).toMatchObject({ names: [DOMAIN], displayName: "Gcore" });
+        });
+
+        it("names the address to look for when the DNS moved away and it can't look", async () => {
+          for (const client of [
+            () => createDnssrvClient({ fetch: bunnyApi(), env: {}, redactor: new Redactor() }),
+            () => new FakeDnssrv([]),
+          ]) {
+            const w = await setup();
+            const plan = elsewhere(bunnyPlan());
+            const left = await leftAtEdge(w.deps, { plan, client, state: state(EDGE_HOST) });
+            expect(left).toMatchObject({ unseen: true, names: [DOMAIN] });
+            const note = edgeApprovalNotes(plan, gone, left).join(" ");
+            expect(note).toContain(DOMAIN);
+            expect(note).toContain(EDGE_HOST);
+            expect(note).toMatch(/before you approve this/);
+          }
+        });
+
+        it("remembers the names an edge keeps serving after the DNS moved elsewhere", async () => {
+          const w = await forgotten({}, (plan) => ({
+            ...plan,
+            dns: { ...plan.dns, provider: "none" },
+          }));
+          await runProvision(w.deps, { services: w.services });
+          expect(records(w.dns)).toEqual([`CNAME ${DOMAIN} ${EDGE_HOST}`]);
+          const later = await leftAtEdge(w.deps, {
+            ...{ plan: elsewhere(bunnyPlan()), client: () => w.dns },
+          });
+          expect(later).toMatchObject({ names: [DOMAIN], displayName: "Bunny.net" });
+        });
+
+        it("asks nothing with nothing left there, or without an edge in the state", async () => {
+          const w = await setup();
+          const plan = moved(bunnyPlan());
+          const client = () => w.dns;
+          expect(await leftAtEdge(w.deps, { plan, client, state: state(EDGE_HOST) })).toBe(
+            undefined,
+          );
+          w.dns.add(DOMAIN, "CNAME", EDGE_HOST);
+          const outputs = async () => ({ url: `https://${DOMAIN}` });
+          expect(
+            await leftAtEdge(w.deps, { plan, client, state: { id: "bunny", outputs } }),
+          ).toBeUndefined();
+        });
       });
     });
 

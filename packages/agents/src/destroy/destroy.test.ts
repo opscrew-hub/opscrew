@@ -3111,6 +3111,39 @@ describe("opscrew destroy with the domain in OpsCrew Managed DNS (#187)", () => 
     }
   });
 
+  it("finds that name by the edge's address in the state without this computer's record (#599)", async () => {
+    const base = dnssrvDeployed();
+    for (const provider of ["dnssrv", "none"] as const) {
+      const dns = new FakeDnssrv(["example.com"]);
+      dns.add("app.example.com", "CNAME", "opscrew-shop.b-cdn.net");
+      dns.add("shop.example.com", "CNAME", "opscrew-other.b-cdn.net");
+      const { deps, services, engine } = await setup({
+        plan: {
+          ...base,
+          dns: { ...base.dns, domain: "new.example.com", provider, proxied: true, edge: "bunny" },
+          security: { ...base.security, httpAllowedFrom: "edge" },
+        },
+        answer: typesEveryName,
+        services: { dnssrv: dns },
+        script: {
+          outputs: {
+            url: "https://app.example.com",
+            edge_cname_target: "opscrew-shop.b-cdn.net",
+          },
+        },
+        env: { BUNNYNET_API_KEY: fakeSecret("generic-password", "bunny-key") },
+      });
+      let atDestroy: string[] | undefined;
+      const check = engine.beforeApply;
+      engine.beforeApply = (hash, kind) => {
+        check?.(hash, kind);
+        atDestroy ??= dns.stored.map(({ fqdn }) => fqdn);
+      };
+      await runDestroy(deps, { services });
+      expect(atDestroy).toEqual(["shop.example.com"]);
+    }
+  });
+
   it("never says names are deleted that it left because they point elsewhere (#599)", async () => {
     const base = dnssrvDeployed();
     const dns = new FakeDnssrv(["example.com"]);
