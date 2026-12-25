@@ -29,7 +29,13 @@ describe("GAME_RCON_SCRIPT", () => {
     ]);
     expect(loaded).toEqual(["node:net"]);
     const api = (context as unknown as { OpsCrewGameRcon: object }).OpsCrewGameRcon;
-    expect(Object.keys(api).sort()).toEqual(["rconEndpoint", "runSourceCommand", "setRconFiles"]);
+    expect(Object.keys(api).sort()).toEqual([
+      "maskedAnswer",
+      "rconEndpoint",
+      "runSourceCommand",
+      "setRconFiles",
+      "withoutParts",
+    ]);
     for (const [id, pattern] of Object.entries(TOKEN_PATTERNS)) {
       expect(GAME_RCON_SCRIPT.match(new RegExp(pattern.source, pattern.flags)), id).toBeNull();
     }
