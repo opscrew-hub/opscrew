@@ -4,6 +4,8 @@
  * among them, its port and health route, the Dockerfile the deploy workflow builds, and the code
  * changes it needs first.
  */
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import type { ManagedCloudAppServices } from "@opscrew/contracts";
 import { releaseCommandInImage } from "@opscrew/iac-templates";
 import type { DeclaredApp, DeployPlan, ProjectFacts } from "@opscrew/plan-schema";
@@ -113,15 +115,21 @@ export async function withManagedApp(
           env: earlier === undefined ? env : keptAppEnv(env, earlier, input.analyzedAt),
         }),
       },
-      codeChanges: running?.codeChanges.length === 0 ? [] : withStatuses(derived, earlier),
+      codeChanges:
+        running?.codeChanges.length === 0 ? [] : withStatuses(derived, earlier, deps.paths.root),
     },
     warnings,
   };
 }
 
-/** `changes` as far as an earlier plan has them done. */
-function withStatuses(changes: CodeChange[], earlier: DeployPlan | undefined): CodeChange[] {
+/** `changes` as far as an earlier plan has them done; a Dockerfile that is gone is to write again. */
+function withStatuses(
+  changes: CodeChange[],
+  earlier: DeployPlan | undefined,
+  root: string,
+): CodeChange[] {
   return changes.map((change) => {
+    if (change.kind === "dockerfile" && !existsSync(join(root, change.path))) return change;
     const before = earlier?.codeChanges.find(
       ({ id, path }) => id === change.id && path === change.path,
     );

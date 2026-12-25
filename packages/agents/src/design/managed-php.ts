@@ -313,6 +313,9 @@ export function managedPhpNotes(input: ManagedPhpInput): {
   return { lines, warnings, ...(timeout === undefined ? {} : { timeout }) };
 }
 
+/** Whether `build` sets the app's PHP runtime, so that a design makes its image for it. */
+export const setsPhp = (build: ManagedPhpInput["build"]): boolean => phpFieldsOf(build).length > 0;
+
 /** The PHP fields `build` sets, in {@link PHP_BUILD_FIELD_KINDS}'s order. */
 function phpFieldsOf(build: ManagedPhpInput["build"]): PhpBuildField[] {
   if (build === undefined) return [];

@@ -26,13 +26,19 @@ import {
   designCloudProcesses,
   keptWorkersLines,
   processesOn,
+  processWarnings,
   withCronNeeds,
   withServerFor,
 } from "../design/cloud-processes";
 import { withDatabaseTls } from "../design/database-tls";
-import { computeRuns, idleProcesses } from "../design/idle-processes";
+import { computeRuns } from "../design/idle-processes";
 import { withManagedApp } from "../design/managed-app";
-import { managedPhpBuild, managedPhpNotes, planPhpFieldsNotUsed } from "../design/managed-php";
+import {
+  managedPhpBuild,
+  managedPhpNotes,
+  planPhpFieldsNotUsed,
+  setsPhp,
+} from "../design/managed-php";
 import { phpSetFlags } from "../design/php-runtime";
 import { appPortFor, noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
@@ -163,6 +169,8 @@ export async function runGcpDesign(
     declared: rawDeclared,
     previous,
     app: deps.paths.app,
+    cloud: "gcp",
+    php: setsPhp({ ...rawDeclared?.app?.build, ...phpSetFlags(options.setFlags).settings }),
   });
   const recommendedPreset = defaultPresetFor(requirements);
   const designedByPreset = new Map<
@@ -311,8 +319,7 @@ export async function runGcpDesign(
   }
   const runs = computeRuns(finalTarget.compute);
   const { declared, notUsed } = declaredFor(runs);
-  const idle = idleProcesses(finalTarget.compute, facts, processes.all);
-  if (idle !== undefined) warnings.push(idle);
+  warnings.push(...processWarnings(finalTarget.compute, facts, processes));
   if (runs.workers) warnings.push(...processes.warnings);
   const php = managedPhpNotes({
     cloud: "gcp",
@@ -432,7 +439,7 @@ export async function runGcpDesign(
       : [];
   for (const line of [
     ...applied.lines,
-    ...(runs.workers ? keptWorkersLines(processes.planned.workers, declared) : []),
+    ...(runs.workers ? keptWorkersLines(processes) : []),
     ...notUsed,
     ...planNotUsed,
   ]) {

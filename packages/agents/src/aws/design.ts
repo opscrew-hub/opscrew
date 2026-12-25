@@ -31,13 +31,19 @@ import {
   designCloudProcesses,
   keptWorkersLines,
   processesOn,
+  processWarnings,
   withCronNeeds,
   withServerFor,
 } from "../design/cloud-processes";
 import { withDatabaseTls } from "../design/database-tls";
-import { computeRuns, idleProcesses } from "../design/idle-processes";
+import { computeRuns } from "../design/idle-processes";
 import { withManagedApp } from "../design/managed-app";
-import { managedPhpBuild, managedPhpNotes, planPhpFieldsNotUsed } from "../design/managed-php";
+import {
+  managedPhpBuild,
+  managedPhpNotes,
+  planPhpFieldsNotUsed,
+  setsPhp,
+} from "../design/managed-php";
 import { phpSetFlags, wordpressProbeNote, wordpressXmlrpcIgnored } from "../design/php-runtime";
 import { appPortFor, noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
@@ -257,6 +263,8 @@ export async function runAwsDesign(
     declared: rawDeclared,
     previous,
     app: deps.paths.app,
+    cloud: "aws",
+    php: setsPhp({ ...rawDeclared?.app?.build, ...phpSetFlags(options.setFlags).settings }),
   });
   const running = processes.all.workers.filter((worker) => worker.enabled);
   const load = workerLoad(running);
@@ -425,8 +433,7 @@ export async function runAwsDesign(
     );
   }
   const { declared, notUsed } = declaredFor(computeRuns(finalTarget.compute));
-  const idle = idleProcesses(finalTarget.compute, facts, processes.all);
-  if (idle !== undefined) warnings.push(idle);
+  warnings.push(...processWarnings(finalTarget.compute, facts, processes));
   // A library in the app's code starts these. Where the app runs all the time, so do they.
   if (
     finalTarget.compute.startsWith("lambda") &&
@@ -579,7 +586,7 @@ export async function runAwsDesign(
       ? planPhpFieldsNotUsed("AWS", previous.app.build, plan.app.build)
       : [];
   // As on a server: one that was taken out of the declared file still runs.
-  const keptWorkers = keptWorkersLines(processes.planned.workers, declared);
+  const keptWorkers = keptWorkersLines(processes);
   for (const line of [...applied.lines, ...keptWorkers, ...notUsed, ...planNotUsed]) {
     const redacted = deps.redactor.redact(line);
     lines.push(redacted);

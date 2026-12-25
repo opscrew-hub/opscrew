@@ -105,6 +105,7 @@ import { publishablePrivateAddress } from "./network";
 export { cloudProcesses } from "./cloud-processes";
 export {
   CRON_ROUTE_MEMORY_MB,
+  callsRoutesWith,
   cronMemoryMb,
   FILES_VOLUME,
   hostSettingsServices,

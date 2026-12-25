@@ -2,7 +2,7 @@
  * Workers and scheduled jobs on the server an app has at AWS, Azure or Google Cloud (feature 110):
  * what `design` offers, and what the next `provision` writes and names. The clouds are fakes.
  */
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   type DeclaredApp,
@@ -15,6 +15,7 @@ import { describe, expect, it } from "vitest";
 import { runAwsDesign } from "../aws/design";
 import { runAzureDesign } from "../azure/design";
 import { runGcpDesign } from "../gcp/design";
+import { generatedValuesFile } from "../shared/app-secrets";
 import type { TestPhaseDeps } from "../testing/deps";
 import {
   type ManagedCloudProject,
@@ -128,6 +129,64 @@ describe.each(SERVERS)("design of an app with workers and jobs on $id's $compute
     );
   });
 
+  it("keeps the size of the server that runs the app once its last worker is off, and says so", async () => {
+    const { deps } = await managedCloudProject(id, { deployed: false });
+    const mailer = (enabled: boolean) =>
+      DeclaredAppSchema.parse({
+        schemaVersion: 1,
+        processes: { workers: [{ name: "mailer", command: "node m.js", memoryMb: 3000, enabled }] },
+      });
+    const sizeOf = ({ target }: DeployPlan) => {
+      const { config = {} } = ("components" in target && target.components.compute) || {};
+      return { aws: config.instanceType, azure: config.vmSize, gcp: config.machineType }[id];
+    };
+    const alone = await design(id, deps, { setFlags, declared: mailer(false) });
+    const beside = await design(id, deps, { setFlags, declared: mailer(true) });
+    expect(sizeOf(beside.plan)).not.toBe(sizeOf(alone.plan));
+    await writeManagedState(deps, beside.plan);
+    // Said by each design, until the user chooses one of the two.
+    for (const _again of [1, 2]) {
+      const { plan, lines } = await design(id, deps, { declared: mailer(false) });
+      expect(sizeOf(plan)).toBe(sizeOf(beside.plan));
+      const said = lines.filter((line) =>
+        line.startsWith("The app keeps what it is deployed with"),
+      );
+      expect(said).toHaveLength(1);
+      expect(said[0]).toContain(`=${sizeOf(beside.plan)}`);
+      expect(said[0]).toContain(`=${sizeOf(alone.plan)} for it now`);
+    }
+  });
+
+  it("keeps the plan's own ones in a move to it, and says what another compute drops", async () => {
+    const { deps } = await managedCloudProject(id, { deployed: false });
+    const { plan } = await design(id, deps);
+    expect(plan.target).toMatchObject({ compute: web });
+    const processes = {
+      workers: [
+        {
+          ...{ name: "mailer", command: "node m.js", source: "user" as const, count: 1 },
+          ...{ single: false, stopGraceSeconds: 30, memoryMb: 256, enabled: true },
+        },
+      ],
+      cron: [{ name: "report", schedule: "@daily", command: "node r.js", enabled: true }],
+    };
+    await writeArtifact("plan", deps.paths.files.plan, { ...plan, processes });
+    const moved = await design(id, deps, { setFlags });
+    expect(moved.plan.processes).toMatchObject(processes);
+
+    await writeArtifact("plan", deps.paths.files.plan, { ...plan, processes });
+    const stayed = await design(id, deps);
+    expect(stayed.plan.processes.cron).toEqual([]);
+    const dropped =
+      id === "aws"
+        ? "report (@daily, node r.js)"
+        : "mailer (node m.js) and report (@daily, node r.js)";
+    expect(stayed.warnings.join("\n")).toContain(
+      `Only opscrew/plan.yaml had ${dropped}, and this design takes ${id === "aws" ? "it" : "them"} out of it.`,
+    );
+    expect(stayed.warnings.join("\n")).toContain("in opscrew/declared.yaml (processes) to keep");
+  });
+
   it("keeps them out of the plan on its other compute, and says so", async () => {
     const { deps } = await managedCloudProject(id, { deployed: false, facts: FACTS });
     const { plan, warnings } = await design(id, deps);
@@ -175,6 +234,27 @@ describe("the lean design of an app with workers and jobs", () => {
     },
   );
 
+  it.each(["azure", "aws"] as const)(
+    "stays as it is on %s for a job no image can run",
+    async (id) => {
+      const { deps } = await managedCloudProject(id, {
+        deployed: false,
+        facts: { cronJobs: FACTS.cronJobs, docker: { dockerfile: "Dockerfile" } },
+      });
+      await writeFile(join(deps.paths.root, "Dockerfile"), "FROM scratch\n");
+      for (const _again of [1, 2]) {
+        const { plan, warnings } = await design(id, deps, { preset: "lean" });
+        const { compute } = plan.target as { compute?: string };
+        expect(compute).not.toMatch(/compose/);
+        const said = warnings.join("\n");
+        expect(said).toMatch(
+          /cron job cleanup calls the app's routes, .*no compute runs such a job/,
+        );
+        expect(said).not.toContain("won't run there");
+      }
+    },
+  );
+
   it("leaves an app that runs on App Service there, and says what doesn't run", async () => {
     const { deps } = await managedCloudProject("azure", { deployed: false });
     const { plan: first } = await design("azure", deps, { preset: "lean" });
@@ -202,7 +282,7 @@ describe.each(SERVERS)("provision of an app on $id's $compute", ({ id, compute, 
       ? await readFile(join(deps.paths.root, "opscrew/runtime/compose.yaml"), "utf8")
       : await text(plan, deps);
 
-  it("names what it adds to an app that runs, once, and renders the same without them", async () => {
+  it("names what it adds to an app that runs until it is there, and renders the same without them", async () => {
     const made = await managedCloudProject(id, {
       deployed: false,
       setFlags: [`compute=${compute}`],
@@ -211,10 +291,10 @@ describe.each(SERVERS)("provision of an app on $id's $compute", ({ id, compute, 
     });
     const { deps, engine } = made;
     engine.resources = [address];
-    const provision = async (plan: DeployPlan) => {
+    const provision = async (plan: DeployPlan, options: { planOnly?: boolean } = {}) => {
       deps.reporter.lines.length = 0;
       await writeArtifact("plan", deps.paths.files.plan, plan);
-      await provisionManagedCloud(id, deps, { plan, engine, secrets: [] });
+      await provisionManagedCloud(id, deps, { plan, engine, secrets: [], ...options });
       const said = deps.reporter.lines.map(({ message }) => message);
       return said.filter((one) => one.startsWith("This adds to the app's server"));
     };
@@ -231,21 +311,32 @@ describe.each(SERVERS)("provision of an app on $id's $compute", ({ id, compute, 
       resources: [{ mode: "managed", type, name, instances: [{ attributes: {} }] }],
     });
 
+    // Also a key of a workflow, a Compose file and the crontab's job, which is no worker of the app.
+    const workers = ["mailer", "jobs", "services", "report"].map((name) => ({
+      name,
+      command: "node m.js",
+    }));
     const declared = DeclaredAppSchema.parse({
       schemaVersion: 1,
       processes: {
-        workers: [{ name: "mailer", command: "node m.js" }],
-        cron: [{ name: "report", schedule: "@daily", command: "node r.js" }],
+        workers,
+        cron: [{ name: "nightly", schedule: "@daily", command: "node r.js" }],
       },
     });
     const { plan } = await design(id, deps, { setFlags: [`compute=${compute}`], declared });
-    expect(await provision(plan)).toEqual([
-      "This adds to the app's server, beside its web process: the worker mailer and the cron job report. They start with the next deploy.",
-    ]);
+    const added = [
+      "This adds to the app's server, beside its web process: the workers mailer, jobs, services and report and the cron job nightly. They start with the next deploy.",
+    ];
+    // A plan alone already writes the files, and the run that asks for its approval says it again.
+    expect(await provision(plan, { planOnly: true })).toEqual(added);
+    expect(await provision(plan)).toEqual(added);
     const after = await written(made);
     expect(after).toContain("mailer");
     expect(after).toContain("supercronic");
     expect(await provision(plan)).toEqual([]);
+    // On another computer, the files say what runs.
+    await rm(generatedValuesFile(deps), { force: true });
+    expect(await provision(plan, { planOnly: true })).toEqual([]);
 
     expect(
       await provision({ ...plan, app: made.plan.app, processes: made.plan.processes }),
@@ -267,5 +358,44 @@ describe("a job on a route", () => {
     expect(plan.processes.cron).toMatchObject([{ name: "cleanup", enabled: false }]);
     expect(warnings.join("\n")).toMatch(/cleanup.*give each job a command/);
     expect(warnings.join("\n")).not.toContain("railpack");
+  });
+});
+
+describe("the Dockerfile that OpsCrew wrote before the app had jobs", () => {
+  it("stops provision on EC2, where nothing else adds what starts the jobs", async () => {
+    const setFlags = ["compute=ec2-compose"];
+    const made = await managedCloudProject("aws", { deployed: false, setFlags, facts: FACTS });
+    const { deps, engine } = made;
+    const { plan } = await design("aws", deps, { setFlags });
+    expect(plan.app.build?.builder).toBe("generated-dockerfile");
+    const file = join(deps.paths.root, plan.app.dockerfile);
+    const provision = () => provisionManagedCloud("aws", deps, { plan, engine, secrets: [] });
+
+    await writeFile(file, "FROM node\n");
+    await expect(provision()).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("lacks supercronic"),
+      hint: expect.stringMatching(/`opscrew adapt`.*\bADD --checksum=sha256:\S+ .*supercronic/),
+    });
+    expect(engine.applied).toBe(0);
+
+    await writeFile(file, "FROM node\nADD supercronic /usr/local/bin/supercronic\n");
+    await expect(provision()).resolves.toMatchObject({ applied: true });
+  });
+
+  it("is written again by adapt once it is deleted", async () => {
+    const { deps } = await managedCloudProject("aws", { deployed: false, facts: FACTS });
+    const { plan } = await design("aws", deps);
+    const codeChanges = plan.codeChanges.map((one) => ({ ...one, status: "applied" as const }));
+    await writeArtifact("plan", deps.paths.files.plan, { ...plan, codeChanges });
+    const statusOf = async () => {
+      const again = await design("aws", deps);
+      return again.plan.codeChanges.find(({ kind }) => kind === "dockerfile")?.status;
+    };
+    const file = join(deps.paths.root, plan.app.dockerfile);
+    await writeFile(file, "FROM node\n");
+    expect(await statusOf()).toBe("applied");
+    await rm(file);
+    expect(await statusOf()).toBe("pending");
   });
 });

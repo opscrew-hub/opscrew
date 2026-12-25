@@ -2,9 +2,15 @@
  * The app's workers and scheduled jobs in a managed cloud's design (feature 110): which the app
  * has, whether the server that runs them is large enough, and what its image needs for the jobs.
  */
+import { join } from "node:path";
 import type { ManagedCloudProviderDefinition } from "@opscrew/contracts";
-import { listText } from "@opscrew/core";
-import { CADDY_MEMORY_MB, detectStack } from "@opscrew/iac-templates";
+import { listText, OpsCrewError, readTextIfExists } from "@opscrew/core";
+import {
+  CADDY_MEMORY_MB,
+  callsRoutesWith,
+  detectStack,
+  supercronicLine,
+} from "@opscrew/iac-templates";
 import {
   type AwsTarget,
   type AzureTarget,
@@ -14,13 +20,19 @@ import {
   type ProjectFacts,
   type Requirements,
   readSchedule,
-  targetArch,
 } from "@opscrew/plan-schema";
 import { withDeclaredComponents } from "../declared";
 import { appMemoryLimits, memoryHeadroom } from "../shared/memory";
 import { appBuildOf, chooseBuilder, probeFor, runtimeLanguageOf } from "./builder";
-import { designCron, designWorkers, routeJobsOffText, uncallableRouteJobs } from "./components";
-import { type CloudCompute, computeRuns } from "./idle-processes";
+import {
+  designCron,
+  designWorkers,
+  newRouteJobs,
+  routeJobsOffText,
+  routeJobsWhy,
+  uncallableRouteJobs,
+} from "./components";
+import { type CloudCompute, computeRuns, idleProcesses } from "./idle-processes";
 
 type Processes = DeployPlan["processes"];
 
@@ -29,8 +41,14 @@ export interface CloudProcesses {
   readonly planned: Processes;
   /** With the declared ones, whatever the compute runs. */
   readonly all: Processes;
-  /** At least one of them is on. */
+  /** Those that a server runs: without the new jobs in {@link unable}. */
+  readonly runs: Processes;
+  /** At least one of those is on. */
   readonly any: boolean;
+  /** Why some jobs run on no server either: they call a route, and the image has no tool for it. */
+  readonly unable?: string;
+  /** Those that are on and that only `opscrew/plan.yaml` has: a compute without them drops them. */
+  readonly onlyPlanned: Processes;
   /** About workers that aren't in the plan. */
   readonly warnings: string[];
 }
@@ -43,6 +61,10 @@ export function designCloudProcesses(input: {
   previous: DeployPlan | undefined;
   /** The further app's key. */
   app: string | undefined;
+  /** The cloud being designed. */
+  cloud: DeployPlan["target"]["provider"];
+  /** The design's PHP settings (feature 083): the image then has PHP. */
+  php: boolean;
 }): CloudProcesses {
   const { facts, previous, declared } = input;
   const { workers, warnings } = designWorkers(input);
@@ -58,12 +80,69 @@ export function designCloudProcesses(input: {
     facts,
     input.app,
   );
+  const build = input.php && facts.docker.dockerfile === undefined ? undefined : imageFor(input);
+  const unable =
+    (input.php && build === undefined) || callsRoutesWith(build?.probe)
+      ? []
+      : newRouteJobs(all.cron, previous);
+  const runs = {
+    workers: all.workers,
+    cron: all.cron.filter(({ name }) => !unable.includes(name)),
+  };
+  const named = (entries: readonly { name: string }[] | undefined, name: string) =>
+    entries?.some((entry) => entry.name === name) === true;
   return {
     planned,
     all,
-    any: [...all.workers, ...all.cron].some(({ enabled }) => enabled),
+    runs,
+    any: [...runs.workers, ...runs.cron].some(({ enabled }) => enabled),
+    ...(unable.length === 0 ? {} : { unable: routeJobsWhy(unable, build?.builder) }),
+    onlyPlanned: {
+      workers: workers.filter(
+        ({ name, source, enabled }) =>
+          enabled && source === "user" && !named(declared?.processes?.workers, name),
+      ),
+      cron: planned.cron.filter(
+        ({ name, enabled, command }) =>
+          enabled &&
+          command !== undefined &&
+          !named(declared?.processes?.cron, name) &&
+          !(facts.cronJobs ?? []).some((job) => "command" in job && job.command === command),
+      ),
+    },
     warnings,
   };
+}
+
+/** What a design warns of on `compute`: what doesn't run there, and what the plan loses there. */
+export function processWarnings(
+  compute: CloudCompute,
+  facts: ProjectFacts,
+  { runs, unable, onlyPlanned }: CloudProcesses,
+): string[] {
+  const can = computeRuns(compute);
+  const idle = idleProcesses(compute, facts, runs);
+  // Each with its command, which this design's plan no longer has.
+  const lost = [
+    ...(can.workers ? [] : onlyPlanned.workers.map(({ name, command }) => `${name} (${command})`)),
+    ...(can.cron
+      ? []
+      : onlyPlanned.cron.map(({ name, schedule, command }) => `${name} (${schedule}, ${command})`)),
+  ];
+  const [it, subject] = lost.length === 1 ? ["it", "It"] : ["them", "They"];
+  return [
+    ...(idle === undefined ? [] : [idle]),
+    ...(can.cron || unable === undefined
+      ? []
+      : [
+          `${unable}, so no compute runs such a job. To run it on a server, give it a command that runs its code in the image instead of the route.`,
+        ]),
+    ...(lost.length === 0
+      ? []
+      : [
+          `Only opscrew/plan.yaml had ${listText(lost)}, and this design takes ${it} out of it. ${subject} would not come back with another compute: write ${it} in opscrew/declared.yaml (processes) to keep ${it}.`,
+        ]),
+  ];
 }
 
 /**
@@ -82,16 +161,8 @@ export function processesOn(compute: CloudCompute, { planned, all }: CloudProces
 }
 
 /** Names the workers that only `opscrew/plan.yaml` has: one taken out of the declared file runs on. */
-export function keptWorkersLines(
-  workers: Processes["workers"],
-  declared: DeclaredApp | undefined,
-): string[] {
-  const own = workers.filter(
-    ({ name, source, enabled }) =>
-      enabled &&
-      source === "user" &&
-      !declared?.processes?.workers?.some((worker) => worker.name === name),
-  );
+export function keptWorkersLines({ onlyPlanned }: Pick<CloudProcesses, "onlyPlanned">): string[] {
+  const own = onlyPlanned.workers;
   if (own.length === 0) return [];
   const one = own.length === 1;
   return [
@@ -101,13 +172,17 @@ export function keptWorkersLines(
 
 type CloudTarget = AwsTarget | AzureTarget | GcpTarget;
 
+/** As Azure's design says it of every setting that a deployed app keeps. */
+const keptSizesText = (setting: string, runs: string, would: string) =>
+  `The app keeps what it is deployed with: ${setting}=${runs}. OpsCrew would choose ${setting}=${would} for it now: give one with \`--set\` to change it.`;
+
 const gb = (memoryMb: number) => `${memoryMb / 1024} GB`;
 
 /**
  * `target` with a server large enough for the app, its workers and its scheduled jobs: the cheapest
  * that is, unless the size it has is. A size the user chose, and that of a server that runs already,
- * stays: another one restarts the server, so the design only says what to choose. An app without
- * workers and jobs keeps its target as it is.
+ * stays: another one restarts the server, so the design only says what to choose. So does one whose
+ * last worker or job is gone. An app that never had any keeps its target as it is.
  */
 export function withServerFor(
   plugin: Pick<ManagedCloudProviderDefinition, "serverSizes"> & {
@@ -125,9 +200,8 @@ export function withServerFor(
 ): { target: unknown; lines: string[]; warnings: string[] } {
   const { processes, choices = [], deployed } = input;
   const designed = plugin.serverSizes?.({ target: input.target });
-  if (designed === undefined || !processes.any || !computeRuns(input.target.compute).cron) {
-    return { target: input.target, lines: [], warnings: [] };
-  }
+  const asDesigned = { target: input.target, lines: [], warnings: [] };
+  if (designed === undefined || !computeRuns(input.target.compute).cron) return asDesigned;
   const { setting, sizes } = designed;
   const withSize = (size: string) =>
     plugin.applyOverrides({ target: input.target, setFlags: [`${setting}=${size}`] }).target;
@@ -140,9 +214,19 @@ export function withServerFor(
       : undefined;
   const { current, currentMemoryMb } = running ?? designed;
   const target = current === designed.current ? input.target : withSize(current);
+  if (!processes.any) {
+    // Another option of the user's brings its own sizes. Azure's design keeps those that run itself.
+    const stays =
+      current !== designed.current &&
+      deployed?.preset === input.target.preset &&
+      input.target.provider !== "azure";
+    return stays
+      ? { target, lines: [keptSizesText(setting, current, designed.current)], warnings: [] }
+      : asDesigned;
+  }
   const [app, ...beside] = appMemoryLimits({
     app: { memoryMb: input.previous?.app.memoryMb ?? 512 },
-    processes: processes.all,
+    processes: processes.runs,
     services: [],
   });
   const limitMb = [app, ...beside].reduce((sum, limit) => sum + (limit?.memoryMb ?? 0), 0);
@@ -186,15 +270,19 @@ export function withServerFor(
  * the deploy adds the program that runs the jobs to the image, and a job that calls a route needs a
  * tool in it. The cloud builds from a Dockerfile, so another builder counts as the user's own.
  */
-function buildForCron(
-  plan: DeployPlan,
-  facts: ProjectFacts,
-  previous: DeployPlan | undefined,
-): DeployPlan["app"]["build"] {
-  const earlier = previous?.target.provider === plan.target.provider ? previous : undefined;
-  const recorded = plan.app.build ?? earlier?.app.build;
-  if (recorded !== undefined) return recorded;
-  const choice = chooseBuilder(facts, undefined, targetArch(plan.target));
+function imageFor({
+  facts,
+  previous,
+  cloud,
+}: {
+  facts: ProjectFacts;
+  previous: DeployPlan | undefined;
+  cloud: DeployPlan["target"]["provider"];
+}): DeployPlan["app"]["build"] {
+  const earlier = previous?.target.provider === cloud ? previous : undefined;
+  if (earlier?.app.build !== undefined) return earlier.app.build;
+  // The architecture decides nothing here.
+  const choice = chooseBuilder(facts, undefined, "amd64");
   if ("refused" in choice || choice.builder === "generated-dockerfile") {
     return "refused" in choice ? undefined : appBuildOf(choice, facts);
   }
@@ -210,7 +298,27 @@ function buildForCron(
 }
 
 /**
- * `plan` with what its scheduled jobs need, when it has any: {@link buildForCron}, the secret that a
+ * Stops a provision whose server would start no job: `opscrew adapt` puts the program that starts
+ * them into the Dockerfile it writes, and leaves one as it is that it wrote before the app had jobs.
+ * Every other image gets the program on top when it is built.
+ */
+export async function requireCronInImage(root: string, plan: DeployPlan): Promise<void> {
+  const { build, dockerfile } = plan.app;
+  if (build?.builder !== "generated-dockerfile") return;
+  if (!plan.processes.cron.some(({ enabled }) => enabled)) return;
+  const text = await readTextIfExists(join(root, dockerfile));
+  if (text === undefined || text.includes("/usr/local/bin/supercronic")) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${dockerfile} is from before the app had cron jobs: it lacks supercronic, the program that starts them, so none would run. Nothing was changed.`,
+    {
+      hint: `Delete ${dockerfile}, then run \`opscrew analyze\`, \`opscrew design\` and \`opscrew adapt\`: adapt writes the Dockerfile for the plan. Or add this line to its end yourself: ${supercronicLine(plan)}. Once the change is merged, run \`opscrew provision\` again.`,
+    },
+  );
+}
+
+/**
+ * `plan` with what its scheduled jobs need, when it has any: {@link imageFor}, the secret that a
  * job on a route sends, and a new job on a route turned off when the image has no tool to call it.
  */
 export function withCronNeeds(
@@ -219,7 +327,7 @@ export function withCronNeeds(
   previous: DeployPlan | undefined,
 ): { plan: DeployPlan; warnings: string[] } {
   if (!plan.processes.cron.some(({ enabled }) => enabled)) return { plan, warnings: [] };
-  const build = buildForCron(plan, facts, previous);
+  const build = plan.app.build ?? imageFor({ facts, previous, cloud: plan.target.provider });
   const built = { ...plan, app: { ...plan.app, ...(build === undefined ? {} : { build }) } };
   const off = uncallableRouteJobs(built, previous);
   const cron = built.processes.cron.map((job) =>

@@ -774,6 +774,11 @@ const ROUTE_CALLS: Record<
     )}`,
 };
 
+/** Whether an image with this probe tool can call a route with the job's secret. */
+export const callsRoutesWith = (
+  probe: NonNullable<DeployPlan["app"]["build"]>["probe"] | undefined,
+): probe is keyof typeof ROUTE_CALLS => probe !== undefined && probe !== "none" && probe !== "wget";
+
 /**
  * The crontab (`<runtimeDir>/crontab` on a server), the cron service's jobs for supercronic:
  * every enabled job of `processes.cron`, in UTC (`CRON_TZ` covers the whole file, and Alpine
@@ -795,7 +800,7 @@ export function crontab(plan: DeployPlan): string {
       lines.push("", `# ${job.name}`, `${job.schedule} ${job.command}`);
       continue;
     }
-    if (probe === "none" || probe === "wget") {
+    if (!callsRoutesWith(probe)) {
       throw new OpsCrewError(
         "INVALID_INPUT",
         `The cron job ${job.name} calls the app's route ${route}, but the app's image has no tool OpsCrew can send the job's Authorization header with (app.build.probe is ${probe} in ${file}).`,

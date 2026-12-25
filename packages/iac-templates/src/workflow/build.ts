@@ -351,6 +351,9 @@ function finalBuild(name: string, inputs: readonly string[], cache: string): str
   ];
 }
 
+/** The Dockerfile line that adds supercronic to the plan's image; none without cron jobs. */
+export const supercronicLine = (plan: DeployPlan): string | undefined => supercronicSeal(plan)[0];
+
 /** The seal's supercronic line when the plan has cron jobs (see {@link supercronicArch}). */
 function supercronicSeal(plan: DeployPlan): string[] {
   const arch = supercronicArch(plan);

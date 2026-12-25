@@ -1005,26 +1005,36 @@ function callsRoutes(plan: DeployPlan): boolean {
  * the renderer refuses it at provision while it still cannot run.
  */
 export function uncallableRouteJobs(plan: DeployPlan, previous: DeployPlan | undefined): string[] {
-  const added = plan.processes.cron.filter(
-    (job) =>
-      job.enabled &&
-      job.route !== undefined &&
-      !(previous?.processes.cron ?? []).some((old) => old.route === job.route),
+  const added = newRouteJobs(plan.processes.cron, previous);
+  return added.length === 0 || callsRoutes(plan) ? [] : added;
+}
+
+/** The names of the enabled jobs of `cron` on routes that no job of the previous plan calls. */
+export function newRouteJobs(
+  cron: DeployPlan["processes"]["cron"],
+  previous: DeployPlan | undefined,
+): string[] {
+  const before = new Set(previous?.processes.cron.map(({ route }) => route));
+  return cron.flatMap(({ name, enabled, route }) =>
+    enabled && route !== undefined && !before.has(route) ? [name] : [],
   );
-  if (added.length === 0 || callsRoutes(plan)) return [];
-  return added.map((job) => job.name);
+}
+
+/** `The cron job tick calls the app's routes, but` why an image of `builder` can't do that. */
+export function routeJobsWhy(names: readonly string[], builder: ImageBuilder | undefined): string {
+  const jobs = `${names.length === 1 ? "The cron job" : "The cron jobs"} ${listText([...names])}`;
+  const why =
+    builder === "own-dockerfile"
+      ? "your own Dockerfile builds the image, so OpsCrew knows no tool in it that can call a route with the job's secret"
+      : "the image is a static site served by Caddy, whose busybox wget cannot send the job's secret, and a static site answers no route";
+  return `${jobs} ${names.length === 1 ? "calls" : "call"} the app's routes, but ${why}`;
 }
 
 /** Why the route jobs `names` are turned off, and what makes them run, for the plan's builder. */
 export function routeJobsOffText(names: readonly string[], plan: DeployPlan): string {
-  const jobs = `${names.length === 1 ? "The cron job" : "The cron jobs"} ${listText([...names])}`;
-  const why =
-    plan.app.build?.builder === "own-dockerfile"
-      ? "your own Dockerfile builds the image, so OpsCrew knows no tool in it that can call a route with the job's secret"
-      : "the image is a static site served by Caddy, whose busybox wget cannot send the job's secret, and a static site answers no route";
   const command =
     "give each job a command that runs its code in the image instead of the route; then set enabled: true.";
-  const off = `${jobs} ${names.length === 1 ? "calls" : "call"} the app's routes, but ${why}, so OpsCrew turned ${names.length === 1 ? "it" : "them"} off in opscrew/plan.yaml (processes.cron). To run ${names.length === 1 ? "it" : "them"}, `;
+  const off = `${routeJobsWhy(names, plan.app.build?.builder)}, so OpsCrew turned ${names.length === 1 ? "it" : "them"} off in opscrew/plan.yaml (processes.cron). To run ${names.length === 1 ? "it" : "them"}, `;
   // A cloud's workflow builds the image from a Dockerfile in any case.
   if (isManagedCloudTarget(plan.target)) return `${off}${command}`;
   const fix =
