@@ -355,7 +355,7 @@ describe.skipIf(!findExecutable("git"))("moving an app to Google Cloud (feature 
   const { address } = CLOUDS.gcp;
 
   it("copies the data, points the domain at the load balancer, and finishes", async () => {
-    const h = await cloudHarness({ to: "gcp" });
+    const h = await cloudHarness({ cloud: "gcp" });
     const first = await run(h, { to: "gcp" });
     expect(first).toMatchObject({ step: "created", done: false });
     const next = first.next.join("\n");
@@ -375,7 +375,7 @@ describe.skipIf(!findExecutable("git"))("moving an app to Google Cloud (feature 
   });
 
   it("goes back after the switch", async () => {
-    const h = await cloudHarness({ to: "gcp" });
+    const h = await cloudHarness({ cloud: "gcp" });
     const before = visits(h);
     expect(await toSwitch(h, { to: "gcp" })).toMatchObject({ step: "switched" });
     expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
@@ -385,7 +385,7 @@ describe.skipIf(!findExecutable("git"))("moving an app to Google Cloud (feature 
   });
 
   it("refuses an option without a load balancer, before anything is made", async () => {
-    const h = await cloudHarness({ to: "gcp" });
+    const h = await cloudHarness({ cloud: "gcp" });
     const error = await caught(run(h, { to: "gcp", option: "lean" }));
     expect(error.message).toContain("no load balancer that serves");
     expect(h.applied).toEqual([]);

@@ -79,7 +79,7 @@ export const CLOUD_ADDRESS = CLOUDS.aws.address;
 
 export interface CloudHarnessOptions extends MoveHarnessOptions {
   /** The cloud the app moves to; AWS by default. */
-  to?: keyof typeof CLOUDS;
+  cloud?: keyof typeof CLOUDS;
   kind?: "postgres" | "mysql";
 }
 
@@ -119,8 +119,8 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
   const provisioned = await moveHarness(options);
   const h = options.kind === "mysql" ? await onMysql(provisioned) : provisioned;
   const dns = options.dns ?? "cloudflare";
-  const { kind = "postgres", to = "aws" } = options;
-  const there = CLOUDS[to];
+  const { kind = "postgres", cloud: id = "aws" } = options;
+  const there = CLOUDS[id];
   const holdsData = options.postgres !== false;
   await writeArtifact("architecture", h.paths.files.architecture, {
     schemaVersion: 1,
@@ -203,7 +203,7 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
         return says("failed reason=unknown app=in");
     }
   };
-  const cloud = fakeCloud(to, {
+  const cloud = fakeCloud(id, {
     ...fakeDatabaseServers().cloud,
     runDataTask,
     listDatabaseCopies: async () => [],
