@@ -42,8 +42,9 @@ on a server. Today nothing runs it on a cloud, and `design` only warns (#540).
   The user is told which one, by its id or time.
 - **FR-10404** The app stops for as short a time as the engine allows. The plan says how long the
   last comparable step took, or that OpsCrew doesn't know.
-- **FR-10405** A throwaway copy has no public address and accepts connections only from OpsCrew's
-  data task. OpsCrew removes it in every outcome and checks that it's gone. When it can't, it says
+- **FR-10405** A throwaway copy has no public address. On AWS it accepts connections only from
+  OpsCrew's data task; on Azure and Google Cloud it sits in the app's private network, and the
+  approval says so. OpsCrew removes it in every outcome and checks that it's gone. When it can't, it says
   so with the copy's name and the command that removes it, and every later run tries first.
 - **FR-10406** No database password, dump or signed address appears in a plan, a log, a report, the
   Terraform state or a process list.

@@ -50,3 +50,4 @@ Starts once #540 is merged. One pull request for T10401 to T10404 and T10408
   - **Effort:** high.
 - [ ] T10407 Live (founder, after the release): `docs/e2e-coverage.md` has the steps per cloud.
   On Azure, check first who owns the database it creates for PostgreSQL: `copy` renames it.
+  On all three, check the marks a restored server gets and how soon it is listed.
