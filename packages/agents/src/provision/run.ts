@@ -1082,12 +1082,14 @@ async function provisionFlow(
   // New values, or older ones than the app has, stop here: before anything is asked (#580). Each
   // preview makes its own.
   if (options.secrets !== false && !previews) {
-    await requireKnownValues(deps, plan, {
+    const { planOnly } = options;
+    const sets = await requireKnownValues(deps, plan, {
       again: rerun,
+      planOnly,
       there: () => appSetUp(plan, { facts: early?.facts, github, gitPlatform }),
     });
     if (github !== undefined) {
-      await requireNewestValues(deps, plan, github, { again: rerun, planOnly: options.planOnly });
+      await requireNewestValues(deps, plan, github, { again: rerun, planOnly, sets });
     }
   }
   // OpsCrew's agent for the dashboard (ADR 0036): on with its token and URL, by their names only;

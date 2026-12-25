@@ -21,7 +21,7 @@ describe("retarget on a computer without the app's values (#580)", () => {
 
   it("stops the same way when GitHub got the app's settings from elsewhere since", async () => {
     const h = await moveHarness({ interactive: false });
-    const [mine, name] = ["2026-10-11T13:00:01Z", "OPSCREW_APP_ENV"];
+    const [mine, name] = ["2026-10-10T13:00:00Z", "OPSCREW_APP_ENV"];
     await writeFile(
       join(h.paths.projectHomeDir, "secret_dates.json"),
       JSON.stringify({ "acme/shop": { [name]: { updatedAt: mine, sha256: "a".repeat(64) } } }),

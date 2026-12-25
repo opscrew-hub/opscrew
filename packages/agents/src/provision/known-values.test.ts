@@ -304,6 +304,17 @@ describe.skipIf(!findExecutable("git"))("a way on in a terminal (#580)", () => {
     expect(secretOf(w.github.secrets.get(APP_ENV))).not.toBe(kept);
   });
 
+  it("stops for the database's password alone when only the app's record is left", async () => {
+    const w = await world();
+    const first = await w.computer("first");
+    await first.provision();
+    w.deploy();
+    await rm(await first.file("generated_values.json"));
+    const { message, hint } = await stops(w, first, () => first.provision());
+    expect(message).toContain("(the password of db)");
+    expect(hint).toContain("POSTGRES_PASSWORD");
+  });
+
   it("never offers that for a database, and says where its password is and how to bring it", async () => {
     const w = await world();
     const first = await w.computer("first");
@@ -610,6 +621,8 @@ describe.skipIf(!findExecutable("git"))("provision with older values than GitHub
         throw new Error("the terminal closed");
       };
     };
+    await set("mine");
+    expect(first.said()).toContain("has these values already");
     // Cut before GitHub got it: the same command again stores it.
     cut(false);
     await expect(set("second")).rejects.toThrow("the terminal closed");

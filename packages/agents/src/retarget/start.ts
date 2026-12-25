@@ -1353,7 +1353,9 @@ export async function startMove(
     };
   }
 
-  if (!isLost) await requireKnownValues(deps, plan, { again: moveAgain, there: () => true });
+  const sets = isLost
+    ? []
+    : await requireKnownValues(deps, plan, { again: moveAgain, there: () => true });
 
   // From here the old side's connection is set aside, and the new side's takes its slot: a stop
   // before the move is recorded puts it back, so nothing is changed.
@@ -1442,7 +1444,9 @@ export async function startMove(
         ? { approvePlanHash: options.approvePlanHash }
         : {}),
     });
-    if (!isLost) await requireNewestValues(deps, plan, session.github, { again: moveAgain });
+    if (!isLost) {
+      await requireNewestValues(deps, plan, session.github, { again: moveAgain, sets });
+    }
     if (options.confirmOff !== undefined) session.confirmedOff = true;
     if (options.identity !== undefined) session.identity = options.identity;
     const copy = lost?.data.copy;

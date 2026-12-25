@@ -13,7 +13,7 @@ import type { ProvisionServices } from "../provision/types";
 
 /**
  * Stops before any change when this computer has none of a live site's generated values, or older
- * ones than GitHub has (#580).
+ * ones than GitHub has, unless the user confirms this in a terminal (#580).
  */
 export async function requireSiteValues(
   deps: PhaseDeps,
@@ -21,11 +21,11 @@ export async function requireSiteValues(
   github: GitHubSetup,
   input: { again: string; planOnly?: boolean | undefined },
 ): Promise<void> {
-  await requireKnownValues(deps, plan, {
-    again: input.again,
+  const sets = await requireKnownValues(deps, plan, {
+    ...input,
     there: () => appSetUp(plan, { github }),
   });
-  await requireNewestValues(deps, plan, github, input);
+  await requireNewestValues(deps, plan, github, { ...input, sets });
 }
 
 /**
