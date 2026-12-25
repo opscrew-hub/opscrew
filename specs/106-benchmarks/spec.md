@@ -12,7 +12,8 @@ database, and end in figures without a meaning.
 ## User stories
 
 - **US1. Is this server right for my app?** After adding a server, the user approves a benchmark. A few
-  minutes later they read what the server can do for this app. Nothing is left on the server.
+  minutes later they read what the server can do for this app. Nothing is left on the server but a short list of the
+  last runs' ids in memory, until it restarts.
 - **US2. My game server stutters.** The benchmark shows how fast and how steady one core is, whether the
   host takes CPU time away, and whether UDP packets are dropped. OpsCrew proposes the settings that
   help, the user approves a plan, and a second benchmark shows the difference.

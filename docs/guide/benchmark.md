@@ -2,7 +2,7 @@
 
 `npx opscrew benchmark` measures what a server can do for the apps on it: the CPU, the memory, the
 disk, and each database, cache or queue that runs there. You see the tests and what they cost
-before anything runs, and nothing is left on the server afterwards.
+before anything runs, and it removes everything it brought afterwards.
 
 ```bash
 npx opscrew benchmark                           # look, show the plan, ask, run, report
@@ -82,7 +82,9 @@ One empty file can stay: the lock a deploy takes in the app's folder, `.start.lo
 deploy makes it anyway; before that one, the benchmark makes it to hold the deploy back.
 
 The finished report waits in the server's memory, not on its disk, for 24 hours at most. It is
-gone once OpsCrew has fetched it.
+gone once OpsCrew has fetched it. What stays there until the server restarts is a small list of the
+ids of the last 50 benchmarks, which only root can read: an id that ran is refused, so a job that is
+retried doesn't run its benchmark twice.
 
 ## What each figure means
 

@@ -20,6 +20,14 @@ export const BENCHMARK_DIR = "/var/lib/opscrew-benchmark";
  */
 export const BENCHMARK_REPORTS_DIR = "/run/opscrew-benchmark";
 
+/**
+ * The ids of the last {@link BENCHMARK_IDS_KEPT} runs that began, one on each line, so that none
+ * starts twice, also after its report is gone. It is the one thing of a benchmark that stays: in
+ * memory, only for root, until the server restarts.
+ */
+export const BENCHMARK_IDS_FILE = "/run/opscrew-benchmark-ids";
+export const BENCHMARK_IDS_KEPT = 50;
+
 /** The transient systemd unit a benchmark runs in; there is at most one on a server. */
 export const BENCHMARK_UNIT = "opscrew-benchmark";
 

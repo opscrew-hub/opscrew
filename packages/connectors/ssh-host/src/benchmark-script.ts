@@ -23,7 +23,13 @@ import {
   TEST_TOOLS,
   TOOL_ENVIRONMENT,
 } from "./benchmark-loads";
-import { BENCHMARK_DIR, BENCHMARK_LABEL, BENCHMARK_REPORTS_DIR } from "./benchmark-look";
+import {
+  BENCHMARK_DIR,
+  BENCHMARK_IDS_FILE,
+  BENCHMARK_IDS_KEPT,
+  BENCHMARK_LABEL,
+  BENCHMARK_REPORTS_DIR,
+} from "./benchmark-look";
 import {
   BENCHMARK_PACKAGES,
   type BenchmarkPlan,
@@ -115,6 +121,29 @@ clean_folder() { # <run id>
     [ -z "$made" ] || rmdir -- "$BASE" 2>/dev/null || true
   fi
   return 0
+}`;
+
+/**
+ * The shell functions over the ids that ran. Only the run at work adds its own, and a start and a
+ * removal look at them under their lock while none is at work.
+ */
+export const ID_FUNCTIONS = `RAN=${BENCHMARK_IDS_FILE}
+used() { grep -qsx -- "$1" "$RAN"; } # <run id>
+# Without the id, then with the last line. It fails, and the list stays as it was, unless the whole
+# new one could be written, as when there is no room.
+keep_ids() { # <run id> [<last line>]
+  kept_ids=''
+  if [ -e "$RAN" ]; then kept_ids=$(grep -vx -- "$1" "$RAN") || [ "$?" = 1 ] || return 1; fi
+  kept_ids=$(printf '%s\\n' "$kept_ids" "\${2:-}" | grep . | tail -n ${BENCHMARK_IDS_KEPT}) || true
+  if [ -z "$kept_ids" ]; then
+    # With a line to add, only a tool that failed leaves nothing.
+    [ -z "\${2:-}" ] || return 1
+    rm -f -- "$RAN"; return
+  fi
+  if ( umask 077; printf '%s\\n' "$kept_ids" > "$RAN.new" ) 2>/dev/null &&
+    [ "$(cat "$RAN.new" 2>/dev/null)" = "$kept_ids" ] && mv -f -- "$RAN.new" "$RAN"; then return 0; fi
+  rm -f -- "$RAN.new" 2>/dev/null || true
+  return 1
 }`;
 
 /** `docker run`'s flags that every container of a run gets. */
@@ -586,6 +615,7 @@ MAX_PRESSURE=${stop.maxMemoryPressure}
 NL='
 '
 ${CLEAN_FUNCTIONS}
+${ID_FUNCTIONS}
 ${LOG_FUNCTION}
 ${CLEAN_MODE}
 ${FUNCTIONS}
@@ -649,6 +679,9 @@ ${plan.dataPath === undefined ? "" : `WORK=${plan.dataPath}/${DATA_FOLDER_PREFIX
 printf '%s\\n' "$RUN" > "$WORK/run"
 mkdir "$DIR/tools"
 if [ "$MODE" = host ]; then chown 65534:65534 "$WORK" "$DIR/tools"; chmod 0700 "$WORK"; fi
+# From here on the id is used: the start that waits for the next line still has its lock. A run
+# that could start a second time by mistake measures nothing.
+keep_ids "$RUN" "$RUN" && used "$RUN" || { log "stopped ids"; finished; }
 log "start"
 ${note === "" ? "" : `log 'note ${Buffer.from(note, "utf8").toString("base64")}'\n`}counters
 prepared=''

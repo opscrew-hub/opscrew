@@ -413,6 +413,26 @@ describe.each(HOSTS)("an app deployed from $name", (host) => {
     });
   });
 
+  it("leaves out the pipeline this command runs in, but no other repository's", async () => {
+    const world = await worldOn(host, { says: "running" });
+    const inPipeline = (repository: string) => ({
+      ...world.deps,
+      env: {
+        ...world.deps.env,
+        CI_PIPELINE_ID: "7",
+        BITBUCKET_BUILD_NUMBER: "7",
+        BITBUCKET_REPO_FULL_NAME: repository,
+      },
+    });
+    const own = await hostDeploy(inPipeline("acme/shop"), world.plan);
+    if (["GitLab", "Bitbucket"].includes(host.name)) expect(own).toEqual({});
+    else expect(own.running).toBeDefined();
+    if (host.name === "Bitbucket") {
+      const other = await hostDeploy(inPipeline("acme/blog"), world.plan);
+      expect(other.running).toBeDefined();
+    }
+  });
+
   it.runIf(host.cancels)("counts a run that is being cancelled as running", async () => {
     const world = await worldOn(host, { says: "cancelling" });
     expect(await hostDeploy(world.deps, world.plan)).toEqual({ running: RUN_PAGE });

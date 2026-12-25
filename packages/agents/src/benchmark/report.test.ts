@@ -281,6 +281,7 @@ describe("the report", () => {
     ["time", "stopped"],
     ["interrupted", "failed"],
     ["folder", "failed"],
+    ["ids", "failed"],
   ])("ends in a report when the run stops early: %s", (why, outcome) => {
     const { report } = reportFrom((log) => [
       ...upTo(log, / end cpu-all$/),
