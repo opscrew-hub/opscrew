@@ -1,4 +1,5 @@
 import {
+  CICD_SET_FIELDS,
   commandFlags,
   designInspectsServer,
   inspectOwnServerForDesign,
@@ -37,6 +38,12 @@ interface DesignFlags {
   env?: string;
 }
 
+/** What `--set` takes for a repository that isn't on GitHub, in `design` and `env add` (#594). */
+export function cicdSetHelp(): string {
+  const fields = CICD_SET_FIELDS.map((field) => `cicd.${field}`).join(", ");
+  return `the repository's Git host when it isn't GitHub (cicd.<setting>=<value>, for ${fields}; e.g. with Azure DevOps or Bitbucket: cicd.registryHost=ghcr.io/acme)`;
+}
+
 /**
  * `--set`'s help. Its Python, Ruby and JavaScript examples name a runtime this release takes, and while the
  * release takes none (the language's release gate is empty) it says so instead of an example design
@@ -62,7 +69,7 @@ function setHelp(): string {
       ? `${jsFields}, once a JavaScript runtime is available: this release takes none yet`
       : `${jsFields}; e.g. build.jsRuntime=${jsRuntime}`;
   const php = `${PHP_SET_FIELDS.map((field) => `build.${field}`).join(", ")}; e.g. build.phpRuntime=php-fpm`;
-  return `Override a setting; repeatable: a PHP app's build (build.<setting>=<value>, for ${php}), a Python app's build (build.<setting>=<value>, for ${python}), a Ruby app's build (build.<setting>=<value>, for ${ruby}), a JavaScript app's build (build.<setting>=<value>, for ${js}) or a managed-cloud component (e.g. compute.service=ec2-compose)`;
+  return `Override a setting; repeatable: a PHP app's build (build.<setting>=<value>, for ${php}), a Python app's build (build.<setting>=<value>, for ${python}), a Ruby app's build (build.<setting>=<value>, for ${ruby}), a JavaScript app's build (build.<setting>=<value>, for ${js}), ${cicdSetHelp()} or a managed-cloud component (e.g. compute.service=ec2-compose)`;
 }
 
 /**

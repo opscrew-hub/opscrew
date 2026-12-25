@@ -26,7 +26,7 @@ import {
 import { CLOUD_TARGET_PROVIDERS } from "@opscrew/providers";
 import { environmentText, repositoryEnvironments } from "../apps/names";
 import type { PhaseDeps } from "../context";
-import { type OwnServerDesignInput, runDesign } from "../design/run";
+import { type OwnServerDesignInput, requireEnvironmentsGitHost, runDesign } from "../design/run";
 import { createDnssrvClient } from "../dnssrv/client";
 import { findDnssrvZone } from "../dnssrv/records";
 import { answersToRequirements } from "../interview/answers";
@@ -436,6 +436,18 @@ export async function addPreviewEnvironment(
       `Change it with \`opscrew design${app} --env ${other}\`, or remove it with \`opscrew env remove ${other}${app}\` first.`,
     );
   }
+  // The repository's Git host, before anything is asked: on a server, whichever it is.
+  await requireEnvironmentsGitHost(deps, {
+    requirements: { ...base, provider: "own" },
+    like: prodPlan,
+    environment: {
+      deploySource: { from: "main" },
+      runner: "github",
+      previews: { cap: 3, lifetimeDays: 7, domain: "example.com", seed: null },
+    },
+    setFlags: options.design?.setFlags,
+    command,
+  });
   const appName = `${baseAppName}-${name}`;
   if (appName.length > PREVIEW_APP_NAME_MAX) {
     throw refusedBeforeChange(

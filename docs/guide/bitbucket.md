@@ -25,8 +25,10 @@ export BITBUCKET_TOKEN="ATCTT..."
 
 ## Container registries
 
-Bitbucket has no universal default container registry, so you must set `cicd.registry` explicitly
-in `opscrew/plan.yaml`:
+When the repository's `origin` is on Bitbucket, `opscrew design` writes the plan's `cicd` block
+(`provider: bitbucket-pipelines`, `workflowPath: bitbucket-pipelines.yml`) with Bitbucket Packages
+as the registry. Choose another one with
+`npx opscrew design --set cicd.registryHost=ghcr.io/<owner>`:
 
 - **Bitbucket Packages (`cicd.registry: bitbucket-packages`, `crg.apkg.io`):** Available on
   org-linked Bitbucket Cloud **Standard** and **Premium** monthly plans (note that Atlassian
@@ -38,10 +40,13 @@ in `opscrew/plan.yaml`:
   3. Bitbucket Pipelines injects short-lived `BITBUCKET_PACKAGES_USERNAME` and
      `BITBUCKET_PACKAGES_TOKEN` automatically per step, so no static registry password is stored.
 - **External registries (`ghcr`, `docker-hub`, or `acr`):** Required on the Bitbucket **Free** plan
-  (50 cloud build minutes/month) or whenever you push to an existing registry. Set `cicd.registry`
-  and `cicd.registryHost` (for example `ghcr.io/<owner>` or `docker.io/<user>`) in
-  `opscrew/plan.yaml` and export `OPSCREW_REGISTRY_USER` and `OPSCREW_REGISTRY_TOKEN` before
+  (50 cloud build minutes/month) or whenever you push to an existing registry. Give design the
+  address, `ghcr.io/<owner>`, `docker.io/<user>` or `<name>.azurecr.io`; it writes `cicd.registry`
+  and `cicd.registryHost`. Then export `OPSCREW_REGISTRY_USER` and `OPSCREW_REGISTRY_TOKEN` before
   `opscrew provision`.
+
+A plan that exists keeps its platform. When it still names GitHub and `origin` is on Bitbucket now,
+design and provision say so. `npx opscrew design --set cicd.provider=bitbucket-pipelines` changes it.
 
 ## Deployment environments, secret exposure, and security
 
@@ -126,6 +131,8 @@ terminal.
   provision and status say so. With the app's DNS on Cloudflare,
   [a Worker in your Cloudflare account](alerts.md#in-your-cloudflare-account-instead-of-github-actions)
   checks the app instead.
+- **`opscrew retarget`:** it stops before anything happens. OpsCrew moves an app to another server
+  only for a repository on GitHub.
 - **`opscrew rotate <name>`:** it stops before anything happens. It has to replace the deploy secrets and pause
   the deploys, which OpsCrew does only on GitHub. Give the app a new value of one of its own secrets
   with `npx opscrew values set <name>`.
@@ -136,7 +143,8 @@ terminal.
 
 - **One production app per repository:** Bitbucket Pipelines reads a single `bitbucket-pipelines.yml`
   at the repository root, so v1 supports one production environment and one app per repository (no
-  `app.key` or additional non-production environments yet).
+  `app.key` or additional non-production environments yet). Its pipeline promotes no image either:
+  prod is deployed on each push to its branch, never promoted from another environment.
 - **Hosted runners only:** v1 runs on Bitbucket-hosted Pipelines runners (`runner: github`);
   self-hosted runners (`runner: server` / `runner: host`) and pull-request previews are refused
   until built.

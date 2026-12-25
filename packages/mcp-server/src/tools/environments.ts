@@ -25,6 +25,7 @@ import { dialogHandler, REQUIRES_USER, requireDialogs } from "./elicitation";
 import {
   andApp,
   appInput,
+  cicdSetInput,
   projectDirInput,
   requireServerTarget,
   runTool,
@@ -94,6 +95,7 @@ export function registerEnvironmentTools(
           .optional()
           .describe("Answers by question id."),
         optionId: z.string().optional().describe("Design option (default recommended)."),
+        ...cicdSetInput,
       }),
       annotations: {
         readOnlyHint: false,
@@ -102,7 +104,7 @@ export function registerEnvironmentTools(
         openWorldHint: true,
       },
     },
-    ({ projectDir, app, name, answers, optionId }, ctx) =>
+    ({ projectDir, app, name, answers, optionId, set }, ctx) =>
       runTool(deps, ctx, "opscrew_env_add", projectDir, async (call) => {
         const appKey = await toolApp(call.projectDir, app);
         const phase = await call.phaseDeps({ app: appKey, environment: name });
@@ -110,6 +112,7 @@ export function registerEnvironmentTools(
           answers: bareAnswerNames(answers ?? {}),
           design: {
             ...(optionId === undefined ? {} : { optionId }),
+            ...(set === undefined ? {} : { setFlags: set }),
             ...(options.catalog === undefined ? {} : { catalog: options.catalog }),
           },
         });

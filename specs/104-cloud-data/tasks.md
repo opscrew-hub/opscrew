@@ -29,7 +29,9 @@ Starts once #540 is merged. One pull request for T10401 to T10404 and T10408
   - **Owns:** `packages/agents/src/snapshot/cloud-restore*.ts`, the command's tests,
     `docs/guide/snapshots.md`
   - **Accept:** decisions 2 to 6; US1; FR-10401 to FR-10404; SC-10401. A test stops the run at each
-    step and starts it again.
+    step and starts it again. `opscrew rotate database` refuses while a run
+    is unfinished, since the data task's own user has the old password. The free space is worked
+    out from the size the cloud reports, not from the last apply.
   - **Effort:** xhigh.
 - [ ] T10404 Files (after T10401)
   - **Owns:** the buckets' HCL, `packages/agents/src/snapshot/cloud-files*.ts`, their tests, the
@@ -46,4 +48,8 @@ Starts once #540 is merged. One pull request for T10401 to T10404 and T10408
   - **Owns:** the same files
   - **Accept:** decision 10; US4, to a server OpsCrew creates and to the user's own.
   - **Effort:** high.
-- [ ] T10407 Live (founder, after the release): `docs/e2e-coverage.md` has the steps per cloud
+- [ ] T10407 Live (founder, after the release): `docs/e2e-coverage.md` has the steps per cloud.
+  On Azure, check first who owns the database it creates for PostgreSQL: `copy` renames it.
+  On all three, check the marks a restored server gets and how soon it is listed.
+  Files: on AWS, restore one uploaded in parts and check that its ETag matches the source's; on
+  Azure, check that a deleted file's versions are listed (`include=versions`).

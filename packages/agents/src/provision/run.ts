@@ -92,7 +92,7 @@ import { mailDnsPlanFile } from "../domain/mail-dns";
 import { builderBranch, followsBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { requireOwnHostnames } from "../environments/hostnames";
-import { requireSharedParts } from "../environments/shared-parts";
+import { requireSharedParts, sharedPartsSource } from "../environments/shared-parts";
 import { hasGameMigration, requireNoGameMigration } from "../game-migrate";
 import { runGcpProvision } from "../gcp";
 import { removeUnusedOutsideCheck } from "../home/outside-check";
@@ -192,7 +192,14 @@ import {
   readableDeployPause,
   rotationPauseRefusal,
 } from "../shared/deploy-pause";
-import { gitHubOnlySettingWarnings, repositoryOf } from "../shared/git-platform";
+import {
+  gitHubOnlySettingWarnings,
+  repositoryOf,
+  requireOriginsPlatform,
+  requirePromotes,
+  requireRootPipeline,
+  requireSourceOnHost,
+} from "../shared/git-platform";
 import { hostPlanFile } from "../shared/host-plan";
 import { hostView } from "../shared/managed-cloud";
 import { placedEngine, requireOwnPlace } from "../shared/managed-place";
@@ -833,6 +840,24 @@ async function provisionFlow(
   await requireOwnHostnames(deps.paths, plan);
   requireOwnCopy(deps.paths, await readRepositoryCopy(deps.paths), await readRecord(deps.paths));
   const git = await requireGitRepo(deps);
+  // A plan for another Git host than origin's (#594); a mail server is deployed from none.
+  if (plan.mailServer === undefined) {
+    await requireOriginsPlatform(deps, plan);
+    for (const warning of [
+      await requirePromotes(deps.paths, plan, "Nothing was changed."),
+      await requireRootPipeline(
+        deps.paths,
+        { provider: plan.cicd.provider, deployed: hasDeployment(plan) },
+        "Nothing was changed.",
+      ),
+    ]) {
+      if (warning !== undefined) deps.reporter.warn(warning);
+    }
+    const source = await sharedPartsSource(deps.paths, plan);
+    if (source !== undefined) {
+      await requireSourceOnHost(deps.paths, source, plan.cicd.provider, "Nothing was changed.");
+    }
+  }
   // A run that commits stops off the environment's branch before it reaches anything.
   if (!options.planOnly || (options.approveHashes ?? []).length > 0) {
     await requireDeployCheckout(git, plan, phase);

@@ -60,8 +60,16 @@ address has one (`AZURE_DEVOPS_HOST=tfs.example.com:8443`).
 
 ## The plan's `cicd` block
 
-`opscrew design` doesn't pick the git platform. After it, set the `cicd` block in
-`opscrew/plan.yaml`:
+When the repository's `origin` is on Azure DevOps, `opscrew design` writes this block into a new
+`opscrew/plan.yaml`. Only you know which registry the image goes to, so design stops before it
+writes anything until you give it (on Azure DevOps Server, the agent pool too):
+
+```bash
+npx opscrew design --set cicd.registryHost=acmeshop.azurecr.io
+npx opscrew design --set cicd.registryHost=acmeshop.azurecr.io --set cicd.pool=Linux-Docker   # Server
+```
+
+It takes `registry` from the address. The block:
 
 ```yaml
 cicd:
@@ -72,11 +80,21 @@ cicd:
   # pool: Linux-Docker                # Azure DevOps Server only: see below
 ```
 
-Remove `workflowPath` if the plan has one, and OpsCrew fills in the pipeline file's path:
+A plan that exists keeps its platform. When it still names GitHub and `origin` is on Azure DevOps
+now, design and provision say so; add `--set cicd.provider=azure-pipelines` to the command above to
+change it.
+
+What Azure Pipelines can't have is left out or refused with the reason: signed images, deploy tags,
+previews, encryption at rest, a server behind a Cloudflare Tunnel, and every target but a cloud
+server, a server you already have and this computer.
+
+`workflowPath` is the pipeline file's path:
 `.azure-pipelines/opscrew-deploy.yml` for the first app's prod,
 `.azure-pipelines/opscrew-deploy-<app>.yml` for a further app and `-<env>.yml` (or
 `-<app>-<env>.yml`) for every other environment. An environment you add later with
-`opscrew env add` takes these fields from prod's plan, and a later `opscrew design` keeps them.
+`opscrew env add` takes these fields from prod's plan, and a later `opscrew design` keeps them. When
+prod isn't on Azure DevOps, or is on your computer, give them there:
+`npx opscrew env add staging --set cicd.registryHost=acmeshop.azurecr.io`.
 
 ### The registry
 
@@ -244,7 +262,11 @@ command in a terminal.
     status say so. With the app's DNS on Cloudflare,
     [a Worker in your Cloudflare account](alerts.md#in-your-cloudflare-account-instead-of-github-actions)
     checks the app instead.
-  - `opscrew promote` stops before anything happens: this pipeline promotes no image.
+  - This pipeline promotes no image, so an environment can't be promoted from another
+    (`--from staging`), and `opscrew promote` stops before anything happens; give the environment a
+    branch of its own, which deploys it on each push.
+  - `opscrew retarget` stops before anything happens: OpsCrew moves an app to another server only for
+    a repository on GitHub.
   - `opscrew rotate <name>` stops before anything happens: it has to replace the deploy secrets and pause the
     deploys, which OpsCrew does only on GitHub. Give the app a new value of one of its own secrets with
     `npx opscrew values set <name>`.

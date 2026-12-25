@@ -40,7 +40,10 @@ OpsCrew uses `GITEA_TOKEN` only for `gitea.com` and the host in `GITEA_HOST`.
 
 ## Plan fields
 
-In `opscrew/plan.yaml`:
+When the repository's `origin` is on Gitea, `opscrew design` writes these fields into a new
+`opscrew/plan.yaml` (all but `registryHost`). For your own Gitea, set `GITEA_HOST` in your environment
+first: OpsCrew recognises the host by it, and uses your token only there and on `gitea.com`, whatever
+`cicd.host` says.
 
 ```yaml
 cicd:
@@ -50,10 +53,15 @@ cicd:
   branch: main
   # For your own Gitea (leave it out on gitea.com):
   host: git.example.com
-  # Only when images go to another registry than Gitea's own:
+  # Only when your Gitea's own registry is at another address (host[:port]):
   registryHost: registry.example.com
 ```
 
+- **What Gitea can't have is left out or refused with the reason:** signed images, deploy tags,
+  previews, encryption at rest, and every target but a cloud server, a server you already have and
+  this computer.
+- **A plan that exists keeps its platform.** When it still names GitHub and `origin` is on Gitea
+  now, design and provision say so. `npx opscrew design --set cicd.provider=gitea-actions` changes it.
 - **`host`:** the hostname your Gitea is served at over `https://`, with its port when it has one
   (`git.example.com:3000`). The workflow uses the registry and the API there. `opscrew design` fills
   it in from `origin`.
@@ -151,6 +159,8 @@ answer from Gitea, let a running deploy end before you reboot or restore one of 
 - **Deploy tags:** `cicd.deployTags` is refused.
 - **`opscrew rollback` and `opscrew promote`:** they stop before anything happens and name the
   workflow to start by hand ([above](#roll-back-or-promote)).
+- **`opscrew retarget`:** it stops before anything happens. OpsCrew moves an app to another server
+  only for a repository on GitHub.
 - **`opscrew rotate <name>`:** it stops before anything happens. It has to replace the deploy secrets and pause
   the deploys, which OpsCrew does only on GitHub. Give the app a new value of one of its own secrets
   with `npx opscrew values set <name>`. `opscrew rotate controller-token` works here too.
