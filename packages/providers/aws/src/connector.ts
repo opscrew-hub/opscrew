@@ -27,6 +27,7 @@ import type {
 } from "@opscrew/contracts";
 import { runAwsDataTask } from "./data-task";
 import { awsDatabaseCopies } from "./database-copy";
+import { deleteAwsDump, startAwsDumpUpload } from "./dump-upload";
 import { awsFileRules, awsFileStore, type Tools } from "./file-store";
 
 /** Standalone user-facing error matching OpsCrew's `{ code, message, hint }` contract without importing `@opscrew/core`. */
@@ -71,6 +72,62 @@ function encodeRfc3986(value: string): string {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** The signature of `text` with the key of Signature Version 4 for a day, a region and a service. */
+function signatureV4(
+  input: { credentials: AwsCredentials; region: string; service: string },
+  dateStamp: string,
+  text: string,
+): string {
+  const kDate = hmac(`AWS4${input.credentials.secretAccessKey}`, dateStamp);
+  const kRegion = hmac(kDate, input.region);
+  const kService = hmac(kRegion, input.service);
+  return hmac(hmac(kService, "aws4_request"), text).toString("hex");
+}
+
+/**
+ * An address that does one request without a sign-in until `seconds` have passed: Signature Version
+ * 4 in the query, over the host alone.
+ */
+export function presignAwsV4Url(input: {
+  readonly method: "PUT";
+  /** Its path is already encoded. */
+  readonly url: string;
+  readonly service: string;
+  readonly region: string;
+  readonly credentials: AwsCredentials;
+  readonly now: Date;
+  readonly seconds: number;
+}): string {
+  const parsed = new URL(input.url);
+  const { amzDate, dateStamp } = formatAmzDate(input.now);
+  const scope = `${dateStamp}/${input.region}/${input.service}/aws4_request`;
+  const query = Object.entries({
+    ...Object.fromEntries(parsed.searchParams),
+    "X-Amz-Algorithm": "AWS4-HMAC-SHA256",
+    "X-Amz-Credential": `${input.credentials.accessKeyId}/${scope}`,
+    "X-Amz-Date": amzDate,
+    "X-Amz-Expires": String(input.seconds),
+    ...(input.credentials.sessionToken === undefined
+      ? {}
+      : { "X-Amz-Security-Token": input.credentials.sessionToken }),
+    "X-Amz-SignedHeaders": "host",
+  })
+    .map(([name, value]) => `${encodeRfc3986(name)}=${encodeRfc3986(value)}`)
+    // By code point, as AWS sorts them.
+    .sort((x, y) => (x < y ? -1 : 1))
+    .join("&");
+  const request = [
+    input.method,
+    parsed.pathname,
+    query,
+    `host:${parsed.host}\n`,
+    "host",
+    "UNSIGNED-PAYLOAD",
+  ].join("\n");
+  const text = ["AWS4-HMAC-SHA256", amzDate, scope, sha256Hex(request)].join("\n");
+  return `${parsed.origin}${parsed.pathname}?${query}&X-Amz-Signature=${signatureV4(input, dateStamp, text)}`;
 }
 
 /** Signs an AWS HTTP request with Signature Version 4 (AWS4-HMAC-SHA256). */
@@ -130,11 +187,7 @@ export function signAwsV4Request(input: {
     sha256Hex(canonicalRequest),
   ].join("\n");
 
-  const kDate = hmac(`AWS4${input.credentials.secretAccessKey}`, dateStamp);
-  const kRegion = hmac(kDate, input.region);
-  const kService = hmac(kRegion, input.service);
-  const kSigning = hmac(kService, "aws4_request");
-  const signature = hmac(kSigning, stringToSign).toString("hex");
+  const signature = signatureV4(input, dateStamp, stringToSign);
 
   return {
     ...lowerHeaders,
@@ -228,6 +281,8 @@ const LOG_LOOKBACK_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_PAGES = 20;
 /** How often RDS is asked whether it has a new password: for ten minutes at most. */
 const PASSWORD_POLL_MS = 5_000;
+/** How long an address takes a part of a dump: a large one over a slow line needs hours. */
+const DUMP_SECONDS = 6 * 60 * 60;
 /** The most services one `DescribeServices` takes. */
 const SERVICES_AT_ONCE = 10;
 
@@ -1029,6 +1084,27 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     },
 
     runDataTask: (input) => runAwsDataTask({ call: callJsonApi, deps, sleep }, input),
+
+    startDumpUpload: (input) =>
+      startAwsDumpUpload(
+        s3Tools(input.region),
+        (path) => {
+          const url = presignAwsV4Url({
+            method: "PUT",
+            url: `${endpointFor(deps, "s3", input.region)}${path}`,
+            service: "s3",
+            region: input.region,
+            credentials: readAwsCredentials(deps),
+            now: now(),
+            seconds: DUMP_SECONDS,
+          });
+          deps.redactor.addLiteral(url, "upload-address");
+          return url;
+        },
+        input,
+      ),
+
+    deleteDump: (input) => deleteAwsDump(s3Tools(input.region), input),
 
     fileStore: ({ region, files }) => awsFileStore(s3Tools(region), files),
 
