@@ -313,6 +313,33 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy for an app at home", ()
     expect(s.github.pulls).toHaveLength(1);
   });
 
+  it("after a change of the domain that was never provisioned, deletes the records its updater kept", async () => {
+    const s = await deployedAtHome();
+    const plan = await readArtifact("plan", s.deps.paths.files.plan);
+    await writeArtifact("plan", s.deps.paths.files.plan, {
+      ...plan,
+      dns: { ...plan.dns, domain: "store.example.com" },
+    });
+    // The new name is another server's at home.
+    s.cloudflare.addRecord(s.cloudflare.zone("example.com", "home"), {
+      type: "A",
+      name: "store.example.com",
+      content: "203.0.113.200",
+      proxied: true,
+      ttl: 1,
+      comment: DNS_UPDATER_RECORD_COMMENT,
+    });
+    s.answer((request) => !request.title.includes("address updater's records"));
+    await expect(runDestroy(s.deps, { services: services(s) })).rejects.toThrow(
+      "Nothing in Cloudflare was changed.",
+    );
+    // The teardown took the updater off the server: this computer's note says what is left.
+    s.host.facts = { ...s.host.facts, dnsUpdaters: [] };
+    s.answer(() => true);
+    await runDestroy(s.deps, { services: services(s) });
+    expect(s.records().updater).toEqual(["A store.example.com"]);
+  });
+
   it("keeps the outside check while another environment is at home", async () => {
     const s = await deployedAtHome();
     const plan = await readArtifact("plan", s.deps.paths.files.plan);
