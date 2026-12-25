@@ -150,7 +150,7 @@ describe("109 opscrew rotate storage on Google Cloud", () => {
 
   it("changes nothing without the approval, or without GitHub to deploy with", async () => {
     const refused = await app({
-      approvalHandler: new ScriptedApprovalHandler((one) => one.kind === "iac-apply"),
+      approvalHandler: new ScriptedApprovalHandler((one) => one.kind !== "remote-exec"),
     });
     await expect(refused.rotate()).rejects.toThrow();
     const alone = await app();
