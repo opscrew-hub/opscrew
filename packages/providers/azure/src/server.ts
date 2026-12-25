@@ -103,6 +103,11 @@ const copiesOf = ({ services }: ManagedCloudProcesses): Record<string, number> =
 /** Whether every worker and cron runs on: Docker starts one that ends again, at a later time. */
 const PROCESSES_STAY_UP = `
 
+    def beside():
+        """Starts what runs beside the app, without --wait: Compose refuses to wait for a container
+        whose image's health check is turned off, as each of these has it."""
+        return docker(*compose, "up", "--detach", "--remove-orphans")
+
     def starts(name):
         """Each container of the worker, or of cron, with whether it runs and since when."""
         listed = ["docker", *compose, "ps", "--all", "--quiet", name]
@@ -131,7 +136,7 @@ const PROCESSES_STAY_UP = `
 /** The workers and cron, once the app of the new version answers. */
 const START_PROCESSES = `
     # Each one's old copy gets its time to finish and is gone before the new one starts.
-    up = docker(*compose, "up", "--detach", "--remove-orphans")
+    up = beside()
     stopped = stopped_process()
     if stopped:
         name, container = stopped
@@ -307,7 +312,7 @@ with tempfile.TemporaryDirectory(dir="/run") as config:
 
     compose = ("compose", "--file", COMPOSE)
 
-    def start(names, values${processes === undefined ? "" : ", *only"}):
+    def start(names, values):
         """Starts what the Compose file says, whose variables have these names, in this order."""
         for index, name in enumerate(names, 1):
             env[f"OPSCREW_SECRET_{index}"] = values.get(name, "")
@@ -315,7 +320,7 @@ with tempfile.TemporaryDirectory(dir="/run") as config:
             ${
               processes === undefined
                 ? '*compose, "up", "--detach", "--remove-orphans", "--wait", "--wait-timeout", "180"'
-                : '*compose, "up", "--detach", *(() if only else ("--remove-orphans",)), "--wait", "--wait-timeout", "180", *only'
+                : '*compose, "up", "--detach", "--wait", "--wait-timeout", "180", "app", "caddy"'
             }
         )${processes === undefined ? "" : PROCESSES_STAY_UP}
 
@@ -335,7 +340,7 @@ with tempfile.TemporaryDirectory(dir="/run") as config:
         write(COMPOSE, good["compose"])
         env["OPSCREW_IMAGE"] = good["image"]
         # The vault's values are the newest; what only the version before it had is in its container.
-        if start(good["secrets"], {**settings, **values}) and keeps_answering(
+        if start(good["secrets"], {**settings, **values}) and ${processes === undefined ? "" : "beside() and "}keeps_answering(
             good["port"], good["path"]
         ):
             stop(said + "\\nThe version before it runs again. What the new version changed in the database stays.")
@@ -349,7 +354,7 @@ with tempfile.TemporaryDirectory(dir="/run") as config:
     good = last_good()
     settings = {} if good is None else container_settings()
     names = [variable for variable, _ in SECRETS]
-    if not start(names, values${processes === undefined ? "" : ', "app", "caddy"'}):
+    if not start(names, values):
         give_up("Docker couldn't start it.")
     if not keeps_answering(PORT, HEALTH_PATH):
         give_up(
