@@ -355,7 +355,17 @@ export async function grantGameSettings(
     retyped: texted,
     requireStopped: result.requireStoppedChanged ? requireStopped : undefined,
   });
-  const checked = parse[place.kind](doc.toJS());
+  const byHand = notGranted(
+    `${file} holds the entry of ${path} in a form this command can't change by itself, such as with a YAML anchor (&name and *name). Change it by hand.`,
+  );
+  let changed: unknown;
+  try {
+    changed = doc.toJS();
+  } catch {
+    // The change took away an anchor (&name) that something else in the file still names.
+    return byHand;
+  }
+  const checked = parse[place.kind](changed);
   if (!checked.success) {
     const [first] = checked.error.issues;
     return notGranted(
@@ -372,10 +382,13 @@ export async function grantGameSettings(
   const entries = place.entries.map((one, at) => (at === index ? wanted : one));
   if (index < 0) entries.push(wanted);
   if (!isDeepStrictEqual(readConfigs(checked.data, place.at), entries)) {
-    return notGranted(
-      `${file} holds the entry of ${path} in a form this command can't change by itself, such as with a YAML anchor (&name and *name). Change it by hand.`,
-    );
+    return byHand;
   }
-  await writeFileAtomic(place.file, doc.toString({ lineWidth: 0 }), { mode: 0o666 });
+  const written = doc.toString({ lineWidth: 0 });
+  await writeFileAtomic(
+    place.file,
+    text.includes("\r\n") ? written.replace(/\r?\n/g, "\r\n") : written,
+    { mode: 0o666 },
+  );
   return { ...result, next: place.next };
 }

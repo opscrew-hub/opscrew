@@ -429,6 +429,28 @@ ${fields}`;
     expect(await text()).toBe(shared);
   });
 
+  it("leaves a file alone when the change takes away an anchor something else names", async () => {
+    const shared = declaredIni(
+      "        - { pointer: /S/slots, type: integer, min: &m 1, max: 8 }\n        - { pointer: /S/rate, type: integer, min: *m, max: 9 }\n",
+    );
+    const { deps, text } = await project(NATIVE, shared);
+    expect(
+      await grantGameSettings(deps, { path: INI, list: ini(), asText: ["S/slots"] }),
+    ).toMatchObject({ code: "not-granted", message: expect.stringContaining("by hand") });
+    expect(await text()).toBe(shared);
+  });
+
+  it("keeps the line endings of a file from Windows", async () => {
+    const lf = declaredIni("        - { pointer: /S/slots, type: integer, min: 1, max: 8 }\n");
+    const { deps, text } = await project(NATIVE, lf.replaceAll("\n", "\r\n"));
+    expect(
+      await grantGameSettings(deps, { path: INI, list: ini(), requireStopped: true }),
+    ).toMatchObject({ requireStoppedChanged: true });
+    const after = (await text()) ?? "";
+    expect(after).toContain("requireStopped: true\r\n");
+    expect(after.replaceAll("\r\n", "")).not.toContain("\n");
+  });
+
   it("refuses a file granted in another way", async () => {
     for (const [entry, said] of [
       [`{ path: a.properties, allowedKeys: [motd] }`, "allowedKeys"],
