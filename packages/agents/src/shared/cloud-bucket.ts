@@ -41,6 +41,13 @@ export function connectedBucket(
   return config?.appAccess === true ? config : undefined;
 }
 
+/** Whether the design has no bucket for the app, or only keeps one that it no longer uses. */
+export function partsFromBucket({ target }: Pick<DeployPlan, "target">): boolean {
+  if (!isManagedCloudTarget(target)) return false;
+  const { storage } = target.components;
+  return storage === undefined || storage.config.appAccess === false;
+}
+
 /**
  * How the app signs in to its bucket: with the `role` it runs as on AWS, as its account with
  * Google's own client (`google`), or with a `key`, as an S3 client on Google Cloud.

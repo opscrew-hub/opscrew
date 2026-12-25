@@ -305,7 +305,7 @@ describe.each(MANAGED_CLOUDS)("a provision on %s while files haven't all gone ba
   };
 
   it("doesn't take the app from its bucket, nor the bucket away", async () => {
-    for (const config of [{}, undefined]) {
+    for (const config of [{ appAccess: false }, undefined]) {
       const project = await stopped();
       await expect(project.provision(config)).rejects.toMatchObject({
         code: "PHASE_PRECONDITION",
@@ -328,10 +328,12 @@ describe.each(MANAGED_CLOUDS)("a provision on %s while files haven't all gone ba
         () => "done",
         (error: unknown) => String(error),
       );
-    expect(await outcome({ appAccess: true })).not.toMatch(unfinished);
+    for (const config of [{}, { appAccess: true }]) {
+      expect(await outcome(config)).not.toMatch(unfinished);
+    }
     project.failing.clear();
     await project.restore(ID, { only: "files" });
-    expect(await outcome({})).not.toMatch(unfinished);
+    expect(await outcome({ appAccess: false })).not.toMatch(unfinished);
   });
 });
 
