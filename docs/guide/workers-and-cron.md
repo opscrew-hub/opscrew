@@ -112,8 +112,11 @@ processes:
 **When the app gets its first job:** a Dockerfile that OpsCrew wrote before that lacks supercronic, so
 `npx opscrew provision` stops and says so. Delete the Dockerfile and run `npx opscrew analyze`,
 `npx opscrew design` and `npx opscrew adapt`, which writes it again for the plan, or add the line that
-`provision` shows to the end of yours. Merge the change, then run `provision` again. An image from your
-own Dockerfile, Buildpacks or Railpack gets supercronic from the deploy.
+`provision` shows to the end of yours. When the image has supercronic already, from its base image or an
+install script, add `RUN supercronic -version` instead. Merge the change, then run `provision` again. To
+go on without the jobs, turn them off (`enabled: false`); without `wp-cron`, WordPress's scheduled posts
+and updates don't run either. An image from your own Dockerfile, Buildpacks or Railpack gets supercronic
+from the deploy.
 
 ### A plain PHP app's `cron.php`
 
