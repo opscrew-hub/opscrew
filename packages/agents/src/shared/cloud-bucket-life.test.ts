@@ -454,15 +454,21 @@ describe.each(MANAGED_CLOUDS)("109 a new provision on %s beside a kept bucket", 
     const stored = new Set<string>();
     const cloud: Partial<ManagedCloudConnector> = {
       writeSecrets: async ({ secrets }) => {
-        for (const { name } of secrets) stored.add(name);
+        for (const { name } of secrets) stored.add(name.replace(/^.*\//, ""));
         return { written: secrets.map(({ name }) => name) };
       },
       storedSecrets: async ({ names }) => names.filter((name) => stored.has(name)),
     };
-    const made = await app(id, { bucket, inState: false, cloud });
+    const made = await app(id, { bucket, inState: false, ...(id === "aws" ? { cloud } : {}) });
     const { deps, plan, engine } = made;
     const { type, name } = BUCKET[id];
     engine.pending = [{ address: addressOf(id), type, name, provider: "x", action: "update" }];
+    const { apply } = engine;
+    engine.apply = async (...args) => {
+      const result = await apply(...args);
+      if (id === "aws") engine.outputs.files = { bucket: NAME, since: "2026-12-25T00:00:00Z" };
+      return result;
+    };
     return { ...made, provision: () => provisionWithValues(id, deps, { plan, engine }) };
   };
 

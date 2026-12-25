@@ -401,7 +401,7 @@ describe.skipIf(!IT_ENABLED)("GCP HCL OpenTofu validation against hashicorp/goog
           "google_memorystore_instance.app",
           "terraform_data.files_since",
         ],
-        ...(fileRules === undefined ? {} : { fileRules }),
+        ...(fileRules === undefined ? { keptBucket: "opscrew-files-0a1b" } : { fileRules }),
         dataTask: DATA_TASK,
         release: RELEASE,
         github: { owner: "acme", repo: "web", environmentName: "prod" },

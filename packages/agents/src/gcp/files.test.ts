@@ -414,7 +414,8 @@ describe("109 what the design says of the app's keys and files on Google Cloud",
     expect(env(again)).toEqual(env(keyed));
     const { plan: off } = await design(deps, ["storage.s3Key=false"]);
     expect(bucketOf(off)?.config.s3Key).toBe(false);
-    expect(env(off)).not.toHaveProperty("AWS_ACCESS_KEY_ID");
+    // Its S3 client has the user's own keys again, as before.
+    expect(env(off)).toEqual(env(plan));
     expect(bucketOf((await design(deps)).plan)?.config.s3Key).toBe(false);
   });
 

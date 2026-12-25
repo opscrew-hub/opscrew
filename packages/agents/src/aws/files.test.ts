@@ -498,6 +498,7 @@ describe("109 the app gets the bucket's name by the road its other settings take
         cloud: { storedSecrets: async () => [], runningVariables: async () => [] },
       });
       if (runs) {
+        await writeManagedState(deps, plan);
         engine.resources = [
           setFlags.length > 0 ? "aws_instance.app" : "aws_ecs_service.app",
           ...(creates ? [] : ["aws_s3_bucket.uploads"]),

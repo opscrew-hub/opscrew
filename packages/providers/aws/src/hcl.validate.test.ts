@@ -336,6 +336,7 @@ describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute 
           : { release: RELEASE }),
         // ec2-compose's SSH rule, with both address families (the plan's default).
         sshAllowedCidrs: ["0.0.0.0/0", "::/0"],
+        ...(variant.files === "existing" ? { keptBucket: "opscrew-files-0a1b" } : {}),
         ...(variant.ownFileRules === true
           ? {
               fileRules: { yours: true },
