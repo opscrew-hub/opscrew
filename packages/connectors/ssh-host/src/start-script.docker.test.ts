@@ -64,6 +64,7 @@ const USER = linuxGsmUser(APP);
 const UNIT = linuxGsmUnitName(APP);
 const STATE = startScriptStateDir(APP);
 const RELEASE = "/srv/apps/bot/game-release.tar";
+const WAITING = "/srv/apps/bot/game-release.waiting";
 const SCRIPT = "scripts/mods.sh";
 const LIST = "mods.txt";
 const game = { app: APP, user: USER, home: HOME, serverScript: "armarserver" };
@@ -82,7 +83,7 @@ const APPROVED = `#!/bin/bash
 echo "installing $(cat "$OPSCREW_RELEASE_FILES/mods.txt")"
 { id -u; id -G; grep -E '^(CapEff|CapBnd|NoNewPrivs):' /proc/self/status; env; } > facts
 if [ -r /root/key ] || touch /srv/apps/bot/x 2>/dev/null || touch "$OPSCREW_RELEASE_FILES/x" 2>/dev/null; then echo escaped >> facts; fi
-[ ! -e slow ] || { echo waiting; sleep 600; }
+if [ -e slow ]; then trap '' TERM; setsid sleep 600 & echo waiting; sleep 600; sleep 600; fi
 if [ -e broken ]; then echo "the mod site said 404"; exit 9; fi
 (exec -a leftover sleep 600) &
 cp "$OPSCREW_RELEASE_FILES/mods.txt" "$OPSCREW_GAME_FILES/mods"
@@ -101,6 +102,27 @@ const deploy = (script: string, list: string) =>
 tar -cf ${RELEASE} ${SCRIPT} ${LIST} && chown deploy:deploy ${RELEASE} && chmod 600 ${RELEASE}`,
     script,
   );
+/** What an approved host plan does for this script and these files, with the step's own lines. */
+const provision = (script: string, list: string) => {
+  ok(`rm -rf /tmp/plan && mkdir -p /tmp/plan/scripts && cat > /tmp/plan/${SCRIPT}`, script);
+  const release = Buffer.from(
+    ok(
+      `cd /tmp/plan && printf '%s' '${list}' > ${LIST} && tar -cf - ${SCRIPT} ${LIST} | base64 -w 0`,
+    ),
+    "base64",
+  );
+  const params = startScriptParams(
+    game,
+    { path: SCRIPT, files: [LIST], sha256: sha256Hex(script), release },
+    undefined,
+  );
+  const lines = startScriptLines(game, params);
+  const variables = { UNIT_NAME: UNIT, ...startScriptVariables(APP, params) };
+  const step = (body: string) => buildScript("test", variables, `${APT_FUNCTIONS}\n${body}`);
+  ok(step(`${lines.read}${lines.apply}`), lines.payload);
+  ok(step(lines.verify));
+  expect(ok(step(`ok=1\n${lines.check}echo "ok=$ok"`))).toBe("ok=1");
+};
 const start = () => sh(`systemctl start ${UNIT}`);
 const stop = () => ok(`systemctl stop ${UNIT}`);
 
@@ -136,22 +158,10 @@ echo secret > /root/key`);
   });
 
   it("installs the helper and the first release with the approved step's own lines", () => {
-    ok("mkdir -p /tmp/first/scripts && cat > /tmp/first/scripts/mods.sh", APPROVED);
-    const release = Buffer.from(
-      ok(`cd /tmp/first && printf one > ${LIST} && tar -cf - ${SCRIPT} ${LIST} | base64 -w 0`),
-      "base64",
-    );
-    const params = startScriptParams(
-      game,
-      { path: SCRIPT, files: [LIST], sha256: sha256Hex(APPROVED), release },
-      undefined,
-    );
-    const lines = startScriptLines(game, params);
-    const variables = { UNIT_NAME: UNIT, ...startScriptVariables(APP, params) };
-    const step = (body: string) => buildScript("test", variables, `${APT_FUNCTIONS}\n${body}`);
-    ok(step(`${lines.read}${lines.apply}`), lines.payload);
-    ok(step(lines.verify));
-    expect(ok(step(`ok=1\n${lines.check}echo "ok=$ok"`))).toBe("ok=1");
+    // A first deploy before the approval left its note.
+    ok(`printf '%s\\n' '${sha256Hex(APPROVED)} ${SCRIPT} ${LIST}' x y > ${WAITING}`);
+    provision(APPROVED, "one");
+    expect(sh(`ls ${WAITING}`).exitCode).not.toBe(0);
     expect(ok(`stat -c '%U:%G:%a' ${startScriptHelperPath(APP)} ${STATE} ${RELEASE}`)).toBe(
       "root:root:755\nroot:root:755\ndeploy:deploy:600",
     );
@@ -212,6 +222,19 @@ echo secret > /root/key`);
     expect(file(`${HOME}/starts`).split("\n").at(-1)).toBe("game starts with three");
   }, 120_000);
 
+  it("changes to another approved script with its own files, and leaves another's note", () => {
+    ok(`printf '%s\\n' '${"0".repeat(64)} ${SCRIPT} ${LIST}' x y > ${WAITING}`);
+    provision(`${APPROVED}# next\n`, "four");
+    expect(ok("ls -A /srv/apps/bot").split("\n").sort()).toEqual([
+      "game-release.tar",
+      "game-release.waiting",
+    ]);
+    expect(sh(`systemctl restart ${UNIT}`).exitCode).toBe(0);
+    expect(file(`${HOME}/starts`).split("\n").at(-1)).toBe("game starts with four");
+    provision(APPROVED, "three");
+    ok(`rm ${WAITING}`);
+  }, 120_000);
+
   it("refuses beside a game started outside its service", () => {
     stop();
     ok(
@@ -224,14 +247,22 @@ echo secret > /root/key`);
     );
   }, 120_000);
 
-  it("stops with its children when the service is stopped meanwhile", () => {
+  it("ends at a stop with its children, though they ignore the signal, and the game stays stopped", () => {
     ok(`touch ${HOME}/slow`);
-    ok(`systemctl start --no-block ${UNIT}`);
+    // The agent waits for its start like this.
+    must(["exec", "-d", NAME, "sh", "-c", `systemctl start ${UNIT}; echo $? > /tmp/started`]);
     ok(`for i in $(seq 30); do pgrep -u ${USER} -x sleep > /dev/null && break; sleep 1; done
 pgrep -u ${USER} -x sleep`);
     expect(sh(`systemctl is-active ${UNIT}`).stdout.trim()).toBe("activating");
     expect(file(`${STATE}/last-start`)).toMatch(/^outcome=running\n/);
+    const starts = file(`${HOME}/starts`);
+    const began = Date.now();
     stop();
+    expect(Date.now() - began).toBeLessThan(40_000);
+    expect(sh(`systemctl is-active ${UNIT}`).stdout.trim()).toMatch(/^(?:inactive|failed)$/);
+    ok("for i in $(seq 10); do [ -s /tmp/started ] && break; sleep 1; done");
+    expect(file("/tmp/started")).not.toBe("0");
+    expect(file(`${HOME}/starts`)).toBe(starts);
     expect(sh(`pgrep -u ${USER}`).stdout).toBe("");
     expect(file(`${STATE}/last-start`)).toMatch(/^outcome=stopped\n/);
     expect(sh(`ls ${STATE}/run`).exitCode).not.toBe(0);

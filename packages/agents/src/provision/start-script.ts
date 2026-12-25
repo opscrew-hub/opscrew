@@ -1,5 +1,9 @@
 import { createHash } from "node:crypto";
-import { type DesiredStartScript, linuxGsmUser } from "@opscrew/connector-ssh-host";
+import {
+  type DesiredStartScript,
+  type LinuxGsmFacts,
+  linuxGsmUser,
+} from "@opscrew/connector-ssh-host";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { type DeployPlan, GAME_START_SCRIPT_LIMITS, linuxGsmOf } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -88,6 +92,15 @@ export function tarOf(files: readonly CommittedFile[]): Buffer {
   return Buffer.concat([...blocks, Buffer.alloc(1024)]);
 }
 
+/** The plan's start script and its files as the checkout's commit has them. */
+export interface CommittedStartScript extends DesiredStartScript {
+  /**
+   * The SHA-256 of `sha256sum`'s lines for all the files, as a deploy notes it when its release
+   * waits for an approval.
+   */
+  digest: string;
+}
+
 /**
  * The plan's start script (`gameServer.linuxgsm.startScript`, issue #609) from the checkout's
  * commit, for the host plan: its SHA-256, which the server checks before each start, and the
@@ -97,7 +110,7 @@ export function tarOf(files: readonly CommittedFile[]): Buffer {
 export async function readStartScript(
   deps: Pick<PhaseDeps, "paths" | "runner">,
   plan: DeployPlan,
-): Promise<DesiredStartScript | undefined> {
+): Promise<CommittedStartScript | undefined> {
   const script = linuxGsmOf(plan)?.startScript;
   if (script === undefined) return undefined;
   const setting = `gameServer.linuxgsm.startScript in ${planFile(plan)}`;
@@ -125,7 +138,24 @@ export async function readStartScript(
     files: script.files ?? [],
     sha256: sha256Hex(content),
     release: tarOf(files),
+    digest: sha256Hex(files.map((file) => `${sha256Hex(file.content)}  ${file.path}\n`).join("")),
   };
+}
+
+/**
+ * Says when the plan installs this commit's files while the last deploy brought others that wait:
+ * the approved ones run, so that deploy's files need another deploy.
+ */
+export function otherReleaseWaitsNote(
+  script: CommittedStartScript | undefined,
+  current: LinuxGsmFacts,
+): string | undefined {
+  const waiting = current.startScriptWaiting;
+  if (script === undefined || waiting === undefined) return undefined;
+  if (waiting === [script.sha256, script.path, ...script.files, script.digest].join(" ")) {
+    return undefined;
+  }
+  return "Note: the last deploy has another version of the game's start script or its files than this commit. This plan is about this commit's. To use the deployed ones, check out that commit and run the command there; to use this commit's from now on, run the deploy workflow for it afterwards.";
 }
 
 /** What the approval of a host plan with a start script says; `undefined` without one. */
@@ -137,5 +167,5 @@ export function startScriptApprovalNote(plan: DeployPlan): string | undefined {
     files.length === 0
       ? ""
       : ` The files it reads (${files.join(", ")}) are not part of the approval: whoever can deploy this app can change them, and with them what the script does.`;
-  return `Note: before each start of the game the server runs ${script.path} from this repository, as ${linuxGsmUser(plan.app.name)}, with internet access and access to all the game's files, but not as root and without OpsCrew's keys or the app's secrets. You approve exactly the script this commit has: after any change to it, the game doesn't start until you approve it again.${reads}`;
+  return `Note: before each start of the game the server runs ${script.path} from this repository, as ${linuxGsmUser(plan.app.name)}, with internet access and access to all the game's files, but not as root and without OpsCrew's keys or the app's secrets. You approve exactly the script this commit has: after any change to it, the server goes on with this one and the files deployed with it until you approve the new one.${reads}`;
 }

@@ -147,6 +147,19 @@ describe("a start script in the LinuxGSM host step (#609)", () => {
     expect(release(`${desired.sha256} ${SCRIPT}`)).toBeDefined();
   });
 
+  it("puts the release there whole before the helper, and reads which release waits", () => {
+    const { apply } = linuxGsmStepScripts(install({ startScript: desired }));
+    const order = [`cat > ".$2.next"`, 'write_file "$START_HELPER"', `mv -fT -- ".$2.next"`];
+    const places = order.map((text) => apply.indexOf(text));
+    expect(places[0]).toBeGreaterThan(0);
+    expect(places).toEqual([...places].sort((a, b) => a - b));
+    const waiting = `${"a".repeat(64)} ${SCRIPT} ${LIST} ${"b".repeat(64)}`;
+    expect(parseLinuxGsmFacts(`user_present=yes\nstart_waiting=${waiting}`)).toMatchObject({
+      startScriptWaiting: waiting,
+    });
+    expect(parseLinuxGsmFacts("start_waiting=$(id)").startScriptWaiting).toBeUndefined();
+  });
+
   it("removes an earlier plan's start script, with the game or alone", () => {
     const current = parseLinuxGsmFacts(
       `user_present=yes\nstart_helper_sha256=${"c".repeat(64)}\nstart_helper_stat=0:0:755`,
@@ -355,6 +368,13 @@ describe.skipIf(process.platform === "win32")("the start script's helper (#609)"
     });
     deploy({ [SCRIPT]: BODY });
     expect(run(helper(), ["deployed"])).toMatchObject({ code: 0, out: "" });
+    expect(existsSync(at(`${state}/last-start`))).toBe(false);
+    // What a deploy compares its commit with, for any user.
+    expect(run(helper(), ["approved"])).toEqual({
+      code: 0,
+      out: `${sha256Hex(BODY)} ${SCRIPT} ${LIST}\n`,
+      err: "",
+    });
     expect(existsSync(at(`${state}/last-start`))).toBe(false);
     expect(startScriptHelperPath("bot")).toBe("/usr/local/libexec/opscrew-linuxgsm-start-bot");
   });

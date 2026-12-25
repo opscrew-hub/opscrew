@@ -11,6 +11,8 @@
  *   through it: the agent's, one after an update, `systemctl`'s and the one at boot.
  * - The helper copies the archive's files into a folder of root's, compares the copied script's
  *   SHA-256 with the approved one, and runs that copy as the game's user, inside the unit's sandbox.
+ * - A deploy whose script isn't the approved one leaves the last approved script and its files in
+ *   place, all of them, and only notes that a release waits ({@link GAME_RELEASE_WAITING_FILE}).
  * - Whatever goes wrong, the game doesn't start, and `last-start` says why.
  */
 import { sha256Hex } from "@opscrew/core";
@@ -23,6 +25,13 @@ export const START_SCRIPT_STATE_DIR = "/var/lib/opscrew-gamesrv";
 
 /** The archive the deploy uploads into the app's folder. */
 export const GAME_RELEASE_FILE = "game-release.tar";
+
+/**
+ * The deploy's note beside it while a release whose script isn't the approved one waits: its
+ * script's SHA-256 with the paths, a digest of all its files, and the time. The last approved
+ * release stays in use meanwhile.
+ */
+export const GAME_RELEASE_WAITING_FILE = "game-release.waiting";
 
 /** How long the start script may run. */
 export const START_SCRIPT_MINUTES = 30;
@@ -110,12 +119,15 @@ export const START_SCRIPT_FACTS = {
   startScriptStateStat: z.string().optional(),
   /** The deployed release's script and files, as the helper reads them: `<sha256> <path>…`. */
   startScriptDeployed: z.string().optional(),
+  /** The release that waits for an approval: `<sha256> <path>… <digest of all its files>`. */
+  startScriptWaiting: z.string().optional(),
 };
 export interface StartScriptFacts {
   startScriptHelperSha256?: string | undefined;
   startScriptHelperStat?: string | undefined;
   startScriptStateStat?: string | undefined;
   startScriptDeployed?: string | undefined;
+  startScriptWaiting?: string | undefined;
 }
 
 interface HelperInput {
@@ -130,7 +142,8 @@ interface HelperInput {
 
 /**
  * The root-owned helper (`0755`, `root:root`). Without an argument it runs as `ExecStartPre` of the
- * game's unit; `deployed` prints what the deployed release holds and changes nothing.
+ * game's unit; `deployed` prints what the deployed release holds and `approved` what it must hold,
+ * and neither changes anything. The deploy asks for `approved` as the deploy user.
  */
 export function renderStartScriptHelper(input: HelperInput): string {
   const app = AppNameSchema.parse(input.app);
@@ -154,6 +167,11 @@ release='${APPS_DIR}/${app}/${GAME_RELEASE_FILE}'
 state='${startScriptStateDir(app)}'
 run="$state/run"
 limit=${START_SCRIPT_MINUTES * 60}
+
+if [ "\${1:-}" = approved ]; then
+  echo "$sha256 $paths"
+  exit 0
+fi
 
 # as USER COMMAND...: with that user's groups alone, no capability, and no way to get one.
 as() {
@@ -234,7 +252,7 @@ for socket in "$home/.tmux/tmux-$(id -u "$user")/${serverScript}"-*; do
     refuse game-running "it already runs outside its service, so its start script $script did not run. Stop that game, then start it again."
   fi
 done
-trap 'rm -rf -- "$run"; record stopped; exit 143' HUP INT TERM
+trap "trap '' HUP INT TERM; end_leftovers; rm -rf -- '$run'; record stopped; exit 143" HUP INT TERM
 record running || refuse server "OpsCrew's helper could not write in $state. Check the server's free disk space, then start it again."
 
 # From here on only root's copies count: the deploy and the game can't change them.
@@ -408,6 +426,9 @@ export function startScriptPaths(app: string): Record<string, string> {
   return {
     START_HELPER: startScriptHelperPath(app),
     START_STATE: startScriptStateDir(app),
+    START_RELEASE_DIR: `${APPS_DIR}/${app}`,
+    START_RELEASE_FILE: GAME_RELEASE_FILE,
+    START_WAITING_FILE: GAME_RELEASE_WAITING_FILE,
   };
 }
 
@@ -426,8 +447,6 @@ export function startScriptVariables(
       params.startScriptRelease === undefined
         ? ""
         : sha256Hex(Buffer.from(params.startScriptRelease, "base64")),
-    START_RELEASE_DIR: `${APPS_DIR}/${app}`,
-    START_RELEASE_FILE: GAME_RELEASE_FILE,
   };
 }
 
@@ -447,8 +466,11 @@ export interface StartScriptLines {
 
 const START_FAILURE = "Could not start $UNIT_NAME. Check its journal and retry.";
 
-/** Removes the helper and root's folder; also part of the game's removal. */
+/** Removes the helper, root's folder and the release; also part of the game's removal. */
 export const REMOVE_START_SCRIPT = `rm -f -- "$START_HELPER"
+if [ -d "$START_RELEASE_DIR" ] && id -u deploy >/dev/null 2>&1; then
+  runuser -u deploy -- rm -f -- "$START_RELEASE_DIR/$START_RELEASE_FILE" "$START_RELEASE_DIR/$START_WAITING_FILE" </dev/null || true
+fi
 rm -rf -- "$START_STATE"
 rmdir -- "$(dirname "$START_STATE")" 2>/dev/null || true
 `;
@@ -506,29 +528,37 @@ IFS= read -r start_helper_b64 && IFS= read -r start_release_b64 ||
 }
 state_root=$(dirname "$START_STATE")
 [ ! -L "$state_root" ] && [ ! -L "$START_STATE" ] || fail "$START_STATE must not be a symlink."
-install -d -m 0755 -o root -g root "$state_root" "$START_STATE"
-printf '%s' "$start_helper_b64" | base64 -d | write_file "$START_HELPER" 0755 root:root
-rm -f -- "$START_STATE/last-start"
-[ "$(sha256sum "$START_HELPER" | awk '{print $1}')" = "$START_HELPER_SHA" ] ||
-  { rm -f "$START_HELPER"; fail "The start script's helper does not match the approved plan. Run the command again."; }
+[ "$(printf '%s' "$start_helper_b64" | base64 -d | sha256sum | awk '{print $1}')" = "$START_HELPER_SHA" ] ||
+  fail "The start script's helper does not match the approved plan. Run the command again."
+id -u deploy >/dev/null 2>&1 || fail "The game's start script needs the deploy user."
 ${
   release === undefined
     ? ""
-    : `# As the deploy workflow does it, for a server whose release has no such script or files yet.
-id -u deploy >/dev/null 2>&1 || fail "The game's start script needs the deploy user."
+    : `# For a server whose release has no such script or files. It arrives whole before the helper
+# changes, so whatever fails here leaves the last approved script and its files in use.
 [ -d "$START_RELEASE_DIR" ] || runuser -u deploy -- mkdir -m 0750 -- "$START_RELEASE_DIR" </dev/null
 printf '%s' "$start_release_b64" | base64 -d |
   runuser -u deploy -- sh -c 'set -eu
 umask 077
 cd "$1"
-tmp=$(mktemp ".$2.XXXXXX")
-trap "rm -f -- $tmp" EXIT
-cat > "$tmp"
-[ "$(sha256sum "$tmp" | cut -d " " -f 1)" = "$3" ]
-mv -fT -- "$tmp" "$2"' sh "$START_RELEASE_DIR" "$START_RELEASE_FILE" "$START_RELEASE_SHA" ||
+rm -f -- ".$2.next"
+cat > ".$2.next"
+[ "$(sha256sum ".$2.next" | cut -d " " -f 1)" = "$3" ]' sh "$START_RELEASE_DIR" "$START_RELEASE_FILE" "$START_RELEASE_SHA" ||
   fail "OpsCrew could not put the start script and its files in $START_RELEASE_DIR. Check the server's free disk space, then run the command again."
 `
-}`,
+}install -d -m 0755 -o root -g root "$state_root" "$START_STATE"
+rm -f -- "$START_STATE/last-start"
+printf '%s' "$start_helper_b64" | base64 -d | write_file "$START_HELPER" 0755 root:root
+${
+  release === undefined
+    ? ""
+    : `runuser -u deploy -- sh -c 'cd "$1" && mv -fT -- ".$2.next" "$2"' sh "$START_RELEASE_DIR" "$START_RELEASE_FILE" </dev/null ||
+  fail "OpsCrew could not put the start script and its files in $START_RELEASE_DIR. Run the command again."
+`
+}# A release that waited for this approval waits no more.
+runuser -u deploy -- sh -c 'cd "$1" 2>/dev/null || exit 0
+[ "$(head -n 1 "$2" 2>/dev/null)" != "$3" ] || rm -f -- "$2"' sh "$START_RELEASE_DIR" "$START_WAITING_FILE" "$START_DEPLOYED" </dev/null
+`,
     verify: `
 ${inPlace}start_script_ok || fail "The start script's helper $START_HELPER or its folder differs from the approved plan." 5
 [ "$("$START_HELPER" deployed)" = "$START_DEPLOYED" ] || fail "The release on the server lacks the approved start script or a file it reads." 5`,
@@ -544,6 +574,10 @@ export const INSPECT_START_SCRIPT = `if [ -f "$START_HELPER" ] && [ ! -L "$START
   echo "start_helper_stat=$start_stat"
   if [ "$start_stat" = ${HELPER_STAT} ]; then echo "start_deployed=$("$START_HELPER" deployed)"; fi
 fi
+if [ -e "$START_RELEASE_DIR/$START_WAITING_FILE" ]; then
+  start_waiting=$(runuser -u deploy -- timeout 10 head -c 4096 "$START_RELEASE_DIR/$START_WAITING_FILE" 2>/dev/null </dev/null | head -n 2 | tr '\\n' ' ') || start_waiting=""
+  echo "start_waiting=\${start_waiting% }"
+fi
 if [ -d "$START_STATE" ]; then echo "start_state_stat=$(stat -c '%u:%g:%a' "$START_STATE")"; fi`;
 
 /** Reads {@link INSPECT_START_SCRIPT}'s lines. */
@@ -558,6 +592,10 @@ export function parseStartScriptFacts(map: ReadonlyMap<string, string>): StartSc
     startScriptHelperStat: matching("start_helper_stat", stat),
     startScriptStateStat: matching("start_state_stat", stat),
     startScriptDeployed: matching("start_deployed", /^[0-9a-f]{64}(?: [A-Za-z0-9._/-]+)+$/),
+    startScriptWaiting: matching(
+      "start_waiting",
+      /^[0-9a-f]{64}(?: [A-Za-z0-9._/-]+)+ [0-9a-f]{64}$/,
+    ),
   };
   return Object.fromEntries(Object.entries(facts).filter(([, value]) => value !== undefined));
 }

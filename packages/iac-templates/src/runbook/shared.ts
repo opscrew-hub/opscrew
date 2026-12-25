@@ -394,7 +394,7 @@ function startScriptLines(plan: DeployPlan, environments: Parameters<typeof opsc
   const files = (script.files ?? []).map((file) => `\`${file}\``).join(", ");
   return [
     `Before each start of the game the server runs \`${script.path}\` as the game's user. A start waits for it, for up to ${GAME_START_SCRIPT_MINUTES} minutes, and doesn't go on when it fails.`,
-    `The workflow puts the script${files === "" ? "" : ` and the files it reads (${files})`} on the server. ${files === "" ? "A" : "Those files take effect at the next start, but a"} changed script is only run once \`${opscrew(plan, "provision", environments)}\` has shown it and you approved it.`,
+    `The workflow puts the script${files === "" ? "" : ` and the files it reads (${files})`} on the server. ${files === "" ? "A" : "Those files take effect at the next start, but a"} changed script is only run once \`${opscrew(plan, "provision", environments)}\` has shown it and you approved it. Until then the last approved script stays in use with the files deployed with it.`,
     `When a start fails, \`${opscrew(plan, "status", environments)}\` shows the script's exit code and its last lines.`,
   ];
 }

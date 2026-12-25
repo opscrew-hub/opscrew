@@ -1,3 +1,4 @@
+import { GAME_RELEASE_WAITING_FILE, startScriptHelperPath } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { linuxGsmService } from "@opscrew/iac-templates";
 import { type DeployPlan, linuxGsmOf } from "@opscrew/plan-schema";
@@ -16,6 +17,16 @@ export interface StartScriptStatus {
   reason?: string;
   /** Its last lines when it failed, redacted. */
   lines?: string[];
+}
+
+/** What `opscrew status` finds of a native game's start script. */
+export interface StartScriptState {
+  /** The last run. */
+  linuxGsmStartScript?: StartScriptStatus;
+  /** When a deploy brought a script that waits for an approval; the last approved one runs. */
+  linuxGsmStartScriptWaiting?: { deployedAt: string };
+  /** The script an earlier plan approved, which still runs though the plan has none any more. */
+  linuxGsmStartScriptLeft?: string;
 }
 
 const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/;
@@ -54,31 +65,45 @@ export function parseLastStart(text: string): StartScriptStatus | undefined {
 }
 
 /**
- * Reads the last run of the plan's start script over `shell`, as the deploy user; `undefined` for a
- * plan without one, before its first run, and when the server doesn't answer.
+ * Reads the last run of the plan's start script over `shell`, as the deploy user, and whether a
+ * newer one waits for an approval. For a plan without one: whether the server still runs an earlier
+ * plan's. Nothing when the server doesn't answer.
  */
 export async function readStartScriptStatus(
   shell: RemoteExec,
   plan: DeployPlan,
   redact: (text: string) => string,
-): Promise<StartScriptStatus | undefined> {
-  if (linuxGsmOf(plan)?.startScript === undefined) return undefined;
-  const result = await shell
-    .run(
-      `systemctl is-active ${linuxGsmService(plan)} 2>/dev/null; cat /var/lib/opscrew-gamesrv/${plan.app.name}/last-start 2>/dev/null`,
-      { timeoutMs: 30_000 },
+): Promise<StartScriptState> {
+  const app = plan.app.name;
+  const ask = async (command: string) =>
+    (await shell.run(command, { timeoutMs: 30_000 }).catch(() => undefined))?.stdout ?? "";
+  if (linuxGsmOf(plan)?.startScript === undefined) {
+    const approved = await ask(`${startScriptHelperPath(app)} approved 2>/dev/null || true`);
+    const left = /^[0-9a-f]{64} ([A-Za-z0-9._/-]{1,100})(?: |\n|$)/.exec(approved)?.[1];
+    return left === undefined ? {} : { linuxGsmStartScriptLeft: left };
+  }
+  // One line each for the service and the waiting release, then the record.
+  const [active = "", waiting = "", ...record] = (
+    await ask(
+      `echo "$(systemctl is-active ${linuxGsmService(plan)} 2>/dev/null)"; echo "$(sed -n 3p /srv/apps/${app}/${GAME_RELEASE_WAITING_FILE} 2>/dev/null)"; cat /var/lib/opscrew-gamesrv/${app}/last-start 2>/dev/null || true`,
     )
-    .catch(() => undefined);
-  if (result === undefined || result.exitCode !== 0) return undefined;
-  const at = result.stdout.indexOf("\n");
-  const last = parseLastStart(result.stdout.slice(at + 1));
-  if (last === undefined) return undefined;
-  const cut = last.state === "running" && result.stdout.slice(0, at).trim() !== "activating";
+  ).split("\n");
+  const last = parseLastStart(record.join("\n"));
+  const cut = last?.state === "running" && active.trim() !== "activating";
   return {
-    ...last,
-    ...(cut ? { state: "interrupted" as const } : {}),
-    // Redacted together: a private key spans lines.
-    ...(last.lines === undefined ? {} : { lines: redact(last.lines.join("\n")).split("\n") }),
+    ...(last === undefined
+      ? {}
+      : {
+          linuxGsmStartScript: {
+            ...last,
+            ...(cut ? { state: "interrupted" as const } : {}),
+            // Redacted together: a private key spans lines.
+            ...(last.lines === undefined
+              ? {}
+              : { lines: redact(last.lines.join("\n")).split("\n") }),
+          },
+        }),
+    ...(TIME.test(waiting) ? { linuxGsmStartScriptWaiting: { deployedAt: waiting } } : {}),
   };
 }
 
@@ -90,8 +115,29 @@ const REFUSED: Record<string, string> = {
   server: "the server could not prepare it. Check the server's free disk space",
 };
 
-/** What `opscrew status` says of the last run. */
-export function startScriptStatusLines(status: StartScriptStatus): string[] {
+/** What `opscrew status` says of the start script. */
+export function startScriptStatusLines(state: StartScriptState): string[] {
+  const {
+    linuxGsmStartScript: last,
+    linuxGsmStartScriptWaiting: waiting,
+    linuxGsmStartScriptLeft: left,
+  } = state;
+  return [
+    ...(last === undefined ? [] : lastRunLines(last)),
+    ...(waiting === undefined
+      ? []
+      : [
+          `The start script or its list of files deployed at ${waiting.deployedAt} waits for your approval. Until then the server goes on with the last approved script and the files deployed with it, if it has them. Run \`opscrew provision\` from that commit and approve it`,
+        ]),
+    ...(left === undefined
+      ? []
+      : [
+          `The server still runs ${left} before each start of the game, as an earlier plan approved, though the plan names no start script any more. Run \`opscrew provision\` to remove it`,
+        ]),
+  ];
+}
+
+function lastRunLines(status: StartScriptStatus): string[] {
   const { state, script, startedAt } = status;
   const ended = status.endedAt ?? startedAt;
   const name = `Start script ${script}`;

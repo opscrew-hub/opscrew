@@ -769,11 +769,11 @@ ${held ? HOLD_REFUSAL : ""}${typed ? '    if (action === "config-edit" && global
       return refuse("Console commands must fit on one printable ASCII line of up to 256 characters.");
     }
     const changes = action !== "status" && action !== "console-stream";
-    if (pending >= 4 || (changes && mutating)) return refuse("Another game action is in progress.");
+${start ? "    const ends = mutating && await endsStart(action);\n" : ""}    if (pending >= 4 || (changes && mutating${start ? " && !ends" : ""})) return refuse("Another game action is in progress.");
     if (changes) record({ ...entry, outcome: "requested" });
     pending++;
     if (changes) mutating = true;
-    let result = { ok: false, error: "The game action failed. Check the game service on the server." };
+${start ? '    if (changes) changing++;\n    if (["start", "restart", "game-update"].includes(action)) starting = entry;\n' : ""}    let result = { ok: false, error: "The game action failed. Check the game service on the server." };
     try {
       if (action === "status") {
         const state = await execute(SUDO, ["-n", SYSTEMCTL, "is-active", unit], 4000);
@@ -837,10 +837,10 @@ ${start ? `        // Both, and this wait, are ${GAME_START_SCRIPT_MINUTES} min 
         }
       }
       ${controls ? "recordLast" : "record"}({ ...entry, outcome: result.ok ? "ok" : "failed", delivery: result.delivery });
-      return result;
+      return ${start ? "starting === entry ? { ...result, ...waitingScript() } : result" : "result"};
     } finally {
       pending--;
-      if (changes) mutating = false;
+${start ? "      if (starting === entry) starting = undefined;\n" : ""}      if (changes${start ? " && --changing === 0" : ""}) mutating = false;
     }
   }
 

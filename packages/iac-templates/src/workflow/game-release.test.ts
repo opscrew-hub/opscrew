@@ -20,7 +20,12 @@ import { parse } from "yaml";
 import { testContext } from "../__fixtures__/plans";
 import { renderRunbook } from "../runbook";
 import { nativePlan } from "./__fixtures__/native-servers";
-import { GAME_RELEASE_FILE, gameReleaseLines, gameStartHelperPath } from "./game-release";
+import {
+  GAME_RELEASE_FILE,
+  GAME_RELEASE_WAITING_FILE,
+  gameReleaseLines,
+  gameStartHelperPath,
+} from "./game-release";
 import { renderWorkflowFiles } from "./index";
 
 const SCRIPT = "scripts/install-mods.sh";
@@ -107,11 +112,18 @@ describe.skipIf(process.platform === "win32")("the upload's shell lines (#609)",
     spawnSync("tar", ["-xOf", at(`/server/${GAME_RELEASE_FILE}`), path], { encoding: "utf8" })
       .stdout;
 
+  /** The helper of a host plan that approved this script with these files. */
+  const approve = (script: string, files = `${SCRIPT} ${LIST}`) => {
+    write("/helper", `#!/bin/sh\n[ "$1" = approved ] && echo "${sha256Hex(script)} ${files}"\n`);
+    chmodSync(at("/helper"), 0o755);
+  };
+  const waiting = () => readFileSync(at(`/server/${GAME_RELEASE_WAITING_FILE}`), "utf8");
+
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "opscrew-release-"));
     write(`/repo/${SCRIPT}`, "#!/bin/sh\n");
     write(`/repo/${LIST}`, "one\n");
-    write("/helper", `sha256=${sha256Hex("#!/bin/sh\n")}\n`);
+    approve("#!/bin/sh\n");
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
@@ -126,14 +138,41 @@ describe.skipIf(process.platform === "win32")("the upload's shell lines (#609)",
     expect(readdirSync(at("/server"))).toEqual([GAME_RELEASE_FILE]);
   });
 
-  it("warns that the game won't start with a script nobody approved", () => {
-    write(`/repo/${SCRIPT}`, "#!/bin/sh\necho changed\n");
-    const { code, out } = deploy();
-    expect(code).toBe(0);
-    expect(out).toContain(`Warning: The start script ${SCRIPT} is not the one approved`);
+  it("keeps the last approved script with its files, and says that another waits", () => {
+    expect(deploy().code).toBe(0);
+    const before = readFileSync(at(`/server/${GAME_RELEASE_FILE}`));
+    const changed = "#!/bin/sh\necho changed\n";
+    write(`/repo/${SCRIPT}`, changed);
+    write(`/repo/${LIST}`, "two\n");
+    const { code, out, err } = deploy();
+    expect({ code, err }).toEqual({ code: 0, err: "" });
+    expect(out).toContain(`Warning: The start script ${SCRIPT}, or its list of files, is not the`);
+    expect(out).toContain("goes on using the last approved script");
     expect(out).toContain("opscrew provision");
+    expect(readFileSync(at(`/server/${GAME_RELEASE_FILE}`)).equals(before)).toBe(true);
+    const digest = sha256Hex(`${sha256Hex(changed)}  ${SCRIPT}\n${sha256Hex("two\n")}  ${LIST}\n`);
+    const [script, files, time] = waiting().split("\n");
+    expect(script).toBe(`${sha256Hex(changed)} ${SCRIPT} ${LIST}`);
+    expect(files).toBe(digest);
+    expect(time).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+    expect(statSync(at(`/server/${GAME_RELEASE_WAITING_FILE}`)).mode & 0o777).toBe(0o600);
+    // Once it is approved, a deploy of it goes through and nothing waits any more.
+    approve(changed);
+    expect(deploy()).toEqual({ code: 0, out: "", err: "" });
+    expect(uploaded(LIST)).toBe("two\n");
+    expect(readdirSync(at("/server"))).toEqual([GAME_RELEASE_FILE]);
+  });
+
+  it("keeps the last approved set when only the list of files differs", () => {
+    approve("#!/bin/sh\n", SCRIPT);
+    expect(deploy().out).toContain("or its list of files, is not the one approved");
+    expect(readdirSync(at("/server"))).toEqual([GAME_RELEASE_WAITING_FILE]);
+  });
+
+  it("changes nothing at a first deploy before the approval, and says so", () => {
     rmSync(at("/helper"));
-    expect(deploy().out).toContain("is not the one approved");
+    expect(deploy().out).toContain("no approved start script yet, so the game starts without one");
+    expect(readdirSync(at("/server"))).toEqual([GAME_RELEASE_WAITING_FILE]);
   });
 
   it("keeps the last release when a file is missing, a link, or too large", () => {
@@ -166,7 +205,8 @@ describe.skipIf(process.platform === "win32")("the upload's shell lines (#609)",
     chmodSync(at("/bin/cat"), 0o755);
     const lines = gameReleaseLines(withScript(), (command) => `sh -c '${command}'`)
       .join("\n")
-      .replaceAll("/srv/apps/bot", at("/server"));
+      .replaceAll("/srv/apps/bot", at("/server"))
+      .replaceAll(gameStartHelperPath("bot"), at("/helper"));
     const done = spawnSync("sh", ["-c", `set -eu\n${lines}`], {
       cwd: at("/repo"),
       env: { PATH: `${at("/bin")}:${process.env.PATH}` },

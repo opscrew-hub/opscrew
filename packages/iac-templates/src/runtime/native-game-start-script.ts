@@ -1,4 +1,5 @@
 import { type DeployPlan, linuxGsmOf } from "@opscrew/plan-schema";
+import { GAME_RELEASE_WAITING_FILE } from "../workflow/game-release";
 
 /**
  * What a native game's agent adds for a game with a start script (issue #609, ADR 0043's amendment
@@ -51,10 +52,11 @@ const START_REFUSED = {
   server: "could not be prepared on the server. Check its free disk space",
 };
 function startScriptError({ state, script, exitCode, reason }) {
+  if (state === "stopped") return "The game was not started: its start script " + script + " was stopped before it finished. Start the game again when you want it.";
   const why = state === "failed" ? "failed with exit code " + exitCode + ". Fix what its last lines name"
     : state === "timeout" ? "ran longer than ${GAME_START_SCRIPT_MINUTES} minutes and was stopped. Fix what holds it up"
     : state === "refused" ? START_REFUSED[reason] ?? "is not in the deployed release, or a file it reads is missing there. Run the deploy workflow"
-    : "was stopped before it finished. Check the server";
+    : "was cut short. Check the server";
   return "The game was not started: its start script " + script + " " + why + ", then start the game again.";
 }
 `;
@@ -67,6 +69,27 @@ export const START_SCRIPT_AGENT = String.raw`  function lastStart(token) {
     } catch {
       return undefined;
     }
+  }
+  // The deploy's note that a newer script waits for an approval; the last approved one stays in use.
+  function waitingScript() {
+    try {
+      const note = read(path.posix.join(path.posix.dirname(env.OPSCREW_GAME_CREDENTIALS_FILE), "${GAME_RELEASE_WAITING_FILE}"), true);
+      const deployedAt = note.split("\n")[2];
+      return /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(deployedAt || "") ? { startScriptWaiting: { deployedAt } } : {};
+    } catch {
+      return {};
+    }
+  }
+  // The start, restart or update in progress. A stop may end it while the unit still starts, so
+  // that a user needn't wait for the script: systemd then cancels the start itself.
+  let starting;
+  // How many changes run: two while a stop ends a start.
+  let changing = 0;
+  async function endsStart(action) {
+    const current = starting;
+    if (action !== "stop" || current === undefined) return false;
+    const state = await execute(SYSTEMCTL, ["is-active", unit], 4000);
+    return state.stdout.trim() === "activating" && starting === current;
   }
   // Only a record of this request's own start says why it failed. The record counts whole seconds.
   function withStartScript(result, entry, since, token) {
@@ -84,4 +107,5 @@ export const START_SCRIPT_STATUS = `          const last = lastStart(token);
             const cut = last.state === "running" && result.status !== "activating";
             result = { ...result, startScript: cut ? { ...last, state: "interrupted" } : last };
           }
+          result = { ...result, ...waitingScript() };
 `;

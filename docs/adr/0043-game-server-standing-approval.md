@@ -823,16 +823,22 @@ agent stay as they were.
   in a file the deploy user may read. The agent and `opscrew status` mask secrets in them.
 
 **How the files get there.** The deploy workflow uploads the script and its files as one archive into the
-app's folder and replaces the last one in one step. It runs nothing. Deploying an earlier commit brings that
-commit's files back. The approved host plan carries the archive only for a server that has none with this script
-yet.
+app's folder and replaces the last one in one step. It runs nothing. It does so only when the script and the
+names of its files are the approved ones. Otherwise the last approved script and its files stay as they are,
+all of them together, and the deploy leaves a note that a release waits for an approval, and warns. So a crash, a
+reboot or a restart meanwhile goes on with the last approved set. The approved host plan then carries the
+new archive, and puts it there whole before it changes the helper. Deploying an earlier commit with the approved script
+brings that commit's files back.
+
+**Stopping it.** The agent's `stop` ends a script that runs, though it refuses every other change during a
+start: systemd cancels the start, the helper ends the script and all it started, and the game stays stopped.
 
 **What this widens (D7's disclosure).**
 - **A stolen agent token** can make the approved script run, by a `start`, `restart` or `game-update` the
   plan grants. It can't choose the script, its arguments, its environment or its files.
 - **A pushed commit** that is deployed can change the files the script reads without a new approval, and so what the approved
-  script does with them: which mods it installs, for example. A changed script never runs: the start is refused until
-  someone approves it with `opscrew provision`. Until then the game stays down after its next stop.
+  script does with them: which mods it installs, for example. A changed script never runs until someone approves it with
+  `opscrew provision`: the last approved one goes on running, with the files deployed with it.
 - **The script itself** can do what the game can: read and change all of the game's files, its world and
   settings included, and use the network. What it downloads runs with the game. The approval says so.
 - **Root, and the deploy user through the `docker` group,** can still exceed these bounds, as D7 says.

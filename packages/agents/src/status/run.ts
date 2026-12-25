@@ -886,7 +886,7 @@ export async function readComponentStatus(
       linuxGsmDetail: deps.redactor.redact(
         [game.message, game.remediation].filter(Boolean).join(" "),
       ),
-      ...(startScript === undefined ? {} : { linuxGsmStartScript: startScript }),
+      ...startScript,
     };
   }
   const containers = await readServerContainers(deps, plan, options, openedShells);

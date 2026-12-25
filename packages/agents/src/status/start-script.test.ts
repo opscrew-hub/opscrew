@@ -20,22 +20,26 @@ const withScript = plan({ path: "mods.sh" });
 const record = (outcome: string, extra = "") =>
   `outcome=${outcome}\nscript=mods.sh\nstarted=2026-12-25T10:00:00Z\n${extra}`;
 const commands: string[] = [];
-const shell = (stdout: string, exitCode = 0): RemoteExec => ({
+const shell = (stdout: string): RemoteExec => ({
   host: "server",
   run: async (command) => {
     commands.push(command);
-    return { exitCode, stdout, stderr: "" };
+    return { exitCode: 0, stdout, stderr: "" };
   },
 });
-const read = (stdout: string, exitCode = 0) =>
-  readStartScriptStatus(shell(stdout, exitCode), withScript, (text) =>
+const state = (stdout: string) =>
+  readStartScriptStatus(shell(stdout), withScript, (text) =>
     text.replaceAll("hunter2", "[redacted]"),
   );
+/** The last run, for the service's state and the record. */
+const read = async (active: string, last: string) =>
+  (await state(`${active}\n\n${last}`)).linuxGsmStartScript;
 
 describe("a native game's start script in opscrew status (#609)", () => {
   it("shows a failed run with its exit code and its last lines, redacted", async () => {
     const status = await read(
-      `failed\n${record("failed", "ended=2026-12-25T10:01:00Z\nexit=9\n\nlogin hunter2\n\n404\n")}`,
+      "failed",
+      `${record("failed", "ended=2026-12-25T10:01:00Z\nexit=9\n\nlogin hunter2\n\n404\n")}`,
     );
     expect(status).toEqual({
       state: "failed",
@@ -58,8 +62,10 @@ describe("a native game's start script in opscrew status (#609)", () => {
 
   it("says what to do about a refused start", async () => {
     const lines = async (reason: string) => {
-      const status = await read(`failed\n${record("refused", `reason=${reason}\n`)}`);
-      return status === undefined ? "" : startScriptStatusLines(status).join("\n");
+      const status = await read("failed", record("refused", `reason=${reason}\n`));
+      return startScriptStatusLines({
+        ...(status === undefined ? {} : { linuxGsmStartScript: status }),
+      }).join("\n");
     };
     expect(await lines("changed")).toContain("Run `opscrew provision` and approve it");
     expect(await lines("missing-file")).toContain("Run the deploy workflow");
@@ -67,16 +73,40 @@ describe("a native game's start script in opscrew status (#609)", () => {
   });
 
   it("tells a running script from one that was cut short", async () => {
-    expect((await read(`activating\n${record("running")}`))?.state).toBe("running");
-    expect((await read(`inactive\n${record("running")}`))?.state).toBe("interrupted");
-    expect((await read(`active\n${record("ok", "exit=0\n")}`))?.state).toBe("ok");
+    expect((await read("activating", record("running")))?.state).toBe("running");
+    expect((await read("inactive", record("running")))?.state).toBe("interrupted");
+    expect((await read("active", record("ok", "exit=0\n")))?.state).toBe("ok");
   });
 
-  it("asks nothing for a game without one, and reads nothing from what isn't a record", async () => {
+  it("says that a newer script waits while the last approved one runs", async () => {
+    const found = await state(`active\n2026-12-25T11:00:00Z\n${record("ok", "exit=0\n")}`);
+    expect(found).toMatchObject({
+      linuxGsmStartScript: { state: "ok" },
+      linuxGsmStartScriptWaiting: { deployedAt: "2026-12-25T11:00:00Z" },
+    });
+    expect(startScriptStatusLines(found)[1]).toMatch(
+      /deployed at 2026-12-25T11:00:00Z waits for your approval.*last approved script.*`opscrew provision`/,
+    );
+    expect(await state("inactive\n2026-12-25T11:00:00Z\n")).toEqual({
+      linuxGsmStartScriptWaiting: { deployedAt: "2026-12-25T11:00:00Z" },
+    });
+  });
+
+  it("says that an earlier plan's script still runs once the plan has none", async () => {
     commands.length = 0;
-    expect(await readStartScriptStatus(shell(""), plan(), String)).toBeUndefined();
-    expect(commands).toEqual([]);
-    expect(await read("inactive\n", 1)).toBeUndefined();
+    const left = await readStartScriptStatus(
+      shell(`${"a".repeat(64)} mods.sh list.txt\n`),
+      plan(),
+      String,
+    );
+    expect(left).toEqual({ linuxGsmStartScriptLeft: "mods.sh" });
+    expect(startScriptStatusLines(left)[0]).toContain("`opscrew provision` to remove it");
+    expect(commands).toHaveLength(1);
+    expect(await readStartScriptStatus(shell(""), plan(), String)).toEqual({});
+  });
+
+  it("reads nothing from what isn't a record", async () => {
+    expect(await state("inactive\n\n")).toEqual({});
     expect(parseLastStart("outcome=odd\nscript=x\nstarted=now\n")).toBeUndefined();
     expect(parseLastStart(record("failed").replace("mods.sh", "a;b"))).toBeUndefined();
   });

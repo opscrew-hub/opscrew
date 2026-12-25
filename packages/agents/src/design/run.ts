@@ -3350,7 +3350,7 @@ async function design(
             ? []
             : [
                 say(
-                  `Before each start of the game, its server runs ${lgsm.startScript.path} from this repository as the game's own user. \`opscrew provision\` shows the script's SHA-256 for your approval, and the game does not start with any other version of it.`,
+                  `Before each start of the game, its server runs ${lgsm.startScript.path} from this repository as the game's own user. \`opscrew provision\` shows the script's SHA-256 for your approval, and the server runs no other version of it.`,
                 ),
               ]),
           // Issue #423: each supporting service on the game host itself is published on 127.0.0.1

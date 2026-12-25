@@ -507,6 +507,10 @@ reuse them.
       script, its exit code and its last lines, masked;
     - **the deploy** replaces the script and its files in one step, on every Git host, and an
       earlier commit brings its own files back;
+    - **a script or list of files that isn't approved** changes nothing at the deploy: the last approved
+      script and its files stay in use together, and the deploy, `status` and the agent
+      (`startScriptWaiting`) say that another waits;
+    - **the agent's `stop`** ends a running script, and the game stays stopped;
     - **checked** under a real systemd in a container; a live check stays open
       (`docs/e2e-coverage.md`).
   - **Verify:** `pnpm check`, and `gh workflow run docker-tests.yml --ref <branch> -f package=@opscrew/connector-ssh-host -f files="src/start-script.docker.test.ts"`.

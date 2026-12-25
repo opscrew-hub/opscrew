@@ -58,24 +58,25 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 const record = (outcome: string, extra = "", started = "2026-12-25T10:00:00Z") =>
   `outcome=${outcome}\nscript=${SCRIPT}\nstarted=${started}\n${extra}`;
 
-/** Asks the agent for one action; `answers` are the replies of the commands it runs, in order. */
-async function ask(
-  action: string,
+interface Answer {
+  code: number;
+  stdout: string;
+}
+/** A connected agent whose commands `answer` replies to. */
+function connect(
   last: string | undefined,
-  answers: { code: number; stdout: string }[],
+  answer: (args: string[]) => Answer | Promise<Answer>,
+  waiting?: string,
 ) {
   const token = `opscrew_game_agent_${randomBytes(32).toString("base64url")}`;
   const bounds = renderGameAgentBounds(plan(true))?.content ?? "";
   const files: Record<string, string | undefined> = {
     bounds,
     credentials: `OPSCREW_GAME_AGENT_URL=wss://dashboard.example.com/game-agent\nOPSCREW_GAME_AGENT_TOKEN=${token}\n`,
+    "game-release.waiting": waiting,
     [RECORD]: last?.replaceAll("{{TOKEN}}", token),
   };
-  const execute = vi.fn(async (_file: string, _args: string[], _timeout: number) => {
-    const answer = answers.shift();
-    if (answer === undefined) throw new Error("one command too many");
-    return answer;
-  });
+  const execute = vi.fn(async (_file: string, args: string[], _timeout: number) => answer(args));
   const audit = vi.fn();
   const sockets: Socket[] = [];
   class Socket extends EventEmitter {
@@ -101,7 +102,7 @@ async function ask(
     },
     read: (file: string, own: boolean) => {
       // Root's record is read as root's: never as a file of the agent's own user.
-      expect(own).toBe(file === "credentials");
+      expect(own).toBe(["credentials", "game-release.waiting"].includes(file));
       const text = files[file];
       if (text === undefined) throw new Error("no such file");
       return text;
@@ -116,12 +117,28 @@ async function ask(
   })();
   const [socket] = sockets;
   socket?.emit("open");
-  await socket?.listeners("message")[0]?.(
-    Buffer.from(JSON.stringify({ requestId: "r-1", action })),
-    false,
+  const send = async (action: string, requestId = "r-1") => {
+    await socket?.listeners("message")[0]?.(
+      Buffer.from(JSON.stringify({ requestId, action })),
+      false,
+    );
+    return socket?.frames.find((frame) => frame.requestId === requestId);
+  };
+  return { send, execute, audit, token };
+}
+/** Asks the agent for one action; `answers` are the replies of the commands it runs, in order. */
+async function ask(action: string, last: string | undefined, answers: Answer[], waiting?: string) {
+  const { send, execute, audit, token } = connect(
+    last,
+    () => {
+      const answer = answers.shift();
+      if (answer === undefined) throw new Error("one command too many");
+      return answer;
+    },
+    waiting,
   );
   return {
-    reply: socket?.frames.at(-1),
+    reply: await send(action),
     execute,
     audit: audit.mock.calls.map(([, e]) => e),
     token,
@@ -224,5 +241,75 @@ describe("the native agent of a game with a start script (#609)", () => {
       startScript: { state: "refused", reason: "changed" },
     });
     expect(await status("inactive", undefined)).not.toHaveProperty("startScript");
+  });
+
+  it("says that a newer script waits, whatever came of the last start", async () => {
+    const note = `${"a".repeat(64)} ${SCRIPT} mods.txt\n${"b".repeat(64)}\n2026-12-25T09:00:00Z\n`;
+    const startScriptWaiting = { deployedAt: "2026-12-25T09:00:00Z" };
+    const idle = { code: 3, stdout: "inactive\n" };
+    const { reply } = await ask("status", record("ok", "exit=0\n"), [idle], note);
+    expect(reply).toMatchObject({ startScript: { state: "ok" }, startScriptWaiting });
+    const done = { code: 0, stdout: "" };
+    expect((await ask("restart", undefined, [done], note)).reply).toMatchObject({
+      ok: true,
+      startScriptWaiting,
+    });
+    expect((await ask("start", undefined, [failed], note)).reply).toMatchObject({
+      ok: false,
+      startScriptWaiting,
+    });
+    for (const [action, text] of [
+      ["stop", note],
+      ["start", "nonsense"],
+    ] as const) {
+      expect((await ask(action, undefined, [done], text)).reply).not.toHaveProperty(
+        "startScriptWaiting",
+      );
+    }
+  });
+
+  /** An agent whose start-type action hangs until `end`, with systemd's word on the service. */
+  function hanging(state: string) {
+    let end: (answer: Answer) => void = () => {};
+    const hang = new Promise<Answer>((resolve) => {
+      end = resolve;
+    });
+    const agent = connect(record("stopped"), (args) => {
+      if (args.includes("is-active")) return { code: 3, stdout: `${state}\n` };
+      if (args.includes("stop")) {
+        end(failed);
+        return { code: 0, stdout: "" };
+      }
+      return hang;
+    });
+    return { ...agent, end };
+  }
+
+  it.each(["start", "restart"])("ends a %s whose script runs, at a stop", async (action) => {
+    const { send } = hanging("activating");
+    const waiting = send(action, "r-start");
+    expect(await send("restart", "r-other")).toMatchObject({
+      ok: false,
+      error: "Another game action is in progress.",
+    });
+    expect(await send("stop", "r-stop")).toMatchObject({ ok: true, status: 204 });
+    expect(await waiting).toMatchObject({
+      ok: false,
+      error: `The game was not started: its start script ${SCRIPT} was stopped before it finished. Start the game again when you want it.`,
+      startScript: { state: "stopped" },
+    });
+    // Both are over, so the next change goes through.
+    expect(await send("stop", "r-again")).toMatchObject({ ok: true });
+  });
+
+  it("refuses a stop while an update hasn't come to its start", async () => {
+    const { send, end } = hanging("inactive");
+    const update = send("game-update", "r-update");
+    expect(await send("stop", "r-stop")).toMatchObject({
+      ok: false,
+      error: "Another game action is in progress.",
+    });
+    end(failed);
+    await update;
   });
 });

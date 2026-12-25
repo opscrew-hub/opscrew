@@ -51,7 +51,7 @@ import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } fr
 import { SECOND_APP_ROOT_IMAGE } from "../shared/own-server";
 import { deployShell } from "../status/certificates";
 import { requireValidGameServerPolicies } from "./game-agent";
-import { readStartScript, startScriptApprovalNote } from "./start-script";
+import { otherReleaseWaitsNote, readStartScript, startScriptApprovalNote } from "./start-script";
 import type { ProvisionServices } from "./types";
 
 /** Optional host adapter overrides for testing {@link applyCloudLinuxGsm} and {@link applyOwnLinuxGsm}. */
@@ -326,7 +326,12 @@ async function applyLinuxGsmOnRemote(
     : `Remove bare-metal LinuxGSM runtime (${unit})`;
   const notes = (
     enabled
-      ? [gameAgentApprovalNote(plan), startScriptApprovalNote(plan), droppedRconNote(plan, current)]
+      ? [
+          gameAgentApprovalNote(plan),
+          startScriptApprovalNote(plan),
+          otherReleaseWaitsNote(startScript, current),
+          droppedRconNote(plan, current),
+        ]
       : input.skipNativeToDockerNote === true
         ? []
         : [nativeToDockerWorldNote(plan, commandFlagsFrom(input.command))]

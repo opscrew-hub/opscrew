@@ -181,10 +181,12 @@ SHA-256. The paths are the repository's own files: no links, no `..`, only lette
 `/`, up to 100 characters. The script may hold up to 256 KiB, and all the files together 512 KiB; they must be UTF-8 text.
 Let the script download anything larger.
 
-**What needs an approval.** The server runs only the script you approved, byte for byte. After you change
-it, the deploy warns you, and the game's next start is refused until you run `opscrew provision` and
-approve the new one. A running game keeps running meanwhile. The other files need no approval: a push that deploys
-puts them on the server, and the game's next start uses them. Whoever can deploy the app can change
+**What needs an approval.** The server runs only the script you approved, byte for byte. When a deploy brings
+another script, or another list of files, it warns you and changes nothing: the last approved script stays in use
+with the files deployed with it, also for a restart or a reboot, until you run `opscrew provision` from that commit and
+approve the new one. `opscrew status` says so meanwhile, and the dashboard gets `startScriptWaiting` (below). On a server
+without an approved script yet, the game starts without one until then. The contents of the other files need no
+approval: a push that deploys puts them on the server, and the game's next start uses them. Whoever can deploy the app can change
 them, so let the script treat them as data and check what it reads.
 
 **When it runs.** Before every start of the game's service: the agent's `start` and `restart`, the
@@ -244,16 +246,24 @@ and in each `status` reply has the details:
 | `stopped`, `interrupted` | It was cut short by a stop of the service or of the server. | Start the game again. |
 
 A start waits for the script, so the agent answers `start`, `restart` and `game-update` up to 30 minutes later than
-without one, and refuses other changes meanwhile. Ask for `status` to follow it.
+without one. Ask for `status` to follow it. Meanwhile it refuses other changes, except `stop` while the script runs: that
+ends the script and all it started within about 20 seconds, and the game stays stopped. The waiting `start` then answers with
+`state` `stopped`. A `stop` during an update's backup or download is still refused.
+
+When a deploy brought a script that waits for your approval, the replies to `status`, `start`, `restart` and
+`game-update` also have `"startScriptWaiting": { "deployedAt": "2026-12-25T09:00:00Z" }`. It says nothing about the last start:
+`startScript` does, and that start used the last approved script.
 
 ### Going back to an earlier release
 
 Deploy the earlier commit again: revert the change and push, or run that commit's deploy workflow again. The
 server then has that commit's files, and the next start uses them. When the earlier commit's script isn't the one
-approved last, run `opscrew provision` from that commit too. What the script already installed stays in the game's
+approved last, the deploy warns and the last approved script and its files stay, until you run `opscrew provision` from
+that commit too. What the script already installed stays in the game's
 folder, so let it remove what its files no longer name.
 
-To stop using the script, remove `startScript`, run `opscrew design` and approve `opscrew provision`'s plan.
+To stop using the script, remove `startScript`, run `opscrew design` and approve `opscrew provision`'s plan. Until you
+approve it, the server goes on running the script before each start, and `opscrew status` and `opscrew drift` say so.
 
 ## Supporting services on their own servers
 

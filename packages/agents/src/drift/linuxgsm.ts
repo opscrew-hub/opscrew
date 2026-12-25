@@ -106,7 +106,7 @@ function startScriptDetails(app: string, step: HostStep, current: LinuxGsmFacts)
   if (typeof startScript !== "string") return [];
   if (current.startScriptHelperSha256 !== startScriptHelperSha256) {
     return [
-      `The game's start script ${startScript} in this commit is not the one approved for the server, or its check (${helper}) is missing or changed. The game does not start with a script nobody approved.`,
+      `The game's start script ${startScript} in this commit is not the one approved for the server, or its check (${helper}) is missing or changed. Until you approve it with provision, the server goes on with the last approved script and its files, if it has them.`,
     ];
   }
   if (startScriptRelease !== undefined) {

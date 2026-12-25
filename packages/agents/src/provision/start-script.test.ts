@@ -3,8 +3,10 @@ import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   GAME_RELEASE_FILE,
+  GAME_RELEASE_WAITING_FILE,
   type HostPlan,
   hostPlanHash,
+  type LinuxGsmFacts,
   START_SCRIPT_MINUTES,
   startScriptHelperPath,
   startScriptStateDir,
@@ -16,7 +18,7 @@ import { describe, expect, it } from "vitest";
 import { linuxGsmDifferences } from "../drift/linuxgsm";
 import { createProject, createTestPhaseDeps, testPlan } from "../testing";
 import { cloudLinuxGsmPlan } from "./linuxgsm";
-import { readStartScript, startScriptApprovalNote } from "./start-script";
+import { otherReleaseWaitsNote, readStartScript, startScriptApprovalNote } from "./start-script";
 
 const SCRIPT = "scripts/install-mods.sh";
 const LIST = "config/mods.txt";
@@ -126,6 +128,19 @@ describe("a native game's start script in provision (#609)", () => {
     expect(startScriptApprovalNote(gamePlan())).toBeUndefined();
   });
 
+  it("says when the last deploy brought other files than the commit it approves", async () => {
+    const { deps } = await checkout({ [SCRIPT]: BODY, [LIST]: "one\n" });
+    const script = await readStartScript(deps, plan);
+    const digest = sha256Hex(`${sha256Hex(BODY)}  ${SCRIPT}\n${sha256Hex("one\n")}  ${LIST}\n`);
+    expect(script?.digest).toBe(digest);
+    const note = (startScriptWaiting?: string) =>
+      otherReleaseWaitsNote(script, { userPresent: true, startScriptWaiting } as LinuxGsmFacts);
+    const names = `${sha256Hex(BODY)} ${SCRIPT} ${LIST}`;
+    expect(note()).toBeUndefined();
+    expect(note(`${names} ${digest}`)).toBeUndefined();
+    expect(note(`${names} ${"0".repeat(64)}`)).toContain("run the deploy workflow for it");
+  });
+
   it("shows a changed script and a missing release as drift", async () => {
     const { deps } = await checkout({ [SCRIPT]: BODY, [LIST]: "one\n" });
     const script = await readStartScript(deps, plan);
@@ -162,6 +177,7 @@ describe("a native game's start script in provision (#609)", () => {
       .join("\n");
     expect(workflow).toContain(startScriptHelperPath(app));
     expect(workflow).toContain(GAME_RELEASE_FILE);
+    expect(workflow).toContain(GAME_RELEASE_WAITING_FILE);
     const agent = renderNativeGameAgentScript(plan);
     expect(agent).toContain(
       `"${startScriptStateDir("x").replace(/x$/, "")}" + app + "/last-start"`,
