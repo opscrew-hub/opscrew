@@ -527,6 +527,22 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore across the app's servers (D8, D1
   it("puts back what an earlier server restored when a later one fails, in the same hold", async () => {
     const world = await split();
     await failing(world, "app", ID, 1);
+    const marks: string[] = [];
+    const remote = world.services.remote;
+    world.services.remote = (host) => {
+      const shell = remote?.(host);
+      if (shell === undefined) throw new Error(`no fake server at ${host}`);
+      return {
+        ...shell,
+        run: (command, options) => {
+          const id = /snapshot\.sh '?restore'? '?([0-9A-Za-z]+)/.exec(command)?.[1];
+          if (id !== undefined) {
+            marks.push(`${command.includes("SNAPSHOT_PUT_BACK=1") ? "back" : "chosen"} ${id}`);
+          }
+          return shell.run(command, options);
+        },
+      };
+    };
     const order = journal(world);
     const failed = await failure(restoreSnapshot(world.deps, ID, { services: world.services }));
 
@@ -544,6 +560,8 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore across the app's servers (D8, D1
       `data: restore ${SAVED}`,
       "app: resume",
     ]);
+    // Only that one says that it goes back to the copy from just before (#571).
+    expect(marks).toEqual([ID, ID, SAVED].map((id) => `${id === SAVED ? "back" : "chosen"} ${id}`));
     // The put-back's own one-time approval, under the restore's approval.
     expect((await world.servers.data?.read(`approval.${SAVED}`))?.trim()).toMatch(
       new RegExp(`^${SAVED} - \\d+$`),

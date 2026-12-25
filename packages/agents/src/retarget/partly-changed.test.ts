@@ -14,7 +14,7 @@ import { abortRetarget } from "./abort";
 import { moveOf, saveMove } from "./session";
 import { startMove } from "./start";
 import type { RetargetOptions } from "./types";
-import { maintenanceWindow } from "./window";
+import { maintenanceWindow, restartOldApp } from "./window";
 
 /** The snapshot of the data from just before the restore that failed. */
 const SAVED = "20261224T100000Z";
@@ -198,18 +198,42 @@ describe.skipIf(!findExecutable("git"))(
       expect(result.next.join(" ")).not.toContain("opscrew restore");
     });
 
-    it("--abort starts no app while the list can't be read, and can run again", async () => {
+    it("--abort finishes while the list can't be read, starts no app, and names opscrew status", async () => {
       const { h, note } = await stoppedByMove([CACHE]);
       note.exitCode = 1;
-      const error = await caught(abort(h));
-      expect(error.message).toContain("could not start the app");
+      const result = await abort(h);
+      expect(result).toMatchObject({ step: "aborted", done: true });
       expect(state(h, "app")).toBe("exited");
       expect(state(h, "db")).toBe("running");
-      note.exitCode = 0;
-      note.lines = [];
-      expect(await abort(h)).toMatchObject({ step: "aborted" });
-      expect(state(h, "app")).toBe("running");
+      expect(h.reporter.text()).toContain(
+        "OpsCrew can't tell whether an earlier restore left the app's data on your Portainer partly changed, so it did not start the app there again",
+      );
+      expect(result.next[0]).toContain("`opscrew status`");
+      expect(result.next[0]).toContain("`opscrew restart`");
+      expect(h.reporter.text()).not.toContain("does not answer its health check");
     });
+
+    it.each(["The maintenance window failed (x), and ", "The switch failed: x, and "])(
+      "tells nobody to start the app by hand while the list can't be read: %s",
+      async (before) => {
+        const { h, note } = await stoppedByMove([CACHE]);
+        note.exitCode = 1;
+        const error = await caught(restartOldApp(h.session, before));
+        expect(error.message).toContain(`${before}OpsCrew can't tell whether an earlier restore`);
+        expect(error.hint).not.toContain("Start the app's stack");
+        expect(error.hint).toContain("Don't start the app by hand");
+        expect(error.hint).toContain("may be partly changed");
+        expect(error.hint).toContain("`opscrew retarget --abort`");
+        expect(state(h, "app")).toBe("exited");
+        expect(h.session.plan.retarget?.oldAppStoppedAt).toBeDefined();
+
+        // The next run looks again, and starts it on whole data.
+        note.exitCode = 0;
+        note.lines = [];
+        await restartOldApp(h.session);
+        expect(state(h, "app")).toBe("running");
+      },
+    );
 
     it("a failed window starts the services only, and names --abort and the restore", async () => {
       const h = await pairHarness("portainer", "own", { cache: true });

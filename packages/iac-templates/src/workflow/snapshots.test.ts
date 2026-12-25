@@ -178,7 +178,9 @@ const FAKE_DOCKER = [
   '      p1="$arg"',
   "    done",
   '    case "$script" in',
-  '      *"sys.stdout"* | *"-cf -"*) cat "$WORK/db-$service" ;;',
+  '      "find /data -mindepth 1 -delete") : > "$WORK/db-$service" ;;',
+  '      *"sys.stdout"*) if [ -s "$WORK/db-$service" ]; then cat "$WORK/db-$service"; else exit 3; fi ;;',
+  '      *"-cf -"*) cat "$WORK/db-$service" ;;',
   '      *"sys.stdin"* | *"-xpf -"* | *"> /data/dump.rdb"* | *appendonlydir*) cat > "$WORK/db-$service" ;;',
   "    esac ;;",
   '  "compose exec")',
@@ -1111,6 +1113,23 @@ describe.skipIf(!shWorks())(
         expect(result.output).toContain(
           "failed, so OpsCrew put the database back as it was before the rollback",
         );
+        expect(read(".env")).toBe(`APP_IMAGE=${image(B)}\n`);
+      });
+
+      it.each([
+        ["when the restore fails", { RESTORE_FAIL: A }],
+        ["when the earlier version fails after it", { UNHEALTHY: image(A) }],
+      ])("puts a SQLite volume that was empty before back to empty %s (#571)", (_when, env) => {
+        deployedB();
+        setDb("", "sqlite");
+        approve(A, "snapshot");
+        const result = run(switchCommands(every, []), A, "rollback", env);
+        // The workflow's next step puts back what the earlier version ran on.
+        if ("UNHEALTHY" in env) run(rollbackCommands(every), A, undefined);
+        else expect(result.status).toBe(1);
+        for (const part of ["db", "queue", "kafka"]) expect(db(part)).toBe(`${part} rows of B\n`);
+        expect(db("sqlite")).toBe("");
+        expect(result.output).not.toContain("failed too");
         expect(read(".env")).toBe(`APP_IMAGE=${image(B)}\n`);
       });
     });

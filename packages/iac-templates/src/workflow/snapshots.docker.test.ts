@@ -203,7 +203,7 @@ function writeProject(project: Project, secrets: Record<string, string>, app: ob
   const rendered =
     plan.services.length === 0 ? { services: {} } : parse(renderCompose(plan).content);
   const services: Record<string, object> = { app: { ...app, networks: ["internal"] } };
-  const used = new Set<string>(["sqlite"]);
+  const used = new Set<string>(["sqlite", "files"]);
   for (const service of plan.services) {
     const own = { ...rendered.services[service.name] };
     delete own.depends_on;
@@ -1030,6 +1030,46 @@ describe.skipIf(reason !== undefined)("snapshot.sh on Docker", { timeout: 3_600_
       );
       expect(project.sh("ls -A /app/data/uploads")).toBe("photo.txt");
       expect(project.sh("find /app/data ! -user 1002")).toBe("");
+    });
+  });
+
+  it("puts everything back and starts the app when a restore fails and the SQLite volume was empty before (#571)", async () => {
+    const database = DATABASES.find((each) => each.kind === "postgres") as Database;
+    const base = casePlan([{ kind: "postgres", name: "db" }]);
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      storage: { sqlite: { dir: "data" }, files: { dir: "uploads" } },
+      deploy: { ...base.deploy, strategy: "recreate" },
+    });
+    const app = {
+      image: IMAGES.busybox.ref,
+      command: IDLE,
+      volumes: ["sqlite:/app/data", "files:/app/uploads"],
+    };
+    await withProject("sqlite-empty", plan, "db", secretsOf("postgres"), app, async (project) => {
+      const rows = () => project.sh(database.client, { Q: database.rows });
+      project.sh(database.client, { Q: database.seed });
+      project.sh(
+        "echo old > /app/data/kept && echo old > /app/uploads/photo && chown -R 1002:1002 /app",
+        {},
+        "app",
+      );
+      const { id } = project.take();
+      project.sh(database.client, { Q: "INSERT INTO t VALUES (1000000, 'late')" });
+      project.sh("rm /app/data/kept && echo new > /app/uploads/photo", {}, "app");
+      const now = rows();
+      expect(now).toContain("late");
+
+      // The last part's copy is broken: the database and SQLite are restored before it fails.
+      writeFileSync(join(project.dir, ".snapshots", id, "files.tar"), "no tar at all\n");
+      const line = restoreApprovalLine(id, undefined, Math.floor(Date.now() / 1000) + 600);
+      writeFileSync(join(project.dir, ".restore-snapshot"), `${line}\n`);
+      const failed = project.snap(["restore", id]);
+      expect(failed.status, `${failed.output}${project.log()}`).toBe(1);
+      expect(failed.output).toContain("put the data back as it was before the restore");
+      expect(rows()).toBe(now);
+      expect(project.sh("ls -A /app/data; cat /app/uploads/photo", {}, "app")).toBe("new");
+      expect(project.compose(["ps", "--services", "--status", "running"])).toContain("app");
     });
   });
 

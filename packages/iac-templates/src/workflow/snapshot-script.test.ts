@@ -227,6 +227,7 @@ const FAKE_DOCKER = [
   '      p1="$arg"',
   "    done",
   '    case "$script" in',
+  '      "find /data -mindepth 1 -delete") : > "$d/$service" ;;',
   '      *"sys.stdout"*) dump_fail sqlite; if [ -s "$d/sqlite" ]; then cat "$d/sqlite"; else exit 3; fi ;;',
   '      *"-cf -"*) dump_fail "$service"; cat "$d/$service" ;;',
   '      *"cat > /data/opscrew-snapshot.rdb"*) cat > "$d/$service.placed" ;;',
@@ -935,6 +936,43 @@ describe.skipIf(!shWorks())("snapshot.sh", { timeout: 300_000 }, () => {
       expect(read(at(".snapshots/snapshot.log"))).toContain("row-value-from-the-database");
       expect(running("app")).toBe(true);
       expect(existsSync(`${work}/paused`)).toBe(false);
+    });
+
+    it("empties a SQLite volume that was empty just before when it puts the data back, and starts the app (#571)", () => {
+      const id = taken();
+      write(`${work}/data/sqlite`, "");
+      approve(id);
+      const result = snap(["restore", id], { RESTORE_FAIL: "sqlite rows of before" });
+      expect(result.status, result.output).toBe(1);
+      expect(result.stderr).toContain("so OpsCrew put the data back as it was before the restore");
+      for (const part of PARTS) {
+        expect(data(part)).toBe(part === "sqlite" ? "" : `${part} rows of now`);
+      }
+      expect(running("app")).toBe(true);
+    });
+
+    it("empties no SQLite volume for a snapshot the user chose, only for a put-back from another machine's failure (#571)", () => {
+      server();
+      write(`${work}/data/sqlite`, "");
+      const empty = snap(["take", "manual"]).stdout;
+      write(`${work}/data/sqlite`, "sqlite rows of now");
+      approve(empty);
+      const chosen = snap(["restore", empty]);
+      expect(chosen.status, chosen.output).toBe(0);
+      expect(data("sqlite")).toBe("sqlite rows of now");
+
+      approve(empty);
+      const back = snap(["restore", empty], { SNAPSHOT_PUT_BACK: "1" });
+      expect(back.status, back.output).toBe(0);
+      expect(data("sqlite")).toBe("");
+
+      // One left out of the copy, though it held data, is never emptied.
+      write(`${work}/data/sqlite`, "sqlite rows of now");
+      const without = snap(["take", "manual", "--skip", "sqlite"]).stdout;
+      approve(without);
+      const left = snap(["restore", without], { SNAPSHOT_PUT_BACK: "1" });
+      expect(left.status, left.output).toBe(0);
+      expect(data("sqlite")).toBe("sqlite rows of now");
     });
 
     it("leaves an app closed for maintenance closed, restored or not (107)", () => {
