@@ -9,16 +9,24 @@
  * #540): its variables as references to their secrets in the Key Vault, never a value. The run is
  * green only once the new version answers. When it doesn't, the version before it goes back.
  */
-import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
+import type { ManagedCloudRelease, ManagedCloudRenderedFile } from "@opscrew/contracts";
 import type { AzureTarget } from "@opscrew/plan-schema";
 import {
   AzureProviderError,
   azureAppResourceName,
+  azureLogWorkspaceName,
   azureResourceGroupName,
   azureRuntimeIdentityName,
   azureServerAddressName,
   azureUniqueNames,
+  CONTAINER_APPS_API_VERSION,
 } from "./connector";
+import {
+  azureReleaseJobName,
+  jobReleaseSteps,
+  requireAzureRelease,
+  serverReleaseStep,
+} from "./release";
 import { serverDeployScript } from "./server";
 import { azureSecretReferences, hasOwnRegistry } from "./services";
 
@@ -53,6 +61,8 @@ export interface RenderAzureWorkflowInput {
   readonly secretNames?: readonly string[];
   /** The app's plain settings, for Container Apps. */
   readonly appEnv?: Readonly<Record<string, string>>;
+  /** The app's release command, as the HCL's `release`. */
+  readonly release?: ManagedCloudRelease;
 }
 
 /** Escapes a scalar for safe inclusion inside YAML double quotes. */
@@ -170,6 +180,7 @@ const CONTAINER_APP_FUNCTIONS = `          latest="" ready="" address="" state="
 export function renderAzureDeployWorkflow(
   input: RenderAzureWorkflowInput,
 ): ManagedCloudRenderedFile {
+  requireAzureRelease(input.target, input.release);
   const clientIdVar = variableName(input.clientIdVar ?? "AZURE_CLIENT_ID");
   const tenantIdVar = variableName(input.tenantIdVar ?? "AZURE_TENANT_ID");
   const subscriptionIdVar = variableName(input.subscriptionIdVar ?? "AZURE_SUBSCRIPTION_ID");
@@ -190,13 +201,37 @@ export function renderAzureDeployWorkflow(
     ...(input.containerPort === undefined ? {} : { PORT: String(input.containerPort) }),
     ...input.appEnv,
   }).sort(([a], [b]) => (a < b ? -1 : 1));
-  const runtimeIdentity = `/subscriptions/\${{ vars.${subscriptionIdVar} }}/resourceGroups/${rgName}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/${azureRuntimeIdentityName(input.appName, input.environment)}`;
+  const group = `/subscriptions/\${{ vars.${subscriptionIdVar} }}/resourceGroups/${rgName}`;
+  const runtimeIdentity = `${group}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/${azureRuntimeIdentityName(input.appName, input.environment)}`;
   const healthPath = input.healthPath ?? "/health";
+  const vaultUrl = `https://${names.vault}.vault.azure.net`;
   const vaultEnv =
     references.length === 0
       ? ""
       : `
-          VAULT_URL: ${yamlString(`https://${names.vault}.vault.azure.net`)}`;
+          VAULT_URL: ${yamlString(vaultUrl)}`;
+
+  const signInStep = (name: string, when = "") => `      - name: ${name}${when}
+        uses: ${AZURE_WORKFLOW_ACTIONS.azureLogin}
+        with:
+          client-id: \${{ vars.${clientIdVar} }}
+          tenant-id: \${{ vars.${tenantIdVar} }}
+          subscription-id: \${{ vars.${subscriptionIdVar} }}
+`;
+  const signIn = signInStep("Authenticate to Azure via GitHub OIDC (keyless)");
+  // A sign-in can end after an hour, and the release command and the wait for an earlier one can
+  // take more than that. A cancelled job has five minutes left, and there the sign-in from right
+  // before the deploy is still good.
+  const signInAgain = signInStep("Sign in to Azure again");
+  const released = input.release !== undefined;
+  const deployId = released ? "        id: deploy\n" : "";
+  const signInToPutBack = released
+    ? `${signInStep(
+        "Sign in to Azure again",
+        "\n        if: ${{ failure() && steps.deploy.outcome == 'failure' }}",
+      )}
+`
+    : "";
 
   let deployStep: string;
   if (input.target.compute === "app-service") {
@@ -215,7 +250,7 @@ export function renderAzureDeployWorkflow(
           WEBAPP_NAME: ${yamlString(names.webApp)}
           HEALTH_PATH: ${literal(healthPath)}`;
     deployStep = `      - name: Deploy the image and the app's settings to Azure App Service
-        env:
+${deployId}        env:
 ${env}
           IMAGE_REF: \${{ steps.build.outputs.image }}${
             ownRegistry
@@ -263,7 +298,7 @@ ${WEBAPP_FUNCTIONS}
             exit 1
           fi
 
-      # Also when somebody cancels the run: the app is stopped for a part of it.
+${signInToPutBack}      # Also when somebody cancels the run: the app is stopped for a part of it.
       - name: Put the version before it back
         if: \${{ failure() || cancelled() }}
         env:
@@ -359,13 +394,12 @@ ${WEBAPP_FUNCTIONS}
           ]
         : []),
     ];
-    const script = serverDeployScript(input.containerPort ?? 3000, healthPath, references)
+    const server = serverDeployScript(input.containerPort ?? 3000, healthPath, references);
+    const script = server
       .split("\n")
       .map((line) => (line === "" ? "" : `          ${line}`))
       .join("\n");
-    deployStep = `      - name: Deploy the image to the app's server, which reads the app's values itself
-        env:
-          RG_NAME: ${yamlString(rgName)}
+    const env = `          RG_NAME: ${yamlString(rgName)}
           VM_NAME: ${yamlString(appResourceName)}
           ADDRESS_NAME: ${yamlString(azureServerAddressName(input.appName, input.environment))}
           IMAGE_REF: \${{ steps.build.outputs.image }}
@@ -380,7 +414,17 @@ ${WEBAPP_FUNCTIONS}
           REGISTRY: ${yamlString(registryServer)}
           TENANT_ID: \${{ vars.${tenantIdVar} }}`
               : ""
-          }${vaultEnv}
+          }${vaultEnv}`;
+    const releaseStep =
+      input.release === undefined
+        ? ""
+        : `      # The sign-in to Azure can end after an hour, and the image's build can take most of it.
+${signInAgain}
+${serverReleaseStep({ release: input.release, script: server, env, given })}${signInAgain}
+`;
+    deployStep = `${releaseStep}      - name: Deploy the image to the app's server, which reads the app's values itself
+        env:
+${env}
         run: |
           set -euo pipefail
           deploy="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
@@ -427,7 +471,7 @@ ${script}
           CONTAINER_APP: ${yamlString(appResourceName)}
           HEALTH_PATH: ${literal(healthPath)}`;
     deployStep = `      - name: Deploy the image and the app's settings to Azure Container Apps
-        env:
+${deployId}        env:
 ${env}
           IMAGE_REF: \${{ steps.build.outputs.image }}${vaultEnv}${
             references.length === 0
@@ -471,7 +515,7 @@ ${command("          az containerapp update", [
             exit 1
           fi
 
-      - name: Put the version before it back
+${signInToPutBack}      - name: Put the version before it back
         if: \${{ failure() || cancelled() }}
         env:
 ${env}
@@ -533,13 +577,22 @@ ${CONTAINER_APP_FUNCTIONS}
           fi`;
   }
 
-  const signIn = `      - name: Authenticate to Azure via GitHub OIDC (keyless)
-        uses: ${AZURE_WORKFLOW_ACTIONS.azureLogin}
-        with:
-          client-id: \${{ vars.${clientIdVar} }}
-          tenant-id: \${{ vars.${tenantIdVar} }}
-          subscription-id: \${{ vars.${subscriptionIdVar} }}
-`;
+  const releaseSteps =
+    input.release === undefined || input.target.compute === "vm-compose"
+      ? ""
+      : jobReleaseSteps({
+          release: input.release,
+          group,
+          job: azureReleaseJobName(input.appName, input.environment),
+          workspace: azureLogWorkspaceName(input.appName, input.environment),
+          apiVersion: CONTAINER_APPS_API_VERSION,
+          settings: plain,
+          references,
+          identity: runtimeIdentity,
+          vaultUrl: references.length === 0 ? undefined : vaultUrl,
+          signIn: signInAgain,
+        });
+  if (releaseSteps !== "") deployStep = `${signInAgain}\n${deployStep}`;
   const unique = `      # The part of the app's names that no two Azure customers can share, as the infrastructure has it.
       - name: Work out the app's names at Azure
         id: names
@@ -614,7 +667,7 @@ ${
     ? ""
     : `${signIn}
 `
-}${deployStep}
+}${releaseSteps}${deployStep}
 `;
 
   return {

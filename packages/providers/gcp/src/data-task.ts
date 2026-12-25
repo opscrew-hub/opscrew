@@ -222,13 +222,20 @@ export async function runGcpDataTask(
   }
 
   let forgotten = false;
-  /** Destroys the login once the task has it, which its first line shows. */
+  /**
+   * Destroys the login once the task has it, which its first line shows. The job's reference to it goes
+   * first: Google refuses any change of a job that names a version that is gone, a provision's too.
+   */
   async function forgetOnceRead(name: string): Promise<void> {
     if (forgotten) return;
     const lines = await printed(name).catch(() => []);
     if (!lines.some((line) => FIRST.test(line))) return;
-    forgotten = await destroyLogin().then(
+    const unnamed = await nameLogin().then(
       () => true,
+      () => false,
+    );
+    forgotten = await destroyLogin().then(
+      () => unnamed,
       () => false,
     );
   }
@@ -307,14 +314,14 @@ export async function runGcpDataTask(
     const text = deps.redactor.redact(why ?? "").slice(0, 300);
     return { lines, stopped: text === "" ? "Google Cloud stopped it" : text };
   } finally {
+    await nameLogin().catch(() => {
+      deps.warn?.(
+        `OpsCrew couldn't take the reference to the database's login out of the Cloud Run job ${job}. The login itself doesn't depend on it. The next run does it, and until then a provision that changes the job may be refused.`,
+      );
+    });
     await destroyLogin().catch(() => {
       deps.warn?.(
         `OpsCrew couldn't take the password of the app's database out of the secret ${secret} in Secret Manager, where it was for the data task. The next run does it, or destroy the secret's versions there yourself.`,
-      );
-    });
-    await nameLogin().catch(() => {
-      deps.warn?.(
-        `OpsCrew couldn't take the reference to the database's login out of the Cloud Run job ${job}. The login itself doesn't depend on it, and the next run does it.`,
       );
     });
   }

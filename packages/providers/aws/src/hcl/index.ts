@@ -17,6 +17,7 @@ import type {
   ManagedCloudDataTask,
   ManagedCloudDeployedDatabase,
   ManagedCloudFileRules,
+  ManagedCloudRelease,
   ManagedCloudRenderedFile,
   ManagedCloudWorker,
 } from "@opscrew/contracts";
@@ -63,6 +64,7 @@ import {
   ecsWorkerTaskSettings,
 } from "../ecs-task";
 import { OLD_VERSIONS_RULE } from "../file-store";
+import { AWS_RELEASE_FAMILY, hclReleaseStatements, requireAwsRelease } from "../release";
 import {
   acmCertificateResources,
   CLOUDFRONT_ORIGIN_SECURITY_GROUP,
@@ -237,6 +239,8 @@ export interface RenderAwsHclContext {
   readonly createOidcProvider?: boolean;
   /** What the data task of the app's RDS database runs (feature 104). Absent: no such task. */
   readonly dataTask?: ManagedCloudDataTask;
+  /** The app's release command: the deploy role may then run it. Absent: the app has none. */
+  readonly release?: ManagedCloudRelease;
   /** The rules already on the bucket (the contract's `fileRules`). */
   readonly fileRules?: ManagedCloudFileRules;
   /** What the state holds (the contract's `stateResources`). */
@@ -693,7 +697,11 @@ ${hclSecretsReadStatement(secrets, "ReadAppSecretsForDeployment")}`
   }
   // The app's cluster holds the worker services too; each worker's task definition family is
   // named one by one, never by a wildcard another app's family could match (#87).
-  const families = ["", ...checkedWorkers(ctx.workers).map((worker) => `-${worker.name}`)].map(
+  const families = [
+    "",
+    ...checkedWorkers(ctx.workers).map((worker) => `-${worker.name}`),
+    ...(ctx.release === undefined ? [] : [AWS_RELEASE_FAMILY]),
+  ].map(
     (suffix) =>
       `,\n          "arn:\${local.partition}:ecs:\${var.aws_region}:\${local.account_id}:task-definition/\${local.resource_name}${suffix}:*"`,
   );
@@ -724,7 +732,7 @@ ${hclSecretsReadStatement(secrets, "ReadAppSecretsForDeployment")}`
           ? `,
 ${hclSecretDescribeStatement("DescribeAppSecret")}`
           : ""
-      }`;
+      }${ctx.release === undefined ? "" : hclReleaseStatements()}`;
 }
 
 /**
@@ -2427,6 +2435,7 @@ ${ctx.target.components.storage !== undefined ? `\noutput "uploads_bucket_name" 
 /** Renders the complete set of vendored, standalone AWS HCL files under `ctx.infraDir`. */
 export function renderAwsHcl(ctx: RenderAwsHclContext): ManagedCloudRenderedFile[] {
   requireAwsAppServices(ctx.target);
+  requireAwsRelease(ctx.target, ctx.release);
   const workers = checkedWorkers(ctx.workers);
   const { compute } = ctx.target;
   if (workers.length > 0 && (compute === "lambda-web" || compute === "lightsail-containers")) {

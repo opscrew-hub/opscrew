@@ -191,7 +191,7 @@ export async function makeCopy(
     /** Once aborted, nothing more is asked for, and it throws after the request under way. */
     readonly stop: AbortSignal | undefined;
   },
-): Promise<DataTaskServer> {
+): Promise<DataTaskServer & { readonly instance: string }> {
   const { use, copyId, backup, task, user, password, onRequest, stop } = input;
   const copy = await connector.makeDatabaseCopy({
     region,
@@ -208,7 +208,7 @@ export async function makeCopy(
   stop?.throwIfAborted();
   await connector.setDatabasePassword({ region, instance: copy.instance, user, password });
   stop?.throwIfAborted();
-  return { host: copy.host, port: copy.port };
+  return { instance: copy.instance, host: copy.host, port: copy.port };
 }
 
 /** What became of a copy; `left` says why it is, or may be, still there. */

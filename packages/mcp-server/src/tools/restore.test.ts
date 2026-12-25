@@ -250,10 +250,67 @@ describe("opscrew_restore", () => {
     expect(Object.keys(h.elicited[0]?.schema.properties ?? {})).toEqual(["confirmation"]);
     expect(textOf(result)).toContain(`Restored the snapshot ${ID} on the app's server: db.`);
     expect(textOf(result)).toContain("call opscrew_verify");
+    expect(textOf(result)).toContain(
+      "The data as it was at 2026-11-07 08:00 UTC, before the change: `npx opscrew restore 20261107T080000Z`. What the app wrote after that and before the change isn't in it.",
+    );
     expect(dataOf(result).approvals).toEqual([{ kind: "remote-exec", approved: true }]);
     expect(await auditText(h.root, h.env)).toContain(
       "(by user via opscrew-test-client (elicitation))",
     );
+  });
+
+  it("says of when each way back is, on several servers and at a cloud", async () => {
+    const wayBack = "opscrew-shop-prod-db-before-restore-20261107t080000z";
+    const isnt = "What the app wrote after that and before the change isn't in it.";
+    for (const [saved, savedAt, expected] of [
+      [
+        { app: "20261107T080000Z", data: "20261107T080000Z" },
+        undefined,
+        [
+          `The data as it was at 2026-11-07 08:00 UTC, before the change: \`npx opscrew restore 20261107T080000Z\`. ${isnt}`,
+        ],
+      ],
+      [
+        { data: "20261107T075900Z", app: "20261107T080000Z" },
+        undefined,
+        [
+          "The data of server data as it was at 2026-11-07 07:59 UTC, before the change: `npx opscrew restore 20261107T075900Z`.",
+          `The data of the app's server as it was at 2026-11-07 08:00 UTC, before the change: \`npx opscrew restore 20261107T080000Z\`. ${isnt}`,
+        ],
+      ],
+      [
+        { files: "20261107T075900Z" },
+        undefined,
+        [
+          `The data as it was at 2026-11-07 07:59 UTC, before the change: \`npx opscrew restore 20261107T075900Z\`. ${isnt}`,
+        ],
+      ],
+      [
+        { app: "1760000001" },
+        "2026-11-07T08:00:00Z",
+        [
+          `The data as it was at 2026-11-07 08:00 UTC, before the change: \`npx opscrew restore 1760000001\`. ${isnt}`,
+        ],
+      ],
+      [
+        { app: wayBack, files: "2026-11-07T08:05:00.000Z" },
+        "2026-11-07T08:00:00Z",
+        [
+          `The data as it was at 2026-11-07 08:00 UTC, before the change: \`npx opscrew restore ${wayBack}\`. ${isnt}`,
+          "The files as they were at 2026-11-07 08:05 UTC, before the change: `npx opscrew restore 2026-11-07T08:05:00.000Z --only files`.",
+        ],
+      ],
+    ] as const) {
+      fake.answer = asking(
+        RESTORE,
+        { ...RESTORED, saved, ...(savedAt === undefined ? {} : { savedAt }) },
+        { changed: false },
+      );
+      const h = await connect([typed("shop")]);
+      const text = textOf(await h.call({ id: ID }));
+      for (const line of expected) expect(text.split("\n")).toContain(line);
+      expect(text).not.toContain("just before");
+    }
   });
 
   const refusals: [string, ElicitResult, string][] = [

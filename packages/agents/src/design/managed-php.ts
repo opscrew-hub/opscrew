@@ -5,6 +5,7 @@
  * anything, a PHP runtime on a compute without a row (fail closed), an app whose data or files the
  * compute would lose, and a `phpRequestTimeoutSeconds` longer than the compute lets a request run.
  */
+import type { ManagedCloudRelease } from "@opscrew/contracts";
 import { listText, OpsCrewError } from "@opscrew/core";
 import { detectPhpNeeds } from "@opscrew/detect";
 import { OCTANE_SERVERS, phpRuntimeEnvironment, phpRuntimeOf } from "@opscrew/iac-templates";
@@ -20,6 +21,7 @@ import {
 } from "@opscrew/plan-schema";
 import { phpRuntimeSignals } from "../analyze/php";
 import { FRAMEWORK_ENV, fixedProductionValue } from "../shared/app-env";
+import { releaseInput } from "../shared/release-task";
 import { appBuildOf, chooseBuilder } from "./builder";
 import {
   designPhpBuild,
@@ -539,18 +541,21 @@ export function formerAppEnv(plan: Pick<DeployPlan, "dns">): Record<string, stri
 /**
  * What a managed plan gives its renderers beside the rest (T8311): the app's plain environment
  * ({@link managedAppEnv}) as `appEnv` when there is any, and a PHP runtime's stop grace
- * ({@link managedStopGraceSeconds}). Empty for any other plan, so its files stay as they were.
+ * ({@link managedStopGraceSeconds}); and the app's release command (feature 104). Empty for any
+ * other plan, so its files stay as they were.
  * @throws OpsCrewError as {@link managedAppEnv} does.
  */
 export function managedRenderInputs(plan: DeployPlan): {
   appEnv?: Record<string, string>;
   stopGraceSeconds?: number;
+  release?: ManagedCloudRelease;
 } {
   const appEnv = managedAppEnv(plan);
   const stopGraceSeconds = managedStopGraceSeconds(plan);
   return {
     ...(Object.keys(appEnv).length === 0 ? {} : { appEnv }),
     ...(stopGraceSeconds === undefined ? {} : { stopGraceSeconds }),
+    ...releaseInput(plan),
   };
 }
 

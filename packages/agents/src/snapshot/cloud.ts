@@ -4,6 +4,7 @@
  * runs for the app. Taking one is approved by its hash, deleting one by its typed id, and the
  * schedule is how long the cloud keeps its daily ones. `./cloud-drill` drills one.
  */
+import { resolve } from "node:path";
 import type { IacEngine, ManagedCloudSnapshotEntry } from "@opscrew/contracts";
 import { errorText, listText, OpsCrewError, plural } from "@opscrew/core";
 import { type DeployPlan, isManagedCloudTarget } from "@opscrew/plan-schema";
@@ -14,6 +15,7 @@ import type { PhaseDeps } from "../context";
 import { gcpDatabase, runGcpSnapshotList, runGcpSnapshotTake } from "../gcp/operations";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { planFile } from "../runners/words";
+import { chooseEngine } from "../shared/engine";
 import {
   accountText,
   type ManagedDatabaseAt,
@@ -21,12 +23,13 @@ import {
   managedDatabase,
   managedDeployed,
   noManagedState,
+  previousOutputs,
   requireManagedAccount,
   requireSameAccount,
 } from "../shared/managed-cloud";
 import { requireOwnPlace } from "../shared/managed-place";
 import { writePlanIfChanged } from "../shared/plan-file";
-import { requireNoUnfinishedRestore } from "./cloud-restore-record";
+import { type RestoredDatabase, requireNoUnfinishedRestore } from "./cloud-restore-record";
 import type { SnapshotRun } from "./run";
 import type { ScheduleOnOptions } from "./schedule";
 import { provisionLine, type SnapshotSettingChange } from "./settings";
@@ -100,6 +103,23 @@ export function databaseAt(
       : gcpDatabase(deps, { plan, ...(engine === undefined ? {} : { engine }) });
 }
 
+/** Where `plan`'s database is and what its infrastructure put out, for a look at a restore of it. */
+export function restoredDatabase(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  engine: SnapshotServices["engine"],
+): RestoredDatabase {
+  return {
+    database: async () => databaseAt(deps, plan, await engine?.(plan.infra.engine)),
+    outputs: async () =>
+      previousOutputs(
+        await chooseEngine(deps, plan.infra.engine, engine),
+        resolve(deps.paths.root, plan.infra.dir),
+        deps.env,
+      ),
+  };
+}
+
 /** The cloud's backups of `at`, as it lists them. */
 export function backupsOf({ connector, region, service, instance }: ManagedDatabaseAt) {
   return connector.listSnapshots({ region, service, identifierPrefix: instance });
@@ -168,8 +188,11 @@ export async function takeCloudSnapshot(
   }
   const kind = engineOf(await requireDatabase(run));
   await requireOwnPlace(deps, plan, { command: "snapshot" });
-  await requireNoUnfinishedRestore(deps, plan, "take a snapshot", async () =>
-    databaseAt(deps, plan, await options.services?.engine?.(plan.infra.engine)),
+  await requireNoUnfinishedRestore(
+    deps,
+    plan,
+    "take a snapshot",
+    restoredDatabase(deps, plan, options.services?.engine),
   );
   const { provider } = plan.target;
   const taken =
@@ -227,7 +250,10 @@ export async function deleteCloudSnapshot(run: SnapshotRun, id: string): Promise
     throw olderPackage(plan, "delete a snapshot");
   }
   // It may be the one that is put back now, or the way back from that.
-  await requireNoUnfinishedRestore(deps, plan, "delete a snapshot", async () => at);
+  await requireNoUnfinishedRestore(deps, plan, "delete a snapshot", {
+    ...restoredDatabase(deps, plan, run.services.engine),
+    database: async () => at,
+  });
   const account = await requireManagedAccount(deps, plugin, connector);
   const backup = (await backupsOf(at)).find((one) => one.id === id);
   if (backup === undefined) throw noSuchBackup(run, id);
@@ -346,7 +372,10 @@ export async function scheduleCloudSnapshots(
   const { database } = target.components;
   const set = database?.config.backupRetentionDays;
   // The infrastructure files have the default for days the cloud doesn't take, too.
-  const now = typeof set === "number" && set >= least && set <= most ? set : KEEPS_DEFAULT;
+  const now =
+    typeof set === "number" && Number.isInteger(set) && set >= least && set <= most
+      ? set
+      : KEEPS_DEFAULT;
   const others = [
     ...(options.every === undefined || options.every === "daily"
       ? []

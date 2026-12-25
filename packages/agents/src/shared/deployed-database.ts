@@ -49,7 +49,7 @@ function inState(type: string, attributes: Attributes): ManagedCloudDeployedData
 }
 
 /**
- * What `renderHcl` gets of the app's database: nothing while the state holds none. The cloud says
+ * What `renderHcl` gets of the app's database: nothing while the state or the plan has none. The cloud says
  * its version, else the state, as the last run left it.
  * @throws OpsCrewError `PHASE_PRECONDITION` when neither does. Nothing is rendered then.
  */
@@ -65,6 +65,9 @@ export async function deployedDatabaseInput(
   },
 ): Promise<{ deployedDatabase?: ManagedCloudDeployedDatabase }> {
   const { plan, connector, outputs } = input;
+  const { target } = plan;
+  // No database is rendered then, so nothing could change its version.
+  if (!("components" in target) || target.components.database === undefined) return {};
   const held = (await stateAddresses(input.engine, input.infraDir, deps.env)) ?? [];
   const type = Object.keys(KINDS).find((one) => held.includes(`${one}.app`));
   if (type === undefined) return {};
@@ -75,7 +78,7 @@ export async function deployedDatabaseInput(
   const now = await fromCloud(type, known, { plan, connector, outputs });
   const deployedDatabase = now ?? known;
   if (deployedDatabase !== undefined) return { deployedDatabase };
-  const cloud = managedCloudName(plan.target.provider) ?? plan.target.provider;
+  const cloud = managedCloudName(target.provider) ?? target.provider;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `The app has a database at ${cloud}, and OpsCrew can't read which version it runs, neither there nor in the state on this computer. It stopped, because its plan could change that version. Nothing was changed.`,

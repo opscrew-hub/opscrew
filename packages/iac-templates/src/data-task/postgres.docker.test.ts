@@ -10,7 +10,7 @@ import { hasImage } from "../__fixtures__/docker";
 import { IMAGES } from "../pins";
 import { skipReason } from "../workflow/__fixtures__/sh";
 import { type After, type CutState, walk } from "./__fixtures__/states";
-import { cut, DataTaskWorld, PASSWORD } from "./__fixtures__/world";
+import { cut, DataTaskWorld, inject, PASSWORD, until, words } from "./__fixtures__/world";
 
 const reason = skipReason();
 if (reason) console.warn(`[iac-templates] skipping the data task on PostgreSQL: ${reason}`);
@@ -117,13 +117,13 @@ SELECT lomowner::regrole, lomacl FROM pg_largeobject_metadata;`,
   beforeAll(async () => {
     world.pull([image, IMAGES.postgres.ref].filter((one) => !hasImage(one)));
     for (const host of [live, copy]) {
-      await world.start(host, image, { POSTGRES_PASSWORD: PASSWORD }, [
-        "pg_isready",
-        "-h",
-        "127.0.0.1",
-        "-U",
-        "postgres",
-      ]);
+      await world.start(
+        host,
+        image,
+        { POSTGRES_PASSWORD: PASSWORD },
+        ["pg_isready", "-h", "127.0.0.1", "-U", "postgres"],
+        ["-c", "wal_level=logical"],
+      );
       // What RDS and Cloud SQL give the first user, and a user the owner of the app added.
       sql(
         host,
@@ -368,18 +368,127 @@ CREATE ROLE reader LOGIN;`,
     1_200_000,
   );
 
-  it("keeps the live data in place until the source has shown that it loads", () => {
+  it("opens a database that a cut run closed, and keeps what that one loaded", () => {
+    const killed = world.script.replace(AWAY, (line) => `\\! kill -9 $$; sleep 20\n${line}`);
+    expect(killed).not.toBe(world.script);
+    fresh(live, 40);
+    expect(copies({}, killed).status).not.toBe(0);
+    expect(finds()).toBe("out");
+    expect(run("open", { DATA_RUN: "snap-2" }).last).toContain("reason=other-run app=out");
+    expect(finds()).toBe("out");
+    // The same again changes nothing.
+    for (const _again of [1, 2]) {
+      expect(run("open", { DATA_RUN: "snap-1" }).last).toBe("done job=open");
+      expect(finds()).toBe("40");
+    }
+    expect(run("look").last).toContain(" run=snap-1 at=ready app=in back=yes free=yes ");
+    sql(live, "INSERT INTO shop.orders (item, note) VALUES (1, 'new');");
+    expect(copies().last).toBe("done job=copy tables=4 rows=75");
+    expect(orders()).toBe("25");
+    expect(run("open", { DATA_RUN: "snap-1" }).last).toContain("reason=other-run app=in");
+    expect(run("undo", { DATA_RUN: "snap-1" }).last).toBe("done job=undo back=yes");
+    expect(orders()).toBe("41");
+  });
+
+  it.each(["beside", "in-place"])(
+    "isn't ended by what the databases' owner set for every session, %s",
+    (way) => {
+      fresh(live, 40);
+      fresh(copy, 25);
+      const limits = [
+        ...["statement_timeout", "idle_in_transaction_session_timeout", "idle_session_timeout"],
+        ...[
+          "lock_timeout",
+          "tcp_user_timeout",
+          ...(version === "16" ? [] : ["transaction_timeout"]),
+        ],
+      ].map((name) => `SET ${name} = '1s'`);
+      const all = [...limits, "SET default_transaction_isolation = 'serializable'"];
+      const on = ["ROLE opscrew", "DATABASE app"].flatMap((of) =>
+        all.map((one) => `ALTER ${of} ${one};`),
+      );
+      for (const host of [live, copy]) sql(host, on.join("\n"), "postgres");
+      try {
+        // Long statements on both sides, one of them in the copy's snapshot, and long waits between.
+        const slow = [
+          ["SELECT format('SELECT %L, count(*)", "SELECT pg_sleep(2) \\g /dev/null\n"],
+          ["ANALYZE;", "SELECT pg_sleep(2);\n"],
+          ["  through pg_dump -h", "  sleep 3\n"],
+        ].reduce((script, [at = "", more = ""]) => inject(script, at, more), world.script);
+        expect(copies({ DATA_WAY: way }, slow).last).toBe("done job=copy tables=4 rows=75");
+        expect(run("dump", { DATA_FILE: "slow.dump" }, slow).last).toContain("done job=dump");
+        expect(run("finish", { DATA_RUN: "snap-1" }).last).toBe("done job=finish");
+      } finally {
+        for (const host of [live, copy]) sql(host, "ALTER ROLE opscrew RESET ALL;", "postgres");
+      }
+      fresh(live, 40);
+      fresh(copy, 25);
+    },
+  );
+
+  /** Ends the connection that keeps the copy's snapshot. */
+  const ENDS =
+    "  echo \"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE state = 'idle in transaction';\" | origin postgres > /dev/null\n";
+
+  it("keeps the live one in place when the copy's snapshot is gone", () => {
+    fresh(live, 40);
+    const env = { DATA_WAY: "in-place" };
+    const gone = inject(world.script, "  step=drop\n", ENDS);
+    expect(copies(env, gone).last).toMatch(/reason=connection-lost app=in text=/);
+    expect(orders()).toBe("40");
+    // Nor is it the data's fault when it goes while the source is tried.
+    const early = inject(world.script, "  step=schema\n  pg_dump", ENDS);
+    expect(copies(env, early).last).toMatch(/step=schema reason=connection-lost app=in/);
+    expect(orders()).toBe("40");
+    expect(copies(env).last).toBe("done job=copy tables=4 rows=75");
+  });
+
+  it("tells a connection that ended from an error that only names one", () => {
+    const texts: [text: string, word: string][] = [
+      ["server closed the connection unexpectedly", "connection-lost"],
+      ["FATAL:  terminating connection due to transaction timeout", "connection-lost"],
+      ["pg_dump: error: query failed: FATAL:  terminating connection", "connection-lost"],
+      [
+        "pg_dump: detail: Error message from server: SSL SYSCALL error: EOF detected",
+        "connection-lost",
+      ],
+      ["FATAL:  sorry, too many clients already", "connection-lost"],
+      ["ERROR:  view server closed the connection does not exist", "error"],
+      ['pg_dump: error: query failed: ERROR:  column "No space left" does not exist', "error"],
+      ["ERROR:  function permission denied() does not exist", "error"],
+      ["ERROR:  permission denied for table items", "permission"],
+      ['ERROR:  could not extend file "base/1/2": No space left on device', "no-space"],
+      ['connection to server at "live" failed: Connection refused', "unreachable"],
+    ];
+    const { output } = run(
+      "check",
+      {},
+      words(
+        world.script,
+        texts.map(([text]) => text),
+      ),
+    );
+    expect(output.trim().split("\n")).toEqual(texts.map(([, word]) => word));
+  });
+
+  it.each([
+    "stamp",
+    // It says the same as a connection that ended.
+    "server closed the connection unexpectedly",
+  ])("keeps the live data in place until the source has shown that it loads (%s)", (name) => {
     fresh(live, 40);
     fresh(copy, 25);
+    if (name !== "stamp") sql(copy, `ALTER FUNCTION shop.stamp() RENAME TO "${name}";`);
     // A server without that function: the view can't be made there.
     const breaks = world.script.replace(
       '  listed "$work/schema"',
-      '  listed "$work/schema"\n  sed -i "/ FUNCTION shop stamp/d" "$work/list"',
+      '  listed "$work/schema"\n  sed -i "/ FUNCTION shop /d" "$work/list"',
     );
     const { last } = copies({ DATA_WAY: "in-place" }, breaks);
     expect(last).toMatch(/^failed job=copy step=schema reason=not-loadable app=in text=/);
     expect(orders()).toBe("40");
     expect(copies({ DATA_WAY: "in-place" }).last).toBe("done job=copy tables=4 rows=75");
+    fresh(copy, 25);
   });
 
   it("says that the app is out when the server is gone in place", () => {
@@ -445,6 +554,79 @@ CREATE ROLE reader LOGIN;`,
     expect(look()).toBe(before);
     expect(run("look", { DATA_NAME: "missing" }).last).toContain("reason=no-database");
     expect(run("look", { DATA_HOST: "nowhere" }).last).toContain("reason=unreachable app=unknown");
+  });
+
+  it.each(["beside", "in-place"])(
+    "puts a copy that something still writes to in the live one's place, %s",
+    async (way) => {
+      fresh(live, 40);
+      fresh(copy, 25);
+      // As a job of pg_cron's does, or a subscription.
+      world.background(copy, [
+        ...["psql", "-U", "postgres", "-d", "app", "-c"],
+        "DO $$ BEGIN FOR i IN 1..900 LOOP INSERT INTO shop.orders (note) VALUES ('tick'); COMMIT; PERFORM pg_sleep(0.1); END LOOP; END $$",
+      ]);
+      const written = () => Number(sql(copy, "SELECT count(*) FROM shop.orders;"));
+      await until(() => written() > 26);
+      const { last, output } = copies({ DATA_WAY: way });
+      const [, source] = /count of=source tables=4 rows=(\d+)/.exec(output) ?? [];
+      expect(last).toBe(`done job=copy tables=4 rows=${source}`);
+      expect(written()).toBeGreaterThan(Number(source) - 50);
+      fresh(copy, 25);
+    },
+  );
+
+  it.each([
+    [
+      "a subscription",
+      "CREATE SUBSCRIPTION theirs CONNECTION 'host=nowhere' PUBLICATION p WITH (connect = false);",
+      "ALTER SUBSCRIPTION theirs SET (slot_name = NONE); DROP SUBSCRIPTION theirs;",
+    ],
+    [
+      "a slot that another database reads",
+      "SELECT pg_create_logical_replication_slot('theirs', 'pgoutput');",
+      "SELECT pg_drop_replication_slot('theirs');",
+    ],
+  ])("changes nothing while the live database has %s", (_name, made, gone) => {
+    fresh(live, 40);
+    const before = look();
+    sql(live, made);
+    try {
+      for (const way of ["beside", "in-place"]) {
+        expect(copies({ DATA_WAY: way }).last).toBe(
+          "failed job=copy step=replication reason=logical-replication app=in",
+        );
+      }
+      expect(run("look").last).toMatch(/ others=\d+ replicates=yes$/);
+      expect(look()).toBe(before);
+    } finally {
+      sql(live, gone);
+    }
+    expect(copies().last).toBe("done job=copy tables=4 rows=75");
+  });
+
+  it("lets no second job in beside one, and keeps no lock of a killed one", async () => {
+    fresh(live, 40);
+    const waits = world.script.replace("begin() {\n", (line) => `${line}  sleep 40\n`);
+    expect(waits).not.toBe(world.script);
+    const first = world.taskBeside(
+      {
+        ...{ DATA_JOB: "copy", DATA_HOST: live, DATA_PORT: "5432", DATA_NAME: "app" },
+        ...{ DATA_SOURCE_HOST: copy, DATA_DISK_BYTES: DISK, DATA_RUN: "snap-1" },
+        PGSSLMODE: "disable",
+      },
+      waits,
+    );
+    await until(
+      () => sql(live, "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory';") === "1",
+    );
+    expect(copies().last).toBe("failed job=copy step=alone reason=other-job app=unknown");
+    expect(run("check").last).toMatch(/^done /);
+    expect(await first).toBe("done job=copy tables=4 rows=75");
+    expect(copies({}, cut(world.script, "finished() {")).status).not.toBe(0);
+    const from = Date.now();
+    expect(run("finish", { DATA_RUN: "snap-1" }).last).toBe("done job=finish");
+    expect(Date.now() - from).toBeLessThan(10_000);
   });
 
   it("puts an empty copy in the live one's place", () => {

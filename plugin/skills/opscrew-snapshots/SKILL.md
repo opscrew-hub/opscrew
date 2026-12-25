@@ -74,8 +74,9 @@ throwaway database server, in up to a few hours. The dialog says how long the ap
 with MySQL as long as the load takes), what brings back the present data, and the price: pass that on.
 Keep this app open until the result comes. After any stop, the same call goes on; the user can run
 `npx opscrew restore --undo` in their terminal instead, which puts back what the app had where the
-database still has it. Until one of them has ended the restore, tell the user not to deploy. The other
-options above don't apply there.
+database still has it. Until one of them has ended the restore, tell the user not to deploy. The app's files stay as they are:
+`npx opscrew restore <id> --files` in the terminal puts them back too, with an approval of their own,
+and `--only files` them alone. The other options above don't apply there.
 
 ## Proving one restores (a drill)
 

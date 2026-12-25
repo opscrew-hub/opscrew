@@ -233,7 +233,7 @@ import {
 import { requirePortsApart, sharedPortsOf } from "../shares/ports";
 import { sharedWebProblem, webSourcesMisfit } from "../shares/web";
 import { letsIn } from "../shares/web-ports";
-import { databaseAt } from "../snapshot/cloud";
+import { restoredDatabase } from "../snapshot/cloud";
 import { deletesOldVersions } from "../snapshot/cloud-files-text";
 import { requireNoUnfinishedRestore } from "../snapshot/cloud-restore-record";
 import { neverRan } from "../snapshot/never-ran";
@@ -4338,8 +4338,13 @@ async function provisionManagedCloud(
   const chosen = await chooseEngine(deps, plan.infra.engine, options.services?.engine);
   await requireOwnPlace(deps, plan, { command: "provision", engine: chosen });
   if (options.planOnly !== true && (await managedDeployed(deps.paths, plan))) {
-    await requireNoUnfinishedRestore(deps, plan, "change the infrastructure", () =>
-      databaseAt(deps, plan, chosen),
+    await requireNoUnfinishedRestore(
+      deps,
+      plan,
+      "change the infrastructure",
+      restoredDatabase(deps, plan, async () => chosen),
+      // `rotate database` leaves that to it, for a host and after a stop.
+      { setsPassword: true },
     );
   }
   // OpsCrew 0.2.17 and older designed a further app here without its key, which the names of its
