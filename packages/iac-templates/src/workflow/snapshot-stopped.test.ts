@@ -90,6 +90,9 @@ let work = "";
 const dir = () => `${work}/srv/apps/shop`;
 const read = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : undefined);
 const calls = () => (read(`${work}/docker.log`) ?? "").split("\n").filter(Boolean);
+/** Whether the folder's files were read, not only its size. */
+const copied = () =>
+  calls().some((call) => call.includes("shop_vol_pgdata:/data") && !call.includes("du -sk"));
 const field = (service: string, name: string) => read(`${work}/c/c-${service}/${name}`)?.trim();
 const ALL = Object.keys(CONTAINERS);
 const running = () => ALL.filter((service) => field(service, "state") === "running");
@@ -224,7 +227,7 @@ describe.skipIf(!shWorks())("snapshot.sh take with a stopped folder", { timeout:
     const taken = take({ KILLED: "c-pg" });
     expect(taken.status).not.toBe(0);
     expect(taken.output).toContain("pg did not stop cleanly within 120 seconds");
-    expect(calls().some((call) => call.includes("shop_vol_pgdata:/data"))).toBe(false);
+    expect(copied()).toBe(false);
     expect(running()).toEqual(ALL);
     expect(snapshots()).toEqual([]);
   });
@@ -350,7 +353,8 @@ describe.skipIf(!shWorks())("snapshot.sh take with a stopped folder", { timeout:
   });
 
   it("removes the unfinished copy before it starts anything (#621)", () => {
-    for (const env of [{ COPY_FAIL: PG }, { SIGNAL_AT: PG, SIGNAL: "TERM" }]) {
+    const faults: Record<string, string>[] = [{ COPY_FAIL: PG }, { SIGNAL_AT: PG, SIGNAL: "TERM" }];
+    for (const env of faults) {
       server();
       expect(take(env).status).not.toBe(0);
       const until = Date.now() + 20_000;
@@ -380,7 +384,7 @@ describe.skipIf(!shWorks())("snapshot.sh take with a stopped folder", { timeout:
     server();
     const taken = take({ PS_FAILS: "1" });
     expect(taken.status).not.toBe(0);
-    expect(calls().some((call) => call.includes("shop_vol_pgdata:/data"))).toBe(false);
+    expect(copied()).toBe(false);
     expect(running()).toEqual(ALL);
     expect(snapshots()).toEqual([]);
   });
