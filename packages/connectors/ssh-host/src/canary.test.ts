@@ -424,6 +424,8 @@ describe.skipIf(!BASH_AVAILABLE)(
         canaryRunning: true,
         canaryImage: DIGEST_A,
         canaryRestarts: 0,
+        // Since its last start, by the server's clock.
+        canaryUpSeconds: expect.any(Number),
         canaryContainer: "shop-canary-1",
         canaryCreatedAt: "2026-12-01T10:00:00.123Z",
         activeTargets: ["shop-app-1:3000"],
