@@ -14,6 +14,7 @@ import { EventSession } from "./ui/events/session";
 describe("exitCodeFor", () => {
   it("is 1 for a refusal, 2 for anything that could not run, and a CliExit's own code", () => {
     expect(exitCodeFor(new OpsCrewError("APPROVAL_REFUSED", "Refused."))).toBe(1);
+    expect(exitCodeFor(new OpsCrewError("BENCHMARK_REPORT_MISSING", "None."))).toBe(1);
     expect(exitCodeFor(new OpsCrewError("INVALID_INPUT", "Bad."))).toBe(2);
     expect(exitCodeFor(new Error("boom"))).toBe(2);
     expect(exitCodeFor(new CliExit(3))).toBe(3);

@@ -1,5 +1,5 @@
 /** A benchmark's plan and report as the terminal shows them (feature 106, FR-10604, FR-10609). */
-import type { BenchmarkPlan } from "@opscrew/connector-ssh-host";
+import { BENCHMARK_IDS_KEPT, type BenchmarkPlan } from "@opscrew/connector-ssh-host";
 import { listText, plural } from "@opscrew/core";
 import { formatUtc } from "@opscrew/secops";
 import type { BenchmarkFigure, BenchmarkPlanFile, BenchmarkReport, SkippedTest } from "./report";
@@ -72,7 +72,7 @@ export function planText(file: BenchmarkPlanFile, plan: BenchmarkPlan): string {
         ]),
     `No test touches an app's database, cache, files or volumes.${copies ? " Each service is measured in a throwaway copy of the same image, with made-up data and the same memory limit." : ""}${calls.length === 0 ? "" : ` Of what runs there it calls only ${listText(calls)}.`}`,
     `It stops by itself when less than ${MIN_AVAILABLE_MB} MB of memory or ${MIN_FREE_DISK_MB / 1024} GB of disk is free, when programs wait for memory, when the kernel ends another program for lack of memory, or when an app that was healthy stops answering. Ctrl+C stops it too.`,
-    `It brings ${listText(brings)}${copies || file.internet !== undefined ? ", and images the server doesn't have yet" : ""}. Nothing is installed, and everything it brought is removed at the end, also after a failure or a stop.`,
+    `It brings ${listText(brings)}${copies || file.internet !== undefined ? ", and images the server doesn't have yet" : ""}. Nothing is installed, and everything it brought is removed at the end, also after a failure or a stop. Only the ids of the last ${BENCHMARK_IDS_KEPT} benchmarks stay, in the server's memory until it restarts, so that none runs twice by mistake.`,
     `When the connection drops it goes on. Its report, without any address or secret, then waits in the server's memory until OpsCrew fetches it, for ${plural(Math.round(file.reportWaitsSeconds / 3600), "hour")} at most.`,
     ...(file.leftovers
       ? ["An earlier benchmark was cut off there: this one first removes what it left."]
