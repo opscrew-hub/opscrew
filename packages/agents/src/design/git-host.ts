@@ -17,6 +17,7 @@ import {
   type DeployPlan,
   DeployPlanSchema,
   isCloudProvider,
+  OwnTargetSchema,
   type Requirements,
   workflowPathFor,
 } from "@opscrew/plan-schema";
@@ -30,7 +31,7 @@ export type GitHostFields = Pick<Cicd, "provider" | "registry" | "host" | "regis
 /** What `--set cicd.<field>=<value>` gave. */
 export type CicdSettings = Partial<Record<(typeof CICD_SET_FIELDS)[number], string>>;
 
-/** The `cicd` fields `opscrew design --set` takes. */
+/** The `cicd` fields `--set` takes in `opscrew design` and `opscrew env add`. */
 export const CICD_SET_FIELDS = ["registryHost", "pool", "provider"] as const;
 
 /** Where the repository's `origin` is. */
@@ -63,7 +64,7 @@ export function cicdSetFlags(flags: readonly string[] | undefined): {
       throw new OpsCrewError(
         "INVALID_INPUT",
         field === undefined
-          ? `--set cicd.${name} is not a setting \`opscrew design\` takes. Nothing was written.`
+          ? `--set cicd.${name} is not a setting OpsCrew takes. Nothing was written.`
           : `--set cicd.${name} has no value. Nothing was written.`,
         {
           hint: `Of the plan's cicd fields it takes ${listText(CICD_SET_FIELDS.map((each) => `cicd.${each}=<value>`))}. Change any other one in the plan file.`,
@@ -84,8 +85,8 @@ function hostOfRemote(url: string): string | undefined {
       return undefined;
     }
   }
-  // `git@host:path`; one letter before the colon is a Windows drive.
-  return /^(?:[^@/\\\s]+@)?([A-Za-z0-9][A-Za-z0-9.-]+):(?![\\])/.exec(url)?.[1]?.toLowerCase();
+  // `git@host:path`; one letter before the colon is a Windows drive, and `file://` a folder.
+  return /^(?:[^@/\\\s]+@)?([A-Za-z0-9][A-Za-z0-9.-]+):(?!\\|\/\/)/.exec(url)?.[1]?.toLowerCase();
 }
 
 /** Reads the repository's `origin`; empty without git, a repository or an origin. */
@@ -125,30 +126,48 @@ export function gitPlatformOf(plan: Pick<DeployPlan, "cicd">): GitHostFields {
 
 /** `cicd.registry` for a registry of the user's, from its address. */
 function registryAt(registryHost: string): NonNullable<Cicd["registry"]> {
-  if (registryHost.startsWith("ghcr.io/")) return "ghcr";
-  return registryHost.startsWith("docker.io/") ? "docker-hub" : "acr";
+  const [host] = registryHost.toLowerCase().split("/");
+  if (host === "ghcr.io") return "ghcr";
+  return host === "docker.io" ? "docker-hub" : "acr";
+}
+
+/** Registries of others: a job signs in to its own host's with a token they don't know. */
+const OTHERS_REGISTRY =
+  /^(?:ghcr\.io|quay\.io|public\.ecr\.aws|(?:.+\.)?(?:docker\.io|gcr\.io|azurecr\.io|amazonaws\.com|pkg\.dev))(?::|$)/;
+
+/** `registryHost` as the address of the platform's own registry (`host[:port]`), else a refusal. */
+function ownRegistryHost(registryHost: string, displayName: string, command: string): string {
+  const host = registryHost.toLowerCase();
+  if (/^[a-z0-9][a-z0-9._-]*(?::\d{1,5})?$/.test(host) && !OTHERS_REGISTRY.test(host)) return host;
+  throw new OpsCrewError(
+    "INVALID_INPUT",
+    `cicd.registryHost ${registryHost} can't be used with ${displayName}: the pipeline pushes the image only to ${displayName}'s own registry, which it signs in to with ${displayName}'s token. Nothing was written.`,
+    {
+      hint: `Leave it out, or give the address of your ${displayName}'s registry without https:// or a path: \`${command} --set cicd.registryHost=registry.example.com\`.`,
+    },
+  );
 }
 
 /** `fields` with the registry and the pool the user set. */
-function withSettings(fields: GitHostFields, set: CicdSettings): GitHostFields {
+function withSettings(fields: GitHostFields, set: CicdSettings, command: string): GitHostFields {
   const { registryHost, pool } = set;
   if (registryHost === undefined && pool === undefined) return fields;
   if (onGitHub(fields)) {
     throw new OpsCrewError(
       "INVALID_INPUT",
       "cicd.registryHost and cicd.pool are for a repository that isn't on GitHub, and this plan is for GitHub Actions. Nothing was written.",
-      { hint: "Run `opscrew design` again without them." },
+      { hint: `Run \`${command}\` again without them.` },
     );
   }
-  const { externalRegistry } = gitPlatformPlanning(gitPlatformByCicdProvider(fields.provider));
+  const platform = gitPlatformByCicdProvider(fields.provider);
+  const own = gitPlatformPlanning(platform).externalRegistry === undefined;
   return {
     ...fields,
     ...(registryHost === undefined
       ? {}
-      : {
-          registryHost,
-          ...(externalRegistry === undefined ? {} : { registry: registryAt(registryHost) }),
-        }),
+      : own
+        ? { registryHost: ownRegistryHost(registryHost, platform.displayName, command) }
+        : { registryHost, registry: registryAt(registryHost) }),
     ...(pool === undefined ? {} : { pool }),
   };
 }
@@ -166,8 +185,10 @@ function fieldsAt({ platform, remote }: NonNullable<Origin["found"]>): GitHostFi
 export interface DesignedGitHost {
   /** Written over the plan's own `cicd`; absent: design writes them as it does for GitHub. */
   fields?: GitHostFields;
-  /** The plan that exists, on origin's host where the user asked for that. */
+  /** The plan that exists, on the Git host this design gives it. */
   previous: DeployPlan | undefined;
+  /** The plan gets its host as a new one does: the finished plan is checked against it. */
+  fresh: boolean;
   /** The provider the plan ends with. */
   provider: Cicd["provider"];
   /**
@@ -186,7 +207,8 @@ export interface DesignedGitHost {
  * - a new plan takes origin's; with an origin nobody knows, prod's, else GitHub's as always;
  * - `set.provider` (origin's only) moves a plan that exists to origin's host.
  *
- * A mail server and this computer deploy nothing from CI, so their plans stay GitHub's as always.
+ * A mail server and this computer deploy nothing from CI, so their plans are GitHub's as always,
+ * and one that leaves this computer takes its host as a new plan does.
  * @throws OpsCrewError when the target can't deploy from that host, when `set` doesn't fit it, and,
  * unless `preview`, when it needs a value only the user knows.
  */
@@ -205,8 +227,11 @@ export function designGitHost(input: {
   preview?: boolean;
   /** `opscrew design`'s own flags for this app and environment. */
   flags: string;
+  /** The command that adds the environment, which the messages then name instead of design's. */
+  adding?: string;
 }): DesignedGitHost {
   const { origin, previous, prod, requirements, flags } = input;
+  const command = input.adding ?? `opscrew design${flags}`;
   const set = input.set ?? {};
   const target = requirements.provider;
   if (input.mail || target === "localhost") {
@@ -214,7 +239,7 @@ export function designGitHost(input: {
       throw new OpsCrewError(
         "INVALID_INPUT",
         `--set cicd.${Object.keys(set)[0]} does nothing for ${input.mail ? "a mail server" : "an app on this computer"}: it isn't deployed from a pipeline. Nothing was written.`,
-        { hint: "Run `opscrew design` again without it." },
+        { hint: `Run \`${command}\` again without it.` },
       );
     }
     // A prod on this computer too says GitHub whatever origin is.
@@ -222,45 +247,73 @@ export function designGitHost(input: {
       (provider) => provider !== undefined && provider !== "github-actions",
     );
     return {
-      previous,
-      provider: previous?.cicd.provider ?? "github-actions",
-      ...(input.mail || previous !== undefined || at === undefined
+      previous:
+        previous === undefined || onGitHub(previous.cicd)
+          ? previous
+          : planOnGitHost(previous, ON_GITHUB),
+      fresh: false,
+      provider: "github-actions",
+      ...(input.mail || previous?.target.provider === "localhost" || at === undefined
         ? {}
         : { imagesOn: gitPlatformByCicdProvider(at).displayName }),
       warnings: [],
     };
   }
-  if (previous === undefined && origin.problem !== undefined) throw origin.problem;
+  // A plan on this computer has no Git host of its own to keep.
+  const kept = previous?.target.provider === "localhost" ? undefined : previous;
+  if (kept === undefined && origin.problem !== undefined) throw origin.problem;
   const { found } = origin;
   const warnings: string[] = [];
   const moving = set.provider !== undefined;
-  if (set.provider !== undefined) requireOriginsProvider(origin, set.provider, flags);
+  if (set.provider !== undefined) requireOriginsProvider(origin, set.provider, command);
 
   let fields: GitHostFields;
-  if (previous !== undefined && !moving) fields = gitPlatformOf(previous);
+  if (kept !== undefined && !moving) fields = gitPlatformOf(kept);
   else {
     const at = found === undefined ? undefined : fieldsAt(found);
     // A plan on the same platform already has what only the user knows (its registry, its pool).
-    const known = [previous, prod].find((plan) => plan?.cicd.provider === at?.provider);
-    if (at !== undefined && known !== undefined) {
-      const { host: before, ...rest } = gitPlatformOf(known);
-      // An SSH address doesn't give the https port the plan may already name.
-      const host = before?.replace(/:\d+$/, "") === at.host ? before : at.host;
-      fields = { ...rest, ...(host === undefined ? {} : { host }) };
+    const known = [kept, prod].find((plan) => plan?.cicd.provider === at?.provider);
+    if (found !== undefined && at !== undefined && known !== undefined) {
+      const { host: before, registryHost, pool, ...rest } = gitPlatformOf(known);
+      const elsewhere = otherInstance(before, found);
+      if (elsewhere) {
+        // Another instance: the old one's registry and agents aren't its own.
+        fields = at;
+        const left = [
+          ...(registryHost === undefined || set.registryHost !== undefined
+            ? []
+            : [`cicd.registryHost (${registryHost})`]),
+          ...(pool === undefined || set.pool !== undefined ? [] : [`cicd.pool (${pool})`]),
+        ];
+        if (left.length > 0) {
+          warnings.push(
+            `Left out of the plan: ${listText(left)}, since it was for ${before} and the repository's origin is on ${found.remote.host} now. If you need it there too, run \`${command} --set cicd.<field>=<value>\`.`,
+          );
+        }
+      } else {
+        // An SSH address doesn't give the https port the plan may already name.
+        const host = before?.replace(/:\d+$/, "") === at.host ? before : at.host;
+        fields = {
+          ...rest,
+          ...(host === undefined ? {} : { host }),
+          ...(registryHost === undefined ? {} : { registryHost }),
+          ...(pool === undefined ? {} : { pool }),
+        };
+      }
     } else if (at !== undefined) fields = at;
     else if (prod !== undefined) fields = gitPlatformOf(prod);
-    else fields = { provider: "github-actions", registry: "ghcr" };
+    else fields = ON_GITHUB;
   }
-  fields = withSettings(fields, set);
-  requireTarget(target, input.targetName, fields.provider);
+  fields = withSettings(fields, set, command);
+  requireTarget(target, input.targetName, fields.provider, input.adding);
 
   const github = onGitHub(fields);
-  if (!github && (previous === undefined || moving || Object.keys(set).length > 0)) {
-    const missing = missingValues(fields, found, flags);
+  if (!github && (kept === undefined || moving || Object.keys(set).length > 0)) {
+    const missing = missingValues(fields, found, command, input.adding !== undefined);
     if (missing !== undefined && input.preview !== true) throw missing;
     if (missing !== undefined) warnings.push(`${missing.message} ${missing.hint}`);
   }
-  if (previous === undefined && !github) {
+  if (kept === undefined && !github) {
     const { displayName } = gitPlatformByCicdProvider(fields.provider);
     const left = [
       ...(requirements.signImages === true ? ["signing images"] : []),
@@ -276,12 +329,17 @@ export function designGitHost(input: {
     const note = gitPlatformPlanning(gitPlatformByCicdProvider(fields.provider)).registryNote;
     if (note !== undefined && fields.registryHost === undefined) {
       warnings.push(
-        `${note} To push to another registry, run \`opscrew design${flags} --set cicd.registryHost=ghcr.io/<owner>\` (or docker.io/<namespace>).`,
+        `${note} To push to another registry, run \`${command} --set cicd.registryHost=ghcr.io/<owner>\` (or docker.io/<namespace>).`,
       );
     }
   }
   if (found !== undefined) {
     if (found.platform.cicdProvider === fields.provider) {
+      if (otherInstance(fields.host, found)) {
+        warnings.push(
+          `The plan is for ${displayNameOf(fields)} on ${fields.host}, but the repository's origin is on ${found.remote.host}. A plan that exists keeps its instance. ${followOriginStep(found.platform, flags)}`,
+        );
+      }
       warnings.push(...unnamedInstance(found, input.env));
     } else {
       warnings.push(
@@ -292,23 +350,52 @@ export function designGitHost(input: {
     warnings.push(unknownHostText(origin.unknownHost, flags));
   }
 
+  // GitHub's plan without another one to follow is written as it always was.
+  const asBefore = github && (prod === undefined || onGitHub(prod.cicd));
+  if (kept === undefined) {
+    return {
+      ...(asBefore ? {} : { fields }),
+      previous:
+        previous === undefined || (github && onGitHub(previous.cicd))
+          ? previous
+          : planOnGitHost(previous, fields),
+      fresh: true,
+      provider: fields.provider,
+      warnings,
+    };
+  }
   const moved =
-    previous === undefined || (!moving && Object.keys(set).length === 0)
+    !moving && Object.keys(set).length === 0
       ? undefined
-      : validOnHost(planOnGitHost(previous, fields), flags);
+      : validOnHost(planOnGitHost(kept, fields), command);
   return {
-    // GitHub's plan without another one to follow is written as it always was.
-    ...(previous === undefined && !(github && (prod === undefined || onGitHub(prod.cicd)))
-      ? { fields }
-      : {}),
-    previous: moved?.plan ?? previous,
+    previous: moved?.plan ?? kept,
+    fresh: false,
     provider: fields.provider,
     warnings: moved?.line === undefined ? warnings : [...warnings, moved.line],
   };
 }
 
+/** GitHub's own fields. */
+const ON_GITHUB: GitHostFields = { provider: "github-actions", registry: "ghcr" };
+
+const displayNameOf = (cicd: Pick<Cicd, "provider">) =>
+  gitPlatformByCicdProvider(cicd.provider).displayName;
+
+/**
+ * Whether a plan for `host` is for another instance than origin's, with their ports left out (an
+ * SSH address gives none). A plan that names no host may be for either.
+ */
+function otherInstance(
+  host: string | undefined,
+  { remote }: NonNullable<Origin["found"]>,
+): host is string {
+  const bare = (name: string) => name.toLowerCase().replace(/:\d+$/, "");
+  return host !== undefined && bare(host) !== bare(remote.host);
+}
+
 /** Stops unless `provider` is the one of the host origin is on: `--set` follows origin, no more. */
-function requireOriginsProvider(origin: Origin, provider: string, flags: string): void {
+function requireOriginsProvider(origin: Origin, provider: string, command: string): void {
   const { found } = origin;
   if (found?.platform.cicdProvider === provider) return;
   throw new OpsCrewError(
@@ -319,7 +406,7 @@ function requireOriginsProvider(origin: Origin, provider: string, flags: string)
     {
       hint:
         found !== undefined
-          ? `Run \`opscrew design${flags} --set cicd.provider=${found.platform.cicdProvider}\`, or change origin first.`
+          ? `Run \`${command} --set cicd.provider=${found.platform.cicdProvider}\`, or change origin first.`
           : origin.unknownHost === undefined
             ? "Add the remote with `git remote add origin <address>`, then run the command again."
             : `Set ${orText(hostVariables())} to ${origin.unknownHost} in your environment, whichever it is, then run the command again.`,
@@ -366,6 +453,7 @@ function requireTarget(
   target: Requirements["provider"],
   name: string,
   provider: Cicd["provider"],
+  adding: string | undefined,
 ): void {
   if (provider === "github-actions" || target === "own" || isCloudProvider(target)) return;
   const { displayName } = gitPlatformByCicdProvider(provider);
@@ -373,7 +461,10 @@ function requireTarget(
     "PHASE_PRECONDITION",
     `OpsCrew can't deploy to ${name} from a repository on ${displayName} yet: off GitHub, its pipelines deploy only to a cloud server or a server you already have. Nothing was written.`,
     {
-      hint: "Run `opscrew interview` and choose a cloud server or a server you already have, then run `opscrew design` again. Or keep the repository on GitHub.",
+      hint:
+        adding === undefined
+          ? "Run `opscrew interview` and choose a cloud server or a server you already have, then run `opscrew design` again. Or keep the repository on GitHub."
+          : `Run \`${adding}\` again with --target and a cloud server provider or own (a server you already have). Or keep the repository on GitHub.`,
     },
   );
 }
@@ -382,7 +473,8 @@ function requireTarget(
 function missingValues(
   fields: GitHostFields,
   found: Origin["found"],
-  flags: string,
+  command: string,
+  adding: boolean,
 ): OpsCrewError | undefined {
   const platform = gitPlatformByCicdProvider(fields.provider);
   const { externalRegistry, ownPool } = gitPlatformPlanning(platform);
@@ -411,18 +503,23 @@ function missingValues(
     ...(pool ? [" --set cicd.pool=<pool>"] : []),
   ].join("");
   return new OpsCrewError("PHASE_PRECONDITION", `${why.join(" ")} Nothing was written.`, {
-    hint: `Run \`opscrew design${flags}${set}\`${registry ? " (or ghcr.io/<owner>, or docker.io/<namespace>)" : ""}. OpsCrew's guide on ${displayName} explains ${registry ? 'the choices under "The registry"' : "the pool"}.`,
+    hint: `Run \`${command}${set}\`${registry ? " (or ghcr.io/<owner>, or docker.io/<namespace>)" : ""}${adding ? ", with your other flags" : ""}. OpsCrew's guide on ${displayName} explains ${registry ? 'the choices under "The registry"' : "the pool"}.`,
   });
 }
+
+const NO_IMAGE_HINT =
+  "It runs here when this computer can build the image itself: from OpsCrew's Dockerfile, without the local runner and not promoted from another environment. Or run `opscrew interview` and choose a server.";
+
+/** Whether `error` is {@link noImageHere}. */
+export const isNoImageHere = (error: unknown) =>
+  error instanceof OpsCrewError && error.hint === NO_IMAGE_HINT;
 
 /** The refusal of a plan on this computer that could only run an image built on `host`. */
 export function noImageHere(host: string): OpsCrewError {
   return new OpsCrewError(
     "PHASE_PRECONDITION",
     `This app can't run on this computer yet: OpsCrew runs an image another environment built only from GitHub's registry, and this repository is on ${host}. Nothing was written.`,
-    {
-      hint: "It runs here when this computer can build the image itself: from OpsCrew's Dockerfile, without the local runner and not promoted from another environment. Or run `opscrew interview` and choose a server.",
-    },
+    { hint: NO_IMAGE_HINT },
   );
 }
 
@@ -447,45 +544,150 @@ export function planOnGitHost(plan: DeployPlan, fields: GitHostFields): DeployPl
   };
 }
 
+type Issue = { path: PropertyKey[]; message: string };
+
+const fieldOf = (issue: Issue) => issue.path.join(".");
+
+/** What the plan schema refuses in `plan` only because of its Git host. */
+function hostIssues(plan: DeployPlan): Issue[] {
+  if (onGitHub(plan.cicd)) return [];
+  const issuesOf = (each: unknown): Issue[] => DeployPlanSchema.safeParse(each).error?.issues ?? [];
+  const issues = issuesOf(plan);
+  if (issues.length === 0) return [];
+  // What is wrong with the plan on any host is said by the check that comes after.
+  const { registryHost: _registryHost, pool: _pool, host: _host, ...cicd } = plan.cicd;
+  const key = (issue: Issue) => `${fieldOf(issue)} ${issue.message}`;
+  const anywhere = new Set(issuesOf({ ...plan, cicd: { ...cicd, ...ON_GITHUB } }).map(key));
+  return issues.filter((issue) => !anywhere.has(key(issue)));
+}
+
+/** `plan` with its deploys on a runner on the server, where a Cloudflare Tunnel is no obstacle. */
+const deployedOnServer = (plan: DeployPlan): DeployPlan => ({
+  ...plan,
+  environment: { deploySource: { from: "main" }, ...plan.environment, runner: "server" },
+});
+
 /**
  * `plan` when its Git host can have all of it, with the deploys moved to a runner on the server
  * where only that makes a Cloudflare Tunnel work there (GitLab), which `line` says.
- * @throws OpsCrewError `INVALID_INPUT` with the plan schema's own reason, before anything is written.
+ * @throws OpsCrewError `INVALID_INPUT` with what the host can't have, before anything is written.
  */
-export function validOnHost(plan: DeployPlan, flags: string): { plan: DeployPlan; line?: string } {
-  if (onGitHub(plan.cicd)) return { plan };
-  const parsed = DeployPlanSchema.safeParse(plan);
-  if (parsed.success) return { plan };
-  // What is wrong with the plan on any host is said by the check that comes after.
-  const { registryHost: _registryHost, pool: _pool, host: _host, ...cicd } = plan.cicd;
-  const onGitHubToo = DeployPlanSchema.safeParse({
-    ...plan,
-    cicd: { ...cicd, provider: "github-actions", registry: "ghcr" },
-  });
-  if (!onGitHubToo.success) return { plan };
-  const { displayName } = gitPlatformByCicdProvider(plan.cicd.provider);
-  const [issue] = parsed.error.issues;
-  const field = issue?.path.join(".") ?? "";
-  if (field === "target.access") {
-    const onServer = DeployPlanSchema.safeParse({
-      ...plan,
-      environment: { ...plan.environment, runner: "server" },
-    });
-    if (onServer.success) {
+export function validOnHost(
+  plan: DeployPlan,
+  command: string,
+): { plan: DeployPlan; line?: string } {
+  const [issue] = hostIssues(plan);
+  if (issue === undefined) return { plan };
+  if (fieldOf(issue) === "target.access") {
+    const onServer = deployedOnServer(plan);
+    if (hostIssues(onServer).length === 0) {
       return {
-        plan: onServer.data,
-        line: `The deploys run on your server (environment.runner: server): ${displayName}'s own machines can't reach it over SSH behind the Cloudflare Tunnel.`,
+        plan: onServer,
+        line: `The deploys run on your server (environment.runner: server): ${displayNameOf(plan.cicd)}'s own machines can't reach it over SSH behind the Cloudflare Tunnel.`,
       };
     }
   }
-  throw new OpsCrewError(
-    "INVALID_INPUT",
-    `OpsCrew can't plan this on ${displayName}: ${field || "the plan"} ${issue?.message ?? "is not valid"}. Nothing was written.`,
-    {
-      hint:
-        field === "target.access"
-          ? `Run \`opscrew interview${flags}\` and choose DNS only or Cloudflare's proxy for how your server serves the site, then run \`opscrew design${flags}\` again.`
-          : `Change that answer with \`opscrew interview${flags}\`, or the field in the plan file, then run \`opscrew design${flags}\` again. OpsCrew's guide on ${displayName} says what works there.`,
-    },
-  );
+  throw hostRefusal(plan, issue, command, false);
+}
+
+/** The refusal of `issue`, what `plan`'s Git host can't have, with what to do instead. */
+function hostRefusal(
+  plan: DeployPlan,
+  issue: Issue,
+  command: string,
+  adding: boolean,
+): OpsCrewError {
+  const name = displayNameOf(plan.cicd);
+  const field = fieldOf(issue);
+  const interview = command.replace("opscrew design", "opscrew interview");
+  const refuse = (message: string, hint: string) =>
+    new OpsCrewError("INVALID_INPUT", `${message} Nothing was written.`, { hint });
+  const oneFile = `${name} runs one pipeline file per repository, and the first app's prod has it.`;
+  switch (field) {
+    case "app.key":
+      return refuse(
+        `OpsCrew can't deploy a second app of one repository on ${name} yet: ${oneFile}`,
+        "Keep this app in a repository of its own, or keep the repository on GitHub.",
+      );
+    case "environment.name":
+      return refuse(
+        `OpsCrew can't deploy another environment than prod from a repository on ${name} yet: ${oneFile}`,
+        "Deploy prod only, or keep the repository on GitHub.",
+      );
+    case "environment.previews":
+      return refuse(
+        `OpsCrew can't set up previews of pull requests for a repository on ${name} yet.`,
+        "Do without previews, or keep the repository on GitHub.",
+      );
+    case "environment.runner":
+      return refuse(
+        `OpsCrew can't run the deploy jobs of a repository on ${name} on a runner of yours yet.`,
+        adding
+          ? `Run \`${command}\` again with \`--runner github\`: ${name}'s pipeline then deploys over SSH.`
+          : `Set environment.runner to github and remove environment.runnerHost and environment.build in the plan file (${name}'s pipeline then deploys over SSH), then run \`${command}\` again.`,
+      );
+    case "cicd.registryHost":
+    case "cicd.registry":
+    case "cicd.pool":
+      return refuse(
+        `OpsCrew can't plan this on ${name}: ${field} ${issue.message}.`,
+        `Give it with \`${command} --set ${field === "cicd.pool" ? "cicd.pool=<pool>" : "cicd.registryHost=<address>"}\`. OpsCrew's guide on ${name} says what it takes.`,
+      );
+    case "target.access":
+      return refuse(
+        `OpsCrew can't plan this on ${name}: ${field} ${issue.message}.`,
+        `${adding ? `Run \`${command}\` again` : `Run \`${interview}\``} and choose DNS only or Cloudflare's proxy for how your server serves the site${adding ? "" : `, then run \`${command}\` again`}.`,
+      );
+    default:
+      return refuse(
+        `OpsCrew can't plan this on ${name}: ${field || "the plan"} ${issue.message}.`,
+        `Change that answer with \`${interview}\`, or the field in the plan file, then run \`${command}\` again. OpsCrew's guide on ${name} says what works there.`,
+      );
+  }
+}
+
+/** The plan's fields a new environment's own answers decide, besides its Git host's. */
+const ANSWERED_FIELDS = new Set([
+  "app.key",
+  "environment.name",
+  "environment.previews",
+  "environment.runner",
+  "target.access",
+]);
+
+/**
+ * Stops `opscrew env add` when the Git host of `fields` can't have the environment, before it has a
+ * plan: the plan schema's rules, asked about `like` (a plan of the same app) with the
+ * environment's own answers, on a server. With `registry`, the fields `--set` gives are checked too.
+ */
+export function requireHostTakes(
+  like: DeployPlan,
+  fields: GitHostFields,
+  input: {
+    environment: NonNullable<DeployPlan["environment"]>;
+    tunnel: boolean;
+    registry: boolean;
+    command: string;
+  },
+): void {
+  const target = OwnTargetSchema.parse({
+    provider: "own",
+    mode: "vps-compose",
+    arch: "amd64",
+    access: input.tunnel ? "tunnel" : "public",
+  });
+  const asked = (plan: DeployPlan) =>
+    hostIssues(plan).find((issue) => {
+      const field = fieldOf(issue);
+      return (
+        ANSWERED_FIELDS.has(field) ||
+        (input.registry && ["cicd.registryHost", "cicd.registry", "cicd.pool"].includes(field))
+      );
+    });
+  const plan = planOnGitHost({ ...like, target, environment: input.environment }, fields);
+  const issue = asked(plan);
+  if (issue === undefined) return;
+  // Design moves the deploys to the server for a tunnel (`validOnHost`).
+  if (fieldOf(issue) === "target.access" && asked(deployedOnServer(plan)) === undefined) return;
+  throw hostRefusal(plan, issue, input.command, true);
 }

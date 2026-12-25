@@ -4,14 +4,22 @@ import type {
   GitPlatformDefinition,
   GitPlatformRemote,
 } from "@opscrew/contracts";
-import { listText, OpsCrewError } from "@opscrew/core";
+import { listText, OpsCrewError, type ProjectPaths, resolveProjectPaths } from "@opscrew/core";
 import {
   detectGitPlatform,
   GIT_PLATFORMS,
   gitPlatformByCicdProvider,
+  gitPlatformPlanning,
 } from "@opscrew/git-platforms";
 import { forgeHosts, onForge } from "@opscrew/iac-templates";
-import { type DeployPlan, ghcrImageFor } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  ghcrImageFor,
+  isCloudProvider,
+  readOptionalArtifact,
+  workflowPathFor,
+} from "@opscrew/plan-schema";
+import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { planFile } from "../runners/words";
@@ -140,6 +148,84 @@ export async function requireOriginsPlatform(
 ): Promise<void> {
   const detected = await detectProjectGitPlatform(deps);
   if (detected !== undefined) await requireSamePlatform(deps, plan, detected);
+}
+
+/**
+ * Stops (`PHASE_PRECONDITION`) where the platform runs only the pipeline file of the first app's
+ * prod, which includes every other one (GitLab), and `paths` belong to another app or environment
+ * while that prod has no such pipeline: nothing would ever run theirs (#594). `nothing` says what
+ * the caller left alone.
+ */
+export async function requireRootPipeline(
+  paths: Pick<ProjectPaths, "root" | "app" | "environment">,
+  provider: DeployPlan["cicd"]["provider"],
+  nothing: "Nothing was written." | "Nothing was changed.",
+): Promise<void> {
+  const platform = gitPlatformByCicdProvider(provider);
+  if (gitPlatformPlanning(platform).rootPipeline !== true) return;
+  if (paths.app === undefined && paths.environment === "prod") return;
+  const { files } = resolveProjectPaths(paths.root, { env: {} });
+  const prod = await readOptionalArtifact("plan", files.plan);
+  const at = prod?.target.provider;
+  const onServer =
+    prod === undefined ||
+    (prod.mailServer === undefined && at !== undefined && (at === "own" || isCloudProvider(at)));
+  if (onServer && prod?.cicd.provider === provider) return;
+  const { displayName } = platform;
+  const whose = paths.app === undefined ? "prod" : "the first app's prod";
+  const why = `${displayName} runs only ${workflowPathFor(undefined, undefined, provider)}, the pipeline of ${whose}, which includes this one's`;
+  const design = `opscrew design${await appFlag(paths.root, undefined)} --env prod`;
+  if (!onServer) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${why}, and ${whose} ${at === "localhost" ? "is on this computer" : "isn't deployed to a server"}, without a pipeline. So this isn't possible yet. ${nothing}`,
+      {
+        hint: `Once ${whose} is on a cloud server or a server you already have, run the command again.`,
+      },
+    );
+  }
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    prod === undefined
+      ? `${why}, and ${whose} isn't designed yet. ${nothing}`
+      : `${why}, and ${whose}'s plan is for ${gitPlatformByCicdProvider(prod.cicd.provider).displayName}. ${nothing}`,
+    {
+      hint: `Run \`${design}${prod === undefined ? "" : ` --set cicd.provider=${provider}`}\` first, then run the command again.`,
+    },
+  );
+}
+
+/**
+ * Stops (`PHASE_PRECONDITION`) when the environment is promoted from `source`, whose plan is for
+ * another Git host than `provider` (#594): the image it would run is in that host's registry. Not
+ * where the pipeline builds each environment's image itself.
+ */
+export async function requireSourceOnHost(
+  paths: Pick<ProjectPaths, "root" | "app" | "environment">,
+  source: { name: string; plan: Pick<DeployPlan, "cicd" | "target"> },
+  provider: DeployPlan["cicd"]["provider"],
+  nothing: "Nothing was written." | "Nothing was changed.",
+): Promise<void> {
+  const platform = gitPlatformByCicdProvider(provider);
+  if (source.plan.cicd.provider === provider) return;
+  if (gitPlatformPlanning(platform).promotesNothing === true) return;
+  if (source.plan.target.provider === "localhost") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The ${paths.environment} environment runs the image ${source.name} runs, and ${source.name} is on this computer, which builds its own: ${platform.displayName}'s registry doesn't have it. ${nothing}`,
+      {
+        hint: `Have ${paths.environment} built from main instead: \`--from main\` with \`opscrew env add\`, or \`opscrew env set ${paths.environment}${await appFlag(paths.root, paths.app)} --from main\` once it is there.`,
+      },
+    );
+  }
+  const other = gitPlatformByCicdProvider(source.plan.cicd.provider).displayName;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The ${paths.environment} environment runs the image ${source.name} runs, and ${source.name}'s plan is for ${other}, while this one is for ${platform.displayName}, whose registry doesn't have that image. ${nothing}`,
+    {
+      hint: `Run \`opscrew design${await appFlag(paths.root, paths.app)} --env ${source.name} --set cicd.provider=${provider}\` first, then run the command again. Once ${source.name} is deployed from ${platform.displayName}, its image is there.`,
+    },
+  );
 }
 
 /**

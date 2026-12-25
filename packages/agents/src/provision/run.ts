@@ -92,7 +92,7 @@ import { mailDnsPlanFile } from "../domain/mail-dns";
 import { builderBranch, followsBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { requireOwnHostnames } from "../environments/hostnames";
-import { requireSharedParts } from "../environments/shared-parts";
+import { requireSharedParts, sharedPartsSource } from "../environments/shared-parts";
 import { hasGameMigration, requireNoGameMigration } from "../game-migrate";
 import { runGcpProvision } from "../gcp";
 import { removeUnusedOutsideCheck } from "../home/outside-check";
@@ -196,6 +196,8 @@ import {
   gitHubOnlySettingWarnings,
   repositoryOf,
   requireOriginsPlatform,
+  requireRootPipeline,
+  requireSourceOnHost,
 } from "../shared/git-platform";
 import { hostPlanFile } from "../shared/host-plan";
 import { hostView } from "../shared/managed-cloud";
@@ -838,7 +840,14 @@ async function provisionFlow(
   requireOwnCopy(deps.paths, await readRepositoryCopy(deps.paths), await readRecord(deps.paths));
   const git = await requireGitRepo(deps);
   // A plan for another Git host than origin's (#594); a mail server is deployed from none.
-  if (plan.mailServer === undefined) await requireOriginsPlatform(deps, plan);
+  if (plan.mailServer === undefined) {
+    await requireOriginsPlatform(deps, plan);
+    await requireRootPipeline(deps.paths, plan.cicd.provider, "Nothing was changed.");
+    const source = await sharedPartsSource(deps.paths, plan);
+    if (source !== undefined) {
+      await requireSourceOnHost(deps.paths, source, plan.cicd.provider, "Nothing was changed.");
+    }
+  }
   // A run that commits stops off the environment's branch before it reaches anything.
   if (!options.planOnly || (options.approveHashes ?? []).length > 0) {
     await requireDeployCheckout(git, plan, phase);

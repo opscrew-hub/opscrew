@@ -198,7 +198,12 @@ import {
 } from "../shared";
 import { recordGeneratedEntries } from "../shared/app-secrets";
 import { reasonOf } from "../shared/errors";
-import { gitHubOnlySettingWarnings, withInstanceHost } from "../shared/git-platform";
+import {
+  gitHubOnlySettingWarnings,
+  requireRootPipeline,
+  requireSourceOnHost,
+  withInstanceHost,
+} from "../shared/git-platform";
 import { githubClientFromToken } from "../shared/github";
 import type { OwnServerSession } from "../shared/own-server";
 import { requireSecondAppFits } from "../shared/own-server-design";
@@ -280,6 +285,7 @@ import {
   noImageHere,
   planOnGitHost,
   readOrigin,
+  requireHostTakes,
   validOnHost,
 } from "./git-host";
 import { designHome, type HomeDesign, homePlan, piStorageWarning, recordHomeDesign } from "./home";
@@ -1870,6 +1876,10 @@ async function design(
     previous: recorded,
     prod: prodPlan,
     set: cicdSet,
+  }).catch(async (error: unknown) => {
+    // A plan with a mistake in it was read as none: its own error comes first.
+    if (recorded === undefined) await readPlanWithEdits(paths.files.plan);
+    throw error;
   });
   for (const warning of gitHost.warnings) warn(warning);
   const { pick: chooseBy, keptRecorded } = await optionChoice(
@@ -2606,8 +2616,9 @@ async function design(
     const onHost = shaped(
       gitHost.fields === undefined ? inEnvironment : planOnGitHost(inEnvironment, gitHost.fields),
     );
-    const fitted: { plan: DeployPlan; line?: string } =
-      previous === undefined ? validOnHost(onHost, flags) : { plan: onHost };
+    const fitted: { plan: DeployPlan; line?: string } = gitHost.fresh
+      ? validOnHost(onHost, `opscrew design${flags}`)
+      : { plan: onHost };
     if (fitted.line !== undefined) runnerLine = fitted.line;
     const edited = keptEdits(fitted.plan, previous, edits);
     const { plan, added, notes } = previous
@@ -2640,6 +2651,13 @@ async function design(
   // Where the shared parts come from, now that the plan's target (on this computer, where its
   // image comes from) is chosen.
   const source = await unplacedSource(paths, own);
+  if (source !== undefined && gitHost.fresh) {
+    if (own.target.provider !== "localhost") {
+      await requireSourceOnHost(paths, source, own.cicd.provider, "Nothing was written.");
+    } else if (source.plan.cicd.provider !== "github-actions") {
+      throw noImageHere(gitPlatformByCicdProvider(source.plan.cicd.provider).displayName);
+    }
+  }
   const keep =
     source === undefined ||
     previous === undefined ||
@@ -3501,23 +3519,117 @@ function environmentNames(
   };
 }
 
-/** The Git host of the plan design makes for `inputs` ({@link designGitHost}), from origin. */
+/**
+ * The Git host of the plan design makes for `inputs` ({@link designGitHost}), from origin, once
+ * something there runs its pipeline ({@link requireRootPipeline}; a warning in a preview).
+ */
 async function gitHostFor(
   deps: PhaseDeps,
-  { requirements, declared }: DesignInputs,
-  input: Pick<Parameters<typeof designGitHost>[0], "previous" | "prod" | "set" | "preview">,
+  { requirements, declared }: Pick<DesignInputs, "requirements" | "declared">,
+  input: Pick<
+    Parameters<typeof designGitHost>[0],
+    "previous" | "prod" | "set" | "preview" | "adding"
+  >,
 ): Promise<DesignedGitHost> {
   const { paths } = deps;
-  return designGitHost({
+  // Another environment's plan that can't be read is a later step's to say, not this hint's.
+  const flags = await commandFlags(paths.root, paths.environment, paths.app).catch(() => "");
+  const unnamed = paths.environment !== "prod" && !flags.includes(" --env ");
+  const gitHost = designGitHost({
     ...input,
     origin: await readOrigin(deps),
     env: deps.env,
     requirements,
     mail: declared?.mailServer !== undefined,
     targetName: providerName(requirements.provider),
-    // Another environment's plan that can't be read is a later step's to say, not this hint's.
-    flags: await commandFlags(paths.root, paths.environment, paths.app).catch(() => ""),
+    flags: unnamed ? `${flags} --env ${paths.environment}` : flags,
   });
+  try {
+    await requireRootPipeline(paths, gitHost.provider, "Nothing was written.");
+  } catch (error) {
+    if (input.preview !== true || !(error instanceof OpsCrewError)) throw error;
+    return { ...gitHost, warnings: [...gitHost.warnings, `${error.message} ${error.hint}`] };
+  }
+  return gitHost;
+}
+
+/**
+ * Stops `opscrew env add` before it writes anything when the repository's Git host can't have the
+ * new environment, or needs a value only the user knows (#594): what design would refuse later,
+ * with `command` as the command to run again. `like` is a plan of the same app.
+ */
+export async function requireEnvironmentsGitHost(
+  deps: PhaseDeps,
+  input: {
+    requirements: Requirements;
+    like: DeployPlan;
+    environment: Omit<NonNullable<DeployPlan["environment"]>, "name">;
+    /** The user's own server is served through a Cloudflare Tunnel. */
+    tunnel?: boolean;
+    /** `--set <field>=<value>`: the plan's `cicd` fields, as `opscrew design` takes them. */
+    setFlags?: readonly string[] | undefined;
+    command: string;
+  },
+): Promise<void> {
+  const { paths } = deps;
+  const { requirements, like, command } = input;
+  const { settings, rest } = cicdSetFlags(input.setFlags);
+  if (rest !== undefined && rest.length > 0) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `--set ${rest[0]} is not a setting a new environment takes. Nothing was written.`,
+      { hint: "Set it with `opscrew design --set` once the environment is there." },
+    );
+  }
+  const decide = async (preview: boolean) =>
+    gitHostFor(
+      deps,
+      { requirements, declared: undefined },
+      {
+        previous: undefined,
+        prod: paths.environment === "prod" ? undefined : await prodPlanOf(deps),
+        set: settings,
+        adding: command,
+        preview,
+      },
+    );
+  const { fields, imagesOn } = await decide(true);
+  const { deploySource } = input.environment;
+  const source =
+    deploySource.from === "promote" ? await sharedPartsSource(paths, input) : undefined;
+  if (requirements.provider === "localhost") {
+    const elsewhere =
+      source !== undefined && source.plan.cicd.provider !== "github-actions"
+        ? gitPlatformByCicdProvider(source.plan.cicd.provider).displayName
+        : imagesOn;
+    const runsAnothers = source !== undefined || input.environment.runner === "local";
+    if (elsewhere !== undefined && runsAnothers) throw noImageHere(elsewhere);
+    return;
+  }
+  const onHost = fields !== undefined && fields.provider !== "github-actions" ? fields : undefined;
+  const name = paths.environment === "prod" ? undefined : paths.environment;
+  const environment = { ...input.environment, ...(name === undefined ? {} : { name }) };
+  const answers = { environment, tunnel: input.tunnel === true, command };
+  // What the host can't have at all comes before a value it needs.
+  if (onHost !== undefined) requireHostTakes(like, onHost, { ...answers, registry: false });
+  await decide(false);
+  if (onHost !== undefined) {
+    requireHostTakes(like, onHost, { ...answers, registry: true });
+    if (environment.previews === undefined && resolveEncryptDataChoice({ requirements })) {
+      const { displayName } = gitPlatformByCicdProvider(onHost.provider);
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `Encryption at rest (dataEncryption) requires GitHub Actions, and this repository is on ${displayName}. Nothing was written.`,
+        {
+          hint: `Set \`encryptData: false\` in ${toPosixRelative(paths.root, paths.files.shared.requirementsBase)}, whose answers the new environment takes, then run \`${command}\` again.`,
+        },
+      );
+    }
+  }
+  if (source !== undefined) {
+    const provider = fields?.provider ?? "github-actions";
+    await requireSourceOnHost(paths, source, provider, "Nothing was written.");
+  }
 }
 
 /**

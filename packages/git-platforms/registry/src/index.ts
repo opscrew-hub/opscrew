@@ -83,19 +83,28 @@ export interface GitPlatformPlanning {
   ownPool?: true;
   /** Said with a new plan about the platform's own registry. */
   registryNote?: string;
+  /**
+   * The platform runs one pipeline file, the first app's prod's, which includes every other app's
+   * and environment's: without it, nothing runs theirs.
+   */
+  rootPipeline?: true;
+  /** The pipeline builds each environment's image itself and promotes none. */
+  promotesNothing?: true;
 }
 
 const PLANNING: Readonly<Record<string, GitPlatformPlanning>> = {
-  [gitlab.id]: { hostVariable: "GITLAB_HOST" },
+  [gitlab.id]: { hostVariable: "GITLAB_HOST", rootPipeline: true, promotesNothing: true },
   [forgejoDefinition.id]: { hostVariable: "FORGEJO_HOST" },
   [giteaDefinition.id]: { hostVariable: "GITEA_HOST" },
   [azureDevOps.id]: {
     hostVariable: "AZURE_DEVOPS_HOST",
     externalRegistry: "required",
     ownPool: true,
+    promotesNothing: true,
   },
   [bitbucket.id]: {
     externalRegistry: "optional",
+    promotesNothing: true,
     registryNote:
       "The pipeline pushes the app's image to Bitbucket Packages, which needs Bitbucket's Standard or Premium plan and a package you create and link first.",
   },
