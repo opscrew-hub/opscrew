@@ -205,7 +205,11 @@ with an S3 client by reading the key from Secret Manager, which the server may d
   `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, which then hold the bucket's key. Before the deploy,
   give that client keys under names of its own, such as `SES_ACCESS_KEY_ID`.
 - **The key of your former storage** leaves Secret Manager with the apply, or the bucket's key takes its
-  place there. `provision` names it: once the app runs with its bucket, revoke it where you made it.
+  place there. `provision` names it: once the app runs with its bucket, revoke it where you made it,
+  if nothing else uses it. A key in `GOOGLE_CREDENTIALS` or `GOOGLE_APPLICATION_CREDENTIALS` may be for another service too, such as Sheets, so it stays in Secret
+  Manager, and only the app no longer gets it. If the app needs it, give the app's own service account the
+  right to that service, or read the key from a variable of another name, such as `SHEETS_CREDENTIALS`.
+  Once nothing uses it, delete it there yourself.
 - **No file can be public.** An upload that asks for it (`makePublic()`, `predefinedAcl`, or
   `ACL: "public-read"` with an S3 client) fails. Show files through the app, or with a link it signs.
 - **Signed links.** With Google's client, a link is only sure to work for 12 hours, even when the app asks
@@ -228,13 +232,15 @@ with an S3 client by reading the key from Secret Manager, which the server may d
   in the bucket's service in `config/storage.yml`. Laravel's `temporaryUrl()` needs nothing more.
 
   The app gets the right to sign links when OpsCrew sees in the code that it does. If it signs them in
-  another way, run `npx opscrew design --set storage.signsLinks=true`.
+  another way, run `npx opscrew design --set storage.signsLinks=true`: that stays until you set it to
+  `false`. Without it, the right goes with the next `provision` once the code signs no link any more, and
+  the approval says so.
 - **Uploads from the browser:** when the app signs them, the bucket takes them from the app's own
   addresses only: its domain, or the address Google Cloud gives an app without one.
 - **An upload in parts that nobody finished** is deleted after 7 days.
 - **Your own storage stays** when the app's values name a bucket or an endpoint already, in `.env` or in
   what OpsCrew has of the app, and `design` says so. An example's value, such as `my-bucket` or
-  `https://s3.example.com`, doesn't count. The answer `keepExternalServices.s3` in
+  `https://s3.example.com`, doesn't count, and `design` names each one it left out. The answer `keepExternalServices.s3` in
   `npx opscrew interview` decides it: `true` keeps your storage, with its name and keys as the app's
   variables, and `false` makes the bucket. OpsCrew doesn't copy files between the two.
 - **An app that is deployed already** keeps its storage until you answer `false`, on any computer, also one
@@ -242,7 +248,8 @@ with an S3 client by reading the key from Secret Manager, which the server may d
   its files in the bucket before the next deploy: new copies of the version that runs now can use it right
   after `opscrew provision`. If the bucket is there already, copy the files to it, run `provision`, and then
   deploy. If `provision` makes it, it is empty: run that when nobody uploads files, copy the files as soon as
-  the bucket is there, and then deploy. A bucket that an earlier OpsCrew made is then connected.
+  the bucket is there, and then deploy. Either way, after the deploy copy once more what is missing in the
+  bucket, without overwriting what is there: files uploaded until then may be in the old storage only. A bucket that an earlier OpsCrew made is then connected.
 - **Going back to your own storage** (`true`) leaves the bucket and its files where they are, and you pay
   for what it holds. The app can't reach it any more from the next `provision` on, and the key goes.
 - **`provision` deletes the bucket only when you type its name.** Once the app keeps its files elsewhere

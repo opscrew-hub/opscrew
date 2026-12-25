@@ -211,6 +211,7 @@ export * from "./shared";
 export { previousEntries } from "./shared/app-secrets";
 export * from "./shared/apply-command";
 export * from "./shared/approval-text";
+export { COPY_ORDER } from "./shared/cloud-bucket";
 export { appBucketName } from "./shared/cloud-bucket-life";
 export { type ModuleFirewall, wantedFirewalls } from "./shared/firewalls";
 export { isCloudHost, managedCloudName } from "./shared/managed-cloud";

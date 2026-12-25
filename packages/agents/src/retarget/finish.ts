@@ -64,6 +64,7 @@ import { givesSharedKey, keyToGive } from "./shared-key";
 import { cloudProviders, moveSide, placeWords, sideWords } from "./sides";
 import { finishSiteMove } from "./site-end";
 import { pendingStop } from "./steps";
+import { startStoppedApp } from "./stopped-app";
 import { requireSwitchSettled } from "./switch";
 import {
   ABORT_COMMAND,
@@ -453,12 +454,15 @@ export async function finishRetarget(
     );
   }
   return runPhase(deps, "retarget", async () => {
+    const services = options.services ?? {};
+    const engine = options.engine !== undefined ? { engine: options.engine } : {};
+    if (!gone) await startStoppedApp(deps, plan, { command: FINISH_COMMAND, services, ...engine });
     const session = await openSession(deps, plan, {
       command: FINISH_COMMAND,
       providers: cloudProviders({ plan }),
-      services: options.services ?? {},
+      services,
       oldServerOptional: true,
-      ...(options.engine !== undefined ? { engine: options.engine } : {}),
+      ...engine,
       ...(options.approvePlanHash !== undefined
         ? { approvePlanHash: options.approvePlanHash }
         : {}),

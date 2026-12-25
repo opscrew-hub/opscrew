@@ -24,6 +24,7 @@ import {
   writeManagedState,
 } from "../testing/managed-cloud";
 import { runGcpDesign } from "./index";
+import { runGcpDrift } from "./operations";
 
 const variable = (name: string, secretLikely = false) => ({
   name,
@@ -281,7 +282,7 @@ describe.each([
 });
 
 describe("109 values that are an example's", () => {
-  it.each(["my-bucket", "bucket-name", "example", "<bucket>", "your-app-uploads", "changeme"])(
+  it.each(["my-bucket", "bucket-name", "example", "<bucket>", "your-bucket", "changeme"])(
     "aren't the app's own storage: %s",
     async (value) => {
       const { deps } = await project(S3);
@@ -292,6 +293,22 @@ describe("109 values that are an example's", () => {
       expect(bucketOf((await design(deps)).plan)).toBeDefined();
     },
   );
+
+  it("are named by the design, by variable and place and never the value", async () => {
+    const { deps } = await project(S3);
+    await rm(deps.paths.files.plan);
+    await writeFile(
+      join(deps.paths.root, ".env"),
+      "S3_BUCKET=my-bucket\nS3_ENDPOINT=https://s3.example.com\n",
+    );
+    const said = (await design(deps)).warnings.join("\n");
+    expect(said).toMatch(
+      /S3_ENDPOINT in \.env and S3_BUCKET in \.env.*example.*keepExternalServices\.s3: true/,
+    );
+    expect(said).not.toMatch(/my-bucket|s3\.example\.com/);
+    // Until it is deployed, each design says it.
+    expect((await design(deps)).warnings.join("\n")).toMatch(/S3_BUCKET in \.env.*example/);
+  });
 
   it("say nothing of the bucket beside them, and a real address does", async () => {
     const { deps } = await project(S3);
@@ -331,10 +348,10 @@ describe("109 when an app that runs moves to its bucket on Google Cloud", () => 
 
   it("the approval says that new copies use it right after the apply, and the order", async () => {
     expect(await switching(false)).toMatch(
-      /new copies.*right after this apply.*copy the files.*before you approve.*deploy/is,
+      /new copies.*right after this apply.*copy the files.*before you approve.*deploy.*once more.*without overwriting/is,
     );
     expect(await switching(true)).toMatch(
-      /new copies.*right after this apply.*empty.*copy the files.*as soon as.*deploy/is,
+      /new copies.*right after this apply.*empty.*copy the files.*as soon as.*deploy.*once more.*without overwriting/is,
     );
   });
 
@@ -352,7 +369,9 @@ describe("109 when an app that runs moves to its bucket on Google Cloud", () => 
     const { deps } = await project(S3, { edit: withoutBucket(S3) });
     await answer(deps, { s3: false });
     const said = (await design(deps)).warnings.join("\n");
-    expect(said).toMatch(/new copies.*right after.*provision.*copy.*then deploy/is);
+    expect(said).toMatch(
+      /new copies.*right after.*provision.*copy.*then deploy.*once more.*without overwriting/is,
+    );
     expect(said).not.toMatch(/deploy that switches/);
   });
 });
@@ -419,6 +438,65 @@ describe("109 what the design says of the app's keys and files on Google Cloud",
     expect(bucketOf((await design(deps)).plan)?.config.s3Key).toBe(false);
   });
 
+  const signing = (signsLinks: boolean) => ({
+    ...GOOGLE,
+    envVars: [variable("GCS_BUCKET")],
+    googleStorage: {
+      client: "@google-cloud/storage",
+      presignedUploads: false,
+      signsLinks,
+      variables: ["GCS_BUCKET"],
+    },
+  });
+  const found = async (deps: Project["deps"], facts: Partial<ProjectFacts>) => {
+    const { architecture } = deps.paths.files;
+    const before = await readArtifact("architecture", architecture);
+    await writeArtifact("architecture", architecture, {
+      ...before,
+      facts: { ...before.facts, ...facts },
+    });
+  };
+
+  // Finding 25.
+  it("takes the right to sign links away once the code signs none, and says so", async () => {
+    const { deps, plan } = await project(signing(true));
+    expect(bucketOf(plan)?.config.signsLinks).toBe(true);
+    await found(deps, signing(false));
+    const { plan: next, warnings } = await design(deps);
+    expect(bucketOf(next)?.config.signsLinks).toBe(false);
+    expect(warnings.join("\n")).toMatch(/right to sign links.*storage\.signsLinks=true/);
+    expect((await design(deps)).warnings.join("\n")).not.toMatch(/right to sign links/);
+  });
+
+  it("keeps the user's No to it, whatever the code does", async () => {
+    const { deps } = await project(signing(true));
+    const { plan: off } = await design(deps, ["storage.signsLinks=false"]);
+    expect(bucketOf(off)?.config.signsLinks).toBe(false);
+    const { plan: again } = await design(deps);
+    expect(bucketOf(again)?.config.signsLinks).toBe(false);
+    expect(again.target.provider === "gcp" && again.target.choices).toContain(
+      "storage.signsLinks=false",
+    );
+  });
+
+  it("the approval says that the app loses the right to sign links", async () => {
+    const { deps, plan, engine } = await project(signing(false), { outputs });
+    engine.pending = [
+      {
+        address: "google_service_account_iam_member.runtime_signs_links",
+        type: "google_service_account_iam_member",
+        name: "runtime_signs_links",
+        provider: "google",
+        action: "delete",
+      },
+    ];
+    await provisionWithValues("gcp", deps, { plan, engine });
+    const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
+    expect(requests.find(({ kind }) => kind === "iac-apply")?.details).toMatch(
+      /takes away.*right to sign links.*storage\.signsLinks=true/,
+    );
+  });
+
   it("says what Rails needs to sign links without a key", async () => {
     const { deps } = await project({
       ...GOOGLE,
@@ -441,7 +519,10 @@ describe("109 what the design says of the app's keys and files on Google Cloud",
         envVars: [variable("GCS_BUCKET"), variable(name, true)],
       });
       expect(env(plan)).not.toHaveProperty(name);
-      expect((await design(deps)).warnings.join("\n")).toContain(`no ${name}`);
+      const said = (await design(deps)).warnings.join("\n");
+      expect(said).toContain(`no ${name}`);
+      // Finding 26: it may be a key for something else.
+      expect(said).toMatch(/service account the right.*or.*variable of another name/);
     },
   );
 
@@ -697,6 +778,40 @@ describe("109 the key of an app with an S3 client", () => {
     });
     await expect(run()).rejects.toThrow();
     expect(fake.done).toEqual([]);
+  });
+
+  // Finding 26: the value may be the key of another service of Google's.
+  it("leaves such a key in Secret Manager, without giving it to the app", async () => {
+    const { deps, plan, engine } = await project(
+      {
+        ...GOOGLE,
+        envVars: [
+          variable("GCS_BUCKET"),
+          variable("GCS_CREDENTIALS", true),
+          variable("GOOGLE_CREDENTIALS", true),
+        ],
+      },
+      {
+        outputs,
+        cloud: {
+          storedSecrets: async ({ names }) =>
+            names.filter((name) =>
+              ["GCS_BUCKET", "GCS_CREDENTIALS", "GOOGLE_CREDENTIALS"].includes(name),
+            ),
+        },
+      },
+    );
+    await provisionWithValues("gcp", deps, { plan, engine });
+    const infra = await readFile(join(deps.paths.root, plan.infra.dir, "secrets.tf"), "utf8");
+    expect(infra).toContain("GOOGLE_CREDENTIALS");
+    expect(infra).not.toContain("GCS_CREDENTIALS");
+    const workflow = await readFile(join(deps.paths.root, plan.cicd.workflowPath), "utf8");
+    expect(workflow).not.toContain("GOOGLE_CREDENTIALS");
+    const drift = await runGcpDrift(deps, { plan, engine, githubRepo: "acme/shop" });
+    expect(drift.files.changed.filter((file) => file.endsWith("secrets.tf"))).toEqual([]);
+    const said = deps.reporter.text();
+    expect(said).toMatch(/GOOGLE_CREDENTIALS stays in .*Secret Manager.*another service.*revoke/);
+    expect(said).toMatch(/GCS_CREDENTIALS in .*Secret Manager.*revoke.*nothing else uses/);
   });
 
   it("tells the user to revoke a key file that Google's client no longer needs", async () => {

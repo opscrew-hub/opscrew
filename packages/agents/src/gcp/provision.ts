@@ -35,6 +35,7 @@ import {
   managedBuildInputs,
   managedValuesText,
   requireListedVariables,
+  sharedKeysLeft,
   storeManagedValues,
   tooLong,
 } from "../provision/managed-values";
@@ -42,7 +43,7 @@ import { managedCloudVariableInputs } from "../provision/publish";
 import { type RunningCompute, runningVariables } from "../provision/running-variables";
 import type { ProvisionServices } from "../provision/types";
 import { changeGenerated, GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
-import { bucketSignIn, sharedServerText } from "../shared/cloud-bucket";
+import { bucketSignIn, SIGN_LINKS_TEXT, sharedServerText } from "../shared/cloud-bucket";
 import { findKeptBucket, requireBucketKept, switchApprovalText } from "../shared/cloud-bucket-life";
 import { deletedDataTexts } from "../shared/cloud-data";
 import { DATA_TASK_NAME, dataTaskInput, dataTaskText } from "../shared/data-task";
@@ -93,6 +94,9 @@ const CLOUD_RUN: RunningCompute = {
 
 /** The role OpsCrew makes before each server, since 0.2.18, and so before it updates an older one. */
 const SERVER_MARK = "google_project_iam_member.deploy_reads_project";
+
+/** The app's right to sign links to its files. */
+const SIGNS_LINKS = "google_service_account_iam_member.runtime_signs_links";
 
 /** Where the settings of an app on an earlier OpsCrew's server are. */
 const SERVER_SETTINGS = "/opt/opscrew/compose.yml on the app's server";
@@ -173,6 +177,11 @@ async function storageAccessText(
   const { changes, outputs, due, values } = input;
   const signIn = bucketSignIn(plan);
   if (signIn === undefined || plan.target.provider !== "gcp") return "";
+  const unsigned =
+    signIn === "google" &&
+    changes.some(({ address, action }) => address === SIGNS_LINKS && action === "delete")
+      ? ` This plan takes away the app's right to sign links to its files. ${SIGN_LINKS_TEXT} instead of approving this.`
+      : "";
   const { compute } = plan.target;
   const makes = (type: string) =>
     changes.some(
@@ -180,8 +189,8 @@ async function storageAccessText(
     );
   const server =
     compute === "compute-engine" && (due || makes("google_storage_bucket_iam_member"))
-      ? ` ${sharedServerText(signIn)}`
-      : "";
+      ? `${unsigned} ${sharedServerText(signIn)}`
+      : unsigned;
   if (compute !== "cloud-run" || gcpAppUrl(outputs) === undefined) return server;
   const creates = makes("google_storage_bucket");
   return `${server}${await switchApprovalText(plan, { outputs, values, creates })}`;
@@ -348,6 +357,8 @@ export async function runGcpProvision(
     }),
   );
 
+  // The store keeps them, and the app doesn't get them.
+  const staying = await beforeChanges(deps, () => sharedKeysLeft(deps, plan, connector, region));
   const keptBucket = await findKeptBucket(deps, {
     plan,
     connector,
@@ -367,7 +378,9 @@ export async function runGcpProvision(
     branch: plan.cicd.branch,
     containerPort: web.port,
     ...dataTaskInput(plugin, target),
-    ...(values.names.length > 0 ? { secretNames: values.names } : {}),
+    ...(values.names.length + staying.length > 0
+      ? { secretNames: [...values.names, ...staying] }
+      : {}),
     ...settings,
     ...(held.length > 0 ? { stateResources: held } : {}),
     ...keptBucket.input,
@@ -506,7 +519,14 @@ export async function runGcpProvision(
     values,
   });
   const old = await beforeChanges(deps, () =>
-    leftStorageKeys(deps, { plan, connector, region, store: STORE, outputs: earlier, kept: false }),
+    leftStorageKeys(deps, {
+      plan,
+      connector,
+      region,
+      store: STORE,
+      outputs: earlier,
+      kept: "shared",
+    }),
   );
   if (old !== undefined) deps.reporter.warn(old);
   const dnsInput = { plan, compute: target.compute, zone: options.cloudflare };
@@ -619,6 +639,7 @@ export async function runGcpProvision(
     region,
     outputs: applyResult.outputs,
     work: fileKey,
+    rotate,
     hash: planSummary.planHash,
     again,
     ...(options.sleep === undefined ? {} : { sleep: options.sleep }),

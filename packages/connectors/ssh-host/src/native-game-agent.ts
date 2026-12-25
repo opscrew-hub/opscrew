@@ -18,12 +18,15 @@ import {
   renderLinuxGsmSendHelper,
 } from "./linuxgsm";
 import { APT_FUNCTIONS, buildScript, FAIL_FUNCTION } from "./shell";
+import { START_SCRIPT_MINUTES } from "./start-script";
 import type { StepScripts } from "./steps";
 import { AppNameSchema, type HostStep } from "./types";
 
 export interface DesiredNativeAgent {
   script: string;
   boundsJson: string;
+  /** The game runs a start script (issue #609): an update waits for it when it starts the game. */
+  startScript?: true | undefined;
 }
 
 /**
@@ -328,13 +331,15 @@ function runtimeDir(app: string) {
 
 // /etc/opscrew stays 0700. Only this app's files are visible in the service namespace.
 // The fixed sudo commands need setuid, so do not use NoNewPrivileges on this sibling.
-function agentUnit(app: string, boundsSha256: string): string {
+// With a start script the game's unit may start for half an hour after a boot, and the agent has to
+// answer and to stop it meanwhile, so it doesn't wait for that unit.
+function agentUnit(app: string, boundsSha256: string, startScript: boolean): string {
   const p = nativeAgentPaths(app);
   const runtime = runtimeDir(app);
   return `${LINUXGSM_UNIT_HEADER}
 [Unit]
 Description=OpsCrew outbound game agent for ${app}
-After=network-online.target ${linuxGsmUnitName(app)}
+After=network-online.target${startScript ? "" : ` ${linuxGsmUnitName(app)}`}
 Wants=network-online.target
 
 [Service]
@@ -380,6 +385,7 @@ function updateHelper(app: string, script: string, agent: DesiredNativeAgent, in
   const home = linuxGsmHomeDir(app);
   const user = linuxGsmUser(app);
   const digest = sha256Hex(agent.boundsJson);
+  const wait = agent.startScript === true ? START_SCRIPT_MINUTES : 0;
   const command = `/usr/sbin/runuser -u ${user} -- /usr/bin/timeout -k 15s 15m ${dataCommand(app, digest)}`;
   const source = `${GAME_AGENT_HOST_DIR}/${app}`;
   const runtime = runtimeDir(app);
@@ -395,7 +401,7 @@ cd /
 if [ "$#" -eq 0 ]; then
   exec /usr/bin/systemd-run --wait --pipe --collect --unit=opscrew-game-update-${app} \\
     --quiet --no-ask-password --service-type=exec \\
-    --property=TasksMax=512 --property=RuntimeMaxSec=135min --property=TimeoutStopSec=6min \\
+    --property=TasksMax=512 --property=RuntimeMaxSec=${135 + wait}min --property=TimeoutStopSec=${6 + wait}min \\
     --property=KillMode=control-group --property=PrivateTmp=yes --property=ProtectHome=yes --property=ProtectSystem=full \\
     --property=TemporaryFileSystem=${runtime}:size=1M,mode=0755,nodev,nosuid,noexec \\
     -- ${linuxGsmUpdateHelperPath(app)} --worker </dev/null
@@ -427,7 +433,7 @@ finish() {
   trap '' HUP INT TERM PIPE
   trap - EXIT
   if [ "$restart" = yes ]; then
-    /usr/bin/timeout -k 15s 5m /usr/bin/systemctl start ${unit} >/dev/null || status=1
+    /usr/bin/timeout -k 15s ${5 + wait}m /usr/bin/systemctl start ${unit} >/dev/null || status=1
   fi
   # The caller can disappear during a reinstall. Restore the game before replying.
   if [ -n "$result" ]; then printf '%s\\n' "$result" || :; fi
@@ -514,7 +520,7 @@ function content(app: string, serverScript: string, agent: DesiredNativeAgent) {
   }
   if (systemctl.length) sudoers.push(`deploy ALL=(root) NOPASSWD: ${systemctl.join(", ")}`);
   const files = {
-    AGENT_UNIT_PATH: agentUnit(app, sha256Hex(agent.boundsJson)),
+    AGENT_UNIT_PATH: agentUnit(app, sha256Hex(agent.boundsJson), agent.startScript === true),
     AGENT_JS: agent.script,
     AGENT_BOUNDS: agent.boundsJson,
     AGENT_SUDO: `${sudoers.join("\n")}\n`,
@@ -546,6 +552,7 @@ function content(app: string, serverScript: string, agent: DesiredNativeAgent) {
     allowedActions: actions.join(","),
     aptPackages: packages,
     minimumNode: "18.15",
+    ...(agent.startScript === true ? { startScript: true } : {}),
     unitSha256: sha256Hex(files.AGENT_UNIT_PATH),
     installationSha256: fingerprint,
   };
@@ -553,18 +560,28 @@ function content(app: string, serverScript: string, agent: DesiredNativeAgent) {
 }
 
 /**
- * The data helper (`undefined` when the bounds need none) and the sudoers file that the native
- * `game-agent` step installs for `app`, exactly as the step writes them; for tests that run them
- * outside a host plan (089, T8912).
+ * The unit, the data and update helpers (`undefined` when the bounds need none) and the sudoers file
+ * that the native `game-agent` step installs for `app`, exactly as the step writes them; for tests
+ * that run them outside a host plan (089, T8912; #609).
  */
 export function nativeAgentFiles(
   app: string,
   serverScript: string,
   agent: DesiredNativeAgent,
-): { dataHelper: string | undefined; sudoers: string } {
+): {
+  unit: string;
+  dataHelper: string | undefined;
+  updateHelper: string | undefined;
+  sudoers: string;
+} {
   const { entries } = content(app, serverScript, agent);
   const text = (key: string) => entries.find((entry) => entry.key === key)?.text;
-  return { dataHelper: text("AGENT_DATA"), sudoers: text("AGENT_SUDO") ?? "" };
+  return {
+    unit: text("AGENT_UNIT_PATH") ?? "",
+    dataHelper: text("AGENT_DATA"),
+    updateHelper: text("AGENT_UPDATE"),
+    sudoers: text("AGENT_SUDO") ?? "",
+  };
 }
 
 export function nativeAgentInstallStep(
@@ -715,6 +732,7 @@ export function nativeAgentScripts(step: HostStep): StepScripts {
       serverScript: z.string(),
       script: z.string(),
       boundsJson: z.string(),
+      startScript: z.literal(true).optional(),
     })
     .parse(step.params);
   const { entries, params, backup, update, rcon } = content(input.app, input.serverScript, input);

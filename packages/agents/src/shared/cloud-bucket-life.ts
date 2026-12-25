@@ -27,7 +27,7 @@ import { commandFlags } from "../environments/choice";
 import { requireNoUnfinishedFiles } from "../snapshot/cloud-restore-record";
 import { storageVariableKind } from "./app-env";
 import { requestApproval } from "./approvals";
-import { connectedBucket, connectedBucketValue, MANAGED_BUCKET } from "./cloud-bucket";
+import { COPY_AGAIN, connectedBucket, connectedBucketValue, MANAGED_BUCKET } from "./cloud-bucket";
 import { DATA_TASK_NAME } from "./data-task";
 import { hintOf } from "./errors";
 import { readValidJson } from "./files";
@@ -394,8 +394,8 @@ export async function switchApprovalText(
   if (![...values.map(({ name }) => name), ...waiting].some((name) => named.has(name))) return "";
   return ` The app then looks for its files in its bucket: new copies of the version that runs now do so right after this apply, before any deploy. ${
     input.creates
-      ? "OpsCrew makes the bucket, and it is empty: approve this when nobody uploads files, copy the files as soon as the bucket is there, and then deploy."
-      : "So copy the files that the app needs to the bucket before you approve this, and deploy after it."
+      ? `OpsCrew makes the bucket, and it is empty: approve this when nobody uploads files, copy the files as soon as the bucket is there, then deploy, and ${COPY_AGAIN}.`
+      : `So copy the files that the app needs to the bucket before you approve this, deploy after it, and ${COPY_AGAIN}.`
   }`;
 }
 

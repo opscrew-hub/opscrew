@@ -18,6 +18,7 @@ import {
   moveLayout,
   type RenderedFile,
   renderDeployment,
+  thirdPartyEdgeId,
 } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -46,6 +47,7 @@ import {
 } from "../provision";
 import { serverAgentOf } from "../provision/agent";
 import { portainerCloudflare } from "../provision/credentials";
+import { setupThirdPartyEdge, type ThirdPartyEdgeSetup } from "../provision/edge-origin-token";
 import { recordedEdge, withCloudflareZone } from "../provision/render";
 import { planWhere } from "../runners/words";
 import {
@@ -82,7 +84,7 @@ import {
   unknownNewServer,
 } from "./servers";
 import { keptShared } from "./shared-key";
-import { managedDns, RUN_COMMAND } from "./texts";
+import { edgeName, managedDns, RUN_COMMAND } from "./texts";
 import type { RetargetGitHubApi, RetargetServices } from "./types";
 
 /** Everything the steps of one run share: credentials checked, engine ready, files rendered. */
@@ -96,6 +98,8 @@ export interface MoveSession {
   github: GitHubSetup;
   githubApi: RetargetGitHubApi;
   cloudflare: CloudflareSetup | undefined;
+  /** The third-party edge in front of the app, or the DNS provider with its records (#607). */
+  thirdPartyEdge?: ThirdPartyEdgeSetup;
   engine: IacEngine;
   /** Engine environment: provider tokens and `TF_ENCRYPTION`. Never logged. */
   env: Record<string, string | undefined>;
@@ -359,13 +363,14 @@ export async function openSession(
   const names = providers.map((id) => providerProfile(id).displayName);
   const usesCloudflare = plan.dns.provider === "cloudflare";
   deps.reporter.step(
-    `Checking your ${[...names, ...(usesCloudflare ? ["Cloudflare"] : [])].join(", ")} and GitHub access`,
+    `Checking your ${[...names, ...(usesCloudflare ? ["Cloudflare"] : []), ...(thirdPartyEdgeId(plan) === undefined ? [] : [edgeName(plan)])].join(", ")} and GitHub access`,
   );
   for (const id of providers) {
     const check = services.providers?.[id];
     await checkProvider(deps, id, check ? { provider: check } : {});
   }
   const cloudflare = await setupCloudflare(deps, cloudflarePlan(plan), services);
+  const thirdPartyEdge = await setupThirdPartyEdge(deps, plan, services, command);
   const adopted = await userRecords(deps, plan, services);
   const githubApi = await githubApiOf(deps, services);
   // Stops with CREDENTIALS_MISSING when there is no token, so the API exists after it.
@@ -382,6 +387,9 @@ export async function openSession(
     services,
     command,
   });
+  for (const key of [thirdPartyEdge, thirdPartyEdge?.dnsProvider]) {
+    if (key !== undefined) env[key.envVar] = key.apiKey;
+  }
   const dir = join(deps.paths.root, plan.infra.dir);
   // Read only when the local record lacks an address; `init` first where the state was copied.
   const servers =
@@ -402,6 +410,7 @@ export async function openSession(
     github,
     githubApi,
     cloudflare,
+    ...(thirdPartyEdge === undefined ? {} : { thirdPartyEdge }),
     engine,
     env,
     deployKey,
@@ -481,6 +490,7 @@ export async function renderFiles(
     github: { owner: session.github.owner, repo: session.github.repo },
     deployPublicKey: session.deployKey.publicKeyOpenSsh,
     cloudflare: session.cloudflare,
+    thirdPartyEdge: session.thirdPartyEdge,
     own,
     edge: session.site.edge,
     builderBranch: session.builderBranch,

@@ -226,7 +226,8 @@ settings or delete a file's old versions. The bucket is private, and answers ove
   its files in the bucket before the next deploy: new copies of the version that runs now can use it right
   after `opscrew provision`. If the bucket is there already, copy the files to it, run `provision`, and then
   deploy. If `provision` makes it, it is empty: run that when nobody uploads files, copy the files as soon as
-  the bucket is there, and then deploy. A bucket that an earlier OpsCrew made is then connected, and a bucket
+  the bucket is there, and then deploy. Either way, after the deploy copy once more what is missing in the
+  bucket, without overwriting what is there: files uploaded until then may be in the old storage only. A bucket that an earlier OpsCrew made is then connected, and a bucket
   policy or a CORS rule that you set on it by hand is replaced.
 - **Going back to your own storage** (`true`) leaves the bucket and its files where they are, and you pay
   for what it holds.

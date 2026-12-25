@@ -19,11 +19,20 @@ import { renderNativeGameData } from "./native-game-data";
 import {
   KEEP_FILE,
   LINUXGSM_RCON_AGENT,
-  LINUXGSM_RCON_SYNC,
   linuxGsmRconConsole,
   linuxGsmRconHeader,
+  linuxGsmRconSync,
   RCON_REFUSAL,
 } from "./native-game-rcon";
+import {
+  GAME_START_SCRIPT_MINUTES,
+  hasStartScript,
+  START_SCRIPT_AGENT,
+  START_SCRIPT_READER,
+  START_SCRIPT_STATUS,
+  START_SCRIPT_WAIT,
+  serviceWait,
+} from "./native-game-start-script";
 
 /** Shared Bash ERE and JS regexp. Allow URI path characters and percent escapes,
  * but never credentials in the authority, a query string or a fragment. */
@@ -178,7 +187,9 @@ const GAME_RUNNING = `  // Unprivileged, so no sudo rule is added. A oneshot uni
  * unprivileged running state, and the typed route, which checks the request's shape and grant and
  * hands it to the game user's data helper. Patches and rollbacks are changes; reads are not.
  */
-const TYPED_AGENT = String.raw`  const revisionKey = randomBytes(32).toString("hex");
+const typedAgent = (
+  start: boolean,
+): string => String.raw`  const revisionKey = randomBytes(32).toString("hex");
 ${GAME_RUNNING}  async function typedEdit(raw, token) {
     // Only the request's own keys go on: an envelope field never makes it a bad request.
     const request = {};
@@ -213,7 +224,7 @@ ${GAME_RUNNING}  async function typedEdit(raw, token) {
       if (holdsToken(set[pointer], token)) return refuse("sensitive");
     }
     const changes = op !== "read";
-    if (pending >= 4 || (changes && mutating)) return refuse("busy");
+${start ? '    if (changes && !mutating && await gameStarts("config-edit")) return refuse("busy");\n' : ""}    if (pending >= 4 || (changes && mutating)) return refuse("busy");
     if (changes) record({ ...entry, outcome: "requested" });
     pending++;
     if (changes) mutating = true;
@@ -268,10 +279,10 @@ function validateControlBounds(b) {
  * own actions and RCON. `console-command` stays on the game's tmux; no command goes from one to the
  * other.
  */
-const CONTROLS_AGENT = (linuxGsmRcon: boolean, rconScript?: string): string =>
+const CONTROLS_AGENT = (linuxGsmRcon: boolean, start: boolean, rconScript?: string): string =>
   linuxGsmRcon
-    ? `${RECORD_LAST}${LINUXGSM_RCON_AGENT}${READ_GAME_START}${LINUXGSM_RCON_SYNC}${rconScript === undefined ? "" : linuxGsmRconConsole(rconScript)}${NO_DIALECT}${CONTROL_CORE}`
-    : `${RECORD_LAST}${ARMA_RCON_STATE}${READ_GAME_START}${ARMA_RCON_AGENT}${CONTROL_CORE}`;
+    ? `${RECORD_LAST}${LINUXGSM_RCON_AGENT}${readGameStart(start)}${linuxGsmRconSync(serviceWait(start), start ? START_SCRIPT_WAIT : "")}${rconScript === undefined ? "" : linuxGsmRconConsole(rconScript)}${NO_DIALECT}${CONTROL_CORE}`
+    : `${RECORD_LAST}${ARMA_RCON_STATE}${readGameStart(start)}${ARMA_RCON_AGENT}${CONTROL_CORE}`;
 
 /** The moderation handlers come only with a dialect. */
 const NO_DIALECT = `  const rconDialect = undefined;
@@ -303,14 +314,16 @@ const ARMA_RCON_STATE = String.raw`  // RCON's settings reach the game's config 
 ${RCON_REFUSAL}
 `;
 
-const READ_GAME_START = String.raw`  // Unprivileged. False when systemd doesn't answer, or while the game starts or stops.
+const readGameStart = (
+  start: boolean,
+): string => String.raw`  // Unprivileged. False when systemd doesn't answer, or while the game starts or stops.
   async function readGameStart() {
-    const shown = await execute(SYSTEMCTL, ["show", "--property=ActiveState", "--property=ActiveEnterTimestampMonotonic", unit], 4000);
+    const shown = await execute(SYSTEMCTL, ["show", "--property=ActiveState", "--property=ActiveEnterTimestampMonotonic", ${start ? '"--property=Job", ' : ""}unit], 4000);
     const state = /^ActiveState=([a-z-]+)$/m.exec(shown.stdout)?.[1];
     const entered = /^ActiveEnterTimestampMonotonic=(\d{1,16})$/m.exec(shown.stdout)?.[1];
     if (shown.code !== 0 || !state || !entered) return false;
     gameStart = state === "active" ? entered : "";
-    return ["active", "inactive", "failed"].includes(state);
+    return ["active", "inactive", "failed"].includes(state)${start ? " && !/^Job=[1-9]/m.test(shown.stdout)" : ""};
   }
 `;
 
@@ -574,6 +587,10 @@ const HOLD_REFUSAL = `    if (action === "start" || action === "restart" || acti
  * Held mode (feature 093) renders only when `plan` runs a service of the game on another server:
  * `start`, `restart` and `game-update` are refused while OpsCrew's hold is in the app's folder.
  *
+ * Start-script mode (issue #609) renders only when `plan` has `linuxgsm.startScript`: longer waits
+ * for a start, and the root-owned helper's record of the last one in `status` and failed replies
+ * (`native-game-start-script.ts`). It adds no sudo rule and nothing to the bounds.
+ *
  * A working `status` reply carries the agent's clock (`at`) and, while the game runs, its process's
  * start (`startedAt`, feature 101), read as the agent's own user and left out when unknown. An
  * `exited` game whose unit is still up has `endedByItself: true`.
@@ -592,6 +609,8 @@ export function renderNativeGameAgentScript(plan?: DeployPlan): string {
   const rconSecret =
     rconConsole && rconGame.token === true ? GAME_CONSOLE_TOKEN_FORM : "[A-Za-z0-9]{24,128}";
   const held = plan !== undefined && hasRemoteServices(plan);
+  const start = hasStartScript(plan);
+  const wait = start ? START_SCRIPT_WAIT : "";
   const version = controls ? 3 : typed ? 2 : 1;
   return String.raw`// Generated by OpsCrew (ADR 0043). Runs unprivileged under systemd.
 import { execFile } from "node:child_process";
@@ -661,7 +680,7 @@ function redact(value, token) {
 ${GAME_REDACTOR.slice(1)}
   return redactValue(value);
 }
-${GAME_KEY_LINES.slice(1)}
+${GAME_KEY_LINES.slice(1)}${start ? START_SCRIPT_READER : ""}
 
 function loadBounds(env, read) {
   const app = env.OPSCREW_GAME_APP;
@@ -793,7 +812,7 @@ function createAgent({ env, read, execute, audit, WebSocket, now = Date.now, rea
   let mutating = false;
   let windowStart = now();
   let count = 0;
-${typed ? TYPED_AGENT : ""}${controls && !typed ? GAME_RUNNING : ""}${controls ? CONTROLS_AGENT(linuxGsmRcon, rconConsole ? native?.serverScript : undefined) : ""}  async function dispatch(request, token) {
+${start ? START_SCRIPT_AGENT : ""}${typed ? typedAgent(start) : ""}${controls && !typed ? GAME_RUNNING : ""}${controls ? CONTROLS_AGENT(linuxGsmRcon, start, rconConsole ? native?.serverScript : undefined) : ""}  async function dispatch(request, token) {
     const { requestId, action } = request;
 ${controls ? '    // A control is no action: the controls in the bounds are its grant (spec FR-9143).\n    if (action === "control") return handleControl(request);\n' : ""}    const allowed = bounds.allowedActions.includes(action);
     const entry = { requestId, action: ACTIONS.has(action) ? action : "unknown" };
@@ -821,11 +840,11 @@ ${held ? HOLD_REFUSAL : ""}${typed ? '    if (action === "config-edit" && global
       return refuse("Console commands must fit on one printable ASCII line of up to 256 characters.");
     }
     const changes = action !== "status" && action !== "console-stream";
-    if (pending >= 4 || (changes && mutating)) return refuse("Another game action is in progress.");
+${start ? "    const ends = mutating && await endsStart(action);\n    if (changes && !mutating && await gameStarts(action)) return refuse(GAME_STARTS);\n" : ""}    if (pending >= 4 || (changes && mutating${start ? " && !ends" : ""})) return refuse("Another game action is in progress.");
     if (changes) record({ ...entry, outcome: "requested" });
     pending++;
     if (changes) mutating = true;
-    let result = { ok: false, error: "The game action failed. Check the game service on the server." };
+${start ? '    if (changes) changing++;\n    if (["start", "restart", "game-update"].includes(action)) starting = entry;\n' : ""}    let result = { ok: false, error: "The game action failed. Check the game service on the server." };
     try {
       if (action === "status") {
         const state = await execute(SUDO, ["-n", SYSTEMCTL, "is-active", unit], 4000);
@@ -848,11 +867,11 @@ ${query ? QUERY_STATUS : ""}${controls ? CONTROLS_STATUS : ""}        if (result
             if (group.code === 0) startedAt = gameStartedAt(group.stdout, unit, readKernel);
           }
           result = { ...result, at: new Date(now()).toISOString(), ...(startedAt ? { startedAt } : {}) };
-        }
+${start ? START_SCRIPT_STATUS : ""}        }
       } else if (action === "start" || action === "stop" || action === "restart") {
-        const changed = await ${linuxGsmRcon ? "runService(action)" : 'execute(SUDO, ["-n", SYSTEMCTL, action, unit], action === "restart" ? 125000 : 60000)'};
+${start ? "        const since = now();\n" : ""}        const changed = await ${linuxGsmRcon ? "runService(action)" : `execute(SUDO, ["-n", SYSTEMCTL, action, unit], ${serviceWait(start)})`};
         if (changed.code === 0) result = { ok: true, status: 204 };
-      } else if (action === "config-edit" || action === "world-backup") {
+${start ? '        else if (action !== "stop") result = await withStartScript(result, entry, since, token);\n' : ""}      } else if (action === "config-edit" || action === "world-backup") {
         const data = action === "config-edit" ? { action, path: request.path, updates: request.updates }
           : { action, pinSeconds: request.pinSeconds, releasePin: request.releasePin };
         const timeout = action === "config-edit" ? 10000 : 16 * 60000;
@@ -862,8 +881,8 @@ ${query ? QUERY_STATUS : ""}${controls ? CONTROLS_STATUS : ""}        if (result
         // both stages as the game user and restore the previous service state.
         const helper = "/usr/local/libexec/opscrew-linuxgsm-update-" + app;
         // Outlast the transient unit's RuntimeMaxSec (135 min) and TimeoutStopSec (6 min).
-        const response = await execute(SUDO, ["-n", helper], 150 * 60000);
-        result = dataResult(action, response, entry);
+${start ? `        // Both, and this wait, are ${GAME_START_SCRIPT_MINUTES} min longer for the start script.\n        const since = now();\n` : ""}        const response = await execute(SUDO, ["-n", helper], 150 * 60000${wait});
+        result = ${start ? "await withStartScript(" : ""}dataResult(action, response, entry)${start ? ", entry, since, token)" : ""};
         // Also after a failed update, which is when its backup is needed.
         if (request.pinSeconds !== undefined && result.backupId) {
           const pin = { action, backupId: result.backupId, pinSeconds: request.pinSeconds };
@@ -884,10 +903,10 @@ ${rconConsole ? RCON_COMMAND : TMUX_COMMAND}      } else if (action === "console
         }
       }
       ${controls ? "recordLast" : "record"}({ ...entry, outcome: result.ok ? "ok" : "failed", delivery: result.delivery });
-      return result;
+      return ${start ? "starting === entry ? { ...result, ...waitingScript() } : result" : "result"};
     } finally {
       pending--;
-      if (changes) mutating = false;
+${start ? "      if (starting === entry) starting = undefined;\n" : ""}      if (changes${start ? " && --changing === 0" : ""}) mutating = false;
     }
   }
 

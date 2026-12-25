@@ -119,9 +119,17 @@ export async function removeFileKeys(
   place: FileKeyPlace,
   ids: readonly string[],
   hash: string,
+  /** Goes on after a key that can't be deleted. */
+  failed?: (id: string, error: unknown) => void,
 ): Promise<void> {
   for (const id of ids) {
-    await place.keys.remove(id);
+    try {
+      await place.keys.remove(id);
+    } catch (error) {
+      if (failed === undefined) throw error;
+      failed(id, error);
+      continue;
+    }
     await record(deps, hash, "gcp-storage-key-delete", `Deleted the key ${id} of ${place.account}`);
   }
 }
@@ -158,10 +166,12 @@ const busy = (until: string, again: string) =>
   new OtherKeyRunError(
     "PHASE_PRECONDITION",
     `Another run of OpsCrew is changing the key of the app's bucket now, on this computer or another. It has until ${until.slice(11, 16)} UTC at most.`,
-    { hint: `Let it finish, then run \`${again}\`.` },
+    {
+      hint: `Let it finish. If it was stopped, such as with Ctrl-C, wait until then. Then run \`${again}\`.`,
+    },
   );
 
-/** What another run changed since `then` was read, if it changed any. */
+/** Whether no other run changed the keys since `then` was read. */
 const same = (then: FileKeyState, now: FileKeyState) =>
   then.current === now.current &&
   then.unfinished.join() === now.unfinished.join() &&
@@ -194,9 +204,19 @@ async function requireAs(
   place: FileKeyPlace,
   as: FileKeyState | ((now: FileKeyState) => boolean),
   again: string,
+  /** A key of `as` that Google has only just made, and may not list yet. */
+  made?: { id: string; sleep: (ms: number) => Promise<void> },
 ): Promise<void> {
-  const now = await readFileKeys(deps, place);
-  if (typeof as === "function" ? as(now) : same(as, now)) return;
+  for (const wait of [...(made === undefined ? [] : LIST_WAITS_MS), undefined]) {
+    const now = await readFileKeys(deps, place);
+    if (typeof as === "function" ? as(now) : same(as, now)) return;
+    const unlisted =
+      made !== undefined &&
+      typeof as !== "function" &&
+      same({ ...as, unfinished: as.unfinished.filter((id) => id !== made.id) }, now);
+    if (wait === undefined || !unlisted) break;
+    await made.sleep(wait);
+  }
   throw new OtherKeyRunError(
     "PHASE_PRECONDITION",
     "Another command changed the key of the app's bucket meanwhile, so this one stopped and left the keys as they are.",
@@ -207,6 +227,11 @@ async function requireAs(
 /** The store may have the secret of one key and the id of another. */
 export class HalfKeyError extends OpsCrewError {}
 
+/** The same after another run changed the keys: which of them work, this one can't tell. */
+export class OverwrittenKeyError extends HalfKeyError {}
+
+/** Between two looks for a key that Google has only just made. */
+const LIST_WAITS_MS = [1_000, 2_000, 4_000];
 /** Between two tries to write what is left of a key. */
 const WRITE_WAITS_MS = [2_000, 5_000];
 
@@ -215,23 +240,26 @@ const WRITE_WAITS_MS = [2_000, 5_000];
  * secret first and {@link KEY_ID_VARIABLE} last, so a store with halves of two keys names the older
  * one, and the newer stays among the unfinished: the next run makes another. For the same reason
  * the last unfinished key goes only once the store has all of this one. `ready` runs before the
- * write. Only for {@link withFileKeys}.
+ * write. Only for {@link withFileKeys}: a run that slept past its lock is caught by reading the keys
+ * and the store again after the write.
  * @returns its id.
  * @throws HalfKeyError once a part of it may be in the store.
  */
 export async function replaceFileKey(
-  deps: Pick<PhaseDeps, "audit" | "clock" | "paths" | "redactor">,
+  deps: Pick<PhaseDeps, "audit" | "clock" | "paths" | "redactor" | "reporter">,
   place: FileKeyPlace,
   state: FileKeyState,
   options: {
     hash: string;
     again: string;
+    /** `opscrew rotate storage`, as this app takes it. */
+    rotate: string;
     sleep: (ms: number) => Promise<void>;
     ready?: () => Promise<void>;
   },
 ): Promise<string> {
   const { plan, account, keys, region } = place;
-  const { hash, again, sleep, ready } = options;
+  const { hash, again, rotate, sleep, ready } = options;
   const shows = state.unfinished.slice(-1);
   await removeFileKeys(deps, place, state.unfinished.slice(0, -1), hash);
   const { id, secret } = await keys.make();
@@ -239,10 +267,14 @@ export async function replaceFileKey(
   await record(deps, hash, "gcp-storage-key-make", `Made the key ${id} of ${account}`);
   try {
     await ready?.();
-    await requireAs(deps, place, { ...state, unfinished: [...shows, id] }, again);
+    await requireAs(deps, place, { ...state, unfinished: [...shows, id] }, again, {
+      id,
+      sleep,
+    });
   } catch (error) {
-    // Nobody has its secret, and nobody will.
-    await removeFileKeys(deps, place, [id], hash).catch(() => undefined);
+    // Nobody has its secret, and nobody will; unless the app's store names it, or can't say.
+    const named = await keys.stored().catch(() => id);
+    if (named !== id) await removeFileKeys(deps, place, [id], hash).catch(() => undefined);
     throw error;
   }
   const ids = [...place.ids.filter((name) => name !== KEY_ID_VARIABLE), KEY_ID_VARIABLE];
@@ -261,8 +293,34 @@ export async function replaceFileKey(
     "gcp-storage-key-store",
     `Wrote the key ${id} to Secret Manager: ${[...place.secrets, ...ids].join(", ")}`,
   );
-  await removeFileKeys(deps, place, shows, hash);
+  await requireStored(deps, place, id, sleep);
+  await removeFileKeys(deps, place, shows, hash, (old, error) =>
+    deps.reporter.warn(
+      `The key ${old} of the app's bucket is still there, and nothing uses it: ${deps.redactor.redact(errorText(error)).replace(/\.$/, "")}. Run \`${rotate}\` later to delete it.`,
+    ),
+  );
   return id;
+}
+
+/** @throws OverwrittenKeyError unless the app's store has `id`, and no run made a key after it. */
+async function requireStored(
+  deps: Pick<PhaseDeps, "paths">,
+  place: FileKeyPlace,
+  id: string,
+  sleep: (ms: number) => Promise<void>,
+): Promise<void> {
+  for (const wait of [...LIST_WAITS_MS, undefined]) {
+    const { current, unfinished } = await readFileKeys(deps, place);
+    if (current === id && unfinished.length === 0) return;
+    const unlisted =
+      current === undefined && !unfinished.includes(id) && (await place.keys.stored()) === id;
+    if (wait === undefined || !unlisted) break;
+    await sleep(wait);
+  }
+  throw new OverwrittenKeyError(
+    "COMMAND_FAILED",
+    `Another run of OpsCrew changed the key of the app's bucket while this one wrote it. ${STORE} may have parts of two keys now, so new copies of the app may not reach their files until this command has run again`,
+  );
 }
 
 /** Writes `input` in its order, and what is left of it again when a write fails. */
@@ -362,10 +420,11 @@ export async function writeFileKey(
     work: FileKeyWork;
     hash: string;
     again: string;
+    rotate: string;
     sleep?: (ms: number) => Promise<void>;
   },
 ): Promise<void> {
-  const { work, hash, again, sleep = realSleep } = input;
+  const { work, hash, again, rotate, sleep = realSleep } = input;
   if (!work.due) return;
   deps.reporter.step(`Making the key of the app's bucket, for ${STORE} alone`);
   try {
@@ -374,7 +433,7 @@ export async function writeFileKey(
       throw new Error(`the infrastructure's outputs have no ${ACCOUNT_OUTPUT}`);
     }
     const id = await withFileKeys(deps, place, work.state, again, () =>
-      replaceFileKey(deps, place, work.state, { hash, again, sleep }),
+      replaceFileKey(deps, place, work.state, { hash, again, rotate, sleep }),
     );
     deps.reporter.info(`The app's bucket has the key ${id}.`);
   } catch (error) {

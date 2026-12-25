@@ -25,6 +25,10 @@ export function fakeFileKeys(
     killed: false,
     /** How many of the next writes of the key's id fail. */
     failing: 0,
+    /** How many of the next lists don't have a key that this fake made yet. */
+    unlisted: 0,
+    /** What the cloud answers to deleting these keys, by id. */
+    undeletable: {} as Record<string, string>,
     /** What another command does right after this step, once. */
     meanwhile: {} as Partial<Record<FileKeyStep, () => Promise<unknown> | undefined>>,
     /** A run has the keys for itself. */
@@ -88,7 +92,9 @@ export function fakeFileKeys(
       },
       list: async () => {
         reach();
-        return [...fake.keys];
+        const late = fake.unlisted > 0 && fake.keys.some(({ id }) => id.startsWith("GOOG1KEY"));
+        if (late) fake.unlisted -= 1;
+        return fake.keys.filter(({ id }) => !late || !id.startsWith("GOOG1KEY"));
       },
       busyUntil: async () => (fake.locked ? UNTIL : undefined),
       lock: async () => {
@@ -115,6 +121,8 @@ export function fakeFileKeys(
       },
       remove: async (id) => {
         reach();
+        const refused = fake.undeletable[id];
+        if (refused !== undefined) throw new Error(refused);
         fake.keys = fake.keys.filter((one) => one.id !== id);
         await step("remove", `deleted ${id}`);
       },

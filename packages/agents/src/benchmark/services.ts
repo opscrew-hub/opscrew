@@ -171,7 +171,7 @@ const POSTGRES: ServiceBenchmark = {
     "read.rate": rate("Reads"),
     "read.mean": delay("Mean delay of a read"),
     "write.rate": rate("Transactions that read and write"),
-    "write.mean": delay("Mean delay of such a transaction"),
+    "write.mean": delay("Mean delay of a transaction that reads and writes"),
   },
 };
 
@@ -200,11 +200,11 @@ const MYSQL: ServiceBenchmark = {
   read: { read: sysbenchOltp("read"), write: sysbenchOltp("write") },
   figures: {
     "read.rate": rate("Transactions of 14 reads"),
-    "read.mean": delay("Mean delay of such a transaction"),
-    "read.p99": delay("Slowest 1 in 100 of them"),
+    "read.mean": delay("Mean delay of a transaction of 14 reads"),
+    "read.p99": delay("Slowest 1 in 100 transactions of 14 reads"),
     "write.rate": rate("Transactions of 14 reads and 4 writes"),
-    "write.mean": delay("Mean delay of such a transaction"),
-    "write.p99": delay("Slowest 1 in 100 of them"),
+    "write.mean": delay("Mean delay of a transaction of 14 reads and 4 writes"),
+    "write.p99": delay("Slowest 1 in 100 transactions of 14 reads and 4 writes"),
   },
 };
 
@@ -272,8 +272,8 @@ exec mongosh --quiet -u app -p "$S_PASSWORD" --authenticationDatabase admin mong
     "read.p50": delay("Middle delay of a read"),
     "read.p99": delay("Slowest 1 in 100 reads"),
     "range.rate": rate("Queries for about 20 documents, by one client"),
-    "range.p50": delay("Middle delay of such a query"),
-    "range.p99": delay("Slowest 1 in 100 of those queries"),
+    "range.p50": delay("Middle delay of a query for about 20 documents"),
+    "range.p99": delay("Slowest 1 in 100 queries for about 20 documents"),
     "write.rate": rate("Writes kept in the journal, by one client"),
     "write.p50": delay("Middle delay of a write"),
     "write.p99": delay("Slowest 1 in 100 writes"),
@@ -644,11 +644,11 @@ const GARAGE: ServiceBenchmark = {
   },
   figures: {
     "put.rate": rate("Files of 16 KB stored, by 8 clients"),
-    "put.p50": delay("Middle delay of storing one"),
-    "put.p99": delay("Slowest 1 in 100 of them"),
+    "put.p50": delay("Middle delay of storing a file of 16 KB"),
+    "put.p99": delay("Slowest 1 in 100 files of 16 KB stored"),
     "get.rate": rate("Files of 16 KB read, by 8 clients"),
-    "get.p50": delay("Middle delay of reading one"),
-    "get.p99": delay("Slowest 1 in 100 of them"),
+    "get.p50": delay("Middle delay of reading a file of 16 KB"),
+    "get.p99": delay("Slowest 1 in 100 files of 16 KB read"),
     "put.large": rate("Files of 8 MB stored", "MB/s"),
     "get.large": rate("Files of 8 MB read", "MB/s"),
   },
@@ -720,8 +720,8 @@ ${clickhouse("clickhouse-client", `--time -q "INSERT INTO bench SELECT number, t
   figures: {
     "add.rate": rate("Rows added"),
     "query.rate": rate("Queries over two million rows"),
-    "query.p50": delay("Middle delay of such a query"),
-    "query.p99": delay("Slowest 1 in 100 of them"),
+    "query.p50": delay("Middle delay of a query over two million rows"),
+    "query.p99": delay("Slowest 1 in 100 queries over two million rows"),
   },
 };
 
@@ -732,7 +732,7 @@ const BROKER_FIGURES: ServiceBenchmark["figures"] = {
   "in.rate": rate("Messages of 1 KB taken in"),
   "out.rate": rate("Messages of 1 KB handed out"),
   "delay.p50": delay("Middle delay from sender to receiver"),
-  "delay.p99": delay("Slowest 1 in 100 of them"),
+  "delay.p99": delay("Slowest 1 in 100 messages, from sender to receiver"),
 };
 
 /** One sender and one receiver on a queue that is kept on disk, as `PerfTest` runs them. */
