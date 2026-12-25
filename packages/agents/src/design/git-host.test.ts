@@ -16,7 +16,7 @@ import type { OwnServerFacts } from "../providers";
 import { setupGitPlatform } from "../provision/git-platform";
 import { deploymentRenderContext } from "../provision/render";
 import { runProvision } from "../provision/run";
-import { requirePlanRemote, requirePromotes } from "../shared/git-platform";
+import { requirePlanRemote, requirePromotes, requireRootPipeline } from "../shared/git-platform";
 import {
   createTestPhaseDeps,
   euCatalog,
@@ -758,7 +758,33 @@ describe("a promoted environment where the pipeline promotes nothing (#594)", ()
       ...plan,
       deployment: { ...plan.deployment, lastApplyAt: at, firstDeployAt: at },
     });
+    // Its first deploy was from GitHub: GitLab's file comes with prod's own merge request.
+    const moved = (await design(staging)).warnings.join("\n");
+    expect(moved).toContain(WAITS);
+    expect(moved).toContain(".gitlab-ci.yml isn't in this checkout");
+    await writeFile(join(prod.paths.root, ".gitlab-ci.yml"), "include: []\n");
     expect((await design(staging)).warnings.join("\n")).not.toContain("merge request");
+  });
+
+  it("only warns on GitLab about an environment that is already deployed when prod has no pipeline", async () => {
+    const local = await project(GITLAB, {
+      requirements: { provider: "localhost", region: undefined },
+    });
+    await runDesign(local, { localhost: { arch: "x64", portFree: async () => true } });
+    const github = await project(GITHUB);
+    await design(github);
+    for (const [prod, says] of [
+      [local, "prod is on this computer"],
+      [github, "`opscrew design --env prod --set cicd.provider=gitlab-ci`"],
+    ] as const) {
+      const { paths } = await later(prod, GITLAB, {}, "staging");
+      const asks = (deployed: boolean) =>
+        requireRootPipeline(paths, { provider: "gitlab-ci", deployed }, "Nothing was changed.");
+      const warning = await asks(true);
+      expect(warning).toContain(says);
+      expect(warning).toContain("only while .gitlab-ci.yml in the repository still includes");
+      expect((await refusal(asks(false))).message).toContain("Nothing was changed.");
+    }
   });
 });
 

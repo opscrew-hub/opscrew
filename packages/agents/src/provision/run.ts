@@ -845,7 +845,11 @@ async function provisionFlow(
     await requireOriginsPlatform(deps, plan);
     for (const warning of [
       await requirePromotes(deps.paths, plan, "Nothing was changed."),
-      await requireRootPipeline(deps.paths, plan.cicd.provider, "Nothing was changed."),
+      await requireRootPipeline(
+        deps.paths,
+        { provider: plan.cicd.provider, deployed: hasDeployment(plan) },
+        "Nothing was changed.",
+      ),
     ]) {
       if (warning !== undefined) deps.reporter.warn(warning);
     }

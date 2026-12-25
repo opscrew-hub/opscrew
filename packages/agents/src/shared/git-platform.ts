@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import type {
   GitPlatformClient,
   GitPlatformConnector,
@@ -155,11 +157,13 @@ export async function requireOriginsPlatform(
  * Stops (`PHASE_PRECONDITION`) where the platform runs only the pipeline file of the first app's
  * prod, which includes every other one (GitLab), and `paths` belong to another app or environment
  * while that prod has no such pipeline: nothing would ever run theirs (#594). Returns what to say
- * while that prod's plan shows no deploy yet. `nothing` says what the caller left alone.
+ * instead once this one is `deployed` from that platform, whose repository may still have the file,
+ * and what to say while that prod's plan shows no deploy yet or the file isn't in the checkout.
+ * `nothing` says what the caller left alone.
  */
 export async function requireRootPipeline(
   paths: Pick<ProjectPaths, "root" | "app" | "environment">,
-  provider: DeployPlan["cicd"]["provider"],
+  { provider, deployed }: { provider: DeployPlan["cicd"]["provider"]; deployed: boolean },
   nothing: "Nothing was written." | "Nothing was changed.",
 ): Promise<string | undefined> {
   const platform = gitPlatformByCicdProvider(provider);
@@ -173,30 +177,40 @@ export async function requireRootPipeline(
     (prod.mailServer === undefined && at !== undefined && (at === "own" || isCloudProvider(at)));
   const { displayName } = platform;
   const whose = paths.app === undefined ? "prod" : "the first app's prod";
+  const file = workflowPathFor(undefined, undefined, provider);
   if (onServer && prod?.cicd.provider === provider) {
-    if (prod.deployment.firstDeployAt !== undefined) return undefined;
-    return `This pipeline starts only after ${whose}'s merge request is merged: ${whose}'s plan shows no deploy yet, and ${displayName} runs this one through its pipeline.`;
+    // A prod that moved here keeps the date of its first deploy from the host before.
+    const missing = !existsSync(join(paths.root, file));
+    if (prod.deployment.firstDeployAt !== undefined && !missing) return undefined;
+    const shown =
+      prod.deployment.firstDeployAt === undefined
+        ? `${whose}'s plan shows no deploy yet`
+        : `${file} isn't in this checkout`;
+    return `This pipeline starts only after ${whose}'s merge request is merged: ${shown}, and ${displayName} runs this one through its pipeline.`;
   }
-  const why = `${displayName} runs only ${workflowPathFor(undefined, undefined, provider)}, the pipeline of ${whose}, which includes this one's`;
+  const why = `${displayName} runs only ${file}, the pipeline of ${whose}, which includes this one's`;
   const design = `opscrew design${await appFlag(paths.root, undefined)} --env prod`;
+  const goesOn = `This one is deployed, so pushes deploy it only while ${file} in the repository still includes its pipeline.`;
   if (!onServer) {
+    const without = `${why}, and ${whose} ${at === "localhost" ? "is on this computer" : "isn't deployed to a server"}, without a pipeline.`;
+    if (deployed) return `${without} ${goesOn}`;
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `${why}, and ${whose} ${at === "localhost" ? "is on this computer" : "isn't deployed to a server"}, without a pipeline. So this isn't possible yet. ${nothing}`,
+      `${without} So this isn't possible yet. ${nothing}`,
       {
         hint: `Once ${whose} is on a cloud server or a server you already have, run the command again.`,
       },
     );
   }
-  throw new OpsCrewError(
-    "PHASE_PRECONDITION",
+  const elsewhere =
     prod === undefined
-      ? `${why}, and ${whose} isn't designed yet. ${nothing}`
-      : `${why}, and ${whose}'s plan is for ${gitPlatformByCicdProvider(prod.cicd.provider).displayName}. ${nothing}`,
-    {
-      hint: `Run \`${design}${prod === undefined ? "" : ` --set cicd.provider=${provider}`}\` first, then run the command again.`,
-    },
-  );
+      ? `${why}, and ${whose} isn't designed yet.`
+      : `${why}, and ${whose}'s plan is for ${gitPlatformByCicdProvider(prod.cicd.provider).displayName}.`;
+  const step = `\`${design}${prod === undefined ? "" : ` --set cicd.provider=${provider}`}\``;
+  if (deployed) return `${elsewhere} ${goesOn} To change that, run ${step}.`;
+  throw new OpsCrewError("PHASE_PRECONDITION", `${elsewhere} ${nothing}`, {
+    hint: `Run ${step} first, then run the command again.`,
+  });
 }
 
 /**

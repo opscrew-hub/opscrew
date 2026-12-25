@@ -3574,7 +3574,8 @@ async function gitHostFor(
       ),
     );
   }
-  await check(requireRootPipeline(paths, provider, "Nothing was written."));
+  const deployed = previous?.cicd.provider === provider && hasDeployment(previous);
+  await check(requireRootPipeline(paths, { provider, deployed }, "Nothing was written."));
   return { ...gitHost, warnings };
 }
 
