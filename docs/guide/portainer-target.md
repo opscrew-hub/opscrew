@@ -196,9 +196,12 @@ run fails.
 
 The check ends as soon as the new version answers. It gives a new version up to 10 minutes in
 redeploy mode `updater` and 5 in `cloudflare`, or 20 minutes in both when the app has a release
-command, since Portainer starts the app only once that command finished. A release command that
-fails is therefore noticed only after those 20 minutes: Portainer shows its output under **Stacks**
-→ `opscrew-<app>`, in the `release` container's logs.
+command, since Portainer starts the app only once that command finished. Portainer stops the
+running version before the release command starts, so visitors get errors while it runs. When it
+fails, they get them until the check gives up after those 20 minutes and the previous version runs
+again. Portainer shows the command's output under **Stacks** → `opscrew-<app>`, in the `release`
+container's logs: when it says the command failed, cancel the run in GitHub, and the previous
+version is written back at once.
 
 Behind your own reverse proxy, GitHub Actions can check the site only when it can reach it from the
 internet. When the app has no domain, or its domain answers only on your own network, the run skips
