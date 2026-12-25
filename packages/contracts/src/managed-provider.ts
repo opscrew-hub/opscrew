@@ -167,6 +167,11 @@ export interface ManagedCloudStatusSummary {
     readonly endpoint?: string;
     /** The app's server's public IPv4 address, on a compute with one, while the cloud gives it one. */
     readonly address?: string;
+    /**
+     * The name of the reservation that keeps `address`; false when the cloud only lends it. Absent:
+     * nobody could tell.
+     */
+    readonly addressReservedAs?: string | false;
   };
   readonly services: readonly {
     readonly name: string;
@@ -563,6 +568,8 @@ export interface ManagedCloudProviderDefinition {
      * files leave it as it is. Ignored by a provider whose servers have one of their own.
      */
     readonly serverAddressUnknown?: boolean;
+    /** The name of the user's own reservation that the server's address has: the files only read it. */
+    readonly serverAddressReservedAs?: string;
   }) => readonly ManagedCloudRenderedFile[];
   /** Pure keyless OIDC GitHub Actions deploy workflow renderer. */
   readonly renderWorkflow?: (input: {

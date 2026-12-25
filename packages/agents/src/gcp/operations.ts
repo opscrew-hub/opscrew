@@ -53,6 +53,7 @@ import {
   resolveGcpConnector,
 } from "./loader";
 import { gcpSecretId, requireOwnSecrets, withOwnProject } from "./project";
+import { reservedByUser } from "./server-address";
 
 export interface GcpPlanInput extends GcpPluginOptions {
   readonly plan?: DeployPlan;
@@ -245,9 +246,15 @@ export async function runGcpDrift(
     ...(secretNames.length > 0 ? { secretNames } : {}),
     ...managedRenderInputs(plan),
   };
+  const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
+  const reservedAs =
+    target.compute === "compute-engine" ? await reservedByUser(infraDir) : undefined;
   // The second as provision writes them while it can't reserve the server's address.
   const renders = [
-    plugin.renderHcl(input),
+    plugin.renderHcl({
+      ...input,
+      ...(reservedAs === undefined ? {} : { serverAddressReservedAs: reservedAs }),
+    }),
     ...(target.compute === "compute-engine"
       ? [plugin.renderHcl({ ...input, serverAddressUnknown: true })]
       : []),
@@ -543,11 +550,16 @@ export async function runGcpDestroy(
   }
   // The outputs that name the domain's records, read before the destroy removes them.
   const outputs = await outputsBeforeDestroy(deps, options.engine, plan);
+  const reservedAs = await reservedByUser(infraDir);
+  const stays =
+    reservedAs === undefined
+      ? ""
+      : `Your reserved address ${reservedAs} stays, and Google Cloud charges for it while no server uses it: delete it there if you don't need it.`;
 
   const decision = await deps.approvals.request({
     kind: "iac-apply",
     title: `Destroy GCP deployment ${plan.app.name} in ${target.region}`,
-    details: `Destroys ${planSummary.counts.delete} GCP resource(s) permanently. Type "${plan.app.name}" to confirm.`,
+    details: `Destroys ${planSummary.counts.delete} GCP resource(s) permanently.${stays === "" ? "" : ` ${stays}`} Type "${plan.app.name}" to confirm.`,
     planHash: planSummary.planHash,
     allowDestroy: true,
     confirmPhrase: plan.app.name,
@@ -580,6 +592,7 @@ export async function runGcpDestroy(
   });
 
   deps.reporter.success(`Destroyed GCP deployment ${plan.app.name} in ${target.region}.`);
+  if (stays !== "") deps.reporter.info(stays);
   // Only now that the resources are gone: the records OpsCrew wrote for them.
   // As `runGcpProvision` wrote them: the DNS authorization CNAME, and the record to the global
   // load balancer's IP (`alb_ip`), else a Compute Engine server's (`app_endpoint`).

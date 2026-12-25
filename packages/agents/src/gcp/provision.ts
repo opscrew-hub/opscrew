@@ -74,7 +74,7 @@ import {
   plannedProject,
   requireProject,
 } from "./project";
-import { serverAddress } from "./server-address";
+import { reservedByUser, serverAddress } from "./server-address";
 
 const CLOUD_RUN: RunningCompute = {
   computeKind: "cloud-run",
@@ -312,6 +312,7 @@ export async function runGcpProvision(
       compute: target.compute,
     },
     held,
+    reservedAs: await reservedByUser(infraDir),
     again,
   });
   if (address.unknown !== undefined) deps.reporter.warn(address.unknown);
@@ -331,6 +332,7 @@ export async function runGcpProvision(
     ...settings,
     ...(held.length > 0 ? { stateResources: held } : {}),
     ...(address.unknown === undefined ? {} : { serverAddressUnknown: true }),
+    ...(address.reservedAs === undefined ? {} : { serverAddressReservedAs: address.reservedAs }),
   });
 
   const processes = computeRuns(target.compute).cron ? cloudProcesses(plan) : undefined;
@@ -443,6 +445,11 @@ export async function runGcpProvision(
       ? []
       : [
           "This plan reserves the public address the app's server has, so it stays the same when the server stops and starts. It costs the same.",
+        ]),
+    ...(address.reservedAs === undefined || held.includes("data.google_compute_address.app")
+      ? []
+      : [
+          `The app's server keeps your own reserved address ${address.reservedAs}: OpsCrew neither changes nor deletes it.`,
         ]),
   ];
 
