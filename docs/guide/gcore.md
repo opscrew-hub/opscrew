@@ -3,7 +3,8 @@
 OpsCrew can serve your app through **Gcore CDN** instead of Cloudflare's proxy — either with Gcore
 hosting your DNS (`dns.provider: gcore`), with
 [OpsCrew Managed DNS](managed-dns.md#an-edge-proxy-in-front) (`dns.provider: dnssrv` with
-`dns.edge: gcore`) or with an external DNS provider (`dns.provider: none` with `dns.edge: gcore`).
+`dns.edge: gcore`), with [Bunny DNS](bunny.md) (`dns.provider: bunny` with `dns.edge: gcore`) or with
+an external DNS provider (`dns.provider: none` with `dns.edge: gcore`).
 
 > **Note:** Interactive selection in `opscrew interview` / `opscrew design` is not wired for Gcore
 > yet, and combining `dns.provider: cloudflare` with `dns.edge: gcore` is refused until Cloudflare
@@ -47,6 +48,12 @@ security:
   httpAllowedFrom: edge
 ```
 
+There you add the record yourself: a CNAME from your domain to the hostname Gcore shows for your CDN
+resource.
+
+With Bunny DNS, set `provider: bunny` and `edge: gcore`, and export `BUNNYNET_API_KEY` as well.
+OpsCrew writes the CNAME there. At the zone's apex Bunny DNS answers it with the addresses behind it.
+
 With OpsCrew Managed DNS, set `provider: dnssrv` and `edge: gcore`.
 [Its guide](managed-dns.md#an-edge-proxy-in-front) says how the certificates come, and how long HTTPS
 may fail meanwhile.
@@ -84,6 +91,28 @@ traffic with an unpredictable custom request header rather than static firewall 
   apps that parse `X-Forwarded-For` should use the rightmost Gcore-appended hop rather than blindly
   trusting an arbitrary leftmost client-supplied entry. On OpenLiteSpeed, OpsCrew strips untrusted
   `X-Forwarded-*` headers after verifying the origin token.
+
+## The connection from Gcore to your server
+
+Gcore connects to your server over HTTPS, so the traffic between them is encrypted. By default Gcore
+doesn't check whose certificate the server shows
+([its API reference](https://docs.gcore.com/api-reference/cdn/cdn-resources/create-cdn-resource):
+"Origin SSL certificate validation is disabled"), and OpsCrew leaves it that way.
+
+- **The certificate:** the server makes its own, which it signs itself, during the deploy and renews it
+  the same way. It needs no token and no DNS record, whichever DNS provider you use. A server that had a
+  public certificate before switches to its own at the next deploy.
+- **What it protects against:** someone who only listens on the way between Gcore and your server can't
+  read the traffic.
+- **What it doesn't:** someone who can redirect that traffic could pose as your server, and Gcore
+  wouldn't notice. They would see your visitors' requests and the origin token. A public certificate on
+  the server wouldn't change that, because Gcore wouldn't check it either. If that matters for your app,
+  use [Bunny.net](bunny.md) or [Fastly](fastly.md): both check the server.
+
+**When you leave Gcore** (you remove `dns.edge`, set `proxied: false`, or choose Bunny.net), the server
+still serves the site only to Gcore, with its own certificate, until the next deploy. Visitors get an
+error in between. The infrastructure approval says so: merge the pull request and let the deploy run right
+after provision. The server then gets a public certificate again.
 
 ## Zero-downtime rotation
 
@@ -130,3 +159,7 @@ and preview environments (`environment.previews`).
 4. Run `opscrew rotate edge-origin-token` and verify zero failed requests during and after rotation.
 5. With `dns.provider: dnssrv`, confirm that Gcore issues its certificate after the records point at
    it, and how long that takes.
+6. Confirm that Gcore accepts the certificate the server signed itself (its documentation says that it
+   checks none, not in so many words that it accepts one like this).
+7. With `dns.provider: bunny`, confirm that a CNAME at the zone's apex reaches Gcore, and that Gcore
+   issues its certificate there.

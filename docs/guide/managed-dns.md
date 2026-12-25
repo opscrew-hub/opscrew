@@ -205,8 +205,8 @@ Merge the pull request and let the deploy run right after provision.
 
 The edge connects to your server over HTTPS:
 
-- **Bunny.net and Gcore** answer Let's Encrypt's HTTP check themselves, so your server can't pass it.
-  It gets its certificate through a `TXT` record at `_acme-challenge.<domain>` instead. Create an ACME
+- **Bunny.net** checks that certificate, and answers Let's Encrypt's HTTP check itself, so your server
+  can't pass it. It gets its certificate through a `TXT` record at `_acme-challenge.<domain>` instead. Create an ACME
   DNS-01 token for that name in the OpsCrew dashboard and set it before provision:
 
   ```bash
@@ -216,11 +216,15 @@ The edge connects to your server over HTTPS:
   Provision installs the renewal on the server through a host plan you approve. With `dns.www` one
   certificate covers `<domain>` and `*.<domain>`, both proved at that one name. Later runs don't need
   the token. To replace it, set the new one and run `opscrew rotate dnssrv-acme`.
+- **Gcore** doesn't check the certificate, so the server signs its own and needs no token. The connection is
+  encrypted, but Gcore wouldn't notice another server in its place:
+  [what that means](gcore.md#the-connection-from-gcore-to-your-server).
 - **Fastly** uses a certificate OpsCrew makes, and no ACME token. It needs
   `security.httpAllowedFrom: edge`.
 
-`opscrew status` and `opscrew verify` read the certificate visitors get from the edge. They don't
-check the server's own renewal. If it fails, the timer's log says why:
+`opscrew status` and `opscrew verify` read the certificate visitors get from the edge, and on the server
+the real end date of the one it renews itself. They warn when the last renewal failed or is overdue, and
+fail once the certificate has ended. The timer's log says why:
 `sudo journalctl -u opscrew-app-tls@<app>`.
 
 ### Moving to another server

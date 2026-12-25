@@ -3,7 +3,7 @@
 OpsCrew can serve your app through **Bunny.net** instead of Cloudflare's proxy — either with Bunny
 hosting your DNS (`dns.provider: bunny`), with
 [OpsCrew Managed DNS](managed-dns.md#an-edge-proxy-in-front) (`dns.provider: dnssrv` with
-`dns.edge: bunny`) or with an external DNS provider (`dns.provider: none` with `dns.edge: bunny`).
+`dns.edge: bunny`) or with [Gcore DNS](gcore.md) (`dns.provider: gcore` with `dns.edge: bunny`).
 
 > **Note:** Interactive selection in `opscrew interview` / `opscrew design` is not wired for
 > Bunny.net yet, and combining `dns.provider: cloudflare` with `dns.edge: bunny` is refused until
@@ -16,6 +16,7 @@ hosting your DNS (`dns.provider: bunny`), with
 2. Your account API key from [dash.bunny.net/account/api-key](https://dash.bunny.net/account/api-key),
    exported as `BUNNYNET_API_KEY`.
 3. If `dns.provider: bunny`, add your domain's zone in Bunny DNS before running `opscrew provision`.
+4. A second, smaller key for [the server's certificate](#the-servers-certificate).
 
 ## Configuration in `opscrew/plan.yaml`
 
@@ -33,21 +34,50 @@ security:
   wafCustomRules: true
 ```
 
-With external DNS in front of Bunny's edge:
-
-```yaml
-dns:
-  provider: none
-  edge: bunny
-  domain: app.example.com
-  proxied: true
-security:
-  httpAllowedFrom: edge
-```
+With Gcore hosting the DNS, set `provider: gcore` and `edge: bunny`, and export
+`GCORE_PERMANENT_API_TOKEN` as well.
 
 With OpsCrew Managed DNS, set `provider: dnssrv` and `edge: bunny`.
 [Its guide](managed-dns.md#an-edge-proxy-in-front) says how the certificates come, in two
 infrastructure plans, and how long HTTPS may fail meanwhile.
+
+**DNS anywhere else** (`dns.provider: none`) doesn't work behind Bunny.net: the server couldn't get the
+certificate Bunny.net asks for, so provision stops before it changes anything. Move the domain's DNS to one
+of the three above, or use [Gcore](gcore.md). An app that already runs that way keeps running, and
+provision warns that visitors get an error once the server's certificate ends.
+
+## The server's certificate
+
+Bunny.net connects to your server over HTTPS and checks that its certificate is public and valid
+([its documentation](https://bunny.net/docs/cdn/security/origin-tls)). The server can't get one with
+Let's Encrypt's usual HTTP check, because Bunny.net answers that check itself. It gets and renews it
+through a `TXT` record at `_acme-challenge.<domain>`, for which it keeps a key of its own:
+
+| The domain's DNS | Variable | What to create |
+|---|---|---|
+| Bunny DNS | `OPSCREW_BUNNY_ACME_KEY` | A [scoped API key](https://bunny.net/docs/account/scoped-api-keys) with only the DNS Zone permission Update, for your zone only. Put the server's address under Allowed IPs once you know it. |
+| Gcore DNS | `OPSCREW_GCORE_ACME_TOKEN` | A second [API token](https://portal.gcore.com/accounts/profile/api-tokens) whose only role can change records in Managed DNS. |
+| OpsCrew Managed DNS | `OPSCREW_DNSSRV_ACME_TOKEN` | See [its guide](managed-dns.md#the-servers-own-certificate). |
+
+Set the variable before provision. OpsCrew installs the renewal through a host plan you approve, and
+keeps the key on the server in a file only root can read. It never goes to GitHub Actions or into the
+app's containers. OpsCrew refuses the key that provision itself uses, because that one can change your
+whole account.
+
+- **What someone with that key could do:** Bunny.net's key can change every record of that zone. Gcore's
+  can change the records of every zone in your account.
+- **Later runs** don't need the variable.
+- **Before the key expires,** or to replace it, set the new one and run `opscrew provision`, then delete the
+  old one where you created it. `opscrew status` and `opscrew verify` warn when a renewal failed or is
+  overdue.
+
+## Two infrastructure plans the first time
+
+Bunny.net issues the visitors' certificate only once your domain points at it. So the first time,
+`opscrew provision` applies one plan, waits up to 10 minutes for the name to point at Bunny.net, then
+shows a second plan, which asks for the certificate. Until you approve it, visitors get a certificate
+error. If the run stops in between, run `opscrew provision` again: it goes on there. An app that was
+already behind Bunny.net keeps its single plan.
 
 ## Origin protection: shared header vs mTLS + CIDR firewall
 
@@ -124,8 +154,8 @@ pass with a real Bunny.net account to confirm end-to-end:
 1. Export `BUNNYNET_API_KEY` and run `opscrew provision` for a test app with `dns.provider: bunny`,
    `dns.proxied: true`, `security.httpAllowedFrom: edge`.
 2. Confirm how `origin.verify_ssl = true` validates the origin certificate when `origin.url` is
-   `https://<server-ip>` with `forward_host_header = true`, and verify Caddy's first HTTP-01
-   certificate issuance behind Bunny with `tls_enabled = true` and `force_ssl = true`.
+   `https://<server-ip>` with `forward_host_header = true`, and that it accepts the server's
+   certificate from the DNS-01 renewal with `OPSCREW_BUNNY_ACME_KEY`.
 3. If testing an IPv6-only origin server, verify Bunny reaches `https://[<ipv6>]`.
 4. Verify `https://<domain>/.env` returns HTTP `403` at Bunny's edge without hitting the origin.
 5. Verify a direct request to `https://<server-ip>` without `X-OpsCrew-Origin-Token` returns HTTP `403`.
@@ -133,3 +163,7 @@ pass with a real Bunny.net account to confirm end-to-end:
 7. With `dns.provider: dnssrv`, confirm that the first plan creates the hostname without a
    certificate, that the second one gets it once the name points at Bunny.net, and that Bunny.net
    accepts the server's certificate from the DNS-01 renewal.
+8. With `dns.provider: bunny`, confirm the same two plans, and that a scoped key with only the DNS Zone
+   permission Update can write and remove the `TXT` record.
+9. With `dns.provider: gcore`, confirm that a CNAME at the zone's apex reaches Bunny.net, that Bunny.net
+   issues its certificate there, and that the second Gcore token can write the `TXT` record.

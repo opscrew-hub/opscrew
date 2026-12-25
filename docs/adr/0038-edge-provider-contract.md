@@ -160,3 +160,55 @@ second one turns it on.
   generic output names (`edge_cname_target` and so on), so no code reads a provider's own.
 - `deployment.edgeNames` in the plan records which hostnames the certificate was asked for, and when
   it was applied. Until then `status` and `verify` say HTTPS isn't ready at the edge.
+
+## Addendum: the server's certificate behind any edge, with any DNS (#607, 2026-12-25)
+
+Behind Bunny and Gcore the server got its certificate over HTTP-01 unless the DNS was OpsCrew
+Managed DNS. Both answer the challenge path themselves, so it never came, and Bunny then refused the
+connection. A domain in one of their DNS services with the other as the edge had no records at the
+edge, and `verify` skipped the domain checks for both and for `none`.
+
+### What the official documentation says
+
+- **Bunny** connects with `verify_ssl` only to a
+  [publicly trusted certificate for the right hostname](https://bunny.net/docs/cdn/security/origin-tls).
+  It can [pass the ACME challenge through](https://bunny.net/docs/cdn/ssl-setup), but the pull zone's
+  origin is `https://`, which needs the certificate first.
+- **Gcore** checks nothing by default: `proxy_ssl_enabled` is `false`, "Origin SSL certificate
+  validation is disabled"
+  ([API reference](https://docs.gcore.com/api-reference/cdn/cdn-resources/create-cdn-resource),
+  [knowledge base](https://gcore.com/support/articles/360011044218/)).
+  [Turning it on](https://docs.gcore.com/cdn/cdn-resource-options/general/enable-origin-ssl-validation)
+  needs a CA uploaded to the account.
+- **DNS-01 credentials:** Bunny has
+  [scoped API keys](https://bunny.net/docs/account/scoped-api-keys) (one permission, one zone, allowed
+  IPs, an expiry date); Gcore has
+  [API tokens with a role](https://docs.gcore.com/account-settings/create-use-or-delete-a-permanent-api-token),
+  for every zone of the account.
+- **A CNAME at the apex** works in both DNS services, which answer it with the target's addresses:
+  [Gcore](https://docs.gcore.com/dns/dns-records/specify-cname-at-root),
+  [Bunny](https://bunny.net/docs/dns/records).
+
+### Decisions
+
+- **Gcore: a certificate the server signs itself,** for every DNS provider. A public one would protect
+  nothing more, since Gcore doesn't look at it, and would cost a second credential on the server. The
+  deploy makes one file for all three proxies (nginx and OpenLiteSpeed have no internal CA as Caddy
+  has). The guide says that the connection is encrypted and the server not verified.
+- **Bunny: DNS-01** with Bunny DNS, Gcore DNS or OpsCrew Managed DNS. The credential is a second,
+  smaller one on the server, never the one provision uses. `dns.provider: none` is refused before
+  anything changes; an app that already runs so gets a warning. Verification is never turned off.
+- **Both cross combinations** (Bunny DNS with Gcore's edge and the reverse) pass the edge's target to
+  the DNS module, at the apex too.
+- **Bunny's two infrastructure plans** now apply to every new app behind it, since a new hostname never
+  points there yet. An app that is already deployed keeps its one plan and its bytes.
+- **`status` and `verify`** read the renewing certificate's end date and its last renewal's result on
+  the server, read-only, for apps and previews.
+
+### The contract
+
+- **`EdgeProviderDefinition.acmeDns01?`:** the provider's DNS can prove a name for Let's Encrypt: the
+  credential's variable, pattern and advice, and the shell lines that write and clear the record.
+- **`capabilities.originCertificate?: "any"`:** the edge doesn't check the origin's certificate (Gcore).
+  Absent, it needs a public one.
+- **`deployment.edgeNames.hostnames`** may be empty: no certificate was asked for yet.
