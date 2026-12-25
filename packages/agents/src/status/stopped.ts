@@ -459,7 +459,7 @@ export function stoppedStatusLines(
   }
   if (but?.kind === "ran-since") {
     return [
-      `The app: down, and not by \`opscrew stop\`: it ran again after that stop (${at}), started without OpsCrew, and has stopped or crashed since. \`opscrew logs${flags}\` shows its last lines. Run \`opscrew start${flags}\` to start it, or \`opscrew stop${flags}\` to say that it should stay stopped.`,
+      `The app: down, and not by \`opscrew stop\`: it ran again after that stop (${at}) and has stopped or crashed since. \`opscrew logs${flags}\` shows its last lines. Run \`opscrew start${flags}\` to start it, or \`opscrew stop${flags}\` to say that it should stay stopped.`,
     ];
   }
   if (but?.kind === "elsewhere") {

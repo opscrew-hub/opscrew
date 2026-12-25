@@ -401,7 +401,7 @@ against the containers. No second mechanism, no new file on a server, no change 
    `readAppControl` (one more read-only command per server, only then). The field is left out, and the
    text says why, when a web copy, worker, cron or canary runs on any server or an on-demand copy may;
    when one of them started after the marker was written, although it is down now (it was started
-   without OpsCrew, then crashed or was stopped by hand); when the app's own server has no marker; and
+   by hand or by an `opscrew start` that failed, then crashed or was stopped); when the app's own server has no marker; and
    when the containers can't be read. Databases don't count: a stop leaves them for last, and a
    snapshot may start one alone.
 4. **By the server's own clock:** the marker file's time is compared with Docker's `StartedAt`, not

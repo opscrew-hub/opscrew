@@ -131,7 +131,7 @@ describe("what the containers say wins over the mark of `opscrew stop` (#590)", 
     );
     expect(crashed.stopped).toBeUndefined();
     expect(crashed.lines).toEqual([
-      "The app: down, and not by `opscrew stop`: it ran again after that stop (2026-12-12 10:00 UTC), started without OpsCrew, and has stopped or crashed since. `opscrew logs` shows its last lines. Run `opscrew start` to start it, or `opscrew stop` to say that it should stay stopped.",
+      "The app: down, and not by `opscrew stop`: it ran again after that stop (2026-12-12 10:00 UTC) and has stopped or crashed since. `opscrew logs` shows its last lines. Run `opscrew start` to start it, or `opscrew stop` to say that it should stay stopped.",
     ]);
   });
 
@@ -313,7 +313,7 @@ describe("status/stopped (T7910)", () => {
     const full = await componentStatusReport(deps, plan, {
       services: { portainer: { client: () => client } },
     });
-    // Portainer keeps no time of it.
+    // No time of it from a Portainer.
     expect(full.stopped).toEqual({ servers: ["app"] });
     expect(full.lines.join("\n")).toContain(
       "The app: stopped (Portainer reports the stack stopped). Start it with `opscrew start`.",

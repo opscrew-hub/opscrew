@@ -188,8 +188,8 @@ it found instead, when:
 
 - a web copy, a worker or cron runs on any server: somebody started it with Docker, or `opscrew stop`
   or `start` ended on its way;
-- the app ran again after the stop, started without OpsCrew, and is down now: it was stopped by hand
-  or crashed;
+- the app ran again after the stop and is down now: it crashed, was stopped by hand, or an
+  `opscrew start` failed on its way;
 - the containers can't be read, or the marker is missing on the app's own server.
 
 `opscrew start` or `opscrew stop` puts each of these right. A database that runs alone changes
