@@ -6,8 +6,8 @@ import {
   applyGcpOverrides,
   createGcpConnector,
   designGcpTarget,
+  renderGcpDeployWorkflow,
   renderGcpHcl,
-  renderGcpWorkflow,
 } from "./index";
 import { gcpJobName, gcpWorkerPoolName } from "./processes";
 import { gcpContainerSize } from "./sizes";
@@ -39,7 +39,7 @@ interface Beside {
   jobs?: ManagedCloudJob[];
 }
 const workflow = (beside: Beside) =>
-  renderGcpWorkflow({
+  renderGcpDeployWorkflow({
     ...app,
     branch: "main",
     target,
