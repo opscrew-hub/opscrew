@@ -439,7 +439,12 @@ describe.each(MANAGED_CLOUDS)("a provision on %s that ends old versions (feature
         },
       },
     });
-    const { engine, plan, deps } = its;
+    const { engine, deps } = its;
+    // Without a database, whose address this computer would have to know.
+    const { target } = its.plan;
+    if (!("components" in target)) throw new Error("no cloud");
+    const { database: _, ...components } = target.components;
+    const plan = { ...its.plan, target: { ...target, components } } as typeof its.plan;
     engine.resources = [...engine.resources, ...held];
     const { plan: planned } = engine;
     engine.plan = async (...input) => ({
@@ -452,7 +457,7 @@ describe.each(MANAGED_CLOUDS)("a provision on %s that ends old versions (feature
       provisionWithValues(id, deps, { plan, engine, planOnly });
     const storage = async () =>
       readFile(join(deps.paths.root, plan.infra.dir, "storage.tf"), "utf8");
-    return { ...its, looked, provision, storage };
+    return { ...its, plan, looked, provision, storage };
   }
 
   it("asks for the app's name typed", async () => {
@@ -474,7 +479,8 @@ describe.each(MANAGED_CLOUDS)("a provision on %s that ends old versions (feature
   });
 
   it("is no drift of the files when a rule of the user's stays", async () => {
-    const { provision, plan, deps, engine } = await again(true, [BUCKET, RULE]);
+    const held = [...new Set([BUCKET, RULE, "terraform_data.files_since"])];
+    const { provision, plan, deps, engine } = await again(true, held);
     await provision(true);
     const drift = { aws: runAwsDrift, azure: runAzureDrift, gcp: runGcpDrift }[id];
     const { files } = await drift(deps, { plan, engine, githubRepo: "acme/shop" });

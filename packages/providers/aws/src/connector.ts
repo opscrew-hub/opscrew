@@ -27,7 +27,7 @@ import type {
   ManagedRunningVariable,
 } from "@opscrew/contracts";
 import { runAwsDataTask } from "./data-task";
-import { awsFileStore, awsOwnFileRules } from "./file-store";
+import { awsFileStore, awsOwnFileRules, type Tools } from "./file-store";
 
 /** Standalone user-facing error matching OpsCrew's `{ code, message, hint }` contract without importing `@opscrew/core`. */
 export class AwsProviderError extends Error {
@@ -276,14 +276,8 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
   const now = () => deps.now?.() ?? new Date();
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   /** What the calls to the app's file bucket need. */
-  const s3Tools = (region: string) => ({
-    async send(call: {
-      method: string;
-      path: string;
-      headers: Readonly<Record<string, string>>;
-      body: string;
-    }) {
-      const { method, path, headers, body } = call;
+  const s3Tools = (region: string): Tools => ({
+    async send({ method, path, headers, body }) {
       const url = `${endpointFor(deps, "s3", region)}${path}`;
       const signed = signAwsV4Request({
         method,

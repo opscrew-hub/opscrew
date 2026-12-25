@@ -69,7 +69,7 @@ const tag = (xml: string, name: string) => {
 const errorCode = ({ text }: Answer) =>
   /<Error>/.test(text) ? (tag(text, "Code") ?? "unknown") : undefined;
 
-interface Tools {
+export interface Tools {
   /** Signs and sends one call to S3. */
   readonly send: (input: {
     readonly method: Asked["method"];
