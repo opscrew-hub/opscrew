@@ -169,6 +169,24 @@ stays, with its address, its login and its settings,** so your infrastructure fi
   before, OpsCrew puts its own data back by itself. After a load in its place it says so and names the
   way back. The snapshot's tables may be older than the version that runs: a deploy runs that
   version's migrations again.
+- **What runs by itself in the database runs in the throwaway server for real,** for as long as that exists: MySQL's
+  events, jobs of `pg_cron`, triggers and subscriptions. A job there that sends mail, calls an address or
+  writes to another server does so a second time. If that would do harm, turn the job off in the app's
+  database, take a new snapshot, turn it on again, and use that snapshot.
+- **PostgreSQL with a subscription or a logical replication slot:** the restore stops before it makes
+  anything. Drop the subscription in the app's database first (`DROP SUBSCRIPTION`), which also deletes
+  its slot on the server it reads from. That matters: the snapshot has the subscription too, and its
+  copy could take the changes meant for the app's database from that slot, which are then lost to it.
+  Look there that the slot is gone (`SELECT slot_name FROM pg_replication_slots`), restore, then set the
+  replication up again.
+- **The copy serves one restore** and is never used for another, nor for a drill. The same restore, run
+  again after a stop, makes a new one, unless the app has no database until it is done: then it goes on
+  with the one there, and the approval says so.
+- **One restore at a time.** While another restore, undo or dump of the same database is at work, also
+  from another computer, this one stops and asks you to wait.
+- **When something never stops writing to a MySQL copy,** such as an event that runs without an end,
+  OpsCrew can't count its rows and stops, and the app keeps its data. Stop that event in the app's
+  database and take a new snapshot, or choose another.
 - **The throwaway server costs money** until the restore has ended, as [in a drill](#a-drill-on-aws-azure-or-google-cloud).
   Your sign-in has to last as long, too.
 
@@ -391,6 +409,15 @@ be read. The app isn't started.** The app's own database isn't touched.
 - **The copy isn't on the internet.** It has no public address, and a new password that is kept
   nowhere. On AWS only OpsCrew's data task can reach it. On Azure and Google Cloud it sits in the app's
   own private network, so what runs there can reach it, and the snapshot's own database logins open it.
+- **What runs by itself in the database runs in the copy for real,** for as long as that exists: MySQL's
+  events, jobs of `pg_cron`, triggers and subscriptions. A job there that sends mail, calls an address or
+  writes to another server does so a second time. If that would do harm, turn the job off in the app's
+  database, take a new snapshot, turn it on again, and use that snapshot.
+- **PostgreSQL with a subscription:** the snapshot has it too. While it is enabled, the copy can take the
+  changes meant for the app's database from their slot on the other server, and the app's database never
+  gets them. Before you drill, run `ALTER SUBSCRIPTION <name> DISABLE` in the app's database, take a
+  snapshot, run `ALTER SUBSCRIPTION <name> ENABLE`, and drill that snapshot. Don't drill one from while
+  the subscription was enabled.
 - **It is always deleted,** also after an error and after Ctrl-C, and OpsCrew checks that it is gone.
   When it can't, it names the server and the command: `npx opscrew restore --drill --remove`. The next
   drill deletes it first, too. OpsCrew deletes only a server that has its own marks for this app. When
