@@ -368,6 +368,28 @@ CREATE ROLE reader LOGIN;`,
     1_200_000,
   );
 
+  it("opens a database that a cut run closed, and keeps what that one loaded", () => {
+    const killed = world.script.replace(AWAY, (line) => `\\! kill -9 $$; sleep 20\n${line}`);
+    expect(killed).not.toBe(world.script);
+    fresh(live, 40);
+    expect(copies({}, killed).status).not.toBe(0);
+    expect(finds()).toBe("out");
+    expect(run("open", { DATA_RUN: "snap-2" }).last).toContain("reason=other-run app=out");
+    expect(finds()).toBe("out");
+    // The same again changes nothing.
+    for (const _again of [1, 2]) {
+      expect(run("open", { DATA_RUN: "snap-1" }).last).toBe("done job=open");
+      expect(finds()).toBe("40");
+    }
+    expect(run("look").last).toContain(" run=snap-1 at=ready app=in back=yes free=yes ");
+    sql(live, "INSERT INTO shop.orders (item, note) VALUES (1, 'new');");
+    expect(copies().last).toBe("done job=copy tables=4 rows=75");
+    expect(orders()).toBe("25");
+    expect(run("open", { DATA_RUN: "snap-1" }).last).toContain("reason=other-run app=in");
+    expect(run("undo", { DATA_RUN: "snap-1" }).last).toBe("done job=undo back=yes");
+    expect(orders()).toBe("41");
+  });
+
   it.each(["beside", "in-place"])(
     "isn't ended by what the databases' owner set for every session, %s",
     (way) => {

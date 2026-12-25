@@ -7,7 +7,7 @@ import { DATA_TASK_MARK } from "@opscrew/iac-templates";
 import { describe, expect, it } from "vitest";
 import { runDestroy } from "../destroy";
 import { runProvision } from "../provision";
-import { keepDatabasePassword } from "../provision/managed-values";
+import { databasePassword, keepDatabasePassword } from "../provision/managed-values";
 import { runRetarget } from "../retarget";
 import { rotateCloudAppSecrets } from "../rotate/cloud";
 import {
@@ -497,6 +497,18 @@ describe("a restore that doesn't go well", () => {
     expect(fails.servers).toEqual([]);
   });
 
+  it("says that it let the app in again, when that is all it did", async () => {
+    const project = await deployed("aws", { engine: "mysql" });
+    await killed(project, KILLS.find(({ cut }) => cut === "locked") as Kill);
+    project.cloud.takeSnapshot = async () => {
+      throw new Error("no more snapshots");
+    };
+    const { error } = await told(project, () => project.restore());
+    expect(error?.message).toMatch(/let the app back into its database, which an earlier run had/);
+    expect(error?.message).not.toContain("changed nothing in the app's database");
+    expect(project.live).toEqual(ended("own"));
+  });
+
   it("goes on once by itself, then says whether the app has its database", async () => {
     const once = await deployed("gcp", { engine: "mysql" });
     once.cuts.push("emptied");
@@ -661,6 +673,26 @@ describe("the app's own answer after the load", () => {
     await killed(project, KILLS.find(({ cut }) => cut === "loaded") as Kill);
     await project.restore();
     expect(project.details()).toMatch(/THE APP DOESN'T ANSWER.*`opscrew restore --undo` still can/);
+  });
+
+  it("keeps both on another computer, which can't know whether it answered before", async () => {
+    for (const next of ["restore", "undo"] as const) {
+      const project = await answering("postgres");
+      await killed(project, KILLS.find(({ job }) => job === "finish") as Kill);
+      await killed(project, UNDO_KILLS.find(({ cut }) => cut === "undoing") as Kill, () =>
+        project.undo(),
+      );
+      await project.onAnotherComputer();
+      await expect(project.restore()).rejects.toMatchObject({
+        message: expect.stringMatching(/doesn't answer.*doesn't know whether.*still beside it/),
+        hint: expect.stringMatching(/`opscrew restore backup-1` only ends it.*restore --undo`/),
+      });
+      expect(project.changes()).not.toContain("finish");
+      expect(project.live).toMatchObject({ data: ID, old: "own", at: "loaded", open: true });
+      await project[next]();
+      expect(project.live).toEqual(ended(next === "undo" ? "own" : ID));
+      expect(project.servers).toEqual([]);
+    }
   });
 
   it("puts back what the app had when it no longer answers", async () => {
@@ -972,6 +1004,99 @@ describe("commands beside an unfinished restore", () => {
   });
 });
 
+describe.each([
+  ["with a record", true],
+  ["with only a server", false],
+] as const)("a restore %s whose database refuses this computer's password", (_what, record) => {
+  /** Cut with the app out, and then the password here is another one. */
+  async function refusing(engine: Engine, o: Parameters<typeof deployed>[1] = {}, cut?: TaskCut) {
+    const project = await deployed("aws", { engine, ...o });
+    const at = cut ?? (engine === "mysql" ? "locked" : "closed");
+    await killed(project, KILLS.find((kill) => kill.cut === at) as Kill);
+    if (!record) await project.onAnotherComputer();
+    const looks = answersWith(project, "look", "step=alone reason=login app=unknown");
+    const rotate = () =>
+      rotateCloudAppSecrets(project.deps, project.plan, ["database"], { engine: project.engine });
+    return { project, looks, rotate, server: project.servers[0]?.id ?? "" };
+  }
+  const commands = (project: Project): [string, () => Promise<unknown>][] => [
+    ["restore", () => project.restore()],
+    ["undo", () => project.undo()],
+    ["snapshot", () => takeSnapshot(project.deps, { services: project.services })],
+  ];
+
+  it("gets a new one on PostgreSQL, and the restore goes on with that", async () => {
+    const { project, looks, rotate, server } = await refusing("postgres");
+    for (const [what, command] of commands(project)) {
+      await expect(command(), what).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        hint: expect.stringMatching(/^[^`]*`opscrew secrets restore`.*`opscrew rotate database`/),
+      });
+    }
+    expect(project.changes()).toEqual([]);
+    await rotate();
+    expect(project.deps.reporter.text()).toMatch(/Go on only if no restore runs on another/);
+    expect(project.deps.reporter.text()).toContain(server);
+    const password = await databasePassword(project.deps);
+    expect(password).not.toBe(project.password);
+    expect(project.called("setDatabasePassword").at(-1)?.input).toMatchObject({ password });
+    looks.on = false;
+    await project.restore();
+    expect(project.live).toEqual(ended(ID));
+    expect(project.servers).toEqual([]);
+  });
+
+  it("doesn't keep provision from setting a new one on PostgreSQL", async () => {
+    const { project } = await refusing("postgres");
+    const { github: _github, ...services } = project.services;
+    await runProvision(project.deps, { services, push: false }).catch(() => undefined);
+    expect(project.deps.reporter.text()).toMatch(/Go on only if no restore runs on another/);
+  });
+
+  it("says on MySQL how to end it without that password", async () => {
+    const { project, rotate, server } = await refusing("mysql");
+    const { deps } = project;
+    const { github: _github, ...services } = project.services;
+    const hint = expect.stringMatching(
+      new RegExp(
+        `^[^\`]*\`opscrew secrets restore\`.*nowhere.*delete ${server} in AWS's console.*${record ? "cloud-restore\\.json.*" : ""}\`opscrew rotate database\`.*DATABASE_URL`,
+      ),
+    );
+    for (const [what, command] of [
+      ...commands(project),
+      ["rotate", rotate] as const,
+      ["provision", () => runProvision(deps, { services, push: false })] as const,
+    ]) {
+      await expect(command(), what).rejects.toMatchObject({ code: "PHASE_PRECONDITION", hint });
+    }
+    await expect(rotate()).rejects.toThrow(/only the password it had then lets the app in again/);
+    expect(project.changes()).toEqual([]);
+    // As the hint says.
+    project.servers.length = 0;
+    if (record) await project.onAnotherComputer();
+    await rotate();
+    expect(await databasePassword(deps)).not.toBe(project.password);
+  });
+
+  it.runIf(record)("gives a server it uses again the new password", async () => {
+    const { project, looks, rotate, server } = await refusing(
+      "postgres",
+      { has: 10, holds: 10 },
+      "emptied",
+    );
+    await rotate();
+    looks.on = false;
+    await project.restore();
+    const password = await databasePassword(project.deps);
+    expect(project.called("makeDatabaseCopy")).toHaveLength(1);
+    expect(project.called("setDatabasePassword").at(-1)?.input).toMatchObject({
+      instance: server,
+      password,
+    });
+    expect(project.live).toEqual(ended(ID));
+  });
+});
+
 describe("what the clouds do differently", () => {
   it("Azure's burstable servers go back to a point in time, which restore takes too", async () => {
     const project = await deployed("azure", { size: "B_Standard_B1ms" });
@@ -1182,6 +1307,25 @@ describe("a repeat once all is loaded and the app went on with its own data", ()
     ]) {
       expect(details).toContain(said);
     }
+    expect(project.live).toEqual(ended(ID));
+  });
+
+  it("lets the app in first where that run had closed its database, for the new way back", async () => {
+    const project = await deployed("aws", { project: { clock: ticking() } });
+    await killed(project, KILLS.find(({ cut }) => cut === "closed") as Kill);
+    // By a session that was open already.
+    project.live.data = "written since";
+    const from = project.changes().length;
+    const { details } = await told(project, () => project.restore());
+    expect(details).toMatch(/closed the database.*first lets the app in again.*WHAT IS LOST/s);
+    expect(project.changes().slice(from)).toEqual([
+      "open",
+      "takeSnapshot",
+      "copy",
+      "finish",
+      "deleteDatabaseCopy",
+    ]);
+    expect(project.contents.get(project.snapshots.at(-1)?.id ?? "")).toBe("written since");
     expect(project.live).toEqual(ended(ID));
   });
 
