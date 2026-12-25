@@ -21,7 +21,7 @@ import { forgetLost } from "./lost-state";
 import { planBounded } from "./plans";
 import { type MoveSession, moveOf } from "./session";
 import { sideWords } from "./sides";
-import { AAAA_RECORD, RUN_COMMAND } from "./texts";
+import { AAAA_RECORD, EDGE_AAAA_RECORD, RUN_COMMAND } from "./texts";
 
 const APP_MODULE = "module.server.";
 
@@ -70,7 +70,8 @@ export function lostPlanCheck(
       if (c.action === "update") return true;
       if (c.action === "replace") return own && (made || (created && isLeftoverResource(c)));
       return (
-        (c.action === "delete" && c.address === AAAA_RECORD) ||
+        (c.action === "delete" &&
+          (c.address === AAAA_RECORD || EDGE_AAAA_RECORD.test(c.address))) ||
         (created && own && isLeftoverResource(c))
       );
     },

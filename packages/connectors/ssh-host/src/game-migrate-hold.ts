@@ -37,6 +37,7 @@ import {
 import { linuxGsmUnitName, linuxGsmUser, planLinuxGsm } from "./linuxgsm";
 import { nativeAgentPaths } from "./native-game-agent";
 import { buildScript, FAIL_FUNCTION } from "./shell";
+import { START_SCRIPT_MINUTES } from "./start-script";
 import type { StepScripts } from "./steps";
 import { AppNameSchema, HOST_PLAN_SCHEMA_VERSION, type HostPlan, type HostStep } from "./types";
 
@@ -1004,7 +1005,8 @@ if agent_unit_installed; then
 fi`,
       ),
       doing: `releasing native game server "${p.app}"`,
-      timeoutMs: 3 * MINUTE,
+      // The game may run a start script first (issue #609).
+      timeoutMs: (3 + START_SCRIPT_MINUTES) * MINUTE,
     };
   }
 

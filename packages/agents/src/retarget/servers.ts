@@ -207,6 +207,7 @@ export async function startMoveServers(
       gaveUp: _word,
       copied: _copy,
       window: _window,
+      edgeOrigin: _origin,
       ...kept
     } = current.retarget ?? {};
     return { ...current, retarget: { ...kept, ...servers } };

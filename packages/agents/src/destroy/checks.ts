@@ -156,7 +156,7 @@ function stable(value: unknown): string {
 }
 
 /** Sorted top-level attribute names whose known values differ between `before` and `after`. */
-function changedAttributes(
+export function changedAttributes(
   before: Record<string, unknown>,
   after: Record<string, unknown>,
   afterUnknown: Record<string, unknown>,
@@ -172,6 +172,45 @@ function changedAttributes(
       (name) => containsUnknown(afterUnknown[name]) || stable(before[name]) !== stable(after[name]),
     )
     .sort();
+}
+
+/** `value` without what each block in it has as `leaf`. */
+function withoutLeaf(leaf: string, value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((each) => withoutLeaf(leaf, each));
+  if (!isRecord(value)) return value;
+  return Object.fromEntries(Object.entries(value).filter(([name]) => name !== leaf));
+}
+
+/** True when a block (or a list of them) changes in nothing but its `leaf`, which is known. */
+export function sameWithout(
+  leaf: string,
+  before: unknown,
+  after: unknown,
+  afterUnknown: unknown,
+): boolean {
+  return (
+    !containsUnknown(afterUnknown) &&
+    stable(withoutLeaf(leaf, before)) === stable(withoutLeaf(leaf, after))
+  );
+}
+
+/** The settings of the resource at `address` before and after a plan; undefined when it doesn't say. */
+export function planChange(
+  planJson: unknown,
+  address: string,
+):
+  | {
+      before: Record<string, unknown>;
+      after: Record<string, unknown>;
+      unknown: Record<string, unknown>;
+    }
+  | undefined {
+  const parsed = PlanChangesSchema.safeParse(planJson);
+  if (!parsed.success) return undefined;
+  const change = parsed.data.resource_changes?.find((rc) => rc.address === address)?.change;
+  if (!isRecord(change?.before) || !isRecord(change.after)) return undefined;
+  const { before, after, after_unknown: unknown } = change;
+  return { before, after, unknown: isRecord(unknown) ? unknown : {} };
 }
 
 /**

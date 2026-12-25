@@ -46,14 +46,15 @@ import { cloudProviders, placeWords, sideWords } from "./sides";
 import { runSiteMove } from "./site";
 import { nativeServersNoMove, siteServerNoMove, startMove } from "./start";
 import { deployStep, prepareStep, renameStep } from "./steps";
+import { startStoppedApp } from "./stopped-app";
 import { completeSwitch, manualRecords, switchStep } from "./switch";
 import {
   ABORT_COMMAND,
   abortWords,
   FINISH_ABORT_HINT,
   MOVE_WHAT,
-  managedDns,
   RUN_COMMAND,
+  rootSwitches,
 } from "./texts";
 import type { RetargetOptions, RetargetResult } from "./types";
 import { recoverInterruptedWindow, startOnWholeCopy, stepBefore } from "./window";
@@ -127,6 +128,14 @@ async function continueMove(
     await needsOldSide(base, () => recoverInterruptedWindow(base));
     current = base.plan;
   }
+  // The same after a run that died while the edge's check (#607) had the old app stopped.
+  if (!gone) {
+    await startStoppedApp(deps, current, {
+      command: RUN_COMMAND,
+      services,
+      ...(options.engine !== undefined ? { engine: options.engine } : {}),
+    });
+  }
   // The app serves on the old side, with nothing of a window left: the move goes no further while
   // the app has copies on other servers (100, decision 11), and an abort undoes it.
   // A lost old side (105) serves nothing, so copies elsewhere have nothing left to write to there.
@@ -175,7 +184,7 @@ async function continueMove(
 async function sayNewAddress(session: MoveSession): Promise<void> {
   const { plan, servers, deps } = session;
   if (!isLostMove(session) || servers.next === undefined) return;
-  if (managedDns(plan) || dnssrvMove(plan) || (await inPlace(session))) return;
+  if (rootSwitches(plan) || dnssrvMove(plan) || (await inPlace(session))) return;
   deps.reporter.info(
     [
       ...manualRecords(plan, servers.next),
