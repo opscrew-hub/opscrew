@@ -48,6 +48,8 @@ export interface RenderGcpHclContext {
   readonly appEnv?: Readonly<Record<string, string>>;
   /** What the data task of the app's Cloud SQL database runs (feature 104). Absent: no such task. */
   readonly dataTask?: ManagedCloudDataTask;
+  /** Whether the bucket has a lifecycle rule of the user's (the contract's `ownFileRules`). */
+  readonly ownFileRules?: boolean;
   /** What the state holds (the contract's `stateResources`). */
   readonly stateResources?: readonly string[];
   readonly github: {
@@ -823,15 +825,72 @@ ${queued ? '\n  # A full cache refuses new jobs instead of dropping queued ones.
  * How many days the bucket keeps a file's old versions: as long as the database's backups, and never
  * under a week, which core counts on (`cloud-files.ts`).
  */
-function gcpFilesKeptDays(target: GcpTarget): number {
+export function gcpFilesKeptDays(target: Pick<GcpTarget, "components">): number {
   const days = target.components.database?.config.backupRetentionDays;
   return typeof days === "number" ? Math.max(days, 7) : 7;
+}
+
+/** The name of the app's bucket. */
+export const gcpFilesBucket = (appName: string, environment: string) =>
+  hashedGcpId("opscrew", `${appName}-${environment}-assets`, 63);
+
+/**
+ * The end of the bucket's block, with what ends the old versions of the app's files, and since when
+ * it does. A rule of the user's is one of the bucket's own settings, so it is ignored, not replaced.
+ */
+function oldVersionsRule(ctx: RenderGcpHclContext): string {
+  if (ctx.ownFileRules === true) {
+    const held = ctx.stateResources?.includes("terraform_data.files_since") === true;
+    return `  # The bucket has a lifecycle rule of yours, so OpsCrew adds none and changes none. Old versions
+  # are kept until a rule of yours deletes them.
+  lifecycle {
+    ignore_changes = [lifecycle_rule]
+  }
+}
+${
+  held
+    ? `
+removed {
+  from = terraform_data.files_since
+
+  lifecycle {
+    destroy = false
+  }
+}
+`
+    : ""
+}`;
+  }
+  return `  lifecycle_rule {
+    condition {
+      days_since_noncurrent_time = ${gcpFilesKeptDays(ctx.target)}
+      with_state                 = "ARCHIVED"
+    }
+    action {
+      type = "Delete"
+    }
+  }
+}
+
+# Since when the bucket keeps old versions: OpsCrew can't tell what it had before that. Another
+# bucket in its place starts anew.
+resource "terraform_data" "files_since" {
+  input            = timestamp()
+  triggers_replace = google_storage_bucket.app.id
+
+  lifecycle {
+    ignore_changes = [input]
+  }
+
+  depends_on = [google_storage_bucket.app]
+}
+`;
 }
 
 function renderStorageTf(ctx: RenderGcpHclContext): string | undefined {
   const storage = ctx.target.components.storage;
   if (storage === undefined) return undefined;
-  const bucketName = hashedGcpId("opscrew", `${ctx.appName}-${ctx.environment}-assets`, 63);
+  const bucketName = gcpFilesBucket(ctx.appName, ctx.environment);
   const publicAccess = ctx.target.guardrails.privateStorage === false;
 
   return `# Single-region GCS bucket co-located with Cloud Run (uniform access + public prevention)
@@ -847,28 +906,7 @@ resource "google_storage_bucket" "app" {
     enabled = true
   }
 
-  lifecycle_rule {
-    condition {
-      days_since_noncurrent_time = ${gcpFilesKeptDays(ctx.target)}
-      with_state                 = "ARCHIVED"
-    }
-    action {
-      type = "Delete"
-    }
-  }
-}
-
-# Since when the bucket keeps old versions: OpsCrew can't tell what it had before that.
-resource "terraform_data" "files_since" {
-  input = timestamp()
-
-  lifecycle {
-    ignore_changes = [input]
-  }
-
-  depends_on = [google_storage_bucket.app]
-}
-
+${oldVersionsRule(ctx)}
 resource "google_storage_bucket_iam_member" "runtime_object_user" {
   bucket = google_storage_bucket.app.name
   role   = "roles/storage.objectUser"
@@ -1050,12 +1088,18 @@ output "acme_validation_records" {
 output "files" {
   value = {
     bucket = google_storage_bucket.app.name
-    since  = terraform_data.files_since.output
+    ${ctx.ownFileRules === true ? "own_rules = true" : "since  = terraform_data.files_since.output"}
   }
 }
 
-output "files_kept_days" {
+${
+  ctx.ownFileRules === true
+    ? `output "files_rules" {
+  value = "yours"
+}`
+    : `output "files_kept_days" {
   value = ${gcpFilesKeptDays(ctx.target)}
+}`
 }
 `;
 

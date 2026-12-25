@@ -60,6 +60,7 @@ import {
   ecsWorkerStopTimeout,
   ecsWorkerTaskSettings,
 } from "../ecs-task";
+import { OLD_VERSIONS_RULE } from "../file-store";
 import {
   acmCertificateResources,
   CLOUDFRONT_ORIGIN_SECURITY_GROUP,
@@ -234,6 +235,10 @@ export interface RenderAwsHclContext {
   readonly createOidcProvider?: boolean;
   /** What the data task of the app's RDS database runs (feature 104). Absent: no such task. */
   readonly dataTask?: ManagedCloudDataTask;
+  /** Whether the bucket has a lifecycle rule of the user's (the contract's `ownFileRules`). */
+  readonly ownFileRules?: boolean;
+  /** What the state holds (the contract's `stateResources`). */
+  readonly stateResources?: readonly string[];
 }
 
 /** Builds the exact, wildcard-free GitHub OIDC `sub` claim (research R4). */
@@ -2117,6 +2122,102 @@ function awsFilesKeptDays(target: AwsTarget): number {
   return typeof days === "number" ? Math.max(days, 7) : 7;
 }
 
+/** Takes `addresses` that the state holds out of it, and leaves what they are in the cloud. */
+function letGo(addresses: readonly string[], held: readonly string[] | undefined): string {
+  return addresses
+    .filter((address) => held?.includes(address) === true)
+    .map(
+      (address) => `
+removed {
+  from = ${address}
+
+  lifecycle {
+    destroy = false
+  }
+}
+`,
+    )
+    .join("");
+}
+
+/** Where the app's files are and what is known of their old versions, for `opscrew restore`. */
+const filesOutputs = (ctx: RenderAwsHclContext) =>
+  ctx.ownFileRules === true
+    ? `output "files" {
+  value = {
+    bucket    = aws_s3_bucket.uploads.bucket
+    own_rules = true
+  }
+}
+
+output "files_rules" {
+  value = "yours"
+}
+`
+    : `output "files" {
+  value = {
+    bucket = aws_s3_bucket.uploads.bucket
+    since  = terraform_data.files_since.output
+  }
+}
+
+output "files_kept_days" {
+  value = ${awsFilesKeptDays(ctx.target)}
+}
+`;
+
+/**
+ * What ends the old versions of the app's files, and since when it does. S3 has one list of rules per
+ * bucket, and this resource replaces all of it: with a rule of the user's in it, it is left alone.
+ */
+function oldVersionsRule(ctx: RenderAwsHclContext): string {
+  if (ctx.ownFileRules === true) {
+    return `# The bucket has a lifecycle rule of yours, so OpsCrew adds none and changes none: S3 has one list of
+# them per bucket. Old versions are kept until a rule of yours deletes them.
+${letGo(["aws_s3_bucket_lifecycle_configuration.uploads", "terraform_data.files_since"], ctx.stateResources)}`;
+  }
+  return `# A replaced or deleted file can be put back for as long as the database's backups are kept.
+resource "aws_s3_bucket_lifecycle_configuration" "uploads" {
+  bucket = aws_s3_bucket.uploads.id
+
+  rule {
+    id     = "${OLD_VERSIONS_RULE}"
+    status = "Enabled"
+
+    filter {}
+
+    noncurrent_version_expiration {
+      noncurrent_days = ${awsFilesKeptDays(ctx.target)}
+    }
+
+    # The mark of a deleted file goes once none of its versions is left.
+    expiration {
+      expired_object_delete_marker = true
+    }
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+
+  depends_on = [aws_s3_bucket_versioning.uploads]
+}
+
+# Since when the bucket surely keeps old versions that long: another rule may have deleted some
+# before. Another bucket in its place starts anew.
+resource "terraform_data" "files_since" {
+  input            = timestamp()
+  triggers_replace = aws_s3_bucket.uploads.id
+
+  lifecycle {
+    ignore_changes = [input]
+  }
+
+  depends_on = [aws_s3_bucket_lifecycle_configuration.uploads]
+}
+`;
+}
+
 function renderStorageTf(ctx: RenderAwsHclContext): string | undefined {
   if (ctx.target.components.storage === undefined) return undefined;
   return `# Private S3 bucket with Block Public Access and AES-256 encryption at rest (served via CloudFront OAC).
@@ -2150,33 +2251,7 @@ resource "aws_s3_bucket_versioning" "uploads" {
   }
 }
 
-# A replaced or deleted file can be put back for as long as the database's backups are kept.
-resource "aws_s3_bucket_lifecycle_configuration" "uploads" {
-  bucket = aws_s3_bucket.uploads.id
-
-  rule {
-    id     = "old-versions"
-    status = "Enabled"
-
-    filter {}
-
-    noncurrent_version_expiration {
-      noncurrent_days = ${awsFilesKeptDays(ctx.target)}
-    }
-
-    # The mark of a deleted file goes once none of its versions is left.
-    expiration {
-      expired_object_delete_marker = true
-    }
-
-    abort_incomplete_multipart_upload {
-      days_after_initiation = 7
-    }
-  }
-
-  depends_on = [aws_s3_bucket_versioning.uploads]
-}
-`;
+${oldVersionsRule(ctx)}`;
 }
 
 function renderSecretsTf(ctx: RenderAwsHclContext): string {
@@ -2320,7 +2395,7 @@ output "ecr_repository_url" {
   description = "CloudWatch Logs group name for opscrew logs."
   value       = aws_cloudwatch_log_group.app.name
 }
-${ctx.target.components.storage !== undefined ? `\noutput "uploads_bucket_name" {\n  value = aws_s3_bucket.uploads.bucket\n}\n\noutput "files" {\n  value = {\n    bucket = aws_s3_bucket.uploads.bucket\n  }\n}\n\noutput "files_kept_days" {\n  value = ${awsFilesKeptDays(ctx.target)}\n}\n` : ""}${endpointOutput}${acmOutput}${awsAppServiceOutputs(ctx.target)}`;
+${ctx.target.components.storage !== undefined ? `\noutput "uploads_bucket_name" {\n  value = aws_s3_bucket.uploads.bucket\n}\n\n${filesOutputs(ctx)}` : ""}${endpointOutput}${acmOutput}${awsAppServiceOutputs(ctx.target)}`;
 }
 
 /** Renders the complete set of vendored, standalone AWS HCL files under `ctx.infraDir`. */

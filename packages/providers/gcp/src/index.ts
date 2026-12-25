@@ -152,6 +152,7 @@ export const GCP_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.secretNames === undefined ? {} : { secretNames: input.secretNames }),
       ...(input.appEnv === undefined ? {} : { appEnv: input.appEnv }),
       ...(input.stateResources === undefined ? {} : { stateResources: input.stateResources }),
+      ...(input.ownFileRules === true ? { ownFileRules: true } : {}),
       ...(input.dataTask === undefined ? {} : { dataTask: input.dataTask }),
       github: {
         owner,

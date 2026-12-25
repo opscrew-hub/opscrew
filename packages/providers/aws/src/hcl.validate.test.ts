@@ -44,7 +44,15 @@ const VARIANTS: ReadonlyArray<{
   appImage?: true;
   /** Also serve www.<domain> (the plan's dns.www). */
   www?: true;
+  /** The bucket has a lifecycle rule of the user's, and the state holds OpsCrew's. */
+  ownFileRules?: true;
 }> = [
+  {
+    name: "ecs-fargate, a bucket with a rule of the user's",
+    preset: "balanced",
+    sets: [],
+    ownFileRules: true,
+  },
   {
     name: "lambda-web, before its first image",
     preset: "lean",
@@ -276,6 +284,15 @@ describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute 
         dataTask: DATA_TASK,
         // ec2-compose's SSH rule, with both address families (the plan's default).
         sshAllowedCidrs: ["0.0.0.0/0", "::/0"],
+        ...(variant.ownFileRules === true
+          ? {
+              ownFileRules: true,
+              stateResources: [
+                "aws_s3_bucket_lifecycle_configuration.uploads",
+                "terraform_data.files_since",
+              ],
+            }
+          : {}),
         ...(variant.appImage === true
           ? {
               appImage: `123456789012.dkr.ecr.us-east-1.amazonaws.com/opscrew-shop-prod@sha256:${"a".repeat(64)}`,

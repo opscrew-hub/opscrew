@@ -329,24 +329,28 @@ describe.skipIf(!IT_ENABLED)("GCP HCL OpenTofu validation against hashicorp/goog
       config: {},
       alternatives: [],
     };
-    const files = renderGcpHcl({
-      appName: "acme-gcp",
-      environment: "prod",
-      target,
-      domain: "app.example.com",
-      dnsProvider: "cloudflare",
-      secretNames: ["APP_SECRET", "DATABASE_URL"],
-      appEnv: { APP_ENV: "prod" },
-      stateResources: [
-        'google_secret_manager_secret.app["APP_SECRET"]',
-        'google_secret_manager_secret_iam_member.runtime_accessor["APP_SECRET"]',
-        "google_memorystore_instance.app",
-      ],
-      dataTask: DATA_TASK,
-      github: { owner: "acme", repo: "web", environmentName: "prod" },
-    });
-    const result = await runTofuValidate(files);
-    expect(result.valid, JSON.stringify(result.diagnostics, null, 2)).toBe(true);
+    for (const ownFileRules of [false, true]) {
+      const files = renderGcpHcl({
+        appName: "acme-gcp",
+        environment: "prod",
+        target,
+        domain: "app.example.com",
+        dnsProvider: "cloudflare",
+        secretNames: ["APP_SECRET", "DATABASE_URL"],
+        appEnv: { APP_ENV: "prod" },
+        stateResources: [
+          'google_secret_manager_secret.app["APP_SECRET"]',
+          'google_secret_manager_secret_iam_member.runtime_accessor["APP_SECRET"]',
+          "google_memorystore_instance.app",
+          "terraform_data.files_since",
+        ],
+        ownFileRules,
+        dataTask: DATA_TASK,
+        github: { owner: "acme", repo: "web", environmentName: "prod" },
+      });
+      const result = await runTofuValidate(files);
+      expect(result.valid, JSON.stringify(result.diagnostics, null, 2)).toBe(true);
+    }
   }, 600_000);
 
   it("validates Compute Engine + Compose + Caddy + IAP + instance-scoped IAM + existingVpcId + MySQL + branch-mode WIF HCL", async () => {

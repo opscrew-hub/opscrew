@@ -226,6 +226,7 @@ import {
 import { requirePortsApart, sharedPortsOf } from "../shares/ports";
 import { sharedWebProblem, webSourcesMisfit } from "../shares/web";
 import { letsIn } from "../shares/web-ports";
+import { deletesOldVersions } from "../snapshot/cloud-files-text";
 import { neverRan } from "../snapshot/never-ran";
 import { takeSnapshot } from "../snapshot/take";
 import { deployShell } from "../status/certificates";
@@ -4459,6 +4460,14 @@ async function provisionManagedCloud(
     applied: result.applied,
     outputs: result.applyResult?.outputs ?? {},
     planHash: result.planSummary.planHash,
+    // The plan itself deletes nothing, so its own counts don't say that it takes the name.
+    ...(options.planOnly === true && deletesOldVersions(result.planSummary)
+      ? {
+          typedNames: {
+            [result.planSummary.planHash]: { phrase: plan.app.name, deletes: true },
+          },
+        }
+      : {}),
     ...(result.dnsPlanHash === undefined ? {} : { cloudflarePlanHash: result.dnsPlanHash }),
     ...pr,
   };

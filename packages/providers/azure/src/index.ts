@@ -157,6 +157,8 @@ export const AZURE_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.stopGraceSeconds === undefined ? {} : { stopGraceSeconds: input.stopGraceSeconds }),
       ...(input.dataTask === undefined ? {} : { dataTask: input.dataTask }),
       ...(input.filesImage === undefined ? {} : { filesImage: input.filesImage }),
+      ...(input.ownFileRules === true ? { ownFileRules: true } : {}),
+      ...(input.stateResources === undefined ? {} : { stateResources: input.stateResources }),
       github: {
         owner,
         repo,

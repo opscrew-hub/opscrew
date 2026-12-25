@@ -6,6 +6,9 @@ import type {
   ManagedCloudFileVersion,
 } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
+import { runAwsDrift } from "../aws/operations";
+import { runAzureDrift } from "../azure/operations";
+import { runGcpDrift } from "../gcp/operations";
 import {
   CLOUD_FACTS,
   MANAGED_CLOUDS,
@@ -468,6 +471,14 @@ describe.each(MANAGED_CLOUDS)("a provision on %s that ends old versions (feature
     expect(looked).toEqual([expect.objectContaining({ appName: "shop-api", environment: "prod" })]);
     expect(await storage()).toContain(`from = ${RULE}`);
     expect(await storage()).not.toContain('"old-versions"');
+  });
+
+  it("is no drift of the files when a rule of the user's stays", async () => {
+    const { provision, plan, deps, engine } = await again(true, [BUCKET, RULE]);
+    await provision(true);
+    const drift = { aws: runAwsDrift, azure: runAzureDrift, gcp: runGcpDrift }[id];
+    const { files } = await drift(deps, { plan, engine, githubRepo: "acme/shop" });
+    expect(files.changed.filter((file) => file.endsWith("storage.tf"))).toEqual([]);
   });
 
   it("looks at nothing before the app has a bucket", async () => {

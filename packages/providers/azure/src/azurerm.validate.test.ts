@@ -102,18 +102,22 @@ describe.skipIf(!IT_ENABLED)(
         requirements: sampleRequirements(),
         preset: "production-ha",
       });
-      const files = renderAzureHcl({
-        appName: "acme-az",
-        environment: "prod",
-        target,
-        domain: "app.example.com",
-        dnsProvider: "cloudflare",
-        dataTask: DATA_TASK,
-        filesImage: "node@sha256:0",
-        github: { owner: "acme", repo: "web", environmentName: "prod" },
-      });
-      const result = await runTofuValidate(files);
-      expect(result.valid, JSON.stringify(result.diagnostics, null, 2)).toBe(true);
+      for (const ownFileRules of [false, true]) {
+        const files = renderAzureHcl({
+          appName: "acme-az",
+          environment: "prod",
+          target,
+          domain: "app.example.com",
+          dnsProvider: "cloudflare",
+          dataTask: DATA_TASK,
+          filesImage: "node@sha256:0",
+          ownFileRules,
+          stateResources: ["azurerm_storage_management_policy.app", "terraform_data.files_since"],
+          github: { owner: "acme", repo: "web", environmentName: "prod" },
+        });
+        const result = await runTofuValidate(files);
+        expect(result.valid, JSON.stringify(result.diagnostics, null, 2)).toBe(true);
+      }
     }, 600_000);
 
     it("validates App Service + existingVnetId and VM + Compose HCL", async () => {

@@ -97,7 +97,8 @@ import { AWS_RENDERED_FILES, removedText, removeUnrendered } from "../shared/man
 import { deployedResources } from "../shared/managed-place";
 import { managedAppServices } from "../shared/managed-services";
 import { isWordPressSite } from "../shared/wordpress-site";
-import { fileVersionsText } from "../snapshot/cloud-files-text";
+import { fileRulesInput } from "../snapshot/cloud-files-rules";
+import { deletesOldVersions, fileVersionsText } from "../snapshot/cloud-files-text";
 import { readAppValues } from "../values/record";
 import { awsHostFiles } from "./host";
 import {
@@ -1497,6 +1498,7 @@ export async function runAwsProvision(
     // CloudFront's probe rule leaves a WordPress site's sign-in open (T8313).
     ...((await isWordPressSite(deps.paths)) ? { wordpress: true } : {}),
     ...probeRenderInputs(plan),
+    ...(await fileRulesInput(deps, { plan, connector, outputs: previous, held })),
   };
   const hclFiles = plugin.renderHcl(hclInput);
 
@@ -1728,7 +1730,8 @@ export async function runAwsProvision(
   const scaleInRemoval =
     autoscale?.allowScaleInRemoval === true ||
     target.components.compute?.config.allowScaleInRemoval === true;
-  const requiresDestroyApproval = planSummary.hasDestroy || scaleInRemoval;
+  const requiresDestroyApproval =
+    planSummary.hasDestroy || scaleInRemoval || deletesOldVersions(planSummary);
   const confirmPhrase = scaleInRemoval
     ? `${plan.app.name}-${deps.paths.environment}`
     : plan.app.name;

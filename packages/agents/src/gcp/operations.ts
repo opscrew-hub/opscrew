@@ -47,6 +47,7 @@ import {
   writtenRecords,
 } from "../shared/managed-dns-removal";
 import { nothingToDestroy } from "../shared/managed-place";
+import { fileRulesRenders } from "../snapshot/cloud-files-rules";
 import {
   type GcpPluginOptions,
   loadGcpPlugin,
@@ -234,7 +235,7 @@ export async function runGcpDrift(
   const connector = resolveGcpConnector(plugin, own, options);
   await requireManagedAccess(own, plugin, connector);
   const secretNames = await managedStoreNames(deps, plan, connector, target.region);
-  const expectedFiles = plugin.renderHcl({
+  const hclInput = {
     appName: plan.app.name,
     environment: deps.paths.environment,
     target,
@@ -246,9 +247,13 @@ export async function runGcpDrift(
     ...dataTaskInput(plugin, target),
     ...(secretNames.length > 0 ? { secretNames } : {}),
     ...managedRenderInputs(plan),
-  });
+  };
 
-  return managedDrift(own, { plan, engine: options.engine, renders: [expectedFiles] });
+  return managedDrift(own, {
+    plan,
+    engine: options.engine,
+    renders: fileRulesRenders(target).map((rules) => plugin.renderHcl({ ...hclInput, ...rules })),
+  });
 }
 
 export async function runGcpSnapshotList(
