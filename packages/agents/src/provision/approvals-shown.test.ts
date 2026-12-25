@@ -149,6 +149,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "rotate/addons-portainer.ts": { elsewhere: 1 },
   "rotate/app-site.ts": { elsewhere: 2 },
   "rotate/cloud-database.ts": { elsewhere: 1 },
+  "rotate/cloud-storage.ts": { elsewhere: 1 },
   "rotate/data-key.ts": { elsewhere: 2 },
   "rotate/edge-origin-token.ts": { elsewhere: 1 },
   "rotate/infra-connectors.ts": { elsewhere: 1 },
