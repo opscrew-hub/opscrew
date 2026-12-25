@@ -145,9 +145,28 @@ the app its settings. **An app that already has a bucket of OpsCrew's keeps it**
 
 ### Workers and cron jobs
 
-On Google Cloud, OpsCrew runs only the app's web process. It doesn't run workers (a `Procfile`'s, or a
-job library's) or cron jobs (from `vercel.json`, `cron.php` or `opscrew/declared.yaml`): `design` names
-the ones it found. Run them somewhere else, or choose a server for the app, where OpsCrew runs them too.
+On a server (`--set compute=compute-engine`), OpsCrew runs the app's [workers and cron
+jobs](workers-and-cron.md) beside its web process, in the same Docker Compose project.
+
+- **What they get:** the app's image and all of its settings, each in a container of its own with the
+  memory, copies and time to finish of `opscrew/plan.yaml`. The jobs run in UTC, as
+  [on any server](workers-and-cron.md#cron-jobs).
+- **The server's size:** they have no price of their own, but they need memory. For a new server,
+  `design` picks the cheapest size that holds the app with them. A size you chose and a server that
+  runs already stay as they are: `design` warns when they are too small and names the size to choose.
+  Another size restarts the server.
+- **A deploy** starts the new version of the app first. Once it answers, each worker and the program
+  that starts the jobs finish and stop before their new ones start, so none runs twice. When one of
+  them doesn't keep running for 30 seconds, the earlier version of everything comes back and the
+  deploy fails.
+- **An app that is deployed already** gets them with the next `design`, `provision` and deploy.
+  `provision` names what it adds.
+- **Their logs** are on the server: `sudo docker logs opscrew-<worker>-1`, and `opscrew-cron-1` for the
+  jobs, after `gcloud compute ssh <server> --tunnel-through-iap`. `npx opscrew logs` and `status`
+  don't show them.
+
+On Cloud Run, OpsCrew runs only the app's web process: `design` names the workers and jobs that won't
+run there. Choose a server for the app, or run them somewhere else.
 
 ### The app's settings
 

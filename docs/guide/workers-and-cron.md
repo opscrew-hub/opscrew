@@ -6,6 +6,10 @@ on a schedule. Both run from your app's own image, next to the web process, each
 container with a memory limit. They cost no more than the server memory they take, which design
 shows with its share of the server's price (see [Components](components.md)).
 
+They run on every server OpsCrew deploys to, also one at [AWS](aws.md) (EC2 + Compose), [Azure](azure.md#workers-and-cron-jobs)
+(`vm-compose`) or [Google Cloud](gcp.md#workers-and-cron-jobs) (`compute-engine`). Amazon ECS runs the
+workers. On the clouds' other computes only the web process runs, and design names what won't.
+
 ## Where workers come from
 
 - **A `Procfile`:** every process type except `web` and `release` becomes a worker with that

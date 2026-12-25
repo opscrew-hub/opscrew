@@ -3,7 +3,7 @@
  * 110), with a real Docker: each cloud's deploy program, as `opscrew provision` writes it into the
  * workflow, starts, updates, stops and puts back the app's worker and jobs. The clouds' own answers
  * (sign-in, values, metadata) are fakes; AWS EC2 runs the files of OpsCrew's own servers, whose
- * container tests are in `@opscrew/iac-templates`.
+ * container tests are the CLI's (`test/e2e/docker.test.ts`).
  *
  * Runs only with `OPSCREW_DOCKER_TESTS=1`, on Linux: it needs Docker and the network for the images.
  */

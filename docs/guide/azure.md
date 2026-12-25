@@ -40,7 +40,7 @@ names, and check that the usual ones still have the values of the first app's pr
 
 | Preset | Compute | Database | Cache | Edge | Cost traps avoided |
 | --- | --- | --- | --- | --- | --- |
-| `azure-lean` | App Service `B1`, one small server | PostgreSQL/MySQL Flexible Server `B_Standard_B1ms` (private VNet) | Azure Managed Redis `Balanced_B0` | Cloudflare or built-in TLS | No NAT Gateway (~$37/mo), no Front Door ($35/mo) |
+| `azure-lean` | App Service `B1`, one small server; a virtual machine for an app with workers or cron jobs | PostgreSQL/MySQL Flexible Server `B_Standard_B1ms` (private VNet) | Azure Managed Redis `Balanced_B0` | Cloudflare or built-in TLS | No NAT Gateway (~$37/mo), no Front Door ($35/mo) |
 | `azure-balanced` | Container Apps Consumption (`min_replicas: 1`) | Flexible Server `B_Standard_B2s` (private VNet) | Azure Managed Redis `Balanced_B0` | Cloudflare or built-in TLS | No NAT Gateway (~$37/mo), no Front Door ($35/mo) |
 | `azure-production-ha` | Zone-redundant Container Apps (`min_replicas: 2`) | Flexible Server `GP_Standard_D2ds_v5` zone-redundant HA | Azure Managed Redis `Balanced_B1` HA | Azure Front Door (or Cloudflare if pinned) | Explicit 90-day Log Analytics cap |
 
@@ -309,9 +309,30 @@ Azure's own SDK, or keep the S3 storage you have and give the app its settings.
 
 ### Workers and cron jobs
 
-On Azure, OpsCrew runs only the app's web process. It doesn't run workers (a `Procfile`'s, or a job
-library's) or cron jobs (from `vercel.json`, `cron.php` or `opscrew/declared.yaml`): `design` names the
-ones it found. Run them somewhere else, or choose a server for the app, where OpsCrew runs them too.
+On a virtual machine (`--set compute=vm-compose`), OpsCrew runs the app's [workers and cron
+jobs](workers-and-cron.md) beside its web process, in the same Docker Compose project.
+`azure-lean` picks one for an app that has any, because App Service runs neither.
+
+- **What they get:** the app's image and all of its settings, each in a container of its own with the
+  memory, copies and time to finish of `opscrew/plan.yaml`. The jobs run in UTC, as
+  [on any server](workers-and-cron.md#cron-jobs).
+- **The server's size:** they have no price of their own, but they need memory. For a new server,
+  `design` picks the cheapest size that holds the app with them. A size you chose and a server that
+  runs already stay as they are: `design` warns when they are too small and names the size to choose.
+  Another size restarts the server.
+- **A deploy** starts the new version of the app first. Once it answers, each worker and the program
+  that starts the jobs finish and stop before their new ones start, so none runs twice. When one of
+  them doesn't keep running for 30 seconds, the earlier version of everything comes back and the
+  deploy fails.
+- **An app that is deployed already** gets them with the next `design`, `provision` and deploy.
+  `provision` names what it adds.
+- **Their logs** are on the server: in the Azure portal, open its Run command, choose RunShellScript
+  and run `docker logs --tail 100 opscrew-<worker>-1`, or `opscrew-cron-1` for the jobs.
+  `npx opscrew logs` and `status` don't show them.
+
+On Container Apps and App Service, OpsCrew runs only the app's web process: `design` names the workers
+and jobs that won't run there. An app that already runs there stays until you choose a virtual machine
+for it, or run them somewhere else.
 
 ### Message queues
 
