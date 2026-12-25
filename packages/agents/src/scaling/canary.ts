@@ -7,7 +7,9 @@
  *   takes the release snapshot, runs the release command into `release.log`, and starts the canary
  *   across all web servers (cleaning up partial starts on failure).
  * - `set`, `promote`, and `abort` run through hash-approved `canary-rollout` host plans bound to
- *   their SHA-256 hash (`approveAndApplyHostPlan`). They pull no images and send no tokens.
+ *   their SHA-256 hash (`approveHostPlan`, then `applyApprovedHostPlan`). They pull no images and
+ *   send no tokens. Every server's plan names the canary's image there (#605), every plan is
+ *   approved before the first server changes, and each server checks the image again.
  * - `promote` clears the rollout and hands off the canary's pinned digest to the normal release
  *   deploy workflow.
  * - `abort` is never blocked by a running deploy workflow check and waits briefly on `.start.lock`.
@@ -18,12 +20,13 @@ import {
   applyHostPlan,
   type CanaryAction,
   type CanaryStatus,
+  hostPlanHash,
   PinnedImageDigestSchema,
   planCanaryRollout,
   readCanaryStatus,
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
-import { canonicalJson, OpsCrewError, sha256Hex } from "@opscrew/core";
+import { canonicalJson, isUserFacingError, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { CANARY_INPUTS, drainSecondsOf, ROLLBACK_INPUTS } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
@@ -55,7 +58,12 @@ import {
 } from "../shared";
 import { runningDeploy } from "../shared/deploy-pause";
 import { followDeploy } from "../shared/deploy-run";
-import { approveAndApplyHostPlan } from "../shared/host-plan";
+import {
+  type ApprovedHostPlan,
+  applyApprovedHostPlan,
+  approveHostPlan,
+  type HostPlanStep,
+} from "../shared/host-plan";
 import { targetOf } from "../shared/servers";
 
 /** Every mutating `opscrew canary` action (`start` dispatches the deploy workflow; others are host plans). */
@@ -77,9 +85,24 @@ export interface CanaryServices extends Omit<PromoteServices, "github" | "remote
 export interface CanaryRunOptions {
   action: CanaryCommandAction;
   percent?: number;
+  /**
+   * `start`: the image to start. `set` and `abort`: the canary they are meant for; a server that
+   * runs another refuses the plan.
+   */
   image?: string;
   planOnly?: boolean;
   services?: CanaryServices;
+}
+
+/** One web server's plan of `set`, `promote` or `abort`. */
+export interface CanaryHostPlan {
+  server: string;
+  /** The canary's pinned image there; an abort's may be `none` or `unknown`. */
+  image: string;
+  /** The host plan's SHA-256 hash. */
+  hash: string;
+  /** What it does, with the server and the image. */
+  title: string;
 }
 
 export interface CanaryRunResult {
@@ -87,6 +110,10 @@ export interface CanaryRunResult {
   servers: string[];
   /** SHA-256 hashes of the approved host plans (or the workflow-dispatch start hash for `start`). */
   hostPlanHashes: string[];
+  /** Each server's plan, in the order of `servers` (not for `start`). */
+  hostPlans?: CanaryHostPlan[];
+  /** The command that applies exactly these plans (not for `start`). */
+  approveCommand?: string;
   applied: boolean;
   /** The promoted canary digest (`sha256:...`), set for `promote`. */
   promotedDigest?: string;
@@ -280,12 +307,121 @@ async function prepareWorkflowDispatch(
   return { github, workflowFile, branch, ...(tag !== undefined ? { tag } : {}) };
 }
 
+/** What the plan of one server says of its canary, and the shell it was read through. */
+interface PlannedCanary {
+  /** Its pinned image, or `none` or `unknown` (ssh-host's `UNNAMED_CANARY_IMAGES`). */
+  image: string;
+  /** The image as the server gave it, when it names no digest. */
+  unpinned?: string;
+  /** Absent when an abort couldn't reach the server. */
+  remote?: RemoteExec;
+}
+
+/** The digest of a pinned image, the only part that says two images are the same. */
+function digestOf(image: string): string {
+  return image.slice(image.indexOf("@") + 1);
+}
+
+/** `--image` of `set` and `abort`, checked. */
+function wantedImage(image: string, command: string): string {
+  const parsed = PinnedImageDigestSchema.safeParse(image);
+  if (parsed.success) return parsed.data;
+  throw new OpsCrewError(
+    "INVALID_INPUT",
+    `--image "${image}" must be a pinned digest (<repository>@sha256:<64 hex>).`,
+    {
+      hint: `Copy the canary's image from \`opscrew canary status\`, or run \`${command}\` without --image: its plan names the image.`,
+    },
+  );
+}
+
+/**
+ * Reads the canary's image on every server, before any plan is made. `set` needs a canary with a
+ * digest everywhere. `abort` must work on a broken one: its plan says `none` or `unknown`, and a
+ * server that can't be read or reached doesn't stop the others' abort.
+ */
+async function readPlannedCanaries(
+  deps: PhaseDeps,
+  servers: readonly string[],
+  action: "set" | "abort",
+  read: (server: string) => Promise<{ remote: RemoteExec; status: CanaryStatus }>,
+): Promise<Map<string, PlannedCanary>> {
+  const planned = new Map<string, PlannedCanary>();
+  for (const server of servers) {
+    let found: Awaited<ReturnType<typeof read>>;
+    try {
+      found = await read(server);
+    } catch (error) {
+      if (action === "set") throw error;
+      deps.reporter.warn(
+        `OpsCrew could not read the canary's image on server ${server}, so its plan says the image is unknown${isUserFacingError(error) ? `: ${error.message}` : "."}`,
+      );
+      planned.set(server, { image: "unknown" });
+      continue;
+    }
+    const { remote, status } = found;
+    const image = status.canaryImage;
+    if (image === null) {
+      planned.set(server, { image: "none", remote });
+    } else if (PinnedImageDigestSchema.safeParse(image).success) {
+      planned.set(server, { image, remote });
+    } else {
+      planned.set(server, { image: "unknown", unpinned: image, remote });
+      if (action === "abort") {
+        deps.reporter.warn(
+          `The canary on server ${server} runs ${image}, which names no digest, so its plan says the image is unknown.`,
+        );
+      }
+    }
+  }
+  return planned;
+}
+
+/** Refuses the plans before any server changes, naming every server whose canary doesn't fit. */
+function requirePlannedCanaries(
+  planned: ReadonlyMap<string, PlannedCanary>,
+  action: "set" | "abort",
+  wanted: string | undefined,
+  flag: string,
+): void {
+  const problems: string[] = [];
+  for (const [server, { image, unpinned }] of planned) {
+    if (image === "none") {
+      if (action === "set") problems.push(`No canary was found on server ${server}.`);
+    } else if (image === "unknown") {
+      if (action === "set" || wanted !== undefined) {
+        problems.push(
+          unpinned === undefined
+            ? `The canary's image on server ${server} could not be read.`
+            : `The canary on server ${server} runs ${unpinned}, which names no digest, so OpsCrew can't tell which version it is.`,
+        );
+      }
+    } else if (wanted !== undefined && digestOf(image) !== digestOf(wanted)) {
+      problems.push(`The canary on server ${server} runs ${image}, not ${wanted}.`);
+    }
+  }
+  if (problems.length === 0) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${problems.join(" ")} Nothing was changed on any server.`,
+    {
+      hint: `See what runs with \`opscrew canary status${flag}\`${
+        wanted !== undefined
+          ? `, then run \`opscrew canary ${action}${flag}\` without --image to review a plan for it.`
+          : ". `opscrew canary abort` takes a broken canary away."
+      }`,
+    },
+  );
+}
+
 /**
  * Runs a mutating canary action (`start`, `set`, `promote`, or `abort`) across every web server of
  * the app (`app` plus any `app.servers[]` copies).
  *
  * - `start` requires `scaling.canary.enabled: true` and dispatches the environment's deploy
  *   workflow with `mode: canary`, `digest`, and `canary_percent`, bound to a SHA-256 approval hash.
+ * - `set` and `abort` name each server's canary in its plan and refuse, before anything changes,
+ *   when one runs another image than `options.image`.
  * - `set` and `promote` check for an in-progress deploy workflow and apply hash-approved host
  *   plans; `promote` then dispatches the normal deploy workflow for the canary's digest.
  * - `abort` skips the running-deploy check and applies a hash-approved host plan that waits on
@@ -484,6 +620,11 @@ export async function runCanary(
     promotedImage = await validateCanaryImage(deps, plan, status.canaryImage, services);
   }
 
+  const wanted =
+    hostAction !== "promote" && options.image !== undefined
+      ? wantedImage(options.image, command)
+      : undefined;
+
   // `abort` is never blocked by a running deploy workflow; `set` and `promote` check first.
   if (hostAction === "promote" && options.planOnly !== true && promotedImage !== undefined) {
     promoteWorkflow = await prepareWorkflowDispatch(
@@ -498,40 +639,81 @@ export async function runCanary(
     await checkNoRunningDeploy(deps, plan, services, environment, command);
   }
 
-  const outcomes: HostPlanOutcome[] = [];
-  try {
-    for (const serverName of servers) {
-      const remote = await remoteOf(serverName);
-      const runAs = canaryRunAs(plan, serverName);
-      const hostPlan = planCanaryRollout({
-        app: plan.app.name,
-        server: serverName,
-        action: hostAction,
-        ...(options.percent !== undefined ? { percent: options.percent } : {}),
-        ...(hostAction === "promote" && promotedImage !== undefined
-          ? { image: promotedImage.image }
-          : {}),
-        port: requireWebProcess(plan, "the canary rollout").port,
-        // As long as the deploy workflow's canary cleanup: a PHP runtime drains its request timeout.
-        drainSeconds: drainSecondsOf(plan),
+  let canaries: ReadonlyMap<string, PlannedCanary> | undefined;
+  if (hostAction !== "promote") {
+    canaries = await readPlannedCanaries(deps, servers, hostAction, async (server) => {
+      const remote = await remoteOf(server);
+      const runAs = canaryRunAs(plan, server);
+      const status = await readStatus(remote, plan.app.name, {
         ...(runAs !== undefined ? { runAs } : {}),
       });
-      outcomes.push(
-        await approveAndApplyHostPlan(deps, {
-          plan: hostPlan,
-          remote,
-          apply,
-          verifyLogin: async () => (await remote.run("true", { timeoutMs: 15_000 })).exitCode === 0,
-          title: `${hostPlan.steps[0]?.title ?? `Canary ${hostAction}`} on server ${serverName}`,
-          server: `server ${serverName}`,
-          planOf: `server ${serverName}`,
-          upToDate: `Server ${serverName} already matches the requested canary state.`,
-          command,
-          phase: "provision",
-          ...(options.planOnly === true ? { planOnly: true } : {}),
-          secrets: async () => ({}),
-        }),
-      );
+      return { remote, status };
+    });
+    requirePlannedCanaries(canaries, hostAction, wanted, flag);
+  }
+
+  const drafts = servers.map((server) => {
+    const runAs = canaryRunAs(plan, server);
+    const image = canaries?.get(server)?.image ?? promotedImage?.image ?? "unknown";
+    const hostPlan = planCanaryRollout({
+      app: plan.app.name,
+      server,
+      action: hostAction,
+      ...(hostAction === "set" && options.percent !== undefined
+        ? { percent: options.percent }
+        : {}),
+      image,
+      port: requireWebProcess(plan, "the canary rollout").port,
+      // As long as the deploy workflow's canary cleanup: a PHP runtime drains its request timeout.
+      drainSeconds: drainSecondsOf(plan),
+      ...(runAs !== undefined ? { runAs } : {}),
+    });
+    return { server, image, hostPlan, hash: hostPlanHash(hostPlan) };
+  });
+  const hostPlans: CanaryHostPlan[] = drafts.map(({ server, image, hash, hostPlan }) => ({
+    server,
+    image,
+    hash,
+    title: hostPlan.steps[0]?.title ?? `Canary ${hostAction} on server ${server}`,
+  }));
+  const again = `${command}${
+    hostAction === "set" && options.percent !== undefined ? ` --percent ${options.percent}` : ""
+  }${wanted !== undefined ? ` --image ${wanted}` : ""}`;
+  const approving = (plans: readonly CanaryHostPlan[]) =>
+    `${again}${plans.map(({ hash }) => ` --approve ${hash}`).join("")}`;
+
+  // Every server's plan is approved before the first server changes.
+  const approved: Array<{ step: HostPlanStep; approval: ApprovedHostPlan }> = [];
+  for (const { server, hostPlan, hash } of drafts) {
+    const remote: RemoteExec =
+      canaries?.get(server)?.remote ??
+      (hostAction === "abort"
+        ? // It couldn't be reached to plan: tried again when its turn comes.
+          { host: server, run: async (cmd, opts) => (await remoteOf(server)).run(cmd, opts) }
+        : await remoteOf(server));
+    const step: HostPlanStep = {
+      plan: hostPlan,
+      remote,
+      apply,
+      verifyLogin: async () => (await remote.run("true", { timeoutMs: 15_000 })).exitCode === 0,
+      title: hostPlan.steps[0]?.title ?? `Canary ${hostAction} on server ${server}`,
+      server: `server ${server}`,
+      planOf: `server ${server}`,
+      upToDate: `Server ${server} already matches the requested canary state.`,
+      command,
+      // The refusal's hint adds this plan's own hash.
+      approveCommand: approving(hostPlans.filter((other) => other.hash !== hash)),
+      phase: "provision",
+      ...(options.planOnly === true ? { planOnly: true } : {}),
+      secrets: async () => ({}),
+    };
+    approved.push({ step, approval: await approveHostPlan(deps, step) });
+  }
+
+  const outcomes: HostPlanOutcome[] = [];
+  try {
+    for (const { step, approval } of approved) {
+      outcomes.push(await applyApprovedHostPlan(deps, step, approval));
     }
   } finally {
     if (options.planOnly !== true && outcomes.some((o) => o.applied)) {
@@ -581,6 +763,8 @@ export async function runCanary(
     action: hostAction,
     servers,
     hostPlanHashes,
+    hostPlans,
+    approveCommand: approving(hostPlans),
     applied,
     ...(promotedImage !== undefined ? { promotedDigest: promotedImage.digest } : {}),
     ...(deployRunUrl !== undefined ? { deployRunUrl } : {}),

@@ -205,6 +205,7 @@ export {
   parseKamalProxyList,
   planCanaryRollout,
   readCanaryStatus,
+  UNNAMED_CANARY_IMAGES,
 } from "./canary";
 export {
   ADDON_PROJECTS,

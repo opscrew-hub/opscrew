@@ -11,6 +11,10 @@
  *   target; otherwise waits for `.start.lock` (`flock -w 60`) instead of failing immediately,
  *   disables/removes the rollout, and stops/removes the `canary` container.
  *
+ * Every plan names the canary's image (#605), and each server refuses before it changes anything
+ * when the canary there runs another digest, so an approval given later never reaches a canary that
+ * replaced the reviewed one. Only an abort's plan may name none (`UNNAMED_CANARY_IMAGES`).
+ *
  * Starting a canary (`opscrew canary start`) runs through the deploy workflow with `mode: canary`
  * so the runner pulls with `secrets.GITHUB_TOKEN`, takes the release snapshot, and runs the
  * release command with its output in `release.log`.
@@ -37,6 +41,12 @@ export const PinnedImageDigestSchema = z
   .regex(/^[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}$/, {
     message: "must be an immutable image digest (<image>@sha256:<64 lower-case hex>)",
   });
+
+/**
+ * What an abort's plan says instead of an image: `none` (no canary on that server when it was
+ * planned) or `unknown` (one whose digest couldn't be read, so whatever canary is there goes).
+ */
+export const UNNAMED_CANARY_IMAGES = ["none", "unknown"] as const;
 
 /** `kamal-proxy list --json` rollout section (`basecamp/kamal-proxy` v0.10.2 `RolloutDescription`). */
 export const KamalProxyRolloutSchema = z.object({
@@ -105,8 +115,11 @@ export const CanaryRolloutParamsSchema = z
     server: ServerNameSchema,
     action: z.enum(CANARY_ACTIONS),
     percent: z.number().int().min(1).max(99).optional(),
-    /** Pinned canary image digest bound into the promote approval hash and verified on the host. */
-    image: PinnedImageDigestSchema.optional(),
+    /**
+     * The pinned image of the canary the plan is about, bound into the approval hash and checked on
+     * the server before any change; an abort's may be one of {@link UNNAMED_CANARY_IMAGES}.
+     */
+    image: z.union([PinnedImageDigestSchema, z.enum(UNNAMED_CANARY_IMAGES)]),
     port: z.number().int().min(1).max(65535).default(3000),
     /**
      * How long kamal-proxy drains the canary on `rollout remove` (`--drain-timeout`): the plan's
@@ -121,9 +134,9 @@ export const CanaryRolloutParamsSchema = z
     path: ["percent"],
     message: "set action requires percent (1..99)",
   })
-  .refine((p) => p.action !== "promote" || p.image !== undefined, {
+  .refine((p) => p.action === "abort" || PinnedImageDigestSchema.safeParse(p.image).success, {
     path: ["image"],
-    message: "promote action requires image (pinned digest)",
+    message: "set and promote actions require image (pinned digest)",
   });
 export type CanaryRolloutParams = z.input<typeof CanaryRolloutParamsSchema>;
 
@@ -137,7 +150,7 @@ export function canaryRolloutFields(
     server: p.server,
     action: p.action,
     ...(p.percent !== undefined ? { percent: p.percent } : {}),
-    ...(p.image !== undefined ? { image: p.image } : {}),
+    image: p.image,
     port: p.port,
     drainSeconds: p.drainSeconds,
     ...(p.runAs !== undefined ? { runAs: p.runAs } : {}),
@@ -217,8 +230,9 @@ rollout_has_percent() {
     *) return 1 ;;
   esac
 }
+# With -a: a canary that exited is still there, with its image.
 canary_cid() {
-  docker compose --profile canary ps -q canary 2>/dev/null | head -n 1
+  docker compose --profile canary ps -a -q canary 2>/dev/null | head -n 1
 }
 canary_name() {
   _cid=$(canary_cid)
@@ -230,14 +244,29 @@ canary_image() {
   if [ -z "$_cid" ]; then printf ''; return 0; fi
   docker inspect --format '{{.Config.Image}}' "$_cid" 2>/dev/null
 }
-require_canary_image() {
-  _actual=$(canary_image)
+# Compares digests: a reference without one (a tag, which can move) is never the same.
+same_canary_image() {
+  _actual=$(canary_image) || _actual=''
   if [ -z "$_actual" ]; then
-    fail "No running canary container was found for $APP on server $SERVER to promote ($IMAGE)."
+    fail "Could not read the image of the canary on server $SERVER, so OpsCrew can't tell whether it is the approved $IMAGE; nothing was changed there. Run 'opscrew canary $ACTION' again."
   fi
-  if [ "$_actual" != "$IMAGE" ]; then
-    fail "The running canary on server $SERVER is $_actual, not the approved promote image $IMAGE; run 'opscrew canary promote' again to approve the current canary."
+  if [ "\${_actual##*@}" != "\${IMAGE##*@}" ]; then
+    fail "The running canary on server $SERVER is $_actual, not the approved $ACTION image $IMAGE; run 'opscrew canary $ACTION' again to approve the current canary."
   fi
+}
+require_canary_image() {
+  if [ -z "$(canary_cid)" ]; then
+    fail "No canary container was found for $APP on server $SERVER to $ACTION ($IMAGE)."
+  fi
+  same_canary_image
+}
+# An abort where no canary is left is done, whatever its plan named.
+check_abort_image() {
+  if [ "$IMAGE" = unknown ] || [ -z "$(canary_cid)" ]; then return 0; fi
+  if [ "$IMAGE" = none ]; then
+    fail "A canary of $APP runs on server $SERVER, where the approved plan found none; run 'opscrew canary abort' again to approve removing it."
+  fi
+  same_canary_image
 }
 take_deploy_lock() {
   exec 7> .start.lock
@@ -275,7 +304,7 @@ export function canaryRolloutStepScripts(step: HostStep): StepScripts {
     SERVER: p.server,
     ACTION: p.action,
     PERCENT: p.percent ?? 0,
-    IMAGE: p.image ?? "",
+    IMAGE: p.image,
     PORT: p.port,
     DRAIN_SECONDS: p.drainSeconds,
     APP_DIR: `/srv/apps/${p.app}`,
@@ -293,6 +322,7 @@ enter_app_dir
 compact=$(read_proxy_compact)
 echo "prev.app=$APP"
 echo "prev.action=$ACTION"
+require_canary_image
 if rollout_has_any_target "$compact" && rollout_is_enabled "$compact" && rollout_has_percent "$compact" "$PERCENT"; then
   echo state=in-place
   exit 0
@@ -306,6 +336,7 @@ echo state=change`,
 enter_app_dir
 take_deploy_lock
 compact=$(read_proxy_compact)
+require_canary_image
 rollout_has_any_target "$compact" || fail "No active canary rollout target exists for $APP on server $SERVER. Start one first with 'opscrew canary start'."
 proxy_exec rollout set "$APP" --percent "$PERCENT"
 proxy_exec rollout enable "$APP"`,
@@ -399,6 +430,7 @@ if ! rollout_has_any_target "$compact" && ! rollout_is_enabled "$compact" && [ -
   echo state=in-place
   exit 0
 fi
+check_abort_image
 echo state=change`,
     ),
     apply: buildScript(
@@ -408,6 +440,7 @@ echo state=change`,
 enter_app_dir
 take_abort_lock
 compact=$(read_proxy_compact)
+check_abort_image
 cname=$(canary_name)
 if [ -n "$cname" ] && active_has_target "$compact" "$cname:$PORT"; then
   fail "Cannot abort: the canary container is already the active target serving live traffic for $APP on server $SERVER. Use 'opscrew rollback' to revert to an earlier release."
@@ -463,15 +496,30 @@ export type CanaryStatus = z.infer<typeof CanaryStatusSchema>;
 export function planCanaryRollout(params: CanaryRolloutParams): HostPlan {
   const valid = CanaryRolloutParamsSchema.parse(params);
   const fields = canaryRolloutFields(valid);
+  const { app, server, image } = valid;
+  const unnamed: Record<string, { title: string; reason: string } | undefined> = {
+    none: {
+      title: `Abort canary rollout for ${app} on server ${server} (no canary is there)`,
+      reason: `Disables and removes the rollout split on server ${server}, where no canary was found; refused when one runs there by then.`,
+    },
+    unknown: {
+      title: `Abort canary rollout and remove the canary of unknown image for ${app} on server ${server}`,
+      reason: `The canary's image could not be read on server ${server}, so this removes the rollout split and whatever canary runs there by then; primary release stays untouched.`,
+    },
+  };
+  const abort = unnamed[image] ?? {
+    title: `Abort canary ${image} for ${app} on server ${server}`,
+    reason: `Verifies the canary matches ${image}, disables and removes the rollout split and removes the canary container on server ${server}; primary release stays untouched.`,
+  };
   const titles: Record<CanaryAction, string> = {
-    set: `Set canary rollout split for ${valid.app} on server ${valid.server} to ${valid.percent}%`,
-    promote: `Promote canary ${valid.image} for ${valid.app} on server ${valid.server}`,
-    abort: `Abort canary rollout and remove canary container for ${valid.app} on server ${valid.server}`,
+    set: `Set the split of canary ${image} for ${app} on server ${server} to ${valid.percent}%`,
+    promote: `Promote canary ${image} for ${app} on server ${server}`,
+    abort: abort.title,
   };
   const reasons: Record<CanaryAction, string> = {
-    set: `Updates kamal-proxy rollout split for ${valid.app} on server ${valid.server} to ${valid.percent}%.`,
-    promote: `Verifies the running canary matches ${valid.image}, clears the kamal-proxy rollout split, and removes the canary container on server ${valid.server} before dispatching the normal deploy workflow.`,
-    abort: `Disables and removes the rollout split and stops the canary container on server ${valid.server}; primary release stays untouched.`,
+    set: `Verifies the canary matches ${image} and updates the kamal-proxy rollout split for ${app} on server ${server} to ${valid.percent}%.`,
+    promote: `Verifies the running canary matches ${image}, clears the kamal-proxy rollout split, and removes the canary container on server ${server} before dispatching the normal deploy workflow.`,
+    abort: abort.reason,
   };
   return {
     schemaVersion: 1,
