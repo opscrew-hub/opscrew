@@ -871,6 +871,7 @@ export async function deployFilesChanged(session: MoveSession): Promise<boolean>
     ...plan,
     target: oldSideTarget(move),
     deploy: move.from.deploy,
+    tuning: move.from.tuning,
     app: { ...plan.app, ...(move.from.build !== undefined ? { build: move.from.build } : {}) },
   };
   const old = new Map(

@@ -169,6 +169,8 @@ The host plan lists these steps, and only the ones that are not in place yet are
   which the next app's checks read.
 - **The kernel setting `vm.max_map_count`** in `/etc/sysctl.d/90-opscrew.conf`, only when the app
   runs [OpenSearch](https://opensearch.org/) or [Elasticsearch](https://www.elastic.co/elasticsearch) (see [Search and analytics engines](search-and-analytics.md)).
+- **The kernel settings you accepted** in the plan's `tuning`, and none without it (see
+  [Tuning a server for its job](tuning.md)).
 
 The host plan says which steps are shared with the other apps on the server and which are this
 app's own. While other apps are there, a shared part that is in place stays as it is.
@@ -413,6 +415,8 @@ confirmed.
 - `npx opscrew verify` checks the live site.
 - `npx opscrew benchmark` [measures what the server can do](benchmark.md), also before the first
   provision: the interview offers it.
+- `npx opscrew advise` also proposes a [kernel setting](tuning.md) when the server shows that it needs
+  one.
 
 ## Backups
 

@@ -138,6 +138,7 @@ import { secondAppLogin } from "../shares/login";
 import { readShares } from "../shares/reference";
 import { siteServing, webPortsBeside } from "../shares/web-ports";
 import { portsNotShared, sharedPortsStep } from "../status/other-apps";
+import { desiredTuning, tuningStopsRemoval } from "../tuning";
 import { hasAppInterface } from "../vpn/dashboards";
 import { planCopiesOf } from "./autoscale";
 import {
@@ -455,6 +456,7 @@ export async function desiredHost(
     : undefined;
   // Kernel settings the services need (vm.max_map_count for the search engines).
   const sysctl = hostSysctl(plan);
+  const tuning = desiredTuning(plan);
   const drills = await desiredDrills(deps, plan);
   const gameAgentCfg = linuxGsmOf(plan) === undefined ? gameServerAgentOf(plan) : undefined;
   const gameBounds = gameAgentCfg === undefined ? undefined : renderGameAgentBounds(plan);
@@ -472,6 +474,7 @@ export async function desiredHost(
       access: run.target.access,
       web: false,
       mailServer: true,
+      ...(tuning !== undefined ? { tuning } : {}),
     };
   }
   const publicPorts = allPublicPortsOf(plan).map((entry) => `${entry.port}/${entry.protocol}`);
@@ -490,6 +493,7 @@ export async function desiredHost(
     ...(tunnel !== undefined ? { tunnel } : {}),
     ...(portainer !== undefined ? { portainer } : {}),
     ...(Object.keys(sysctl).length > 0 ? { sysctl } : {}),
+    ...(tuning !== undefined ? { tuning } : {}),
     ...(run.runner !== undefined ? { runner: run.runner } : {}),
     ...(filtered && run.webSources !== undefined ? { webFilter: run.webSources } : {}),
     ...(homeMode(plan) && run.home !== undefined ? homeHost(plan, run.home) : {}),
@@ -711,6 +715,7 @@ export async function desiredExtraHost(
 ): Promise<DesiredHost> {
   const services = servicesOn(input.plan, run.name);
   const sysctl = hostSysctl(input.plan, run.name);
+  const tuning = desiredTuning(input.plan, run.name);
   return {
     ...(await hostLogin(deps, run, input)),
     hostnames: [],
@@ -719,6 +724,7 @@ export async function desiredExtraHost(
     access: "public",
     web: false,
     ...(Object.keys(sysctl).length > 0 ? { sysctl } : {}),
+    ...(tuning !== undefined ? { tuning } : {}),
   };
 }
 
@@ -2032,6 +2038,15 @@ export async function removeExtraOwnServer(
 ): Promise<HostPlanOutcome[]> {
   const { plan, name, command } = input;
   const run = await connectExtraOwnServer(deps, input);
+  // The server leaves the plan for good, so nothing there may be left that a newer version set.
+  const newer = tuningStopsRemoval(run.facts, plan.app.name);
+  if (newer !== undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `OpsCrew can't take server ${name} out yet, so it removed nothing from it. ${newer.message}`,
+      { hint: newer.hint },
+    );
+  }
   const repository = repositoryUrl(await runnerPlace(deps));
   const apply = (hostPlan: HostPlan, title: string) =>
     approveAndApplyHostPlan(deps, {

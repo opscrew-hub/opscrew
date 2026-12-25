@@ -250,6 +250,12 @@ describe("THRESHOLDS", () => {
       syncedWrites: 100,
       stealPercent: 2,
       gameStepMs: 50,
+      // The kernel settings' (feature 106).
+      limitNear: 0.75,
+      resentShare: 0.02,
+      resentOf: 1000,
+      memoryFree: 0.25,
+      swappedPages: 256,
     });
     expect(Object.isFrozen(THRESHOLDS)).toBe(true);
   });

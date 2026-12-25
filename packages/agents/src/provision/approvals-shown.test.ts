@@ -189,6 +189,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   // Provision takes one before it changes a PostgreSQL's logins.
   "snapshot/take.ts": { applying: 1 },
   "storage-server/provision.ts": { planned: 3 },
+  "tuning/index.ts": { planned: 1 },
   "values/index.ts": { elsewhere: 2 },
   "vpn/grants.ts": { elsewhere: 1 },
   "vpn/mesh.ts": { elsewhere: 3 },

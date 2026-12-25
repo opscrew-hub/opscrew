@@ -21,6 +21,8 @@ import {
   type Requirements,
   replicasOn,
   servicesOn,
+  tuningPlace,
+  tuningThatFits,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { requireOwnerCopies } from "../monitoring/repository";
@@ -174,6 +176,30 @@ export async function designPlacement(
   deps: PhaseDeps,
   placementInput: PlacementInput,
   options: PlacementOptions = {},
+): Promise<DesignedPlacement> {
+  const placed = await placeServices(deps, placementInput, options);
+  // The tuning the user accepted (106), read with the placement, where its server and container
+  // still are.
+  const { kept, dropped } = tuningThatFits(placed.plan, placementInput.edits.tuning);
+  if (kept === undefined && dropped.length === 0) return placed;
+  return {
+    ...placed,
+    plan: kept === undefined ? placed.plan : placedPlan({ ...placed.plan, tuning: kept }),
+    lines: [
+      ...placed.lines,
+      ...(dropped.length === 0
+        ? []
+        : [
+            `Taken out of tuning: ${listText(dropped.map(tuningPlace))}, which the new plan has no place for. The next \`opscrew provision\` puts back what was there before on a server the app keeps.`,
+          ]),
+    ],
+  };
+}
+
+async function placeServices(
+  deps: PhaseDeps,
+  placementInput: PlacementInput,
+  options: PlacementOptions,
 ): Promise<DesignedPlacement> {
   // A native game deployed before 093 records no placement: where its services really ran.
   const input = {

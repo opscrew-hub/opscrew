@@ -7,6 +7,7 @@ import {
   PLATFORM_RUNNER_IDS,
   RUNTIME_FILE_NAMES,
 } from "./constants";
+import { TUNING_VALUE } from "./tuning-settings";
 import {
   AccessModeSchema,
   AddonFileNameSchema,
@@ -509,6 +510,47 @@ export const AutoscaleFactsSchema = z.object({
 });
 export type AutoscaleFacts = z.infer<typeof AutoscaleFactsSchema>;
 
+/** What is on the server now (`inspectTuning`). */
+export const TuningFactsSchema = z.object({
+  /** The value the kernel uses; none for a setting this server doesn't have. */
+  live: z.record(z.string(), z.string()),
+  /** What each app asks for. */
+  apps: z.array(z.object({ app: AppNameSchema, settings: z.record(z.string(), z.string()) })),
+  /** The settings OpsCrew changed: the value from before, and the ones it set, newest first. */
+  state: z.array(
+    z.object({
+      key: z.string(),
+      before: z.string().regex(TUNING_VALUE),
+      set: z.array(z.string().regex(TUNING_VALUE)).min(1),
+    }),
+  ),
+  /** The SHA-256 of each file, `null` when it isn't there. */
+  files: z.object({
+    sysctl: z.string().nullable(),
+    modules: z.string().nullable(),
+    unit: z.string().nullable(),
+  }),
+  /** The unit runs at every start. */
+  enabled: z.boolean(),
+  /** Settings in OpsCrew's own files there that this version doesn't know: a newer one's. */
+  unknown: z.array(z.string()).optional(),
+  /**
+   * What the server's other sysctl files set at every start, before or after OpsCrew's file: the
+   * last one of each kind that names the setting, which is the one that counts.
+   */
+  others: z
+    .array(
+      z.object({
+        key: z.string(),
+        value: z.string(),
+        file: z.string(),
+        when: z.enum(["earlier", "later"]),
+      }),
+    )
+    .optional(),
+});
+export type TuningFacts = z.infer<typeof TuningFactsSchema>;
+
 /** Facts about the server found by `inspectHost`; read-only, zod-validated. */
 export const HostFactsSchema = z.object({
   /** The admin login OpsCrew connected as. */
@@ -901,6 +943,8 @@ export const HostFactsSchema = z.object({
   uptimeReport: UptimeReportFactsSchema.optional(),
   /** The crash-loop rollback controller's shared files and per-app instances (ADR 0042 PR 3). */
   crashLoop: CrashLoopFactsSchema.optional(),
+  /** The kernel settings OpsCrew tunes, and what it changed of them (feature 106). */
+  tuning: TuningFactsSchema.optional(),
   /** The bounded autoscaling controller's shared files and per-app instances (ADR 0042 PR 6). */
   autoscale: AutoscaleFactsSchema.optional(),
   /** Tailscale/Headscale daemon and self-node state, read without root (feature 056). */

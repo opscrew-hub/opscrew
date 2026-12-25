@@ -112,6 +112,12 @@ Because there is no HTTP process to route traffic to:
 - **`opscrew retarget` is refused:** moving a no-web app between servers with `opscrew retarget`
   is not supported yet.
 
+## A bot with many connections
+
+A bot that keeps many connections open, or opens new ones all the time, can run out of open files or
+of ports for them. `npx opscrew advise` looks at both and proposes more for the bot's container when
+it uses over 75% of either ([Tuning a server](tuning.md#the-settings-of-one-container)).
+
 ## Deploys, rollbacks, `verify`, and `status`
 
 - **Deploy and rollback:** the deploy workflow skips the HTTP health and edge checks. On the

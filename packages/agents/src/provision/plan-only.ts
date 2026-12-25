@@ -15,6 +15,7 @@ import { privateReach } from "../shared/server-address";
 import { extraCloudServers } from "../shared/servers";
 import { keysFor, knownHostsName } from "../shared/wait";
 import { deployShell } from "../status/certificates";
+import { tuneCreatedServers } from "../tuning";
 import { applyAutoscaleController, controlledCopies } from "./autoscale";
 import { type EdgeOriginStepInput, edgeOriginStep } from "./edge-origin-step";
 import { type DataEncryptionStepInput, dataEncryptionStep } from "./encryption-step";
@@ -119,6 +120,12 @@ export async function planAfterInfrastructure(
       }
     });
   }
+
+  add(
+    await step("The host plan for the server's tuning", () =>
+      tuneCreatedServers(deps, { plan, services, phase, command, planOnly: true, later }),
+    ),
+  );
 
   const { stage, managed } = input.loadBalancer;
   const previous = plan.deployment.loadBalancer;
