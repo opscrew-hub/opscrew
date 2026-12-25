@@ -1,0 +1,277 @@
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { ManagedCloudDataTaskRun, ManagedCloudProviderId } from "@opscrew/contracts";
+import { DATA_TASK_MARK, dataTask } from "@opscrew/iac-templates";
+import { describe, expect, it } from "vitest";
+import type { ScriptedApprovalHandler } from "../testing/deps";
+import {
+  managedCloudProject,
+  provisionWithValues,
+  writeManagedState,
+} from "../testing/managed-cloud";
+import { databaseDiskBytes, deletedDataTexts } from "./cloud-data";
+import { type DataTaskJob, dataTaskResult, dataTaskText, runDataTask } from "./data-task";
+
+const line = (text: string) => `${DATA_TASK_MARK} ${text}`;
+const result = (job: DataTaskJob["job"], ...lines: string[]) =>
+  dataTaskResult(job, { lines: ["psql: a notice", ...lines.map(line)] });
+
+/** The clouds whose infrastructure has the task, and the resource that is it. */
+const CLOUDS: readonly { id: ManagedCloudProviderId; task: string }[] = [
+  { id: "aws", task: "aws_ecs_task_definition" },
+];
+
+describe.each(CLOUDS)("the data task of an app on $id (feature 104)", ({ id, task }) => {
+  const outputs = {
+    database_host: "db.internal",
+    database_port: 5432,
+    database_name: "app",
+    database_user: "opscrew",
+    database_instance: "shop-api-prod-db",
+  };
+
+  it("comes with the next provision, whose approval names it", async () => {
+    const { deps, plan, engine } = await managedCloudProject(id, { outputs });
+    const change = { address: `${task}.data_task`, type: task, name: "data_task" };
+    engine.pending = [{ ...change, provider: "x", action: "create" }];
+    const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
+    const asked = requests.length;
+    await provisionWithValues(id, deps, { plan, engine });
+    const approval = requests.slice(asked).find(({ kind }) => kind === "iac-apply");
+    expect(approval?.details).toContain("It adds OpsCrew's data task: one container");
+    const dir = join(deps.paths.root, plan.infra.dir);
+    expect(await readFile(join(dir, "data-task.sh"), "utf8")).toBe(dataTask("postgres").script);
+    expect(await readFile(join(dir, "data-task.tf"), "utf8")).toContain(dataTask("postgres").image);
+  });
+
+  it("isn't there for an app without a database of the cloud's", async () => {
+    const { deps, plan } = await managedCloudProject(id, { facts: { services: [] } });
+    const files = await readdir(join(deps.paths.root, plan.infra.dir));
+    expect(files.filter((name) => name.startsWith("data-task"))).toEqual([]);
+  });
+
+  it("isn't data that a plan loses", () => {
+    const target = { provider: id } as Parameters<typeof deletedDataTexts>[0]["target"];
+    const bucket = (name: string) => ({ type: "aws_s3_bucket", name, action: "delete" as const });
+    expect(deletedDataTexts({ target }, [bucket("data_task")])).toEqual([]);
+    expect(deletedDataTexts({ target }, [bucket("uploads")])).toHaveLength(1);
+  });
+});
+
+describe("what the approval says of the data task", () => {
+  const text = (action: "create" | "update" | "replace" | "delete" | "no-op") =>
+    dataTaskText([{ type: "aws_ecs_task_definition", name: "data_task", action }]);
+  it("fits what the plan does with it", () => {
+    expect(text("replace")).toBe(text("update"));
+    expect(text("update")).toContain("The app and its data stay as they are.");
+    expect(text("delete")).toContain("It deletes OpsCrew's data task");
+    expect(text("no-op")).toBe("");
+    const other = { type: "aws_ecs_task_definition", name: "app", action: "create" as const };
+    expect(dataTaskText([other])).toBe("");
+  });
+});
+
+describe("runDataTask", () => {
+  const outputs = {
+    database_host: "db.internal",
+    database_port: 5432,
+    database_name: "app",
+    database_user: "opscrew",
+    database_instance: "shop-prod",
+    data_task: { cluster: "c" },
+  };
+  const run = async (job: DataTaskJob, given: Record<string, unknown> = outputs) => {
+    const runs: ManagedCloudDataTaskRun[] = [];
+    const password = `made-${Math.random().toString(36).slice(2)}`;
+    const answer = await runDataTask({
+      connector: {
+        runDataTask: async (input) => {
+          runs.push(input);
+          return { lines: [line(`done job=${job.job}`)] };
+        },
+      },
+      appName: "shop",
+      environment: "prod",
+      region: "eu-central-1",
+      outputs: given,
+      password,
+      run: "snap-1",
+      job,
+    });
+    return { answer, input: runs[0], password };
+  };
+
+  it("gives the task the app's database, and the login only as the login", async () => {
+    const { input, password, answer } = await run({
+      job: "copy",
+      source: { host: "copy.internal", port: "5432" },
+      diskBytes: 20 * 1024 ** 3,
+    });
+    expect(answer).toEqual({ ok: true });
+    expect(input).toEqual({
+      region: "eu-central-1",
+      appName: "shop",
+      environment: "prod",
+      task: { cluster: "c" },
+      run: "snap-1",
+      password,
+      variables: {
+        DATA_JOB: "copy",
+        DATA_HOST: "db.internal",
+        DATA_PORT: "5432",
+        DATA_USER: "opscrew",
+        DATA_NAME: "app",
+        DATA_SOURCE_HOST: "copy.internal",
+        DATA_SOURCE_PORT: "5432",
+        DATA_DISK_BYTES: "21474836480",
+      },
+    });
+  });
+
+  it("checks a restored copy, and loads a file from another server", async () => {
+    const check = await run({ job: "check", at: { host: "copy.internal", port: "5433" } });
+    expect(check.input?.variables).toMatchObject({
+      DATA_HOST: "copy.internal",
+      DATA_PORT: "5433",
+    });
+    const load = await run({
+      job: "load",
+      file: "move.dump",
+      sha256: "0".repeat(64),
+      sourceBytes: 5,
+      diskBytes: 6,
+      owners: "drop",
+      way: "in-place",
+    });
+    expect(load.input?.variables).toMatchObject({
+      DATA_FILE: "move.dump",
+      DATA_SHA256: "0".repeat(64),
+      DATA_SOURCE_BYTES: "5",
+      DATA_DISK_BYTES: "6",
+      DATA_OWNERS: "drop",
+      DATA_WAY: "in-place",
+    });
+  });
+
+  it("asks for a provision when the infrastructure has none yet", async () => {
+    const { data_task: _, ...before } = outputs;
+    await expect(run({ job: "check" }, before)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      hint: expect.stringContaining("Run `opscrew provision`"),
+    });
+  });
+});
+
+describe("what a run says", () => {
+  it("is its counts", () => {
+    expect(
+      result(
+        "check",
+        "start job=check",
+        "count of=live database=app tables=3 rows=80",
+        "count of=live database=other tables=1 rows=2",
+        "done job=check databases=2 tables=4 rows=82",
+      ),
+    ).toEqual({
+      ok: true,
+      tables: 4,
+      rows: 82,
+      databases: [
+        { name: "app", tables: 3, rows: 80 },
+        { name: "other", tables: 1, rows: 2 },
+      ],
+    });
+    expect(
+      result(
+        "copy",
+        "count of=source tables=3 rows=50 bytes=900",
+        "done job=copy tables=3 rows=50",
+      ),
+    ).toEqual({ ok: true, tables: 3, rows: 50, source: { tables: 3, rows: 50 }, bytes: 900 });
+    const sha256 = "ab".repeat(32);
+    expect(
+      result("dump", `file bytes=70 sha256=${sha256}`, "done job=dump tables=3 rows=80 bytes=900"),
+    ).toEqual({ ok: true, tables: 3, rows: 80, bytes: 900, file: { bytes: 70, sha256 } });
+  });
+
+  it("is what went wrong, whether the app has its database, and what to do", () => {
+    const space = result(
+      "copy",
+      "failed job=copy step=space reason=no-space app=in needs=3221225472 disk=2147483648",
+    );
+    expect(space).toMatchObject({ ok: false, reason: "no-space", app: "in", step: "space" });
+    expect(space).toMatchObject({
+      message: expect.stringContaining("3.0 GB are needed and it has 2.0 GB"),
+    });
+    expect(
+      result("copy", "failed job=copy step=load reason=error app=out text=ERROR 1644 at a=b: x"),
+    ).toEqual({
+      ok: false,
+      reason: "error",
+      step: "load",
+      app: "out",
+      message: "The data task stopped on an error. It said: ERROR 1644 at a=b: x",
+      hint: "Run the same command again: it goes on where this one stopped.",
+    });
+    // A dump that was made and never reached the bucket is no dump.
+    expect(
+      result(
+        "dump",
+        "done job=dump tables=1 rows=1",
+        "failed job=dump step=bucket reason=bucket app=in",
+      ),
+    ).toMatchObject({ ok: false, reason: "bucket" });
+  });
+
+  it("is no success without its last word", () => {
+    const cut = dataTaskResult("copy", { lines: [line("step load")], stopped: "OutOfMemory" });
+    expect(cut).toMatchObject({ ok: false, reason: "stopped", app: "unknown" });
+    expect(cut).toMatchObject({ message: expect.stringContaining("OutOfMemory") });
+    expect(dataTaskResult("check", { lines: [] })).toMatchObject({ ok: false, app: "in" });
+    // The cloud's word that it failed goes before what the task printed.
+    const both = { lines: [line("done job=copy tables=1 rows=1")], stopped: "Exit 1" };
+    expect(dataTaskResult("copy", both)).toMatchObject({ ok: false });
+  });
+
+  it("has a text of its own for every word the scripts use", () => {
+    const words = new Set<string>();
+    for (const engine of ["postgres", "mysql"] as const) {
+      const { script, transferScript } = dataTask(engine);
+      const all = `${script}\n${transferScript}`;
+      for (const [, word = ""] of all.matchAll(
+        /\b(?:fail|reason=) ?([a-z]+-[a-z]+(?:-[a-z]+)?)\b/g,
+      ))
+        words.add(word);
+      for (const [, word = ""] of all.matchAll(/\) echo ([a-z-]+) ;;/g)) words.add(word);
+    }
+    expect(words.size).toBeGreaterThan(15);
+    // A wrong setting is a mistake of OpsCrew's own, which no user can do anything about.
+    const own = /^(bad-(?!user)|no-login|same-database|error)/;
+    const mute = [...words].filter(
+      (word) =>
+        !own.test(word) &&
+        JSON.stringify(result("copy", `failed reason=${word} app=in`)).includes(
+          "stopped on an error",
+        ),
+    );
+    expect(mute).toEqual([]);
+  });
+});
+
+describe("databaseDiskBytes", () => {
+  it("is the size the state has", async () => {
+    const { deps, plan } = await managedCloudProject("aws", { deployed: false });
+    expect(await databaseDiskBytes(deps.paths, plan)).toBeUndefined();
+    await writeManagedState(deps, plan, {
+      resources: [
+        {
+          mode: "managed",
+          type: "aws_db_instance",
+          name: "app",
+          instances: [{ attributes: { allocated_storage: 20 } }],
+        },
+      ],
+    });
+    expect(await databaseDiskBytes(deps.paths, plan)).toBe(20 * 1024 ** 3);
+  });
+});

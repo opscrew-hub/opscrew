@@ -13,6 +13,7 @@ import { loadAwsPlugin } from "../aws/loader";
 import { loadAzurePlugin } from "../azure/loader";
 import { loadGcpPlugin } from "../gcp/loader";
 import { createTestPhaseDeps } from "../testing";
+import { dataTaskInput } from "./data-task";
 import { AWS_RENDERED_FILES, AZURE_RENDERED_FILES, GCP_RENDERED_FILES } from "./managed-files";
 
 /** Facts with every service a design can map: a database, a cache, object storage. */
@@ -98,6 +99,7 @@ describe("the lists of files OpsCrew renders into a managed-cloud root", () => {
             dnsProvider: "cloudflare",
             githubRepo: "acme/shop",
             containerPort: 3000,
+            ...dataTaskInput(aws, target),
           }) ?? []),
           ...awsHostFiles(target, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleOnly deploy"),
         ]);
