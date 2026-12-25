@@ -25,6 +25,13 @@ describe("maskedAnswer", () => {
         truncated: false,
       });
     }
+    // A line end or a quote after it stays.
+    for (const after of ["\n", '"', '"\r\n', "' ", "`\n\n"]) {
+      expect(answer(`password: "${SECRET.slice(0, 12)}${after}`).answer).toBe(
+        `password: "[REDACTED]${after}`,
+      );
+    }
+    expect(withoutPartAtEnd('map "de_dust2"\n', SECRET)).toBe('map "de_dust2"\n');
     // Three characters or fewer are ordinary text.
     expect(withoutPartAtEnd("room a1b", SECRET)).toBe("room a1b");
   });

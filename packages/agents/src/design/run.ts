@@ -41,7 +41,6 @@ import {
   ELIXIR_DEFAULT_PORT,
   edgeMemoryMb,
   edgeProxy,
-  GAME_AGENT_MEMORY_MB,
   gameAgentControlsLine,
   gameAgentTypedConfigLine,
   gameServerBoundsDisclosure,
@@ -210,6 +209,7 @@ import {
   withInstanceHost,
 } from "../shared/git-platform";
 import { githubClientFromToken } from "../shared/github";
+import { NATIVE_GAME_AGENT_MEMORY_MB } from "../shared/memory";
 import type { OwnServerSession } from "../shared/own-server";
 import { requireSecondAppFits } from "../shared/own-server-design";
 import { buildStatusLines, runPhase, supplyChainLines } from "../shared/phase-status";
@@ -4525,7 +4525,9 @@ function sharedGameSummary(
         ];
   const { memoryMb, diskGb } = linuxgsm;
   const agent =
-    gameServerAgentOf(plan) === undefined ? "" : ` and ${GAME_AGENT_MEMORY_MB} MB for its agent`;
+    gameServerAgentOf(plan) === undefined
+      ? ""
+      : ` and ${NATIVE_GAME_AGENT_MEMORY_MB} MB for its agent`;
   const needGb = ownServerFreeDiskGb(plan, diskGb);
   const sizes = [
     ...(memoryMb === undefined ? [] : [`takes ${memoryMb} MB of memory for the game${agent}`]),

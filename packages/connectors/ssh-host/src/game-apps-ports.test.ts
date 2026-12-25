@@ -299,6 +299,7 @@ describe("a native game's RCON port in the server's firewall (#600)", () => {
       "allow 27000:27100/tcp",
       "allow in on eth0 to any port 27015 proto tcp",
       "allow in on eth0",
+      "allow in on tuna0 to any port 27015 proto tcp",
       "allow from 0.0.0.0/0",
       "allow from ::/0 to any port 27015",
       "allow to 203.0.113.10 port 27015",
@@ -306,7 +307,7 @@ describe("a native game's RCON port in the server's firewall (#600)", () => {
       const plan = await ufwOf(rule);
       expect(plan.steps.find((step) => step.id === "ufw")?.state, rule).toBe("blocked");
       const finding = plan.findings.find((entry) => entry.code === "public-port-conflict");
-      expect(finding?.message, rule).toContain("RCON answers on 27015/tcp");
+      expect(finding?.message, rule).toContain("reach 27015/tcp, the port of the game's RCON");
       expect(finding?.message, rule).toContain(rule);
       expect(finding?.hint, rule).toContain(`sudo ufw delete ${rule}`);
     }
@@ -315,6 +316,9 @@ describe("a native game's RCON port in the server's firewall (#600)", () => {
       "allow from 198.51.100.0/24 to any port 27015",
       "allow in on lo",
       "allow in on wg0 to any port 27015 proto tcp",
+      "allow in on tun0 to any port 27015 proto tcp",
+      "allow in on tap1",
+      "allow in on ztabcdef12 to any port 27015",
       "allow from 0.0.0.0/0 to any port 2222",
     ]) {
       expect((await ufwOf(rule)).findings, rule).toEqual([]);

@@ -6,12 +6,15 @@
 /** The shortest beginning of a secret that is taken out; fewer characters say nothing. */
 const MIN_PART = 4;
 
-/** `text` without an end that is the beginning of `secret`. */
+/** `text` without an end that is the beginning of `secret`, also before quotes and whitespace. */
 export function withoutPartAtEnd(text: string, secret: string): string {
-  for (let length = Math.min(secret.length, text.length); length >= MIN_PART; length--) {
-    if (text.endsWith(secret.slice(0, length))) {
-      return `${text.slice(0, text.length - length)}[REDACTED]`;
+  for (let end = text.length; end >= MIN_PART; end--) {
+    for (let length = Math.min(secret.length, end); length >= MIN_PART; length--) {
+      if (text.endsWith(secret.slice(0, length), end)) {
+        return `${text.slice(0, end - length)}[REDACTED]${text.slice(end)}`;
+      }
     }
+    if (!/[\s"'`]/.test(text.charAt(end - 1))) break;
   }
   return text;
 }

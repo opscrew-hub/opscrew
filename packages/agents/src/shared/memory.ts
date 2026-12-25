@@ -4,7 +4,6 @@ import {
   cronMemoryMb,
   edgeMemoryMb,
   edgeProxy,
-  GAME_AGENT_MEMORY_MB,
   POOLER_MEMORY_MB,
 } from "@opscrew/iac-templates";
 import {
@@ -31,6 +30,12 @@ export interface MemoryLimit {
   name: string;
   memoryMb: number;
 }
+
+/**
+ * What a native game's agent counts in MB. It runs under systemd without a limit of its own, so this
+ * is not the limit of the agent's container beside a game in Docker.
+ */
+export const NATIVE_GAME_AGENT_MEMORY_MB = 64;
 
 /**
  * What the memory limits of an app's containers are read from: a plan or design's components (with
@@ -98,7 +103,7 @@ function ownMemoryLimits(plan: AppMemoryInput): MemoryLimit[] {
     { name: "the game", memoryMb: gameMb },
     ...(gameServerAgentOf(plan) === undefined
       ? []
-      : [{ name: "the game's agent", memoryMb: GAME_AGENT_MEMORY_MB }]),
+      : [{ name: "the game's agent", memoryMb: NATIVE_GAME_AGENT_MEMORY_MB }]),
   ];
 }
 

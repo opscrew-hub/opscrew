@@ -3,7 +3,7 @@
  * versioned shape for the command's `--json`, the MCP tool and the hosted dashboard
  * (`specs/089-game-config-editor/contracts/game-settings.md`), and as text for people.
  */
-import { errorText, isUserFacingError, orText, plural } from "@opscrew/core";
+import { errorText, isUserFacingError, listText, orText, plural } from "@opscrew/core";
 import {
   GAME_CONFIG_LIMITS,
   type GameConfigFormat,
@@ -11,7 +11,12 @@ import {
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandWord, settingName } from "./command";
-import { type GameSettingsGrant, type GameSettingsGrantRefusal, grantGameSettings } from "./grant";
+import {
+  type GameSettingsGrant,
+  type GameSettingsGrantRefusal,
+  grantGameSettings,
+  type RetypedSetting,
+} from "./grant";
 import { type GameSetting, gameConfigFormatsOf, listedGameSettings } from "./list";
 import {
   type GameSettingsFile,
@@ -47,6 +52,11 @@ export interface GameSettingsFileReport {
     readonly file: string;
     readonly added: readonly string[];
     readonly kept: readonly string[];
+    /** Settings that were granted with another type and are text now. */
+    readonly retyped: readonly RetypedSetting[];
+    /** Whether the agent changes this file only while the game is stopped, and whether this run changed that. */
+    readonly requireStopped: boolean;
+    readonly requireStoppedChanged: boolean;
     readonly next: readonly string[];
   };
 }
@@ -73,6 +83,10 @@ export interface GameSettingsOptions {
   readonly format?: GameConfigFormat;
   /** The settings to grant, or every listed one. */
   readonly allow?: readonly string[] | "all";
+  /** Settings to grant as text whatever their value looks like, also ones already granted. */
+  readonly asText?: readonly string[];
+  /** Whether the agent may change the file only while the game is stopped; left as it is without one. */
+  readonly requireStopped?: boolean;
   /**
    * List the names without a value too, when the file's format is certain. Only for a person in the
    * terminal: a model gets their number.
@@ -96,7 +110,8 @@ export async function gameSettings(
   deps: PhaseDeps,
   options: GameSettingsOptions = {},
 ): Promise<GameSettingsReport> {
-  const { path, root = "data", format, allow, showEmpty = false, flag, services } = options;
+  const { path, root = "data", format, showEmpty = false, flag, services } = options;
+  const { allow, asText, requireStopped } = options;
   const shared = services === undefined ? {} : { services };
   if (path === undefined) {
     const files = await listGameSettingsFiles(deps, shared);
@@ -110,12 +125,14 @@ export async function gameSettings(
   });
   if ("code" in list) return { version, error: list };
   let granted: GameSettingsGrant | undefined;
-  if (allow !== undefined) {
+  if (allow !== undefined || asText !== undefined || requireStopped !== undefined) {
     const result = await grantGameSettings(deps, {
       path,
       root,
       list,
-      allow,
+      ...(allow === undefined ? {} : { allow }),
+      ...(asText === undefined ? {} : { asText }),
+      ...(requireStopped === undefined ? {} : { requireStopped }),
       showEmpty,
       ...(flag === undefined ? {} : { flag }),
     });
@@ -150,6 +167,39 @@ function typeText(setting: ReportedGameSetting): string {
     default:
       return `${orText(setting.text ?? ["true", "false"])}${read}`;
   }
+}
+
+const TYPE_WORDS = {
+  string: "text",
+  integer: "a whole number",
+  number: "a number",
+  boolean: "a switch",
+} as const;
+
+/** What a grant did, one line for each kind of change. */
+function grantedText(path: string, granted: NonNullable<GameSettingsFileReport["granted"]>) {
+  const { file, added, kept, retyped, requireStopped, requireStoppedChanged } = granted;
+  const lines = [
+    ...(added.length === 0
+      ? []
+      : [
+          `Added ${plural(added.length, "setting")} to ${file}${kept.length > 0 ? `; ${kept.length} were already there` : ""}.`,
+        ]),
+    ...retyped.map(
+      ({ pointer, from, dropped }) =>
+        `${settingName(pointer)} is text of up to ${GAME_CONFIG_LIMITS.stringBytes} bytes in ${file} now, no longer ${TYPE_WORDS[from]}.${dropped.length === 0 ? "" : ` Its ${listText([...dropped])} went with that.`}`,
+    ),
+    ...(requireStoppedChanged
+      ? [
+          requireStopped
+            ? `${file} now lets the dashboard change ${path} only while the game is stopped (requireStopped).`
+            : `${file} now lets the dashboard change ${path} while the game runs too (no requireStopped).`,
+        ]
+      : []),
+  ];
+  if (lines.length > 0) return lines;
+  const what = kept.length === 0 ? "says so" : `grants ${kept.length === 1 ? "it" : "them"}`;
+  return [`${file} already ${what}. Nothing was changed.`];
 }
 
 const sizeText = (bytes: number): string =>
@@ -264,13 +314,7 @@ export function renderGameSettings(report: GameSettingsReport, flag = ""): strin
       : []),
   ];
   if (granted !== undefined) {
-    const { added, kept } = granted;
-    lines.push(
-      "",
-      added.length === 0
-        ? `${granted.file} already grants ${kept.length === 1 ? "it" : "them"}. Nothing was changed.`
-        : `Added ${plural(added.length, "setting")} to ${granted.file}${kept.length > 0 ? `; ${kept.length} were already there` : ""}.`,
-    );
+    lines.push("", ...grantedText(file.path, granted));
   } else {
     const how = grantText(report, flag);
     if (how.length > 0 && settings.length + withoutValue > 0) lines.push("", ...how);

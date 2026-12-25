@@ -409,13 +409,12 @@ export function renderLinuxGsmUnit(input: LinuxGsmUnitInput): string {
  * Reads one printable ASCII line (1..256 bytes, no control chars or newlines) from stdin, locates
  * LinuxGSM's named tmux socket under `$TMUX_TMPDIR/tmux-$(id -u)/`, and types the line literally
  * into the exact session's active pane via `tmux -S "$sock" send-keys -l`, then Enter.
- * With `capture` it prints the pane's last lines instead; `wholeLines` joins what the pane wrapped.
+ * With `capture` it prints the pane's last lines instead, each line the pane wrapped as one.
  */
 export function renderLinuxGsmSendHelper(
   app: string,
   serverScript: string,
   capture = false,
-  wholeLines = false,
 ): string {
   AppNameSchema.parse(app);
   LinuxGsmServerScriptSchema.parse(serverScript);
@@ -456,9 +455,7 @@ export function renderLinuxGsmSendHelper(
     "  exit 3",
     "fi",
     ...(capture
-      ? [
-          `/usr/bin/tmux -S "$sock" capture-pane -p${wholeLines ? " -J" : ""} -S -200 -t "${paneTarget}"`,
-        ]
+      ? [`/usr/bin/tmux -S "$sock" capture-pane -p -J -S -200 -t "${paneTarget}"`]
       : [
           `/usr/bin/tmux -S "$sock" send-keys -t "${paneTarget}" -l -- "$line"`,
           `/usr/bin/tmux -S "$sock" send-keys -t "${paneTarget}" Enter`,

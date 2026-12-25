@@ -826,7 +826,7 @@ default, and nothing picks RCON by itself.
   its transport, and another app's port on the same server. RCON is bound to the loopback address where the
   game has a setting for it. Elsewhere the server's firewall is what closes it, and provision stops while a
   rule in the server's ufw lets the internet reach it: only a rule for some source addresses, for the
-  loopback address or for a private interface doesn't. It also stops when ufw leaves IPv6 unfiltered and the
+  loopback address or for a private interface (Docker's or a VPN's, told by its name) doesn't. It also stops when ufw leaves IPv6 unfiltered and the
   game already listens there. Where it can't tell (a rule by an application profile's name, or unfiltered
   IPv6 with nothing listening yet), the plan says so in a note.
 - **A command.** The agent finds the address in the kernel's list of listeners and sends the password only
@@ -837,9 +837,10 @@ default, and nothing picks RCON by itself.
   nowhere. Otherwise provision says how to do it by hand.
 - **Other protocols** (Rust, Telnet, GoldSrc, Quake and the rest) stay refused, with the reason in the error.
 - **Unchanged.** The actions list, the sudo rules, the proxy, the public ports, moderation (Arma Reforger's
-  dialect alone), and every plan without `console: rcon` natively. One exception: a plan with `controls` and
+  dialect alone), and every plan without `console: rcon` natively. Two exceptions: a plan with `controls` and
   no RCON for a game in the table gets a new script and manifest, so that the agent can take RCON back. No
-  release has that kind of plan yet.
+  release has that kind of plan yet. And Docker games with an agent get a new agent script, which builds
+  RCON's reply in one place, so their plan's hash changes once. Their bounds, actions and rights stay.
 
 **What this widens (D7's disclosure).**
 - **A leaked agent token** can run any RCON command of the game. `console-command` through the tmux session

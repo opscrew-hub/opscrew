@@ -460,7 +460,7 @@ esac`,
         expect(upgrade.steps[1]?.state).toBe("change");
         await install(actions);
         expect(h.read(`${helpers}tail-arma`)).toContain(
-          'capture-pane -p -S -200 -t "=armarserver:"',
+          'capture-pane -p -J -S -200 -t "=armarserver:"',
         );
         expect(h.read(`${helpers}send-arma`)).toContain('send-keys -t "=armarserver:" Enter');
         expect(h.read(sudoers)).not.toMatch(/update|systemctl start |systemctl stop |\*/);
@@ -548,9 +548,9 @@ describe("typed config bounds (feature 089, T8909)", () => {
     }).toMatchInlineSnapshot(`
       {
         "console": {
-          "installation": "b0c06cf20b36545993c718b41aca6f51b1693fd93a2907864a2a37a93da3d3a4",
-          "payload": "f6b3d830001ad8f33fab9318bd6db71b035d342e8404bcfcfd9579c12eba1666",
-          "plan": "799378f74bc93d1486f6aca03fe80fd03d3e2266c4c482a04d743e9311ad0107",
+          "installation": "fb95b595ce7298aed4fa2a05a5f6b7cb03e759615e37be212bec06d5a882d89c",
+          "payload": "5de3cc194f3c05e92297ae56fc418e2f41e3b5f02db76a41c799a86b8c70803f",
+          "plan": "1510815b7e9e48cac68b105bdbba4ede3669a63b8bd64fc9a5d4577527d9e331",
           "script": "803f488169e5de8ca3e07947c6c10407991d0c6d2c306faa264ad21c7f5508d9",
         },
         "data": {

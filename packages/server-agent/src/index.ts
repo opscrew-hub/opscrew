@@ -10,7 +10,11 @@ export {
   MAX_CONFIG_BYTES,
 } from "./game-config/adapter";
 export { ADAPTERS as GAME_CONFIG_ADAPTERS } from "./game-config/edit";
-export { type ListedValue, listGameConfig } from "./game-config/list";
+export {
+  type ListedValue,
+  listGameConfig,
+  TEXT_FORMATS as GAME_CONFIG_TEXT_FORMATS,
+} from "./game-config/list";
 export { GAME_CONTROL_HANDLERS } from "./game-controls/handlers";
 export type { A2sInfo } from "./game-query/a2s";
 export {
