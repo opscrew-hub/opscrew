@@ -13,7 +13,7 @@ import { renderGameAgentScript } from "./game-agent-script";
 
 /**
  * The agent's heap limit less a fifth, and the 1 MiB semi-space Node.js takes in a container as
- * small as the agent's: on a larger machine it takes 32 MiB, which hides what the agent lacks.
+ * small as the agent's: on a larger machine it takes up to 64 MiB, which hides what the agent lacks.
  */
 const HEAP = [
   `--max-old-space-size=${Math.floor(Number(GAME_AGENT_HEAP.split("=")[1]) * 0.8)}`,
