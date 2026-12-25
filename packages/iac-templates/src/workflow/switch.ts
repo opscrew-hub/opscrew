@@ -1577,7 +1577,7 @@ function heldRefusal(
  * printed and the script ends.
  */
 function appProxyId(plan: DeployPlan, refusal: string): string[] {
-  const labels = [`project=${plan.app.name}`, `service=${APP_KAMAL_PROXY_SERVICE}`]
+  const labels = [`project=${plan.app.name}`, `service=${APP_KAMAL_PROXY_SERVICE}`, "oneoff=False"]
     .map((label) => `--filter label=com.docker.compose.${label}`)
     .join(" ");
   return [

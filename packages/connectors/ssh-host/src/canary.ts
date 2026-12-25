@@ -245,7 +245,7 @@ rollout_has_percent() {
 # name any more. Never call it in $(...), where its fail would end only the subshell.
 find_canary() {
   CANARY_ID='' CANARY_RUNNING='' CANARY_IMAGE='' CANARY_NAME=''
-  _cids=$(docker ps -a -q --no-trunc --filter "label=com.docker.compose.project=$APP" --filter 'label=com.docker.compose.service=canary') || fail "Docker could not say whether a canary of $APP is on server $SERVER, so nothing was changed there. Run 'opscrew canary $ACTION' again."
+  _cids=$(docker ps -a -q --no-trunc --filter "label=com.docker.compose.project=$APP" --filter 'label=com.docker.compose.service=canary' --filter 'label=com.docker.compose.oneoff=False') || fail "Docker could not say whether a canary of $APP is on server $SERVER, so nothing was changed there. Run 'opscrew canary $ACTION' again."
   CANARY_ID=$(printf '%s\\n' "$_cids" | head -n 1)
   if [ -z "$CANARY_ID" ]; then return 0; fi
   _seen=$(docker inspect --format '{{.State.Running}}|{{.Config.Image}}|{{.Name}}' "$CANARY_ID") || fail "Docker could not say what the canary of $APP on server $SERVER runs, so nothing was changed there. Run 'opscrew canary $ACTION' again."

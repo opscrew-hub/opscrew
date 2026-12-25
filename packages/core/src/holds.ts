@@ -184,13 +184,13 @@ deploys_paused() {
   ${tests.paused}
 }
 canary_runs() {
-  _cr_ids=$(docker ps --filter "label=com.docker.compose.project=$1" --filter "label=com.docker.compose.service=canary" --filter "status=running" -q 2>/dev/null) || return 0
+  _cr_ids=$(docker ps --filter "label=com.docker.compose.project=$1" --filter "label=com.docker.compose.service=canary" --filter "label=com.docker.compose.oneoff=False" --filter "status=running" -q 2>/dev/null) || return 0
   if [ -n "$_cr_ids" ]; then return 0; fi
-  _cr_proxy=$(docker ps --filter "label=com.docker.compose.project=$1" --filter "label=com.docker.compose.service=app-proxy" --filter "status=running" -q 2>/dev/null) || return 0
+  _cr_proxy=$(docker ps --filter "label=com.docker.compose.project=$1" --filter "label=com.docker.compose.service=app-proxy" --filter "label=com.docker.compose.oneoff=False" --filter "status=running" -q 2>/dev/null) || return 0
   _cr_proxy=$(printf '%s\\n' "$_cr_proxy" | head -n 1)
   if [ -z "$_cr_proxy" ]; then return 1; fi
   if ! _cr_list=$(docker exec "$_cr_proxy" kamal-proxy list --json 2>/dev/null); then
-    _cr_ids=$(docker ps -a --filter "label=com.docker.compose.project=$1" --filter "label=com.docker.compose.service=canary" -q 2>/dev/null) || return 0
+    _cr_ids=$(docker ps -a --filter "label=com.docker.compose.project=$1" --filter "label=com.docker.compose.service=canary" --filter "label=com.docker.compose.oneoff=False" -q 2>/dev/null) || return 0
     if [ -n "$_cr_ids" ]; then return 0; fi
     return 1
   fi
