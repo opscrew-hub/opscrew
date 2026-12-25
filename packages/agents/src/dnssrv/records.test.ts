@@ -221,13 +221,6 @@ describe("the records plan of OpsCrew Managed DNS (#187)", () => {
     expect(dns.writes).toEqual([]);
   });
 
-  it("refuses dns.edge in front for now: its records would point past the edge", async () => {
-    const { deps } = await setup();
-    const plan = { ...dnssrvPlan("app.example.com", { zone: "example.com" }) };
-    const withEdge = { ...plan, dns: { ...plan.dns, edge: "bunny" as const, proxied: true } };
-    await expect(sync(deps, new FakeDnssrv(), { plan: withEdge })).rejects.toThrow(/dns\.edge/);
-  });
-
   it("audits the write without the token or the records' secrets", async () => {
     const { deps } = await setup();
     const append = vi.spyOn(deps.audit, "append");
@@ -289,19 +282,13 @@ describe("the records plan's second round (#187)", () => {
 });
 
 describe("the preflight before anything is created (#187)", () => {
-  it("passes with the zone, and stops on dns.edge, the zone or a foreign record, asking nothing", async () => {
+  it("passes with the zone, and stops on the zone or a foreign record, asking nothing", async () => {
     const { deps } = await setup();
     const plan = dnssrvPlan("app.example.com", { zone: "example.com" });
     await expect(preflightDnssrv(deps, { client: new FakeDnssrv(), plan })).resolves.toMatchObject({
       zone: "example.com",
     });
 
-    await expect(
-      preflightDnssrv(deps, {
-        client: new FakeDnssrv(),
-        plan: { ...plan, dns: { ...plan.dns, edge: "bunny" as const, proxied: true } },
-      }),
-    ).rejects.toThrow(/dns\.edge/);
     await expect(
       preflightDnssrv(deps, { client: new FakeDnssrv(["other.com"]), plan: dnssrvPlan() }),
     ).rejects.toThrow(/in no zone/);

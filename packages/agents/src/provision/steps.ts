@@ -194,15 +194,24 @@ export function deploymentRecord(
 ): (otherApplied: boolean, current?: DeployPlan) => DeployPlan {
   const now = deps.clock.now().toISOString();
   const { plan, url, iac, approvals, setupFee } = input;
-  const { destroyedAt, url: _url, tuned: _tuned, webPortsOpenTo, ...previous } = plan.deployment;
+  const {
+    destroyedAt,
+    url: _url,
+    tuned: _tuned,
+    edgeNames: _names,
+    webPortsOpenTo,
+    ...previous
+  } = plan.deployment;
   // As the apply left it (`withAppliedWebPorts`); a server the app left takes it along.
   const web = webPortsOpenTo !== undefined && isCloudTarget(plan.target) ? { webPortsOpenTo } : {};
   const first = previous.lastApplyAt === undefined || destroyedAt !== undefined;
   return (otherApplied, current = plan) => {
-    // The servers that hold settings change during a run (tuning/), so `current` has them.
-    const { tuned } = current.deployment;
+    // The servers that hold settings change during a run (tuning/), and so do the names an edge
+    // has its certificates for (#599), so `current` has them.
+    const { tuned, edgeNames } = current.deployment;
     const deployment = {
       ...previous,
+      ...(edgeNames === undefined ? {} : { edgeNames }),
       ...(tuned === undefined ? {} : { tuned }),
       ...web,
       ...(url ? { url } : {}),

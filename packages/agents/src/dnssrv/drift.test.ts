@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { recordServerAddress } from "../shared/server-record";
 import { createTestPhaseDeps, testPlan } from "../testing";
 import { dnssrvDrift } from "./drift";
+import { recordDnssrvEdge } from "./edge";
 import { FakeDnssrv } from "./testing";
 
 /** The test plan with its domain in OpsCrew Managed DNS. */
@@ -85,5 +86,40 @@ describe("opscrew drift without OpsCrew Managed DNS's token (#187)", () => {
     const notes: string[] = [];
     await expect(dnssrvDrift(deps, dnssrvPlan(), undefined, notes)).resolves.toEqual([]);
     expect(notes[0]).toContain("OPSCREW_DNSSRV_TOKEN is not set");
+  });
+});
+
+describe("opscrew drift with an edge in front of OpsCrew Managed DNS (#599)", () => {
+  const behindEdge = () => {
+    const plan = dnssrvPlan();
+    return { ...plan, dns: { ...plan.dns, proxied: true, edge: "bunny" as const } };
+  };
+
+  it("compares the name with the edge's hostname, never with the server", async () => {
+    const deps = await createTestPhaseDeps();
+    await recordServerAddress(deps.paths, { ipv4: "203.0.113.10" });
+    await recordDnssrvEdge(deps.paths, behindEdge(), {
+      displayName: "Bunny.net",
+      cname: "opscrew-shop.b-cdn.net",
+      ipv4: [],
+      ipv6: [],
+      validation: [],
+    });
+    const dns = new FakeDnssrv(["example.com"]);
+    dns.add("app.example.com", "CNAME", "opscrew-shop.b-cdn.net");
+    await expect(dnssrvDrift(deps, behindEdge(), dns, [])).resolves.toEqual([]);
+
+    const moved = new FakeDnssrv(["example.com"]);
+    moved.add("app.example.com", "A", "203.0.113.10");
+    const drift = await dnssrvDrift(deps, behindEdge(), moved, []);
+    expect(drift.map((d) => d.name)).toContain("CNAME app.example.com");
+  });
+
+  it("notes that it can't compare on a computer without the edge's record", async () => {
+    const deps = await createTestPhaseDeps();
+    await recordServerAddress(deps.paths, { ipv4: "203.0.113.10" });
+    const notes: string[] = [];
+    await expect(dnssrvDrift(deps, behindEdge(), new FakeDnssrv(), notes)).resolves.toEqual([]);
+    expect(notes[0]).toContain("no record of the edge's hostname");
   });
 });

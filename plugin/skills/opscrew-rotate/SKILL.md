@@ -53,7 +53,8 @@ once no data encrypted with it remains, after the user types the app's name), `d
 never read that file).
 
 **The user's own tokens:** each cloud provider's token (`opscrew rotate <provider>`),
-`cloudflare`, `github`, `cloudflare-deploy`, `ghcr` and `ntfy`. OpsCrew never makes them. The user
+`cloudflare`, `github`, `cloudflare-deploy`, `ghcr`, `ntfy` and `dnssrv-acme` (OpsCrew Managed DNS
+behind Bunny.net or Gcore). OpsCrew never makes them. The user
 makes the new token at the provider and sets it in its variables (all of them, where a provider
 needs several: `npx opscrew providers` lists each one's, and the provider's guide page says how
 to make a new one), then runs `npx opscrew rotate <name>`. OpsCrew checks it, replaces every copy

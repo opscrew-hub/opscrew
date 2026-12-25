@@ -36,6 +36,7 @@ export const definition: EdgeProviderDefinition = {
     },
     root: {
       resourceIdOutput: "gcore_cdn_resource_id",
+      edgeDnsOutputs: { cnameTarget: "cdn_cname_target" },
       render: renderGcoreRoot,
     },
   },
