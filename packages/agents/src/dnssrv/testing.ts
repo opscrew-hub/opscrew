@@ -1,7 +1,8 @@
 /**
  * An in-memory OpsCrew Managed DNS for tests (#187): zones and their records, with the API's
- * rules: a replace changes only the OpsCrew-managed records of the types it names and refuses a
- * record OpsCrew did not create (409); a delete removes OpsCrew-managed records only.
+ * rules: a replace changes the OpsCrew-managed records of the types it names and those that can't
+ * stand beside them (#599), and refuses a record OpsCrew did not create (409); a delete removes
+ * OpsCrew-managed records only.
  */
 import {
   DnssrvApiError,
@@ -18,6 +19,8 @@ export class FakeDnssrv implements DnssrvClient {
   /** Every write, in order: `PUT <hostname> <types>` or `DELETE <hostname> <types>`. */
   readonly writes: string[] = [];
   private next = 1;
+  /** The record types the service takes; `undefined` for an older one, which doesn't say. */
+  recordTypes: string[] | undefined = ["A", "AAAA", "CAA", "CNAME", "ALIAS"];
 
   constructor(zones: readonly string[] = ["example.com"]) {
     for (const zone of zones) {
@@ -50,7 +53,7 @@ export class FakeDnssrv implements DnssrvClient {
         { hint: "Add the zone." },
       );
     }
-    return found;
+    return this.recordTypes === undefined ? found : { ...found, recordTypes: this.recordTypes };
   }
 
   async records(zone: string, hostname?: string): Promise<DnssrvRecord[]> {
@@ -65,10 +68,14 @@ export class FakeDnssrv implements DnssrvClient {
   async replace(zone: string, hostname: string, records: readonly DnssrvRecordSet[]) {
     await this.zone(zone);
     const types = [...new Set(records.map((r) => r.type))];
+    this.check(zone, hostname, records, types);
+    const conflicts: string[] = [...types, ...replacedBy(types)];
     if (
       this.stored.some(
         (r) =>
-          r.fqdn === hostname && (types as string[]).includes(r.type) && r.managedBy !== "opscrew",
+          r.fqdn === hostname &&
+          (types.includes("CNAME") || conflicts.includes(r.type)) &&
+          r.managedBy !== "opscrew",
       )
     ) {
       throw new DnssrvApiError(
@@ -79,7 +86,7 @@ export class FakeDnssrv implements DnssrvClient {
         { hint: "Delete it." },
       );
     }
-    this.drop(hostname, types);
+    this.drop(hostname, conflicts);
     for (const record of records)
       this.add(hostname, record.type, record.content, "opscrew", record.ttl);
     this.writes.push(`PUT ${hostname} ${types.join(",")}`);
@@ -87,11 +94,37 @@ export class FakeDnssrv implements DnssrvClient {
 
   async remove(zone: string, hostname: string, types?: readonly DnssrvRecordType[]) {
     await this.zone(zone);
-    const which = types ?? (["A", "AAAA", "CAA"] as const);
+    const which = types ?? (["A", "AAAA", "CNAME", "ALIAS", "CAA"] as const);
     const before = this.stored.length;
     this.drop(hostname, which);
     this.writes.push(`DELETE ${hostname} ${which.join(",")}`);
     return before - this.stored.length;
+  }
+
+  /** The API's 400s: types it doesn't take, a CNAME or ALIAS where or as it can't be. */
+  private check(
+    zone: string,
+    hostname: string,
+    records: readonly DnssrvRecordSet[],
+    types: readonly DnssrvRecordType[],
+  ) {
+    const refuse = (message: string) =>
+      new DnssrvApiError("PROVIDER_ERROR", message, 400, "invalid_record", { hint: "Fix it." });
+    for (const type of types) {
+      if (!(this.recordTypes ?? ["A", "AAAA", "CAA"]).includes(type)) {
+        throw refuse(`${type} is not a type this service takes.`);
+      }
+    }
+    const [name] = types.filter((type) => type === "CNAME" || type === "ALIAS");
+    if (name === undefined) return;
+    if (records.length !== 1) throw refuse(`A ${name} is the only record of its call.`);
+    if ((name === "ALIAS") !== (hostname === zone)) {
+      throw refuse("CNAME is for names below the apex, ALIAS for the apex.");
+    }
+    const target = records[0]?.content ?? "";
+    if (target === zone || target.endsWith(`.${zone}`)) {
+      throw refuse("The target is inside the same zone.");
+    }
   }
 
   private drop(hostname: string, types: readonly string[]) {
@@ -115,4 +148,11 @@ export class FakeDnssrv implements DnssrvClient {
     if (zone === undefined) throw new Error(`no zone for ${fqdn} in the fake`);
     return zone;
   }
+}
+
+/** The types a call with `types` takes the place of, besides those (#599). */
+function replacedBy(types: readonly DnssrvRecordType[]): DnssrvRecordType[] {
+  if (types.includes("CNAME")) return ["A", "AAAA", "ALIAS", "CAA"];
+  if (types.includes("ALIAS")) return ["A", "AAAA", "CNAME"];
+  return types.includes("A") || types.includes("AAAA") ? ["CNAME", "ALIAS"] : [];
 }

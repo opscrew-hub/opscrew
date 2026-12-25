@@ -1,0 +1,247 @@
+import { describe, expect, it } from "vitest";
+import { createTestPhaseDeps, ScriptedApprovalHandler, testPlan } from "../testing";
+import { type DnssrvEdge, dnssrvEdgeOf } from "./edge";
+import { preflightDnssrv, removeDnssrvRecords, syncDnssrvRecords } from "./records";
+import { FakeDnssrv } from "./testing";
+
+const ADDRESS = { ipv4: "203.0.113.10", ipv6: "2001:db8::10" };
+
+const BUNNY: DnssrvEdge = {
+  displayName: "Bunny.net",
+  cname: "opscrew-shop.b-cdn.net",
+  ipv4: [],
+  ipv6: [],
+  validation: [],
+};
+const FASTLY: DnssrvEdge = {
+  displayName: "Fastly",
+  cname: "t.sni.global.fastly.net",
+  ipv4: ["151.101.2.132", "151.101.66.132"],
+  ipv6: ["2a04:4e42::644"],
+  validation: [{ name: "_acme-challenge.app.example.com", target: "abc.fastly-validations.com" }],
+};
+
+type EdgeId = "bunny" | "gcore" | "fastly";
+
+function plan(edge?: EdgeId, domain = "app.example.com", www = false) {
+  const base = testPlan();
+  return {
+    ...base,
+    dns: {
+      provider: "dnssrv" as const,
+      domain,
+      zone: "example.com",
+      proxied: edge !== undefined,
+      www,
+      ...(edge === undefined ? {} : { edge }),
+    },
+    security: { ...base.security, httpAllowedFrom: edge === undefined ? "any" : "edge" } as const,
+  };
+}
+
+async function setup() {
+  const handler = new ScriptedApprovalHandler(() => true);
+  const deps = await createTestPhaseDeps({ approvalHandler: handler });
+  const dns = new FakeDnssrv();
+  const sync = (p: ReturnType<typeof plan>, edge?: DnssrvEdge) =>
+    syncDnssrvRecords(deps, {
+      client: dns,
+      plan: p,
+      address: ADDRESS,
+      ...(edge === undefined ? {} : { edge }),
+      planOnly: false,
+      command: "opscrew provision",
+      phase: "provision",
+    });
+  const stored = () => dns.stored.map((r) => `${r.type} ${r.fqdn} ${r.content}`).sort();
+  return { deps, handler, dns, sync, stored };
+}
+
+describe("an edge in front of OpsCrew Managed DNS (#599)", () => {
+  it("points a name below the apex at the edge with a CNAME, www. too, and writes no CAA", async () => {
+    const { dns, sync, stored } = await setup();
+    await sync(plan("bunny", "app.example.com", true), BUNNY);
+    expect(stored()).toEqual([
+      "CNAME app.example.com opscrew-shop.b-cdn.net",
+      "CNAME www.app.example.com opscrew-shop.b-cdn.net",
+    ]);
+    expect(dns.writes).toEqual(["PUT app.example.com CNAME", "PUT www.app.example.com CNAME"]);
+  });
+
+  it("uses ALIAS at the apex and says what that costs", async () => {
+    const { handler, sync, stored } = await setup();
+    await sync(plan("bunny", "example.com", true), BUNNY);
+    expect(stored()).toEqual([
+      "ALIAS example.com opscrew-shop.b-cdn.net",
+      "CNAME www.example.com opscrew-shop.b-cdn.net",
+    ]);
+    expect(handler.requests[0]?.details).toMatch(/near OpsCrew's name servers/);
+    expect(handler.requests[0]?.details).toContain("www.example.com");
+  });
+
+  it("uses the edge's anycast addresses at the apex when it publishes them", async () => {
+    const { handler, sync, stored } = await setup();
+    await sync(plan("fastly", "example.com"), { ...FASTLY, validation: [] });
+    expect(stored()).toEqual([
+      "A example.com 151.101.2.132",
+      "A example.com 151.101.66.132",
+      "AAAA example.com 2a04:4e42::644",
+    ]);
+    expect(handler.requests[0]?.details).not.toMatch(/near OpsCrew's name servers/);
+  });
+
+  it("switches direct to edge and back in one call per name, showing both sides", async () => {
+    const { dns, handler, sync, stored } = await setup();
+    await sync(plan());
+    const direct = stored();
+    dns.writes.length = 0;
+    await sync(plan("bunny"), BUNNY);
+    expect(dns.writes).toEqual(["PUT app.example.com CNAME"]);
+    const details = handler.requests[1]?.details ?? "";
+    expect(details).toContain("203.0.113.10");
+    expect(details).toContain("opscrew-shop.b-cdn.net");
+    expect(details).toMatch(/HTTPS/);
+    dns.writes.length = 0;
+    await sync(plan());
+    expect(dns.writes).toEqual(["PUT app.example.com A,AAAA,CAA"]);
+    expect(stored()).toEqual(direct);
+  });
+
+  it("writes the edge's validation record, and removes its own once it isn't wanted", async () => {
+    const { dns, handler, sync, stored } = await setup();
+    await sync(plan("fastly"), FASTLY);
+    expect(stored()).toEqual([
+      "CNAME _acme-challenge.app.example.com abc.fastly-validations.com",
+      "CNAME app.example.com t.sni.global.fastly.net",
+    ]);
+    // Fastly proves the name before the traffic moves: no warning about HTTPS.
+    expect(handler.requests[0]?.details).not.toMatch(/HTTPS/);
+    dns.add("_acme-challenge.www.app.example.com", "TXT", "someone", "acme");
+    await sync(plan("bunny"), BUNNY);
+    expect(stored()).toEqual([
+      "CNAME app.example.com opscrew-shop.b-cdn.net",
+      "TXT _acme-challenge.www.app.example.com someone",
+    ]);
+  });
+
+  it("never falls back to the server's address when the edge's hostname is unknown", async () => {
+    const { dns, handler, sync } = await setup();
+    await expect(sync(plan("bunny"))).rejects.toThrow(/hostname/);
+    expect(dns.writes).toEqual([]);
+    expect(handler.requests).toEqual([]);
+  });
+
+  it("stops on any foreign record at a name that becomes a CNAME", async () => {
+    const { dns, sync } = await setup();
+    dns.add("app.example.com", "TXT", "v=spf1 -all", "user");
+    await expect(sync(plan("bunny"), BUNNY)).rejects.toThrow(/did not create \(TXT v=spf1 -all\)/);
+    expect(dns.writes).toEqual([]);
+  });
+
+  it("removes on destroy only what points at this deployment's edge", async () => {
+    const { deps, dns, sync, stored } = await setup();
+    await sync(plan("fastly"), FASTLY);
+    const remove = (edge: DnssrvEdge) =>
+      removeDnssrvRecords(deps, {
+        client: dns,
+        plan: plan("fastly"),
+        command: "opscrew destroy",
+        phase: "provision",
+        address: ADDRESS,
+        edge,
+      });
+    const other = await remove({ ...FASTLY, cname: "other.example.net", validation: [] });
+    expect(other.left).toHaveLength(2);
+    expect(stored()).toHaveLength(2);
+    expect((await remove(FASTLY)).left).toEqual([]);
+    expect(stored()).toEqual([]);
+  });
+});
+
+describe("the preflight with an edge (#599)", () => {
+  it("stops while the service doesn't take CNAME and ALIAS", async () => {
+    const { deps, dns } = await setup();
+    dns.recordTypes = undefined;
+    await expect(preflightDnssrv(deps, { client: dns, plan: plan("bunny") })).rejects.toThrow(
+      /not available in this Managed DNS service yet/,
+    );
+    await expect(preflightDnssrv(deps, { client: dns, plan: plan() })).resolves.toBeDefined();
+  });
+
+  it("stops on a foreign record at the name, and on a TXT where Fastly's CNAME goes", async () => {
+    const { deps, dns } = await setup();
+    dns.add("_acme-challenge.app.example.com", "TXT", "value", "acme");
+    await expect(preflightDnssrv(deps, { client: dns, plan: plan("fastly") })).rejects.toThrow(
+      /_acme-challenge\.app\.example\.com/,
+    );
+    await expect(
+      preflightDnssrv(deps, { client: dns, plan: plan("bunny") }),
+    ).resolves.toBeDefined();
+    dns.add("app.example.com", "MX", "10 mail.example.com", "user");
+    await expect(preflightDnssrv(deps, { client: dns, plan: plan("bunny") })).rejects.toThrow(
+      /MX 10 mail\.example\.com/,
+    );
+  });
+
+  it("stops while a zone isn't delegated, where the certificates need it", async () => {
+    const { deps, dns } = await setup();
+    dns.zones.set("example.com", {
+      zone: "example.com",
+      status: "pending_delegation",
+      nameservers: ["ns1.example.net"],
+    });
+    await expect(preflightDnssrv(deps, { client: dns, plan: plan("bunny") })).rejects.toThrow(
+      /ns1\.example\.net/,
+    );
+  });
+
+  it("refuses Fastly with the server open to everyone: it would have no certificate", async () => {
+    const { deps, dns } = await setup();
+    const open = plan("fastly");
+    await expect(
+      preflightDnssrv(deps, {
+        client: dns,
+        plan: { ...open, security: { ...open.security, httpAllowedFrom: "any" } },
+      }),
+    ).rejects.toThrow(/security\.httpAllowedFrom/);
+  });
+});
+
+describe("reading the edge from the infrastructure's outputs (#599)", () => {
+  it("reads the hostname, the anycast addresses and the validation records", () => {
+    expect(
+      dnssrvEdgeOf(plan("fastly"), {
+        edge_cname_target: "T.sni.global.fastly.net.",
+        edge_ipv4_targets: ["151.101.2.132"],
+        edge_ipv6_targets: ["2a04:4e42::644"],
+        edge_tls_validation_records: {
+          "app.example.com": {
+            type: "CNAME",
+            name: "_acme-challenge.app.example.com.",
+            value: "abc.fastly-validations.com.",
+          },
+        },
+      }),
+    ).toEqual({
+      displayName: "Fastly",
+      cname: "t.sni.global.fastly.net",
+      ipv4: ["151.101.2.132"],
+      ipv6: ["2a04:4e42::644"],
+      validation: FASTLY.validation,
+    });
+  });
+
+  it("answers nothing without the hostname or without an edge, and refuses another name", () => {
+    expect(dnssrvEdgeOf(plan("bunny"), {})).toBeUndefined();
+    expect(dnssrvEdgeOf(plan("bunny"), { edge_cname_target: null })).toBeUndefined();
+    expect(dnssrvEdgeOf(plan(), { edge_cname_target: "x.b-cdn.net" })).toBeUndefined();
+    expect(() =>
+      dnssrvEdgeOf(plan("fastly"), {
+        edge_cname_target: "t.sni.global.fastly.net",
+        edge_tls_validation_records: {
+          x: { type: "CNAME", name: "mail.example.com", value: "abc.fastly-validations.com" },
+        },
+      }),
+    ).toThrow(/mail\.example\.com/);
+  });
+});
