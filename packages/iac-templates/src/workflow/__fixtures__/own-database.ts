@@ -66,7 +66,7 @@ export function withOwnDatabase(
           { volume: "scratch", target: "/scratch" },
         ],
         publicPorts: [{ port: 5433, containerPort: 5432, protocol: "tcp", purpose: "SQL" }],
-        healthCheck: { command: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"] },
+        healthCheck: { command: ["pg_isready", "-h", "127.0.0.1", "-U", "postgres"] },
       },
       { name: "idle", image: SEARCH_IMAGE, memoryMb: 64 },
     ],
