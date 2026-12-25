@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { OpsCrewError } from "@opscrew/core";
 import { renderDeployment } from "@opscrew/iac-templates";
 import {
@@ -10,6 +11,7 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { addApp } from "../apps/add";
 import { recordOwnServerAnswers } from "../interview";
 import type { OwnServerFacts } from "../providers";
 import { setupGitPlatform } from "../provision/git-platform";
@@ -293,12 +295,12 @@ describe("a new plan takes the repository's own Git host (#594)", () => {
   it("gives a new environment origin's host when prod's plan still names GitHub", async () => {
     const prod = await project("https://github.com/acme/shop.git");
     await design(prod);
-    const staging = await later(prod, "https://gitlab.com/acme/shop.git", {}, "staging");
+    const staging = await later(prod, "https://codeberg.org/acme/shop.git", {}, "staging");
     const { plan } = await design(staging);
     expect(plan.cicd).toMatchObject({
-      provider: "gitlab-ci",
-      registry: "gitlab-registry",
-      workflowPath: ".gitlab/opscrew-deploy-staging.yml",
+      provider: "forgejo-actions",
+      registry: "forgejo-registry",
+      workflowPath: ".forgejo/workflows/opscrew-deploy-staging.yml",
     });
     await provisionAccepts(staging);
   });
@@ -309,7 +311,9 @@ describe("a new plan takes the repository's own Git host (#594)", () => {
     const staging = await later(prod, "git@bitbucket.org:acme/shop.git", {}, "staging");
     const error = await refusal(design(staging));
     expect(error).toMatchObject({ code: "INVALID_INPUT" });
-    expect(error.message).toContain("OpsCrew can't plan this on Bitbucket");
+    expect(error.message).toContain("Bitbucket");
+    expect(error.message).toContain("one pipeline file");
+    expect(error.hint).not.toContain("interview");
     expect(error.message).toContain("Nothing was written.");
     expect(existsSync(staging.paths.files.plan)).toBe(false);
   });
@@ -571,5 +575,202 @@ describe("what the host can't do is refused at design (#594)", () => {
     );
     expect(error.message).toContain("can't run on this computer yet");
     expect(existsSync(local.paths.files.plan)).toBe(false);
+  });
+});
+
+/** The further app `key` of `deps`' repository, with answers and facts of its own. */
+async function furtherApp(deps: TestPhaseDeps, key: string, origin: string) {
+  await mkdir(join(deps.paths.root, "sites", key), { recursive: true });
+  await addApp(deps.paths.root, key, `sites/${key}`);
+  const app = await createTestPhaseDeps({
+    root: deps.paths.root,
+    runner: gitAt(origin),
+    app: key,
+  });
+  const architecture = await readArtifact("architecture", deps.paths.files.architecture);
+  await writeArtifact("architecture", app.paths.files.architecture, {
+    ...architecture,
+    facts: { ...architecture.facts, name: key, appDir: `sites/${key}` },
+  });
+  await writeArtifact("requirements", app.paths.files.requirements, makeRequirements());
+  return app;
+}
+
+describe("GitLab runs only the first app's prod's pipeline file (#594)", () => {
+  const GITLAB = "https://gitlab.com/acme/shop.git";
+  const MOVE = ["cicd.provider=gitlab-ci"];
+
+  it("stops an environment and a further app until that prod is on GitLab", async () => {
+    const prod = await project("https://github.com/acme/shop.git");
+    await design(prod);
+    const staging = await later(prod, GITLAB, {}, "staging");
+    const error = await refusal(design(staging));
+    expect(error).toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(error.message).toContain(".gitlab-ci.yml");
+    expect(error.message).toContain("Nothing was written.");
+    expect(error.hint).toContain("opscrew design --env prod --set cicd.provider=gitlab-ci");
+    expect(existsSync(staging.paths.files.plan)).toBe(false);
+    // The read-only preview says it with the options.
+    const preview = await previewDesignOptions(staging, { catalog: euCatalog() });
+    expect(preview.warnings.some((text) => text.includes(".gitlab-ci.yml"))).toBe(true);
+
+    const docs = await furtherApp(prod, "docs", GITLAB);
+    const app = await refusal(design(docs));
+    expect(app.hint).toContain("opscrew design --app . --env prod --set cicd.provider=gitlab-ci");
+    expect(existsSync(docs.paths.files.plan)).toBe(false);
+
+    await design(await later(prod, GITLAB), MOVE);
+    expect((await design(staging)).plan.cicd.workflowPath).toBe(
+      ".gitlab/opscrew-deploy-staging.yml",
+    );
+    expect((await design(docs)).plan.cicd.workflowPath).toBe(".gitlab/opscrew-deploy-docs.yml");
+    await provisionAccepts(staging);
+  });
+
+  it("moves a staging that exists only after prod", async () => {
+    const github = "https://github.com/acme/shop.git";
+    const prod = await project(github);
+    await design(prod);
+    await design(await later(prod, github, {}, "staging"));
+    const staging = await later(prod, GITLAB, {}, "staging");
+    const bytes = await readFile(staging.paths.files.plan, "utf8");
+    expect((await refusal(design(staging, MOVE))).hint).toContain("--env prod --set");
+    expect(await readFile(staging.paths.files.plan, "utf8")).toBe(bytes);
+    await design(await later(prod, GITLAB), MOVE);
+    expect((await design(staging, MOVE)).plan.cicd.provider).toBe("gitlab-ci");
+  });
+
+  it("says that it isn't possible yet while prod is on this computer, and to design a prod first without one", async () => {
+    const prod = await project(GITLAB, {
+      requirements: { provider: "localhost", region: undefined },
+    });
+    await runDesign(prod, { localhost: { arch: "x64", portFree: async () => true } });
+    const docs = await furtherApp(prod, "docs", GITLAB);
+    const here = await refusal(design(docs));
+    expect(here.message).toContain("isn't possible yet");
+    expect(here.message).toContain("this computer");
+
+    const none = await project(GITLAB);
+    const staging = await later(none, GITLAB, {}, "staging");
+    const first = await refusal(design(staging));
+    expect(first.hint).toContain("opscrew design --env prod");
+    expect(first.hint).not.toContain("--set");
+  });
+
+  it("stops provision too, before it asks for a credential", async () => {
+    const prod = await project(GITLAB);
+    await design(prod);
+    const staging = await later(prod, GITLAB, {}, "staging");
+    await design(staging);
+    const plan = await readArtifact("plan", prod.paths.files.plan);
+    await writeArtifact("plan", prod.paths.files.plan, {
+      ...plan,
+      cicd: {
+        ...plan.cicd,
+        provider: "github-actions",
+        registry: "ghcr",
+        workflowPath: ".github/workflows/opscrew-deploy.yml",
+      },
+    });
+    const stop = await refusal(runProvision(staging, { planOnly: true }));
+    expect(stop).toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(stop.message).toContain("Nothing was changed.");
+    expect(stop.hint).toContain("opscrew design --env prod --set cicd.provider=gitlab-ci");
+  });
+});
+
+describe("the registry and the instance (#594)", () => {
+  it.each([
+    ["https://gitlab.com/acme/shop.git", "gitlab-registry"],
+    ["https://codeberg.org/acme/shop.git", "forgejo-registry"],
+    ["https://gitea.com/acme/shop.git", "gitea-registry"],
+  ])("takes only the host's own registry's address for %s", async (origin, registry) => {
+    const deps = await project(origin);
+    for (const value of ["ghcr.io/acme", "ghcr.io", "docker.io", "acme.azurecr.io", "a.b/c"]) {
+      const error = await refusal(design(deps, [`cicd.registryHost=${value}`]));
+      expect(error, value).toMatchObject({ code: "INVALID_INPUT" });
+      expect(error.message).toContain("cicd.registryHost");
+      expect(error.hint).toContain("--set cicd.registryHost=");
+    }
+    expect(existsSync(deps.paths.files.plan)).toBe(false);
+    const { plan } = await design(deps, ["cicd.registryHost=Registry.example.com:5050"]);
+    expect(plan.cicd).toMatchObject({ registry, registryHost: "registry.example.com:5050" });
+  });
+
+  it.each(["GHCR.io/Acme", "ghcr.io"])(
+    "knows %s as GitHub's registry on Azure DevOps",
+    async (value) => {
+      const deps = await project("https://dev.azure.com/acme/Shop/_git/web");
+      const error = await refusal(design(deps, [`cicd.registryHost=${value}`]));
+      expect(error.message).toContain("must be ghcr.io/<owner>, in lower case");
+      expect(error.hint).toContain("--set cicd.registryHost=");
+      expect(error.hint).not.toContain("interview");
+    },
+  );
+
+  it("leaves the old instance's registry behind when it follows origin to another one", async () => {
+    const env = { GITLAB_HOST: "git.example.com" };
+    const deps = await project("https://git.example.com/acme/shop.git", { env });
+    await design(deps, ["cicd.registryHost=registry.example.com"]);
+    const bytes = await readFile(deps.paths.files.plan, "utf8");
+    const moved = await later(deps, "https://git.example.net/acme/shop.git", {
+      GITLAB_HOST: "git.example.net",
+    });
+    // Nothing set: the plan keeps its instance, and design says so with the step.
+    const kept = await design(moved);
+    expect(await readFile(deps.paths.files.plan, "utf8")).toBe(bytes);
+    expect(kept.warnings.join("\n")).toContain("git.example.net");
+    expect(kept.warnings.join("\n")).toContain("--set cicd.provider=gitlab-ci");
+    const followed = await design(moved, ["cicd.provider=gitlab-ci"]);
+    expect(followed.plan.cicd.host).toBe("git.example.net");
+    expect(followed.plan.cicd.registryHost).toBeUndefined();
+    expect(followed.warnings.join("\n")).toContain("cicd.registryHost (registry.example.com)");
+  });
+
+  it("names a mistake in the plan before a registry it can't read there", async () => {
+    const origin = "https://dev.azure.com/acme/Shop/_git/web";
+    const deps = await project(origin);
+    await design(deps, ["cicd.registryHost=acmeshop.azurecr.io"]);
+    const text = await readFile(deps.paths.files.plan, "utf8");
+    await writeFile(deps.paths.files.plan, text.replace(/^infra:/m, "nonsense: 1\ninfra:"));
+    const error = await refusal(design(await later(deps, origin)));
+    expect(error).toMatchObject({ code: "ARTIFACT_INVALID" });
+    expect(error.message).not.toContain("registry of its own");
+  });
+
+  it("takes a folder's address for one, not for a host", async () => {
+    const deps = await project("file:///srv/git/shop.git");
+    expect((await design(deps)).plan.cicd.provider).toBe("github-actions");
+    expect(warningsOf(deps).join("\n")).not.toContain("GITLAB_HOST");
+  });
+});
+
+describe("a plan that goes to this computer and back (#594)", () => {
+  it("is GitHub's there, and origin's again on a server", async () => {
+    const origin = "https://codeberg.org/acme/shop.git";
+    const deps = await project(origin, { facts: nextPostgresFacts() });
+    await design(deps);
+    const to = async (requirements: Partial<Requirements>) => {
+      const next = await later(deps, origin);
+      await writeArtifact(
+        "requirements",
+        next.paths.files.requirements,
+        makeRequirements({ answeredAt: "2026-10-12T07:00:00.000Z", ...requirements }),
+      );
+      return runDesign(next, {
+        catalog: euCatalog(),
+        localhost: { arch: "x64", portFree: async () => true },
+      });
+    };
+    const here = await to({ provider: "localhost", region: undefined });
+    expect(here.plan.target).toMatchObject({ provider: "localhost", image: "local-build" });
+    expect(here.plan.cicd).toMatchObject({ provider: "github-actions", registry: "ghcr" });
+    const back = await to({});
+    expect(back.plan.cicd).toMatchObject({
+      provider: "forgejo-actions",
+      registry: "forgejo-registry",
+      workflowPath: ".forgejo/workflows/opscrew-deploy.yml",
+    });
+    await provisionAccepts(deps);
   });
 });

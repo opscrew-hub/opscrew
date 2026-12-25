@@ -843,6 +843,51 @@ const AZURE_SERVICES = {
   fullPath: "acme/Shop/web",
 };
 
+describe("the approval for a Forgejo or Gitea registry token", () => {
+  it.each([
+    ["forgejo", "codeberg.org", undefined],
+    ["gitea", "gitea.com", undefined],
+    ["forgejo", "git.example.com", "registry.example.com:5050"],
+  ] as const)("names %s's registry, only with a token", async (id, host, registryHost) => {
+    const base = testPlan();
+    const platform = gitPlatform(id);
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      supplyChain: { ...base.supplyChain, sign: false },
+      cicd: {
+        provider: platform.cicdProvider,
+        registry: platform.registryId,
+        branch: "main",
+        host,
+        ...(registryHost === undefined ? {} : { registryHost }),
+      },
+    });
+    const setup = {
+      platform,
+      remote: { host, owner: "acme", repo: "shop", fullPath: "acme/shop" },
+      client: { environmentCapability: async () => ({ available: false }) },
+    } as unknown as Parameters<typeof setPlatformDeploySecrets>[1];
+    const detailsWith = async (secrets: Record<string, string>) => {
+      const denied = new ScriptedApprovalHandler(() => false);
+      const deps = await createTestPhaseDeps({ approvalHandler: denied });
+      await expect(setPlatformDeploySecrets(deps, setup, plan, { secrets })).rejects.toMatchObject({
+        code: "APPROVAL_REFUSED",
+      });
+      return denied.requests[0]?.details ?? "";
+    };
+    const token = fakeSecret("github-token", "forge-registry");
+    const details = await detailsWith({
+      OPSCREW_HOST: "198.51.100.10",
+      OPSCREW_REGISTRY_TOKEN: token,
+    });
+    expect(details).toContain(
+      `The pipeline pushes the image to the registry ${registryHost ?? host}, logging in with OPSCREW_REGISTRY_TOKEN.`,
+    );
+    expect(details).not.toContain(token);
+    expect(await detailsWith({ OPSCREW_HOST: "198.51.100.10" })).not.toContain("registry");
+  });
+});
+
 describe("git-platform agents integration (Azure DevOps, 059)", () => {
   it("lists the registry, the pipeline's resources and the project-wide setting, then calls in FR-5919's order", async () => {
     const plan = azurePlan();

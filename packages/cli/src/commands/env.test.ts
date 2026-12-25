@@ -309,6 +309,29 @@ describe("opscrew env add", () => {
     expect(plan.dns.domain).toBe("staging.example.org");
   });
 
+  it("takes the Git host's settings with --set, and names the command that needs one (#594)", async () => {
+    project = await prodApp();
+    const runner: CommandRunner = {
+      async run(_command, args) {
+        return args.includes("get-url")
+          ? { exitCode: 0, stdout: "https://dev.azure.com/acme/Shop/_git/web\n", stderr: "" }
+          : { exitCode: 1, stdout: "", stderr: "" };
+      },
+    };
+    const args = ["env", "add", "staging", "--target", "hetzner"];
+    const missing = projectContext(project, { services: { runner } });
+    expect(await run(missing, ...args)).not.toBe(0);
+    expect(missing.errors).toContain("opscrew env add staging --set cicd.registryHost=");
+    expect(await exists(path.join(project.root, "opscrew", "environments", "staging"))).toBe(false);
+    const ctx = projectContext(project, { services: { runner } });
+    const set = ["--set", "cicd.registryHost=acmeshop.azurecr.io"];
+    expect(await run(ctx, ...args, ...set), ctx.errors).toBe(0);
+    expect((await readArtifact("plan", planFile(project.root, "staging"))).cicd).toMatchObject({
+      provider: "azure-pipelines",
+      registryHost: "acmeshop.azurecr.io",
+    });
+  });
+
   it("takes the runner machine and the build from its flags", async () => {
     project = await prodApp();
     const unknown = projectContext(project);
