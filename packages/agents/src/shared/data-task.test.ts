@@ -279,6 +279,17 @@ describe("what a run says", () => {
     ).toMatchObject({ ok: false, reason: "bucket" });
   });
 
+  it("says how the app gets its database back when what was loaded isn't whole", () => {
+    const failed = result("copy", "failed job=copy step=compare reason=other-counts app=out");
+    expect(failed).toMatchObject({ ok: false, app: "out" });
+    expect(failed.ok ? "" : failed.hint).toMatch(
+      /^Run this command again\. If it ends the same way, restore another snapshot.* Until then the app can't reach it\.$/,
+    );
+    const rules = result("copy", "failed job=copy step=password reason=password-rules app=in");
+    // No earlier restore has to have stopped for this one.
+    expect(JSON.stringify(rules)).not.toContain("earlier restore");
+  });
+
   it("is how far a restore came, and what isn't known is left out", () => {
     expect(
       result("look", "done job=look run=r-1 at=ready app=in back=yes free=no bytes=900 others=70"),

@@ -25,10 +25,16 @@ export function dataTaskPlace(
   return range === undefined ? undefined : "own";
 }
 
-/** The environment of a task whose app isn't on Container Apps. Its subnet is in network.tf. */
-function ownEnvironment(name: string): string {
+/**
+ * The environment of what runs beside an app that isn't on Container Apps: the data task and the
+ * release command. Its subnet is in network.tf.
+ */
+export function ownEnvironment(
+  ctx: Pick<RenderAzureHclContext, "appName" | "environment">,
+): string {
+  const name = azureAppResourceName(ctx.appName, `${ctx.environment}-data`);
   return `
-# Nobody can reach it: it has only an address inside the network, and the task listens nowhere.
+# Nobody can reach it: it has only an address inside the network, and what runs there listens nowhere.
 # Azure charges for its load balancer and its outgoing address all month.
 resource "azurerm_container_app_environment" "data_task" {
   name                           = ${hclString(`cae-${name}`)}
@@ -62,7 +68,7 @@ export function renderDataTask(
   const tf = `# The data task: what checks a restored copy of the app's database, and puts one in its place. It
 # runs only when OpsCrew starts it, for a check or a restore you asked for, and ends by itself:
 # between runs nothing of it runs. Nothing can connect to it.
-${place === "own" ? ownEnvironment(name) : ""}
+${place === "own" ? ownEnvironment(ctx) : ""}
 resource "azurerm_user_assigned_identity" "data_task" {
   name                = ${hclString(`id-opscrew-data-${ctx.appName}-${ctx.environment}`)}
   location            = azurerm_resource_group.app.location

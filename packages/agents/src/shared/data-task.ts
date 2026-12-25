@@ -204,8 +204,8 @@ function explained(
       ];
     case "password-rules":
       return [
-        "An earlier restore stopped halfway, and OpsCrew can't go on with it: the database refuses a password it had before, and the restore has to set the app's own again.",
-        "Set password_history and password_reuse_interval to 0 in the database's parameters, then run this command again.",
+        "The database refuses a password it had before, and a restore may have to set the app's own again.",
+        "Set password_history and password_reuse_interval to 0 in the database's parameters, and for the app's database user if it has rules of its own. Then run this command again.",
       ];
     case "names-database":
       return [
@@ -270,7 +270,22 @@ function explained(
     case "other-counts":
       return [
         "What was loaded doesn't have the same tables and rows as what it came from.",
-        "Something wrote to the source meanwhile, or the copy is damaged. Run this command again.",
+        "Run this command again. If it ends the same way, restore another snapshot or load another dump: that takes this one's place, and the app has its database again.",
+      ];
+    case "other-job":
+      return [
+        "Another check, restore or copy of this database is still running, so this one changed nothing.",
+        "Wait until it ends, then run this command again.",
+      ];
+    case "busy-source":
+      return [
+        "Something still writes to the restored copy, so its rows can't be counted. Nothing was changed in the app's database.",
+        "Run this command again in a few minutes. If it ends the same way, look in the copy for what runs there, or choose another snapshot.",
+      ];
+    case "logical-replication":
+      return [
+        "The app's database has a subscription or a logical replication slot, which would follow the old data after a restore.",
+        "Drop the subscription (DROP SUBSCRIPTION) and the slot (pg_drop_replication_slot) in the app's database, run this command again, and set the replication up again after it.",
       ];
     case "other-run":
       return [

@@ -33,20 +33,20 @@ describe("declaredForTarget (066 T6604)", () => {
     });
   });
 
-  it("keeps only port, healthPath and env on managed clouds and reports the rest as not used", () => {
+  it("keeps only port, healthPath, releaseCommand and env on managed clouds and reports the rest as not used", () => {
     const result = declaredForTarget(FULL, "managed-cloud", "AWS", "opscrew/declared.yaml");
     expect(result.declared).toEqual({
       schemaVersion: 1,
       app: {
         port: 8080,
         healthPath: "/healthz",
+        releaseCommand: FULL.app?.releaseCommand,
         env: [{ name: "APP_MODE", optional: true }],
       },
     });
     expect(result.notUsed).toEqual([
       "app.buildContext from opscrew/declared.yaml is not used on AWS.",
       "app.dockerfile from opscrew/declared.yaml is not used on AWS.",
-      "app.releaseCommand from opscrew/declared.yaml is not used on AWS.",
       "app.memoryMb from opscrew/declared.yaml is not used on AWS.",
       "app.maxBodyMb from opscrew/declared.yaml is not used on AWS.",
       "app.build from opscrew/declared.yaml is not used on AWS.",

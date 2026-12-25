@@ -414,8 +414,12 @@ there, the old app starts again and the next run repeats the window.
    them) let nobody past that error. Stay at the terminal for the switch; if Azure doesn't see the
    new record yet, run `npx opscrew retarget` again.
 
-A release command isn't run by the move: have the app run it when it starts. OpsCrew's monitoring on
-the server isn't set up in the cloud.
+**A release command** (`app.releaseCommand`, such as your database migrations) comes along. The
+cloud's deploys run it before each new version, so in the window it runs on the copied data, after
+the load and before the new version starts. If it fails there, the old app starts again and nothing
+is switched. The first deploy, before the window, runs it on an empty database: a command that needs
+tables or rows which it doesn't make itself fails there, and the move goes no further, while your
+app keeps serving. OpsCrew's monitoring on the server isn't set up in the cloud.
 
 **The dump** goes from the old server straight to the storage of OpsCrew's data task in your cloud
 account, over HTTPS, at an address made for that one file. OpsCrew deletes it there after the copy.

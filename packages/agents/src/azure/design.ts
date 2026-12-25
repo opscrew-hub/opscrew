@@ -693,6 +693,10 @@ export async function runAzureDesign(
     services: managedAppServices(plugin, finalTarget),
   });
   const basePlan = app.plan;
+  for (const line of app.lines.map((text) => deps.redactor.redact(text))) {
+    lines.push(line);
+    deps.reporter.info(line);
+  }
   for (const warning of app.warnings) {
     warnings.push(warning);
     deps.reporter.warn(deps.redactor.redact(warning));

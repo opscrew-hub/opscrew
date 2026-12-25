@@ -22,12 +22,14 @@ import type {
   ManagedCloudDataTask,
   ManagedCloudDeployedDatabase,
   ManagedCloudFileRules,
+  ManagedCloudRelease,
   ManagedCloudRenderedFile,
 } from "@opscrew/contracts";
 import type { AzureTarget } from "@opscrew/plan-schema";
 import {
   AzureProviderError,
   azureAppResourceName,
+  azureLogWorkspaceName,
   azureResourceGroupName,
   azureRuntimeIdentityName,
   azureServerAddressName,
@@ -35,6 +37,7 @@ import {
   OLD_VERSIONS_RULE,
 } from "../connector";
 import { azurePostgresExtensions } from "../extensions";
+import { requireAzureRelease } from "../release";
 import { azureDatabaseTls, hasOwnRegistry } from "../services";
 import {
   azureCacheSize,
@@ -48,6 +51,7 @@ import {
 } from "../sizes";
 import { dataTaskPlace, renderDataTask } from "./data-task";
 import { filesTaskPlace, renderFilesTask } from "./files-task";
+import { hasOwnEnvironment, inJob, renderRelease } from "./release";
 
 export const AZURE_PROVIDER_VERSION = "~> 5.0";
 
@@ -75,6 +79,8 @@ export interface RenderAzureHclContext {
   readonly stopGraceSeconds?: number;
   /** What the data task of the app's database runs (feature 104). Absent: no such task. */
   readonly dataTask?: ManagedCloudDataTask;
+  /** The app's release command, which runs in a job of its own. Absent: the app has none. */
+  readonly release?: ManagedCloudRelease;
   /** Node's image, for the task that puts files back (feature 104). Absent: no such task. */
   readonly filesImage?: string;
   /** The rules already on the bucket (the contract's `fileRules`). */
@@ -202,7 +208,7 @@ function resourceProviders(ctx: RenderAzureHclContext): string[] {
   }[target.compute];
   return [
     compute,
-    ...(dataTaskPlace(ctx) === "own" ? ["Microsoft.App"] : []),
+    ...(hasOwnEnvironment(ctx) ? ["Microsoft.App"] : []),
     ...(cache === undefined ? [] : ["Microsoft.Cache"]),
     ...(edge?.service === "azure-front-door" ? ["Microsoft.Cdn"] : []),
     ...(hasOwnRegistry(target) ? ["Microsoft.ContainerRegistry"] : []),
@@ -310,11 +316,11 @@ variable "container_port" {
 }
 
 ${Object.values(SUBNETS)
-  .filter((subnet) => subnet !== SUBNETS.data || dataTaskPlace(ctx) === "own")
+  .filter((subnet) => subnet !== SUBNETS.data || hasOwnEnvironment(ctx))
   .map(
     (subnet) => `variable "${subnet.variable}" {
   type        = string
-  description = ${hclString(subnet.what)}
+  description = ${hclString(subnet === SUBNETS.data && inJob(ctx) ? "The range of the subnet that only OpsCrew's own jobs are in." : subnet.what)}
   default     = ${hclString(subnetRange(ctx, subnet))}
 }
 `,
@@ -330,7 +336,7 @@ variable "ssh_public_key" {
 
 function renderMainTf(ctx: RenderAzureHclContext): string {
   const rgName = azureResourceGroupName(ctx.appName, ctx.environment);
-  const logName = `log-opscrew-${ctx.appName}-${ctx.environment}`.slice(0, 63);
+  const logName = azureLogWorkspaceName(ctx.appName, ctx.environment);
   const retention = ctx.target.observability.logsRetentionDays;
 
   return `data "azurerm_client_config" "current" {}
@@ -455,7 +461,7 @@ function renderNetworkTf(ctx: RenderAzureHclContext): string {
   // Several apps can be in a network that was there before them.
   const subnetName = (subnet: keyof typeof SUBNETS) =>
     `snet-${subnet}${existingVnetId === undefined ? "" : `-${ctx.appName}-${ctx.environment}`}`;
-  const ownData = dataTaskPlace(ctx) === "own";
+  const ownData = hasOwnEnvironment(ctx);
   const wanted = { app: true, db: needsPrivateDbSubnet, pe: privateEndpoints, data: ownData };
   const subnets = (["app", "db", "pe", "data"] as const).filter((one) => wanted[one]);
   const networkCheck =
@@ -1826,6 +1832,7 @@ export function checkedAzureAppEnv(
 
 export function renderAzureHcl(ctx: RenderAzureHclContext): readonly ManagedCloudRenderedFile[] {
   checkedAzureAppEnv(ctx);
+  requireAzureRelease(ctx.target, ctx.release);
   const files: ManagedCloudRenderedFile[] = [
     { path: "versions.tf", content: renderVersionsTf(ctx), kind: "iac" },
     { path: "variables.tf", content: renderVariablesTf(ctx), kind: "iac" },
@@ -1843,7 +1850,7 @@ export function renderAzureHcl(ctx: RenderAzureHclContext): readonly ManagedClou
 
   const db = renderDatabaseTf(ctx);
   if (db !== undefined) files.push({ path: "database.tf", content: db, kind: "iac" });
-  files.push(...renderDataTask(ctx, uniqueNames(ctx).dataVault));
+  files.push(...renderDataTask(ctx, uniqueNames(ctx).dataVault), ...renderRelease(ctx));
 
   const cache = renderCacheTf(ctx);
   if (cache !== undefined) files.push({ path: "cache.tf", content: cache, kind: "iac" });

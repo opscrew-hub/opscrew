@@ -223,7 +223,9 @@ function newPlan(old: DeployPlan, design: DeployPlan): DeployPlan {
         .map((variable) => ({ ...variable, source: "user" as const }))
     : [];
   const names = new Set(kept.map(({ name }) => name));
-  const { build: _designed, ...designed } = app;
+  // The old plan says what runs before a new version, also that nothing does.
+  const { build: _build, releaseCommand: _release, migrations: _undo, ...designed } = app;
+  const { releaseCommand, migrations } = old.app;
   return {
     ...design,
     createdAt: old.createdAt,
@@ -233,6 +235,8 @@ function newPlan(old: DeployPlan, design: DeployPlan): DeployPlan {
       dockerfile: old.app.dockerfile,
       ...(old.app.healthPath === undefined ? {} : { healthPath: old.app.healthPath }),
       ...(old.app.build === undefined ? {} : { build: old.app.build }),
+      ...(releaseCommand === undefined ? {} : { releaseCommand }),
+      ...(migrations === undefined ? {} : { migrations }),
       env: [...app.env.filter(({ name }) => !names.has(name)), ...kept],
     },
     cost: carryRecords(design.cost, old.cost),
@@ -338,7 +342,7 @@ function summaryOf(
     ...(database === undefined
       ? []
       : [
-          `Maintenance window: stop the app on ${words}, copy ${database.name} to ${cloud}, deploy the app there on that data and check it. If anything fails, the old app starts again.`,
+          `Maintenance window: stop the app on ${words}, copy ${database.name} to ${cloud}, deploy the app there on that data${old.app.releaseCommand === undefined ? "" : ", which runs its release command first,"} and check it. If anything fails, the old app starts again.`,
         ]),
     domain === undefined
       ? `You give your users the app's new address, which OpsCrew shows.`
@@ -370,11 +374,6 @@ function summaryOf(
     ...(old.dns.www && domain !== undefined
       ? [`www.${domain} isn't served on ${cloud}. Redirect it yourself if your visitors use it.`]
       : []),
-    ...(old.app.releaseCommand === undefined
-      ? []
-      : [
-          `OpsCrew doesn't run \`${old.app.releaseCommand}\` on ${cloud}: have the app run it when it starts, before you deploy a version that needs it.`,
-        ]),
     ...(old.observability?.monitoring === undefined
       ? []
       : [`The monitoring on ${words} isn't set up on ${cloud}, and its figures go with ${words}.`]),

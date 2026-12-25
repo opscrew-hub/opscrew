@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { findExecutable } from "@opscrew/core";
 import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
@@ -478,3 +478,51 @@ describe.skipIf(!findExecutable("git"))("moving an app to Azure (feature 104)", 
     expect(h.infra.up).toBe(false);
   });
 });
+
+describe.skipIf(!findExecutable("git")).each(["aws", "azure", "gcp"] as const)(
+  "the release command of an app that moves to %s (feature 104)",
+  (cloud) => {
+    /** What the new side's files say, the deploy workflow included. */
+    async function rendered(h: CloudHarness): Promise<string> {
+      const dir = join(h.root, `${h.plan.infra.dir}-moving`);
+      const names = (await readdir(dir)).filter((name) => name.endsWith(".tf"));
+      const files = [...names.map((name) => join(dir, name)), join(h.root, h.workflow)];
+      return (await Promise.all(files.map((file) => readFile(file, "utf8")))).join("\n");
+    }
+
+    it("runs in the window's deploy; when it fails there, the old app starts again", async () => {
+      const h = await cloudHarness({ cloud, release: true });
+      const first = await run(h, { to: cloud });
+      expect(first).toMatchObject({ step: "created", done: false });
+      await h.merge();
+      expect((await planOf(h)).app.releaseCommand).toBe(h.plan.app.releaseCommand);
+      const files = await rendered(h);
+      expect(files).toContain("Run the release command (app.releaseCommand)");
+      expect(files).toContain("manage.py migrate --noinput");
+      expect(everythingPrinted(h)).not.toContain("OpsCrew doesn't run");
+
+      // The run fails once the app's data is there.
+      const wait = h.github.waitForWorkflowRun;
+      h.github.waitForWorkflowRun = (...input) => {
+        h.deploys.conclusion = h.data.app === DATA ? "failure" : "success";
+        return wait(...input);
+      };
+      const before = visits(h);
+      const error = await caught(run(h));
+      expect(error.message).toContain("The maintenance window failed");
+      expect(error.message).toContain("Nothing was switched");
+      expect(error).toMatchObject({ hint: expect.stringContaining("of the release command") });
+      expect(old(h)).toMatchObject({ app: true, db: DATA });
+      expect(visits(h)).toEqual(before);
+      // The copy that the command may have changed is out again.
+      expect(h.data.app).toBe("empty");
+      const window = h.handler.requests.find(({ title }) => title.startsWith("Maintenance"));
+      expect(window?.details).toContain("first runs the release command");
+
+      h.github.waitForWorkflowRun = wait;
+      h.deploys.conclusion = "success";
+      expect(await run(h)).toMatchObject({ step: "switched", done: true });
+      expect(h.app.saw.at(-1)).toBe(DATA);
+    });
+  },
+);

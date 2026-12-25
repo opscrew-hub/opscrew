@@ -89,6 +89,8 @@ import {
 } from "./window";
 
 const MB_100 = 100 * 1024 ** 2;
+/** A release command has 30 minutes, and one that an earlier run left has as long to end. */
+const RELEASE_WAIT_MS = 90 * 60_000;
 const LISTENER = "edge.httpsListener=true";
 
 /** The minutes that a copy of `bytes` takes at most, before one showed how long it is. */
@@ -426,12 +428,14 @@ async function publishWorkflow(move: CloudMove): Promise<RetargetResult | undefi
 async function deployThere(move: CloudMove, still: string): Promise<void> {
   const { base, cloud, plan } = move;
   const { deps, github, githubApi } = base;
-  const again = `Open the run to see what failed and push a fix, then run \`${RUN_COMMAND}\` again.`;
+  const released = plan.app.releaseCommand !== undefined;
+  const again = `Open the run to see what failed${released ? " (of the release command it shows the last lines)" : ""} and push a fix, then run \`${RUN_COMMAND}\` again.`;
   await dispatchAndWaitDeployWorkflow({
     deps,
     github: { api: githubApi, owner: github.owner, repo: github.repo },
     plan,
     how: { inputs: {}, purpose: `for ${cloud}`, still, hint: again },
+    ...(released ? { timeoutMs: RELEASE_WAIT_MS } : {}),
   });
   // Before the switch Azure knows the app by its own name alone.
   const domain = httpsGap(plan, cloud) === undefined ? plan.dns.domain : undefined;
@@ -569,8 +573,9 @@ async function copyInWindow(
     await audited(base, "stop app", words, () => old.stopApp(base));
     await copyDatabase(move, db, docker, MOVE_RUNS.window, await databaseBytes(move));
   });
-  // With the deploys on again: this one starts the app there on the copied data.
-  await deployThere(move, `Your app is offline: ${words} has it stopped for the copy.`);
+  // With the deploys on again: this one runs the release command on the copied data, then starts the
+  // app there on it.
+  await deployThere(move, "Nothing was switched.");
   await saveMove(base, { ...moveOf(base), step: "migrated" });
   deps.reporter.success(`The app runs on ${cloud} with its data. The one on ${words} is stopped.`);
   await auditStep(base, "migrated", `data copied to ${cloud}; the old app stays stopped`);
@@ -629,7 +634,9 @@ export async function windowStep(
       details: [
         `1. Stop the app, its workers and its cron on ${words}. Its database keeps running and is only read.`,
         `2. Dump the database there, send the dump to ${cloud} and load it, in the place of what the app on ${cloud} has now.`,
-        `3. Deploy the app on ${cloud} again and check it at its own address.`,
+        plan.app.releaseCommand === undefined
+          ? `3. Deploy the app on ${cloud} again and check it at its own address.`
+          : `3. Deploy the app on ${cloud} again, which first runs the release command (app.releaseCommand) on the copied data, and check it at its own address. What that command takes on all the data comes on top of the minutes above.`,
         `If a step fails, the app on ${words} starts again with its data as it was.`,
         ...(byHand ? [`The app is offline for that long${after}.`] : []),
         ...(gap === undefined ? [] : [gap]),

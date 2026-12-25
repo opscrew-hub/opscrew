@@ -296,12 +296,55 @@ put back, and the app may be down until a deploy works.
   version before keeps its visitors until a new one gets ready, and the run says which of them has them.
 - To bring the old version back, revert the commit and push.
 
+### The release command
+
+When the app has a release command (`app.releaseCommand` in `opscrew/plan.yaml`, its database migrations
+for example), each deploy runs it once, before the new version gets any visitor. `design` finds the
+usual ones, such as `prisma migrate deploy`; set another in
+[`opscrew/declared.yaml`](declared-app.md) or in the plan.
+
+- **Where it runs:** on Container Apps as a job of its own in the app's environment, with the new image
+  and the app's identity, network, settings and secrets. It costs only while it runs. On a virtual
+  machine the deploy runs it in a container beside the app.
+- **When it fails,** or takes longer than 30 minutes, the deploy stops there. The new version isn't
+  started, and the one before it goes on. What a migration changed until then stays: fix it and push
+  again.
+- **What it wrote:** the run on GitHub shows its last lines when it fails. The app's secrets, the
+  passwords in its addresses, e-mail addresses and the rows that a database quotes in its errors are
+  taken out inside the app's own container, before anything is logged. An image without a shell and
+  `awk` can't take them out: then the run shows nothing of it and says so.
+  Azure's logs come a few minutes late, so a failed deploy waits for them. All of it is in the portal,
+  in the job's execution history, and on a server in `/opt/opscrew/release.log`.
+- **What it can't take out:** it knows a secret as it is and with the escapes of JSON, and the longer texts
+  inside a secret that is JSON. It doesn't recognise one in another form, such as Base64, so don't have
+  the command print secrets. A line longer than 1000 characters is cut, and says so.
+- **Never two at once:** a deploy waits for the one before it, also for a release command that a
+  cancelled run left.
+- **When you cancel the run** during the command, the command goes on to its end, and the new version
+  isn't started. The next deploy waits for that end, for up to 35 minutes, and else changes nothing
+  and says so. That is so on a virtual machine too, where Azure runs one script at a time. The command
+  is stopped after its 30 minutes.
+- **The version before keeps running meanwhile,** its workers too, on the changed database. So a
+  migration has to work with both: add first, and take away in a later deploy. See
+  [Migrations and the previous version](when-a-deploy-fails.md#migrations-and-the-previous-version).
+- **Going back** is a commit that reverts the change, and a push. That deploy runs the older code's
+  release command, which undoes no migration: the database stays as the newer version made it.
+- **An app from before this** gets it with its next `design` and `provision`, whose approval names the
+  command. If the app's start command runs the migrations too, take them out of there.
+- **On App Service you ask for it,** because it needs a Container Apps environment there, the same one as
+  [the data task](#the-data-task) and at the same price (about 22 USD a month):
+  `npx opscrew design --set network.dataSubnetCidr=10.42.14.0/27`. Without it, `design` warns when it
+  finds a release command, and refuses one that you set yourself.
+- **The deploy may read the app's logs for it.** Azure gives the right to read logs only for the whole
+  workspace, which has the app's own lines too.
+
 ### PostgreSQL extensions
 
 Azure lets a database turn on only the extensions that its server allows. Name yours in
 [`opscrew/declared.yaml`](declared-app.md) under the `postgres` service's `options.extensions`, or
 once with `--set database.extensions=vector,pg_trgm`, and the infrastructure allows them. OpsCrew can't
-reach the database inside its network, so your migrations turn them on:
+reach the database inside its network, so your migrations turn them on
+([the release command](#the-release-command) runs them):
 `CREATE EXTENSION IF NOT EXISTS vector;`. OpsCrew allows every extension it knows on Azure, and names
 any other before anything is made.
 
@@ -436,6 +479,23 @@ an app whose database is OpsCrew's, and its approval says so; an app from before
   Azure's log shows that the task has started, or at the latest when it ends. OpsCrew says so when it
   can't turn it off.
 - **It writes no file yet.** Checking a restored copy and putting it in the database's place need none.
+- **While it restores,** nobody else starts one: a second restore, undo or dump of the same database
+  waits a few seconds and stops, also from another computer. Checks go on.
+- **What runs by itself in the database** (MySQL's events, jobs of `pg_cron`) also runs on the restored
+  copy, because that is a running server. OpsCrew turns the copy's MySQL events off, locks its tables while
+  it reads them, and makes the events in the app's database, each on or off as it was, once all rows are
+  there. On PostgreSQL it reads one moment of the copy, whatever writes there meanwhile. But a job that
+  sends mail or calls an address does so from the copy too, as long as the copy exists.
+- **PostgreSQL with logical replication:** a restore stops before any change when the app's database has a
+  subscription or a logical replication slot. Drop it, restore, and set it up again.
+- **MySQL that remembers old passwords:** a restore needs `password_history` and
+  `password_reuse_interval` at 0, and stops before any change when they aren't.
+- **Names that are OpsCrew's:** the databases `opscrew_data_try`, `opscrew_data_events`,
+  `opscrew_data_new`, `opscrew_data_old` and `opscrew_data_base`, and the MySQL user `opscrew_data`.
+  Don't use them for your own: a restore deletes what has one of these names.
+- **If you stop OpsCrew while the task runs,** run the same command again before the next `provision`: it
+  follows the task to its end and takes the login's address out of the job. Azure may refuse to change a
+  job that names a login that is turned off.
 
 ### An app on a virtual machine
 

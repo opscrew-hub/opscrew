@@ -11,7 +11,7 @@ import { hasImage } from "../__fixtures__/docker";
 import { IMAGES } from "../pins";
 import { skipReason } from "../workflow/__fixtures__/sh";
 import { type After, type CutState, walk } from "./__fixtures__/states";
-import { cut, DataTaskWorld, PASSWORD } from "./__fixtures__/world";
+import { cut, DataTaskWorld, PASSWORD, until } from "./__fixtures__/world";
 import { EMPTY_MYSQL_DUMP } from "./mysql";
 
 const reason = skipReason();
@@ -70,6 +70,8 @@ describe.skipIf(reason !== undefined).each([
       host,
       `DROP USER IF EXISTS opscrew_data;
 DROP DATABASE IF EXISTS opscrew_data_try;
+DROP DATABASE IF EXISTS opscrew_data_events;
+DROP DATABASE IF EXISTS other;
 ALTER USER opscrew IDENTIFIED BY ${QUOTED} ACCOUNT UNLOCK;
 DROP DATABASE IF EXISTS app;
 CREATE DATABASE app CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`,
@@ -92,6 +94,16 @@ SELECT ROUTINE_NAME, DEFINER FROM information_schema.ROUTINES WHERE ROUTINE_SCHE
 SELECT TRIGGER_NAME, DEFINER FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = 'app';
 SELECT TABLE_NAME, DEFINER FROM information_schema.VIEWS WHERE TABLE_SCHEMA = 'app';`,
     );
+  /** The app's events there, with whether each runs and as whom. */
+  const events = (host: string) =>
+    sql(
+      host,
+      "SELECT EVENT_NAME, DEFINER, STATUS, SQL_MODE, EVENT_COMMENT, INTERVAL_VALUE, EVENT_DEFINITION FROM information_schema.EVENTS WHERE EVENT_SCHEMA = 'app' ORDER BY 1;",
+    );
+  /** One that writes all the time, and one that is off. */
+  const EVENTS = `SET SESSION sql_mode = 'ANSI_QUOTES';
+CREATE EVENT ticks ON SCHEDULE EVERY 1 SECOND COMMENT 'one a second' DO INSERT INTO orders (note) VALUES ('tick');
+CREATE EVENT sleeps ON SCHEDULE EVERY 1 SECOND DISABLE DO DELETE FROM orders;`;
   const run = (job: string, env: Record<string, string> = {}, script?: string) =>
     world.task(
       { DATA_JOB: job, DATA_HOST: live, DATA_PORT: "3306", DATA_NAME: "app", ...env },
@@ -266,7 +278,7 @@ GRANT ${RIGHTS} ON *.* TO opscrew WITH GRANT OPTION;`,
     // nothing left to load.
     expect(copies({}, cutRun).status === 0).toBe(at.startsWith("  let_in"));
     if (wayBack === false) {
-      copies({}, cut(world.script, "waits_for() {"));
+      copies({}, cut(world.script, '  if ! lock_out "$(sed'));
       expect(run("undo", { DATA_RUN: "snap-1" }).last).toContain("reason=no-way-back");
     }
     expect(copies().last).toBe("done job=copy tables=3 rows=50");
@@ -419,7 +431,8 @@ GRANT ${RIGHTS} ON *.* TO opscrew WITH GRANT OPTION;`,
     // After a cut the app stays out, and the next good copy lets it in.
     fresh(copy, 25);
     copies({}, cut(world.script, "  step=compare"));
-    sql(copy, made, "app");
+    // Another copy: nothing of the run before is on it.
+    sql(copy, `DROP DATABASE IF EXISTS opscrew_data_events; ${made}`, "app");
     expect(copies().last).toMatch(/^failed job=copy step=schema .* app=out/);
     expect(finds()).toBe("out");
     fresh(copy, 25);
@@ -451,7 +464,7 @@ ALTER DATABASE app CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;`,
     expect(settings()).toBe(before);
     sql(
       copy,
-      "CREATE EVENT late ON SCHEDULE EVERY 1 SECOND DO INSERT INTO app.orders (note) VALUES ('late');",
+      "DROP DATABASE IF EXISTS opscrew_data_events; CREATE EVENT late ON SCHEDULE EVERY 1 SECOND DO INSERT INTO app.orders (note) VALUES ('late');",
       "app",
       "opscrew",
     );
@@ -465,6 +478,181 @@ ALTER DATABASE app CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;`,
     fresh(live, 40);
     fresh(copy, 25);
   });
+
+  describe("with an event on the copy that writes every second", () => {
+    const wants = () => {
+      fresh(live, 40);
+      fresh(copy, 25);
+      sql(copy, EVENTS, "app", "opscrew");
+      // One of another database writes there as well.
+      sql(
+        copy,
+        "CREATE DATABASE other; CREATE EVENT other.writes ON SCHEDULE EVERY 1 SECOND DO INSERT INTO app.orders (note) VALUES ('other');",
+      );
+      return events(copy);
+    };
+    /** It is whole, and what runs by itself runs on. */
+    const runsOn = async (has: string) => {
+      expect(events(live)).toBe(has);
+      const then = Number(orders());
+      await until(() => Number(orders()) > then);
+      expect(sql(live, "SELECT COUNT(*) FROM orders WHERE note LIKE 'order %';", "app")).toBe("25");
+      run("finish", { DATA_RUN: "snap-1" });
+    };
+    afterAll(() => {
+      fresh(live, 40);
+      fresh(copy, 25);
+    }, HOOK_MS);
+
+    it("puts the copy in the live one's place, whose events run again", async () => {
+      const has = wants();
+      const { last, output } = copies();
+      expect(last).toMatch(/^done job=copy tables=3 rows=\d+$/);
+      // Nothing wrote to the live one before it was compared: the event only came after it.
+      const [, source] = /count of=source tables=3 rows=(\d+)/.exec(output) ?? [];
+      const [, now] = /count of=live tables=3 rows=(\d+)/.exec(output) ?? [];
+      expect(Number(now) - Number(source)).toBeLessThan(10);
+      await runsOn(has);
+    });
+
+    it.each([
+      ["while the source is tried", "  loads=$?"],
+      ["with the app locked out and nothing changed", "  note emptied"],
+      ["while it loads", `  echo "SELECT 'loaded';"`],
+      ["before the app comes back", "  let_in\n}\n\n# Goes on"],
+    ])("does so after a cut %s", async (_name, at) => {
+      const has = wants();
+      expect(copies({}, cut(world.script, at)).status).not.toBe(0);
+      expect(copies().last).toMatch(/^done job=copy tables=3 rows=\d+$/);
+      await runsOn(has);
+    });
+
+    it("says what to do when something else still writes to the copy", () => {
+      wants();
+      const long = world.background(
+        copy,
+        [
+          ...["mysql", "-h127.0.0.1", "-uopscrew", "app", "-e"],
+          "START TRANSACTION; INSERT INTO orders (note) VALUES ('long'); SELECT SLEEP(120);",
+        ],
+        { MYSQL_PWD: PASSWORD },
+      );
+      const soon = world.script.replace("lock_wait_timeout = 240", "lock_wait_timeout = 3");
+      expect(soon).not.toBe(world.script);
+      const { last } = copies({}, soon);
+      long.kill();
+      expect(last).toContain("failed job=copy step=source reason=busy-source app=in");
+      expect(finds()).toBe("40");
+    });
+  });
+
+  it("leaves the live database's own events as they are when a restore is undone", () => {
+    fresh(live, 40);
+    sql(live, EVENTS, "app", "opscrew");
+    const before = [look(), events(live)];
+    expect(copies({}, cut(world.script, "  note emptied")).status).not.toBe(0);
+    expect(run("undo", { DATA_RUN: "snap-1" }).last).toBe("done job=undo back=yes");
+    expect([look(), events(live)]).toEqual(before);
+    fresh(live, 40);
+  });
+
+  it.each([
+    ["before the app is locked out", "make_keeper() {\n", "40"],
+    ["while the app is locked out", "  note emptied\n", "out"],
+  ])("lets no second job in beside one, %s", async (_name, at, has) => {
+    fresh(live, 40);
+    const waits = world.script.replace(at, (line) =>
+      line.endsWith("{\n") ? `${line}  sleep 40\n` : `  sleep 40\n${line}`,
+    );
+    expect(waits).not.toBe(world.script);
+    const first = world.taskBeside(
+      {
+        ...{ DATA_JOB: "copy", DATA_HOST: live, DATA_PORT: "3306", DATA_NAME: "app" },
+        ...{ DATA_SOURCE_HOST: copy, DATA_DISK_BYTES: DISK, DATA_RUN: "snap-1" },
+      },
+      waits,
+    );
+    await until(() => sql(live, "SELECT IS_USED_LOCK('opscrew_data') IS NOT NULL;") === "1");
+    if (has === "out") await until(locked);
+    expect(finds()).toBe(has);
+    expect(copies().last).toBe("failed job=copy step=alone reason=other-job app=unknown");
+    expect(finds()).toBe(has);
+    // A check changes nothing, and waits for nobody.
+    expect(run("check").last).toMatch(has === "out" ? /reason=locked/ : /^done /);
+    expect(await first).toBe("done job=copy tables=3 rows=50");
+    // Nothing of its lock is left, nor of a killed job's.
+    expect(copies({}, cut(world.script, "finished() {")).status).not.toBe(0);
+    const from = Date.now();
+    expect(run("finish", { DATA_RUN: "snap-1" }).last).toBe("done job=finish");
+    expect(Date.now() - from).toBeLessThan(10_000);
+  });
+
+  it.each([
+    ["the server", "SET GLOBAL password_history = 3;", "SET GLOBAL password_history = 0;"],
+    [
+      "the server, for some days",
+      "SET GLOBAL password_reuse_interval = 1;",
+      "SET GLOBAL password_reuse_interval = 0;",
+    ],
+    [
+      "the app's own user",
+      "ALTER USER opscrew PASSWORD HISTORY 2;",
+      "ALTER USER opscrew PASSWORD HISTORY DEFAULT;",
+    ],
+  ])("makes nothing when %s refuses an earlier password", (_name, on, off) => {
+    fresh(live, 40);
+    const before = look();
+    sql(live, on);
+    try {
+      expect(copies().last).toBe("failed job=copy step=password reason=password-rules app=in");
+      expect(look()).toBe(before);
+      expect(finds()).toBe("40");
+    } finally {
+      sql(live, off);
+    }
+    expect(copies().last).toBe("done job=copy tables=3 rows=50");
+  });
+
+  it("leaves a routine's own lines as they are", () => {
+    fresh(live, 40);
+    fresh(copy, 25);
+    sql(
+      copy,
+      `ALTER DATABASE app CHARACTER SET latin1;
+DELIMITER ;;
+CREATE PROCEDURE says() BEGIN
+SELECT 'As an admin:
+ALTER DATABASE \`other\` CHARACTER SET latin1 COLLATE latin1_bin ;
+';
+END;;
+DELIMITER ;
+ALTER DATABASE app CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;`,
+      "app",
+      "opscrew",
+    );
+    const says = (host: string) =>
+      sql(
+        host,
+        "SELECT ROUTINE_DEFINITION, DATABASE_COLLATION FROM information_schema.ROUTINES WHERE ROUTINE_NAME = 'says';",
+      );
+    const has = says(copy);
+    expect(has).toContain("ALTER DATABASE `other`");
+    expect(copies().last).toBe("done job=copy tables=3 rows=50");
+    expect(says(live)).toBe(has);
+    fresh(copy, 25);
+  });
+
+  it.each(["finish", "undo"])(
+    "leaves nothing of a run that was cut in its trial after %s",
+    (job) => {
+      fresh(live, 40);
+      const before = look();
+      expect(copies({}, cut(world.script, "  loads=$?")).status).not.toBe(0);
+      expect(look()).toContain("opscrew_data_try");
+      expect(run(job, { DATA_RUN: "snap-1" }).last).toContain(`done job=${job}`);
+      expect(look()).toBe(before);
+    },
+  );
 
   it("copies nothing from a server that was copied while a restore ran", () => {
     fresh(live, 40);
@@ -589,7 +777,10 @@ ALTER DATABASE app CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;`,
     const failing = (text: string) =>
       copies(
         {},
-        world.script.replace("replace dumped -h", () => `replace printf '%s\\n' "${text}" -h`),
+        world.script.replace(
+          "  replace from_copy",
+          () => `  : > "$work/events"; replace printf '%s\\n' "${text}"`,
+        ),
       );
     const said = failing(
       "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '$(quoted \"as $DATA_PASSWORD said\")';",
