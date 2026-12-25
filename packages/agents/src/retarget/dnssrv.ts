@@ -16,9 +16,13 @@ import type { MoveSession } from "./session";
 import { appliesNow, pendingStop } from "./steps";
 import type { RetargetResult } from "./types";
 
-/** True when the move switches the app's records in OpsCrew Managed DNS. */
+/**
+ * True when the move switches the app's records in OpsCrew Managed DNS. With an edge in front they
+ * lead to the edge, and stay there.
+ */
 export function dnssrvMove(plan: Pick<DeployPlan, "dns">): boolean {
-  return plan.dns.provider === "dnssrv" && plan.dns.domain !== undefined;
+  const { provider, domain, edge } = plan.dns;
+  return provider === "dnssrv" && domain !== undefined && edge === undefined;
 }
 
 /** How long resolvers may keep the records' standard TTL: the wait after lowering it. */

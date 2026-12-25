@@ -49,8 +49,8 @@ import {
   abortWords,
   FINISH_ABORT_HINT,
   MOVE_WHAT,
-  managedDns,
   RUN_COMMAND,
+  rootSwitches,
 } from "./texts";
 import type { RetargetOptions, RetargetResult } from "./types";
 import { recoverInterruptedWindow, startOnWholeCopy, stepBefore } from "./window";
@@ -172,7 +172,7 @@ async function continueMove(
 async function sayNewAddress(session: MoveSession): Promise<void> {
   const { plan, servers, deps } = session;
   if (!isLostMove(session) || servers.next === undefined) return;
-  if (managedDns(plan) || dnssrvMove(plan) || (await inPlace(session))) return;
+  if (rootSwitches(plan) || dnssrvMove(plan) || (await inPlace(session))) return;
   deps.reporter.info(
     [
       ...manualRecords(plan, servers.next),

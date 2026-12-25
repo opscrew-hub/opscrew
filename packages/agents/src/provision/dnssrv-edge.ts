@@ -333,7 +333,7 @@ export async function originCertificateStep(
     before?: string | undefined;
     server: () => Promise<NetworkServer>;
     command: string;
-    phase: ProvisionPhase;
+    phase: ProvisionPhase | "retarget";
     planOnly?: boolean;
   },
 ): Promise<HostPlanOutcome | undefined> {

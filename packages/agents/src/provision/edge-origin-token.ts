@@ -165,6 +165,7 @@ export async function setupThirdPartyEdge(
   deps: Pick<PhaseDeps, "env" | "redactor">,
   plan: DeployPlan,
   services: Pick<ProvisionServices, "edgeFetch"> = {},
+  command = "opscrew provision",
 ): Promise<ThirdPartyEdgeSetup | undefined> {
   const id = thirdPartyEdgeId(plan);
   if (id === undefined) return undefined;
@@ -221,7 +222,7 @@ export async function setupThirdPartyEdge(
             "PHASE_PRECONDITION",
             `${dnsEdge.displayName} has no DNS zone matching "${plan.dns.domain}".`,
             {
-              hint: `Add the DNS zone for "${plan.dns.domain}" in ${dnsEdge.displayName}, then run \`opscrew provision\` again.`,
+              hint: `Add the DNS zone for "${plan.dns.domain}" in ${dnsEdge.displayName}, then run \`${command}\` again.`,
             },
           );
         }
@@ -245,7 +246,7 @@ export async function setupThirdPartyEdge(
         "PHASE_PRECONDITION",
         `${edge.displayName} has no DNS zone matching "${plan.dns.domain}".`,
         {
-          hint: `Add the DNS zone for "${plan.dns.domain}" in ${edge.displayName}, then run \`opscrew provision\` again.`,
+          hint: `Add the DNS zone for "${plan.dns.domain}" in ${edge.displayName}, then run \`${command}\` again.`,
         },
       );
     }

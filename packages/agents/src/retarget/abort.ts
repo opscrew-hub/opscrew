@@ -1,7 +1,7 @@
 import { rm } from "node:fs/promises";
 import type { ComputeCatalog } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
-import { appDir, edgeProxy, runtimeDir } from "@opscrew/iac-templates";
+import { appDir, edgeProxy, runtimeDir, usesOriginMtls } from "@opscrew/iac-templates";
 import {
   type CloudDeployTarget,
   type CostEstimate,
@@ -36,6 +36,7 @@ import { movingBucketKeys, removeNewBucket, renameBucketBack, writeStorageFiles 
 import { openCommand, planBeforeMove } from "./closed";
 import { byItsData } from "./copied";
 import { dnssrvMove, pointDnssrvBack } from "./dnssrv";
+import { edgeApiStep, edgeMove, edgeOriginAt, recordEdgeOrigin } from "./edge";
 import { givesUp, giveUpOldSide, needsOldSide } from "./gave-up";
 import { previousTarget } from "./layouts";
 import { inPlace, isLostMove, LOST_NAME, noWayBack, requireLostAbort } from "./lost";
@@ -65,15 +66,23 @@ import {
 } from "./session";
 import { cloudProviders, type MoveSideOptions, moveSide, placeWords, sideWords } from "./sides";
 import { abortSiteMove } from "./site-end";
-import { deployFilesChanged, pendingStop, proposeDeployFiles, storeDeploySecrets } from "./steps";
+import {
+  appliesNow,
+  deployFilesChanged,
+  pendingStop,
+  proposeDeployFiles,
+  storeDeploySecrets,
+} from "./steps";
 import { dnsSwitchPlan } from "./switch";
 import {
   ABORT_COMMAND,
+  edgeName,
   FINISH_COMMAND,
   managedDns,
   noMove,
   noSideCost,
   RUN_COMMAND,
+  rootSwitches,
 } from "./texts";
 import type { AbortRetargetOptions, RetargetResult } from "./types";
 import {
@@ -199,15 +208,22 @@ async function pointDnsBack(
     );
     return "stop" in back ? back.stop : undefined;
   }
-  if (!managedDns(plan) || stepBefore(move.step, "deployed")) return undefined;
+  if (!rootSwitches(plan) || stepBefore(move.step, "deployed")) return undefined;
   const old = sideWords(move.from.target, "old");
-  deps.reporter.step(`Checking that the DNS records of ${plan.dns.domain} point to ${old}`);
+  const behind = edgeMove(plan);
+  if (behind && usesOriginMtls(plan)) return pointEdgeBack(session, old, flags);
+  const provider = managedDns(plan) ? undefined : edgeName(plan);
+  deps.reporter.step(
+    behind
+      ? `Checking that ${provider}'s origin server is ${old}`
+      : `Checking that the DNS records of ${plan.dns.domain} point to ${old}`,
+  );
   const files = await useLayout(session, "both");
   const dns = dnsSwitchPlan(
     session,
     "old",
-    "DNS restore",
-    `Check the records in the Cloudflare dashboard (DNS → Records), then run \`${ABORT_COMMAND}\` again.`,
+    behind ? "origin server's restore" : "DNS restore",
+    `Check ${provider === undefined ? "the records in the Cloudflare dashboard (DNS → Records)" : `${provider}'s dashboard`}, then run \`${ABORT_COMMAND}\` again.`,
   );
   const input: InfraPlanInput = {
     action: "abort-dns",
@@ -215,17 +231,47 @@ async function pointDnsBack(
     costDelta: null,
     check: dns.check,
     notes: [
-      `A switch that failed half-way left some DNS records of ${plan.dns.domain} pointing at the new side; this points them back to ${old}, where the app runs.`,
+      behind
+        ? `A switch that failed half-way left ${provider}'s origin server pointing at the new side; this points it back to ${old}, where the app runs.`
+        : `A switch that failed half-way left some DNS records of ${plan.dns.domain} pointing at the new side; this points them back to ${old}, where the app runs.`,
       ...dns.notes,
     ],
   };
   const prepared = await prepareInfraPlan(session, input);
   if (prepared.kind === "pending") return pendingStop(session, prepared, flags);
-  if (prepared.kind === "unchanged") return undefined;
+  if (prepared.kind === "unchanged") {
+    if ((await edgeOriginAt(session)) !== undefined) await recordEdgeOrigin(session, "old");
+    return undefined;
+  }
   await recordAbort(session);
   const applied = await applyInfraPlan(session, input, prepared.planHash);
+  await recordEdgeOrigin(session, "old");
   await recordApply(session, { planHash: prepared.planHash, ...applied });
+  if (behind) {
+    deps.reporter.success(`${provider} sends visitors to ${old} again.`);
+    return undefined;
+  }
   deps.reporter.success(`The DNS records of ${plan.dns.domain} point to ${old} again.`);
+  return undefined;
+}
+
+/** {@link pointDnsBack} for an edge whose origin server OpsCrew sets through the edge's API (#607). */
+async function pointEdgeBack(
+  session: MoveSession,
+  old: string,
+  flags: readonly string[],
+): Promise<RetargetResult | undefined> {
+  const { deps, plan } = session;
+  const name = edgeName(plan);
+  deps.reporter.step(`Checking that ${name}'s origin server is ${old}`);
+  if (!deps.interactive) {
+    const { hash } = await edgeApiStep(session, "old", { planOnly: true });
+    if (hash !== undefined && !appliesNow(session, hash)) return pendingStop(session, hash, flags);
+  }
+  const { written } = await edgeApiStep(session, "old", {
+    beforeWrite: () => recordAbort(session),
+  });
+  if (written) deps.reporter.success(`${name} sends visitors to ${old} again.`);
   return undefined;
 }
 
