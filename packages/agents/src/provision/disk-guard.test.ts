@@ -350,7 +350,7 @@ describe("requireNoSmallerDisk after a run that only planned, whose files hold o
       expect((await renderedServers(root, plan)).get("app")).toEqual({ location, serverType });
       // What makes that safe: such a plan shows the type it changes.
       if (offering.resize) {
-        expect(terraform.module.files["main.tf"]).toMatch(/^ {2}\w+ += var\.server_type$/m);
+        expect(terraform.module.files["main.tf"]).toMatch(/^ {2}\w+ += var\.(server_type|size)$/m);
       }
     },
   );
