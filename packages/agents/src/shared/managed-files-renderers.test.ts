@@ -136,6 +136,7 @@ describe("the lists of files OpsCrew renders into a managed-cloud root", () => {
               dnsProvider,
               githubRepo: "acme/shop",
               containerPort: 3000,
+              ...dataTaskInput(azure, target),
             }) ?? []),
           ]);
         }

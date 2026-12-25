@@ -16,10 +16,11 @@ const line = (text: string) => `${DATA_TASK_MARK} ${text}`;
 const result = (job: DataTaskJob["job"], ...lines: string[]) =>
   dataTaskResult(job, { lines: ["psql: a notice", ...lines.map(line)] });
 
-/** The clouds whose infrastructure has the task, and the resource that is it. */
-const CLOUDS: readonly { id: ManagedCloudProviderId; task: string; files: string }[] = [
+/** The clouds with the task: the resource that is it, and the kind of its bucket if it has one. */
+const CLOUDS: readonly { id: ManagedCloudProviderId; task: string; files?: string }[] = [
   { id: "aws", task: "aws_ecs_task_definition", files: "aws_s3_bucket" },
   { id: "gcp", task: "google_cloud_run_v2_job", files: "google_storage_bucket" },
+  { id: "azure", task: "azurerm_container_app_job" },
 ];
 
 describe.each(CLOUDS)(
@@ -58,9 +59,9 @@ describe.each(CLOUDS)(
       expect(files.filter((name) => name.startsWith("data-task"))).toEqual([]);
     });
 
-    it("isn't data that a plan loses", () => {
+    it.skipIf(type === undefined)("isn't data that a plan loses", () => {
       const target = { provider: id } as Parameters<typeof deletedDataTexts>[0]["target"];
-      const bucket = (name: string) => ({ type, name, action: "delete" as const });
+      const bucket = (name: string) => ({ type: String(type), name, action: "delete" as const });
       expect(deletedDataTexts({ target }, [bucket("data_task")])).toEqual([]);
       expect(deletedDataTexts({ target }, [bucket("uploads")])).toHaveLength(1);
     });
@@ -74,6 +75,15 @@ describe("what the approval says of the data task", () => {
     expect(text("replace")).toBe(text("update"));
     expect(text("update")).toContain("The app and its data stay as they are.");
     expect(text("delete")).toContain("It deletes OpsCrew's data task");
+    expect(text("create")).toMatch(/It costs only while it runs\.$/);
+    const added = (...types: string[]) =>
+      dataTaskText(types.map((type) => ({ type, name: "data_task", action: "create" as const })));
+    expect(added("google_cloud_run_v2_job", "google_storage_bucket")).toMatch(
+      /costs only while it runs\. Its own bucket keeps a dump for a week at most\.$/,
+    );
+    expect(added("azurerm_container_app_job", "azurerm_container_app_environment")).toMatch(
+      /which Azure charges for all month, is in the price above\.$/,
+    );
     expect(text("no-op")).toBe("");
     const other = { type: "aws_ecs_task_definition", name: "app", action: "create" as const };
     expect(dataTaskText([other])).toBe("");
