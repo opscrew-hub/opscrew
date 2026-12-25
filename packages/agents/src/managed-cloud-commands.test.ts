@@ -15,13 +15,10 @@ import { cloudRotationLine, rotateCloudAppSecrets } from "./rotate/cloud";
 import { runSecure } from "./secure";
 import { imageStatusLines } from "./shared/phase-status";
 import {
-  deleteSnapshot,
-  drillSnapshot,
   listSnapshots,
+  restoreServerSnapshot,
   restoreSnapshot,
-  snapshotDrillScheduleOn,
   snapshotListLines,
-  snapshotScheduleOn,
   takeServerSnapshot,
   takeSnapshot,
 } from "./snapshot";
@@ -457,7 +454,7 @@ describe.each(MANAGED_CLOUDS)("opscrew snapshot on %s", (id) => {
     expect(asks(deps).length).toBe(asked);
   });
 
-  it("takes one only once its hash is approved, and says where it is restored", async () => {
+  it("takes one only once its hash is approved, and says how to prove it", async () => {
     const { deps, cloud, services } = await managedCloudProject(id);
     const asked = asks(deps).length;
     const taken = await takeSnapshot(deps, { services });
@@ -474,7 +471,7 @@ describe.each(MANAGED_CLOUDS)("opscrew snapshot on %s", (id) => {
     ]);
     expect(cloud.calls[2]?.input).toMatchObject({ region, service: database });
     expect(taken.next).toContain("`opscrew snapshot list`");
-    expect(taken.next).toContain("restore it in");
+    expect(taken.next).toContain(`opscrew restore --drill ${taken.id}`);
   });
 
   it("binds the approval to the account and the backup's id", async () => {
@@ -539,23 +536,20 @@ describe.each(MANAGED_CLOUDS)("opscrew snapshot on %s", (id) => {
     expect(cloud.calls).toEqual([]);
   });
 
-  it("refuses to restore, delete, drill and schedule plainly, and says where that is done", async () => {
+  it("refuses to restore and to copy a server's disk plainly, and says what to do", async () => {
     const { deps, cloud } = await managedCloudProject(id);
     const asked = asks(deps).length;
     for (const command of [
       () => restoreSnapshot(deps, SNAPSHOT),
-      () => deleteSnapshot(deps, SNAPSHOT),
-      () => drillSnapshot(deps, undefined),
-      () => snapshotScheduleOn(deps, { every: "daily" }),
-      () => snapshotDrillScheduleOn(deps),
+      () => takeServerSnapshot(deps),
+      () => restoreServerSnapshot(deps, "1"),
     ]) {
       await expect(command()).rejects.toMatchObject({
         code: "PHASE_PRECONDITION",
         message: expect.stringContaining(`on ${name}. Nothing was changed.`),
-        hint: expect.stringContaining("opscrew snapshot list"),
+        hint: expect.stringContaining("`opscrew snapshot"),
       });
     }
-    await expect(takeServerSnapshot(deps)).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
     expect(cloud.calls).toEqual([]);
     expect(asks(deps).length).toBe(asked);
   });

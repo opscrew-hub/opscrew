@@ -73,7 +73,7 @@ export async function snapshotRun(
  * Where `run`'s data lives ({@link SnapshotTarget}).
  * @throws OpsCrewError `PHASE_PRECONDITION` for a site on Cloudflare's hosting or GitHub Pages,
  * which keeps no data OpsCrew snapshots, for AWS, Azure and Google Cloud, whose backups
- * `opscrew snapshot` and `snapshot list` reach on their own (`./cloud`), and for a hosting account, whose snapshots
+ * the commands reach on their own (`./cloud`, `./cloud-drill`), and for a hosting account, whose snapshots
  * `opscrew snapshot` and `opscrew restore` reach through its agent (`takeHostingSnapshot`).
  */
 export function snapshotTarget(run: SnapshotRun): SnapshotTarget {
@@ -93,8 +93,8 @@ export function snapshotTarget(run: SnapshotRun): SnapshotTarget {
   if (isManagedCloudProvider(provider)) {
     throw notOnManagedCloud(
       run.plan,
-      "restore, delete, schedule, drill or copy elsewhere the snapshots of an app",
-      `\`opscrew snapshot list${run.flags}\` lists the backups of the app's database and \`opscrew snapshot${run.flags}\` takes one. The rest is in ${DATABASE_CONSOLE[provider]}.`,
+      "restore the snapshots of an app or copy them elsewhere",
+      `\`opscrew snapshot list${run.flags}\` lists the backups of the app's database and \`opscrew restore --drill${run.flags}\` proves that one restores. Putting one back is done in ${DATABASE_CONSOLE[provider]}.`,
     );
   }
   throw new OpsCrewError(

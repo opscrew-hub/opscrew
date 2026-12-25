@@ -9,12 +9,15 @@ import type {
   IacEngine,
   ManagedCloudAppServices,
   ManagedCloudConnector,
+  ManagedCloudDatabaseCopy,
+  ManagedCloudMarks,
   ManagedCloudProviderId,
   PlanSummary,
   ResourceChange,
   ResourceDrift,
 } from "@opscrew/contracts";
 import { registerBundledManagedProvider } from "@opscrew/core";
+import { DATA_TASK_MARK } from "@opscrew/iac-templates";
 import {
   type Architecture,
   type DeployPlan,
@@ -93,9 +96,6 @@ export function fakeCloud(
       createdAt: AT,
       status: "creating",
     }),
-    runRestoreDrill: async () => {
-      throw new Error("no command runs a restore drill on a managed cloud");
-    },
     ...overrides,
   };
   const kept = Object.fromEntries(
@@ -108,6 +108,53 @@ export function fakeCloud(
     ]),
   );
   return { ...(kept as unknown as ManagedCloudConnector), calls, envs: [] };
+}
+
+/** The outputs of an infrastructure whose database the data task reaches (feature 104). */
+export const DATA_TASK_OUTPUTS = {
+  database_host: "db.internal",
+  database_port: 5432,
+  database_name: "app",
+  database_user: "opscrew",
+  database_instance: "shop-api-prod-db",
+  data_task: { task: "data" },
+};
+
+/**
+ * The database servers of a cloud, for {@link managedCloudProject}'s `cloud`: `servers` are the ones
+ * a restore drill made, or `found` ones. The data task says `lines` of the copy it reads.
+ */
+export function fakeDatabaseServers(
+  input: { found?: readonly ManagedCloudDatabaseCopy[]; lines?: readonly string[] } = {},
+) {
+  const servers: ManagedCloudDatabaseCopy[] = [...(input.found ?? [])];
+  const has = (server: ManagedCloudDatabaseCopy, marks: ManagedCloudMarks) =>
+    Object.entries(marks).every(([name, value]) => server.marks[name] === value);
+  const cloud = {
+    deleteSnapshot: async () => "deleted" as const,
+    readDatabase: async () => ({
+      size: "small",
+      storageGb: 20,
+      keepsDays: 7,
+      monthlyUsd: 14.6,
+    }),
+    listDatabaseCopies: async ({ marks }) => servers.filter((server) => has(server, marks)),
+    makeDatabaseCopy: async ({ copyId, marks }) => {
+      servers.push({ id: copyId, marks, createdAt: AT });
+      return { instance: copyId, host: "copy.internal", port: "5432" };
+    },
+    deleteDatabaseCopy: async ({ copyId, marks }) => {
+      const at = servers.findIndex((server) => server.id === copyId && has(server, marks));
+      if (at >= 0) servers.splice(at, 1);
+    },
+    setDatabasePassword: async () => undefined,
+    runDataTask: async () => ({
+      lines: (
+        input.lines ?? ["count of=live database=app tables=3 rows=40", "done tables=3 rows=40"]
+      ).map((line) => `${DATA_TASK_MARK} ${line}`),
+    }),
+  } satisfies Partial<ManagedCloudConnector>;
+  return { servers, cloud };
 }
 
 /** The engine: what its next refresh-only plan (`drift`) and normal plan (`pending`) find. */

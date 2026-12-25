@@ -4,7 +4,7 @@
  * at the provider, and its copy in the off-server bucket too (read from this computer with the
  * bucket's key), also one only the bucket still holds. Destroy-grade: an approval with
  * `allowDestroy` and the id typed (`--confirm <id>` in a script, never `--yes`), audited. A
- * snapshot that went meanwhile is reported as already gone.
+ * snapshot that went meanwhile is reported as already gone. A managed cloud's backups: `./cloud`.
  */
 import { listText, OpsCrewError } from "@opscrew/core";
 import { formatUtc } from "@opscrew/secops";
@@ -12,6 +12,7 @@ import type { PhaseDeps } from "../context";
 import { endedSnapshot } from "../design/cost";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { writePlanIfChanged } from "../shared";
+import { deleteCloudSnapshot, snapshotsAtCloud } from "./cloud";
 import { hostFailure, READ_TIMEOUT_MS, type ScriptHost, scriptCommand } from "./hosts";
 import { dataListings, mergeListings } from "./list";
 import { partlyChanged, portainerDelete, readStopped, stackContainers } from "./portainer";
@@ -153,10 +154,11 @@ export async function deleteSnapshot(
   id: string,
   options: DeleteSnapshotOptions = {},
 ): Promise<DeletedSnapshot> {
+  const run = await snapshotRun(deps, options.services);
+  if (snapshotsAtCloud(run)) return deleteCloudSnapshot(run, id);
   requireSnapshotId(id, { server: true });
   // Only data snapshot IDs can name copies on a machine or in the off-server bucket.
   const data = SNAPSHOT_ID.test(id);
-  const run = await snapshotRun(deps, options.services);
   const { environment, flags } = run;
   const target = snapshotTarget(run);
   await requireNoDeployOrMove(run, "delete a snapshot");
