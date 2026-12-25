@@ -379,7 +379,7 @@ function summaryOf(
     ...(workers.length === 0
       ? []
       : [
-          `${listText(workers)} ${workers.length === 1 ? "stays" : "stay"} stopped on ${cloud} until ${database === undefined ? "the old app is stopped after the switch" : "the window has copied the data"}.`,
+          `${listText(workers)} ${workers.length === 1 ? "stays" : "stay"} stopped on ${cloud} until ${database === undefined ? "the old app is stopped after the switch" : "the window has copied the data"}. Until its infrastructure is complete, usually some minutes, ${workers.length === 1 ? "its service runs" : "their services run"} a placeholder that does nothing, never the app's code.`,
         ]),
     ...(cache === undefined ? [] : [`${cache.name} starts empty on ${cloud}.`]),
     ...(bucket === undefined

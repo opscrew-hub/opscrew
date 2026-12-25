@@ -151,7 +151,7 @@ export function withHttps(
 }
 
 /** Where the app answers at the cloud, before its domain leads there. */
-async function addressOf(move: CloudMove): Promise<string> {
+export async function addressOf(move: CloudMove): Promise<string> {
   const address = phasesOf(move).endpoint(await cloudOutputs(move));
   if (address === undefined) throw notHere(move);
   return address;
@@ -238,6 +238,8 @@ export async function makeStep(move: CloudMove): Promise<RetargetResult | undefi
       if ("stop" in secured) return secured.stop;
     }
   }
+  // After the last apply, which would set their counts again. Only a placeholder ran until now.
+  await stopWorkers(move);
   if (domain !== undefined && httpsGap(plan, cloud) === undefined) {
     base.deps.reporter.step(`Checking the certificate of ${domain} on ${cloud}`);
     await awaitApp(
@@ -449,7 +451,7 @@ async function deployThere(move: CloudMove, still: string): Promise<void> {
 export async function deployStep(move: CloudMove): Promise<RetargetResult | undefined> {
   const { base, cloud } = move;
   await trialCopy(move);
-  // Before the workflow is there, which a merge runs by itself.
+  // Again before the workflow is there, which a merge runs by itself: nobody else may have started them.
   await stopWorkers(move);
   const waits = await publishWorkflow(move);
   if (waits !== undefined) return waits;

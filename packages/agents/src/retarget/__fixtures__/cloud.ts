@@ -401,8 +401,9 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     if (container.image !== IMAGES.nodeAlpine.ref) return start?.(container);
     const mount = container.mounts.find(({ target }) => target === "/dump");
     const files = docker.volumes.get(mount?.source ?? "")?.files;
+    const memory = container.mounts.find((one) => one.memory === true);
     const dump =
-      container.files?.get("tmp/opscrew-send.dump")?.data ??
+      docker.volumes.get(memory?.source ?? "")?.files.get("send.dump")?.data ??
       files?.get("app.dump")?.data ??
       files?.get("all.sql")?.data ??
       Buffer.from("");
@@ -523,8 +524,11 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     accounts.addRecord(zone, { ...own, type: "A", content: SERVER_IPV4 });
     accounts.addRecord(zone, { ...own, type: "AAAA", content: SERVER_IPV6 });
   }
-  /** Where the user's own DNS sends the domain, and whether it proves the domain to the cloud. */
-  const byHand = { proved: false, moved: false };
+  /**
+   * Where the user's own DNS sends the domain, and whether it proves the domain to the cloud; `hidden`
+   * when a proxy's addresses are all that is seen of it.
+   */
+  const byHand = { proved: false, moved: false, hidden: false };
   /** Cloudflare answers no question. */
   const lost: { reads?: boolean } = {};
   const atCloud = () =>
@@ -550,8 +554,12 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
   Object.assign(h.services, {
     engine: async () => both,
     sharedCloudflare: new CloudflareClient({ token, fetch: atCloudflare, sleep: async () => {} }),
-    resolve: async () =>
-      atCloud() ? ["198.51.100.77"] : dns === "cloudflare" ? ["104.16.0.1"] : [SERVER_IPV4],
+    resolve: async (name: string) =>
+      name === there.address
+        ? ["198.51.100.77"]
+        : byHand.hidden
+          ? ["104.16.0.9"]
+          : atCloud() ? ["198.51.100.77"] : dns === "cloudflare" ? ["104.16.0.1"] : [SERVER_IPV4],
     resolveCname: async (name: string) => {
       if (id === "azure" && name === DOMAIN && atCloud()) return [there.address];
       if (id !== "azure" && provedHere() && normal(name) === normal(there.proof.name)) {

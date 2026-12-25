@@ -404,7 +404,9 @@ there, the old app starts again and the next run repeats the window.
    `npx opscrew retarget` again. From the merge on, pushes deploy to the cloud and no longer to the
    old side, which keeps serving the version it has. OpsCrew then deploys the app there and checks
    it at the cloud's own address. The app's workers stay stopped in the cloud until the window, so
-   that they do no work on a database that is still empty.
+   that they do no work on a database that is still empty. OpsCrew stops them as soon as the
+   infrastructure is complete; in the minutes before that, their services run a placeholder that does
+   nothing, never your app's code.
 4. **The maintenance window.** The DNS change is shown and approved first. Then the window, with its
    own approval: the app stops on the old side, its database is dumped, sent and loaded in full, the
    app is deployed there again on that data and checked, and its workers start. If any of it
@@ -438,7 +440,8 @@ domain leads: it starts nothing until it knows.
 
 To Azure it goes through the app's own container registry instead, since OpsCrew opens no storage
 account to the internet. The old server encrypts it first, with a key made for that one copy, and
-gets a sign-in for one repository made for the move (`opscrew_move_dump`). The key is in the Key
+gets a sign-in for one repository made for the move (`opscrew_move_dump`). The sign-in and the key
+are only in that server's memory, never in a file on its disk. The key is in the Key
 Vault of OpsCrew's data task, which refuses a copy that was cut or changed. After the copy OpsCrew
 deletes the repository and turns the key off; if it can't, it names the commands that do.
 
@@ -451,7 +454,9 @@ after the switch: it stops the app in the cloud, starts the old one, points your
 and deletes everything the move made in the cloud, database included. What the app wrote there after
 the switch is lost then, so it asks for the app's name first. Your app is offline until the old one
 runs. With DNS elsewhere you point your domain back yourself, and OpsCrew deletes nothing in the
-cloud before it does. `npx opscrew retarget --finish` checks that the app answers from the
+cloud before it does. Behind a proxy, OpsCrew sees only the proxy's addresses. It then checks that
+the app answers on the old side, and asks you to type the domain to confirm that it leads there again.
+A script stops there: confirm it in a terminal. `npx opscrew retarget --finish` checks that the app answers from the
 cloud, then removes the old side as [after any move](#finishing-the-move). Until you approve that
 removal, you can still abort.
 
