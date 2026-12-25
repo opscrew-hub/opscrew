@@ -549,7 +549,9 @@ async function replaceSecrets(
   secrets: Readonly<Record<string, string>>,
 ): Promise<void> {
   for (const [name, value] of Object.entries(secrets)) {
-    await setSecretAt(deps, github, deploySecretPlace(plan, name), value);
+    await setSecretAt(deps, github, deploySecretPlace(plan, name), value, undefined, {
+      fromServer: true,
+    });
   }
   const appEnv = secrets[DEPLOY_SECRETS.appEnv];
   if (appEnv !== undefined) await recordAppEnvText(deps, plan, appEnv);

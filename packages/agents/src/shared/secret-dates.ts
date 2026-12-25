@@ -19,7 +19,7 @@ const SecretDateSchema = z.strictObject({
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
 });
 
-/** By repository (`owner/repo`), then secret (`<environment>/<name>` in a GitHub environment). */
+/** By repository (`owner/repo` in lower case), then secret (`<environment>/<name>` in a GitHub environment). */
 const SecretDatesSchema = z.record(z.string(), z.record(z.string(), SecretDateSchema));
 
 export type SecretDates = z.infer<typeof SecretDatesSchema>;
@@ -42,6 +42,10 @@ export interface DatedRepository {
 const keyOf = ({ name, environment }: Place) =>
   environment === undefined ? name : `${environment}/${name}`;
 
+/** GitHub takes a repository's name in any letter case. */
+const repositoryKey = ({ owner, repo }: Pick<DatedRepository, "owner" | "repo">) =>
+  `${owner}/${repo}`.toLowerCase();
+
 /** The dates this computer keeps; `undefined` without the file (from before OpsCrew kept them). */
 export function readSecretDates(paths: Paths): Promise<SecretDates | undefined> {
   return readValidJson(join(paths.projectHomeDir, SECRET_DATES_FILE), SecretDatesSchema);
@@ -54,10 +58,10 @@ function secretDatesText(dates: SecretDates): string {
 /** The date kept of the secret at `place`, if any. */
 export function keptSecretDate(
   dates: SecretDates | undefined,
-  { owner, repo }: Pick<DatedRepository, "owner" | "repo">,
+  github: Pick<DatedRepository, "owner" | "repo">,
   place: Place,
 ): z.infer<typeof SecretDateSchema> | undefined {
-  return dates?.[`${owner}/${repo}`]?.[keyOf(place)];
+  return dates?.[repositoryKey(github)]?.[keyOf(place)];
 }
 
 /** When GitHub last got the secret; `undefined` where it has none, or the API can't say. */
@@ -73,15 +77,16 @@ export async function secretUpdatedAt(
 /** Keeps the date of the secret at `place`, or forgets it (`undefined`). */
 export async function keepSecretDate(
   paths: Paths,
-  { owner, repo }: Pick<DatedRepository, "owner" | "repo">,
+  github: Pick<DatedRepository, "owner" | "repo">,
   place: Place,
   date: z.infer<typeof SecretDateSchema> | undefined,
 ): Promise<void> {
   const dates = (await readSecretDates(paths)) ?? {};
-  const { [keyOf(place)]: _old, ...others } = dates[`${owner}/${repo}`] ?? {};
+  const repository = repositoryKey(github);
+  const { [keyOf(place)]: _old, ...others } = dates[repository] ?? {};
   const next = {
     ...dates,
-    [`${owner}/${repo}`]: { ...others, ...(date === undefined ? {} : { [keyOf(place)]: date }) },
+    [repository]: { ...others, ...(date === undefined ? {} : { [keyOf(place)]: date }) },
   };
   await writeFileAtomic(join(paths.projectHomeDir, SECRET_DATES_FILE), secretDatesText(next), {
     mode: 0o600,
@@ -109,7 +114,8 @@ export async function secretStored(
  * Stores a secret with `write`, then keeps when GitHub says it got it. A date GitHub can't give, or
  * still the one from before the write, is kept as none: unknown, which stops nothing later. With
  * `fromServer` (the value isn't from this computer's record), a secret something else stored since
- * keeps the date it had here, so a later run still stops at this computer's older values.
+ * keeps the date it had here, so a later run still stops at this computer's older values, and one
+ * without a date here stays without: nobody knows how old this computer's values are.
  */
 export async function storeDated(
   paths: Paths,
@@ -122,8 +128,8 @@ export async function storeDated(
   const before = await secretUpdatedAt(github, place).catch(() => undefined);
   await write();
   const kept = keptSecretDate(await readSecretDates(paths), github, place);
-  const outdated = kept !== undefined && before !== undefined && before !== kept.updatedAt;
-  if (options.fromServer === true && outdated) return;
+  const current = kept !== undefined && (before === undefined || before === kept.updatedAt);
+  if (options.fromServer === true && !current) return;
   const updatedAt = await secretUpdatedAt(github, place).catch(() => undefined);
   await keepSecretDate(
     paths,
