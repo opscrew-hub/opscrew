@@ -174,9 +174,21 @@ Google's client, every container on the server can do the same.
   allow them, or change the app to Google's own client.
 - **Google's address for S3 clients doesn't have every feature of S3.** Try to upload, read and delete a
   file after the first deploy.
-- **Pass no key in the code with Google's client.** Create it without them, `new Storage()` or
-  `storage.Client()`, and it finds the sign-in by itself. `design` names the files that pass a key file,
-  and `npx opscrew adapt` changes them.
+- **Google's client gets no key.** Create it without one, `new Storage()` or `storage.Client()`, and it
+  finds the sign-in by itself. `design` names the files that pass a key file, and `npx opscrew adapt`
+  changes them. On your own computer, set `GOOGLE_APPLICATION_CREDENTIALS` to a key file, or sign in with
+  `gcloud auth application-default login`: the client reads either by itself.
+- **An S3 client on your own computer** can go on using MinIO: put its keys in `AWS_ACCESS_KEY_ID` and
+  `AWS_SECRET_ACCESS_KEY`, which the client reads by itself, and pass an endpoint only when the
+  environment has one. MinIO's own client doesn't work with the bucket: with it, OpsCrew keeps your
+  storage unless you answer `false`, and `adapt` then changes the code to AWS's client.
+- **AWS keys the app uses for something else** (SES, SQS, Bedrock) stop working when they are in
+  `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, which then hold the bucket's key. Before the deploy,
+  give that client keys under names of its own, such as `SES_ACCESS_KEY_ID`.
+- **The key of your former storage** leaves Secret Manager with the apply, or the bucket's key takes its
+  place there. `provision` names it: once the app runs with its bucket, revoke it where you made it.
+- **No file can be public.** An upload that asks for it (`makePublic()`, `predefinedAcl`, or
+  `ACL: "public-read"` with an S3 client) fails. Show files through the app, or with a link it signs.
 - **Signed links.** With Google's client, a link is only sure to work for 12 hours, even when the app asks
   for days. With an S3 client it works for 7 days at most, and no longer once the key is replaced. Sign a
   link when the page is opened, and don't store it or send it in an email. Google's clients for Node.js
@@ -201,9 +213,13 @@ Google's client, every container on the server can do the same.
   what OpsCrew has of the app, and `design` says so. The answer `keepExternalServices.s3` in
   `npx opscrew interview` decides it: `true` keeps your storage, with its name and keys as the app's
   variables, and `false` makes the bucket. OpsCrew doesn't copy files between the two.
-- **An app that is deployed already** stays as it is, with the bucket an earlier OpsCrew made, until you
-  answer `false`. That bucket is then connected, with its files.
-- **Going back to your own storage** leaves the bucket and its files where they are, and the key goes.
+- **An app that is deployed already** keeps its storage until you answer `false`, on any computer, also one
+  without the infrastructure's state. From the next deploy after that answer it looks for its files in the
+  bucket, so copy them there first. A bucket that an earlier OpsCrew made is then connected.
+- **Going back to your own storage** (`true`) leaves the bucket and its files where they are, and you pay
+  for what it holds. The key goes.
+- **`provision` never deletes the bucket.** When a plan would, because `opscrew/plan.yaml` lost it for
+  example, it names the bucket and stops before anything changes. `opscrew design` puts the bucket back.
 - **Each environment** has a bucket and an account of its own.
 
 ### Old versions of the app's files

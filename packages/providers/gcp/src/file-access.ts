@@ -64,8 +64,22 @@ export function gcpBucketMonthlyUsd(use: BucketUse, region: string): number {
   return roundUsd(regionalUsd(kept + reads, region) + use.egressGbPerMonth * rates.egressPerGb);
 }
 
-const bucketWhy = ({ storageGb, egressGbPerMonth }: BucketUse, s3Key: boolean) =>
-  `A private Cloud Storage bucket for the app's files, ${s3Key ? "which the app's S3 client reaches with a key for this bucket alone" : "which only the app's own service account reaches: no key exists"}. Priced for ${storageGb} GB stored and ${egressGbPerMonth} GB sent a month, with their requests (--set storage.storageGb and storage.egressGbPerMonth).`;
+/** What the bucket is for and costs: only what it holds once the app no longer uses it. */
+function priceOf(
+  { storageGb, egressGbPerMonth }: BucketUse,
+  region: string,
+  { connected, s3Key }: { connected: boolean; s3Key: boolean },
+): Pick<GcpComponentDecision, "monthlyCostUsd" | "why"> {
+  return connected
+    ? {
+        why: `A private Cloud Storage bucket for the app's files, ${s3Key ? "which the app's S3 client reaches with a key for this bucket alone" : "which only the app's own service account reaches: no key exists"}. Priced for ${storageGb} GB stored and ${egressGbPerMonth} GB sent a month, with their requests (--set storage.storageGb and storage.egressGbPerMonth).`,
+        monthlyCostUsd: gcpBucketMonthlyUsd({ storageGb, egressGbPerMonth }, region),
+      }
+    : {
+        why: `The private Cloud Storage bucket the app no longer uses, with the files in it. Priced for ${storageGb} GB stored (--set storage.storageGb).`,
+        monthlyCostUsd: gcpBucketMonthlyUsd({ storageGb, egressGbPerMonth: 0 }, region),
+      };
+}
 
 /** The plan's bucket for `bucket`. */
 export function gcpBucketDecision(
@@ -73,16 +87,16 @@ export function gcpBucketDecision(
   region: string,
 ): GcpComponentDecision {
   const { storageGb, egressGbPerMonth } = bucket;
-  const s3Key = bucket.s3Key === true;
+  const connected = bucket.connected !== false;
+  const s3Key = connected && bucket.s3Key === true;
   return {
     service: GCP_BUCKET_SERVICE,
-    why: bucketWhy(bucket, s3Key),
+    ...priceOf(bucket, region, { connected, s3Key }),
     alternatives: [],
-    monthlyCostUsd: gcpBucketMonthlyUsd(bucket, region),
     config: {
-      appAccess: true,
-      browserUploads: bucket.browserUploads,
-      signsLinks: bucket.signsLinks === true,
+      appAccess: connected,
+      browserUploads: connected && bucket.browserUploads,
+      signsLinks: connected && bucket.signsLinks === true,
       s3Key,
       ownName: bucket.existing !== true,
       storageGb,
@@ -91,12 +105,12 @@ export function gcpBucketDecision(
   };
 }
 
-/** What of `target`'s bucket follows its settings and region: nothing without the app's bucket. */
+/** What of `target`'s bucket follows its settings and region: nothing for one of an earlier OpsCrew. */
 export function gcpBucketPrice(
   target: Pick<GcpTarget, "components" | "region">,
 ): Pick<GcpComponentDecision, "monthlyCostUsd" | "why"> | undefined {
   const config = target.components.storage?.config;
-  if (config === undefined || gcpAppBucket(target) === undefined) return undefined;
+  if (config === undefined || typeof config.appAccess !== "boolean") return undefined;
   const [storageGb = 0, egressGbPerMonth = 0] = SIZES.map((name) => {
     const value = config[name] ?? 0;
     if (typeof value === "number" && value >= 0) return value;
@@ -113,7 +127,7 @@ export function gcpBucketPrice(
     );
   }
   const use = { storageGb, egressGbPerMonth };
-  return { monthlyCostUsd: gcpBucketMonthlyUsd(use, target.region), why: bucketWhy(use, key) };
+  return priceOf(use, target.region, { connected: config.appAccess, s3Key: key });
 }
 
 /**

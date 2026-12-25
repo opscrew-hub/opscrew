@@ -45,7 +45,12 @@ import {
   splitSettingOf,
 } from "../shared/app-env";
 import { changeGenerated, GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
-import { connectedBucket, MANAGED_BUCKET, storageKeyVariables } from "../shared/cloud-bucket";
+import {
+  connectedBucket,
+  isGoogleKeyVariable,
+  MANAGED_BUCKET,
+  storageKeyVariables,
+} from "../shared/cloud-bucket";
 import { makesDatabase, replacesDatabase } from "../shared/cloud-data";
 import { readValidJson } from "../shared/files";
 import { writeManagedSecrets } from "../shared/managed-cloud";
@@ -1177,8 +1182,9 @@ function needlessNames(
 }
 
 /**
- * What to do with the keys of the app's former storage that `connector`'s store still has, once the
- * app is connected to OpsCrew's bucket: nothing deletes them there.
+ * What to do with the keys of the app's former storage that `connector`'s store has, while the app is
+ * connected to OpsCrew's bucket. A `kept` store goes on having them; otherwise the apply takes them
+ * out, or writes the bucket's own key in their place.
  */
 export async function leftStorageKeys(
   deps: Pick<PhaseDeps, "paths">,
@@ -1187,14 +1193,22 @@ export async function leftStorageKeys(
     connector: Pick<ManagedCloudConnector, "storedSecrets">;
     region: string;
     store: string;
+    outputs: Readonly<Record<string, unknown>>;
+    kept: boolean;
   },
 ): Promise<string | undefined> {
-  const { plan, connector, region, store } = input;
+  const { plan, connector, region, store, outputs, kept } = input;
   if (connectedBucket(plan) === undefined) return undefined;
   const gets = new Set(plan.app.env.map(({ name }) => name));
-  const names = ((await readFacts(deps))?.envVars ?? [])
-    .map(({ name }) => name)
-    .filter((name) => isStorageKeyName(name) && !gets.has(name));
+  // Until the bucket has a key, what is under the names of its halves is the user's.
+  const halves = outputs.files_key_account === undefined ? storageKeyVariables(plan) : undefined;
+  const names = [
+    ...((await readFacts(deps))?.envVars ?? [])
+      .map(({ name }) => name)
+      .filter((name) => (isStorageKeyName(name) || isGoogleKeyVariable(name)) && !gets.has(name)),
+    ...(halves?.ids ?? []),
+    ...(halves?.secrets ?? []),
+  ];
   if (names.length === 0) return undefined;
   const left = await connector.storedSecrets?.({
     region,
@@ -1204,7 +1218,11 @@ export async function leftStorageKeys(
   });
   if (left === undefined || left.length === 0) return undefined;
   const one = left.length === 1;
-  return `${listText(left)} ${one ? "is" : "are"} still in ${store}, from when the app used storage of its own, and the app no longer gets ${one ? "it" : "them"}. Once the app runs with its bucket and you copied its files, delete ${one ? "it" : "them"} there and revoke the key where you made it.`;
+  const [is, it] = one ? ["is", "it"] : ["are", "them"];
+  const then = "Once the app runs with its bucket and you copied its files,";
+  return kept
+    ? `${listText(left)} ${is} still in ${store}, from when the app used storage of its own, and the app no longer gets ${it}. ${then} delete ${it} there and revoke the key where you made it.`
+    : `${listText(left)} in ${store} ${is} from when the app used storage of its own, and the app no longer gets ${it} after this apply. ${then} revoke the old key where you made it.`;
 }
 
 /** What went with a service that is no longer in the state; nothing when the store has it all. */

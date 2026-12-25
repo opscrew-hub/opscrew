@@ -330,21 +330,27 @@ const callsOf = (text: string, call: RegExp): string[][] =>
  * in it. What the code gives only when it has some (`key ? { … } : undefined`) doesn't count, nor
  * a sign-in the SDK finds. A variable is followed to where `text` sets it.
  */
-function jsGivesKeys(text: string, value: string, follows = 3): boolean {
+function jsGivesKeys(
+  text: string,
+  value: string,
+  isKey: (name: string, its: string) => boolean = (name) => name === "accessKeyId",
+  follows = 3,
+): boolean {
   if (JS_KEYS_CALL.test(value)) return true;
   if (/^\w+$/.test(value)) {
     const set = new RegExp(`\\b(?:const|let|var)\\s+${value}\\b[^=;\\n]*=(?![=>])\\s*`).exec(text);
     const [to] = set === null ? [] : topLevelParts(text.slice(set.index + set[0].length), true);
-    return to !== undefined && follows > 0 && jsGivesKeys(text, to, follows - 1);
+    return to !== undefined && follows > 0 && jsGivesKeys(text, to, isKey, follows - 1);
   }
   const inner = /^\{([\s\S]*)\}[^{}]*$/.exec(value)?.[1];
   if (inner === undefined) return false;
   return topLevelParts(inner).some((part) => {
     const spread = /^\.\.\.(\w+)$/.exec(part)?.[1];
-    if (spread !== undefined) return jsGivesKeys(text, spread, follows - 1);
+    if (spread !== undefined) return jsGivesKeys(text, spread, isKey, follows - 1);
     const [, name, its] = /^["']?(\w+)["']?\s*(?::\s*([\s\S]*))?$/.exec(part) ?? [];
-    if (name === "accessKeyId") return true;
-    return name === "credentials" && jsGivesKeys(text, its ?? name, follows);
+    if (name === undefined) return false;
+    if (isKey(name, its ?? name)) return true;
+    return name === "credentials" && jsGivesKeys(text, its ?? name, isKey, follows);
   });
 }
 
@@ -355,15 +361,19 @@ function pyGivesKey(text: string, value: string): boolean {
   return !MAY_BE_MISSING.test(set?.exec(text)?.[1] ?? "");
 }
 
-/** Google's own client with a key of its own: a file with one, or the key itself. */
-const GOOGLE_KEYS = [
-  /\bnew\s+(?:\w+\.)?Storage\s*\(\s*\{[^}]*\b(?:keyFilename|keyFile|credentials)\b/,
-  /\bstorage\.Client\.from_service_account_(?:json|info)\s*\(/,
-  /\bstorage\.Client\s*\([^)]*\bcredentials\s*=/,
-  /^GS_CREDENTIALS\s*=/m,
+/** JavaScript that makes Google's own client, and what gives it a key: a file, or the key itself. */
+const JS_GOOGLE_CLIENT = /\bnew\s+(?:\w+\.)?Storage\s*\(/g;
+const JS_GOOGLE_KEY = /^(?:keyFilename|keyFile|credentials)$/;
+/** The same in Python. */
+const PY_GOOGLE_CLIENT = /\bstorage\.Client\s*\(/g;
+const PY_GOOGLE_FILE = /\bstorage\.Client\.from_service_account_(?:json|info)\s*\(/;
+const PY_GOOGLE_KEY = /^credentials\s*=\s*([\s\S]*)$/;
+const DJANGO_GOOGLE_KEYS = [
+  /^[ \t]*GS_CREDENTIALS\s*=\s*(.*)$/gm,
+  /["']credentials["']\s*:\s*(.*)$/gm,
 ];
 
-/** What `text` of the app's own `file` does with S3, for an app that is to sign in without keys. */
+/** What `text` of the app's own `file` does with its storage, for an app that signs in without keys. */
 export function storageCode(
   file: string,
   text: string,
@@ -374,30 +384,43 @@ export function storageCode(
   /** It gives Google's own client a key. */
   readonly googleKeys: boolean;
 } {
-  const found = {
-    signsLinks: SIGNS_LINKS.test(text),
-    minio: MINIO_CLIENT.test(text),
-    googleKeys: GOOGLE_KEYS.some((pattern) => pattern.test(text)),
-  };
+  const found = { signsLinks: SIGNS_LINKS.test(text), minio: MINIO_CLIENT.test(text) };
   if (!file.endsWith(".py")) {
     const code = text.replace(/\/\*[\s\S]*?\*\/|(?<=^|\s)\/\/.*$/gm, "");
-    const passesKeys = [JS_S3_CLIENT, JS_SHARED_SETTINGS].some((call) =>
-      callsOf(code, call).some(([settings = ""]) => jsGivesKeys(code, settings)),
-    );
-    return { ...found, passesKeys };
+    return {
+      ...found,
+      passesKeys: [JS_S3_CLIENT, JS_SHARED_SETTINGS].some((call) =>
+        callsOf(code, call).some(([settings = ""]) => jsGivesKeys(code, settings)),
+      ),
+      googleKeys: callsOf(code, JS_GOOGLE_CLIENT).some(([settings = ""]) =>
+        jsGivesKeys(
+          code,
+          settings,
+          (name, its) => JS_GOOGLE_KEY.test(name) && !/^undefined$|\?[^?.]/.test(its),
+        ),
+      ),
+    };
   }
   const code = text.replace(/^[ \t]*#.*$/gm, "");
-  const keyIn = (args: readonly string[]) =>
+  const keyIn = (args: readonly string[], pattern = PY_KEY) =>
     args.some((arg) => {
-      const key = PY_KEY.exec(arg)?.[1];
+      const key = pattern.exec(arg)?.[1];
       return key !== undefined && pyGivesKey(code, key);
     });
-  const settings = /(?:^|\/)settings(?:\.py$|\/)/.test(file) ? DJANGO_KEYS : [];
-  const passesKeys =
-    callsOf(code, PY_CLIENT).some((args) => args.some((arg) => PY_S3.test(arg)) && keyIn(args)) ||
-    (/["']s3["']/.test(code) && callsOf(code, PY_SESSION).some(keyIn)) ||
-    settings.some((pattern) =>
+  const django = (patterns: readonly RegExp[]) =>
+    /(?:^|\/)settings(?:\.py$|\/)/.test(file) &&
+    patterns.some((pattern) =>
       [...code.matchAll(pattern)].some(([, value = ""]) => !MAY_BE_MISSING.test(value)),
     );
-  return { ...found, passesKeys };
+  return {
+    ...found,
+    passesKeys:
+      callsOf(code, PY_CLIENT).some((args) => args.some((arg) => PY_S3.test(arg)) && keyIn(args)) ||
+      (/["']s3["']/.test(code) && callsOf(code, PY_SESSION).some((args) => keyIn(args))) ||
+      django(DJANGO_KEYS),
+    googleKeys:
+      PY_GOOGLE_FILE.test(code) ||
+      callsOf(code, PY_GOOGLE_CLIENT).some((args) => keyIn(args, PY_GOOGLE_KEY)) ||
+      django(DJANGO_GOOGLE_KEYS),
+  };
 }

@@ -213,7 +213,7 @@ describe("the interview tools and the app's components", () => {
       "Keep the storage the app uses now for its files? (answer id: keepExternalServices.s3)",
     );
     // What no answer means differs on AWS, and the consequence of `false` is named.
-    expect(text).toMatch(/On AWS.*new app.*bucket/);
+    expect(text).toMatch(/On AWS and Google Cloud.*new app.*bucket/);
     expect(text).toMatch(/empty.*copy/);
     // Before the target is known, every storage with where it is offered.
     expect(text).toContain(

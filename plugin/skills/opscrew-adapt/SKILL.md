@@ -64,6 +64,10 @@ OpsCrew renders the containers itself.
   those itself), and pass keys of other names and an endpoint only when the environment has them, so
   the app still runs against MinIO on the user's computer. Take out `ACL: "public-read"` and the like: no
   file there can be public. Replace MinIO's own client with AWS's.
+- **The app's bucket on Google Cloud** (the same component there): Google's own client gets the bucket's
+  name and **no key**, so pass it a key file only when the environment has one, and take out
+  `makePublic()` and `predefinedAcl`. An S3 client (`s3Key: true`) gets a key and
+  `AWS_ENDPOINT_URL_S3`, as with object storage above.
 - **SQLite** (`storage.sqlite.dir`): the database file must live in that folder, which is a
   persistent volume. With the user's own Dockerfile, the folder must belong to the user the image
   runs as (`COPY --chown=…`, or `mkdir` and `chown` before `USER`): a folder copied as root stays

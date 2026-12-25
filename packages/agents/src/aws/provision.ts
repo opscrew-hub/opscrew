@@ -1684,7 +1684,14 @@ export async function runAwsProvision(
   // Saved like a server target's plan, so the hash shown can be approved by a later run.
   await saveManagedPlan(deps, planned, policyResults);
   if (!ec2Compose) {
-    const old = await leftStorageKeys(deps, { plan, connector: reader, region, store: STORE });
+    const old = await leftStorageKeys(deps, {
+      plan,
+      connector: reader,
+      region,
+      store: STORE,
+      outputs: previous,
+      kept: true,
+    });
     if (old !== undefined) deps.reporter.warn(old);
   }
   const deleted = deletedDataTexts(planSummary.changes);

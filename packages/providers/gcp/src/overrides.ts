@@ -6,7 +6,7 @@
 import type { GcpTarget } from "@opscrew/plan-schema";
 import { gcpCacheMonthlyUsd, gcpDatabaseMonthlyUsd, requireGcpAppServices } from "./app-services";
 import { GcpProviderError } from "./connector";
-import { checkBucketSetting, gcpAppBucket, gcpBucketPrice } from "./file-access";
+import { checkBucketSetting, gcpBucketPrice } from "./file-access";
 import {
   estimateGcpMonthlyCost,
   GCP_UNIT_RATES_USD,
@@ -174,7 +174,7 @@ export function applyGcpOverrides(
         );
       }
       const configKey = field === "config" && sub !== undefined ? sub : field;
-      if (head === "storage" && gcpAppBucket(draft) !== undefined) {
+      if (head === "storage" && typeof comp.config.appAccess === "boolean") {
         checkBucketSetting(configKey, expr);
       }
       if (field === "service" && parts.length === 2 && typeof entry.value === "string") {

@@ -29,6 +29,7 @@ import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provisi
 import {
   gatherManagedValues,
   hasManagedValues,
+  leftStorageKeys,
   type ManagedStore,
   managedBuildInputs,
   managedValuesText,
@@ -430,6 +431,10 @@ export async function runGcpProvision(
     }),
   );
   if (fileKey.waiting !== undefined) deps.reporter.warn(fileKey.waiting);
+  const old = await beforeChanges(deps, () =>
+    leftStorageKeys(deps, { plan, connector, region, store: STORE, outputs: earlier, kept: false }),
+  );
+  if (old !== undefined) deps.reporter.warn(old);
   const dnsInput = { plan, compute: target.compute, zone: options.cloudflare };
   if (options.planOnly === true) {
     for (const text of deleted) deps.reporter.warn(text);
