@@ -60,16 +60,17 @@ clouds' packages under `packages/providers`, and `packages/iac-templates` for th
     - **Refused before anything is made:** other services, MariaDB to MySQL and back, a newer engine
       version to an older one, extensions the other side doesn't have, and data folders where the
       cloud's compute has no disk. A cache starts empty, and the plan says so.
-12. **The release command runs as the data task does,** but in the app's own image and with the app's
-    identity and settings: a Fargate task, a Container Apps job, a Cloud Run job. The deploy workflow
-    starts it after the image is pushed and before the new version is live, and waits for it. On a cloud server with Compose (EC2, an Azure virtual
-    machine, Compute Engine), the deploy runs it in a container beside the app, with the same 30
-    minutes, the same cleaning of its output and the same last lines. On Azure and Google Cloud it
-    has a step of its own before the one that starts the new version, and on EC2 the start script
-    ends when its connection is gone, so a run cancelled during the command starts no new version.
-    Known secrets are masked as they are, with JSON's escapes, and as the longer texts inside a
-    JSON secret, before a line is cut to 1000 characters; other encodings aren't recognised. Lambda has no such container:
-    there a function of its own runs the image once, or the kind refuses a release command.
+12. **The release command runs as the data task does,** but in the app's own image and with the
+    app's identity and settings: a Fargate task, a Container Apps job, a Cloud Run job. The deploy
+    workflow starts it after the image is pushed and before the new version is live, and waits for
+    it. On a cloud server with Compose (EC2, an Azure virtual machine, Compute Engine), the deploy
+    runs it in a container beside the app, with the same 30 minutes, the same cleaning of its output
+    and the same last lines. On Azure and Google Cloud it has a step of its own before the one that
+    starts the new version, and on EC2 the start script ends when its connection is gone, so a run
+    cancelled during the command starts no new version. Known secrets are masked as they are, with
+    JSON's escapes, and as the longer texts inside a JSON secret, before a line is cut to 1000
+    characters; other encodings aren't recognised. Lambda and Lightsail refuse a release command at
+    design.
 11. **Not built:** a scheduled drill (it would create paid instances with a standing approval), a
     restore of a cloud server's disk, and moves between two clouds. Each is refused in one sentence.
 
