@@ -279,6 +279,13 @@ describe("opscrew_restore", () => {
         ],
       ],
       [
+        { files: "20261107T075900Z" },
+        undefined,
+        [
+          `The data as it was at 2026-11-07 07:59 UTC, before the change: \`npx opscrew restore 20261107T075900Z\`. ${isnt}`,
+        ],
+      ],
+      [
         { app: "1760000001" },
         "2026-11-07T08:00:00Z",
         [

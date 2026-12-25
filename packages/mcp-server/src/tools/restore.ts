@@ -2,10 +2,12 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import {
   type DrillSnapshotOptions,
   drillSnapshot,
+  type RestoredSnapshot,
   restoreSnapshot,
   shellWord,
 } from "@opscrew/agents";
 import { listText, OpsCrewError } from "@opscrew/core";
+import { formatUtc } from "@opscrew/secops";
 import { z } from "zod";
 import type { ResolvedMcpDeps } from "../deps";
 import { type CallExtra, registerDialogTool } from "./dialog-tool";
@@ -20,6 +22,46 @@ import {
   toolEnvironment,
   withRefusalHint,
 } from "./shared";
+
+/** The time that the id of a server's snapshot says, or that a cloud's files go back to. */
+function timeOf(id: string): string | undefined {
+  const iso = id.replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/, "$1-$2-$3T$4:$5:$6Z");
+  return /^\d{4}-\d\d-\d\dT/.test(iso) ? iso : undefined;
+}
+
+/** What puts back what the app had before the restore, as the terminal says it. */
+function waysBack({ saved, savedAt }: RestoredSnapshot, flag: string): string[] {
+  // A cloud's files go back to a time; a server's `files` is an extra server of that name.
+  const files = saved.files?.includes("-") === true ? saved.files : undefined;
+  const data = Object.fromEntries(
+    Object.entries(saved).filter(([name]) => name !== "files" || files === undefined),
+  );
+  const line = (what: string, id: string, at: string | undefined, only = "") =>
+    `${what} ${at === undefined ? "before the change" : `at ${formatUtc(at)}, before the change`}: \`npx opscrew restore ${shellWord(id)}${only}${flag}\`.`;
+  // Machines whose snapshots have one id go back together.
+  const ids = [...new Set(Object.values(data))];
+  const lines = ids.map((id) => {
+    const of = Object.keys(data)
+      .filter((server) => data[server] === id)
+      .map((server) => (server === "app" ? "the app's server" : `server ${server}`));
+    return line(
+      `The data${ids.length === 1 ? "" : ` of ${listText(of)}`} as it was`,
+      id,
+      savedAt ?? timeOf(id),
+    );
+  });
+  return [
+    ...(lines.length === 0
+      ? []
+      : [
+          ...lines.slice(0, -1),
+          `${lines.at(-1)} What the app wrote after that and before the change isn't in it.`,
+        ]),
+    ...(files === undefined
+      ? []
+      : [line("The files as they were", files, timeOf(files), " --only files")]),
+  ];
+}
 
 /**
  * `opscrew_restore` (096 US4, FR-9613): `opscrew restore <id>` and `opscrew restore --drill [<id>]`
@@ -95,13 +137,10 @@ export function registerRestoreTool(
             return { text: report.summary, data };
           }
           const restored = await restoreSnapshot(phase, id ?? "", options);
-          const saved = Object.values(restored.saved);
           return {
             text: [
               `Restored the snapshot ${restored.id} ${restored.where}: ${listText(restored.services.map((service) => service.name))}.`,
-              ...(saved.length === 0
-                ? []
-                : [`The data as it was just before is in the snapshot ${listText(saved)}.`]),
+              ...waysBack(restored, flag),
               `Next: call opscrew_verify with environment ${name}${andApp(appKey)} to check the app.`,
             ].join("\n"),
             data: { ...restored, approvals: dialogs.decisions },
