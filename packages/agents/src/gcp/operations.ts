@@ -30,6 +30,7 @@ import { managedRenderInputs } from "../design/managed-php";
 import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
 import { forgetDatabaseLogin, managedStoreNames } from "../provision/managed-values";
+import { dataTaskInput } from "../shared/data-task";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
@@ -242,6 +243,7 @@ export async function runGcpDrift(
     githubRepo: options.githubRepo,
     branch: plan.cicd.branch,
     containerPort: port,
+    ...dataTaskInput(plugin, target),
     ...(secretNames.length > 0 ? { secretNames } : {}),
     ...managedRenderInputs(plan),
   });

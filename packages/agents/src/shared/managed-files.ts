@@ -51,6 +51,8 @@ export const AZURE_RENDERED_FILES = [
 export const GCP_RENDERED_FILES = [
   "cache.tf",
   "compute.tf",
+  "data-task.sh",
+  "data-task.tf",
   "database.tf",
   "earlier.tf",
   "edge.tf",
