@@ -101,7 +101,7 @@ function withWorkerTasks(
   plugin: LoadedAwsPlugin,
   target: AwsTarget,
   load: WorkerLoad,
-): { target: AwsTarget; afterMonthlyUsd?: number } {
+): { target: AwsTarget } {
   if (target.compute !== "ecs-fargate" && target.compute !== "ecs-ec2") return { target };
   const config = target.components.compute?.config ?? {};
   const setFlags = [
@@ -114,10 +114,7 @@ function withWorkerTasks(
   ];
   if (setFlags.length === 0) return { target };
   const repriced = plugin.applyOverrides({ target, setFlags });
-  return {
-    target: AwsTargetSchema.parse(repriced.target),
-    afterMonthlyUsd: repriced.afterMonthlyUsd,
-  };
+  return { target: AwsTargetSchema.parse(repriced.target) };
 }
 
 export interface RunAwsDesignOptions extends AwsPluginOptions {
@@ -269,7 +266,6 @@ export async function runAwsDesign(
     AwsPreset,
     {
       target: AwsTarget;
-      estimatedMonthlyUsd: number;
       costLines: readonly ManagedCloudCostLine[];
       costTrapWarnings: readonly string[];
       notes: readonly string[];
@@ -286,16 +282,16 @@ export async function runAwsDesign(
       runsWorkers: processes.any,
       ...probeRuleOff,
     });
-    const { target, afterMonthlyUsd } = withWorkerTasks(
-      plugin,
-      withKeptBucket(AwsTargetSchema.parse(raw.target), previous),
-      load,
+    const designed = withKeptBucket(AwsTargetSchema.parse(raw.target), previous);
+    // Each option's price is that of a server which holds them.
+    const sized = AwsTargetSchema.parse(
+      withServerFor(plugin, { target: designed, processes, previous }).target,
     );
+    const { target } = withWorkerTasks(plugin, sized, load);
     designedByPreset.set(preset, {
       target,
-      estimatedMonthlyUsd: afterMonthlyUsd ?? raw.estimatedMonthlyUsd,
       costLines:
-        afterMonthlyUsd === undefined
+        target.components.compute?.monthlyCostUsd === designed.components.compute?.monthlyCostUsd
           ? raw.costLines
           : Object.entries(target.components).map(([component, c]) => ({
               component,
@@ -399,12 +395,9 @@ export async function runAwsDesign(
   const server = withServerFor(plugin, {
     target: finalTarget,
     processes,
-    appMemoryMb: previous?.app.memoryMb ?? 512,
-    fixed: choices.choices.some((flag) => /^compute\.(config\.)?instanceType=/.test(flag))
-      ? "chosen"
-      : deployed?.compute === finalTarget.compute
-        ? "deployed"
-        : undefined,
+    previous,
+    choices: choices.choices,
+    deployed,
   });
   finalTarget = AwsTargetSchema.parse(server.target);
   lines.push(...server.lines);

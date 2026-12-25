@@ -148,6 +148,33 @@ describe("the lean design of an app with workers and jobs", () => {
     expect(plan.processes.cron).toHaveLength(1);
   });
 
+  it.each(["azure", "aws"] as const)(
+    "prices the option on %s with the server that holds them, whose size then stays",
+    async (id) => {
+      const { deps } = await managedCloudProject(id, { deployed: false, facts: FACTS });
+      const { options, plan } = await design(id, deps, { preset: "production-ha" });
+      const offered = options.find((one) => one.id === `${id}-lean`);
+      const lean = await design(id, deps, { preset: "lean" });
+      expect(lean.plan.cost.monthly).toEqual(offered?.cost.monthly);
+      expect(plan.cost.monthly).not.toEqual(offered?.cost.monthly);
+
+      // Fewer of them later don't change the server that runs.
+      const size = (one: DeployPlan) =>
+        "components" in one.target ? one.target.components.compute?.config : undefined;
+      const key = id === "aws" ? "instanceType" : "vmSize";
+      expect(size(lean.plan)?.[key]).not.toMatch(/micro|B2ats/);
+      await writeManagedState(deps, lean.plan);
+      const declared = DeclaredAppSchema.parse({
+        schemaVersion: 1,
+        processes: {
+          workers: [{ name: "worker", command: "node dist/worker.js", enabled: false }],
+        },
+      });
+      const again = await design(id, deps, { preset: "lean", declared });
+      expect(size(again.plan)?.[key]).toBe(size(lean.plan)?.[key]);
+    },
+  );
+
   it("leaves an app that runs on App Service there, and says what doesn't run", async () => {
     const { deps } = await managedCloudProject("azure", { deployed: false });
     const { plan: first } = await design("azure", deps, { preset: "lean" });
@@ -194,6 +221,10 @@ describe.each(SERVERS)("provision of an app on $id's $compute", ({ id, compute, 
     expect(await provision(made.plan)).toEqual([]);
     const before = await written(made);
     expect(before).not.toMatch(/PROCESSES|supercronic/);
+    const [type = "", name = ""] = address.split(".");
+    await writeManagedState(deps, made.plan, {
+      resources: [{ mode: "managed", type, name, instances: [{ attributes: {} }] }],
+    });
 
     const declared = DeclaredAppSchema.parse({
       schemaVersion: 1,

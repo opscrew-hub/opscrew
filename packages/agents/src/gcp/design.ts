@@ -275,29 +275,12 @@ export async function runGcpDesign(
     );
   }
   finalTarget = { ...finalTarget, ...choices };
-  const sizeChosen = choices.choices.some((flag) => /^compute\.(config\.)?machineType=/.test(flag));
-  // The size of a server that runs already isn't among the user's choices.
-  const deployedSize =
-    deployed?.compute === "compute-engine" && finalTarget.compute === "compute-engine"
-      ? deployed.components.compute?.config.machineType
-      : undefined;
-  if (deployedSize !== undefined && !sizeChosen) {
-    finalTarget = GcpTargetSchema.parse(
-      plugin.applyOverrides({
-        target: finalTarget,
-        setFlags: [`compute.machineType=${deployedSize}`],
-      }).target,
-    );
-  }
   const server = withServerFor(plugin, {
     target: finalTarget,
     processes,
-    appMemoryMb: previous?.app.memoryMb ?? 512,
-    fixed: sizeChosen
-      ? "chosen"
-      : deployed?.compute === finalTarget.compute
-        ? "deployed"
-        : undefined,
+    previous,
+    choices: choices.choices,
+    deployed,
   });
   finalTarget = GcpTargetSchema.parse(server.target);
   lines.push(...server.lines);

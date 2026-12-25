@@ -366,7 +366,6 @@ export async function runAzureDesign(
     AzurePreset,
     {
       target: AzureTarget;
-      estimatedMonthlyUsd: number;
       costLines: readonly ManagedCloudCostLine[];
       costTrapWarnings: readonly string[];
       notes: readonly string[];
@@ -381,11 +380,22 @@ export async function runAzureDesign(
       preset,
       runsWorkers: processes.any,
     });
-    const validatedTarget = AzureTargetSchema.parse(raw.target);
+    const designed = AzureTargetSchema.parse(raw.target);
+    // Each option's price is that of a server which holds them.
+    const validatedTarget = AzureTargetSchema.parse(
+      withServerFor(plugin, { target: designed, processes, previous }).target,
+    );
     designedByPreset.set(preset, {
       target: validatedTarget,
-      estimatedMonthlyUsd: raw.estimatedMonthlyUsd,
-      costLines: raw.costLines,
+      costLines:
+        validatedTarget.components.compute?.monthlyCostUsd ===
+        designed.components.compute?.monthlyCostUsd
+          ? raw.costLines
+          : Object.entries(validatedTarget.components).map(([component, c]) => ({
+              component,
+              label: c.service,
+              monthlyUsd: c.monthlyCostUsd,
+            })),
       costTrapWarnings: raw.costTrapWarnings,
       notes: raw.notes,
     });
@@ -565,12 +575,9 @@ export async function runAzureDesign(
   const server = withServerFor(plugin, {
     target: finalTarget,
     processes,
-    appMemoryMb: previous?.app.memoryMb ?? 512,
-    fixed: chosen.some((flag) => pathOf(flag) === "compute.vmSize")
-      ? "chosen"
-      : deployed?.compute === finalTarget.compute
-        ? "deployed"
-        : undefined,
+    previous,
+    choices: chosen,
+    deployed,
   });
   finalTarget = AzureTargetSchema.parse(server.target);
   lines.push(...server.lines);

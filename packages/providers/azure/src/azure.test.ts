@@ -106,6 +106,8 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
       appName: "shop",
       environment: "prod",
       target,
+      workflowPath: ".github/workflows/deploy.yml",
+      branch: "main",
       containerPort: 3000,
       secretNames: ["KEY"],
     };

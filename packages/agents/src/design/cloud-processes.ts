@@ -105,8 +105,9 @@ const gb = (memoryMb: number) => `${memoryMb / 1024} GB`;
 
 /**
  * `target` with a server large enough for the app, its workers and its scheduled jobs: the cheapest
- * that is, unless the size it has is. A size the user chose, and that of a server that runs already
- * (`fixed`), stays: another one restarts the server, so the design only says what to choose.
+ * that is, unless the size it has is. A size the user chose, and that of a server that runs already,
+ * stays: another one restarts the server, so the design only says what to choose. An app without
+ * workers and jobs keeps its target as it is.
  */
 export function withServerFor(
   plugin: Pick<ManagedCloudProviderDefinition, "serverSizes"> & {
@@ -115,18 +116,32 @@ export function withServerFor(
   input: {
     target: CloudTarget;
     processes: CloudProcesses;
-    /** The app's own memory limit in MB. */
-    appMemoryMb: number;
-    /** Why the server keeps its size. */
-    fixed: "chosen" | "deployed" | undefined;
+    previous: DeployPlan | undefined;
+    /** The `--set` flags in effect. */
+    choices?: readonly string[];
+    /** The earlier plan's target on this cloud, while an app runs there. */
+    deployed?: CloudTarget | undefined;
   },
 ): { target: unknown; lines: string[]; warnings: string[] } {
-  const { target, processes, fixed } = input;
-  const server = plugin.serverSizes?.({ target });
-  const kept = { target, lines: [], warnings: [] };
-  if (server === undefined || !processes.any || !computeRuns(target.compute).cron) return kept;
+  const { processes, choices = [], deployed } = input;
+  const designed = plugin.serverSizes?.({ target: input.target });
+  if (designed === undefined || !processes.any || !computeRuns(input.target.compute).cron) {
+    return { target: input.target, lines: [], warnings: [] };
+  }
+  const { setting, sizes } = designed;
+  const withSize = (size: string) =>
+    plugin.applyOverrides({ target: input.target, setFlags: [`${setting}=${size}`] }).target;
+  const chosen = choices.some(
+    (flag) => flag.split("=")[0]?.trim().replace(".config.", ".") === setting,
+  );
+  const running =
+    !chosen && deployed?.compute === input.target.compute
+      ? plugin.serverSizes?.({ target: deployed })
+      : undefined;
+  const { current, currentMemoryMb } = running ?? designed;
+  const target = current === designed.current ? input.target : withSize(current);
   const [app, ...beside] = appMemoryLimits({
-    app: { memoryMb: input.appMemoryMb },
+    app: { memoryMb: input.previous?.app.memoryMb ?? 512 },
     processes: processes.all,
     services: [],
   });
@@ -135,34 +150,35 @@ export function withServerFor(
   const names = listText(beside.map(({ name, memoryMb }) => `${name} (${memoryMb} MB)`));
   const line = (size: string, memoryMb: number) =>
     `The server (${size}, ${gb(memoryMb)}) also runs ${names}, at no price of their own.`;
-  const { current, currentMemoryMb, setting } = server;
   // One OpsCrew doesn't know was the user's choice.
-  if (currentMemoryMb === undefined) return kept;
-  if (holds(currentMemoryMb)) return { ...kept, lines: [line(current, currentMemoryMb)] };
-  const larger = server.sizes.find((size) => holds(size.memoryMb));
-  if (fixed !== undefined || larger === undefined) {
-    const why =
-      fixed === "deployed"
+  if (currentMemoryMb === undefined) return { target, lines: [], warnings: [] };
+  if (holds(currentMemoryMb)) {
+    return { target, lines: [line(current, currentMemoryMb)], warnings: [] };
+  }
+  const larger = sizes.find((size) => holds(size.memoryMb));
+  if (chosen || running !== undefined || larger === undefined) {
+    const why = chosen
+      ? "The size is the one you chose."
+      : running !== undefined
         ? "The server that runs the app stays as it is, because another size restarts it."
-        : fixed === "chosen"
-          ? "The size is the one you chose."
-          : "OpsCrew has no larger one.";
+        : "OpsCrew has no larger one.";
     const instead =
       larger === undefined
         ? "Give them less memory, or run fewer copies (processes in opscrew/plan.yaml)."
         : `Choose a larger one with \`opscrew design --set ${setting}=${larger.name}\` (${gb(larger.memoryMb)}).`;
     return {
-      ...kept,
+      target,
+      lines: [],
       warnings: [
         `The server (${current}, ${gb(currentMemoryMb)}) has too little memory for the app with ${names}: they can stop when it runs out. ${why} ${instead}`,
       ],
     };
   }
-  const { target: sized } = plugin.applyOverrides({
-    target,
-    setFlags: [`${setting}=${larger.name}`],
-  });
-  return { target: sized, lines: [line(larger.name, larger.memoryMb)], warnings: [] };
+  return {
+    target: withSize(larger.name),
+    lines: [line(larger.name, larger.memoryMb)],
+    warnings: [],
+  };
 }
 
 /**
