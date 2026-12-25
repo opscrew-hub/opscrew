@@ -293,6 +293,7 @@ interface FakeRun {
   silent?: string[];
   gone?: string[];
   refuses?: string[];
+  turns?: Record<string, string>;
 }
 /** What the fake Azure has: see `__fixtures__/az.mjs`. */
 interface FakeState extends FakeRun {
@@ -351,11 +352,11 @@ async function azureAfter(
     failed = false;
     const temp = `${folder}/run-${at}`;
     await mkdir(temp);
-    const { fails, cancels, silent, gone, refuses } = wrong[at] ?? {};
+    const { fails, cancels, silent, gone, refuses, turns } = wrong[at] ?? {};
     const before = JSON.parse(await readFile(state, "utf8")) as FakeState;
     await writeFile(
       state,
-      JSON.stringify({ ...before, changes: [], fails, cancels, silent, gone, refuses }),
+      JSON.stringify({ ...before, changes: [], fails, cancels, silent, gone, refuses, turns }),
     );
     const filled = (text: string) =>
       text
@@ -525,7 +526,22 @@ describe.skipIf(!HAS_JQ)(
       const gone = await azureAfter(workflow, ["app:1"], { 0: { gone: ["worker-mailer"] } });
       expect(gone.failed).toBe(true);
       expect(gone.log).toMatch(/worker mailer isn't there.*merge the deploy workflow/);
+      // The right to a new job or worker takes Azure a few minutes, and it says so in its own words.
+      expect(gone.log).toMatch(/Right after a provision, wait a few minutes and run this workflow/);
       expect([...single.now.changes, ...gone.now.changes]).toEqual([]);
+    });
+
+    it("looks again right before it changes a worker, which a provision may have made single", async () => {
+      const { workflow } = await provisioned(DECLARED);
+      const { now, running, failed, log } = await azureAfter(workflow, ["app:1", "app:2"], {
+        1: { turns: { "worker-mailer": "Multiple" } },
+      });
+      expect(failed).toBe(true);
+      expect(log).toMatch(/The worker mailer doesn't fit.*merge the deploy workflow/);
+      // The web process has the new version by then.
+      expect(log).not.toContain("The app wasn't changed");
+      expect(running("worker-mailer")).toEqual(["app:1"]);
+      expect([now.changes, now.twice]).toEqual([[], []]);
     });
 
     it("doesn't count a worker as running when Azure doesn't say so", async () => {

@@ -175,6 +175,9 @@ describe("the public address of an app's server on Google Cloud (#575)", () => {
     const text = await readFile(join(deps.paths.root, plan.infra.dir, "compute.tf"), "utf8");
     expect(text).not.toContain("shop-ip");
     expect(deps.reporter.text()).toContain("leaves its address as it is");
+    // It answered, so nothing says that it didn't.
+    expect(deps.reporter.text()).toContain("has no public address now");
+    expect(deps.reporter.text()).not.toContain("didn't say");
   });
 
   it.each([

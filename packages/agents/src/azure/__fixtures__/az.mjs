@@ -6,6 +6,7 @@
  * Azure. Nothing is known of the copies of those in `silent`, and those in `gone` aren't there. An
  * error is what `refuses` has the command of. `twice` gets the name of a worker that may run only
  * once and would have run beside its other version, and `changes` each change it was asked for.
+ * `turns` has the mode that a provision gives a worker once somebody asked for its mode.
  */
 import { mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
 
@@ -155,7 +156,10 @@ else if (command === "containerapp show") {
   const now = isJob ? job(name) : made(name);
   if (flag("method") === "get") {
     if (query.includes("image")) say(now.properties.template.containers[0].image);
-    else if (query.includes("activeRevisionsMode")) say(now.mode ?? "Single");
+    else if (query.includes("activeRevisionsMode")) {
+      say(now.mode ?? "Single");
+      now.mode = state.turns?.[name] ?? now.mode;
+    }
     else if (query !== "") {
       say(underway(name) ? "InProgress" : (now.properties?.provisioningState ?? "Succeeded"));
     } else if (isJob) say(JSON.stringify(now));
