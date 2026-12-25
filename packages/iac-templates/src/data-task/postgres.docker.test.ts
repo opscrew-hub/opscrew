@@ -283,8 +283,8 @@ CREATE ROLE reader LOGIN;`,
         ["copy", "finished() {"],
         ["undo", "  open_live || { app=out"],
       ],
-      "out",
-      closed,
+      "40",
+      beside,
     ],
     [
       "at the end of an undo",
@@ -546,6 +546,7 @@ CREATE ROLE reader LOGIN;`,
   });
 
   it("says which login or address is wrong", () => {
+    fresh(live, 40);
     expect(run("check", { DATA_USER: "nobody" }).last).toContain("reason=login");
     expect(run("check", { DATA_HOST: "nowhere" }).last).toContain("reason=unreachable");
     expect(run("check", { DATA_NAME: "missing" }).last).toBe(
