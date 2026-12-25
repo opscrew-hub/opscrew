@@ -293,7 +293,8 @@ JK2MV, OpenJK, Warsow, MVDSV and DarkPlaces; clients made for Soldier of Fortune
   JK2MV, OpenJK, Warfork and Quake 2 have no limit there. No source for Soldier of Fortune 2, Call of Duty,
   United Offensive, Call of Duty 2 and World at War.
 - **GoldSrc's configs** (ReHLDS, `cmd.cpp`): `exec` takes a `.cfg` or `.rc` name from the game's folder, then
-  from the server's own folder, then from `valve`, and a semicolon ends a comment in the original server. A packet over 1400 bytes comes in pieces:
+  from the server's own folder, then from `valve`, never a name with a backslash. The game runs `valve.rc` by
+  itself at its start. It takes control characters as spaces, and a semicolon ends a comment in the original server. A packet over 1400 bytes comes in pieces:
   `-2`, the packet's number, then a byte with the piece's index and their count.
 - **Rust:** JSON over a WebSocket whose path is the password; answers carry the command's number. Five wrong
   passwords ban an address for five minutes.

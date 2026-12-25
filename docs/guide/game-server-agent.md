@@ -1734,8 +1734,8 @@ changes nothing, and says so in the reason, when:
 - `remote-log`: a GoldSrc game sends its log, with RCON's password in it, to another server
   (`logaddress` or `logaddress_add`). Remove that line and restart the game to use RCON.
 - `log-unchecked`: OpsCrew couldn't read every config a GoldSrc game runs, so it can't tell whether one
-  sends the log away. Look for an `exec` of a file that is a link, that the game's user can't read or that
-  has an unusual name. Fix it and restart the game.
+  sends the log away. Look for an `exec` of a file that is a link, that the game's user can't read, that
+  has an unusual name or that is over 1 MiB, or for more than 32 configs in all. Fix it and restart the game.
 - `no-token`: Satisfactory's token isn't there yet, see below.
 - `password-in-use`: ARK or Palworld already has an admin password you set. Empty it while the game is
   stopped to let OpsCrew set its own. One shape is replaced: `admin` and eight letters, digits or
@@ -1835,10 +1835,14 @@ Set `rcon.port` to the game's own port, the one players connect to:
   and QuakeWorld print it in their console. The agent masks it in what it sends to the dashboard; the files
   on the server have it, so don't share them.
 - **A GoldSrc game can send that log to another server.** Before each command, and after each start of the
-  game, the agent reads the game's config, `autoexec.cfg` and the configs they run with `exec`, in the
-  game's folder, in `serverfiles` and in `valve`. While one of them sends the log away, or can't be read, RCON stays off. **It
-  doesn't see everything:** a plugin (Metamod, AMX Mod X), a map's own config, LinuxGSM's start parameters or
-  a command typed in the game's console can send the log away too. Check those yourself.
+  game, the agent reads the game's config, `autoexec.cfg`, `valve.rc` and the configs they run with `exec`,
+  in the game's folder, in `serverfiles` and in `valve`: at most 32 files of at most 1 MiB each. While one
+  of them sends the log away or can't be read, or there are more, RCON stays off. **It doesn't see
+  everything.** These can send the log away too, so check them yourself:
+  - a plugin (Metamod, AMX Mod X), and files the mod runs by its own code;
+  - a map's own config;
+  - files in the game's `_downloads` and `_addon` folders, such as `cstrike_downloads`;
+  - LinuxGSM's start parameters, and a command typed in the game's console.
 - **`cswonserver` and `hlwonserver`** are older servers (WON2). No source confirms that they speak this
   protocol.
 
@@ -2102,8 +2106,10 @@ this agent, a `console-command` over RCON is recorded the same way.
   when you grant only `players.list`, and `admin` as soon as a control needs it.
 - **The game reads its config only when it starts.** OpsCrew never restarts it for this. Until you
   do, RCON's state is `restart-needed`.
-- **After a refused password** the agent doesn't log in again until the game has restarted. On bare
-  metal it first writes the four settings again, so a restart is enough.
+- **After a refused password** the agent doesn't log in again until the game has restarted or a deploy
+  delivers another password. On bare metal it first writes the four settings again, so a restart is
+  enough, and it remembers the refusal when the agent itself restarts: it keeps a salted hash of the
+  password for that, never the password.
 - **To change it,** run `npx opscrew rotate app:RCON_PASSWORD`, with your variable's name. In
   Docker the game's container is created again with the new password. On bare metal the command
   replaces the deploy secret and runs the deploy, and you restart the game afterwards.

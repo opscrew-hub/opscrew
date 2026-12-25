@@ -360,10 +360,10 @@ If 090 lands first, 091 keeps 090's hello field as it is; if 091 lands first, 09
 - **`refused-or-limited`** (QuakeWorld, Xonotic) is `unknown` and sets no lock, because outsiders can cause it. Rust
   closing the connection after the command does set the lock, because a wrong password looks the same.
 - **The lock outlasts the agent:** `game-agent.rcon-refused` beside `game-agent.env` holds a salt, the
-  password's salted hash and the game's start.
+  password's salted hash and the game's start. Arma Reforger's own path uses the same file and code (FR-9115).
 - **`keepPassword`** is the reason `password-in-use`. **`logsPassword`** has the data helper read the configs a
   GoldSrc game runs before each command and after each start: `remote-log` when one sends the log away,
-  `log-unchecked` when one can't be read (a link, a path outside the game's folder, over 32 files). The marker's
+  `log-unchecked` when one can't be read (a link, a path outside the game's folder, over 1 MiB, over 32 files). The marker's
   time then moves on, so that RCON waits for the game's next start: the running game still follows the line.
 - **`command-failed`** has the receipt `answered` and `ok: false`: Satisfactory says when a command failed.
 - **Satisfactory's token** uses `passwordVar` as a user's optional secret, and the same deploy secret and line

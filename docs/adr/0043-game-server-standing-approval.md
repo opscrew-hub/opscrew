@@ -893,7 +893,7 @@ name, where it is usual for the game and secure enough. `LINUXGSM_RCON_GAMES` ma
   eight letters, digits or underscores), which OpsCrew replaces. In Rust and 7 Days to Die, whose password
   has no other use, OpsCrew's own replaces it, as in #600's other games.
 - **A refused password isn't sent again** until the game has started again or another password arrives, also
-  after the agent restarts, and for #600's games too: the agent keeps a salted hash of it and the game's
+  after the agent restarts, and for #600's games and Arma Reforger too: the agent keeps a salted hash of it and the game's
   start in a file of its own (`game-agent.rcon-refused`, mode 0600), never the password. GoldSrc bans an address after
   five, Rust for five minutes.
 - **Two games give one answer for a wrong password and for something outsiders can cause:** QuakeWorld for
@@ -901,11 +901,12 @@ name, where it is usual for the game and secure enough. `LINUXGSM_RCON_GAMES` ma
   counts as unconfirmed, the agent doesn't send it again, and a later command is sent, since otherwise anyone
   on the internet could lock the console.
 - **GoldSrc logs each command with its password.** Before each command, and after each start of the game, the
-  agent reads the game's config, `autoexec.cfg` and the configs they run, inside
-  `serverfiles`. RCON stays off while one of them sends that log to another server (`logaddress`,
-  `logaddress_add`) or can't be read safely, and after that until the game has started again. **It can't see**
-  what a plugin, a map's own config, a start parameter or a command in the game's console sends away: the
-  approval and the guide leave those to the owner by name.
+  agent reads the game's config, `autoexec.cfg`, `valve.rc` and the configs they run, inside
+  `serverfiles`, at most 32 files of 1 MiB. RCON stays off while one of them sends that log to another
+  server (`logaddress`, `logaddress_add`) or can't be read safely, and after that until the game has started
+  again. **It can't see** what a plugin, the mod's own files, a map's own config, the game's `_downloads` and
+  `_addon` folders, a start parameter or a command in the game's console sends away: the approval and the
+  guide leave those to the owner by name.
 - **7 Days to Die's console stays on** without RCON too, with a random password that OpsCrew keeps nowhere:
   LinuxGSM stops the game through it.
 - **Satisfactory's token** is made by the game's owner in its console (`server.GenerateAPIToken`) and stored
