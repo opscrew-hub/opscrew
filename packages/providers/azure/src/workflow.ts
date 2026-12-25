@@ -225,6 +225,8 @@ export function renderAzureDeployWorkflow(
           VAULT_URL: ${yamlString(vaultUrl)}`;
 
   let deployStep: string;
+  /** Before the release command too: it may change the database. */
+  let checkStep = "";
   if (input.target.compute === "app-service") {
     const settings = [
       ...(input.containerPort === undefined
@@ -467,7 +469,8 @@ ${given.map(([name, value]) => `            printf "export %s='%s'\\n" ${name} "
       vaultEnv,
       literal,
     });
-    deployStep = `${beside.check}      - name: Deploy the image and the app's settings to Azure Container Apps
+    checkStep = beside.check;
+    deployStep = `      - name: Deploy the image and the app's settings to Azure Container Apps
         env:
 ${env}
           IMAGE_REF: \${{ steps.build.outputs.image }}${vaultEnv}${
@@ -679,7 +682,7 @@ ${
     ? ""
     : `${signIn}
 `
-}${releaseSteps}${deployStep}
+}${checkStep}${releaseSteps}${deployStep}
 `;
 
   return {
