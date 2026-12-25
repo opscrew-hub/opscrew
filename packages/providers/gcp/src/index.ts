@@ -51,6 +51,7 @@ export {
   regionalUsd,
   roundUsd,
 } from "./pricing";
+export { gcpJobName, gcpWorkerPoolName } from "./processes";
 export {
   GCP_WORKFLOW_ACTIONS,
   type RenderGcpWorkflowInput,
@@ -156,6 +157,8 @@ export const GCP_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.serverAddressUnknown === true ? { serverAddressUnknown: true } : {}),
       ...(input.dataTask === undefined ? {} : { dataTask: input.dataTask }),
       ...(input.release === undefined ? {} : { release: input.release }),
+      ...(input.workers === undefined ? {} : { workers: input.workers }),
+      ...(input.jobs === undefined ? {} : { jobs: input.jobs }),
       ...(input.serverAddressReservedAs === undefined
         ? {}
         : { serverAddressReservedAs: input.serverAddressReservedAs }),
@@ -180,6 +183,9 @@ export const GCP_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.secretNames === undefined ? {} : { secretNames: input.secretNames }),
       ...(input.appEnv === undefined ? {} : { appEnv: input.appEnv }),
       ...(input.processes === undefined ? {} : { processes: input.processes }),
+      ...(input.workers === undefined ? {} : { workers: input.workers }),
+      ...(input.jobs === undefined ? {} : { jobs: input.jobs }),
+      ...(input.domain === undefined ? {} : { domain: input.domain }),
       ...(input.release === undefined ? {} : { release: input.release }),
       ...(input.wifProviderVar === undefined ? {} : { wifProviderVar: input.wifProviderVar }),
       ...(input.deployServiceAccountVar === undefined

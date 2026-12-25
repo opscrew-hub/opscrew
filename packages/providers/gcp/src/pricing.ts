@@ -11,6 +11,7 @@ import type {
   ManagedCloudServerSizes,
 } from "@opscrew/contracts";
 import type { GcpTarget } from "@opscrew/plan-schema";
+import { gcpContainerSize } from "./sizes";
 
 export const GCP_PRICES_AS_OF = "2026-11-27";
 
@@ -55,7 +56,17 @@ export const GCP_UNIT_RATES_USD = {
   cloudLoggingMonthly: 1,
   globalAlbMonthly: 18,
   cloudNatMonthly: 32,
+  /** A worker pool's CPU and GB of memory, a second: https://cloud.google.com/run/pricing */
+  workerCpuSecond: 0.000011244,
+  workerGbSecond: 0.000001235,
+  /** A job's, while a run of it lasts. */
+  jobCpuSecond: 0.000018,
+  jobGbSecond: 0.000002,
+  /** Each job in Cloud Scheduler: https://cloud.google.com/scheduler/pricing */
+  schedulerJobMonthly: 0.1,
 } as const;
+
+const MONTH_SECONDS = 730 * 3600;
 
 /** The Compute Engine servers OpsCrew has a price for, a month in `us-central1`. */
 const COMPUTE_ENGINE_MONTHLY: Readonly<Record<string, number>> = {
@@ -114,6 +125,35 @@ export function gcpServerSizes(target: GcpTarget): ManagedCloudServerSizes | und
   };
 }
 
+/**
+ * The app's workers and scheduled jobs on Cloud Run, a month in `us-central1`, before the free tier
+ * that an account has once: `workerMemoryMb` has each copy's memory, and the jobs' runs come as the
+ * seconds of CPU and memory they take.
+ */
+function processesMonthlyUsd(config: Config): number {
+  const rates = GCP_UNIT_RATES_USD;
+  const copies = String(config.workerMemoryMb ?? "")
+    .split(",")
+    .filter((one) => one !== "")
+    .map((one) => gcpContainerSize(Number(one)));
+  const workers = copies.reduce(
+    (sum, size) =>
+      sum +
+      (size === undefined
+        ? 0
+        : (size.cpu * rates.workerCpuSecond + (size.memoryMb / 1024) * rates.workerGbSecond) *
+          MONTH_SECONDS),
+    0,
+  );
+  const number = (value: unknown) => (typeof value === "number" ? value : 0);
+  return (
+    workers +
+    number(config.jobCpuSeconds) * rates.jobCpuSecond +
+    number(config.jobGbSeconds) * rates.jobGbSecond +
+    number(config.scheduledJobs) * rates.schedulerJobMonthly
+  );
+}
+
 /** The app's compute: a server with its disk and address, or Cloud Run's warm instances. */
 export function gcpComputeMonthlyUsd(service: string, config: Config, region: string): number {
   const rates = GCP_UNIT_RATES_USD;
@@ -129,7 +169,7 @@ export function gcpComputeMonthlyUsd(service: string, config: Config, region: st
       : warm === 1
         ? rates.cloudRunBalancedMonthly
         : rates.cloudRunLeanMonthly;
-  return regionalUsd(base, region);
+  return regionalUsd(base + processesMonthlyUsd(config), region);
 }
 
 export function estimateGcpMonthlyCost(target: GcpTarget): {

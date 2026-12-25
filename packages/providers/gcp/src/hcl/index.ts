@@ -28,6 +28,7 @@ import type { GcpTarget } from "@opscrew/plan-schema";
 import { gcpAppServiceOutputs, gcpDatabaseDiskGb, requireGcpAppServices } from "../app-services";
 import { serverMetadata } from "../compute-engine";
 import { GcpProviderError, gcpDbInstanceName, gcpSecretId, gcpServiceName } from "../connector";
+import { type GcpProcesses, renderProcesses } from "../processes";
 import { renderDataTask } from "./data-task";
 import { renderRelease } from "./release";
 
@@ -37,7 +38,7 @@ const GITHUB_SLUG_RE = /^[A-Za-z0-9_.-]+$/;
 const GITHUB_ENV_RE = /^[A-Za-z0-9_. -]+$/;
 const GITHUB_BRANCH_RE = /^[A-Za-z0-9_./-]+$/;
 
-export interface RenderGcpHclContext {
+export interface RenderGcpHclContext extends GcpProcesses {
   readonly appName: string;
   readonly environment: string;
   readonly target: GcpTarget;
@@ -1135,6 +1136,7 @@ export function renderGcpHcl(ctx: RenderGcpHclContext): readonly ManagedCloudRen
   const db = renderDatabaseTf(ctx);
   if (db !== undefined) files.push({ path: "database.tf", content: db, kind: "iac" });
   files.push(...renderDataTask(ctx), ...renderRelease(ctx));
+  if (ctx.target.compute === "cloud-run") files.push(...renderProcesses(ctx, ctx));
 
   const cache = renderCacheTf(ctx);
   if (cache !== undefined) files.push({ path: "cache.tf", content: cache, kind: "iac" });
