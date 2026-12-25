@@ -800,7 +800,7 @@ task or a deployment starts.
   without it, `status`, `drift`, `advise`, `snapshot` and `rotate` say so and read nothing.
 - **Not on AWS:** `npx opscrew rollback` (revert the commit and push instead), `start`, `stop` and
   `restart`, and `npx opscrew retarget` away from AWS (it moves an app
-  [to AWS](retarget.md#moving-to-aws-or-google-cloud)). To move an app away, copy its data out
+  [to AWS](retarget.md#moving-to-aws-azure-or-google-cloud)). To move an app away, copy its data out
   yourself, run `npx opscrew destroy`, then `interview`, `design` and `provision` for the new place.
   OpsCrew also refuses these, changing nothing, and says what to do instead:
   - `npx opscrew dns`: set `dns.domain` in `opscrew/plan.yaml` and run `npx opscrew provision`.

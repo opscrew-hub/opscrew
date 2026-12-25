@@ -3,8 +3,8 @@
 `opscrew retarget` moves a live app, with its data, to another place: a new server at one of
 [the cloud providers OpsCrew creates servers on](index.md#where-your-app-runs),
 [a server you already have](own-server.md) or [a Portainer you already run](portainer-target.md),
-in any direction, and from any of these to AWS or Google Cloud (see
-[Moving to AWS or Google Cloud](#moving-to-aws-or-google-cloud)). That includes moving from one server of yours to another. A site moves between
+in any direction, and from any of these to AWS, Azure or Google Cloud (see
+[Moving to AWS, Azure or Google Cloud](#moving-to-aws-azure-or-google-cloud)). That includes moving from one server of yours to another. A site moves between
 [Cloudflare's hosting](cloudflare-hosting.md) and [GitHub Pages](github-pages.md).
 
 The new side is set up next to the old one, the app is deployed and checked there, its data is
@@ -17,7 +17,7 @@ npx opscrew retarget --finish            # after the switch: remove the old side
 npx opscrew retarget --abort             # before the switch: back to the old side
 ```
 
-A move to AWS or Google Cloud can still be aborted after the switch, until you finish it.
+A move to AWS, Azure or Google Cloud can still be aborted after the switch, until you finish it.
 
 It works only for a repository on GitHub so far, and stops before anything happens elsewhere.
 
@@ -28,7 +28,7 @@ If the old server is gone for good, see [When the old server is lost](#when-the-
 | <!-- opscrew:generated retarget-ids -->`hetzner`, `digitalocean`, `contabo`, `ovhcloud`, `kamatera`, `linode`, `vultr`, `scaleway`, `upcloud`, `ionos`<!-- /opscrew:generated --> | A new server at that cloud provider |
 | `own` | A server you already have (OpsCrew asks how to reach it), or [another app's server](#moving-onto-another-apps-server) |
 | `portainer` | An environment in the Portainer you run (OpsCrew asks for it) |
-| `aws`, `gcp` | AWS or Google Cloud, on their managed services: see [below](#moving-to-aws-or-google-cloud) |
+| `aws`, `azure`, `gcp` | AWS, Azure or Google Cloud, on their managed services: see [below](#moving-to-aws-azure-or-google-cloud) |
 | `cloudflare-workers`, `github-pages` | The other site host, for a site |
 
 Without `--to`, the target in your answers (`opscrew/requirements.yaml`) is used. Moves run only in
@@ -345,14 +345,14 @@ same processor architecture: move to a server of that architecture first, or run
 `provision` to build for it. OpsCrew doesn't move an app to or from a [Docker Swarm](docker-swarm.md)
 yet: either side on a Swarm stops the move before it changes anything.
 
-## Moving to AWS or Google Cloud
+## Moving to AWS, Azure or Google Cloud
 
 ```bash
-npx opscrew retarget --to aws    # or gcp
+npx opscrew retarget --to aws    # or azure, or gcp
 ```
 
 The app moves from its server or your Portainer to the cloud's managed services, as
-`npx opscrew design` sets them up there: its containers (Fargate or ECS on EC2; Cloud Run), its
+`npx opscrew design` sets them up there: its containers (Fargate or ECS on EC2; Container Apps; Cloud Run), its
 managed database and its cache. It works differently from a move between servers, so this section
 says all of it.
 
@@ -368,19 +368,23 @@ the new database gets a password of its own.
   it has no lasting disk there;
 - a database newer than PostgreSQL 17 or MySQL 8.4, which a new one there has, and on AWS the
   PostgreSQL extension `postgis_sfcgal`;
+- to Azure, a database whose dump is larger than 7 GB: the task that loads it there has no larger
+  disk. A dump is often much smaller than its database, so this shows at the trial copy, before your
+  app stops;
 - scheduled commands, copies on other servers, a private network, ports of its own, encrypted
   data, a password or Cloudflare Access in front of the app, a DNS provider other than Cloudflare
   that OpsCrew manages, an image built without a Dockerfile, and an environment that takes only
   promotions;
-- an option that runs the app on something else (Lambda, App Runner or a server), and with a
+- an option that runs the app on something else (Lambda, App Runner, App Service or a server), and with a
   domain, one that can't serve it over HTTPS (`gcp-lean`).
 
 Move such an app to another server instead, or set it up in the cloud beside this one with
 `npx opscrew env add <name>` and bring its data over yourself.
 
 **Before you start,** besides [what every move needs](#before-you-move): the cloud's credentials, as
-its guide says ([AWS](aws.md), [Google Cloud](gcp.md)). The old server must reach the internet over
-HTTPS, since it sends the database's copy to the cloud itself. Google Cloud's access token lasts an
+its guide says ([AWS](aws.md), [Azure](azure.md), [Google Cloud](gcp.md)). The old server must reach the internet over
+HTTPS, since it sends the database's copy to the cloud itself, and for Azure over IPv4: Azure's
+container registry has no IPv6 address. Google Cloud's access token lasts an
 hour, so export a new one right before the run with the maintenance window; if it still runs out
 there, the old app starts again and the next run repeats the window.
 
@@ -388,7 +392,8 @@ there, the old app starts again and the next run repeats the window.
    plan you approve by its hash. Your domain stays on the old side. Only the record that proves the
    domain for its certificate is written, and OpsCrew checks that the cloud serves your domain over
    HTTPS before it goes on. On AWS that takes a second plan, once the certificate can be issued. On
-   Google Cloud the check waits up to 30 minutes for the certificate.
+   Google Cloud the check waits up to 30 minutes for the certificate. Azure makes the certificate
+   only after the switch (step 6), so there the record only proves that the domain is yours.
 2. **A trial copy.** The database is copied once while your app serves, which shows that it loads
    there and how long that takes, then taken out again.
 3. **The deploy workflow.** OpsCrew opens a pull request with the cloud's workflow and lists the
@@ -402,12 +407,24 @@ there, the old app starts again and the next run repeats the window.
    again. Without a database there is no window.
 5. **The switch.** The domain points to the cloud, DNS only: Cloudflare's proxy isn't in front of it
    there. `www` isn't served there.
+6. **On Azure, HTTPS.** Azure makes the domain's certificate only once the domain leads there, so
+   OpsCrew then shows a second plan, which binds the domain and makes the certificate. Until you
+   approved it and it is applied, some minutes, **visitors see an error in the place of your app**.
+   Browsers that remember that your site is HTTPS only (HSTS, which OpsCrew's web server asks of
+   them) let nobody past that error. Stay at the terminal for the switch; if Azure doesn't see the
+   new record yet, run `npx opscrew retarget` again.
 
 A release command isn't run by the move: have the app run it when it starts. OpsCrew's monitoring on
 the server isn't set up in the cloud.
 
 **The dump** goes from the old server straight to the storage of OpsCrew's data task in your cloud
 account, over HTTPS, at an address made for that one file. OpsCrew deletes it there after the copy.
+
+To Azure it goes through the app's own container registry instead, since OpsCrew opens no storage
+account to the internet. The old server encrypts it first, with a key made for that one copy, and
+gets a sign-in for one repository made for the move (`opscrew_move_dump`). The key is in the Key
+Vault of OpsCrew's data task, which refuses a copy that was cut or changed. After the copy OpsCrew
+deletes the repository and turns the key off; if it can't, it names the commands that do.
 
 **With DNS elsewhere,** OpsCrew shows the records twice: the one that proves the domain, which sends
 no visitor anywhere, and the domain's own one at the switch. Your app is offline from the window
@@ -521,7 +538,7 @@ points the deploy secrets back to the old side, removes the new side (a new clou
 on your own server, your Portainer or another app's server only the app goes), deletes a new bucket
 after its own name and restores your plan. Once you have typed the name, the move can only be aborted, not continued.
 
-In a move to [AWS or Google Cloud](#moving-to-aws-or-google-cloud) you can go back until `--finish`.
+In a move to [AWS, Azure or Google Cloud](#moving-to-aws-azure-or-google-cloud) you can go back until `--finish`.
 In any other move, `--abort` refuses after the switch: finish the move, then move back with
 `npx opscrew retarget --to <the previous target>`. In a move off a lost server it refuses as soon as
 the new server exists ([why](#going-on-finishing-and-aborting)).
@@ -551,7 +568,7 @@ flags:
 
 | Flag | What it does |
 |---|---|
-| `--option <id>` | The new cloud server, or the option on AWS or Google Cloud, to move to (the run lists the ids); without it, a script takes the recommended one |
+| `--option <id>` | The new cloud server, or the option on AWS, Azure or Google Cloud, to move to (the run lists the ids); without it, a script takes the recommended one |
 | `--answers <file>` | Your own server's (`server.*`), another app's server (`server.shares*`) or your Portainer's (`portainer.*`) answers, as `opscrew interview --answers` takes them |
 | `--host-key <fingerprint>` | Your new own server's SSH host key (`SHA256:…`), which you checked on the server |
 | `--password-logins off\|keep` | Your new own server, when other users log in with a password: turn password logins off anyway, or keep them |
@@ -817,7 +834,7 @@ Where that means removing the app, `npx opscrew destroy` deletes its data on a s
 offers a snapshot first), so back up your data first and restore it on the new target (see
 [Backups](databases.md#backups)).
 
-- **Away from AWS, Azure or Google Cloud, or to Azure:** copy the data out yourself, run
+- **Away from AWS, Azure or Google Cloud:** copy the data out yourself, run
   `npx opscrew destroy`, then `interview`, `design` and `provision` for the new target, and put the
   data back there.
 - **This computer** ([your own computer](localhost.md)) on either side: it runs a copy for trying
