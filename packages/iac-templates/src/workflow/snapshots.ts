@@ -27,6 +27,7 @@ import { loginsCheck, loginsLoad } from "../catalog/postgres-logins";
 import { GITEA_PROJECT, GITEA_VOLUMES } from "../gitea";
 import { IMAGES } from "../pins";
 import { FILES_VOLUME, HEADER_SCRIPT, SQLITE_VOLUME } from "../runtime";
+import { composeProjectShell } from "../runtime/companion-folders";
 import { companionsInOrder } from "../runtime/companions";
 import { storageFolder } from "../runtime/components";
 import { GAME_AGENT_BACKUP_PREFIX, GAME_AGENT_DATA_PREFIX } from "../runtime/game-agent";
@@ -1285,7 +1286,7 @@ function stoppedFunctions(plan: DeployPlan, folder: string): string[] {
     '  _st_ids=""; _st_apps=""; _st_companions=""',
     '  for _st_part in "$@"; do',
     '    snapshot_app_volume "$_st_part" || continue',
-    '    for _st_id in $(docker ps -q --no-trunc --filter "volume=$_volume" --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME:-$(basename "$PWD")}"); do',
+    `    for _st_id in $(docker ps -q --no-trunc --filter "volume=$_volume" --filter "label=com.docker.compose.project=${composeProjectShell(plan)}"); do`,
     '      case " $_st_ids " in *" $_st_id "*) ;; *) _st_ids="$_st_ids $_st_id" ;; esac',
     "    done",
     "  done",
@@ -1370,9 +1371,12 @@ function appVolumeFunction(
  * `$_volume` to `<owner>_$1` (or `<owner>_crypt_$1` when encrypted) and checks that Docker already
  * created the volume.
  */
-function namedAppVolumeFunction(project: RestoreProject | undefined, encrypted: boolean): string[] {
-  const owner =
-    project === undefined ? '${COMPOSE_PROJECT_NAME:-$(basename "$PWD")}' : project.name;
+function namedAppVolumeFunction(
+  plan: DeployPlan,
+  project: RestoreProject | undefined,
+  encrypted: boolean,
+): string[] {
+  const owner = project === undefined ? composeProjectShell(plan) : project.name;
   const suffix = encrypted && project === undefined ? "crypt_$1" : "$1";
   return shellFunction("snapshot_app_volume", [
     `  _volume="${owner}_${suffix}"`,
@@ -1631,7 +1635,7 @@ function functionPieces(
         )
       : [],
     snapshot_app_volume: parts.some((part) => part.kind === "volume")
-      ? namedAppVolumeFunction(project, plan.dataEncryption !== undefined)
+      ? namedAppVolumeFunction(plan, project, plan.dataEncryption !== undefined)
       : [],
     part_take: shellFunction(
       "part_take",

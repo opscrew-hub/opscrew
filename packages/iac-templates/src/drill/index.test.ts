@@ -6,6 +6,7 @@ import { testPlan } from "../__fixtures__/plans";
 import { withServices } from "../catalog/__fixtures__/plans";
 import { onThisComputer } from "../edge/__fixtures__/localhost";
 import { renderCompose } from "../runtime";
+import { withOwnDatabase } from "../workflow/__fixtures__/own-database";
 import {
   NIGHTLY,
   splitPlan,
@@ -17,9 +18,11 @@ import {
   DRILL_VALUES_FILE,
   type DrillOptions,
   drillDir,
+  drillHealthSeconds,
   drillImageOk,
   drillPlan,
   drillProject,
+  drillRecord,
   localBuildImage,
   renderDrill,
 } from "./index";
@@ -382,5 +385,50 @@ describe("drillPlan and drillProject", () => {
     });
     expect(drillHealthSeconds(longStart)).toBe(690);
     expect(drillCommand(longStart).join("\n")).toContain("-ge 690");
+  });
+
+  it("keeps the companions, cut off like the app, with their own settings and folders (#617)", () => {
+    const plan = withOwnDatabase(shop);
+    const files = drill(
+      { env: { app: "POSTGRES_PASSWORD=preview\n", services: {} } },
+      ["vol_pgdata", "vol_uploads"],
+      plan,
+    );
+    const document = compose(files);
+    expect(Object.keys(document.services)).toEqual(["app", "pg", "indexer", "idle"]);
+    const { pg, idle } = document.services;
+    expect(pg).not.toHaveProperty("ports");
+    expect(pg.restart).toBe("no");
+    expect(pg.networks).toEqual(["internal"]);
+    expect(idle.networks).toEqual(["internal"]);
+    expect(pg.user).toBe("999:999");
+    expect(pg.shm_size).toBe("128m");
+    expect(pg.volumes).toEqual(["vol_pgdata:/data", "vol_scratch:/scratch"]);
+    // The folder no snapshot has is a new, empty one of the copy's own.
+    expect(document.volumes).toEqual({ vol_pgdata: {}, vol_uploads: {}, vol_scratch: {} });
+  });
+
+  it("reads a record with a volume's part and the companion that did not start (#617)", () => {
+    const line =
+      "2026-12-25T10:00:00Z manual failed id=20261225T095900Z version=abc start=2026-12-25T09:59:30Z parts=vol_pgdata:7:1,db:5:0 health=- tables=- removal=removed cleaned=no reason=start companion=pg";
+    expect(drillRecord(line)).toMatchObject({
+      parts: [
+        { name: "vol_pgdata", size: 7, seconds: 1 },
+        { name: "db", size: 5, seconds: 0 },
+      ],
+      reason: "start",
+      companion: "pg",
+    });
+    expect(drillRecord(line.replace("companion=pg", "companion=-"))).not.toHaveProperty(
+      "companion",
+    );
+  });
+
+  it("waits at least deploy.healthTimeoutSeconds for the app (#617)", () => {
+    const timeout = (healthTimeoutSeconds: number) =>
+      drillHealthSeconds({ ...shop, deploy: { ...shop.deploy, healthTimeoutSeconds } });
+    expect(drillHealthSeconds(shop)).toBe(300);
+    expect(timeout(240)).toBe(300);
+    expect(timeout(900)).toBe(900);
   });
 });

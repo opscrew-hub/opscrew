@@ -33,6 +33,16 @@ export function isDatabaseCompanion(companion: Pick<CompanionService, "image">):
   return DATABASE_IMAGES.test(repository.split("/").at(-1) ?? "") || SQL_SERVER.test(repository);
 }
 
+/**
+ * The app's Compose project in a script that runs in the app's folder: the folder's name on a
+ * server, and on this computer `opscrew-<app>`, which its folder is not called.
+ */
+export function composeProjectShell(plan: Pick<DeployPlan, "app" | "target">): string {
+  const name =
+    plan.target.provider === "localhost" ? `opscrew-${plan.app.name}` : '$(basename "$PWD")';
+  return `\${COMPOSE_PROJECT_NAME:-${name}}`;
+}
+
 /** A companion's folder that gets an owner while it is new. */
 export interface CompanionFolder {
   /** The Compose volume key (`vol_<name>`). */
@@ -91,7 +101,7 @@ export function companionFolderLines(plan: DeployPlan): string[] {
   const names = companionsOf(plan).map((companion) => companion.name);
   return [
     `docker compose up --no-start --no-deps ${names.join(" ")}`,
-    ...(encrypted ? [] : ['_folders_of="${COMPOSE_PROJECT_NAME:-$(basename "$PWD")}"']),
+    ...(encrypted ? [] : [`_folders_of="${composeProjectShell(plan)}"`]),
     ownFoldersCommand(
       folders,
       (key) => (encrypted ? cryptVolumeName(plan.app.name, key) : `"$_folders_of"_${key}`),
