@@ -2,13 +2,14 @@ import { PRELUDE } from "./common";
 
 /**
  * A MySQL dump of a database with nothing in it. MySQL loads a dump in the place of what is there,
- * and has nothing to go back to afterwards: loading this one is how a copy goes away.
+ * and has nothing to go back to afterwards: loading this one is how a copy goes away. Its version is
+ * the oldest server's that OpsCrew loads into, since none takes a newer one's dump.
  */
-export const EMPTY_MYSQL_DUMP = `-- MySQL dump 10.13  Distrib 8.4.0, for Linux (x86_64)
+export const EMPTY_MYSQL_DUMP = `-- MySQL dump 10.13  Distrib 8.0.0, for Linux (x86_64)
 --
 -- Host: localhost    Database: app
 -- ------------------------------------------------------
--- Server version\t8.4.0
+-- Server version\t8.0.0
 -- Dump completed
 `;
 
