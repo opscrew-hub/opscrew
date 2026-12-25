@@ -44,7 +44,7 @@ const job = (name) => {
   };
   return state.jobs[name];
 };
-const starts = (name, image) => !state.fails.includes(`${name} ${image}`);
+const starts = (name, image) => !state.fails?.includes(`${name} ${image}`);
 const stop = (revision) => Object.assign(revision, { active: false, leaving: 2 });
 /** A worker with this mode runs one version at a time. */
 const alone = (name, app) => {
