@@ -263,3 +263,68 @@ describe("multi-game Docker host public ports (092, US7, T9216)", () => {
     }
   });
 });
+
+describe("a native game's RCON port in the server's firewall (#600)", () => {
+  const spec: GameHostSpec = {
+    app: "css-one",
+    projectId: "proj-css-one",
+    hostname: "css-one.example.com",
+    memoryMb: 2048,
+    publicPorts: ["27015/udp"],
+  };
+  const withRcon = desiredGame(spec, {
+    linuxGsm: true,
+    linuxGsmPorts: ["27015/tcp"],
+    rconPort: "27015/tcp",
+  });
+  const ufwOf = async (rule?: string) => {
+    const fake = new FakeHost();
+    if (rule !== undefined) fake.ufwRules.push({ rule, comment: "mine" });
+    return planHost(await inspectHost(fake), withRcon, "opscrew provision");
+  };
+
+  it("opens only the game's udp port", async () => {
+    const plan = await ufwOf();
+    expect(plan.findings).toEqual([]);
+    const ufw = JSON.stringify(plan.steps.find((step) => step.id === "ufw"));
+    expect(ufw).toContain("27015/udp");
+    expect(ufw).not.toContain("27015/tcp");
+  });
+
+  it("blocks while the user's own rule lets every address reach it", async () => {
+    for (const rule of ["allow 27015/tcp", "allow 27015", "allow 27000:27100/tcp"]) {
+      const plan = await ufwOf(rule);
+      expect(plan.steps.find((step) => step.id === "ufw")?.state, rule).toBe("blocked");
+      const finding = plan.findings.find((entry) => entry.code === "public-port-conflict");
+      expect(finding?.message, rule).toContain("RCON answers on 27015/tcp");
+      expect(finding?.message, rule).toContain(rule);
+      expect(finding?.hint, rule).toContain(`sudo ufw delete ${rule}`);
+    }
+    expect((await ufwOf("allow 27015/udp")).findings).toEqual([]);
+  });
+
+  it("refuses a second game with the same RCON port", async () => {
+    const fake = new FakeHost();
+    const first = planHost(await inspectHost(fake), withRcon, "opscrew provision");
+    await applyHostPlan(fake, first, {
+      approvedHash: hostPlanHash(first),
+      command: "opscrew provision",
+      verifyLogin: async () => true,
+    });
+    const second = desiredGame(
+      {
+        ...spec,
+        app: "css-two",
+        projectId: "proj-css-two",
+        hostname: "css-two.example.com",
+        publicPorts: ["27025/udp"],
+      },
+      { linuxGsm: true, linuxGsmPorts: ["27015/tcp"], rconPort: "27015/tcp" },
+    );
+    const plan = planHost(await inspectHost(fake), second, "opscrew provision");
+    expect(plan.findings).toContainEqual(
+      expect.objectContaining({ message: expect.stringContaining("27015/tcp") }),
+    );
+    expect(plan.steps.some((step) => step.state === "blocked")).toBe(true);
+  });
+});

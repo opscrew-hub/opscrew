@@ -829,4 +829,65 @@ describe("controls and RCON bounds (feature 091, T9112)", () => {
       );
     }
   });
+
+  /** RCON of a game OpsCrew sets up itself (#600): the bounds carry its settings files. */
+  const GAME = {
+    writes: [
+      {
+        root: "data",
+        file: "cstrike/cfg/cssserver.cfg",
+        format: "cvars",
+        password: "/rcon_password",
+      },
+    ],
+    emptyIsOff: true,
+  };
+  const CONSOLE = { port: 27015, passwordVar: "RCON_PASSWORD", protocol: "source", game: GAME };
+  const overRcon = (rcon: object = CONSOLE) => ({ schemaVersion: 3, console: "rcon", rcon });
+
+  it("accepts console: rcon with the game's settings files, without the console's helper (#600)", () => {
+    const actions = ["status", "config-edit", "console-command"];
+    const texts = installed(agentWith(overRcon(), actions));
+    const sudoers = texts.find((text) => /^deploy ALL=/m.test(text));
+    expect(sudoers).toContain("opscrew-linuxgsm-data-arma");
+    expect(sudoers).not.toContain("opscrew-linuxgsm-send-arma");
+    const tmux = installed(agentWith({}, actions)).find((text) => /^deploy ALL=/m.test(text));
+    expect(tmux).toContain("opscrew-linuxgsm-send-arma");
+
+    // Without RCON, the files it turns off after an earlier plan's RCON.
+    const off = agentWith({ schemaVersion: 3, controls: [], rconOff: GAME });
+    expect(planLinuxGsm({ ...base, nativeAgent: off }).steps[1]?.params.boundsSha256).toBe(
+      sha256Hex(off.boundsJson),
+    );
+  });
+
+  it("refuses settings files outside the game's own, and any mix of the two ways (#600)", () => {
+    const write = GAME.writes[0];
+    const files = (more: object) =>
+      overRcon({ ...CONSOLE, game: { ...GAME, writes: [{ ...write, ...more }] } });
+    const mix = "must be rcon with the settings files of the game's RCON, and only then";
+    for (const [more, message] of [
+      [files({ file: "../.ssh/config.cfg" }), "rcon.game.writes.0.file"],
+      [files({ file: "/etc/passwd.cfg" }), "rcon.game.writes.0.file"],
+      [files({ file: "cstrike/cfg/run.sh" }), "rcon.game.writes.0.file"],
+      [files({ root: "etc" }), "rcon.game.writes.0.root"],
+      [files({ format: "shell" }), "rcon.game.writes.0.format"],
+      [files({ password: "rcon_password" }), "rcon.game.writes.0.password"],
+      [files({ mode: "777" }), "rcon.game.writes.0"],
+      [overRcon({ ...CONSOLE, game: { ...GAME, writes: [] } }), "rcon.game.writes"],
+      [overRcon({ ...CONSOLE, host: "203.0.113.9" }), "rcon"],
+      [overRcon(RCON), mix],
+      [{ ...overRcon(), console: "linuxgsm" }, mix],
+      [{ schemaVersion: 3, console: "rcon", controls: CONTROLS }, mix],
+      [{ ...overRcon(), rconOff: GAME }, "rconOff goes only with controls and without rcon"],
+      [{ schemaVersion: 1, rconOff: GAME }, "rconOff goes only with controls and without rcon"],
+    ] as const) {
+      const run = () => planLinuxGsm({ ...base, nativeAgent: agentWith(more) });
+      expect(run, JSON.stringify(more)).toThrow(OpsCrewError);
+      expect(run, JSON.stringify(more)).toThrow(message);
+    }
+    expect(() =>
+      planLinuxGsm({ ...base, nativeAgent: agentWith(overRcon(), ["status", "console-command"]) }),
+    ).toThrow("rcon needs config-edit or world-backup in allowedActions");
+  });
 });

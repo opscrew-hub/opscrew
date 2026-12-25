@@ -132,6 +132,16 @@ const consoleRconSchema = z.strictObject({
   protocol: z.enum(["source", "bercon"]),
   game: rconFilesSchema,
 });
+/** Either of the two, by its settings files, so that a refusal names the field that doesn't fit. */
+const rconSchema = z.unknown().transform((value, ctx) => {
+  const files = value !== null && typeof value === "object" && "game" in value;
+  const parsed = (files ? consoleRconSchema : dialectRconSchema).safeParse(value);
+  if (parsed.success) return parsed.data;
+  for (const { path, message } of parsed.error.issues) {
+    ctx.addIssue({ code: "custom", path: [...path], message });
+  }
+  return z.NEVER;
+});
 const controlSchema = z.strictObject({
   id: z.string().regex(/^[a-z][a-z0-9-]{1,31}\.[a-z][a-z0-9-]{1,31}$/),
   version: z.int().min(1).max(999),
@@ -195,7 +205,7 @@ const boundsSchema = z
       .strictObject({ protocol: z.enum(["a2s"]), port: z.int().min(1).max(65535) })
       .optional(),
     // Feature 091: RCON on the loopback address and the controls, from the agent's own process.
-    rcon: z.union([dialectRconSchema, consoleRconSchema]).optional(),
+    rcon: rconSchema.optional(),
     // Without RCON, the settings files the agent turns off after an earlier plan's RCON (#600).
     rconOff: rconFilesSchema.optional(),
     controls: z.array(controlSchema).max(32).optional(),

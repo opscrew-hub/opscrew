@@ -5,7 +5,9 @@ import {
   LINUXGSM_RCON_FORMATS,
   LINUXGSM_RCON_GAMES,
   LINUXGSM_SERVER_SCRIPT_RE,
+  linuxGsmPortSpecs,
   linuxGsmRconGame,
+  linuxGsmRconPort,
   linuxGsmRconRefusal,
   linuxGsmRconTransport,
 } from "./index";
@@ -290,5 +292,39 @@ describe("console: rcon on bare metal in declared.yaml", () => {
     expect(
       issues({ linuxgsm: { serverScript: "cssserver" }, console: "linuxgsm", agent })[0],
     ).toContain("game.console: can't be set beside game.agent with console: rcon");
+  });
+});
+
+describe("linuxGsmPortSpecs and linuxGsmRconPort", () => {
+  const plan = (console: string, linuxgsm: object, port = 27025) =>
+    ({
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm,
+        agent: {
+          enabled: true,
+          console,
+          allowedActions: ["status"],
+          rcon: { port, passwordVar: "RCON_PASSWORD" },
+        },
+      },
+    }) as unknown as Parameters<typeof linuxGsmPortSpecs>[0];
+  const ports = [{ name: "game", protocol: "udp", default: 27015, set: [{ lgsm: "port" }] }];
+
+  it("adds RCON's port once to the moved ones, and only with console: rcon", () => {
+    const css = { serverScript: "cssserver", ports, portOffset: 10 };
+    expect(linuxGsmPortSpecs(plan("rcon", css))).toEqual(["27025/udp", "27025/tcp"]);
+    const listed = [...ports, { ...ports[0], name: "rcon", protocol: "tcp", public: false }];
+    expect(linuxGsmPortSpecs(plan("rcon", { ...css, ports: listed }))).toEqual([
+      "27025/udp",
+      "27025/tcp",
+    ]);
+    expect(linuxGsmPortSpecs(plan("linuxgsm", css))).toEqual(["27025/udp"]);
+    expect(linuxGsmPortSpecs({})).toEqual([]);
+  });
+
+  it("names BattlEye's as udp, and none for a game without an entry", () => {
+    expect(linuxGsmRconPort(plan("rcon", { serverScript: "dayzserver" }, 2305))).toBe("2305/udp");
+    expect(linuxGsmRconPort(plan("rcon", { serverScript: "rustserver" }))).toBeUndefined();
   });
 });
