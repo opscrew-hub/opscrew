@@ -634,7 +634,8 @@ const HOW_A_MOVE_WORKS = [
   "your GitHub access are needed for the sides involved. A bucket at the provider being left moves",
   "to the new provider's object storage (--keep-bucket leaves it). A move to AWS, Azure or Google Cloud uses",
   "their managed database, cache and containers, copies one PostgreSQL or MySQL database, and leaves the bucket",
-  "where it is. A site moves between Cloudflare's",
+  "where it is. An app on AWS moves to a server with its database, and with its files when the",
+  "server's design has a bucket. A site moves between Cloudflare's",
   "hosting and GitHub Pages, with no maintenance window.",
 ].join(" ");
 
@@ -789,7 +790,7 @@ export function register(program: Command, ctx: CliContext): void {
         "                                       back from a copy off the server (--key-file <file>)",
         "  opscrew retarget --finish            after the switch, remove the old side",
         "  opscrew retarget --abort             before the switch, undo the move (one to AWS, Azure",
-        "                                       or Google Cloud until --finish)",
+        "                                       or Google Cloud, or from AWS, until --finish)",
         "",
         "In scripts each infrastructure plan stops with its hash: run the printed command with",
         "--approve <hash> to apply it. The maintenance window needs --allow-downtime, the GitHub",

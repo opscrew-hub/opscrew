@@ -3,8 +3,9 @@
 `opscrew retarget` moves a live app, with its data, to another place: a new server at one of
 [the cloud providers OpsCrew creates servers on](index.md#where-your-app-runs),
 [a server you already have](own-server.md) or [a Portainer you already run](portainer-target.md),
-in any direction, and from any of these to AWS, Azure or Google Cloud (see
-[Moving to AWS, Azure or Google Cloud](#moving-to-aws-azure-or-google-cloud)). That includes moving from one server of yours to another. A site moves between
+in any direction, from any of these to AWS, Azure or Google Cloud (see
+[Moving to AWS, Azure or Google Cloud](#moving-to-aws-azure-or-google-cloud)), and [from AWS to a
+server](#moving-from-aws-to-a-server). That includes moving from one server of yours to another. A site moves between
 [Cloudflare's hosting](cloudflare-hosting.md) and [GitHub Pages](github-pages.md).
 
 The new side is set up next to the old one, the app is deployed and checked there, its data is
@@ -17,7 +18,8 @@ npx opscrew retarget --finish            # after the switch: remove the old side
 npx opscrew retarget --abort             # before the switch: back to the old side
 ```
 
-A move to AWS, Azure or Google Cloud can still be aborted after the switch, until you finish it.
+A move to AWS, Azure or Google Cloud, or from AWS, can still be aborted after the switch, until you
+finish it.
 
 It works only for a repository on GitHub so far, and stops before anything happens elsewhere.
 
@@ -468,6 +470,67 @@ what applies to your app.
 Run every step on the computer that started the move: the new side's infrastructure state and values
 are there until `--finish`.
 
+## Moving from AWS to a server
+
+```bash
+npx opscrew retarget --to hetzner   # or another provider of the table above, or own
+```
+
+The app moves from AWS to a server that OpsCrew creates or one you have, set up as
+`npx opscrew design` does it there. AWS keeps everything until you finish the move. Another app's server,
+a server at home and a Portainer aren't possible: move to a server of the app's own first.
+
+**What moves:** the app's PostgreSQL or MySQL database, and the files in its S3 bucket when the
+server's design has a bucket for them. A cache starts empty; name it with `--empty <service>` when
+the app keeps queued jobs in it. The app's variables and secrets come along from this computer.
+
+**What is refused,** all of it named at once, before anything is made:
+
+- a database newer than the server's, or a PostgreSQL extension that the server's wouldn't have:
+  OpsCrew reads both from the live database first;
+- files without a bucket in the server's design. Answer `keepExternalServices.s3: false` in
+  `npx opscrew interview`, and `objectStorage` with where the bucket goes (`garage` keeps it on the
+  server). A file over 5 GB, or one in the storage classes Glacier Flexible Retrieval and Deep Archive, can't be copied;
+- a server's design with more servers, Bunny.net, Gcore or Fastly, Cloudflare Access, a load
+  balancer, or Portainer or Beszel at a subdomain: turn those on once the app runs on the server;
+- an environment that takes only promotions, and a computer without the app's values
+  (`npx opscrew secrets restore` brings them back).
+
+1. **The server.** OpsCrew shows the design, its price and each step, then creates the server from a
+   plan you approve by its hash. Your domain stays on AWS.
+2. **The deploy workflow.** OpsCrew opens a pull request with the server's workflow. Merge it and run
+   `npx opscrew retarget` again. From the merge on, pushes deploy to the server and no longer to AWS,
+   which keeps serving the version it has. The app itself doesn't start on the server yet.
+3. **A trial copy.** The database is copied once while your app serves, which shows that it loads
+   there and how long that takes, then taken out again. Most of the files are copied now, too.
+4. **The maintenance window.** The DNS change is shown and approved first. Then the window, with its
+   own approval: the app and its workers stop on AWS, the database is copied in full, with the files
+   that changed since, and OpsCrew compares the files' number and sizes. The release command
+   (`app.releaseCommand`) runs once on the copied data, then the app starts on the server and is
+   checked. If any of it fails, the app on AWS starts again, as it was. A Lambda function stops only
+   once its longest request may have ended, up to 15 minutes; the approval says so.
+5. **The switch.** The domain points to the server, with Cloudflare's proxy and `www` as the server's
+   design has them. Behind the proxy HTTPS works at once. Otherwise the server gets its certificate
+   only once the domain leads there, so for a short while browsers show a warning or an error.
+
+**The copies** go from AWS straight to the server over HTTPS, at addresses that work for a few hours.
+The server has them only in its memory, and OpsCrew deletes the database's dump on both sides after
+the copy.
+
+**If a run is cut off in the window,** your app stays stopped until you run the command again or
+abort: both start it on AWS first.
+
+**Until you finish,** `npx opscrew retarget --abort` brings the app on AWS back, also after the
+switch, and removes what the move made: the server OpsCrew created, or only the app from your own.
+What the app wrote on the server since the switch is lost then, so it asks for the app's name first.
+With DNS elsewhere you point your domain back yourself, and OpsCrew waits for that.
+
+**`npx opscrew retarget --finish`** deletes the app's infrastructure on AWS, its database included, from
+a plan you approve. Before that it looks at the app's bucket there once more. It stops when a file
+changed after the copy, so that none is lost. It also stops while the bucket holds anything, since AWS deletes only
+an empty one: check that your app shows its files, empty the bucket in the AWS console, old versions
+included, and run it again.
+
 ## Sites
 
 A site on [Cloudflare's hosting](cloudflare-hosting.md) moves to [GitHub Pages](github-pages.md),
@@ -567,7 +630,8 @@ points the deploy secrets back to the old side, removes the new side (a new clou
 on your own server, your Portainer or another app's server only the app goes), deletes a new bucket
 after its own name and restores your plan. Once you have typed the name, the move can only be aborted, not continued.
 
-In a move to [AWS, Azure or Google Cloud](#moving-to-aws-azure-or-google-cloud) you can go back until `--finish`.
+In a move to [AWS, Azure or Google Cloud](#moving-to-aws-azure-or-google-cloud), or
+[from AWS](#moving-from-aws-to-a-server), you can go back until `--finish`.
 In any other move, `--abort` refuses after the switch: finish the move, then move back with
 `npx opscrew retarget --to <the previous target>`. In a move off a lost server it refuses as soon as
 the new server exists ([why](#going-on-finishing-and-aborting)).
@@ -863,7 +927,7 @@ Where that means removing the app, `npx opscrew destroy` deletes its data on a s
 offers a snapshot first), so back up your data first and restore it on the new target (see
 [Backups](databases.md#backups)).
 
-- **Away from AWS, Azure or Google Cloud:** copy the data out yourself, run
+- **Away from Azure or Google Cloud with a database, or with files in a bucket:** copy the data out yourself, run
   `npx opscrew destroy`, then `interview`, `design` and `provision` for the new target, and put the
   data back there.
 - **This computer** ([your own computer](localhost.md)) on either side: it runs a copy for trying

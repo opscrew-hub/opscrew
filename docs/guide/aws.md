@@ -859,9 +859,9 @@ task or a deployment starts.
   [recovery copy](secrets-recovery.md) doesn't hold it. Keep a copy of it yourself. On a computer
   without it, `status`, `drift`, `advise`, `snapshot` and `rotate` say so and read nothing.
 - **Not on AWS:** `npx opscrew rollback` (revert the commit and push instead), `start`, `stop` and
-  `restart`, and `npx opscrew retarget` away from AWS (it moves an app
-  [to AWS](retarget.md#moving-to-aws-azure-or-google-cloud)). To move an app away, copy its data out
-  yourself, run `npx opscrew destroy`, then `interview`, `design` and `provision` for the new place.
+  `restart`. `npx opscrew retarget` moves an app
+  [to AWS](retarget.md#moving-to-aws-azure-or-google-cloud) and
+  [from AWS to a server](retarget.md#moving-from-aws-to-a-server).
   OpsCrew also refuses these, changing nothing, and says what to do instead:
   - `npx opscrew dns`: set `dns.domain` in `opscrew/plan.yaml` and run `npx opscrew provision`.
   - `npx opscrew values set` and `unset`: use `rotate app:<NAME>` as above, or `app.env` in

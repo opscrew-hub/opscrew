@@ -306,12 +306,14 @@ advanced certificate; ACM stays on (and billed) until turned off in the dashboar
   DNS. After checking the app, the user runs `npx opscrew retarget --finish` to remove the old side
   (it asks them to type the app name): an old server OpsCrew created is deleted, and from their own
   server or Portainer only the app and its data are removed, never the server or Portainer itself.
-  `npx opscrew retarget --abort` restores the old deployment, but only before the DNS switch (a move to AWS, Azure or Google Cloud can be aborted until
+  `npx opscrew retarget --abort` restores the old deployment, but only before the DNS switch (a move to AWS, Azure or Google Cloud, or from AWS, can be aborted until
   `--finish`, and loses what the app wrote there since the switch). A move to AWS, Azure or Google Cloud takes
   one PostgreSQL or MySQL database, a cache that starts empty and files in a bucket; it lists GitHub
   repository variables for the user to add before they merge its pull request. On Azure the
   domain has no HTTPS for some minutes after the switch, until a second plan that they approve binds
-  it. OpsCrew doesn't move an app away from AWS, Azure or Google Cloud. A server at a cloud provider is billed until the move is finished. `opscrew_status` (or
+  it. An app moves from AWS to a server too, with its database and its files when the server's design
+  has a bucket (`objectStorage` in the interview); before `--finish` the user empties the bucket at AWS
+  themselves. OpsCrew doesn't move an app with a database or files away from Azure or Google Cloud. A server at a cloud provider is billed until the move is finished. `opscrew_status` (or
   `npx opscrew status`) shows where a move stands; while it is in progress, design, provision and
   drift stop with the commands to continue, finish or abort it, so pass those on to the user.
 - **A server that is gone for good.** Terminal-only too. First ask whether the provider has a backup or
