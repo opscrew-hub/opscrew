@@ -51,6 +51,7 @@ import {
   type DeployPlan,
   hasRemoteAppCopies,
   linuxGsmOf,
+  linuxGsmRconToken,
   onOneServer,
   type PlanService,
   poolServers,
@@ -1066,9 +1067,18 @@ export async function rotateServices(
   const serviceNames = names.filter((name) => !isAppName(name));
   const appNames = names.filter(isAppName);
   const services = serviceNames.length === 0 ? [] : namedServices(plan, serviceNames, flags);
+  const rcon = nativeRconVariable(plan);
+  if (rcon !== undefined && linuxGsmRconToken(plan) && appNames.includes(`app:${rcon}`)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `${rcon} is a token the game makes for its own console, so OpsCrew can't make a new one. Nothing was changed.`,
+      {
+        hint: `In the game's own console, run server.InvalidateAPITokens, which ends every token, then server.GenerateAPIToken. Store the new token with \`opscrew values set ${rcon}${flags} --redeploy\`.`,
+      },
+    );
+  }
   const app = appNames.length === 0 ? [] : await appSecretNames(deps, plan, appNames);
   // Its agent's deploy step reads it from a secret of its own, which this rotation doesn't set.
-  const rcon = nativeRconVariable(plan);
   if (rcon !== undefined && app.includes(`app:${rcon}`)) {
     throw new OpsCrewError(
       "INVALID_INPUT",

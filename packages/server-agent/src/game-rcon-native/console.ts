@@ -40,6 +40,8 @@ export interface SourceConsoleOptions {
 export interface ConsoleResult extends RconResult {
   /** The answer was longer than what is kept. */
   readonly truncated?: true;
+  /** With `answered`: the game says that the command failed, and `answer` is why. */
+  readonly failed?: true;
 }
 
 const LOGIN_ID = 1;

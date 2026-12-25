@@ -84,7 +84,7 @@ const pointer = z
   .string()
   .max(201)
   .regex(/^\/[ -~]+$/);
-const rconFilesSchema = z.strictObject({
+const rconFiles = {
   writes: z
     .array(
       z.strictObject({
@@ -93,7 +93,7 @@ const rconFilesSchema = z.strictObject({
           .string()
           .max(200)
           .regex(
-            /^(?:[A-Za-z0-9_][A-Za-z0-9._-]*\/)*[A-Za-z0-9_][A-Za-z0-9._-]*\.(?:cfg|config|eco|ini|properties)$/,
+            /^(?:[A-Za-z0-9_][A-Za-z0-9._-]*\/)*[A-Za-z0-9_][A-Za-z0-9._-]*\.(?:cfg|config|eco|ini|properties|xml)$/,
           ),
         format: z.enum([
           "cvars",
@@ -104,6 +104,7 @@ const rconFilesSchema = z.strictObject({
           "packed",
           "battleye",
           "linuxgsm",
+          "xml",
         ]),
         password: pointer.optional(),
         port: pointer.optional(),
@@ -121,17 +122,35 @@ const rconFilesSchema = z.strictObject({
         create: z.literal(true).optional(),
       }),
     )
-    .min(1)
     .max(4),
   whenStopped: z.literal(true).optional(),
   emptyIsOff: z.literal(true).optional(),
   adminPassword: z.literal(true).optional(),
+  keepPassword: z.literal(true).optional(),
+  logsPassword: z.literal(true).optional(),
+  token: z.literal(true).optional(),
   zeroId: z.literal(true).optional(),
-});
+};
+const rconFilesSchema = z
+  .strictObject(rconFiles)
+  .refine((game) => (game.writes.length === 0) === (game.token === true), {
+    message: "must name a file, except for a game whose console takes a token",
+    path: ["writes"],
+  });
 const consoleRconSchema = z.strictObject({
   port: z.int().min(1).max(65535),
   passwordVar: z.string().min(1),
-  protocol: z.enum(["source", "bercon"]),
+  protocol: z.enum([
+    "source",
+    "bercon",
+    "goldsrc",
+    "quake",
+    "quakeworld",
+    "darkplaces",
+    "webrcon",
+    "telnet",
+    "satisfactory",
+  ]),
   game: rconFilesSchema,
 });
 /** Either of the two, by its settings files, so that a refusal names the field that doesn't fit. */
@@ -652,7 +671,7 @@ if [ -e "$AGENT_UNIT_PATH" ] || systemctl is-active --quiet "$AGENT_UNIT"; then
 fi
 rm -f ${files}
 if [ -d "$AGENT_APP_DIR" ]; then
-  runuser -u deploy -- rm -f -- "$AGENT_APP_DIR/game-agent.env"
+  runuser -u deploy -- rm -f -- "$AGENT_APP_DIR/game-agent.env" "$AGENT_APP_DIR/game-agent.rcon-refused"
 fi
 rmdir "$AGENT_DIR" 2>/dev/null || true
 systemctl daemon-reload`,

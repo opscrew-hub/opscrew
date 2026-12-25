@@ -155,8 +155,10 @@ export { ENABLED_JS_RUNTIMES } from "./js-runtime-gate";
 export {
   LINUXGSM_RCON_FORMATS,
   LINUXGSM_RCON_GAMES,
+  LINUXGSM_RCON_PROTOCOLS,
   type LinuxGsmRconFormat,
   type LinuxGsmRconGame,
+  type LinuxGsmRconProtocol,
   type LinuxGsmRconWrite,
   linuxGsmRconGame,
   linuxGsmRconRefusal,
