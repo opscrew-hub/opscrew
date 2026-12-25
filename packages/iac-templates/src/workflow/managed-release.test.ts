@@ -5,7 +5,7 @@
  * output is cleaned as in the app's image.
  */
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AwsTargetSchema, type DeployPlan } from "@opscrew/plan-schema";
@@ -73,13 +73,17 @@ describe("the release command on EC2 with Compose", () => {
   const skip = python.status !== 0 || !shWorks();
 
   /** Runs the lines in an app's folder on a server where `migrate` is the app's own command. */
-  const run = (migrate: string, o: { minutes?: number; bare?: boolean } = {}) => {
+  const run = (
+    migrate: string,
+    o: { minutes?: number; bare?: boolean; cancelled?: boolean } = {},
+  ) => {
     const work = mkdtempSync(join(process.env.OPSCREW_TEST_TMP ?? tmpdir(), "ec2-release-"));
     try {
       fakeBin(work, {
         docker: `#!/bin/sh
 printf '%s\\n' "$*" | head -n 1 >> "$WORK/calls"
 case "$1 $2" in
+  "container inspect") if [ -f "$WORK/left" ]; then echo 0ld; else exit 1; fi ;;
   "image inspect") echo '["docker-entrypoint.sh"]' ;;
   "run --rm") exit ${o.bare === true ? 127 : 0} ;;
   "compose run")
@@ -103,8 +107,17 @@ esac`,
         (line) => (line === "MINUTES = 30" ? `MINUTES = ${o.minutes ?? 30}` : line),
       );
       const script = [`cd "$WORK/shop"`, 'export APP_IMAGE="$1"', ...lines, "echo goes on"];
+      write(`${work}/left`, "");
+      const image = "ghcr.io/acme/shop@sha256:new";
+      // A cancelled run closes the connection, so nobody reads what the script prints.
+      const inner = "script.sh";
+      write(`${work}/${inner}`, `${[...script, 'echo yes > "$WORK/went-on"'].join("\n")}\n`);
+      const ran = o.cancelled
+        ? runSh([`sh "$WORK/${inner}" "$1" 2>&1 | true`, "sleep 2"], [image], { WORK: work })
+        : runSh(script, [image], { WORK: work });
       return {
-        ...runSh(script, ["ghcr.io/acme/shop@sha256:new"], { WORK: work }),
+        ...ran,
+        wentOn: existsSync(`${work}/went-on`),
         calls: readFileSync(`${work}/calls`, "utf8").split("\n"),
         log: readFileSync(`${work}/shop/release.log`, "utf8"),
       };
@@ -119,10 +132,13 @@ esac`,
     expect(ran.status).toBe(0);
     expect(ran.log).toContain("entrypoint bin/migrate --now\ndone with ***\n");
     // One that a cancelled deploy left there ends first, and its name lets no second one start.
-    expect(ran.calls.slice(0, 2)).toEqual([
-      "wait opscrew-release-shop",
-      "rm --force opscrew-release-shop",
+    expect(ran.calls.slice(0, 3)).toEqual([
+      "container inspect --format {{.Id}} opscrew-release-shop",
+      "wait 0ld",
+      "rm --force 0ld",
     ]);
+    // Once it ended, the name can be the next deploy's: nothing is removed by it.
+    expect(ran.calls).not.toContain("rm --force opscrew-release-shop");
     const started = ran.calls.filter((call) => call.startsWith("compose run"));
     expect(started).toHaveLength(1);
     expect(started[0]).toMatch(
@@ -152,6 +168,12 @@ esac`,
     expect(ran.output).toContain("so it was stopped.");
     expect(ran.calls.at(-2)).toBe("rm --force opscrew-release-shop");
     expect(ran.output).not.toContain("goes on");
+  });
+
+  it.skipIf(skip)("starts no new version after the run on GitHub was cancelled", () => {
+    const ran = run("sleep 1; echo changed the database", { cancelled: true });
+    expect(ran.log).toContain("changed the database\nopscrew-release ended 0\n");
+    expect(ran.wentOn).toBe(false);
   });
 
   it.skipIf(skip)("shows nothing of an image that can't clean it", () => {

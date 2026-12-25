@@ -71,11 +71,13 @@ describe("the release command on Google Cloud (feature 104)", () => {
     },
   );
 
-  it("goes between the image and its start in a server's program, and nowhere else", () => {
+  it("is the start of a server's program as far as the image, and then the command", () => {
     const program = serverReleaseProgram(DEPLOY_PROGRAM, RELEASE);
-    const at = (text: string) => program.indexOf(text);
-    expect(at('"pull", "app"')).toBeLessThan(at("status = in_compose("));
-    expect(at("status = in_compose(")).toBeLessThan(at('"up", "-d"'));
+    expect(program.indexOf('"pull", "app"')).toBeLessThan(program.indexOf("status = in_compose("));
+    expect(program).not.toContain('"up", "-d"');
+    // The deploy program restarts Caddy only when it finds another Caddyfile there.
+    expect(program).not.toContain('write("Caddyfile"');
+    expect(DEPLOY_PROGRAM).toContain('caddy = write("Caddyfile"');
     expect(() => serverReleaseProgram("print()", RELEASE)).toThrow(/doesn't pull the new image/);
   });
 });
