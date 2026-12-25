@@ -354,6 +354,11 @@ export function hostFindings(command: string) {
       message: `The game "${app}" on this server keeps ${ports.length === 1 ? "port" : "ports"} ${listText(ports)} for itself, not open to the public, and a port belongs to one app, also while the game is stopped.`,
       hint: `Choose different ports for this app (\`opscrew design\` moves the ports of a native game that isn't installed yet), remove "${app}" first, or run this app on its own server, ${rerun}.`,
     }),
+    rconPortOpen: (port: string, rules: readonly string[]): HostFinding => ({
+      code: "public-port-conflict",
+      message: `The game's RCON answers on ${port}, and the server's firewall lets every address in there (${listText(rules)}), so anyone on the internet could try its password.`,
+      hint: `Delete ${rules.length === 1 ? "that rule" : "those rules"} with "sudo ufw delete ${rules[0] ?? ""}" (players need only the game's udp ports), or set gameServer.agent.console to linuxgsm and remove its rcon, ${rerun}.`,
+    }),
     publicPortConflict: (port: string, reason: string): HostFinding => ({
       code: "public-port-conflict",
       message: `Public port ${port} conflicts with this server: ${reason}.`,

@@ -104,16 +104,24 @@ export function setRconFiles(
     throw new Error("RCON's port isn't 1 to 65535.");
   }
   const written: { bytes: Uint8Array; changed: boolean }[] = [];
-  for (const [index, write] of game.writes.entries()) {
+  for (const [index, entry] of game.writes.entries()) {
     const current = files[index];
+    let write = entry;
     if (current === undefined && !write.create) return { refused: "missing-file" };
-    if (game.adminPassword && current !== undefined && !("off" in settings)) {
+    if (game.adminPassword && current !== undefined) {
       const there = passwordIn(current, write);
       if (typeof there === "object") return { refused: there.code };
       const ours =
         there === password ||
         (typeof previous === "function" ? previous(there) : there === previous);
-      if (!ours && !PLACEHOLDER.test(there)) return { refused: "password-in-use" };
+      if (!ours && !("off" in settings) && !PLACEHOLDER.test(there)) {
+        return { refused: "password-in-use" };
+      }
+      // Turning RCON off leaves an admin password that isn't OpsCrew's as it is.
+      if (!ours && "off" in settings) {
+        const { password: _password, ...rest } = entry;
+        write = rest;
+      }
     }
     let next = setFile(write, current, settings, "off" in settings && game.emptyIsOff === true);
     // A file that can't hold an empty value takes the random password instead.

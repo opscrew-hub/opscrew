@@ -1,0 +1,361 @@
+import { GAME_RCON_SCRIPT } from "@opscrew/server-agent";
+
+/**
+ * RCON for the bare-metal games of plan-schema's `LINUXGSM_RCON_GAMES` (#600, ADR 0043's 2026-12-25
+ * amendment), as parts of the native agent's script. They render only for such a game, so the
+ * script of every other plan, Arma Reforger's dialect included, keeps its bytes.
+ *
+ * Which files and settings are the game's comes from its entry in the root-owned bounds: in
+ * `rcon.game` with `console: rcon`, and without RCON in `rconOff`, with which the agent takes an
+ * earlier plan's settings back. No request names a file, a setting or a port.
+ */
+
+/** Module level: the fragment, and the check of version 3 bounds. */
+export function linuxGsmRconHeader(): string {
+  return String.raw`// RCON of a bare-metal game (#600): the settings' files, the console client and the listener check,
+// which set only globalThis.OpsCrewGameRcon.
+${GAME_RCON_SCRIPT.replace(/\n$/, "")}
+const GAME_RCON = globalThis.OpsCrewGameRcon;
+// RCON's passwords read since the start: a rotated one may still be in the game's output.
+const rconPasswords = new Set();
+
+const RCON_FORMATS = ["cvars", "ini", "properties", "keyvalue", "json", "packed", "battleye", "linuxgsm"];
+const RCON_FLAGS = ["whenStopped", "emptyIsOff", "adminPassword"];
+function validRconGame(game) {
+  const only = (value, keys) => value !== null && typeof value === "object" && Object.keys(value).every((key) => keys.includes(key));
+  const pointer = (value) => value === undefined || (typeof value === "string" && /^\/[ -~]{1,200}$/.test(value));
+  const file = (value) => typeof value === "string" && value.length <= 200 &&
+    value.split("/").every((part) => /^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(part));
+  return only(game, ["writes", ...RCON_FLAGS]) && RCON_FLAGS.every((flag) => game[flag] === undefined || game[flag] === true) &&
+    Array.isArray(game.writes) && game.writes.length >= 1 && game.writes.length <= 4 &&
+    game.writes.every((write) => only(write, ["root", "file", "format", "password", "port", "enabled", "address", "create"]) &&
+      (write.root === "data" || write.root === "home") && file(write.file) && RCON_FORMATS.includes(write.format) &&
+      pointer(write.password) && pointer(write.port) && pointer(write.address) &&
+      (write.create === undefined || write.create === true) &&
+      (write.enabled === undefined || (only(write.enabled, ["pointer", "text"]) && pointer(write.enabled.pointer) &&
+        Array.isArray(write.enabled.text) && write.enabled.text.length === 2 &&
+        write.enabled.text.every((text) => typeof text === "string" && /^[A-Za-z0-9]{1,16}$/.test(text)))));
+}
+
+// console-command runs over RCON or in the game's tmux session, as the approved plan says.
+function validateControlBounds(b) {
+  requireSafe(b.controls === undefined || Array.isArray(b.controls));
+  const { rcon } = b;
+  if (rcon === undefined) {
+    requireSafe(b.console === "linuxgsm" && validRconGame(b.rconOff));
+    return;
+  }
+  requireSafe(b.console === "rcon" && b.rconOff === undefined && rcon !== null && typeof rcon === "object" &&
+    (rcon.protocol === "source" || rcon.protocol === "bercon") && rcon.dialect === undefined &&
+    Number.isInteger(rcon.port) && rcon.port >= 1 && rcon.port <= 65535 && validRconGame(rcon.game));
+}
+`;
+}
+
+/**
+ * The data helper's side, as the game's user: the game's settings in its own files. The agent sends
+ * the password on standard input, whether the game runs and since when. The marker beside
+ * `serverfiles` holds SHA-256 hashes of the password OpsCrew wrote last, so that a later agent
+ * knows its own password from a user's, and its time says whether the running game is older.
+ *
+ * It answers `{ state, changed }`: `ready`, or `restart` (the running game hasn't read the
+ * settings), `stop` (nothing is safe to write until it is stopped), `missing` (no config yet),
+ * `foreign` (an admin password OpsCrew didn't write) or `unsafe`.
+ */
+export const LINUXGSM_RCON_DATA = String.raw`
+const RCON_PASSWORD = /^[A-Za-z0-9]{24,128}$/;
+const RCON_MARKER = ".opscrew-rcon";
+// BattlEye renames its config while the game runs, and gives the name back when it stops.
+const BATTLEYE_COPY = /^beserver_x64_active_[0-9a-f]{1,32}\.cfg$/i;
+
+// One file of the game's entry: its bytes, or none yet; and whether its folder is there.
+function readRconFile(data, write) {
+  const root = write.root === "home" ? path.dirname(data) : data;
+  const parts = write.file.split("/");
+  const missing = (error) => {
+    if (error?.code !== "ENOENT") throw error;
+  };
+  let folder;
+  try {
+    folder = directory(root, parts.slice(0, -1).join("/"));
+  } catch (error) {
+    missing(error);
+    return { write };
+  }
+  const target = path.join(folder, parts.at(-1));
+  try {
+    return { write, folder, target, own: true, ...readData(root, write.file) };
+  } catch (error) {
+    missing(error);
+  }
+  if (write.format === "battleye") {
+    const copies = fs.readdirSync(folder).filter((name) => BATTLEYE_COPY.test(name))
+      .map((name) => ({ name, at: fs.lstatSync(path.join(folder, name)).mtimeMs })).sort((a, b) => b.at - a.at);
+    if (copies.length > 0) {
+      const copy = readData(root, [...parts.slice(0, -1), copies[0].name].join("/"));
+      return { write, folder, target, bytes: copy.bytes };
+    }
+  }
+  return { write, folder, target };
+}
+
+function writeRconFile({ target, st, own }, bytes) {
+  // The password is in it: only the game's user reads it from now on.
+  if (!own) return writeAtomic(target, bytes, 0o600);
+  const { uid, gid, ino, dev, ctimeMs, mode } = st;
+  replaceData({ target, st: { uid, gid, ino, dev, ctimeMs, mode: mode & 0o700 } }, bytes);
+}
+
+function syncRcon(data, b, input) {
+  const on = b.rcon !== undefined;
+  const game = on ? b.rcon.game : b.rconOff;
+  requireSafe(Object.keys(input).sort().join() === (on ? "action,password,running,startedAt" : "action,running,startedAt") &&
+    typeof input.running === "boolean" && Number.isSafeInteger(input.startedAt) && input.startedAt >= 0 &&
+    (!on || (typeof input.password === "string" && RCON_PASSWORD.test(input.password))));
+  const home = path.dirname(data);
+  const marker = path.join(home, RCON_MARKER);
+  const marked = fs.lstatSync(marker, { throwIfNoEntry: false });
+  if (!on && !marked) return { state: "ready", changed: false };
+  const known = marked ? readData(home, RCON_MARKER).bytes.toString("latin1").split("\n").filter((line) => /^[0-9a-f]{64}$/.test(line)) : [];
+  const hashOf = (text) => createHash("sha256").update(text).digest("hex");
+  const files = game.writes.map((write) => readRconFile(data, write))
+    // Nothing to take back from a file that isn't there.
+    .filter((file) => on || file.bytes !== undefined);
+  if (files.some((file) => file.folder === undefined)) return { state: "missing", changed: false };
+  const next = GAME_RCON.setRconFiles(
+    { ...game, writes: files.map((file) => file.write) },
+    files.map((file) => file.bytes),
+    on ? { port: b.rcon.port, password: input.password } : { off: randomBytes(24).toString("hex") },
+    (text) => known.includes(hashOf(text)),
+  );
+  if (next.refused !== undefined) {
+    const states = { "missing-file": "missing", "password-in-use": "foreign" };
+    return { state: states[next.refused] ?? "unsafe", changed: false };
+  }
+  // A copy BattlEye renamed counts as the file only while the game runs.
+  const due = files.map((file, index) => ({ file, ...next.files[index] }))
+    .filter(({ file, changed }) => changed || (!file.own && !(input.running && file.bytes !== undefined)));
+  if (due.length > 0 && input.running && game.whenStopped) return { state: "stop", changed: false };
+  const hash = on ? hashOf(input.password) : undefined;
+  if (on && (due.length > 0 || !known.includes(hash))) writeAtomic(marker, [...known.slice(-2), hash, ""].join("\n"), 0o600);
+  for (const { file, bytes } of due) writeRconFile(file, bytes);
+  if (!on) {
+    fs.rmSync(marker);
+    return { state: "ready", changed: due.length > 0 };
+  }
+  // The game may have written its file again, readable by others.
+  for (const file of files) {
+    if (file.own && !due.some((one) => one.file === file) && (file.st.mode & 0o077) !== 0) writeRconFile(file, file.bytes);
+  }
+  if (due.length > 0) writeAtomic(marker, hash + "\n", 0o600);
+  const stale = input.running && input.startedAt > 0 && fs.lstatSync(marker).mtimeMs >= input.startedAt;
+  return { state: !stale ? "ready" : game.whenStopped ? "stop" : "restart", changed: due.length > 0 };
+}
+`;
+
+/**
+ * The agent's side, inside `createAgent`: when the settings are written, RCON's state, and with
+ * `console: rcon` the command itself. The agent never restarts the game on its own.
+ */
+export const LINUXGSM_RCON_AGENT = String.raw`  // RCON's settings reach the game's files through the game user's data helper: at the start, when
+  // the deploy delivers another password, and for a game that writes its files itself whenever it
+  // has started or stopped, since OpsCrew writes those only while it is stopped.
+  const rconGame = bounds.rcon?.game ?? bounds.rconOff;
+  const RCON_ANSWER = /^\{"state":"(ready|restart|stop|missing|foreign|unsafe)","changed":(true|false)\}\n$/;
+  let rconPassword;
+  // What the helper last answered, or failed.
+  let rconFact;
+  let rconSyncing = false;
+  let rconSyncAt = bounds.rcon === undefined && !updatePins ? Infinity : 0;
+  let rconLooking = false;
+  let rconLookAt = 0;
+  // The game's start at the last sync, "" when it didn't run.
+  let rconSeen;
+  // The running game's start on systemd's monotonic clock, "" while it doesn't run.
+  let gameStart = "";
+  // The start of the game that still has RCON's settings from before, or that refused the password.
+  let rconStaleStart;
+  let rconRefusedStart;
+
+`;
+
+export const LINUXGSM_RCON_SYNC = String.raw`  // The game's start, "" while it doesn't run, undefined while systemd can't tell. A unit that is up
+  // with no task left has no game.
+  async function lookAtGame() {
+    if (!(await readGameStart())) return undefined;
+    const start = gameStart;
+    return start !== "" && !(await gameRunning()) ? "" : start;
+  }
+  function syncRconConfig(password) {
+    if (bounds.rcon !== undefined && password !== rconPassword) {
+      rconPassword = password;
+      rconFact = rconStaleStart = rconRefusedStart = undefined;
+      rconSyncAt = 0;
+      if (password !== undefined) rconPasswords.add(password);
+    }
+    if (rconSyncing || mutating || (bounds.rcon === undefined ? rconFact === "ready" : password === undefined)) return;
+    if (now() >= rconSyncAt) {
+      rconSyncing = mutating = true;
+      runRconSync(password).catch(() => 60000).then((wait) => {
+        rconSyncing = mutating = false;
+        // Another password may have come meanwhile: that one still needs its own sync.
+        if (password === rconPassword) rconSyncAt = now() + wait;
+      });
+    } else if (rconGame.whenStopped && updatePins && !rconLooking && now() >= rconLookAt) {
+      rconLooking = true;
+      lookAtGame().catch(() => undefined).then((start) => {
+        rconLooking = false;
+        rconLookAt = now() + 10000;
+        if (start !== undefined && start !== rconSeen) rconSyncAt = 0;
+      });
+    }
+  }
+  // One sync, and how long until the next in milliseconds. The password goes on the helper's
+  // standard input alone.
+  async function runRconSync(password) {
+    const start = await lookAtGame();
+    if (start === undefined) return 5000;
+    // The start by the wall clock, which the helper compares with its last change of the files.
+    const startedAt = start === "" ? 0 : Math.max(0, Math.round(now() - (monotonic() - Number(start)) / 1000));
+    const input = { action: "rcon-config", ...(bounds.rcon === undefined ? {} : { password }), running: start !== "", startedAt };
+    const response = await dataHelper(input, 10000);
+    if (password !== rconPassword) return 0;
+    const answer = response.code === 0 ? RCON_ANSWER.exec(response.stdout) : null;
+    const before = rconFact;
+    // A game that started while the helper wrote may not have read the settings.
+    const missed = start === "" && (await lookAtGame()) !== "";
+    rconFact = missed ? undefined : answer ? answer[1] : "failed";
+    rconSeen = start;
+    rconStaleStart = rconFact === "restart" ? start : undefined;
+    if (answer?.[2] === "true") recordLast({ action: "rcon-config", outcome: "ok" });
+    else if (["failed", "missing", "foreign", "unsafe"].includes(rconFact) && rconFact !== before) {
+      recordLast({ action: "rcon-config", outcome: "failed", ...(rconFact === "failed" ? {} : { reason: RCON_REASONS[rconFact] }) });
+    }
+    if (missed) return 1000;
+    if (["failed", "missing", "foreign", "unsafe"].includes(rconFact)) return 60000;
+    // A game that writes its files itself also does so soon after its start: look once more.
+    const age = now() - startedAt;
+    return rconGame.whenStopped && start !== "" && age < 120000 ? 120000 - age : Infinity;
+  }
+
+  // Why RCON isn't ready, beside the state: only for what the state alone doesn't say.
+  const RCON_REASONS = { stop: "stop-first", missing: "no-config", foreign: "password-in-use", unsafe: "config-unsafe" };
+  // Each state but off lasts until the game has started again (spec FR-9114, FR-9115).
+  function rconState() {
+    if (bounds.rcon === undefined || rconPassword === undefined) return "off";
+    if (rconRefusedStart !== undefined && rconRefusedStart !== gameStart) rconRefusedStart = undefined;
+    if (rconStaleStart !== undefined && rconStaleStart !== gameStart) {
+      rconStaleStart = undefined;
+      if (rconFact === "restart") rconFact = "ready";
+    }
+    if (rconRefusedStart !== undefined) return "refused";
+    if (rconFact === "ready") return "ready";
+    return rconFact === "restart" || rconFact === "stop" ? "restart-needed" : "off";
+  }
+  function rconHello() {
+    if (bounds.rcon === undefined) return { state: "off" };
+    const state = rconState();
+    const reason = state === "ready" || state === "refused" ? undefined : RCON_REASONS[rconFact];
+    return { protocol: bounds.rcon.protocol, state, ...(reason === undefined ? {} : { reason }) };
+  }
+  // start, stop and restart as an owner asked for them. RCON's settings go in right before a start,
+  // and where they need the game stopped, a restart stops it, writes them and starts it: only with
+  // stop and start granted as well.
+  const canCycle = ["stop", "start"].every((action) => bounds.allowedActions.includes(action));
+  async function runService(action) {
+    const service = (verb, timeout) => execute(SUDO, ["-n", SYSTEMCTL, verb, unit], timeout);
+    const pendingRcon = updatePins && (bounds.rcon === undefined ? rconFact !== "ready" : rconPassword !== undefined);
+    const sync = async () => {
+      if (pendingRcon) rconSyncAt = now() + (await runRconSync(rconPassword).catch(() => 60000));
+    };
+    if (action === "restart" && pendingRcon && rconGame.whenStopped && rconFact === "stop" && canCycle) {
+      const stopped = await service("stop", 60000);
+      if (stopped.code !== 0) return stopped;
+      await sync();
+      return service("start", 60000);
+    }
+    if (action === "start") await sync();
+    return service(action, action === "restart" ? 125000 : 60000);
+  }
+`;
+
+/** With `console: rcon`: the command over RCON, its receipt and what to do next. */
+export const LINUXGSM_RCON_CONSOLE = String.raw`  const rconFiles = () => bounds.rcon.game.writes.map((write) => (write.root === "data" ? "serverfiles/" : "") + write.file).join(" and ");
+  const RCON_ERRORS = {
+    "game-stopped": () => "The game isn't running. Start it, then try again.",
+    "rcon-refused": () => "The game refused RCON's password, so the agent logs in again only once the game has started again. OpsCrew has written the settings again: restart the game, then try again.",
+    "restart-needed": () => rconFact !== "stop"
+      ? "The game hasn't read RCON's settings yet: it reads them only when it starts. Restart it, then try again."
+      : "The game hasn't read RCON's settings yet. It writes its settings itself, so OpsCrew changes them only while it is stopped. " +
+        (canCycle && bounds.allowedActions.includes("restart")
+          ? "Restart it through this agent, which writes them in between, then try again."
+          : "Stop it, wait half a minute and start it again, then try again; a restart alone isn't enough."),
+    "rcon-off": () => ({
+      missing: "RCON isn't set up yet: " + rconFiles() + " isn't there. The game writes it when it first starts, so start the game once; OpsCrew looks again every minute.",
+      foreign: "RCON isn't set up: the game's admin password is RCON's password too, and " + rconFiles() + " already has one that OpsCrew didn't write, so it stays. To let OpsCrew set its own, empty it there while the game is stopped; OpsCrew looks again every minute.",
+      unsafe: "RCON isn't set up: OpsCrew couldn't change its settings in " + rconFiles() + " safely, so the file stays as it is. Look for a setting that is there twice or a line that is broken, and fix it; OpsCrew looks again every minute.",
+    })[rconFact] ?? "RCON isn't set up yet. OpsCrew delivers its password with a deploy and writes it into the game's config; check the agent's action log on the server if this stays.",
+    "rcon-not-listening": () => "The game doesn't listen for RCON on port " + bounds.rcon.port + ". It may still be starting. If this stays, RCON is off in the game's own settings or start parameters (Counter-Strike 2 may need -usercon).",
+    "rcon-port-taken": () => "Another program on this server holds RCON's port " + bounds.rcon.port + ", so the agent didn't send the password. Find it with ss -lntup and stop it, or give the game another port in the plan.",
+    "rcon-port-unknown": () => "The agent couldn't check which program holds RCON's port " + bounds.rcon.port + ", so it didn't send the password.",
+    "login-refused": () => "The game refused RCON's password. OpsCrew writes the settings again now: restart the game, then try again.",
+    "login-timeout": () => "The game's RCON on port " + bounds.rcon.port + " didn't answer the login. Check the game's console log.",
+    unreachable: () => "The agent couldn't reach the game's RCON on port " + bounds.rcon.port + ". The game may still be starting.",
+  };
+  function rconAddress() {
+    try {
+      const uid = readKernel("/etc/passwd").split("\n").map((line) => line.split(":")).find(([name]) => name === user)?.[2];
+      if (!/^\d+$/.test(uid)) return { code: "rcon-port-unknown" };
+      const { protocol, port } = bounds.rcon;
+      const table = "/proc/net/" + (protocol === "source" ? "tcp" : "udp");
+      const tables = [table, table + "6"].map((file) => {
+        try {
+          return readKernel(file);
+        } catch (error) {
+          // A server without IPv6 has no second table.
+          if (file !== table && error?.code === "ENOENT") return "";
+          throw error;
+        }
+      });
+      return GAME_RCON.rconEndpoint(protocol, port, Number(uid), tables);
+    } catch {
+      return { code: "rcon-port-unknown" };
+    }
+  }
+  // One login and the command once. ok only when the game answered it; never the tmux session in
+  // its place. Its receipt goes to the reply and the audit, the answer only to the reply.
+  async function rconCommand(command, token, entry) {
+    const password = rconPassword;
+    let result;
+    await readGameStart();
+    const start = gameStart;
+    const state = rconState();
+    if (!(await gameRunning())) result = { receipt: "none", code: "game-stopped" };
+    else if (state !== "ready") result = { receipt: "none", code: { off: "rcon-off", refused: "rcon-refused" }[state] ?? state };
+    else {
+      const { protocol, port } = bounds.rcon;
+      const { address, code } = rconAddress();
+      if (code !== undefined) result = { receipt: "none", code };
+      else if (protocol === "source") result = await GAME_RCON.runSourceCommand({ host: address, port }, command, password);
+      else [result] = await GAME_CONTROLS.createRconAdapter({ protocol, host: address, port }).runSession([{ command }], { password });
+      if (result.code === "login-refused" && password === rconPassword) {
+        // Write the settings again, so that the game's next start reads the right password.
+        rconRefusedStart = start;
+        rconSyncAt = 0;
+      }
+    }
+    const { receipt, code } = result;
+    Object.assign(entry, { receipt, ...(code === undefined ? {} : { code }) });
+    if (receipt === "answered" || receipt === "acknowledged") {
+      if (receipt === "acknowledged") return { ok: true, delivery: "rcon", receipt };
+      entry.replyLength = result.answer.length;
+      const reply = maskKeyLines(redact(result.answer.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, ""), token).split("\n")).join("\n");
+      return { ok: true, delivery: "rcon", receipt, reply, ...(result.truncated ? { truncated: true } : {}) };
+    }
+    const error = receipt === "unknown"
+      ? "The command reached the game's RCON, but the game confirmed nothing in time, so it may have run. Some games don't answer a command they don't know. Check the game before you send it again; the agent never sends a command twice."
+      : (RCON_ERRORS[code] ?? (() => "The game's RCON on port " + bounds.rcon.port + " answered with something the agent couldn't read. Check that the port is RCON's."))() +
+        " Nothing was sent to the game.";
+    return { ok: false, delivery: "rcon", receipt, code, error };
+  }
+`;

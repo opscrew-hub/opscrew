@@ -23,7 +23,11 @@ import {
   gameServerAgentOf,
   gameServerDataDirIssue,
   gameServerPathIssue,
+  type LinuxGsmRconGame,
   linuxGsmOf,
+  linuxGsmRconGame,
+  linuxGsmRconRefusal,
+  linuxGsmRconTransport,
   normalizeContainerPath,
   normalizeGameRelativePath,
   onOneServer,
@@ -187,7 +191,15 @@ export type GameAgentRconBounds = GameServerRcon & {
   configFile?: string;
   /** Natively: the permission {@link gameRconPermission} derives from the controls. */
   permission?: GameRconPermission;
+  /** With `console: rcon` natively (#600): the game's settings files. */
+  game?: LinuxGsmRconFiles;
 };
+
+/** What the native agent needs of a game's entry in `LINUXGSM_RCON_GAMES` (#600). */
+export type LinuxGsmRconFiles = Pick<
+  LinuxGsmRconGame,
+  "writes" | "whenStopped" | "emptyIsOff" | "adminPassword"
+>;
 
 /** The target-enforced read-only JSON bounds manifest installed by a hash-approved host plan. */
 export interface GameAgentBoundsManifest {
@@ -213,6 +225,11 @@ export interface GameAgentBoundsManifest {
   console?: Exclude<GameServerConsole, "attach">;
   /** RCON's port and password variable, and in the new mode its protocol and dialect. */
   rcon?: GameAgentRconBounds;
+  /**
+   * Natively, without `rcon` and with controls (#600): the settings files of a game OpsCrew sets
+   * RCON up for, so the agent turns off what an earlier plan's RCON left there.
+   */
+  rconOff?: LinuxGsmRconFiles;
   /** The game's query protocol and port, with `gameServer.agent.query` (feature 090). */
   query?: GameServerQuery;
   /** The granted controls, exactly as the plan lists them (feature 091, plan.md D4). */
@@ -392,10 +409,18 @@ export function checkGameServerAgent(plan: DeployPlan): void {
         },
       );
     }
-    if (agent.console !== "linuxgsm") {
+    const script = linuxGsmOf(plan)?.serverScript ?? "";
+    if (agent.console === "rcon" && linuxGsmRconGame(script) === undefined) {
       throw new OpsCrewError(
         "INVALID_INPUT",
-        "The native game agent requires the linuxgsm console.",
+        `gameServer.agent.console can't be rcon for ${script} on bare metal: ${linuxGsmRconRefusal(script)}.`,
+        { hint: "Set gameServer.agent.console to linuxgsm and remove gameServer.agent.rcon." },
+      );
+    }
+    if (agent.console !== "linuxgsm" && agent.console !== "rcon") {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        "The native game agent requires the linuxgsm console, or for some games rcon.",
         {
           hint: "Set gameServer.agent.console to linuxgsm or disable the agent.",
         },
@@ -545,7 +570,7 @@ function typedGameConfigs(plan: Pick<DeployPlan, "gameServer">): GameServerTyped
  */
 export function gameAgentManifestVersion(plan: Pick<DeployPlan, "gameServer">): 1 | 2 | 3 {
   const agent = gameServerAgentOf(plan);
-  if (agent !== undefined && usesControls(agent)) return 3;
+  if (agent !== undefined && usesControls(agent, linuxGsmOf(plan) !== undefined)) return 3;
   return typedGameConfigs(plan).length > 0 ? 2 : 1;
 }
 
@@ -630,8 +655,8 @@ function paramWords(name: string, param: GameControlParam): string {
  */
 export function gameAgentControlsLine(plan: Pick<DeployPlan, "gameServer">): string | undefined {
   const agent = gameServerAgentOf(plan);
-  if (agent === undefined || !usesControls(agent)) return undefined;
   const native = linuxGsmOf(plan) !== undefined;
+  if (agent === undefined || !usesControls(agent, native)) return undefined;
   const lines: string[] = [];
   if (agent.controls !== undefined) {
     const listed = agent.controls.map((control) => {
@@ -645,6 +670,12 @@ export function gameAgentControlsLine(plan: Pick<DeployPlan, "gameServer">): str
         ? "Game controls (ADR 0043, 2026-12-17 amendment, #391): none granted."
         : `Game controls (ADR 0043, 2026-12-17 amendment, #391): the agent runs only these controls, each at its version, with its arguments within these limits, one at a time and within its 60-a-minute limit: ${listed.join("; ")}.`,
     );
+  }
+  const own =
+    agent.console === "rcon" ? linuxGsmRconGame(linuxGsmOf(plan)?.serverScript) : undefined;
+  if (own !== undefined && agent.rcon !== undefined) {
+    lines.push(linuxGsmRconLine(own, agent.rcon.port, agent.allowedActions));
+    return lines.join(" ");
   }
   const rcon = agent.rcon;
   if (rcon !== undefined) {
@@ -701,6 +732,63 @@ export function gameAgentControlsLine(plan: Pick<DeployPlan, "gameServer">): str
 }
 
 /**
+ * `console: rcon` on bare metal in words (#600, ADR 0043's 2026-12-25 amendment): what OpsCrew
+ * writes and where, when, where RCON is reachable, and what a leaked token or password can do.
+ */
+function linuxGsmRconLine(
+  game: LinuxGsmRconGame,
+  port: number,
+  actions: readonly GameServerAction[],
+): string {
+  const transport = linuxGsmRconTransport(game).toUpperCase();
+  const files = game.writes.map(({ root, file }) =>
+    root === "data" ? `serverfiles/${file}` : file,
+  );
+  const loopback = game.writes.some((write) => write.address !== undefined);
+  const cycle = actions.includes("stop") && actions.includes("start");
+  return [
+    `RCON for console-command (ADR 0043, 2026-12-25 amendment, #600): ${game.protocol} over ${transport} on port ${port}. ` +
+      `OpsCrew turns it on with a password it generates, writes only RCON's own settings in ${files.join(" and ")} in the game user's home folder, and takes them back when a later plan drops RCON.`,
+    game.whenStopped === true
+      ? `The game may write that file itself, so OpsCrew changes it only while the game is stopped${
+          cycle ? "; a restart through the agent stops the game, writes and starts it" : ""
+        }.`
+      : "The game reads the settings when it next starts.",
+    "The agent never restarts the game on its own.",
+    loopback
+      ? "The game listens for RCON on the server's loopback address alone, and the firewall opens no port for it."
+      : `The game may listen for RCON on every address of the server, so the firewall is what keeps it private: OpsCrew opens no ${transport} port for it.`,
+    "A command counts as done only when the game answered it, the agent never sends one twice, and never falls back to the game's console.",
+    ...(game.adminPassword === true
+      ? [
+          "For this game RCON's password is also the one players become admins with in the game. An admin password already there that OpsCrew didn't write stays, and RCON stays off until you empty it.",
+        ]
+      : []),
+    ...(game.startParameter === true
+      ? [
+          "LinuxGSM passes RCON's password to this game as a start parameter, so every user of the server can read it in the process list while the game runs.",
+        ]
+      : []),
+    ...(game.deprecated === true
+      ? ["The game's developer has deprecated its RCON and may remove it."]
+      : []),
+    ...(game.checkedLive ? [] : ["OpsCrew hasn't tried this game's RCON on a live server yet."]),
+    "What this widens: a leaked agent token can run any RCON command of the game, as it already can in the game's console; RCON's password is in that file and in the deploy user's game-agent.env, and whoever holds it can run any RCON command from any program on the server; before each login the agent checks that the game's own user holds the port, but a program that takes it between the check and the login gets the password.",
+  ].join(" ");
+}
+
+/** The part of a game's entry its bounds carry (#600). */
+function rconFilesOf(game: LinuxGsmRconGame): LinuxGsmRconFiles {
+  const { writes, whenStopped, emptyIsOff, adminPassword } = game;
+  return {
+    writes: structuredClone(writes),
+    ...(whenStopped === true ? { whenStopped } : {}),
+    ...(emptyIsOff === true ? { emptyIsOff } : {}),
+    ...(adminPassword === true ? { adminPassword } : {}),
+  };
+}
+
+/**
  * RCON's settings for the bounds: the plan's, and natively in the new mode (feature 091, spec
  * FR-9113, FR-9156) the game's config file, `<serverScript>_config.json` in `serverfiles`, and the
  * permission {@link gameRconPermission} derives, which the native agent's sync writes there. In
@@ -712,7 +800,12 @@ function rconBounds(
   rcon: GameServerRcon,
 ): GameAgentRconBounds {
   const linuxGsm = linuxGsmOf(plan);
-  if (linuxGsm === undefined || !usesControls(agent)) return { ...rcon };
+  if (linuxGsm === undefined || !usesControls(agent, true)) return { ...rcon };
+  const own = agent.console === "rcon" ? linuxGsmRconGame(linuxGsm.serverScript) : undefined;
+  if (own !== undefined) {
+    // The protocol always spelled out, as the agent's check wants it.
+    return { ...rcon, protocol: own.protocol, game: rconFilesOf(own) };
+  }
   const permission = gameRconPermission(agent);
   return {
     ...rcon,
@@ -729,6 +822,7 @@ export function buildGameAgentBounds(plan: DeployPlan): GameAgentBoundsManifest 
   const agent = gameServerAgentOf(plan);
   if (agent === undefined) return undefined;
   const native = linuxGsmOf(plan) !== undefined;
+  const ownRcon = linuxGsmRconGame(linuxGsmOf(plan)?.serverScript);
   return {
     schemaVersion: gameAgentManifestVersion(plan),
     app: plan.app.name,
@@ -754,6 +848,9 @@ export function buildGameAgentBounds(plan: DeployPlan): GameAgentBoundsManifest 
       ? { console: agent.console }
       : {}),
     ...(agent.rcon !== undefined ? { rcon: rconBounds(plan, agent, agent.rcon) } : {}),
+    ...(ownRcon !== undefined && agent.rcon === undefined && agent.controls !== undefined
+      ? { rconOff: rconFilesOf(ownRcon) }
+      : {}),
     // Only when set, so the bounds of plans without a query keep their bytes and their hash.
     ...(agent.query !== undefined ? { query: { ...agent.query } } : {}),
     // Only when set (feature 091), exactly as the plan lists them.

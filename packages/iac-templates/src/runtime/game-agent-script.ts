@@ -9,10 +9,12 @@ import { CONSOLE_RELAY_PIPE, CONSOLE_RELAY_REPLY } from "./console-relay-script"
 
 /**
  * Feature 091's new mode (plan.md D7): `rcon.protocol`, `rcon.dialect` or `controls`. Only then do
- * the bounds take version 3 and the agents render their controls mode.
+ * the bounds take version 3 and the agents render their controls mode. On
+ * bare metal (`native`) any `rcon` does: #600's, whose protocol may be left out.
  */
-export function usesControls(agent: GameServerAgent): boolean {
+export function usesControls(agent: GameServerAgent, native = false): boolean {
   return (
+    (native && agent.rcon !== undefined) ||
     agent.rcon?.protocol !== undefined ||
     agent.rcon?.dialect !== undefined ||
     agent.controls !== undefined

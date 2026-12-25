@@ -1458,6 +1458,18 @@ function ufwStep({ facts, desired, own, others, found, findings }: SetupContext)
       "One or more declared public ports conflict with ports already used on this server.",
     );
   }
+  if (desired.rconPort !== undefined) {
+    const [port, proto] = desired.rconPort.split("/") as [string, "tcp" | "udp"];
+    const open = covering(Number(port), proto).filter((coverage) => !coverage.limitedSource);
+    // OpsCrew's own rule for a port the plan no longer has goes in this step.
+    const rules = open
+      .map((coverage) => coverage.rule)
+      .filter((rule) => !stalePublicPorts.some((spec) => rule === `allow ${spec}`));
+    if (rules.length > 0) {
+      found.push(findings.rconPortOpen(desired.rconPort, rules));
+      return step("ufw", TITLES.ufw, "blocked", params, "RCON's port is open to everyone.");
+    }
+  }
   // The apps with a website share one access mode (see conflicts): web rules no app needs go.
   const staleWeb = keepsWeb ? [] : webRulesHere;
   const missing = [...sshRulePorts, ...webRules, ...publicPortAdd];

@@ -3819,6 +3819,33 @@ export function linuxGsmOf(plan: {
 }
 
 /**
+ * A native game's ports on its server, `<port>/<tcp|udp>`: `linuxgsm.ports` moved by `portOffset`,
+ * public and loopback-only alike (feature 094), and with `console: rcon` RCON's own (#600), so a
+ * game without `ports` keeps it for itself too.
+ */
+export function linuxGsmPortSpecs(plan: {
+  readonly gameServer?: GameServerSettings | undefined;
+}): string[] {
+  const linuxgsm = linuxGsmOf(plan);
+  const offset = linuxgsm?.portOffset ?? 0;
+  const ports = (linuxgsm?.ports ?? []).map(
+    (entry) => `${entry.default + offset}/${entry.protocol}`,
+  );
+  const rcon = linuxGsmRconPort(plan);
+  return rcon === undefined || ports.includes(rcon) ? ports : [...ports, rcon];
+}
+
+/** Where RCON of a native game with `console: rcon` answers, `<port>/<tcp|udp>` (#600). */
+export function linuxGsmRconPort(plan: {
+  readonly gameServer?: GameServerSettings | undefined;
+}): string | undefined {
+  const agent = gameServerAgentOf(plan);
+  const game = linuxGsmRconGame(linuxGsmOf(plan)?.serverScript);
+  if (agent?.console !== "rcon" || agent.rcon === undefined || game === undefined) return undefined;
+  return `${agent.rcon.port}/${linuxGsmRconTransport(game)}`;
+}
+
+/**
  * The plan's active game-server runtime migration record (`plan.gameServer.migration`, feature
  * 092), or `undefined` when no migration is recorded. Read by the migration
  * (`opscrew game migrate`), the guard (`requireNoGameMigration`), `status` and `drift`.
