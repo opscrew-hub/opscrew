@@ -505,6 +505,7 @@ esac`,
         expect(remove?.params.remove).toBe(true);
         if (!remove) throw new Error("Missing removal step");
         const cleanup = stepScripts(disabled, remove);
+        h.write("/srv/apps/arma/game-agent.rcon-refused", "opaque\n");
         const result = run(cleanup.apply);
         expect(result.status, result.stderr).toBe(0);
         expect(run(cleanup.verify).status).toBe(0);
@@ -512,6 +513,7 @@ esac`,
         for (const file of [path, sudoers, credentials, `${dir}/agent.mjs`, `${dir}/bounds.json`]) {
           expect(h.exists(file), file).toBe(false);
         }
+        expect(readdirSync(h.native("/srv/apps/arma"))).toEqual([]);
         expect(h.read("/etc/systemd/system/opscrew-gamesrv-arma.service")).toBe("existing game");
         expect(h.calls().join("\n")).not.toMatch(
           /systemctl (start|stop|restart|disable|enable).*opscrew-gamesrv-/,
