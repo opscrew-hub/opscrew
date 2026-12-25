@@ -975,7 +975,7 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
           /compute\.minReplicas 1 instead of 2/,
           /from GP_Standard_D2ds_v5 to B_Standard_B2s and restarts/,
           /loses its standby.*--set database\.zoneRedundant=true/,
-          /go back 7 days instead of 35.*--set database\.backupRetentionDays=35/,
+          /go back 7 days instead of 35.*--set database\.backupRetentionDays=35.*deletes the older ones, also those you took by hand/,
           /cache goes from Balanced_B1 to Balanced_B0.*--set cache\.sku=Balanced_B1/,
           /cache loses its second copy.*--set cache\.highAvailability=true/,
           /copy in another region.*--set storage\.replication=GRS/,
