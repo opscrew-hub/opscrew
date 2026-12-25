@@ -4,7 +4,7 @@
  * that applies what the rendered files say. Nothing reaches a cloud.
  */
 import { createHash } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { CloudflareClient, OPSCREW_MANAGED_COMMENT } from "@opscrew/connector-cloudflare";
 import { fakeCloudflareAccounts } from "@opscrew/connector-cloudflare/testing";
@@ -15,6 +15,7 @@ import { fakeSecret } from "@opscrew/core/testing";
 import { DATA_TASK_MARK, IMAGES } from "@opscrew/iac-templates";
 import { writeArtifact } from "@opscrew/plan-schema";
 import { loadAwsPlugin } from "../../aws/loader";
+import { writeRenderedFiles } from "../../shared";
 import {
   cliAnswer,
   DOMAIN,
@@ -31,6 +32,7 @@ import {
   fakeDatabaseServers,
   writeManagedState,
 } from "../../testing/managed-cloud";
+import { openSession, renderFiles } from "../session";
 
 /** Where the fake cloud serves the app. */
 export const CLOUD_ADDRESS = "opscrew-shop-prod-1.eu-central-1.elb.amazonaws.com";
@@ -70,8 +72,24 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     risks: [],
     aiEnriched: false,
   });
-  // The branch on GitHub, with the deploy workflow of the server.
+  // The branch on GitHub, with everything that the server's provision published.
   const workflow = h.plan.cicd.workflowPath;
+  const from = { target: h.plan.target, deploy: h.plan.deploy };
+  const retarget = { from, step: "started" as const, empty: [], startedAt: "2026-10-13T12:00:00.000Z" };
+  const session = await openSession(
+    h.deps,
+    { ...h.plan, retarget },
+    {
+      command: "opscrew retarget",
+      services: h.services,
+      servers: { from: { ipv4: SERVER_IPV4 } },
+      providers: [h.from],
+    },
+  );
+  const files = await renderFiles(session, undefined, h.plan);
+  await writeRenderedFiles(h.root, files, { version: h.deps.version });
+  await h.git(h.root, "add", "opscrew", ".github");
+  await h.git(h.root, "commit", "-m", "deploy");
   await h.git(h.root, "push", h.bare, "HEAD:refs/heads/main");
 
   const data: CloudData = { app: "empty", run: undefined, at: "none" };
@@ -85,7 +103,8 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
   const fail: { job?: (job: string, run: string) => string | undefined; send?: boolean } = {};
   let sending = "";
 
-  const runDataTask = async ({ run, variables }: ManagedCloudDataTaskRun) => {
+  const runDataTask = async ({ run, variables, lookOnly }: ManagedCloudDataTaskRun) => {
+    if (lookOnly === true) return { lines: [] };
     const job = variables.DATA_JOB ?? "";
     jobs.push(job === "look" ? "look" : `${job} ${run}`);
     const says = (...lines: string[]) => ({
@@ -188,6 +207,7 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     plan: async (dir, file, how) => {
       const destroy = how?.destroy === true;
       const text = destroy ? `destroy ${current}` : await textOf(dir);
+      await writeFile(file, text);
       const planHash = createHash("sha256").update(text).digest("hex");
       const changes = destroy
         ? infra.up
@@ -272,9 +292,12 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     sleep,
     now,
   });
+  h.env.CLOUDFLARE_API_TOKEN = token;
+  h.deps.redactor.addLiteral(token, "CLOUDFLARE_API_TOKEN");
   const outside = h.deps.fetch;
   h.deps.fetch = async (input, init) => {
     const { hostname } = new URL(String(input));
+    if (hostname === "api.cloudflare.com") return accounts.fetch(input, init);
     if (hostname === CLOUD_ADDRESS || (hostname === DOMAIN && atCloud())) {
       return new Response("ok", { status: app.deployed ? 200 : 503 });
     }
@@ -328,7 +351,7 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
       await h.git(h.bare, "update-ref", "refs/heads/main", "refs/heads/opscrew/deploy-setup");
       h.github.variables.set("OPSCREW_AWS_DEPLOY_ROLE_ARN", ROLE_ARN);
       await h.git(h.root, "fetch", h.bare, "main");
-      await h.git(h.root, "checkout", "-f", "-B", "main", "FETCH_HEAD");
+      await h.git(h.root, "checkout", "-B", "main", "FETCH_HEAD");
     },
   };
 }
