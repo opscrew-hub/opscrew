@@ -184,6 +184,7 @@ import {
   requireBasicAuthSecret,
 } from "../shared/app-secrets";
 import { PlanRefusedError } from "../shared/approvals";
+import { deployedComputes } from "../shared/cloud-data";
 import {
   type DeployPause,
   deployPauseOf,
@@ -193,6 +194,7 @@ import {
 } from "../shared/deploy-pause";
 import { gitHubOnlySettingWarnings, repositoryOf } from "../shared/git-platform";
 import { hostPlanFile } from "../shared/host-plan";
+import { hostView } from "../shared/managed-cloud";
 import { placedEngine, requireOwnPlace } from "../shared/managed-place";
 import { cacheTlsNote, managedAppServices } from "../shared/managed-services";
 import {
@@ -4345,7 +4347,9 @@ async function provisionManagedCloud(
     // The deploy secrets stored after the apply need this token: check it before any change.
     if (github !== null && options.secrets !== false) {
       requireCloudflareDnsToken(deps, plan);
-      await requireNewestValues(deps, plan, github.github, { again: `opscrew provision${flag}` });
+      await requireNewestValues(deps, await hostView(deps, plan), github.github, {
+        again: `opscrew provision${flag}`,
+      });
     }
     if (github !== null) {
       const placed = await placeDeploySecrets(deps, github.github, plan, {
@@ -4360,16 +4364,20 @@ async function provisionManagedCloud(
     }
   }
   // An app that leaves its EC2 server takes this computer's values along (#564): older ones than
-  // the server's deploys have stop here (#580). Only where this computer stored those.
+  // the server's deploys have, or none, stop here (#580). Once it left, those deploys are over.
   if (
     plan.target.provider === "aws" &&
     plan.target.compute !== "ec2-compose" &&
     options.planOnly !== true
   ) {
-    const host = { ...plan, target: { ...plan.target, compute: "ec2-compose" } } as DeployPlan;
-    const stored = await storedAppValues(deps, host);
-    if (stored) github = (await managedGitHubTarget(deps, options)) ?? null;
-    if (stored && github) {
+    const target = { ...plan.target, compute: "ec2-compose" };
+    const host = await hostView(deps, { ...plan, target } as DeployPlan);
+    const on = await deployedComputes(deps.paths, plan);
+    // A state that can't be read here says nothing, so this computer's record does.
+    const leaves =
+      on.includes("ec2-compose") || (on.length === 0 && (await storedAppValues(deps, host)));
+    if (leaves) github = (await managedGitHubTarget(deps, options)) ?? null;
+    if (leaves && github) {
       await requireNewestValues(deps, host, github.github, { again: `opscrew provision${flag}` });
     }
   }
