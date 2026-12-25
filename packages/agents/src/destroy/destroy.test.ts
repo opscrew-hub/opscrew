@@ -34,6 +34,7 @@ import {
 import { setMailServerEnabledForTests } from "@opscrew/plan-schema/testing";
 import { describe, expect, it } from "vitest";
 import { fakeUptimeAccount, provisionedUptime, WEBHOOK_URL } from "../check/uptime.fakes";
+import { recordDnssrvEdge } from "../dnssrv/edge";
 import { FakeDnssrv } from "../dnssrv/testing";
 import { mailPlan, mailZone } from "../provision/__fixtures__/mail-server";
 import { mailcowSecretsFile } from "../provision/mailcow-secrets";
@@ -3005,6 +3006,35 @@ describe("opscrew destroy with the domain in OpsCrew Managed DNS (#187)", () => 
     await runDestroy(deps, { services });
     expect(dns.writes).toEqual(["DELETE app.example.com A"]);
     expect(dns.stored.map((r) => r.type)).toEqual(["TXT"]);
+  });
+
+  it("deletes the names at an edge it recorded, and names the ACME token to revoke (#599)", async () => {
+    const dns = new FakeDnssrv(["example.com"]);
+    dns.add("app.example.com", "CNAME", "opscrew-shop.b-cdn.net");
+    const base = dnssrvDeployed();
+    const plan: DeployPlan = {
+      ...base,
+      dns: { ...base.dns, proxied: true, edge: "bunny" },
+      security: { ...base.security, httpAllowedFrom: "edge" },
+    };
+    const { deps, services } = await setup({
+      plan,
+      answer: typesEveryName,
+      services: { dnssrv: dns },
+      env: { BUNNYNET_API_KEY: fakeSecret("generic-password", "bunny-key") },
+    });
+    await recordDnssrvEdge(deps.paths, plan, {
+      displayName: "Bunny.net",
+      cname: "opscrew-shop.b-cdn.net",
+      ipv4: [],
+      ipv6: [],
+      validation: [],
+    });
+    const result = await runDestroy(deps, { services });
+    expect(dns.stored).toEqual([]);
+    expect(result.remaining.join(" ")).toContain(
+      "the ACME token of _acme-challenge.app.example.com",
+    );
   });
 
   it("lists the records as left when their removal is refused, and the teardown stands", async () => {
