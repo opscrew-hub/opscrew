@@ -17,6 +17,7 @@ import {
 } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import type { ScriptedApprovalHandler } from "../testing";
 import type { TestPhaseDeps } from "../testing/deps";
 import {
   managedCloudProject,
@@ -217,6 +218,34 @@ describe("provision of an app with workers and jobs on Azure Container Apps", ()
     expect(await said()).toEqual([]);
   });
 
+  it("says to merge first when the old workflow doesn't fit what it changes", async () => {
+    const { deps, engine, plan } = await provisioned(DECLARED);
+    const type = "azurerm_container_app";
+    const address = 'azurerm_container_app.worker["mailer"]';
+    const provisionWith = async (action: "update" | "delete", after: unknown) => {
+      const change = { before: { revision_mode: "Single" }, after };
+      engine.pending = [{ address, type, name: "worker", provider: "azurerm", action }];
+      engine.pendingJson = [{ address, type, change }];
+      const { mergeFirst = "" } = await provisionManagedCloud("azure", deps, {
+        plan,
+        engine,
+        secrets: [],
+      });
+      const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
+      const asked = requests.filter(({ kind }) => kind === "iac-apply").at(-1)?.details ?? "";
+      return { asked, last: mergeFirst };
+    };
+    const single = await provisionWith("update", { revision_mode: "Multiple" });
+    const gone = await provisionWith("delete", null);
+    const other = await provisionWith("update", { revision_mode: "Single" });
+    for (const text of [single.asked, single.last, gone.asked, gone.last]) {
+      expect(text).toMatch(/Merge the deploy workflow.*before you push anything else.*mailer/);
+    }
+    expect(gone.asked).toContain("mailer goes");
+    expect(single.asked).toContain("mailer may run only once");
+    expect(`${other.asked} ${other.last}`).not.toContain("Merge the deploy workflow");
+  });
+
   it("compares them with what Azure has (drift)", async () => {
     const { deps, engine, plan } = await provisioned(DECLARED);
     const drifted = async () => {
@@ -240,10 +269,18 @@ describe("provision of an app with workers and jobs on Azure Container Apps", ()
   });
 });
 
+/** What goes wrong in one run. */
+interface FakeRun {
+  fails?: string[];
+  cancels?: string[];
+  silent?: string[];
+  gone?: string[];
+  refuses?: string[];
+}
 /** What the fake Azure has: see `__fixtures__/az.mjs`. */
-interface FakeState {
-  fails: string[];
+interface FakeState extends FakeRun {
   twice: string[];
+  modes: Record<string, string>;
   apps: Record<
     string,
     { mode: string; revisions: { image: string; active: boolean; template: Template }[] }
@@ -269,11 +306,15 @@ interface JobConfiguration {
 
 const FAKE_AZ = fileURLToPath(new URL("./__fixtures__/az.mjs", import.meta.url));
 
-/** Deploys each image in turn against one fake Azure, and undoes one that fails. */
+/**
+ * Deploys each image in turn against one fake Azure, and undoes one that fails. `wrong` is what goes
+ * wrong, by the run's index.
+ */
 async function azureAfter(
   workflow: string,
   images: readonly string[],
-  fails: readonly string[] = [],
+  wrong: Readonly<Record<number, FakeRun>> = {},
+  modes: Readonly<Record<string, string>> = {},
 ) {
   const folder = (await mkdtemp(join(tmpdir(), "opscrew-az-"))).replaceAll("\\", "/");
   made.push(folder);
@@ -285,13 +326,16 @@ async function azureAfter(
   const mine = steps.filter(({ name }) => /workers|jobs/.test(name));
   expect(mine).toHaveLength(2);
   const state = join(folder, "state.json");
-  await writeFile(state, JSON.stringify({ fails, twice: [], apps: {}, jobs: {} }));
+  await writeFile(state, JSON.stringify({ twice: [], modes, apps: {}, jobs: {} }));
   const logs: string[] = [];
   let failed = false;
   for (const [at, image] of images.entries()) {
     failed = false;
     const temp = `${folder}/run-${at}`;
     await mkdir(temp);
+    const { fails, cancels, silent, gone, refuses } = wrong[at] ?? {};
+    const before = JSON.parse(await readFile(state, "utf8")) as FakeState;
+    await writeFile(state, JSON.stringify({ ...before, fails, cancels, silent, gone, refuses }));
     const filled = (text: string) =>
       text
         .replaceAll("${{ '${{' }}", "\u0000")
@@ -367,11 +411,9 @@ describe.skipIf(!HAS_JQ)(
 
     it("puts everything back when one worker of the release doesn't start", async () => {
       const { workflow } = await provisioned(DECLARED);
-      const { now, running, failed, log } = await azureAfter(
-        workflow,
-        ["app:1", "app:2"],
-        ["worker-beat app:2"],
-      );
+      const { now, running, failed, log } = await azureAfter(workflow, ["app:1", "app:2"], {
+        1: { fails: ["worker-beat app:2"] },
+      });
       expect(failed).toBe(true);
       expect(log).toContain("The worker mailer has the version before it again");
       expect(log).toContain("The worker beat has the version before it again");
@@ -385,17 +427,80 @@ describe.skipIf(!HAS_JQ)(
 
     it("puts the workers and the first job back when Azure doesn't take the second one", async () => {
       const { workflow } = await provisioned(DECLARED);
-      const { now, running, log } = await azureAfter(
-        workflow,
-        ["app:1", "app:2"],
-        ["job-tick app:2"],
-      );
+      const { now, running, log } = await azureAfter(workflow, ["app:1", "app:2"], {
+        1: { fails: ["job-tick app:2"] },
+      });
       expect(log).toContain("The scheduled job tick wasn't changed");
       expect(running("worker-beat")).toEqual(["app:1"]);
       for (const job of ["job-report", "job-tick"]) {
         expect(now.jobs[job]?.properties.template.containers[0]?.image).toBe("app:1");
       }
       expect(now.twice).toEqual([]);
+    });
+
+    // A cancelled run ends while Azure goes on with what it was asked for.
+    it.each(["worker-mailer", "worker-beat", "job-tick"])(
+      "waits for a change of %s that a cancelled run asked for, then puts it back",
+      async (name) => {
+        const { workflow } = await provisioned(DECLARED);
+        const cancelled = { 1: { cancels: [`${name} app:2`] } };
+        const { now, running, log } = await azureAfter(workflow, ["app:1", "app:2"], cancelled);
+        expect(now, log).not.toHaveProperty("underway");
+        expect(now.twice).toEqual([]);
+        expect(running("worker-mailer")).toEqual(["app:1"]);
+        expect(running("worker-beat")).toEqual(["app:1"]);
+        expect(now.jobs["job-tick"]?.properties.template.containers[0]?.image).toBe("app:1");
+      },
+    );
+
+    it("puts a single worker back that an earlier run left stopped", async () => {
+      const { workflow } = await provisioned(DECLARED);
+      const { running, log } = await azureAfter(workflow, ["app:1", "app:2", "app:3"], {
+        1: {
+          cancels: ["worker-beat app:2"],
+          refuses: ["containerapp revision activate worker-beat"],
+        },
+        2: { fails: ["worker-beat app:3"] },
+      });
+      expect(running("worker-beat"), log).toHaveLength(1);
+      expect(log).not.toContain("No version of beat ran before it");
+    });
+
+    it("says that a workflow doesn't fit the infrastructure, and changes no worker", async () => {
+      const { workflow } = await provisioned(DECLARED);
+      // Since the workflow was written, provision made a worker single, or took it away.
+      const single = await azureAfter(workflow, ["app:1"], {}, { "worker-mailer": "Multiple" });
+      expect(single.failed).toBe(true);
+      expect(single.log).toContain("merge the deploy workflow");
+      expect(single.running("worker-mailer")).toEqual(["mcr.microsoft.com/sample"]);
+      const gone = await azureAfter(workflow, ["app:1"], { 0: { gone: ["worker-mailer"] } });
+      expect(gone.failed).toBe(true);
+      expect(gone.log).toMatch(/worker mailer isn't there.*merge the deploy workflow/);
+    });
+
+    it("doesn't count a worker as running when Azure doesn't say so", async () => {
+      const { workflow } = await provisioned(DECLARED);
+      const { failed, log } = await azureAfter(workflow, ["app:1", "app:2"], {
+        1: { silent: ["worker-mailer"] },
+      });
+      expect(failed).toBe(true);
+      expect(log).toContain("Azure didn't say whether it runs");
+      expect(log).not.toContain("mailer is back");
+    });
+
+    it("says that one is back only when it is", async () => {
+      const { workflow } = await provisioned(DECLARED);
+      // The version before it doesn't start any more.
+      const { log } = await azureAfter(workflow, ["app:1", "app:2"], {
+        1: { fails: ["worker-beat app:1", "worker-beat app:2"] },
+      });
+      expect(log).toContain("mailer is back");
+      expect(log).not.toContain("beat is back");
+      expect(log).toContain("beat may not run");
+      // Before the first release, a job had only Azure's sample.
+      const first = await azureAfter(workflow, ["app:1"], { 0: { fails: ["job-tick app:1"] } });
+      expect(first.log).not.toContain("is back");
+      expect(first.log).toContain("No version of report ran before it");
     });
   },
 );

@@ -268,6 +268,43 @@ describe("a Compute Engine server's public address (#575)", () => {
     const has = JSON.stringify(answer).includes("203.0.113.7");
     expect(compute.address).toBe(has ? "203.0.113.7" : undefined);
   });
+
+  it.each([
+    [
+      "one that is reserved",
+      { items: [{ name: "shop-ip", address: "203.0.113.7" }] },
+      200,
+      "shop-ip",
+    ],
+    ["one that is only lent", {}, 200, false],
+    ["one nobody may ask about", { error: { code: 403 } }, 403, undefined],
+  ])("says whose it is: %s", async (_name, reservations, status, says) => {
+    const asked: string[] = [];
+    const connector = createGcpConnector({
+      fetch: async (input) => {
+        const url = new URL(String(input));
+        if (!url.pathname.endsWith("/addresses")) {
+          const at = { networkInterfaces: [{ accessConfigs: [{ natIP: "203.0.113.7" }] }] };
+          return new Response(JSON.stringify({ status: "RUNNING", ...at }));
+        }
+        asked.push(`${url.pathname} ${url.searchParams.get("filter")}`);
+        return new Response(JSON.stringify(reservations), { status });
+      },
+      env: { GOOGLE_CLOUD_PROJECT: "acme-123", GOOGLE_OAUTH_ACCESS_TOKEN: "synthetic" },
+      redactor: { redact: (text: string) => text, addLiteral: () => undefined } as never,
+      sleep: async () => undefined,
+    });
+    const { compute } = await connector.readStatus({
+      appName: "shop",
+      environment: "prod",
+      region: "us-east1",
+      computeKind: "compute-engine",
+    });
+    expect(asked).toEqual([
+      '/compute/v1/projects/acme-123/regions/us-east1/addresses address="203.0.113.7"',
+    ]);
+    expect(compute.addressReservedAs).toBe(says);
+  });
 });
 
 describe("the app's variables on Google Cloud (#540)", () => {

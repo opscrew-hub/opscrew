@@ -8,7 +8,7 @@ import {
   provisionManagedCloud,
   writeManagedState,
 } from "../testing/managed-cloud";
-import { runGcpDrift } from "./operations";
+import { runGcpDestroy, runGcpDrift } from "./operations";
 
 const LENT = "203.0.113.7";
 const SERVER = "google_compute_instance.app";
@@ -16,10 +16,18 @@ const RESERVED = "google_compute_address.app";
 /** What an app of this version has beside the server, so nothing else of it needs a stop. */
 const OTHERS = ["google_project_iam_member.deploy_reads_project"];
 
-const answer = (status: string, address?: string): ManagedCloudStatusSummary => ({
+const answer = (
+  status: string,
+  address?: string,
+  addressReservedAs: string | false = false,
+): ManagedCloudStatusSummary => ({
   healthy: status === "RUNNING",
   region: "europe-west1",
-  compute: { kind: "compute-engine", status, ...(address === undefined ? {} : { address }) },
+  compute: {
+    kind: "compute-engine",
+    status,
+    ...(address === undefined ? {} : { address, addressReservedAs }),
+  },
   services: [],
 });
 
@@ -97,6 +105,34 @@ describe("the public address of an app's server on Google Cloud (#575)", () => {
       githubRepo: "acme/shop",
     });
     expect(drift.files.changed.filter((file) => file.endsWith("compute.tf"))).toEqual([]);
+  });
+
+  it("uses one that the user reserved as it is, and leaves it when the app goes", async () => {
+    let read = async () => answer("RUNNING", LENT, "shop-ip");
+    const made = await provisioned([SERVER, ...OTHERS], () => read());
+    const { sent, approval, compute, deps, plan, engine } = made;
+    expect(sent).toEqual([undefined]);
+    expect(compute).toMatch(/data "google_compute_address" "app" {\s+name += "shop-ip"/);
+    expect(compute).not.toContain('resource "google_compute_address"');
+    expect(compute).toContain("nat_ip = data.google_compute_address.app.address");
+    expect(approval).toContain("your own reserved address shop-ip");
+    expect(approval).not.toContain("another address");
+    const drift = await runGcpDrift(deps, { plan, engine, githubRepo: "acme/shop" });
+    expect(drift.files.changed.filter((file) => file.endsWith("compute.tf"))).toEqual([]);
+
+    // On a day when nobody can ask, it stays the user's.
+    engine.resources = [SERVER, `data.${RESERVED}`, ...OTHERS];
+    read = async () => {
+      throw new Error("no permission");
+    };
+    await provisionManagedCloud("gcp", deps, { plan, engine, secrets: [] });
+    const file = join(deps.paths.root, plan.infra.dir, "compute.tf");
+    expect(await readFile(file, "utf8")).toBe(compute);
+
+    await runGcpDestroy(deps, { plan, engine });
+    const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
+    expect(requests.at(-1)?.details).toContain("Your reserved address shop-ip stays");
+    expect(deps.reporter.text()).toContain("Your reserved address shop-ip stays");
   });
 
   it.each([
