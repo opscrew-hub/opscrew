@@ -2201,7 +2201,7 @@ describe("the kept folder's part of a snapshot", () => {
     );
     const lines = text.split("\n");
     expect(lines).toContain(
-      `      docker run --rm --network none -v "$_volume":/data:ro ${IMAGES.busybox.ref} sh -c 'tar -C /data -cf - .' < /dev/null > .snapshots/"$2"/files.tar 2>> .snapshots/snapshot.log`,
+      `      docker run --rm --network none -v "$_volume":/data:ro ${IMAGES.busybox.ref} sh -c 'tar -C /data -cf - .' < /dev/null > .snapshots/"$2"/files.tar 2>> .snapshots/snapshot.log || return 1`,
     );
     expect(lines).toContain(
       `      docker run --rm -i --network none -v "$_volume":/data ${IMAGES.busybox.ref} sh -c 'find /data -mindepth 1 -delete && tar -C /data -xpf -' < .snapshots/"$2"/files.tar >> .snapshots/snapshot.log 2>&1`,
@@ -2281,7 +2281,7 @@ describe("the game-server agent's world backups in a snapshot", () => {
     const own = snapshotFunctions(worlds, "app", '"$APPS_DIR"/shop-staging');
     expect(own).toContain("      [ -d game-backups/worlds ] || return 3");
     expect(own).toContain(
-      `      tar -C game-backups/worlds -cf - . < /dev/null > .snapshots/"$2"/game-backups.tar 2>> .snapshots/snapshot.log`,
+      `      tar -C game-backups/worlds -cf - . < /dev/null > .snapshots/"$2"/game-backups.tar 2>> .snapshots/snapshot.log || return 1`,
     );
     const restore = [
       "      _game_backups=game-backups/worlds",
@@ -2313,7 +2313,7 @@ describe("the game's shared data folder in a snapshot (#259)", () => {
     const own = snapshotFunctions(worlds, "app", '"$APPS_DIR"/shop-staging');
     expect(own).toContain("      [ -d game-data/data ] || return 3");
     expect(own).toContain(
-      `      docker run --rm --network none -v "$PWD"/game-data/data:/data:ro ${IMAGES.busybox.ref} sh -c 'tar -C /data -cf - .' < /dev/null > .snapshots/"$2"/game-data.tar 2>> .snapshots/snapshot.log`,
+      `      docker run --rm --network none -v "$PWD"/game-data/data:/data:ro ${IMAGES.busybox.ref} sh -c 'tar -C /data -cf - .' < /dev/null > .snapshots/"$2"/game-data.tar 2>> .snapshots/snapshot.log || return 1`,
     );
     const restore = [
       '      _game_data="$PWD"/game-data/data',

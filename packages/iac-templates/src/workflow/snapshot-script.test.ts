@@ -626,7 +626,7 @@ describe.skipIf(!shWorks())("snapshot.sh", { timeout: 300_000 }, () => {
         storage: {
           ...BASE.storage,
           files: { dir: "uploads" },
-          volumes: [{ name: "media", dir: "storage/media" }],
+          volumes: [{ name: "media", dir: "media" }],
         },
       });
       const text = snapshotScript(plan).join("\n");

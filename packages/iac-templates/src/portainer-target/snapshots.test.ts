@@ -1046,8 +1046,11 @@ describe.skipIf(!SH)("the snapshot scripts under sh", () => {
       for (const prefix of ["snapshots", "snapshot"]) {
         for (const [name, tool] of Object.entries(tools)) {
           volume();
+          // A file, since dash takes no hyphen in a function's name.
+          mkdirSync(join(root, "bin"));
+          writeFileSync(join(root, "bin", tool), "#!/bin/sh\nexit 3\n", { mode: 0o755 });
           const copy = shFunction(script(scheduled.stack.services[`${prefix}-${name}`]), "take");
-          const result = run(`${tool}() { return 3; }\n${copy}\ntake /snapshots/slot.partial`);
+          const result = run(`PATH=/snapshots/bin:$PATH\n${copy}\ntake /snapshots/slot.partial`);
           expect(result.status, `${prefix}-${name}`).toBe(1);
           expect(result.stderr).toContain(`the snapshot of ${name} failed`);
           expect(readdirSync(join(root, "slot.partial"))).toEqual([`${name}.failed`]);

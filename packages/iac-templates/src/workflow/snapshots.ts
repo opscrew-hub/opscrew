@@ -29,7 +29,7 @@ import { storageFolder } from "../runtime/components";
 import { GAME_AGENT_BACKUP_PREFIX, GAME_AGENT_DATA_PREFIX } from "../runtime/game-agent";
 import { shellQuote } from "../runtime/services";
 import { mailcowParts, mailcowTake } from "./mailcow-snapshots";
-import { canaryOnServer, opscrew, planFilePath, printfFormat, serverLogNote } from "./shared";
+import { canaryOnServer, opscrew, planFilePath, printfFormat, said, serverLogNote } from "./shared";
 
 /** The snapshots' folder in the app's folder (019 plan.md 12.3, 024 plan.md 1.). */
 export const SNAPSHOTS_DIR = ".snapshots";
@@ -1038,7 +1038,9 @@ export function volumeTar(dir: string): string {
  * one tar of their folder, the deploy user's own, with the server's `tar` (exit 3 while the folder
  * does not exist yet); every other kind stopped alone, its
  * volumes tarred. An app's volume that does not exist yet (the deploy that adds SQLite or the kept
- * folder snapshots before the app first starts with it) has nothing to copy: exit 3, skipped. Each
+ * folder snapshots before the app first starts with it) has nothing to copy: exit 3, skipped. That
+ * is the script's own 3, or SQLite's copy's: any other tool's (`mysqldump` ends with 3 for an error
+ * of its own) is a failed copy, or a restore would drop a database it has no copy of (#571). Each
  * is restored as {@link partRestore} says ({@link serverRestore}), which fails without its volume.
  */
 function partCommands(
@@ -1101,7 +1103,7 @@ function partCommands(
     return {
       take: [
         "snapshot_files_volume || return 3",
-        `docker run --rm --network none -v "$_volume":/data:ro ${IMAGES.busybox.ref} sh -c ${shellQuote(filesTar("/data"))} < /dev/null > ${file} 2>> ${SNAPSHOT_LOG}`,
+        `docker run --rm --network none -v "$_volume":/data:ro ${IMAGES.busybox.ref} sh -c ${shellQuote(filesTar("/data"))} < /dev/null > ${file} 2>> ${SNAPSHOT_LOG} || return 1`,
       ],
       restore,
     };
@@ -1111,7 +1113,7 @@ function partCommands(
     return {
       take: [
         `[ -d ${folder} ] || return 3`,
-        `docker run --rm --network none -v "$PWD"/${folder}:/data:ro ${IMAGES.busybox.ref} sh -c ${shellQuote(filesTar("/data"))} < /dev/null > ${file} 2>> ${SNAPSHOT_LOG}`,
+        `docker run --rm --network none -v "$PWD"/${folder}:/data:ro ${IMAGES.busybox.ref} sh -c ${shellQuote(filesTar("/data"))} < /dev/null > ${file} 2>> ${SNAPSHOT_LOG} || return 1`,
       ],
       restore,
     };
@@ -1121,7 +1123,7 @@ function partCommands(
     return {
       take: [
         `[ -d ${folder} ] || return 3`,
-        `${filesTar(folder)} < /dev/null > ${file} 2>> ${SNAPSHOT_LOG}`,
+        `${filesTar(folder)} < /dev/null > ${file} 2>> ${SNAPSHOT_LOG} || return 1`,
       ],
       restore,
     };
@@ -1132,7 +1134,7 @@ function partCommands(
       take: [
         `snapshot_app_volume ${key} || return 3`,
         'mkdir -p .snapshots/"$2"/volumes',
-        `docker run --rm --network none -v "$_volume":/data:ro ${IMAGES.busybox.ref} sh -c ${shellQuote(volumeTar("/data"))} < /dev/null > ${file} 2>> ${SNAPSHOT_LOG}`,
+        `docker run --rm --network none -v "$_volume":/data:ro ${IMAGES.busybox.ref} sh -c ${shellQuote(volumeTar("/data"))} < /dev/null > ${file} 2>> ${SNAPSHOT_LOG} || return 1`,
       ],
       restore,
     };
@@ -1165,7 +1167,7 @@ function partCommands(
   const run = (command: string) =>
     `snapshot_run "$2" rw ${service} ${shellQuote(`umask 077 && ${command}`)}`;
   const copy = onlineCopy(part, `${MOUNT}/${part.file}`);
-  if (copy !== undefined) return { take: [run(copy)], restore };
+  if (copy !== undefined) return { take: [`${run(copy)} || return 1`], restore };
   const dirs = dataDirs(serviceSpec(kind)).map(([, dir]) => dir);
   if (kind === "dragonfly") {
     const { cli } = REDIS_CLIENTS[kind];
@@ -1279,7 +1281,8 @@ function partCase(
  *   message how to start it) and restore (stopped,
  *   emptied, its folders untarred, started);
  * - `part_take <part> <folder>` (3: nothing to copy), `part_restore <part> <folder>`
- *   ({@link partCommands});
+ *   ({@link partCommands}), which touches nothing without the part's file, or with an empty one: no
+ *   copy is ever empty;
  * - `snapshot_running` ({@link snapshotRunning}) and `snapshot_version` ({@link snapshotVersionFunction});
  * - `snapshot_about <id> <kind> <taken> <version> <folder> [<part>]...`: prints `about.json`, one
  *   line, as the store's contract has it (024 plan.md 1.): `version` the 64-hex digest or empty,
@@ -1470,10 +1473,14 @@ function functionPieces(
       "part_take",
       partCase(parts, (part) => commands.get(part.name)?.take ?? []),
     ),
-    part_restore: shellFunction(
-      "part_restore",
-      partCase(parts, (part) => commands.get(part.name)?.restore ?? []),
-    ),
+    part_restore: shellFunction("part_restore", [
+      // Before a service stops, or its data is emptied or dropped (#571).
+      `  if [ ! -s ${dir}/"$2"/"$(part_file "$1")" ]; then`,
+      `    ${said("OpsCrew: the snapshot %s has no usable copy of %s (its file is missing or empty), so its data was not touched.")} "$2" "$1" >> ${log}`,
+      "    return 1",
+      "  fi",
+      ...partCase(parts, (part) => commands.get(part.name)?.restore ?? []),
+    ]),
     snapshot_running: snapshotRunning(),
     snapshot_version: snapshotVersionFunction(),
     snapshot_about: shellFunction("snapshot_about", [
