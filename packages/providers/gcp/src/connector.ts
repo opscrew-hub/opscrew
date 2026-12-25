@@ -100,6 +100,13 @@ const ServerSchema = z.looseObject({
   ),
 });
 
+/** Compute Engine's answer about the reserved addresses that a filter finds. */
+const ReservedSchema = z.looseObject({
+  items: z
+    .array(z.looseObject({ name: z.string().regex(/^[a-z][-a-z0-9]*$/), address: z.string() }))
+    .optional(),
+});
+
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -264,6 +271,20 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     return value;
   };
 
+  /** The name of the region's reservation of `address`; false without one, undefined unanswered. */
+  async function reservationOf(
+    address: string,
+    { region }: { readonly region: string },
+  ): Promise<string | false | undefined> {
+    const filter = encodeURIComponent(`address="${address}"`);
+    const url = `https://compute.googleapis.com/compute/v1/projects/{projectId}/regions/${encodeURIComponent(region)}/addresses?filter=${filter}`;
+    const res = await gcpFetch("GET", url).catch(() => undefined);
+    if (res === undefined || res.status < 200 || res.status >= 300) return undefined;
+    const found = ReservedSchema.safeParse(res.json);
+    if (!found.success) return undefined;
+    return found.data.items?.find((one) => one.address === address)?.name ?? false;
+  }
+
   return {
     async verifyCredentials() {
       try {
@@ -315,6 +336,7 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
         const address = ServerSchema.safeParse(res.json)
           .data?.networkInterfaces[0]?.accessConfigs?.map(({ natIP }) => natIP)
           .find((one) => one !== undefined);
+        const reservedAs = address === undefined ? undefined : await reservationOf(address, input);
         return {
           healthy: res.status >= 200 && res.status < 300 && state === "RUNNING",
           region: input.region,
@@ -323,6 +345,7 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
             kind: "compute-engine",
             status: state,
             ...(address === undefined ? {} : { address }),
+            ...(reservedAs === undefined ? {} : { addressReservedAs: reservedAs }),
           },
           services: [],
           alarms: [],

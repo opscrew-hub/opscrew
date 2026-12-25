@@ -96,7 +96,9 @@ put back doesn't have a variable you added by hand to the server's `compose.yml`
 from Secret Manager itself. Caddy gets your domain's certificate; without a domain, the app is on
 plain HTTP. The server's public address is reserved for it, at the same price, so it stays when the
 server stops and starts. A server from OpsCrew 0.2.17 or older has an address Google Cloud can
-change: your next `npx opscrew provision` reserves the one it has, and the server keeps running.
+change: your next `npx opscrew provision` reserves the one it has, and the server keeps running. If you
+reserved that address yourself, OpsCrew uses your reservation as it is: it never changes or deletes it,
+and `opscrew destroy` leaves it, says so, and Google Cloud charges for it until you delete it.
 
 ### The app's database and cache
 

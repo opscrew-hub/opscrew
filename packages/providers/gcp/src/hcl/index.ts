@@ -59,6 +59,8 @@ export interface RenderGcpHclContext {
   readonly stateResources?: readonly string[];
   /** The contract's: the server keeps the address Google Cloud lent it. */
   readonly serverAddressUnknown?: boolean;
+  /** The contract's: the user's own reservation, which these files only read. */
+  readonly serverAddressReservedAs?: string;
   readonly github: {
     readonly owner: string;
     readonly repo: string;
@@ -196,7 +198,9 @@ function renderVariablesTf(ctx: RenderGcpHclContext): string {
   const port = ctx.containerPort ?? 3000;
   const projectDefault = ctx.target.pins.projectId ?? "replace-with-gcp-project-id";
   const serverAddress =
-    ctx.target.compute === "compute-engine" && ctx.serverAddressUnknown !== true
+    ctx.target.compute === "compute-engine" &&
+    ctx.serverAddressUnknown !== true &&
+    ctx.serverAddressReservedAs === undefined
       ? `
 variable "server_address" {
   type        = string
@@ -557,11 +561,21 @@ docker compose -f /opt/opscrew/compose.yml up -d
     // Reserving the address a server has now keeps it, and the server itself doesn't change:
     // https://docs.cloud.google.com/vpc/docs/reserve-static-external-ip-address#promote_ephemeral_ip
     const lent = ctx.serverAddressUnknown === true;
-    const reserved = `# The server's own address: it stays when Google Cloud stops and starts the server.
+    const users = ctx.serverAddressReservedAs;
+    const reserved =
+      users === undefined
+        ? `# The server's own address: it stays when Google Cloud stops and starts the server.
 resource "google_compute_address" "app" {
   name    = ${hclString(name)}
   region  = var.region
   address = var.server_address
+}
+
+`
+        : `# The server's address, which you reserved yourself: OpsCrew uses it and never deletes it.
+data "google_compute_address" "app" {
+  name   = ${hclString(users)}
+  region = var.region
 }
 
 `;
@@ -588,7 +602,7 @@ resource "google_compute_address" "app" {
 
   network_interface {
     subnetwork = google_compute_subnetwork.app.id
-    access_config {${lent ? "" : "\n      nat_ip = google_compute_address.app.address\n    "}}
+    access_config {${lent ? "" : `\n      nat_ip = ${users === undefined ? "" : "data."}google_compute_address.app.address\n    `}}
   }
 
   metadata_startup_script = ${hclString(startupScript)}

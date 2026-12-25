@@ -156,6 +156,9 @@ export const GCP_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.serverAddressUnknown === true ? { serverAddressUnknown: true } : {}),
       ...(input.dataTask === undefined ? {} : { dataTask: input.dataTask }),
       ...(input.release === undefined ? {} : { release: input.release }),
+      ...(input.serverAddressReservedAs === undefined
+        ? {}
+        : { serverAddressReservedAs: input.serverAddressReservedAs }),
       github: {
         owner,
         repo,

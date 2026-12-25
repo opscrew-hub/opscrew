@@ -256,6 +256,22 @@ describe.skipIf(!IT_ENABLED)("what a plan on Google Cloud does (#540)", () => {
     expect(passwords).toEqual([]);
   }, 600_000);
 
+  it("is valid with an address that the user reserved (#575)", async () => {
+    const { target } = designGcpTarget({
+      facts: sampleFacts("postgres"),
+      requirements: sampleRequirements(),
+      preset: "lean",
+    });
+    const files = renderGcpHcl({
+      appName: "shop",
+      environment: "prod",
+      target: applyGcpOverrides(target, ["compute=compute-engine"]).target,
+      github: { owner: "acme", repo: "web", environmentName: "prod" },
+      serverAddressReservedAs: "shop-ip",
+    });
+    expect(await runTofuValidate(files)).toMatchObject({ valid: true, diagnostics: [] });
+  }, 600_000);
+
   it("reserves the address a server has, and changes nothing of the server (#575)", async () => {
     const { target } = designGcpTarget({
       facts: sampleFacts("postgres"),

@@ -407,11 +407,18 @@ export async function requireCronInImage(root: string, plan: DeployPlan): Promis
   if (isManagedCloudTarget(plan.target) && schedulerOf(plan.target.compute) !== undefined) return;
   const text = await readTextIfExists(join(root, dockerfile));
   if (text === undefined || /^[^#\n]*supercronic/m.test(text)) return;
+  const wpCron = plan.processes.cron.find(
+    ({ enabled, command }) => enabled && command?.includes("wp-cron.php") === true,
+  );
+  const withoutWpCron =
+    wpCron === undefined
+      ? ""
+      : ` Without ${wpCron.name}, WordPress's scheduled posts and updates don't run either.`;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `${dockerfile} lacks supercronic, the program that starts the app's cron jobs, so none of them would run: OpsCrew wrote it before the app had any. Nothing was changed.`,
+    `${dockerfile} lacks supercronic, the program that starts the app's cron jobs, so none of them would run. OpsCrew's Dockerfiles for an app with jobs have it, and this one is from before that. Nothing was changed.`,
     {
-      hint: `Delete ${dockerfile}, then run \`opscrew analyze\`, \`opscrew design\` and \`opscrew adapt\`: adapt writes the Dockerfile for the plan. Or add this line to its end yourself: ${supercronicLine(plan)}. Once the change is merged, run \`opscrew provision\` again. To go on without the jobs, set enabled: false for each in opscrew/plan.yaml (processes.cron).`,
+      hint: `Delete ${dockerfile}, then run \`opscrew analyze\`, \`opscrew design\` and \`opscrew adapt\`: adapt writes the Dockerfile for the plan. Or add this line to its end yourself: ${supercronicLine(plan)}. If the image has it already, from its base image or an install script, add \`RUN supercronic -version\` instead, which proves it at each build. Once the change is merged, run \`opscrew provision\` again. To go on without the jobs, set enabled: false for each in opscrew/plan.yaml (processes.cron).${withoutWpCron}`,
     },
   );
 }

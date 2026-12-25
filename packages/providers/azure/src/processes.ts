@@ -194,17 +194,38 @@ const FUNCTIONS = `          api="api-version=2024-03-01"
               --query "join('|', [properties.latestRevisionName || '', properties.latestReadyRevisionName || ''])") || return 1
             IFS='|' read -r latest ready <<<"$found"
           }
-          # Whether the worker's version after $before runs, and still does a little later.
+          # Whether version $1 of the worker runs, and still does a little later. Without an answer of
+          # Azure's it doesn't count as running.
+          stays() {
+            up=0 why="Azure didn't say whether it runs"
+            for _ in $(seq 30); do
+              copies="" works="" restarts=""
+              found=$(az containerapp replica list --resource-group "$RG_NAME" --name "$app" --revision "$1" --output tsv \\
+                --query "join('|', [to_string(length(@)), to_string(length([].properties.containers[?ready][])), to_string(sum([].properties.containers[].restartCount))])" || true)
+              IFS='|' read -r copies works restarts <<<"$found" || true
+              case "\${restarts%.*}" in
+                "") up=0 ;;
+                0)
+                  why="it has no copy that runs"
+                  if [ "\${copies:-0}" -gt 0 ] && [ "$copies" = "$works" ]; then up=$((up + 1)); else up=0; fi
+                  if [ "$up" -ge 2 ]; then return 0; fi
+                  ;;
+                *)
+                  why="it stopped right after it started"
+                  return 1
+                  ;;
+              esac
+              sleep 20
+            done
+            return 1
+          }
+          # Whether the worker's version after $before runs.
           runs() {
             for _ in $(seq 60); do
               look || true
               if [ -n "$latest" ] && [ "$latest" != "$before" ] && [ "$latest" = "$ready" ]; then
-                sleep 20
-                restarts=$(az containerapp replica list --resource-group "$RG_NAME" --name "$app" --revision "$latest" --output tsv \\
-                  --query "sum([].properties.containers[].restartCount)" || true)
-                case "\${restarts%.*}" in "" | 0) return 0 ;; esac
-                why="it stopped right after it started"
-                return 1
+                stays "$latest"
+                return
               fi
               sleep 10
             done
@@ -214,7 +235,8 @@ const FUNCTIONS = `          api="api-version=2024-03-01"
           active() {
             az containerapp revision list --resource-group "$RG_NAME" --name "$app" --query "[?properties.active].name" --output tsv
           }
-          # Stops every version of a worker that may never run twice, and waits until all are gone.
+          # Stops every version of a worker that may never run twice, and waits until all are gone, also
+          # one that an earlier step stopped: it may still finish its work.
           stops() {
             old=$(active) || return 1
             for revision in $old; do
@@ -222,7 +244,7 @@ const FUNCTIONS = `          api="api-version=2024-03-01"
             done
             for _ in $(seq 70); do
               left=0
-              for revision in $old; do
+              for revision in $(printf '%s\\n' $old $previous $latest $ready | sort -u); do
                 copies=$(az containerapp replica list --resource-group "$RG_NAME" --name "$app" --revision "$revision" --query "length(@)" --output tsv || true)
                 [ "\${copies:-1}" = 0 ] || left=1
               done
@@ -231,14 +253,23 @@ const FUNCTIONS = `          api="api-version=2024-03-01"
             done
             return 1
           }
-          # Whether Azure took the job's last change.
-          taken() {
+          # Waits until Azure is done with the last change of $app, a cancelled run's included. $1 is
+          # containerApps or jobs.
+          settles() {
             for _ in $(seq 60); do
-              state=$(az rest --method get --uri "$group/jobs/$app?$api" --query properties.provisioningState --output tsv || true)
-              case "$state" in Succeeded) return 0 ;; Failed | Canceled) return 1 ;; esac
-              sleep 5
+              state=$(az rest --method get --uri "$group/$1/$app?$api" --query properties.provisioningState --output tsv || true)
+              case "$state" in "" | InProgress | Deleting) sleep 5 ;; *) return 0 ;; esac
             done
+            why="Azure was still at work on it after five minutes"
             return 1
+          }
+          # Whether Azure took the job's last change, which gave it the image $1.
+          taken() {
+            settles jobs || return 1
+            why="Azure didn't take its version: \${state:-it said nothing}"
+            [ "$state" = Succeeded ] || return 1
+            now=$(az rest --method get --uri "$group/jobs/$app?$api" --query "properties.template.containers[0].image" --output tsv || true)
+            [ "$now" = "$1" ]
           }`;
 
 /** The steps that give the workers and jobs a release, and that undo it when one of them fails. */
@@ -328,24 +359,44 @@ ${FUNCTIONS}
           }
           mapfile -t all < <(jq -c '.[]' <<<"$PROCESSES")
           for one in "\${all[@]}"; do
-            name=$(of .name) app=$(of .app) kind=$(of .kind) latest="" ready="" why=""
-            type=containerApps
-            if [ "$kind" = job ]; then type=jobs; fi
+            name=$(of .name) app=$(of .app) kind=$(of .kind) latest="" ready="" previous="" state="" why=""
+            type=containerApps what="worker $name"
+            if [ "$kind" = job ]; then type=jobs what="scheduled job $name"; fi
+            if ! az rest --method get --uri "$group/$type/$app?$api" --output none; then
+              echo "::error title=The $what isn't there::Azure's own message is above. When it says that $app wasn't found, this workflow and the app's infrastructure aren't from the same opscrew provision: merge the deploy workflow that the last one wrote, or run it again."
+              exit 1
+            fi
+            if ! settles "$type"; then
+              echo "::error title=The $what wasn't changed::$why. Run this workflow again in a few minutes."
+              exit 1
+            fi
             # What it is now, also for the step that puts it back.
             az rest --method get --uri "$group/$type/$app?$api" --output json >"$RUNNER_TEMP/opscrew-$app.json"
+            # A worker that provision made single since this workflow was written would run twice.
+            mode=Single
+            if [ "$(of .single)" = true ]; then mode=Multiple; fi
+            if [ "$kind" = worker ] && [ "$(jq -r '.properties.configuration.activeRevisionsMode // "Single"' "$RUNNER_TEMP/opscrew-$app.json")" != "$mode" ]; then
+              echo "::error title=The $what wasn't changed::This workflow and the app's infrastructure don't agree on whether it may run only once (single in opscrew/plan.yaml): merge the deploy workflow that the last opscrew provision wrote, or run it again."
+              exit 1
+            fi
             if [ "$kind" = job ]; then
               printf 'job|%s|%s|\\n' "$name" "$app" >>"$RUNNER_TEMP/opscrew-processes"
               body >"$RUNNER_TEMP/opscrew-body.json"
               az rest --method patch --uri "$group/jobs/$app?$api" --body "@$RUNNER_TEMP/opscrew-body.json" --output none
-              if ! taken; then
-                echo "::error title=The scheduled job $name wasn't changed::Azure didn't take its new version: \${state:-it said nothing}. Look at the job $app in the Azure portal."
+              if ! taken "$IMAGE_REF"; then
+                echo "::error title=The scheduled job $name wasn't changed::$why. Look at the job $app in the Azure portal."
                 exit 1
               fi
               continue
             fi
             look
             before=$latest previous=$ready
-            if [ "$(of .single)" = true ]; then previous=$(active | tail -n 1); fi
+            if [ "$(of .single)" = true ]; then
+              # The newest that got ready may be one that a failed run stopped. With none that runs, an
+              # earlier run left it stopped.
+              previous=$(active | tail -n 1)
+              previous=\${previous:-$ready}
+            fi
             # What Azure shows until the first deploy is no version of the app.
             if [ -n "$previous" ]; then
               image=$(az containerapp revision show --resource-group "$RG_NAME" --name "$app" --revision "$previous" --query "properties.template.containers[0].image" --output tsv)
@@ -378,20 +429,34 @@ ${FUNCTIONS}
           mapfile -t all <"$RUNNER_TEMP/opscrew-processes"
           for one in "\${all[@]}"; do
             IFS='|' read -r kind name app previous single first <<<"$one" || true
-            latest="" ready="" why="" worked=true
+            latest="" ready="" state="" why="" worked=true
             if [ "$kind" = job ]; then
               # Azure says of a secret where the vault has it, never its value.
               jq -c '{ properties: { template: .properties.template, configuration: (.properties.configuration
                 | { replicaTimeout, scheduleTriggerConfig, secrets: [.secrets[]? | select(.keyVaultUrl) | { name, keyVaultUrl, identity }] }) } }' \\
                 "$RUNNER_TEMP/opscrew-$app.json" >"$RUNNER_TEMP/opscrew-body.json"
-              az rest --method patch --uri "$group/jobs/$app?$api" --body "@$RUNNER_TEMP/opscrew-body.json" --output none && taken || worked=false
+              image=$(jq -r '.properties.template.containers[0].image' "$RUNNER_TEMP/opscrew-$app.json")
+              settles jobs && az rest --method patch --uri "$group/jobs/$app?$api" --body "@$RUNNER_TEMP/opscrew-body.json" --output none && taken "$image" || worked=false
+              # What Azure shows until the first deploy is no version of the app.
+              case "$worked $image" in "true mcr.microsoft.com/"*)
+                echo "::error title=No version of $name ran before it::There is nothing to put back: the scheduled job does nothing until a deploy works."
+                continue
+                ;;
+              esac
             elif [ -z "$previous" ]; then
               echo "::error title=No version of $name ran before it::There is nothing to put back: the worker may not run until a deploy works."
               continue
             elif [ "$single" = true ]; then
-              stops && az containerapp revision activate --resource-group "$RG_NAME" --name "$app" --revision "$previous" --output none || worked=false
+              if settles containerApps && look; then
+                # This run got no further than asking.
+                if [ "$latest" = "$first" ] && [ "$(active)" = "$previous" ]; then continue; fi
+                stops && az containerapp revision activate --resource-group "$RG_NAME" --name "$app" --revision "$previous" --output none && settles containerApps && stays "$previous" || worked=false
+              else
+                worked=false
+              fi
+            elif ! settles containerApps || ! look; then
+              worked=false
             else
-              look || true
               if [ "$latest" = "$first" ]; then continue; fi
               before=$latest
               az containerapp revision copy --resource-group "$RG_NAME" --name "$app" --from-revision "$previous" --output none && runs || worked=false
@@ -399,7 +464,7 @@ ${FUNCTIONS}
             if [ "$worked" = true ]; then
               echo "::notice title=$name is back::The $kind $name has the version before it again."
             else
-              echo "::error title=$name may not run::The version before it of the $kind $name couldn't be put back. Look at $app in the Azure portal, or revert the commit and push."
+              echo "::error title=$name may not run::The version before it of the $kind $name isn't back\${why:+: $why}. Look at $app in the Azure portal, or revert the commit and push."
             fi
           done`;
   return { deploy, back };

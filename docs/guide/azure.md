@@ -368,8 +368,13 @@ a Container Apps job (`job-<name>`). They get the app's image, all of its settin
 - **A deploy** gives them the new version one after the other, once the web process runs. A worker's old
   version finishes its job within its `stopGraceSeconds`. When a new worker doesn't start, or stops right
   away, the deploy fails and puts the version before back for the web process and for all of them.
-- **A `single` worker** never runs twice: the deploy stops the old one, waits until it is gone (up to about
-  twelve minutes), and then starts the new one. Nothing does its work in between.
+- **A `single` worker:** a deploy never runs it twice. It stops the old one, waits until it is gone (up to
+  about twelve minutes), and then starts the new one. Nothing does its work in between. OpsCrew can't
+  promise that for what Azure does by itself, such as moving it to another machine, so make its work
+  safe to repeat.
+- **When you take a worker or a job away, or make a worker `single`,** merge the deploy workflow that
+  `npx opscrew provision` writes before you push anything else. Until then every deploy fails and puts the
+  app's version before it back; the approval and the end of `provision` say so.
 - **Cron jobs** start at their times in UTC. **When the next run is due, Azure stops the one that still
   runs**, at the latest after 24 hours; a server lets it finish and skips the next one instead. `design`
   names each job's limit. A failed run isn't repeated. Azure can start a job twice in rare cases, so make

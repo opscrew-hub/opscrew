@@ -49,7 +49,7 @@ import {
 import { managedCloudVariableInputs } from "../provision/publish";
 import { type RunningCompute, runningVariables } from "../provision/running-variables";
 import type { ProvisionServices } from "../provision/types";
-import { addedProcesses, keepProcesses } from "../shared/added-processes";
+import { addedProcesses, keepProcesses, mergeFirstText } from "../shared/added-processes";
 import { resizedServerTexts } from "../shared/cloud-data";
 import { cloudWorkerAndJobNames, cloudWorkersAndJobs } from "../shared/cloud-jobs";
 import { dataTaskInput, dataTaskText } from "../shared/data-task";
@@ -124,6 +124,8 @@ export interface AzureProvisionResult {
    * `opscrew provision --approve <hash>` applies that very plan.
    */
   readonly bindingPlanHash?: string;
+  /** What to do before the next push, when the workflow on the branch no longer fits. */
+  readonly mergeFirst?: string;
 }
 
 /** Where the app's values go. */
@@ -479,6 +481,7 @@ export async function runAzureProvision(
   if (added !== undefined) deps.reporter.info(added);
   renderedFiles.add(plan.cicd.workflowPath);
 
+  let mergeFirst: string | undefined;
   /** `binding` marks the round that follows the records, after this run already applied once. */
   const round = async (bind: boolean, binding = false): Promise<Round> => {
     const rendered = bind || chosenBinding ? withBinding(target, apex, bind) : target;
@@ -559,7 +562,12 @@ export async function runAzureProvision(
     values.newDatabase?.(planSummary.changes);
     const nothing =
       planChangesNothing(planSummary) && (binding || !(await hasManagedValues(values, earlier)));
-    const lost = [...changes, ...resizedServerTexts(planSummary)].join(" ");
+    const first = mergeFirstText(planSummary, plan.cicd.workflowPath);
+    const lost = [
+      ...changes,
+      ...resizedServerTexts(planSummary),
+      ...(first === undefined ? [] : [first]),
+    ].join(" ");
     if (options.planOnly === true || nothing) {
       // The approval of a later run may only have this plan's hash.
       if (lost !== "") deps.reporter.warn(`This plan changes the app that is deployed. ${lost}`);
@@ -621,6 +629,7 @@ export async function runAzureProvision(
         ),
     });
     await markManagedPlanApplied(deps, planned, policyResults);
+    mergeFirst ??= first;
     deps.reporter.success(
       `Applied Azure plan for ${plan.app.name} in ${target.region} (plan hash ${planSummary.planHash.slice(0, 12)}).`,
     );
@@ -704,5 +713,6 @@ export async function runAzureProvision(
     ...(dns.pendingHash === undefined ? {} : { dnsPlanHash: dns.pendingHash }),
     domainBound: bound,
     ...(bindingPlanHash === undefined ? {} : { bindingPlanHash }),
+    ...(mergeFirst === undefined ? {} : { mergeFirst }),
   };
 }

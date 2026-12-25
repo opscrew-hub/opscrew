@@ -23,6 +23,7 @@ import {
   provisionManagedCloud,
   writeManagedState,
 } from "../testing/managed-cloud";
+import { requireCronInImage } from "./cloud-processes";
 
 const SERVERS = [
   { id: "aws", compute: "ec2-compose", address: "aws_instance.app", web: "ecs-fargate" },
@@ -421,6 +422,22 @@ describe("the Dockerfile that OpsCrew wrote before the app had jobs", () => {
       code: "PHASE_PRECONDITION",
       message: expect.stringContaining("lacks supercronic"),
       hint: expect.stringMatching(/`opscrew adapt`.*\bADD --checksum=sha256:\S+ .*supercronic/),
+    });
+    await expect(provision()).rejects.toMatchObject({
+      // An image that a base image or an install script gives it to proves that with one line.
+      hint: expect.stringContaining("RUN supercronic -version"),
+    });
+    const wordpress = {
+      ...plan,
+      processes: {
+        ...plan.processes,
+        cron: [
+          { name: "wp-cron", schedule: "*/5 * * * *", command: "php wp-cron.php", enabled: true },
+        ],
+      },
+    };
+    await expect(requireCronInImage(deps.paths.root, wordpress)).rejects.toMatchObject({
+      hint: expect.stringContaining("Without wp-cron, WordPress's scheduled posts"),
     });
     expect(engine.applied).toBe(0);
 
