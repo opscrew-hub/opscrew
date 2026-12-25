@@ -112,9 +112,9 @@ describe("rollback and promote for a repository that isn't on GitHub", () => {
       `the custom pipeline rollback, with the variable OPSCREW_ROLLBACK_TO (${previous}`,
     );
     for (const platform of [gitlab, azure, bitbucket]) {
-      expect(hintOf(planOn(platform), "promotion")).toContain(
-        "Merge the version you want into main.",
-      );
+      const hint = hintOf(planOn(platform), "promotion");
+      expect(hint).toContain("Merge the version you want into main.");
+      expect(hint).toContain("opscrew env set prod --from main --branch <branch>");
     }
   });
 

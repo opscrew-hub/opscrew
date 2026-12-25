@@ -32,7 +32,7 @@ const FORGE: ByHand = {
 
 /** GitLab's, Azure DevOps' and Bitbucket's pipelines build on each push and promote nothing. */
 const promoteByPush = (plan: DeployPlan) =>
-  `Its pipeline promotes no image: it builds and deploys ${environmentOf(plan)} from each push to ${plan.cicd.branch}. Merge the version you want into ${plan.cicd.branch}.`;
+  `Its pipeline promotes no image: it builds and deploys ${environmentOf(plan)} from each push to ${plan.cicd.branch}. Merge the version you want into ${plan.cicd.branch}. To give ${environmentOf(plan)} a branch of its own, run \`opscrew env set ${environmentOf(plan)}${plan.app.key === undefined ? "" : ` --app ${plan.app.key}`} --from main --branch <branch>\`.`;
 
 /** Which image `rollback_to` is. */
 const PREVIOUS = (plan: DeployPlan) =>

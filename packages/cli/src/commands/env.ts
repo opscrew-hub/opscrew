@@ -28,6 +28,7 @@ import { portainerInterviewOptions } from "../ui/portainer";
 import { cancelled } from "../ui/prompts";
 import { askQuestions } from "../ui/questions";
 import { confirmRemoval } from "../ui/removal";
+import { cicdSetHelp } from "./design";
 import { addHostKeyOption } from "./provision";
 
 /** `--app <key>`, on every subcommand: the repository's app whose environments these are. */
@@ -62,6 +63,8 @@ interface AddFlags extends RunnerFlags {
   seed?: string | false;
   shareServer?: string;
   appZone?: boolean;
+  /** Repeatable `--set cicd.<setting>=<value>` (#594). */
+  set?: string[];
 }
 
 /** The flags that go only with `--previews`: their key in {@link AddFlags}, and their name. */
@@ -183,6 +186,7 @@ async function add(ctx: CliContext, named: string | undefined, flags: AddFlags):
     askQuestions(questions, { prompts });
   const optionId = flags.option?.trim() || undefined;
   const shareServer = flags.shareServer?.trim();
+  const setFlags = flags.set?.map((each) => each.trim()).filter((each) => each.length > 0) ?? [];
   await addEnvironment(deps, {
     ...(previews ? { previews: true } : {}),
     // The opt-ins (spec.md US9, US10): the agent prints their warnings; without them a terminal
@@ -203,6 +207,7 @@ async function add(ctx: CliContext, named: string | undefined, flags: AddFlags):
     ...ownServerOptions(ctx, flags.hostKey),
     design: {
       ...(optionId === undefined ? {} : { optionId }),
+      ...(setFlags.length === 0 ? {} : { setFlags }),
       ...(ctx.isInteractive && optionId === undefined
         ? { choose: (options) => chooseOption(options, { prompts, write: ctx.stdout }) }
         : {}),
@@ -527,6 +532,12 @@ export function register(program: Command, ctx: CliContext): void {
     .option(
       "--option <id>",
       "Choose this design option without asking (ids are listed by the command)",
+    )
+    .option(
+      "--set <setting>",
+      `Repeatable: ${cicdSetHelp()}`,
+      (value: string, previous: string[]) => [...previous, value],
+      [] as string[],
     )
     .option(
       "--hostname <name>",

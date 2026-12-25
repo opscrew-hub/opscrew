@@ -79,6 +79,14 @@ describe("opscrew design --set's help", () => {
     expect(help).toContain("e.g. build.phpRuntime=php-fpm), a Python app's build");
   });
 
+  it("gives the registry's example only for the hosts that take one, also in env add (#594)", () => {
+    const example = "Azure DevOps or Bitbucket: cicd.registryHost=ghcr.io/acme";
+    expect(setHelp()).toContain(example);
+    const env = createProgram(createTestContext()).commands.find((c) => c.name() === "env");
+    const add = env?.commands.find((c) => c.name() === "add");
+    expect(add?.options.find((option) => option.long === "--set")?.description).toContain(example);
+  });
+
   it("still names the managed-cloud components, and that the flag repeats", () => {
     const help = setHelp();
     expect(help).toContain("a managed-cloud component (e.g. compute.service=ec2-compose)");

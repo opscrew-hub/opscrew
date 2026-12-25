@@ -26,8 +26,11 @@ function splitGenericGitUrl(
   if (schemeMatch) {
     const [, scheme = "", hostname = "", port = "", path = ""] = schemeMatch;
     const https = scheme.toLowerCase() === "https";
+    const named = hostname.toLowerCase();
+    // gitlab.com's SSH on port 443.
+    const sshHost = named === "altssh.gitlab.com" ? "gitlab.com" : named;
     return {
-      host: https ? `${hostname}${port}`.toLowerCase() : webHostOf(hostname.toLowerCase(), setting),
+      host: https ? `${hostname}${port}`.toLowerCase() : webHostOf(sshHost, setting),
       fullPath: path.replace(/^\/+/, "").replace(/\/+$/, ""),
     };
   }

@@ -175,7 +175,7 @@ export function requireDataEncryptionSupported(input: DataEncryptionCheckInput):
       "INVALID_INPUT",
       `Encryption at rest (dataEncryption) requires GitHub Actions (the deploy and scheduled unlock use GitHub environment secrets), not ${ci}.`,
       {
-        hint: `Switch \`cicd.provider\` to \`github-actions\`, or turn encryption off: ${disableHint}`,
+        hint: `Turn encryption off, or keep the repository on GitHub: ${disableHint}`,
       },
     );
   }

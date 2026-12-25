@@ -67,6 +67,56 @@ export function gitPlatformWording(
   return WORDING[platform.id] ?? {};
 }
 
+/**
+ * What a new plan's `cicd` block needs on a platform beyond its definition (#594), which ADR 0039's
+ * contract has no field for: read by design, so it names no platform itself.
+ */
+export interface GitPlatformPlanning {
+  /** The variable that names the user's own instance, the only one their token is used for. */
+  hostVariable?: string;
+  /**
+   * The pipeline can push to a registry of the user's (`cicd.registryHost`): `required` where the
+   * platform has none of its own.
+   */
+  externalRegistry?: "required" | "optional";
+  /** An instance other than the public one has no machines: the plan names the user's (`cicd.pool`). */
+  ownPool?: true;
+  /** Said with a new plan about the platform's own registry. */
+  registryNote?: string;
+  /**
+   * The platform runs one pipeline file, the first app's prod's, which includes every other app's
+   * and environment's: without it, nothing runs theirs.
+   */
+  rootPipeline?: true;
+  /** The pipeline builds each environment's image itself and promotes none. */
+  promotesNothing?: true;
+}
+
+const PLANNING: Readonly<Record<string, GitPlatformPlanning>> = {
+  [gitlab.id]: { hostVariable: "GITLAB_HOST", rootPipeline: true, promotesNothing: true },
+  [forgejoDefinition.id]: { hostVariable: "FORGEJO_HOST" },
+  [giteaDefinition.id]: { hostVariable: "GITEA_HOST" },
+  [azureDevOps.id]: {
+    hostVariable: "AZURE_DEVOPS_HOST",
+    externalRegistry: "required",
+    ownPool: true,
+    promotesNothing: true,
+  },
+  [bitbucket.id]: {
+    externalRegistry: "optional",
+    promotesNothing: true,
+    registryNote:
+      "The pipeline pushes the app's image to Bitbucket Packages, which needs Bitbucket's Standard or Premium plan and a package you create and link first.",
+  },
+};
+
+/** What a new plan needs to know about `platform` beyond its definition. */
+export function gitPlatformPlanning(
+  platform: Pick<GitPlatformDefinition, "id">,
+): GitPlatformPlanning {
+  return PLANNING[platform.id] ?? {};
+}
+
 /** The definition of git platform `id`; throws `INVALID_INPUT` for any unknown id. */
 export function gitPlatform(id: string): GitPlatformDefinition {
   const found = GIT_PLATFORMS.find((platform) => platform.id === id);
