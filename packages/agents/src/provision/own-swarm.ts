@@ -8,7 +8,11 @@ import {
   swarmServiceEnv,
 } from "@opscrew/connector-ssh-host";
 import { OpsCrewError, readTextIfExists, toPosixRelative, writeFileAtomic } from "@opscrew/core";
-import { PORTAINER_STACK_VARIABLES, portainerSecretVariables } from "@opscrew/iac-templates";
+import {
+  PORTAINER_STACK_VARIABLES,
+  portainerSecretVariables,
+  secretVariables,
+} from "@opscrew/iac-templates";
 import type { DeployPlan, Requirements } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
@@ -26,6 +30,7 @@ import {
   GeneratedValuesSchema,
   generatedValuesFile,
   registerAppSecrets,
+  withLeftPasswords,
 } from "../shared/app-secrets";
 import { connectOwnServer } from "../shared/own-server";
 import { readAppValues } from "../values/record";
@@ -135,13 +140,13 @@ export async function valuesOfRunningStack(
   input: {
     /** The values of the stack's variables that its services run with. */
     running: ReadonlyMap<string, string>;
-    /** The names of the services the stack runs, as in the plan. */
-    services: ReadonlySet<string>;
+    /** The environment of each service the stack runs, by its name in the plan. */
+    services: ReadonlyMap<string, ReadonlyMap<string, string>>;
     again: string;
     planOnly: boolean;
   },
 ): Promise<GeneratedValues> {
-  const { running } = input;
+  const { running, services } = input;
   const variables = portainerSecretVariables(plan);
   const nameOf = ({ variable, service, secret }: GeneratedValue) =>
     variable ??
@@ -175,10 +180,18 @@ export async function valuesOfRunningStack(
       const [value, kept] = [running.get(nameOf(one)), keptOf(one)];
       // Taken over from the stack, or compared with it.
       if (value !== undefined) return kept === undefined || value === kept ? "same" : "other";
-      // New in the plan, unless the service runs already or nothing says what runs.
-      const isNew =
-        input.services.size > 0 && (one.service === undefined || !input.services.has(one.service));
-      return isNew ? "none" : "there";
+      // Nothing says what runs.
+      if (services.size === 0) return "there";
+      const service = plan.services.find(({ name }) => name === one.service);
+      const text = (service === undefined ? [] : secretVariables(plan, service))
+        .filter(({ secret }) => secret === one.secret)
+        .map(({ variable }) => services.get(one.service ?? "")?.get(variable))
+        .find((has) => has);
+      // New in the plan: its service, or the login it turns on.
+      if (text === undefined) return "none";
+      // In a form OpsCrew doesn't write.
+      if (kept === undefined) return "there";
+      return text.includes(kept) ? "same" : "other";
     },
   });
   return adopted;
@@ -277,7 +290,9 @@ export async function provisionOwnSwarm(
     const services = await swarmServiceEnv(session.remote, stackName);
     running = await valuesOfRunningStack(deps, plan, {
       running: runningStackValues(rendered, stackName, services),
-      services: new Set([...services.keys()].map((name) => name.slice(stackName.length + 1))),
+      services: new Map(
+        [...services].map(([name, env]) => [name.slice(stackName.length + 1), env]),
+      ),
       again: rerun,
       planOnly: options.planOnly === true,
     });
@@ -325,7 +340,10 @@ export async function provisionOwnSwarm(
   }
 
   // The next deploy sends the same values, also after an apply that is cut (#580).
-  await changeGenerated(deps, (kept) => ({ ...kept, ...values.generated }));
+  await changeGenerated(deps, (kept) => ({
+    ...kept,
+    ...withLeftPasswords(values.generated, kept),
+  }));
 
   // Record the L1 cluster+node pin immediately after approval and before apply, so even a partial
   // failure preserves ownership and prevents silent data-node drift on retry.
