@@ -3037,6 +3037,46 @@ describe("opscrew destroy with the domain in OpsCrew Managed DNS (#187)", () => 
     );
   });
 
+  it("removes the names before the edge, and deletes nothing when that is refused (#599)", async () => {
+    const base = dnssrvDeployed();
+    const plan: DeployPlan = {
+      ...base,
+      dns: { ...base.dns, proxied: true, edge: "bunny" },
+      security: { ...base.security, httpAllowedFrom: "edge" },
+    };
+    for (const refused of [true, false]) {
+      const dns = new FakeDnssrv(["example.com"]);
+      dns.add("app.example.com", "CNAME", "opscrew-shop.b-cdn.net");
+      const { deps, services, engine } = await setup({
+        plan,
+        answer: (request) =>
+          refused && request.title.startsWith("Delete the OpsCrew Managed DNS records")
+            ? false
+            : typesEveryName(request),
+        services: { dnssrv: dns },
+        // Known from the infrastructure's outputs, also on a computer that never provisioned it.
+        script: { outputs: { edge_cname_target: "opscrew-shop.b-cdn.net" } },
+        env: { BUNNYNET_API_KEY: fakeSecret("generic-password", "bunny-key") },
+      });
+      let atDestroy: string[] | undefined;
+      const check = engine.beforeApply;
+      engine.beforeApply = (hash, kind) => {
+        check?.(hash, kind);
+        atDestroy ??= dns.stored.map(({ type }) => type);
+      };
+      if (refused) {
+        await expect(runDestroy(deps, { services })).rejects.toThrow(
+          /Nothing was deleted: Bunny\.net and the server are still there/,
+        );
+        expect(engine.applied).toEqual([]);
+        expect(dns.stored).toHaveLength(1);
+      } else {
+        await runDestroy(deps, { services });
+        expect(atDestroy).toEqual([]);
+      }
+    }
+  });
+
   it("lists the records as left when their removal is refused, and the teardown stands", async () => {
     const dns = new FakeDnssrv(["example.com"]);
     dns.add("app.example.com", "A", SERVER_IPV4);
