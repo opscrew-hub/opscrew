@@ -265,7 +265,9 @@ describe.skipIf(!findExecutable("git"))("opscrew retarget behind a third-party e
     const fetch = h.deps.fetch;
     h.deps.fetch = async () => new Response("", { status: 503 });
     const error = await caught(run(h, { to: "digitalocean" }));
-    expect(error.message).toContain("Bunny.net sends visitors to the new Droplet now");
+    expect(error.message).toContain(
+      "Bunny.net sends visitors to the new Droplet on DigitalOcean now",
+    );
     expect(error.hint).toContain("can no longer be aborted");
     expect(await origin(h)).toBe("new");
     expect((await moveOnDisk(h))?.step).toBe("switched");
@@ -317,7 +319,9 @@ describe.skipIf(!findExecutable("git"))("opscrew retarget behind a third-party e
     await abortMove(h);
     expect(h.edgeLeadsTo()).toBe(OLD_IPV4);
     expect(h.hosts.host(OLD_IPV4).app).toBe(true);
-    expect(h.reporter.text()).toContain("Bunny.net sends visitors to the old server again");
+    expect(h.reporter.text()).toContain(
+      "Bunny.net sends visitors to the old server on Hetzner Cloud again",
+    );
   });
 
   it("can't be aborted once visitors reach the new server, as every move", async () => {
@@ -431,6 +435,18 @@ describe.skipIf(!findExecutable("git"))("opscrew retarget behind a third-party e
       const error = await refusal(h);
       expect(error.message).toContain("secret header");
     });
+  });
+
+  it("needs the client certificate Fastly shows before anything is changed", async () => {
+    const h = await harness(FASTLY);
+    const file = generatedValuesFile({ paths: h.paths });
+    const values = JSON.parse(await readFile(file, "utf8"));
+    delete values.originTls.ORIGIN_PULL_KEY;
+    await writeFile(file, JSON.stringify(values));
+    const error = await caught(run(h, { to: "digitalocean" }));
+    expect(error.message).toContain("the client certificate Fastly proves itself with");
+    expect(await moveOnDisk(h)).toBeUndefined();
+    expect(h.engine.applied).toEqual([]);
   });
 
   it("switches the records at Bunny, and waits until the domain resolves to the new server", async () => {

@@ -17,6 +17,8 @@ import { expect } from "vitest";
 import { networked } from "../../network/__fixtures__/plans";
 import { giveUpExtraServer } from "../../provision/lost-extra";
 import { writePromotion } from "../../promote/record";
+import { setupThirdPartyEdge } from "../../provision/edge-origin-token";
+import { ensureLocalOriginMtlsValues } from "../../provision/origin-tls";
 import { deploymentRenderContext } from "../../provision/render";
 import {
   ensureDeployKey,
@@ -205,6 +207,10 @@ export async function lostWorld(options: LostWorldOptions = {}) {
         : {}),
     })}\n`,
   );
+  if (moveEdgeOf(options.edgeDns)?.kind === "api") {
+    const values = await ensureLocalOriginMtlsValues(h.deps, plan);
+    h.edgeApi.install(values.ORIGIN_PULL_CERT, values.ORIGIN_TLS_CA_CERT);
+  }
   if (promoted) await recordGeneratedEntries(h.deps, "network", privateKeys);
 
   // A server OpsCrew created is in the infrastructure state, with what else its module made. Any
@@ -454,6 +460,7 @@ async function publishInfrastructure(
       github: { owner: "acme", repo: "shop" },
       deployPublicKey: (await ensureDeployKey(h.deps.paths, h.deps.redactor)).publicKeyOpenSsh,
       cloudflare,
+      thirdPartyEdge: await setupThirdPartyEdge(h.deps, plan, h.services, "opscrew provision"),
     }),
   ).filter((file) => file.kind === "infra");
   await writeRenderedFiles(h.root, files, { version: h.deps.version });
