@@ -256,8 +256,13 @@ async function createdDisk(
   }
   if (to >= from) return {};
   return {
-    refusal: `The ${serverNoun} OpsCrew created can't move from ${before} (${from} GB disk) to ${created.serverType} (${to} GB): ${shrinks}. Set target.created.serverType back to ${before}, or pick a size with at least ${from} GB of disk.`,
+    refusal: `The ${serverNoun} OpsCrew created can't move from ${before} (${from} GB disk) to ${created.serverType} (${to} GB): ${shrinks}. Set target.created.serverType back to ${before}${orPick(created.provider, `, or pick a size with at least ${from} GB of disk`)}.`,
   };
+}
+
+/** The other size a refusal offers, where the provider changes a server's size in place at all. */
+function orPick(provider: Parameters<typeof resizesInPlace>[0], other: string): string {
+  return resizesInPlace(provider) ? other : `: ${noResizeText(provider)}`;
 }
 
 /**
@@ -298,7 +303,7 @@ export async function requireNoSmallerDisk(input: DiskGuardInput): Promise<strin
     const placed = offers.find((o) => o.id === after.serverType && o.location === after.location);
     if (placed !== undefined && !placed.available) {
       refusals.push(
-        `Server ${name} can't move to ${after.serverType} now: ${profile.displayName} has none free in ${after.location} right now${switchedOff}. Set its serverType back to ${before.serverType} or pick a type ${profile.displayName} has there, or run \`${command}\` again later.`,
+        `Server ${name} can't move to ${after.serverType} now: ${profile.displayName} has none free in ${after.location} right now${switchedOff}. Set its serverType back to ${before.serverType}${orPick(provider, ` or pick a type ${profile.displayName} has there, or run \`${command}\` again later`)}.`,
       );
       continue;
     }
@@ -316,7 +321,7 @@ export async function requireNoSmallerDisk(input: DiskGuardInput): Promise<strin
     }
     if (to < from) {
       refusals.push(
-        `Server ${name} can't move from ${before.serverType} (${from} GB disk) to ${after.serverType} (${to} GB): ${shrinks}. Set its serverType back to ${before.serverType}, or pick a type with at least ${from} GB of disk.`,
+        `Server ${name} can't move from ${before.serverType} (${from} GB disk) to ${after.serverType} (${to} GB): ${shrinks}. Set its serverType back to ${before.serverType}${orPick(provider, `, or pick a type with at least ${from} GB of disk`)}.`,
       );
     }
   }

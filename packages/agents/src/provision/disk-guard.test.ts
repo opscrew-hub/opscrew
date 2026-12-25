@@ -136,6 +136,12 @@ describe("requireNoSmallerDisk", () => {
         }),
       );
       expect(error.message).toContain("can't move from large (80 GB disk) to small (40 GB)");
+      // Another type is offered only where the next look wouldn't refuse it.
+      expect(error.message).toContain(
+        cloudProvider(provider).offering.resize === false
+          ? `Set its serverType back to large: ${noResizeText(provider)}. Nothing was changed.`
+          : "Set its serverType back to large, or pick a type with at least 80 GB of disk.",
+      );
     },
   );
 
