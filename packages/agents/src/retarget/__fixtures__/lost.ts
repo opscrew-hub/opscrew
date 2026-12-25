@@ -32,8 +32,10 @@ import {
   DOMAIN,
   ED25519,
   ED25519_FINGERPRINT,
+  EDGE_ORIGIN_TOKEN,
   FakeHostServer,
   type MoveHarnessOptions,
+  moveEdgeOf,
   moveHarness,
   OLD_IPV4,
   ownRunner,
@@ -64,7 +66,7 @@ const FENCED = "2026-10-13T11:00:05.000Z";
 
 type PlanWithoutNetwork = Omit<DeployPlan, "network">;
 
-export interface LostWorldOptions extends Pick<MoveHarnessOptions, "dns" | "interactive"> {
+export interface LostWorldOptions extends Pick<MoveHarnessOptions, "dns" | "edgeDns" | "interactive"> {
   /**
    * What the app ran on, and lost (default: the user's own server). A cloud provider's: OpsCrew
    * created the server, and its provider deleted it (`w.listed` changes what it says).
@@ -97,6 +99,7 @@ export async function lostWorld(options: LostWorldOptions = {}) {
   const worker = options.worker !== undefined && options.worker !== false;
   const h = await moveHarness({
     ...(options.dns !== undefined ? { dns: options.dns } : {}),
+    ...(options.edgeDns !== undefined ? { edgeDns: options.edgeDns } : {}),
     ...(options.interactive !== undefined ? { interactive: options.interactive } : {}),
     ...(isCloudProvider(from) ? { from } : {}),
   });
@@ -104,7 +107,7 @@ export async function lostWorld(options: LostWorldOptions = {}) {
   const base: PlanWithoutNetwork = {
     ...live,
     target: targetOf(from),
-    dns: { ...live.dns, proxied: false },
+    dns: options.edgeDns ?? { ...live.dns, proxied: false },
   };
   const placed: PlanWithoutNetwork = !promoted
     ? base
@@ -189,6 +192,9 @@ export async function lostWorld(options: LostWorldOptions = {}) {
     `${h.paths.projectHomeDir}/generated_values.json`,
     `${JSON.stringify({
       dbPassword: DB_PASSWORD,
+      ...(moveEdgeOf(options.edgeDns)?.kind === "origin"
+        ? { edgeOriginToken: { current: EDGE_ORIGIN_TOKEN } }
+        : {}),
       env: Object.fromEntries(
         plan.app.env
           .filter((each) => each.source === "generated")
@@ -288,7 +294,12 @@ export async function lostWorld(options: LostWorldOptions = {}) {
   h.deps.fetch = async (input, init) => {
     if (String(input).includes(OLD_IPV4)) reach("its HTTP");
     // The app's domain still leads to the server that is gone.
-    const at = h.engine.state.dns === undefined ? h.manual.ip : h.engine.dnsServer()?.ipv4;
+    const at =
+      options.edgeDns !== undefined
+        ? h.edgeLeadsTo()
+        : h.engine.state.dns === undefined
+          ? h.manual.ip
+          : h.engine.dnsServer()?.ipv4;
     if (new URL(String(input)).hostname === DOMAIN && at === OLD_IPV4 && !old.back) {
       throw new TypeError("fetch failed");
     }
@@ -335,7 +346,7 @@ export async function lostWorld(options: LostWorldOptions = {}) {
     ),
     remote,
     lostProbe: probe,
-    serverHost: guarded(net.adapter),
+    serverHost: guarded(options.edgeDns === undefined ? net.adapter : h.certificateHost),
     own: { host: guarded(ownHost), homeDir: h.root },
     portainer: {
       client: () =>

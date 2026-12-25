@@ -12,9 +12,9 @@ import { FakeHostServer, freshFacts } from "./own";
 /** The provider's API key (synthetic). */
 export const EDGE_KEY = fakeSecret("generic-password", "move-edge-key");
 /** The secret header's value that the edge and the servers have (synthetic). */
-export const EDGE_ORIGIN_TOKEN = "e".repeat(64);
+export const EDGE_ORIGIN_TOKEN = "5c".repeat(32);
 /** The token the server's certificate through Bunny DNS needs (synthetic). */
-export const ACME_TOKEN = fakeSecret("generic-password", "move-acme-token");
+export const ACME_TOKEN = `bnyscpd_${"k7".repeat(16)}`;
 
 /**
  * How a move changes where the provider sends visitors: its origin or its records through the

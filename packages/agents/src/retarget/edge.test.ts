@@ -3,7 +3,7 @@
  * (or the records) switches to the new server through a plan approved by its hash, and the move
  * says the edge serves from there only with a proof.
  */
-import { rm } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { findExecutable } from "@opscrew/core";
 import { DEPLOY_SECRETS } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
@@ -30,6 +30,7 @@ import {
   run,
   trail,
 } from "./__fixtures__/assert";
+import { finish as finishLost, type LostWorld, lostWorld } from "./__fixtures__/lost";
 import { abortRetarget } from "./abort";
 import { finishRetarget } from "./finish";
 
@@ -186,6 +187,15 @@ describe.skipIf(!findExecutable("git"))("opscrew retarget behind a third-party e
     expect(switches(h)).toEqual([]);
   });
 
+  it("does not switch to a server that takes requests without Fastly's client certificate", async () => {
+    const h = await harness(FASTLY);
+    h.hosts.edgeProof = {};
+    const error = await caught(run(h, { to: "digitalocean" }));
+    expect(error.message).toContain("without Fastly's client certificate");
+    expect(h.edgeApi.calls).toEqual([]);
+    expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+  });
+
   describe("the proof that the edge serves from the new server", () => {
     it("is the stopped old app when the edge doesn't pass the request's name on", async () => {
       const h = await harness(GCORE);
@@ -328,6 +338,65 @@ describe.skipIf(!findExecutable("git"))("opscrew retarget behind a third-party e
     expect(h.edgeLeadsTo()).toBe(h.newServer.ipv4);
   });
 
+  describe("when the old server is lost", () => {
+    const lostOrigin = async (w: LostWorld) =>
+      (await readServerAddresses(w.paths)).retarget?.edgeOrigin;
+
+    for (const [name, dns] of [
+      ["Bunny.net", BUNNY],
+      ["Gcore", GCORE],
+      ["Fastly", FASTLY],
+    ] as const) {
+      it(`${name} gets the new server as its origin, without one call to the old one`, async () => {
+        const w = await lostWorld({ from: "hetzner", edgeDns: dns });
+        expect(await w.settle()).toMatchObject({ step: "switched", done: true });
+        expect(w.edgeLeadsTo()).toBe(w.newServer.ipv4);
+        expect(await lostOrigin(w)).toMatchObject({ at: "new", proven: expect.any(String) });
+        expect(w.reporter.text()).toContain(`${name} serves ${DOMAIN} from the new Droplet`);
+        expect(await finishLost(w)).toMatchObject({ step: "finished", done: true });
+        expectGated(w.events);
+        expect(w.touched).toEqual([]);
+      });
+    }
+
+    it("a server deleted at its provider is a proof where the edge hides the request's name", async () => {
+      const w = await lostWorld({ from: "hetzner", edgeDns: GCORE });
+      w.edgeApi.forwards = false;
+      expect(await w.settle()).toMatchObject({ step: "switched", done: true });
+      expect(await lostOrigin(w)).toMatchObject({ at: "new" });
+      expect(w.touched).toEqual([]);
+    });
+
+    it("a server that only stays silent is none: it may still answer the edge", async () => {
+      const w = await lostWorld({ from: "contabo", edgeDns: GCORE });
+      w.engine.gone.clear();
+      w.provider.lists = [{ ...w.server, status: "stopped", cancelledUntil: "2026-11-01" }];
+      w.edgeApi.forwards = false;
+      const error = await caught(w.settle());
+      expect(error.message).toContain("can't tell whether Gcore serves it from there");
+      expect(await lostOrigin(w)).toEqual({ at: "new" });
+
+      w.edgeApi.forwards = true;
+      expect(await w.settle({})).toMatchObject({ step: "switched", done: true });
+      expect(w.touched).toEqual([]);
+    });
+  });
+
+  it("asks a script for the plan that points Fastly back on --abort", async () => {
+    const h = await harness(FASTLY, { interactive: false });
+    h.edgeApi.fail = true;
+    await caught(drive(h, { to: "digitalocean", allowDowntime: true }));
+    expect(await origin(h)).toBe("switching");
+    h.edgeApi.fail = false;
+    h.edgeApi.address = h.newServer.ipv4;
+    h.cli.approve = undefined;
+    const shown = await abortRetarget(h.deps, { services: h.services });
+    expect(shown.done).toBe(false);
+    expect(shown.pendingPlanHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(h.edgeApi.calls).toEqual([]);
+    expect(h.edgeApi.address).toBe(h.newServer.ipv4);
+  });
+
   describe("refuses before anything is changed", () => {
     const refusal = async (h: MoveHarness) => {
       const error = await caught(run(h, { to: "digitalocean" }));
@@ -356,7 +425,9 @@ describe.skipIf(!findExecutable("git"))("opscrew retarget behind a third-party e
 
     it("a computer without the header's secret", async () => {
       const h = await harness(GCORE);
-      await rm(generatedValuesFile({ paths: h.paths }), { force: true });
+      const file = generatedValuesFile({ paths: h.paths });
+      const { edgeOriginToken: _token, ...others } = JSON.parse(await readFile(file, "utf8"));
+      await writeFile(file, JSON.stringify(others));
       const error = await refusal(h);
       expect(error.message).toContain("secret header");
     });

@@ -1483,6 +1483,7 @@ export class FakeHosts {
         return ok(h.certificate === true ? RENEWING : "look=app-tls\n");
       case "stop app":
         h.app = false;
+        this.#compose(ip, "stop", ["app"]);
         return ok();
       case "start app":
         if (h.closed === true && command.includes(closedTest())) {
@@ -1492,6 +1493,7 @@ export class FakeHosts {
           this.#compose(ip, "start", this.needs.get(ip) ?? []);
         }
         h.app = true;
+        this.#compose(ip, "start", ["app"]);
         return ok();
       case "stop caddy":
       case "stop nginx":
