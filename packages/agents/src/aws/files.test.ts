@@ -204,7 +204,7 @@ describe("109 opscrew design offers an app that keeps files a bucket on AWS", ()
     ];
     const others = ["AWS_SES_ACCESS_KEY_ID", "S3_ENCRYPTION_KEY", "STORAGE_ENCRYPTION_KEY"];
     const { plan } = await project({
-      facts: { envVars: [...names, ...others].map((name) => variable(name, true)) },
+      facts: { envVars: [...names, ...others].sort().map((name) => variable(name, true)) },
     });
     expect(Object.keys(env(plan))).toEqual(expect.arrayContaining(others));
     expect(Object.keys(env(plan)).filter((name) => names.includes(name))).toEqual([]);
@@ -221,7 +221,7 @@ describe("109 opscrew design offers an app that keeps files a bucket on AWS", ()
     const facts = {
       services: [{ kind: "s3" as const, evidence: ["dependency:minio"] }],
       objectStorage: { client: "minio", presignedUploads: false, variables: ["MINIO_BUCKET"] },
-      envVars: [variable("MINIO_BUCKET"), variable("MINIO_ACCESS_KEY", true)],
+      envVars: [variable("MINIO_ACCESS_KEY", true), variable("MINIO_BUCKET")],
     };
     const { deps, plan } = await project({ facts });
     expect(bucketOf(plan)).toBeUndefined();
@@ -336,7 +336,7 @@ describe("109 an app that is deployed already", () => {
   });
 
   it("keeps its storage on a computer without the state, whatever this one lacks", async () => {
-    for (const edit of [withOldBucket, withoutBucket]) {
+    for (const edit of [(one: DeployPlan) => withOldBucket(withoutBucket(one)), withoutBucket]) {
       const { deps, plan } = await project({ edit });
       const { plan: next, warnings } = await design(deps);
       expect(bucketOf(next)).toEqual(bucketOf(plan));
