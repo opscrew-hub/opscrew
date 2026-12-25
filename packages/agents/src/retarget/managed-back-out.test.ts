@@ -122,8 +122,9 @@ describe.skipIf(!findExecutable("git"))("the way back of a move to a cloud (feat
     expect(asked).toMatchObject({ kind: "cloudflare-apply", confirmPhrase: APP });
     expect(asked?.details).toContain("What the app wrote on AWS is lost with that");
     expect((await planOf(h)).target).toEqual(h.plan.target);
-    // The next move's certificate record is the app's own, and is explained as that.
+    // The kept certificate record is the app's own and is explained as that.
     expect(everythingPrinted(h)).not.toContain("another deployment's record");
+    expect(everythingPrinted(h)).toContain("They proved shop.example.com to AWS");
   });
 
   it("changes nothing while the way back waits for its approval", async () => {
@@ -138,7 +139,10 @@ describe.skipIf(!findExecutable("git"))("the way back of a move to a cloud (feat
 
   it("asks for the user's own record when it may lead to the cloud already", async () => {
     const h = await cloudHarness({ dns: "other", interactive: false });
-    const go = async (act: typeof run, options: RetargetOptions = {}) => {
+    const go = async (
+      act: (h: CloudHarness, options: RetargetOptions) => Promise<RetargetResult>,
+      options: RetargetOptions = {},
+    ) => {
       h.cli.approve = undefined;
       h.cli.confirm = APP;
       h.cli.allowDowntime = options.allowDowntime;
