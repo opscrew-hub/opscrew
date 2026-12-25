@@ -1246,7 +1246,12 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       const controls: unknown[] = [];
       const protocols: unknown[] = [];
       const dialects: unknown[] = [];
-      const linuxGsmFields: Record<string, unknown[]> = { diskGb: [], ports: [], portOffset: [] };
+      const linuxGsmFields: Record<string, unknown[]> = {
+        diskGb: [],
+        ports: [],
+        portOffset: [],
+        startScript: [],
+      };
       const sharedPorts: unknown[] = [];
       const sharedWeb: unknown[] = [];
       const migrations: unknown[] = [];
@@ -1259,7 +1264,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
        * `denoPermissions` left out, and each linuxgsm's optional `diskGb`, `ports` and
        * `portOffset` and each cloud target's optional `sharedPorts` (feature 094) and
        * `sharedWeb`, and the deployment's `webPortsOpenTo` (feature 108) left out, and
-       * the declared app's optional `game.writableConfigs` (#559) left out.
+       * the declared app's optional `game.writableConfigs` (#559) and each linuxgsm's optional
+       * `startScript` (#609) left out.
        */
       const laterBuildKeys = new Set([
         "jvmMaxRamPercentage",
@@ -1493,7 +1499,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       // Feature 094: the plan's gameServer.linuxgsm and the declared app's game.linuxgsm each gain
       // the same optional diskGb and ports; portOffset is the plan's, and design's in the declared
       // app. The plan's target and its move's old target each gain the same optional sharedPorts.
-      const { diskGb, ports, portOffset } = linuxGsmFields;
+      const { diskGb, ports, portOffset, startScript } = linuxGsmFields;
+      expect(startScript).toHaveLength(2);
       expect(diskGb).toEqual([
         { type: "integer", minimum: 1, maximum: 4096 },
         { type: "integer", minimum: 1, maximum: 4096 },

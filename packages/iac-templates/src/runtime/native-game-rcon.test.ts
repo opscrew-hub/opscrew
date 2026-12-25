@@ -56,14 +56,17 @@ const ACTIONS = ["status", "restart", "console-command", "world-backup"];
 /** A native plan of `script`; `rcon` sets RCON's port, and none leaves RCON out. */
 function planOf(
   script: string,
-  o: { rcon?: number; actions?: string[]; controls?: object[] } = {},
+  o: { rcon?: number; actions?: string[]; controls?: object[]; startScript?: object } = {},
 ): DeployPlan {
   const { protocol } = gameOf(script);
   return DeployPlanSchema.parse({
     ...noWebProcessPlan({ provider: "own" }),
     gameServer: {
       runtime: "linuxgsm",
-      linuxgsm: { serverScript: script },
+      linuxgsm: {
+        serverScript: script,
+        ...(o.startScript === undefined ? {} : { startScript: o.startScript }),
+      },
       agent: {
         enabled: true,
         console: o.rcon === undefined ? "linuxgsm" : "rcon",
@@ -471,13 +474,16 @@ function agent(
   password: string | undefined,
   /** The agent's own files, which the next agent finds again. */
   files: Record<string, string | undefined> = {},
+  /** Its own rendered script, and what a start waits for while the service is `activating`. */
+  o: { module?: Module; starting?: () => Promise<void> } = {},
 ) {
   const module =
-    plan.gameServer?.agent?.rcon === undefined
+    o.module ??
+    (plan.gameServer?.agent?.rcon === undefined
       ? withoutRcon
       : linuxGsmRconToken(plan)
         ? withToken
-        : native;
+        : native);
   const bounds = boundsOf(plan);
   const game = { state: "active", start: STARTED, tasks: "8" };
   const token = `opscrew_game_agent_${randomBytes(32).toString("base64url")}`;
@@ -496,9 +502,10 @@ function agent(
   let clock = Date.now();
   const calls: string[] = [];
   const shown = { screen: "" };
-  const execute = vi.fn(async (file: string, args: string[], _timeout: number, input?: string) => {
+  const timeouts = new Map<string, number>();
+  const execute = vi.fn(async (file: string, args: string[], timeout: number, input?: string) => {
     calls.push([file, ...args].join(" "));
-    if (args.includes("--property=ActiveEnterTimestampMonotonic")) {
+    if (args.includes("--property=ActiveState")) {
       const stdout = `ActiveState=${game.state}\nActiveEnterTimestampMonotonic=${game.start}\n`;
       return { code: 0, stdout };
     }
@@ -510,6 +517,11 @@ function agent(
       return { code: 0, stdout: `${JSON.stringify(out)}\n` };
     }
     if (args.some((arg) => arg.includes("linuxgsm-tail"))) return { code: 0, stdout: shown.screen };
+    timeouts.set(args.at(-2) ?? "", timeout);
+    if (args.includes("start") && o.starting !== undefined) {
+      game.state = "activating";
+      await o.starting();
+    }
     if (args.includes("stop")) game.state = "inactive";
     if (args.includes("start")) Object.assign(game, { state: "active", start: RESTARTED });
     return { code: 0, stdout: `${game.tasks}\n` };
@@ -582,6 +594,7 @@ function agent(
     game,
     kernel,
     calls,
+    timeouts,
     set screen(text: string) {
       shown.screen = text;
     },
@@ -849,6 +862,59 @@ describe("the agent of a game with console: rcon", () => {
     expect(await rotated.socket.ask(command("status"))).toMatchObject({ ok: true });
   });
 
+  it("remembers it for a game with a start script too (#609)", async () => {
+    const { port, received } = await sourceGame(() => ROTATED);
+    const f = home("cssserver");
+    const files: Record<string, string | undefined> = {};
+    const plan = planOf("cssserver", { rcon: port, startScript: { path: "mods.sh" } });
+    const module = await load(plan, "start-script-refusal.mjs");
+    const first = agent(plan, f, PASSWORD, files, { module });
+    const socket = await first.open();
+    first.game.start = RESTARTED;
+    expect(await socket.ask(command("status"))).toMatchObject({ code: "login-refused" });
+    const again = agent(plan, f, PASSWORD, files, { module });
+    again.game.start = RESTARTED;
+    const next = await again.open();
+    expect(next.frames[0]?.rcon).toMatchObject({ state: "refused" });
+    expect(await next.ask(command("status"))).toMatchObject({ code: "rcon-refused" });
+    expect(received).toEqual(["refused login"]);
+  });
+
+  it("neither writes nor looks at any game's files beside a start script (#609)", async () => {
+    // One per way in: GoldSrc, whose configs are also looked at before each command, Quake, Rust,
+    // 7 Days to Die, Source, and a game that writes its files itself.
+    for (const script of [
+      "csserver",
+      "q3server",
+      "rustserver",
+      "sdtdserver",
+      "cssserver",
+      "sbserver",
+    ]) {
+      const f = home(script);
+      const plan = planOf(script, { rcon: 27020, startScript: { path: "mods.sh" } });
+      const module = await load(plan, `start-script-${script}.mjs`);
+      const a = agent(plan, f, PASSWORD, undefined, { module });
+      a.game.state = "activating";
+      const socket = await a.open();
+      // Rust's file is OpsCrew's own, and not there yet.
+      const text = () => (existsSync(f.file) ? f.text() : undefined);
+      const before = text();
+      for (const password of [PASSWORD, ROTATED, ROTATED]) {
+        a.setPassword(password);
+        await a.later(61_000, () => {});
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        const reply = await socket.ask(command("status"));
+        expect(reply.error, script).toContain("The game is starting or stopping");
+      }
+      expect(cycleOf(a.calls), script).toEqual([]);
+      expect(text(), script).toBe(before);
+      // Once the game has started, the agent looks again.
+      Object.assign(a.game, { state: "active", start: RESTARTED });
+      await a.later(61_000, () => expect(cycleOf(a.calls), script).toContain("data-bot"));
+    }
+  });
+
   linux("keeps the refusal in a file only the agent's user reads", async () => {
     const script = renderNativeGameAgentScript(planOf("cssserver", { rcon: 27015 }));
     const main = script.indexOf("// Start the approved service or one of its fixed helpers.");
@@ -953,6 +1019,37 @@ describe("the agent of a game with console: rcon", () => {
     expect(cycleOf(a.calls)).toEqual(["stop", "data-bot", "start"]);
     expect(f.text()).toBe(written);
     expect(await stateOf(socket)).toEqual({ protocol: "source", state: "ready" });
+  });
+
+  it("writes the settings before the start script runs, never beside it (#609)", async () => {
+    const f = home("sbserver");
+    const actions = [...ACTIONS, "start", "stop"];
+    const plan = planOf("sbserver", { rcon: 27020, actions, startScript: { path: "mods.sh" } });
+    let finish = () => {};
+    const script = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const a = agent(plan, f, PASSWORD, undefined, {
+      module: await load(plan, "start-script.mjs"),
+      starting: () => script,
+    });
+    const socket = await a.open();
+    expect(await stateOf(socket)).toMatchObject({ state: "restart-needed" });
+    a.calls.length = 0;
+    const restart = socket.ask(ask("restart"));
+    await vi.waitFor(() => expect(cycleOf(a.calls)).toEqual(["stop", "data-bot", "start"]));
+    expect(f.text()).toContain(PASSWORD);
+    // While the script runs, not even another password is written.
+    a.setPassword(ROTATED);
+    for (let i = 0; i < 5; i += 1) {
+      a.tick();
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    expect(cycleOf(a.calls)).toEqual(["stop", "data-bot", "start"]);
+    finish();
+    expect(await restart).toMatchObject({ ok: true, status: 204 });
+    expect(a.timeouts.get("start")).toBe(31 * 60_000);
+    expect(a.timeouts.get("stop")).toBe(60_000);
   });
 
   it("leaves Minecraft's restart to systemd where stop and start aren't granted", async () => {

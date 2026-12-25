@@ -11,6 +11,7 @@ import { linesOf } from "./parse";
 import { callOptions, dockerRootCommand, type HostPrivilege, rootCall } from "./privilege";
 import { removeRestoreGuard, restoreGuardThere, writeRestoreGuard } from "./restore-guard";
 import { asLogin, buildScript, FAIL_FUNCTION } from "./shell";
+import { START_SCRIPT_MINUTES } from "./start-script";
 
 /**
  * What the game does: `running` (also when systemd doesn't count its tasks), `stopped` (also when
@@ -21,8 +22,8 @@ export type NativeGameState = "running" | "stopped" | "changing" | "updating";
 
 /** How long a stop may take, as the game agent's own. */
 const STOP_TIMEOUT_MS = 5 * 60_000 + 30_000;
-/** How long a start may take: LinuxGSM's start can check for updates first. */
-const START_TIMEOUT_MS = 10 * 60_000;
+/** How long a start may take: its start script (#609), then LinuxGSM, which can check for updates. */
+const START_TIMEOUT_MS = (START_SCRIPT_MINUTES + 10) * 60_000;
 
 /** What OpsCrew does to the unit; `guard` and `release` neither stop nor start the game. */
 export type NativeGameAction = "guard" | "stop" | "start" | "release";
