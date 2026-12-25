@@ -6,7 +6,7 @@
  * own zod schemas (`AwsTargetSchema`, `DeployPlanSchema`).
  */
 import type { ManagedCloudCostLine } from "@opscrew/contracts";
-import { OpsCrewError, toPosixRelative } from "@opscrew/core";
+import { listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
 import {
   AWS_CLOUDFRONT_EDGE_SERVICE,
   type AwsPreset,
@@ -27,6 +27,7 @@ import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
 import { applyCloudChoices, withKeptGuardrails } from "../design/cloud-choices";
+import { ECS_EC2, ECS_FARGATE, processLoad } from "../design/cloud-process-load";
 import {
   designCloudProcesses,
   keptWorkersLines,
@@ -36,7 +37,7 @@ import {
   withServerFor,
 } from "../design/cloud-processes";
 import { withDatabaseTls } from "../design/database-tls";
-import { computeRuns } from "../design/idle-processes";
+import { computeRuns, runsJob } from "../design/idle-processes";
 import { withManagedApp } from "../design/managed-app";
 import {
   managedPhpBuild,
@@ -55,9 +56,6 @@ import { type AwsPluginOptions, type LoadedAwsPlugin, loadAwsPlugin } from "./lo
 
 const PRESETS: readonly AwsPreset[] = ["lean", "balanced", "production-ha"];
 
-/** The AWS computes on which OpsCrew runs only the app's web process, never a worker (#87). */
-const WEB_ONLY_COMPUTES: readonly string[] = ["lambda-web", "lambda-event", "lightsail-containers"];
-
 /**
  * `dns.proxied` of every AWS plan: the domain's records are DNS only, since the cloud serves the
  * certificate and checks them itself.
@@ -71,6 +69,8 @@ const AWS_DNS_PROXIED = false;
 interface WorkerLoad {
   readonly tasks: number;
   readonly memoryMb: string | number;
+  /** The `--set` values with which the plugin prices the scheduled jobs. */
+  readonly jobs: readonly string[];
 }
 
 /**
@@ -86,7 +86,10 @@ function withKeptBucket(target: AwsTarget, previous: DeployPlan | undefined): Aw
 }
 
 /** The `WorkerLoad` of `workers`. */
-function workerLoad(workers: readonly { count: number; memoryMb: number }[]): WorkerLoad {
+function workerLoad(
+  workers: readonly { count: number; memoryMb: number }[],
+  jobs: readonly string[],
+): WorkerLoad {
   const copies = workers.flatMap((worker) =>
     Array.from({ length: worker.count }, () => worker.memoryMb),
   );
@@ -94,12 +97,14 @@ function workerLoad(workers: readonly { count: number; memoryMb: number }[]): Wo
   return {
     tasks: copies.length,
     memoryMb: copies.every((mb) => mb === first) ? first : copies.join(","),
+    jobs,
   };
 }
 
 /**
- * `target` with a worker task priced for each copy of the plan's enabled workers, on ECS, where
- * each worker runs as its own service (#87), each at its own memory, which the plugin's price and
+ * `target` with the runs of the scheduled jobs (110) and a worker task for each copy of the plan's
+ * enabled workers in its price, on ECS, where each worker runs as its own service (#87), each at
+ * its own memory, which the plugin's price and
  * its check that ECS on EC2's instances hold them read (on Fargate and ECS on EC2 alike, so a
  * `--set` from one to the other keeps them); the plugin reprices it.
  */
@@ -117,6 +122,10 @@ function withWorkerTasks(
     ...(load.tasks > 0 && config.workerMemoryMb !== load.memoryMb
       ? [`compute.workerMemoryMb=${load.memoryMb}`]
       : []),
+    ...load.jobs.filter((flag) => {
+      const [setting = "", value] = flag.replace("compute.", "").split("=");
+      return String(config[setting]) !== value;
+    }),
   ];
   if (setFlags.length === 0) return { target };
   const repriced = plugin.applyOverrides({ target, setFlags });
@@ -248,7 +257,7 @@ export async function runAwsDesign(
       rawDeclared?.app?.healthCheck === undefined ? undefined : declaredPath,
     );
   }
-  const declaredFor = (runs: { workers?: boolean; cron?: boolean }) =>
+  const declaredFor = (runs: { workers?: boolean; cron?: boolean; routes?: true }) =>
     declaredForTarget(rawDeclared, "managed-cloud", "AWS", declaredPath, runs);
   const facts = withDeclaredFacts(rawFacts, declaredFor({ workers: true }).declared);
   const requirements = options.requirements ?? (await readEnvironmentRequirements(deps.paths));
@@ -267,7 +276,13 @@ export async function runAwsDesign(
     php: setsPhp({ ...rawDeclared?.app?.build, ...phpSetFlags(options.setFlags).settings }),
   });
   const running = processes.all.workers.filter((worker) => worker.enabled);
-  const load = workerLoad(running);
+  // A worker or a command needs a container; a job that calls a route also runs beside Lambda.
+  const needsContainer =
+    running.length > 0 ||
+    processes.runs.cron.some(({ enabled, route }) => enabled && route === undefined);
+  const appMemoryMb = previous?.app.memoryMb ?? 512;
+  const onFargate = processLoad(processes, appMemoryMb, ECS_FARGATE);
+  const load = workerLoad(running, onFargate.flags);
 
   const recommendedPreset = defaultPresetFor(requirements);
   const designedByPreset = new Map<
@@ -282,12 +297,12 @@ export async function runAwsDesign(
 
   for (const preset of PRESETS) {
     // The plan's workers and jobs, the user's own too, steer the compute to one that runs them (lean
-    // away from Lambda and Lightsail); only detected ones (facts.workers) add a queue cache.
+    // away from Lambda and Lightsail, which run only jobs on a route); only detected ones (facts.workers) add a queue cache.
     const raw = plugin.designTarget({
       facts,
       requirements,
       preset,
-      runsWorkers: processes.any,
+      runsWorkers: needsContainer,
       ...probeRuleOff,
     });
     const designed = withKeptBucket(AwsTargetSchema.parse(raw.target), previous);
@@ -408,6 +423,14 @@ export async function runAwsDesign(
     deployed,
   });
   finalTarget = AwsTargetSchema.parse(server.target);
+  if (finalTarget.compute === "ecs-fargate" || finalTarget.compute === "ecs-ec2") {
+    const { refused, lines: about } =
+      finalTarget.compute === "ecs-fargate"
+        ? onFargate
+        : processLoad(processes, appMemoryMb, ECS_EC2);
+    if (refused !== undefined) throw refused;
+    lines.push(...about);
+  }
   lines.push(...server.lines);
   warnings.push(...server.warnings);
   const tls = withDatabaseTls(finalTarget, {
@@ -425,7 +448,8 @@ export async function runAwsDesign(
     if (oldMysql !== undefined) warnings.push(oldMysql);
   }
   const names = running.map((worker) => worker.name);
-  if (names.length > 0 && WEB_ONLY_COMPUTES.includes(finalTarget.compute)) {
+  const runs = computeRuns(finalTarget.compute);
+  if (names.length > 0 && !runs.workers) {
     throw new OpsCrewError(
       "INVALID_INPUT",
       `The app's workers (${names.join(", ")}) would never run: OpsCrew runs only the web process on ${finalTarget.compute}.`,
@@ -434,8 +458,16 @@ export async function runAwsDesign(
       },
     );
   }
-  const { declared, notUsed } = declaredFor(computeRuns(finalTarget.compute));
+  const { declared, notUsed } = declaredFor(runs);
   warnings.push(...processWarnings(finalTarget.compute, facts, processes));
+  const called = runs.routes
+    ? processes.all.cron.filter((job) => job.enabled && runsJob(finalTarget.compute, job))
+    : [];
+  if (called.length > 0) {
+    lines.push(
+      `A small function beside the app calls ${listText(called.map(({ name, route }) => `${route} (${name})`))} at the times of ${called.length === 1 ? "that job" : "those jobs"}. ${finalTarget.compute === "lambda-web" ? "Lambda gives the app 30 seconds for each answer, as for every request" : "It waits at most 15 minutes for an answer"}: a job that takes longer has to answer first and do its work in smaller parts, or run on a server (\`opscrew design --set compute=ec2-compose\`).`,
+    );
+  }
   // A library in the app's code starts these. Where the app runs all the time, so do they.
   if (
     finalTarget.compute.startsWith("lambda") &&

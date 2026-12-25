@@ -64,7 +64,7 @@ const APP_FIELD_ORDER: readonly (keyof DeclaredWeb)[] = [
  * - `hosting` (a hosting account): strips `processes`, `services`, and image-only `app` fields
  *   (`dockerfile`, `memoryMb`, `maxBodyMb`, `build`).
  * - `runs` keeps `processes.workers` and `processes.cron`, for a managed cloud's compute that runs
- *   them.
+ *   them; `runs.routes` keeps of the jobs those that call a route.
  * Every kind strips `companions` and `game` (the game-server action agent runs only on a server).
  * Undefined `declared` returns `{ declared: undefined, notUsed: [] }`.
  */
@@ -73,7 +73,7 @@ export function declaredForTarget(
   kind: DeclaredTargetKind,
   targetLabel: string,
   file: string,
-  runs: { readonly workers?: boolean; readonly cron?: boolean } = {},
+  runs: { readonly workers?: boolean; readonly cron?: boolean; readonly routes?: boolean } = {},
 ): { declared: DeclaredApp | undefined; notUsed: string[] } {
   if (declared === undefined) return { declared: undefined, notUsed: [] };
   const allowedApp =
@@ -113,16 +113,23 @@ export function declaredForTarget(
     }
   }
 
-  const { workers, cron } = declared.processes ?? {};
+  const { workers, cron: jobs } = declared.processes ?? {};
+  const cron = runs.routes === true ? jobs?.filter((job) => job.route !== undefined) : jobs;
+  const runsCron = runs.cron === true || (cron !== undefined && cron.length > 0 && runs.routes);
   const processes = {
     ...(runs.workers === true && workers !== undefined ? { workers } : {}),
-    ...(runs.cron === true && cron !== undefined ? { cron } : {}),
+    ...(runsCron && cron !== undefined ? { cron } : {}),
   };
-  if (runs.workers !== true && runs.cron !== true) {
+  if (runs.workers !== true && !runsCron) {
     if (declared.processes !== undefined) unused("processes");
   } else {
     if (runs.workers !== true && workers !== undefined) unused("processes.workers");
-    if (runs.cron !== true && cron !== undefined) unused("processes.cron");
+    if (!runsCron && cron !== undefined) unused("processes.cron");
+    else if (jobs !== undefined && cron !== jobs) {
+      for (const { name, route } of jobs) {
+        if (route === undefined) unused(`processes.cron (${name}, a command)`);
+      }
+    }
   }
   if (declared.services !== undefined) unused("services");
   if (declared.companions !== undefined) unused("companions");

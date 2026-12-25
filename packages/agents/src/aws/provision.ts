@@ -18,6 +18,7 @@ import type {
   IacApplyResult,
   IacEngine,
   ManagedCloudConnector,
+  ManagedCloudJob,
   ManagedCloudRenderedFile,
   ManagedCloudSecretWrite,
   ManagedCloudWorker,
@@ -75,9 +76,10 @@ import { deploymentRenderContext, readRequirements } from "../provision/render";
 import { type RunningCompute, runningVariables } from "../provision/running-variables";
 import type { ProvisionServices } from "../provision/types";
 import { ensureDeployKey, writePlanIfChanged } from "../shared";
-import { addedProcesses, keepProcesses } from "../shared/added-processes";
+import { addedProcesses, keepProcesses, mergeFirstText } from "../shared/added-processes";
 import type { AppEnvironment } from "../shared/app-env";
 import { deletedDataTexts, resizedServerTexts } from "../shared/cloud-data";
+import { cloudWorkersAndJobs, withRunJobs } from "../shared/cloud-jobs";
 import { dataTaskInput, dataTaskText } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
 import { approveAndWriteRenderedFiles } from "../shared/files";
@@ -191,6 +193,15 @@ export function awsWorkers(plan: DeployPlan): ManagedCloudWorker[] {
     }));
 }
 
+/** The app's workers and the scheduled jobs that EventBridge Scheduler starts, for the renderers. */
+export function awsProcesses(plan: DeployPlan): {
+  workers: ManagedCloudWorker[];
+  jobs?: ManagedCloudJob[];
+} {
+  const { jobs } = cloudWorkersAndJobs(plan);
+  return { workers: awsWorkers(plan), ...(jobs === undefined ? {} : { jobs }) };
+}
+
 /** Whether the target keeps the app's secrets together in one Secrets Manager secret. */
 export function awsSecretsBundled(target: AwsTarget): boolean {
   return target.components.secrets?.service === "secrets-manager-bundle";
@@ -270,6 +281,8 @@ export interface AwsProvisionResult {
   readonly dnsRecords: readonly ManagedDnsRecord[];
   /** The Cloudflare records plan's hash while it waits for approval (`planOnly`). */
   readonly dnsPlanHash?: string;
+  /** What to do before the next push, when the workflow on the branch no longer fits. */
+  readonly mergeFirst?: string;
   /** What the approval of the plan takes typed, when it takes something (`planOnly`). */
   readonly typedName?: string;
   /**
@@ -1491,7 +1504,7 @@ export async function runAwsProvision(
     containerPort: web.port,
     healthPath: web.healthPath,
     secretNames,
-    workers: awsWorkers(plan),
+    ...awsProcesses(plan),
     ...(endpointUrl === undefined ? {} : { endpointUrl }),
     ...(appImage === undefined ? {} : { appImage }),
     ...(ec2Compose
@@ -1529,7 +1542,7 @@ export async function runAwsProvision(
         healthPath: web.healthPath,
         secretNames,
         ...managedBuildInputs(plan, values),
-        workers: awsWorkers(plan),
+        ...awsProcesses(plan),
         ...managedRenderInputs(plan),
         ...managedCloudVariableInputs(plan),
         imageRegistry: plan.cicd.registry === "ghcr" ? "ghcr" : "ecr",
@@ -1544,6 +1557,18 @@ export async function runAwsProvision(
   // files, so a refused workflow approval leaves nothing written on disk (061 T6106).
   safeRepoPath(deps.paths.root, plan.cicd.workflowPath);
   if (workflowFile !== undefined) {
+    // A schedule that calls a route needs no deploy: the function is there after the apply.
+    const added = held.includes("aws_ecs_service.app")
+      ? await addedProcesses(deps, plan, { workflow: plan.cicd.workflowPath }, "the app")
+      : held.some((one) => /^aws_(?:lambda_function|lightsail_container_service)\.app$/.test(one))
+        ? await addedProcesses(
+            deps,
+            withRunJobs(plan),
+            { workflow: plan.cicd.workflowPath },
+            "the app",
+            "with this apply",
+          )
+        : undefined;
     const workflowRendered: RenderedFile = {
       path: plan.cicd.workflowPath,
       content: workflowFile.content,
@@ -1553,6 +1578,7 @@ export async function runAwsProvision(
     await approveAndWriteRenderedFiles(deps, deps.paths.root, [workflowRendered], {
       what: "the deploy workflow",
     });
+    if (added !== undefined) deps.reporter.info(added);
   } else {
     // OpsCrew's server deploy files, its workflow at the same path as the AWS one it replaces.
     const recognized = await awsWorkflowToReplace(deps, plan);
@@ -1702,7 +1728,9 @@ export async function runAwsProvision(
 
   // Saved like a server target's plan, so the hash shown can be approved by a later run.
   await saveManagedPlan(deps, planned, policyResults);
+  const mergeFirst = mergeFirstText(planSummary, plan.cicd.workflowPath);
   const effects = [
+    ...(mergeFirst === undefined ? [] : [mergeFirst]),
     ...deletedDataTexts(plan, planSummary.changes),
     ...resizedServerTexts(planSummary),
   ];
@@ -1744,7 +1772,7 @@ export async function runAwsProvision(
   // asked and applied even when it changes nothing.
   if (planChangesNothing(planSummary) && !(await hasManagedValues(values, previous))) {
     deps.reporter.success(`The AWS infrastructure of ${plan.app.name} is up to date.`);
-    await keepProcesses(deps, plan, ec2Compose);
+    await keepProcesses(deps, withRunJobs(plan), true);
     const recorded = await recordOidcProvider(deps, plan, target, createOidcProvider);
     await recordValidatedNames(deps, recorded, rendered);
     const outputs = await options.engine.output(infraDir, { env: deps.env });
@@ -1864,7 +1892,7 @@ export async function runAwsProvision(
     again,
   });
 
-  await keepProcesses(deps, plan, ec2Compose);
+  await keepProcesses(deps, withRunJobs(plan), true);
   deps.reporter.success(
     `Applied AWS plan for ${plan.app.name} in ${target.region} (plan hash ${planSummary.planHash.slice(0, 12)}).`,
   );
@@ -1892,6 +1920,7 @@ export async function runAwsProvision(
     applyResult,
     writtenSecretNames,
     dnsRecords: dns.records,
+    ...(mergeFirst === undefined ? {} : { mergeFirst }),
     ...(serverHost === undefined ? {} : { serverHost }),
     ...(serverCreated ? { serverCreated: true } : {}),
     ...(await hostSettings(applyResult.outputs)),

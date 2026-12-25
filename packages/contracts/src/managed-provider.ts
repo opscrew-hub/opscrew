@@ -101,6 +101,11 @@ export interface ManagedCloudJob {
   readonly timeoutSeconds: number;
   /** Whether it calls the app, at the address its deploy gives it in `OPSCREW_APP_URL`. */
   readonly callsApp: boolean;
+  /**
+   * The route it calls, for a compute that runs no container for a job: a small function of
+   * OpsCrew's calls it there, and `start` is empty.
+   */
+  readonly route?: string;
 }
 
 /**

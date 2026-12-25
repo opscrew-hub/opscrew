@@ -17,6 +17,8 @@ interface Runs {
   readonly place: string;
   readonly workers: boolean;
   readonly cron: boolean;
+  /** Of the scheduled jobs, only those that call a route: a function of OpsCrew's calls it. */
+  readonly routes?: true;
   /** The same cloud's compute that runs all of them. */
   readonly server: "ec2-compose" | "vm-compose" | "compute-engine";
   /** The cloud whose own scheduler starts the jobs there; a server's are supercronic's. */
@@ -24,20 +26,25 @@ interface Runs {
 }
 
 const AWS_WEB = { workers: false, cron: false, server: "ec2-compose" } as const;
-const ECS: Runs = { place: "Amazon ECS", workers: true, cron: false, server: "ec2-compose" };
-const LAMBDA: Runs = { place: "AWS Lambda", ...AWS_WEB };
+const CALLED = { ...AWS_WEB, routes: true, scheduler: "aws" } as const;
+const ECS: Runs = {
+  place: "Amazon ECS",
+  workers: true,
+  cron: true,
+  server: "ec2-compose",
+  scheduler: "aws",
+};
 
 /**
- * Per compute (feature 110, plan decision 1). A server runs both, as OpsCrew's own servers do;
- * each of the others gets its part in a task of its own (T11004).
+ * Per compute (feature 110, plan decision 1). A server runs both, as OpsCrew's own servers do.
  */
 const COMPUTES: Readonly<Record<CloudCompute, Runs>> = {
   "ec2-compose": { place: "Amazon EC2", workers: true, cron: true, server: "ec2-compose" },
   "ecs-fargate": ECS,
   "ecs-ec2": ECS,
-  "lambda-web": LAMBDA,
-  "lambda-event": LAMBDA,
-  "lightsail-containers": { place: "Amazon Lightsail", ...AWS_WEB },
+  "lambda-web": { place: "AWS Lambda", ...CALLED },
+  "lambda-event": { place: "AWS Lambda", ...AWS_WEB },
+  "lightsail-containers": { place: "Amazon Lightsail", ...CALLED },
   "vm-compose": { place: "an Azure server", workers: true, cron: true, server: "vm-compose" },
   "container-apps": {
     place: "Azure Container Apps",
@@ -63,8 +70,13 @@ const COMPUTES: Readonly<Record<CloudCompute, Runs>> = {
 };
 
 /** Whether `compute` runs the app's workers, and its scheduled jobs. */
-export const computeRuns = (compute: CloudCompute): { workers: boolean; cron: boolean } =>
-  COMPUTES[compute];
+export const computeRuns = (
+  compute: CloudCompute,
+): { workers: boolean; cron: boolean; routes?: true } => COMPUTES[compute];
+
+/** Whether `compute` runs this scheduled job. */
+export const runsJob = (compute: CloudCompute, job: { readonly route?: string | undefined }) =>
+  COMPUTES[compute].cron || (COMPUTES[compute].routes === true && job.route !== undefined);
 
 /** Whether `compute` is a server that runs them in Docker Compose, as OpsCrew's own servers do. */
 export const runsOnServer = (compute: CloudCompute): boolean =>
@@ -95,7 +107,7 @@ export function idleProcesses(
     .map(({ name }) => workerName(name))
     .filter((name) => !known.has(name));
   const idleWorkers = runs.workers ? [] : [...enabled(processes.workers), ...unknown];
-  const idleCron = runs.cron ? [] : enabled(processes.cron);
+  const idleCron = enabled(processes.cron.filter((job) => !runsJob(compute, job)));
   const idle = (
     [
       ["worker", idleWorkers],
@@ -105,9 +117,10 @@ export function idleProcesses(
     names.length === 0 ? [] : [`the ${kind}${names.length === 1 ? "" : "s"} ${listText(names)}`],
   );
   if (idle.length === 0) return undefined;
-  const only = runs.workers
-    ? "OpsCrew runs no scheduled jobs yet"
-    : "OpsCrew runs only the web process of an app";
+  const only =
+    runs.routes === true
+      ? "OpsCrew runs only the web process of an app, and the cron jobs that call its routes"
+      : "OpsCrew runs only the web process of an app";
   const them = idleWorkers.length + idleCron.length === 1 ? "it" : "them";
   return `On ${place}, ${only}: ${idle.join(" and ")} won't run there. A server runs ${them} beside the app: choose one with \`opscrew design --set compute=${server}\` (an app that is deployed already moves there), or run ${them} somewhere else.`;
 }

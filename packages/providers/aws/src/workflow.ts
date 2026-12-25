@@ -10,6 +10,7 @@
  * pinned to the newly pushed `$IMAGE_URI` before updating the service.
  */
 import type {
+  ManagedCloudJob,
   ManagedCloudRelease,
   ManagedCloudRenderedFile,
   ManagedCloudWorker,
@@ -19,17 +20,21 @@ import { type AwsAppSecrets, awsAppSecrets } from "./app-secrets";
 import { awsComputeArchitecture } from "./architecture";
 import { AwsProviderError } from "./connector";
 import {
+  AWS_JOB_FAMILY,
   type AwsEcsTaskSettings,
   checkedEnvironment,
   checkedWorkers,
   type EcsContainerRefs,
   ecsAppContainer,
+  ecsJobTaskSettings,
   ecsTaskSettings,
   ecsWebStopTimeout,
   ecsWorkerCommand,
   ecsWorkerStopTimeout,
   ecsWorkerTaskSettings,
 } from "./ecs-task";
+import { PLACEHOLDER_IMAGE } from "./hcl";
+import { type AwsProcessSteps, limitContainer, processSteps } from "./processes";
 import {
   AWS_RELEASE_CONTAINER,
   AWS_RELEASE_FAMILY,
@@ -75,6 +80,8 @@ export interface RenderAwsWorkflowInput {
   readonly secretNames?: readonly string[];
   /** The app's enabled workers, as the HCL's `workers`. */
   readonly workers?: readonly ManagedCloudWorker[];
+  /** Its enabled scheduled jobs, as the HCL's `jobs`. */
+  readonly jobs?: readonly ManagedCloudJob[];
   /** The app's plain environment variables, as the HCL's `appEnv`. */
   readonly appEnv?: Readonly<Record<string, string>>;
   /** The web container's stop grace, as the HCL's `stopGraceSeconds`. */
@@ -203,7 +210,7 @@ function lightsailDeployStep(
  * role's ARN are filled in at run time, the account from `sts get-caller-identity` (which needs no
  * permission).
  */
-function ecsDeployStep(input: RenderAwsWorkflowInput): string {
+function ecsDeployStep(input: RenderAwsWorkflowInput): { check: string; deploy: string } {
   const { appName, environment, target } = input;
   const serviceName = `opscrew-${appName}-${environment}`;
   const task = ecsTaskSettings(target, input.containerPort);
@@ -317,6 +324,41 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): string {
               --cluster "$SERVICE_NAME" \\
               --services "\${SERVICES[@]:i:10}"
           done`;
+  const jobs = input.jobs ?? [];
+  const jobTaskDefinitions = jobs.map((job) => {
+    const settings = ecsJobTaskSettings(task, job);
+    const definition = taskDefinitionOf(
+      `${serviceName}${AWS_JOB_FAMILY}${job.name}`,
+      settings,
+      ecsAppContainer(settings, refs, secrets.names, {
+        command: job.start,
+        name: job.name,
+        environment: appEnv,
+      }),
+    );
+    const { containerDefinitions, ...rest } = definition;
+    return {
+      ...rest,
+      containerDefinitions: [
+        ...containerDefinitions,
+        limitContainer(PLACEHOLDER_IMAGE, job.timeoutSeconds),
+      ],
+    };
+  });
+  const processes: AwsProcessSteps = {
+    serviceName,
+    region: target.region,
+    workers: workers.map(({ name }) => name),
+    jobs: jobs.map(({ name }, at) => ({ name, taskDefinition: jobTaskDefinitions[at] })),
+    secretName: hasSecrets && secrets.store === "secrets-manager" ? secrets.secretName : undefined,
+    signIn: signInStep(
+      input,
+      "Sign in to AWS once more",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub's syntax.
+      "${{ failure() || cancelled() }}",
+    ),
+  };
+  const beside = processSteps(processes);
   const { release } = input;
   const releaseStep =
     release === undefined
@@ -340,7 +382,7 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): string {
           secretName:
             hasSecrets && secrets.store === "secrets-manager" ? secrets.secretName : undefined,
         })}`;
-  return `${releaseStep}      - name: Register the release's ECS task definition${workers.length === 0 ? "" : "s"} and roll ${workers.length === 0 ? "it" : "them"} out
+  const deploy = `${releaseStep}      - name: Register the release's ECS task definition${workers.length === 0 ? "" : "s"} and roll ${workers.length === 0 ? "it" : "them"} out
         env:
           SERVICE_NAME: ${yamlString(serviceName)}
           TASK_DEFINITION: ${yamlString(JSON.stringify(taskDefinition))}${
@@ -364,13 +406,18 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): string {
             --cluster "$SERVICE_NAME" \\
             --service "$SERVICE_NAME" \\
             --task-definition "$NEW_TD_ARN"${workersRollout}
-          ${wait}`;
+          ${wait}${beside.deploy}`;
+  return { check: beside.check, deploy };
 }
 
 /** The step that signs in to AWS with GitHub's own identity. */
-function signInStep(input: Pick<RenderAwsWorkflowInput, "roleArnVar" | "target">, name: string) {
+function signInStep(
+  input: Pick<RenderAwsWorkflowInput, "roleArnVar" | "target">,
+  name: string,
+  when?: string,
+) {
   const roleArnVar = variableName(input.roleArnVar ?? "OPSCREW_AWS_DEPLOY_ROLE_ARN");
-  return `      - name: ${name}
+  return `      - name: ${name}${when === undefined ? "" : `\n        if: ${when}`}
         uses: ${CONFIGURE_AWS_CREDENTIALS}
         with:
           role-to-assume: \${{ vars.${roleArnVar} }}
@@ -425,8 +472,10 @@ export function renderAwsDeployWorkflow(input: RenderAwsWorkflowInput): ManagedC
 
 `
     : "";
+  const ecs = /^ecs-/.test(target.compute) ? ecsDeployStep(input) : undefined;
   const deployStep =
-    target.compute === "lightsail-containers"
+    ecs?.deploy ??
+    (target.compute === "lightsail-containers"
       ? lightsailDeployStep(
           serviceName,
           input.containerPort ?? 8080,
@@ -468,7 +517,7 @@ export function renderAwsDeployWorkflow(input: RenderAwsWorkflowInput): ManagedC
           use_image "$PREVIOUS"
           echo "::error title=The new version didn't start::It answered $HEALTH_PATH with $STATUS for 2 minutes, so the version before it runs again. If the new version changed the database, that stays. The function's log group in CloudWatch has what it logged."
           exit 1`
-        : ecsDeployStep(input);
+        : "");
 
   const content = `# Generated by OpsCrew (feature 034): keyless GitHub Actions OIDC deploy to AWS (${target.compute}).
 # Uses short-lived OIDC tokens (id-token: write) — zero long-lived AWS keys stored in GitHub Secrets.
@@ -495,7 +544,7 @@ jobs:
       - name: Checkout repository
         uses: ${ACTIONS_CHECKOUT}
 
-${signInStep(input, "Configure short-lived AWS credentials via GitHub OIDC")}
+${signInStep(input, "Configure short-lived AWS credentials via GitHub OIDC")}${ecs?.check ?? ""}
       - name: Log in to Amazon ECR
         id: ecr
         uses: ${AMAZON_ECR_LOGIN}
