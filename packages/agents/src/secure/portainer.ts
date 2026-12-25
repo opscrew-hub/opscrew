@@ -2,6 +2,7 @@ import {
   opscrewNames,
   type PortainerFacts,
   type PortainerStackFacts,
+  snapshotStepHint,
   valueFingerprint,
 } from "@opscrew/connector-portainer";
 import type { CheckResult, Severity } from "@opscrew/contracts";
@@ -86,6 +87,7 @@ function stackState(
   }
   if (stack.status === 4) {
     const last = stack.deploymentStatus.at(-1)?.message;
+    const held = snapshotStepHint(last);
     return checkResult(
       id,
       title,
@@ -93,7 +95,7 @@ function stackState(
       "fail",
       `Portainer reports the last deploy of ${name} failed${last === undefined ? "" : ` ("${last}")`}.`,
       {
-        remediation: `Look at the stack's containers and logs in Portainer, fix the cause, then run \`opscrew provision${flag}\` (it redeploys the stack) or merge a fix.`,
+        remediation: `${held === undefined ? "" : `${held} `}Look at the stack's containers and logs in Portainer, fix the cause, then run \`opscrew provision${flag}\` (it redeploys the stack) or merge a fix.`,
       },
     );
   }

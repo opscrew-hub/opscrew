@@ -189,8 +189,6 @@ services:
           (umask 077 && export PGPASSWORD="$$POSTGRES_PASSWORD" && pg_dump -h db -U app -Fc -f "$$t" app); r=$$?
           if [ "$$r" = 0 ] && mv "$$t" "$$1"/db.dump; then
             touch "$$1"/db.done
-          elif [ "$$r" = 3 ]; then
-            rm -f "$$t"; touch "$$1"/db.skipped
           else
             rm -f "$$t"; touch "$$1"/db.failed
             echo 'OpsCrew: the snapshot of db failed; its output is above.' >&2
@@ -242,8 +240,6 @@ services:
           (umask 077 && export REDISCLI_AUTH="$$VALKEY_PASSWORD" && valkey-cli -h queue --rdb "$$t"); r=$$?
           if [ "$$r" = 0 ] && mv "$$t" "$$1"/queue.rdb; then
             touch "$$1"/queue.done
-          elif [ "$$r" = 3 ]; then
-            rm -f "$$t"; touch "$$1"/queue.skipped
           else
             rm -f "$$t"; touch "$$1"/queue.failed
             echo 'OpsCrew: the snapshot of queue failed; its output is above.' >&2
@@ -425,6 +421,10 @@ services:
           done | sort -r | sed "1,$$2d" | while read -r _ d; do rm -rf "$$d"; done
         }
         if [ -f /snapshots/.restored ] && [ "$$(sed -n '1s/.*@//p' /snapshots/.restored)" != "$\${OPSCREW_APP_IMAGE##*@}" ]; then
+          if [ "$$(sed -n 1p /snapshots/.restored)" = 'no version (a restore failed halfway)' ]; then
+            echo "OpsCrew: a restore failed halfway and left this stack's data partly changed, so no version starts on it. Run $$(sed -n 2p /snapshots/.restored) on your computer: it changes nothing and names the restore that puts the data back." >&2
+            exit 1
+          fi
           echo "OpsCrew: opscrew rollback restored this stack's data for $$(sed -n 1p /snapshots/.restored), so no other version starts on it until that rollback ends (/snapshots/.restored names it). If that rollback is stuck, run $$(sed -n 2p /snapshots/.restored) on the computer that ran it; it finishes the rollback and removes /snapshots/.restored." >&2
           exit 1
         fi
@@ -951,8 +951,6 @@ services:
           (umask 077 && export PGPASSWORD="$$POSTGRES_PASSWORD" && pg_dump -h db -U app -Fc -f "$$t" app); r=$$?
           if [ "$$r" = 0 ] && mv "$$t" "$$1"/db.dump; then
             touch "$$1"/db.done
-          elif [ "$$r" = 3 ]; then
-            rm -f "$$t"; touch "$$1"/db.skipped
           else
             rm -f "$$t"; touch "$$1"/db.failed
             echo 'OpsCrew: the snapshot of db failed; its output is above.' >&2
@@ -999,8 +997,6 @@ services:
           (umask 077 && export REDISCLI_AUTH="$$VALKEY_PASSWORD" && valkey-cli -h queue --rdb "$$t"); r=$$?
           if [ "$$r" = 0 ] && mv "$$t" "$$1"/queue.rdb; then
             touch "$$1"/queue.done
-          elif [ "$$r" = 3 ]; then
-            rm -f "$$t"; touch "$$1"/queue.skipped
           else
             rm -f "$$t"; touch "$$1"/queue.failed
             echo 'OpsCrew: the snapshot of queue failed; its output is above.' >&2
@@ -1208,8 +1204,6 @@ services:
           (umask 077 && export PGPASSWORD="$$POSTGRES_PASSWORD" && pg_dump -h db -U app -Fc -f "$$t" app); r=$$?
           if [ "$$r" = 0 ] && mv "$$t" "$$1"/db.dump; then
             touch "$$1"/db.done
-          elif [ "$$r" = 3 ]; then
-            rm -f "$$t"; touch "$$1"/db.skipped
           else
             rm -f "$$t"; touch "$$1"/db.failed
             echo 'OpsCrew: the snapshot of db failed; its output is above.' >&2
@@ -1261,8 +1255,6 @@ services:
           (umask 077 && export REDISCLI_AUTH="$$VALKEY_PASSWORD" && valkey-cli -h queue --rdb "$$t"); r=$$?
           if [ "$$r" = 0 ] && mv "$$t" "$$1"/queue.rdb; then
             touch "$$1"/queue.done
-          elif [ "$$r" = 3 ]; then
-            rm -f "$$t"; touch "$$1"/queue.skipped
           else
             rm -f "$$t"; touch "$$1"/queue.failed
             echo 'OpsCrew: the snapshot of queue failed; its output is above.' >&2
@@ -1444,6 +1436,10 @@ services:
           done | sort -r | sed "1,$$2d" | while read -r _ d; do rm -rf "$$d"; done
         }
         if [ -f /snapshots/.restored ] && [ "$$(sed -n '1s/.*@//p' /snapshots/.restored)" != "$\${OPSCREW_APP_IMAGE##*@}" ]; then
+          if [ "$$(sed -n 1p /snapshots/.restored)" = 'no version (a restore failed halfway)' ]; then
+            echo "OpsCrew: a restore failed halfway and left this stack's data partly changed, so no version starts on it. Run $$(sed -n 2p /snapshots/.restored) on your computer: it changes nothing and names the restore that puts the data back." >&2
+            exit 1
+          fi
           echo "OpsCrew: opscrew rollback restored this stack's data for $$(sed -n 1p /snapshots/.restored), so no other version starts on it until that rollback ends (/snapshots/.restored names it). If that rollback is stuck, run $$(sed -n 2p /snapshots/.restored) on the computer that ran it; it finishes the rollback and removes /snapshots/.restored." >&2
           exit 1
         fi

@@ -82,6 +82,7 @@ import {
 import { drillReport, drillSteps } from "./drill-report";
 import {
   box,
+  copyThere,
   DIR,
   ofService,
   type PortainerPlace,
@@ -89,6 +90,7 @@ import {
   portainerProbe,
   secretsFile,
   serviceOneOff,
+  stackGuarded,
   stopCleanly,
   volumesOf,
 } from "./portainer";
@@ -219,6 +221,8 @@ async function connect(
       stack: portainerStackName(plan),
       volume: portainerSnapshotsVolume(plan),
       recorded: connection.created.volumes,
+      flags: run.flags,
+      guarded: () => stackGuarded(client, plan, portainerStackName(plan)),
     },
   };
 }
@@ -430,7 +434,10 @@ async function restorePart(copy: Copy, part: SnapshotPart, id: string): Promise<
     );
   if (restore.stop) await stopCleanly(place, part, ran, "restore its files");
   if (restore.put !== undefined) {
-    const put = await box(place, restore.put(file), { readOnly: true, mounts });
+    const put = await box(place, `${copyThere(file)}${restore.put(file)}`, {
+      readOnly: true,
+      mounts,
+    });
     if (put.exitCode !== 0) throw fail(`put back the files of ${part.name}`, put.exitCode);
   }
   if (restore.stop) for (const container of ran) await place.docker.startContainer(container.id);
@@ -444,7 +451,7 @@ async function restorePart(copy: Copy, part: SnapshotPart, id: string): Promise<
     const loaded = await serviceOneOff(place, {
       name: part.name,
       image: part.image,
-      script: restore.load(file),
+      script: `${copyThere(file)}${restore.load(file)}`,
       secrets: secretsFile(
         run,
         portainerServiceEnvironment(drill, service),

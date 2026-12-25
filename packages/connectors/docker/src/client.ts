@@ -82,6 +82,11 @@ export interface DockerClient {
    * as a Compose `stop_grace_period`); one already stopped is left as it is.
    */
   stopContainer(id: string, timeoutSeconds?: number): Promise<void>;
+  /**
+   * When a container last started, as Docker words it: each start changes it, a stop does not. The
+   * year 1 when it never started.
+   */
+  startedAt(id: string): Promise<string>;
   /** Waits until a container stops and returns its exit code. */
   waitContainer(id: string): Promise<number>;
   /** The whole output of a container started without a TTY. */
@@ -143,6 +148,8 @@ const ContainerList = z.array(
   }),
 );
 const Created = z.object({ Id: z.string() });
+/** Of a container's details only this is kept: they also hold its environment. */
+const Details = z.object({ State: z.object({ StartedAt: z.string().min(1) }) });
 
 /** The health check's answer in a container's `Status` (`(health: starting)`, `(healthy)`). */
 function healthOf(status: string | null | undefined): Pick<DockerContainer, "health"> {
@@ -332,6 +339,15 @@ export function dockerClient(transport: DockerTransport): DockerClient {
         `stop container ${short(id)}`,
         [304],
       ),
+
+    async startedAt(id) {
+      const details = await json(
+        { method: "GET", path: `/containers/${id}/json` },
+        `read when container ${short(id)} started`,
+        Details,
+      );
+      return details.State.StartedAt;
+    },
 
     async waitContainer(id) {
       const action = `wait for container ${short(id)}`;

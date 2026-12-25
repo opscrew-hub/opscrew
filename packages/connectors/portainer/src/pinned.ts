@@ -266,9 +266,11 @@ function send(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (error !== undefined) reject(toTransportError(error));
+      if (error !== undefined) reject(toTransportError(error, sent));
       else resolve(response as PinnedResponse);
     };
+    /** The whole request went out, so Portainer may be working on it. */
+    let sent = false;
     const headers: Record<string, string> = { ...init.headers };
     if (init.body !== undefined) {
       headers["Content-Length"] = String(Buffer.byteLength(init.body, "utf8"));
@@ -298,6 +300,9 @@ function send(
     const timer = setTimeout(() => {
       request.destroy(new TimeoutError(init.timeoutMs));
     }, init.timeoutMs);
+    request.on("finish", () => {
+      sent = true;
+    });
     request.on("error", (error) => finish(error));
     request.end(init.body);
   });
@@ -378,25 +383,37 @@ class TimeoutError extends Error {
   }
 }
 
-/** Plain errors without Portainer's address; certificate and OpsCrew errors pass through. */
-function toTransportError(error: unknown): OpsCrewError {
+/**
+ * No answer came to a request that went out whole (a closed connection, or the time ran out):
+ * Portainer, or a proxy in front of it, got it and may still be working on it.
+ */
+export class PortainerNoAnswerError extends OpsCrewError {
+  constructor(message: string, hint: string) {
+    super("PROVIDER_ERROR", message, { hint });
+    this.name = "PortainerNoAnswerError";
+  }
+}
+
+/**
+ * Plain errors without Portainer's address; certificate and OpsCrew errors pass through. `sent`:
+ * the whole request had gone out.
+ */
+function toTransportError(error: unknown, sent = false): OpsCrewError {
   if (error instanceof OpsCrewError) return error;
+  const plain = (message: string, hint: string) =>
+    sent
+      ? new PortainerNoAnswerError(message, hint)
+      : new OpsCrewError("PROVIDER_ERROR", message, { hint });
   if (error instanceof TimeoutError) {
-    return new OpsCrewError(
-      "PROVIDER_ERROR",
+    return plain(
       `Portainer did not answer within ${durationText(error.ms)}.`,
-      {
-        hint: "Check that Portainer is running and reachable from this computer, then try again.",
-      },
+      "Check that Portainer is running and reachable from this computer, then try again.",
     );
   }
   const code = (error as NodeJS.ErrnoException | undefined)?.code;
-  return new OpsCrewError(
-    "PROVIDER_ERROR",
+  return plain(
     `Could not reach Portainer${typeof code === "string" ? ` (${code})` : ""}.`,
-    {
-      hint: "Check that Portainer is running, that its address in .opscrew/server.json is right and that this computer can reach it, then try again.",
-    },
+    "Check that Portainer is running, that its address in .opscrew/server.json is right and that this computer can reach it, then try again.",
   );
 }
 

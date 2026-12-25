@@ -381,6 +381,14 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore --drill in the user's Portainer"
       readOnly: false,
     });
     const [sqlite] = ranWith(world, `/snapshots/${ID}/sqlite.tar`);
+    // Each stops before it changes anything when its file is missing or empty (#571).
+    for (const [one, file] of [
+      [load, "db.dump"],
+      [kafka, "kafka.tar"],
+      [sqlite, "sqlite.tar"],
+    ] as const) {
+      expect(one?.cmd[2]).toContain(`[ -s /snapshots/${ID}/${file} ] || exit 5\n`);
+    }
     expect(sqlite?.mounts).toContainEqual({
       type: "volume",
       source: `${DRILL}_sqlite`,

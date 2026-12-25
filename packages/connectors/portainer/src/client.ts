@@ -24,6 +24,7 @@ import {
   type PinnedStream,
   PortainerCertificateError,
   type PortainerEndpoint,
+  PortainerNoAnswerError,
   parsePortainerEndpoint,
   pinnedRequest,
   pinnedStream,
@@ -403,6 +404,20 @@ export class PortainerApiError extends OpsCrewError {
   }
 }
 
+/** What a proxy in front of Portainer answers when it gives up on Portainer (52x: Cloudflare's). */
+const GATEWAY_STATUSES = new Set([502, 503, 504, 520, 522, 524]);
+
+/**
+ * True when `error` leaves open what became of a request: Portainer got it, but a proxy in front of
+ * it gave up on the answer, or none came. A refusal of Portainer's own is false.
+ */
+export function answerLost(error: unknown): boolean {
+  return (
+    error instanceof PortainerNoAnswerError ||
+    (error instanceof PortainerApiError && GATEWAY_STATUSES.has(error.status))
+  );
+}
+
 /** Options for {@link portainerClient}. */
 export interface PortainerClientDeps {
   /** The request function; defaults to {@link pinnedRequest} for the endpoint. */
@@ -529,11 +544,13 @@ export function portainerClient(
     path: string,
     body: unknown,
     action: string,
+    timeoutMs?: number,
   ): Promise<StackDetails> =>
     (await call({
       method,
       path,
       body,
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
       schema: stackSchema,
       action,
       access: STACK_ACCESS,
@@ -1155,6 +1172,7 @@ export function portainerClient(
         `/api/stacks/${id(stackId)}/start?endpointId=${id(environmentId)}`,
         undefined,
         "start the stack",
+        STACK_RUN_TIMEOUT_MS,
       );
     },
     async stopStack(stackId, environmentId) {
@@ -1162,6 +1180,7 @@ export function portainerClient(
         method: "POST",
         path: `/api/stacks/${id(stackId)}/stop?endpointId=${id(environmentId)}`,
         action: "stop the stack",
+        timeoutMs: STACK_RUN_TIMEOUT_MS,
         access: STACK_ACCESS,
       });
     },
@@ -1206,6 +1225,12 @@ const EXEC_READS = 5;
 const EXEC_READ_PAUSE_MS = 200;
 /** How long a command run in a container may take, as on this computer. */
 const EXEC_TIMEOUT_MS = 2 * 60_000;
+/**
+ * How long Portainer may take to start or stop a stack: it answers only once Compose is done, which
+ * waits for each container to stop (its grace period), or for the databases to be healthy and their
+ * snapshot before the release.
+ */
+const STACK_RUN_TIMEOUT_MS = 10 * 60_000;
 
 /** Path segment for an id: a positive integer, never text from elsewhere. */
 function id(value: number): number {
@@ -1262,6 +1287,9 @@ function redactError(error: unknown, redactor: Redactor): unknown {
   const message = redactor.redact(error.message);
   const hint = error.hint === undefined ? undefined : redactor.redact(error.hint);
   if (message === error.message && hint === error.hint) return error;
+  if (error instanceof PortainerNoAnswerError) {
+    return new PortainerNoAnswerError(message, hint ?? "");
+  }
   return new OpsCrewError(error.code, message, hint === undefined ? undefined : { hint });
 }
 

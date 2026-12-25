@@ -193,6 +193,42 @@ Data is restored under the version it was taken with:
   - **After a restore by an older OpsCrew version** the list is missing. Restore a snapshot of
     everything from before that restore, or, if you know the data is whole, run
     `sh snapshot.sh resume` as the deploy user in the app's folder on its server.
+- **In your Portainer** the same rules hold: OpsCrew keeps the list in the app's snapshots volume,
+  with the containers it stopped itself. A later restore that succeeds starts those, and a later
+  snapshot starts a service it copies that an earlier one left stopped. What you stopped yourself
+  stays stopped, and OpsCrew says so: `opscrew restart` starts everything in the app's stack again.
+  (`opscrew start` doesn't: the stack itself still counts as running.)
+  - **While a service is on the list, no version starts.** A file in the snapshots volume tells the
+    stack's `snapshot` step, which runs before every release, to stop: a deploy, `opscrew provision`
+    or `opscrew values set --redeploy` then fails before the app, its workers and cron start, and
+    that step's log in Portainer says why and names `opscrew status`, which changes nothing and
+    names the restore. The file goes in the same step that clears the list.
+  - **`opscrew restart`, `opscrew rollback`, `opscrew rotate`** and deleting the copy a service goes
+    back from are refused meanwhile, each naming the restore.
+  - **`opscrew start` of a stopped stack** starts its databases without the app, since a restore
+    needs them. Portainer reports that start as failed; run the restore it names next, which also
+    starts the app when it is the version that ran last. Portainer shows the error until the next
+    deploy or `opscrew restart`.
+  - **Without that step** (`deploy.snapshots` off, or a stack OpsCrew deployed before it had the
+    step) nothing stops a deploy, or a start in Portainer, from running the app on that data, and
+    the messages say so. `opscrew start` is then refused, so put the data back before you run
+    `opscrew stop`: Portainer removes the databases' containers with the app's.
+  - **A service that can't read its partly changed files** is left out of the copy a restore takes
+    first, so the restore still works. Its good copy is the one the list names.
+  - **Snapshots taken meanwhile** hold partly changed data. One by hand says so; the scheduled ones
+    run inside the stack and can't.
+  - **Starting the app's container in Portainer ends the list:** OpsCrew then takes the data as you
+    left it. Run `opscrew restart` next, which writes that down and removes the file; `opscrew stop`
+    and `opscrew provision` do too. A deploy before that still stops, and it replaces the container
+    that showed OpsCrew that the app ran, so the services count as partly changed again.
+  - **To keep what the app wrote since** when they do, don't run the restore, which replaces it (its
+    approval says so). Start the app's container in Portainer, then run `opscrew restart`. When a
+    service on the list is still stopped by OpsCrew, start its container too: the messages name it.
+  - **A copy whose file is missing or empty** is never put back: OpsCrew stops before it empties or
+    drops anything, here and on a server.
+  - **An empty SQLite volume** is noted as empty in a snapshot by hand and in the copy a restore
+    takes first, so putting it back empties the volume again. While that service is on the list, it
+    is left out of the copy instead, with a warning, since the failed restore may have emptied it.
 
 ## What a release snapshot gives you
 
