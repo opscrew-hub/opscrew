@@ -10,7 +10,7 @@ import { hasImage } from "../__fixtures__/docker";
 import { IMAGES } from "../pins";
 import { skipReason } from "../workflow/__fixtures__/sh";
 import { type After, type CutState, walk } from "./__fixtures__/states";
-import { cut, DataTaskWorld, PASSWORD } from "./__fixtures__/world";
+import { cut, DataTaskWorld, PASSWORD, until } from "./__fixtures__/world";
 
 const reason = skipReason();
 if (reason) console.warn(`[iac-templates] skipping the data task on PostgreSQL: ${reason}`);
@@ -117,13 +117,13 @@ SELECT lomowner::regrole, lomacl FROM pg_largeobject_metadata;`,
   beforeAll(async () => {
     world.pull([image, IMAGES.postgres.ref].filter((one) => !hasImage(one)));
     for (const host of [live, copy]) {
-      await world.start(host, image, { POSTGRES_PASSWORD: PASSWORD }, [
-        "pg_isready",
-        "-h",
-        "127.0.0.1",
-        "-U",
-        "postgres",
-      ]);
+      await world.start(
+        host,
+        image,
+        { POSTGRES_PASSWORD: PASSWORD },
+        ["pg_isready", "-h", "127.0.0.1", "-U", "postgres"],
+        ["-c", "wal_level=logical"],
+      );
       // What RDS and Cloud SQL give the first user, and a user the owner of the app added.
       sql(
         host,
@@ -410,6 +410,78 @@ CREATE ROLE reader LOGIN;`,
     expect(copies().last).toBe("done job=copy tables=4 rows=75");
     app.kill();
     expect(orders()).toBe("25");
+  });
+
+  it.each(["beside", "in-place"])(
+    "puts a copy that something still writes to in the live one's place, %s",
+    async (way) => {
+      fresh(live, 40);
+      fresh(copy, 25);
+      // As a job of pg_cron's does, or a subscription.
+      world.background(copy, [
+        ...["psql", "-U", "postgres", "-d", "app", "-c"],
+        "DO $$ BEGIN FOR i IN 1..900 LOOP INSERT INTO shop.orders (note) VALUES ('tick'); COMMIT; PERFORM pg_sleep(0.1); END LOOP; END $$",
+      ]);
+      const written = () => Number(sql(copy, "SELECT count(*) FROM shop.orders;"));
+      await until(() => written() > 26);
+      const { last, output } = copies({ DATA_WAY: way });
+      const [, source] = /count of=source tables=4 rows=(\d+)/.exec(output) ?? [];
+      expect(last).toBe(`done job=copy tables=4 rows=${source}`);
+      expect(written()).toBeGreaterThan(Number(source) - 50);
+      fresh(copy, 25);
+    },
+  );
+
+  it.each([
+    [
+      "a subscription",
+      "CREATE SUBSCRIPTION theirs CONNECTION 'host=nowhere' PUBLICATION p WITH (connect = false);",
+      "ALTER SUBSCRIPTION theirs SET (slot_name = NONE); DROP SUBSCRIPTION theirs;",
+    ],
+    [
+      "a slot that another database reads",
+      "SELECT pg_create_logical_replication_slot('theirs', 'pgoutput');",
+      "SELECT pg_drop_replication_slot('theirs');",
+    ],
+  ])("changes nothing while the live database has %s", (_name, made, gone) => {
+    fresh(live, 40);
+    const before = look();
+    sql(live, made);
+    try {
+      for (const way of ["beside", "in-place"]) {
+        expect(copies({ DATA_WAY: way }).last).toBe(
+          "failed job=copy step=replication reason=logical-replication app=in",
+        );
+      }
+      expect(look()).toBe(before);
+    } finally {
+      sql(live, gone);
+    }
+    expect(copies().last).toBe("done job=copy tables=4 rows=75");
+  });
+
+  it("lets no second job in beside one, and keeps no lock of a killed one", async () => {
+    fresh(live, 40);
+    const waits = world.script.replace("begin() {\n", (line) => `${line}  sleep 40\n`);
+    expect(waits).not.toBe(world.script);
+    const first = world.taskBeside(
+      {
+        ...{ DATA_JOB: "copy", DATA_HOST: live, DATA_PORT: "5432", DATA_NAME: "app" },
+        ...{ DATA_SOURCE_HOST: copy, DATA_DISK_BYTES: DISK, DATA_RUN: "snap-1" },
+        PGSSLMODE: "disable",
+      },
+      waits,
+    );
+    await until(
+      () => sql(live, "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory';") === "1",
+    );
+    expect(copies().last).toBe("failed job=copy step=alone reason=other-job app=unknown");
+    expect(run("check").last).toMatch(/^done /);
+    expect(await first).toBe("done job=copy tables=4 rows=75");
+    expect(copies({}, cut(world.script, "finished() {")).status).not.toBe(0);
+    const from = Date.now();
+    expect(run("finish", { DATA_RUN: "snap-1" }).last).toBe("done job=finish");
+    expect(Date.now() - from).toBeLessThan(10_000);
   });
 
   it("puts an empty copy in the live one's place", () => {

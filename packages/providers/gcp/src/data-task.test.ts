@@ -263,6 +263,33 @@ describe("a run of the data task on Google Cloud (feature 104)", () => {
     expect(order.slice(at).filter((path) => path.includes("/executions/"))).toHaveLength(2);
   });
 
+  it("takes the login out of the job before it destroys it, also while the task still runs", async () => {
+    // OpsCrew may be stopped at any moment after it, and a provision comes before the next run.
+    const gcp = cloud({
+      states: [{ name: RUN }, { name: RUN, runningCount: 1 }, DONE],
+      logs: [SAID.slice(0, 1)],
+    });
+    await gcp.run();
+    const order = gcp.calls.map(({ method, path }) => `${method} ${path}`);
+    const destroyed = order.findIndex((one) => one.endsWith(":destroy"));
+    const patches = order.flatMap((one, at) => (one === `PATCH /v2/${JOB}` ? [at] : []));
+    expect(patches).toHaveLength(2);
+    expect(patches[1]).toBeLessThan(destroyed);
+    expect(order.slice(destroyed).some((one) => one.includes("/executions/"))).toBe(true);
+    // The login goes also when Cloud Run doesn't take the change.
+    const stuck = cloud({
+      states: [DONE],
+      logs: [SAID],
+      answers: ({ method, path, body }) =>
+        method === "PATCH" && !JSON.stringify(body).includes("DATA_PASSWORD") && path.includes(JOB)
+          ? new Response("{}", { status: 403 })
+          : undefined,
+    });
+    await stuck.run();
+    expect(stuck.versions.map(({ value }) => value)).toEqual([""]);
+    expect(stuck.warnings.join()).toContain("The next run does it");
+  });
+
   it("names the login by its version for each run, and keeps what else the job has", async () => {
     const first = cloud({ states: [DONE], logs: [SAID], env: [{ name: "X", value: "1" }] });
     await first.run();
