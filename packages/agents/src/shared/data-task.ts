@@ -300,6 +300,11 @@ function explained(
         "The file to load isn't a dump of this kind of database.",
         "Make one with the app's own kind of database, then run this command again.",
       ];
+    case "registry":
+      return [
+        `The data task couldn't get the database's copy from the app's container registry${values.answer === undefined ? "" : ` (${values.answer})`}.`,
+        "Run this command again, which sends the copy again. If that doesn't help, `opscrew provision` puts the task's rights back.",
+      ];
     case "bucket":
       return [
         `The data task couldn't move the file to or from its bucket${values.answer === undefined ? "" : ` (${values.answer})`}.`,

@@ -14,7 +14,9 @@ const target = (sets: string[], services = [{ kind: "postgres", evidence: ["pg"]
     setFlags: sets,
   }).target;
 
-const render = (design: unknown, dataTask?: typeof DATA_TASK) =>
+const IMAGE = `docker.io/library/node@sha256:${"c".repeat(64)}`;
+
+const render = (design: unknown, dataTask?: typeof DATA_TASK, filesImage?: string) =>
   new Map(
     AZURE_MANAGED_PROVIDER.renderHcl?.({
       appName: "shop",
@@ -23,6 +25,7 @@ const render = (design: unknown, dataTask?: typeof DATA_TASK) =>
       githubRepo: "acme/shop",
       containerPort: 8080,
       ...(dataTask === undefined ? {} : { dataTask }),
+      ...(filesImage === undefined ? {} : { filesImage }),
     }).map(({ path, content }) => [path, content]),
   );
 
@@ -127,6 +130,21 @@ describe("the data task's infrastructure on Azure (feature 104)", () => {
     expect(hcl).toContain("ignore_changes = [secret, template[0].container[0].env]");
     // The deploy's role on the app's resource group has nothing of jobs.
     expect([...files.values()].join("\n")).not.toMatch(/Container Apps Jobs|"Contributor"/);
+  });
+
+  it("reads the app's registry, for the copy of a move, where the app has one", () => {
+    const hcl = (compute: string) =>
+      render(target([`compute=${compute}`, OWN]), DATA_TASK, IMAGE).get("data-task.tf") ?? "";
+    const own = hcl("container-apps");
+    const role = block(own, 'resource "azurerm_role_assignment" "data_task_registry"');
+    expect(role).toContain("azurerm_container_registry.app.id");
+    expect(role).toContain('"AcrPull"');
+    expect(role).toContain("azurerm_user_assigned_identity.data_task.principal_id");
+    const output = block(own, 'output "data_task"');
+    expect(output).toContain("azurerm_container_registry.app.login_server");
+    expect(output).toContain(IMAGE);
+    // No move goes to the others.
+    expect(hcl("app-service")).not.toContain("registry");
   });
 });
 
@@ -482,7 +500,77 @@ describe("a run of the data task on Azure (feature 104)", () => {
     expect(azure.versions.every(({ enabled }) => !enabled)).toBe(true);
   });
 
-  it("starts nothing without its infrastructure, and nothing that needs a file", async () => {
+  /** A load of the file that a move sent, whose key is `key` in the Key Vault. */
+  const LOAD = {
+    task: { ...PLACE, registry: "crshopprod0a1b2c3d.azurecr.io", fetch_image: "node@sha256:0" },
+    variables: { DATA_JOB: "load", DATA_FILE: "move-trial.dump", DATA_SHA256: "0".repeat(64) },
+  };
+  const keys =
+    (...versions: { id: string; attributes: Record<string, unknown> }[]) =>
+    ({ url }: Call) =>
+      url.pathname === "/secrets/dump-key/versions"
+        ? new Response(JSON.stringify({ value: versions }))
+        : undefined;
+
+  it("brings a load's file in a container before the database's, for that run alone", async () => {
+    const key = (n: number) => `${VAULT}/secrets/dump-key/v${n}`;
+    const azure = cloud({
+      states: ["Succeeded"],
+      logs: [["opscrew-data start job=load", "opscrew-data done job=load"]],
+      answers: keys(
+        { id: key(1), attributes: { enabled: false, created: 3 } },
+        { id: key(3), attributes: { enabled: true, created: 2 } },
+        { id: key(2), attributes: { enabled: true, created: 1 } },
+      ),
+    });
+    await azure.run(LOAD);
+    const [during, after] = azure.seen as {
+      configuration: { secrets: unknown[] };
+      template: Record<string, Record<string, unknown>[]>;
+    }[];
+    expect(during?.configuration.secrets).toEqual([
+      expect.objectContaining({ name: "database-password" }),
+      { name: "dump-key", keyVaultUrl: key(3), identity: PLACE.identity },
+    ]);
+    const mounts = [{ volumeName: "dump", mountPath: "/data" }];
+    const [brings] = during?.template.initContainers ?? [];
+    expect(brings).toMatchObject({ image: "node@sha256:0", volumeMounts: mounts });
+    expect(brings?.env).toEqual(
+      expect.arrayContaining([
+        { name: "DUMP_REGISTRY", value: "https://crshopprod0a1b2c3d.azurecr.io" },
+        { name: "DATA_FILE", value: "move-trial.dump" },
+        { name: "DUMP_KEY", secretRef: "dump-key" },
+      ]),
+    );
+    // What talks to the internet doesn't have the database's login, and the other not the key.
+    expect(JSON.stringify(brings?.env)).not.toContain("database-password");
+    expect(JSON.stringify(during?.template.containers)).not.toContain("dump-key");
+    expect(during?.template.volumes).toEqual([{ name: "dump", storageType: "EmptyDir" }]);
+    expect(during?.template.containers?.[0]).toMatchObject({
+      resources: { cpu: 2, memory: "4Gi" },
+      volumeMounts: mounts,
+    });
+    expect(after).toMatchObject({
+      configuration: { secrets: [] },
+      template: {
+        initContainers: [],
+        volumes: [],
+        containers: [{ env: [], volumeMounts: [], resources: { cpu: 1, memory: "2Gi" } }],
+      },
+    });
+  });
+
+  it("starts no load whose file or registry isn't there", async () => {
+    const azure = cloud({ states: [], answers: keys() });
+    await expect(azure.run(LOAD)).rejects.toMatchObject({
+      message: expect.stringContaining("no longer at Azure"),
+      hint: expect.stringContaining("sends the copy again"),
+    });
+    await expect(azure.run({ ...LOAD, task: PLACE })).rejects.toThrow("no container registry");
+    expect(azure.did("POST", "/start")).toEqual([]);
+  });
+
+  it("starts nothing without its infrastructure, and writes no file", async () => {
     const azure = cloud({ states: [] });
     await expect(azure.run({ task: undefined })).rejects.toMatchObject({
       message: expect.stringContaining("has no data task yet"),
