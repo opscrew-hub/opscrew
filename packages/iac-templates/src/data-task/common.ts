@@ -149,7 +149,7 @@ need plain "$DATA_NAME" name
 [ -n "$DATA_PASSWORD" ] || fail no-login
 case "$DATA_JOB" in
   check | look) ;;
-  copy | finish | undo | load) need plain "$DATA_RUN" run ;;
+  copy | finish | undo | open | load) need plain "$DATA_RUN" run ;;
   dump) ;;
   *) fail bad-job ;;
 esac

@@ -36,8 +36,10 @@ const UnfinishedSchema = z.object({
   wayBackAt: z.string().optional(),
   /** Whether the app answered at its address right before the load. */
   answered: z.boolean().optional(),
-  /** The throwaway server, once it answers. */
-  server: z.object({ id: z.string(), host: z.string(), port: z.string() }).optional(),
+  /** The throwaway server, once it answers; `instance` is what `setDatabasePassword` takes. */
+  server: z
+    .object({ id: z.string(), instance: z.string(), host: z.string(), port: z.string() })
+    .optional(),
 });
 export type UnfinishedRestore = z.infer<typeof UnfinishedSchema>;
 
@@ -125,6 +127,56 @@ export function waysOut(
     : goesOn;
 }
 
+/** What there is of a restore whose database refuses this computer's password, or none is here. */
+export interface UnaskedRestore {
+  /** The throwaway servers at the cloud. */
+  readonly servers: readonly string[];
+  readonly unfinished: UnfinishedRestore | undefined;
+}
+
+/**
+ * The way out without the database's password, which every way that ends a restore needs. PostgreSQL
+ * takes a new one while a restore is unfinished. On MySQL the restore may have locked the app's user,
+ * and only the password it had then unlocks it, so a new one comes after all else.
+ */
+export function withoutPassword(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: Pick<DeployPlan, "target">,
+  flags: string,
+  { servers, unfinished }: UnaskedRestore,
+): { readonly why: string; readonly hint: string } {
+  const bring = `Bring the right password here with \`opscrew secrets restore${flags}\`, then run this command again.`;
+  const rotate = `\`opscrew rotate database${flags}\``;
+  if (managedDatabase(plan)?.includes("mysql") !== true) {
+    return {
+      why: "",
+      hint: `${bring} If it is nowhere any more, run ${rotate}: it gives the database a new one, and the restore goes on with that.`,
+    };
+  }
+  const { provider } = plan.target;
+  const console = `${managedCloudName(provider)}'s console`;
+  const steps = [
+    ...(servers.length === 0
+      ? []
+      : [`delete ${listText([...servers])} in ${console}, which costs money until then`]),
+    ...(unfinished === undefined
+      ? []
+      : [`delete ${recordFile(deps)}, this computer's record of the restore`]),
+    `run ${rotate}, which gives the database a new password`,
+    "deploy",
+  ];
+  const had =
+    unfinished?.wayBack !== undefined
+      ? /^\d{4}-\d\d-\d\dT/.test(unfinished.wayBack)
+        ? `the database as it was at ${unfinished.wayBack}`
+        : `the snapshot ${unfinished.wayBack}`
+      : `the snapshot the restore took first (\`opscrew snapshot list${flags}\` shows them)${provider === "azure" ? ", or a time right before the restore" : ""}`;
+  return {
+    why: " The restore may have locked the app's user out, and only the password it had then lets the app in again.",
+    hint: `${bring} If it is nowhere any more, the restore can't be ended: ${steps.join(", then ")}. If the app still can't use its database, the restore had locked its user out or emptied it. What the app had is ${had}: restore that in ${console} into a new database server, set DATABASE_URL to its address in this terminal, and run \`opscrew provision${flags}\`.`,
+  };
+}
+
 /** Where the app's database is, and what the infrastructure put out, once either is needed. */
 export interface RestoredDatabase {
   readonly database: () => Promise<ManagedDatabaseAt>;
@@ -154,7 +206,7 @@ async function looked(
     if (password === undefined) {
       return {
         reason: "no-password",
-        why: "This computer doesn't have the database's password: `opscrew secrets restore` brings it.",
+        why: "This computer doesn't have the database's password.",
       };
     }
     deps.redactor.addLiteral(password, "database-password");
@@ -168,7 +220,8 @@ async function looked(
       job: { job: "look" },
     });
     if (!result.ok) {
-      return { reason: result.reason, why: `${result.message} ${result.hint}`.trim() };
+      const { reason, message, hint } = result;
+      return { reason, why: reason === "login" ? message : `${message} ${hint}`.trim() };
     }
     if (result.found !== undefined) return { found: result.found };
     return { reason: "error", why: "The data task didn't say." };
@@ -181,8 +234,10 @@ async function looked(
  * Stops `what` while a restore of the app's database hasn't ended, begun here or on another computer.
  * This computer's record of one, or its throwaway server at the cloud, is only the reason to ask the
  * database itself, whose answer counts: a record of a restore that ended elsewhere is dropped. With
- * `strict` the database is always asked: before its password changes, since a restore that was cut has a
- * user there with the old one, which alone lets the app in again.
+ * `strict` the database is always asked: before its password changes, since a restore that was cut on
+ * MySQL has a user there with the old one, which alone lets the app in again. On PostgreSQL a new
+ * password is the way out for a computer without the right one, so `strict` goes through then, and so
+ * does a command that `setsPassword`, one kept here that the database doesn't have yet.
  * @throws OpsCrewError `PHASE_PRECONDITION`, with what ends the restore in the state it is in.
  */
 export async function requireNoUnfinishedRestore(
@@ -190,9 +245,11 @@ export async function requireNoUnfinishedRestore(
   plan: Pick<DeployPlan, "app" | "target">,
   what: string,
   its: RestoredDatabase,
-  o: { strict?: boolean } = {},
+  o: { strict?: boolean; setsPassword?: boolean } = {},
 ): Promise<void> {
-  if (managedDatabase(plan) === undefined) return;
+  const database = managedDatabase(plan);
+  if (database === undefined) return;
+  const mysql = database.includes("mysql");
   const cloud = managedCloudName(plan.target.provider);
   const { root, environment, app } = deps.paths;
   const flags = await commandFlags(root, environment, app);
@@ -204,9 +261,10 @@ export async function requireNoUnfinishedRestore(
       `${why}, so OpsCrew doesn't ${what} now. Nothing was changed.`,
       { hint: `${hint} Then run this command again.` },
     );
+  const begun = `A restore of the app's database on ${cloud} ${unfinished === undefined ? "left its throwaway server" : `from the snapshot ${unfinished.snapshot} was begun here`}`;
   const unsure = (why: string) =>
     refused(
-      `A restore of the app's database on ${cloud} ${unfinished === undefined ? "left its throwaway server" : `from the snapshot ${unfinished.snapshot} was begun here`}, and OpsCrew couldn't ask the database whether it has ended (${why.replace(/[.\s]+$/, "")})`,
+      `${begun}, and OpsCrew couldn't ask the database whether it has ended (${why.replace(/[.\s]+$/, "")})`,
       `The restore can only be ended or ruled out once OpsCrew reaches the database.${unfinished === undefined ? "" : ` If that database is gone for good, delete ${recordFile(deps)}.`}`,
     );
 
@@ -231,7 +289,7 @@ export async function requireNoUnfinishedRestore(
   if (!signs && o.strict !== true) return;
   if (servers.length > 0) {
     deps.reporter.warn(
-      `${cloud} still has ${listText(servers)}, the throwaway database server of a restore.`,
+      `${cloud} still has ${listText(servers)}, the throwaway database server of a restore. It costs money until that has ended.`,
     );
   }
 
@@ -249,6 +307,21 @@ export async function requireNoUnfinishedRestore(
       throw refused(
         `A restore of the app's database on ${cloud} hasn't ended`,
         `End it first: ${waysOut(undefined, unfinished?.snapshot, flags)}.`,
+      );
+    }
+    if (signs && (reason === "login" || reason === "no-password")) {
+      const sets = o.strict === true || (o.setsPassword === true && reason === "login");
+      if (sets && !mysql) {
+        deps.reporter.warn(
+          `OpsCrew couldn't ask the app's database whether a restore of it has ended: ${why} That one goes on with the new password. Go on only if no restore runs on another computer, and end it afterwards: ${waysOut(undefined, unfinished?.snapshot, flags)}.`,
+        );
+        return;
+      }
+      const out = withoutPassword(deps, plan, flags, { servers, unfinished });
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `${begun}, and OpsCrew couldn't ask the database whether it has ended, so OpsCrew doesn't ${what} now. ${why}${out.why} Nothing was changed.`,
+        { hint: out.hint },
       );
     }
     if (signs) throw unsure(why);

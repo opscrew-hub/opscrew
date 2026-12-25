@@ -54,7 +54,7 @@ export type Course =
   | "new"
   /** Loads it, for an app whose database an earlier run emptied. */
   | "refill"
-  /** All is loaded, and the app goes on with its own data: puts it in that one's place. */
+  /** All is loaded, and the app's own data is whole: puts it in that one's place. */
   | "swap"
   /** All is loaded, and the app has no database until it is in its place. */
   | "give"
@@ -75,7 +75,7 @@ export function courseOf(live: DataTaskFound, name: string, past: boolean): Cour
       return live.back ? "new" : "refill";
     case "ready":
       if (!mine) return "new";
-      return live.back && live.app === "in" ? "swap" : "give";
+      return live.back ? "swap" : "give";
     case "loaded":
       return live.app === "in" ? "end" : "open";
   }
@@ -219,7 +219,7 @@ function goesOn(o: RestorePlanFacts): string[] {
       ];
     case "swap":
       return [
-        `An earlier run of this restore loaded the data, and the app doesn't have it: it went on with its own. ${now} THE LOADED DATA IS AS IT WAS ${age.toUpperCase()} AGO. This run puts it in the place of what the app has now, and doesn't load it anew.${written} What the app wrote since is lost, but for the snapshot this run takes first.`,
+        `An earlier run of this restore loaded the data, and ${live.app === "in" ? `the app doesn't have it: it went on with its own. ${now}` : `closed the app's database, but stopped before the app had it. ${now} This one first lets the app in again, so that the snapshot it takes then has all that the app wrote.`} THE LOADED DATA IS AS IT WAS ${age.toUpperCase()} AGO. This run puts it in the place of what the app has now, and doesn't load it anew.${written} What the app wrote since is lost, but for the snapshot this run takes first.`,
       ];
     case "give":
       return [
@@ -309,7 +309,7 @@ export function restoreLines(o: RestorePlanFacts): string[] {
       : []),
     ...((replaces || course === "open") && live.back && o.chosen.way === "beside"
       ? [
-          "What the app had stays on the server until the app answers on the old data. If it answered before and doesn't within two minutes then, OpsCrew puts it back by itself, and what was written to the database in those minutes is lost. Then what the app had goes from the server.",
+          "What the app had stays on the server until the app answers on the old data. If it answered before and doesn't within two minutes then, OpsCrew puts it back by itself, and what was written to the database in those minutes is lost. If it doesn't, and OpsCrew couldn't tell whether it answered before, OpsCrew keeps both and says how to go on. Otherwise what the app had goes from the server then.",
         ]
       : []),
     ...(loads(course)

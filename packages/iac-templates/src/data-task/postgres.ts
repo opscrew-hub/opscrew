@@ -510,6 +510,20 @@ SQL
   say "done job=finish"
 }
 
+# Opens the live database that a cut run of this name closed; what that one loaded stays beside it.
+# MySQL has no such state.
+job_open() {
+  look
+  step=open
+  case "$is_old $live_is $is_live $is_new" in
+    "- - closed opscrew:$DATA_RUN:ready" | "- - open opscrew:$DATA_RUN:ready") ;;
+    *) fail other-run ;;
+  esac
+  open_live || broke "$err"
+  app=in
+  say "done job=open"
+}
+
 job_undo() {
   look
   step=undo

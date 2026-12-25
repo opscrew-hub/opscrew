@@ -171,7 +171,8 @@ stays, with its address, its login and its settings,** so your infrastructure fi
   for the snapshot alone, OpsCrew stops before any change.
 - **When the app no longer answers** within two minutes after a load beside its own data, and did
   before, OpsCrew puts its own data back by itself, and **what was written to the database in those minutes
-  is lost.** After a load in its place it says so and names the way back. Ctrl-C while it waits for the
+  is lost.** After a load in its place it says so and names the way back. On a computer that can't tell
+  whether the app answered before, it keeps both and names the two commands that end it. Ctrl-C while it waits for the
   answer deletes nothing of what the app had. The snapshot's tables may be older than the version that runs: a deploy runs that
   version's migrations again.
 - **What runs by itself in the database runs in the throwaway server for real,** for as long as that exists: MySQL's
@@ -210,13 +211,26 @@ data. A load that has begun goes on at the cloud by itself.
 
 **When the data was loaded and the app went on with its own,** the same command doesn't load it again. It
 takes a new snapshot first, puts the loaded data in the place of the app's, and its approval says how old
-that data is.
+that data is. Where the first run had already closed the app's database, it lets the app in again before
+that snapshot.
 
 **Until the restore has ended,** `rotate database`, `provision`, `retarget`, `snapshot`, `snapshot delete`
 and `destroy` stop before any change, and another snapshot isn't put back over one the app already has.
 They ask the database itself, so a restore that another computer ended doesn't hold them up, and they say
 what each of the two commands above would do then. A restore doesn't start while a deploy runs, and OpsCrew looks again
 right before the load, but it can't keep one from starting: don't deploy until it has ended.
+
+**When the database refuses this computer's password,** bring the right one with
+`npx opscrew secrets restore`. If it is nowhere any more:
+
+- **PostgreSQL:** `npx opscrew rotate database` gives the database a new password, also while a restore
+  hasn't ended. The restore then goes on with that one.
+- **MySQL:** a restore that was cut may have locked the app's user out, and only the password it had then
+  lets the app in again, so `rotate database` refuses. OpsCrew names the throwaway server to delete in the
+  cloud's console, which ends its costs, and this computer's record of the restore, if there is one. After
+  that, `rotate database` gives the database a new password. If the app still can't use its database,
+  restore the snapshot the restore took first into a new server in the console, and give the app its
+  address.
 
 **The app's files.** A snapshot there holds the database alone. The app's
 [object storage](object-storage.md) keeps old versions of its files, so they go back to a moment:

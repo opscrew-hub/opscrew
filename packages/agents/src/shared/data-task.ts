@@ -106,7 +106,12 @@ export type DataTaskJob =
   /** After a `copy` or a `load` with the same `run`: deletes what was kept for the way back. */
   | { readonly job: "finish" }
   /** After a `copy` or a `load` with the same `run`: puts back what the app had. */
-  | { readonly job: "undo" };
+  | { readonly job: "undo" }
+  /**
+   * PostgreSQL alone, after a `copy` or a `load` with the same `run` that loaded all and was cut once it
+   * had closed the app's database: opens that again, and keeps what was loaded.
+   */
+  | { readonly job: "open" };
 
 /** Tables and their rows. */
 export interface DataTaskCounts {
@@ -217,7 +222,7 @@ export function explained(
     case "login":
       return [
         "The database refused the app's password.",
-        "Run `opscrew rotate database`, which sets a new one everywhere, then run this command again.",
+        "Bring the right one here with `opscrew secrets restore`. If it is nowhere any more, `opscrew rotate database` sets a new one everywhere. Then run this command again.",
       ];
     case "bad-job":
       return [

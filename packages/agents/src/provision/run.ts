@@ -4343,6 +4343,8 @@ async function provisionManagedCloud(
       plan,
       "change the infrastructure",
       restoredDatabase(deps, plan, async () => chosen),
+      // `rotate database` leaves that to it, for a host and after a stop.
+      { setsPassword: true },
     );
   }
   // OpsCrew 0.2.17 and older designed a further app here without its key, which the names of its

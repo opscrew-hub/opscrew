@@ -181,6 +181,11 @@ export function fakeRestorableDatabase(
     forget();
     return say("done job=undo back=yes");
   };
+  const open = (run: string) => {
+    if (live.at !== "ready" || live.run !== run || !whole()) return failed("open", "other-run");
+    live.open = true;
+    return say("done job=open");
+  };
   const finish = (run: string) => {
     const mine = live.run === run;
     if (live.at === "none") return say("done job=finish");
@@ -235,6 +240,7 @@ export function fakeRestorableDatabase(
         if (job === "copy") return copy(input);
         if (job === "undo") return undo(input.run);
         if (job === "finish") return finish(input.run);
+        if (job === "open" && engine === "postgres") return open(input.run);
         if (job !== "look") return failed(job, "bad-job");
         const locked = engine === "mysql" && !live.open;
         return say(

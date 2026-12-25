@@ -88,6 +88,7 @@ import {
   snapshotKey,
   type UnfinishedRestore,
   waysOut,
+  withoutPassword,
   writeRestoreRecord,
 } from "./cloud-restore-record";
 import {
@@ -135,6 +136,8 @@ interface Session {
   readonly sleep: (ms: number) => Promise<void>;
   /** The throwaway servers this run may delete, which its approval names. */
   mine: ReadonlySet<string>;
+  /** This run opened the app's database, which an earlier one had closed. */
+  opened?: true;
   record: RestoreRecord;
 }
 
@@ -209,39 +212,41 @@ async function session(run: SnapshotRun, at: CopyPlace): Promise<Session> {
   await requireNoDeployOrMove(run, "restore a snapshot");
   const account = await requireManagedAccount(deps, plugin, connector);
   const password = await databasePassword(deps);
-  if (password === undefined) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `This computer doesn't have the password of the app's database, which a restore needs. ${NOTHING_CHANGED}`,
-      {
-        hint: "Bring it here with `opscrew secrets restore`, then run this command again.",
-      },
-    );
-  }
-  deps.redactor.addLiteral(password, "database-password");
   const signInEndsAt = await connector.signInEndsAt?.();
   requireLastingSignIn(run, signInEndsAt);
   const record = await readRestoreRecord(deps);
   const copies = await findCopies(at, "restore");
+  const { unfinished } = record;
+  const begun = unfinished !== undefined || copies.own.length > 0;
+  const servers = copies.own.map(({ id }) => id);
+  const lost = begun
+    ? withoutPassword(deps, plan, run.flags, { servers, unfinished })
+    : { why: "", hint: explained("login")[1] };
+  if (password === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `This computer doesn't have the password of the app's database, which a restore needs.${lost.why} ${NOTHING_CHANGED}`,
+      { hint: lost.hint },
+    );
+  }
+  deps.redactor.addLiteral(password, "database-password");
   if (copies.unmarked.length > 0) {
     deps.reporter.warn(unmarkedText(copies.unmarked, plan.target.provider));
   }
   const facts = await connector.readDatabase({ region, service, instance });
   const sleep = services.sleep ?? realSleep;
-  await waitUntilFree(
-    { run, at, outputs, sleep },
-    record.unfinished !== undefined || copies.own.length > 0,
-  );
+  await waitUntilFree({ run, at, outputs, sleep }, begun);
   deps.reporter.step(
     `Looking at the app's database ${place(plan)} with OpsCrew's data task, which changes nothing: this can take minutes`,
   );
   const found = await task({ run, at, outputs, password }, "look", { job: "look" });
   if (!found.ok || found.found === undefined) {
-    const { message, hint } = found as DataTaskFailed;
+    const { reason, message, hint } = found as DataTaskFailed;
+    const refused = reason === "login";
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `OpsCrew couldn't look at the app's database. ${message} ${NOTHING_CHANGED}`,
-      { hint },
+      `OpsCrew couldn't look at the app's database. ${message}${refused ? lost.why : ""} ${NOTHING_CHANGED}`,
+      { hint: refused ? lost.hint : hint },
     );
   }
   return {
@@ -780,11 +785,14 @@ async function letIn(s: Session): Promise<void> {
   const now = await lookNow(s);
   if (now === undefined) throw new Error("OpsCrew couldn't ask the app's database how it is now.");
   if (!same(now, s.live)) throw new Error(CHANGED_SINCE);
-  const name = now.run ?? s.record.unfinished?.run ?? "undo";
-  const result = await task(s, name, { job: "undo" });
+  const own = s.record.unfinished?.run;
+  // What this restore had loaded stays, for the change after it.
+  const keeps = now.at === "ready" && now.run === own;
+  const result = await task(s, now.run ?? own ?? "undo", { job: keeps ? "open" : "undo" });
   if (!result.ok) throw new Error(`${result.message} ${result.hint}`.trim());
+  s.opened = true;
   const open = await lookNow(s);
-  if (open?.at !== "none" || open.app !== "in") {
+  if (open?.at !== (keeps ? "ready" : "none") || open.app !== "in") {
     throw new Error("The app's database isn't open to it again.");
   }
   s.live = open;
@@ -820,6 +828,12 @@ async function prepare(s: Session, o: Preparation): Promise<UnfinishedRestore["s
         o.leftovers.map(({ id }) => id),
       );
       if (kept !== undefined) throw new Error(kept);
+    }
+    if (server !== undefined) {
+      // The app's own may have got a new one since.
+      const { instance } = server;
+      const { region, connector } = at;
+      await connector.setDatabasePassword({ region, instance, user: s.user, password: s.password });
     }
     if (loads(course) && server === undefined) {
       signal?.throwIfAborted();
@@ -954,8 +968,9 @@ async function giveUp(
   }
 
   // The app has its own data, or gets it back now.
-  let app =
-    found?.app === "in"
+  let app = s.opened
+    ? "OpsCrew let the app back into its database, which an earlier run had closed, and changed nothing else there."
+    : found?.app === "in"
       ? "This run changed nothing in the app's database, which the app reaches."
       : "This run changed nothing in the app's database.";
   if (found !== undefined && found.at !== "none" && (mine || found.run === seen.run)) {
@@ -1177,6 +1192,12 @@ async function finish(
   if (fresh && !stopped && answered === false) {
     const tables =
       "The snapshot's tables may be older than this version of the app needs: deploy again, so that its migrations run.";
+    if (unfinished.answered === undefined && found.back) {
+      throw failure(
+        `The restore of ${snapshot} hasn't ended: the app has that data and doesn't answer on it, and OpsCrew doesn't know whether it did before the restore. What the app had before is still beside it.${stays}`,
+        `Look at the app. ${tables} Then ${waysOut(found, snapshot, flags)}.`,
+      );
+    }
     if (unfinished.answered === true && found.back) {
       throw await giveUp(
         s,
