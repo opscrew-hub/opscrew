@@ -20,7 +20,10 @@ export type RconRefusalCode =
   | "oversized"
   | "timeout-after-send"
   | "closed-after-send"
-  /** The game's one answer for a wrong password and for too many commands at once (QuakeWorld). */
+  /**
+   * The game's one answer for a wrong password and for something outsiders can cause: too many
+   * commands at once (QuakeWorld), or a challenge that a flood pushed out (Xonotic).
+   */
   | "refused-or-limited";
 
 /** One step's outcome. */

@@ -20,7 +20,7 @@ afterEach(() => {
   for (const socket of sockets.splice(0)) socket.close();
 });
 
-type Reply = (body: string | Buffer) => void;
+type Reply = (body: string | Buffer, head?: Buffer) => void;
 
 /** A game that hands each packet, without its four 0xFF bytes, to `hear`. */
 async function game(protocol: DatagramProtocol, hear: (packet: Buffer, reply: Reply) => void) {
@@ -31,8 +31,8 @@ async function game(protocol: DatagramProtocol, hear: (packet: Buffer, reply: Re
     expect(message.subarray(0, 4)).toEqual(HEAD);
     const packet = message.subarray(4);
     heard.push(packet);
-    hear(packet, (body) =>
-      socket.send(Buffer.concat([HEAD, Buffer.from(body)]), from.port, from.address),
+    hear(packet, (body, head = HEAD) =>
+      socket.send(Buffer.concat([head, Buffer.from(body)]), from.port, from.address),
     );
   });
   await new Promise<void>((resolve) => socket.bind(0, LOOPBACK, resolve));
@@ -70,6 +70,49 @@ describe("goldsrc", () => {
       answer: "hostname: test\nmap: de_dust2\n",
     });
     expect(texts()).toEqual(["challenge rcon\n", `rcon 1234567890 "${PASSWORD}" status`]);
+  });
+
+  /** A piece of a packet over 1400 bytes: `index` of `total`, all with one number. */
+  const piece = (number: number, index: number, total: number) => {
+    const head = Buffer.alloc(9);
+    head.writeInt32LE(-2);
+    head.writeInt32LE(number, 4);
+    head[8] = (index << 4) | total;
+    return head;
+  };
+
+  it("joins a packet the game split, whatever order its pieces come in", async () => {
+    const whole = Buffer.concat([HEAD, Buffer.from(`l${"a".repeat(1400)}${"b".repeat(700)}\0\0`)]);
+    const { run } = await hlds((reply) => {
+      reply(whole.subarray(1400), piece(7, 1, 2));
+      reply(whole.subarray(0, 1400), piece(7, 0, 2));
+      reply("lend\n\0\0");
+    });
+    expect(await run("cvarlist")).toEqual({
+      receipt: "answered",
+      answer: `${"a".repeat(1400)}${"b".repeat(700)}end\n`,
+    });
+  });
+
+  it("says that an answer isn't whole when a piece of it is lost", async () => {
+    const start = Buffer.concat([HEAD, Buffer.from("lfirst piece ")]);
+    const first = await hlds((reply) => reply(start, piece(7, 0, 2)));
+    expect(await first.run("cvarlist")).toEqual({
+      receipt: "answered",
+      answer: "first piece ",
+      truncated: true,
+    });
+    const last = await hlds((reply) => {
+      reply("second piece", piece(7, 1, 2));
+      reply("lend\n\0\0");
+    });
+    expect(await last.run("cvarlist")).toEqual({
+      receipt: "answered",
+      answer: "end\n",
+      truncated: true,
+    });
+    const alone = await hlds((reply) => reply("second piece", piece(7, 1, 2)));
+    expect(await alone.run("cvarlist")).toEqual({ receipt: "acknowledged", truncated: true });
   });
 
   it("takes a last packet with nothing in it as the game's word that it ran", async () => {
@@ -235,7 +278,7 @@ describe("darkplaces", () => {
     expect(heard).toHaveLength(2);
   });
 
-  it("knows the game's refusal", async () => {
+  it("can't tell a wrong password from a challenge a flood pushed out, and says so", async () => {
     const { run } = await game("darkplaces", (packet, reply) =>
       reply(
         packet.toString() === "getchallenge"
@@ -243,6 +286,6 @@ describe("darkplaces", () => {
           : "n^1server denied rcon access to 127.0.0.1:5000\n",
       ),
     );
-    expect(await run("status")).toEqual({ receipt: "none", code: "login-refused" });
+    expect(await run("status")).toEqual({ receipt: "unknown", code: "refused-or-limited" });
   });
 });
