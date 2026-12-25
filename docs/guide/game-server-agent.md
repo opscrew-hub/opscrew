@@ -415,10 +415,6 @@ Follow steps 1 to 4, but in step 2 choose **A server you already have**, then **
 that OpsCrew reaches over SSH**. There is no step 5: provision opens the ports in the server's own
 firewall. If your provider has a firewall in front of the server, open the ports there yourself.
 
-If the first game was set up by an older OpsCrew, the server's notes about it don't say yet that it
-has no website, and the second game is refused. Run `npx opscrew provision` once in the first game's
-folder. It asks you to approve one small change, then you go on with the second game.
-
 ### A game beside a website
 
 A game can run beside a website when the website answers on the server's own address (DNS only). It
@@ -427,6 +423,10 @@ stops and says so. Either can come first, also on a server OpsCrew created for t
 and 443 are open from the start, with nothing answering there until a website runs. A website that
 joins a game is served with DNS only, and design says why. See
 [A website beside a bot or a game](shared-server.md#a-website-beside-a-bot-or-a-game).
+
+If the game was set up by an older OpsCrew, the server's notes about it may not say yet that it has no
+website, and yours is refused. Run `npx opscrew provision` once in the game's folder. It asks you to
+approve one small change, then you go on with the website.
 
 ### Removing a game
 
