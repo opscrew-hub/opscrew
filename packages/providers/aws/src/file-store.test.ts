@@ -12,7 +12,11 @@ const BUCKET = {
 };
 
 /** The files of an app, with the bucket of an earlier design when `bucket` is set. */
-function render(bucket: boolean, days?: number) {
+function render(
+  bucket: boolean,
+  days?: number,
+  more: { ownFileRules?: boolean; stateResources?: string[] } = {},
+) {
   const { target } = applyAwsOverrides(
     designAwsTarget({
       facts: {
@@ -42,6 +46,7 @@ function render(bucket: boolean, days?: number) {
     target: { ...target, components },
     githubRepo: "acme/shop",
     filesImage: "node@sha256:0",
+    ...more,
   });
   return new Map(files?.map(({ path, content }) => [path.split("/").at(-1), content]));
 }
@@ -61,10 +66,41 @@ describe("the old versions an S3 bucket keeps (feature 104)", () => {
     expect(render(true).get("storage.tf")).toContain('status = "Enabled"');
   });
 
+  it("are known since the bucket keeps them as OpsCrew's rule says, and anew for another bucket", () => {
+    expect(render(true).get("storage.tf")).toContain("triggers_replace = aws_s3_bucket.uploads.id");
+    expect(render(true).get("outputs.tf")).toContain("since  = terraform_data.files_since.output");
+  });
+
+  it("are the user's to end where the bucket has a rule of theirs, which stays", () => {
+    const files = render(true, 7, {
+      ownFileRules: true,
+      stateResources: [
+        "aws_s3_bucket_lifecycle_configuration.uploads",
+        "terraform_data.files_since",
+      ],
+    });
+    const storage = files.get("storage.tf") ?? "";
+    expect(storage).toContain('resource "aws_s3_bucket_versioning" "uploads"');
+    expect(storage).not.toContain('resource "aws_s3_bucket_lifecycle_configuration"');
+    // One of OpsCrew's from before leaves the state, never S3: the user's is in it.
+    expect(storage.match(/from = .*/g)).toEqual([
+      "from = aws_s3_bucket_lifecycle_configuration.uploads",
+      "from = terraform_data.files_since",
+    ]);
+    expect(storage.match(/destroy = false/g)).toHaveLength(2);
+    expect(files.get("outputs.tf")).toContain('output "files_rules" {\n  value = "yours"\n}');
+    expect(files.get("outputs.tf")).toContain("own_rules = true");
+    expect(files.get("outputs.tf")).not.toMatch(/files_kept_days|files_since/);
+    const first = render(true, 7, { ownFileRules: true, stateResources: [] });
+    expect(first.get("storage.tf")).not.toContain("removed {");
+  });
+
   it("change nothing for an app without a bucket", () => {
     const files = render(false);
     expect(files.has("storage.tf")).toBe(false);
-    expect([...files.values()].join("\n")).not.toMatch(/files_kept_days|output "files"/);
+    expect([...files.values()].join("\n")).not.toMatch(
+      /files_kept_days|files_since|output "files"/,
+    );
   });
 });
 
@@ -74,13 +110,20 @@ interface Stored {
   etag?: string;
   bytes?: number;
   storageClass?: string;
+  /** The size of its first part, for a file uploaded in parts. */
+  part?: number;
 }
 type Call = { method: string; url: URL; path: string; headers: Headers; body: string };
 
 /** S3 with one bucket that keeps versions, newest first. `answers` comes before its own. */
 function s3(
   objects: Record<string, Stored[]>,
-  o: { page?: number; answers?: (call: Call, tries: number) => Response | undefined } = {},
+  o: {
+    page?: number;
+    answers?: (call: Call, tries: number) => Response | undefined;
+    /** Does what is asked, and the connection breaks before the answer. */
+    lose?: (call: Call) => boolean;
+  } = {},
 ) {
   const calls: Call[] = [];
   const uploads = new Map<string, { headers: Headers; parts: string[] }>();
@@ -135,9 +178,18 @@ function s3(
       );
     };
     const uploadId = query.get("uploadId");
+    if (method === "HEAD" && !query.has("versionId")) {
+      if (live === undefined) return new Response(null, { status: 404 });
+      return new Response(null, {
+        headers: { etag: `"${live.etag}"`, "content-length": String(live.bytes ?? 1) },
+      });
+    }
     if (method === "HEAD") {
+      const old = objects[key]?.find(({ id }) => id === query.get("versionId"));
+      const size = query.has("partNumber") ? old?.part : old?.bytes;
       return new Response(null, {
         headers: {
+          "content-length": String(size ?? 1),
           "content-type": "video/mp4",
           "x-amz-meta-owner": "7",
           "x-amz-tagging-count": "1",
@@ -165,7 +217,13 @@ function s3(
     if (condition()) return error(412, "PreconditionFailed");
     if (headers.has("if-match") && live === undefined) return error(404, "NoSuchKey");
     if (method === "POST") {
-      put(key, { id: "", at: "", etag: "in-parts-9", bytes: 9 });
+      // As S3 is known to make it: from its parts' content, so the same parts give the same one.
+      const { parts = [] } = uploads.get(uploadId ?? "") ?? {};
+      const whole = Object.values(objects)
+        .flat()
+        .find((one) => one.part !== undefined && parts[0] === `bytes=0-${one.part - 1}`);
+      const bytes = Number(parts.at(-1)?.split("-").at(-1)) + 1;
+      put(key, { id: "", at: "", etag: whole?.etag ?? `cut-${parts.length}`, bytes });
       return new Response("<R/>");
     }
     if (method === "PUT") {
@@ -190,7 +248,10 @@ function s3(
       body: String(init?.body ?? ""),
     };
     calls.push(call);
-    return o.answers?.(call, calls.length) ?? answer(call);
+    const said = o.answers?.(call, calls.length) ?? answer(call);
+    if (o.lose?.(call) === true) throw new TypeError("fetch failed");
+    said.headers.set("date", "Wed, 10 Jun 2026 00:00:07 GMT");
+    return said;
   };
   const waits: number[] = [];
   const connector = createAwsConnector({
@@ -351,6 +412,122 @@ describe("the files of an S3 bucket (feature 104)", () => {
       hint: expect.stringContaining("s3:PutObject"),
     });
     expect(failing.uploads.size).toBe(0);
+  });
+
+  const MIB = 1024 ** 2;
+  /** `a`, once uploaded in parts of 8 MB and replaced since. */
+  const inParts = (more: Partial<Stored> = {}) => ({
+    a: [
+      { id: "v2", at: DAY(5), etag: "two" },
+      { id: "v1", at: DAY(1), etag: "sum-3", bytes: 20 * MIB, part: 8 * MIB, ...more },
+    ],
+  });
+
+  it("copies a file that was uploaded in parts in the same parts, so that it counts as the same", async () => {
+    const { store, listed, uploads } = s3(inParts());
+    const [now, old] = (await listed()) as [ManagedCloudFileVersion, ManagedCloudFileVersion];
+    expect(await store.putBack(old, now)).toBe("done");
+    expect(uploads.get("up-1")?.parts).toEqual([
+      `bytes=0-${8 * MIB - 1}`,
+      `bytes=${8 * MIB}-${16 * MIB - 1}`,
+      `bytes=${16 * MIB}-${20 * MIB - 1}`,
+    ]);
+    expect((await listed())[0]).toMatchObject({ checksum: old.checksum, bytes: old.bytes });
+  });
+
+  it("copies it at once when its parts had different sizes", async () => {
+    const { store, listed, uploads, calls } = s3(inParts({ part: 5 * MIB }));
+    const [now, old] = (await listed()) as [ManagedCloudFileVersion, ManagedCloudFileVersion];
+    expect(await store.putBack(old, now)).toBe("done");
+    expect(uploads.size).toBe(0);
+    expect(calls.at(-1)?.headers.has("x-amz-copy-source")).toBe(true);
+  });
+
+  it("begins a copy in parts again when S3 says that another write got in its way", async () => {
+    let conflicts = 0;
+    const { store, listed, calls } = s3(inParts(), {
+      answers: ({ method, url }) =>
+        method === "POST" && url.searchParams.has("uploadId") && conflicts++ === 0
+          ? new Response("<Error><Code>ConditionalRequestConflict</Code></Error>", { status: 409 })
+          : undefined,
+    });
+    const [now, old] = (await listed()) as [ManagedCloudFileVersion, ManagedCloudFileVersion];
+    expect(await store.putBack(old, now)).toBe("done");
+    const begun = calls.filter(({ url }) => url.searchParams.has("uploads"));
+    expect(begun).toHaveLength(2);
+    // The first is given up, which leaves nothing that costs storage.
+    expect(calls.filter(({ method }) => method === "DELETE")).toHaveLength(1);
+  });
+
+  it("knows its own write after the answer to it was lost", async () => {
+    const objects = {
+      ...inParts(),
+      b: [
+        { id: "v2", at: DAY(5), etag: "two" },
+        { id: "v1", at: DAY(1), etag: "one" },
+      ],
+      c: [{ id: "v1", at: DAY(5), etag: "new" }],
+    };
+    const lost = new Set<string>();
+    const { store, listed } = s3(objects, {
+      lose: ({ method, url }) => {
+        const write =
+          (method === "PUT" && url.search === "") ||
+          (method === "DELETE" && url.search === "") ||
+          (method === "POST" && url.searchParams.has("uploadId"));
+        if (!write || lost.has(url.pathname)) return false;
+        lost.add(url.pathname);
+        return true;
+      },
+    });
+    const all = await listed();
+    const [a2, a1, b2, b1, c] = all as [
+      ManagedCloudFileVersion,
+      ManagedCloudFileVersion,
+      ManagedCloudFileVersion,
+      ManagedCloudFileVersion,
+      ManagedCloudFileVersion,
+    ];
+    expect(await store.putBack(a1, a2)).toBe("done");
+    expect(await store.putBack(b1, b2)).toBe("done");
+    expect(await store.remove(c)).toBe("done");
+    expect(lost.size).toBe(3);
+  });
+
+  it("says the time by S3's clock", async () => {
+    expect(await s3({}).store.time()).toBe("2026-06-10T00:00:07.000Z");
+  });
+
+  it("tells a lifecycle rule of the user's from its own", async () => {
+    const look = (answer: Response) => {
+      const { connector, calls } = s3({}, { answers: () => answer });
+      const own = connector.ownFileRules?.({
+        region: "eu-central-1",
+        appName: "shop",
+        environment: "prod",
+        target: {},
+        outputs: { uploads_bucket_name: "uploads" },
+      });
+      return { own, calls };
+    };
+    const rules = (...ids: string[]) =>
+      new Response(
+        `<LifecycleConfiguration>${ids.map((id) => `<Rule><ID>${id}</ID></Rule>`).join("")}</LifecycleConfiguration>`,
+      );
+    const { own, calls } = look(rules("old-versions"));
+    expect(await own).toBe(false);
+    expect(calls[0]?.path).toBe("/uploads?lifecycle=");
+    expect(await look(rules("archive")).own).toBe(true);
+    expect(await look(rules("old-versions", "archive")).own).toBe(true);
+    // A rule can have no id of its own.
+    expect(await look(new Response("<L><Rule><Status>Enabled</Status></Rule></L>")).own).toBe(true);
+    const none = new Response("<Error><Code>NoSuchLifecycleConfiguration</Code></Error>", {
+      status: 404,
+    });
+    expect(await look(none).own).toBe(false);
+    await expect(
+      look(new Response("<Error><Code>AccessDenied</Code></Error>", { status: 403 })).own,
+    ).rejects.toMatchObject({ hint: expect.stringContaining("s3:GetLifecycleConfiguration") });
   });
 
   it("refuses a name that an address can't have, and an infrastructure without a bucket", async () => {

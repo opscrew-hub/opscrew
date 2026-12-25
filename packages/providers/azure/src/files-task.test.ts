@@ -2,11 +2,24 @@ import { execFile } from "node:child_process";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { FetchLike, ManagedCloudFilesResult } from "@opscrew/contracts";
+import {
+  FILE_CASE_MOMENT,
+  FILE_CASE_THROUGH,
+  FILE_CASES,
+  type FileEvent,
+  outcomeOf,
+} from "@opscrew/contracts/testing";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { FILES_MARK, FILES_PROGRAM } from "./files-program";
 import { AZURE_MANAGED_PROVIDER, createAzureConnector } from "./index";
 
-const render = (kinds: string[], sets: string[], filesImage?: string, dataTask = false) => {
+const render = (
+  kinds: string[],
+  sets: string[],
+  filesImage?: string,
+  dataTask = false,
+  more: { ownFileRules?: boolean; stateResources?: string[] } = {},
+) => {
   const target = AZURE_MANAGED_PROVIDER.applyOverrides?.({
     target: AZURE_MANAGED_PROVIDER.designTarget?.({
       facts: {
@@ -24,6 +37,7 @@ const render = (kinds: string[], sets: string[], filesImage?: string, dataTask =
     target,
     githubRepo: "acme/shop",
     containerPort: 8080,
+    ...more,
     ...(filesImage === undefined ? {} : { filesImage }),
     ...(dataTask
       ? { dataTask: { image: "i", script: "s", transferImage: "i", transferScript: "s" } }
@@ -56,6 +70,33 @@ describe("the old versions an app's storage on Azure keeps (feature 104)", () =>
     const without = render(["postgres"], []);
     expect(render(["postgres"], [], IMAGE)).toEqual(without);
     expect([...without.values()].join("\n")).not.toMatch(/files_since|files_kept_days/);
+  });
+
+  it("are the user's to end where the storage has a rule of theirs, which stays", () => {
+    const own = render(["s3"], ["compute=container-apps"], IMAGE, false, {
+      ownFileRules: true,
+      stateResources: ["azurerm_storage_management_policy.app", "terraform_data.files_since"],
+    });
+    const storage = own.get("storage.tf") ?? "";
+    expect(storage).toContain("versioning_enabled = true");
+    expect(storage).not.toMatch(/resource "(azurerm_storage_management_policy|terraform_data)"/);
+    // One of OpsCrew's from before leaves the state, never Azure: the user's is in it.
+    expect(storage.match(/from = .*/g)).toEqual([
+      "from = azurerm_storage_management_policy.app",
+      "from = terraform_data.files_since",
+    ]);
+    expect(storage.match(/destroy = false/g)).toHaveLength(2);
+    expect(own.get("outputs.tf")).toContain('output "files_rules" {\n  value = "yours"\n}');
+    expect(own.get("outputs.tf")).toContain("own_rules = true");
+    expect(own.get("outputs.tf")).not.toMatch(/files_kept_days|files_since/);
+    const first = render(["s3"], [], IMAGE, false, { ownFileRules: true, stateResources: [] });
+    expect(first.get("storage.tf")).not.toContain("removed {");
+  });
+
+  it("are known since the storage was made, also when another takes its place", () => {
+    expect(render(["s3"], [], IMAGE).get("storage.tf")).toContain(
+      "triggers_replace = azurerm_storage_account.app.id",
+    );
   });
 
   it("go back by a task in the app's network, where it has a place", () => {
@@ -106,7 +147,12 @@ let made = 0;
 /** Blob Storage that keeps versions, over HTTP; `refuse` comes before its own answers. */
 async function blobs(
   storage: Storage,
-  o: { page?: number; refuse?: (asked: Asked, tries: number) => [number, string] | undefined } = {},
+  o: {
+    page?: number;
+    refuse?: (asked: Asked, tries: number) => [number, string] | undefined;
+    /** Does what is asked, and the connection breaks before the answer. */
+    lose?: (asked: Asked) => boolean;
+  } = {},
 ) {
   const asked: Asked[] = [];
   const etag = (one: Version) => `"e-${one.id}-${one.content.length}"`;
@@ -151,6 +197,11 @@ async function blobs(
     if (headers["if-none-match"] === "*" && now !== undefined) {
       return [409, "<Code>BlobAlreadyExists</Code>"];
     }
+    if (method === "HEAD") {
+      if (now === undefined) return [404, ""];
+      const copied = { "x-ms-copy-status": "success", "x-ms-copy-source": now.from ?? "" };
+      return [200, "", { "x-ms-version-id": now.id, ...(now.from === undefined ? {} : copied) }];
+    }
     if (method === "DELETE" && now === undefined) return [404, "<Code>BlobNotFound</Code>"];
     if (
       headers["if-match"] !== undefined &&
@@ -169,7 +220,7 @@ async function blobs(
     const { deleted: _, ...copy } = old;
     const id = `2026-06-10T00:00:00.${String(++made).padStart(7, "0")}Z`;
     of[name] = [...versions, { ...copy, id, current: true, from }];
-    return [202, "", { "x-ms-copy-status": "success" }];
+    return [202, "", { "x-ms-copy-status": "success", "x-ms-version-id": id }];
   }
   const server = createServer((request, response) => {
     const call = {
@@ -181,7 +232,8 @@ async function blobs(
     const no = o.refuse?.(call, asked.length);
     const [status, body, headers = {}] =
       no === undefined ? answer(call) : ([no[0], `<Code>${no[1]}</Code>`] as const);
-    response.writeHead(status, headers);
+    if (o.lose?.(call) === true) return request.socket.destroy();
+    response.writeHead(status, { date: "Wed, 10 Jun 2026 00:00:00 GMT", ...headers });
     response.end(request.method === "HEAD" ? undefined : body);
   });
   await new Promise<void>((ready) => {
@@ -260,7 +312,108 @@ const THEN = {
   "same.txt": "equal",
 };
 
+/** The versions that `events` left of the file `media/a`. */
+function versionsOf(events: readonly FileEvent[]): Version[] {
+  const all: Version[] = [];
+  const puts: Version[] = [];
+  events.forEach((event, index) => {
+    for (const one of all) delete one.current;
+    if ("deleted" in event) return;
+    const old = "copyOf" in event ? puts[event.copyOf] : undefined;
+    const one: Version = {
+      id: event.at.replace("Z", `${String(index).padStart(4, "0")}Z`),
+      content: "put" in event ? event.put : (old?.content ?? ""),
+      current: true,
+      ...(old === undefined
+        ? {}
+        : { from: `https://x/media/a?versionid=${encodeURIComponent(old.id)}` }),
+    };
+    all.push(one);
+    puts.push(one);
+  });
+  return all;
+}
+
+describe("the rules the files task's program shares with `walkFiles` (feature 104)", () => {
+  it.each(FILE_CASES)("a file $name", async (one) => {
+    const { is, has } = one.azure ?? one;
+    const { run, storage } = await blobs({ media: { a: versionsOf(one.events) } });
+    const result = await run("run", {
+      FILES_MOMENT: one.moment ?? FILE_CASE_MOMENT,
+      FILES_THROUGH: FILE_CASE_THROUGH,
+      FILES_COMPLETE: one.complete === false ? "no" : "yes",
+      ...(one.late === true ? { FILES_SURE_MS: "0" } : {}),
+    });
+    expect(outcomeOf(result)).toBe(is);
+    expect(now(storage.media)).toEqual(has === undefined ? {} : { a: has });
+  });
+});
+
 describe("the files task's program on Azure (feature 104)", () => {
+  it("can be undone by the moment its result names, files it brought back included", async () => {
+    const { run, storage } = await blobs(scene());
+    const before = { media: now(storage.media), other: now(storage.other) };
+    const { undo, through } = await run("run", { FILES_THROUGH: "" });
+    expect(through).toBe("2026-06-10T00:00:00.000Z");
+    const later = "2026-06-11T00:00:00.000Z";
+    // Also when old versions may be gone: Azure's record of the copy says it.
+    const undone = await run("run", {
+      FILES_MOMENT: String(undo),
+      FILES_THROUGH: later,
+      FILES_COMPLETE: "no",
+    });
+    expect(undone).toMatchObject({ found: { change: 2, back: 2, remove: 1 }, unknown: 0 });
+    expect({ media: now(storage.media), other: now(storage.other) }).toEqual(before);
+    // What only counts, or finds nothing to do, has nothing to undo.
+    expect((await run("count")).undo).toBeUndefined();
+  });
+
+  it("knows its own write after the answer to it was lost", async () => {
+    const lost = new Set<string>();
+    const { run, storage } = await blobs(scene(), {
+      lose: ({ method, url }) => {
+        const key = `${method} ${url.pathname}`;
+        if (method === "GET" || method === "HEAD" || url.search !== "" || lost.has(key)) {
+          return false;
+        }
+        return lost.add(key).size > 0;
+      },
+    });
+    const result = await run("run");
+    expect(lost.size).toBe(5);
+    expect(result).toMatchObject({ done: { change: 2, back: 1, remove: 2 }, newer: 0, failed: 0 });
+    expect(now(storage.media)).toEqual(THEN);
+  });
+
+  it("doesn't take another's write for its own after a lost answer", async () => {
+    let tries = 0;
+    const { run } = await blobs(
+      { media: { a: [{ id: DAY(1), content: "old" }] } },
+      {
+        // The first try never reached Azure, and something else wrote the file meanwhile.
+        refuse: ({ method }) =>
+          method === "PUT"
+            ? tries++ === 0
+              ? [503, "ServerBusy"]
+              : [409, "BlobAlreadyExists"]
+            : undefined,
+      },
+    );
+    expect(await run("run")).toMatchObject({ newer: 1, failed: 0, done: { back: 0 } });
+  });
+
+  it("knows both of Azure's words for a file that changed, and that a lease isn't one", async () => {
+    const refused = (code: string) =>
+      blobs(scene(), {
+        refuse: ({ headers }) =>
+          headers["x-ms-copy-source"] === undefined ? undefined : [412, code],
+      });
+    const changed = await (await refused("TargetConditionNotMet")).run("run");
+    expect(changed).toMatchObject({ newer: 3, failed: 0 });
+    const leased = await (await refused("LeaseIdMissing")).run("run");
+    expect(leased).toMatchObject({ newer: 0, failed: 3 });
+  });
+
   it("counts first, then does the same, and a second run finds nothing left", async () => {
     const { run, asked, storage } = await blobs(scene(), { page: 3 });
     const counted = await run("count");
@@ -382,6 +535,7 @@ const RESULT: ManagedCloudFilesResult = {
   newer: 0,
   failed: 0,
   firstFailed: [],
+  through: "2026-06-09T00:00:00.000Z",
 };
 
 /** Azure with the files task, whose run answers `states` one after another. */
@@ -451,7 +605,7 @@ function cloud(input: { states: string[]; logs?: (string | undefined)[]; earlier
       region: "eastus2",
       files,
       moment: "2026-06-03T00:00:00.000Z",
-      through: "2026-06-09T00:00:00.000Z",
+      ...(write ? { through: "2026-06-09T00:00:00.000Z" } : {}),
       complete: true,
       write,
     });
@@ -480,7 +634,6 @@ describe("a run of the files task on Azure (feature 104)", () => {
             { name: "FILES_URL", value: "https://x" },
             { name: "FILES_JOB", value: "count" },
             { name: "FILES_MOMENT", value: "2026-06-03T00:00:00.000Z" },
-            { name: "FILES_THROUGH", value: "2026-06-09T00:00:00.000Z" },
             { name: "FILES_COMPLETE", value: "yes" },
           ],
         },
@@ -490,6 +643,9 @@ describe("a run of the files task on Azure (feature 104)", () => {
     const written = cloud({ states: ["Succeeded"], logs: [line] });
     await written.run(true);
     expect(JSON.stringify(written.bodies[0])).toContain('{"name":"FILES_JOB","value":"run"}');
+    expect(JSON.stringify(written.bodies[0])).toContain(
+      '{"name":"FILES_THROUGH","value":"2026-06-09T00:00:00.000Z"}',
+    );
   });
 
   it("starts nothing beside a run that still goes on", async () => {
@@ -515,5 +671,43 @@ describe("a run of the files task on Azure (feature 104)", () => {
       hint: expect.stringContaining("network.dataSubnetCidr"),
     });
     expect(bodies).toEqual([]);
+  });
+});
+
+describe("the lifecycle rules of the app's storage on Azure (feature 104)", () => {
+  const look = (answer: { status?: number; rules?: string[] }) => {
+    const asked: string[] = [];
+    const connector = createAzureConnector({
+      fetch: async (at) => {
+        asked.push(String(at));
+        const rules = (answer.rules ?? []).map((name) => ({ name, enabled: true }));
+        return new Response(JSON.stringify({ properties: { policy: { rules } } }), {
+          status: answer.status ?? 200,
+        });
+      },
+      env: { AZURE_SUBSCRIPTION_ID: "sub", AZURE_ACCESS_TOKEN: "arm" },
+      redactor: { addLiteral() {}, redact: (text) => text, redactDeep: (value) => value },
+      sleep: async () => {},
+    });
+    const own = connector.ownFileRules?.({
+      region: "eastus2",
+      appName: "shop",
+      environment: "prod",
+      target: {},
+      outputs: { storage_url: "https://stshop1a2b.blob.core.windows.net/" },
+    });
+    return { own, asked };
+  };
+
+  it("are the user's unless OpsCrew's is the only one", async () => {
+    const { own, asked } = look({ rules: ["old-versions"] });
+    expect(await own).toBe(false);
+    expect(asked.at(-1)).toContain(
+      "/resourceGroups/rg-opscrew-shop-prod/providers/Microsoft.Storage/storageAccounts/stshop1a2b/managementPolicies/default?",
+    );
+    expect(await look({ status: 404 }).own).toBe(false);
+    expect(await look({ rules: ["archive"] }).own).toBe(true);
+    expect(await look({ rules: ["old-versions", "archive"] }).own).toBe(true);
+    await expect(look({ status: 403 }).own).rejects.toThrow(/lifecycle rules/);
   });
 });

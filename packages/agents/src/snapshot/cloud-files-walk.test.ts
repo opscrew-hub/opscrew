@@ -1,4 +1,11 @@
 import type { ManagedCloudFileStore, ManagedCloudFileVersion } from "@opscrew/contracts";
+import {
+  FILE_CASE_MOMENT,
+  FILE_CASE_THROUGH,
+  FILE_CASES,
+  type FileCase,
+  outcomeOf,
+} from "@opscrew/contracts/testing";
 import { describe, expect, it } from "vitest";
 import { shownName, walkFiles } from "./cloud-files-walk";
 
@@ -24,6 +31,10 @@ class Bucket implements ManagedCloudFileStore {
     readonly now = day(21),
   ) {}
 
+  /** Its clock, half a second into the time of its writes. */
+  async time() {
+    return new Date(Date.parse(this.now) + 500).toISOString();
+  }
   live(name: string) {
     const last = this.files.get(name)?.findLast(({ current }) => current);
     return last?.deletion === true ? undefined : last;
@@ -51,8 +62,8 @@ class Bucket implements ManagedCloudFileStore {
     this.add(name, typeof at === "number" ? day(at) : at, checksum, bytes);
     return this;
   }
-  delete(name: string, at: number) {
-    this.add(name, day(at));
+  delete(name: string, at: number | string) {
+    this.add(name, typeof at === "number" ? day(at) : at);
     return this;
   }
   /** Each file's content now. */
@@ -96,6 +107,22 @@ class Bucket implements ManagedCloudFileStore {
   }
 }
 
+/** `one`'s file as it is before the run; S3 alone dates an upload in parts from its beginning. */
+function fileOf(one: FileCase, way: Bucket["way"]) {
+  const bucket = new Bucket(way);
+  const puts: string[] = [];
+  for (const event of one.events) {
+    if ("deleted" in event) bucket.delete("a", event.at);
+    else {
+      const content = "put" in event ? event.put : (puts[event.copyOf] ?? "");
+      const began = "put" in event && way === "marks" ? event.began : undefined;
+      bucket.put("a", began ?? event.at, content);
+      puts.push(content);
+    }
+  }
+  return bucket;
+}
+
 const scene = (way: Bucket["way"]) =>
   new Bucket(way)
     .put("changed", 1, "old", 7)
@@ -126,6 +153,27 @@ const THEN = {
 const o = { redact: (text: string) => text };
 
 describe.each(["marks", "until"] as const)("the files at a moment, in a bucket with %s", (way) => {
+  it.each(FILE_CASES)("follow the rules Azure's task has too: a file $name", async (one) => {
+    const bucket = fileOf(one, way);
+    let hours = 0;
+    const clock = () => {
+      if (one.late === true) hours += 2;
+      return hours * 60 * 60 * 1000;
+    };
+    const result = await walkFiles(
+      bucket,
+      {
+        moment: one.moment ?? FILE_CASE_MOMENT,
+        through: FILE_CASE_THROUGH,
+        complete: one.complete ?? true,
+        write: true,
+      },
+      { ...o, clock },
+    );
+    expect(outcomeOf(result)).toBe(one.is);
+    expect(bucket.contents()).toEqual(one.has === undefined ? {} : { a: one.has });
+  });
+
   it("are counted first, then put back, and a second run finds nothing left", async () => {
     const bucket = scene(way);
     const counted = await walkFiles(bucket, { ...ASK, write: false }, o);
@@ -144,11 +192,12 @@ describe.each(["marks", "until"] as const)("the files at a moment, in a bucket w
       newer: 0,
       failed: 0,
       firstFailed: [],
+      through: ASK.through,
     });
     expect(bucket.writes).toBe(0);
     const before = [...bucket.files.values()].flat().map(({ id }) => id);
     const result = await walkFiles(bucket, ASK, o);
-    expect(result).toEqual({ ...counted, done: counted.found });
+    expect(result).toEqual({ ...counted, done: counted.found, undo: "2026-06-21T11:59:59.000Z" });
     expect(bucket.contents()).toEqual(THEN);
     // Every version from before is still there.
     const after = [...bucket.files.values()].flat().map(({ id }) => id);
@@ -157,13 +206,22 @@ describe.each(["marks", "until"] as const)("the files at a moment, in a bucket w
     expect(again).toMatchObject({ found: { change: 0, back: 0, remove: 0 }, same: 5 });
   });
 
-  it("can be undone: the files go forward to what they were before", async () => {
-    const bucket = scene(way);
+  it("can be undone by the moment the result names, also what was written until the run", async () => {
+    const bucket = scene(way).put("changed", "2026-06-21T11:00:00.000Z", "after the plan");
     const before = bucket.contents();
-    await walkFiles(bucket, ASK, o);
+    const { undo } = await walkFiles(bucket, ASK, o);
     expect(bucket.contents()).not.toEqual(before);
-    await walkFiles(bucket, { ...ASK, moment: day(20), through: day(22) }, o);
+    await walkFiles(bucket, { ...ASK, moment: String(undo), through: day(22) }, o);
     expect(bucket.contents()).toEqual(before);
+  });
+
+  it("are counted up to now by the cloud's clock, and a run that writes nothing has no undo", async () => {
+    const bucket = scene(way).put("changed", 22, "after the cloud's now");
+    const { through: _, ...ask } = ASK;
+    const counted = await walkFiles(bucket, { ...ask, write: false }, o);
+    expect(counted).toMatchObject({ through: await bucket.time(), newer: 1 });
+    const all = await walkFiles(bucket, { ...ASK, moment: day(23), through: day(23) }, o);
+    expect(all.undo).toBeUndefined();
   });
 
   it("leave what was written or deleted since the plan", async () => {
@@ -245,6 +303,7 @@ describe("many files", () => {
     const broken: ManagedCloudFileStore = {
       putBack: (version, current) => bucket.putBack(version, current),
       remove: (current) => bucket.remove(current),
+      time: () => bucket.time(),
       async *versions() {
         let count = 0;
         for await (const one of bucket.versions()) {

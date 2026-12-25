@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import type {
   ManagedCloudFileStore,
   ManagedCloudFilesResult,
@@ -9,10 +11,11 @@ import {
   MANAGED_CLOUDS,
   type ManagedCloudProjectOptions,
   managedCloudProject,
+  provisionWithValues,
   ScriptedApprovalHandler,
 } from "../testing";
 import { approveCloudFiles, planCloudFiles, runCloudFiles } from "./cloud-files";
-import { fileVersionsText } from "./cloud-files-text";
+import { deletesOldVersions, fileVersionsText } from "./cloud-files-text";
 import { snapshotRun } from "./run";
 
 const NOW = "2026-10-11T12:00:00.000Z";
@@ -31,7 +34,9 @@ const RESULT: ManagedCloudFilesResult = {
   newer: 0,
   failed: 0,
   firstFailed: [],
+  through: "2026-10-11T12:00:00.000Z",
 };
+const UNDO = "2026-10-11T11:59:59.000Z";
 
 /** A bucket with one file of each kind; `writes` are what was asked of it. */
 function bucket() {
@@ -50,6 +55,7 @@ function bucket() {
     ...more,
   });
   const store: ManagedCloudFileStore = {
+    time: async () => NOW,
     async *versions() {
       yield version("a.png", 1, { until: "2026-10-10T00:00:00.000Z" });
       yield version("a.png", 9, { at: "2026-10-10T00:00:00.000Z", current: true });
@@ -71,8 +77,11 @@ function bucket() {
 
 type Cloud = (typeof MANAGED_CLOUDS)[number];
 
-async function deployed(id: Cloud, options: ManagedCloudProjectOptions & { since?: string } = {}) {
-  const { since = "2026-09-01T00:00:00Z", ...rest } = options;
+async function deployed(
+  id: Cloud,
+  options: ManagedCloudProjectOptions & { since?: string; ownRules?: true } = {},
+) {
+  const { since = "2026-09-01T00:00:00Z", ownRules, ...rest } = options;
   const { store, writes } = bucket();
   let now = NOW;
   const project = await managedCloudProject(id, {
@@ -91,13 +100,15 @@ async function deployed(id: Cloud, options: ManagedCloudProjectOptions & { since
       const components = { ...target.components, storage };
       return { ...plan, target: { ...target, components } } as typeof plan;
     },
-    outputs: { files: { bucket: "files", ...(id === "aws" ? {} : { since }) } },
+    outputs: {
+      files: { bucket: "files", ...(ownRules === true ? { own_rules: true } : { since }) },
+    },
     cloud:
       id === "azure"
         ? {
             putFilesBack: async ({ write }) => {
               if (write) writes.push("copy a.png-1", "copy b.png-1", "delete c.png-9");
-              return write ? { ...RESULT, done: RESULT.found } : RESULT;
+              return write ? { ...RESULT, done: RESULT.found, undo: UNDO } : RESULT;
             },
           }
         : { fileStore: () => store },
@@ -148,9 +159,13 @@ describe.each(MANAGED_CLOUDS)("an app's files put back on %s (feature 104)", (id
     expect(details).toContain("It copies 3 MB");
     expect(details).toContain("this can be undone the same way");
     expect(details.includes("Azure doesn't say when a file was deleted")).toBe(id === "azure");
+    expect(details.includes("gets back what it had first")).toBe(id === "azure");
 
     const result = await runCloudFiles(run, plan);
     expect(result.done).toEqual(plan.found);
+    const { lines } = deps.reporter as unknown as { lines: { message: string }[] };
+    // Not when OpsCrew looked: what the app wrote until the run would go back too.
+    expect(lines.at(-1)?.message).toContain(`put the files back to ${UNDO}`);
     expect([...writes].sort()).toEqual(["copy a.png-1", "copy b.png-1", "delete c.png-9"]);
     expect(JSON.stringify(deps.audit)).toContain("put the app's files back to a moment");
   });
@@ -184,7 +199,6 @@ describe.each(MANAGED_CLOUDS)("an app's files put back on %s (feature 104)", (id
     later("2026-10-11T12:05:00.000Z");
     const same = await planCloudFiles(run, { moment: "2026-10-09T10:00:00+02:00" });
     expect(same.hash).toBe(one.hash);
-    expect(same.through).not.toBe(one.through);
     const other = await planCloudFiles(run, { moment: "2026-10-09T08:00:01Z" });
     expect(other.hash).not.toBe(one.hash);
     const found = { change: 2, back: 1, remove: 1 };
@@ -196,11 +210,24 @@ describe.each(MANAGED_CLOUDS)("an app's files put back on %s (feature 104)", (id
     expect((await planCloudFiles(more.run, { moment: MOMENT })).hash).not.toBe(one.hash);
   });
 
+  it("removes no file as new where the user's own rules end the old versions", async () => {
+    const { run } = await deployed(id, { ownRules: true });
+    const plan = await planCloudFiles(run, { moment: MOMENT });
+    expect(plan.complete).toBe(false);
+    expect(plan.lines.join("\n")).toContain("OpsCrew can't be sure");
+  });
+
+  it("takes when it looked from the cloud's clock, not from this computer's", async () => {
+    const { run, later } = await deployed(id);
+    later("2026-10-11T15:00:00.000Z");
+    expect((await planCloudFiles(run, { moment: MOMENT })).through).toBe(NOW);
+  });
+
   it("says what a moment from longer ago can't bring back", async () => {
     const { run } = await deployed(id);
     const plan = await planCloudFiles(run, { moment: "2026-10-01T08:00:00Z" });
     expect(plan.complete).toBe(false);
-    expect(plan.lines.join("\n")).toContain("no longer has every version from then");
+    expect(plan.lines.join("\n")).toContain("OpsCrew can't be sure");
   });
 
   it("doesn't remove a file as new once its old version may have gone", async () => {
@@ -262,6 +289,30 @@ describe("a run that doesn't get to the end", () => {
     expect(JSON.stringify(deps.audit)).toContain("1 failed");
   });
 
+  it("says when it did more than was approved, and when it took too long to be sure", async () => {
+    const { run, deps } = await deployed("azure", {
+      cloud: {
+        putFilesBack: async ({ write }) =>
+          write
+            ? {
+                ...RESULT,
+                found: { change: 1, back: 4, remove: 0 },
+                done: { change: 1, back: 4, remove: 0 },
+                unknown: 1,
+              }
+            : RESULT,
+      },
+    });
+    const plan = await planCloudFiles(run, { moment: MOMENT });
+    await approveCloudFiles(run, plan, "opscrew restore --files");
+    await runCloudFiles(run, plan);
+    const { lines } = deps.reporter as unknown as { lines: { message: string }[] };
+    const said = lines.map(({ message }) => message).join("\n");
+    expect(said).toContain("4 files were brought back where the plan counted 1");
+    expect(said).toContain("1 file without a version from then stayed");
+    expect(JSON.stringify(deps.audit)).toContain("more than the plan counted");
+  });
+
   it("is in the audit log when the cloud lost sight of it", async () => {
     let write = false;
     const { run, deps } = await deployed("azure", {
@@ -321,8 +372,36 @@ describe("what the approval of a provision says of old versions", () => {
       { type: "azurerm_container_app_job", name: "files_task", action: "create" },
     ];
     expect(text(azure, null, 7)).toContain("files task");
+    expect(text(azure, null, 7)).toContain("Data Lake");
     const fresh = [{ type: "azurerm_storage_account", name: "app", action: "create" }];
     expect(text(fresh, null, 7)).not.toContain("neither is replaced");
+  });
+
+  it("needs the app's name typed when old versions that are kept today may go", () => {
+    const deletes = (changes: object[], before: number | null, after: number | null) =>
+      deletesOldVersions({
+        changes: changes as never,
+        planJson: { output_changes: { files_kept_days: { before, after } } },
+      });
+    for (const type of ["aws_s3_bucket", "azurerm_storage_account", "google_storage_bucket"]) {
+      expect(deletes([], null, 7)).toBe(true);
+      expect(deletes([{ type, name: "app", action: "create" }], null, 7)).toBe(false);
+      expect(deletes([{ type, name: "app", action: "update" }], null, 7)).toBe(true);
+    }
+    expect(deletes([], 30, 7)).toBe(true);
+    expect(deletes([], 7, 30)).toBe(false);
+    expect(deletes([], 7, 7)).toBe(false);
+    expect(deletesOldVersions({ changes: [], planJson: {} })).toBe(false);
+  });
+
+  it("says that a rule of the user's stays, once", () => {
+    const rules = (before: string | null, after: string | null) =>
+      fileVersionsText({
+        changes: [],
+        planJson: { output_changes: { files_rules: { before, after } } },
+      });
+    expect(rules(null, "yours")).toContain("a lifecycle rule of yours");
+    expect(rules("yours", "yours")).toBe("");
   });
 
   it("is the new time when only that changes, and nothing otherwise", () => {
@@ -331,5 +410,69 @@ describe("what the approval of a provision says of old versions", () => {
     expect(text([], 7, 7)).toBe("");
     expect(text([], null, null)).toBe("");
     expect(fileVersionsText({ changes: [], planJson: {} })).toBe("");
+  });
+});
+
+describe.each(MANAGED_CLOUDS)("a provision on %s that ends old versions (feature 104)", (id) => {
+  const RULE = {
+    aws: "aws_s3_bucket_lifecycle_configuration.uploads",
+    azure: "azurerm_storage_management_policy.app",
+    gcp: "terraform_data.files_since",
+  }[id];
+  const BUCKET = {
+    aws: "aws_s3_bucket.uploads",
+    azure: "azurerm_storage_account.app",
+    gcp: "google_storage_bucket.app",
+  }[id];
+
+  /** `opscrew provision` again, whose plan is the first that keeps old versions. */
+  async function again(own: boolean, held: string[]) {
+    const looked: unknown[] = [];
+    const its = await deployed(id, {
+      cloud: {
+        ownFileRules: async (input) => {
+          looked.push(input);
+          return own;
+        },
+      },
+    });
+    const { engine, plan, deps } = its;
+    engine.resources = [...engine.resources, ...held];
+    const { plan: planned } = engine;
+    engine.plan = async (...input) => ({
+      ...(await planned(...input)),
+      changes: [{ address: RULE, type: "x", name: "y", action: "create" }] as never,
+      planJson: { output_changes: { files_kept_days: { before: null, after: 7 } } },
+    });
+    looked.length = 0;
+    const provision = async (planOnly: boolean) =>
+      provisionWithValues(id, deps, { plan, engine, planOnly });
+    const storage = async () =>
+      readFile(join(deps.paths.root, plan.infra.dir, "storage.tf"), "utf8");
+    return { ...its, looked, provision, storage };
+  }
+
+  it("asks for the app's name typed", async () => {
+    const { provision, requests, engine } = await again(false, [BUCKET]);
+    await provision(false);
+    expect(requests().find(({ kind }) => kind === "iac-apply")).toMatchObject({
+      allowDestroy: true,
+      confirmPhrase: "shop-api",
+    });
+    expect(engine.applied).toBe(1);
+  });
+
+  it("leaves a rule of the user's alone, and looks before it plans", async () => {
+    const { provision, storage, looked } = await again(true, [BUCKET, RULE]);
+    await provision(true);
+    expect(looked).toEqual([expect.objectContaining({ appName: "shop-api", environment: "prod" })]);
+    expect(await storage()).toContain(`from = ${RULE}`);
+    expect(await storage()).not.toContain('"old-versions"');
+  });
+
+  it("looks at nothing before the app has a bucket", async () => {
+    const { provision, looked } = await again(true, []);
+    await provision(true);
+    expect(looked).toEqual([]);
   });
 });

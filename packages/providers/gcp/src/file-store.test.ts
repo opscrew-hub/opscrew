@@ -4,7 +4,11 @@ import { createGcpConnector } from "./connector";
 import { GCP_MANAGED_PROVIDER } from "./index";
 
 /** The files of an app, with the bucket of an earlier design when `bucket` is set. */
-function render(bucket: boolean, days?: number) {
+function render(
+  bucket: boolean,
+  days?: number,
+  more: { ownFileRules?: boolean; stateResources?: string[] } = {},
+) {
   const target = GCP_MANAGED_PROVIDER.designTarget?.({
     facts: {
       appKind: "fullstack",
@@ -37,6 +41,7 @@ function render(bucket: boolean, days?: number) {
     target: { ...target, components },
     githubRepo: "acme/shop",
     filesImage: "node@sha256:0",
+    ...more,
   });
   return new Map(files?.map(({ path, content }) => [path.split("/").at(-1), content]));
 }
@@ -53,6 +58,29 @@ describe("the old versions a Cloud Storage bucket keeps (feature 104)", () => {
       expect(bucket).toMatch(new RegExp(`days_since_noncurrent_time = ${kept}\\n`));
       expect(files.get("outputs.tf")).toContain(`output "files_kept_days" {\n  value = ${kept}\n}`);
     }
+  });
+
+  it("are known since the bucket was made, also when another takes its place", () => {
+    expect(render(true).get("storage.tf")).toContain(
+      "triggers_replace = google_storage_bucket.app.id",
+    );
+  });
+
+  it("are the user's to end where the bucket has a rule of theirs, which stays", () => {
+    const files = render(true, 7, {
+      ownFileRules: true,
+      stateResources: ["terraform_data.files_since"],
+    });
+    const bucket = files.get("storage.tf") ?? "";
+    expect(bucket).toMatch(/versioning \{\n\s+enabled = true/);
+    expect(bucket).not.toContain("lifecycle_rule {");
+    expect(bucket).toContain("ignore_changes = [lifecycle_rule]");
+    expect(bucket).toContain("from = terraform_data.files_since");
+    expect(files.get("outputs.tf")).toContain('output "files_rules" {\n  value = "yours"\n}');
+    expect(files.get("outputs.tf")).toContain("own_rules = true");
+    expect(files.get("outputs.tf")).not.toMatch(/files_kept_days|files_since/);
+    const first = render(true, 7, { ownFileRules: true, stateResources: [] });
+    expect(first.get("storage.tf")).not.toContain("removed {");
   });
 
   it("change nothing for an app without a bucket", () => {
@@ -79,6 +107,8 @@ function storage(
     /** How many calls one copy takes. */
     steps?: number;
     answers?: (call: Call, tries: number) => Response | undefined;
+    /** Does what is asked, and the connection breaks before the answer. */
+    lose?: (call: Call) => boolean;
   } = {},
 ) {
   const calls: Call[] = [];
@@ -105,6 +135,7 @@ function storage(
       .map(decodeURIComponent);
     const all = objects[name] ?? [];
     const live = all.find((one) => one.timeDeleted === undefined);
+    if (method === "GET") return live === undefined ? json({}, 404) : json(live);
     if (method === "DELETE" && live === undefined) return json({}, 404);
     if (query.get("ifGenerationMatch") !== (live?.generation ?? "0")) return json({}, 412);
     const old = all.find((one) => one.generation === query.get("sourceGeneration"));
@@ -123,7 +154,10 @@ function storage(
   const fetch: FetchLike = async (input, init) => {
     const call = { method: String(init?.method ?? "GET"), url: new URL(String(input)) };
     calls.push(call);
-    return o.answers?.(call, calls.length) ?? answer(call);
+    const said = o.answers?.(call, calls.length) ?? answer(call);
+    if (o.lose?.(call) === true) throw new TypeError("fetch failed");
+    said.headers.set("date", "Wed, 10 Jun 2026 00:00:07 GMT");
+    return said;
   };
   const waits: number[] = [];
   const connector = createGcpConnector({
@@ -202,6 +236,92 @@ describe("the files of a Cloud Storage bucket (feature 104)", () => {
     live.timeDeleted = DAY(6);
     expect(await store.remove(now)).toBe("changed");
     expect(objects.a).toHaveLength(2);
+  });
+
+  it("knows its own write after the answer to it was lost, and not another's", async () => {
+    let lost = 0;
+    const { store, listed, objects } = storage(
+      { a: two() },
+      { lose: ({ method }) => method !== "GET" && ++lost % 2 === 1 },
+    );
+    const [old, now] = (await listed()) as [ManagedCloudFileVersion, ManagedCloudFileVersion];
+    expect(await store.putBack(old, now)).toBe("done");
+    const live = (await listed()).find(({ current }) => current) as ManagedCloudFileVersion;
+    expect(live.checksum).toBe("one");
+    expect(await store.remove(live)).toBe("done");
+    expect(objects.a).toHaveLength(3);
+
+    const other = storage(
+      { a: two() },
+      {
+        answers: ({ method }) =>
+          method === "POST" ? new Response("{}", { status: 412 }) : undefined,
+      },
+    );
+    expect(await other.store.putBack(old, now)).toBe("changed");
+    let tries = 0;
+    const busy = storage(
+      { a: two() },
+      {
+        answers: ({ method }) =>
+          method === "GET" ? undefined : new Response("{}", { status: tries++ === 0 ? 503 : 412 }),
+      },
+    );
+    expect(await busy.store.putBack(old, now)).toBe("changed");
+    tries = 0;
+    expect(await busy.store.remove(now)).toBe("changed");
+  });
+
+  it("says the time by Google's clock", async () => {
+    expect(await storage({}).store.time()).toBe("2026-06-10T00:00:07.000Z");
+  });
+
+  it("tells a lifecycle rule of the user's from its own", async () => {
+    const mine = (days: number) => ({
+      action: { type: "Delete" },
+      condition: { daysSinceNoncurrentTime: days, isLive: false },
+    });
+    const look = (
+      rule: unknown[] | undefined,
+      outputs: Record<string, unknown> = {},
+      status = 200,
+    ) => {
+      const { connector, calls } = storage(
+        {},
+        {
+          answers: () =>
+            new Response(JSON.stringify(rule === undefined ? {} : { lifecycle: { rule } }), {
+              status,
+            }),
+        },
+      );
+      const own = connector.ownFileRules?.({
+        region: "europe-west1",
+        appName: "shop",
+        environment: "prod",
+        target: { components: {} },
+        outputs,
+      });
+      return { own, calls };
+    };
+    expect(await look(undefined).own).toBe(false);
+    // Google's rules have no name: OpsCrew's is known by what it does.
+    const { own, calls } = look([mine(7)]);
+    expect(await own).toBe(false);
+    expect(calls[0]?.url.pathname).toMatch(/^\/storage\/v1\/b\/opscrew-shop-prod-assets/);
+    expect(await look([mine(30)], { files_kept_days: 30 }).own).toBe(false);
+    expect(await look([mine(365)]).own).toBe(true);
+    expect(await look([mine(7), mine(365)]).own).toBe(true);
+    const archive = {
+      action: { type: "SetStorageClass", storageClass: "ARCHIVE" },
+      condition: { age: 9 },
+    };
+    expect(await look([archive]).own).toBe(true);
+    expect(await look([{ ...mine(7), condition: { ...mine(7).condition, age: 1 } }]).own).toBe(
+      true,
+    );
+    expect(await look(undefined, {}, 404).own).toBe(false);
+    await expect(look(undefined, {}, 403).own).rejects.toThrow(/lifecycle rules/);
   });
 
   it("tries again what Google is too busy for, then says so", async () => {
