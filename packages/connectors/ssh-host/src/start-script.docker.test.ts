@@ -29,7 +29,7 @@ const UBUNTU =
 const NAME = `opscrew-start-script-${process.pid}`;
 const DOCKERFILE = `FROM ${UBUNTU}
 RUN apt-get update -qq \\
- && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends systemd systemd-sysv dbus tmux \\
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends systemd systemd-sysv dbus tmux procps \\
  && rm -rf /var/lib/apt/lists/* \\
  && systemctl mask getty.target console-getty.service systemd-logind.service
 STOPSIGNAL SIGRTMIN+3
@@ -73,7 +73,7 @@ const GAME = `#!/bin/bash
 case "$1" in
   start)
     echo "game starts with $(cat serverfiles/mods 2>/dev/null)" >> starts
-    pgrep -u "$(id -u)" -f leftover > leftovers || true
+    ps -u "$(id -u)" -o args= | grep '^leftover' > leftovers || true
     tmux -L armarserver-1 new-session -d -s armarserver "sleep 100000" ;;
   stop) tmux -L armarserver-1 kill-server || true ;;
 esac
@@ -170,7 +170,7 @@ echo secret > /root/key`);
     expect(facts).toMatch(/NoNewPrivs:\s+1\n/);
     expect(facts).not.toContain("escaped");
     expect(facts).not.toMatch(/INVOCATION_ID|JOURNAL_STREAM/);
-    // systemd ended what the script left running, before the game started.
+    // The helper ended what the script left running, before the game started.
     expect(file(`${HOME}/leftovers`)).toBe("");
     expect(ok(`runuser -u deploy -- cat ${STATE}/last-start`)).toMatch(/^outcome=ok\n/);
     expect(sh(`runuser -u ${USER} -- cat ${STATE}/last-start`).exitCode).not.toBe(0);
@@ -182,7 +182,8 @@ echo secret > /root/key`);
 
   it("runs again at a restart, with the files deployed since", () => {
     deploy(APPROVED, "two");
-    ok(`systemctl restart ${UNIT}`);
+    const done = sh(`systemctl restart ${UNIT}`);
+    expect(done.exitCode, sh(`journalctl -u ${UNIT} -o cat -n 40`).stdout).toBe(0);
     expect(file(`${HOME}/starts`).split("\n").at(-1)).toBe("game starts with two");
   }, 120_000);
 
@@ -191,14 +192,13 @@ echo secret > /root/key`);
     const starts = file(`${HOME}/starts`);
     ok(`touch ${HOME}/broken`);
     expect(start().exitCode).not.toBe(0);
-    ok("sleep 3");
+    ok(`sleep 3; rm ${HOME}/broken`);
     expect(sh(`systemctl is-active ${UNIT}`).stdout.trim()).toBe("failed");
     expect(file(`${HOME}/starts`)).toBe(starts);
     expect(file(`${STATE}/last-start`)).toMatch(
       /^outcome=failed\n[\s\S]*\nexit=9\n\ninstalling two\nthe mod site said 404$/,
     );
     expect(ok(`journalctl -u ${UNIT} -o cat | grep -c 'Its last lines are above'`)).toBe("1");
-    ok(`rm ${HOME}/broken`);
   }, 120_000);
 
   it("refuses a changed script, however it was changed", () => {

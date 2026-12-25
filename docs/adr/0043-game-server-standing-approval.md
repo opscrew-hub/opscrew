@@ -816,8 +816,8 @@ agent stay as they were.
   limits, with no capability and no way to get one, with an environment of its own that holds no token, password or
   key, and nothing on its standard input. Root runs only the helper around it.
 - **When not.** The game doesn't start when the script or a file is missing, when the script differs, when
-  it fails or runs longer than 30 minutes, or while the game already runs outside its unit. systemd ends what
-  the script left running. Nothing starts the game again by itself, so a failure doesn't come back to a download
+  it fails or runs longer than 30 minutes, or while the game already runs outside its unit. The helper
+  ends what the script left running. Nothing starts the game again by itself, so a failure doesn't come back to a download
   site in a loop.
 - **What the server records:** the script's name, times, exit code and, after a failure, its last 20 lines,
   in a file the deploy user may read. The agent and `opscrew status` mask secrets in them.

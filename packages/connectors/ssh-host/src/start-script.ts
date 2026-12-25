@@ -62,6 +62,11 @@ export function startScriptStateDir(app: string): string {
   return `${START_SCRIPT_STATE_DIR}/${AppNameSchema.parse(app)}`;
 }
 
+/** The game's unit (`linuxGsmUnitName`, which this module can't import: `linuxgsm.ts` uses it). */
+function linuxGsmUnit(app: string): string {
+  return `opscrew-gamesrv-${AppNameSchema.parse(app)}.service`;
+}
+
 /** The unit's lines for a game with a start script. `!` keeps its sandbox and drops only `User=`. */
 export function startScriptUnitLines(app: string): { before: string[]; writable: string[] } {
   return {
@@ -201,6 +206,27 @@ refuse() {
   exit 1
 }
 
+# Ends what the script left running, in whatever session: all else in the unit's cgroup. The game
+# isn't there yet.
+end_leftovers() {
+  group=$(sed -n 's/^0:://p; s/^[0-9]*:name=systemd://p' /proc/self/cgroup | head -n 1)
+  [ "\${group##*/}" = '${linuxGsmUnit(app)}' ] || return 0
+  for base in /sys/fs/cgroup /sys/fs/cgroup/systemd; do
+    [ -r "$base$group/cgroup.procs" ] || continue
+    tries=0
+    while [ "$tries" -lt 50 ]; do
+      left=0
+      while read -r pid; do
+        [ "$pid" = "$$" ] || { left=1; kill -KILL "$pid" 2>/dev/null || :; }
+      done < "$base$group/cgroup.procs"
+      [ "$left" = 1 ] || return 0
+      tries=$((tries + 1))
+      sleep 0.1
+    done
+    return 0
+  done
+}
+
 # Never beside a running game: one started by hand runs outside this unit.
 for socket in "$home/.tmux/tmux-$(id -u "$user")/${serverScript}"-*; do
   [ -S "$socket" ] || continue
@@ -230,14 +256,13 @@ done
 { rm -f "$run/release.tar" &&
   chown -R "root:$user" "$run" &&
   find "$run" -type d -exec chmod 0750 {} + &&
-  find "$run/files" -type f -exec chmod 0440 {} + &&
-  chmod 0550 "$run/files/$script"; } ||
+  find "$run/files" -type f -exec chmod 0640 {} + &&
+  chmod 0750 "$run/files/$script"; } ||
   refuse server "OpsCrew's helper could not prepare its start script $script. Check the server's free disk space, then start it again."
 
 echo "opscrew: Running the start script $script before the game starts."
 rc=0
 began=$(date +%s)
-# systemd ends whatever the script leaves running, before the game starts and after a failure.
 (umask 022
 exec systemd-cat -t opscrew-start-script timeout -k 15 "$limit" setpriv --reuid "$user" --regid "$user" \\
   --init-groups --inh-caps=-all --bounding-set=-all --no-new-privs -- \\
@@ -245,6 +270,7 @@ exec systemd-cat -t opscrew-start-script timeout -k 15 "$limit" setpriv --reuid 
   HOME="$home" USER="$user" OPSCREW_GAME_HOME="$home" OPSCREW_GAME_FILES="$home/serverfiles" \\
   OPSCREW_GAME_SCRIPT='${serverScript}' OPSCREW_RELEASE_FILES="$run/files" \\
   "$run/files/$script" </dev/null) || rc=$?
+end_leftovers
 rm -rf -- "$run"
 if [ "$rc" = 0 ]; then
   record ok 0
