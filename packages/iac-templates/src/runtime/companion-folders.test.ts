@@ -153,7 +153,10 @@ describe("the owner of a new folder", () => {
     expect(services[COMPANION_FOLDERS_SERVICE].deploy.placement).toEqual(
       services.pg.deploy.placement,
     );
-    expect(services[COMPANION_FOLDERS_SERVICE].entrypoint.at(-1)).toContain("deploy the app again");
+    // It goes on looking after its first ten minutes: an image may take longer to download (#621).
+    expect(services[COMPANION_FOLDERS_SERVICE].entrypoint.at(-1)).toContain(
+      "else sleep 60; fi; done",
+    );
     expect(services.pg.shm_size).toBeUndefined();
     expect(services.pg.volumes).toContainEqual({
       type: "tmpfs",

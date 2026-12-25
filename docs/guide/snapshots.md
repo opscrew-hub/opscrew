@@ -113,9 +113,14 @@ by hand, before a release and on the schedule.
   when the app will stop.
 - **They always start again,** also when the copy fails or the snapshot is cut off. When the server
   itself restarts during the copy, Docker starts them. When the snapshot is killed, the next one
-  starts them first.
+  starts them first: only the companions while the app is closed for
+  [maintenance](maintenance.md), and nothing in an app you stopped. The app of locked
+  [encrypted data](encryption-at-rest.md) starts with `npx opscrew unlock`.
+- **Only when it fits.** OpsCrew first compares the folder's size with the free space. When less than
+  1 GiB or 10% of the disk would stay free beside a copy of that size, it stops nothing and takes no
+  snapshot.
 - **A database that doesn't stop cleanly** within 120 seconds is not copied: the snapshot fails and
-  everything starts again.
+  everything starts again. A companion that only reads the folder doesn't matter here.
 - `--skip vol_<name>` (hyphens as underscores) leaves the folder out of one snapshot, and stops
   nothing for it.
 - **Not everywhere:** OpsCrew can't stop containers for a scheduled copy in your

@@ -554,8 +554,9 @@ until then the old one keeps running.
   container with `--network none` and no Docker socket.
 - **Safe scale-out and drained scale-in:** On `scale-out`, the controller starts the next declared
   copy, waits for its HTTP health check on `app-proxy:18090` (holding `.start.lock` for up to about
-  3½ minutes — 30 checks × 5 s timeout + 2 s sleep — so a deploy arriving concurrently waits until
-  the check finishes or times out), adds it to `.controllers/active-copies`, and reloads front
+  3½ minutes — 30 checks × 5 s timeout + 2 s sleep, or for
+  [`deploy.healthTimeoutSeconds`](zero-downtime.md#an-app-that-starts-slowly) when the plan sets it —
+  so a deploy arriving concurrently waits until the check finishes or times out), adds it to `.controllers/active-copies`, and reloads front
   upstreams (`start.sh upstreams`). On `scale-in` (only when `allowScaleInRemoval: true`), it
   removes the copy from `active-copies` and reloads front upstreams **first**, waits
   `drainSeconds + 2 × healthCheckIntervalSeconds` for in-flight requests to drain, and only then

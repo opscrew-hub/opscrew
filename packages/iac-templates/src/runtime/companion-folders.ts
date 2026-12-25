@@ -133,10 +133,6 @@ export const COMPANION_FOLDERS_SERVICE = "companion_folders";
 
 const FOLDERS_MEMORY_MB = 16;
 
-/** What the Swarm's service logs at the end of its ten minutes. */
-const SWARM_FOLDERS_DONE =
-  "OpsCrew gave the companions' new folders their owner for 10 minutes and now stops looking. If a companion's image took longer to download and it can't write to its folder, deploy the app again.";
-
 /**
  * The one-shot service {@link COMPANION_FOLDERS_SERVICE} of a stack in the user's Portainer, whose
  * companions with such a folder wait until it succeeded; Compose made every container, and so the
@@ -158,14 +154,15 @@ export function companionFoldersService(plan: DeployPlan): object | undefined {
 
 /**
  * {@link companionFoldersService} on a Docker Swarm, which has no one-off service a stack waits for:
- * it looks at the folders every few seconds for ten minutes after each start, says so and sleeps. A
- * companion that could not write to its folder yet is started again by Swarm; one whose image took
- * longer than that to download needs another deploy, which starts this service again.
+ * it looks at the folders every few seconds for ten minutes after each start, then every minute, for
+ * a companion whose image takes longer to download (a deploy doesn't start this service again, as
+ * nothing in it changes). A companion that could not write to its folder yet is started again by
+ * Swarm.
  */
 export function swarmCompanionFoldersService(plan: DeployPlan): object | undefined {
   const folders = companionFolders(plan);
   if (folders.length === 0) return undefined;
-  const loop = `i=0; while [ "$i" -lt 200 ]; do ( ${ownScript(folders)} ); i=$((i + 1)); sleep 3; done; echo ${shellQuote(SWARM_FOLDERS_DONE)}; while :; do sleep 3600; done`;
+  const loop = `i=0; while :; do ( ${ownScript(folders)} ); if [ "$i" -lt 200 ]; then i=$((i + 1)); sleep 3; else sleep 60; fi; done`;
   return {
     image: IMAGES.busybox.ref,
     user: "0:0",
