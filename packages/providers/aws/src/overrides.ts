@@ -19,7 +19,7 @@ import {
   ecsAutoscaleInitialDesiredCount,
 } from "./ecs-autoscale";
 import { checkEcsEc2Fit } from "./ecs-task";
-import { awsAppBucket, awsBucketPrice, checkBucketSetting } from "./file-access";
+import { awsBucketPrice, checkBucketSetting } from "./file-access";
 import {
   AWS_CLOUDFRONT_TRAFFIC,
   AWS_UNIT_RATES_USD,
@@ -221,7 +221,7 @@ export function applyAwsOverrides(
         );
       }
       const configKey = field === "config" && sub !== undefined ? sub : field;
-      if (head === "storage" && awsAppBucket(draft) !== undefined) {
+      if (head === "storage" && typeof comp.config.appAccess === "boolean") {
         checkBucketSetting(configKey, expr);
       }
       if (field === "service" && parts.length === 2 && typeof entry.value === "string") {

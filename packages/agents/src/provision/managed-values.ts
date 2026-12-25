@@ -24,6 +24,7 @@ import {
   readTextIfExists,
   upperFirst,
 } from "@opscrew/core";
+import { isStorageKeyName } from "@opscrew/detect";
 import { isBuildValue, serviceUrlKind } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -44,7 +45,7 @@ import {
   splitSettingOf,
 } from "../shared/app-env";
 import { changeGenerated, GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
-import { MANAGED_BUCKET } from "../shared/cloud-bucket";
+import { connectedBucket, MANAGED_BUCKET } from "../shared/cloud-bucket";
 import { makesDatabase, replacesDatabase } from "../shared/cloud-data";
 import { readValidJson } from "../shared/files";
 import { writeManagedSecrets } from "../shared/managed-cloud";
@@ -1163,6 +1164,37 @@ function needlessNames(
       .map(({ name }) => name)
       .filter((name) => !reads.has(name) && !input.has(name)),
   );
+}
+
+/**
+ * What to do with the keys of the app's former storage that `connector`'s store still has, once the
+ * app is connected to OpsCrew's bucket: nothing deletes them there.
+ */
+export async function leftStorageKeys(
+  deps: Pick<PhaseDeps, "paths">,
+  input: {
+    plan: DeployPlan;
+    connector: Pick<ManagedCloudConnector, "storedSecrets">;
+    region: string;
+    store: string;
+  },
+): Promise<string | undefined> {
+  const { plan, connector, region, store } = input;
+  if (connectedBucket(plan) === undefined) return undefined;
+  const gets = new Set(plan.app.env.map(({ name }) => name));
+  const names = ((await readFacts(deps))?.envVars ?? [])
+    .map(({ name }) => name)
+    .filter((name) => isStorageKeyName(name) && !gets.has(name));
+  if (names.length === 0) return undefined;
+  const left = await connector.storedSecrets?.({
+    region,
+    appName: plan.app.name,
+    environment: deps.paths.environment,
+    names,
+  });
+  if (left === undefined || left.length === 0) return undefined;
+  const one = left.length === 1;
+  return `${listText(left)} ${one ? "is" : "are"} still in ${store}, from when the app used storage of its own, and the app no longer gets ${one ? "it" : "them"}. Once the app runs with its bucket and you copied its files, delete ${one ? "it" : "them"} there and revoke the key where you made it.`;
 }
 
 /** What went with a service that is no longer in the state; nothing when the store has it all. */

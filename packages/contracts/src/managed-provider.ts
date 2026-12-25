@@ -547,6 +547,8 @@ export interface ManagedCloudAppBucket {
   readonly egressGbPerMonth: number;
   /** The app's infrastructure has one already whose name the cloud completed: it keeps its name. */
   readonly existing?: true;
+  /** The app no longer uses it: it stays with its files, without the app's way in. */
+  readonly connected?: false;
 }
 
 /** Plain-data definition exported as default / named export by `@opscrew/provider-<id>`. */

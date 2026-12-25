@@ -174,9 +174,26 @@ settings or delete a file's old versions. The bucket is private, and answers ove
 - **What the app gets:** the bucket's name in the variable its code reads (`S3_BUCKET` when OpsCrew finds
   none, and `design` says so), `AWS_REGION` and `AWS_DEFAULT_REGION`. On Lambda, AWS sets those two, and
   the app reads the bucket's name from its secret store at start, like its other settings.
-- **Pass no key and no endpoint in the code.** Create the client without them, `new S3Client({})` or
+- **The app gets no key and no endpoint.** Create the client without them, `new S3Client({})` or
   `boto3.client("s3")`, and it finds the sign-in by itself. `design` names the files that pass keys, and
-  `npx opscrew adapt` changes them.
+  `npx opscrew adapt` changes them. MinIO's own client can't sign in this way: with it, OpsCrew keeps your
+  storage unless you answer `false`, and `adapt` then changes the code to AWS's client.
+- **On your own computer** the app can go on using MinIO, or another storage with keys. Put the keys in
+  `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, which the client reads by itself, and pass the endpoint
+  only when the environment has one:
+
+  ```ts
+  const endpoint = process.env.S3_ENDPOINT;
+  const s3 = new S3Client(endpoint ? { endpoint, forcePathStyle: true } : {});
+  ```
+
+- **AWS keys the app uses for something else** (SES, SQS, Bedrock) go too when they are in
+  `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. Before the deploy, give that client keys under names of
+  its own, such as `SES_ACCESS_KEY_ID`.
+- **The keys of your former storage** stay in AWS's store, where the app no longer reads them. `provision`
+  names them: once the app runs with its bucket, delete them there and revoke the key.
+- **No file can be public.** An upload that asks for it (`ACL: "public-read"`) fails. Show files through
+  the app, or with a link it signs.
 - **A signed link works for a few hours at most,** even when the app asks for days, because it ends with
   the sign-in that made it. Sign a link when the page is opened, and don't store it or send it in an email:
 
@@ -194,10 +211,14 @@ settings or delete a file's old versions. The bucket is private, and answers ove
   what OpsCrew has of the app, and `design` says so. The answer `keepExternalServices.s3` in
   `npx opscrew interview` decides it: `true` keeps your storage, with its name and keys as the app's
   variables, and `false` makes the bucket. OpsCrew doesn't copy files between the two.
-- **An app that is deployed already** stays as it is, with the bucket an earlier OpsCrew made, until you
-  answer `false`. That bucket is then connected, with its files. A bucket policy or a CORS rule that you
-  set on it by hand is replaced.
-- **Going back to your own storage** leaves the bucket and its files where they are.
+- **An app that is deployed already** keeps its storage until you answer `false`, on any computer, also one
+  without the infrastructure's state. From the next deploy after that answer it looks for its files in the
+  bucket, so copy them there first. A bucket that an earlier OpsCrew made is then connected, and a bucket
+  policy or a CORS rule that you set on it by hand is replaced.
+- **Going back to your own storage** (`true`) leaves the bucket and its files where they are, and you pay
+  for what it holds.
+- **`provision` never deletes the bucket.** When a plan would, because `opscrew/plan.yaml` lost it for
+  example, it names the bucket and stops before anything changes. `opscrew design` puts the bucket back.
 - **Each environment** has a bucket and a role of its own.
 
 ### Old versions of the app's files

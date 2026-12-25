@@ -39,7 +39,7 @@ import { managedCloudVariableInputs } from "../provision/publish";
 import { type RunningCompute, runningVariables } from "../provision/running-variables";
 import type { ProvisionServices } from "../provision/types";
 import { changeGenerated, GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
-import { deletedDataTexts } from "../shared/cloud-data";
+import { deletedDataTexts, requireBucketKept } from "../shared/cloud-data";
 import { dataTaskInput, dataTaskText } from "../shared/data-task";
 import { approveAndWriteRenderedFiles, readValidJson } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
@@ -384,6 +384,7 @@ export async function runGcpProvision(
     ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
   });
   const planSummary = planned.summary;
+  await requireBucketKept(deps, plan, planSummary.changes, options.planOnly);
   await requireProject(deps, plan, planSummary.planJson);
 
   const policyResults = evaluatePlanPolicies(planSummary.planJson, plan);
@@ -410,7 +411,7 @@ export async function runGcpProvision(
 
   // Saved like a server target's plan, so the hash shown can be approved by a later run.
   await saveManagedPlan(deps, planned, policyResults);
-  const deleted = deletedDataTexts(plan, planSummary.changes);
+  const deleted = deletedDataTexts(planSummary.changes);
 
   values.newDatabase?.(planSummary.changes);
   const dnsInput = { plan, compute: target.compute, zone: options.cloudflare };

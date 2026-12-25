@@ -420,7 +420,8 @@ describe("109 an app that is deployed already", () => {
 });
 
 describe("109 what the interview takes for the app's storage when nobody answered", () => {
-  const facts = async (deps: Project["deps"]) => readArtifact("facts", deps.paths.files.facts);
+  const facts = async (deps: Project["deps"]) =>
+    (await readArtifact("architecture", deps.paths.files.architecture)).facts;
   const keeps = async (deps: Project["deps"]) => appKeepsOwnStorage(deps, await facts(deps), "aws");
 
   it("is its own one for an app that may run, unless OpsCrew connected its bucket", async () => {

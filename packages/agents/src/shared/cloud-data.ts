@@ -4,7 +4,7 @@
  * its choice with the state ({@link designLossTexts}). A cloud's part is its resource types here.
  */
 import type { ResourceChange } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import { listText, OpsCrewError } from "@opscrew/core";
 import type { AwsTarget, AzureTarget, DeployPlan, GcpTarget } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { DATA_TASK_NAME } from "./data-task";
@@ -46,10 +46,7 @@ const RUNS_ON: Readonly<Record<string, string>> = {
 };
 
 /** `deletes the app's …`, and what takes its place when `again`. */
-function deletesText(kind: CloudData, cloud: string, again: boolean): string {
-  if (kind === "bucket") {
-    return `deletes the app's bucket. ${cloud} refuses that while it has files in it: copy those you need, then empty it first`;
-  }
+function deletesText(kind: Exclude<CloudData, "bucket">, again: boolean): string {
   const what = {
     database: "database with all its data",
     cache: "cache with everything in it, such as queued jobs and sessions",
@@ -67,18 +64,47 @@ const deletes = (action: ResourceChange["action"]) => action === "delete" || act
 const makes = ({ action }: Pick<ResourceChange, "action">) =>
   action === "create" || action === "replace";
 
-/** What the engine's plan deletes with the app's data in it, a text for each; empty when nothing. */
+/**
+ * What the engine's plan deletes with the app's data in it, a text for each; empty when nothing. The
+ * bucket isn't among it: {@link requireBucketKept} stops such a plan.
+ */
 export function deletedDataTexts(
-  plan: Pick<DeployPlan, "target">,
   changes: readonly (Pick<ResourceChange, "type" | "action"> & { readonly name?: string })[],
 ): string[] {
-  const cloud = managedCloudName(plan.target.provider) ?? plan.target.provider;
   return KINDS.flatMap((kind) => {
+    if (kind === "bucket") return [];
     const its = changes.filter((one) => holds(kind, one));
     return its.some(({ action }) => deletes(action))
-      ? [`This plan ${deletesText(kind, cloud, its.some(makes))}.`]
+      ? [`This plan ${deletesText(kind, its.some(makes))}.`]
       : [];
   });
+}
+
+/**
+ * Stops a plan that deletes the app's bucket or makes it anew, whatever made the plan so, before
+ * anything is asked or changed. With `planOnly` it says so and goes on.
+ * @throws OpsCrewError `PHASE_PRECONDITION` naming the bucket.
+ */
+export async function requireBucketKept(
+  deps: Pick<PhaseDeps, "paths" | "reporter">,
+  plan: Pick<DeployPlan, "target" | "infra">,
+  changes: readonly Pick<ResourceChange, "type" | "action" | "name">[],
+  planOnly = false,
+): Promise<void> {
+  const lost = changes.filter((one) => holds("bucket", one) && deletes(one.action));
+  if (lost.length === 0) return;
+  const cloud = managedCloudName(plan.target.provider) ?? plan.target.provider;
+  const names = (await deployedResources(deps.paths, plan))
+    .filter((one) => lost.some(({ type, name }) => type === one.type && name === one.name))
+    .flatMap(({ attributes: { bucket, name } }) => {
+      const its = bucket ?? name;
+      return typeof its === "string" ? [its] : [];
+    });
+  const which = names.length === 0 ? "" : ` ${listText(names)}`;
+  const message = `This plan ${lost.some(makes) ? "replaces" : "deletes"} the app's bucket${which} on ${cloud}, which holds the app's files. OpsCrew doesn't do that in a provision. Nothing was changed.`;
+  const hint = `Run \`opscrew design\`, which keeps a bucket that is there, or put \`target.components.storage\` back in opscrew/plan.yaml from an earlier commit, then run provision again. If you don't want the bucket any more, copy the files you need, empty and delete it in ${cloud}'s console, then run provision again.`;
+  if (!planOnly) throw new OpsCrewError("PHASE_PRECONDITION", message, { hint });
+  deps.reporter.warn(`${message} ${hint}`);
 }
 
 type Changes = readonly Pick<ResourceChange, "type" | "action">[];
@@ -155,9 +181,16 @@ export async function designLossTexts(
   return KINDS.flatMap((kind) => {
     const its = resources.filter((one) => holds(kind, one));
     if (its.length === 0) return [];
+    if (kind === "bucket") {
+      return keeps(target, kind)
+        ? []
+        : [
+            `This design has no bucket for the app, and ${cloud} has one with its files: \`opscrew provision\` stops before it deletes it. Copy the files you need, then empty and delete the bucket in ${cloud}'s console.`,
+          ];
+    }
     if (!keeps(target, kind)) {
       return [
-        `This design has no ${kind} for the app: once you approve its plan, ${cloud} ${deletesText(kind, cloud, false)}.`,
+        `This design has no ${kind} for the app: once you approve its plan, ${cloud} ${deletesText(kind, false)}.`,
       ];
     }
     if (kind !== "database") return [];
@@ -167,7 +200,7 @@ export async function designLossTexts(
       return why === undefined
         ? []
         : [
-            `${why} Once you approve this design's plan, ${cloud} ${deletesText(kind, cloud, true)}. Copy out what you need before that.`,
+            `${why} Once you approve this design's plan, ${cloud} ${deletesText(kind, true)}. Copy out what you need before that.`,
           ];
     });
   });

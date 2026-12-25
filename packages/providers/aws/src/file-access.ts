@@ -51,12 +51,27 @@ export function awsBucketMonthlyUsd(use: BucketUse, region: string): number {
   const rates = AWS_UNIT_RATES_USD;
   const kept = use.storageGb * (rates.s3GbMonthly + rates.s3PerThousandWrites);
   const reads = use.egressGbPerMonth * rates.s3PerThousandReads;
-  const out = Math.max(0, use.egressGbPerMonth - rates.freeEgressGb) * rates.egressPerGb;
+  const perGb = rates.egressPerGb[region] ?? rates.egressPerGb.default ?? 0;
+  const out = Math.max(0, use.egressGbPerMonth - rates.freeEgressGb) * perGb;
   return roundUsd(regionalUsd(kept + reads, region) + out);
 }
 
-const bucketWhy = ({ storageGb, egressGbPerMonth }: BucketUse) =>
-  `A private S3 bucket for the app's files, which only the app's own role reaches: no key exists. Priced for ${storageGb} GB stored and ${egressGbPerMonth} GB sent a month, with their requests (--set storage.storageGb and storage.egressGbPerMonth).`;
+/** What the bucket is for and costs: only what it holds once the app no longer uses it. */
+function priceOf(
+  { storageGb, egressGbPerMonth }: BucketUse,
+  region: string,
+  connected: boolean,
+): Pick<AwsComponentDecision, "monthlyCostUsd" | "why"> {
+  return connected
+    ? {
+        why: `A private S3 bucket for the app's files, which only the app's own role reaches: no key exists. Priced for ${storageGb} GB stored and ${egressGbPerMonth} GB sent a month, with their requests (--set storage.storageGb and storage.egressGbPerMonth).`,
+        monthlyCostUsd: awsBucketMonthlyUsd({ storageGb, egressGbPerMonth }, region),
+      }
+    : {
+        why: `The private S3 bucket the app no longer uses, with the files in it. Priced for ${storageGb} GB stored (--set storage.storageGb).`,
+        monthlyCostUsd: awsBucketMonthlyUsd({ storageGb, egressGbPerMonth: 0 }, region),
+      };
+}
 
 /** The plan's bucket for `bucket`. */
 export function awsBucketDecision(
@@ -64,14 +79,14 @@ export function awsBucketDecision(
   region: string,
 ): AwsComponentDecision {
   const { storageGb, egressGbPerMonth } = bucket;
+  const connected = bucket.connected !== false;
   return {
     service: AWS_BUCKET_SERVICE,
-    why: bucketWhy(bucket),
+    ...priceOf(bucket, region, connected),
     alternatives: [],
-    monthlyCostUsd: awsBucketMonthlyUsd(bucket, region),
     config: {
-      appAccess: true,
-      browserUploads: bucket.browserUploads,
+      appAccess: connected,
+      browserUploads: connected && bucket.browserUploads,
       ownName: bucket.existing !== true,
       storageGb,
       egressGbPerMonth,
@@ -94,14 +109,13 @@ function useOf(config: AwsComponentDecision["config"]): BucketUse {
   return { storageGb: storageGb ?? 0, egressGbPerMonth: egressGbPerMonth ?? 0 };
 }
 
-/** What of `target`'s bucket follows its size and region: nothing without the app's bucket. */
+/** What of `target`'s bucket follows its size and region: nothing for one of an earlier OpsCrew. */
 export function awsBucketPrice(
   target: Pick<AwsTarget, "components" | "region">,
 ): Pick<AwsComponentDecision, "monthlyCostUsd" | "why"> | undefined {
   const { storage } = target.components;
-  if (storage === undefined || awsAppBucket(target) === undefined) return undefined;
-  const use = useOf(storage.config);
-  return { monthlyCostUsd: awsBucketMonthlyUsd(use, target.region), why: bucketWhy(use) };
+  if (storage === undefined || typeof storage.config.appAccess !== "boolean") return undefined;
+  return priceOf(useOf(storage.config), target.region, storage.config.appAccess);
 }
 
 /**

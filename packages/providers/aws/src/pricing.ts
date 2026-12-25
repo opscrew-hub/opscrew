@@ -112,7 +112,7 @@ export const AWS_UNIT_RATES_USD = {
   s3GbMonthly: 0.023,
   s3PerThousandWrites: 0.005,
   s3PerThousandReads: 0.0004,
-  egressPerGb: 0.09,
+  egressPerGb: { default: 0.09, "ap-southeast-1": 0.12 } as Readonly<Record<string, number>>,
   freeEgressGb: 100,
   /** Route 53 hosted zone ($0.50/mo); Cloudflare DNS stays $0 on AWS. */
   route53ZoneMonthly: 0.5,

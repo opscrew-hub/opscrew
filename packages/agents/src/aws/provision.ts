@@ -59,6 +59,7 @@ import {
   hostValues,
   type LeftPlace,
   lackingVariables,
+  leftStorageKeys,
   type ManagedStore,
   type ManagedValue,
   managedBuildInputs,
@@ -74,7 +75,7 @@ import { type RunningCompute, runningVariables } from "../provision/running-vari
 import type { ProvisionServices } from "../provision/types";
 import { ensureDeployKey, writePlanIfChanged } from "../shared";
 import type { AppEnvironment } from "../shared/app-env";
-import { deletedDataTexts } from "../shared/cloud-data";
+import { deletedDataTexts, requireBucketKept } from "../shared/cloud-data";
 import { dataTaskInput, dataTaskText } from "../shared/data-task";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
@@ -1614,6 +1615,7 @@ export async function runAwsProvision(
     throw error;
   });
   const planSummary = planned.summary;
+  await requireBucketKept(deps, plan, planSummary.changes, options.planOnly);
   if (ec2Compose && createdBeforeServerDeploy(planSummary)) {
     deps.reporter.warn(
       `The ec2-compose host was created before OpsCrew deployed it over SSH, so it has no deploy key and a deploy can't reach it. ${replaceHostHint(plan.infra.dir)}`,
@@ -1681,7 +1683,11 @@ export async function runAwsProvision(
 
   // Saved like a server target's plan, so the hash shown can be approved by a later run.
   await saveManagedPlan(deps, planned, policyResults);
-  const deleted = deletedDataTexts(plan, planSummary.changes);
+  if (!ec2Compose) {
+    const old = await leftStorageKeys(deps, { plan, connector: reader, region, store: STORE });
+    if (old !== undefined) deps.reporter.warn(old);
+  }
+  const deleted = deletedDataTexts(planSummary.changes);
 
   values.newDatabase?.(planSummary.changes);
   const dnsInput = { plan, target: rendered, zone: options.cloudflare };

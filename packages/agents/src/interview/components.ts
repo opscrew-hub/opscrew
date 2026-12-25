@@ -17,6 +17,7 @@ import {
   ServiceKindSchema,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { appKeepsOwnStorage, usesMinioClient } from "../design/cloud-storage";
 import {
   type HostedChoice,
   hostedChoices,
@@ -341,19 +342,31 @@ const OFFERED_WHERE: Readonly<Record<StorageOffer["provider"], string>> = {
 /** The clouds where OpsCrew makes the app a bucket of its own (feature 109), as they are named. */
 const CLOUD_BUCKETS: Readonly<Record<string, string>> = { aws: "AWS" };
 
+/** Whether the app has storage of its own already, where `provider` has a bucket for it. */
+export async function keepsOwnStorage(
+  deps: Pick<PhaseDeps, "paths" | "env">,
+  facts: ProjectFacts,
+  provider: string,
+): Promise<boolean> {
+  return (
+    Object.hasOwn(CLOUD_BUCKETS, provider) && (await appKeepsOwnStorage(deps, facts, provider))
+  );
+}
+
 /**
  * For an app with an S3 client (FR-1316a): keep the storage it uses now (the default, named when
  * its endpoint is at a known host), or let OpsCrew create a bucket; and where, with each offer's
  * price for where the app runs, or every storage with where it is offered when `defaults` has no
  * target (before it is known, or when the same answers may change it). Garage on a cloud server
  * is listed, never the default. On a cloud with a bucket of the app's own, only whether to keep: No
- * is the default unless the app's files are at a known host.
+ * is the default only for an app without a storage OpsCrew knows of.
  */
 function storageQuestions(
   facts: ProjectFacts,
   defaults:
     | Requirements
     | Pick<Requirements, "keepExternalServices" | "workerCommands" | "objectStorage">,
+  keepsOwn: boolean,
 ): ComponentQuestion[] {
   const found = facts.objectStorage;
   if (found === undefined) return [];
@@ -375,11 +388,12 @@ function storageQuestions(
   const known = "provider" in defaults;
   if (known && Object.hasOwn(CLOUD_BUCKETS, defaults.provider)) {
     const cloud = CLOUD_BUCKETS[defaults.provider];
+    const keeps = hosted.length > 0 || keepsOwn || usesMinioClient(facts);
     return [
       {
         ...keep,
-        help: `The app stores files through S3 (${found.client})${where}. Yes keeps that storage: OpsCrew creates no bucket, and you set its address and keys in the app's production environment. No lets OpsCrew create a private bucket for the app on ${cloud}, which the app signs in to as itself, so there is no key${hosted.length > 0 ? ", and you move the files yourself" : ""}.`,
-        default: defaults.keepExternalServices.s3 ?? hosted.length > 0,
+        help: `The app stores files through S3 (${found.client})${where}. Yes keeps that storage: OpsCrew creates no bucket, and you set its address and keys in the app's production environment. No lets OpsCrew create a private bucket for the app on ${cloud}, which the app signs in to as itself, so there is no key.${keeps ? " From the next deploy the app then looks for its files in that new bucket, which is empty: copy them there before it." : ""}`,
+        default: defaults.keepExternalServices.s3 ?? keeps,
       },
     ];
   }
@@ -419,6 +433,7 @@ function storageQuestions(
  * with an S3 client, and one per worker no convention gives a command (BullMQ, asynq, river).
  * Defaults come from `defaults`: the answers so far with their target, or only some of them
  * without one (then the storage choices are every storage, with where each is offered).
+ * `keepsOwn` is whether the app has storage already ({@link keepsOwnStorage}).
  */
 export function buildComponentQuestions(
   facts: ProjectFacts,
@@ -426,11 +441,12 @@ export function buildComponentQuestions(
     | Requirements
     | Pick<Requirements, "keepExternalServices" | "workerCommands" | "objectStorage">,
   additions: ReadonlyMap<ServiceKind, string> = new Map(),
+  keepsOwn = false,
 ): ComponentQuestion[] {
   const questions: ComponentQuestion[] = hostedChoices(facts).map((choice) =>
     hostedQuestion(choice, defaults, additions.get(choice.kind)),
   );
-  questions.push(...storageQuestions(facts, defaults));
+  questions.push(...storageQuestions(facts, defaults, keepsOwn));
   for (const worker of facts.workers ?? []) {
     if (worker.command !== undefined) continue;
     const name = workerName(worker.name);

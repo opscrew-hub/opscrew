@@ -10,7 +10,7 @@ import {
   provisionWithValues,
   writeManagedState,
 } from "../testing/managed-cloud";
-import { databaseDiskBytes, deletedDataTexts } from "./cloud-data";
+import { databaseDiskBytes, requireBucketKept } from "./cloud-data";
 import { type DataTaskJob, dataTaskResult, dataTaskText, runDataTask } from "./data-task";
 
 const line = (text: string) => `${DATA_TASK_MARK} ${text}`;
@@ -60,11 +60,13 @@ describe.each(CLOUDS)(
       expect(files.filter((name) => name.startsWith("data-task"))).toEqual([]);
     });
 
-    it.skipIf(type === undefined)("isn't data that a plan loses", () => {
-      const target = { provider: id } as Parameters<typeof deletedDataTexts>[0]["target"];
+    it.skipIf(type === undefined)("isn't data that a plan loses", async () => {
+      const { deps, plan } = await managedCloudProject(id, { facts: { services: [] } });
       const bucket = (name: string) => ({ type: String(type), name, action: "delete" as const });
-      expect(deletedDataTexts({ target }, [bucket("data_task")])).toEqual([]);
-      expect(deletedDataTexts({ target }, [bucket("uploads")])).toHaveLength(1);
+      await requireBucketKept(deps, plan, [bucket("data_task")]);
+      await expect(requireBucketKept(deps, plan, [bucket("uploads")])).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+      });
     });
   },
 );
