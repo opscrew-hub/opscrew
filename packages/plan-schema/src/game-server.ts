@@ -712,6 +712,10 @@ const SECRET_KEY_SUBSTRINGS = [
   "privatekey",
   "authkey",
   "webhook",
+  "passcode",
+  "passphrase",
+  // Minecraft's chat filter: its value can hold the filter service's API key.
+  "text-filtering-config",
 ] as const;
 
 /**
