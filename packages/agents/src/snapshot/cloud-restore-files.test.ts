@@ -127,7 +127,6 @@ async function deployed(
   });
   Object.assign(project.engine.outputs, DATA_TASK_OUTPUTS);
   const { deps, cloud } = project;
-  const { github: _github, ...forProvision } = project.services;
   await keepDatabasePassword(deps, "postgres", randomBytes(16).toString("hex"));
   const github = { listWorkflowRuns: async () => [] } as unknown as NonNullable<
     NonNullable<RestoreSnapshotOptions["services"]>["github"]
@@ -159,7 +158,7 @@ async function deployed(
       };
       const changed = { ...plan, target: { ...plan.target, components } } as typeof plan;
       await writeArtifact("plan", deps.paths.files.plan, changed);
-      return runProvision(deps, { services: forProvision, push: false });
+      return runProvision(deps, { services: project.services, push: false });
     },
   };
 }
@@ -328,7 +327,8 @@ describe.each(MANAGED_CLOUDS)("a provision on %s while files haven't all gone ba
         () => "done",
         (error: unknown) => String(error),
       );
-    for (const config of [{}, { appAccess: true }]) {
+    const stays: Record<string, boolean>[] = [{}, { appAccess: true }];
+    for (const config of stays) {
       expect(await outcome(config)).not.toMatch(unfinished);
     }
     project.failing.clear();
