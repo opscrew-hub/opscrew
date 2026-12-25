@@ -130,7 +130,7 @@ interface Session {
   /** What the database said last. */
   live: DataTaskFound;
   /** The cloud's backups of it, newest first. */
-  readonly backups: readonly ManagedCloudSnapshotEntry[];
+  backups: readonly ManagedCloudSnapshotEntry[];
   readonly signInEndsAt: string | undefined;
   readonly sleep: (ms: number) => Promise<void>;
   /** The throwaway servers this run may delete, which its approval names. */
@@ -247,13 +247,14 @@ async function session(run: SnapshotRun, at: CopyPlace): Promise<Session> {
   return {
     ...{ run, at, outputs, user, database, password, account, facts, copies, signInEndsAt, sleep },
     live: found.found,
-    backups: [...(await backupsOf(at))].sort(
-      (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt),
-    ),
+    backups: newestFirst(await backupsOf(at)),
     mine: new Set(),
     record,
   };
 }
+
+const newestFirst = (backups: readonly ManagedCloudSnapshotEntry[]) =>
+  [...backups].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 
 /** What the database says now; undefined when it can't be asked. */
 async function lookNow(s: Session): Promise<DataTaskFound | undefined> {
@@ -404,7 +405,10 @@ async function wayBack(s: Session, stop: AbortSignal | undefined): Promise<strin
     });
     if (found !== undefined) silent = 0;
     const status = found?.find((one) => one.id === id)?.status;
-    if (status !== undefined && !UNFINISHED.test(status)) return id;
+    if (found !== undefined && status !== undefined && !UNFINISHED.test(status)) {
+      s.backups = newestFirst(found);
+      return id;
+    }
     if (status !== undefined && /fail|delet/i.test(status)) {
       throw new Error(
         `${cloud} couldn't take the snapshot ${id}: it says ${status.toLowerCase()}.`,
