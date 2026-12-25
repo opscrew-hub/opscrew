@@ -26,7 +26,11 @@ function s3(answer: (method: string, url: URL, body: string) => Response) {
       AWS_SECRET_ACCESS_KEY: KEYS.secretAccessKey,
       AWS_SESSION_TOKEN: "session/+token",
     },
-    redactor: { addLiteral: (value) => void hidden.push(value), redact: (text) => text },
+    redactor: {
+      addLiteral: (value) => void hidden.push(value),
+      redact: (text) => text,
+      redactDeep: (value) => value,
+    },
     now: () => new Date("2026-12-25T10:00:00Z"),
     sleep: async () => undefined,
   });
