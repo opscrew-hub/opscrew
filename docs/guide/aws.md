@@ -323,6 +323,12 @@ your DNS provider; your zone never moves to Route 53. `npx opscrew provision` th
 token that can edit DNS in the domain's zone (`CLOUDFLARE_API_TOKEN`). Without the token, or when the
 token can't see the zone, it stops before it changes anything.
 
+**When the app gets another domain,** `npx opscrew provision` first deletes the records it wrote at the
+domain before, right before it applies the infrastructure plan: a Cloudflare plan of its own that you
+approve by its hash with the app's name typed (`--confirm <app>` in a script). Only records with OpsCrew's
+comment that lead to this app go. If you refuse, nothing is changed. When OpsCrew can't reach that domain's
+zone, it lists the records for you to delete and goes on.
+
 After the infrastructure apply, OpsCrew shows a **Cloudflare records plan** with the records your
 domain needs, all DNS only (not proxied):
 

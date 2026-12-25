@@ -183,7 +183,7 @@ export async function planManagedDnsDeletion(
  * OpsCrew's address records at `domain` that are not among `records` (another deployment's, with
  * other content), in words: while one is there, the validation records may be its too.
  */
-async function otherDeployments(
+export async function otherDeployments(
   client: Pick<ManagedDnsRemovalClient, "listDnsRecords">,
   zoneId: string,
   domain: string,
@@ -207,7 +207,7 @@ async function otherDeployments(
 }
 
 /** A record in words: type, name and content (unless hidden). */
-function recordText(record: ManagedDnsRecord): string {
+export function recordText(record: ManagedDnsRecord): string {
   const shown = record.type === "CNAME" ? normalizeHostName(record.content) : record.content;
   const content = record.hideContent === true ? "" : ` → ${shown}`;
   return `${record.type} ${normalizeHostName(record.name)}${content}`;

@@ -58,6 +58,7 @@ import {
   syncManagedDns,
   validationPairs,
 } from "../shared/managed-dns";
+import { removeEarlierDns } from "../shared/managed-dns-left";
 import { GCP_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
 import { placeOf } from "../shared/managed-place";
 import { releaseTaskText, serverReleaseText } from "../shared/release-task";
@@ -123,6 +124,8 @@ export interface GcpProvisionResult {
   readonly dnsRecords: readonly ManagedDnsRecord[];
   /** The Cloudflare records plan's hash while it waits for approval (`planOnly`). */
   readonly dnsPlanHash?: string;
+  /** The hash of the deletion of the records at the domain before, while it waits (`planOnly`). */
+  readonly leftDnsPlanHash?: string;
 }
 
 /** Keeps whether the server's settings are still those of an earlier OpsCrew. */
@@ -425,14 +428,15 @@ export async function runGcpProvision(
 
   values.newDatabase?.(planSummary.changes);
   const dnsInput = { plan, compute: target.compute, zone: options.cloudflare };
+  // The domain before the plan's: its records go right before the apply (#607).
+  const leaveDomain = (outputs: Record<string, unknown>, planOnly: boolean) =>
+    removeEarlierDns(deps, { plan, provider: "Google Cloud", outputs, planOnly, command: again });
   if (options.planOnly === true) {
     for (const text of deleted) deps.reporter.warn(text);
     // The records plan of what an earlier apply left in the state, so a script can approve it too.
-    const dns = await syncGcpDns(deps, {
-      ...dnsInput,
-      outputs: await options.engine.output(infraDir, { env: deps.env }),
-      planOnly: true,
-    });
+    const outputs = await options.engine.output(infraDir, { env: deps.env });
+    const leaving = await leaveDomain(outputs, true);
+    const dns = await syncGcpDns(deps, { ...dnsInput, outputs, planOnly: true });
     return {
       ...(identity.accountId === undefined ? {} : { accountId: identity.accountId }),
       renderedFiles,
@@ -442,6 +446,7 @@ export async function runGcpProvision(
       writtenSecretNames: [],
       dnsRecords: dns.records,
       ...(dns.pendingHash === undefined ? {} : { dnsPlanHash: dns.pendingHash }),
+      ...(leaving.pendingHash === undefined ? {} : { leftDnsPlanHash: leaving.pendingHash }),
     };
   }
 
@@ -451,6 +456,7 @@ export async function runGcpProvision(
   if (planChangesNothing(planSummary) && !(await hasManagedValues(values, earlier))) {
     await keepEarlierServer(deps, false);
     deps.reporter.success(`The Google Cloud infrastructure of ${plan.app.name} is up to date.`);
+    await leaveDomain(earlier, false);
     const dns = await syncGcpDns(deps, {
       ...dnsInput,
       outputs: earlier,
@@ -487,6 +493,7 @@ export async function runGcpProvision(
   await deps.approvals.assertApprovedPlan(planSummary.planHash, {
     allowDestroy: deletes,
   });
+  await leaveDomain(earlier, false);
 
   await values.keep();
   deps.reporter.step("Applying approved GCP plan");

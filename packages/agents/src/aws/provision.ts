@@ -94,6 +94,7 @@ import {
   syncManagedDns,
   validationPairs,
 } from "../shared/managed-dns";
+import { removeEarlierDns } from "../shared/managed-dns-left";
 import { AWS_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
 import { deployedResources } from "../shared/managed-place";
 import { managedAppServices } from "../shared/managed-services";
@@ -267,6 +268,8 @@ export interface AwsProvisionResult {
   readonly dnsRecords: readonly ManagedDnsRecord[];
   /** The Cloudflare records plan's hash while it waits for approval (`planOnly`). */
   readonly dnsPlanHash?: string;
+  /** The hash of the deletion of the records at the domain before, while it waits (`planOnly`). */
+  readonly leftDnsPlanHash?: string;
   /** What the approval of the plan takes typed, when it takes something (`planOnly`). */
   readonly typedName?: string;
   /**
@@ -1695,6 +1698,12 @@ export async function runAwsProvision(
 
   values.newDatabase?.(planSummary.changes);
   const dnsInput = { plan, target: rendered, zone: options.cloudflare };
+  // The domain before the plan's: its records go right before the apply (#607). Those in Route 53 are
+  // OpenTofu's, and go with it.
+  const leaveDomain = async (outputs: Record<string, unknown>, planOnly: boolean) =>
+    cloudFrontInRoute53(rendered)
+      ? { applied: false }
+      : removeEarlierDns(deps, { plan, provider: "AWS", outputs, planOnly, command: again });
   const serviceName = `opscrew-${plan.app.name}-${deps.paths.environment}`;
   const autoscale = plugin.describeAutoscale?.({ target, serviceName });
   const scaleInRemoval =
@@ -1708,11 +1717,9 @@ export async function runAwsProvision(
   if (options.planOnly === true) {
     for (const text of deleted) deps.reporter.warn(text);
     // The records plan of what an earlier apply left in the state, so a script can approve it too.
-    const dns = await syncAwsDns(deps, {
-      ...dnsInput,
-      outputs: await options.engine.output(infraDir, { env: deps.env }),
-      planOnly: true,
-    });
+    const outputs = await options.engine.output(infraDir, { env: deps.env });
+    const leaving: { pendingHash?: string } = await leaveDomain(outputs, true);
+    const dns = await syncAwsDns(deps, { ...dnsInput, outputs, planOnly: true });
     return {
       ...(identity.accountId === undefined ? {} : { accountId: identity.accountId }),
       renderedFiles,
@@ -1723,6 +1730,7 @@ export async function runAwsProvision(
       dnsRecords: dns.records,
       ...(requiresDestroyApproval ? { typedName: confirmPhrase } : {}),
       ...(dns.pendingHash === undefined ? {} : { dnsPlanHash: dns.pendingHash }),
+      ...(leaving.pendingHash === undefined ? {} : { leftDnsPlanHash: leaving.pendingHash }),
     };
   }
 
@@ -1733,6 +1741,7 @@ export async function runAwsProvision(
     const recorded = await recordOidcProvider(deps, plan, target, createOidcProvider);
     await recordValidatedNames(deps, recorded, rendered);
     const outputs = await options.engine.output(infraDir, { env: deps.env });
+    await leaveDomain(outputs, false);
     const dns = await syncAwsDns(deps, { ...dnsInput, outputs, planOnly: false });
     const serverHost = ec2Compose ? serverHostOf(outputs) : undefined;
     return {
@@ -1769,6 +1778,7 @@ export async function runAwsProvision(
   await deps.approvals.assertApprovedPlan(planSummary.planHash, {
     allowDestroy: requiresDestroyApproval,
   });
+  await leaveDomain(await options.engine.output(infraDir, { env: deps.env }), false);
 
   await values.keep();
   if (left !== undefined && (left.at !== "ssm" || left.fills === true) && !ec2Compose) {

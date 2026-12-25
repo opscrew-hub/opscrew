@@ -545,8 +545,9 @@ export interface ProvisionResult {
   /** With `--plan-only`: the hash of the OpsCrew Managed DNS records' plan, to approve too. */
   dnsRecordsPlanHash?: string;
   /**
-   * With `--plan-only`: the deletion of the records in OpsCrew Managed DNS that an edit of the plan
-   * left at an edge, to approve too, with the app's name typed. It goes before the infrastructure.
+   * With `--plan-only`: the deletion of the records that an edit of the plan leaves at the domain
+   * before (OpsCrew Managed DNS, or Cloudflare for a managed cloud), to approve too, with the app's
+   * name typed. It goes before the infrastructure.
    */
   leftRecordsPlanHash?: string;
   /**

@@ -68,6 +68,7 @@ import {
   validationPairs,
   zoneHolds,
 } from "../shared/managed-dns";
+import { removeEarlierDns } from "../shared/managed-dns-left";
 import { AZURE_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
 import { managedAddresses } from "../shared/managed-services";
 import { releaseTaskText, serverReleaseText } from "../shared/release-task";
@@ -115,6 +116,8 @@ export interface AzureProvisionResult {
   readonly dnsRecords: readonly ManagedDnsRecord[];
   /** The Cloudflare records plan's hash while it waits for approval (`planOnly`). */
   readonly dnsPlanHash?: string;
+  /** The hash of the deletion of the records at the domain before, while it waits (`planOnly`). */
+  readonly leftDnsPlanHash?: string;
   /** The domain is bound to the app (its binding rendered in this run's last plan). */
   readonly domainBound: boolean;
   /**
@@ -413,6 +416,21 @@ export async function runAzureProvision(
     !moves &&
     (chosenBinding || (zone !== undefined && (await verifiedEarlier(zone, domain))));
 
+  /** The hash of {@link leaveDomain}'s deletion, with `planOnly`. */
+  let leftDnsPlanHash: string | undefined;
+  // The domain before the plan's: its records go right before the first apply (#607).
+  const leaveDomain = async (outputs: Record<string, unknown>) => {
+    const planOnly = options.planOnly === true;
+    const leaving = await removeEarlierDns(deps, {
+      plan,
+      provider: "Azure",
+      outputs,
+      planOnly,
+      command: again,
+    });
+    leftDnsPlanHash = leaving.pendingHash;
+  };
+
   const renderedFiles = new Set<string>();
   const writeRendered = async (baseDir: string, file: ManagedCloudRenderedFile): Promise<void> => {
     const dest = safeRepoPath(baseDir, file.path);
@@ -558,6 +576,7 @@ export async function runAzureProvision(
       if (options.planOnly !== true) {
         deps.reporter.success(`The Azure infrastructure of ${plan.app.name} is up to date.`);
       }
+      if (!binding) await leaveDomain(earlier);
       // What an earlier apply left in the state.
       return { planSummary, policyResults, outputs: earlier };
     }
@@ -588,6 +607,7 @@ export async function runAzureProvision(
       allowDestroy: deletes,
     });
 
+    if (!binding) await leaveDomain(earlier);
     if (!binding) await values.keep();
     deps.reporter.step("Applying approved Azure plan");
     const applyResult = await options.engine.apply(
@@ -694,6 +714,7 @@ export async function runAzureProvision(
     writtenSecretNames,
     dnsRecords: dns.records,
     ...(dns.pendingHash === undefined ? {} : { dnsPlanHash: dns.pendingHash }),
+    ...(leftDnsPlanHash === undefined ? {} : { leftDnsPlanHash }),
     domainBound: bound,
     ...(bindingPlanHash === undefined ? {} : { bindingPlanHash }),
   };

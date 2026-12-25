@@ -108,7 +108,7 @@ const LABELS: Record<PlanField, string> = {
   poolPlanHash: "deletion of the servers on demand",
   storagePlanHash: "bucket (object storage)",
   backupsPlanHash: "bucket of the off-server copies",
-  leftRecordsPlanHash: "deletion of the OpsCrew Managed DNS records left at the edge",
+  leftRecordsPlanHash: "deletion of the DNS records at the domain before",
   planHash: "infrastructure",
   loadBalancerCertificatePlanHash: "deletion of the load balancer's certificate",
   dnsRecordsPlanHash: "OpsCrew Managed DNS records",

@@ -4908,6 +4908,9 @@ async function provisionManagedCloud(
       ? {}
       : { typedNames: { [result.planSummary.planHash]: { phrase: typedName, deletes: true } } }),
     ...(result.dnsPlanHash === undefined ? {} : { cloudflarePlanHash: result.dnsPlanHash }),
+    ...(result.leftDnsPlanHash === undefined
+      ? {}
+      : { leftRecordsPlanHash: result.leftDnsPlanHash }),
     ...pr,
   };
 }
