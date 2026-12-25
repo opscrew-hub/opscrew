@@ -243,7 +243,12 @@ describe("@opscrew/provider-gcp (Wave 2: T3902, T3903, T3905)", () => {
           JSON.stringify({
             items: [
               { id: "100", windowStartTime: "2026-11-26T00:00:00Z", status: "SUCCESSFUL" },
-              { id: "200", windowStartTime: "2026-11-27T00:00:00Z", status: "SUCCESSFUL" },
+              {
+                id: "200",
+                windowStartTime: "2026-11-27T00:00:00Z",
+                startTime: "2026-11-27T02:10:00Z",
+                status: "SUCCESSFUL",
+              },
             ],
           }),
           { status: 200 },
@@ -292,6 +297,8 @@ describe("@opscrew/provider-gcp (Wave 2: T3902, T3903, T3905)", () => {
     });
     expect(snaps.map((s) => s.id)).toEqual(["200", "100"]);
     expect(snaps[0]?.engine).toBe("mysql");
+    // When it was taken, not when its window opened.
+    expect(snaps[0]?.createdAt).toBe("2026-11-27T02:10:00Z");
 
     expect(GCP_MANAGED_PROVIDER.id).toBe("gcp");
   });

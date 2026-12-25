@@ -636,11 +636,10 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
         service: dbService,
         engine,
         createdAt:
-          typeof item.windowStartTime === "string"
-            ? item.windowStartTime
-            : typeof item.enqueuedTime === "string"
-              ? item.enqueuedTime
-              : now().toISOString(),
+          // The window of a daily one opens up to four hours before it is taken.
+          [item.startTime, item.windowStartTime, item.enqueuedTime].find(
+            (time): time is string => typeof time === "string",
+          ) ?? now().toISOString(),
         status: typeof item.status === "string" ? item.status : "SUCCESSFUL",
         ...(item.type === "AUTOMATED" ? { automatic: true } : {}),
       }));
