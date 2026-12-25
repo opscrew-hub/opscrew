@@ -1,12 +1,21 @@
 /**
  * The app's S3 bucket as a whole (feature 109, plan.md decisions 10 and 11): whose it is and what it
- * holds, from calls that change nothing, and its deletion with every version of every file.
+ * holds, from calls that change nothing, and its deletion with every version of every file and every
+ * upload that nobody finished.
  */
 import { createHash } from "node:crypto";
 import type { ManagedCloudBucket } from "@opscrew/contracts";
 import { AwsProviderError } from "./connector";
 import { awsBucketMonthlyUsd } from "./file-access";
-import { awsFileStore, bucketCalls, encode, escaped, type Tools, tag } from "./file-store";
+import {
+  awsFileStore,
+  bucketCalls,
+  encode,
+  escaped,
+  type Tools,
+  tag,
+  unfinishedUploads,
+} from "./file-store";
 
 /** `DeleteObjects` takes as many at once. */
 const AT_ONCE = 1000;
@@ -227,6 +236,26 @@ export async function emptyAwsBucket(
     }
   }
 
+  /** Ends every upload that nobody finished, and says how many there were. */
+  async function endUploads(): Promise<number> {
+    let count = 0;
+    for await (const { name, id } of unfinishedUploads(calls)) {
+      const parts = name.split("/");
+      // No address can have such a name: S3 drops the upload with the bucket, or by its rule.
+      if (parts.some((part) => part === "." || part === "..")) continue;
+      count += 1;
+      const answer = await ask({
+        method: "DELETE",
+        path: `/${parts.map(encode).join("/")}`,
+        query: { uploadId: id },
+      });
+      if ((answer.status < 200 || answer.status >= 300) && answer.status !== 404) {
+        throw refused("S3 didn't delete an unfinished upload", answer, "s3:AbortMultipartUpload");
+      }
+    }
+    return count;
+  }
+
   for (let round = 1; ; round++) {
     let some: { name: string; id: string }[] = [];
     let found = 0;
@@ -245,6 +274,7 @@ export async function emptyAwsBucket(
       throw error;
     }
     if (some.length > 0) await erase(some);
+    found += await endUploads();
     if (!remove) {
       if (found === 0 || round === ROUNDS) return;
       continue;

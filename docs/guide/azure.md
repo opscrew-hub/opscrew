@@ -379,6 +379,38 @@ the environment of the database's data task, which you ask for with
 `--set network.dataSubnetCidr=10.42.14.0/27` (about $22 a month). An app there without a database of
 OpsCrew's has no files task.
 
+#### When you no longer need the files, or the app
+
+`opscrew destroy` deletes the app and **keeps its storage account**: the destroy's approval and the end
+of the run name it, what it holds, and that Azure bills it. To delete it as well, with every file, old
+version and unfinished upload in it, run:
+
+```bash
+npx opscrew destroy --delete-data
+```
+
+It asks for the app's name a second time for that (in a script, `--confirm <app>` covers both), and says
+how many files go by Azure's own count. The storage account goes last, when no app is left that writes
+to it, so nothing stops halfway because of the files. When the cloud stops answering during it, run the
+same command again: it goes on with the rest. It also works later, for a storage account that an earlier
+destroy kept. OpsCrew can't bring the files back afterwards. The resource group goes with it, unless
+something else is in it.
+
+A storage account that stays is reached only from inside a network, and the app's is gone: to copy files
+out, allow your address under Networking in the Azure portal.
+
+A design without storage deletes the storage account in the next `opscrew provision`: its approval says
+so, and takes the app's name typed.
+
+**Reconnecting.** When you deploy the app again, `opscrew provision` finds a storage account that a
+destroy kept, says what is in it, and connects the app to it again with every file. It only takes one in
+your own subscription with the marks OpsCrew gives this app's storage account (the tags `managed_by`,
+`app` and `environment` on its resource group). At any other of that name it stops, before anything is
+made, and says what it found. It never empties one.
+
+**`opscrew status`** shows whether the app can reach its storage account, whether it is private, and
+what it holds by Azure's own count, which is free.
+
 ### Workers and cron jobs
 
 On Azure, OpsCrew runs only the app's web process. It doesn't run workers (a `Procfile`'s, or a job

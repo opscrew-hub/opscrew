@@ -165,8 +165,8 @@ const usesBucket = (plan: DeployPlan): boolean =>
     ));
 
 /** The client that gets the bucket at `provider`: Google's own needs no key, so it goes first there. */
-function clientOf(facts: ProjectFacts, provider: string) {
-  const google = provider === "gcp" ? facts.googleStorage : undefined;
+function clientOf(facts: ProjectFacts, provider: string, keyed = false) {
+  const google = provider === "gcp" && !keyed ? facts.googleStorage : undefined;
   return {
     google,
     variables: google === undefined ? s3Variables(facts) : googleVariables(facts),
@@ -205,8 +205,6 @@ export async function chooseCloudBucket(
   input: CloudBucketInput,
 ): Promise<CloudBucketChoice> {
   const { cloud, provider, facts, requirements, previous } = input;
-  const { google, variables } = clientOf(facts, provider);
-  const s3Key = provider === "gcp" && google === undefined;
   const answer = requirements.keepExternalServices.s3;
   const runs = previous !== undefined && mayRun(previous);
   const earlier = previous?.target.provider === provider ? previous : undefined;
@@ -215,6 +213,10 @@ export async function chooseCloudBucket(
       ? undefined
       : (earlier.target as AwsTarget | GcpTarget).components.storage;
   const connected = earlier !== undefined && usesBucket(earlier);
+  // `--set storage.s3Key=true` stays, for an app with both clients whose files go by the S3 one.
+  const keyed = connected && planned?.config.s3Key === true && facts.objectStorage !== undefined;
+  const { google, variables } = clientOf(facts, provider, keyed);
+  const s3Key = provider === "gcp" && google === undefined;
   const there =
     earlier === undefined || !runs
       ? undefined

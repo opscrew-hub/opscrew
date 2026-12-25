@@ -48,6 +48,7 @@ import {
 import { managedCloudVariableInputs } from "../provision/publish";
 import { type RunningCompute, runningVariables } from "../provision/running-variables";
 import type { ProvisionServices } from "../provision/types";
+import { findKeptBucket } from "../shared/cloud-bucket-life";
 import { dataTaskInput, dataTaskText } from "../shared/data-task";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
@@ -237,7 +238,7 @@ const NAME_TAKEN =
 /** What to do when a name the app needs at Azure is taken, from the failed apply's `log`. */
 function nameTakenAdvice(log: string, appName: string, group: string): string | undefined {
   if (!NAME_TAKEN.test(log)) return undefined;
-  return `A name that the app needs at Azure is taken: the message above names it. The names have a part of their own for your subscription, app and environment, so it is probably left from an earlier deployment of this app: look for it in the Azure portal, in the resource group ${group}. If you need nothing in it, data included, delete it there (Azure can hold a deleted name for some days). Otherwise the app needs another name than ${appName}: run \`opscrew destroy\`, which deletes what OpsCrew made for it so far, data included, and change \`app.name\` in \`opscrew/plan.yaml\`. OpsCrew then plans everything under the new name.`;
+  return `A name that the app needs at Azure is taken: the message above names it. The names have a part of their own for your subscription, app and environment, so it is probably left from an earlier deployment of this app: look for it in the Azure portal, in the resource group ${group}. If you need nothing in it, data included, delete it there (Azure can hold a deleted name for some days). Otherwise the app needs another name than ${appName}: run \`opscrew destroy --delete-data\`, which deletes what OpsCrew made for it so far, data and files included, and change \`app.name\` in \`opscrew/plan.yaml\`. OpsCrew then plans everything under the new name.`;
 }
 
 /** One infrastructure plan, approved by its hash and applied (unless it changes nothing). */
@@ -454,7 +455,22 @@ export async function runAzureProvision(
   });
   renderedFiles.add(plan.cicd.workflowPath);
 
-  const fileRules = await fileRulesInput(deps, { plan, connector, outputs: before, held });
+  const keptBucket = await findKeptBucket(deps, {
+    plan,
+    connector,
+    region: target.region,
+    held,
+    outputs: before,
+  });
+  const fileRules = {
+    ...keptBucket.input,
+    ...(await fileRulesInput(deps, {
+      plan,
+      connector,
+      outputs: keptBucket.outputs,
+      held: keptBucket.held,
+    })),
+  };
 
   /** `binding` marks the round that follows the records, after this run already applied once. */
   const round = async (bind: boolean, binding = false): Promise<Round> => {
@@ -549,7 +565,7 @@ export async function runAzureProvision(
 
     const deletes = planSummary.hasDestroy || deletesOldVersions(planSummary);
     const approvalTitle = `Apply Azure ${target.preset} plan for ${plan.app.name} (${target.region})`;
-    const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${lost === "" ? "" : ` ${lost}`}${dataTaskText(planSummary.changes)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${binding ? "" : await managedValuesText(values, withCache(earlier), STORE)}`;
+    const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${binding ? "" : keptBucket.text}${lost === "" ? "" : ` ${lost}`}${dataTaskText(planSummary.changes)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${binding ? "" : await managedValuesText(values, withCache(earlier), STORE)}`;
     const decision = await deps.approvals.request({
       kind: "iac-apply",
       title: approvalTitle,

@@ -41,15 +41,10 @@ import {
 import { managedCloudVariableInputs } from "../provision/publish";
 import { type RunningCompute, runningVariables } from "../provision/running-variables";
 import type { ProvisionServices } from "../provision/types";
-import { storageVariableKind } from "../shared/app-env";
 import { changeGenerated, GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
-import {
-  bucketSignIn,
-  connectedBucketValue,
-  MANAGED_BUCKET,
-  sharedServerText,
-} from "../shared/cloud-bucket";
-import { deletedDataTexts, requireBucketKept } from "../shared/cloud-data";
+import { bucketSignIn, sharedServerText } from "../shared/cloud-bucket";
+import { findKeptBucket, requireBucketKept, switchApprovalText } from "../shared/cloud-bucket-life";
+import { deletedDataTexts } from "../shared/cloud-data";
 import { DATA_TASK_NAME, dataTaskInput, dataTaskText } from "../shared/data-task";
 import { approveAndWriteRenderedFiles, readValidJson } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
@@ -134,6 +129,8 @@ export interface GcpProvisionResult {
   readonly dnsRecords: readonly ManagedDnsRecord[];
   /** The Cloudflare records plan's hash while it waits for approval (`planOnly`). */
   readonly dnsPlanHash?: string;
+  /** What approving the plan makes the user type, when that is the bucket it deletes. */
+  readonly typedName?: string;
 }
 
 /** Keeps whether the server's settings are still those of an earlier OpsCrew. */
@@ -184,23 +181,8 @@ async function storageAccessText(
       ? ` ${sharedServerText(signIn)}`
       : "";
   if (compute !== "cloud-run" || gcpAppUrl(outputs) === undefined) return server;
-  const named = new Set(
-    plan.app.env.flatMap(({ name, source }) =>
-      source === "derived" &&
-      connectedBucketValue(name, storageVariableKind(name), plan) === MANAGED_BUCKET
-        ? [name]
-        : [],
-    ),
-  );
-  const { values: written, waiting } = await values.changes(outputs);
-  if (![...written.map(({ name }) => name), ...waiting].some((name) => named.has(name))) {
-    return server;
-  }
-  return `${server} The app then looks for its files in its bucket: new copies of the version that runs now do so right after this apply, before any deploy. ${
-    makes("google_storage_bucket")
-      ? "OpsCrew makes the bucket, and it is empty: approve this when nobody uploads files, copy the files as soon as the bucket is there, and then deploy."
-      : "So copy the files that the app needs to the bucket before you approve this, and deploy after it."
-  }`;
+  const creates = makes("google_storage_bucket");
+  return `${server}${await switchApprovalText(plan, { outputs, values, creates })}`;
 }
 
 /** Where the app's values go: `connector` writes each to the app's own secret for it. */
@@ -364,6 +346,13 @@ export async function runGcpProvision(
     }),
   );
 
+  const keptBucket = await findKeptBucket(deps, {
+    plan,
+    connector,
+    region: target.region,
+    held,
+    outputs: outputs,
+  });
   const settings = managedRenderInputs(plan);
   const web = requireWebProcess(plan, "the Google Cloud render");
   const hclFiles = plugin.renderHcl({
@@ -379,7 +368,13 @@ export async function runGcpProvision(
     ...(values.names.length > 0 ? { secretNames: values.names } : {}),
     ...settings,
     ...(held.length > 0 ? { stateResources: held } : {}),
-    ...(await fileRulesInput(deps, { plan, connector, outputs, held })),
+    ...keptBucket.input,
+    ...(await fileRulesInput(deps, {
+      plan,
+      connector,
+      outputs: keptBucket.outputs,
+      held: keptBucket.held,
+    })),
   });
 
   const workflowFile = plugin.renderWorkflow({
@@ -444,7 +439,11 @@ export async function runGcpProvision(
     ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
   });
   const planSummary = planned.summary;
-  await requireBucketKept(deps, plan, planSummary.changes, options.planOnly);
+  const dropped = await requireBucketKept(deps, plan, planSummary.changes, {
+    planOnly: options.planOnly,
+    connector,
+    region: target.region,
+  });
   await requireProject(deps, plan, planSummary.planJson);
 
   const policyResults = evaluatePlanPolicies(planSummary.planJson, plan);
@@ -518,6 +517,7 @@ export async function runGcpProvision(
       applied: false,
       writtenSecretNames: [],
       dnsRecords: dns.records,
+      ...(dropped === undefined ? {} : { typedName: dropped.name }),
       ...(dns.pendingHash === undefined ? {} : { dnsPlanHash: dns.pendingHash }),
     };
   }
@@ -553,10 +553,10 @@ export async function runGcpProvision(
   const decision = await deps.approvals.request({
     kind: "iac-apply",
     title: `Apply GCP ${target.preset} plan for ${plan.app.name} (${target.region})`,
-    details: `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${project === undefined ? "" : ` In the Google Cloud project ${project}.`}${deleted.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${letGo.before}${await managedValuesText(values, earlier, STORE)}${fileKey.text}${filesText}`,
+    details: `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${project === undefined ? "" : ` In the Google Cloud project ${project}.`}${dropped?.text ?? ""}${keptBucket.text}${deleted.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${letGo.before}${await managedValuesText(values, earlier, STORE)}${fileKey.text}${filesText}`,
     planHash: planSummary.planHash,
     policy: policyResults,
-    ...(deletes ? { allowDestroy: true, confirmPhrase: plan.app.name } : {}),
+    ...(deletes ? { allowDestroy: true, confirmPhrase: dropped?.name ?? plan.app.name } : {}),
   });
   if (!decision.approved) {
     throw new OpsCrewError(
@@ -569,6 +569,7 @@ export async function runGcpProvision(
   });
 
   await values.keep();
+  await dropped?.empty(planSummary.planHash);
   deps.reporter.step("Applying approved GCP plan");
   await keepEarlierServer(deps, earlierServer);
   const applyResult = await options.engine.apply(

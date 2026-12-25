@@ -1,12 +1,20 @@
 /**
  * The app's Cloud Storage bucket as a whole (feature 109, plan.md decisions 10 and 11): whose it is
- * and what it holds, from calls that change nothing, and its deletion with every version of every file.
+ * and what it holds, from calls that change nothing, and its deletion with every version of every file
+ * and every upload that nobody finished.
  */
 import { createHash } from "node:crypto";
 import type { ManagedCloudBucket } from "@opscrew/contracts";
 import type { GcpTarget } from "@opscrew/plan-schema";
 import { gcpBucketMonthlyUsd, gcpNamesBucket } from "./file-access";
-import { asking, gcpFileStore, recordOf, type Tools } from "./file-store";
+import {
+  asking,
+  gcpFileStore,
+  recordOf,
+  type Tools,
+  unfinishedUploads,
+  unfinishedUploadUrl,
+} from "./file-store";
 import { gcpFilesBucket, gcpLabel } from "./hcl/index";
 
 const API = "https://storage.googleapis.com/storage/v1/b";
@@ -169,6 +177,17 @@ export async function emptyGcpBucket(
       }
     }
     await erase(some);
+    for await (const upload of unfinishedUploads(tools, bucket)) {
+      found += 1;
+      const answer = await ask("DELETE", unfinishedUploadUrl(bucket, upload));
+      if (!gone(answer)) {
+        throw tools.refused(
+          "Cloud Storage didn't delete an unfinished upload",
+          answer,
+          "storage.multipartUploads.abort",
+        );
+      }
+    }
     if (!remove) {
       if (found === 0 || round === ROUNDS) return;
       continue;

@@ -75,7 +75,8 @@ import { type RunningCompute, runningVariables } from "../provision/running-vari
 import type { ProvisionServices } from "../provision/types";
 import { ensureDeployKey, writePlanIfChanged } from "../shared";
 import type { AppEnvironment } from "../shared/app-env";
-import { deletedDataTexts, requireBucketKept } from "../shared/cloud-data";
+import { findKeptBucket, requireBucketKept, switchApprovalText } from "../shared/cloud-bucket-life";
+import { deletedDataTexts } from "../shared/cloud-data";
 import { dataTaskInput, dataTaskText } from "../shared/data-task";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
@@ -1472,6 +1473,13 @@ export async function runAwsProvision(
       ),
     );
   }
+  const keptBucket = await findKeptBucket(deps, {
+    plan,
+    connector,
+    region: target.region,
+    held,
+    outputs: previous,
+  });
   const hclInput = {
     appName: plan.app.name,
     environment: deps.paths.environment,
@@ -1501,7 +1509,13 @@ export async function runAwsProvision(
     // CloudFront's probe rule leaves a WordPress site's sign-in open (T8313).
     ...((await isWordPressSite(deps.paths)) ? { wordpress: true } : {}),
     ...probeRenderInputs(plan),
-    ...(await fileRulesInput(deps, { plan, connector, outputs: previous, held })),
+    ...keptBucket.input,
+    ...(await fileRulesInput(deps, {
+      plan,
+      connector,
+      outputs: keptBucket.outputs,
+      held: keptBucket.held,
+    })),
   };
   const hclFiles = plugin.renderHcl(hclInput);
 
@@ -1615,7 +1629,11 @@ export async function runAwsProvision(
     throw error;
   });
   const planSummary = planned.summary;
-  await requireBucketKept(deps, plan, planSummary.changes, options.planOnly);
+  const dropped = await requireBucketKept(deps, plan, planSummary.changes, {
+    planOnly: options.planOnly,
+    connector,
+    region: target.region,
+  });
   if (ec2Compose && createdBeforeServerDeploy(planSummary)) {
     deps.reporter.warn(
       `The ec2-compose host was created before OpsCrew deployed it over SSH, so it has no deploy key and a deploy can't reach it. ${replaceHostHint(plan.infra.dir)}`,
@@ -1705,9 +1723,9 @@ export async function runAwsProvision(
     target.components.compute?.config.allowScaleInRemoval === true;
   const requiresDestroyApproval =
     planSummary.hasDestroy || scaleInRemoval || deletesOldVersions(planSummary);
-  const confirmPhrase = scaleInRemoval
-    ? `${plan.app.name}-${deps.paths.environment}`
-    : plan.app.name;
+  const confirmPhrase =
+    dropped?.name ??
+    (scaleInRemoval ? `${plan.app.name}-${deps.paths.environment}` : plan.app.name);
   if (options.planOnly === true) {
     for (const text of deleted) deps.reporter.warn(text);
     // The records plan of what an earlier apply left in the state, so a script can approve it too.
@@ -1751,8 +1769,17 @@ export async function runAwsProvision(
     };
   }
 
+  // A server reads its settings at a deploy; every other compute, as a copy of the app starts.
+  const creates = planSummary.changes.some(
+    ({ type, name, action }) =>
+      type === "aws_s3_bucket" && name === "uploads" && action === "create",
+  );
+  const filesText =
+    runs === undefined || ec2Compose
+      ? ""
+      : await switchApprovalText(plan, { outputs: previous, values, creates });
   const approvalTitle = `Apply AWS ${target.preset} plan for ${plan.app.name} (${target.region})`;
-  const baseDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${deleted.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${await managedValuesText(values, previous, STORE)}`;
+  const baseDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${dropped?.text ?? ""}${keptBucket.text}${deleted.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${await managedValuesText(values, previous, STORE)}${filesText}`;
   const approvalDetails =
     autoscale === undefined ? baseDetails : `${baseDetails} ${autoscale.summary}`;
   const decision = await deps.approvals.request({
@@ -1804,6 +1831,7 @@ export async function runAwsProvision(
       });
     }
   }
+  await dropped?.empty(planSummary.planHash);
   deps.reporter.step("Applying approved AWS plan");
   const applyResult = await options.engine.apply(
     infraDir,

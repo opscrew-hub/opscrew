@@ -220,10 +220,13 @@ settings or delete a file's old versions. The bucket is private, and answers ove
   policy or a CORS rule that you set on it by hand is replaced.
 - **Going back to your own storage** (`true`) leaves the bucket and its files where they are, and you pay
   for what it holds.
-- **`provision` never deletes the bucket.** When a plan would, because `opscrew/plan.yaml` lost it for
-  example, it names the bucket and stops before anything changes. `opscrew design` puts the bucket back. When the plan
-  would replace the bucket instead, a setting changed that AWS can't change in place, such as the region: put
-  it back in `opscrew/plan.yaml`.
+- **`provision` deletes the bucket only when you type its name.** Once the app keeps its files elsewhere
+  (`true`), take `target.components.storage` out of `opscrew/plan.yaml` to drop the bucket. The next
+  `provision` names the bucket, counts the files, old versions and unfinished uploads in it, says that
+  they are gone afterwards, and asks for its name. In a script that is
+  `--approve <hash> --confirm <bucket's name>`. Without it nothing changes. When `opscrew/plan.yaml` only lost the bucket,
+  `opscrew design` puts it back. A plan that would replace the bucket always stops: a setting changed that AWS
+  can't change in place, such as the region. Put it back in `opscrew/plan.yaml`.
 - **Each environment** has a bucket and a role of its own.
 
 ### Old versions of the app's files
@@ -279,7 +282,33 @@ S3 dates a file that is uploaded in parts from the start of its upload. So a fil
 before the moment counts as there then, and one whose upload was running while OpsCrew looked can be
 replaced although it was finished later; it stays in the bucket as an old version.
 
-`opscrew destroy` can delete the bucket only once it is empty, old versions included.
+#### When you no longer need the files, or the app
+
+`opscrew destroy` deletes the app and **keeps its bucket**: the destroy's approval and the end of the
+run name it, what it holds, and what that costs a month. To delete it as well, with every file, old
+version and unfinished upload in it, run:
+
+```bash
+npx opscrew destroy --delete-data
+```
+
+It asks for the app's name a second time for that (in a script, `--confirm <app>` covers both), and says
+how many files go. The bucket goes last, when no app is left that writes to it, so nothing stops halfway
+because of the files. When the cloud stops answering during it, run the same command again: it goes on
+with the rest. It also works later, for a bucket that an earlier destroy kept. AWS can't bring the files
+back afterwards.
+
+A bucket from OpsCrew 0.2.17 or before has a name that AWS completed, so a new deployment gets another
+one: copy the files you need there.
+
+**Reconnecting.** When you deploy the app again, `opscrew provision` finds a bucket that a destroy kept,
+says what is in it, and connects the app to it again with every file. It only takes one in your own AWS
+account with the marks OpsCrew gives this app's bucket (the tags `ManagedBy`, `App` and `Environment`).
+At any other of that name it stops, before anything is made, and says what it found. It never empties
+one.
+
+**`opscrew status`** shows whether the app can reach its bucket, whether it is private, and what it
+holds by CloudWatch's daily count, which AWS gives for free. A new bucket has no count for a day or two.
 
 ### The data task
 

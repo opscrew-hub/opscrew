@@ -132,6 +132,45 @@ export function asking(tools: Tools) {
   };
 }
 
+/** The bucket in the older API, the only one that shows an upload in parts. */
+const XML_API = "https://storage.googleapis.com";
+const xmlTag = (xml: string, name: string) =>
+  new RegExp(`<${name}>([^<]*)</${name}>`).exec(xml)?.[1]?.replaceAll("&amp;", "&");
+/** A name as `encoding-type=url` gives it. */
+const decoded = (name: string) => decodeURIComponent(name.replaceAll("+", " "));
+
+/** Every upload in parts that nobody finished: Google keeps and bills its parts, and lists no version. */
+export async function* unfinishedUploads(
+  tools: Tools,
+  bucket: string,
+): AsyncGenerator<{ name: string; id: string }> {
+  const ask = asking(tools);
+  let from: Record<string, string> = {};
+  for (;;) {
+    const query = new URLSearchParams({ uploads: "", "encoding-type": "url", ...from });
+    const answer = await ask("GET", `${XML_API}/${bucket}?${query}`);
+    if (!succeeded(answer)) {
+      throw tools.refused(
+        "Cloud Storage didn't list the unfinished uploads",
+        answer,
+        "storage.multipartUploads.list",
+      );
+    }
+    for (const [, one = ""] of answer.text.matchAll(/<Upload>([\s\S]*?)<\/Upload>/g)) {
+      yield { name: decoded(xmlTag(one, "Key") ?? ""), id: xmlTag(one, "UploadId") ?? "" };
+    }
+    const key = xmlTag(answer.text, "NextKeyMarker");
+    const id = xmlTag(answer.text, "NextUploadIdMarker");
+    const more = xmlTag(answer.text, "IsTruncated") === "true";
+    if (!more || key === undefined || id === undefined) return;
+    from = { "key-marker": decoded(key), "upload-id-marker": id };
+  }
+}
+
+/** Ends an upload that nobody finished; its name is one part of the address, slashes too. */
+export const unfinishedUploadUrl = (bucket: string, { name, id }: { name: string; id: string }) =>
+  `${XML_API}/${bucket}/${encodeURIComponent(name)}?uploadId=${encodeURIComponent(id)}`;
+
 /** The connector's `fileStore`. */
 export function gcpFileStore(tools: Tools, files: unknown): ManagedCloudFileStore {
   const { bucket } = recordOf(files);
@@ -156,6 +195,12 @@ export function gcpFileStore(tools: Tools, files: unknown): ManagedCloudFileStor
   };
 
   return {
+    async unfinished() {
+      let count = 0;
+      for await (const _ of unfinishedUploads(tools, bucket)) count += 1;
+      return count;
+    },
+
     async time() {
       const answer = await ask("GET", `${objects}?maxResults=1&fields=nextPageToken`);
       if (!succeeded(answer)) {

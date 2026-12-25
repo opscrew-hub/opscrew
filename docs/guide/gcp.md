@@ -156,7 +156,8 @@ How the app signs in depends on the storage client in its code:
 | One for S3 (the AWS SDK, `boto3`, Laravel's `s3` disk) | With a key of an account that reaches this bucket alone | The bucket's name (`S3_BUCKET`), the key (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`), `AWS_ENDPOINT_URL_S3`, the region `auto` and the two checksum settings that Google's address needs |
 
 An app with both gets the first way, which has no key. If it keeps its files with the S3 client, run
-`npx opscrew design --set storage.s3Key=true`. In both cases the app can list, read, write and delete
+`npx opscrew design --set storage.s3Key=true`; later designs keep that, until you set it to `false`. In
+both cases the app can list, read, write and delete
 the files of this one bucket, and can't change the bucket's settings. On a Compute Engine server,
 every container on the server can do the same: with Google's client through the server's own sign-in, and
 with an S3 client by reading the key from Secret Manager, which the server may do.
@@ -235,10 +236,13 @@ with an S3 client by reading the key from Secret Manager, which the server may d
   the bucket is there, and then deploy. A bucket that an earlier OpsCrew made is then connected.
 - **Going back to your own storage** (`true`) leaves the bucket and its files where they are, and you pay
   for what it holds. The app can't reach it any more from the next `provision` on, and the key goes.
-- **`provision` never deletes the bucket.** When a plan would, because `opscrew/plan.yaml` lost it for
-  example, it names the bucket and stops before anything changes. `opscrew design` puts the bucket back. When the plan
-  would replace the bucket instead, a setting changed that Google can't change in place, such as the region:
-  put it back in `opscrew/plan.yaml`.
+- **`provision` deletes the bucket only when you type its name.** Once the app keeps its files elsewhere
+  (`true`), take `target.components.storage` out of `opscrew/plan.yaml` to drop the bucket. The next
+  `provision` names the bucket, counts the files, old versions and unfinished uploads in it, says that
+  they are gone afterwards, and asks for its name. In a script that is
+  `--approve <hash> --confirm <bucket's name>`. Without it nothing changes. When `opscrew/plan.yaml` only lost the bucket,
+  `opscrew design` puts it back. A plan that would replace the bucket always stops: a setting changed that Google
+  can't change in place, such as the region. Put it back in `opscrew/plan.yaml`.
 - **Each environment** has a bucket and an account of its own.
 
 ### Old versions of the app's files
@@ -280,8 +284,33 @@ What can't come back:
   and says how many. It does the same with what is left of a run after two hours.
 
 Google Cloud also keeps what is deleted from the bucket for another 7 days (soft delete), unless you
-turned that off, and counts its storage. `opscrew destroy` can delete the bucket only once it is empty,
-old versions included.
+turned that off, and counts its storage.
+
+#### When you no longer need the files, or the app
+
+`opscrew destroy` deletes the app and **keeps its bucket**: the destroy's approval and the end of the
+run name it, what it holds, and what that costs a month. To delete it as well, with every file, old
+version and unfinished upload in it, run:
+
+```bash
+npx opscrew destroy --delete-data
+```
+
+It asks for the app's name a second time for that (in a script, `--confirm <app>` covers both), and says
+how many files go. The bucket goes last, when no app is left that writes to it, so nothing stops halfway
+because of the files. When the cloud stops answering during it, run the same command again: it goes on
+with the rest. It also works later, for a bucket that an earlier destroy kept. OpsCrew can't bring the
+files back afterwards; Google's soft delete, above, keeps them for a week.
+
+**Reconnecting.** When you deploy the app again, `opscrew provision` finds a bucket that a destroy kept,
+says what is in it, and connects the app to it again with every file. It only takes one in your own
+Google Cloud project with the marks OpsCrew gives this app's bucket (the labels `managed-by`, `app` and
+`environment`). At any other of that name it stops, before anything is made, and says what it found. It
+never empties one.
+
+**`opscrew status`** shows whether the app can reach its bucket, whether it is private, and what it
+holds by Cloud Monitoring's daily count, which is free. It also names keys of the bucket's account that
+the app doesn't use, which a run that stopped left there: `opscrew rotate storage` deletes them.
 
 ### The data task
 

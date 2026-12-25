@@ -13,7 +13,12 @@ import {
 } from "@opscrew/agents";
 import type { ApprovalDecision, ApprovalHandler, ApprovalRequest, Clock } from "@opscrew/contracts";
 import { approvalDecision, OpsCrewError, systemClock } from "@opscrew/core";
-import { type DeployPlan, isServerlessProvider, readDeployedPlan } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  isManagedCloudTarget,
+  isServerlessProvider,
+  readDeployedPlan,
+} from "@opscrew/plan-schema";
 import type { Command } from "commander";
 import { askTypedName, checkConfirmName, hashListed } from "../approval";
 import type { CliContext } from "../context";
@@ -43,7 +48,7 @@ export interface DestroyFlags {
   engine?: "tofu" | "terraform";
   /** Your own server: also reverse OpsCrew's host changes (a separate host plan and approval). */
   undoHost?: boolean;
-  /** Your own server: also delete the app's data (needs the typed app name). */
+  /** Also delete the app's data that stays otherwise (needs the typed app name). */
   deleteData?: boolean;
   hostKey?: string;
   /**
@@ -256,7 +261,7 @@ export function register(program: Command, ctx: CliContext): void {
     )
     .option(
       "--delete-data",
-      "Also delete the app's data: its Docker volumes and /srv/data on your own server, in your Portainer or on this computer, and its bucket at a provider with its files; asks for the name",
+      "Also delete the app's data: its Docker volumes and /srv/data on your own server, in your Portainer or on this computer, its bucket at a provider with its files, and its storage on AWS, Azure or Google Cloud, which stays otherwise; asks for the name",
     )
     .option(
       "--approve <hash>",
@@ -387,13 +392,17 @@ export async function runDestroyCommand(
     }
     // On a server OpsCrew created, --delete-data deletes only the app's bucket at a provider.
     const bucket = providerBucket(plan) !== undefined;
-    if (!app && (flags.undoHost === true || (flags.deleteData === true && !bucket))) {
+    // On AWS, Azure and Google Cloud, only the app's files stay without it.
+    const managed = isManagedCloudTarget(plan.target);
+    if (!app && (flags.undoHost === true || (flags.deleteData === true && !bucket && !managed))) {
       throw new OpsCrewError(
         "INVALID_INPUT",
-        bucket
-          ? "--undo-host applies only to a server you already own; this deployment's server was created by OpsCrew and is deleted with its data."
-          : "--undo-host and --delete-data apply only to a server you already own, your Portainer, this computer or an app with a bucket at a provider; this deployment's server was created by OpsCrew and is deleted with its data.",
-        { hint: `Run \`${again}\` without them.` },
+        managed
+          ? "--undo-host applies only to a server you already own; OpsCrew deletes what it made for the app in your cloud account."
+          : bucket
+            ? "--undo-host applies only to a server you already own; this deployment's server was created by OpsCrew and is deleted with its data."
+            : "--undo-host and --delete-data apply only to a server you already own, your Portainer, this computer, AWS, Azure, Google Cloud or an app with a bucket at a provider; this deployment's server was created by OpsCrew and is deleted with its data.",
+        { hint: `Run \`${again}\` without ${managed ? "it" : "them"}.` },
       );
     }
     if (!scripted && !ctx.isInteractive && flags.planOnly !== true) {

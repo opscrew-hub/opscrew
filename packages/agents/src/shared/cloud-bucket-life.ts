@@ -24,8 +24,10 @@ import { type DeployPlan, isManagedCloudTarget } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
+import { storageVariableKind } from "./app-env";
 import { requestApproval } from "./approvals";
-import { connectedBucket } from "./cloud-bucket";
+import { connectedBucket, connectedBucketValue, MANAGED_BUCKET } from "./cloud-bucket";
+import { DATA_TASK_NAME } from "./data-task";
 import { hintOf } from "./errors";
 import { readValidJson } from "./files";
 import { beforeChanges, managedCloudName } from "./managed-cloud";
@@ -153,23 +155,20 @@ const appOf = (deps: Pick<PhaseDeps, "paths">, { plan, region }: AtCloud) => ({
   target: plan.target,
 });
 
-/** What a deletion takes, counted file by file where this computer can reach them. */
-async function countText(
+/**
+ * What the bucket holds, counted file by file, where this computer can reach them. An old version
+ * and an upload that nobody finished count too: the cloud keeps and bills both.
+ */
+async function countedText(
   deps: Pick<PhaseDeps, "reporter">,
   { plan, connector, region }: AtCloud,
-  bucket: ManagedCloudBucket,
-): Promise<string> {
-  const store =
-    plan.target.provider === "azure"
-      ? undefined
-      : connector.fileStore?.({ region, files: { bucket: bucket.name } });
-  if (store === undefined) {
-    const holds = holdsText(bucket);
-    return holds === ""
-      ? "every file in it, of which Azure didn't say how many there are"
-      : `every file in it: ${holds}`;
-  }
-  deps.reporter.step(`Counting the files in ${bucket.name}`);
+  name: string,
+): Promise<string | undefined> {
+  // Azure's storage answers only inside the app's own network.
+  if (plan.target.provider === "azure") return undefined;
+  const store = connector.fileStore?.({ region, files: { bucket: name } });
+  if (store === undefined) return undefined;
+  deps.reporter.step(`Counting the files in ${name}`);
   let files = 0;
   let old = 0;
   let bytes = 0;
@@ -179,13 +178,36 @@ async function countText(
     else old += 1;
     bytes += one.bytes;
   }
-  return files + old === 0
-    ? "no file, as it is empty"
-    : `${plural(files, "file")}${old === 0 ? "" : ` and ${plural(old, "old version")} of files`} (${sizeText(bytes)})`;
+  const unfinished = (await store.unfinished?.()) ?? 0;
+  const uploads = `${plural(unfinished, "upload")} that never finished`;
+  if (files + old === 0) {
+    return unfinished === 0 ? "no file, as it is empty" : `no file, but ${uploads}`;
+  }
+  const all = `${plural(files, "file")}${old === 0 ? "" : ` and ${plural(old, "old version")} of files`} (${sizeText(bytes)})`;
+  return unfinished === 0 ? all : `${all}, and ${uploads}`;
 }
 
-const GONE =
-  "They are gone for good afterwards: neither OpsCrew nor the cloud can bring them back.";
+/** What a deletion takes. */
+async function lossText(
+  deps: Pick<PhaseDeps, "reporter">,
+  at: AtCloud,
+  bucket: ManagedCloudBucket,
+): Promise<string> {
+  const counted = await countedText(deps, at, bucket.name);
+  if (counted !== undefined) return counted;
+  const holds = holdsText(bucket);
+  return holds === ""
+    ? `every file in it, of which ${nameOf(at.plan)} didn't say how many there are`
+    : `every file in it: ${holds}`;
+}
+
+/** What nobody can bring back afterwards, as each cloud has it. */
+const GONE: Readonly<Record<Cloud, string>> = {
+  aws: "They are gone for good afterwards: neither OpsCrew nor AWS can bring them back.",
+  gcp: "They are gone afterwards: OpsCrew can't bring them back. Google Cloud itself keeps what is deleted for a week and bills it (soft delete), unless you changed that.",
+  azure: "They are gone afterwards: OpsCrew can't bring them back.",
+};
+const goneText = (plan: Pick<DeployPlan, "target">) => GONE[plan.target.provider as Cloud];
 
 /** The deletion of the bucket that an approved plan makes. */
 export interface BucketDrop {
@@ -206,8 +228,7 @@ const deletes = (action: ResourceChange["action"]) => action === "delete" || act
  * @throws OpsCrewError `PHASE_PRECONDITION` naming the bucket where it can't be the user's choice.
  */
 export async function requireBucketKept(
-  deps: Pick<PhaseDeps, "paths" | "reporter"> &
-    Partial<Pick<PhaseDeps, "audit" | "clock" | "redactor">>,
+  deps: Pick<PhaseDeps, "audit" | "clock" | "paths" | "redactor" | "reporter">,
   plan: DeployPlan,
   changes: readonly Pick<ResourceChange, "type" | "action" | "name">[],
   options: { planOnly?: boolean | undefined; connector?: Connector; region?: string } = {},
@@ -216,7 +237,7 @@ export async function requireBucketKept(
   // Azure's provision names its storage among what its plan deletes.
   if (its === undefined || plan.target.provider === "azure") return undefined;
   const lost = changes.find(
-    ({ type, name, action }) => type === its.type && name === its.name && deletes(action),
+    ({ type, name, action }) => type === its.type && name !== DATA_TASK_NAME && deletes(action),
   );
   if (lost === undefined) return undefined;
   const cloud = nameOf(plan);
@@ -233,7 +254,7 @@ export async function requireBucketKept(
     connector?.emptyBucket === undefined ||
     (isManagedCloudTarget(plan.target) && plan.target.components.storage !== undefined)
   ) {
-    const message = `This plan ${again ? "replaces" : "deletes"} the app's bucket${name === undefined ? "" : ` ${name}`} on ${cloud}, which holds the app's files, although the design has a bucket. OpsCrew doesn't do that in a provision. Nothing was changed.`;
+    const message = `This plan ${again ? "replaces" : "deletes"} the app's bucket${name === undefined ? "" : ` ${name}`} on ${cloud}. It holds the app's files, and OpsCrew doesn't do that in a provision. Nothing was changed.`;
     const hint = `${kept} Then run provision again.`;
     if (planOnly !== true) throw new OpsCrewError("PHASE_PRECONDITION", message, { hint });
     deps.reporter.warn(`${message} ${hint}`);
@@ -241,17 +262,15 @@ export async function requireBucketKept(
   }
   const at = { plan, connector, region };
   const { emptyBucket } = connector;
-  const count = await beforeChanges(deps as PhaseDeps, () =>
-    countText(deps, at, { name, whose: "app" }),
-  );
-  const what = `This design has no bucket for the app, so this plan deletes the app's bucket ${name} on ${cloud} with ${count}. ${GONE}`;
+  const count = await beforeChanges(deps, () => lossText(deps, at, { name, whose: "app" }));
+  const what = `This design has no bucket for the app, so this plan deletes the app's bucket ${name} on ${cloud} with ${count}. ${goneText(plan)}`;
   deps.reporter.warn(`${what} ${kept}`);
   return {
     name,
     text: ` ${what} Type "${name}" to confirm.`,
     empty: async (hash) => {
       deps.reporter.step(`Deleting the files in ${name}`);
-      await erase(deps as PhaseDeps, { ...at, connector: { emptyBucket } }, name, hash, false);
+      await erase(deps, { ...at, connector: { emptyBucket } }, name, hash, false);
     },
   };
 }
@@ -329,8 +348,9 @@ export async function findKeptBucket(
       },
     );
   }
-  const holds = holdsText(found);
-  const says = `The app's ${word} ${name} from an earlier deployment is still on ${cloud}${holds === "" ? "" : ` (${holds})`}: this plan connects the app to it again, with every file in it.`;
+  // It is only told: a count that fails stops nothing.
+  const holds = (await countedText(deps, input, name).catch(() => undefined)) ?? holdsText(found);
+  const says = `The app's ${word} ${name} from an earlier deployment is still on ${cloud}, with ${holds === "" ? "files that OpsCrew couldn't count" : holds}: this plan connects the app to it again and deletes nothing in it.`;
   deps.reporter.info(
     `${says} If the app still runs, set up from another computer, stop here and provision on that one.`,
   );
@@ -340,6 +360,41 @@ export async function findKeptBucket(
     held: [...held, address],
     text: ` ${says}`,
   };
+}
+
+/**
+ * What the approval says when an app that runs gets its bucket's name with the apply: new copies of
+ * the version that runs already use the bucket then. After a space; empty when nothing changes that.
+ */
+export async function switchApprovalText(
+  plan: Pick<DeployPlan, "app" | "target">,
+  input: {
+    outputs: Readonly<Record<string, unknown>>;
+    values: {
+      changes: (
+        outputs: Readonly<Record<string, unknown>>,
+      ) => Promise<{ values: readonly { name: string }[]; waiting: readonly string[] }>;
+    };
+    /** The plan makes the bucket. */
+    creates: boolean;
+  },
+): Promise<string> {
+  const named = new Set(
+    plan.app.env.flatMap(({ name, source }) =>
+      source === "derived" &&
+      connectedBucketValue(name, storageVariableKind(name), plan) === MANAGED_BUCKET
+        ? [name]
+        : [],
+    ),
+  );
+  if (named.size === 0) return "";
+  const { values, waiting } = await input.values.changes(input.outputs);
+  if (![...values.map(({ name }) => name), ...waiting].some((name) => named.has(name))) return "";
+  return ` The app then looks for its files in its bucket: new copies of the version that runs now do so right after this apply, before any deploy. ${
+    input.creates
+      ? "OpsCrew makes the bucket, and it is empty: approve this when nobody uploads files, copy the files as soon as the bucket is there, and then deploy."
+      : "So copy the files that the app needs to the bucket before you approve this, and deploy after it."
+  }`;
 }
 
 /** Where this computer keeps which bucket a destroy left. */
@@ -357,8 +412,8 @@ export interface BucketAtDestroy {
   readonly env: Readonly<Record<string, string | undefined>>;
   /** What the destroy's approval says of it. */
   readonly text: string;
-  /** Whether there is a bucket to say something of, or to delete. */
-  readonly found: boolean;
+  /** The bucket is to be deleted. */
+  readonly deletes: boolean;
   /** Asks for the bucket's own deletion, where it goes too, before anything changes. */
   approve(): Promise<void>;
   /** Takes the bucket out of the state: right before the approved destroy's apply. */
@@ -382,15 +437,21 @@ const PLANNED =
  */
 export async function bucketAtDestroy(
   deps: PhaseDeps,
-  input: AtCloud & { engine: IacEngine; infraDir: string; deleteData: boolean },
+  input: Omit<AtCloud, "connector"> & {
+    /** Makes the cloud's connector: a destroy of an app without a bucket needs none. */
+    connect: () => Promise<Connector>;
+    engine: IacEngine;
+    infraDir: string;
+    deleteData: boolean;
+  },
 ): Promise<BucketAtDestroy> {
-  const { plan, connector, engine, infraDir, deleteData } = input;
+  const { plan, region, engine, infraDir, deleteData } = input;
   const its = cloudOf(plan);
   const nothing: BucketAtDestroy = {
     dir: infraDir,
     env: deps.env,
     text: "",
-    found: false,
+    deletes: false,
     approve: async () => undefined,
     letGo: async () => undefined,
     finish: async () => [],
@@ -400,21 +461,30 @@ export async function bucketAtDestroy(
   const inState = await appBucketName(deps.paths, plan);
   const file = leftFile(deps, plan);
   const left = (await readValidJson(file, LeftSchema))?.name;
-  if (inState === undefined && !deleteData) return nothing;
+  if (inState === undefined && left === undefined && !deleteData) return nothing;
+  const connector = await input.connect();
+  const at: AtCloud = { plan, region, connector };
   const look = async (name: string | undefined) =>
-    connector.bucket?.({ ...appOf(deps, input), ...(name === undefined ? {} : { name }) });
+    connector.bucket?.({ ...appOf(deps, at), ...(name === undefined ? {} : { name }) });
   const cloud = nameOf(plan);
   const word = thing(plan);
   const { root, environment, app } = deps.paths;
   const again = `opscrew destroy${await commandFlags(root, environment, app)} --delete-data`;
 
   let bucket: ManagedCloudBucket | undefined;
+  let marked = true;
   if (inState !== undefined) {
     // The state says that it is the app's. What the cloud adds is only told.
     const seen = deleteData
       ? await beforeChanges(deps, () => look(inState))
       : await look(inState).catch(() => undefined);
-    bucket = { ...(seen ?? {}), name: inState, whose: "app" };
+    marked = seen === undefined || seen.whose === "app";
+    bucket = { ...seen, name: inState, whose: "app" };
+  } else if (left !== undefined && !deleteData) {
+    // An earlier destroy left it, or one that stopped halfway.
+    bucket = await look(left).catch(() => ({ name: left, whose: "app" as const }));
+    if (bucket === undefined) return nothing;
+    marked = bucket.whose === "app";
   } else {
     bucket = await beforeChanges(deps, () => look(left));
     if (bucket === undefined) return nothing;
@@ -444,15 +514,15 @@ export async function bucketAtDestroy(
         ).filter((one) => one === `${its.type}.${its.name}` || its.with.includes(one));
 
   const count = deleteData
-    ? await beforeChanges(deps, () => countText(deps, input, bucket))
+    ? await beforeChanges(deps, () => lossText(deps, at, bucket))
     : undefined;
-  const details = `Deletes the app's ${word} ${name} on ${cloud} with ${count}. ${GONE}`;
+  const details = `Deletes the app's ${word} ${name} on ${cloud} with ${count}. ${goneText(plan)}`;
   const hash = sha256Hex(
     canonicalJson({
       deletes: word,
       name,
       cloud: plan.target.provider,
-      region: input.region,
+      region,
       app: plan.app.name,
       environment,
       count: count ?? "",
@@ -490,7 +560,7 @@ export async function bucketAtDestroy(
     text: deleteData
       ? ` The app's ${word} ${name} and its files go last, with an approval of their own.`
       : ` ${stays} To delete it with every file as well, stop here and run \`${again}\`.`,
-    found: true,
+    deletes: deleteData,
     approve: async () => {
       if (!deleteData) return;
       await requestApproval(deps, {
@@ -520,25 +590,28 @@ export async function bucketAtDestroy(
           plan.target.provider === "azure"
             ? " It is reached only from inside a network of its own, which is gone: to copy files out, allow your address under Networking in the Azure portal."
             : "";
-        const back =
+        // S3 completed the name of an earlier OpsCrew's bucket, so no other run comes to it.
+        const other =
           plan.target.provider === "aws" &&
           isManagedCloudTarget(plan.target) &&
-          plan.target.components.storage?.config.ownName !== true
-            ? "A new deployment gets another bucket: copy the files you need there."
-            : "The next `opscrew provision` of this app connects it to them again.";
+          plan.target.components.storage?.config.ownName !== true;
+        const back = other
+          ? "A new deployment gets another bucket: copy the files you need there."
+          : marked
+            ? "The next `opscrew provision` of this app connects it to them again."
+            : "The next `opscrew provision` of this app finds it, and says what to do with it.";
         return [`${stays} ${back}${group} To delete it with every file in it, run \`${again}\`.`];
       }
       deps.reporter.step(`Deleting the app's ${word} ${name} with its files`);
       try {
-        await erase(deps, input, name, hash, true);
+        await erase(deps, at, name, hash, true);
       } catch (error) {
         const why = deps.redactor.redact(errorText(error)).replace(/\.$/, "");
-        const hint = hintOf(error);
         throw new OpsCrewError(
           "COMMAND_FAILED",
           `${why}. Everything else of the app on ${cloud} is gone. The ${word} ${name} is still there, and some of its files may be deleted already.`,
           {
-            hint: `${hint === undefined ? "" : `${hint} `}\`${again}\` goes on with the rest.`,
+            hint: `${hintOf(error)}\`${again}\` goes on with the rest.`,
             cause: error,
           },
         );
