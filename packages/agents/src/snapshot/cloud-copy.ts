@@ -207,6 +207,7 @@ export async function makeCopy(
   });
   stop?.throwIfAborted();
   await connector.setDatabasePassword({ region, instance: copy.instance, user, password });
+  stop?.throwIfAborted();
   return { host: copy.host, port: copy.port };
 }
 

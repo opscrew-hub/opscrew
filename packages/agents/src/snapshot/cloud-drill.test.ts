@@ -298,6 +298,18 @@ describe("a drill that doesn't go well leaves no server (SC-10402)", () => {
     },
   );
 
+  it("when it is stopped while the password is set, without reading it", async () => {
+    const controller = new AbortController();
+    const { deps, services, servers, called } = await deployed("aws", {
+      cloud: { setDatabasePassword: async () => controller.abort() },
+    });
+    const stop = () => ({ signal: controller.signal, release: () => undefined });
+    const report = await drillSnapshot(deps, undefined, { services, stop });
+    expect(report).toMatchObject({ outcome: "failed", reason: "stopped", removal: "removed" });
+    expect(called("runDataTask")).toMatchObject([{ input: { lookOnly: true } }]);
+    expect(servers).toEqual([]);
+  });
+
   it("when it is stopped while the cloud still makes the server", async () => {
     const controller = new AbortController();
     let released = 0;
