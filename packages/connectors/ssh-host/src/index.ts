@@ -70,6 +70,7 @@ export {
   SharedAlloyMetaSchema,
 } from "./alloy-shared";
 export {
+  APP_CONTROL_RUN_ID_ERE,
   type AppControlContainer,
   AppControlContainerSchema,
   type AppControlFacts,
@@ -82,6 +83,7 @@ export {
   type ClosedMarker,
   ClosedMarkerSchema,
   containersFingerprint,
+  KEEPS_RESTARTING_HINT,
   MAX_CLOSED_REASON,
   parseReadAppControlOutput,
   readAppControl,
@@ -90,6 +92,7 @@ export {
   STOPPED_MARKER,
   type StoppedMarker,
   StoppedMarkerSchema,
+  startedSinceStop,
 } from "./app-control";
 export { applyHostPlan, HostApplyError } from "./apply";
 export {

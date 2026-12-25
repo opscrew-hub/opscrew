@@ -269,6 +269,13 @@ describe("unlockData (T8115, SC-8105)", () => {
     expect(s.deps.reporter.text()).not.toContain("and started the app");
   });
 
+  it("doesn't start an app that a Cloudflare move keeps stopped", async () => {
+    const s = await setupUnlock({ stopped: true, stoppedBy: "move-cloudflare" });
+    const result = await unlockData(s.deps, { services: s.services });
+    expect(result).toMatchObject({ outcome: "unlocked", stopped: true });
+    expect(s.deps.reporter.text()).not.toContain("and started the app");
+  });
+
   it("doesn't call an app stopped that a promotion holds", async () => {
     const s = await setupUnlock({
       stopped: true,
