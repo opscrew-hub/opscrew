@@ -64,8 +64,8 @@ export async function backHarness(options: BackHarnessOptions = {}) {
     expect(await run(h)).toMatchObject({ step: "switched", done: true });
   } else expect(await toSwitch(h)).toMatchObject({ step: "switched", done: true });
   expect(await finish(h)).toMatchObject({ step: "finished", done: true });
-  await h.git(h.root, "add", "-A", "opscrew", ".github");
-  await h.git(h.root, "commit", "-m", "the app is at the cloud");
+  // Its last pull request is merged, and the user is on that branch.
+  await h.git(h.root, "checkout", "-B", "main");
   await h.git(h.root, "push", "-f", h.bare, "HEAD:refs/heads/main");
 
   const plan = await planOf(h);
