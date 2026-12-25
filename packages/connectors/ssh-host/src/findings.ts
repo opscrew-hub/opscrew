@@ -354,6 +354,16 @@ export function hostFindings(command: string) {
       message: `The game "${app}" on this server keeps ${ports.length === 1 ? "port" : "ports"} ${listText(ports)} for itself, not open to the public, and a port belongs to one app, also while the game is stopped.`,
       hint: `Choose different ports for this app (\`opscrew design\` moves the ports of a native game that isn't installed yet), remove "${app}" first, or run this app on its own server, ${rerun}.`,
     }),
+    rconPortOpen: (port: string, rules: readonly string[]): HostFinding => ({
+      code: "public-port-conflict",
+      message: `The server's firewall lets every address reach ${port}, the port of the game's RCON (${listText(rules)}). RCON is for this server alone, and where a game listens for it on every address, only the firewall keeps the internet from trying its password.`,
+      hint: `Delete ${rules.length === 1 ? "that rule" : "those rules"} with "sudo ufw delete ${rules[0] ?? ""}" (players need only the game's udp ports), or set gameServer.agent.console to linuxgsm and remove its rcon, ${rerun}.`,
+    }),
+    rconPortOpenOverIpv6: (port: string): HostFinding => ({
+      code: "public-port-conflict",
+      message: `The game's RCON answers on ${port} over IPv6 too, and the server's firewall doesn't filter IPv6 (IPV6=no in /etc/default/ufw), so anyone on the internet could try its password.`,
+      hint: `Set IPV6=yes in /etc/default/ufw and run "sudo ufw reload", or set gameServer.agent.console to linuxgsm and remove its rcon, ${rerun}.`,
+    }),
     publicPortConflict: (port: string, reason: string): HostFinding => ({
       code: "public-port-conflict",
       message: `Public port ${port} conflicts with this server: ${reason}.`,

@@ -27,5 +27,7 @@ One pull request, `claude/575-cloud-workers`.
     guides
   - **Accept:** decision 9; US4; FR-11011. Its first step is the official documentation of each
     cloud's way to stop, added to `research.md`.
+    `opscrew logs` and `status` also show the workers and jobs on the Azure VM and Compute Engine
+    (the rest of FR-11010, left out of T11001).
   - **Effort:** high.
 - [ ] T11006 Live (founder, after the release): `docs/e2e-coverage.md` has the steps per cloud

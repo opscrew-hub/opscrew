@@ -50,6 +50,7 @@ import {
   type DeployPlan,
   gameServerAgentOf,
   linuxGsmOf,
+  linuxGsmRconPort,
   type OwnDeployTarget,
   servicesOn,
 } from "@opscrew/plan-schema";
@@ -479,6 +480,7 @@ export async function desiredHost(
   }
   const publicPorts = allPublicPortsOf(plan).map((entry) => `${entry.port}/${entry.protocol}`);
   const linuxGsmPorts = linuxGsmHostPorts(plan);
+  const rconPort = linuxGsmRconPort(plan);
   return {
     ...(await hostLogin(deps, run, input)),
     hostnames: siteHosts(plan),
@@ -490,6 +492,7 @@ export async function desiredHost(
     ...(publicPorts.length > 0 ? { publicPorts } : {}),
     ...(linuxGsmOf(plan) !== undefined ? { linuxGsm: true } : {}),
     ...(linuxGsmPorts.length > 0 ? { linuxGsmPorts } : {}),
+    ...(rconPort !== undefined ? { rconPort } : {}),
     ...(tunnel !== undefined ? { tunnel } : {}),
     ...(portainer !== undefined ? { portainer } : {}),
     ...(Object.keys(sysctl).length > 0 ? { sysctl } : {}),

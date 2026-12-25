@@ -5,6 +5,7 @@ import {
   gameConfigTakesBooleanText,
 } from "@opscrew/plan-schema";
 import { GAME_BACKUP_PIN, GAME_CONFIG_EDIT_CHECKS, GAME_CONFIG_PATCH } from "./game-agent-script";
+import { LINUXGSM_RCON_DATA } from "./native-game-rcon";
 
 /** A key must name exactly one plain assignment, never a comment, section or escape. */
 export const NATIVE_CONFIG_KEY = /^[A-Za-z0-9_.-]{1,128}$/;
@@ -97,23 +98,7 @@ async function editTyped(data, b, input) {
 }
 `;
 
-/**
- * RCON's settings in Arma Reforger's config (feature 091, spec FR-9113): the agent sends only the
- * password, on standard input, and when the running game started; the file, the fields, the port
- * and the permission come from the root-owned bounds and the fragment. The marker beside
- * `serverfiles` says when OpsCrew last changed the file, so a later agent still knows that the
- * running game hasn't read it, and only a config OpsCrew wrote to is ever turned off.
- */
-const RCON_DATA = `
-const RCON_ADDRESS = "127.0.0.1";
-const RCON_PASSWORD = /^[A-Za-z0-9]{24,128}$/;
-const RCON_MARKER = ".opscrew-rcon";
-
-function rconConfigFile(dialect) {
-  return GAME_CONTROLS.dialects[dialect].nativeServerScript + "_config.json";
-}
-
-// Replaces the file readData read whole, as its owner and with its mode, unless it has changed.
+const REPLACE_DATA = `// Replaces the file readData read whole, as its owner and with its mode, unless it has changed.
 function replaceData({ target, st }, bytes) {
   const temp = target + ".tmp-" + randomBytes(8).toString("hex");
   const fd = fs.openSync(temp, "wx", 0o600);
@@ -135,7 +120,25 @@ function replaceData({ target, st }, bytes) {
     throw error;
   }
 }
+`;
 
+/**
+ * RCON's settings in Arma Reforger's config (feature 091, spec FR-9113): the agent sends only the
+ * password, on standard input, and when the running game started; the file, the fields, the port
+ * and the permission come from the root-owned bounds and the fragment. The marker beside
+ * `serverfiles` says when OpsCrew last changed the file, so a later agent still knows that the
+ * running game hasn't read it, and only a config OpsCrew wrote to is ever turned off.
+ */
+const RCON_DATA = `
+const RCON_ADDRESS = "127.0.0.1";
+const RCON_PASSWORD = /^[A-Za-z0-9]{24,128}$/;
+const RCON_MARKER = ".opscrew-rcon";
+
+function rconConfigFile(dialect) {
+  return GAME_CONTROLS.dialects[dialect].nativeServerScript + "_config.json";
+}
+
+${REPLACE_DATA}
 // Answers { changed } alone: whether the game that runs still has RCON's settings from before.
 function syncRcon(data, b, input) {
   const { rcon } = b;
@@ -172,9 +175,14 @@ function syncRcon(data, b, input) {
  * game-update's backup through --data once the update is over (feature 101). With `typed`
  * (bounds with a typed entry, plan.md D8) it also checks typed entries and runs typed requests;
  * without it, the text has none of that. With `controls` (feature 091's version 3 bounds) --data
- * also takes the one `rcon-config` operation.
+ * also takes the one `rcon-config` operation: Arma Reforger's, or with `linuxGsmRcon` (#600) that of a
+ * game of plan-schema's `LINUXGSM_RCON_GAMES`.
  */
-export function renderNativeGameData(typed: boolean, controls = false): string {
+export function renderNativeGameData(
+  typed: boolean,
+  controls = false,
+  linuxGsmRcon = false,
+): string {
   return String.raw`
 const CONFIG_KEY = ${NATIVE_CONFIG_KEY};
 const BACKUP_ID = /^world-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z-[0-9a-f]{12}$/;
@@ -454,5 +462,5 @@ async function readRequest() {
   }
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
-${typed ? TYPED_BOUNDS + TYPED_DATA : ""}${controls ? RCON_DATA : ""}`;
+${typed ? TYPED_BOUNDS + TYPED_DATA : ""}${controls ? (linuxGsmRcon ? `\n${REPLACE_DATA}${LINUXGSM_RCON_DATA}` : RCON_DATA) : ""}`;
 }

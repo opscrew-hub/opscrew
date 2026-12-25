@@ -95,3 +95,22 @@ clouds' packages under `packages/providers`, and `packages/iac-templates` for th
 - **The login reaches the task when a run starts and is deleted after it,** so whoever can start the
   task without OpsCrew (on Google Cloud the deploy identity can) gets one without a login.
 - **Two more jobs, `finish` and `undo`,** for the way back of decision 3.
+
+## Decided before the moves (T10405, 2026-12-25)
+
+- **Two separate sides.** During a move the new side has its own infrastructure folder and its own
+  local records, so the two never share a state file, passwords or a plan. `--finish` moves the new
+  side to the normal place and runs the existing destroy on the old plan; `retarget.from` keeps the
+  whole old plan for `--abort`.
+- **Order:** all refusals; provision without the app's DNS record; a trial copy; deploy and check at
+  the cloud's own address; the approval of the DNS plan, before the window, so that refusing it can't
+  leave the app offline; the window (stop, dump, load, files, deploy with the release command, check);
+  the switch.
+- **The dump reaches Azure** in the throwaway storage account: it refuses every address except the old
+  server's own, for the window only, over TLS, with a short-lived address that can only write the one
+  file. The data task reads it through the private endpoint. The plan names all of it and the price.
+  AWS and Google Cloud take it at a signed address of the app's bucket.
+- **After the switch, `--abort` loses what the app wrote at the cloud since then.** The typed
+  confirmation says so.
+- **Azure's certificate** may come only once the domain points there. The plan then says how long
+  HTTPS is away; confirm it in Microsoft's documentation first, and avoid it if there is a way.

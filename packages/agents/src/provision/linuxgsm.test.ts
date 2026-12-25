@@ -314,6 +314,39 @@ describe("cloud bare-metal LinuxGSM host plan (feature 082, ADR 0043)", () => {
     expect(droppedRconNote(plan, {})).toBeUndefined();
   });
 
+  it("says how to turn RCON off by hand, in the game's own files (#600)", () => {
+    const current = { nativeAgentRcon: true } as const;
+    const note = (serverScript: string) => {
+      const plan = linuxGsmPlan({ serverScript, withAgent: true });
+      const said = droppedRconNote(plan, current);
+      if (said === undefined) throw new Error(`No note for ${serverScript}`);
+      return said.replaceAll(`/srv/gamesrv/${plan.app.name}`, "HOME");
+    };
+    expect(note("cssserver")).toContain(
+      "empty rcon_password in HOME/serverfiles/cstrike/cfg/cssserver.cfg",
+    );
+    const starbound = note("sbserver");
+    expect(starbound).toContain("set runRconServer to false");
+    expect(starbound).toContain("change rconServerPassword");
+    expect(note("fctrserver")).toContain(
+      "remove OpsCrew's block at the end of HOME/lgsm/config-lgsm/fctrserver/secrets-fctrserver.cfg",
+    );
+    expect(note("dayzserver")).toContain("remove RConPassword and RConPort from");
+  });
+
+  it("claims RCON's port for the game on the server (#600)", () => {
+    const plan = linuxGsmPlan({ serverScript: "cssserver", withAgent: true });
+    expect(linuxGsmHostPorts(plan)).toEqual([]);
+    const rcon = { port: 27015, passwordVar: "RCON_PASSWORD", protocol: "source" } as const;
+    const agent = plan.gameServer?.agent;
+    if (agent === undefined) throw new Error("The plan has no agent.");
+    const over: DeployPlan = {
+      ...plan,
+      gameServer: { ...plan.gameServer, agent: { ...agent, console: "rcon", rcon } },
+    } as DeployPlan;
+    expect(linuxGsmHostPorts(over)).toEqual(["27015/tcp"]);
+  });
+
   it("removes bare-metal LinuxGSM on cloud server when switching back to docker (hadLinuxGsm)", async () => {
     const dockerPlan = testPlan();
     const { root } = await createProject(dockerPlan);

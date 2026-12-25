@@ -36,6 +36,8 @@ import {
   isSecretGameControlParam,
   LINUXGSM_SERVER_SCRIPT_RE,
   LinuxGsmPortSchema,
+  linuxGsmRconGame,
+  linuxGsmRconRefusal,
   normalizeGameRelativePath,
   onOneServer,
   parseGameConfigPointer,
@@ -106,7 +108,7 @@ function rconPolicies(
       "critical",
       portOk,
       portOk
-        ? `RCON's port ${port}/${transport} is reached only on ${native ? "the server's loopback address" : "the game-server agent's private network"}.`
+        ? `RCON's port ${port}/${transport} is ${native && agent.console === "rcon" ? "closed in the server's firewall and reached only from the server itself" : `reached only on ${native ? "the server's loopback address" : "the game-server agent's private network"}`}.`
         : port === 0 || port > 65535
           ? `gameServer.agent.rcon.port must be a ${transport.toUpperCase()} port from 1 to 65535 with ${agent.console === "rcon" ? "console: rcon" : "rcon"}.`
           : `RCON's port ${port}/${transport} is also a public port in app.publicPorts (${exposed.map((entry) => `${entry.port}${entry.containerPort === undefined ? "" : `->${entry.containerPort}`}/${transport}`).join(", ")}), which would let anyone on the internet try its password; remove it from app.publicPorts, or give RCON another port.`,
@@ -164,7 +166,21 @@ function rconCombinationPolicy(
       gameServer.linuxgsm !== null && typeof gameServer.linuxgsm === "object"
         ? (gameServer.linuxgsm as Record<string, unknown>)
         : {};
-    if (dialectId === undefined) {
+    const own = linuxGsmRconGame(
+      typeof lgsm.serverScript === "string" ? lgsm.serverScript : undefined,
+    );
+    if (agent.console === "rcon" && own !== undefined) {
+      // #600: the game's own entry says its protocol, and it needs no dialect.
+      if (dialectId !== undefined) {
+        issues.push(
+          "gameServer.agent.rcon.dialect goes with no console: rcon on bare metal; remove it",
+        );
+      } else if (protocols.includes(protocol) && protocol !== own.protocol) {
+        issues.push(
+          `gameServer.agent.rcon.protocol is ${rcon.protocol === undefined ? "left out, which means source" : String(protocol)}, but ${String(lgsm.serverScript)} speaks ${own.protocol}; set protocol: ${own.protocol}`,
+        );
+      }
+    } else if (dialectId === undefined) {
       issues.push(
         `natively, gameServer.agent.rcon serves only controls, which need its dialect; set gameServer.agent.rcon.dialect (${dialectList}) with its protocol, or remove rcon`,
       );
@@ -618,16 +634,25 @@ export function evaluateGameServerPolicies(
         : undefined;
     const agentEnabledForRuntime = rawAgentForRuntime?.enabled === true;
     const consoleVal = rawAgentForRuntime?.console;
+    // #600: over RCON only for a game OpsCrew sets RCON up for.
+    const overRcon = consoleVal === "rcon" && linuxGsmRconGame(script) !== undefined;
     const consoleOk =
-      consoleVal === "linuxgsm" || (consoleVal === undefined && !agentEnabledForRuntime);
+      consoleVal === "linuxgsm" ||
+      overRcon ||
+      (consoleVal === undefined && !agentEnabledForRuntime);
     results.push({
       policyId: "game-server-linuxgsm-console",
-      title: "Bare-metal LinuxGSM uses linuxgsm console delivery (never attach or rcon)",
+      title:
+        "Bare-metal LinuxGSM uses linuxgsm console delivery, or RCON for a game OpsCrew sets it up for (never attach)",
       severity: "high",
       passed: consoleOk,
-      message: consoleOk
-        ? 'Bare-metal LinuxGSM uses "linuxgsm" (direct tmux) console delivery.'
-        : 'gameServer.agent.console must be explicitly "linuxgsm" (never omitted, "attach" or "rcon") when gameServer.runtime is "linuxgsm"; use runtime: "docker" to reach a game over RCON.',
+      message: overRcon
+        ? `Console commands go over ${script}'s own RCON, whose port stays off the public ports.`
+        : consoleOk
+          ? 'Bare-metal LinuxGSM uses "linuxgsm" (direct tmux) console delivery.'
+          : consoleVal === "rcon"
+            ? `gameServer.agent.console can't be "rcon" for ${JSON.stringify(script.slice(0, 64))} on bare metal: ${linuxGsmRconRefusal(script)}; set it to "linuxgsm", or use runtime: "docker" to reach the game over RCON.`
+            : 'gameServer.agent.console must be explicitly "linuxgsm" (never omitted or "attach") when gameServer.runtime is "linuxgsm".',
       resource: "gameServer.linuxgsm",
     });
     const target = deployPlan.target as { provider?: string; shares?: unknown } | undefined;

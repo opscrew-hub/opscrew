@@ -66,6 +66,7 @@ import {
 import { AbsolutePathSchema } from "./facts";
 import {
   checkLinuxGsmPublicPorts,
+  checkLinuxGsmRconPort,
   GameServerSchema,
   gameServerAgentOf,
   linuxGsmOf,
@@ -1562,6 +1563,7 @@ function checkGameServer(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       }
     }
     checkLinuxGsmPublicPorts(plan, ctx);
+    checkLinuxGsmRconPort(plan, ctx);
     if (plan.environment?.previews !== undefined) {
       issue(
         ["runtime"],

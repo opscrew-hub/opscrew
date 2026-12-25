@@ -460,7 +460,7 @@ esac`,
         expect(upgrade.steps[1]?.state).toBe("change");
         await install(actions);
         expect(h.read(`${helpers}tail-arma`)).toContain(
-          'capture-pane -p -S -200 -t "=armarserver:"',
+          'capture-pane -p -J -S -200 -t "=armarserver:"',
         );
         expect(h.read(`${helpers}send-arma`)).toContain('send-keys -t "=armarserver:" Enter');
         expect(h.read(sudoers)).not.toMatch(/update|systemctl start |systemctl stop |\*/);
@@ -548,9 +548,9 @@ describe("typed config bounds (feature 089, T8909)", () => {
     }).toMatchInlineSnapshot(`
       {
         "console": {
-          "installation": "b0c06cf20b36545993c718b41aca6f51b1693fd93a2907864a2a37a93da3d3a4",
-          "payload": "f6b3d830001ad8f33fab9318bd6db71b035d342e8404bcfcfd9579c12eba1666",
-          "plan": "799378f74bc93d1486f6aca03fe80fd03d3e2266c4c482a04d743e9311ad0107",
+          "installation": "fb95b595ce7298aed4fa2a05a5f6b7cb03e759615e37be212bec06d5a882d89c",
+          "payload": "5de3cc194f3c05e92297ae56fc418e2f41e3b5f02db76a41c799a86b8c70803f",
+          "plan": "1510815b7e9e48cac68b105bdbba4ede3669a63b8bd64fc9a5d4577527d9e331",
           "script": "803f488169e5de8ca3e07947c6c10407991d0c6d2c306faa264ad21c7f5508d9",
         },
         "data": {
@@ -828,5 +828,69 @@ describe("controls and RCON bounds (feature 091, T9112)", () => {
         "The native game agent's bounds don't fit what this version of OpsCrew installs",
       );
     }
+  });
+
+  /** RCON of a game OpsCrew sets up itself (#600): the bounds carry its settings files. */
+  const GAME = {
+    writes: [
+      {
+        root: "data",
+        file: "cstrike/cfg/cssserver.cfg",
+        format: "cvars",
+        password: "/rcon_password",
+      },
+    ],
+    emptyIsOff: true,
+  };
+  const CONSOLE = { port: 27015, passwordVar: "RCON_PASSWORD", protocol: "source", game: GAME };
+  const overRcon = (rcon: object = CONSOLE) => ({ schemaVersion: 3, console: "rcon", rcon });
+
+  it("accepts console: rcon with the game's settings files, without the console's helper (#600)", () => {
+    const actions = ["status", "config-edit", "console-command"];
+    const texts = installed(agentWith(overRcon(), actions));
+    const sudoers = texts.find((text) => /^deploy ALL=/m.test(text));
+    expect(sudoers).toContain("opscrew-linuxgsm-data-arma");
+    expect(sudoers).not.toContain("opscrew-linuxgsm-send-arma");
+    const tmux = installed(agentWith({}, actions)).find((text) => /^deploy ALL=/m.test(text));
+    expect(tmux).toContain("opscrew-linuxgsm-send-arma");
+    // The console's lines come whole, so that the agent recognizes RCON's password in them.
+    const stream = installed(agentWith(overRcon(), ["config-edit", "console-stream"]));
+    expect(stream.join("\n")).toContain("capture-pane -p -J -S -200");
+
+    // Without RCON, the files it turns off after an earlier plan's RCON.
+    const off = agentWith({ schemaVersion: 3, controls: [], rconOff: GAME });
+    expect(planLinuxGsm({ ...base, nativeAgent: off }).steps[1]?.params.boundsSha256).toBe(
+      sha256Hex(off.boundsJson),
+    );
+  });
+
+  it("refuses settings files outside the game's own, and any mix of the two ways (#600)", () => {
+    const write = GAME.writes[0];
+    const files = (more: object) =>
+      overRcon({ ...CONSOLE, game: { ...GAME, writes: [{ ...write, ...more }] } });
+    const mix = "must be rcon with the settings files of the game's RCON, and only then";
+    for (const [more, message] of [
+      [files({ file: "../.ssh/config.cfg" }), "rcon.game.writes.0.file"],
+      [files({ file: "/etc/passwd.cfg" }), "rcon.game.writes.0.file"],
+      [files({ file: "cstrike/cfg/run.sh" }), "rcon.game.writes.0.file"],
+      [files({ root: "etc" }), "rcon.game.writes.0.root"],
+      [files({ format: "shell" }), "rcon.game.writes.0.format"],
+      [files({ password: "rcon_password" }), "rcon.game.writes.0.password"],
+      [files({ mode: "777" }), "rcon.game.writes.0"],
+      [overRcon({ ...CONSOLE, game: { ...GAME, writes: [] } }), "rcon.game.writes"],
+      [overRcon({ ...CONSOLE, host: "203.0.113.9" }), "rcon"],
+      [overRcon(RCON), mix],
+      [{ ...overRcon(), console: "linuxgsm" }, mix],
+      [{ schemaVersion: 3, console: "rcon", controls: CONTROLS }, mix],
+      [{ ...overRcon(), rconOff: GAME }, "rconOff goes only with controls and without rcon"],
+      [{ schemaVersion: 1, rconOff: GAME }, "rconOff goes only with controls and without rcon"],
+    ] as const) {
+      const run = () => planLinuxGsm({ ...base, nativeAgent: agentWith(more) });
+      expect(run, JSON.stringify(more)).toThrow(OpsCrewError);
+      expect(run, JSON.stringify(more)).toThrow(message);
+    }
+    expect(() =>
+      planLinuxGsm({ ...base, nativeAgent: agentWith(overRcon(), ["status", "console-command"]) }),
+    ).toThrow("rcon needs config-edit or world-backup in allowedActions");
   });
 });
