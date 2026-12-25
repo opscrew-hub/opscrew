@@ -113,10 +113,17 @@ function addPreview(fake: FakeHost, n: number): void {
 describe("the previews' own certificate", () => {
   it("is loaded again by a proxy whose configuration stays the same (#607)", () => {
     const plan = previewsPlan();
-    const { apply } = stepScripts(plan, onlyStep(plan));
-    expect(apply.indexOf("Cache-Control:must-revalidate")).toBeGreaterThan(
-      apply.indexOf('put "$TLS_DIR/origin.key"'),
-    );
+    const { apply, check } = stepScripts(plan, onlyStep(plan));
+    const at = (text: string) => {
+      expect(apply).toContain(text);
+      return apply.indexOf(text);
+    };
+    const reload = at("Cache-Control:must-revalidate");
+    expect(reload).toBeGreaterThan(at('put "$TLS_DIR/origin.key"'));
+    // The marker is there before the files, and until a reload succeeded: the next plan sees it.
+    expect(at('mkdir -p "$TLS_DIR/.reload"')).toBeLessThan(at('put "$TLS_DIR/origin.pem"'));
+    expect(at('rmdir "$TLS_DIR/.reload"')).toBeGreaterThan(reload);
+    expect(check).toContain('[ ! -d "$TLS_DIR/.reload" ] || return 1');
   });
 });
 
