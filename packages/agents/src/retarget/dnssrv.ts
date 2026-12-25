@@ -48,7 +48,14 @@ interface StepInput {
  * `--approve` names that hash; otherwise asked for and written.
  */
 async function step(session: MoveSession, input: StepInput): Promise<DnssrvStep> {
-  const { deps, plan } = session;
+  const { deps, plan, servers } = session;
+  // Both sides are this app's own: without `dns.www`, a `www.` that points at either goes.
+  const ours = [
+    servers.from?.ipv4,
+    servers.from?.ipv6,
+    servers.next?.ipv4,
+    servers.next?.ipv6,
+  ].filter((address) => address !== undefined);
   const sync = (planOnly: boolean) =>
     syncDnssrvRecords(deps, {
       client: session.services.dnssrv ?? createDnssrvClient(deps),
@@ -60,6 +67,7 @@ async function step(session: MoveSession, input: StepInput): Promise<DnssrvStep>
       ttl: input.ttl,
       purpose: input.purpose,
       unchanged: input.unchanged,
+      ours,
       ...(planOnly || input.beforeWrite === undefined ? {} : { beforeWrite: input.beforeWrite }),
     });
   if (!deps.interactive) {

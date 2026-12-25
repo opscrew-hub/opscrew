@@ -14,13 +14,8 @@ import { type DeployPlan, isCloudProvider, requireWebProcess } from "@opscrew/pl
 import { z } from "zod";
 import { DNSSRV_CUTOVER_TTL, DNSSRV_STANDARD_TTL } from "../dnssrv/client";
 import { commandFlags } from "../environments/choice";
-import {
-  committableUrl,
-  pollUntil,
-  recordServerAddress,
-  type ServerAddress,
-  sameIp,
-} from "../shared";
+import { deployedUrl } from "../provision/dnssrv-edge";
+import { pollUntil, recordServerAddress, type ServerAddress, sameIp } from "../shared";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
 import { letsIn, movedSiteLines, siteWebPorts } from "../shares/web-ports";
 import { ClosedOldSide, requireOldSideOpen, stillClosed } from "./closed";
@@ -312,7 +307,7 @@ async function recordSwitched(
     : { approvals: session.plan.approvals, deployment: session.plan.deployment };
   const { url: _previous, ...deployment } = recorded.deployment;
   // Without a domain the URL is the new side's IP address, which is never committed.
-  const url = committableUrl(input.url);
+  const url = await deployedUrl(deps, session.plan, input.url);
   await saveMove(
     session,
     { ...move, step: "switched" },
