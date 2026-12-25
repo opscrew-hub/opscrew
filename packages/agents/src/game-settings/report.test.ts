@@ -28,6 +28,46 @@ const report = (
 /** The commands in a text, between backquotes. */
 const commands = (text: string) => [...text.matchAll(/`([^`]*)`/g)].map((found) => found[1] ?? "");
 
+describe("the text of a grant", () => {
+  const granted = (more: object) =>
+    renderGameSettings(
+      report([one("/slots")], {
+        granted: {
+          file: "opscrew/declared.yaml",
+          added: [],
+          kept: [],
+          retyped: [],
+          requireStopped: false,
+          requireStoppedChanged: false,
+          next: [],
+          ...more,
+        },
+      }),
+    ).split("\n\n")[1];
+
+  it("says what a setting made text lost, and when the file may be changed", () => {
+    const retyped = [
+      { pointer: "/slots", from: "integer", dropped: ["min", "max"] },
+      { pointer: "/open", from: "boolean", dropped: [] },
+    ];
+    expect(granted({ retyped, requireStopped: true, requireStoppedChanged: true })).toBe(
+      [
+        "slots is text of up to 256 bytes in opscrew/declared.yaml now, no longer a whole number. Its min and max went with that.",
+        "open is text of up to 256 bytes in opscrew/declared.yaml now, no longer a switch.",
+        "opscrew/declared.yaml now lets the dashboard change cfg/a.json only while the game is stopped (requireStopped).",
+      ].join("\n"),
+    );
+    expect(granted({ requireStoppedChanged: true })).toContain("while the game runs too");
+  });
+
+  it("says when nothing changed", () => {
+    expect(granted({ requireStopped: true })).toBe(
+      "opscrew/declared.yaml already says so. Nothing was changed.",
+    );
+    expect(granted({ kept: ["/a", "/b"] })).toContain("already grants them. Nothing");
+  });
+});
+
 describe("the commands in the text", () => {
   it("name a real file and a setting owners may change, without the leading slash", () => {
     const text = renderGameSettings(
