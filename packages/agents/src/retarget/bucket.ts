@@ -284,9 +284,10 @@ function bucketStop(what: string, command: string): { lead: string; hint: string
 
 /** One plan of the move's `storage` root. */
 interface StoragePlan {
-  layout: MoveLayoutName;
+  /** Absent for the root as it is outside a move, with one bucket. */
+  layout?: MoveLayoutName;
   /** The default `aws` provider's key, and the `aws.previous` provider's when the layout has it. */
-  key: StorageLogin;
+  key: StorageLogin | undefined;
   previous?: StorageLogin;
   check: (saved: Pick<SavedPlan, "changes" | "moves">) => void;
   /** The new bucket's creation, through `applyStorage` (which keeps a bucket shown late). */

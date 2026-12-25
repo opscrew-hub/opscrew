@@ -617,7 +617,7 @@ function windowCommands(
  * the window puts on the data copied while the old side serves; none for Portainer's side. Stops
  * before any change when `.env` names none.
  */
-function imageForWindow(
+export function imageForWindow(
   session: MoveBase,
   deployed: DeployedState | undefined,
 ): string | undefined {
@@ -1717,7 +1717,7 @@ export async function startOnWholeCopy(session: MoveSession): Promise<void> {
  * Stops the new side's app (its workers and cron too) and holds it there for its data again, with
  * the move's marker; each a warning only when it fails, so it never keeps the old app offline.
  */
-async function holdNewApp(session: MoveBase): Promise<void> {
+export async function holdNewApp(session: MoveBase): Promise<void> {
   const fresh = moveSide(session, "new");
   const words = sideWords(session.plan.target, "new");
   const clean = await withoutAddresses(session);

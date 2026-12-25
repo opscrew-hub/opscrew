@@ -7,10 +7,11 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { formatMoney, listText, OpsCrewError } from "@opscrew/core";
-import { hasLocalStorage, usesTunnel } from "@opscrew/iac-templates";
+import { usesTunnel } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   type DesignOption,
+  hasLocalStorage,
   type ProjectFacts,
   type Requirements,
   type Retarget,
@@ -119,7 +120,8 @@ function serverPlan(old: DeployPlan, design: DeployPlan): DeployPlan {
   );
   const env = app.env.map((one) => (one.source === "derived" ? one : (kept.get(one.name) ?? one)));
   const names = new Set(env.map(({ name }) => name));
-  const { releaseCommand: _designed, ...designed } = app;
+  const { releaseCommand: _designed, migrations: _undo, ...designed } = app;
+  const { releaseCommand, migrations } = old.app;
   const { domain, zone, registration } = old.dns;
   return {
     ...design,
@@ -131,7 +133,8 @@ function serverPlan(old: DeployPlan, design: DeployPlan): DeployPlan {
       dockerfile: old.app.dockerfile,
       ...(old.app.healthPath === undefined ? {} : { healthPath: old.app.healthPath }),
       ...(old.app.build === undefined ? {} : { build: old.app.build }),
-      ...(old.app.releaseCommand === undefined ? {} : { releaseCommand: old.app.releaseCommand }),
+      ...(releaseCommand === undefined ? {} : { releaseCommand }),
+      ...(migrations === undefined ? {} : { migrations }),
       env: [...env, ...[...kept.values()].filter(({ name }) => !names.has(name))],
     },
     cost: carryRecords(design.cost, old.cost),
