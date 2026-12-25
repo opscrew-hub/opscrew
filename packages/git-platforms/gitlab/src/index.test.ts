@@ -61,6 +61,10 @@ describe("@opscrew/git-gitlab remote & image parsing", () => {
     expect(parseGitLabRemote("https://gitlab.example.com:8443/team/api.git")?.host).toBe(
       "gitlab.example.com:8443",
     );
+    expect(parseGitLabRemote("ssh://git@altssh.gitlab.com:443/team/api.git")).toMatchObject({
+      host: "gitlab.com",
+      fullPath: "team/api",
+    });
     expect(parseGitLabRemote("ssh://git@gitlab.example.com:2222/team/api.git")?.host).toBe(
       "gitlab.example.com",
     );

@@ -18,6 +18,7 @@ import { hasGameMigration, requireNoGameMigration } from "../game-migrate";
 import { lostWritesNote, requireNoCopiesElsewhere, requireNoRemovedServers } from "../move/copies";
 import { requireNoSharedPreviews } from "../previews/host";
 import { requireNoCloudflareMove } from "../provision/guard";
+import { platformBesideGitHub } from "../shared/git-platform";
 import { refuseMailServer } from "../shared/mail-server";
 import { runPhase } from "../shared/phase-status";
 import { serverAddress } from "../shared/server-address";
@@ -232,6 +233,26 @@ function dockerGameNoMove(plan: DeployPlan, flags: string): OpsCrewError {
 }
 
 /**
+ * Stops a move before it asks, connects or changes anything when the app isn't deployed from
+ * GitHub (#594): its deploys, their pause and the workflow's run are GitHub's.
+ */
+async function requireOnGitHub(deps: PhaseDeps, plan: DeployPlan): Promise<void> {
+  const elsewhere = await platformBesideGitHub(deps, plan);
+  if (elsewhere === undefined) return;
+  const onGitHub = (await platformBesideGitHub(deps, undefined)) === undefined;
+  const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `\`${RUN_COMMAND}\` works only for a repository on GitHub so far, and this app is deployed from ${elsewhere}. Nothing was changed.`,
+    {
+      hint: onGitHub
+        ? `If the repository is on GitHub now, run \`opscrew design${flags} --set cicd.provider=github-actions\` and \`opscrew provision${flags}\` first.`
+        : "Keep the app where it is for now, and say in an issue that you need the move. It works once the repository is on GitHub.",
+    },
+  );
+}
+
+/**
  * `opscrew retarget`: moves a live deployment between any two server targets (a cloud provider,
  * the user's own server, the user's Portainer; ADR 0027) inside the same root module and state
  * (ADR 0007), resuming from the last step recorded in `plan.retarget`: start (the new target,
@@ -275,6 +296,7 @@ export async function runRetarget(
     "OpsCrew can't move the mailboxes to another server yet",
     "Keep the mail server where it is. To move by hand, follow mailcow's guide for a migration to another server.",
   );
+  if (plan.retarget === undefined) await requireOnGitHub(deps, plan);
   // Before any phase, connection or file (093, D7).
   if (linuxGsmOf(plan) !== undefined && hasExtraServers(plan)) throw nativeServersNoMove(plan);
   if (gameServerAgentOf(plan) !== undefined && linuxGsmOf(plan) === undefined) {

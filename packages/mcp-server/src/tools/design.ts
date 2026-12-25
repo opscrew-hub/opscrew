@@ -38,6 +38,7 @@ import { dialogHandler, hostKeyNeedsTerminal } from "./elicitation";
 import {
   andApp,
   appInput,
+  cicdSetInput,
   environmentInput,
   IDEMPOTENT_WRITE,
   isMissingArtifact,
@@ -432,10 +433,11 @@ export function registerDesignTools(
         ...appInput,
         ...environmentInput,
         optionId: z.string().min(1).describe("An option id from opscrew_design_options."),
+        ...cicdSetInput,
       }),
       annotations: IDEMPOTENT_WRITE,
     },
-    ({ projectDir, app, environment, optionId }, ctx: CallExtra) =>
+    ({ projectDir, app, environment, optionId, set }, ctx: CallExtra) =>
       runTool(deps, ctx, "opscrew_select_design", projectDir, async (call) => {
         const { appKey, name } = await toolEnvironment(call.projectDir, app, environment, {
           allowNew: true,
@@ -459,6 +461,7 @@ export function registerDesignTools(
         try {
           result = await runDesign(phase, {
             optionId,
+            ...(set === undefined ? {} : { setFlags: set }),
             ...(ownServer === undefined ? {} : { ownServer }),
           });
         } catch (error) {

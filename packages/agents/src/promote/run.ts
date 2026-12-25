@@ -31,6 +31,7 @@ import {
   neverTold,
   noDeployJob,
 } from "../shared/deploy-run";
+import { promotesNothing } from "../shared/git-platform";
 import { refuseMailServer } from "../shared/mail-server";
 import { refuseOnCloud } from "../shared/managed-cloud";
 import { runningRelease } from "../shared/running-release";
@@ -372,7 +373,10 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
       "PHASE_PRECONDITION",
       `The ${target} environment is deployed from ${plan.cicd.branch} on each push, not by promotion, so there is nothing to promote to it. ${NOTHING}`,
       {
-        hint: `To deploy ${target} only with releases another environment ran, run \`opscrew env set ${target} --from <environment>\`, then \`opscrew provision --env ${target}\`.`,
+        hint:
+          promotesNothing(plan.cicd.provider, target, "prod") !== undefined
+            ? `Merge the version you want into ${plan.cicd.branch}: this repository's pipeline promotes no image.`
+            : `To deploy ${target} only with releases another environment ran, run \`opscrew env set ${target} --from <environment>\`, then \`opscrew provision --env ${target}\`.`,
       },
     );
   }

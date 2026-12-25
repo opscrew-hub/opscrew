@@ -41,7 +41,8 @@ token.
 
 ## Plan fields
 
-In `opscrew/plan.yaml`:
+When the repository's `origin` is on GitLab, `opscrew design` writes these fields into a new
+`opscrew/plan.yaml` (all but `registryHost`):
 
 ```yaml
 cicd:
@@ -54,12 +55,26 @@ cicd:
   registryHost: registry.gitlab.company.internal
 ```
 
-Set these in the first app's prod plan, with `workflowPath: .gitlab-ci.yml` (or remove the
-`workflowPath` line and OpsCrew fills it in). An environment you add later with `opscrew env add`
-takes the platform from prod's plan and gets its own file,
-`.gitlab/opscrew-deploy-<env>.yml`; a further app's plans need the same `provider` and `registry`,
-and their `workflowPath` is `.gitlab/opscrew-deploy-<app>.yml` (`-<app>-<env>.yml` outside prod).
-A later `opscrew design` keeps the platform a plan names.
+- **Your own GitLab:** set `GITLAB_HOST` to its host in your environment before you design. OpsCrew
+  uses your token only for `gitlab.com` and that host, whatever `cicd.host` says, and design says so
+  when it isn't set.
+- **`registryHost`** is for your GitLab's own registry when it isn't at `registry.<host>`: a host,
+  with its port when it has one. Give it with
+  `npx opscrew design --set cicd.registryHost=registry.example.com:5050`, or write it in the plan.
+  Another registry (GitHub's, Docker Hub) doesn't work: the pipeline signs in with GitLab's token.
+- **The first app's prod** gets `workflowPath: .gitlab-ci.yml`. An environment you add with
+  `opscrew env add` gets its own file, `.gitlab/opscrew-deploy-<env>.yml`, and a further app
+  `.gitlab/opscrew-deploy-<app>.yml` (`-<app>-<env>.yml` outside prod).
+- **That prod comes first.** GitLab runs the other files only through its `.gitlab-ci.yml`, so design
+  and provision stop for any other environment or app until the first app's prod has a GitLab plan on
+  a server. While that prod is on your computer, they can't be deployed from GitLab yet. Merge prod's
+  merge request before theirs: their pipelines start only once it is merged.
+- **What GitLab can't have is left out or refused with the reason:** signed images, deploy tags,
+  encryption at rest, and every target but a cloud server, a server you already have and this
+  computer. Behind a Cloudflare Tunnel the deploys run on your server
+  (`environment.runner: server`).
+- **A plan that exists keeps its platform.** When it still names GitHub and `origin` is on GitLab
+  now, design and provision say so. `npx opscrew design --set cicd.provider=gitlab-ci` changes it.
 
 ## One pipeline file per project
 
@@ -165,8 +180,11 @@ terminal.
   [a Worker in your Cloudflare account](alerts.md#in-your-cloudflare-account-instead-of-github-actions)
   checks the app instead.
 - **`opscrew rollback` and `opscrew promote`:** they stop before anything happens. A rollback is the
-  pipeline above; OpsCrew's GitLab pipeline promotes no image, so merge the version you want into
-  the environment's branch.
+  pipeline above.
+- **Promoted environments:** OpsCrew's GitLab pipeline promotes no image, so an environment can't be
+  promoted from another (`--from staging`); give it a branch of its own, which deploys it on each push.
+- **`opscrew retarget`:** it stops before anything happens. OpsCrew moves an app to another server
+  only for a repository on GitHub.
 - **`opscrew rotate <name>`:** it stops before anything happens. It has to replace the deploy secrets and pause
   the deploys, which OpsCrew does only on GitHub. Give the app a new value of one of its own secrets
   with `npx opscrew values set <name>`.

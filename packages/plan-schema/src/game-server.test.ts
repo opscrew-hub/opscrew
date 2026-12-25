@@ -500,6 +500,7 @@ describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
     "ssh-key",
     "auth_mode",
     "db_credentials",
+    ...["script-debugger-passcode", "text-filtering-config", "keyPassphrase"],
     "privateKey",
     "rconpassword",
     ...["pass", "rconpass", "serverPass", "lobbypass", "LobbyPass", "ByPass"],
