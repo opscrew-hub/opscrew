@@ -68,8 +68,8 @@ export async function requireAccountValues(
     again: input.command,
     planOnly: input.planOnly,
     where: "on the hosting account",
-    same: ({ variable = "" }, kept) =>
-      there.has(variable) ? there.get(variable) === kept : undefined,
+    seen: ({ variable = "" }, kept) =>
+      !there.has(variable) ? "none" : there.get(variable) === kept ? "same" : "other",
   });
 }
 

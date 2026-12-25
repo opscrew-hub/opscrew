@@ -6,7 +6,7 @@ import { previousValueVariables, siteEnvSecret } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import type { GitHubSetup } from "../provision/credentials";
-import { appSetUp, requireKnownValues, requireNewestValues } from "../provision/known-values";
+import { appSetUp, requireNewestValues } from "../provision/known-values";
 import { buildAppEnvironment, setDeploySecrets } from "../provision/secrets";
 import { deploySecretsStep } from "../provision/steps";
 import type { ProvisionServices } from "../provision/types";
@@ -21,11 +21,10 @@ export async function requireSiteValues(
   github: GitHubSetup,
   input: { again: string; planOnly?: boolean | undefined },
 ): Promise<void> {
-  const sets = await requireKnownValues(deps, plan, {
+  await requireNewestValues(deps, plan, github, {
     ...input,
     there: () => appSetUp(plan, { github }),
   });
-  await requireNewestValues(deps, plan, github, { ...input, sets });
 }
 
 /**

@@ -33,7 +33,7 @@ import { ghcrReadCredential } from "../localhost/image";
 import type { GitHubSetup } from "../provision/credentials";
 import { type GitPlatformSetup, warnIfUnmaskedSecret } from "../provision/git-platform";
 import { requireNoMoveInProgress } from "../provision/guard";
-import { requireNewestValues } from "../provision/known-values";
+import { appSetUp, requireKnownValues, requireNewestValues } from "../provision/known-values";
 import {
   copyEnvSecrets,
   deleteSecretAt,
@@ -379,8 +379,9 @@ async function serverSecrets(
 }
 
 /**
- * The secrets of a server's environment that GitHub got from this computer with another value than
- * `values`: an earlier change was cut after OpsCrew recorded it and before GitHub had them all.
+ * The secrets of a server's environment that GitHub may not have with `values`, by the values this
+ * computer stored: an earlier change was cut after OpsCrew recorded it and before GitHub had them
+ * all. One without a kept date counts, since nothing says that GitHub has it.
  */
 async function unsentSecrets(
   deps: Pick<PhaseDeps, "paths">,
@@ -389,11 +390,10 @@ async function unsentSecrets(
   values: RecordedValues,
 ): Promise<SecretChange[]> {
   const dates = await readSecretDates(deps.paths);
-  if (dates === undefined) return [];
   const all = await serverSecrets(deps, plan, { app: {}, build: {} }, values);
   return all.filter((secret) => {
     const kept = keptSecretDate(dates, github, secret);
-    return kept !== undefined && kept.sha256 !== sha256Hex(secret.value ?? "");
+    return kept?.sha256 !== sha256Hex(secret.value ?? "");
   });
 }
 
@@ -706,6 +706,16 @@ export async function changePlatformAppValues(
       `The ${environment} environment has these values already; nothing was changed.`,
     );
     return { plan, planChanged: false };
+  }
+  // The secret holds the app's other values too, from this computer's record (#580).
+  if (kind !== "site") {
+    await requireKnownValues(deps, plan, {
+      again: `opscrew values set${flags}`,
+      host: setup.platform.displayName,
+      sets: [...names.set, ...names.unset],
+      writes: secrets.map(({ name }) => name),
+      there: () => appSetUp(plan, { gitPlatform: setup }),
+    });
   }
   const branch = workflowBranch(plan, setup.defaultBranch);
   const capability = await setup.client.environmentCapability(setup.remote, { branch });

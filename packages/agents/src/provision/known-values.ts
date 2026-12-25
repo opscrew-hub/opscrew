@@ -2,9 +2,11 @@
  * The app's values on a second computer (#580). OpsCrew makes an app's passwords and secrets once
  * and keeps them on the computer that did, since GitHub gives a secret's value back to nobody. So a
  * computer without them would make new ones, and one with older ones would put those back: both are
- * stopped here, before anything is asked or changed. {@link requireKnownValues} looks whether the
- * app exists, {@link requireNewestValues} compares GitHub's date of each secret with the one kept,
- * and {@link requireSameValues} compares with the values themselves where OpsCrew can read them.
+ * stopped here, before anything is asked or changed. One function decides it for each value and
+ * every road, {@link valueState}; the roads differ in what they can see ({@link Seen}):
+ * {@link requireNewestValues} GitHub's date of each secret, {@link requireKnownValues} only that the
+ * app is there (the other Git hosts), and {@link requireSameValues} the values themselves (a
+ * Portainer, a hosting account, the user's own Swarm). {@link settle} then asks once, or stops.
  *
  * Nobody is left without a way on: in a terminal the user may confirm, by typing the app's name, that
  * the app gets this computer's values or new ones, told what that breaks. Not for a service whose
@@ -97,9 +99,14 @@ function lockedServices(plan: DeployPlan, services: readonly string[]): string[]
     .map(({ name }) => name);
 }
 
+/** Whether only the app's build reads the variable `name`. */
+const buildValue = (plan: DeployPlan, name: string) =>
+  plan.app.env.some((variable) => variable.name === name && isBuildValue(variable));
+
 /**
  * Where a person can read `values` of the running app, by the names they have there, and the
- * `generated_values.json` that holds them; `undefined` where nobody can (a site's are in GitHub).
+ * `generated_values.json` that holds them; `undefined` where nobody can (a site's are in GitHub, and
+ * one that only the build reads is in nothing that runs).
  */
 function runningValues(
   plan: DeployPlan,
@@ -144,13 +151,14 @@ function runningValues(
       }
     }
   }
-  for (const name of values.app) {
+  for (const name of values.app.filter((one) => !buildValue(plan, one))) {
     at(
       isHostingTarget(target) ? "shared/.env in the app's folder on the account" : placeOf("app"),
       name,
     );
     file.env = { ...file.env, [name]: `<${name}>` };
   }
+  if (names.size === 0) return undefined;
   return {
     where: listText([...names].map(([place, held]) => `${listText(held)} in ${place}`)),
     file: JSON.stringify(file),
@@ -168,7 +176,12 @@ async function bringHint(
   if (running === undefined) return "";
   const file = generatedValuesFile(deps);
   const beside = (await exists(file)) ? ", beside what it has" : "";
-  return ` Or bring them yourself: the running app has ${running.where}. Write them into ${file} as \`${running.file}\`${beside}, then run \`${again}\` again.`;
+  const built = values.app.filter((name) => buildValue(plan, name));
+  const unread =
+    built.length === 0
+      ? ""
+      : ` Only the app's build uses ${listText(built)}, so no running app has ${built.length === 1 ? "it" : "them"}.`;
+  return ` Or bring them yourself: the running app has ${running.where}. Write them into ${file} as \`${running.file}\`${beside}, then run \`${again}\` again.${unread}`;
 }
 
 /** The recovery copy a restore on this computer would read: the command for it, if there is one. */
@@ -205,6 +218,20 @@ async function confirmByName(
   if (decision.approved) return;
   throw new OpsCrewError("APPROVAL_REFUSED", `${input.refused} ${NOTHING}`, { hint: input.hint });
 }
+
+/** What new `values` break, a line each for the app's own and its services'. */
+const newBreaks = ({ app, services }: Values): string[] => [
+  ...(app.length === 0
+    ? []
+    : [
+        `With a new ${listText([...app])}, people are logged out, tokens the app issued stop working, and what it encrypted with the old value can't be read any more.`,
+      ]),
+  ...(services.length === 0
+    ? []
+    : [
+        `With new passwords of ${listText([...services])}, everything else that logs in there with the old one stops working.`,
+      ]),
+];
 
 /**
  * The app has `values`, generated ones this computer doesn't have. In a terminal the user may
@@ -251,12 +278,7 @@ async function confirmNew(
     title: `Give ${plan.app.name} new values in place of ${listText(labels(values))}`,
     details: [
       what,
-      values.app.length === 0
-        ? ""
-        : `With a new ${listText([...values.app])}, people are logged out, tokens the app issued stop working, and what it encrypted with the old value can't be read any more.`,
-      values.services.length === 0
-        ? ""
-        : `With new passwords of ${listText([...values.services])}, everything else that logs in there with the old one stops working.`,
+      ...newBreaks(values),
       `Go on only when nobody has the old values any more. ${hint}`,
     ],
     refused: what,
@@ -269,41 +291,256 @@ function keepsItsPassword(services: readonly string[]): string {
   return `The data of ${listText([...services])} keeps the password it has, which OpsCrew can't change from here, so a new one would lock the app out.`;
 }
 
+/** What a road sees of a value of the app, where the app runs or where its deploys read it. */
+export type Seen =
+  /** Nothing has it: the app isn't there, or the plan adds the value. */
+  | "none"
+  /** The same as this computer's, or one this run takes over as it is. */
+  | "same"
+  /** Another one than this computer's. */
+  | "other"
+  /** It is there, and nothing says which one it is. */
+  | "there"
+  /** The app's values are there; nothing says whether this one is among them. */
+  | "among"
+  /** As `there` or `among`, and something else stored it after this computer did. */
+  | "newer";
+
+/** Whether this computer has the value the app runs with. */
+export type ValueState =
+  /** It has, or the value is new in the plan. */
+  | "right"
+  /** It stored the app's values, and nothing says whether another computer changed this one since. */
+  | "untold"
+  /** It may have an older one. */
+  | "older"
+  /** The app has another one. */
+  | "other"
+  /** The app has one, or may have one, that this computer doesn't have. */
+  | "lost";
+
 /**
- * Stops when this computer keeps none of the app's generated values, something would be generated,
- * and `there` finds the app already set up; read-only. In a terminal the user may confirm new ones
- * ({@link confirmNew}), whose names it answers.
+ * The one place that says, for one value and on every road, whether this computer has the one that
+ * the app runs with, maybe an older one, or none.
+ */
+export function valueState(value: {
+  /** This computer has one: in `generated_values.json`, or in the record of the app's values. */
+  kept: boolean;
+  seen: Seen;
+  /** This computer stored the app's values before ({@link storedAppValues}). */
+  known: boolean;
+  /** Its record would name the value if the app had it: without it, the plan adds the value. */
+  whole: boolean;
+  /** The user's own rather than a generated one: a run asks for one it doesn't have. */
+  users?: boolean;
+}): ValueState {
+  const { kept, seen, known } = value;
+  if (seen === "none" || seen === "same") return "right";
+  if (!kept && value.users === true) return seen === "newer" ? "older" : "right";
+  if (!kept) return seen === "among" && known && value.whole ? "right" : "lost";
+  if (seen === "other") return "other";
+  if (seen === "newer") return "older";
+  return known ? "untold" : "older";
+}
+
+/**
+ * Whether this computer stored the app's values where its deploys read them, by its record of the
+ * deploy secrets or a date it keeps: of one of the secrets that hold them, under any name the
+ * repository had. Another secret (the server's address) says nothing about the values.
+ */
+export async function storedAppValues(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+): Promise<boolean> {
+  const stored = await storedSecrets(deps);
+  return valueSecrets(plan).some(({ place }) => stored.has(place.name));
+}
+
+/** The names of the deploy secrets that this computer stored. */
+async function storedSecrets(deps: Pick<PhaseDeps, "paths">): Promise<ReadonlySet<string>> {
+  const dated = Object.values((await readSecretDates(deps.paths)) ?? {})
+    .flatMap((secrets) => Object.keys(secrets))
+    .map((key) => key.slice(key.lastIndexOf("/") + 1));
+  return new Set([...((await readSecretsRecord(deps))?.names ?? []), ...dated]);
+}
+
+/** A value as a road looked at it, by its name in {@link Values}. */
+interface Looked {
+  group: keyof Values;
+  name: string;
+  state: ValueState;
+}
+
+/** Those of `looked` in one of `states`, each named once. */
+function inState(looked: readonly Looked[], ...states: ValueState[]): Values {
+  const of = (group: keyof Values) => [
+    ...new Set(
+      looked.filter((one) => one.group === group && states.includes(one.state)).map((o) => o.name),
+    ),
+  ];
+  return { app: of("app"), services: of("services") };
+}
+
+/** `values` without `others`. */
+const without = (values: Values, others: Values): Values => ({
+  app: values.app.filter((name) => !others.app.includes(name)),
+  services: values.services.filter((name) => !others.services.includes(name)),
+});
+
+/** What a message says of values that may be older ones, or are others, than the app's. */
+interface OlderText {
+  title: string;
+  what: (names: string) => string;
+  /** When this computer's values are the right ones. */
+  right: string;
+}
+
+/**
+ * Asks once, or stops, for the values this computer doesn't have ({@link confirmNew}) and the ones
+ * that may not be the app's ({@link confirmOlder}). Answers what the user confirmed, by the names in
+ * messages.
+ * @throws OpsCrewError `PHASE_PRECONDITION` or `APPROVAL_REFUSED`, naming the values, never showing
+ * one.
+ */
+async function settle(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  looked: readonly Looked[],
+  input: {
+    again: string;
+    planOnly?: boolean | undefined;
+    copied?: false;
+    fileInTerminal?: true;
+    /** None: the road says nothing of the values this computer has. */
+    older?: OlderText;
+  },
+): Promise<readonly string[]> {
+  const { older: text, ...options } = input;
+  const lost = inState(looked, "lost");
+  const differ = inState(looked, "other");
+  const older = without(inState(looked, "older", "other"), lost);
+  if (text === undefined || labels(older).length === 0) {
+    if (labels(lost).length > 0) await confirmNew(deps, plan, lost, options);
+    return labels(lost);
+  }
+  // One that may never be new stops here, whatever the others are.
+  if (lockedServices(plan, lost.services).length > 0) await confirmNew(deps, plan, lost, options);
+  await confirmOlder(deps, plan, {
+    ...options,
+    title: text.title,
+    what: text.what(listText(labels(older))),
+    right: text.right,
+    values: older,
+    lost,
+    ...(labels(differ).length > 0 ? { differ: true as const } : {}),
+  });
+  return [...labels(lost), ...labels(older)];
+}
+
+/**
+ * For an app whose values nobody can read or date (the other Git hosts, or before a move asks
+ * GitHub): stops when `there` finds it set up and this computer lacks a value it generated, or never
+ * stored the ones it has, which may be older ones. In a terminal the user may confirm that, and the
+ * names are answered. Read-only.
  * @throws OpsCrewError `PHASE_PRECONDITION` or `APPROVAL_REFUSED`, naming the values, never showing
  * one.
  */
 export async function requireKnownValues(
   deps: PhaseDeps,
   plan: DeployPlan,
-  input: { again: string; planOnly?: boolean | undefined; there: () => Promise<boolean> | boolean },
+  input: {
+    again: string;
+    planOnly?: boolean | undefined;
+    there: () => Promise<boolean> | boolean;
+    /** The Git host that has them. Without it only the lacking ones count: GitHub dates the rest. */
+    host?: string;
+    /** Values that need no look, by their names in messages: the command sets them itself. */
+    sets?: readonly string[];
+    /** The names of the secrets the command writes, when not all of them. */
+    writes?: readonly string[];
+    /** This computer set the app up, which another record says than the one of the secrets. */
+    known?: true;
+  },
 ): Promise<readonly string[]> {
-  const kept = await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema);
-  if (
-    kept?.dbPassword !== undefined ||
-    Object.keys(kept?.env ?? {}).length > 0 ||
-    Object.keys(kept?.services ?? {}).length > 0
-  ) {
-    return [];
-  }
-  const values = generatedNames(plan, await givenNames(deps));
-  if (labels(values).length === 0) return [];
-  // The values file of a script gave them: only the record of the app's values has those.
+  const { again, planOnly, host, writes } = input;
+  const written =
+    writes === undefined
+      ? undefined
+      : allValues(valueSecrets(plan).filter(({ place }) => writes.includes(place.name)));
+  const settled = new Set([...(await givenNames(deps)), ...(input.sets ?? [])]);
+  const known = input.known === true || (await storedAppValues(deps, plan));
+  const stored = await storedSecrets(deps);
+  const mine = await valuesHere(deps, plan);
+  const generated = generatedNames(plan, settled);
+  const own = plan.app.env
+    .filter(({ name, source }) => source === "user" && !settled.has(name))
+    .map(({ name }) => name);
+  const looked = [
+    ...[...generated.app, ...own].map((name): Looked => {
+      const kept = mine.has(name);
+      const users = own.includes(name);
+      const { whole } = mine;
+      return {
+        group: "app",
+        name,
+        state: valueState({ kept, seen: "among", known, whole, users }),
+      };
+    }),
+    ...generated.services.map((name): Looked => {
+      const seen = stored.has(deploySecretName(plan, serviceEnvSecret(name))) ? "there" : "among";
+      const kept = mine.hasSecret(name);
+      return {
+        group: "services",
+        name,
+        state: valueState({ kept, seen, known, whole: mine.file }),
+      };
+    }),
+  ]
+    .filter(({ group, name }) => written?.[group].includes(name) !== false)
+    .filter(({ state }) => state === "lost" || (state === "older" && host !== undefined));
+  if (looked.length === 0 || !(await input.there())) return [];
+  return settle(deps, plan, looked, {
+    again,
+    planOnly,
+    ...(host === undefined
+      ? {}
+      : {
+          older: {
+            title: `Put this computer's values over the app's in ${host}`,
+            what: (names) =>
+              `The app is set up already, but this computer has no record that it ever stored its values in ${host}, so its own of ${names} may be older ones, and \`${again}\` would put them in place of the app's.`,
+            right: RIGHT_ONES,
+          },
+        }),
+  });
+}
+
+/** The app's values in `secrets`. */
+const allValues = (secrets: ReturnType<typeof valueSecrets>): Values => ({
+  app: secrets.flatMap(({ app }) => app),
+  services: secrets.flatMap(({ service }) => (service === undefined ? [] : [service])),
+});
+
+/** When a computer that never stored the app's values has the right ones. */
+const RIGHT_ONES = "you know that they are the ones the app has";
+
+/** What this computer has of the app's values, by the names in {@link Values}. */
+async function valuesHere(deps: Pick<PhaseDeps, "paths">, plan: DeployPlan) {
   const keptOf = await keptGeneratedValues(deps, plan);
-  const lost = {
-    app: values.app.filter((variable) => keptOf({ variable }) === undefined),
-    // Each provision writes the file, so without it a service's password is lost, not new.
-    services: values.services,
+  const file = await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema);
+  return {
+    has: (variable: string) => keptOf({ variable }) !== undefined,
+    /** One of several is enough: another one is a login the plan adds to a service that runs. */
+    hasSecret: (name: string) =>
+      plan.services
+        .filter((service) => service.name === name)
+        .flatMap((service) => secretVariables(plan, service))
+        .some(({ secret }) => keptOf({ service: name, secret }) !== undefined),
+    /** Each run that makes one of a service's secrets writes the file. */
+    file: file !== undefined && Object.keys(file).length > 0,
+    /** A variable of the app that is in neither is new: each run that stores them records them all. */
+    whole: (await readAppValues(deps)) !== undefined || Object.keys(file?.env ?? {}).length > 0,
   };
-  if (lost.app.length < values.app.length && (kept !== undefined || values.services.length === 0)) {
-    return [];
-  }
-  if (!(await input.there())) return [];
-  await confirmNew(deps, plan, lost, input);
-  return labels(lost);
 }
 
 /** One value OpsCrew generated for the app: a variable of its own, or a service's secret. */
@@ -316,14 +553,16 @@ export interface GeneratedValue {
 
 /**
  * Reads the value this computer keeps of a generated one, if any: a variable the values file of a
- * script gave is only in the record of the app's values (`app_values.json`).
+ * script gave is only in the record of the app's values (`app_values.json`), left out with
+ * `recorded: false`.
  */
 export async function keptGeneratedValues(
   deps: Pick<PhaseDeps, "paths">,
   plan: DeployPlan,
+  options: { recorded?: false } = {},
 ): Promise<(one: GeneratedValue) => string | undefined> {
   const kept = (await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema)) ?? {};
-  const recorded = await readAppValues(deps);
+  const recorded = options.recorded === false ? undefined : await readAppValues(deps);
   return ({ variable, service = "", secret = "" }) => {
     if (variable !== undefined) {
       return kept.env?.[variable] ?? recorded?.app[variable] ?? recorded?.build[variable];
@@ -352,26 +591,24 @@ export async function requireSameValues(
     /** Where the app has them, in the messages: "on the hosting account". */
     where: string;
     /**
-     * Whether the app has `kept`, this computer's value of `one`; `undefined` when it has none (a
-     * variable new in the plan). `kept` is `undefined` when this computer has none.
+     * What the app has of `one`, compared with `kept`, this computer's value (`undefined`: none).
      */
-    same: (one: GeneratedValue, kept: string | undefined) => boolean | undefined;
+    seen: (one: GeneratedValue, kept: string | undefined) => Seen;
     /** The values file counts in a terminal too (a target that asks for no value). */
     fileInTerminal?: true;
     /** `false`: provision makes no recovery copy for this target. */
     copied?: false;
   },
-): Promise<void> {
+): Promise<readonly string[]> {
   const given = await givenNames(deps, input.fileInTerminal === true ? { terminalToo: true } : {});
   const keptOf = await keptGeneratedValues(deps, plan);
-  const unknown = { app: [] as string[], services: [] as string[] };
-  const other = { app: [] as string[], services: [] as string[] };
-  const look = (one: GeneratedValue, name: string, group: "app" | "services") => {
+  const looked: Looked[] = [];
+  const look = (one: GeneratedValue, name: string, group: keyof Values) => {
     const kept = keptOf(one);
-    const same = input.same(one, kept);
-    if (same === undefined || same) return;
-    const found = (kept === undefined ? unknown : other)[group];
-    if (!found.includes(name)) found.push(name);
+    const seen = input.seen(one, kept);
+    // What is there is compared, so the record of the deploy secrets has nothing to add.
+    const state = valueState({ kept: kept !== undefined, seen, known: true, whole: true });
+    looked.push({ group, name, state });
   };
   for (const variable of generatedNames(plan, given).app) look({ variable }, variable, "app");
   for (const service of plan.services.filter(({ enabled }) => enabled)) {
@@ -380,28 +617,25 @@ export async function requireSameValues(
     }
   }
   const { again, planOnly, where, copied, fileInTerminal } = input;
-  const options = {
+  return settle(deps, plan, looked, {
     again,
     planOnly,
     ...(copied === undefined ? {} : { copied }),
     ...(fileInTerminal === undefined ? {} : { fileInTerminal }),
-  };
-  if (labels(unknown).length > 0) await confirmNew(deps, plan, unknown, options);
-  if (labels(other).length === 0) return;
-  await confirmOlder(deps, plan, {
-    ...options,
-    values: other,
-    title: `Replace the values the app has ${where} with this computer's`,
-    what: `This computer keeps other values of ${listText(labels(other))} than the app has ${where}, so \`${again}\` would replace them, and the app could lose access to its own data.`,
-    right: "you want this computer's values there",
-    differ: true,
+    older: {
+      title: `Replace the values the app has ${where} with this computer's`,
+      what: (names) =>
+        `This computer keeps other values of ${names} than the app has ${where}, so \`${again}\` would replace them, and the app could lose access to its own data.`,
+      right: "you want this computer's values there",
+    },
   });
 }
 
 /**
  * This computer's values may be older than the app's: in a terminal the user confirms, by typing
  * the app's name, that they are the right ones; otherwise it stops, saying how the current ones
- * get here. One that is another than a service's data keeps (`differ`) is never confirmed.
+ * get here. One that is another than a service's data keeps (`differ`) is never confirmed. `lost`
+ * are the ones this computer has none of, which the same answer makes anew.
  */
 async function confirmOlder(
   deps: PhaseDeps,
@@ -412,6 +646,7 @@ async function confirmOlder(
     title: string;
     what: string;
     values: Values;
+    lost: Values;
     /** When this computer's values are the right ones. */
     right: string;
     /** The app has others for sure, rather than maybe. */
@@ -420,15 +655,24 @@ async function confirmOlder(
     fileInTerminal?: true;
   },
 ): Promise<void> {
-  const { again, what, right, values } = input;
+  const { again, right, values, lost } = input;
+  const none = labels(lost);
+  const what =
+    none.length === 0
+      ? input.what
+      : `${input.what} It has none of ${listText(none)}, so the app would get ${none.length === 1 ? "a new one" : "new ones"}.`;
+  const bring: Values =
+    input.differ === true
+      ? { app: [...lost.app, ...values.app], services: [...lost.services, ...values.services] }
+      : lost;
   const restore = await restoreCommand(deps, plan);
   const fromCopy =
     restore !== undefined
       ? `If another computer changed them, run \`opscrew provision\` there and merge its pull request, which brings the recovery copy up to date; then here \`git pull\`, \`${restore}\` and \`${again}\` again. If you did that already, the copy in this checkout is older than the app's values: the other computer's copy must be pushed and merged first.`
       : `If another computer changed them, run \`${again}\` there.${input.copied === false ? "" : " This checkout has no recovery copy to bring them here."}`;
-  const hint = `${fromCopy}${input.differ === true ? await bringHint(deps, plan, values, again) : ""}${
-    values.services.length === 0
-      ? fileHint(values.app, { terminalToo: input.fileInTerminal === true })
+  const hint = `${fromCopy}${labels(bring).length > 0 ? await bringHint(deps, plan, bring, again) : ""}${
+    values.services.length + lost.services.length === 0
+      ? fileHint([...lost.app, ...values.app], { terminalToo: input.fileInTerminal === true })
       : ""
   }`;
   const locked = lockedServices(plan, values.services);
@@ -449,7 +693,9 @@ async function confirmOlder(
         what,
         `Go on only when this computer has the right values: nobody else changed them, and ${right}.`,
         compare,
-        fromCopy,
+        ...newBreaks(lost),
+        // A person who gives up a value is told how to bring it first.
+        none.length === 0 ? fromCopy : hint,
       ],
       refused: what,
       hint,
@@ -549,9 +795,10 @@ function valueSecrets(plan: DeployPlan): { place: SecretPlace; app: string[]; se
  * (another computer, a run in GitHub Actions, somebody by hand), or a run of this computer was cut
  * right after it stored it. By GitHub's date alone, compared for equality with the one kept. In a
  * terminal the user can say, by typing the app's name, that this computer's values are the right
- * ones. A secret without a kept date stops nothing on a computer that stored the app's secrets
+ * ones. A secret without a kept date stops nothing on a computer that stored the app's values
  * before (with an earlier OpsCrew, or under the repository's earlier name), which says so; one that
- * never did and still keeps values of the app stops as above, since they are left from somewhere.
+ * never did stops as above, since what it has is left from somewhere, or it has none. Answers what
+ * the user confirmed.
  * @throws OpsCrewError `PHASE_PRECONDITION` or `APPROVAL_REFUSED`, naming secrets and variables,
  * never a value.
  */
@@ -566,16 +813,21 @@ export async function requireNewestValues(
     sets?: readonly string[];
     /** The secrets the command writes, when not all of them. */
     writes?: readonly SecretPlace[];
+    /** Whether the app is set up, where more than the plan and GitHub's dates says so. */
+    there?: () => Promise<boolean>;
   },
-): Promise<void> {
+): Promise<readonly string[]> {
   const { again, planOnly, writes } = input;
   const dates = await readSecretDates(deps.paths);
-  const stored = await readSecretsRecord(deps);
-  const keptOf = await keptGeneratedValues(deps, plan);
-  const recorded = await readAppValues(deps);
+  const known = await storedAppValues(deps, plan);
+  const stored = await storedSecrets(deps);
+  const mine = await valuesHere(deps, plan);
   const settled = new Set([...(await givenNames(deps)), ...(input.sets ?? [])]);
-  const newer: Dated[] = [];
-  const undated: Dated[] = [];
+  const generated = new Set(generatedNames(plan, settled).app);
+  // A site's secret holds one variable and a service's only its own, so such a secret says that the
+  // app has the value; the others hold several, of which the plan may have added one.
+  const alone = isServerlessTarget(plan.target);
+  const held: Dated[] = [];
   for (const { place, app, service } of valueSecrets(plan)) {
     if (writes?.some((one) => placeText(one) === placeText(place)) === false) continue;
     const values = {
@@ -583,80 +835,93 @@ export async function requireNewestValues(
       services: service === undefined || settled.has(passwordOf(service)) ? [] : [service],
     };
     if (labels(values).length === 0) continue;
-    const kept = keptSecretDate(dates, github, place);
-    const now = await secretUpdatedAt(github, place);
-    // One that is gone from GitHub is stored again.
-    if (now === undefined || now === kept?.updatedAt) continue;
-    (kept === undefined ? undated : newer).push({ place, values });
+    const kept = keptSecretDate(dates, github, place)?.updatedAt;
+    held.push({ place, values, now: await secretUpdatedAt(github, place), kept });
   }
+  const anyDated = held.some(({ now }) => now !== undefined);
+  // Without the app, what GitHub has is left from this computer's own first run, which was cut.
+  const there =
+    ((known || hasDeployment(plan)) && anyDated) ||
+    (held.length > 0 && (await input.there?.()) === true);
+  const lookAt = ({ place, now, kept, values }: Dated): Looked[] => {
+    const seen = (own: boolean, has: boolean): Seen => {
+      if (now !== undefined && kept !== undefined && now !== kept) return "newer";
+      if (now !== undefined && now === kept && has) return "same";
+      if (!there) return "none";
+      return own && (now !== undefined || stored.has(place.name)) ? "there" : "among";
+    };
+    return [
+      ...values.app.map((name): Looked => {
+        const has = mine.has(name);
+        const state = valueState({
+          kept: has,
+          seen: seen(alone, has),
+          known,
+          whole: mine.whole,
+          users: !generated.has(name),
+        });
+        return { group: "app", name, state };
+      }),
+      ...values.services.map((name): Looked => {
+        const has = mine.hasSecret(name);
+        return {
+          group: "services",
+          name,
+          state: valueState({ kept: has, seen: seen(true, has), known, whole: mine.file }),
+        };
+      }),
+    ];
+  };
+  const seen = held.map((secret) => ({ secret, looked: lookAt(secret) }));
+  /** The secrets that hold a value in `state`. */
+  const holding = (state: ValueState) =>
+    seen
+      .filter(({ looked }) => looked.some((one) => one.state === state))
+      .map(({ secret }) => secret);
+  const older = holding("older").filter(({ now }) => now !== undefined);
+  const newer = older.some(({ now, kept }) => kept !== undefined && now !== kept);
   const repository = `${github.owner}/${github.repo}`;
-  if (newer.length > 0) {
-    const values = allValues(newer);
-    await confirmOlder(deps, plan, {
+  const one = older.length === 1;
+  const confirmed = await settle(
+    deps,
+    plan,
+    seen.flatMap(({ looked }) => looked),
+    {
       again,
       planOnly,
-      values,
-      title: `Put this computer's values back over newer secrets in ${repository}`,
-      what: `${secretsText(newer)} in GitHub ${newer.length === 1 ? "was" : "were"} stored again after this computer last did, so this computer may have older values of ${listText(labels(values))}, and \`${again}\` would put them back.`,
-      right:
-        "an earlier run here was cut right after it stored them, or you changed a secret by hand and want OpsCrew's value back",
-    });
-  }
-  const known = dates !== undefined || (stored?.names.length ?? 0) > 0;
-  if (undated.length === 0 || (!known && !hasDeployment(plan))) return;
-
-  const generated = new Set(generatedNames(plan, settled).app);
-  const has = (name: string) =>
-    (keptOf({ variable: name }) ?? recorded?.app[name] ?? recorded?.build[name]) !== undefined;
-  // One of several is enough: another one is a login the plan adds to a service that runs.
-  const hasSecret = (name: string) =>
-    plan.services
-      .filter((service) => service.name === name)
-      .flatMap((service) => secretVariables(plan, service))
-      .some(({ secret }) => keptOf({ service: name, secret }) !== undefined);
-  const all = allValues(undated);
-  if (!all.app.some(has) && !all.services.some(hasSecret)) return;
-  // What only its own secret holds is no new value of the plan's: the app has one.
-  const alone = isServerlessTarget(plan.target);
-  const lost = {
-    app: alone ? all.app.filter((name) => generated.has(name) && !has(name)) : [],
-    services: all.services.filter((name) => !hasSecret(name)),
-  };
-  if (labels(lost).length > 0) await confirmNew(deps, plan, lost, { again, planOnly });
-  const values = {
-    app: all.app.filter((name) => (has(name) || generated.has(name)) && !lost.app.includes(name)),
-    services: all.services.filter((name) => !lost.services.includes(name)),
-  };
-  if (labels(values).length === 0) return;
-  const held = undated.filter(({ values: { app, services } }) =>
-    labels(values).some((label) => labels({ app, services }).includes(label)),
+      older: newer
+        ? {
+            title: `Put this computer's values back over newer secrets in ${repository}`,
+            what: (names) =>
+              `${secretsText(older)} in GitHub ${one ? "was" : "were"} stored again after this computer last did, so this computer may have older values of ${names}, and \`${again}\` would put them back.`,
+            right:
+              "an earlier run here was cut right after it stored them, or you changed a secret by hand and want OpsCrew's value back",
+          }
+        : {
+            title: `Put this computer's values over the secrets in ${repository}`,
+            what: (names) =>
+              `${older.length === 0 ? "The app is set up already" : `${secretsText(older)} in GitHub ${one ? "holds" : "hold"} the app's values`}, but this computer has no record that it ever stored ${older.length === 0 ? "its values in GitHub" : one ? "it" : "them"}, so its own of ${names} may be older ones, and \`${again}\` would put them in place of the app's.`,
+            right: RIGHT_ONES,
+          },
+    },
   );
-  if (known) {
+  const undated = holding("untold").filter(({ now }) => now !== undefined);
+  if (undated.length > 0) {
+    const it = undated.length === 1 ? "it" : "them";
     deps.reporter.info(
-      `OpsCrew can't tell whether another computer changed ${secretsText(held)} in GitHub since this one stored ${held.length === 1 ? "it" : "them"}: this one keeps no date of ${held.length === 1 ? "it" : "them"} (an earlier OpsCrew stored ${held.length === 1 ? "it" : "them"}, or the repository had another name). From the next time it stores ${held.length === 1 ? "it" : "them"} on, it can.`,
+      `OpsCrew can't tell whether another computer changed ${secretsText(undated)} in GitHub since this one stored ${it}: this one keeps no date of ${it} (an earlier OpsCrew stored ${it}, or the repository had another name). From the next time it stores ${it} on, it can.`,
     );
-    return;
   }
-  await confirmOlder(deps, plan, {
-    again,
-    planOnly,
-    values,
-    title: `Put this computer's values over the secrets in ${repository}`,
-    what: `${secretsText(held)} in GitHub ${held.length === 1 ? "holds" : "hold"} the app's values, but this computer has no record that it ever stored ${held.length === 1 ? "it" : "them"}, so its own of ${listText(labels(values))} may be older ones, and \`${again}\` would put them in place of the app's.`,
-    right: "you know that they are the ones the app has",
-  });
+  return confirmed;
 }
 
-/** A secret in GitHub, and the app's values in it. */
+/** A secret in GitHub, the app's values in it, and when GitHub got it: now, and last from here. */
 interface Dated {
   place: SecretPlace;
   values: Values;
+  now: string | undefined;
+  kept: string | undefined;
 }
 
 const secretsText = (secrets: readonly Dated[]) =>
   listText(secrets.map(({ place }) => placeText(place)));
-
-function allValues(secrets: readonly Dated[]): Values {
-  const of = (group: keyof Values) => [...new Set(secrets.flatMap(({ values }) => values[group]))];
-  return { app: of("app"), services: of("services") };
-}

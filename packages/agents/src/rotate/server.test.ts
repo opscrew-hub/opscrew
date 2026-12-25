@@ -30,6 +30,7 @@ import { updateServerAddresses } from "../shared";
 import { appEnvText, assembleAppEnv } from "../shared/app-env";
 import { generatedValuesFile, recordGeneratedEntries } from "../shared/app-secrets";
 import { writePoolRecord } from "../shared/pool-record";
+import { readSecretDates } from "../shared/secret-dates";
 import {
   DATA_IPV4,
   everythingShown,
@@ -957,14 +958,11 @@ describe("rotateServices refuses before any change", () => {
       await store(owner, repo, name, value);
       w.github.dates.set(name, "2026-10-11T13:00:02Z");
     };
-    // This computer stored secrets here before, so it asks nothing.
-    await writeFile(
-      join(w.deps.paths.projectHomeDir, "secret_dates.json"),
-      JSON.stringify({ "acme/shop": {} }),
-    );
+    // This computer stored them here before, so it asks nothing.
+    await writeFile(w.deps.paths.files.deploySecrets, JSON.stringify({ repo: "acme/shop", names }));
     await w.run(["db"]);
-    const dates = await readFile(join(w.deps.paths.projectHomeDir, "secret_dates.json"), "utf8");
-    expect(JSON.parse(dates)["acme/shop"] ?? {}).toEqual({});
+    const dates = await readSecretDates(w.deps.paths);
+    expect(dates?.["acme/shop"] ?? {}).toEqual({});
     expect(w.deps.reporter.text()).toMatch(/can't tell whether.*OPSCREW_STAGING_APP_ENV/);
   });
 

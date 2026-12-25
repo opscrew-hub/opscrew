@@ -28,6 +28,7 @@ import {
   registerAppSecrets,
 } from "../shared/app-secrets";
 import { connectOwnServer } from "../shared/own-server";
+import { readAppValues } from "../values/record";
 import { type GeneratedValue, keptGeneratedValues, requireSameValues } from "./known-values";
 import type { ProvisionOptions, ProvisionResult } from "./types";
 
@@ -68,10 +69,22 @@ async function assembleOwnSwarmValues(
       : "";
   const generatedFile = generatedValuesFile(deps);
   const previous = await readValidJson(generatedFile, GeneratedValuesSchema);
+  // The app's record has a generated value that a values file gave where the app ran before; the
+  // user's own come from the values file alone here, and one that lacks some still stops.
+  const recorded = await readAppValues(deps);
+  const generatedOnes = new Set(
+    plan.app.env.filter(({ source }) => source === "generated").map(({ name }) => name),
+  );
+  const kept = Object.fromEntries(
+    Object.entries({ ...recorded?.app, ...recorded?.build }).filter(([name]) =>
+      generatedOnes.has(name),
+    ),
+  );
   const environment = await assembleAppEnv({
     plan,
     dotenvText,
     password: () => randomPassword(32),
+    kept,
     previous: {
       ...running,
       ...(previous?.dbPassword !== undefined ? { dbPassword: previous.dbPassword } : {}),
@@ -111,11 +124,12 @@ async function assembleOwnSwarmValues(
 }
 
 /**
- * The generated values the running stack has and this computer keeps none of: an earlier OpsCrew
- * kept none, and this may be another computer (#580). Stops, or asks in a terminal, when the stack
+ * The generated values the running stack has and `generated_values.json` here doesn't: an earlier
+ * OpsCrew kept none, and this may be another computer (#580). They win over the record of the app's
+ * values, which is from where the app ran before. Stops, or asks in a terminal, when the stack
  * has another value than this computer, or when nothing says what it has.
  */
-async function valuesOfRunningStack(
+export async function valuesOfRunningStack(
   deps: PhaseDeps,
   plan: DeployPlan,
   input: {
@@ -133,7 +147,7 @@ async function valuesOfRunningStack(
     variable ??
     variables.find((one) => one.service === service && one.secret === secret)?.variable ??
     "";
-  const keptOf = await keptGeneratedValues(deps, plan);
+  const keptOf = await keptGeneratedValues(deps, plan, { recorded: false });
   const adopted: GeneratedValues = {};
   for (const { name, source } of plan.app.env) {
     const value = running.get(name);
@@ -157,14 +171,14 @@ async function valuesOfRunningStack(
     where: "on your Docker Swarm",
     fileInTerminal: true,
     copied: false,
-    same: (one, kept) => {
-      const value = running.get(nameOf(one));
-      if (value !== undefined) return kept === undefined ? undefined : value === kept;
-      if (kept !== undefined) return undefined;
+    seen: (one) => {
+      const [value, kept] = [running.get(nameOf(one)), keptOf(one)];
+      // Taken over from the stack, or compared with it.
+      if (value !== undefined) return kept === undefined || value === kept ? "same" : "other";
       // New in the plan, unless the service runs already or nothing says what runs.
-      const known =
+      const isNew =
         input.services.size > 0 && (one.service === undefined || !input.services.has(one.service));
-      return known ? undefined : false;
+      return isNew ? "none" : "there";
     },
   });
   return adopted;

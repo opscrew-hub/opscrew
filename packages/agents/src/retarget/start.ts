@@ -1381,7 +1381,12 @@ export async function startMove(
 
   const sets = isLost
     ? []
-    : await requireKnownValues(deps, plan, { again: moveAgain, there: () => true });
+    : await requireKnownValues(deps, plan, {
+        again: moveAgain,
+        there: () => true,
+        // Its stacks are in this computer's record of the Portainer, or the move stopped above.
+        ...(from.provider === "portainer" ? { known: true as const } : {}),
+      });
 
   // From here the old side's connection is set aside, and the new side's takes its slot: a stop
   // before the move is recorded puts it back, so nothing is changed.

@@ -211,7 +211,6 @@ import {
   provisionedPlanSha256,
   withAppliedWebPorts,
 } from "../shared/provisioned-plan";
-import { readSecretDates } from "../shared/secret-dates";
 import { privateReach, serverRemote } from "../shared/server-address";
 import { extraCloudProviders } from "../shared/servers";
 import { connectorFirst, type HostChangeResult, tunnelChange } from "../shared/tunnel-connections";
@@ -287,7 +286,7 @@ import {
 } from "./git-platform";
 import { requireNoMoveInProgress, warnInTempFolder } from "./guard";
 import { type LeavingHome, switchAccessMode } from "./home-switch";
-import { appSetUp, requireKnownValues, requireNewestValues } from "./known-values";
+import { appSetUp, requireKnownValues, requireNewestValues, storedAppValues } from "./known-values";
 import {
   applyCloudLinuxGsm,
   applyOwnLinuxGsm,
@@ -1084,14 +1083,15 @@ async function provisionFlow(
   // New values, or older ones than the app has, stop here: before anything is asked (#580). Each
   // preview makes its own.
   if (options.secrets !== false && !previews) {
-    const { planOnly } = options;
-    const sets = await requireKnownValues(deps, plan, {
+    const look = {
       again: rerun,
-      planOnly,
+      planOnly: options.planOnly,
       there: () => appSetUp(plan, { facts: early?.facts, github, gitPlatform }),
-    });
-    if (github !== undefined) {
-      await requireNewestValues(deps, plan, github, { again: rerun, planOnly, sets });
+    };
+    if (github !== undefined) await requireNewestValues(deps, plan, github, look);
+    else {
+      const host = gitPlatform?.platform.displayName ?? "your Git host";
+      await requireKnownValues(deps, plan, { ...look, host });
     }
   }
   // OpsCrew's agent for the dashboard (ADR 0036): on with its token and URL, by their names only;
@@ -4313,12 +4313,12 @@ async function provisionManagedCloud(
   if (
     plan.target.provider === "aws" &&
     plan.target.compute !== "ec2-compose" &&
-    options.planOnly !== true &&
-    (await readSecretDates(deps.paths)) !== undefined
+    options.planOnly !== true
   ) {
-    github = (await managedGitHubTarget(deps, options)) ?? null;
-    if (github !== null) {
-      const host = { ...plan, target: { ...plan.target, compute: "ec2-compose" } } as DeployPlan;
+    const host = { ...plan, target: { ...plan.target, compute: "ec2-compose" } } as DeployPlan;
+    const stored = await storedAppValues(deps, host);
+    if (stored) github = (await managedGitHubTarget(deps, options)) ?? null;
+    if (stored && github) {
       await requireNewestValues(deps, host, github.github, { again: `opscrew provision${flag}` });
     }
   }
