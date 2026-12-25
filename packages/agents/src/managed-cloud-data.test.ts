@@ -241,14 +241,31 @@ describe.each(["aws", "gcp"] as const)("what a plan on %s deletes (#540)", (id) 
     }
   });
 
-  it("names the bucket, which the cloud keeps while it has files", async () => {
-    const { approval, alone } = await said([change(BUCKET[id], "delete")]);
-    for (const text of [approval, alone]) {
-      expect(text).toContain(
-        `the app's bucket. ${NAMES[id]} refuses that while it has files in it`,
-      );
-    }
-  });
+  it.each(["delete", "replace"] as const)(
+    "never plans to %s the bucket: it stops, and names it",
+    async (action) => {
+      const { deps, engine, plan, provision } = await deployed(id);
+      const [type = "", name = ""] = BUCKET[id].split(".");
+      const instances = [
+        { schema_version: 0, attributes: { bucket: "the-apps-files", name: "the-apps-files" } },
+      ];
+      await writeManagedState(deps, plan, {
+        resources: [{ mode: "managed", type, name, provider: "", instances }],
+      });
+      engine.pending = [change(BUCKET[id], action)];
+      engine.applied = 0;
+      const asked = () => (deps.approvalHandler as ScriptedApprovalHandler).requests.length;
+      const before = asked();
+      await expect(provision()).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringMatching(/the-apps-files.*Nothing was changed/s),
+        hint: expect.stringMatching(/components\.storage/),
+      });
+      expect([asked(), engine.applied]).toEqual([before, 0]);
+      await provision({ planOnly: true });
+      expect(deps.reporter.text()).toContain("the-apps-files");
+    },
+  );
 
   it("names each once, and one made under another name in the same plan", async () => {
     const { approval } = await said([
@@ -365,7 +382,9 @@ describe("a design that changes what is deployed (#540)", () => {
       );
       for (const { shown } of [first, second]) {
         expect(shown).toContain("deletes the app's cache with everything in it");
-        expect(shown).toContain("deletes the app's bucket");
+        // On AWS the design keeps it; elsewhere it says that provision stops.
+        if (id === "aws") expect(shown).not.toMatch(/has no bucket/);
+        else expect(shown).toMatch(/no bucket for the app.*provision. stops/);
         expect(shown).not.toContain("the app's database with all its data");
       }
     },

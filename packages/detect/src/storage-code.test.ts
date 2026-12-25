@@ -23,6 +23,56 @@ describe("109 an S3 client that gets its keys from the app", () => {
     ],
     ["django-storages", "shop/settings.py", 'AWS_ACCESS_KEY_ID = os.environ["AWS_ACCESS_KEY_ID"]'],
     ["django-environ", "shop/settings.py", 'AWS_S3_ACCESS_KEY_ID = env("AWS_ACCESS_KEY_ID")'],
+    [
+      "keys in a variable",
+      "a.ts",
+      `${aws}const credentials = { accessKeyId: env.KEY, secretAccessKey: env.SECRET };\nconst s3 = new S3Client({ region, credentials });`,
+    ],
+    [
+      "keys in a variable of another name",
+      "a.ts",
+      `${aws}const keys = { accessKeyId: env.KEY, secretAccessKey: env.SECRET };\nconst s3 = new S3Client({ region: "eu-west-1", credentials: keys });`,
+    ],
+    [
+      "settings in a variable",
+      "a.ts",
+      `${aws}const config = { region, credentials: { accessKeyId: a, secretAccessKey: b } };\nconst s3 = new S3Client(config);`,
+    ],
+    [
+      "the SDK's fromEnv",
+      "a.ts",
+      `${aws}const s3 = new S3Client({ region, credentials: fromEnv() });`,
+    ],
+    [
+      "the second version's shared settings",
+      "a.js",
+      "AWS.config.update({ accessKeyId: a, secretAccessKey: b });",
+    ],
+    [
+      "a session of boto3",
+      "a.py",
+      "session = boto3.Session(aws_access_key_id=KEY, aws_secret_access_key=SECRET)\ns3 = session.client('s3')",
+    ],
+    [
+      "a service named by its keyword",
+      "a.py",
+      'boto3.client(service_name="s3", aws_access_key_id=os.environ["KEY"], aws_secret_access_key=SECRET)',
+    ],
+    [
+      "keys named before the service",
+      "a.py",
+      'boto3.resource(aws_access_key_id=KEY, service_name="s3")',
+    ],
+    [
+      "Django's STORAGES",
+      "shop/settings/base.py",
+      'STORAGES = {"default": {"BACKEND": "storages.backends.s3.S3Storage", "OPTIONS": {"access_key": env("KEY"), "secret_key": env("SECRET")}}}',
+    ],
+    [
+      "a setting under a condition",
+      "shop/settings.py",
+      'if USE_S3:\n    AWS_ACCESS_KEY_ID = os.environ["AWS_ACCESS_KEY_ID"]',
+    ],
   ])("sees %s", (_what, file, text) => {
     expect(storageCode(file, text).passesKeys).toBe(true);
   });
@@ -40,6 +90,31 @@ describe("109 an S3 client that gets its keys from the app", () => {
       `${aws}const s3 = new S3Client({ credentials: key ? { accessKeyId: key, secretAccessKey: secret } : undefined });`,
     ],
     ["another service's", "a.ts", "new Stripe({ accessKeyId: a, secretAccessKey: b })"],
+    [
+      "those of SES beside it",
+      "a.ts",
+      `${aws}const s3 = new S3Client({ region });\nconst ses = new SESClient({ region, credentials: { accessKeyId: a, secretAccessKey: b } });`,
+    ],
+    [
+      "those of SES beside it in Python",
+      "a.py",
+      's3 = boto3.client("s3")\nses = boto3.client("ses", aws_access_key_id=KEY, aws_secret_access_key=SECRET)',
+    ],
+    [
+      "a sign-in the SDK finds itself",
+      "a.ts",
+      `${aws}const s3 = new S3Client({ region, credentials: fromNodeProviderChain() });`,
+    ],
+    [
+      "a variable that has some only at times",
+      "a.ts",
+      `${aws}const credentials = key ? { accessKeyId: key, secretAccessKey: secret } : undefined;\nconst s3 = new S3Client({ credentials });`,
+    ],
+    [
+      "a setting whose default is none",
+      "shop/settings.py",
+      'AWS_ACCESS_KEY_ID = env("AWS_ACCESS_KEY_ID", default=None)',
+    ],
     ["none in Python", "a.py", 's3 = boto3.client("s3")'],
     [
       "a value that may be missing",
@@ -58,6 +133,22 @@ describe("109 an S3 client that gets its keys from the app", () => {
     ],
   ])("leaves %s alone", (_what, file, text) => {
     expect(storageCode(file, text).passesKeys).toBe(false);
+  });
+});
+
+describe("109 MinIO's own client", () => {
+  it.each([
+    [
+      "a.ts",
+      'import * as Minio from "minio";\nconst files = new Minio.Client({ endPoint, accessKey });',
+    ],
+    ["a.py", "from minio import Minio\nfiles = Minio(host, access_key=KEY)"],
+  ])("is seen in %s", (file, text) => {
+    expect(storageCode(file, text).minio).toBe(true);
+  });
+
+  it("isn't AWS's", () => {
+    expect(storageCode("a.ts", `${aws}new S3Client({})`).minio).toBe(false);
   });
 });
 

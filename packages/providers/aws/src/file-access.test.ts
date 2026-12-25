@@ -253,6 +253,24 @@ describe("109 what the bucket costs", () => {
     expect(storage?.why).toMatch(/50 GB.*250 GB/);
   });
 
+  it("counts the region's own price for traffic", () => {
+    const traffic = (region: string) =>
+      awsBucketMonthlyUsd({ storageGb: 0, egressGbPerMonth: 1100 }, region) -
+      awsBucketMonthlyUsd({ storageGb: 0, egressGbPerMonth: 100 }, region);
+    expect(traffic("eu-central-1")).toBeCloseTo(90, 0);
+    expect(traffic("ap-southeast-1")).toBeCloseTo(120, 0);
+  });
+
+  it("is only what it holds once the app no longer uses it", () => {
+    const storage = design([], { connected: false }).components.storage;
+    expect(storage?.config).toMatchObject({ appAccess: false, ownName: true });
+    expect(storage?.monthlyCostUsd).toBeCloseTo(1.15 + 0.25, 2);
+    expect(storage?.why).toMatch(/no longer uses.*50 GB/);
+    expect(
+      design(["storage.storageGb=500"], { connected: false }).components.storage,
+    ).toMatchObject({ why: expect.stringMatching(/no longer uses.*500 GB/) });
+  });
+
   it("is priced again for another size, traffic or region", () => {
     const price = (...sets: string[]) => design(sets).components.storage?.monthlyCostUsd ?? 0;
     expect(price("storage.storageGb=500")).toBeCloseTo(
