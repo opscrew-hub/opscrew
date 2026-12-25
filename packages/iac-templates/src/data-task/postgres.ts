@@ -235,11 +235,12 @@ SQL
 }
 
 # Names the live database $2, and $1 as the live one. The app is away between the first line and the
-# last, and both names change at once or not at all.
+# last, and both names change at once or not at all. $1 was closed itself if an undo changed them once.
 trade() {
   tries=0
   while :; do
     if live postgres << SQL > /dev/null
+ALTER DATABASE $1 WITH ALLOW_CONNECTIONS true;
 SELECT format('ALTER DATABASE %I WITH ALLOW_CONNECTIONS false', :'db') FROM pg_database WHERE datname = :'db'
 \gexec
 SELECT pg_terminate_backend(pid) FROM pg_stat_activity
