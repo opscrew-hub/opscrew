@@ -43,7 +43,9 @@ export function certificateLaterHosts(plan: Pick<DeployPlan, "dns" | "deployment
   if (!usesDnssrvEdge(plan) || domain === undefined || edge === undefined) return [];
   if (edgeProvider(edge).terraform.root?.certificateNeedsDns !== true) return [];
   const { edgeNames } = plan.deployment;
-  const pointed = edgeNames?.edge === edge ? edgeNames.hostnames : [];
+  // A deployment that was destroyed took its edge along: a new one starts without certificates.
+  const recorded = plan.deployment.destroyedAt === undefined && edgeNames?.edge === edge;
+  const pointed = recorded ? edgeNames.hostnames : [];
   return [domain, ...(www ? [`www.${domain}`] : [])].filter((host) => !pointed.includes(host));
 }
 

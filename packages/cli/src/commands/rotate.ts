@@ -1006,6 +1006,7 @@ export function register(program: Command, ctx: CliContext): void {
         "  opscrew rotate hetzner                  after you set a new HCLOUD_TOKEN",
         "  opscrew rotate controller-token         servers on demand: after you set a new OPSCREW_CONTROLLER_HCLOUD_TOKEN",
         "  opscrew rotate dns-updater              a server at home: after you set a new OPSCREW_DNS_UPDATER_TOKEN",
+        "  opscrew rotate dnssrv-acme              an edge in front of OpsCrew Managed DNS: after you set a new OPSCREW_DNSSRV_ACME_TOKEN",
       ].join("\n"),
     )
     .action(async (names: string[], flags: RotateFlags) => {

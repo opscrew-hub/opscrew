@@ -3,8 +3,17 @@
  * point and what proves its names to the edge, read from the infrastructure's outputs. The
  * outputs have the same names for every edge (`@opscrew/iac-templates`, `infra`).
  */
-import { OpsCrewError } from "@opscrew/core";
+import { join } from "node:path";
+import {
+  ensureStateDir,
+  listText,
+  OpsCrewError,
+  type ProjectPaths,
+  readTextIfExists,
+  writeFileAtomic,
+} from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
+import { certificateLaterHosts } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { z } from "zod";
 
@@ -97,5 +106,123 @@ export function dnssrvEdgeOf(
     ipv4: found.edge_ipv4_targets ?? [],
     ipv6: found.edge_ipv6_targets ?? [],
     validation: validation.sort((a, b) => a.name.localeCompare(b.name)),
+  };
+}
+
+/**
+ * `.opscrew/dnssrv-edge.json`, on this computer only: where the edge was at the last apply, for the
+ * commands that don't read the infrastructure state (drift, destroy, a plan's hash before the
+ * apply), and whether the server gets its certificate through OpsCrew Managed DNS.
+ */
+const RecordSchema = z.object({
+  edge: z
+    .object({
+      id: z.string(),
+      domain: z.string(),
+      displayName: z.string(),
+      cname: z.string(),
+      ipv4: z.array(z.string()),
+      ipv6: z.array(z.string()),
+      validation: z.array(z.object({ name: z.string(), target: z.string() })),
+    })
+    .optional(),
+  /** The names of the certificate the server renews (`usesDnssrvOriginCertificate`). */
+  certificate: z.object({ domain: z.string(), www: z.boolean() }).optional(),
+});
+
+type EdgeRecord = z.infer<typeof RecordSchema>;
+
+const recordFile = (paths: Pick<ProjectPaths, "stateDir">) =>
+  join(paths.stateDir, "dnssrv-edge.json");
+
+/** The record; one that is missing or can't be read is empty, as the next provision writes it. */
+async function readRecord(paths: Pick<ProjectPaths, "stateDir">): Promise<EdgeRecord> {
+  try {
+    const text = await readTextIfExists(recordFile(paths));
+    return text === undefined ? {} : (RecordSchema.safeParse(JSON.parse(text)).data ?? {});
+  } catch {
+    return {};
+  }
+}
+
+async function updateRecord(paths: ProjectPaths, change: Partial<EdgeRecord>): Promise<void> {
+  const current = await readRecord(paths);
+  const next = { ...current, ...change };
+  if (JSON.stringify(next) === JSON.stringify(current)) return;
+  await ensureStateDir(paths);
+  await writeFileAtomic(recordFile(paths), `${JSON.stringify(next, null, 2)}\n`);
+}
+
+/** The edge in front of the plan's domain as the last apply here left it, when it is known. */
+export async function readDnssrvEdge(
+  paths: Pick<ProjectPaths, "stateDir">,
+  plan: Pick<DeployPlan, "dns">,
+): Promise<DnssrvEdge | undefined> {
+  const { edge } = await readRecord(paths);
+  if (edge === undefined || edge.id !== plan.dns.edge || edge.domain !== plan.dns.domain) {
+    return undefined;
+  }
+  const { id: _id, domain: _domain, ...found } = edge;
+  return found;
+}
+
+/** Records where the edge is after an apply; `undefined` forgets it. */
+export async function recordDnssrvEdge(
+  paths: ProjectPaths,
+  plan: Pick<DeployPlan, "dns">,
+  edge: DnssrvEdge | undefined,
+): Promise<void> {
+  const { edge: id, domain } = plan.dns;
+  await updateRecord(paths, {
+    edge:
+      edge === undefined || id === undefined || domain === undefined
+        ? undefined
+        : {
+            id,
+            domain,
+            displayName: edge.displayName,
+            cname: edge.cname,
+            ipv4: [...edge.ipv4],
+            ipv6: [...edge.ipv6],
+            validation: [...edge.validation],
+          },
+  });
+}
+
+/** The names of the certificate the server renews through OpsCrew Managed DNS, as recorded here. */
+export async function recordedCertificate(
+  paths: Pick<ProjectPaths, "stateDir">,
+): Promise<EdgeRecord["certificate"]> {
+  return (await readRecord(paths)).certificate;
+}
+
+export async function recordCertificate(
+  paths: ProjectPaths,
+  certificate: EdgeRecord["certificate"],
+): Promise<void> {
+  await updateRecord(paths, { certificate });
+}
+
+/**
+ * The hostnames whose certificate the edge doesn't have a plan applied for yet (#599): HTTPS isn't
+ * ready there. Empty for an edge that gets its certificates without the names pointing at it.
+ */
+export function edgeCertificatesPending(plan: Pick<DeployPlan, "dns" | "deployment">): string[] {
+  const later = certificateLaterHosts(plan);
+  const { edgeNames } = plan.deployment;
+  if (edgeNames === undefined || edgeNames.edge !== plan.dns.edge) return later;
+  return edgeNames.at === undefined ? edgeHostnames(plan) : later;
+}
+
+/** What `status` and `verify` say of {@link edgeCertificatesPending}; undefined with none. */
+export function edgeCertificateNote(
+  plan: Pick<DeployPlan, "dns" | "deployment">,
+): { problem: string; fix: string } | undefined {
+  const hosts = edgeCertificatesPending(plan);
+  if (hosts.length === 0 || plan.dns.edge === undefined) return undefined;
+  const { displayName } = edgeProvider(plan.dns.edge);
+  return {
+    problem: `HTTPS isn't ready yet at ${displayName} for ${listText(hosts)}: ${displayName} was not asked for the certificate, which it issues only once the name points at it.`,
+    fix: "Run `opscrew provision`: once the name resolves to the edge, it shows the plan for the certificate and asks for its approval.",
   };
 }

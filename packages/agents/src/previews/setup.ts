@@ -46,6 +46,7 @@ import {
 } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { requireDnssrvAcmeToken } from "../dnssrv/acme-token";
 import { DNSSRV_DEFAULT_URL } from "../dnssrv/client";
 import { commandFlags } from "../environments/choice";
 import { environmentPaths } from "../environments/paths";
@@ -341,36 +342,6 @@ export interface PreviewsHostInput {
   shared?: { environment: string; app: string; own: boolean; cloudflareOnly: boolean };
 }
 
-const DNSSRV_ACME_TOKEN_RE = /^dnssrv_acme_[0-9A-Za-z_-]{8,200}$/;
-
-function requireDnssrvAcmeToken(
-  deps: Pick<PhaseDeps, "env" | "redactor">,
-  domain: string,
-  command: string,
-): string {
-  const token = deps.env.OPSCREW_DNSSRV_ACME_TOKEN?.trim();
-  if (!token) {
-    throw new OpsCrewError(
-      "CREDENTIALS_MISSING",
-      `OPSCREW_DNSSRV_ACME_TOKEN is missing: wildcard Let's Encrypt previews for *.${domain} on OpsCrew Managed DNS need a host-scoped ACME DNS-01 token bound to _acme-challenge.${domain}. Nothing on the server was changed.`,
-      {
-        hint: `Create an ACME DNS-01 token scoped to _acme-challenge.${domain} in your OpsCrew Managed DNS dashboard, set OPSCREW_DNSSRV_ACME_TOKEN=dnssrv_acme_..., then run \`${command}\` again.`,
-      },
-    );
-  }
-  deps.redactor.addLiteral(token, "OPSCREW_DNSSRV_ACME_TOKEN");
-  if (!DNSSRV_ACME_TOKEN_RE.test(token)) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      "OPSCREW_DNSSRV_ACME_TOKEN is not in dnssrv_acme_* format. Nothing on the server was changed.",
-      {
-        hint: `Set OPSCREW_DNSSRV_ACME_TOKEN to a valid ACME DNS-01 token (dnssrv_acme_...) scoped to _acme-challenge.${domain}, then run \`${command}\` again.`,
-      },
-    );
-  }
-  return token;
-}
-
 /**
  * The previews' bounds in words (FR-2206), for the host plan's approval; `file` is the values'
  * file.
@@ -443,7 +414,12 @@ export async function applyPreviewsHostPlan(
   let tlsOutcome: HostPlanOutcome | undefined;
   let tls: Awaited<ReturnType<typeof readOriginTlsValues>> | undefined;
   if (dnssrv) {
-    const acmeToken = requireDnssrvAcmeToken(deps, previews.domain, input.command);
+    const acmeToken = requireDnssrvAcmeToken(
+      deps,
+      previews.domain,
+      `wildcard Let's Encrypt previews for *.${previews.domain} on OpsCrew Managed DNS need`,
+      input.command,
+    );
     const dnssrvUrl = deps.env.OPSCREW_DNSSRV_URL?.trim() || DNSSRV_DEFAULT_URL;
     const acmeEmail = deps.env.OPSCREW_ACME_EMAIL?.trim() || undefined;
     // The planner doesn't know what is on the server: the step's own check does, so nobody approves

@@ -159,7 +159,7 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   "postgres-cold-fence": "The replacement PostgreSQL stock-path marker",
   "uptime-report": "The uptime report (the server's checks sent to the Cloudflare uptime Worker)",
   "dnssrv-acme-tls":
-    "OpsCrew Managed DNS wildcard Let's Encrypt TLS (ACME DNS-01 hook, root-only token, renewal timer)",
+    "Let's Encrypt TLS through OpsCrew Managed DNS (ACME DNS-01 hook, root-only token, renewal timer)",
   beszel: "Beszel",
   alloy: "Grafana Alloy",
   monitoring: "OpsCrew's monitoring stack",

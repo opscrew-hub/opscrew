@@ -2,7 +2,7 @@ import { join } from "node:path";
 import type { ApprovalRecord, ResourceChange } from "@opscrew/contracts";
 import { exists, listText, lowerFirst, OpsCrewError, plural, tfstateFile } from "@opscrew/core";
 import { engineLabel } from "@opscrew/iac-engine";
-import { cloudTarget, runnerLabel } from "@opscrew/iac-templates";
+import { cloudTarget, runnerLabel, usesDnssrvOriginCertificate } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type DeployPlan,
@@ -16,6 +16,7 @@ import { runAwsDestroy } from "../aws";
 import { runAzureDestroy } from "../azure";
 import { planUptimeTeardown, type UptimeStep } from "../check/uptime";
 import type { PhaseDeps } from "../context";
+import { recordCertificate } from "../dnssrv/edge";
 import { commandFlags } from "../environments/choice";
 import { hasGameMigration, requireNoGameMigration } from "../game-migrate";
 import { runGcpDestroy } from "../gcp";
@@ -1121,6 +1122,13 @@ async function destroyDeployment(
   // 8b. OpsCrew Managed DNS (#187): the records OpsCrew wrote, now that the server is gone, through
   // their own removal plan. A refusal or failure leaves them listed: the teardown stands.
   const dnsLeft = await removeDeploymentRecords(deps, plan, services.dnssrv, address);
+  // The server and the ACME token on it are gone; the token itself ends in the dashboard (#599).
+  if (usesDnssrvOriginCertificate(plan)) {
+    await recordCertificate(deps.paths, undefined);
+    dnsLeft.push(
+      `the ACME token of _acme-challenge.${plan.dns.domain} in OpsCrew Managed DNS: its copy went with the server; revoke it in the OpsCrew dashboard`,
+    );
+  }
   const snapshotNames = new Set([
     ...extras.map((server) => server.resource),
     ...snapshots.flatMap((s) => (s.server !== APP_SERVER && s.name !== undefined ? [s.name] : [])),

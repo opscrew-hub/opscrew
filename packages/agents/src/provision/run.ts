@@ -17,11 +17,13 @@ import {
   plural,
   readTextIfExists,
 } from "@opscrew/core";
+import { edgeProvider } from "@opscrew/edge-providers";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
   additionsPath,
   allocateLoadBalancerPrivateIps,
   type CloudInitInputs,
+  certificateLaterHosts,
   checkEnvironmentKey,
   checkGameServerAgent,
   DEPLOY_SECRETS,
@@ -32,6 +34,7 @@ import {
   renderBackups,
   renderBitbucketPipeline,
   renderCloudInit,
+  renderInfra,
   renderStorage,
   rootMainFile,
   tunnelMode,
@@ -87,6 +90,7 @@ import { appServerChange } from "../design/server-changes";
 import { ownServerMemory } from "../design/sizing";
 import { readStorageRemovalContext } from "../destroy/servers";
 import { createDnssrvClient } from "../dnssrv/client";
+import { dnssrvEdgeOf, readDnssrvEdge, recordDnssrvEdge } from "../dnssrv/edge";
 import { dnssrvRecordsPlan, preflightDnssrv, syncDnssrvRecords } from "../dnssrv/records";
 import { mailDnsPlanFile } from "../domain/mail-dns";
 import { builderBranch, followsBranch, workflowBranch } from "../environments/branches";
@@ -287,6 +291,13 @@ import {
   requireNoSmallerDisk,
   tfvarsText,
 } from "./disk-guard";
+import {
+  edgeCertificateStep,
+  originCertificateStep,
+  preflightOriginCertificate,
+  withAppliedEdgeNames,
+  withServedEdgeNames,
+} from "./dnssrv-edge";
 import { edgeOriginStep } from "./edge-origin-step";
 import { setupThirdPartyEdge } from "./edge-origin-token";
 import { dataEncryptionStep, refuseDataVolumeDeletion } from "./encryption-step";
@@ -1308,9 +1319,12 @@ async function provisionFlow(
   let dnssrvHash: string | undefined;
   if (dnssrv !== undefined) {
     await preflightDnssrv(deps, { client: dnssrv, plan });
+    await preflightOriginCertificate(deps, plan, rerun);
     const known = (await readServerAddresses(deps.paths)).deployment;
-    if (known !== undefined)
-      dnssrvHash = (await dnssrvRecordsPlan(dnssrv, plan, known)).plan.planHash;
+    const edge = await readDnssrvEdge(deps.paths, plan);
+    if (known !== undefined && (plan.dns.edge === undefined || edge !== undefined))
+      dnssrvHash = (await dnssrvRecordsPlan(dnssrv, plan, known, undefined, undefined, edge)).plan
+        .planHash;
   }
   // Likewise the deletion of a certificate the app's load balancer used.
   const recordedLb = plan.deployment.loadBalancer;
@@ -1377,7 +1391,8 @@ async function provisionFlow(
     deps.reporter.warn(ADDRESS_MAY_BE_PUBLIC_NOTE);
   }
   const learned = withLearnedZone(deps, plan, cloudflare, command);
-  plan = learned.plan;
+  // An edge's certificates that went with it are asked for again once its names point at it (#599).
+  plan = withServedEdgeNames(learned.plan);
 
   // 3. Engine, state encryption, deploy key
   // Ensure local origin mTLS keypair exists and is registered with deps.redactor BEFORE any
@@ -2141,7 +2156,10 @@ async function provisionFlow(
   // Applied, or nothing left to apply: the firewall is as the plan asks, which another app on the
   // server reads (108), and no apply of this environment stopped halfway any more.
   if (options.planOnly !== true) {
-    plan = { ...plan, deployment: withAppliedWebPorts(plan.deployment, plan) };
+    plan = withAppliedEdgeNames(
+      { ...plan, deployment: withAppliedWebPorts(plan.deployment, plan) },
+      deps.clock.now().toISOString(),
+    );
     await writePlanIfChanged(
       deps,
       persisted({ ...plan, approvals: [...plan.approvals, ...approvals] }),
@@ -2243,13 +2261,21 @@ async function provisionFlow(
     let dnsRecordsPlanHash: string | undefined;
     if (dnssrv !== undefined) {
       const known = sharedRun?.address ?? (await readServerAddresses(deps.paths)).deployment;
-      if (known !== undefined) {
+      const edge = dnssrvEdgeOf(plan, await engineOutputs());
+      if (known !== undefined && plan.dns.edge !== undefined && edge === undefined) {
+        follows(
+          deps,
+          later,
+          `The domain's records in OpsCrew Managed DNS follow once this infrastructure plan is applied, because they point at ${edgeProvider(plan.dns.edge).displayName}'s hostname: \`opscrew provision\` then shows their plan and asks for its approval separately.`,
+        );
+      } else if (known !== undefined) {
         // The server exists: the records plan and its hash, for `--approve` in a script.
         dnsRecordsPlanHash = (
           await syncDnssrvRecords(deps, {
             client: dnssrv,
             plan,
             address: known,
+            ...(edge === undefined ? {} : { edge }),
             planOnly: true,
             command: rerun,
             phase,
@@ -2262,6 +2288,15 @@ async function provisionFlow(
           "The domain's records in OpsCrew Managed DNS follow once this infrastructure plan is applied, because they point at the server's address: `opscrew provision` then shows their plan and asks for its approval separately.",
         );
       }
+    }
+    const waiting = certificateLaterHosts(plan);
+    if (waiting.length > 0 && plan.dns.edge !== undefined) {
+      const { displayName } = edgeProvider(plan.dns.edge);
+      follows(
+        deps,
+        later,
+        `A second infrastructure plan for ${displayName}'s certificate of ${listText(waiting)} follows once the records point there, because ${displayName} issues it only then: \`opscrew provision\` waits for the records, shows the plan and asks for its approval separately. Until it is applied, HTTPS doesn't work there.`,
+      );
     }
     let hostPlanHash: string | undefined;
     /** The app's server the user owns has setup changes to apply first. */
@@ -2345,6 +2380,15 @@ async function provisionFlow(
         ),
         await planStep(deps, unplanned, "The crash-loop controller's host plan", () =>
           applyCloudCrashLoop(deps, { ...controller, hadCrashLoop }),
+        ),
+        await planStep(deps, unplanned, "The host plan for the server's certificate", () =>
+          originCertificateStep(deps, {
+            plan,
+            server: () => appServer(plan),
+            command,
+            phase,
+            planOnly: true,
+          }),
         ),
       ]) {
         if (outcome !== undefined) cloudPlans.push(outcome);
@@ -2705,10 +2749,13 @@ async function provisionFlow(
     const notYet =
       "The server is set up; only its records in OpsCrew Managed DNS are not written yet.";
     try {
+      const edge = dnssrvEdgeOf(plan, await engineOutputs());
+      await recordDnssrvEdge(deps.paths, plan, edge);
       await syncDnssrvRecords(deps, {
         client: dnssrv,
         plan,
         address,
+        ...(edge === undefined ? {} : { edge }),
         planOnly: false,
         command: rerun,
         phase,
@@ -3019,6 +3066,67 @@ async function provisionFlow(
     }
     plan = record(autoscaleHosts.some((outcome) => outcome.applied) || host?.applied === true);
     await writePlanIfChanged(deps, persisted(plan));
+  }
+
+  // 7d-3. An edge in front of OpsCrew Managed DNS (#599): the server's certificate through the
+  // domain's DNS, before the deploy brings the site that serves it; then the certificate the edge
+  // issues only now that the names point at it, an infrastructure plan of its own.
+  if (!ownServer && sharedRun === undefined) {
+    const certificate = await originCertificateStep(deps, {
+      plan,
+      server: () => appServer(plan),
+      command,
+      phase,
+    });
+    if (certificate?.approval) {
+      approvals.push(approvalEntry(certificate.approval));
+      plan = record(certificate.applied || host?.applied === true);
+      await writePlanIfChanged(deps, persisted(plan));
+    }
+    await edgeCertificateStep(deps, {
+      plan,
+      address,
+      services,
+      command: rerun,
+      save: async (change) => {
+        plan = change(plan);
+        await writePlanIfChanged(deps, persisted(plan));
+        return plan;
+      },
+      apply: async (next, notes) => {
+        const again = rendered.map((file) =>
+          file.path === rootMainFile(next)
+            ? (renderInfra(next, ctx).find(({ path }) => path === file.path) ?? file)
+            : file,
+        );
+        await writeRenderedFiles(
+          root,
+          again.filter((file) => file.path === rootMainFile(next)),
+          { version: deps.version },
+        );
+        const second = await planAndApply(deps, {
+          engine,
+          dir,
+          env: engineEnv,
+          deployPlan: next,
+          files: again,
+          command,
+          phase,
+          firewalls: services.firewalls,
+          providerBackups: services.providerBackups,
+          servers: (provider) => givenServers(cancel, provider),
+          approvalNotes: notes,
+          afterApply: async (_saved, approval) => {
+            if (approval === undefined) return;
+            approvals.push(approvalEntry(approval));
+            plan = record(true);
+            await writePlanIfChanged(deps, persisted(plan));
+          },
+        });
+        if (Object.keys(second.outputs).length > 0)
+          applied = { ...applied, outputs: second.outputs };
+      },
+    });
   }
 
   // 7e. A preview environment: the previews' recipe on its server, the standing approval GitHub

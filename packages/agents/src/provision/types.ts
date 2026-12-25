@@ -47,6 +47,7 @@ import type {
 import type { FirewallApis } from "../shared/firewalls";
 import type { TypedApproval } from "../shared/host-plan";
 import type { ProviderBackupsApis } from "../shared/provider-backups";
+import type { PublicAddressLookup } from "../shared/public-dns";
 import type { OtherAppsServices } from "../shares/guard";
 import type { LoadBalancerHttpsProbeInput } from "./load-balancer";
 import type { LoginsSnapshot } from "./postgres-logins";
@@ -277,6 +278,8 @@ export interface ProvisionServices {
   sharedCloudflare?: CloudflareClient;
   /** OpsCrew Managed DNS (`dns.provider: "dnssrv"`, #187); default: its client over `OPSCREW_DNSSRV_TOKEN`. */
   dnssrv?: DnssrvClient;
+  /** What a public resolver answers for a name, asked while names move to an edge (default: DNS over HTTPS). */
+  resolveName?: (host: string) => Promise<PublicAddressLookup>;
   /** The user's Portainer (`target.provider: portainer`): its client and local randomness (fakes in tests). */
   portainer?: PortainerServices;
   /** Finds an optional tool on `PATH`, such as gixy-ng (default: `findExecutable`). */
