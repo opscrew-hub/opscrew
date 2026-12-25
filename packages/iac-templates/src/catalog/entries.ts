@@ -1610,6 +1610,7 @@ const REDPANDA: ServiceSpec = {
   }),
   // Also without the login, so turning it on changes no secret.
   secrets: [PASSWORD],
+  loginInData: true,
   ...BROKER_VARIABLES,
   targets: BOTH_TARGETS,
   // `rpk` logs in with the old password and takes the new one only as an argument (R10); the start
