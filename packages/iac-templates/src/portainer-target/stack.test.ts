@@ -10,6 +10,7 @@ import { parse } from "yaml";
 import { testContext, testPlan } from "../__fixtures__/plans";
 import { serviceSpec } from "../catalog";
 import { GARAGE_STORAGE } from "../catalog/__fixtures__/plans";
+import { withoutClosed } from "../edge/__fixtures__/closed";
 import { IMAGES } from "../pins";
 import { renderCaddyfile } from "../runtime";
 import { renderServices } from "../runtime/components";
@@ -375,7 +376,9 @@ describe("renderPortainerStack", () => {
         .split("\n")
         .filter((line) => line.startsWith("\t"))
         .map((line) => line.replace(/^\treverse_proxy .*$/, "\treverse_proxy <upstream>"));
-    expect(site(inline)).toEqual(site(server));
+    // `opscrew maintenance` can't close a stack in Portainer.
+    expect(inline).not.toContain("opscrew_closed");
+    expect(site(inline)).toEqual(site(withoutClosed(server)));
     expect(server).not.toContain("opscrew-version");
     expect(server).not.toContain("lb_try");
   });

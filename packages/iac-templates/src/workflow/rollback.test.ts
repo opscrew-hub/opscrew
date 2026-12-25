@@ -541,7 +541,8 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       );
       for (const script of [plain.start, plain.rollback]) {
         expect(script).not.toMatch(/kamal-proxy (pause|resume)/);
-        expect(script.match(/\btrap /g) ?? []).toHaveLength(script === plain.start ? 1 : 0);
+        // Besides those of a closed app, which are set only while it is closed.
+        expect(script.match(/^trap /gm) ?? []).toHaveLength(script === plain.start ? 1 : 0);
       }
     });
 
@@ -636,12 +637,97 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
     });
   });
 
+  describe("while the app is closed for maintenance (107)", () => {
+    const REFUSE = "shop exec -T app-proxy kamal-proxy stop shop --drain-timeout 30s";
+    const NOTICE = "opscrew-closed: shop is closed for maintenance and stays closed";
+    const close = () => {
+      server({ ".env": OLD }, [OLD]);
+      mkdirSync(join(work, "routes"));
+      writeFileSync(join(work, "routes", "shop"), "shop-app-90:3000\n");
+      writeFileSync(appFile(".maintenance"), "{}\n");
+    };
+    /** kamal-proxy refuses requests again and the web stops, after everything else the script did. */
+    const expectStaysClosed = () => {
+      const calls = file("projects.log").split("\n");
+      const refused = calls.lastIndexOf(REFUSE);
+      expect(refused).toBeGreaterThan(-1);
+      expect(refused).toBeGreaterThan(
+        calls.findLastIndex((call) => call.includes("kamal-proxy deploy shop")),
+      );
+      expect(calls.findLastIndex((call) => /^shop stop app( |$)/.test(call))).toBeGreaterThan(
+        refused,
+      );
+      expect(file("projects.log")).not.toMatch(/kamal-proxy (pause|resume)/);
+      expect(read(".maintenance")).toBe("{}");
+    };
+
+    it.each([
+      ["rolling", rolling],
+      ["recreate", recreate],
+    ] as const)("a %s deploy checks the new version and stays closed", (_strategy, steps) => {
+      close();
+      const start = run(steps.start);
+      expect(start.status, start.output).toBe(0);
+      expect(start.output).toContain(NOTICE);
+      expect(start.output).toContain("Open it with `opscrew maintenance off`.");
+      expect(read(".env")).toBe(`APP_IMAGE=${NEW}`);
+      expect(routed()).toBe(NEW);
+      // The run leaves out its check from outside, which would get the page.
+      expect(file("output")).toContain("closed=true");
+      expect(file("summary")).toContain(NOTICE);
+      expectStaysClosed();
+    });
+
+    it.each([
+      ["rolling", rolling],
+      ["recreate", recreate],
+    ] as const)(
+      "a %s deploy of an unhealthy version fails, and nothing opens",
+      (_strategy, steps) => {
+        close();
+        const start = run(steps.start, { UNHEALTHY: NEW });
+        expect(start.status).toBe(1);
+        expect(start.output).toContain("::error::The new version did not pass its health check");
+        expect(file("projects.log")).toMatch(/^shop stop app( |$)/m);
+        expect(file("projects.log")).not.toMatch(/kamal-proxy (pause|resume)/);
+        expect(read(".maintenance")).toBe("{}");
+      },
+    );
+
+    it.each([
+      ["rolling", rolling],
+      ["recreate", recreate],
+    ] as const)("a %s rollback goes back a version and stays closed", (_strategy, steps) => {
+      close();
+      expect(run(steps.start).status).toBe(0);
+      resetCalls();
+      const rollback = run(steps.rollback);
+      expect(rollback.output).toContain("restored the previous version");
+      expect(read(".env")).toBe(`APP_IMAGE=${OLD}`);
+      expectStaysClosed();
+    });
+
+    it("creates the workers and cron on the new version, and starts none", () => {
+      close();
+      uploaded(components);
+      const start = run(withWorkers.start);
+      expect(start.status, start.output).toBe(0);
+      const calls = file("projects.log").split("\n");
+      expect(calls).toContain("shop up --no-start --no-deps worker beat cron");
+      expect(calls.filter((call) => /^shop up -d .*\b(worker|beat|cron)\b/.test(call))).toEqual([]);
+      expectStaysClosed();
+    });
+  });
+
   describe("recreate", () => {
     const PAUSE =
       "shop exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s";
     const RESUME = "shop exec -T app-proxy kamal-proxy resume shop";
     const RESUME_TRAP =
-      "docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true";
+      "if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi";
+    /** Then a closed app's web stops again, however the script ends. */
+    const CLOSED_TRAP =
+      "if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi";
     /** Whether kamal-proxy holds the app's requests (the fake's mark). */
     const paused = () => existsSync(join(work, "paused", "shop"));
     /** The running version of the app, with its service on kamal-proxy. */
@@ -679,7 +765,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       expect(paused()).toBe(false);
       // The EXIT trap resumes once more and keeps the registry logout.
       expect(recreate.start).toContain(
-        `trap '${RESUME_TRAP}; docker logout ghcr.io > /dev/null 2>&1' EXIT`,
+        `trap '${RESUME_TRAP}; ${CLOSED_TRAP}; docker logout ghcr.io > /dev/null 2>&1' EXIT`,
       );
       expect(dockerCalls().split("\n").slice(-2)).toEqual([
         expect.stringMatching(/ exec -T (app-proxy|kamal-proxy) kamal-proxy resume shop$/),
@@ -752,7 +838,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       expect(at(PAUSE)).toBeLessThan(at("shop up -d --no-deps --remove-orphans app"));
       expect(at("shop exec -T app-proxy kamal-proxy deploy shop ")).toBeLessThan(at(RESUME));
       expect(paused()).toBe(false);
-      expect(recreate.rollback).toContain(`trap '${RESUME_TRAP}' EXIT`);
+      expect(recreate.rollback).toContain(`trap '${RESUME_TRAP}; ${CLOSED_TRAP}' EXIT`);
     });
 
     it("lifts the pause when the rollback's previous version fails its health check too", () => {

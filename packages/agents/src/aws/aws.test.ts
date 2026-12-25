@@ -28,6 +28,8 @@ import { DEPLOY_SECRETS, stampMarker } from "@opscrew/iac-templates";
 import {
   type Architecture,
   AwsTargetSchema,
+  type DeclaredApp,
+  DeclaredAppSchema,
   type DeployPlan,
   EnvironmentSchema,
   type ProjectFacts,
@@ -2004,6 +2006,84 @@ describe("AWS runs the app's workers on ECS (#87)", () => {
     const compute = await readFile(path.join(root, again.plan.infra.dir, "compute.tf"), "utf8");
     expect(compute).toMatch(/worker = \{\n\s+count\s+= 3/);
     expect(compute).not.toContain("mailer");
+  });
+
+  it("runs the workers of opscrew/declared.yaml like the ones it finds (#540)", async () => {
+    const { deps, root } = await createTestDeps();
+    await withWorkers(deps);
+    const design = (workers: object[], ...setFlags: string[]) =>
+      runAwsDesign(deps, {
+        optionId: "aws-balanced",
+        setFlags,
+        declared: DeclaredAppSchema.parse({ schemaVersion: 1, processes: { workers } }),
+        allowWorkspaceFallback: true,
+      });
+    const mailer = { name: "mailer", command: "node dist/mail.js", count: 2, memoryMb: 512 };
+    const bullmq = { name: "bullmq", command: "node dist/queue.js" };
+    const off = { name: "worker", command: "node dist/worker.js", enabled: false };
+    const { plan, target, warnings, lines } = await design([mailer, bullmq, off]);
+    const planned = plan.processes.workers.map((one) => [one.name, one.command, one.enabled]);
+    expect(planned.sort()).toEqual([
+      ["bullmq", "node dist/queue.js", true],
+      ["mailer", "node dist/mail.js", true],
+      ["worker", "node dist/worker.js", false],
+    ]);
+    // A task for each copy that runs, at its own size.
+    expect(target.components.compute?.config).toMatchObject({ workerTasks: 3 });
+    expect(String(target.components.compute?.config.workerMemoryMb).split(",").sort()).toEqual([
+      "256",
+      "512",
+      "512",
+    ]);
+    // It has a command now.
+    expect(warnings.join("\n")).not.toContain("bullmq");
+    expect(lines.join("\n")).not.toMatch(/processes.* is not used/);
+
+    await runAwsProvision(deps, {
+      plan,
+      engine: fakeEngine(),
+      githubRepo: "acme/shop",
+      connector: fakeConnector(),
+      allowWorkspaceFallback: true,
+      cloudflare: fakeManagedZone().managed,
+    });
+    const compute = await readFile(path.join(root, plan.infra.dir, "compute.tf"), "utf8");
+    expect(compute).toMatch(/mailer = \{\n\s+count\s+= 2/);
+    expect(compute).not.toMatch(/\bworker = \{/);
+
+    // One that leaves the declared file still runs, as on a server, and design names it.
+    const keeps = /Kept from opscrew\/plan\.yaml.*the worker mailer\. To stop one, take it out of/;
+    expect(lines.join("\n")).not.toContain("Kept from opscrew/plan.yaml");
+    const later = await design([bullmq, off]);
+    expect(later.plan.processes.workers.map(({ name }) => name)).toContain("mailer");
+    expect(later.lines.join("\n")).toMatch(keeps);
+    const workers = later.plan.processes.workers.filter(({ name }) => name !== "mailer");
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...later.plan,
+      processes: { ...later.plan.processes, workers },
+    });
+    const stopped = await design([bullmq, off]);
+    expect(stopped.plan.processes.workers.map(({ name }) => name)).not.toContain("mailer");
+    expect(stopped.lines.join("\n")).not.toContain("Kept from opscrew/plan.yaml");
+  });
+
+  it("a declared worker steers lean away from Lambda and Lightsail (#540)", async () => {
+    const { deps } = await createTestDeps();
+    await withoutServices(deps);
+    const declared = DeclaredAppSchema.parse({
+      schemaVersion: 1,
+      processes: { workers: [{ name: "mailer", command: "node dist/mail.js" }] },
+    });
+    const options = { optionId: "aws-lean", allowWorkspaceFallback: true };
+    const { target, plan } = await runAwsDesign(deps, { ...options, declared });
+    expect(target.compute).toBe("ec2-compose");
+    expect(plan.processes.workers.map((one) => one.name)).toEqual(["mailer"]);
+    // Named, as the ones it finds are, where nothing would run it.
+    const setFlags = ["compute.service=lightsail-containers"];
+    await expect(runAwsDesign(deps, { ...options, declared, setFlags })).rejects.toMatchObject({
+      message: expect.stringMatching(/workers \(mailer\) would never run/),
+      hint: expect.stringContaining("opscrew/declared.yaml"),
+    });
   });
 
   it("an app without workers keeps its compute exactly as before", async () => {
@@ -4041,5 +4121,65 @@ describe("CloudFront in front of an AWS app: the domain's records and the switch
     expect(warned()).toContain(
       "This plan stops serving www.shop.example.com through CloudFront. The www.shop.example.com record OpsCrew wrote at Cloudflare stays: delete it there, or its visitors get CloudFront's 403.",
     );
+  });
+});
+
+describe("the app's cron jobs on AWS (#540)", () => {
+  it("design names the ones that won't run, found and declared, and none that is turned off", async () => {
+    const { deps } = await createTestDeps();
+    const idle = async (facts: ProjectFacts, declared?: DeclaredApp) => {
+      const { warnings } = await runAwsDesign(deps, {
+        facts,
+        ...(declared === undefined ? {} : { declared }),
+        optionId: "aws-balanced",
+        allowWorkspaceFallback: true,
+      });
+      return warnings.filter((one) => /won't run there|scheduled jobs/.test(one));
+    };
+    expect(await idle(sampleFacts())).toEqual([]);
+    const found: ProjectFacts = {
+      ...sampleFacts(),
+      cronJobs: [{ schedule: "0 3 * * *", route: "/api/cron/cleanup", source: "vercel.json" }],
+    };
+    const [text = "", ...more] = await idle(found);
+    // One warning: the provider package doesn't say it a second time.
+    expect(more).toEqual([]);
+    expect(text).toMatch(/^On AWS, OpsCrew runs no scheduled jobs: the cron job cleanup won't run/);
+    expect(deps.reporter.warn).toHaveBeenCalledWith(text);
+    const cleanup = { name: "cleanup", schedule: "@daily", command: "node c.js", enabled: false };
+    const report = { name: "report", schedule: "@daily", command: "node r.js" };
+    const declared = (cron: unknown[]) =>
+      DeclaredAppSchema.parse({ schemaVersion: 1, processes: { cron } });
+    expect(await idle(found, declared([cleanup, report]))).toEqual([
+      expect.stringMatching(/: the cron job report won't run/),
+    ]);
+    expect(await idle(found, declared([cleanup]))).toEqual([]);
+  });
+
+  it("design says that a scheduling library's jobs don't run on Lambda, and only there", async () => {
+    const { deps } = await createTestDeps();
+    const facts: ProjectFacts = {
+      ...sampleFacts(),
+      envVars: [],
+      services: [{ kind: "cron", evidence: ["dependency:node-cron"] }],
+    };
+    const said = async (compute: string) => {
+      const { target, warnings } = await runAwsDesign(deps, {
+        facts,
+        optionId: "aws-lean",
+        setFlags: [`compute.service=${compute}`],
+        allowWorkspaceFallback: true,
+      });
+      expect(target.compute).toBe(compute);
+      return warnings.filter((one) => /scheduled jobs/.test(one));
+    };
+    expect(await said("lambda-web")).toEqual([
+      expect.stringMatching(
+        /Lambda.*only while it answers a request.*compute\.service=ec2-compose/,
+      ),
+    ]);
+    for (const compute of ["ecs-fargate", "ecs-ec2", "ec2-compose", "lightsail-containers"]) {
+      expect(await said(compute)).toEqual([]);
+    }
   });
 });

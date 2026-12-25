@@ -8,6 +8,7 @@ import { renderDeployment } from "../render";
 import { type RuntimeContext, renderCaddyfile, renderEdgeSite } from "../runtime";
 import { composeLiteral } from "../runtime/services";
 import { TUNNEL_ORIGIN_PORT } from "../tunnel";
+import { withoutClosed } from "./__fixtures__/closed";
 import {
   additionsPath,
   EDGE_PROXIES,
@@ -280,7 +281,7 @@ describe("the app's site on nginx", () => {
   });
 
   it("serves proxied hostnames with the origin certificate and requires Cloudflare's client certificate", () => {
-    const content = sites(shop, proxied)["shop.conf"] ?? "";
+    const content = withoutClosed(sites(shop, proxied)["shop.conf"] ?? "");
     expect(servers(content)).toHaveLength(3);
     expect(content).toContain(
       `server {\n\tlisten 8443 ssl;\n\tlisten 8443 quic;\n\tserver_name example.com;\n${ORIGIN_TLS}\n${HEADERS}\n`,
@@ -300,10 +301,10 @@ describe("the app's site on nginx", () => {
     for (const content of [files["shop.conf"] ?? "", files["shop.http.conf"] ?? ""]) {
       expect(content).not.toMatch(/server_name ;/);
     }
-    expect(files["shop.conf"]).toContain(
+    expect(withoutClosed(files["shop.conf"] ?? "")).toContain(
       "\tserver_name www.example.com;\n\tssl_certificate /etc/letsencrypt/live/shop/fullchain.pem;\n\tssl_certificate_key /etc/letsencrypt/live/shop/privkey.pem;\n\treturn 308 https://example.com$request_uri;\n}\n",
     );
-    expect(files["shop.http.conf"]).toContain(
+    expect(withoutClosed(files["shop.http.conf"] ?? "")).toContain(
       "\tserver_name www.example.com;\n\tlocation /.well-known/acme-challenge/ {\n\t\troot /var/www/acme;\n\t}\n\tlocation / {\n\t\treturn 308 http://example.com$request_uri;\n\t}\n}\n",
     );
   });
@@ -357,7 +358,7 @@ describe("the app's site on nginx", () => {
       ["shop", sites(shop, { ...ctx, originTls: { hostnames: ["example.com"] } })["shop.conf"]],
       ["blog", sites(blog, ctx)["blog.conf"]],
     ] as const) {
-      const tls = servers(content ?? "").filter(serving);
+      const tls = servers(withoutClosed(content ?? "")).filter(serving);
       expect(tls.length).toBeGreaterThan(0);
       for (const block of tls) {
         expect(block).toContain(

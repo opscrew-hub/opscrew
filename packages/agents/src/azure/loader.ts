@@ -12,6 +12,7 @@ export interface LoadedAzurePlugin extends ManagedCloudProviderDefinition {
   readonly applyOverrides: NonNullable<ManagedCloudProviderDefinition["applyOverrides"]>;
   readonly renderHcl: NonNullable<ManagedCloudProviderDefinition["renderHcl"]>;
   readonly renderWorkflow: NonNullable<ManagedCloudProviderDefinition["renderWorkflow"]>;
+  readonly madeWith: NonNullable<ManagedCloudProviderDefinition["madeWith"]>;
 }
 
 export interface AzurePluginOptions {
@@ -40,7 +41,8 @@ export async function loadAzurePlugin(
     typeof loaded.designTarget !== "function" ||
     typeof loaded.applyOverrides !== "function" ||
     typeof loaded.renderHcl !== "function" ||
-    typeof loaded.renderWorkflow !== "function"
+    typeof loaded.renderWorkflow !== "function" ||
+    typeof loaded.madeWith !== "function"
   ) {
     throw new OpsCrewError(
       "ARTIFACT_INVALID",
@@ -68,6 +70,41 @@ export function resolveAzureConnector(
     warn: (message) => deps.reporter?.warn(deps.redactor.redact(message)),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   });
+}
+
+/**
+ * `env` for the infrastructure engine: its Azure providers read a service principal and the
+ * subscription only from `ARM_*`, and the user sets `AZURE_*` for OpsCrew. The user's own `ARM_*`
+ * stay as they are.
+ * @throws OpsCrewError when the two name different subscriptions: the engine would change one, and
+ * OpsCrew write the app's values and read its status in the other.
+ */
+export function azureEngineEnv(env: PhaseDeps["env"]): PhaseDeps["env"] {
+  const own = Object.fromEntries(
+    ["SUBSCRIPTION_ID", "TENANT_ID", "CLIENT_ID", "CLIENT_SECRET"].flatMap((name) => {
+      const value = env[`AZURE_${name}`]?.trim();
+      return value ? [[`ARM_${name}`, value]] : [];
+    }),
+  );
+  const theirs = env.ARM_SUBSCRIPTION_ID?.trim();
+  const ours = own.ARM_SUBSCRIPTION_ID;
+  if (theirs && ours && theirs.toLowerCase() !== ours.toLowerCase()) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "ARM_SUBSCRIPTION_ID and AZURE_SUBSCRIPTION_ID name two different Azure subscriptions, so OpsCrew stopped: it can't tell which one the app belongs in. Nothing was changed.",
+      {
+        hint: "Take ARM_SUBSCRIPTION_ID out of the environment, or give both the same subscription.",
+      },
+    );
+  }
+  // A service principal of the user's own is not mixed with this one.
+  const signedIn = ["ARM_CLIENT_ID", "ARM_USE_OIDC", "ARM_USE_MSI"].some((name) => env[name]);
+  const { ARM_SUBSCRIPTION_ID, ...signIn } = own;
+  return {
+    ...(ARM_SUBSCRIPTION_ID === undefined ? {} : { ARM_SUBSCRIPTION_ID }),
+    ...(signedIn ? {} : signIn),
+    ...env,
+  };
 }
 
 export function requireAzureTarget(plan: DeployPlan): AzureTarget {

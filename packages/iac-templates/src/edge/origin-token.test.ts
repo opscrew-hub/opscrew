@@ -3,7 +3,7 @@ import { edgeProvider } from "@opscrew/edge-providers";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { renderEdgeSite } from "../runtime";
-import { renderWorkflow } from "../workflow";
+import { renderWorkflowFiles } from "../workflow";
 import { renderEdgeCompose } from "./index";
 import {
   originTokenContainerPath,
@@ -179,11 +179,13 @@ describe("shared-header origin protection across Caddy, nginx, and OpenLiteSpeed
   });
 
   it("B1: deploy workflow uploads OPSCREW_EDGE_ORIGIN_TOKEN to /srv/edge/tls/<app>/origin-token.<ext>.new and swaps it atomically", () => {
-    const workflow = renderWorkflow(bunnyPlan("caddy"), {
+    // Its start step may be a file of its own (GitHub's limit on a step's length).
+    const files = renderWorkflowFiles(bunnyPlan("caddy"), {
       opscrewVersion: "0.2.12",
       github: { owner: "acme", repo: "shop" },
       deploySshPublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey test@opscrew",
     });
+    const workflow = { content: files.map((file) => file.content).join("\n") };
     expect(workflow.content).toContain(
       "OPSCREW_EDGE_ORIGIN_TOKEN: ${{ secrets.OPSCREW_EDGE_ORIGIN_TOKEN }}",
     );

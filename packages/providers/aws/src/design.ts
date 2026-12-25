@@ -444,7 +444,6 @@ export function designAwsTarget(input: DesignAwsInput): DesignAwsResult {
   // drops no job. A compute that runs workers for them, or for the plan's own (runsWorkers).
   const workerTasks = input.facts.workers?.length ?? 0;
   const runsWorkers = workerTasks > 0 || input.runsWorkers === true;
-  const hasCron = (input.facts.cronJobs?.length ?? 0) > 0 || detectedServices.includes("cron");
   const hasWebsockets = detectedServices.includes("websocket");
   const hasQueue = detectedServices.includes("queue") || workerTasks > 0;
   // Network: lean & balanced avoid NAT Gateway ($36.50/mo) by default; production-ha uses one + a free S3 Gateway Endpoint unless pins.noNat.
@@ -532,11 +531,6 @@ export function designAwsTarget(input: DesignAwsInput): DesignAwsResult {
   if (detectedServices.includes("s3")) {
     warnings.push(
       "The app stores files in S3, and OpsCrew creates no bucket for it on AWS. Give the app a bucket you have, with its name and keys as the app's variables.",
-    );
-  }
-  if (hasCron) {
-    warnings.push(
-      "OpsCrew doesn't run the app's scheduled jobs on AWS. Start them yourself, for example with Amazon EventBridge Scheduler.",
     );
   }
 

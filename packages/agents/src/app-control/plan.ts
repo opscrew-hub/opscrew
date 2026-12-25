@@ -539,7 +539,7 @@ export function targetRefusal(plan: DeployPlan, verb: AppControlVerb): OpsCrewEr
   return undefined;
 }
 
-function compareContainer(a: PlannedContainer, b: PlannedContainer): number {
+export function compareContainer(a: PlannedContainer, b: PlannedContainer): number {
   const ka = `${a.id}|${a.service}|${a.state}|${a.startedAt}|${a.image}`;
   const kb = `${b.id}|${b.service}|${b.state}|${b.startedAt}|${b.image}`;
   return ka < kb ? -1 : ka > kb ? 1 : 0;

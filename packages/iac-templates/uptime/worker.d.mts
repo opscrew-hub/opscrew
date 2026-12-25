@@ -38,7 +38,7 @@ export interface UptimeHook {
 
 /** A hostname that isn't up. */
 export interface UptimeHostState {
-  status: "suspect" | "down" | "stopped";
+  status: "suspect" | "down" | "stopped" | "closed";
   /** The first failure of this outage (or when the app was stopped), `2026-11-25T10:05:00Z`. */
   since: string;
   reason: string;

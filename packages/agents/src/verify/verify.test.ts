@@ -611,6 +611,37 @@ describe("runVerify", () => {
     ).toContain("look at the app's logs (`opscrew logs`)");
   });
 
+  it("says that an app is closed for maintenance, and fails nothing for it (107)", async () => {
+    const deps = await setup();
+    const page = (status: number) => () =>
+      new Response("<h1>Closed</h1>", { status, headers: { "X-OpsCrew-Maintenance": "on" } });
+    // A page server behind a load balancer answers the health check with 200.
+    for (const health of [503, 200]) {
+      const result = await runVerify(deps, {
+        resolver: resolver(),
+        fetch: fakeSite({
+          routes: {
+            "https://shop.example.com/": page(503),
+            "https://shop.example.com/api/health": page(health),
+          },
+        }).fetch,
+        tlsConnect: cert(),
+        tcpConnect: closed,
+        cloudflareRanges: CLOUDFLARE_RANGES,
+      });
+      expect(result.passed).toBe(true);
+      for (const id of ["site-reachable", "health-endpoint", "security-headers"]) {
+        expect(byId(result.checks, id)).toMatchObject({
+          status: "skip",
+          message: expect.stringContaining("Open it with `opscrew maintenance off`"),
+        });
+      }
+      expect(byId(result.checks, "tls-certificate").status).toBe("pass");
+    }
+    expect(deps.reporter.text()).toContain("is closed for maintenance");
+    expect(deps.reporter.text()).not.toContain("live and healthy");
+  });
+
   it("asks no public resolver about a missing record outside the user's Portainer", async () => {
     const deps = await setup();
     const site = fakeSite();

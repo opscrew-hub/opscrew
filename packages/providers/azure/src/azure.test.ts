@@ -4,8 +4,9 @@ import { describe, expect, it } from "vitest";
 import {
   AZURE_MANAGED_PROVIDER,
   applyAzureOverrides,
-  azureDbServerName,
   azureGithubOidcSubject,
+  azureUniqueNames,
+  azureUniquePart,
   createAzureConnector,
   designAzureTarget,
   hclString,
@@ -64,7 +65,7 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
       preset: "lean",
     });
     expect(lean.target.region).toBe("westeurope");
-    expect(lean.target.compute).toBe("container-apps");
+    expect(lean.target.compute).toBe("app-service");
     expect(lean.target.components.network?.config.natGateway).toBe(false);
     expect(lean.target.components.cache?.service).toBe("managed-redis");
     expect(lean.target.components.edge?.service).toBe("cloudflare-edge");
@@ -91,11 +92,11 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
       preset: "lean",
     });
     const res = applyAzureOverrides(target, [
-      "compute=app-service",
+      "compute=container-apps",
       "observability.logsRetentionDays=60",
     ]);
-    expect(res.target.compute).toBe("app-service");
-    expect(res.target.components.compute?.service).toBe("app-service");
+    expect(res.target.compute).toBe("container-apps");
+    expect(res.target.components.compute?.service).toBe("container-apps");
     expect(res.target.observability.logsRetentionDays).toBe(60);
     expect(res.deltaMonthlyUsd).not.toBe(0);
 
@@ -137,7 +138,7 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
     expect(byPath.get("network.tf")).toContain('data "azurerm_virtual_network" "existing"');
     expect(byPath.get("iam.tf")).toMatch(/subject\s+=\s+"repo:acme\/web:environment:prod"/);
     expect(byPath.get("iam.tf")).toMatch(/audience\s+=\s+\["api:\/\/AzureADTokenExchange"\]/);
-    expect(byPath.get("cache.tf")).toContain('resource "azurerm_managed_redis" "app"');
+    expect(byPath.get("cache.tf")).toContain("Microsoft.Cache/redisEnterprise@");
     expect(byPath.get("cache.tf")).not.toContain('resource "azurerm_redis_cache"');
     expect(byPath.get("secrets.tf")).toContain('resource "azurerm_key_vault" "app"');
     expect(byPath.get("secrets.tf")).not.toContain('resource "azurerm_key_vault_secret"');
@@ -183,7 +184,7 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
     const { target } = designAzureTarget({
       facts: sampleFacts(),
       requirements: sampleRequirements(),
-      preset: "lean",
+      preset: "balanced",
     });
     const render = (t: typeof target) =>
       new Map(
@@ -234,6 +235,14 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
       applyAzureOverrides(target, ["compute=vm-compose", "compute.customDomain=true"]).target,
     );
     expect(vm.has("custom-domain.tf")).toBe(false);
+  });
+
+  it("reads an App Service by the name that has the subscription's part", async () => {
+    const { connector, asked } = connectorWith(() => new Response("{}", { status: 200 }));
+    const app = { appName: "acme", environment: "prod", region: "westeurope" };
+    await connector.readStatus({ ...app, computeKind: "app-service" });
+    const { webApp } = azureUniqueNames("acme", "prod", azureUniquePart("sub-123", "acme", "prod"));
+    expect(asked[0]?.url).toContain(`/Microsoft.Web/sites/${webApp}?`);
   });
 
   it("verifies credentials, reads status/logs, writes Key Vault secrets out-of-band, lists backups newest-first, and completes honest PITR restore drills", async () => {
@@ -294,7 +303,7 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
           { status: 200 },
         );
       }
-      if (url.includes("/flexibleServers/opscrew-acme-prod-db-drill")) {
+      if (url.includes("/flexibleServers/opscrew-acme-prod-0a1b2c3d-db-drill")) {
         if (method === "PUT") {
           const parsedBody = JSON.parse(String(init?.body ?? "{}")) as {
             properties?: { network?: { publicNetworkAccess?: string } };
@@ -358,7 +367,7 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
 
     const snaps = await connector.listSnapshots({
       region: "westeurope",
-      identifierPrefix: azureDbServerName("acme", "prod"),
+      identifierPrefix: "opscrew-acme-prod-0a1b2c3d-db",
     });
     expect(snaps.map((s) => s.id)).toEqual(["bkp-new", "bkp-old"]);
 
@@ -366,7 +375,7 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
       region: "westeurope",
       snapshotId: "not-a-timestamp",
       service: "flexible-postgres",
-      drillInstanceId: "opscrew-acme-prod-db-drill",
+      drillInstanceId: "opscrew-acme-prod-0a1b2c3d-db-drill",
     });
     expect(badDrill.verified).toBe(false);
     expect(badDrill.cleanedUp).toBe(false);
@@ -385,7 +394,7 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
       region: "westeurope",
       snapshotId: "2026-11-27T00:00:00Z",
       service: "flexible-postgres",
-      drillInstanceId: "opscrew-acme-prod-db-drill",
+      drillInstanceId: "opscrew-acme-prod-0a1b2c3d-db-drill",
     });
     expect(drill.verified).toBe(true);
     expect(drill.cleanedUp).toBe(true);
@@ -497,7 +506,7 @@ function connectorWith(
   return { connector, asked, warnings };
 }
 
-const DATABASE = { region: "westeurope", identifierPrefix: "opscrew-acme-staging-db" };
+const DATABASE = { region: "westeurope", identifierPrefix: "opscrew-acme-staging-0a1b2c3d-db" };
 
 describe("Azure errors (issue #531, review of #539)", () => {
   it("redacts what Azure answered before cutting it, so no part of a secret is left", async () => {
@@ -560,10 +569,10 @@ describe("Azure backups by engine (issue #531, review of #539)", () => {
       await connector.takeSnapshot({
         region: "westeurope",
         service,
-        instanceId: "opscrew-acme-staging-db",
+        instanceId: "opscrew-acme-staging-0a1b2c3d-db",
         snapshotId: "one",
       });
-      const server = `https://management.azure.com/subscriptions/sub-123/resourceGroups/rg-opscrew-acme-staging/providers/${ns}/flexibleServers/opscrew-acme-staging-db/backups`;
+      const server = `https://management.azure.com/subscriptions/sub-123/resourceGroups/rg-opscrew-acme-staging/providers/${ns}/flexibleServers/opscrew-acme-staging-0a1b2c3d-db/backups`;
       expect(asked.map((call) => call.url)).toEqual([
         `${server}?api-version=${version}`,
         `${server}/one?api-version=${version}`,
@@ -587,7 +596,7 @@ describe("Azure backups by engine (issue #531, review of #539)", () => {
       region: "westeurope",
       snapshotId: at,
       service,
-      drillInstanceId: "opscrew-acme-staging-db-drill",
+      drillInstanceId: "opscrew-acme-staging-0a1b2c3d-db-drill",
     });
     expect(asked[0]?.url).toContain(`api-version=${version}`);
     expect(JSON.parse(asked[0]?.body ?? "{}")).toMatchObject({
@@ -597,6 +606,28 @@ describe("Azure backups by engine (issue #531, review of #539)", () => {
         sourceServerResourceId: expect.stringContaining("/resourceGroups/rg-opscrew-acme-staging/"),
       },
     });
+  });
+
+  it("asks Azure for the resource group of a server whose name was cut", async () => {
+    const server = `${`opscrew-${"a".repeat(41)}`.slice(0, 45)}-0a1b2c3d-db`;
+    const group = `rg-opscrew-${"a".repeat(41)}-staging`;
+    const { connector, asked } = connectorWith((url) =>
+      url.includes("/resources?")
+        ? new Response(
+            JSON.stringify({
+              value: [{ id: `/subscriptions/sub-123/resourceGroups/${group}/providers/x/y/z` }],
+            }),
+            { status: 200 },
+          )
+        : new Response("{}", { status: 200 }),
+    );
+    await connector.listSnapshots({ region: "westeurope", identifierPrefix: server });
+    expect(asked[0]?.url).toContain(encodeURIComponent(server));
+    expect(asked[1]?.url).toContain(`/resourceGroups/${group}/`);
+    const gone = connectorWith(() => new Response('{"value":[]}', { status: 200 }));
+    await expect(
+      gone.connector.listSnapshots({ region: "westeurope", identifierPrefix: server }),
+    ).rejects.toThrow(/doesn't know the database server/);
   });
 
   it("knows a MySQL backup of ours by its name", async () => {

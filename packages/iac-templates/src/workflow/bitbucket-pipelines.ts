@@ -139,11 +139,13 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
             ? `https://${plan.dns.domain}${healthPath(plan)}`
             : `http://\${DEPLOY_HOST}${healthPath(plan)}`;
           return [
-            'i=0; while [ "$i" -lt 10 ]; do if wget -qO /dev/null --timeout=10 "' +
-              healthTarget +
-              '"; then break; fi; i=$((i + 1)); [ "$i" -lt 10 ] || { echo "Health check failed for ' +
-              healthTarget +
-              '" >&2; exit 1; }; sleep 5; done',
+            server.unlessClosed(
+              'i=0; while [ "$i" -lt 10 ]; do if wget -qO /dev/null --timeout=10 "' +
+                healthTarget +
+                '"; then break; fi; i=$((i + 1)); [ "$i" -lt 10 ] || { echo "Health check failed for ' +
+                healthTarget +
+                '" >&2; exit 1; }; sleep 5; done',
+            ),
           ];
         })();
 

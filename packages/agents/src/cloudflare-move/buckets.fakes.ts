@@ -391,7 +391,10 @@ export async function bucketWorld(target: "cloud" | "portainer", o: BucketWorldO
         for (const service of stopped.split(" ")) copies.delete(service);
         return { exitCode: 0, stdout: "", stderr: "" };
       }
-      const compose = /^cd \/srv\/apps\/shop && docker compose (stop|up -d) (.+)$/.exec(command);
+      const compose =
+        /^cd \/srv\/apps\/shop && (?:if \[ -f \.maintenance \]; then exit 79; fi && )?docker compose (stop|up -d) (.+)$/.exec(
+          command,
+        );
       if (compose === null) throw new Error(`unexpected command on the server: ${command}`);
       if (compose[1] === "stop" && stopFailure) {
         stopFailure = false;

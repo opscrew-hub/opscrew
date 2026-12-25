@@ -4,7 +4,7 @@
  * refusals while a deploy or a move runs.
  */
 import { githubConnector } from "@opscrew/connector-github";
-import { OpsCrewError } from "@opscrew/core";
+import { errorText, OpsCrewError } from "@opscrew/core";
 import {
   type DeployPlan,
   isManagedCloudProvider,
@@ -96,8 +96,15 @@ export function snapshotTarget(run: SnapshotRun): SnapshotTarget {
  * the environment's deploy workflow is queued or in progress, naming it, or a benchmark is at work
  * on one of the app's servers. This computer without the local runner deploys only through
  * `opscrew provision`, whose lock the script waits for.
+ * `opens`: `opscrew maintenance off`, the only way out of a closed app, so a service's move doesn't
+ * stop it, nor GitHub when it can't say whether a deploy runs: `opens` is then called with the reason,
+ * and the lock on each server keeps the two apart only while a step of either runs there.
  */
-export async function requireNoDeployOrMove(run: SnapshotRun, what: string): Promise<void> {
+export async function requireNoDeployOrMove(
+  run: SnapshotRun,
+  what: string,
+  o: { opens?: (why: string) => void } = {},
+): Promise<void> {
   const { deps, plan, environment, flags, services } = run;
   const retarget = moveInProgress(plan);
   if (retarget !== undefined) {
@@ -107,7 +114,7 @@ export async function requireNoDeployOrMove(run: SnapshotRun, what: string): Pro
       { hint: retarget.hint },
     );
   }
-  if (plan.move !== undefined) {
+  if (plan.move !== undefined && o.opens === undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `${plan.move.service} moves between the app's servers, so OpsCrew does not ${what} until the move is finished. ${NOTHING_CHANGED}`,
@@ -116,19 +123,27 @@ export async function requireNoDeployOrMove(run: SnapshotRun, what: string): Pro
       },
     );
   }
-  if (deploysOnTheirOwn(plan)) await requireNoDeploy(run, what);
+  if (deploysOnTheirOwn(plan)) await requireNoDeploy(run, what, o);
   await refuseBesideBenchmark(deps, plan, what, { services });
 }
 
 /** The part of {@link requireNoDeployOrMove} that asks GitHub. */
-async function requireNoDeploy(run: SnapshotRun, what: string): Promise<void> {
+async function requireNoDeploy(
+  run: SnapshotRun,
+  what: string,
+  o: { opens?: (why: string) => void },
+): Promise<void> {
   const { deps, plan, environment, services } = run;
   const { owner, repo } = await githubCoordinates(gitClient(deps));
   const api = services.github === undefined ? await githubClientFromToken(deps) : services.github;
   if (!api) {
     throw missing("GitHub", githubConnector({ token: undefined, fetch: deps.fetch }).credentials);
   }
-  const running = await runningDeploy({ api, owner, repo }, plan);
+  const running = await runningDeploy({ api, owner, repo }, plan).catch((error: unknown) => {
+    if (o.opens === undefined) throw error;
+    o.opens(deps.redactor.redact(errorText(error).replace(/\.$/, "")));
+    return undefined;
+  });
   if (running === undefined) return;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",

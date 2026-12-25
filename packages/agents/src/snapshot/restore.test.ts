@@ -396,6 +396,8 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore on servers", () => {
 
     expect(stuck.message).toContain("the app stays stopped");
     expect(stuck.hint).toContain(`on the app's server, \`opscrew restore ${SAVED}`);
+    // The put-back leaves a closed app closed (107).
+    expect(stuck.hint).toContain("That starts the app again, unless it is closed for maintenance.");
     expect(world.deps.audit.entries).toContainEqual(
       expect.objectContaining({ action: "restore a snapshot", detail: `${ID}: db: stuck` }),
     );

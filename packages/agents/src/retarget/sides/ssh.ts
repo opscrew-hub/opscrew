@@ -29,6 +29,7 @@ import { sshArgs } from "../../shared";
 import { oldPrimaries } from "../old-primary";
 import type { MoveServer } from "../removal";
 import {
+  AppClosedError,
   hasReleaseService,
   isAppHealthy,
   markMove,
@@ -124,7 +125,8 @@ export function sshSide(input: SshSideInput): SshSideParts {
     try {
       return await act();
     } catch (error) {
-      if (!(error instanceof OpsCrewError)) throw error;
+      // A closed app is no failure of the server, and names no address.
+      if (!(error instanceof OpsCrewError) || error instanceof AppClosedError) throw error;
       const { host } = await input.login(session);
       const hint = keepHint ? error.hint : serverHint(session);
       throw new OpsCrewError(

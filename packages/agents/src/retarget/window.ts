@@ -46,11 +46,13 @@ import {
   movingBucket,
   syncMinutes,
 } from "./bucket";
+import { closedUnknown, oldSideClosed, requireOldSideOpen, stillClosed } from "./closed";
 import { forgetWindow, hasWholeCopy, newSideGoneToo, noteWholeCopy, noteWindow } from "./copied";
 import { type MountDelta, mountDelta } from "./delta";
 import { oldPrimaries } from "./old-primary";
 import type { MoveServer } from "./removal";
 import type { DeployedState } from "./server-ops";
+import { AppClosedError } from "./server-ops";
 import { assertDistinctServers } from "./servers";
 import {
   auditMove,
@@ -845,6 +847,8 @@ export async function maintenanceWindow(
   try {
     // No deploy runs during the window: each would restart the app on one side or the other.
     await withDeploysPaused(deps, session.github, plan, session.services, RUN_COMMAND, async () => {
+      // `opscrew maintenance on` may have closed the app since, from another checkout too (107).
+      await requireOldSideOpen(session, "window");
       // Again with the deploys paused: one that ended since may have started a copy.
       await requireCopiesStopped(deps, plan, session.services, words);
       // A restore from a computer that doesn't know of the move may have failed since.
@@ -1405,8 +1409,9 @@ async function rollBackWindow(
   await quietly(session, clean, `remove the database dump on ${freshWords}`, () =>
     removeDumpVolume(docker.fresh.client, app),
   );
+  let closed: boolean;
   try {
-    await restartOldApp(session, `The maintenance window failed (${reason}), and `, false);
+    closed = await restartOldApp(session, `The maintenance window failed (${reason}), and `, false);
   } catch (error) {
     const failed = asOpsCrewError(error);
     return new OpsCrewError(failed.code, clean(failed.message), {
@@ -1418,7 +1423,7 @@ async function rollBackWindow(
     : ", and nothing else changed.";
   return new OpsCrewError(
     codeOf(cause),
-    `The maintenance window failed: ${reason}. The app on ${oldWords} runs again with its data unchanged${check}`,
+    `The maintenance window failed: ${reason}. ${closed ? `${await stillClosed(session)}, with its data unchanged` : `The app on ${oldWords} runs again with its data unchanged`}${check}`,
     {
       hint: clean(
         `${hintOf(cause)}Then run \`${RUN_COMMAND}\` again (it repeats the maintenance window), or \`${ABORT_COMMAND}\` to undo the move.`,
@@ -1428,13 +1433,17 @@ async function rollBackWindow(
 }
 
 /** What starting the old side again by hand means, without its address. */
-function startByHand(session: MoveBase): string {
+function startByHand(session: MoveBase, closed: boolean): string {
   const from = moveOf(session).from.target;
   const words = sideWords(from, "old");
   if (from.provider === "portainer") {
     return `Start the app's stack (${portainerStackName(session.plan)}) in your Portainer`;
   }
   const { plan } = session;
+  // Without the app: a closed one opens with `opscrew maintenance off` only.
+  if (closed) {
+    return `As deploy on ${words}, run \`docker compose up -d --no-deps ${statefulServices(plan).join(" ")}\` in the app's folder`;
+  }
   const left = oldPrimaries(plan).map(({ name }) => name);
   if (left.length === 0) {
     return `As deploy on ${words}, run \`docker compose up -d\` in the app's folder`;
@@ -1459,18 +1468,22 @@ function startByHand(session: MoveBase): string {
  * good `--server-lost app` goes on from it ({@link startOnWholeCopy}).
  *
  * Data that an earlier restore left partly changed there keeps the app stopped (#571): only the
- * services start, for that restore, and the mark stays. That stops the move with the way out, except
- * under `--abort` (`partly` is `goOn`), which goes on and says what is left to do ({@link HeldApp}).
+ * services start, for that restore, and the mark stays. That stops the move with the way out, unless
+ * `onHeld` takes it: `--abort` goes on, and says what is left to do.
+ *
+ * An app that `opscrew maintenance on` closed there stays stopped (107): only its services start, and
+ * the mark goes, so `opscrew maintenance off` opens it. Returns whether it is closed. A server that
+ * doesn't say so counts as a failed start.
  */
 export async function restartOldApp(
   session: MoveBase,
   before = "",
   /** False when the caller has just stopped the new side's app and set its marker. */
   hold = !stepBefore(moveOf(session).step, "deployed"),
-  partly: "stop" | "goOn" = "stop",
-): Promise<HeldApp | undefined> {
+  onHeld?: (held: HeldApp) => void,
+): Promise<boolean> {
   let move = moveOf(session);
-  if (move.oldAppStoppedAt === undefined) return undefined;
+  if (move.oldAppStoppedAt === undefined) return (await oldSideClosed(session)) === true;
   const { deps } = session;
   const words = sideWords(move.from.target, "old");
   const stale = move.step === "migrated";
@@ -1488,7 +1501,8 @@ export async function restartOldApp(
   }
   // The app never runs on both servers.
   if (hold) await holdNewApp(session);
-  deps.reporter.step(`Starting the app on ${words} again`);
+  let closed = await oldSideClosed(session);
+  let what = closed ? "the app's services" : "the app";
   const old = moveSide(session, "old");
   let failure: unknown;
   // Asked before a service starts, which changes what it says. Unknown data starts no app either.
@@ -1500,17 +1514,39 @@ export async function restartOldApp(
     failure = error;
     readable = false;
   }
-  try {
-    await old.startServices(session, statefulServices(session.plan));
-  } catch (error) {
-    failure ??= error;
-  }
-  if (changed !== undefined) return heldApp(session, { before, words, partly, changed, failure });
-  // The app starts even when a service didn't: it may serve without it. The failure is said.
-  try {
-    if (readable) await old.startApp(session);
-  } catch (error) {
-    failure ??= error;
+  if (closed === undefined) {
+    failure ??= new OpsCrewError("COMMAND_FAILED", closedUnknown(words));
+  } else {
+    deps.reporter.step(
+      `Starting ${changed === undefined ? what : "the app's services"} on ${words} again`,
+    );
+    try {
+      await old.startServices(session, statefulServices(session.plan));
+    } catch (error) {
+      failure ??= error;
+    }
+    if (changed !== undefined) {
+      const held = await heldApp(session, { words, changed, failure });
+      if (onHeld === undefined) {
+        const { command } = abortWords(session.plan, held.flags);
+        throw new OpsCrewError("PHASE_PRECONDITION", `${before}${held.said}`, {
+          hint: `OpsCrew restores nothing while the app moves: undo the move with \`${command}\` first, then ${held.way}`,
+        });
+      }
+      deps.reporter.warn(held.said);
+      onHeld(held);
+      return false;
+    }
+    // The app starts even when a service didn't: it may serve without it. The failure is said.
+    try {
+      if (!closed && readable) await old.startApp(session);
+    } catch (error) {
+      if (error instanceof AppClosedError) {
+        // Closed since that look.
+        closed = true;
+        what = "the app's services";
+      } else failure ??= error;
+    }
   }
   if (failure !== undefined) {
     const error = failure;
@@ -1519,61 +1555,65 @@ export async function restartOldApp(
       action: "start app",
       target: words,
       decision: "refused",
-      detail: `starting the app on the old side failed: ${failureReason(error)}`,
+      detail: `starting ${what} on the old side failed: ${failureReason(error)}`,
     });
     throw new OpsCrewError(
       "COMMAND_FAILED",
-      `${before}OpsCrew could not start the app on ${words} again: ${failureReason(error)}. Your app is offline until it runs again.`,
+      `${before}OpsCrew could not start ${what} on ${words} again: ${failureReason(error)}. ${closed ? "The app is still closed for maintenance there" : "Your app is offline until it runs again"}.`,
       {
-        hint: `${startByHand(session)}, then run \`${RUN_COMMAND}\` (or \`${ABORT_COMMAND}\`); OpsCrew checks it again first.`,
+        hint: `${closed === undefined ? `Check that ${words} is on and answers` : startByHand(session, closed)}, then run \`${RUN_COMMAND}\` (or \`${ABORT_COMMAND}\`); OpsCrew checks it again first.`,
       },
     );
   }
   const { oldAppStoppedAt: _stopped, ...rest } = move;
   await saveMove(session, rest);
   await forgetWindow(deps);
+  const now = closed
+    ? "the app on the old side is closed for maintenance, so only its services run again"
+    : "the app on the old side runs again";
   await auditMove(session, {
     kind: "remote-exec",
-    action: "start app",
+    action: closed ? "start services" : "start app",
     target: words,
     decision: "approved",
     detail: stale
-      ? "the app on the old side runs again; the copy of its data is out of date and is made again before the switch"
-      : "the app on the old side runs again",
+      ? `${now}; the copy of its data is out of date and is made again before the switch`
+      : now,
   });
-  deps.reporter.success(`The app on ${words} runs again.`);
+  if (closed) deps.reporter.warn(`${await stillClosed(session)}. Its services run again.`);
+  else deps.reporter.success(`The app on ${words} runs again.`);
   if (stale) {
     deps.reporter.info(
       `The copy of the data on ${sideWords(session.plan.target, "new")} is out of date now; \`${RUN_COMMAND}\` copies it again (maintenance window) before switching.`,
     );
   }
-  return undefined;
+  return closed === true;
 }
 
-/** The old side's app, which `--abort` left stopped on partly changed data. */
+/** The old side's app, left stopped on data that a restore left partly changed (#571). */
 export interface HeldApp {
   /** What is wrong, as a sentence. */
   said: string;
   /** How to put the data back and start the app, once the move is undone. */
   way: string;
+  /** The environment's flags for a command. */
+  flags: string;
 }
 
 /** {@link restartOldApp} on partly changed data: the services were started, and the app was not. */
 async function heldApp(
   session: MoveBase,
   held: {
-    before: string;
     words: string;
-    partly: "stop" | "goOn";
     changed: { what: string; commands: string; older: string; keep: string };
     /** Why a service did not start. */
     failure: unknown;
   },
 ): Promise<HeldApp> {
-  const { deps, plan } = session;
+  const { root, environment, app } = session.deps.paths;
   const { words, failure } = held;
   const { what, commands, older, keep } = held.changed;
-  const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  const flags = await commandFlags(root, environment, app);
   await auditMove(session, {
     kind: "remote-exec",
     action: "start app",
@@ -1585,15 +1625,11 @@ async function heldApp(
     failure === undefined
       ? "Its databases and other services were started."
       : `Not all of its services started either: ${failureReason(failure).replace(/\.$/, "")}.`;
-  const said = `OpsCrew did not start the app on ${words} again: ${what}. ${services} Your app is offline until that data is back.`;
-  const way = `run ${commands}, then \`opscrew restart${flags}\` to start the app. ${older} ${keep}`;
-  if (held.partly === "goOn") {
-    deps.reporter.warn(said);
-    return { said, way };
-  }
-  throw new OpsCrewError("PHASE_PRECONDITION", `${held.before}${said}`, {
-    hint: `OpsCrew restores nothing while the app moves: undo the move with \`${abortWords(plan, flags).command}\` first, then ${way}`,
-  });
+  return {
+    said: `OpsCrew did not start the app on ${words} again: ${what}. ${services} Your app is offline until that data is back.`,
+    way: `run ${commands}, then \`opscrew restart${flags}\` to start the app. ${older} ${keep}`,
+    flags,
+  };
 }
 
 /**
@@ -1701,19 +1737,18 @@ export async function removeLeftoverDumps(
  */
 export async function recoverInterruptedWindow(
   session: MoveBase,
-  partly: "stop" | "goOn" = "stop",
-): Promise<HeldApp | undefined> {
+  onHeld?: (held: HeldApp) => void,
+): Promise<void> {
   const move = moveOf(session);
-  if (move.oldAppStoppedAt === undefined || !stepBefore(move.step, "migrated")) return undefined;
+  if (move.oldAppStoppedAt === undefined || !stepBefore(move.step, "migrated")) return;
   const stopped = (await hasWholeCopy(session.deps, move))
     ? "while the app on the old side was stopped"
     : "during the maintenance window, before the copy completed";
   session.deps.reporter.warn(
     `An earlier run stopped ${stopped}. OpsCrew starts the app on the old side again first; the window is repeated with a fresh copy.`,
   );
-  const held = await restartOldApp(session, "", undefined, partly);
+  await restartOldApp(session, "", undefined, onHeld);
   await removeLeftoverDumps(session, stepBefore(move.step, "deployed") ? ["old"] : ["old", "new"]);
-  return held;
 }
 
 /** `error` itself when it is an `OpsCrewError`, else a plain internal error. */

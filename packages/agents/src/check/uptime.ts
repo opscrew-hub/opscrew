@@ -814,6 +814,7 @@ async function uptimeState(deps: PhaseDeps, plan: DeployPlan): Promise<string[]>
   const state = text === undefined ? { hosts: {} } : parseUptimeState(text);
   const hosts = entry.hosts.map((host) => `${host.hostname}${host.healthPath}`);
   const down = Object.entries(state?.hosts ?? {}).filter(([, host]) => host.status === "down");
+  const closed = Object.entries(state?.hosts ?? {}).filter(([, host]) => host.status === "closed");
   const servers: string[] = [];
   for (const server of entry.servers ?? []) {
     const report = await client.getKv(
@@ -835,6 +836,9 @@ async function uptimeState(deps: PhaseDeps, plan: DeployPlan): Promise<string[]>
               ([hostname, host]) => `    ${hostname} since ${host.since}: ${host.reason}`,
             ),
           ]),
+    ...closed.map(
+      ([hostname, host]) => `  Closed for maintenance: ${hostname} since ${host.since}`,
+    ),
     ...(servers.length === 0
       ? []
       : ["  Server checks (each server reports its own, on a change and once a day):", ...servers]),

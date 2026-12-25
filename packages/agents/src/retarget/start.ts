@@ -9,7 +9,7 @@ import {
   OpsCrewError,
   upperFirst,
 } from "@opscrew/core";
-import { edgeProxy, usesTunnel, webPortsOpenTo } from "@opscrew/iac-templates";
+import { canClose, edgeProxy, usesTunnel, webPortsOpenTo } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type AppBuild,
@@ -72,6 +72,7 @@ import {
   serverOfProvider,
   setAsideOldConnection,
 } from "../shared";
+import { closedRefusal, readClosed } from "../shared/closed";
 import { requireNoOtherPause } from "../shared/deploy-pause";
 import { managedCloudName } from "../shared/managed-cloud";
 import { connectAndInspectOwnServer, ownServerFacts } from "../shared/own-server";
@@ -81,6 +82,7 @@ import { extraServers, hasExtraServers } from "../shared/servers";
 import { knownHostsName, type ScannedHostKey, writeKnownHost } from "../shared/wait";
 import { type OwnFirstApp, ownFirstApp, recordOwnFirstApp } from "../shares/own-first-app";
 import { letsIn } from "../shares/web-ports";
+import { serverShell } from "../status/servers";
 import { besideFirstApp } from "./beside";
 import {
   bucketChoice,
@@ -1202,6 +1204,22 @@ async function liveOldSide(
   return address;
 }
 
+/**
+ * Refuses a move of an app closed for maintenance (feature 107): the new side would let visitors in. A
+ * server that doesn't answer here stops the move where it first needs that server.
+ */
+async function requireOpenApp(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: RetargetOptions,
+): Promise<void> {
+  if (!canClose(plan)) return;
+  const shell = await serverShell(deps, plan, APP_SERVER, options.services).catch(() => undefined);
+  if (shell === undefined || (await readClosed(shell.remote, plan.app.name)) === undefined) return;
+  const { root, environment, app } = deps.paths;
+  throw closedRefusal("move it to another server", await commandFlags(root, environment, app));
+}
+
 /** The new target the move goes to: `--to`, else the requirements' provider; never a site host. */
 async function newTargetId(
   deps: PhaseDeps,
@@ -1489,6 +1507,7 @@ export async function startMove(
         ],
       });
     } else {
+      await requireOpenApp(deps, plan, options);
       deps.reporter.step(`Measuring the app's data on ${sideWords(plan.target, "old")}`);
       const volumes = await old.volumes(session);
       const left = await oldPrimariesOn(session, old);

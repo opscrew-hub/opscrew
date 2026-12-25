@@ -23,6 +23,7 @@ import * as init from "./init";
 import * as interview from "./interview";
 import * as localhost from "./localhost";
 import * as logs from "./logs";
+import * as maintenance from "./maintenance";
 import * as mcp from "./mcp";
 import * as plugin from "./plugin";
 import * as portainer from "./portainer";
@@ -81,6 +82,7 @@ export const ALL_COMMANDS: readonly CommandModule[] = [
   benchmark,
   unlock,
   appControl,
+  maintenance,
   verify,
   drift,
   workflows,

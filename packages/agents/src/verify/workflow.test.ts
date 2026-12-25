@@ -454,6 +454,7 @@ describe("checkWorkflowMatches (FR-6105)", () => {
         warnings: [],
       }),
       renderHcl: () => [],
+      madeWith: () => ({}),
       renderWorkflow: () => ({ path: WORKFLOW_PATH, content: BASE_WORKFLOW, kind: "workflow" }),
       workflowTemplate: { id: templateId, revision: 1 },
     };

@@ -1058,18 +1058,21 @@ describe("server reports", () => {
     );
   });
 
-  it("parses stopped hostname states written by the uptime Worker (T7909)", () => {
-    const parsed = parseUptimeState(
-      JSON.stringify({
-        hosts: {
-          "shop.example.com": {
-            status: "stopped",
-            since: "2026-12-12T10:00:00Z",
-            reason: "not reachable",
+  it.each(["stopped", "closed"])(
+    "parses %s hostname states written by the uptime Worker",
+    (status) => {
+      const parsed = parseUptimeState(
+        JSON.stringify({
+          hosts: {
+            "shop.example.com": {
+              status,
+              since: "2026-12-12T10:00:00Z",
+              reason: "not reachable",
+            },
           },
-        },
-      }),
-    );
-    expect(parsed?.hosts["shop.example.com"]?.status).toBe("stopped");
-  });
+        }),
+      );
+      expect(parsed?.hosts["shop.example.com"]?.status).toBe(status);
+    },
+  );
 });

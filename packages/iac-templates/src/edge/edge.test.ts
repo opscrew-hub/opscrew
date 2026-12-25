@@ -16,6 +16,7 @@ import {
 import { CONNECTOR_MEMORY_MB, TUNNEL_ORIGIN_PORT } from "../tunnel";
 import type { RenderedFile } from "../types";
 import { withMonitoring } from "../workflow/__fixtures__/plans";
+import { withoutClosed } from "./__fixtures__/closed";
 import {
   CADDY_MEMORY_MB,
   CADDY_METRICS_PORT,
@@ -381,7 +382,8 @@ describe("edgeMemoryMb", () => {
 
 describe("the app's site file", () => {
   it("routes the domain to kamal-proxy with TLS and the ACME email, and redirects www to it over HTTPS", () => {
-    const site = renderCaddyfile(shop, ctx);
+    const file = renderCaddyfile(shop, ctx);
+    const site = { ...file, content: withoutClosed(file.content) };
     expect(site.path).toBe("opscrew/runtime/edge/sites/shop.caddy");
     expect(site.kind).toBe("runtime");
     expect(site.content).toContain("\nexample.com {\n\ttls ops@example.com\n");
@@ -398,7 +400,7 @@ describe("the app's site file", () => {
   });
 
   it("serves plain HTTP on any address before the plan has a domain", () => {
-    const content = renderCaddyfile(named("shop"), ctx).content;
+    const content = withoutClosed(renderCaddyfile(named("shop"), ctx).content);
     expect(content).toContain("\n:80 {\n\tencode zstd gzip\n");
     expect(content).not.toContain("tls ");
     expect(content).not.toContain("Strict-Transport-Security");
@@ -428,7 +430,7 @@ describe("the app's site file", () => {
         originTls: { hostnames: ["example.com", "www.example.com"] },
       }),
       renderCaddyfile(tunnelled, ctx),
-    ].map((file) => file.content);
+    ].map((file) => withoutClosed(file.content));
     const header = [
       "\theader {",
       '\t\tStrict-Transport-Security "max-age=31536000; includeSubDomains"',
@@ -533,7 +535,7 @@ describe("the app's site with origin TLS", () => {
   };
 
   it("serves the origin certificate for exactly the proxied hostnames and requires Cloudflare's client certificate", () => {
-    const content = renderCaddyfile(shop, proxied).content;
+    const content = withoutClosed(renderCaddyfile(shop, proxied).content);
     expect(content).toContain(`\nexample.com {\n${ORIGIN_TLS}\n\tencode zstd gzip\n`);
     // www keeps the certificate and the client-certificate requirement, and only redirects.
     expect(content).toContain(
