@@ -75,6 +75,9 @@ describe("the release command on Google Cloud (feature 104)", () => {
     const program = serverReleaseProgram(DEPLOY_PROGRAM, RELEASE);
     expect(program.indexOf('"pull", "app"')).toBeLessThan(program.indexOf("status = in_compose("));
     expect(program).not.toContain('"up", "-d"');
+    // Its values are in a file of its own: a deploy that still waits for its app moves next.json.
+    expect(program).toContain('write("release.json"');
+    expect(program).not.toContain('"next.json"');
     // The deploy program restarts Caddy only when it finds another Caddyfile there.
     expect(program).not.toContain('write("Caddyfile"');
     expect(DEPLOY_PROGRAM).toContain('caddy = write("Caddyfile"');

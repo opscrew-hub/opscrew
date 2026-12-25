@@ -4,7 +4,7 @@
  * in front of them. Nothing reaches a cloud, and no wait takes time.
  */
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { join } from "node:path";
 import type { ManagedCloudProviderId } from "@opscrew/contracts";
@@ -79,6 +79,12 @@ interface World {
   conflicts?: number;
   /** Words of a call that the cloud refuses. */
   refuses?: string;
+  /** The cloud takes the order to stop the command, which goes on all the same. */
+  stays?: boolean;
+  /** For how many seconds another deploy is at work on the server. */
+  locked?: number;
+  /** The run was cancelled meanwhile: nobody reads what the server prints any more. */
+  cancelled?: boolean;
 }
 
 /** In front of every program: a clock of its own, a Docker with the image, and a fake cloud. */
@@ -139,7 +145,7 @@ def fake_cloud(command, words):
         if of(words, "--task") == "arn:task/old":
             stopped_old.append(clock[0])
             old_ones[0] = 0
-        else: stopped.append(1)
+        elif not WORLD.get("stays"): stopped.append(1)
         return answer(command, {})
     if what == "ecs describe-tasks" and "arn:task/old" in words:
         gone = stopped_old and clock[0] - stopped_old[0] >= 30
@@ -163,7 +169,7 @@ def fake_cloud(command, words):
         begins()
         return answer(command, {"metadata": {"name": "release-1"}})
     if what == "run jobs executions cancel":
-        stopped.append(1)
+        if not WORLD.get("stays"): stopped.append(1)
         return answer(command, {})
     if what == "run jobs executions describe":
         if its_state() == "runs": return answer(command, {"status": {}})
@@ -186,7 +192,7 @@ def fake_cloud(command, words):
         begins()
         return answer(command, {} if WORLD.get("nameless") else {"name": "release-1"})
     if url.endswith("/stop"):
-        stopped.append(1)
+        if not WORLD.get("stays"): stopped.append(1)
         return answer(command, {})
     if url.endswith("/query"): return answer(command, {"tables": [{"rows": [[line] for line in LINES]}]})
     if "/workspaces/" in url: return answer(command, {"properties": {"customerId": "workspace-1"}})
@@ -203,6 +209,8 @@ interface Ran {
   calls: (string | object)[][];
   seconds: number;
   outputs: string;
+  /** The files in the app's folder on the server. */
+  home: string[];
 }
 
 async function inPython(code: string, world: World, env: Record<string, string>): Promise<Ran> {
@@ -245,6 +253,7 @@ async function inPython(code: string, world: World, env: Record<string, string>)
       out,
       ...log,
       outputs: (await readFile(at("output"), "utf8")).replaceAll("\r", ""),
+      home: (await readdir(at("home"))).sort(),
     };
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -447,6 +456,16 @@ describe.each(MANAGED_CLOUDS)("the release command on %s", (id) => {
     expect(ran.seconds).toBeLessThan(60 * 60);
   });
 
+  it.skipIf(skip)("doesn't say it was stopped when the cloud didn't confirm that", async () => {
+    const { ran } = await run({ end: "hangs", stays: true });
+    expect(ran.status).toBe(1);
+    expect(ran.out).toMatch(
+      /took longer than 30 minutes, and (AWS|Azure|Google Cloud) didn't confirm that it was stopped\. It may still run\./,
+    );
+    expect(ran.out).not.toContain("so it was stopped");
+    expect(ran.seconds).toBeLessThan(60 * 60);
+  });
+
   it.skipIf(skip)("fails when its container never starts", async () => {
     const { ran } = await run({ end: "never starts" });
     expect(ran.status).toBe(1);
@@ -531,6 +550,21 @@ urllib.request.urlopen = web
 urllib.request.OpenerDirector.open = web
 folder = tempfile.TemporaryDirectory
 tempfile.TemporaryDirectory = lambda dir: folder(dir=os.environ["TEMP_AT"])
+if WORLD.get("locked"):
+    import fcntl
+    another = open("/run/opscrew-release.lock", "w")
+    fcntl.flock(another, fcntl.LOCK_EX)
+    def sleep(seconds):
+        clock[0] += seconds
+        if clock[0] < WORLD["locked"] or another.closed: return
+        another.close()
+        if not WORLD.get("cancelled"): return
+        # As when SSH's connection is closed.
+        read, written = os.pipe()
+        os.close(read)
+        os.dup2(written, 1)
+        os.dup2(written, 2)
+    time.sleep = sleep
 `;
 
 const SERVERS = [
@@ -585,9 +619,18 @@ describe.each(SERVERS)("the release command on a server of $id", ({ id, compute 
     const { programs, steps, deps } = await deploy();
     expect(programs).toHaveLength(2);
     expect(programs[0]?.step.name).toBe(`${NAME} on the server`);
-    // The other step is that of an app without a release command.
-    const without = await deploy({});
-    expect(without.programs.map(({ step }) => step)).toEqual([programs[1]?.step]);
+    // The other step is that of an app without a release command. On Google Cloud, whose servers
+    // have no order of their own, both steps begin with the same wait for another deploy.
+    const { programs: others } = await deploy({});
+    const [other, itself = ""] = [others[0]?.program ?? "", programs[1]?.program];
+    const wait = itself.slice(0, itself.length - other.length);
+    expect(`${wait}${other}`).toBe(itself);
+    expect(wait.includes("/run/opscrew-release.lock")).toBe(id === "gcp");
+    expect(programs[0]?.program.startsWith(wait)).toBe(true);
+    expect(other).not.toMatch(/opscrew-release|fcntl/);
+    const unlocked = (step: Step | undefined) =>
+      JSON.parse(JSON.stringify(step).replace(JSON.stringify(wait).slice(1, -1), ""));
+    expect(others.map(({ step }) => step)).toEqual([unlocked(programs[1]?.step)]);
     for (const { step } of programs) {
       expect(step).not.toHaveProperty("if");
       expect(step).not.toHaveProperty("continue-on-error");
@@ -639,6 +682,36 @@ describe.each(SERVERS)("the release command on a server of $id", ({ id, compute 
     expect(ran.status).toBe(0);
     expect(ups(ran)).toBeGreaterThan(-1);
     expect(ran.calls.some((call) => call[1] === "compose" && call.includes("run"))).toBe(false);
+  });
+
+  it.skipIf(skip || id !== "gcp")("does nothing there beside another deploy", async () => {
+    const { programs } = await deploy();
+    for (const { program } of programs) {
+      const later = await ranThere(program, { locked: 600 });
+      expect(later.status).toBe(0);
+      expect(later.seconds).toBeGreaterThanOrEqual(600);
+      expect(later.out).toContain("Another deploy is still at work on the server.");
+      // That one can be a step that hangs, and this one never waits for ever.
+      const never = await ranThere(program, { locked: 100_000 });
+      expect(never.status).toBe(1);
+      expect(never.out).toContain(
+        "Another deploy was still at work on the server after 35 minutes, so the new version was not started.",
+      );
+      expect(never.seconds).toBeLessThan(36 * 60);
+      expect(never.calls).toEqual([]);
+      // Nor does one start anything whose run was cancelled while it waited.
+      const cancelled = await ranThere(program, { locked: 600, cancelled: true });
+      expect(cancelled.status).not.toBe(0);
+      expect(cancelled.calls).toEqual([]);
+    }
+  });
+
+  it.skipIf(skip || id !== "gcp")("leaves the files of the deploy itself alone", async () => {
+    const { programs } = await deploy();
+    const { home, calls } = await ranThere(programs[0]?.program ?? "");
+    // What a deploy starts, and what one that fails goes back to, are its own step's files.
+    expect(home).toEqual(["app.json", "compose.yml", "good.json", "lock", "release.log"]);
+    expect(calls.map(line).join("\n")).not.toContain("next.json");
   });
 
   it.skipIf(skip).each([
@@ -776,6 +849,10 @@ describe("what the approval says of the release command", () => {
       );
       expect(releaseTaskText(plan, summary)).toMatch(/ The deploy may .*start .* read /);
     }
+    // AWS has no name for the tasks of one family alone.
+    expect(releaseTaskText(plan, role("{}"))).toContain(
+      "look at and stop any task of the app's cluster",
+    );
     for (const summary of [
       { changes: [change("google_cloud_run_v2_job", "delete")], planJson: {} },
       role('{"Sid":"StartReleaseCommand"}'),
