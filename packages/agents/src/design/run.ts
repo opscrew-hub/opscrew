@@ -80,6 +80,7 @@ import {
   type LinuxGsmPort,
   type LocalhostDeployTarget,
   linuxGsmOf,
+  linuxGsmRconGame,
   type MonitoringSettings,
   type Observability,
   type OwnDeployTarget,
@@ -4128,7 +4129,8 @@ function declaredGameAgent(
   game: NonNullable<DeclaredApp["game"]>,
 ): GameAgent | undefined {
   if (game.agent !== undefined) {
-    return "allowedActions" in game.agent ? { ...game.agent, console: "linuxgsm" } : undefined;
+    if (!("allowedActions" in game.agent)) return undefined;
+    return { ...game.agent, console: game.agent.console === "rcon" ? "rcon" : "linuxgsm" };
   }
   if (agent === undefined || game.console === undefined) return agent;
   // An explicit console still replaces the previous console and its associated RCON settings.
@@ -4143,10 +4145,12 @@ function declaredGameAgent(
 /**
  * `agent` as a native game's (089, FR-8967): console commands go through the game's tmux session,
  * so an agent kept from a Docker plan takes that console, and RCON stays only with a dialect, for
- * controls. The plan's schema refuses anything else natively.
+ * controls. `console: rcon` stays where it was asked for natively (`rconAsked`, #600): in
+ * `game.agent`, or in the native plan before. The plan's schema refuses anything else natively.
  */
-function nativeGameAgent(agent: GameAgent | undefined): GameAgent | undefined {
+function nativeGameAgent(agent: GameAgent | undefined, rconAsked: boolean): GameAgent | undefined {
   if (agent === undefined || agent.console === "linuxgsm") return agent;
+  if (agent.console === "rcon" && rconAsked) return agent;
   const { rcon, ...rest } = agent;
   return {
     ...rest,
@@ -4220,7 +4224,13 @@ function withDeclaredGameServer(
     declaredGameAgent(existing?.agent, game),
     game.writableConfigs,
   );
-  const agent = runtime === "linuxgsm" ? nativeGameAgent(declared) : declared;
+  // A declared console replaces the plan's: natively that is the game's tmux session.
+  const rconAsked =
+    game.agent !== undefined ||
+    (existing?.runtime === "linuxgsm" &&
+      game.console === undefined &&
+      linuxGsmRconGame((game.linuxgsm ?? existing.linuxgsm)?.serverScript) !== undefined);
+  const agent = runtime === "linuxgsm" ? nativeGameAgent(declared, rconAsked) : declared;
   const migration = existing?.migration;
   if (runtime === "linuxgsm") {
     const offset = existing?.linuxgsm?.portOffset;
