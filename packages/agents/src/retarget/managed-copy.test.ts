@@ -1,9 +1,10 @@
 import { dockerClient } from "@opscrew/connector-docker";
 import { FakeDocker } from "@opscrew/connector-docker/testing";
 import type { ManagedCloudDataTaskRun } from "@opscrew/contracts";
-import { MemoryReporter, Redactor } from "@opscrew/core";
+import { Redactor } from "@opscrew/core";
 import { DATA_TASK_MARK, IMAGES } from "@opscrew/iac-templates";
 import { describe, expect, it } from "vitest";
+import { MemoryReporter } from "../testing";
 import { DATA_TASK_OUTPUTS, fakeCloud } from "../testing/managed-cloud";
 import { type CloudDatabase, clearCloud, finishCloud, requireCloudRoom } from "./managed-copy";
 
