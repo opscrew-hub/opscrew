@@ -209,6 +209,26 @@ describe("the throwaway copy of a Cloud SQL database (feature 104)", () => {
     await expect(connector.listDatabaseCopies?.({ ...AT, marks: MARKS })).rejects.toThrow(
       /incomplete now: it can't show those of europe-west1/,
     );
+    const nameless = cloudSql([own], (call) =>
+      call === "GET " ? Response.json({ warnings: [{ code: "REGION_UNREACHABLE" }] }) : undefined,
+    );
+    await expect(nameless.connector.listDatabaseCopies?.({ ...AT, marks: MARKS })).rejects.toThrow(
+      /incomplete now/,
+    );
+  });
+
+  it("is found and deleted while another region is out", async () => {
+    const { connector, asked } = cloudSql([own, copy(MARKS)], (call) =>
+      call === "GET "
+        ? Response.json({
+            items: [own, copy(MARKS)],
+            warnings: [{ code: "REGION_UNREACHABLE", region: "us-east1" }],
+          })
+        : undefined,
+    );
+    expect(await connector.listDatabaseCopies?.({ ...AT, marks: MARKS })).toHaveLength(1);
+    await connector.deleteDatabaseCopy?.({ ...AT, copyId: COPY, marks: MARKS });
+    expect(asked().at(-1)).toBe(`DELETE /${COPY}`);
   });
 
   it("is deleted only with its labels", async () => {

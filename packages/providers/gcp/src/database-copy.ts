@@ -118,8 +118,12 @@ export function gcpDatabaseCopies(tools: {
         "GET",
         `${BASE}/instances${token === "" ? "" : `?pageToken=${encodeURIComponent(token)}`}`,
       );
-      const missing = records(warnings).find(({ code }) =>
-        /^(?:REGION_UNREACHABLE|MAX_RESULTS_EXCEEDS_LIMIT)$/.test(String(code)),
+      // A copy is made in its app's region, so another one that is out says nothing about it.
+      const missing = records(warnings).find(
+        ({ code, region }) =>
+          code === "MAX_RESULTS_EXCEEDS_LIMIT" ||
+          (code === "REGION_UNREACHABLE" &&
+            (typeof region !== "string" || region === input.region)),
       );
       if (missing !== undefined) {
         // Never "there is none" from a list that Google says may be incomplete.
