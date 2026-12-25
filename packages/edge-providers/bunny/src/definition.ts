@@ -2,6 +2,7 @@
  * Bunny.net DNS and edge proxy provider definition (ADR 0038).
  */
 import { EDGE_PROVIDER_CONTRACT_VERSION, type EdgeProviderDefinition } from "@opscrew/contracts";
+import { BUNNY_ACME_DNS01 } from "./acme-dns01";
 import { BUNNY_API_KEY_URL, bunnyClient } from "./client";
 import { BUNNY_EDGE_MODULE_FILES, BUNNY_EDGE_MODULE_NAME } from "./module";
 import { applyBunnyOriginHeader, planBunnyOriginHeader } from "./origin-header";
@@ -35,6 +36,8 @@ export const definition: EdgeProviderDefinition = {
     },
     root: {
       resourceIdOutput: "bunny_pullzone_id",
+      edgeDnsOutputs: { cnameTarget: "pullzone_hostname" },
+      certificateNeedsDns: true,
       render: renderBunnyRoot,
     },
   },
@@ -74,6 +77,7 @@ export const definition: EdgeProviderDefinition = {
         { token, approvedHash },
       ),
   },
+  acmeDns01: BUNNY_ACME_DNS01,
   texts: {
     secops: {
       edgeLabel: "Bunny.net's edge",

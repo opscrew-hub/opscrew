@@ -36,6 +36,7 @@ import { providerProfile, VPS_PROVIDERS } from "../providers";
 import { renderedServers } from "../provision/disk-guard";
 import type { ProvisionServices } from "../provision/types";
 import { credentialInventory } from "../rotate/inventory";
+import { canaryTrouble } from "../scaling/canary";
 import { planScalesCopies, readAutoscalerLog, workerOf } from "../scaling/copies";
 import { type EmailDnsReading, inspectEmailDns, type TxtResolver } from "../secure/email-dns";
 import { ownServerHardening } from "../secure/own";
@@ -481,16 +482,18 @@ async function readCanary(
   );
   const status = read.value;
   if (status === undefined) return { checked: [], notRead: read.notRead };
-  if (!status.rolloutEnabled || !status.canaryRunning)
-    return { checked: read.checked, notRead: [] };
+  const runs = status.canaryRunning || status.canaryRestarting === true;
+  if (!status.rolloutEnabled || !runs) return { checked: read.checked, notRead: [] };
   if (status.canaryCreatedAt === undefined) {
     return { checked: [], notRead: [`${what}: the server didn't say since when it runs`] };
   }
+  const trouble = canaryTrouble(status);
   return {
     value: {
       at: deps.clock.now().toISOString(),
       percent: status.rolloutPercentage,
       startedAt: status.canaryCreatedAt,
+      ...(trouble === undefined ? {} : { trouble }),
     },
     checked: read.checked,
     notRead: [],

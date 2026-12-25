@@ -640,14 +640,15 @@ async function awaitOldRecord(
   if (deps.interactive) deps.reporter.info(lines.join("\n"));
   if (deps.interactive && where !== "hidden") {
     deps.reporter.step(`Waiting until ${domain} leads there (up to 10 minutes)`);
-    await pollUntil(
+    const led = await pollUntil(
       async () => {
-        where = await whereLeads(move, domain);
-        return where === "old" || where === "hidden" ? true : undefined;
+        const now = await whereLeads(move, domain);
+        return now === "old" || now === "hidden" ? now : undefined;
       },
       { timeoutMs: 10 * 60_000, intervalMs: 15_000, ...waitsOf(services) },
     );
-    if (where === "old") return undefined;
+    if (led === "old") return undefined;
+    where = led ?? where;
   }
   if (where === "hidden") {
     await confirmBack(move, domain, words);

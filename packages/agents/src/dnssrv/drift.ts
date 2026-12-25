@@ -1,8 +1,9 @@
 /**
  * `opscrew drift` for OpsCrew Managed DNS (#187): the domain's records there against what
- * provision writes for the server's recorded address, read-only. Each record set that differs is
- * a drifted resource (`delete` when it is gone, `update` when it changed or one is extra); what
- * can't be compared is a note, so the rest of the report still comes.
+ * provision writes for the server's recorded address, or for the edge in front of it (#599),
+ * read-only. Each record set that differs is a drifted resource (`delete` when it is gone, `update`
+ * when it changed or one is extra); what can't be compared is a note, so the rest of the report
+ * still comes.
  */
 import { OpsCrewError } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
@@ -10,12 +11,9 @@ import type { PhaseDeps } from "../context";
 import type { DriftedResource } from "../drift/types";
 import { readServerAddresses } from "../shared/server-record";
 import { createDnssrvClient, type DnssrvClient } from "./client";
-import {
-  dnssrvTargetDomain,
-  findDnssrvZone,
-  planDnssrvRecords,
-  wantedDnssrvRecords,
-} from "./records";
+import { readDnssrvEdge } from "./edge";
+import { notedTargets } from "./left";
+import { dnssrvRecordsPlan, dnssrvTargetDomain } from "./records";
 
 export async function dnssrvDrift(
   deps: Pick<PhaseDeps, "paths" | "fetch" | "env" | "redactor">,
@@ -31,15 +29,25 @@ export async function dnssrvDrift(
     );
     return [];
   }
+  // Behind an edge the records point there; provision records where on this computer (#599).
+  const edge = await readDnssrvEdge(deps.paths, plan);
+  if (plan.dns.edge !== undefined && edge === undefined) {
+    notes.push(
+      "OpsCrew has no record of the edge's hostname on this computer, so it did not compare the domain's records in OpsCrew Managed DNS. Run `opscrew provision` here first.",
+    );
+    return [];
+  }
   const api = client ?? createDnssrvClient(deps);
   try {
-    const zone = await findDnssrvZone(api, plan);
-    const zoned: DeployPlan = { ...plan, dns: { ...plan.dns, zone: zone.zone } };
-    const planned = await planDnssrvRecords(api, {
-      app: plan.app.name,
-      zone: zone.zone,
-      wanted: wantedDnssrvRecords(zoned, address),
-    });
+    const { plan: planned } = await dnssrvRecordsPlan(
+      api,
+      plan,
+      address,
+      undefined,
+      undefined,
+      edge,
+      await notedTargets(deps.paths, plan),
+    );
     return planned.changes.map((change) => ({
       address: `dnssrv_record.${change.type}.${change.hostname}`,
       type: "dnssrv_record",

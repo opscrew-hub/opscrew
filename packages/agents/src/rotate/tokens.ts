@@ -20,6 +20,7 @@ import { commandFlags } from "../environments/choice";
 import { type InitCheckId, type InitServices, runInitChecks } from "../init";
 import { providerProfile, tokenNotSet } from "../providers";
 import { setupGitHub } from "../provision/credentials";
+import { replaceOriginCertificateToken } from "../provision/dnssrv-edge";
 import { requireNoCloudflareMove } from "../provision/guard";
 import { type RunProvisionOptions, runProvision } from "../provision/run";
 import {
@@ -52,7 +53,7 @@ export interface TokenExpiry {
 
 /**
  * A copy OpsCrew made of a user's token: a GitHub secret, Portainer's registry entry, or the
- * address updater's token file on a server at home.
+ * token file of the address updater on a server at home, or of a certificate's renewal (#599).
  */
 export type TokenCopy =
   | ({ kind: "github-secret" } & SecretPlace)
@@ -106,6 +107,7 @@ const TOKEN_WORDS: Readonly<Record<Exclude<UserTokenName, CloudProvider>, TokenW
     expiry: "cloudflare",
     perEnvironment: true,
   },
+  "dnssrv-acme": { title: "OpsCrew Managed DNS ACME token", perEnvironment: true },
 };
 
 /**
@@ -164,6 +166,8 @@ function deletePage(name: UserTokenName): string {
       return "https://github.com/settings/tokens";
     case "ntfy":
       return "your ntfy server's access tokens (Account → Access tokens; on ntfy.sh: https://ntfy.sh/account)";
+    case "dnssrv-acme":
+      return "the OpsCrew dashboard's Managed DNS tokens";
   }
 }
 
@@ -280,6 +284,8 @@ function initChecksOf(name: UserTokenName, plan: DeployPlan): InitCheckId[] {
     case "ghcr":
     case "ntfy":
     case "dns-updater":
+    // The server asks for a certificate with it only when one is due; its format is checked first.
+    case "dnssrv-acme":
       return [];
   }
 }
@@ -308,6 +314,7 @@ async function tokenCopies(
         ? [{ kind: "portainer-registry" }]
         : [];
     case "dns-updater":
+    case "dnssrv-acme":
       return [{ kind: "server-file" }];
     default:
       return [];
@@ -336,12 +343,16 @@ async function knownHere(
   return !(elsewhere && (here === undefined || here < seen));
 }
 
-function copyText(copy: TokenCopy): string {
+function copyText(name: UserTokenName, copy: TokenCopy): string {
   if (copy.kind === "portainer-registry") {
     return "  Portainer's registry entry for ghcr.io, by provision's stack plan, which shows its own hash";
   }
   if (copy.kind === "server-file") {
-    return "  the address updater's token file on your server (root only), by its host plan, which shows its own hash";
+    const what =
+      name === "dnssrv-acme"
+        ? "the certificate renewal's token file"
+        : "the address updater's token file";
+    return `  ${what} on your server (root only), by its host plan, which shows its own hash`;
   }
   return copy.environment === undefined
     ? `  ${copy.name} (a repository secret)`
@@ -428,9 +439,10 @@ export async function replaceToken(
   deps.reporter.info(
     copies.length === 0
       ? `OpsCrew made no copy of the ${title}: it reads ${it} from ${variable} on this computer.`
-      : [`The new ${title} replaces every copy OpsCrew made of it:`, ...copies.map(copyText)].join(
-          "\n",
-        ),
+      : [
+          `The new ${title} replaces every copy OpsCrew made of it:`,
+          ...copies.map((copy) => copyText(name, copy)),
+        ].join("\n"),
   );
   const secrets = copies.flatMap((copy) => (copy.kind === "github-secret" ? [copy] : []));
   if (secrets.length > 0) {
@@ -456,7 +468,7 @@ export async function replaceToken(
       title: `Replace the ${title} in ${secrets.length} GitHub secret${secrets.length === 1 ? "" : "s"} of ${repo}`,
       details: [
         `The new ${title} from ${variable} replaces the old one in these secrets (names only; the value is encrypted on this computer before upload and never shown):`,
-        ...secrets.map(copyText),
+        ...secrets.map((copy) => copyText(name, copy)),
         `Hash: ${hash}`,
       ].join("\n"),
       hash,
@@ -472,7 +484,9 @@ export async function replaceToken(
     await provision({ replaceTokens: { registry: true }, push: false, secrets: false });
   }
   if (copies.some((copy) => copy.kind === "server-file")) {
-    await replaceUpdaterToken(deps, plan, options.server ?? {});
+    const services = options.server ?? {};
+    if (name === "dnssrv-acme") await replaceOriginCertificateToken(deps, plan, services, again);
+    else await replaceUpdaterToken(deps, plan, services);
   }
 
   // One clock reading for both: another environment knows this token as the one put in place now.

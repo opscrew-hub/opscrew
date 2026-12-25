@@ -10,7 +10,7 @@ describe("GAME_RCON_SCRIPT", () => {
     expect(GAME_RCON_SCRIPT).toBe(await buildGameRconScript());
   });
 
-  it("sets one global, loads only node:net and holds no secret", () => {
+  it("sets one global, loads only Node's crypto and network modules and holds no secret", () => {
     const loaded: string[] = [];
     const require = createRequire(import.meta.url);
     const context = {
@@ -27,12 +27,18 @@ describe("GAME_RCON_SCRIPT", () => {
     expect(Object.keys(context).filter((name) => !before.includes(name))).toEqual([
       "OpsCrewGameRcon",
     ]);
-    expect(loaded).toEqual(["node:net"]);
+    expect([...new Set(loaded)].toSorted()).toEqual([
+      "node:crypto",
+      "node:dgram",
+      "node:https",
+      "node:net",
+    ]);
     const api = (context as unknown as { OpsCrewGameRcon: object }).OpsCrewGameRcon;
     expect(Object.keys(api).sort()).toEqual([
+      "gameLog",
       "maskedAnswer",
       "rconEndpoint",
-      "runSourceCommand",
+      "runCommand",
       "setRconFiles",
       "withoutParts",
     ]);

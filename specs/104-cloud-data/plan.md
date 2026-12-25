@@ -70,7 +70,9 @@ clouds' packages under `packages/providers`, and `packages/iac-templates` for th
     cancelled during the command starts no new version. Known secrets are masked as they are, with
     JSON's escapes, and as the longer texts inside a JSON secret, before a line is cut to 1000
     characters; other encodings aren't recognised. Lambda and Lightsail refuse a release command at
-    design.
+    design. On AWS the wait for an earlier command is a step of its own, and a deploy with a release
+    command signs in again before a sign-in to AWS or Azure can end. On Compute Engine both of its
+    steps take the same lock.
 11. **Not built:** a scheduled drill (it would create paid instances with a standing approval), a
     restore of a cloud server's disk, and moves between two clouds. Each is refused in one sentence.
 
@@ -88,8 +90,7 @@ clouds' packages under `packages/providers`, and `packages/iac-templates` for th
 - **Azure dumps and loads only during a move.** OpsCrew's policy refuses a storage account that is
   open to the internet, and a private one needs a private endpoint that costs about $7 a month. So
   the data task there has `check`, `copy`, `finish` and `undo`, which restores and drills need. A
-  move (T10405, T10406) makes a throwaway account with a private endpoint for its window, names it
-  and its price in the plan, and deletes both after the load. The policy stays as it is.
+  move takes the dump another way ("Decided before the moves"). The policy stays as it is.
 - **Azure App Service and VM + Compose get the task on request.** It needs a Container Apps
   environment of its own there, about $22 a month, so it exists only with
   `--set network.dataSubnetCidr=…`. A restore or drill without it says so, with the price. On
@@ -112,10 +113,15 @@ clouds' packages under `packages/providers`, and `packages/iac-templates` for th
   the cloud's own address; the approval of the DNS plan, before the window, so that refusing it can't
   leave the app offline; the window (stop, dump, load, files, deploy with the release command, check);
   the switch.
-- **The dump reaches Azure** in the throwaway storage account: it refuses every address except the old
-  server's own, for the window only, over TLS, with a short-lived address that can only write the one
-  file. The data task reads it through the private endpoint. The plan names all of it and the price.
-  AWS and Google Cloud take it at a signed address of the app's bucket.
+- **The dump reaches Azure through the app's own container registry,** which already takes images
+  from outside. The first design, a throwaway storage account that admits only the old server's
+  address, needed an exception in the policy against public storage accounts, and it failed for an old
+  server in the same region or with IPv6 only. Now the old server pushes with a short-lived token for
+  one repository made for the move. The dump is encrypted before it leaves, with a key made for the
+  move, because the deploy's and the app's identities can read the registry; its hash is checked
+  before the load. The repository and the key are deleted on every path. AWS and Google Cloud take
+  the dump at a signed address of the app's bucket. To be confirmed in Microsoft's documentation
+  before it is built.
 - **After the switch, `--abort` loses what the app wrote at the cloud since then.** The typed
   confirmation says so.
 - **Azure's certificate** may come only once the domain points there. The plan then says how long
