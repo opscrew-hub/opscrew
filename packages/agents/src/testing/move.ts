@@ -1802,7 +1802,7 @@ export async function moveFakes(
   await writeFile(paths.files.knownHosts, `${SERVER_IPV4} ${HOST_KEY}\n`);
   await writeFile(
     paths.files.deploySecrets,
-    `${JSON.stringify({ host: SERVER_IPV4, repo: "acme/shop", names: [] })}\n`,
+    `${JSON.stringify({ host: SERVER_IPV4, repo: "acme/shop", names: ["OPSCREW_APP_ENV"] })}\n`,
   );
   // The look for apps from other repositories on the server a move starts from: none.
   const look = await firstAppLook(paths);
