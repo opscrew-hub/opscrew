@@ -16,6 +16,7 @@ import type {
   ManagedCloudStatusSummary,
   ManagedRunningVariable,
 } from "@opscrew/contracts";
+import { startGcpApp, stopGcpApp } from "./app-stop";
 import { runGcpDataTask } from "./data-task";
 import { gcpDatabaseCopies } from "./database-copy";
 import { deleteGcpDump, startGcpDumpUpload } from "./dump-upload";
@@ -595,6 +596,9 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
 
     runDataTask: (input) =>
       runGcpDataTask({ fetch: gcpFetch, refused, secretUrl, deps, sleep }, input),
+
+    stopApp: (input) => stopGcpApp({ fetch: gcpFetch, refused, serviceUrl, sleep }, input),
+    startApp: (input) => startGcpApp({ fetch: gcpFetch, refused, serviceUrl, sleep }, input),
 
     startDumpUpload: (input) => startGcpDumpUpload({ fetch: gcpFetch, refused, deps }, input),
     deleteDump: (input) => deleteGcpDump({ fetch: gcpFetch, refused, deps }, input),
