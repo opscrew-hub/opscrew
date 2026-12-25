@@ -233,7 +233,7 @@ export async function runGcpDrift(
   const connector = resolveGcpConnector(plugin, own, options);
   await requireManagedAccess(own, plugin, connector);
   const secretNames = await managedStoreNames(deps, plan, connector, target.region);
-  const expectedFiles = plugin.renderHcl({
+  const input = {
     appName: plan.app.name,
     environment: deps.paths.environment,
     target,
@@ -244,9 +244,16 @@ export async function runGcpDrift(
     containerPort: port,
     ...(secretNames.length > 0 ? { secretNames } : {}),
     ...managedRenderInputs(plan),
-  });
+  };
+  // The second as provision writes them while it can't reserve the server's address.
+  const renders = [
+    plugin.renderHcl(input),
+    ...(target.compute === "compute-engine"
+      ? [plugin.renderHcl({ ...input, serverAddressUnknown: true })]
+      : []),
+  ];
 
-  return managedDrift(own, { plan, engine: options.engine, renders: [expectedFiles] });
+  return managedDrift(own, { plan, engine: options.engine, renders });
 }
 
 export async function runGcpSnapshotList(

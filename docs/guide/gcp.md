@@ -94,8 +94,9 @@ put back doesn't have a variable you added by hand to the server's `compose.yml`
 **On Compute Engine**, the deploy workflow reaches the server through Google's own tunnel
 (Identity-Aware Proxy), so its SSH port isn't open to the internet. The server reads the app's values
 from Secret Manager itself. Caddy gets your domain's certificate; without a domain, the app is on
-plain HTTP. The server's address changes when Google Cloud stops and starts it: run `npx opscrew
-provision` then, which corrects the domain's record.
+plain HTTP. The server's public address is reserved for it, at the same price, so it stays when the
+server stops and starts. A server from OpsCrew 0.2.17 or older has an address Google Cloud can
+change: your next `npx opscrew provision` reserves the one it has, and the server keeps running.
 
 ### The app's database and cache
 
@@ -154,9 +155,7 @@ jobs](workers-and-cron.md) beside its web process, in the same Docker Compose pr
 - **The server's size:** they have no price of their own, but they need memory. For a new server,
   `design` picks the cheapest size that holds the app with them. A size you chose and a server that
   runs already stay as they are: `design` warns when they are too small and names the size to choose.
-  Another size stops and starts the server, and the approval says so. Its address
-  changes with it, so the domain's record has to follow: the same `provision` changes it at
-  Cloudflare, or tells you what to change.
+  Another size stops and starts the server, and the approval says so.
   Without its last worker or job, the server stays as large as it is: `design` names the size it
   would choose now.
 - **A deploy** starts the new version of the app first. Once it answers, each worker and the program

@@ -142,6 +142,8 @@ export interface ManagedCloudStatusSummary {
     readonly desiredCount?: number;
     readonly runningCount?: number;
     readonly endpoint?: string;
+    /** The app's server's public IPv4 address, on a compute with one, while the cloud gives it one. */
+    readonly address?: string;
   };
   readonly services: readonly {
     readonly name: string;
@@ -529,6 +531,11 @@ export interface ManagedCloudProviderDefinition {
      * no longer makes without deleting it. Absent: not known, or no state yet.
      */
     readonly stateResources?: readonly string[];
+    /**
+     * The server in the state has an address that isn't reserved, and nobody could read it: the
+     * files leave it as it is. Ignored by a provider whose servers have one of their own.
+     */
+    readonly serverAddressUnknown?: boolean;
   }) => readonly ManagedCloudRenderedFile[];
   /** Pure keyless OIDC GitHub Actions deploy workflow renderer. */
   readonly renderWorkflow?: (input: {

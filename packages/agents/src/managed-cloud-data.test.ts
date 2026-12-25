@@ -294,8 +294,7 @@ describe("a plan that changes the size of an app's server (#575)", () => {
     for (const text of await said("update", small, large)) {
       expect(text).toContain(`the size of the app's server from ${small} to ${large}`);
       expect(text).toContain("stops and starts it, and the app is down for that time");
-      // Only Google Cloud's server has no address of its own to keep.
-      expect(text.includes("another address")).toBe(id === "gcp");
+      expect(text).not.toContain("another address");
     }
     // Another change of the server leaves it running, and one made anew is another text.
     for (const text of await said("update", small, small)) expect(text).not.toContain("stops and");

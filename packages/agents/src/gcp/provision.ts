@@ -74,6 +74,7 @@ import {
   plannedProject,
   requireProject,
 } from "./project";
+import { serverAddress } from "./server-address";
 
 const CLOUD_RUN: RunningCompute = {
   computeKind: "cloud-run",
@@ -303,6 +304,18 @@ export async function runGcpProvision(
     }),
   );
 
+  const address = await serverAddress(deps, connector, {
+    app: {
+      appName: plan.app.name,
+      environment: deps.paths.environment,
+      region,
+      compute: target.compute,
+    },
+    held,
+    again,
+  });
+  if (address.unknown !== undefined) deps.reporter.warn(address.unknown);
+
   const settings = managedRenderInputs(plan);
   const web = requireWebProcess(plan, "the Google Cloud render");
   const hclFiles = plugin.renderHcl({
@@ -317,6 +330,7 @@ export async function runGcpProvision(
     ...(values.names.length > 0 ? { secretNames: values.names } : {}),
     ...settings,
     ...(held.length > 0 ? { stateResources: held } : {}),
+    ...(address.unknown === undefined ? {} : { serverAddressUnknown: true }),
   });
 
   const processes = computeRuns(target.compute).cron ? cloudProcesses(plan) : undefined;
@@ -381,12 +395,20 @@ export async function runGcpProvision(
 
   deps.reporter.step("Running OpenTofu init and plan for Google Cloud");
   await options.engine.init(infraDir, { env: deps.env });
-  const planned = await managedPlan(deps, {
-    cloud: "gcp",
-    engine: options.engine,
-    dir: infraDir,
-    ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
-  });
+  // As a variable: the infrastructure's files, which are committed, never name the address.
+  const env =
+    address.present === undefined
+      ? deps.env
+      : { ...deps.env, TF_VAR_server_address: address.present };
+  const planned = await managedPlan(
+    { ...deps, env },
+    {
+      cloud: "gcp",
+      engine: options.engine,
+      dir: infraDir,
+      ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
+    },
+  );
   const planSummary = planned.summary;
   await requireProject(deps, plan, planSummary.planJson);
 
@@ -416,7 +438,12 @@ export async function runGcpProvision(
   await saveManagedPlan(deps, planned, policyResults);
   const effects = [
     ...deletedDataTexts(plan, planSummary.changes),
-    ...resizedServerTexts(planSummary),
+    ...resizedServerTexts(planSummary, { keepsAddress: address.unknown === undefined }),
+    ...(address.present === undefined
+      ? []
+      : [
+          "This plan reserves the public address the app's server has, so it stays the same when the server stops and starts. It costs the same.",
+        ]),
   ];
 
   values.newDatabase?.(planSummary.changes);

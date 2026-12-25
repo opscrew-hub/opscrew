@@ -224,6 +224,52 @@ describe("the database and cache OpsCrew makes on Google Cloud (#540)", () => {
   });
 });
 
+describe("a Compute Engine server's public address (#575)", () => {
+  const { target } = design([]);
+
+  it("is reserved, and the files name no address", () => {
+    const file = render(onServer(target));
+    expect(file("compute.tf")).toMatch(
+      /"google_compute_address" "app" \{[^}]*address = var\.server_address/,
+    );
+    expect(file("compute.tf")).toContain("nat_ip = google_compute_address.app.address");
+    expect(file("variables.tf")).toMatch(/variable "server_address" \{[^}]*default +=\s*null/);
+    expect(render(target)("variables.tf")).not.toContain("server_address");
+  });
+
+  it("is left as it is when nobody could read it", () => {
+    const file = render(onServer(target), { serverAddressUnknown: true });
+    expect(file("compute.tf")).not.toContain("google_compute_address");
+    expect(file("compute.tf")).toContain("access_config {}");
+    expect(file("variables.tf")).not.toContain("server_address");
+  });
+
+  it.each([
+    [
+      { status: "RUNNING", networkInterfaces: [{ accessConfigs: [{ natIP: "203.0.113.7" }] }] },
+      200,
+    ],
+    [{ status: "TERMINATED", networkInterfaces: [{ accessConfigs: [{}] }] }, 200],
+    [{ status: "RUNNING", networkInterfaces: [{ accessConfigs: [{ natIP: "$(id)" }] }] }, 200],
+    [{ error: { code: 404 } }, 404],
+  ] as const)("is read from the server itself (%j)", async (answer, status) => {
+    const connector = createGcpConnector({
+      fetch: async () => new Response(JSON.stringify(answer), { status }),
+      env: { GOOGLE_CLOUD_PROJECT: "acme-123", GOOGLE_OAUTH_ACCESS_TOKEN: "synthetic" },
+      redactor: { redact: (text: string) => text, addLiteral: () => undefined } as never,
+      sleep: async () => undefined,
+    });
+    const { compute } = await connector.readStatus({
+      appName: "shop",
+      environment: "prod",
+      region: "us-east1",
+      computeKind: "compute-engine",
+    });
+    const has = JSON.stringify(answer).includes("203.0.113.7");
+    expect(compute.address).toBe(has ? "203.0.113.7" : undefined);
+  });
+});
+
 describe("the app's variables on Google Cloud (#540)", () => {
   const { target } = design([]);
 

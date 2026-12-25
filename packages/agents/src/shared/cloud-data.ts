@@ -95,14 +95,20 @@ const PlannedValuesSchema = z.looseObject({
   ),
 });
 
-/** What another size does to the app's server that the engine's plan keeps; empty without one. */
-export function resizedServerTexts({
-  changes,
-  planJson,
-}: {
-  changes: readonly Pick<ResourceChange, "address" | "action">[];
-  planJson: unknown;
-}): string[] {
+/**
+ * What another size does to the app's server that the engine's plan keeps; empty without one. Its
+ * address goes when it stops unless it `keepsAddress`.
+ */
+export function resizedServerTexts(
+  {
+    changes,
+    planJson,
+  }: {
+    changes: readonly Pick<ResourceChange, "address" | "action">[];
+    planJson: unknown;
+  },
+  { keepsAddress = true }: { keepsAddress?: boolean } = {},
+): string[] {
   const values = PlannedValuesSchema.safeParse(planJson).data?.resource_changes ?? [];
   return values.flatMap(({ address, type, change }) => {
     const field = SIZE_FIELDS[type];
@@ -112,9 +118,9 @@ export function resizedServerTexts({
     if (typeof before !== "string" || typeof after !== "string" || before === after) return [];
     const says = `This plan changes the size of the app's server from ${before} to ${after}, which stops and starts it, and the app is down for that time.`;
     return [
-      type === "google_compute_instance"
-        ? `${says} It gets another address with that, which its domain has to point at: OpsCrew checks the domain's record right after.`
-        : says,
+      keepsAddress
+        ? says
+        : `${says} It may get another address with that, which its domain has to point at: OpsCrew checks the domain's record right after.`,
     ];
   });
 }

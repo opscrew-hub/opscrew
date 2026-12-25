@@ -18,6 +18,7 @@ import type {
   ManagedCloudStatusSummary,
   ManagedRunningVariable,
 } from "@opscrew/contracts";
+import { z } from "zod";
 
 export class GcpProviderError extends Error {
   readonly code: string;
@@ -83,6 +84,15 @@ function readCredentials(env: Readonly<Record<string, string | undefined>>): Gcp
   }
   return { projectId, accessToken };
 }
+
+/** Compute Engine's answer about a server: the public addresses it has now, none while stopped. */
+const ServerSchema = z.looseObject({
+  networkInterfaces: z.array(
+    z.looseObject({
+      accessConfigs: z.array(z.looseObject({ natIP: z.ipv4().optional() })).optional(),
+    }),
+  ),
+});
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -296,11 +306,18 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
           isObject(res.json) && typeof res.json.status === "string"
             ? res.json.status
             : `HTTP ${res.status}`;
+        const address = ServerSchema.safeParse(res.json)
+          .data?.networkInterfaces[0]?.accessConfigs?.map(({ natIP }) => natIP)
+          .find((one) => one !== undefined);
         return {
           healthy: res.status >= 200 && res.status < 300 && state === "RUNNING",
           region: input.region,
           accountId: res.projectId,
-          compute: { kind: "compute-engine", status: state },
+          compute: {
+            kind: "compute-engine",
+            status: state,
+            ...(address === undefined ? {} : { address }),
+          },
           services: [],
           alarms: [],
         };
