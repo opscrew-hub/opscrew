@@ -447,6 +447,39 @@ describe("Google Cloud errors (issue #531, review of #539)", () => {
   });
 });
 
+describe("Google Cloud's name of a backup (feature 104, finding 46)", () => {
+  const name = "opscrew-acme-prod-db-before-restore-20261225t100000z";
+
+  it("says the name OpsCrew gave beside Google's own id, when it takes one and lists them", async () => {
+    const { connector } = connectorWith((url) =>
+      url.endsWith("/backupRuns")
+        ? new Response(
+            JSON.stringify({
+              backupContext: { backupId: "1760000001" },
+              items: [
+                { id: "1760000001", description: name, startTime: "2026-12-25T10:00:00Z" },
+                { id: "1760000000", description: "", startTime: "2026-12-24T10:00:00Z" },
+              ],
+            }),
+            { status: 200 },
+          )
+        : new Response("Not Found", { status: 404 }),
+    );
+    const region = "europe-west1";
+    const service = "cloud-sql-postgres";
+    const taken = await connector.takeSnapshot({
+      region,
+      service,
+      instanceId: "db",
+      snapshotId: name,
+    });
+    expect(taken).toMatchObject({ id: "1760000001", name });
+    const [own, other] = await connector.listSnapshots({ region, identifierPrefix: "db" });
+    expect(own).toMatchObject({ id: "1760000001", name });
+    expect(other).not.toHaveProperty("name");
+  });
+});
+
 describe("Google Cloud backups of more than one page (issue #531, review of #539)", () => {
   const list = { region: "europe-west1", identifierPrefix: "opscrew-acme-staging-db" };
   const page = (id: string, nextPageToken?: string) =>

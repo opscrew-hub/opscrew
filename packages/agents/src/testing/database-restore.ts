@@ -53,6 +53,8 @@ export function fakeRestorableDatabase(
     replicates?: boolean;
     /** The cloud names a snapshot itself, as Google Cloud does. */
     ownIds?: boolean;
+    /** It doesn't say the name OpsCrew gave either. */
+    noNames?: boolean;
   } = {},
 ) {
   const engine = o.engine ?? "postgres";
@@ -203,10 +205,11 @@ export function fakeRestorableDatabase(
     takeSnapshot: async ({ snapshotId }) => {
       const id = o.ownIds === true ? String(1_760_000_000 + snapshots.length) : snapshotId;
       const createdAt = new Date(Date.parse(at) + snapshots.length * 3_600_000).toISOString();
-      snapshots.push({ ...entry(id), createdAt });
+      const name = o.ownIds === true && o.noNames !== true ? { name: snapshotId } : {};
+      snapshots.push({ ...entry(id), ...name, createdAt });
       // One of a database that is closed to the app can't be restored from.
       contents.set(id, live.open ? (live.data ?? "nothing") : "a closed database");
-      return { ...entry(id), createdAt, status: "creating" };
+      return { ...entry(id), ...name, createdAt, status: "creating" };
     },
     readDatabase: async () => ({
       size: o.size ?? "small",

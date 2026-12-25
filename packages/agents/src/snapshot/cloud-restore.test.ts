@@ -223,7 +223,10 @@ describe.each(MANAGED_CLOUDS)("a restore on %s", (id) => {
         where: `on ${name}`,
         services: [{ name: engine }],
         saved: { app: wayBack },
+        savedAt: expect.stringMatching(/^20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ$/),
       });
+      const taken = restored.savedAt?.replace(/[-:]/g, "").toLowerCase();
+      expect(wayBack.endsWith(`-before-restore-${taken}`)).toBe(true);
       expect(project.deps.reporter.text()).toContain(`opscrew restore ${wayBack}`);
 
       expect(requests()).toHaveLength(1);
@@ -1366,13 +1369,27 @@ describe("texts of a restore", () => {
       [
         "gcp",
         { ownIds: true },
-        /`opscrew restore 176\d+` puts it back.*newest snapshot taken by hand/,
+        /`opscrew restore 1760000001` puts it back, as it was at 20[^.]*UTC(?!\. That is the newest)/,
+      ],
+      [
+        "gcp",
+        { ownIds: true, noNames: true },
+        /`opscrew restore 1760009999` puts it back.*newest snapshot taken by hand/,
       ],
       ["aws", {}, /-before-restore-\d{8}t\d{6}z` puts it back, as it was at 20/],
     ] as const) {
       const project = await deployed(id, { engine: "mysql", ...options });
       await killed(project, emptied);
       await project.onAnotherComputer();
+      // One the user took since, which no restore took first.
+      const [first] = project.snapshots;
+      if (id === "gcp" && first !== undefined) {
+        project.snapshots.push({
+          ...first,
+          id: "1760009999",
+          createdAt: "2026-10-20T03:00:00.000Z",
+        });
+      }
       const undo = await told(project, () => project.undo());
       expect(undo.error?.hint).toMatch(what);
       await project.restore();
