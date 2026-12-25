@@ -8,12 +8,23 @@ import { PRELUDE } from "./common";
  * makes the user `opscrew_data`, with the same password, which can only read the database and undo
  * the lock. Its comment says whose run it is, how far it came, and the database's character set and
  * collation: `<run>:locked:…` (nothing is changed), `<run>:emptied:…` or `<run>:ready:…`. `finish`
- * removes it. The load itself runs in a
- * connection the app's user opened before the lock, so what it makes belongs to that user.
+ * removes it. The load itself runs in a connection the app's user opened before the lock, so what it
+ * makes belongs to that user.
+ *
+ * From `emptied` to `ready` nothing lets the app in. A run that goes on from there needs the app's
+ * user all the same, so it opens the lock with a password that only this run knows, and gives the user
+ * its own back with the lock, before it loads.
+ *
+ * Before anything of the live database goes, the source's tables, views, triggers and routines are
+ * loaded without their rows into `opscrew_data_try`: what can't be loaded there stops the run while the
+ * app still has all it had.
  */
 export const MYSQL_SCRIPT = `${PRELUDE}${String.raw`
 export MYSQL_PWD="$DATA_PASSWORD"
 keeper=opscrew_data
+try=opscrew_data_try
+# The password of the app's user now: its own, or one that lets in this run alone.
+key=$DATA_PASSWORD
 err="$work/err"
 : > "$err"
 
@@ -28,7 +39,10 @@ as() {
   shift
   client mysql --connect-timeout=15 -N -B -h "$DATA_HOST" -P "$DATA_PORT" -u "$user" "$@" 2> "$err"
 }
-live() { as "$DATA_USER" "$@"; }
+live() (
+  MYSQL_PWD=$key
+  as "$DATA_USER" "$@"
+)
 origin() { client mysql --connect-timeout=15 -N -B -h "$DATA_SOURCE_HOST" -P "$DATA_SOURCE_PORT" -u "$DATA_USER" "$@" 2> "$err"; }
 dumped() {
   client mysqldump --single-transaction --quick --routines --events --triggers --hex-blob --no-tablespaces --set-gtid-purged=OFF -u "$DATA_USER" "$@"
@@ -66,23 +80,39 @@ SQL
   [ "$found" = 1 ]
 }
 
-# Sets state and charset to what the keeper's comment says, and locked to yes or no.
+# Sets state and charset to what the keeper's comment says, and locked and app to how the app is.
 look() {
   step=look
   locked=no
-  if ! me=$(echo "SELECT CURRENT_USER();" | live); then
-    grep -q "Account is locked" "$err" || broke "$err"
+  if me=$(echo "SELECT CURRENT_USER();" | live); then
+    app=in
+  else
+    refused=$(reason "$err")
+    case "$refused" in locked | login) ;; *) broke "$err" ;; esac
+    cp "$err" "$work/refused"
     locked=yes
-    app=out
   fi
   state=- charset=
   if noted=$(echo "SELECT ATTRIBUTE ->> '$.comment' FROM information_schema.USER_ATTRIBUTES WHERE USER = '$keeper' AND HOST = '%';" | keep); then
     # Anything else there isn't ours, and is no state of a run.
-    state=$(echo "$noted" | cut -d : -f 1,2)
+    case "$noted" in *:locked:* | *:emptied:* | *:ready:*) state=$(echo "$noted" | cut -d : -f 1,2) ;; esac
     charset=$(echo "$noted" | sed -nE 's/^[A-Za-z0-9_-]+:[a-z]+:([a-z0-9_]+):([a-z0-9_]+)$/CHARACTER SET \1 COLLATE \2/p')
   elif [ "$locked" = yes ]; then
-    broke "$err"
+    [ "$refused" = login ] || app=out
+    fail "$refused" "$work/refused"
   fi
+  [ "$locked" = yes ] || return 0
+  # Refused by its password, the user is as a run left it that was cut with a password of its own.
+  case "$refused $state" in
+    "locked "* | "login "*:emptied) app=out ;;
+    *) fail "$refused" "$work/refused" ;;
+  esac
+}
+# For the jobs that only read: stops when what they would read isn't the app's whole data.
+readable() {
+  look
+  [ "$locked" = no ] || fail locked "$work/refused"
+  case "$state" in *:emptied) fail unfinished ;; esac
 }
 note() { echo "ALTER USER '$keeper'@'%' COMMENT '$DATA_RUN:$1:$(echo "$charset" | cut -d " " -f 3,5 | tr " " :)';"; }
 let_in() {
@@ -92,6 +122,25 @@ SQL
   locked=no
   app=in
 }
+# The app's user for this run alone, on a database that isn't whole; shut puts back its password and
+# the lock, at the latest when the run ends.
+hide() {
+  step=lock
+  app=out
+  strict=$(echo "SELECT @@GLOBAL.password_history + @@GLOBAL.password_reuse_interval;" | keep) || broke "$err"
+  # The server wouldn't take the app's own password back.
+  [ "$strict" = 0 ] || fail password-rules
+  key="Aa1!$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  keep << SQL || broke "$err"
+ALTER USER '$DATA_USER'@'%' IDENTIFIED BY '$key' ACCOUNT UNLOCK;
+SQL
+}
+shut() {
+  keep << SQL && key=$DATA_PASSWORD
+ALTER USER '$DATA_USER'@'%' IDENTIFIED BY '$(quoted "$DATA_PASSWORD")' ACCOUNT LOCK;
+SQL
+}
+leave() { [ "$key" = "$DATA_PASSWORD" ] || shut; }
 
 # What has to hold before anything is changed: $1 is the source's version, $2 its size, $3 whether it
 # has triggers or functions.
@@ -144,22 +193,55 @@ waits_for() {
 
 # Locks the app's user out and ends its connections, but $1 (the load's own).
 lock_out() {
+  its=
+  [ "$key" = "$DATA_PASSWORD" ] || its="IDENTIFIED BY '$(quoted "$DATA_PASSWORD")'"
   {
-    echo "ALTER USER '$DATA_USER'@'%' ACCOUNT LOCK;"
+    echo "ALTER USER '$DATA_USER'@'%' $its ACCOUNT LOCK;"
     echo "SELECT CONCAT('KILL ', ID, ';') FROM information_schema.PROCESSLIST WHERE USER = '$DATA_USER' AND ID NOT IN (CONNECTION_ID(), $1);"
     echo "SELECT 'listed';"
     waits_for '^listed$' "$work/lock"
     grep '^KILL ' "$work/lock"
-  } | client mysql --force --unbuffered --connect-timeout=15 -N -B -h "$DATA_HOST" -P "$DATA_PORT" -u "$DATA_USER" > "$work/lock" 2> "$work/lock.err"
+  } | (
+    MYSQL_PWD=$key
+    client mysql --force --unbuffered --connect-timeout=15 -N -B -h "$DATA_HOST" -P "$DATA_PORT" -u "$DATA_USER"
+  ) > "$work/lock" 2> "$work/lock.err"
+  key=$DATA_PASSWORD
   if echo "SELECT 1;" | live > /dev/null; then return 1; fi
   grep -q "Account is locked" "$err"
 }
 
-# The data without who made it, for an instance that doesn't have those users. mysqldump writes a
-# row's line breaks as \n, so no line of data starts another statement.
+# The data for the database $1: a dump names the one it came from where a routine has another
+# character set. For an instance that doesn't have those users, also without who made it. mysqldump
+# writes a row's line breaks as \n, so no line of data starts another statement.
 tick=$(printf '\140')
-unowned() {
-  if [ "$DATA_OWNERS" = keep ]; then cat; else sed "/^INSERT INTO /!s/DEFINER=$tick[^$tick]*$tick@$tick[^$tick]*$tick//g"; fi
+suited() {
+  set -- -e "s/^ALTER DATABASE $tick[^$tick]*$tick /ALTER DATABASE $tick$1$tick /"
+  [ "$DATA_OWNERS" = keep ] || set -- "$@" -e "/^INSERT INTO /!s/DEFINER=$tick[^$tick]*$tick@$tick[^$tick]*$tick//g"
+  sed "$@"
+}
+# A dump without its rows, whose events never run. A routine may have such lines of its own.
+bare() {
+  awk '
+    /^DELIMITER ;;/ { inside = 1 }
+    /^DELIMITER ;$/ { inside = 0 }
+    !inside && /^(INSERT|REPLACE) / { next }
+    /^\/\*!50106 CREATE\*\/ .* EVENT / { sub(/ PRESERVE ENABLE /, " PRESERVE DISABLE ") }
+    { print }'
+}
+
+drop_try() { echo "DROP DATABASE IF EXISTS $try;" | live; }
+# Whether what $@ prints can be loaded here at all, before anything is changed.
+proved() {
+  step=schema
+  drop_try || broke "$err"
+  echo "CREATE DATABASE $try;" | live || broke "$err"
+  rm -f "$work/made"
+  { "$@" 2> "$work/made.err" && : > "$work/made"; } | suited "$try" | bare | live "$try" > /dev/null
+  loads=$?
+  cp "$err" "$work/try.err"
+  drop_try || broke "$err"
+  [ "$loads" = 0 ] || broke "$work/try.err"
+  [ -e "$work/made" ] || broke "$work/made.err"
 }
 
 # What the load's connection is sent, for the producer in $@. Stopping without the last line keeps
@@ -174,7 +256,7 @@ sent() {
   note emptied
   cat "$work/anew"
   "$@" 2> "$work/made.err" > "$work/pipe" &
-  unowned < "$work/pipe"
+  suited "$DATA_NAME" < "$work/pipe"
   wait "$!" || return 1
   echo "SELECT 'loaded';"
 }
@@ -205,22 +287,27 @@ SQL
   : > "$work/load"
   : > "$work/made.err"
   : > "$work/lock.err"
-  sent "$@" | client mysql --unbuffered --connect-timeout=15 --max-allowed-packet=1G -N -B -h "$DATA_HOST" -P "$DATA_PORT" -u "$DATA_USER" > "$work/load" 2> "$work/load.err"
+  # Until the server says otherwise.
+  app=out
+  sent "$@" | (
+    MYSQL_PWD=$key
+    client mysql --unbuffered --connect-timeout=15 --max-allowed-packet=1G -N -B -h "$DATA_HOST" -P "$DATA_PORT" -u "$DATA_USER"
+  ) > "$work/load" 2> "$work/load.err"
   ended=$?
+  leave || broke "$err"
   if [ -e "$work/open" ]; then
     step=lock
-    let_in
+    [ "$starts" = emptied ] || let_in
     broke "$work/lock.err"
   fi
   if [ "$ended" -ne 0 ] || ! grep -q '^loaded$' "$work/load"; then
     look
     # Cut before the database was emptied, the app has all it had.
-    if [ "$state" = "$DATA_RUN:locked" ]; then let_in; fi
+    if [ "$state $locked" = "$DATA_RUN:locked yes" ]; then let_in; fi
     step=load
     [ ! -s "$work/load.err" ] || broke "$work/load.err"
     broke "$work/made.err"
   fi
-  app=out
 }
 opened() {
   note ready | keep || broke "$err"
@@ -234,10 +321,13 @@ resumed() {
     [ "$locked" = no ] || let_in
     return 0
   fi
-  if [ "$locked" = yes ]; then
-    let_in
-    me=$(echo "SELECT CURRENT_USER();" | live) || broke "$err"
-  fi
+  case "$state" in
+    *:ready) fail other-run ;;
+    # Only a whole load lets the app in again.
+    *:emptied) hide ;;
+    *) [ "$locked" = no ] || let_in ;;
+  esac
+  me=$(echo "SELECT CURRENT_USER();" | live) || broke "$err"
   return 1
 }
 
@@ -254,10 +344,11 @@ SQL
 }
 
 job_check() {
+  readable
   step=read
   has_database live || fail no-database
-  live --raw << 'SQL' > "$work/names" || broke "$err"
-SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME NOT IN ('mysql', 'sys', 'information_schema', 'performance_schema', 'innodb', 'tmp');
+  live --raw << SQL > "$work/names" || broke "$err"
+SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME NOT IN ('mysql', 'sys', 'information_schema', 'performance_schema', 'innodb', 'tmp', '$try');
 SQL
   databases=0
   : > "$work/every"
@@ -278,12 +369,15 @@ job_copy() {
   if resumed; then finished; return; fi
   step=source
   has_database origin || fail no-database
+  cut=$(echo "SELECT COUNT(*) FROM information_schema.USER_ATTRIBUTES WHERE USER = '$keeper' AND ATTRIBUTE ->> '$.comment' LIKE '%:emptied:%';" | origin) || broke "$err"
+  [ "$cut" = 0 ] || fail unfinished-source
   bytes=$(size origin) || broke "$err"
   counts origin "$DATA_NAME" "$work/before"
   say "count of=source $(totals "$work/before") bytes=$bytes"
   from=$(version origin) || broke "$err"
   has=$(programs origin) || broke "$err"
   may_load "$from" "$bytes" "$has"
+  proved dumped -h "$DATA_SOURCE_HOST" -P "$DATA_SOURCE_PORT" --no-data "$DATA_NAME"
   replace dumped -h "$DATA_SOURCE_HOST" -P "$DATA_SOURCE_PORT" "$DATA_NAME"
   step=compare
   counts keep "$DATA_NAME" "$work/after"
@@ -300,12 +394,18 @@ job_load() {
   text_of 2> "$err" | tail -n 1 | grep -q '^-- Dump completed' || fail cut-file
   text_of | awk '
     from == "" && /^-- Server version/ { split($4, v, "."); from = $4 ~ /MariaDB/ ? 0 : v[1] * 100 + v[2] }
+    /^DELIMITER ;;/ { inside = 1 }
+    /^DELIMITER ;$/ { inside = 0 }
+    !inside && /^(USE|CREATE DATABASE) / { names++ }
     /^CREATE TABLE / { tables++ }
     /^\/\*!50003 CREATE.* TRIGGER / || /^CREATE.* FUNCTION / { programs++ }
-    END { print from + 0, tables + 0, programs + 0 }' > "$work/holds"
-  read -r from tables has < "$work/holds"
+    END { print from + 0, tables + 0, programs + 0, names + 0 }' > "$work/holds"
+  read -r from tables has names < "$work/holds"
   [ "$from" -gt 0 ] || fail other-engine
+  # It would go into the database it names, whichever one it is sent to.
+  [ "$names" = 0 ] || fail names-database
   may_load "$from" "$DATA_SOURCE_BYTES" "$has"
+  proved text_of
   replace text_of
   step=compare
   counts keep "$DATA_NAME" "$work/after"
@@ -315,6 +415,7 @@ job_load() {
 }
 
 job_dump() {
+  readable
   step=source
   has_database live || fail no-database
   bytes=$(size live) || broke "$err"
@@ -332,32 +433,40 @@ job_dump() {
   say "done job=dump $(totals "$work/before") bytes=$bytes"
 }
 
+# Takes away what a run left beside the app's own.
+tidy() {
+  live << SQL || broke "$err"
+DROP DATABASE IF EXISTS $try;
+DROP USER IF EXISTS '$keeper'@'%';
+SQL
+}
+
 job_finish() {
   look
   step=finish
   case "$state" in
     "-" | "$DATA_RUN:ready") ;;
+    "$DATA_RUN:"*) fail unfinished ;;
     *) fail other-run ;;
   esac
   [ "$locked" = no ] || let_in
-  live << SQL || broke "$err"
-DROP USER IF EXISTS '$keeper'@'%';
-SQL
+  tidy
   say "done job=finish"
 }
 
 job_undo() {
   look
   step=undo
+  back=yes
   case "$state" in
-    "-" | *:locked) ;;
-    *) fail no-way-back ;;
+    "-") back=no ;;
+    "$DATA_RUN:locked") ;;
+    "$DATA_RUN:"*) fail no-way-back ;;
+    *) fail other-run ;;
   esac
   [ "$locked" = no ] || let_in
-  live << SQL || broke "$err"
-DROP USER IF EXISTS '$keeper'@'%';
-SQL
-  say "done job=undo"
+  tidy
+  say "done job=undo back=$back"
 }
 
 say "start job=$DATA_JOB"
