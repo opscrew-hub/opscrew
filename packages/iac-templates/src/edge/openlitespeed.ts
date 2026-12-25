@@ -12,7 +12,6 @@
 import { escapeRegExp } from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
 import type { EdgeProviderId } from "@opscrew/plan-schema";
-import { dnssrvOriginFolder } from "../predicates";
 import { BASELINE_HEADERS, HSTS, shellQuote, splitByOrigin } from "../runtime/services";
 import type { BasicAuthSite } from "./basic-auth";
 import { openlitespeedClosed } from "./closed";
@@ -308,10 +307,10 @@ export interface OpenLiteSpeedSite {
   /** `direct` mode: the hostnames among `hosts` served with the app's Cloudflare origin certificate. */
   origin?: readonly string[] | undefined;
   /**
-   * `direct` mode: every hostname is served with the certificate the server gets by DNS-01, from
-   * its own folder (`dnssrvOriginFolder`), without a client certificate (#599).
+   * `direct` mode: every hostname is served with the certificate in this folder beside the app's
+   * (`originCertificateFolder`), without a client certificate (#599).
    */
-  dns01?: boolean;
+  ownCertificate?: string | undefined;
   /**
    * The user's additions, included at the end of the app's virtual host: the `file` included, from
    * `source` in the repository (`additionsPath`).
@@ -394,8 +393,8 @@ function serving(site: OpenLiteSpeedSite): Serving {
       https: { host: site.hosts[0], port: site.local.httpsPort },
     };
   }
-  if (site.dns01 === true) {
-    const own = tlsDir(dnssrvOriginFolder(site.app));
+  if (site.ownCertificate !== undefined) {
+    const own = tlsDir(site.ownCertificate);
     return {
       ...none,
       tls: [set("certFile", `${own}/origin.pem`), set("keyFile", `${own}/origin.key`)],

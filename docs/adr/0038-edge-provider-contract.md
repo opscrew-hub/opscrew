@@ -150,7 +150,7 @@ second one turns it on.
      how long HTTPS may fail, with Fastly too: its certificate comes some minutes after the
      validation records. Waiting for it before the names move would not help: the server takes only
      Fastly's traffic by then, so the app is unreachable either way until the deploy.
-  4. The server's own certificate comes by DNS-01 (Bunny, Gcore), through a host plan.
+  4. The server's own certificate comes by DNS-01, through a host plan (Gcore needs none: see below).
      The server itself says whether it renews one; this computer's record counts only while the
      server can't be asked. A plan that makes a new server needs the token before its approval.
   5. For Bunny, OpsCrew waits up to 10 minutes for the names, after the TTL of the records it
@@ -158,7 +158,7 @@ second one turns it on.
      may only create or update the edge's own resources: anything else waits for the next run's
      first plan, with all its checks. A run that stops before it continues there next time.
 - **The server's own certificate:** HTTP-01 can't pass an edge that answers the challenge itself,
-  so for `shared-header` edges the server gets it by DNS-01 with an ACME token scoped to
+  so for an edge that checks it (Bunny) the server gets it by DNS-01 with an ACME token scoped to
   `_acme-challenge.<domain>`. With `dns.www` it also covers `*.<domain>`, proved at the same name.
   Fastly's edge uses OpsCrew's own CA and mTLS (D6), so nothing there needs that name, which holds
   Fastly's CNAME. Fastly with `httpAllowedFrom: "any"` has no such certificate and is refused.
@@ -177,3 +177,75 @@ second one turns it on.
   generic output names (`edge_cname_target` and so on), so no code reads a provider's own.
 - `deployment.edgeNames` in the plan records which hostnames the certificate was asked for, and when
   it was applied. Until then `status` and `verify` say HTTPS isn't ready at the edge.
+
+## Addendum: the server's certificate behind any edge, with any DNS (#607, 2026-12-25)
+
+Behind Bunny and Gcore the server got its certificate over HTTP-01 unless the DNS was OpsCrew
+Managed DNS. Both answer the challenge path themselves, so it never came, and Bunny then refused the
+connection. A domain in one of their DNS services with the other as the edge had no records at the
+edge, and `verify` skipped the domain checks for both and for `none`.
+
+### What the official documentation says
+
+- **Bunny** connects with `verify_ssl` only to a
+  [publicly trusted certificate for the right hostname](https://bunny.net/docs/cdn/security/origin-tls).
+  It can [pass the ACME challenge through](https://bunny.net/docs/cdn/ssl-setup), but the pull zone's
+  origin is `https://`, which needs the certificate first.
+- **Gcore** checks nothing by default: `proxy_ssl_enabled` is `false`, "Origin SSL certificate
+  validation is disabled"
+  ([API reference](https://docs.gcore.com/api-reference/cdn/cdn-resources/create-cdn-resource),
+  [knowledge base](https://gcore.com/support/articles/360011044218/)).
+  [Turning it on](https://docs.gcore.com/cdn/cdn-resource-options/general/enable-origin-ssl-validation)
+  needs a CA uploaded to the account.
+- **DNS-01 credentials:** Bunny has
+  [scoped API keys](https://bunny.net/docs/account/scoped-api-keys) (one permission, one zone, allowed
+  IPs, an expiry date); Gcore has
+  [API tokens with a role](https://docs.gcore.com/account-settings/create-use-or-delete-a-permanent-api-token),
+  for every zone of the account.
+- **A CNAME at the apex** works in both DNS services, which answer it with the target's addresses:
+  [Gcore](https://docs.gcore.com/dns/dns-records/specify-cname-at-root),
+  [Bunny](https://bunny.net/docs/dns/records).
+
+### Decisions
+
+- **Gcore: a certificate the server signs itself,** for every DNS provider. A public one would protect
+  nothing more, since Gcore doesn't look at it, and would cost a second credential on the server. The
+  deploy makes one file for all three proxies (nginx and OpenLiteSpeed have no internal CA as Caddy
+  has). The guide says that the connection is encrypted and the server not verified.
+- **Bunny: DNS-01** with Bunny DNS, Gcore DNS or OpsCrew Managed DNS. The credential is a second,
+  smaller one on the server, never the one provision uses. `dns.provider: none` is refused before
+  anything changes; an app that already runs so gets a warning. Verification is never turned off.
+- **Both cross combinations** (Bunny DNS with Gcore's edge and the reverse) pass the edge's target to
+  the DNS module, at the apex too.
+- **Bunny's two infrastructure plans** now apply to every new app behind it, since a new hostname never
+  points there yet. An app that is already deployed keeps its one plan and its bytes.
+- **A replaced certificate is loaded.** Caddy skips a configuration that didn't change, and the old
+  certificate stays in its memory. Whatever replaces a certificate's files (a renewal, for previews too;
+  a deploy with another origin certificate; the previews' setup) makes it load the same configuration
+  again with `Cache-Control: must-revalidate`. It does so only when the files differ, since a reload
+  ends the open connections of the server's other apps. A folder `.reload` beside the certificate is
+  there from before its files change until a reload has succeeded, so a run that was cut off, or a
+  reload that failed, is made up for by the next deploy or daily renewal. nginx and OpenLiteSpeed read
+  the files on every reload.
+- **An app people use gets the server's certificate before its names move** to Bunny: DNS-01 needs no
+  traffic at the server, so a failure stops the run with the app as it was. It comes after the
+  infrastructure plan when the domain's DNS moves in the same run, or when the app leaves Fastly, whose
+  record holds `_acme-challenge`. The visitors' certificate can't come first:
+  [Bunny](https://bunny.net/docs/cdn/ssl-setup) issues it only for a name that points at it. The approval
+  that moves the names says how long HTTPS fails, for each edge.
+- **Names of an earlier domain** go first without an edge too: OpsCrew records the names it wrote in
+  OpsCrew Managed DNS at the server, and removes them through a plan of their own once the plan no longer
+  has them, or at the teardown. With `dns.provider: none` it can't, so the approval names the records to
+  change or delete before it.
+- **The DNS-01 credential on the server** is in a file of root's. Whoever holds the app's deploy key can
+  become root there, so it is no secret from them; that is why it is a second, smaller one.
+- **`status` and `verify`** read the renewing certificate's end date and its last renewal's result on
+  the server, read-only, for apps and previews.
+
+### The contract
+
+- **`EdgeProviderDefinition.acmeDns01?`:** the provider's DNS can prove a name for Let's Encrypt: the
+  credential's variable, pattern and advice, and the shell lines that write and clear the record.
+- **`capabilities.originCertificate?: "public" | "any"`:** `any` when the edge doesn't check it (Gcore).
+  Absent, it needs a public one.
+- **`deployment.edgeNames.hostnames`** may be empty: no certificate was asked for yet.

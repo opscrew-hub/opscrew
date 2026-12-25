@@ -68,7 +68,7 @@ variable "manage_dns" {
 }
 
 variable "external_dns" {
-  description = "True when the domain's records are written outside Terraform, which then need the CNAME target (cdn_cname_target)."
+  description = "True when the domain's records are written outside this module, which then need the CNAME target (cdn_cname_target)."
   type        = bool
   default     = false
 }

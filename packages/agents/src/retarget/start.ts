@@ -10,7 +10,14 @@ import {
   upperFirst,
 } from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
-import { canClose, edgeProxy, usesTunnel, webPortsOpenTo } from "@opscrew/iac-templates";
+import {
+  canClose,
+  edgeProxy,
+  proxyingEdge,
+  thirdPartyEdgeId,
+  usesTunnel,
+  webPortsOpenTo,
+} from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type AppBuild,
@@ -313,17 +320,34 @@ function addressOnly(side: string, why: string, hint: string): OpsCrewError {
 }
 
 /**
- * Stops before any change for an edge proxy in front of a domain in OpsCrew Managed DNS (#599):
- * the names stay at the edge during a move, so its origin would have to switch, which a move can't.
+ * Stops before any change for an app with a third-party edge or DNS provider (#599, #607): behind an
+ * edge the names stay there during a move, so its origin server would have to switch, and records at
+ * Bunny or Gcore would have to follow the new server. A move can do neither yet, and its first
+ * infrastructure plan would fail without the provider's zone and key.
  */
-function refuseManagedDnsEdge(plan: DeployPlan): void {
-  if (plan.dns.provider !== "dnssrv" || plan.dns.edge === undefined) return;
-  const { displayName } = edgeProvider(plan.dns.edge);
+function refuseThirdPartyEdge(plan: DeployPlan): void {
+  const id = thirdPartyEdgeId(plan);
+  if (id === undefined) return;
+  const { provider, domain } = plan.dns;
+  const { displayName } = edgeProvider(id);
+  // OpsCrew Managed DNS and records the user writes can follow the new server without the edge.
+  const follows = provider === "dnssrv" || provider === "none";
+  const wait = "Keep the app on its server for now, and say in an issue that you need the move.";
+  if (proxyingEdge(plan) === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The DNS records of ${domain} are at ${displayName}, and OpsCrew can't point them at the new server in a move yet. Nothing was changed.`,
+      { hint: wait },
+    );
+  }
+  const direct = provider === "none" ? `, point ${domain} at your server at your DNS provider` : "";
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `Your app is behind ${displayName}, and a move switches the app's DNS from the old server's address to the new one's, while its names point at ${displayName}. OpsCrew can't switch ${displayName}'s origin server in a move yet. Nothing was changed.`,
     {
-      hint: `Remove dns.edge from opscrew/plan.yaml, set dns.proxied to false and security.httpAllowedFrom to "any", and run \`opscrew provision\` and the deploy; then move the app with \`opscrew retarget\`, and put ${displayName} back afterwards.`,
+      hint: follows
+        ? `Remove dns.edge from opscrew/plan.yaml, set dns.proxied to false and security.httpAllowedFrom to "any", and run \`opscrew provision\` and the deploy${direct}; then move the app with \`opscrew retarget\`, and put ${displayName} back afterwards.`
+        : wait,
     },
   );
 }
@@ -1320,7 +1344,7 @@ export async function startMove(
     );
   }
   requireAddressedOldSide(plan);
-  refuseManagedDnsEdge(plan);
+  refuseThirdPartyEdge(plan);
   // A start that was cut off left the old side's connection set aside, and maybe the new side's in
   // its place: back as it was, before anyone is asked.
   const { retarget: cutOff } = await readServerAddresses(deps.paths);

@@ -256,11 +256,11 @@ describe("the preflight with an edge (#599)", () => {
     dns.add("_acme-challenge.www.app.example.com", "CNAME", "other.example.net", "user");
     await expect(check("bunny", true)).resolves.toBeDefined();
     dns.add("_acme-challenge.app.example.com", "CNAME", "other.example.net", "user");
-    for (const edge of ["bunny", "gcore"] as const) {
-      await expect(check(edge)).rejects.toThrow(
-        /CNAME record at _acme-challenge\.app\.example\.com .*Nothing was changed/,
-      );
-    }
+    await expect(check("bunny")).rejects.toThrow(
+      /CNAME record at _acme-challenge\.app\.example\.com .*Nothing was changed/,
+    );
+    // Behind Gcore the server signs its own certificate (#607).
+    await expect(check("gcore")).resolves.toBeDefined();
   });
 
   it("stops while a zone isn't delegated, where the certificates need it", async () => {

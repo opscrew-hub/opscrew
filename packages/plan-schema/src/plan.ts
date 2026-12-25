@@ -3529,15 +3529,16 @@ const DeployPlanFieldsSchema = z.strictObject({
        */
       webPortsOpenTo: WebPortsOpenToSchema.optional(),
       /**
-       * An edge that gets a hostname's certificate only once the hostname points at it, in front
-       * of OpsCrew Managed DNS (#599): the edge, the hostnames whose certificate the
-       * infrastructure plan asks for, and when that was applied. Without `at` it is asked and not
-       * applied yet. A hostname not listed doesn't point at the edge yet, as far as OpsCrew knows.
+       * An edge that gets a hostname's certificate only once the hostname points at it (#599,
+       * #607): the edge, the hostnames whose certificate the infrastructure plan asks for, and
+       * when that was applied. Without `at` it is asked and not applied yet. A hostname not listed
+       * doesn't point at the edge yet, as far as OpsCrew knows. Without OpsCrew Managed DNS an app
+       * deployed before this was recorded has none, and its certificates were asked for at once.
        */
       edgeNames: z
         .strictObject({
           edge: z.enum(["bunny", "gcore", "fastly"]),
-          hostnames: z.array(z.string().min(1)).min(1),
+          hostnames: z.array(z.string().min(1)),
           at: IsoDateTimeSchema.optional(),
         })
         .optional(),

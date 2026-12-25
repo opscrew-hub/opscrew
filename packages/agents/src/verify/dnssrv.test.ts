@@ -21,6 +21,65 @@ describe("opscrew verify checks a domain in OpsCrew Managed DNS (#187)", () => {
   });
 });
 
+describe("opscrew verify checks a domain whose DNS is at Bunny, Gcore or anywhere else (#607)", () => {
+  const base = testPlan();
+  const planOf = (dns: Record<string, unknown>) =>
+    ({
+      ...base,
+      dns: { domain: "app.example.com", zone: "example.com", proxied: true, www: true, ...dns },
+      deployment: {},
+    }) as typeof base;
+  const SERVER = { ipv4: "203.0.113.10" };
+  const dnsAt = async (dns: Record<string, unknown>, address: string | undefined) => {
+    const { checks } = await runVerifyChecks({
+      plan: planOf(dns),
+      server: SERVER,
+      resolver: {
+        resolve4: async () => (address === undefined ? [] : [address]),
+        resolve6: async () => [],
+      },
+      fetch: async () => new Response("ok"),
+      tlsConnect: async () => {
+        throw new Error("synthetic: handshake refused");
+      },
+      tcpConnect: async () => false,
+      now: new Date("2026-12-24T12:00:00.000Z"),
+      deployRuns: async () => undefined,
+    });
+    return checks.find((check) => check.id === "dns-records");
+  };
+
+  it.each([
+    [{ provider: "bunny" }, "Bunny.net", "opscrew provision"],
+    [{ provider: "gcore" }, "Gcore", "opscrew provision"],
+    [{ provider: "none", edge: "gcore" }, "Gcore", "CNAME record"],
+  ])("%j", async (dns, edge, fix) => {
+    expect(verifyHosts(planOf(dns))).toEqual(["app.example.com", "www.app.example.com"]);
+    const right = await dnsAt(dns, "198.51.100.20");
+    expect(right).toMatchObject({ status: "pass" });
+    expect(right?.message).toContain(edge);
+    const past = await dnsAt(dns, SERVER.ipv4);
+    expect(past).toMatchObject({ status: "fail" });
+    expect(past?.remediation).toContain(fix);
+    const none = await dnsAt(dns, undefined);
+    expect(`${none?.remediation} ${past?.message}`).not.toContain("Cloudflare");
+  });
+
+  it.each([true, false])(
+    "accepts the user's own DNS without an edge, also with a proxy of theirs (proxied: %s)",
+    async (proxied) => {
+      const dns = { provider: "none", proxied };
+      expect(await dnsAt(dns, SERVER.ipv4)).toMatchObject({ status: "pass" });
+      const other = await dnsAt(dns, "198.51.100.20");
+      expect(other).toMatchObject({ status: "warn" });
+      expect(other?.remediation).toContain("at your DNS provider");
+      const none = await dnsAt(dns, undefined);
+      expect(none).toMatchObject({ status: "fail" });
+      expect(JSON.stringify([other, none])).not.toContain("Cloudflare");
+    },
+  );
+});
+
 describe("opscrew verify with an edge in front of OpsCrew Managed DNS (#599)", () => {
   const SERVER = { ipv4: "203.0.113.10" };
   const plan = (deployment = {}) => {

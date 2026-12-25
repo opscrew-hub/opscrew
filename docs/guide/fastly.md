@@ -42,6 +42,10 @@ their own, after the infrastructure plan. At a zone's apex they are `A` and `AAA
 anycast addresses. `security.httpAllowedFrom` must be `edge`. See
 [an edge proxy in front of OpsCrew Managed DNS](managed-dns.md#an-edge-proxy-in-front).
 
+**Moving an app people use to Fastly:** visitors get an error from the plan that moves the names until
+Fastly has issued its certificate (usually some minutes, sometimes up to an hour) and the deploy that
+follows has finished. The approval says so. Pick a quiet time, and merge the pull request right after.
+
 ## Origin protection: compact CIDRs + origin mTLS
 
 Like Cloudflare, Fastly gives OpsCrew both layers of origin protection:

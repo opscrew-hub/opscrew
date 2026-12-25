@@ -12,6 +12,7 @@ import type { DriftedResource } from "../drift/types";
 import { readServerAddresses } from "../shared/server-record";
 import { createDnssrvClient, type DnssrvClient } from "./client";
 import { readDnssrvEdge } from "./edge";
+import { notedTargets } from "./left";
 import { dnssrvRecordsPlan, dnssrvTargetDomain } from "./records";
 
 export async function dnssrvDrift(
@@ -45,6 +46,7 @@ export async function dnssrvDrift(
       undefined,
       undefined,
       edge,
+      await notedTargets(deps.paths, plan),
     );
     return planned.changes.map((change) => ({
       address: `dnssrv_record.${change.type}.${change.hostname}`,

@@ -1791,6 +1791,44 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       expect(routed()).toBe(NEW);
     });
 
+    it("makes Caddy load a changed certificate although its configuration is the same, and only then (#607)", () => {
+      /** Whether each reload of the deploy forces the same configuration to load again. */
+      const deploy = (key = origin.key) => {
+        writeFileSync(join(work, "projects.log"), "");
+        const upload = run(steps().upload, { OPSCREW_ORIGIN_TLS: `${origin.certificate}${key}` });
+        expect(upload.status, upload.output).toBe(0);
+        const start = run(steps().start);
+        expect(start.status, start.output).toBe(0);
+        const reloads = readFileSync(join(work, "projects.log"), "utf8")
+          .split("\n")
+          .filter((line) => line.includes("exec -T caddy"));
+        expect(reloads).not.toEqual([]);
+        return reloads.map((line) => line.endsWith(" -H Cache-Control:must-revalidate"));
+      };
+      expect(deploy()).toEqual([true]);
+      // Another app's open connections must not end for nothing.
+      expect(deploy()).toEqual([false]);
+      expect(deploy(generateP256().privateKey)).toEqual([true]);
+    });
+
+    it("loads the certificate of a deploy that was cut off before the reload (#607)", () => {
+      const upload = run(steps().upload, {
+        OPSCREW_ORIGIN_TLS: `${origin.certificate}${origin.key}`,
+      });
+      expect(upload.status, upload.output).toBe(0);
+      expect(run(steps().start).status).toBe(0);
+      const marker = tlsFile(".reload");
+      expect(existsSync(marker)).toBe(false);
+      mkdirSync(marker);
+      writeFileSync(join(work, "projects.log"), "");
+      const again = run(steps().start);
+      expect(again.status, again.output).toBe(0);
+      expect(readFileSync(join(work, "projects.log"), "utf8")).toContain(
+        "-H Cache-Control:must-revalidate",
+      );
+      expect(existsSync(marker)).toBe(false);
+    });
+
     it("puts the previous additions and certificate files back with the previous site when Caddy refuses them", () => {
       // What the server serves now: an earlier certificate, its key and client certificate.
       const served = {
@@ -1815,7 +1853,9 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
         "# the additions Caddy serves now\n",
       );
       for (const [name, content] of Object.entries(served)) expect(readTls(name)).toBe(content);
+      // The marker stays, so the next deploy has Caddy load the files that are there.
       expect(readdirSync(join(work, "srv", "edge", "tls", "shop")).sort()).toEqual([
+        ".reload",
         "origin.key",
         "origin.pem",
         "pull.pem",
@@ -1852,7 +1892,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       expect(existsSync(edgeSite("shop.additions"))).toBe(false);
       expect(existsSync(edgeSite("shop.caddy"))).toBe(false);
       // The new ones are gone too: there was nothing before them.
-      expect(readdirSync(join(work, "srv", "edge", "tls", "shop"))).toEqual([]);
+      expect(readdirSync(join(work, "srv", "edge", "tls", "shop"))).toEqual([".reload"]);
     });
   });
 

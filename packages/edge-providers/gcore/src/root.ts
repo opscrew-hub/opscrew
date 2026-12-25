@@ -111,7 +111,7 @@ export function renderGcoreRoot(input: EdgeRootInput): EdgeRootContribution {
       : []),
     ...(xmlrpc ? ([["wordpress_xmlrpc", "var.gcore_wordpress_xmlrpc"]] as [string, string][]) : []),
     ["manage_dns", input.manageDns ? "true" : "false"],
-    ...(input.certificateLater === undefined
+    ...(input.certificateLater === undefined && input.dependsOnDnsModule !== true
       ? []
       : ([["external_dns", "true"]] as [string, string][])),
     ...(input.manageDns

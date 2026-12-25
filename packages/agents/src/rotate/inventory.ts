@@ -13,7 +13,7 @@ import {
   serviceSecrets,
   serviceSpec,
   tunnelMode,
-  usesDnssrvOriginCertificate,
+  usesDns01OriginCertificate,
   usesSharedOriginHeader,
   usesTunnel,
 } from "@opscrew/iac-templates";
@@ -269,7 +269,7 @@ export const USER_TOKENS: readonly UserTokenEntry[] = [
   {
     name: "dnssrv-acme",
     vars: ["OPSCREW_DNSSRV_ACME_TOKEN"],
-    uses: usesDnssrvOriginCertificate,
+    uses: (plan) => plan.dns.provider === "dnssrv" && usesDns01OriginCertificate(plan),
   },
 ];
 
