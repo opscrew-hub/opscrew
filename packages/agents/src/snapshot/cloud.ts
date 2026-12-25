@@ -346,7 +346,10 @@ export async function scheduleCloudSnapshots(
   const { database } = target.components;
   const set = database?.config.backupRetentionDays;
   // The infrastructure files have the default for days the cloud doesn't take, too.
-  const now = typeof set === "number" && set >= least && set <= most ? set : KEEPS_DEFAULT;
+  const now =
+    typeof set === "number" && Number.isInteger(set) && set >= least && set <= most
+      ? set
+      : KEEPS_DEFAULT;
   const others = [
     ...(options.every === undefined || options.every === "daily"
       ? []
