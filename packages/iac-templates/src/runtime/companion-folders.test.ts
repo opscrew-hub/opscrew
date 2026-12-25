@@ -153,6 +153,7 @@ describe("the owner of a new folder", () => {
     expect(services[COMPANION_FOLDERS_SERVICE].deploy.placement).toEqual(
       services.pg.deploy.placement,
     );
+    expect(services[COMPANION_FOLDERS_SERVICE].entrypoint.at(-1)).toContain("deploy the app again");
     expect(services.pg.shm_size).toBeUndefined();
     expect(services.pg.volumes).toContainEqual({
       type: "tmpfs",

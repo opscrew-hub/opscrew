@@ -4,7 +4,9 @@
  * and an app that is healthy only while that database answers with at least 50 orders.
  * - its new folder gets the companion's user before the first start, one with content never does;
  * - a snapshot stops the app and its companions for that folder's copy, and they run again after
- *   it, after SIGTERM during the copy, and after a kill once the next snapshot runs;
+ *   it, after SIGTERM during the copy, and after a kill once the next snapshot runs; also when
+ *   the app is held meanwhile. It stops nothing when the folder may not fit on the disk;
+ * - a companion Compose made anew runs again when its folder's owner step fails;
  * - a restore puts the database back and leaves the `none` folder as it is;
  * - a drill starts the companions on the restored folder, cut off and with no published port, ends
  *   healthy and changes nothing of production.
@@ -13,7 +15,16 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
@@ -118,7 +129,7 @@ describe.skipIf(reason !== undefined)(
       root = mkdtempSync(join(tmpdir(), "opscrew-own-database-")).replaceAll("\\", "/");
       const apps = `${root}/apps`;
       const dir = `${apps}/${APP}`;
-      const env = {
+      const env: NodeJS.ProcessEnv = {
         ...process.env,
         MSYS_NO_PATHCONV: "1",
         MSYS2_ARG_CONV_EXCL: "*",
@@ -364,7 +375,11 @@ describe.skipIf(reason !== undefined)(
         process.kill(-pid, signal);
         await ended;
       };
+      const unfinished = () =>
+        readdirSync(join(dir, ".snapshots")).filter((name) => name.endsWith(".taking"));
       await cut("SIGTERM");
+      await until("the database starts again", () => state("pg").startsWith("running"));
+      expect(unfinished()).toEqual([]);
       await asBefore();
       expect(snapshots()).toEqual(had);
 
@@ -374,6 +389,59 @@ describe.skipIf(reason !== undefined)(
       expect(next.status, next.output).toBe(0);
       await asBefore();
       expect(psql("SELECT count(*) FROM orders")).toBe("50");
+
+      // 6. The app is held, as on the first deploy after the data moved into an encrypted volume:
+      // the snapshot starts what it stopped itself.
+      await sleep(1_100);
+      writeFileSync(join(dir, ".snapshots/.held"), "encryption 2026-12-26T10:00:00Z\n");
+      const held = snap(["take", "manual"]);
+      expect(held.status, held.output).toBe(0);
+      await asBefore();
+      rmSync(join(dir, ".snapshots/.held"));
+
+      // 7. 10 GiB with 1.2 GiB free, and a folder of more than 600 MiB: nothing stops.
+      const shims = `${root}/shims`;
+      const shim = (name: string, lines: readonly string[]) => {
+        mkdirSync(shims, { recursive: true });
+        writeFileSync(join(shims, name), `#!/bin/sh\n${lines.join("\n")}\n`);
+        chmodSync(join(shims, name), 0o755);
+      };
+      const path = env.PATH;
+      shim("df", [
+        "echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'",
+        "echo '/dev/sda1 10485760 9227469 1258291 88% /'",
+      ]);
+      const ran = services.map((service) => inspect(service, "{{.State.StartedAt}}"));
+      env.PATH = `${shims}:${path}`;
+      await sleep(1_100);
+      const full = snap(["take", "manual"]);
+      env.PATH = path;
+      expect(full.status, full.output).toBe(2);
+      expect(services.map((service) => inspect(service, "{{.State.StartedAt}}"))).toEqual(ran);
+
+      // 8. The deploy changes both companions, and the step that gives their folder its owner fails.
+      rmSync(join(shims, "df"));
+      const real = spawnSync("sh", ["-c", "command -v docker"], { encoding: "utf8" }).stdout.trim();
+      shim("docker", [
+        'case "$*" in *chown*) echo "no space left on device" >&2; exit 1 ;; esac',
+        `exec ${real} "$@"`,
+      ]);
+      const file = parse(readFileSync(join(dir, "compose.yaml"), "utf8"));
+      for (const name of ["pg", "indexer"]) file.services[name].labels = { changed: "yes" };
+      writeFileSync(join(dir, "compose.yaml"), stringify(file));
+      const before8 = id("pg");
+      const failed = spawnSync("sh", ["-e", "-s"], {
+        cwd: dir,
+        env: { ...env, PATH: `${shims}:${path}` },
+        input: `${companionFolderLines(plan).join("\n")}\necho went on\n`,
+        encoding: "utf8",
+      });
+      expect(failed.status).not.toBe(0);
+      expect(failed.stdout).not.toContain("went on");
+      expect(id("pg")).not.toBe(before8);
+      const runs = (service: string) =>
+        docker(["inspect", "--format", "{{.State.Status}}", id(service)]) === "running";
+      await until("the companions run again", () => runs("pg") && runs("indexer"), 60_000);
       compose(["down", "-v"]);
     });
   },

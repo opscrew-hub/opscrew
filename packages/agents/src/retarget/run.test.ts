@@ -21,6 +21,7 @@ import { ROLLING_NOTE } from "../design/strategy";
 import { staleServerFirewallPlanJson } from "../provision/__fixtures__/stale-server-firewall";
 import { STORAGE_KEY_VARS } from "../provision/storage";
 import { readServerAddresses, serverAddressesFile } from "../shared";
+import { withOwnDatabase } from "../snapshot/__fixtures__/own-database";
 import {
   APP,
   BUILT_IMAGE,
@@ -29,6 +30,7 @@ import {
   type MoveHarness,
   makeFacts,
   moveHarness,
+  movePlan,
   NEW_SERVERS,
   OLD_IPV4,
   OLD_IPV6,
@@ -469,6 +471,35 @@ describe.skipIf(!findExecutable("git"))("runRetarget", () => {
 
     h.hosts.killed.clear();
     expect(await run(h)).toMatchObject({ step: "switched", done: true });
+  });
+
+  it("copies nothing when Docker killed a companion that writes to a folder, and goes on when it only reads it (#621)", async () => {
+    const own = withOwnDatabase(movePlan());
+    const fields = (readOnly: boolean) => ({
+      storage: own.storage,
+      companions: own.companions?.map((companion) => ({
+        ...companion,
+        ...(companion.volumes === undefined
+          ? {}
+          : { volumes: companion.volumes.map((mount) => ({ ...mount, readOnly })) }),
+      })),
+    });
+    for (const readOnly of [false, true]) {
+      const h = await moveHarness({ fields: fields(readOnly) as Partial<DeployPlan> });
+      // The companion's container beside the database's on the old server.
+      h.hosts.services = ["db", "pg"];
+      h.hosts.seed(OLD_IPV4);
+      h.hosts.services = ["db"];
+      h.hosts.killed.add(`${OLD_IPV4} pg`);
+      if (readOnly) {
+        expect(await run(h)).toMatchObject({ step: "switched", done: true });
+        continue;
+      }
+      const error = await caught(run(h));
+      expect(error.message).toContain("pg did not stop cleanly on the old server on Hetzner Cloud");
+      expect(windowOps(h, h.newServer.ipv4, "restore")).toBe(0);
+      expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+    }
   });
 
   it("047: moves a database with two logins, loading it owned by app_owner with its grants", async () => {

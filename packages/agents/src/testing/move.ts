@@ -1825,6 +1825,8 @@ export interface MoveHarnessOptions {
   interactive?: boolean;
   /** The plan has `app.releaseCommand`, so the deployed compose file has a `release` service. */
   release?: boolean;
+  /** Fields the plan has besides: its companions and their folders, say. */
+  fields?: Partial<DeployPlan>;
   /** The PostgreSQL `db` has the app's two logins (`logins: separate`, 047). */
   logins?: boolean;
   /** The domain is behind a third-party edge, or its records are at one (#607); before `dns`. */
@@ -1869,6 +1871,7 @@ export function movePlan(options: MoveHarnessOptions = {}): DeployPlan {
           ),
         }
       : {}),
+    ...options.fields,
     deployment: {
       ...base.deployment,
       ...(dns === "cloudflare" || edgeDns !== undefined ? { url: `https://${DOMAIN}` } : {}),

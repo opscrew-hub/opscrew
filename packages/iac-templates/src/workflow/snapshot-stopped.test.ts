@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { testPlan } from "../__fixtures__/plans";
 import { withOwnDatabase } from "./__fixtures__/own-database";
@@ -21,6 +21,10 @@ const BASE = withProcesses(withBuild(testPlan(), "railpack", { language: "node",
   workers: [{ name: "worker", command: "node worker.js" }],
 });
 const PLAN = withOwnDatabase(BASE);
+const ENCRYPTED = DeployPlanSchema.parse({
+  ...PLAN,
+  dataEncryption: { backing: "file", sizeGb: 20 },
+});
 const PG = "vol_pgdata";
 
 /** Every container of the app and the folders it mounts. */
@@ -35,7 +39,9 @@ const CONTAINERS: Record<string, readonly string[]> = {
 /**
  * The fake `docker`: a container `c-<service>` is the folder $WORK/c/c-<service>, with its `state`
  * (`running` or `exited`), `policy` and `exit`. A folder's copy prints which containers ran
- * meanwhile; it fails for COPY_FAIL's folder and first sends the script SIGNAL for SIGNAL_AT's.
+ * meanwhile; it fails for COPY_FAIL's folder, first sends the script SIGNAL for SIGNAL_AT's, and
+ * locks the encrypted data for LOCK_AT's. A folder has FOLDER_KB. `ps` fails with PS_FAILS. Each
+ * start notes the unfinished copy that is still on the disk then.
  */
 const FAKE_DOCKER = [
   "#!/bin/sh",
@@ -44,13 +50,15 @@ const FAKE_DOCKER = [
   'runs() { [ "$(cat "$1/state")" = running ]; }',
   'case "$1 $2" in',
   '  "ps -q")',
+  '    if [ -n "${PS_FAILS:-}" ]; then echo "Cannot connect to the Docker daemon" >&2; exit 1; fi',
   '    for arg in "$@"; do case "$arg" in volume=*) v="${arg#volume=}" ;; esac; done',
-  '    for d in "$c"/*; do if runs "$d" && grep -qx "${v#shop_}" "$d/mounts"; then basename "$d"; fi; done ;;',
+  '    for d in "$c"/*; do if runs "$d" && cut -d " " -f 1 "$d/mounts" | grep -qx "vol_${v##*vol_}"; then basename "$d"; fi; done ;;',
   '  "inspect --format")',
   '    case "$3" in',
   '      *compose.service*) cat "$c/$last/service" ;;',
   '      *RestartPolicy*) cat "$c/$last/policy" ;;',
   '      *ExitCode*) cat "$c/$last/exit" ;;',
+  '      *Mounts*) sed -n "s/^\\([^ ]*\\)$/shop_\\1/p" "$c/$last/mounts" | tr "\\n" " " ;;',
   '      *) echo "$(cat "$c/$last/state"):" ;;',
   "    esac ;;",
   '  "inspect "*) [ -d "$c/$last" ] ;;',
@@ -62,14 +70,21 @@ const FAKE_DOCKER = [
   '      echo exited > "$c/$id/state"',
   '      case " ${KILLED:-} " in *" $id "*) echo 137 ;; *) echo 0 ;; esac > "$c/$id/exit"',
   "    done ;;",
-  '  "start "*) echo running > "$c/$last/state" ;;',
+  '  "start "*)',
+  '    ls -d "$OPSCREW_APPS_DIR"/shop/.snapshots/*.taking >> "$WORK/partial-at-start" 2> /dev/null',
+  '    echo running > "$c/$last/state" ;;',
   '  "run --rm")',
-  '    for arg in "$@"; do case "$arg" in shop_vol_*:/data*) v="${arg%%:*}"; v="${v#shop_}" ;; esac; done',
+  '    for arg in "$@"; do case "$arg" in shop_*vol_*:/data*) v="${arg%%:*}"; v="vol_${v##*vol_}" ;; esac; done',
+  '    case "$*" in *"du -sk"*) printf "%s\\t/data\\n" "${FOLDER_KB:-1000}"; exit 0 ;; esac',
+  '    if [ "$v" = "${LOCK_AT:-}" ]; then rm -f "$OPSCREW_UNLOCKED_DIR/shop"; fi',
   '    if [ "$v" = "${SIGNAL_AT:-}" ]; then kill -s "$SIGNAL" "$PPID" "$SNAP_PID"; fi',
   '    if [ "$v" = "${COPY_FAIL:-}" ]; then echo "tar: no space" >&2; exit 1; fi',
   '    echo "$v with$(for d in "$c"/*; do if runs "$d"; then printf " %s" "$(cat "$d/service")"; fi; done)" ;;',
   "esac",
 ].join("\n");
+
+/** `sudo` prints the encrypted volume's header, a part of an encrypted app's snapshots. */
+const FAKE_SUDO = "#!/bin/sh\necho header";
 
 let work = "";
 const dir = () => `${work}/srv/apps/shop`;
@@ -114,6 +129,7 @@ function take(env: Record<string, string> = {}, args: string[] = ["manual"]) {
         WORK: work,
         OPSCREW_APPS_DIR: `${work}/srv/apps`,
         OPSCREW_EDGE_DIR: `${work}/srv/edge`,
+        OPSCREW_UNLOCKED_DIR: `${work}/unlocked`,
         ...env,
       },
       encoding: "utf8",
@@ -236,8 +252,8 @@ describe.skipIf(!shWorks())("snapshot.sh take with a stopped folder", { timeout:
   );
 
   /** What a run that was killed (SIGKILL, a power cut) leaves: stopped, under `always`. */
-  function killed(): void {
-    server();
+  function killed(plan: DeployPlan = PLAN): void {
+    server(plan);
     const stopped = ["app", "worker", "pg", "indexer"];
     for (const service of stopped) {
       write(`${work}/c/c-${service}/state`, "exited\n");
@@ -267,6 +283,114 @@ describe.skipIf(!shWorks())("snapshot.sh take with a stopped folder", { timeout:
     take();
     expect(calls().some((call) => call.startsWith("start "))).toBe(false);
     expect(policies()).toEqual(POLICIES);
+  });
+
+  /** The encrypted app, its data open. */
+  function encrypted(): void {
+    server(ENCRYPTED);
+    write(`${work}/unlocked/shop`, "");
+    fakeBin(work, { docker: FAKE_DOCKER, df: FAKE_DF, flock: FAKE_FLOCK, sudo: FAKE_SUDO });
+  }
+
+  it("starts what it stopped itself, whatever holds the app by then (#621)", () => {
+    // `encryption …`: the data moved into its encrypted volume, and the first deploy takes a copy.
+    for (const [plan, held] of [
+      [ENCRYPTED, "encryption 2026-12-26T10:00:00Z\n"],
+      [PLAN, ""],
+    ] as const) {
+      if (plan === ENCRYPTED) encrypted();
+      else server(plan);
+      write(`${dir()}/.snapshots/.held`, held);
+      const taken = take();
+      expect(calls().some((call) => call.startsWith("stop "))).toBe(true);
+      expect(running(), taken.output).toEqual(ALL);
+      expect(policies()).toEqual(POLICIES);
+      expect(existsSync(`${dir()}/${STOPPED_CONTAINERS}`)).toBe(false);
+    }
+  });
+
+  it("starts nothing on the plain disk when the encrypted data is locked by then, and says how to go on (#621)", () => {
+    encrypted();
+    const taken = take({ LOCK_AT: PG });
+    expect(taken.status).not.toBe(0);
+    expect(calls().some((call) => call.startsWith("start "))).toBe(false);
+    expect(running()).toEqual(["idle"]);
+    expect(taken.output).toContain("opscrew unlock");
+    // The list stays, so the next snapshot after the unlock starts them.
+    expect(existsSync(`${dir()}/${STOPPED_CONTAINERS}`)).toBe(true);
+    write(`${work}/unlocked/shop`, "");
+    take();
+    expect(running()).toEqual(ALL);
+    expect(policies()).toEqual(POLICIES);
+  });
+
+  it("starts after a killed run what only the app's own encryption holds, nothing a restore holds (#621)", () => {
+    for (const [held, starts] of [
+      ["encryption 2026-12-26T10:00:00Z\n", true],
+      ["", false],
+    ] as const) {
+      killed(ENCRYPTED);
+      write(`${work}/unlocked/shop`, "");
+      write(`${work}/docker.log`, "");
+      write(`${dir()}/.snapshots/.held`, held);
+      take({ PS_FAILS: "1" });
+      expect(calls().includes("start c-pg")).toBe(starts);
+      expect(policies()).toEqual(POLICIES);
+    }
+  });
+
+  it("starts only the companions after a killed run of an app that is closed for maintenance (#621)", () => {
+    killed();
+    write(`${dir()}/.maintenance`, "{}");
+    const taken = take();
+    expect(taken.status, taken.output).toBe(0);
+    expect(running()).toEqual(["pg", "indexer", "idle"]);
+    expect(policies()).toEqual(POLICIES);
+    expect(existsSync(`${dir()}/${STOPPED_CONTAINERS}`)).toBe(false);
+  });
+
+  it("removes the unfinished copy before it starts anything (#621)", () => {
+    for (const env of [{ COPY_FAIL: PG }, { SIGNAL_AT: PG, SIGNAL: "TERM" }]) {
+      server();
+      expect(take(env).status).not.toBe(0);
+      const until = Date.now() + 20_000;
+      while (Date.now() < until && existsSync(`${dir()}/${STOPPED_CONTAINERS}`)) {
+        spawnSync("sh", ["-c", "sleep 0.2"]);
+      }
+      expect(running()).toEqual(ALL);
+      expect(read(`${work}/partial-at-start`)).toBe("");
+    }
+  });
+
+  it("stops nothing when the folder may not fit on the disk (#621)", () => {
+    server();
+    // 100 GiB with 20 GiB free, of which 10 % must stay free: 10 GiB of room.
+    const disk = { DISK_TOTAL_KB: "104857600", DISK_FREE_KB: "20971520" };
+    const taken = take({ ...disk, FOLDER_KB: "10485761" });
+    expect(taken.status).toBe(2);
+    expect(taken.output).toContain("needs up to 10241 MB");
+    expect(calls().some((call) => call.startsWith("stop "))).toBe(false);
+    expect(running()).toEqual(ALL);
+    expect(snapshots()).toEqual([]);
+    const fits = take({ ...disk, FOLDER_KB: "10485760" });
+    expect(fits.status, fits.output).toBe(0);
+  });
+
+  it("takes no snapshot when Docker doesn't say what uses the folder (#621)", () => {
+    server();
+    const taken = take({ PS_FAILS: "1" });
+    expect(taken.status).not.toBe(0);
+    expect(calls().some((call) => call.includes("shop_vol_pgdata:/data"))).toBe(false);
+    expect(running()).toEqual(ALL);
+    expect(snapshots()).toEqual([]);
+  });
+
+  it("copies the folder although a companion that only reads it had to be killed (#621)", () => {
+    server();
+    write(`${work}/c/c-indexer/mounts`, `${PG} ro\n`);
+    const taken = take({ KILLED: "c-indexer" });
+    expect(taken.status, taken.output).toBe(0);
+    expect(running()).toEqual(ALL);
   });
 
   it("stops nothing when --skip leaves the folder out", () => {

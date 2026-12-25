@@ -99,6 +99,7 @@ function toPosixPath(p: string): string {
 }
 
 interface FixtureRunOptions {
+  desired?: DesiredCrashLoop;
   nowSec?: number;
   nowIso?: string;
   release?: Record<string, unknown> | null;
@@ -138,7 +139,7 @@ async function runCrashLoopFixture(opts: FixtureRunOptions = {}) {
   mkdirSync(lockDir, { recursive: true });
 
   const scriptText = renderCrashLoopScript();
-  const recipeText = crashLoopRecipeText("shop", BASE_DESIRED);
+  const recipeText = crashLoopRecipeText("shop", opts.desired ?? BASE_DESIRED);
   const expectedRecipeSha = sha256Hex(recipeText);
   const expectedBundleSha = CONTROLLER_DECISION_SHA256;
 
@@ -433,6 +434,26 @@ describe("crash-loop controller files, hashes, and planning (ADR 0042 Follow-up 
       expect(hostPlanHash(planCrashLoop({ app: "shop", desired: mutated }))).not.toBe(baseHash);
     }
     expect(hostPlanHash(planCrashLoop({ app: "other", desired: BASE_DESIRED }))).not.toBe(baseHash);
+  });
+
+  it("gives the run the plan's deploy.healthTimeoutSeconds twice on top, only when it is set (#621)", () => {
+    const desired = { ...BASE_DESIRED, healthTimeoutSeconds: 900 };
+    const plain = planCrashLoop({ app: "shop", desired: BASE_DESIRED });
+    const plan = planCrashLoop({ app: "shop", desired });
+    expect(hostPlanHash(plan)).not.toBe(hostPlanHash(plain));
+    expect(plain.steps[0]?.params).not.toHaveProperty("healthTimeoutSeconds");
+    expect(plan.steps[0]?.params).toMatchObject({ healthTimeoutSeconds: 900 });
+    expect(crashLoopRecipeText("shop", BASE_DESIRED)).not.toContain("healthTimeoutSeconds");
+    const dropIn = {
+      app: "shop",
+      recipeSha256: "a".repeat(64),
+      bundleSha256: "b".repeat(64),
+      nodeImage: NODE_IMAGE,
+    };
+    expect(crashLoopServiceDropInText(dropIn)).not.toContain("TimeoutStartSec");
+    expect(crashLoopServiceDropInText({ ...dropIn, healthTimeoutSeconds: 900 })).toContain(
+      "TimeoutStartSec=2700\n",
+    );
   });
 
   it("plans install, settles cleanly to in-place, updates on bound change, and removes via planHost/teardown/undo", async () => {
@@ -1002,6 +1023,19 @@ describe.runIf(SH_AVAILABLE)(
       const second = first.runAgain();
       expect(second.status).toBe(0);
       expect(second.actions).toHaveLength(1);
+    });
+
+    it("holds its lease as long as a rollback may take with deploy.healthTimeoutSeconds (#621)", async () => {
+      const nowSec = 1_760_000_120;
+      const res = await runCrashLoopFixture({
+        desired: { ...BASE_DESIRED, healthTimeoutSeconds: 900 },
+        nowSec,
+        restartCount: 4,
+        startExitCode: 1,
+      });
+      expect(res.state).toMatchObject({
+        lease: { expiresAtMs: nowSec * 1000 + CRASH_LOOP_LEASE_TTL_MS + 1_800_000 },
+      });
     });
 
     it("disarms and pauses even when start.sh fails (enforcing 'once'), while pre-action leases recover after expiry", async () => {
