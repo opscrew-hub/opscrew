@@ -1189,6 +1189,11 @@ export interface ApplySecrets {
    */
   dnssrvAcmeToken?: string;
   /**
+   * A DNS provider's token for the same step with a zone there (`dns`, #607): delivered only on
+   * stdin, verified against `tokenSha256` and stored in the app's root-only token file.
+   */
+  acmeDns01Token?: string;
+  /**
    * Data encryption key for `data-crypt` (feature 081, FR-8108): 32 random bytes base64 on one
    * line (44 characters ending in `=`). Delivered only on stdin to `cryptsetup … --key-file=-`,
    * never in the plan, logs or server disk.

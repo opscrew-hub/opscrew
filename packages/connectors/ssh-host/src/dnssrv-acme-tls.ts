@@ -18,6 +18,8 @@
  * behind an edge proxy that answers Let's Encrypt's HTTP challenge itself: `<domain>`, and
  * `*.<domain>` when `www.` is served too. Its token (bound to `_acme-challenge.<domain>`), hook,
  * script, timer and folder (`/srv/edge/tls/.dns01-<app>/`, which no deploy touches) are its own.
+ * With `dns` too (#607) the domain's zone is at another DNS provider: the hook is that provider's,
+ * and the token (`acmeDns01Token`) one that can change records there.
  */
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
@@ -302,8 +304,11 @@ done
   ]);
 }
 
-/** The files, units and texts of the step for `app`: the previews' wildcard, or its own names. */
-function tlsFiles(app: string, names: "app" | undefined): TlsFiles {
+/**
+ * The files, units and texts of the step for `app`: the previews' wildcard, or its own names, with
+ * the hook of the DNS `provider` its zone is at (#607; none: OpsCrew Managed DNS).
+ */
+function tlsFiles(app: string, names: "app" | undefined, provider?: string): TlsFiles {
   if (names === undefined) {
     return {
       envFile: DNSSRV_ACME_ENV_FILE,
@@ -327,7 +332,7 @@ function tlsFiles(app: string, names: "app" | undefined): TlsFiles {
   ] as const;
   return {
     envFile: appTlsEnvFile(app),
-    hook: `${DNSSRV_ACME_HOOK_SCRIPT}-app`,
+    hook: `${DNSSRV_ACME_HOOK_SCRIPT}-${provider ?? "app"}`,
     script: APP_TLS_SCRIPT,
     serviceUnit: APP_TLS_SERVICE_UNIT,
     timerUnit: APP_TLS_TIMER_UNIT,
@@ -348,6 +353,7 @@ function appTlsDropInText(options: {
   domain: string;
   www: boolean;
   acmeEmail?: string | undefined;
+  provider?: string | undefined;
 }): string {
   return [
     `# ${tlsFiles(options.app, "app").dropInDir}/config.conf`,
@@ -357,6 +363,9 @@ function appTlsDropInText(options: {
     `Environment=OPSCREW_DOMAIN_WWW=${options.www ? "yes" : "no"}`,
     ...(options.acmeEmail !== undefined
       ? [`Environment=OPSCREW_ACME_EMAIL=${options.acmeEmail}`]
+      : []),
+    ...(options.provider !== undefined
+      ? [`Environment=OPSCREW_ACME_HOOK=${tlsFiles(options.app, "app", options.provider).hook}`]
       : []),
     "",
   ].join("\n");
@@ -370,10 +379,17 @@ export function dnssrvTlsFileHashes() {
   };
 }
 
+/** The zone at a DNS provider other than OpsCrew Managed DNS (#607). */
+const ZoneSchema = z.strictObject({
+  id: z.string().regex(/^[a-z][a-z0-9-]{0,40}$/),
+  zone: HostnameSchema,
+  zoneId: z.number().int().positive(),
+});
+
 export const DnssrvAcmeTlsInstallParamsSchema = z.strictObject({
   app: AppNameSchema,
   domain: HostnameSchema,
-  dnssrvUrl: DnssrvUrlSchema,
+  dnssrvUrl: DnssrvUrlSchema.optional(),
   acmeEmail: EmailSchema.optional(),
   tokenSha256: Sha256Schema,
   hookSha256: Sha256Schema,
@@ -385,6 +401,7 @@ export const DnssrvAcmeTlsInstallParamsSchema = z.strictObject({
   dropInSha256: Sha256Schema,
   names: z.literal("app").optional(),
   www: z.boolean().optional(),
+  dns: ZoneSchema.optional(),
 });
 
 export const DnssrvAcmeTlsRemoveParamsSchema = z.strictObject({
@@ -398,7 +415,8 @@ export type PlanDnssrvAcmeTlsOptions =
   | {
       app: string;
       domain: string;
-      dnssrvUrl: string;
+      /** The Managed DNS API's address; required without `dns`. */
+      dnssrvUrl?: string | undefined;
       acmeEmail?: string | undefined;
       tokenSha256: string;
       hookScript: string;
@@ -406,6 +424,8 @@ export type PlanDnssrvAcmeTlsOptions =
       /** `app`: the app's own names (`domain`, and `www.` with `www`), not a wildcard (#599). */
       names?: "app" | undefined;
       www?: boolean | undefined;
+      /** With `names: "app"`: the zone at another DNS provider, whose hook `hookScript` is (#607). */
+      dns?: { id: string; displayName: string; zone: string; zoneId: number } | undefined;
     }
   | {
       app: string;
@@ -490,7 +510,8 @@ export function planDnssrvAcmeTls(options: PlanDnssrvAcmeTlsOptions): HostPlan {
 /** {@link planDnssrvAcmeTls} for an app's own names (#599). */
 function planAppTls(options: PlanDnssrvAcmeTlsOptions): HostPlan {
   const { app } = options;
-  const files = tlsFiles(app, "app");
+  const elsewhere = options.remove === true ? undefined : options.dns;
+  const files = tlsFiles(app, "app", elsewhere?.id);
   const plan = (step: Pick<HostStep, "title" | "reason" | "params">): HostPlan => ({
     schemaVersion: HOST_PLAN_SCHEMA_VERSION,
     purpose: "setup",
@@ -500,26 +521,30 @@ function planAppTls(options: PlanDnssrvAcmeTlsOptions): HostPlan {
   });
   if (options.remove === true) {
     return plan({
-      title: `Remove the renewal of ${app}'s certificate through OpsCrew Managed DNS and its ACME token`,
+      title: `Remove the renewal of ${app}'s certificate through the domain's DNS and its token`,
       reason: `Removes the renewal timer and the root-only token file (${files.envFile}), and the certificate once the app's site doesn't use it any more.`,
       params: { remove: true, names: "app", app, shared: true },
     });
   }
   HostnameSchema.parse(options.domain);
-  DnssrvUrlSchema.parse(options.dnssrvUrl);
+  const dns =
+    elsewhere === undefined
+      ? undefined
+      : ZoneSchema.parse({ id: elsewhere.id, zone: elsewhere.zone, zoneId: elsewhere.zoneId });
+  if (dns === undefined) DnssrvUrlSchema.parse(options.dnssrvUrl);
   Sha256Schema.parse(options.tokenSha256);
   const { domain, acmeEmail } = options;
   const www = options.www === true;
   const names = www ? `${domain} and www.${domain}` : domain;
   return plan({
-    title: `Get the Let's Encrypt certificate of ${names} for the server through OpsCrew Managed DNS (ACME DNS-01)`,
+    title: `Get the Let's Encrypt certificate of ${names} for the server through ${elsewhere?.displayName ?? "OpsCrew Managed DNS"} (ACME DNS-01)`,
     reason: `Installs root-owned ${files.hook}, ${files.envFile} (0600, root-only) and a daily renewal timer (${files.unit}@${app}.timer), and gets the certificate into ${files.tlsDir}/origin.pem.`,
     params: {
       names: "app",
       app,
       domain,
       www,
-      dnssrvUrl: options.dnssrvUrl,
+      ...(dns === undefined ? { dnssrvUrl: options.dnssrvUrl } : { dns }),
       ...(acmeEmail !== undefined ? { acmeEmail } : {}),
       tokenSha256: options.tokenSha256,
       hookSha256: sha256Hex(options.hookScript),
@@ -528,7 +553,9 @@ function planAppTls(options: PlanDnssrvAcmeTlsOptions): HostPlan {
       tlsScriptSha256: sha256Hex(files.text.script),
       serviceSha256: sha256Hex(files.text.service),
       timerSha256: sha256Hex(files.text.timer),
-      dropInSha256: sha256Hex(appTlsDropInText({ app, domain, www, acmeEmail })),
+      dropInSha256: sha256Hex(
+        appTlsDropInText({ app, domain, www, acmeEmail, provider: elsewhere?.id }),
+      ),
     },
   });
 }
@@ -543,7 +570,18 @@ export function dnssrvAcmeTlsStepScripts(step: HostStep): StepScripts {
 /** The step's scripts for an app's own names: the wildcard's with its own files and units (#599). */
 function appScripts(step: HostStep): StepScripts {
   const scripts = tlsStepScripts(step);
-  const own = (text: string) => text.split("opscrew-dnssrv-tls@").join(`${APP_TLS_UNIT}@`);
+  const elsewhere = step.params.dns !== undefined;
+  const own = (text: string) => {
+    const named = text.split("opscrew-dnssrv-tls@").join(`${APP_TLS_UNIT}@`);
+    // The zone takes the API address's place in the token's file (#607).
+    return elsewhere
+      ? named
+          .split("OPSCREW_DNSSRV_ACME_TOKEN")
+          .join("OPSCREW_ACME_DNS01_TOKEN")
+          .split("DNSSRV_URL")
+          .join("ACME_DNS01_ZONE")
+      : named;
+  };
   if (step.params.remove !== true) {
     return {
       ...scripts,
@@ -553,8 +591,35 @@ function appScripts(step: HostStep): StepScripts {
           'OPSCREW_WILDCARD_DOMAIN="$DOMAIN"',
           'OPSCREW_DOMAIN="$DOMAIN" OPSCREW_DOMAIN_WWW="$WWW" OPSCREW_ACME_HOOK="$HOOK"',
         ],
+        ...(elsewhere
+          ? ([
+              [
+                `case "$tok" in
+  dnssrv_acme_*) ;;
+  *) tok=''; fail "OPSCREW_ACME_DNS01_TOKEN did not arrive on stdin in dnssrv_acme_* format." 2 ;;
+esac
+case "$tok" in
+  *[!0-9A-Za-z_-]*) tok=''; fail "OPSCREW_ACME_DNS01_TOKEN contains invalid characters." 2 ;;
+esac`,
+                `case "$tok" in
+  "" | *[!0-9A-Za-z_\\$.-]*) tok=''; fail "The token did not arrive on stdin, or has characters a token never has." 2 ;;
+esac`,
+              ],
+              [
+                "OPSCREW_ACME_DNS01_TOKEN does not match the SHA-256 hash",
+                "The token does not match the SHA-256 hash",
+              ],
+            ] as const)
+          : []),
       ]),
       verify: own(scripts.verify),
+      ...(elsewhere
+        ? {
+            secrets: { names: ["acmeDns01Token"] as const, required: true },
+            // Each name waits until a public resolver has its record.
+            timeoutMs: 15 * 60_000,
+          }
+        : {}),
     };
   }
   // The files every app of the server shares go with the last one; the certificate once the app's
@@ -582,12 +647,14 @@ if grep -qsF "/.dns01-$APP/" ${EDGE_DIR}/sites/"$APP".*; then used=yes; fi
         'rm -f "$TLS_DIR/origin.pem" "$TLS_DIR/origin.key"',
         'rm -f "$TLS_DIR/origin.pem" "$TLS_DIR/origin.key"\n  rmdir "$TLS_DIR" 2>/dev/null || true',
       ],
+      // The hook of every DNS provider.
+      ['rm -f "$HOOK" "$TLS_SCRIPT"', `rm -f "$HOOK" ${DNSSRV_ACME_HOOK_SCRIPT}-* "$TLS_SCRIPT"`],
     ]),
     verify: reworded(start(scripts.verify, '[ ! -e "$DROP_IN_DIR" ]'), [
       ["Wildcard TLS drop-in", "The renewal's drop-in"],
       ["Shared wildcard TLS file", "The renewal's file"],
     ]),
-    doing: "removing the renewal of the app's certificate through OpsCrew Managed DNS",
+    doing: "removing the renewal of the app's certificate through the domain's DNS",
   };
 }
 
@@ -673,11 +740,17 @@ fi`,
     );
   }
   const p = parsed.data;
-  const files = tlsFiles(p.app, p.names);
+  if (p.dns === undefined && p.dnssrvUrl === undefined) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      'The host plan\'s "dnssrv-acme-tls" step says neither the zone nor the Managed DNS API.',
+    );
+  }
+  const files = tlsFiles(p.app, p.names, p.dns?.id);
   const dropIn = { app: p.app, domain: p.domain, acmeEmail: p.acmeEmail };
   const dropInText =
     p.names === "app"
-      ? appTlsDropInText({ ...dropIn, www: p.www === true })
+      ? appTlsDropInText({ ...dropIn, www: p.www === true, provider: p.dns?.id })
       : dnssrvTlsDropInText(dropIn);
   const payload = [
     p.hookB64,
@@ -691,7 +764,7 @@ fi`,
     APP: p.app,
     DOMAIN: p.domain,
     ...(p.names === "app" ? { WWW: p.www === true ? "yes" : "no" } : {}),
-    DNSSRV_URL: p.dnssrvUrl,
+    DNSSRV_URL: p.dns === undefined ? (p.dnssrvUrl ?? "") : `${p.dns.zoneId}/${p.dns.zone}`,
     ACME_EMAIL: p.acmeEmail ?? "",
     TOKEN_SHA256: p.tokenSha256,
     HOOK_SHA256: p.hookSha256,
@@ -819,7 +892,7 @@ systemctl is-enabled --quiet "opscrew-dnssrv-tls@$APP.timer" && systemctl is-act
     payload: `${payload}\n`,
     doing:
       p.names === "app"
-        ? `getting the certificate of ${p.domain} through OpsCrew Managed DNS`
+        ? `getting the certificate of ${p.domain} through the domain's DNS`
         : `configuring wildcard Let's Encrypt TLS (*.${p.domain}) via OpsCrew Managed DNS ACME DNS-01`,
     timeoutMs: 5 * 60_000,
   };
