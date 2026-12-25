@@ -285,7 +285,16 @@ JK2MV, OpenJK, Warsow, MVDSV and DarkPlaces; clients made for Soldier of Fortune
   `rcon_password`, although LinuxGSM's config sets `rconpassword`.
 - **QuakeWorld (MVDSV):** SHA-1 over the password, a time and the command's words, valid for about 60 seconds
   either way. Over its limit it answers `Bad rcon_password.` too.
-- **DarkPlaces:** `srcon HMAC-MD4 CHALLENGE`, one challenge for one command.
+- **DarkPlaces:** `srcon HMAC-MD4 CHALLENGE`, one challenge for one command. It keeps a fixed number of
+  challenges, so a flood of `getchallenge` pushes the agent's out, and the answer is the one for a wrong password.
+- **One answer for a wrong password and for an outsider's doing** (read again for the review of #612): only
+  MVDSV and DarkPlaces have it. ReHLDS adds `Bad challenge.` to a lost challenge, so GoldSrc tells the two
+  apart. At their limits Quake 3, Enemy Territory, ET: Legacy, iortcw and CoD4x drop the command without a word;
+  JK2MV, OpenJK, Warfork and Quake 2 have no limit there. No source for Soldier of Fortune 2, Call of Duty,
+  United Offensive, Call of Duty 2 and World at War.
+- **GoldSrc's configs** (ReHLDS, `cmd.cpp`): `exec` takes a `.cfg` or `.rc` name from the game's folder, then
+  from the server's own folder, then from `valve`, and a semicolon ends a comment in the original server. A packet over 1400 bytes comes in pieces:
+  `-2`, the packet's number, then a byte with the piece's index and their count.
 - **Rust:** JSON over a WebSocket whose path is the password; answers carry the command's number. Five wrong
   passwords ban an address for five minutes.
 - **7 Days to Die:** lines of text with the game's log between them and no end marker. With a password the

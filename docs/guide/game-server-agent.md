@@ -1711,7 +1711,6 @@ then restart the game. `console: linuxgsm` stays the default.
 | HumanitZ (`hzserver`) * | `source`, its own TCP port | `serverfiles/HumanitZServer/GameServerSettings.ini` |
 | Eco (`ecoserver`) * | `source`, its own TCP port, set to loopback only | `serverfiles/Configs/Network.eco`. No source says that the game takes `127.0.0.1` for `RconIPAddress`; if RCON never listens, that is the first thing to look at |
 | Arma 3 (`arma3server`) *, DayZ (`dayzserver`) * | `bercon`, its own UDP port, loopback only | `serverfiles/battleye/beserver_x64.cfg`. BattlEye doesn't document the folder, so this one is inferred. The publisher's own example for Arma 3 on Linux uses `battleye/launch` |
-
 | Rust (`rustserver`) | `webrcon` (a WebSocket), its own TCP port, 28016 by default | `lgsm/config-lgsm/rustserver/secrets-rustserver.cfg`. Every user of the server can read the password in the process list |
 | 7 Days to Die (`sdtdserver`) * | `telnet`, its own TCP port, 8081 by default | `TelnetEnabled`, `TelnetPort` and `TelnetPassword` in `serverfiles/sdtdserver.xml`. LinuxGSM stops the game through this console, so it stays on without RCON too, with a random password |
 
@@ -1733,7 +1732,10 @@ changes nothing, and says so in the reason, when:
 - `password-in-use`, for a console on the game's public port: the config already has an RCON password you
   set. Empty it to let OpsCrew set its own.
 - `remote-log`: a GoldSrc game sends its log, with RCON's password in it, to another server
-  (`logaddress` or `logaddress_add`). Remove that line to use RCON.
+  (`logaddress` or `logaddress_add`). Remove that line and restart the game to use RCON.
+- `log-unchecked`: OpsCrew couldn't read every config a GoldSrc game runs, so it can't tell whether one
+  sends the log away. Look for an `exec` of a file that is a link, that the game's user can't read or that
+  has an unusual name. Fix it and restart the game.
 - `no-token`: Satisfactory's token isn't there yet, see below.
 - `password-in-use`: ARK or Palworld already has an admin password you set. Empty it while the game is
   stopped to let OpsCrew set its own. One shape is replaced: `admin` and eight letters, digits or
@@ -1822,14 +1824,21 @@ Set `rcon.port` to the game's own port, the one players connect to:
   [Rotate it](#the-rcon-password), then restart the game.
 - **A leaked agent token** can do that too: one RCON command sets another password in the running game.
   After a leak, rotate the token and RCON's password, then restart the game.
-- **A refused password** isn't sent again until the game has started again. A GoldSrc game bans an address
-  after five wrong ones.
+- **A refused password** isn't sent again until the game has started again or a deploy delivers another, also
+  when the agent itself restarts. The agent keeps a salted hash of it for that, never the password. A
+  GoldSrc game bans an address after five wrong ones.
 - **Commands stay `unknown`** when someone on the internet uses up the game's limit for them. The game then
-  drops yours without a word, or with the code `refused-or-limited` in QuakeWorld. The agent doesn't send
-  it again; check the game first.
+  drops yours without a word, or QuakeWorld answers as it does to a wrong password. Xonotic does that too
+  when a flood of requests pushes out the agent's login. The code is then `refused-or-limited`: the agent
+  doesn't send the command again, and takes your next one. Check the game first.
 - **GoldSrc games write each command with the password to their own log** on the server. Quake 2, Warfork
   and QuakeWorld print it in their console. The agent masks it in what it sends to the dashboard; the files
   on the server have it, so don't share them.
+- **A GoldSrc game can send that log to another server.** Before each command, and after each start of the
+  game, the agent reads the game's config, `autoexec.cfg` and the configs they run with `exec`, in the
+  game's folder, in `serverfiles` and in `valve`. While one of them sends the log away, or can't be read, RCON stays off. **It
+  doesn't see everything:** a plugin (Metamod, AMX Mod X), a map's own config, LinuxGSM's start parameters or
+  a command typed in the game's console can send the log away too. Check those yourself.
 - **`cswonserver` and `hlwonserver`** are older servers (WON2). No source confirms that they speak this
   protocol.
 
@@ -2031,7 +2040,7 @@ Each reply that used RCON says so in `receipt`:
 | `none` | The command never left the agent | Fix what the error names, then try again |
 | `unknown` | The command left, and no answer came in time. It may have run | Read the roster or the ban list before you try again |
 | `acknowledged` | The game took the command and said nothing more | Read the roster or the ban list to see the result |
-| `answered` | The game answered | Read the reply |
+| `answered` | The game answered | Read the reply. `truncated: true` says that a part of it is missing |
 
 **OpsCrew never sends a command twice**, not even when the connection drops. A second kick could
 hit another player. After `unknown`, you look and decide.
@@ -2065,8 +2074,9 @@ read a list from the game, but sent nothing that changes the game.
 | `rcon-port-taken` | On bare metal: a program of another user holds RCON's port, so the password wasn't sent | Stop that program, then restart the game |
 | `rcon-port-unknown` | On bare metal: the agent couldn't tell who holds RCON's port, so the password wasn't sent | Restart the agent's service (`opscrew-game-agent-<app>.service`) on the server |
 | `unreachable` | Nothing listens on RCON's port | Check that the game is running and uses the plan's port |
-| `refused-or-limited` | QuakeWorld's one answer for a wrong password and for too many commands at once, which anyone on the internet can cause | It most likely didn't run: check, then try again; restart the game if it stays |
+| `refused-or-limited` | QuakeWorld's one answer for a wrong password and for too many commands at once, or Xonotic's for a wrong password and for a login a flood pushed out. Anyone on the internet can cause it | It most likely didn't run: check, then try again; restart the game if it stays |
 | `timeout-after-send`, `closed-after-send` | The command left, and no answer came back | It may have run: check before you try again |
+| `command-failed` | Satisfactory answered that the command failed | Read the error, which has the game's reason |
 | `malformed`, `oversized` | The game's answer was broken or too long | See `receipt`, as for `ambiguous` |
 | `failed` | The control stopped before its end | Read the error; it says whether anything was sent |
 
