@@ -12,6 +12,7 @@ import {
   type DeployPlan,
   isCloudTarget,
   linuxGsmOf,
+  linuxGsmPortSpecs,
   readOptionalArtifact,
   webProcessOf,
 } from "@opscrew/plan-schema";
@@ -229,11 +230,7 @@ export function hostDescription(plan: DeployPlan): {
     ...(plan.headscale?.enabled === true ? [plan.headscale.hostname] : []),
   ];
   const publicPorts = allPublicPortsOf(plan).map((entry) => `${entry.port}/${entry.protocol}`);
-  const linuxgsm = linuxGsmOf(plan);
-  const offset = linuxgsm?.portOffset ?? 0;
-  const linuxGsmPorts = (linuxgsm?.ports ?? []).map(
-    (entry) => `${entry.default + offset}/${entry.protocol}`,
-  );
+  const linuxGsmPorts = linuxGsmPortSpecs(plan);
   return {
     app: plan.app.name,
     hostnames: [...new Set([...siteHosts(plan), ...subdomains])].sort(),
