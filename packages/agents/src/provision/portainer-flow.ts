@@ -63,6 +63,7 @@ import {
   withSwarmStack,
   withSwarmTemplate,
 } from "../portainer/swarm";
+import { readPendingRotation, unfinishedRotation } from "../rotate/values-pending";
 import { planFile } from "../runners/words";
 import { knownRecipients } from "../secrets/store";
 import {
@@ -82,6 +83,7 @@ import {
   type ProjectEngine,
   pinnedPublicKey,
   portainerClientFor,
+  recordedStack,
   type StorageLogin,
   setPortainerRecordsAddress,
   stateContents,
@@ -108,6 +110,7 @@ import {
 import { deploySetupDependabot } from "./dependabot";
 import { deployBranchState, startDeployBranch } from "./deploy-branch";
 import { DRILL_VOLUME, leftScratchVolumes } from "./drill-scratch";
+import { requireNewestValues, requireSameValues } from "./known-values";
 import { checkOffsiteWrite, ownOffsiteOf } from "./offsite-check";
 import {
   keepCertificateRequest,
@@ -1100,6 +1103,40 @@ export async function portainerStacksFor(
 }
 
 /**
+ * Compares the values the app's stack runs with, by their fingerprints, with this computer's: none
+ * is replaced unseen (#580). Answers what the user confirmed.
+ */
+export function requireStackValues(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  input: {
+    /** The fingerprints of the stack's variables; `undefined` without a stack. */
+    running: Readonly<Record<string, string>> | undefined;
+    valueKey: Parameters<typeof valueFingerprint>[0];
+    again: string;
+    planOnly: boolean | undefined;
+  },
+): Promise<readonly string[]> {
+  const { running, valueKey, again, planOnly } = input;
+  const variables = portainerSecretVariables(plan);
+  return requireSameValues(deps, plan, {
+    again,
+    planOnly,
+    where: "in your Portainer",
+    seen: ({ variable, service, secret }, kept) => {
+      const name =
+        variable ??
+        variables.find((one) => one.service === service && one.secret === secret)?.variable;
+      const held = name === undefined ? undefined : running?.[name];
+      if (name === undefined || held === undefined) return "none";
+      return kept !== undefined && held === valueFingerprint(valueKey, name, kept)
+        ? "same"
+        : "other";
+    },
+  });
+}
+
+/**
  * `opscrew provision` for the user's Portainer (plan.md §5): preconditions (Portainer's token and
  * connection, GitHub, Cloudflare when the plan has a tunnel) → connect with the pinned certificate
  * (a changed certificate stops plainly) → inspect read-only → stop on blocking findings (including
@@ -1217,6 +1254,31 @@ export async function provisionPortainer(
     services: portainerServices,
     phase,
   });
+  // The values the app's stack runs with, by their fingerprints: none is replaced unseen (#580).
+  const running = (
+    recordedStack(connection, facts, "app") ??
+    facts.stacks.find((stack) => stack.name === portainerStackName(plan))
+  )?.envFingerprints;
+  // An unfinished rotation gave the stack other values than this computer keeps, or will.
+  const rotation = await readPendingRotation(deps);
+  if (rotation !== undefined) {
+    throw unfinishedRotation(
+      rotation,
+      deps.paths.environment,
+      await commandFlags(root, deps.paths.environment, deps.paths.app),
+      "and provision would give the app values the rotation is replacing. Nothing was changed.",
+    );
+  }
+  const sets = await requireStackValues(deps, plan, {
+    running,
+    valueKey,
+    again: command,
+    planOnly: options.planOnly,
+  });
+  if (options.secrets !== false) {
+    const { planOnly } = options;
+    await requireNewestValues(deps, plan, github, { again: command, planOnly, sets });
+  }
   // On a Swarm, the node the app's data stays on, before anything changes.
   const swarm = await portainerSwarm(deps, {
     plan,

@@ -27,7 +27,12 @@ import { deployBranchFor, deploymentRecord } from "../provision/steps";
 import type { ProvisionOptions, ProvisionResult, ProvisionServices } from "../provision/types";
 import { approvalEntry, githubClientFromToken, writePlanIfChanged } from "../shared";
 import { applyHostingPlan, type SigningKeyPair, valuesDigest } from "./apply";
-import { hostingPlanStep, publishHostingWorkflow, storeHostingSecrets } from "./common";
+import {
+  hostingPlanStep,
+  publishHostingWorkflow,
+  requireAccountValues,
+  storeHostingSecrets,
+} from "./common";
 import { applyHostingDns } from "./dns";
 import { type HostingAccount, readHostingAccount } from "./facts";
 import { PANEL_NAMES } from "./panels";
@@ -149,6 +154,7 @@ export async function provisionHosting(
   const account = await readHostingAccount(panel, deps.fetch);
   requireNewHostname(account.facts, record, hostname);
   const files = requireFiles(reach, "install its agent on the account");
+  await requireAccountValues(deps, plan, { files, folder, command, planOnly });
   const deployBranch = await deployBranchFor(deps, {
     git: input.git,
     github,

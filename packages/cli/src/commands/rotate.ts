@@ -30,6 +30,7 @@ import {
   replaceToken,
   requireDeploysGo,
   requireGitRepo,
+  requireNewestValues,
   requireRotationOnGitHub,
   rotateAccessToken,
   rotateAutoscaleControllerToken,
@@ -724,9 +725,15 @@ async function rotate(
   };
   /** The client of a rotation that starts a run and follows it. */
   const following = async () => servicesOf(ctx).rotate?.github ?? (await followingApi(deps));
-  /** Refuses the rotation `again`, whose new value needs a deploy, while the deploys are paused. */
-  const deploysGo = (again: string) => async () =>
-    requireDeploysGo(deps, plan, { ...github(), api: await following() }, again);
+  /**
+   * Refuses the rotation `again`, whose new value needs a deploy, while the deploys are paused, and
+   * when GitHub got the app's settings, which it stores anew, after this computer last stored them.
+   */
+  const deploysGo = (again: string) => async () => {
+    const repository = { ...github(), api: await following() };
+    await requireDeploysGo(deps, plan, repository, again);
+    await requireNewestValues(deps, plan, repository, { again });
+  };
   const remote = provision.remote === undefined ? {} : { remote: provision.remote };
   const waits = {
     ...(provision.sleep === undefined ? {} : { sleep: provision.sleep }),

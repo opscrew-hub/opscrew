@@ -301,8 +301,16 @@ export async function storeAppEnv(
   env: SwitchedEnv,
   side: EnvSide,
 ): Promise<void> {
+  const fromServer = { fromServer: true } as const;
   for (const db of env.dbFiles) {
-    await setSecretAt(deps, github, deploySecretPlace(plan, db.secret), db[side], "provision");
+    await setSecretAt(
+      deps,
+      github,
+      deploySecretPlace(plan, db.secret),
+      db[side],
+      "provision",
+      fromServer,
+    );
   }
   await setSecretAt(
     deps,
@@ -310,6 +318,7 @@ export async function storeAppEnv(
     deploySecretPlace(plan, DEPLOY_SECRETS.appEnv),
     env[side],
     "provision",
+    fromServer,
   );
   await recordAppEnvText(deps, plan, env[side]);
 }

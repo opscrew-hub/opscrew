@@ -1,4 +1,4 @@
-import { readFile, rm, stat } from "node:fs/promises";
+import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   agePostQuantumAvailable,
@@ -105,7 +105,14 @@ describe("restoreRecoveryCopy", () => {
 
     expect(await refreshRecoveryCopy(deps, PLAN)).toEqual({ changed: false });
     // Nothing is written again when it would not change.
+    const dates = join(deps.paths.projectHomeDir, "secret_dates.json");
+    const stored = {
+      OPSCREW_APP_ENV: { updatedAt: "2026-10-11T13:00:01Z", sha256: "a".repeat(64) },
+    };
+    await writeFile(dates, JSON.stringify({ "acme/shop": stored }));
     expect(await restoreRecoveryCopy(deps, { identity: keyText })).toEqual({ restored: [] });
+    // A copy without dates: its values are the current ones, whoever stored them last (#580).
+    await expect(stat(dates)).rejects.toThrow("ENOENT");
 
     const shown = await exposed(deps, result);
     for (const secret of [

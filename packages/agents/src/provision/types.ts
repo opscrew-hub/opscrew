@@ -114,6 +114,9 @@ export type GitHubApi = Pick<
   // The image the environment's `opscrew-<env>` label names, before a values-only rollout (#557).
   | "taggedDigest"
 > & {
+  // When GitHub last got a secret (#580); a fake without them has no dates.
+  actionsSecretUpdatedAt?: GitHubClient["actionsSecretUpdatedAt"];
+  environmentSecretUpdatedAt?: GitHubClient["environmentSecretUpdatedAt"];
   /** Used only to verify the rollout workflow and exact committed runtime before a PostgreSQL cutover. */
   fileText?: GitHubClient["fileText"];
   createOrphanBranch(input: DeployBranchInput): Promise<{ commit: string }>;

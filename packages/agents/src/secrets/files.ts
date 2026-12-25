@@ -15,6 +15,7 @@ import {
 } from "@opscrew/core";
 import { publicServiceVariableNames, readOptionalArtifact } from "@opscrew/plan-schema";
 import { previousEntries, registerNamedValues } from "../shared/app-secrets";
+import { SECRET_DATES_FILE } from "../shared/secret-dates";
 
 /** Prod's copy in the repository (committed); {@link copyPath} gives each environment's. */
 export const COPY_PATH = "opscrew/secrets.sops.json";
@@ -36,6 +37,9 @@ const HOME_FILES = [
   "known_hosts",
   "state_passphrase",
   "deploy_secrets.json",
+  // When GitHub got each of them, so another computer knows whether the copy's values are the ones
+  // GitHub has (#580).
+  SECRET_DATES_FILE,
   "portainer-env.key",
   "portainer-webhook",
   "portainer_password",
@@ -71,6 +75,9 @@ export function isMetadataCopyPath(path: string): boolean {
 const STATE_FILES = ["server.json", "cloudflare.json", "hosting.json", "uptime.json"] as const;
 
 const TFSTATE = /^[A-Za-z0-9][A-Za-z0-9_.-]*\.tfstate$/;
+
+/** The copy's path of GitHub's dates of the secrets: no value, and never a conflict of its own. */
+export const SECRET_DATES_PATH = `home/${SECRET_DATES_FILE}`;
 
 /** The copy's path of the generated values, whose values are registered one by one. */
 const GENERATED_VALUES = "home/generated_values.json";

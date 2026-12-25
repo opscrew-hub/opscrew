@@ -84,8 +84,16 @@ import {
   generatedValuesFile,
   MonitoringValuesSchema,
   registerAppSecrets,
+  withLeftPasswords,
 } from "../shared/app-secrets";
 import { codeOf, hintOf } from "../shared/errors";
+import {
+  type DatedRepository,
+  forgetSecretDate,
+  keepSecretDate,
+  secretStored,
+  storeDated,
+} from "../shared/secret-dates";
 import { readAppValues, recordStoredValues } from "../values/record";
 import type { GitHubSetup } from "./credentials";
 import type { ProvisionServices } from "./types";
@@ -105,6 +113,7 @@ const KEPT_VALUES = [
   "edgeOriginToken",
   "basicAuth",
   "network",
+  "networkPresharedKeys",
   "grants",
   "monitoring",
   "storage",
@@ -314,9 +323,14 @@ export async function buildAppEnvironment(
     environment.values.services,
     GeneratedValuesSchema.shape.grants.safeParse(previous?.grants).data ?? {},
   );
+  // A managed cloud deletes a database that leaves the plan; elsewhere its data stays.
+  const generated =
+    options.store === undefined
+      ? withLeftPasswords(environment.generated, previous)
+      : environment.generated;
   await writeFileAtomic(
     generatedValuesFile(deps),
-    `${JSON.stringify({ ...environment.generated, ...kept })}\n`,
+    `${JSON.stringify({ ...generated, ...kept })}\n`,
   );
   await registerAppSecrets(deps, plan, environment);
   if (options.store !== undefined) return environment;
@@ -1287,21 +1301,33 @@ export function deploySecretPlace(plan: DeployPlan, unprefixed: string): SecretP
 
 /**
  * Sets `value` as GitHub's secret at `place`, sealed on this computer; audited by name only (with
- * the phase it belongs to, when one).
+ * the phase it belongs to, when one). Not when GitHub still has exactly this value from here
+ * (`secretStored`), so that its date there changes only with the value. `deps.paths` are those of
+ * the environment the secret belongs to: its folder keeps the date.
  */
 export async function setSecretAt(
-  deps: Pick<PhaseDeps, "audit"> & Partial<Pick<PhaseDeps, "sealedSecrets">>,
+  deps: Pick<PhaseDeps, "audit" | "paths"> & Partial<Pick<PhaseDeps, "sealedSecrets">>,
   github: {
-    api: Pick<GitHubClient, "setActionsSecret" | "setEnvironmentSecret">;
+    api: Pick<GitHubClient, "setActionsSecret" | "setEnvironmentSecret"> & DatedRepository["api"];
     owner: string;
     repo: string;
   },
   place: SecretPlace,
   value: string,
   phase?: PhaseName,
+  options: {
+    /**
+     * The value holds the settings read from the app's server, not this computer's: where something
+     * else stored the secret since this computer did, that stays on record, since this computer's
+     * own values are as old as before.
+     */
+    fromServer?: true;
+  } = {},
 ): Promise<void> {
   const { api, owner, repo } = github;
   if (deps.sealedSecrets !== undefined) {
+    // Stored after this run, when nobody here can ask GitHub for its date.
+    await keepSecretDate(deps.paths, github, place, undefined);
     await deps.sealedSecrets.seal(
       place.name,
       value,
@@ -1312,11 +1338,18 @@ export async function setSecretAt(
     await auditSecret(deps, "set", `${owner}/${repo}`, place, phase);
     return;
   }
-  if (place.environment === undefined) {
-    await api.setActionsSecret(owner, repo, place.name, value);
-  } else {
-    await api.setEnvironmentSecret(owner, repo, place.environment, place.name, value);
-  }
+  if (await secretStored(deps.paths, github, place, value)) return;
+  await storeDated(
+    deps.paths,
+    github,
+    place,
+    value,
+    () =>
+      place.environment === undefined
+        ? api.setActionsSecret(owner, repo, place.name, value)
+        : api.setEnvironmentSecret(owner, repo, place.environment, place.name, value),
+    options,
+  );
   await auditSecret(deps, "set", `${owner}/${repo}`, place, phase);
 }
 
@@ -1404,11 +1437,31 @@ export async function storeNativeRconPassword(
 }
 
 /**
- * Deletes GitHub's secret at `place` (a missing one counts as deleted); audited by name (with the
- * phase it belongs to, when one).
+ * This computer's records no longer say that the Git host has the secret at `place`, once it was
+ * deleted there: one that comes back to the plan is a new one (#580).
+ */
+export async function forgetSecretAt(
+  deps: Pick<PhaseDeps, "paths">,
+  place: SecretPlace,
+): Promise<void> {
+  await forgetSecretDate(deps.paths, place);
+  const record = await readSecretsRecord(deps);
+  // Another place of the same name still has its secret.
+  if (place.environment !== undefined && place.environment !== record?.environment) return;
+  if (record?.names.includes(place.name) !== true) return;
+  const names = record.names.filter((name) => name !== place.name);
+  await writeFileAtomic(
+    deps.paths.files.deploySecrets,
+    `${JSON.stringify({ ...record, names })}\n`,
+  );
+}
+
+/**
+ * Deletes GitHub's secret at `place` (a missing one counts as deleted), and forgets that it has it
+ * ({@link forgetSecretAt}); audited by name (with the phase it belongs to, when one).
  */
 export async function deleteSecretAt(
-  deps: Pick<PhaseDeps, "audit"> & Partial<Pick<PhaseDeps, "sealedSecrets">>,
+  deps: Pick<PhaseDeps, "audit" | "paths"> & Partial<Pick<PhaseDeps, "sealedSecrets">>,
   github: {
     api: Pick<GitHubClient, "deleteActionsSecret" | "deleteEnvironmentSecret">;
     owner: string;
@@ -1425,6 +1478,7 @@ export async function deleteSecretAt(
         ? { kind: "repo" }
         : { kind: "environment", environment: place.environment },
     );
+    await forgetSecretAt(deps, place);
     await auditSecret(deps, "delete", `${owner}/${repo}`, place, phase);
     return;
   }
@@ -1433,6 +1487,7 @@ export async function deleteSecretAt(
   } else {
     await api.deleteEnvironmentSecret(owner, repo, place.environment, place.name);
   }
+  await forgetSecretAt(deps, place);
   await auditSecret(deps, "delete", `${owner}/${repo}`, place, phase);
 }
 
@@ -1453,6 +1508,10 @@ function auditSecret(
     decision: "approved",
   });
 }
+
+/** Where a secret is, without its value. */
+const secretAt = ({ name, environment }: SecretPlace): SecretPlace =>
+  environment === undefined ? { name } : { name, environment };
 
 /** A secret's name with where it lives, when that is a GitHub environment. */
 export function placeText(place: SecretPlace): string {
@@ -1651,6 +1710,11 @@ export async function setDeploySecrets(
     (name) => !names.includes(name) && !deleted.has(name),
   );
   const list = (places: readonly SecretPlace[]) => places.map((place) => `  ${placeText(place)}`);
+  // Those GitHub still has with the same value keep their date there (#580).
+  const same = new Set<string>();
+  for (const place of all) {
+    if (await secretStored(deps.paths, github, secretAt(place), place.value)) same.add(place.name);
+  }
   const approval = await deps.approvals.request({
     kind: "github-secrets",
     title: `Store ${names.length} deploy secrets in GitHub Actions for ${repo}`,
@@ -1670,6 +1734,12 @@ export async function setDeploySecrets(
       options.about ??
         `The app environment contains: ${variableNames.length > 0 ? variableNames.join(", ") : "no variables"}.`,
       ...(options.notes ?? []),
+      ...(same.size > 0
+        ? [
+            "Not stored again, since GitHub has them with the same values (names only):",
+            ...list(all.filter((place) => same.has(place.name))),
+          ]
+        : []),
       ...(stale.length > 0
         ? ["Deleted, since the deploy no longer reads them (names only):", ...list(stale)]
         : []),
@@ -1697,18 +1767,13 @@ export async function setDeploySecrets(
       ? await api.environmentPublicKey(owner, github.repo, environment)
       : undefined;
   for (const place of all) {
-    if (place.environment === undefined) {
-      await api.setActionsSecret(owner, github.repo, place.name, place.value, repositoryKey);
-    } else {
-      await api.setEnvironmentSecret(
-        owner,
-        github.repo,
-        place.environment,
-        place.name,
-        place.value,
-        environmentKey,
-      );
-    }
+    if (same.has(place.name)) continue;
+    const { name, value, environment: where } = place;
+    await storeDated(deps.paths, github, secretAt(place), value, () =>
+      where === undefined
+        ? api.setActionsSecret(owner, github.repo, name, value, repositoryKey)
+        : api.setEnvironmentSecret(owner, github.repo, where, name, value, environmentKey),
+    );
     await auditSecret(deps, "set", repo, place, phase);
   }
   for (const place of [...stale, ...moved]) {
@@ -1749,8 +1814,12 @@ export async function setDeploySecrets(
     });
   }
   deps.reporter.success(
-    environment === undefined
-      ? `Stored ${names.length} deploy secrets in GitHub Actions.`
-      : `Stored ${names.length} deploy secrets in GitHub Actions, ${inEnvironment.length} of them in the GitHub environment ${environment}.`,
+    same.size === names.length
+      ? `GitHub Actions has the ${names.length} deploy secrets already, with the same values.`
+      : `${
+          environment === undefined
+            ? `Stored ${names.length} deploy secrets in GitHub Actions`
+            : `Stored ${names.length} deploy secrets in GitHub Actions, ${inEnvironment.length} of them in the GitHub environment ${environment}`
+        }${same.size === 0 ? "" : ` (${same.size} were there already, with the same values)`}.`,
   );
 }

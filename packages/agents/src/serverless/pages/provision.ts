@@ -39,7 +39,7 @@ import {
   writePlanIfChanged,
 } from "../../shared";
 import type { ServerlessProvisionInput } from "../index";
-import { storeSiteSecrets } from "../shared";
+import { requireSiteValues, storeSiteSecrets } from "../shared";
 import {
   pagesHostnames,
   requireCaaAllowsLetsEncrypt,
@@ -201,6 +201,9 @@ export async function provisionPages(
   // 1. The checks, before any change.
   deps.reporter.step("Checking your Cloudflare and GitHub access");
   const github = await setupGitHub(deps, input.git, services);
+  if (options.secrets !== false) {
+    await requireSiteValues(deps, plan, github, { again: command, planOnly });
+  }
   // OpsCrew's agent runs on servers only: with its token, say why there is none here.
   reportServerAgent(deps, await serverAgentOf(deps, plan, github));
   const { owner, repo } = github;

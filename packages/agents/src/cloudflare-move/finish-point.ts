@@ -480,7 +480,7 @@ async function serverPointAtB(
           { hint: `Run \`${session.command}\` again to see the change and approve it.` },
         );
       }
-      await storeSecrets(session, now.set);
+      await storeSecrets(session, environment, now.set);
       await recordStoredAppEnv(session, environment, now.set);
       await writeApplied(environment, { sha256: hash });
       deps.reporter.success(
@@ -652,7 +652,7 @@ export async function backToA(session: MoveSession, environment: MoveEnvironment
   const { set } = await serverSecrets(session, environment, "a");
   const hash = changeHash(session, environment, set);
   if (set.length === 0 || (await readApplied(environment))?.sha256 === hash) return;
-  await storeSecrets(session, set);
+  await storeSecrets(session, environment, set);
   await recordStoredAppEnv(session, environment, set);
   await writeApplied(environment, { sha256: hash });
 }

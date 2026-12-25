@@ -104,6 +104,19 @@ export async function managedDeployed(
 }
 
 /**
+ * An EC2 host's plan as what a server's plan is read by has it: they go by the plan's recorded
+ * apply, and a cloud's is in its engine's state instead. The plan's file keeps no such record.
+ */
+export async function hostView(
+  deps: Pick<PhaseDeps, "paths" | "clock">,
+  plan: DeployPlan,
+): Promise<DeployPlan> {
+  if (!(await managedDeployed(deps.paths, plan))) return plan;
+  const at = deps.clock.now().toISOString();
+  return { ...plan, deployment: { lastApplyAt: at, firstDeployAt: at, ...plan.deployment } };
+}
+
+/**
  * The stop of a command that needs the state of `environment`'s resources and finds none on this
  * computer: they may still exist, so it never says that nothing is deployed. `so` is what follows
  * from it (`it can't tell whether the secrets exist there`).

@@ -42,7 +42,7 @@ import {
   writePlanIfChanged,
 } from "../../shared";
 import type { ServerlessProvisionInput } from "../index";
-import { storeSiteSecrets } from "../shared";
+import { requireSiteValues, storeSiteSecrets } from "../shared";
 import { requireFreeHostnames, requireOwnWorker, requireWorkersTokens } from "./checks";
 
 /** What is set up at Cloudflare once the infrastructure plan is applied. */
@@ -117,6 +117,12 @@ export async function provisionCloudflareWorkers(
     cloudflare?.accountId ??
     (await setupCloudflareAccount(deps, services, { plan: input.plan })).accountId;
   const github = await setupGitHub(deps, git, services);
+  if (storesSecrets) {
+    await requireSiteValues(deps, input.plan, github, {
+      again: command,
+      planOnly: options.planOnly,
+    });
+  }
   // OpsCrew's agent runs on servers only: with its token, say why there is none here.
   reportServerAgent(deps, await serverAgentOf(deps, input.plan, github));
   const client = sharedCloudflareClient(deps, services);

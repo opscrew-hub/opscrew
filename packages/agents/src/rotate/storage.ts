@@ -199,9 +199,11 @@ export async function pushStorageEnvAndRedeploy(
     again: options.command,
   });
 
-  await setSecretAt(deps, github, deploySecretPlace(plan, "OPSCREW_APP_ENV"), text);
-  for (const [name, copyText] of Object.entries(copySecrets)) {
-    await setSecretAt(deps, github, deploySecretPlace(plan, name), copyText);
+  // The other values are the recorded ones: no date says more of them than before.
+  for (const [name, value] of Object.entries({ OPSCREW_APP_ENV: text, ...copySecrets })) {
+    await setSecretAt(deps, github, deploySecretPlace(plan, name), value, undefined, {
+      fromServer: true,
+    });
   }
 
   await recordAppEnvText(deps, plan, appEnvText(nextRecordedApp));

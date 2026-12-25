@@ -25,6 +25,7 @@ import {
 } from "../design/serverless";
 import { followsBranch } from "../environments/branches";
 import { readRequirements } from "../provision";
+import { requireSiteValues } from "../serverless/shared";
 import { carryRecords, hasDeployment } from "../shared";
 import { auditStep, moveOf, saveMove, warnUnusedApproval } from "./session";
 import {
@@ -279,6 +280,7 @@ async function startSiteMove(
     ...(options.engine !== undefined ? { engine: options.engine } : {}),
     ...(options.approvePlanHash !== undefined ? { approvePlanHash: options.approvePlanHash } : {}),
   });
+  await requireSiteValues(deps, plan, session.github, { again: `${RUN_COMMAND} --to ${to}` });
   if (to === "github-pages") await requireNoPagesSite(session);
   const summary = siteSummary(plan, next, session.github.owner, session.github.repo);
   deps.reporter.info(summaryText(summary, plan));

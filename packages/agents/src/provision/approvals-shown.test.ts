@@ -98,6 +98,8 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "provision/fastly-origin-mtls.ts": { planned: 1 },
   "provision/game-agent.ts": { planned: 1 },
   "provision/git-platform.ts": { applying: 4 },
+  // This computer's values may be older than the app's: a plan stops, a terminal's run asks.
+  "provision/known-values.ts": { stops: 1 },
   "provision/linuxgsm.ts": { planned: 1 },
   // The certificate's upload stops a --plan-only run; its deletion and the filters are planned.
   "provision/load-balancer.ts": { planned: 2, stops: 1 },

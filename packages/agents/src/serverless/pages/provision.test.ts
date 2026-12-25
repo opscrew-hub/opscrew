@@ -128,6 +128,22 @@ async function failure(work: Promise<unknown>): Promise<OpsCrewError> {
 }
 
 describe.skipIf(!findExecutable("git"))("provision on GitHub Pages", () => {
+  it("stops before any change without the live site's generated values (#580)", async () => {
+    const s = await setup();
+    const file = join(s.root, "opscrew", "plan.yaml");
+    const plan = await readArtifact("plan", file);
+    await writeArtifact("plan", file, {
+      ...plan,
+      app: { ...plan.app, env: [{ name: "SESSION_SECRET", secret: true, source: "generated" }] },
+      deployment: { ...plan.deployment, lastApplyAt: "2026-10-23T12:00:00.000Z" },
+    });
+    s.github.secrets.set("OPSCREW_ENV_SESSION_SECRET", "running");
+    const { result, handler } = await s.run();
+    expect((await failure(result)).message).toMatch(/SESSION_SECRET.*Nothing was changed/s);
+    expect(handler.requests).toEqual([]);
+    expect(changes(s.log)).toEqual([]);
+  });
+
   it("sets up a subdomain in the takeover-safe order, every change approved by its hash", async () => {
     const { root, run, log, engine, pages } = await setup();
     const { deps, handler, result } = await run({ pagesVerification: VERIFICATION });

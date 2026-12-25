@@ -89,6 +89,16 @@ export function readDotenvLine(line: string): [string, string] | undefined {
   return [name, value];
 }
 
+/** The variables of an env file OpsCrew wrote ({@link appEnvText}), by name, in its order. */
+export function readAppEnvText(text: string): Map<string, string> {
+  return new Map(
+    text.split(/\r?\n/).flatMap((line) => {
+      const pair = readDotenvLine(line);
+      return pair === undefined ? [] : [pair];
+    }),
+  );
+}
+
 /** The app's env file (`OPSCREW_APP_ENV`): a {@link dotenvLine} per value, sorted by name. */
 export function appEnvText(values: Readonly<Record<string, string>>): string {
   return `${sortedEntries(values)
