@@ -154,6 +154,37 @@ starts, with node-cron or APScheduler for example, run where the app runs all th
 copy of it; on Lambda they don't run on time, and `design` says so. **An app that already has a
 bucket of OpsCrew's keeps it**, also when you run `design` again.
 
+### Old versions of the app's files
+
+OpsCrew's own S3 bucket keeps the old version of each file that the app replaces or deletes, for as long as
+the database's backups are kept and never for less than 7 days. The next `opscrew provision` of an app
+from before turns this on: its approval says so, and it replaces nothing. Old versions cost storage like
+any other file.
+
+**Until now S3 kept every old version without an end.** From that provision on, the versions that were
+replaced or deleted more than that many days ago are deleted for good.
+
+Putting files back to an earlier moment copies old versions on top and deletes the files that weren't
+there then, which leaves their versions too. So it can be undone the same way while the bucket keeps
+those versions. You approve how many files change, come back and are removed, with the first names. A
+file that the app writes after OpsCrew looked is left as it is. When a run stops halfway, the same
+command does what is left.
+
+**The command for it isn't in OpsCrew yet**: `opscrew restore` gets it together with the restore of the
+database. Until then, copy an old version back in S3's console (Show versions).
+
+What can't come back:
+
+- A file whose old version is gone: replaced or deleted longer ago than those days.
+- For a moment longer ago than about 7 days, OpsCrew can't tell a new file from
+  one whose old version is gone. It then leaves every file without a version from that moment as it is,
+  and says how many.
+- A file in S3 Glacier, until you restore it there, and one whose path has `.` or `..` as a part. OpsCrew
+  names the first files that it couldn't put back.
+
+A file over 5 GB is copied in parts and counts as changed again the next time, which does no harm.
+`opscrew destroy` can delete the bucket only once it is empty, old versions included.
+
 ## 4. Built-in cost traps & security guardrails
 
 Before every apply, OpsCrew runs deterministic AWS SecOps checks (`@opscrew/secops`) against your

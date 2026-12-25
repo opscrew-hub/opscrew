@@ -45,7 +45,7 @@ const RUN_MS = 2 * 60 * 60 * 1000;
 
 /** What putting the files back to `moment` does, as {@link planCloudFiles} found it. */
 export interface CloudFilesPlan extends Omit<ManagedCloudFilesAsk, "write"> {
-  /** What an approval binds: the bucket, the moment, the counts and the first names. */
+  /** What an approval binds: the bucket, the moment, the counts, the size and the first names. */
   readonly hash: string;
   readonly found: ManagedCloudFileCounts;
   /** The files it changes, brings back or removes. */
@@ -253,7 +253,7 @@ export async function planCloudFiles(
       { hint: "Run the command again." },
     );
   }
-  const { found, same, unknown, newer, bytes, first } = result;
+  const { found, bytes, first } = result;
   const lines = planLines(run, result, ask);
   const hash = sha256Hex(
     canonicalJson({
@@ -264,11 +264,10 @@ export async function planCloudFiles(
       account,
       region,
       files,
-      ...ask,
+      // Not when OpsCrew looked: a script's second run, which brings the hash, looks again.
+      moment,
+      complete,
       found,
-      same,
-      unknown,
-      newer,
       bytes,
       first,
     }),

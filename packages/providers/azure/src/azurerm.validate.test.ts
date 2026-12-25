@@ -109,6 +109,7 @@ describe.skipIf(!IT_ENABLED)(
         domain: "app.example.com",
         dnsProvider: "cloudflare",
         dataTask: DATA_TASK,
+        filesImage: "node@sha256:0",
         github: { owner: "acme", repo: "web", environmentName: "prod" },
       });
       const result = await runTofuValidate(files);
@@ -138,6 +139,7 @@ describe.skipIf(!IT_ENABLED)(
           environment: "staging",
           target: appService,
           dataTask: DATA_TASK,
+          filesImage: "node@sha256:0",
           github: { owner: "acme", repo: "web", environmentName: "staging" },
         }),
       );
@@ -155,6 +157,7 @@ describe.skipIf(!IT_ENABLED)(
           environment: "dev",
           target: vmCompose,
           dataTask: DATA_TASK,
+          filesImage: "node@sha256:0",
           github: { owner: "acme", repo: "web", environmentName: "dev" },
         }),
       );

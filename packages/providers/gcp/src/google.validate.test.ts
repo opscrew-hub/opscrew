@@ -321,6 +321,14 @@ describe.skipIf(!IT_ENABLED)("GCP HCL OpenTofu validation against hashicorp/goog
       requirements: sampleRequirements(),
       preset: "production-ha",
     });
+    // The bucket of an app that an earlier OpsCrew designed.
+    target.components.storage = {
+      service: "cloud-storage",
+      why: "fixture",
+      monthlyCostUsd: 0.5,
+      config: {},
+      alternatives: [],
+    };
     const files = renderGcpHcl({
       appName: "acme-gcp",
       environment: "prod",

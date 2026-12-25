@@ -64,9 +64,9 @@ async function* filesOf(
   if (file !== undefined) yield file;
 }
 
-/** A file's name for a person: nothing in it moves the cursor or hides a part. */
-export function shownName(name: string): string {
-  return name.replace(/[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}]/gu, "?").slice(0, 200);
+/** A file's name, or an error, for a person: nothing in it moves the cursor or hides a part. */
+export function shownName(name: string, most = 200): string {
+  return name.replace(/[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}]/gu, "?").slice(0, most);
 }
 
 /**
@@ -102,7 +102,10 @@ export async function walkFiles(
       inARow++;
       failed++;
       if (firstFailed.length < FILES_NAMED) {
-        firstFailed.push({ name: shownName(name), why: o.redact(errorText(error)).slice(0, 400) });
+        firstFailed.push({
+          name: shownName(name),
+          why: shownName(o.redact(errorText(error)), 400),
+        });
       }
     }
   }
@@ -144,16 +147,14 @@ export async function walkFiles(
         break;
       }
       const write = () =>
-        old !== undefined
-          ? store.putBack(old, now)
-          : store.remove(now as ManagedCloudFileVersion);
+        old !== undefined ? store.putBack(old, now) : store.remove(now as ManagedCloudFileVersion);
       const work: Promise<void> = act(file.name, write, what).finally(() => running.delete(work));
       running.add(work);
       if (running.size >= AT_ONCE) await Promise.race(running);
     }
   } catch (error) {
     if (!ask.write) throw error;
-    stopped = o.redact(errorText(error)).slice(0, 400);
+    stopped = shownName(o.redact(errorText(error)), 400);
   }
   await Promise.all(running);
   return {

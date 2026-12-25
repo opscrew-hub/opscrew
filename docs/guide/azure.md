@@ -307,6 +307,42 @@ Azure's own SDK, or keep the S3 storage you have and give the app its settings.
 - There are no storage keys. The app signs in with its managed identity: give Azure's SDK the
   `runtime_client_id` output as the client id. That identity may also create the containers it needs.
 
+#### Old versions of the app's files
+
+The storage keeps the old version of each file that the app replaces or deletes, for as long as
+the database's backups are kept and never for less than 7 days. The next `opscrew provision` of an app
+from before turns this on: its approval says so, and it replaces nothing. Old versions cost storage like
+any other file.
+
+Putting files back to an earlier moment copies old versions on top and deletes the files that weren't
+there then, which leaves their versions too. So it can be undone the same way while the storage keeps
+those versions. You approve how many files change, come back and are removed, with the first names. A
+file that the app writes after OpsCrew looked is left as it is. When a run stops halfway, the same
+command does what is left.
+
+**The command for it isn't in OpsCrew yet**: `opscrew restore` gets it together with the restore of the
+database. Until then, copy an old version back in the Azure portal, from a machine in the app's network.
+
+What can't come back:
+
+- A file whose old version is gone: replaced or deleted longer ago than those days, or before the storage kept versions.
+- For a moment longer ago than about 7 days, or from before the storage kept versions, OpsCrew can't tell a new file from
+  one whose old version is gone. It then leaves every file without a version from that moment as it is,
+  and says how many.
+- A container that was deleted: its files' versions go with it.
+- A file's index tags. Its properties and metadata do come back.
+
+**Azure doesn't say when a file was deleted.** So a file that was deleted before the moment comes back
+too, while an old version of it is kept. The approval says so.
+
+Only the app's network reaches the storage, so a container there does the work: OpsCrew's files task, a
+Container Apps job that costs only while it runs. It also runs to count, before you approve anything.
+The first names of the files, and of those that failed, are then in the app's Log Analytics workspace.
+On Container Apps, every app with a storage has the task. On App Service and a virtual machine it shares
+the environment of the database's data task, which you ask for with
+`--set network.dataSubnetCidr=10.42.14.0/27` (about $22 a month). An app there without a database of
+OpsCrew's has no files task.
+
 ### Workers and cron jobs
 
 On Azure, OpsCrew runs only the app's web process. It doesn't run workers (a `Procfile`'s, or a job
