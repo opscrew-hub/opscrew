@@ -11,7 +11,7 @@ import { IMAGES } from "@opscrew/iac-templates";
 import { tfstateFile } from "@opscrew/core";
 import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { expect } from "vitest";
-import { cliAnswer, DOMAIN, deployedResources, ScriptedDestroyEngine } from "../../testing";
+import { APP, cliAnswer, DOMAIN, deployedResources, ScriptedDestroyEngine } from "../../testing";
 import { movingDeps } from "../managed-side";
 import { run } from "./assert";
 import { type CloudHarnessOptions, cloudHarness, finish, planOf, toSwitch } from "./cloud";
@@ -116,6 +116,7 @@ export async function backHarness(options: BackHarnessOptions = {}) {
         }),
   });
   h.hosts.release = release;
+  if (files !== undefined) h.hosts.services = [...h.hosts.services, "garage"];
 
   // The server's fakes, as before anything of the app's is there.
   const server = h.newServer;
@@ -125,7 +126,10 @@ export async function backHarness(options: BackHarnessOptions = {}) {
   delete state.dns;
   h.hosts.hosts.clear();
   const host = () => h.hosts.host(server.ipv4);
-  const empty = () => (options.kind === "mysql" ? "" : host().db) === "empty";
+  const empty = () => 
+    options.kind === "mysql"
+      ? !docker.folders.get(`/srv/data/${APP}/mysql`)?.files.size
+      : host().db === "empty";
   h.both.work = () => host().app && h.app.deployed && h.runs.web > 0 && !empty();
   const imported: string[] = [];
   h.engine.importResource = async (...args: unknown[]) => void imported.push(String(args[1]));
@@ -136,7 +140,12 @@ export async function backHarness(options: BackHarnessOptions = {}) {
   for (const image of [IMAGES.nodeAlpine.ref, IMAGES.mysql.ref]) docker.images.add(image);
   const start = docker.onStart;
   docker.onStart = (container: FakeContainer): FakeRun | undefined => {
-    if (container.image !== IMAGES.nodeAlpine.ref) return start?.(container);
+    if (container.image !== IMAGES.nodeAlpine.ref) {
+      const [, , script = ""] = container.cmd;
+      const empties = container.image === IMAGES.mysql.ref && script.includes('app"');
+      if (empties) docker.folders.get(`/srv/data/${APP}/mysql`)?.files.clear();
+      return empties && !script.includes("sed") ? { exitCode: 0 } : start?.(container);
+    }
     const memory = container.mounts.find((one) => one.memory === true);
     const given = docker.volumes.get(memory?.source ?? "")?.files;
     const fetch = given?.get("fetch.json")?.data;
@@ -232,7 +241,7 @@ export async function backHarness(options: BackHarnessOptions = {}) {
     const usual = cliAnswer(() => h.cli);
     h.handler.answer = (request) => {
       const { approve, confirm } = h.cli;
-      if (request.kind === "repo-write") return true;
+      if (["repo-write", "github-settings"].includes(request.kind)) return true;
       if (request.kind !== "cloudflare-apply" && request.kind !== "host-apply") {
         return usual(request);
       }

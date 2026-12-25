@@ -80,10 +80,10 @@ describe.skipIf(!findExecutable("git"))("a move from AWS to a server (feature 10
     expect(stop).toBeGreaterThan(h.kill.seen.indexOf("runDataTask dump"));
     expect(stop).toBeLessThan(h.kill.seen.lastIndexOf("runDataTask dump"));
     expect(h.clashes).toEqual([]);
-    // Run again it changes nothing.
+    // Run again it only sees to it that the server's proxy runs.
     const seen = h.kill.seen.length;
     expect(await run(h)).toMatchObject({ step: "switched", done: true });
-    expect(h.kill.seen.length).toBe(seen);
+    expect(h.kill.seen.slice(seen)).toEqual(["docker compose up -d caddy"]);
 
     expect(await finish(h)).toMatchObject({ step: "finished", done: true });
     atServer(h);
@@ -122,7 +122,7 @@ describe.skipIf(!findExecutable("git"))("a move from AWS to a server (feature 10
   it("starts the app at the cloud again when the window fails, and repeats it", async () => {
     const h = await ready();
     crashOn(h, "load db");
-    await caught(run(h));
+    await expect(run(h)).rejects.toThrow("interrupted");
     // That was the trial: nothing had stopped.
     expect(h.kill.seen).not.toContain("stopApp");
     h.fail.job = (job, name) => (job === "dump" && name === "move-window" ? "server" : undefined);
@@ -146,7 +146,8 @@ describe.skipIf(!findExecutable("git"))("a move from AWS to a server (feature 10
       const seen = h.kill.seen.length;
       const result = then === "goes on" ? await run(h) : await abort(h);
       expect(result).toMatchObject({ done: true });
-      expect(h.kill.seen[seen]).toBe("startApp");
+      // Right after the server's own app is known to be stopped.
+      expect(h.kill.seen.slice(seen, seen + 2)).toEqual(["docker compose stop app", "startApp"]);
       if (then === "goes on") atServer(h);
       else atCloud(h);
       expect(h.clashes).toEqual([]);
@@ -283,6 +284,8 @@ describe.skipIf(!findExecutable("git"))("a move from AWS to a server (feature 10
   it("moves MySQL too", async () => {
     const h = await switched({ kind: "mysql" });
     expect([h.host().app, h.runs.web]).toEqual([true, 0]);
+    const held = h.hosts.docker(h.server.ipv4).folders.get(`/srv/data/${APP}/mysql`)?.files;
+    expect([...(held?.keys() ?? [])]).toContain("app/orders.ibd");
     expect(h.clashes).toEqual([]);
   });
 });
