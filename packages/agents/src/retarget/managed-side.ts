@@ -1,0 +1,454 @@
+/**
+ * The two sides of a move to AWS, Azure or Google Cloud (feature 104, plan.md decision 10). The old
+ * side keeps every file where it is, so whatever reaches it works as before, and the new side has a
+ * second set of local files (`moving/`) and an infrastructure folder of its own (`…-moving`) until
+ * `--finish`. `opscrew/plan.yaml` is the new side's plan with the move in it, and the move holds the
+ * old side's whole plan.
+ */
+import { mkdir, readFile, rm } from "node:fs/promises";
+import { isAbsolute, join, relative } from "node:path";
+import type {
+  ApprovalRequest,
+  ManagedCloudConnector,
+  ManagedCloudProviderDefinition,
+  ManagedCloudProviderId,
+} from "@opscrew/contracts";
+import {
+  OpsCrewError,
+  type ProjectFiles,
+  type ProjectPaths,
+  toPosixRelative,
+  writeFileAtomic,
+} from "@opscrew/core";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  type DesignOption,
+  type Requirements,
+  type Retarget,
+  readArtifact,
+} from "@opscrew/plan-schema";
+import { z } from "zod";
+import { runAwsDesign, runAwsDestroy, runAwsProvision } from "../aws";
+import { loadAwsPlugin, resolveAwsConnector } from "../aws/loader";
+import type { PhaseDeps } from "../context";
+import { managedCloudflareZone } from "../provision/managed-dns";
+import { databasePassword } from "../provision/managed-values";
+import { chooseEngine, readValidJson, writePlan } from "../shared";
+import { managedCloudName, managedDatabase, previousOutputs } from "../shared/managed-cloud";
+import type { ManagedDnsRecord, ManagedDnsZone } from "../shared/managed-dns";
+import { placedEngine } from "../shared/managed-place";
+import { databaseAt } from "../snapshot/cloud";
+import type { CloudDatabase } from "./managed-copy";
+import { type MoveBase, type MoveSession, moveOf } from "./session";
+import { pendingStop } from "./steps";
+import type { RetargetOptions, RetargetResult, RetargetServices } from "./types";
+
+/** The folder, in OpsCrew's own ones, of what the new side has until the move is finished. */
+const MOVING = "moving";
+
+/** The new side as a step reaches it, with the old side's base: what a stopped app needs to start. */
+export interface CloudSide {
+  readonly base: MoveBase;
+  /** The dependencies whose local files are the new side's. */
+  readonly fresh: PhaseDeps;
+  /** The new side's plan, without the move. */
+  plan: DeployPlan;
+  /** The cloud's name, for messages. */
+  readonly cloud: string;
+}
+
+/** One run of `opscrew retarget` for such a move. */
+export interface CloudMove extends CloudSide {
+  readonly base: MoveSession;
+}
+
+/** The local files of the new side: OpsCrew's own ones of this app in a `moving` folder. */
+export function movingPaths(paths: ProjectPaths): ProjectPaths {
+  const roots = [paths.projectHomeDir, paths.stateDir];
+  const moved = (file: string): string => {
+    for (const root of roots) {
+      const rel = relative(root, file);
+      if (!rel.startsWith("..") && !isAbsolute(rel)) return join(root, MOVING, rel);
+    }
+    return file;
+  };
+  const { shared, ...own } = paths.files;
+  const files = Object.fromEntries(Object.entries(own).map(([name, file]) => [name, moved(file)]));
+  return {
+    ...paths,
+    stateDir: join(paths.stateDir, MOVING),
+    projectHomeDir: join(paths.projectHomeDir, MOVING),
+    files: {
+      ...(files as unknown as Omit<ProjectFiles, "shared">),
+      plan: join(paths.stateDir, MOVING, "plan.yaml"),
+      // Every app and environment has the repository's one.
+      scanReportJson: paths.files.scanReportJson,
+      shared,
+    },
+  };
+}
+
+/** `deps` with the new side's local files. The approvals, the state and the costs stay the app's. */
+export const movingDeps = (deps: PhaseDeps): PhaseDeps => ({
+  ...deps,
+  paths: movingPaths(deps.paths),
+});
+
+/** Where the new side's infrastructure files are until the move is finished. */
+export const movingDir = (dir: string): string => `${dir}-moving`;
+
+/** Where the new side's deploy workflow waits, outside the repository's files, until it is proposed. */
+export function movingWorkflow(paths: ProjectPaths): string {
+  return toPosixRelative(paths.root, join(paths.stateDir, MOVING, "deploy.yml"));
+}
+
+/** The old side's plan, whole, as the move keeps it. */
+export function planOfOldSide(plan: Pick<DeployPlan, "retarget">): DeployPlan {
+  const parsed = DeployPlanSchema.safeParse(moveOf({ plan: plan as DeployPlan }).from.plan);
+  if (parsed.success && parsed.data.retarget === undefined) return parsed.data;
+  throw new OpsCrewError(
+    "ARTIFACT_INVALID",
+    "The move in opscrew/plan.yaml has no whole plan of the side the app leaves (retarget.from.plan), so OpsCrew can't go on with it. Nothing was changed.",
+    {
+      hint: "Put opscrew/plan.yaml back as OpsCrew wrote it (from Git), then run the command again.",
+    },
+  );
+}
+
+const SavedRecord = z.strictObject({
+  type: z.enum(["A", "AAAA", "CNAME"]),
+  name: z.string().min(1),
+  content: z.string().min(1),
+  proxied: z.boolean(),
+  comment: z.string().optional(),
+});
+
+const RecordSchema = z.strictObject({
+  /** The move's own start, so that what another move left is never read as this one's. */
+  startedAt: z.string(),
+  /** The records that send visitors to the app at the cloud, for the switch. */
+  held: z
+    .array(
+      z.strictObject({
+        type: z.enum(["A", "AAAA", "CNAME", "TXT", "CAA"]),
+        name: z.string().min(1),
+        content: z.string().min(1),
+        purpose: z.string(),
+        hideContent: z.boolean().optional(),
+      }),
+    )
+    .optional(),
+  /** The copy made while the old app serves: in the database there, or taken out again. */
+  trial: z.enum(["loaded", "cleared"]).optional(),
+  /** The seconds it took. */
+  seconds: z.number().nonnegative().optional(),
+  /** A finished load of MySQL's is there, of which the data task's `look` says nothing. */
+  filled: z.boolean().optional(),
+  /** The deploy workflow the branch had before, `null` without one. */
+  workflow: z.string().nullable().optional(),
+  /** The domain's records before the switch. */
+  before: z.array(SavedRecord).optional(),
+});
+export type CloudMoveRecord = z.infer<typeof RecordSchema>;
+export type SavedDnsRecord = z.infer<typeof SavedRecord>;
+
+const recordFile = (side: Pick<CloudSide, "fresh">) => join(side.fresh.paths.stateDir, "move.json");
+
+/** What this computer keeps of the move beside `opscrew/plan.yaml`; no secret is in it. */
+export async function readMoveRecord(
+  side: Pick<CloudSide, "fresh" | "base">,
+): Promise<CloudMoveRecord> {
+  const { startedAt } = moveOf(side.base);
+  const kept = await readValidJson(recordFile(side), RecordSchema);
+  return kept?.startedAt === startedAt ? kept : { startedAt };
+}
+
+export async function noteMove(
+  side: Pick<CloudSide, "fresh" | "base">,
+  change: Partial<CloudMoveRecord>,
+): Promise<void> {
+  const next = { ...(await readMoveRecord(side)), ...change };
+  await mkdir(side.fresh.paths.stateDir, { recursive: true });
+  await writeFileAtomic(recordFile(side), `${JSON.stringify(next)}\n`);
+}
+
+/** Deletes what the new side keeps on this computer: its generated values and its records. */
+export async function forgetMovingFiles(deps: Pick<PhaseDeps, "paths">): Promise<void> {
+  for (const root of [deps.paths.stateDir, deps.paths.projectHomeDir]) {
+    await rm(join(root, MOVING), { recursive: true, force: true });
+  }
+}
+
+/** Writes `opscrew/plan.yaml`: the new side's plan with the move in it. */
+export async function writeRepoPlan(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  retarget: Retarget,
+): Promise<void> {
+  const updatedAt = deps.clock.now().toISOString();
+  await writePlan(deps, deps.paths.files.plan, { ...plan, updatedAt, retarget });
+}
+
+/** The hook by which the old side's session records each step in the new side's plan. */
+export const recordIn =
+  (deps: PhaseDeps, side: () => Pick<CloudSide, "plan">) => (retarget: Retarget) =>
+    writeRepoPlan(deps, side().plan, retarget);
+
+/** Writes the new side's own plan, whose workflow waits outside the repository's files. */
+async function writeMovingPlan(side: CloudSide): Promise<DeployPlan> {
+  const { base, fresh, plan } = side;
+  const workflowPath = movingWorkflow(base.deps.paths);
+  const own = { ...plan, cicd: { ...plan.cicd, workflowPath } };
+  await mkdir(fresh.paths.stateDir, { recursive: true });
+  await mkdir(fresh.paths.projectHomeDir, { recursive: true, mode: 0o700 });
+  await writePlan(fresh, fresh.paths.files.plan, own);
+  return own;
+}
+
+/** Takes over what a provision recorded in the new side's own plan. */
+async function readMovingPlan(side: CloudSide): Promise<void> {
+  const { workflowPath } = side.plan.cicd;
+  const plan = await readArtifact("plan", side.fresh.paths.files.plan);
+  side.plan = { ...plan, cicd: { ...plan.cicd, workflowPath } };
+}
+
+/** The new side's deploy workflow as its last provision rendered it. */
+export async function movingWorkflowText(side: Pick<CloudSide, "base">): Promise<string> {
+  const { paths } = side.base.deps;
+  try {
+    return await readFile(join(paths.root, movingWorkflow(paths)), "utf8");
+  } catch (cause) {
+    throw notHere(side, cause);
+  }
+}
+
+/** The stop on a computer that didn't start the move. */
+export function notHere(side: Pick<CloudSide, "base">, cause?: unknown): OpsCrewError {
+  const { paths } = side.base.deps;
+  const folders = [paths.stateDir, paths.projectHomeDir].map((root) => join(root, MOVING));
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    "This computer doesn't have the move's own files (the new side's infrastructure state and its values), so OpsCrew can't go on with the move here. Nothing was changed.",
+    {
+      hint: `Run \`${side.base.command}\` on the computer that started the move, or copy ${folders.join(" and ")} and ${movingDir("opscrew/infra/<environment>")} from there.`,
+      cause,
+    },
+  );
+}
+
+/** What each cloud's phases have in common here. */
+interface CloudPhases {
+  design(
+    deps: PhaseDeps,
+    input: {
+      requirements: Requirements;
+      branch: string;
+      optionId?: string;
+      choose?: (options: readonly DesignOption[]) => Promise<string>;
+    },
+  ): Promise<{ plan: DeployPlan; chosen: DesignOption; warnings: readonly string[] }>;
+  provision(
+    deps: PhaseDeps,
+    input: ProvisionInput,
+  ): Promise<{
+    applyResult?: { outputs: Record<string, unknown> };
+    heldDnsRecords?: readonly ManagedDnsRecord[];
+  }>;
+  destroy(
+    deps: PhaseDeps,
+    input: Pick<ProvisionInput, "plan" | "engine">,
+  ): Promise<{ recordsLeft: readonly string[] }>;
+  plugin(
+    deps: PhaseDeps,
+  ): Promise<{ plugin: ManagedCloudProviderDefinition; connector: ManagedCloudConnector }>;
+}
+
+interface ProvisionInput {
+  readonly plan: DeployPlan;
+  readonly engine: Parameters<typeof runAwsProvision>[1]["engine"];
+  readonly githubRepo: string;
+  readonly holdAddress: true;
+  readonly cloudflare?: ManagedDnsZone;
+  readonly approveHashes?: readonly string[];
+  readonly valueServices: RetargetServices;
+}
+
+/** The clouds a move goes to, each by its own phases. */
+const CLOUDS: Partial<Record<ManagedCloudProviderId, CloudPhases>> = {
+  aws: {
+    design: (deps, input) => runAwsDesign(deps, { ...input, preview: true }),
+    provision: runAwsProvision,
+    destroy: runAwsDestroy,
+    plugin: async (deps) => {
+      const plugin = await loadAwsPlugin(deps);
+      return { plugin, connector: resolveAwsConnector(plugin, deps) };
+    },
+  },
+};
+
+/** True for a cloud `opscrew retarget` moves an app to. */
+export const movesToCloud = (provider: string): provider is ManagedCloudProviderId =>
+  Object.hasOwn(CLOUDS, provider);
+
+/** The phases of the cloud `provider`. */
+export function cloudPhases(provider: ManagedCloudProviderId): CloudPhases {
+  const phases = CLOUDS[provider];
+  if (phases === undefined) throw new Error(`No move goes to ${provider}.`);
+  return phases;
+}
+
+const providerOf = (plan: Pick<DeployPlan, "target">) =>
+  plan.target.provider as ManagedCloudProviderId;
+
+/** The app's infrastructure folder at the new side, as an absolute path. */
+const dirOf = ({ base, plan }: CloudSide) => join(base.deps.paths.root, plan.infra.dir);
+
+async function engineOf(side: CloudSide) {
+  const { base, fresh, plan } = side;
+  const chosen = await chooseEngine(fresh, plan.infra.engine, base.services.engine);
+  return placedEngine(fresh, plan, chosen);
+}
+
+/** The outputs of the new side's infrastructure; empty before its first apply. */
+export async function cloudOutputs(side: CloudSide): Promise<Record<string, unknown>> {
+  return previousOutputs(await engineOf(side), dirOf(side), side.fresh.env);
+}
+
+/** The app's Cloudflare zone; `undefined` with the DNS elsewhere. */
+export const cloudZone = (side: Pick<CloudSide, "fresh" | "plan" | "base">) =>
+  managedCloudflareZone(side.fresh, side.plan, side.base.services);
+
+/** What a step gives, or the stop at a plan that a script approves by its hash. */
+export type OrStop<T> = { readonly value: T } | { readonly stop: RetargetResult };
+
+/**
+ * Runs `phase`, one of a cloud's own, whose plans a script approves one by one: a refused one ends
+ * the run with its hash and the command that goes on, as every step of a move does.
+ */
+export async function orStop<T>(
+  session: MoveSession,
+  deps: PhaseDeps,
+  phase: (deps: PhaseDeps) => Promise<T>,
+): Promise<OrStop<T>> {
+  const { approvals } = deps;
+  let refused: ApprovalRequest | undefined;
+  const watched: PhaseDeps["approvals"] = Object.assign(Object.create(approvals), {
+    request: async (request: ApprovalRequest) => {
+      const record = await approvals.request(request);
+      refused = record.approved ? undefined : request;
+      if (record.approved && record.planHash === session.approve) session.approve = undefined;
+      return record;
+    },
+  });
+  try {
+    return { value: await phase({ ...deps, approvals: watched }) };
+  } catch (error) {
+    const { planHash, confirmPhrase } = refused ?? {};
+    if (deps.interactive || planHash === undefined) throw error;
+    const flags = confirmPhrase === undefined ? [] : ["--confirm", confirmPhrase];
+    return { stop: pendingStop(session, planHash, flags) };
+  }
+}
+
+/**
+ * Makes or updates the infrastructure there, by its own approved plan. The domain keeps leading to
+ * the old side: only what proves it to the cloud is written.
+ */
+export async function provisionCloud(
+  move: CloudMove,
+): Promise<OrStop<{ outputs: Record<string, unknown> }>> {
+  const { base, fresh } = move;
+  const { owner, repo } = base.github;
+  const plan = await writeMovingPlan(move);
+  const zone = await cloudZone(move);
+  const engine = await engineOf(move);
+  const made = await orStop(base, fresh, (deps) =>
+    cloudPhases(providerOf(plan)).provision(deps, {
+      plan,
+      engine,
+      githubRepo: `${owner}/${repo}`,
+      holdAddress: true,
+      valueServices: base.services,
+      ...(zone === undefined ? {} : { cloudflare: zone }),
+      ...(base.approve === undefined ? {} : { approveHashes: [base.approve] }),
+    }),
+  );
+  // Also what one that stopped halfway recorded.
+  await readMovingPlan(move);
+  await writeRepoPlan(base.deps, move.plan, moveOf(base));
+  if ("stop" in made) return made;
+  const { applyResult, heldDnsRecords } = made.value;
+  if (heldDnsRecords !== undefined) await noteMove(move, { held: [...heldDnsRecords] });
+  return { value: { outputs: applyResult?.outputs ?? (await cloudOutputs(move)) } };
+}
+
+/** Deletes the new side's infrastructure, by its own approved plan. */
+export async function destroyCloud(move: CloudMove): Promise<OrStop<readonly string[]>> {
+  const { base, fresh } = move;
+  const plan = await writeMovingPlan(move);
+  const engine = await engineOf(move);
+  const gone = await orStop(base, fresh, (deps) =>
+    cloudPhases(providerOf(plan)).destroy(deps, { plan, engine }),
+  );
+  return "stop" in gone ? gone : { value: gone.value.recordsLeft };
+}
+
+/** The connector's calls a database's move needs, which an older package of the cloud's lacks. */
+export function movesData(
+  connector: ManagedCloudConnector,
+): connector is CloudDatabase["connector"] {
+  const { deleteDump, readDatabase, runDataTask, startDumpUpload } = connector;
+  return [deleteDump, readDatabase, runDataTask, startDumpUpload].every(
+    (call) => call !== undefined,
+  );
+}
+
+/** The app's database at the cloud; `undefined` for an app without one. */
+export async function cloudDatabaseOf(side: CloudSide): Promise<CloudDatabase | undefined> {
+  const { base, fresh, plan, cloud } = side;
+  const kind = managedDatabase(plan);
+  if (kind === undefined) return undefined;
+  const outputs = await cloudOutputs(side);
+  const password = await databasePassword(fresh);
+  if (Object.keys(outputs).length === 0 || password === undefined) throw notHere(side);
+  fresh.redactor.addLiteral(password, "app-env");
+  const { connector, region, service, instance } = await databaseAt(
+    fresh,
+    plan,
+    await engineOf(side),
+  );
+  if (!movesData(connector)) throw new Error(`The ${cloud} package can't take a copy.`);
+  const { storageGb } = (await connector.readDatabase?.({ region, service, instance })) ?? {};
+  if (storageGb === undefined) {
+    throw new OpsCrewError(
+      "PROVIDER_ERROR",
+      `${cloud} didn't say how large the disk of the app's new database is, so OpsCrew copies nothing there. Nothing was changed.`,
+      {
+        hint: `Check in ${cloud}'s console that the database runs, then run \`${base.command}\` again.`,
+      },
+    );
+  }
+  return {
+    deps: fresh,
+    connector,
+    kind: kind.includes("mysql") ? "mysql" : "postgres",
+    appName: plan.app.name,
+    environment: fresh.paths.environment,
+    region,
+    outputs,
+    password,
+    diskGb: storageGb,
+    cloud,
+    sleep: base.services.sleep,
+  };
+}
+
+/** The name of the cloud `provider`, for messages. */
+export const cloudNameOf = (provider: string): string => managedCloudName(provider) ?? provider;
+
+/** The options of a run that continue a move. */
+export type CloudRunOptions = Pick<
+  RetargetOptions,
+  "allowDowntime" | "approvePlanHash" | "dnsSwitched" | "engine" | "services"
+>;
