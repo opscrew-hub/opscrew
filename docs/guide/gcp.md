@@ -154,13 +154,19 @@ jobs](workers-and-cron.md) beside its web process, in the same Docker Compose pr
 - **The server's size:** they have no price of their own, but they need memory. For a new server,
   `design` picks the cheapest size that holds the app with them. A size you chose and a server that
   runs already stay as they are: `design` warns when they are too small and names the size to choose.
-  Another size restarts the server.
+  Another size stops and starts the server, and the approval says so. Its address
+  changes with it, so the domain's record has to follow: the same `provision` changes it at
+  Cloudflare, or tells you what to change.
+  Without its last worker or job, the server stays as large as it is: `design` names the size it
+  would choose now.
 - **A deploy** starts the new version of the app first. Once it answers, each worker and the program
   that starts the jobs finish and stop before their new ones start, so none runs twice. When one of
   them doesn't keep running for 30 seconds, the earlier version of everything comes back and the
   deploy fails.
 - **An app that is deployed already** gets them with the next `design`, `provision` and deploy.
   `provision` names what it adds.
+- **A job that still runs** when a deploy or a restart stops the jobs' program is cut off after
+  10 seconds. See [Workers and cron jobs](workers-and-cron.md#cron-jobs).
 - **Their logs** are on the server: `sudo docker logs opscrew-<worker>-1`, and `opscrew-cron-1` for the
   jobs, after `gcloud compute ssh <server> --tunnel-through-iap`. `npx opscrew logs` and `status`
   don't show them.

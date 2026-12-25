@@ -273,8 +273,10 @@ The app's [workers and cron jobs](workers-and-cron.md) run on that instance too,
 process, as on OpsCrew's servers. They have no price of their own, but they need memory. For a new
 instance, `design` picks the cheapest size of its family that holds the app with them. A type you
 chose and an instance that runs already stay as they are: `design` warns when they are too small and
-names the type to choose. For an app that is deployed, `provision` names the workers and jobs it adds,
-and the next deploy starts them.
+names the type to choose. Another type stops and starts the instance, and the approval says so. Without
+its last worker or job, an instance stays as large as it is: `design` names the type it would choose
+now. For an app that is deployed, `provision` names the workers and jobs it adds, and the next deploy
+starts them. A deploy [cuts off a job](workers-and-cron.md#cron-jobs) that still runs after 10 seconds.
 
 On Lightsail Containers, the `app_endpoint` output is the container service's default domain
 (`<service>.<id>.<region>.cs.amazonlightsail.com`); on Lambda, it is the function URL's host

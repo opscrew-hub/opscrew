@@ -103,6 +103,9 @@ processes:
   [Ruby](https://www.ruby-lang.org/), [PHP](https://www.php.net/) or [bash](https://www.gnu.org/software/bash/)). When the image has none of these, design plans the job turned off and says
   why: give it a `command` that runs the job's code instead.
 - **A run that is still going** when the next one is due is skipped, so jobs never pile up.
+- **A deploy cuts off a running job after 10 seconds:** the cron container stops and starts with
+  the new version. The job doesn't run again before its next time, so make it safe to repeat, or give
+  work that takes longer to a worker, which gets its `stopGraceSeconds` to finish.
 
 ### A plain PHP app's `cron.php`
 
