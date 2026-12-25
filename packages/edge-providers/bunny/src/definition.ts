@@ -35,6 +35,8 @@ export const definition: EdgeProviderDefinition = {
     },
     root: {
       resourceIdOutput: "bunny_pullzone_id",
+      edgeDnsOutputs: { cnameTarget: "pullzone_hostname" },
+      certificateNeedsDns: true,
       render: renderBunnyRoot,
     },
   },

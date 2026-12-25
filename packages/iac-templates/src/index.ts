@@ -122,9 +122,12 @@ export { keepNewerPins } from "./pins-carry";
 export * from "./portainer-host";
 export * from "./portainer-target";
 export {
+  certificateLaterHosts,
   sharesWebFromCloudflare,
   thirdPartyEdgeId,
   usesCompactEdgeCidrs,
+  usesDnssrvEdge,
+  usesDnssrvOriginCertificate,
   usesOriginMtls,
   usesSharedOriginHeader,
   webOnlyFromCloudflare,

@@ -1,8 +1,8 @@
 /**
  * OpsCrew Managed DNS (`dns.provider: "dnssrv"`, #187): the typed client of its record API, as
  * locked on #187. It reads the zone and its records and replaces or deletes the records OpsCrew
- * manages at one hostname (A, AAAA and CAA); every write is made by a records plan approved by its
- * hash ({@link ./records}). The management token comes from `OPSCREW_DNSSRV_TOKEN` only, is added
+ * manages at one hostname (A, AAAA and CAA, or CNAME and ALIAS at an edge proxy); every write is
+ * made by a records plan approved by its hash ({@link ./records}). The management token comes from `OPSCREW_DNSSRV_TOKEN` only, is added
  * to the redactor before any call, and never reaches a plan, a file, a log or an audit entry.
  */
 import type { FetchLike } from "@opscrew/contracts";
@@ -19,7 +19,17 @@ export const DNSSRV_STANDARD_TTL = 300;
 export const DNSSRV_CUTOVER_TTL = 60;
 
 /** A record type OpsCrew manages in OpsCrew Managed DNS. */
-export type DnssrvRecordType = "A" | "AAAA" | "CAA";
+export type DnssrvRecordType = "A" | "AAAA" | "CNAME" | "ALIAS" | "CAA";
+
+/**
+ * The types a replace with `types` takes the place of, besides those (#599): what can't stand
+ * beside them.
+ */
+export function replacedTypes(types: readonly DnssrvRecordType[]): DnssrvRecordType[] {
+  if (types.includes("CNAME")) return ["A", "AAAA", "ALIAS", "CAA"];
+  if (types.includes("ALIAS")) return ["A", "AAAA", "CNAME"];
+  return types.includes("A") || types.includes("AAAA") ? ["CNAME", "ALIAS"] : [];
+}
 
 /** One record of a hostname's record set, as OpsCrew writes it. */
 export interface DnssrvRecordSet {
@@ -32,7 +42,7 @@ const RecordSchema = z.object({
   id: z.string().min(1),
   name: z.string(),
   fqdn: z.string().min(1),
-  // Any type the zone holds (TXT, MX, CNAME, …): OpsCrew manages A, AAAA and CAA only.
+  // Any type the zone holds (TXT, MX, CNAME, …): OpsCrew manages {@link DnssrvRecordType} only.
   type: z.string().min(1),
   content: z.string(),
   ttl: z.number().int().min(1),
@@ -94,6 +104,9 @@ const ZoneSchema = z.object({
   zone: z.string().min(1),
   status: z.enum(["pending_verification", "pending_delegation", "active", "suspended"]),
   nameservers: z.array(z.string()),
+  // The record types a CLI token may write (#599); an older service doesn't say, and takes only
+  // A, AAAA and CAA.
+  recordTypes: z.array(z.string()).optional(),
 });
 
 /** A zone in OpsCrew Managed DNS. */
@@ -113,11 +126,13 @@ export interface DnssrvClient {
   /** The zone's records, or one hostname's. */
   records(zone: string, hostname?: string): Promise<DnssrvRecord[]>;
   /**
-   * Replaces the OpsCrew-managed records of the types in `records` at `hostname`; other types are
-   * kept. A record OpsCrew did not create there is refused (409).
+   * Replaces the OpsCrew-managed records of the types in `records` at `hostname`, and in the same
+   * step those that can't stand beside them: a CNAME (alone in its call) takes the place of every
+   * other one, an ALIAS (alone too) that of A, AAAA and CNAME, and A or AAAA that of CNAME and
+   * ALIAS. Other types are kept. A record OpsCrew did not create there is refused (409).
    */
   replace(zone: string, hostname: string, records: readonly DnssrvRecordSet[]): Promise<void>;
-  /** Deletes the OpsCrew-managed records of `types` (all A, AAAA and CAA without) at `hostname`. */
+  /** Deletes the OpsCrew-managed records of `types` (every type it manages without) at `hostname`. */
   remove(zone: string, hostname: string, types?: readonly DnssrvRecordType[]): Promise<number>;
 }
 

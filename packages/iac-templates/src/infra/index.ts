@@ -16,7 +16,12 @@ import {
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import { type ManagedLoadBalancerRoot, managedLoadBalancerRoot } from "../load-balancer";
-import { thirdPartyEdgeId, webOnlyFromCloudflare } from "../predicates";
+import {
+  certificateLaterHosts,
+  thirdPartyEdgeId,
+  usesDnssrvEdge,
+  webOnlyFromCloudflare,
+} from "../predicates";
 import { cloudTarget, wrongTarget } from "../providers";
 import type { InfraLayout, LayoutSide, RenderContext, RenderedFile, ServerModule } from "../types";
 import {
@@ -355,7 +360,9 @@ function thirdPartyEdgeRoots(
 
   if (splitDns) {
     const dnsDef = edgeProvider(dnsId);
-    const dnsOutputs = edgeDef?.terraform.root?.edgeDnsOutputs;
+    // Only an edge that proves its names by DNS is paired with another provider's DNS module.
+    const outputs = edgeDef?.terraform.root?.edgeDnsOutputs;
+    const dnsOutputs = outputs?.tlsValidationRecords === undefined ? undefined : outputs;
     const edgeDns =
       dnsOutputs === undefined
         ? undefined
@@ -422,12 +429,33 @@ function thirdPartyEdgeRoots(
           hasDomainVar,
           ...(ctx.edge?.dnsZoneId === undefined ? {} : { dnsZoneId: ctx.edge.dnsZoneId }),
           ...(splitDns ? { dependsOnDnsModule: true } : {}),
+          ...(usesDnssrvEdge(plan) ? { certificateLater: certificateLaterHosts(plan) } : {}),
         }),
       });
     }
   }
 
   return entries;
+}
+
+/**
+ * What the records in OpsCrew Managed DNS need of the edge in front of them (#599), under the same
+ * names for every edge: `edge_cname_target`, and `edge_ipv4_targets`, `edge_ipv6_targets` and
+ * `edge_tls_validation_records` when it has them.
+ */
+function edgeRecordOutputs(edgeRoots: readonly ThirdPartyEdgeEntry[]): string[] {
+  return edgeRoots.flatMap(({ def }) => {
+    const names = def.terraform.root?.edgeDnsOutputs;
+    if (names === undefined) return [];
+    return (
+      [
+        ["edge_cname_target", names.cnameTarget],
+        ["edge_ipv4_targets", names.ipv4Targets],
+        ["edge_ipv6_targets", names.ipv6Targets],
+        ["edge_tls_validation_records", names.tlsValidationRecords],
+      ] as const
+    ).flatMap(([name, of]) => (of === undefined ? [] : output(name, `module.edge.${of}`)));
+  });
 }
 
 function mainTf(
@@ -710,6 +738,7 @@ function outputsTf(
       : []),
     ...output("url", url),
     ...edgeRoots.flatMap((entry) => entry.contribution.outputLines),
+    ...(usesDnssrvEdge(plan) ? edgeRecordOutputs(edgeRoots) : []),
     ...serversOutput(shape),
     ...extraServersOutput(shape.extras),
     ...(cryptVol?.outputs ?? []),

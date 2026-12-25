@@ -2,12 +2,14 @@
  * The records an app needs in OpsCrew Managed DNS (`dns.provider: "dnssrv"`, #187), as a plan of
  * their own after the server's address is known: the domain's A (and AAAA when the server has
  * IPv6), the same at `www.` with `dns.www`, and CAA for the certificate's issuers (none on the zone
- * apex). The plan holds the records there now beside the wanted ones, is hashed, approved as
+ * apex). Behind an edge proxy (`dns.edge`, #599) the names point at the edge instead: a CNAME, at
+ * the zone's apex the edge's anycast addresses or an ALIAS, with no CAA. The plan holds the records there now beside the wanted ones, is hashed, approved as
  * `iac-apply` by its hash (`--approve <hash>` in a script; `--yes` never grants it), read again
  * after the approval and written only when nothing changed in between (Constitution I).
  */
 import type { PhaseName } from "@opscrew/contracts";
 import { canonicalJson, listText, OpsCrewError, sha256Hex } from "@opscrew/core";
+import { edgeProvider } from "@opscrew/edge-providers";
 import { caaIssuers } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -21,10 +23,15 @@ import {
   type DnssrvRecordSet,
   type DnssrvRecordType,
   type DnssrvZone,
+  replacedTypes,
 } from "./client";
+import { type DnssrvEdge, edgeProvesByDns, validationNames } from "./edge";
 
 /** The record types OpsCrew manages at an app's hostnames, in the plan's order. */
-const TYPES: readonly DnssrvRecordType[] = ["A", "AAAA", "CAA"];
+const TYPES: readonly DnssrvRecordType[] = ["A", "AAAA", "CNAME", "ALIAS", "CAA"];
+
+/** The types that carry an address: two of them at one name would split the visitors. */
+const ADDRESS_TYPES: readonly string[] = ["A", "AAAA", "ALIAS"];
 
 /** One hostname's wanted records. */
 export interface DnssrvHostRecords {
@@ -74,12 +81,14 @@ export function dnssrvTargetDomain(
  * The records the app's domain needs, pointing at the server's `address`. `plan.dns.zone` must be
  * the zone's apex (the CAA records need it: none on the apex, where CAA would bind every name).
  * For a preview environment (#203), writes one DNS-only wildcard A/AAAA record set at
- * `*.<previews.domain>` (no `www.`, no apex CAA).
+ * `*.<previews.domain>` (no `www.`, no apex CAA). With an `edge` the names point at it, and its
+ * validation records are wanted too.
  */
 export function wantedDnssrvRecords(
   plan: DeployPlan,
   address: ServerAddress,
   ttl: number = DNSSRV_STANDARD_TTL,
+  edge?: DnssrvEdge,
 ): DnssrvHostRecords[] {
   // `ttl` is the addresses' (60 during a move's cutover); CAA keeps the standard TTL.
   const addresses = (): DnssrvRecordSet[] => [
@@ -92,6 +101,7 @@ export function wantedDnssrvRecords(
   }
   const domain = plan.dns.domain;
   if (domain === undefined) return [];
+  if (edge !== undefined) return edgeRecords(plan, domain, edge);
   const caa = caaIssuers(plan).map(
     (issuer): DnssrvRecordSet => ({
       type: "CAA",
@@ -108,6 +118,44 @@ export function wantedDnssrvRecords(
   ];
 }
 
+/** The records of an app behind an edge (#599). */
+function edgeRecords(plan: DeployPlan, domain: string, edge: DnssrvEdge): DnssrvHostRecords[] {
+  const set = (type: DnssrvRecordType, contents: readonly string[]): DnssrvRecordSet[] =>
+    contents.map((content) => ({ type, content, ttl: DNSSRV_STANDARD_TTL }));
+  const at = (hostname: string): DnssrvRecordSet[] => {
+    if (hostname !== plan.dns.zone) return set("CNAME", [edge.cname]);
+    // Anycast addresses take each visitor to the nearest of the edge's locations; an ALIAS is
+    // resolved where OpsCrew's name servers are.
+    return edge.ipv4.length > 0
+      ? [...set("A", edge.ipv4), ...set("AAAA", edge.ipv6)]
+      : set("ALIAS", [edge.cname]);
+  };
+  const www = domain.startsWith("www.") ? [] : [`www.${domain}`];
+  return [
+    { hostname: domain, records: at(domain) },
+    ...www.map((hostname) => ({ hostname, records: plan.dns.www ? at(hostname) : [] })),
+    ...edge.validation.map(({ name, target }) => ({
+      hostname: name,
+      records: set("CNAME", [target]),
+    })),
+  ];
+}
+
+/**
+ * The names of validation records OpsCrew may have written for an edge that is gone or needs none
+ * now (#599): looked at so its own are deleted. An older service holds none.
+ */
+function leftoverValidation(
+  zone: DnssrvZone,
+  domain: string | undefined,
+  wanted: readonly DnssrvHostRecords[],
+): DnssrvHostRecords[] {
+  if (domain === undefined || zone.recordTypes?.includes("CNAME") !== true) return [];
+  return validationNames(domain)
+    .filter((name) => !wanted.some(({ hostname }) => hostname === name))
+    .map((hostname) => ({ hostname, records: [] }));
+}
+
 /** The hostnames whose records the app needs, and the types it needs there, without an address. */
 function wantedTypes(plan: DeployPlan): { hostname: string; types: DnssrvRecordType[] }[] {
   const previewDomain = plan.environment?.previews?.domain;
@@ -116,6 +164,21 @@ function wantedTypes(plan: DeployPlan): { hostname: string; types: DnssrvRecordT
   }
   const domain = plan.dns.domain;
   if (domain === undefined) return [];
+  if (plan.dns.edge !== undefined) {
+    const hosts = [domain, ...(plan.dns.www ? [`www.${domain}`] : [])];
+    return [
+      ...hosts.map((hostname) => ({
+        hostname,
+        types: [hostname === plan.dns.zone ? "ALIAS" : "CNAME"] as DnssrvRecordType[],
+      })),
+      ...(edgeProvesByDns(plan)
+        ? hosts.map((host) => ({
+            hostname: `_acme-challenge.${host}`,
+            types: ["CNAME"] as DnssrvRecordType[],
+          }))
+        : []),
+    ];
+  }
   return [
     {
       hostname: domain,
@@ -129,16 +192,22 @@ function wantedTypes(plan: DeployPlan): { hostname: string; types: DnssrvRecordT
 
 /**
  * A record OpsCrew did not create that stands in the way at `hostname`: of a type the app needs
- * there, or a CNAME, which can't sit beside any other record.
+ * there, one that carries an address beside the app's, or a CNAME, which can't sit beside any
+ * other record (so any record is in the way of a CNAME the app needs).
  */
 function foreignRecord(
   there: readonly DnssrvRecord[],
   types: readonly DnssrvRecordType[],
 ): DnssrvRecord | undefined {
+  const needed: readonly string[] = types;
+  const addressed = needed.some((type) => ADDRESS_TYPES.includes(type));
   return there.find(
     (r) =>
-      r.type === "CNAME" ||
-      ((types as readonly string[]).includes(r.type) && r.managedBy !== "opscrew"),
+      r.managedBy !== "opscrew" &&
+      (r.type === "CNAME" ||
+        needed.includes("CNAME") ||
+        needed.includes(r.type) ||
+        (addressed && ADDRESS_TYPES.includes(r.type))),
   );
 }
 
@@ -155,8 +224,8 @@ function foreignStop(hostname: string, record: DnssrvRecord, after: string): Ops
 
 /**
  * What can be checked before the server exists, so nothing is created and paid for when the
- * records can't be written after it (read-only): `dns.edge`, the token, the zone and a record
- * OpsCrew did not create at a name the app needs. Answers the zone.
+ * records can't be written after it (read-only): the token, the zone, what an edge in front of the
+ * domain needs, and a record OpsCrew did not create at a name the app needs. Answers the zone.
  */
 export async function preflightDnssrv(
   deps: Pick<PhaseDeps, "reporter">,
@@ -164,8 +233,9 @@ export async function preflightDnssrv(
 ): Promise<DnssrvZone | undefined> {
   const { client, plan } = input;
   if (dnssrvTargetDomain(plan) === undefined) return undefined;
-  refuseEdge(plan);
+  refuseOpenFastly(plan);
   const zone = await findDnssrvZone(client, plan, deps.reporter);
+  refuseZoneForEdge(plan, zone);
   const zoned: DeployPlan = { ...plan, dns: { ...plan.dns, zone: zone.zone } };
   for (const { hostname, types } of wantedTypes(zoned)) {
     const foreign = foreignRecord(await client.records(zone.zone, hostname), types);
@@ -174,17 +244,101 @@ export async function preflightDnssrv(
   return zone;
 }
 
-/** dns.edge in front of OpsCrew Managed DNS isn't supported yet: its records need a CNAME. */
-function refuseEdge(plan: DeployPlan): void {
-  if (plan.dns.edge === undefined) return;
-  const target = dnssrvTargetDomain(plan) ?? plan.dns.domain ?? "the domain";
-  throw new OpsCrewError(
+/** The edge's name as users know it. */
+const edgeName = (plan: DeployPlan): string =>
+  plan.dns.edge === undefined ? "the edge" : edgeProvider(plan.dns.edge).displayName;
+
+/** The stop when the edge's hostname isn't known: never the server's address instead. */
+function unknownEdge(plan: DeployPlan): OpsCrewError {
+  return new OpsCrewError(
     "PHASE_PRECONDITION",
-    `dns.edge (${plan.dns.edge}) in front of OpsCrew Managed DNS isn't supported yet: OpsCrew would point ${target} at the server past the edge. Nothing was changed.`,
+    `OpsCrew doesn't know ${edgeName(plan)}'s hostname for ${dnssrvTargetDomain(plan) ?? "the domain"} yet, so it wrote none of the domain's records in OpsCrew Managed DNS.`,
     {
-      hint: "Remove dns.edge from opscrew/plan.yaml to serve the app directly, then run the command again.",
+      hint: "Run `opscrew provision`: its infrastructure plan creates the edge, and the records follow it.",
     },
   );
+}
+
+/** An OpsCrew Managed DNS without CNAME and ALIAS can't point a name at an edge. */
+function refuseOldService(plan: DeployPlan, zone: DnssrvZone): void {
+  if (["CNAME", "ALIAS"].every((type) => zone.recordTypes?.includes(type))) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `Pointing a domain at ${edgeName(plan)} is not available in this Managed DNS service yet: it takes no CNAME and ALIAS records from OpsCrew. Nothing was changed.`,
+    {
+      hint: "Update the Managed DNS service if you run it yourself, or remove dns.edge from opscrew/plan.yaml to serve the app directly, then run the command again.",
+    },
+  );
+}
+
+/**
+ * What a zone must have before an edge in front of it is created (#599). An edge that proves its
+ * names only once they point at it, and a server that gets its certificate through the zone's DNS,
+ * need the zone delegated.
+ */
+function refuseZoneForEdge(plan: DeployPlan, zone: DnssrvZone): void {
+  if (plan.dns.edge === undefined) return;
+  refuseOldService(plan, zone);
+  if (zone.status === "active" || edgeProvesByDns(plan)) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${zone.zone} is not delegated to OpsCrew Managed DNS yet (${zone.status.replace(/_/g, " ")}), and ${edgeName(plan)} and the server get their certificates only once it is. Nothing was changed.`,
+    {
+      hint: `Set ${listText(zone.nameservers)} as the domain's name servers at your registrar, wait until the OpsCrew dashboard shows the zone as active, then run the command again.`,
+    },
+  );
+}
+
+/**
+ * An edge that connects with a client certificate brings the server's own certificate with it, only
+ * while the server is closed to everyone else; open to everyone, the server would ask Let's Encrypt
+ * for one, whose check ends at the edge.
+ */
+function refuseOpenFastly(plan: DeployPlan): void {
+  if (plan.dns.edge === undefined || plan.security.httpAllowedFrom === "edge") return;
+  if (edgeProvider(plan.dns.edge).capabilities.originAuth !== "mtls") return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `With ${edgeName(plan)} in front of OpsCrew Managed DNS the server must take web traffic from ${edgeName(plan)} only (security.httpAllowedFrom: edge): open to everyone, it could get no certificate of its own. Nothing was changed.`,
+    {
+      hint: "Set security.httpAllowedFrom to edge in opscrew/plan.yaml, then run the command again.",
+    },
+  );
+}
+
+/**
+ * What the approval of records that point at an edge says besides the changes (#599): how long
+ * HTTPS can fail, before it happens, and what an ALIAS costs. Not part of the plan's hash.
+ */
+function edgeNotes(
+  plan: DeployPlan,
+  planned: DnssrvRecordsPlan,
+  edge: DnssrvEdge | undefined,
+): string[] {
+  if (edge === undefined) return [];
+  const puts = planned.changes.filter(
+    ({ change, hostname }) => change === "put" && !hostname.startsWith("_acme-challenge."),
+  );
+  const notes: string[] = [];
+  if (puts.length > 0 && !edgeProvesByDns(plan)) {
+    const hosts = listText([...new Set(puts.map(({ hostname }) => hostname))]);
+    const live = planned.changes.some(
+      ({ hostname, type, current }) =>
+        current.length > 0 &&
+        (type === "A" || type === "AAAA") &&
+        puts.some((put) => put.hostname === hostname),
+    );
+    notes.push(
+      `HTTPS at ${hosts}: ${edge.displayName} gets the certificate only once the name points at it. ${live ? "The app is served there directly now, so from this change until then HTTPS fails for its visitors" : "Until then HTTPS fails there"}: usually some minutes, up to about half an hour (resolvers keep the old records for up to 5 minutes, then the certificate is issued).${live ? " Pick a quiet time." : ""}`,
+    );
+  }
+  const alias = puts.find(({ type }) => type === "ALIAS");
+  if (alias !== undefined) {
+    notes.push(
+      `ALIAS at ${alias.hostname}: the edge's hostname is resolved near OpsCrew's name servers, so ${edge.displayName} may serve every visitor from a location near them, not near the visitor. A name with a CNAME (www.${planned.zone} or another subdomain as dns.domain) avoids that.`,
+    );
+  }
+  return notes;
 }
 
 /**
@@ -283,11 +437,6 @@ export async function planDnssrvRecords(
   )) {
     const there = await client.records(input.zone, hostname);
     const needed = TYPES.filter((type) => records.some((r) => r.type === type));
-    // An address of either family the app needs: a foreign A or AAAA beside it splits visitors.
-    if (needed.includes("A") || needed.includes("AAAA")) {
-      for (const family of ["A", "AAAA"] as const)
-        if (!needed.includes(family)) needed.push(family);
-    }
     const foreign = needed.length === 0 ? undefined : foreignRecord(there, needed);
     if (foreign !== undefined) throw foreignStop(hostname, foreign, "Nothing was changed.");
     for (const type of TYPES) {
@@ -321,7 +470,8 @@ function describe(plan: DnssrvRecordsPlan): string {
 }
 
 /**
- * The app's records plan for the server's `address`, read-only: its zone found, the wanted records
+ * The app's records plan for the server's `address`, or for the `edge` in front of it (needed with
+ * `dns.edge`: never the server's address instead), read-only: its zone found, the wanted records
  * computed and compared. Used to show the plan (with its hash) and to tell its hash apart from the
  * infrastructure plan's among `--approve` hashes.
  */
@@ -331,17 +481,20 @@ export async function dnssrvRecordsPlan(
   address: ServerAddress,
   reporter?: Pick<PhaseDeps["reporter"], "warn">,
   ttl?: number,
+  edge?: DnssrvEdge,
 ): Promise<{
   request: { app: string; zone: string; wanted: DnssrvHostRecords[] };
   plan: DnssrvRecordsPlan;
 }> {
-  refuseEdge(plan);
+  if (plan.dns.edge !== undefined && edge === undefined) throw unknownEdge(plan);
   const zone = await findDnssrvZone(client, plan, reporter);
+  if (plan.dns.edge !== undefined) refuseOldService(plan, zone);
   const zoned: DeployPlan = { ...plan, dns: { ...plan.dns, zone: zone.zone } };
+  const wanted = wantedDnssrvRecords(zoned, address, ttl, edge);
   const request = {
     app: plan.app.name,
     zone: zone.zone,
-    wanted: wantedDnssrvRecords(zoned, address, ttl),
+    wanted: [...wanted, ...leftoverValidation(zone, plan.dns.domain, wanted)],
   };
   return { request, plan: await planDnssrvRecords(client, request) };
 }
@@ -357,6 +510,8 @@ export async function syncDnssrvRecords(
     client: DnssrvClient;
     plan: DeployPlan;
     address: ServerAddress;
+    /** The edge the names point at, from the infrastructure's outputs; needed with `dns.edge`. */
+    edge?: DnssrvEdge;
     planOnly: boolean;
     command: string;
     phase: PhaseName;
@@ -385,6 +540,7 @@ export async function syncDnssrvRecords(
     input.address,
     deps.reporter,
     input.ttl,
+    input.edge,
   );
   if (planned.changes.length === 0) {
     deps.reporter.success(
@@ -392,7 +548,7 @@ export async function syncDnssrvRecords(
     );
     return { plan: planned, applied: false };
   }
-  const details = describe(planned);
+  const details = [describe(planned), ...edgeNotes(plan, planned, input.edge)].join("\n");
   deps.reporter.info(details);
   if (input.planOnly) {
     deps.reporter.info(
@@ -436,7 +592,10 @@ export async function syncDnssrvRecords(
           wanted.filter((r) => puts.includes(r.type)),
         );
       }
-      if (deletes.length > 0) await client.remove(planned.zone, hostname, deletes);
+      // The put above took the place of the types that can't stand beside its own.
+      const gone = replacedTypes(puts);
+      const rest = deletes.filter((type) => !gone.includes(type));
+      if (rest.length > 0) await client.remove(planned.zone, hostname, rest);
       written.push(...here.map((c) => `${c.type} ${hostname}`));
     }
   } catch (error) {
@@ -477,15 +636,25 @@ export async function syncDnssrvRecords(
 }
 
 /**
- * The removal plan scoped to this deployment: OpsCrew-managed A and AAAA records only where every
- * address is the deployment's (another OpsCrew deployment may have reused the domain since), and
- * CAA only at a name whose address records go. Answers the plan, hashed again, and what stays.
+ * The removal plan scoped to this deployment: OpsCrew-managed address records only where every
+ * one points at the deployment's server or edge (another OpsCrew deployment may have reused the
+ * domain since), and CAA only at a name whose address records go. Answers the plan, hashed again, and what stays.
  */
 function scopedRemoval(
   planned: DnssrvRecordsPlan,
   address: ServerAddress | undefined,
+  edge: DnssrvEdge | undefined,
 ): { plan: DnssrvRecordsPlan; left: string[] } {
-  const ours = new Set([address?.ipv4, address?.ipv6].filter((ip) => ip !== undefined));
+  const ours = new Set(
+    [
+      address?.ipv4,
+      address?.ipv6,
+      edge?.cname,
+      ...(edge?.ipv4 ?? []),
+      ...(edge?.ipv6 ?? []),
+      ...(edge?.validation ?? []).map(({ target }) => target),
+    ].filter((content) => content !== undefined),
+  );
   const addressOf = (line: string) => line.slice(0, line.lastIndexOf(" "));
   const left: string[] = [];
   const keep = (change: DnssrvRecordChange) =>
@@ -507,7 +676,7 @@ function scopedRemoval(
 
 /**
  * `opscrew destroy` (#187): deletes the records OpsCrew wrote for this deployment in OpsCrew Managed
- * DNS (A and AAAA at its recorded `address`, and CAA, at the domain and at `www.`), never anyone
+ * DNS (at its recorded `address` or its `edge`, and CAA, at the domain and at `www.`), never anyone
  * else's, through a records plan of their own approved by its hash with the app's typed name,
  * planned again after the approval. Address records of another address are left and named in
  * `left`. Nothing of OpsCrew's there asks nothing.
@@ -521,6 +690,8 @@ export async function removeDnssrvRecords(
     phase: PhaseName;
     /** The deployment's address as recorded before the teardown; unknown: no address records go. */
     address: ServerAddress | undefined;
+    /** The edge's names, read before the teardown; unknown: records that point at an edge stay. */
+    edge?: DnssrvEdge;
   },
 ): Promise<DnssrvRecordsOutcome & { left: string[] }> {
   const { client, plan, command } = input;
@@ -538,14 +709,15 @@ export async function removeDnssrvRecords(
   const request = {
     app: plan.app.name,
     zone: zone.zone,
-    wanted: hostnames.map((hostname) => ({
-      hostname,
-      records: [] as DnssrvRecordSet[],
-    })),
+    wanted: [
+      ...hostnames.map((hostname) => ({ hostname, records: [] as DnssrvRecordSet[] })),
+      ...leftoverValidation(zone, domain, []),
+    ],
   };
   const { plan: planned, left } = scopedRemoval(
     await planDnssrvRecords(client, request),
     input.address,
+    input.edge,
   );
   if (planned.changes.length === 0) return { plan: planned, applied: false, left };
   const details = describe(planned);
@@ -563,7 +735,7 @@ export async function removeDnssrvRecords(
     },
   });
   await deps.approvals.assertApprovedPlan(planned.planHash, { allowDestroy: true });
-  const again = scopedRemoval(await planDnssrvRecords(client, request), input.address);
+  const again = scopedRemoval(await planDnssrvRecords(client, request), input.address, input.edge);
   if (again.plan.planHash !== planned.planHash) {
     throw new OpsCrewError(
       "PLAN_HASH_MISMATCH",

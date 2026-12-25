@@ -11,6 +11,7 @@ import {
   type DnssrvRecordSet,
   type DnssrvRecordType,
   type DnssrvZone,
+  replacedTypes,
 } from "./client";
 
 export class FakeDnssrv implements DnssrvClient {
@@ -69,7 +70,7 @@ export class FakeDnssrv implements DnssrvClient {
     await this.zone(zone);
     const types = [...new Set(records.map((r) => r.type))];
     this.check(zone, hostname, records, types);
-    const conflicts: string[] = [...types, ...replacedBy(types)];
+    const conflicts: string[] = [...types, ...replacedTypes(types)];
     if (
       this.stored.some(
         (r) =>
@@ -148,11 +149,4 @@ export class FakeDnssrv implements DnssrvClient {
     if (zone === undefined) throw new Error(`no zone for ${fqdn} in the fake`);
     return zone;
   }
-}
-
-/** The types a call with `types` takes the place of, besides those (#599). */
-function replacedBy(types: readonly DnssrvRecordType[]): DnssrvRecordType[] {
-  if (types.includes("CNAME")) return ["A", "AAAA", "ALIAS", "CAA"];
-  if (types.includes("ALIAS")) return ["A", "AAAA", "CNAME"];
-  return types.includes("A") || types.includes("AAAA") ? ["CNAME", "ALIAS"] : [];
 }
