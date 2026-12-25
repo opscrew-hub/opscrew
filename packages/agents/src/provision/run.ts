@@ -309,6 +309,7 @@ import {
 } from "./disk-guard";
 import {
   closedServerNote,
+  deployedEdge,
   edgeApprovalNotes,
   edgeCertificateStep,
   namesBeforeEdgeGoes,
@@ -1432,6 +1433,7 @@ async function provisionFlow(
   }
   const learned = withLearnedZone(deps, plan, cloudflare, command);
   // An edge's certificates that went with it are asked for again once its names point at it (#599).
+  const edgeBefore = previews ? undefined : await deployedEdge(deps, learned.plan);
   plan = withServedEdgeNames(learned.plan);
 
   // 3. Engine, state encryption, deploy key

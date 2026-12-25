@@ -6,6 +6,7 @@
  * deletes an edge, its names go to the server.
  */
 
+import { join } from "node:path";
 import {
   type AppTlsLook,
   planDnssrvAcmeTls,
@@ -18,14 +19,16 @@ import {
   isUserFacingError,
   listText,
   OpsCrewError,
+  readTextIfExists,
   realSleep,
   sha256Hex,
 } from "@opscrew/core";
-import { edgeProvider } from "@opscrew/edge-providers";
+import { EDGE_PROVIDERS, edgeProvider } from "@opscrew/edge-providers";
 import {
   ACME_DNS01_HOOK_SCRIPT,
   certificateLaterHosts,
   IMAGES,
+  rootMainFile,
   usesCompactEdgeCidrs,
   usesDnssrvOriginCertificate,
 } from "@opscrew/iac-templates";
@@ -407,6 +410,34 @@ export async function replaceOriginCertificateToken(
     command,
     phase,
   });
+}
+
+/**
+ * The edge that proxied the app's names in the infrastructure as last committed, or as it is on
+ * disk without a commit: a run that only planned has written the files already.
+ */
+export async function deployedEdge(
+  deps: Pick<PhaseDeps, "paths" | "runner">,
+  plan: DeployPlan,
+): Promise<string | undefined> {
+  const { lastApplyAt, destroyedAt } = plan.deployment;
+  if (lastApplyAt === undefined || destroyedAt !== undefined) return undefined;
+  const mainFile = rootMainFile(plan);
+  const read = async (path: string) => {
+    const { root } = deps.paths;
+    const shown = await deps.runner
+      .run("git", ["show", `HEAD:${path}`], { cwd: root })
+      .catch(() => undefined);
+    return shown?.exitCode === 0 ? shown.stdout : await readTextIfExists(join(root, path));
+  };
+  const [main, values] = [
+    await read(mainFile),
+    await read(mainFile.replace(/main\.tf$/, "terraform.tfvars.json")),
+  ];
+  // DNS only: the edge's module is there, and no visitor goes through it.
+  if (/"[a-z]+_proxied": false/.test(values ?? "")) return undefined;
+  const module = /module "edge" \{\s+source = "\.\.\/modules\/([a-z0-9-]+)"/.exec(main ?? "")?.[1];
+  return EDGE_PROVIDERS.find(({ terraform }) => terraform.module?.name === module)?.id;
 }
 
 /**
