@@ -608,18 +608,19 @@ export async function requireNewestValues(
   const generated = new Set(generatedNames(plan, settled).app);
   const has = (name: string) =>
     (keptOf({ variable: name }) ?? recorded?.app[name] ?? recorded?.build[name]) !== undefined;
-  const hasAll = (name: string) =>
+  // One of several is enough: another one is a login the plan adds to a service that runs.
+  const hasSecret = (name: string) =>
     plan.services
       .filter((service) => service.name === name)
       .flatMap((service) => secretVariables(plan, service))
-      .every(({ secret }) => keptOf({ service: name, secret }) !== undefined);
+      .some(({ secret }) => keptOf({ service: name, secret }) !== undefined);
   const all = allValues(undated);
-  if (!all.app.some(has) && !all.services.some(hasAll)) return;
+  if (!all.app.some(has) && !all.services.some(hasSecret)) return;
   // What only its own secret holds is no new value of the plan's: the app has one.
   const alone = isServerlessTarget(plan.target);
   const lost = {
     app: alone ? all.app.filter((name) => generated.has(name) && !has(name)) : [],
-    services: all.services.filter((name) => !hasAll(name)),
+    services: all.services.filter((name) => !hasSecret(name)),
   };
   if (labels(lost).length > 0) await confirmNew(deps, plan, lost, { again, planOnly });
   const values = {

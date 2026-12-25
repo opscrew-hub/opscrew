@@ -304,6 +304,26 @@ describe.skipIf(!findExecutable("git"))("a way on in a terminal (#580)", () => {
     expect(secretOf(w.github.secrets.get(APP_ENV))).not.toBe(kept);
   });
 
+  it("goes on when a database that runs gets another login, also without a date of its secret", async () => {
+    const w = await world();
+    const first = await w.computer("first");
+    await first.provision();
+    await w.pulled();
+    const password = /^POSTGRES_PASSWORD=.+$/m.exec(w.values()[DB_ENV] ?? "")?.[0];
+    await rm(await first.file("secret_dates.json"));
+    const file = join(w.root, "opscrew", "plan.yaml");
+    const plan = await readArtifact("plan", file);
+    const services = plan.services.map((service) =>
+      service.kind === "postgres"
+        ? { ...service, options: { ...service.options, logins: "separate" as const } }
+        : service,
+    );
+    await writeArtifact("plan", file, { ...plan, services });
+    await first.provision();
+    expect(w.values()[DB_ENV]).toContain(password);
+    expect(w.values()[DB_ENV]?.split("\n").length).toBeGreaterThan(4);
+  });
+
   it("stops for the database's password alone when only the app's record is left", async () => {
     const w = await world();
     const first = await w.computer("first");
