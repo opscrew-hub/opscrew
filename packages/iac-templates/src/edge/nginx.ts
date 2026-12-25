@@ -240,6 +240,11 @@ export interface NginxSite {
   hosts: readonly string[];
   /** `direct` mode: the hostnames among `hosts` served with the app's Cloudflare origin certificate. */
   origin?: readonly string[] | undefined;
+  /**
+   * `direct` mode: every hostname is served with the certificate in this folder beside the app's
+   * (`originCertificateFolder`), without a client certificate (#599).
+   */
+  ownCertificate?: string | undefined;
   /** `client_max_body_size`, in MB (`app.maxBodyMb`). */
   maxBodyMb: number;
   /**
@@ -574,6 +579,17 @@ export function nginxSite(site: NginxSite): string[] {
       ...tlsServer(site, site.hosts, [
         `\tssl_certificate ${dir}/${LOCALHOST_TLS.certificate};`,
         `\tssl_certificate_key ${dir}/${LOCALHOST_TLS.key};`,
+      ]),
+    ];
+  }
+  if (site.ownCertificate !== undefined) {
+    const own = nginxTlsDir(site.ownCertificate);
+    return [
+      ...lines,
+      ...redirectServer(site.hosts, false),
+      ...tlsServer(site, site.hosts, [
+        `\tssl_certificate ${own}/origin.pem;`,
+        `\tssl_certificate_key ${own}/origin.key;`,
       ]),
     ];
   }

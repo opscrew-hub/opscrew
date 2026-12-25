@@ -1,6 +1,7 @@
 /**
  * Fastly edge-only VCL proxy provider definition (ADR 0038).
- * Fastly does not host DNS; pair `dns.edge: fastly` with a supported DNS host (`bunny` or `gcore`).
+ * Fastly does not host DNS; pair `dns.edge: fastly` with a supported DNS host (`bunny`, `gcore`
+ * or OpsCrew Managed DNS).
  */
 import { EDGE_PROVIDER_CONTRACT_VERSION, type EdgeProviderDefinition } from "@opscrew/contracts";
 import { FASTLY_API_TOKEN_URL, fastlyClient } from "./client";

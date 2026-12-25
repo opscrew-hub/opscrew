@@ -2632,8 +2632,18 @@ export function checkLinuxGsmRconPort(
       }`,
     });
   }
+  if (own.port !== "game") return;
   const udp = published.flatMap((one) => (one.protocol === "udp" ? [one.port] : []));
-  if (own.port === "game" && udp.length > 0 && !udp.includes(port)) {
+  // `rcon.port` can name the wrong one of several public udp ports; the game's own is among them.
+  for (const [at, one] of published.entries()) {
+    if (at === index || one.protocol !== "tcp" || !udp.includes(one.port)) continue;
+    ctx.addIssue({
+      code: "custom",
+      path: ["app", "publicPorts", at],
+      message: `is ${one.port}/tcp, and ${one.port}/udp is public too: ${script}'s RCON answers on tcp at the game's own port, so if players connect to ${one.port}, anyone on the internet could try its password. Remove it: players need only ${one.port}/udp`,
+    });
+  }
+  if (udp.length > 0 && !udp.includes(port)) {
     ctx.addIssue({
       code: "custom",
       path: ["gameServer", "agent", "rcon", "port"],

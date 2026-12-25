@@ -13,6 +13,7 @@
  *   `.env.preview`'s values go on its stdin, never in the plan.
  * - **The user's Portainer and a hosting account with a panel:** their own drills
  *   (`drillInPortainer`, `drillOnHosting`).
+ * - **AWS, Azure and Google Cloud:** `drillAtCloud`, on the cloud's own backups of the database.
  * - **SFTP hosts, Cloudflare's hosting, GitHub Pages:** refused with the reason, before any change.
  * Nothing it prints, audits or asks holds a password, a key, an address or a value.
  */
@@ -53,6 +54,8 @@ import { APPROVAL_SECONDS } from "../rollback/database";
 import { shortDigest } from "../rollback/versions";
 import { refuseMailDrill } from "../shared/mail-server";
 import { storageServerOf } from "../storage-server/provision";
+import { snapshotsAtCloud } from "./cloud";
+import { drillAtCloud } from "./cloud-drill";
 import {
   drillApprovalLines,
   drillCommandText,
@@ -706,12 +709,16 @@ const GIVEN: Record<DrillOption, (request: DrillRequest) => boolean> = {
 const NO_COPY = (what: "keep" | "remove") =>
   `A drill on a hosting account leaves no copy to ${what}: it empties the drill database again at its end.`;
 
+/** The same drill without the option it doesn't take. */
+const WITHOUT_IT = (flags: string, request: DrillRequest, option: DrillOption) =>
+  `Run \`${drillCommandText(flags, { ...(request.id === undefined ? {} : { id: request.id }) })}\` without --${option}.`;
+
 /**
  * The options a target's drill doesn't take, in the order they are checked, each with why, and
  * the refusal's code and hint; a server's and this computer's take every one.
  */
 const NOT_TAKEN: Record<
-  "portainer" | "hosting",
+  "portainer" | "hosting" | "cloud",
   {
     code: "PHASE_PRECONDITION" | "INVALID_INPUT";
     why: Partial<Record<DrillOption, string>>;
@@ -737,8 +744,17 @@ const NOT_TAKEN: Record<
       "allow-other-version":
         "--allow-other-version starts today's version of the app on a server's copy; on a hosting account a drill starts no app.",
     },
-    hint: (flags, request, option) =>
-      `Run \`${drillCommandText(flags, { ...(request.id === undefined ? {} : { id: request.id }) })}\` without --${option}.`,
+    hint: WITHOUT_IT,
+  },
+  cloud: {
+    code: "INVALID_INPUT",
+    why: {
+      keep: "A drill on a cloud makes a database server that costs money, so it always deletes it at the end and --keep doesn't apply there.",
+      only: "--only drills one service of a server's snapshot; a cloud's snapshot is of the app's one database.",
+      "allow-other-version":
+        "--allow-other-version starts today's version of the app on a server's copy; on a cloud a drill starts no app.",
+    },
+    hint: WITHOUT_IT,
   },
 };
 
@@ -770,7 +786,7 @@ export async function drillSnapshot(
   id: string | undefined,
   options: DrillSnapshotOptions = {},
 ): Promise<DrillReport> {
-  const { services = {}, ...rest } = options;
+  const { services = {}, stop, ...rest } = options;
   const request: DrillRequest = { ...(id === undefined ? {} : { id }), ...rest };
   const run = await snapshotRun(deps, services);
   const { plan, environment } = run;
@@ -789,6 +805,10 @@ export async function drillSnapshot(
     refuseOptions(run, "hosting", request);
     // A hosting account's ids (snapshot-<time>, a release's) are checked by its own drill.
     return drillOnHosting(run, request);
+  }
+  if (snapshotsAtCloud(run)) {
+    refuseOptions(run, "cloud", request);
+    return drillAtCloud(run, request, stop);
   }
   if (id !== undefined) requireSnapshotId(id);
   const target = snapshotTarget(run);

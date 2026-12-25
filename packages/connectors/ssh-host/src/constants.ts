@@ -22,6 +22,12 @@ export const CADDY_RELOAD =
   "curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load";
 
 /**
+ * {@link CADDY_RELOAD} after a certificate's files were replaced. Caddy skips a configuration that
+ * didn't change and keeps the old certificate in memory; this makes it load the same one again.
+ */
+export const CADDY_FORCED_RELOAD = `${CADDY_RELOAD} -H Cache-Control:must-revalidate`;
+
+/**
  * The parent of each app's GitHub Actions runner, deploy's (0750): made at first boot on the
  * servers OpsCrew creates, and by the runner step's root part on a server the user owns.
  */

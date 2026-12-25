@@ -173,6 +173,44 @@ describe.skipIf(!findExecutable("git"))("startMove: every refusal comes before a
       says: "has Portainer or Beszel's hub on a subdomain, through a Cloudflare Tunnel",
     },
     {
+      what: "an app behind an edge in front of OpsCrew Managed DNS (#599)",
+      dns: {
+        provider: "dnssrv",
+        edge: "bunny",
+        domain: "shop.example.com",
+        zone: "example.com",
+        proxied: true,
+        www: false,
+      },
+      options: { to: "own", ownServer: OWN_ANSWERS },
+      says: "OpsCrew can't switch Bunny.net's origin server in a move yet",
+    },
+    {
+      what: "an app behind Gcore with its DNS elsewhere (#607)",
+      dns: {
+        provider: "none",
+        edge: "gcore",
+        domain: "shop.example.com",
+        proxied: true,
+        www: false,
+      },
+      options: { to: "own", ownServer: OWN_ANSWERS },
+      says: "OpsCrew can't switch Gcore's origin server in a move yet",
+    },
+    {
+      what: "an app whose records are at Bunny, with no edge in front (#607)",
+      dns: {
+        provider: "bunny",
+        domain: "shop.example.com",
+        zone: "example.com",
+        proxied: false,
+        www: false,
+      },
+      open: true,
+      options: { to: "own", ownServer: OWN_ANSWERS },
+      says: "OpsCrew can't point them at the new server in a move yet",
+    },
+    {
       what: "a new own server reached through a tunnel",
       options: { to: "own", ownServer: { ...OWN_ANSWERS, reachable: false } },
       says: "Your new server would serve the app through a Cloudflare Tunnel",
@@ -235,6 +273,17 @@ describe.skipIf(!findExecutable("git"))("startMove: every refusal comes before a
           ...h.plan,
           target: rest.target,
           dns: { ...h.plan.dns, proxied: false },
+        }),
+      );
+    }
+    if ("dns" in rest) {
+      await writeArtifact(
+        "plan",
+        h.paths.files.plan,
+        DeployPlanSchema.parse({
+          ...h.plan,
+          dns: rest.dns,
+          security: { ...h.plan.security, httpAllowedFrom: "open" in rest ? "any" : "edge" },
         }),
       );
     }

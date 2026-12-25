@@ -153,7 +153,7 @@ describe("034 AWS ec2-compose behind Cloudflare's proxy admits only Cloudflare (
     const rules = webRules([...CLOUDFLARE_V4, ...CLOUDFLARE_V6]);
     expect(rules).toHaveLength(2);
     for (const rule of rules) {
-      expect(rule).toContain("from Cloudflare's proxy");
+      expect(rule).toContain("from the proxy of Cloudflare");
       expect(cidrsOf(rule)).toEqual(CLOUDFLARE_V4);
       expect(rule).not.toContain("ipv6_cidr_blocks");
     }

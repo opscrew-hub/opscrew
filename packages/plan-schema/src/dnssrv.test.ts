@@ -243,3 +243,31 @@ describe('OpsCrew Managed DNS (dns.provider: "dnssrv") (#187)', () => {
     }
   });
 });
+
+describe("the names of an edge in front of OpsCrew Managed DNS (#599)", () => {
+  const edgeNames = { edge: "bunny", hostnames: ["shop.example.com"] };
+
+  it("records which hostnames the edge's certificate was asked for, and when it was applied", () => {
+    const asked = DeployPlanSchema.parse(basePlan({ deployment: { edgeNames } }));
+    expect(asked.deployment.edgeNames).toEqual(edgeNames);
+    // None points there yet, on DNS that the same infrastructure plan writes (#607).
+    const none = { edge: "bunny", hostnames: [] };
+    expect(
+      DeployPlanSchema.parse(basePlan({ deployment: { edgeNames: none } })).deployment.edgeNames,
+    ).toEqual(none);
+    const applied = { ...edgeNames, at: "2026-12-25T10:00:00.000Z" };
+    expect(
+      DeployPlanSchema.parse(basePlan({ deployment: { edgeNames: applied } })).deployment.edgeNames,
+    ).toEqual(applied);
+    expect(DeployPlanSchema.parse(basePlan()).deployment.edgeNames).toBeUndefined();
+  });
+
+  it("names Managed DNS among Fastly's DNS hosts", () => {
+    const refused = DeployPlanSchema.safeParse(
+      basePlan({
+        dns: { provider: "none", edge: "fastly", domain: "shop.example.com", proxied: true },
+      }),
+    );
+    expect(JSON.stringify(refused.error?.issues)).toContain("dnssrv");
+  });
+});

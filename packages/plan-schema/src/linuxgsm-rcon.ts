@@ -93,7 +93,7 @@ export interface LinuxGsmRconGame {
   readonly logsPassword?: true;
   /** The game makes the token its console takes, so the owner gives it to OpsCrew. */
   readonly token?: true;
-  /** The game answers a command with id 0, not with the command's own. */
+  /** The game's answers don't carry the command's id: they have 0, or the login's. */
   readonly zeroId?: true;
   /** LinuxGSM passes the password as a start parameter: every user of the server can read it. */
   readonly startParameter?: true;
@@ -384,8 +384,9 @@ export const LINUXGSM_RCON_GAMES: Readonly<Record<string, LinuxGsmRconGame>> = {
       },
     ],
     whenStopped: true,
+    zeroId: true,
     evidence:
-      "The settings and the protocol rest on the game's wiki; LinuxGSM ships no Game.ini, only the folder's other files.",
+      "The settings and the protocol rest on the game's wiki, and that its answers have id 0 or the login's on clients made for the game; LinuxGSM ships no Game.ini, only the folder's other files.",
     checkedLive: false,
   },
   squadserver: squadGame(
@@ -524,8 +525,9 @@ export const LINUXGSM_RCON_GAMES: Readonly<Record<string, LinuxGsmRconGame>> = {
       },
     ],
     whenStopped: true,
+    zeroId: true,
     evidence:
-      "The file, its settings and the protocol rest on hosting companies' guides and clients made for the game; LinuxGSM ships no such file.",
+      "The file, its settings and the protocol rest on hosting companies' guides and clients made for the game, one of which says that every answer has id 0; LinuxGSM ships no such file.",
     checkedLive: false,
   },
   ohdserver: {

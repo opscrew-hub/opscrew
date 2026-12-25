@@ -75,6 +75,8 @@ import type { ProvisionServices } from "../provision/types";
 import { ensureDeployKey, writePlanIfChanged } from "../shared";
 import type { AppEnvironment } from "../shared/app-env";
 import { deletedDataTexts } from "../shared/cloud-data";
+import { dataTaskInput, dataTaskText } from "../shared/data-task";
+import { deployedDatabaseInput } from "../shared/deployed-database";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
@@ -95,7 +97,10 @@ import {
 import { AWS_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
 import { deployedResources } from "../shared/managed-place";
 import { managedAppServices } from "../shared/managed-services";
+import { releaseTaskText, serverReleaseText } from "../shared/release-task";
 import { isWordPressSite } from "../shared/wordpress-site";
+import { fileRulesInput } from "../snapshot/cloud-files-rules";
+import { deletesOldVersions, fileVersionsText } from "../snapshot/cloud-files-text";
 import { readAppValues } from "../values/record";
 import { awsHostFiles } from "./host";
 import {
@@ -262,6 +267,8 @@ export interface AwsProvisionResult {
   readonly dnsRecords: readonly ManagedDnsRecord[];
   /** The Cloudflare records plan's hash while it waits for approval (`planOnly`). */
   readonly dnsPlanHash?: string;
+  /** What the approval of the plan takes typed, when it takes something (`planOnly`). */
+  readonly typedName?: string;
   /**
    * An ec2-compose host's public address (`instance_public_ip`), once applied or up to date: where
    * provision pins its SSH host key and the deploy reaches it (#87).
@@ -1491,9 +1498,18 @@ export async function runAwsProvision(
       : {}),
     ...(createOidcProvider ? { createOidcProvider: true } : {}),
     ...managedRenderInputs(plan),
+    ...dataTaskInput(plugin, target),
     // CloudFront's probe rule leaves a WordPress site's sign-in open (T8313).
     ...((await isWordPressSite(deps.paths)) ? { wordpress: true } : {}),
     ...probeRenderInputs(plan),
+    ...(await fileRulesInput(deps, { plan, connector, outputs: previous, held })),
+    ...(await deployedDatabaseInput(deps, {
+      plan,
+      connector,
+      engine: options.engine,
+      infraDir: stateDir,
+      outputs: previous,
+    })),
   };
   const hclFiles = plugin.renderHcl(hclInput);
 
@@ -1552,6 +1568,7 @@ export async function runAwsProvision(
     await approveAndWriteRenderedFiles(deps, deps.paths.root, serverFiles, {
       what: "the server deploy files",
       recognized,
+      note: serverReleaseText(plan),
     });
     renderedFiles.push(...serverFiles.map((file) => file.path));
   }
@@ -1678,6 +1695,16 @@ export async function runAwsProvision(
 
   values.newDatabase?.(planSummary.changes);
   const dnsInput = { plan, target: rendered, zone: options.cloudflare };
+  const serviceName = `opscrew-${plan.app.name}-${deps.paths.environment}`;
+  const autoscale = plugin.describeAutoscale?.({ target, serviceName });
+  const scaleInRemoval =
+    autoscale?.allowScaleInRemoval === true ||
+    target.components.compute?.config.allowScaleInRemoval === true;
+  const requiresDestroyApproval =
+    planSummary.hasDestroy || scaleInRemoval || deletesOldVersions(planSummary);
+  const confirmPhrase = scaleInRemoval
+    ? `${plan.app.name}-${deps.paths.environment}`
+    : plan.app.name;
   if (options.planOnly === true) {
     for (const text of deleted) deps.reporter.warn(text);
     // The records plan of what an earlier apply left in the state, so a script can approve it too.
@@ -1694,6 +1721,7 @@ export async function runAwsProvision(
       applied: false,
       writtenSecretNames: [],
       dnsRecords: dns.records,
+      ...(requiresDestroyApproval ? { typedName: confirmPhrase } : {}),
       ...(dns.pendingHash === undefined ? {} : { dnsPlanHash: dns.pendingHash }),
     };
   }
@@ -1720,17 +1748,8 @@ export async function runAwsProvision(
     };
   }
 
-  const serviceName = `opscrew-${plan.app.name}-${deps.paths.environment}`;
-  const autoscale = plugin.describeAutoscale?.({ target, serviceName });
-  const scaleInRemoval =
-    autoscale?.allowScaleInRemoval === true ||
-    target.components.compute?.config.allowScaleInRemoval === true;
-  const requiresDestroyApproval = planSummary.hasDestroy || scaleInRemoval;
-  const confirmPhrase = scaleInRemoval
-    ? `${plan.app.name}-${deps.paths.environment}`
-    : plan.app.name;
   const approvalTitle = `Apply AWS ${target.preset} plan for ${plan.app.name} (${target.region})`;
-  const baseDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${deleted.map((text) => ` ${text}`).join("")}${databaseTlsText(target)}${await managedValuesText(values, previous, STORE)}`;
+  const baseDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${deleted.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${releaseTaskText(plan, planSummary)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${await managedValuesText(values, previous, STORE)}`;
   const approvalDetails =
     autoscale === undefined ? baseDetails : `${baseDetails} ${autoscale.summary}`;
   const decision = await deps.approvals.request({

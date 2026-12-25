@@ -117,9 +117,19 @@ OpsCrew connects the app to the Cloud SQL database and the Memorystore cache of 
   OpsCrew makes the database. Google Cloud enlarges it by itself when it fills up. You can also do it
   in the Google Cloud console (Edit, then Storage): OpsCrew leaves the new size alone, and `design`
   refuses another.
-- **A MySQL database runs 8.0**, whose new users
-  [sign in with `mysql_native_password`](https://docs.cloud.google.com/sql/docs/mysql/features) on Cloud
-  SQL: every driver does that without TLS too.
+- **A new database runs PostgreSQL 17 or MySQL 8.4**, as on a server. One that is there keeps its
+  version (OpsCrew 0.2.17 made PostgreSQL 16 and MySQL 8.0): OpsCrew never upgrades it, and
+  `provision` stops when it can't read which one it is. To upgrade it, use the Google Cloud console
+  ([PostgreSQL](https://docs.cloud.google.com/sql/docs/postgres/upgrade-major-db-version-inplace),
+  [MySQL](https://docs.cloud.google.com/sql/docs/mysql/upgrade-major-db-version-inplace)), and later
+  plans leave the new version alone. From January 1, 2027,
+  [Google charges extra for MySQL 8.0](https://docs.cloud.google.com/sql/docs/db-versions), and
+  `design` says so when your app has it.
+- **On MySQL 8.4**, new users
+  [sign in with `caching_sha2_password`](https://docs.cloud.google.com/sql/docs/mysql/features), which
+  needs TLS or the server's RSA key. Older drivers, such as Node's `mysql`, can't: `design` names the
+  one your app has, and which to use instead. On 8.0 they sign in with `mysql_native_password`, which
+  every driver does.
 - **Whose certificate it is, the app doesn't check:** Cloud SQL's certificate authority isn't one that
   drivers know. So for `node-postgres` the address says `sslmode=no-verify`.
 - **The cache has no password and no TLS**, because Google's sign-in and certificates there need a
@@ -134,14 +144,123 @@ OpsCrew connects the app to the Cloud SQL database and the Memorystore cache of 
   `database.connect=false` takes that choice back. On a Compute Engine server that OpsCrew 0.2.17 or
   older made, OpsCrew can't see where the variable points, so `provision` stops before it plans
   anything and asks you to name it.
-- **Migrations:** OpsCrew doesn't run them on Google Cloud. Run them in the app's start command,
-  before the app itself.
+- **Migrations:** each deploy runs them with [the release command](#the-release-command).
 
 Design doesn't offer what OpsCrew can't set up and connect: Cloud Storage buckets, Pub/Sub and other
 sizes of the database, the cache and the server. A plan that names one is refused before the apply,
 and the message says what to do. For files and a message broker, use a service of your own and give
 the app its settings. **An app that already has a bucket of OpsCrew's keeps it**, also when you run
 `design` again.
+
+### The release command
+
+When the app has a release command (`app.releaseCommand` in `opscrew/plan.yaml`, its database migrations
+for example), each deploy runs it once, before the new version gets any visitor. `design` finds the
+usual ones, such as `prisma migrate deploy`; set another in
+[`opscrew/declared.yaml`](declared-app.md) or in the plan.
+
+- **Where it runs:** on Cloud Run as a job of its own, with the new image and the app's identity,
+  network, settings and secrets. It costs only while it runs. On a Compute Engine server the deploy
+  runs it in a container beside the app.
+- **When it fails,** or takes longer than 30 minutes, the deploy stops there. The new version isn't
+  started, and the one before it goes on. What a migration changed until then stays: fix it and push
+  again.
+- **What it wrote:** the run on GitHub shows its last lines when it fails. The app's secrets, the
+  passwords in its addresses, e-mail addresses and the rows that a database quotes in its errors are
+  taken out inside the app's own container, before anything is logged. An image without a shell and
+  `awk` can't take them out: then the run shows nothing of it and says so. On
+  Cloud Run all of it is in the console, under the job's run that the deploy names, and on a server in
+  `/opt/opscrew/release.log`.
+- **What it can't take out:** it knows a secret as it is and with the escapes of JSON, and the longer texts
+  inside a secret that is JSON. It doesn't recognise one in another form, such as Base64, so don't have
+  the command print secrets. A line longer than 1000 characters is cut, and says so.
+- **Never two at once:** a deploy waits for the one before it, also for a release command that a
+  cancelled run left, and on a server for a new version that such a run still starts.
+- **When you cancel the run** during the command, the command goes on to its end, and the new version
+  isn't started. The next deploy waits for that end, for up to 35 minutes, and else changes nothing
+  and says so. On Cloud Run and on a server, the command is stopped after its 30 minutes.
+- **The version before keeps running meanwhile,** its workers too, on the changed database. So a
+  migration has to work with both: add first, and take away in a later deploy. See
+  [Migrations and the previous version](when-a-deploy-fails.md#migrations-and-the-previous-version).
+- **Going back** is a commit that reverts the change, and a push. That deploy runs the older code's
+  release command, which undoes no migration: the database stays as the newer version made it.
+- **An app from before this** gets it with its next `design` and `provision`, whose approval names the
+  command. If the app's start command runs the migrations too, take them out of there.
+- **On Cloud Run your own account needs the role Logging Admin** (`roles/logging.admin`), or Owner, for
+  `provision`: it makes a view of the logs with only this
+  job's lines, the one thing of the logs that the deploy may read.
+
+### Old versions of the app's files
+
+OpsCrew's own Cloud Storage bucket keeps the old version of each file that the app replaces or deletes, for as long as
+the database's backups are kept and never for less than 7 days. The next `opscrew provision` of an app
+from before turns this on: its approval says so, and it replaces nothing. Old versions cost storage like
+any other file.
+
+That approval takes the app's name typed when it can delete old versions that are kept today: the first
+time on a bucket that was there before, whenever the time gets shorter, and when the plan sets OpsCrew's
+rule again because someone removed or changed it outside OpsCrew.
+
+**A lifecycle rule of your own stays.** OpsCrew looks for one before the plan. When the bucket has one,
+OpsCrew changes no rule and adds none, and says so. Old versions are then kept until a rule there deletes
+them. A rule that OpsCrew added before stays beside yours and goes on deleting: Google has one list of
+rules, which OpsCrew would have to write anew, yours included, to take its own away. Delete it yourself
+if you want only yours. OpsCrew can't tell a new file from one whose old version a rule deleted, so
+putting files back then removes no file as new. Google's rules have no name, so OpsCrew knows its own by
+what it does: one that deletes replaced versions after as many days, and has no other condition, counts
+as OpsCrew's.
+
+Putting files back to an earlier moment copies old versions on top and deletes the files that weren't
+there then, which leaves their versions too. So it can be undone the same way while the bucket keeps
+those versions: **the result names the moment that undoes it**, just before its first change. Give exactly
+that one, since what the app wrote before the run then stays. You approve how many files change, come back and are removed, with the first names. A
+file that the app writes after OpsCrew looked is left as it is. When a run stops halfway, the same
+command does what is left.
+
+`npx opscrew restore <snapshot id or moment> --only files` does it, and `npx opscrew restore <id> --files`
+puts the database back first, then the files: see
+[A restore on AWS, Azure or Google Cloud](snapshots.md#a-restore-on-aws-azure-or-google-cloud).
+
+What can't come back:
+
+- A file whose old version is gone: replaced or deleted longer ago than those days, or before the bucket kept versions.
+- The content type or metadata of a file, when only those changed: OpsCrew compares what is in the files.
+- For a moment longer ago than about 7 days, or from before the bucket kept versions, OpsCrew can't tell a new file from
+  one whose old version is gone. It then leaves every file without a version from that moment as it is,
+  and says how many. It does the same with what is left of a run after two hours.
+
+Google Cloud also keeps what is deleted from the bucket for another 7 days (soft delete), unless you
+turned that off, and counts its storage. `opscrew destroy` can delete the bucket only once it is empty,
+old versions included.
+
+### The data task
+
+OpsCrew's data task is one container inside the app's network. It reads the app's database to check a
+restored copy, or puts a copy in the database's place. `provision` makes it with the infrastructure of
+an app whose database is OpsCrew's, and its approval says so; an app from before gets it with its next
+`provision`.
+
+- **It runs only for a command of yours** that checks or restores the database, as a Cloud Run job, also
+  for an app on Compute Engine, and ends by itself. It costs only while it runs, and nothing can connect
+  to it.
+- **The database's password** is in Secret Manager until the task has started. The job names that one
+  version of the secret, and OpsCrew destroys it and takes its name out of the job after the run. It says
+  so when it can't.
+- **Its bucket** keeps a dump of the database for a week at most, and nothing else.
+- **While it restores,** nobody else starts one: a second restore, undo or dump of the same database
+  waits a few seconds and stops, also from another computer. Checks go on.
+- **What runs by itself in the database** (MySQL's events, jobs of `pg_cron`) also runs on the restored
+  copy, because that is a running server. OpsCrew turns the copy's MySQL events off, locks its tables while
+  it reads them, and makes the events in the app's database, each on or off as it was, once all rows are
+  there. On PostgreSQL it reads one moment of the copy, whatever writes there meanwhile. But a job that
+  sends mail or calls an address does so from the copy too, as long as the copy exists.
+- **PostgreSQL with logical replication:** a restore stops before any change when the app's database has a
+  subscription or a logical replication slot. Drop it, restore, and set it up again.
+- **MySQL that remembers old passwords:** a restore needs `password_history` and
+  `password_reuse_interval` at 0, and stops before any change when they aren't.
+- **Names that are OpsCrew's:** the databases `opscrew_data_try`, `opscrew_data_events`,
+  `opscrew_data_new`, `opscrew_data_old` and `opscrew_data_base`, and the MySQL user `opscrew_data`.
+  Don't use them for your own: a restore deletes what has one of these names.
 
 ### Workers and cron jobs
 
@@ -267,7 +386,7 @@ when there's no domain.
 - `opscrew drift`: compares the infrastructure files with your plan and names what was changed at Google Cloud outside OpsCrew, setting by setting, the fewest and most copies (`minInstances`, `maxInstances`) included. It changes nothing.
 - `opscrew advise`: advice on cost and safety, and to raise the most copies once autoscaling has run all of them for 24 hours. It changes nothing.
 - `opscrew secure`: scans the repository and your domain's settings. Google Cloud runs the servers, so there is no server check.
-- `opscrew snapshot list` and `opscrew snapshot`: list the backups Google Cloud keeps of the app's Cloud SQL database, and take one once you approve its hash. The approval names your Google Cloud project, the database and the backup, and OpsCrew checks the project again right before it takes it. Restore, delete, schedule and test them in the Google Cloud console (Cloud SQL, the instance's Backups page): OpsCrew doesn't do that on Google Cloud yet, and refuses those commands.
+- `opscrew snapshot list` and `opscrew snapshot`: list the backups Google Cloud keeps of the app's Cloud SQL database, and take one once you approve its hash. The approval names your Google Cloud project, the database and the backup, and OpsCrew checks the project again right before it takes it. `opscrew restore --drill` proves that one restores, in a throwaway database server that costs money while it runs, `opscrew snapshot delete <id>` deletes one you took, and `opscrew snapshot schedule on --keep <days>` sets how long Google Cloud keeps its daily ones: see [Snapshots and restores](snapshots.md#on-aws-azure-and-google-cloud). `opscrew restore <id>` puts one back in the app's own database, which keeps its address and login: see [A restore on AWS, Azure or Google Cloud](snapshots.md#a-restore-on-aws-azure-or-google-cloud).
 - `opscrew rotate app:<NAME>`: writes a secret's new value to Secret Manager once you approve its hash, which also names your Google Cloud project. Set the variable to the new value in your terminal first, and start a deploy afterwards; for a value OpsCrew generates, set nothing: it makes a new one. OpsCrew keeps no old value, so there is no undo. It writes only to a secret that this environment's own infrastructure state holds, and stops before any change otherwise. `opscrew rotate database` gives the app's Cloud SQL database a new password (section 3). If Google Cloud stops answering halfway, OpsCrew says which secrets were written and which aren't confirmed; run the same command again, which is safe. Provision also writes the values set in its terminal, so don't leave an old one there.
 - The infrastructure's state (`terraform.tfstate`, beside the files in the app's infrastructure folder) stays on the computer that ran `opscrew provision`, and the [recovery copy](secrets-recovery.md) doesn't hold it: keep a copy of it yourself. It has no password or value of the app in it. On a computer without it, `status`, `drift`, `advise`, `snapshot` and `rotate` say so and read nothing. OpsCrew uses the project of the environment's own infrastructure, also when `GOOGLE_CLOUD_PROJECT` names another one, and says so. When it can't read that project (without OpenTofu or Terraform on the computer, or after a first provision that stopped partway), `rotate` and `snapshot` stop before any change, and a command that only reads uses the project in the plan, else `GOOGLE_CLOUD_PROJECT`, and says so.
 - Environments and apps can share a Google Cloud project: everything OpsCrew makes has the app and environment in its name. To keep them apart, give one its own project before its first `opscrew provision`: `opscrew design --env staging --set pins.projectId=<project id>`. The approval of `opscrew provision` names the project, and the app's values go to that project whatever `GOOGLE_CLOUD_PROJECT` says.

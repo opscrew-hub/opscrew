@@ -38,6 +38,7 @@ export const RESULT_FIELDS = {
   poolPlanHash: "listed",
   storagePlanHash: "listed",
   backupsPlanHash: "listed",
+  leftRecordsPlanHash: "listed",
   planHash: "infrastructure",
   loadBalancerCertificatePlanHash: "listed",
   dnsRecordsPlanHash: "listed",
@@ -107,6 +108,7 @@ const LABELS: Record<PlanField, string> = {
   poolPlanHash: "deletion of the servers on demand",
   storagePlanHash: "bucket (object storage)",
   backupsPlanHash: "bucket of the off-server copies",
+  leftRecordsPlanHash: "deletion of the OpsCrew Managed DNS records left at the edge",
   planHash: "infrastructure",
   loadBalancerCertificatePlanHash: "deletion of the load balancer's certificate",
   dnsRecordsPlanHash: "OpsCrew Managed DNS records",
@@ -198,6 +200,7 @@ function confirmOf(
   const deletes =
     saved?.hasDestroy === true ||
     field === "homeRecordsPlanHash" ||
+    field === "leftRecordsPlanHash" ||
     (field === "cloudflarePlanHash" && result.cloudflarePlanDeletes === true) ||
     (field === "postgresRebuildPlanHash" && result.postgresCutover === true);
   return deletes ? { confirm: [plan.app.name], deletes } : { confirm: [] };

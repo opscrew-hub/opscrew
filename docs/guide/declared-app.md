@@ -367,8 +367,9 @@ targets that cannot run every part:
   `services`, `companions`, `game` and image-only `app` fields (`capAdd` among them) are
   reported as not used; `storage` and `releaseCommand` still apply.
 - **Managed clouds** ([AWS](aws.md), [Azure](azure.md), [Google Cloud](gcp.md)): `app.port`,
-  `app.healthPath`, `app.env` and the PHP fields of `app.build` apply. So do `processes.workers` on
-  AWS and the PostgreSQL extensions of `services` on Azure. All other fields are reported as not used
+  `app.healthPath`, `app.releaseCommand`, `app.env` and the PHP fields of `app.build` apply (`design`
+  refuses a release command where the chosen compute can't run one). So do `processes.workers` on AWS
+  and the PostgreSQL extensions of `services` on Azure. All other fields are reported as not used
   there.
 
 ## What cannot be declared

@@ -14,6 +14,7 @@ import {
 import { LOCALHOST_TLS } from "../edge/localhost";
 import { LETSENCRYPT } from "../edge/nginx";
 import { OPENLITESPEED_SITE_FILES } from "../edge/openlitespeed";
+import { originCertificateFolder } from "../predicates";
 import { shellQuote } from "../runtime/services";
 import { runtimeDir } from "../runtime-dir";
 import {
@@ -59,6 +60,14 @@ function localLeaf(plan: DeployPlan, tls: string): string[] {
     `    mkdir -p ${tls}`,
     `    cp ${pem} ${pemKey} ${tls}/`,
   ];
+}
+
+/** A placeholder for the certificate behind an edge that proves itself with a header (#599). */
+function ownPlaceholder(plan: DeployPlan): string[] {
+  const folder = originCertificateFolder(plan);
+  if (folder === undefined) return [];
+  const dir = `${CHECK}/tls/${folder}`;
+  return [`    mkdir -p ${dir}`, placeholder(`${dir}/origin.key`, `${dir}/origin.pem`)];
 }
 
 /** certbot's certificates in place of the edge's volume, for the proxies beside certbot. */
@@ -124,6 +133,7 @@ export function edgeCheckStep(plan: DeployPlan, o: EdgeFiles): string[] {
           `    cp ${originPullPem(plan)} ${tls}/pull.pem`,
         ]
       : []),
+    ...ownPlaceholder(plan),
     ...(plan.target.provider === "localhost" ? localLeaf(plan, tls) : []),
     ...(certbot
       ? [`    mkdir -p ${live}`, placeholder(`${live}/privkey.pem`, `${live}/fullchain.pem`)]

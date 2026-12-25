@@ -10,7 +10,6 @@ import path from "node:path";
 import type {
   IacEngine,
   ManagedCloudLogLine,
-  ManagedCloudRestoreDrillResult,
   ManagedCloudSecretWrite,
   ManagedCloudSnapshotEntry,
   ManagedCloudStatusSummary,
@@ -31,10 +30,14 @@ import { managedRenderInputs } from "../design/managed-php";
 import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
 import { forgetDatabaseLogin, managedStoreNames } from "../provision/managed-values";
+import { dataTaskInput } from "../shared/data-task";
+import { deployedDatabaseInput } from "../shared/deployed-database";
 import { addressUrl, readManagedAddress, readOwnId } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   approveManagedRotation,
+  type ManagedDatabaseAt,
+  previousOutputs,
   requireManagedAccess,
   requireSameAccount,
   rotationCommand,
@@ -48,6 +51,8 @@ import {
   writtenRecords,
 } from "../shared/managed-dns-removal";
 import { nothingToDestroy } from "../shared/managed-place";
+import { requireNoCopies } from "../snapshot/cloud-copy";
+import { type FileRulesInput, fileRulesRenders } from "../snapshot/cloud-files-rules";
 import {
   type AzurePluginOptions,
   azureEngineEnv,
@@ -255,8 +260,18 @@ export async function runAzureDrift(
   const connector = resolveAzureConnector(plugin, deps, options);
   await requireManagedAccess(deps, plugin, connector);
   const secretNames = await managedStoreNames(deps, plan, connector, target.region);
+  const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
+  const { engine } = options;
+  const outputs = await previousOutputs(engine, infraDir, deps.env);
+  const database = await deployedDatabaseInput(deps, {
+    plan,
+    connector,
+    engine,
+    infraDir,
+    outputs,
+  });
   /** The files with the domain bound or not: provision binds it once its records are in DNS. */
-  const render = (rendered: AzureTarget) =>
+  const render = (rendered: AzureTarget, rules: FileRulesInput) =>
     plugin.renderHcl({
       appName: plan.app.name,
       environment: deps.paths.environment,
@@ -266,11 +281,15 @@ export async function runAzureDrift(
       githubRepo: options.githubRepo,
       branch: plan.cicd.branch,
       containerPort: port,
+      ...dataTaskInput(plugin, target),
       secretNames,
       ...managedRenderInputs(plan),
+      ...rules,
+      ...database,
     });
-
-  const renders = [target, withBinding(target, false), withBinding(target, true)].map(render);
+  const renders = [target, withBinding(target, false), withBinding(target, true)].flatMap((one) =>
+    fileRulesRenders(target, outputs).map((rules) => render(one, rules)),
+  );
   return managedDrift(deps, { plan, engine: options.engine, renders });
 }
 
@@ -307,133 +326,20 @@ export async function runAzureSnapshotTake(
   });
 }
 
-/**
- * Runs an isolated private PITR restore drill for Azure Flexible Server (ADR 0034).
- * Always enforces SHA-256 plan-hash approval via `ApprovalGate`: either a fresh per-run approval
- * or a pre-installed scheduled standing approval verified by `standingApprovalHash`.
- */
-export function azureStandingRestoreDrillHash(input: {
-  readonly app: string;
-  readonly environment: string;
-  readonly region: string;
-  readonly drillInstanceId: string;
-}): string {
-  return createHash("sha256")
-    .update(
-      JSON.stringify({
-        action: "azure-restore-drill-standing",
-        app: input.app,
-        environment: input.environment,
-        region: input.region,
-        drillInstanceId: input.drillInstanceId,
-      }),
-    )
-    .digest("hex");
-}
-
-export async function runAzureRestoreDrill(
+/** The app's Flexible Server, for what OpsCrew does with its backups. */
+export async function azureDatabase(
   deps: PhaseDeps,
-  options: AzurePlanInput & {
-    readonly snapshotId?: string;
-    readonly drillInstanceId?: string;
-    readonly delegatedSubnetId?: string;
-    readonly standingApprovalHash?: string;
-  },
-): Promise<ManagedCloudRestoreDrillResult> {
+  options: AzurePlanInput = {},
+): Promise<ManagedDatabaseAt> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadAzurePlugin(deps, options);
-  const connector = resolveAzureConnector(plugin, deps, options);
-  const dbComponent = target.components.database;
-  const dbId = azureDbServerName(deps, plan);
-  const defaultDrillId = `${dbId}-drill`;
-  const drillInstanceId = options.drillInstanceId ?? defaultDrillId;
-
-  if (drillInstanceId === dbId || !drillInstanceId.endsWith("-drill")) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `Refused Azure restore drill: drillInstanceId "${drillInstanceId}" must differ from source server "${dbId}" and end with "-drill".`,
-    );
-  }
-
-  let snapshotId = options.snapshotId;
-
-  if (options.standingApprovalHash !== undefined) {
-    if (options.drillInstanceId !== undefined && options.drillInstanceId !== defaultDrillId) {
-      throw new OpsCrewError(
-        "INVALID_INPUT",
-        `Scheduled standing restore drill cannot override drillInstanceId (expected "${defaultDrillId}").`,
-      );
-    }
-    const expectedHash = azureStandingRestoreDrillHash({
-      app: plan.app.name,
-      environment: deps.paths.environment,
-      region: target.region,
-      drillInstanceId: defaultDrillId,
-    });
-    if (options.standingApprovalHash !== expectedHash) {
-      throw new OpsCrewError(
-        "PLAN_NOT_APPROVED",
-        "Standing restore-drill approval hash does not match this app, environment, region, and fixed throwaway drill server (ADR 0034).",
-      );
-    }
-    await deps.approvals.assertApprovedRemoteExec(expectedHash);
-    const latestList = await connector.listSnapshots({
-      region: target.region,
-      identifierPrefix: dbId,
-      ...(dbComponent?.service === undefined ? {} : { service: dbComponent.service }),
-    });
-    const latest = latestList[0];
-    if (latest === undefined) {
-      throw new OpsCrewError(
-        "PHASE_PRECONDITION",
-        `No Azure Flexible Server backup found for ${dbId}; cannot run scheduled restore drill.`,
-      );
-    }
-    snapshotId = latest.createdAt;
-  } else {
-    if (!snapshotId) {
-      throw new OpsCrewError(
-        "INVALID_INPUT",
-        "snapshotId is required for an interactive Azure restore drill.",
-      );
-    }
-    const drillHash = createHash("sha256")
-      .update(
-        JSON.stringify({
-          action: "azure-restore-drill",
-          app: plan.app.name,
-          environment: deps.paths.environment,
-          region: target.region,
-          snapshotId,
-          drillInstanceId,
-          delegatedSubnetId: options.delegatedSubnetId ?? null,
-        }),
-      )
-      .digest("hex");
-    const decision = await deps.approvals.request({
-      kind: "remote-exec",
-      title: `Run isolated Azure PITR restore drill for ${plan.app.name} (${snapshotId})`,
-      details: `Restores point-in-time backup ${snapshotId} into private throwaway Flexible Server ${drillInstanceId} (publicNetworkAccess=Disabled), verifies Ready, and deletes it.`,
-      planHash: drillHash,
-    });
-    if (!decision.approved) {
-      throw new OpsCrewError(
-        "PLAN_NOT_APPROVED",
-        `Azure restore drill was not approved (${decision.reason ?? "declined"}).`,
-      );
-    }
-    await deps.approvals.assertApprovedRemoteExec(drillHash);
-  }
-
-  return connector.runRestoreDrill({
+  return {
+    plugin,
+    connector: resolveAzureConnector(plugin, deps, options),
     region: target.region,
-    snapshotId,
-    service: dbComponent?.service ?? "flexible-postgres",
-    drillInstanceId,
-    ...(options.delegatedSubnetId === undefined
-      ? {}
-      : { dbSubnetGroupName: options.delegatedSubnetId }),
-  });
+    service: target.components.database?.service ?? "flexible-postgres",
+    instance: azureDbServerName(deps, plan),
+  };
 }
 
 export async function runAzureRotateSecrets(
@@ -579,6 +485,7 @@ export async function runAzureDestroy(
     await nothingToDestroy(deps, plan);
     return { planSummary, destroyed: false, recordsLeft: [] };
   }
+  await requireNoCopies(deps, plan, () => azureDatabase(deps, { ...options, plan }));
   // The outputs that name the domain's records, read before the destroy removes them.
   const outputs = await outputsBeforeDestroy(deps, options.engine, plan);
 

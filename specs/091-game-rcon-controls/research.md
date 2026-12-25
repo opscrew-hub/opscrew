@@ -251,16 +251,25 @@ the games' own wikis. Each entry of `LINUXGSM_RCON_GAMES` says in `evidence` wha
   for each game. The lead accepted that on 2026-12-25, with `checkedLive: false` on every entry.
 - **ARK** sends packets nobody asked for with id 0, and answers a command that says nothing with "Server
   received, But no response!!". The client skips the first and reports the second as `acknowledged`.
-- **Packet ids in answers** (checked again on 2026-12-25, for #608). gorcon/rcon sends every command with
+- **Packet ids in answers** (checked on 2026-12-25 for #608, and again in every client named here for #601). gorcon/rcon sends every command with
   one fixed id, so on its own it shows nothing. **Palworld** answers every command with id 0 (CoreRCON's
-  pull request 57, pal_rcon), so its entry accepts that id. Shown to return the command's id: **Starbound** (OpenStarbound's
+  pull request 57, pal_rcon). **HumanitZ** does too, its login included, and takes about 3 seconds for each
+  (humanitz-bot; humanitz-server-docker-compose expects the login's own id, so the client takes both).
+  **Conan Exiles** Enhanced, which LinuxGSM installs, answers the login with id 0 and a command with the login's
+  id (conan-exiles-server) and type 2 (PlaTs-Gaming-CE-Enhanced-RCON-Admin). hyborian-relay expects the
+  command's id, but only its own fakes test it. These three entries have `zeroId`, which accepts id 0, the
+  login's and the command's, with type 0 or 2. Shown to return the command's id: **Starbound** (OpenStarbound's
   server source, `StarServerRconClient.cpp`), **MORDHAU** (mh-gobot drops an answer with another id),
   **Insurgency: Sandstorm** (sandstorm-rcon-client does the same), **Squad** (SquadJS matches answers by
-  id), **Factorio** (factorio-rcon-py), **CoD4x** (its source). Shown for the login alone: **Project
-  Zomboid** (project-zomboid-rcon), **HumanitZ** (humanitz-server-docker-compose). No source either way:
-  **ARK**, **Conan Exiles**, **Squad 44**, **Avorion**, **Eco** and **Operation: Harsh Doorstop**, whose
-  clients send ids and never compare them. If one of these also answers with id 0, its commands end as
-  `unknown`; the live check shows it.
+  id), **Factorio** (factorio-rcon-py), **CoD4x** (its source), **ARK** (ark_rcon), **Project Zomboid**
+  (zomboid_rcon, zomboid-control-panel), **Squad 44** (Archon), **Counter-Strike 2** (cs2-rcon-console) and
+  **Operation: Harsh Doorstop** (OHD-RCON). Not settled: **Avorion** (AvorionTUI waits for its own id, but its
+  README says that it never ran against a real server) and **Eco** (its client never compares ids). If one
+  of these answers with another id, its commands end as `unknown`; the live check shows it.
+- **Commands without an answer** end as `unknown`. Operation: Harsh Doorstop gives none to `AddBluforBots` and
+  `AddOpforBots` (ohd-admin-wrapper). HumanitZ gives none to an unknown command, as measured on a server
+  (humanitz-server-docker-compose), nor to an empty one (humanitz-bot). Conan Exiles may leave a `con`
+  command without one (PlaTs-Gaming-CE-Enhanced-RCON-Admin).
 - **Conan Exiles** leaves a setting at its default out of `Game.ini`, and RCON's default port is 25575
   (conanexiles-server-flux's own check), so a missing port with that number counts as set.
 - **Eco** has `RconIPAddress` (the game's wiki), default `Any`. Whether it takes `127.0.0.1` isn't documented.

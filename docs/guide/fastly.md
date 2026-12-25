@@ -2,7 +2,7 @@
 
 OpsCrew can serve your app through **Fastly** instead of Cloudflare's proxy. Because Fastly does not
 host authoritative DNS zones, you pair `dns.edge: fastly` with a supported DNS host
-(`dns.provider`: `bunny` or `gcore`).
+(`dns.provider`: `bunny`, `gcore` or `dnssrv`, [OpsCrew Managed DNS](managed-dns.md#an-edge-proxy-in-front)).
 
 > **Note:** Interactive selection in `opscrew interview` / `opscrew design` is not wired for Fastly
 > yet, and combining `dns.provider: cloudflare` with `dns.edge: fastly` is refused until Cloudflare
@@ -16,7 +16,7 @@ host authoritative DNS zones, you pair `dns.edge: fastly` with a supported DNS h
 2. A Fastly API token from
    [manage.fastly.com/account/personal/tokens](https://manage.fastly.com/account/personal/tokens)
    with global write scope, exported as `FASTLY_API_KEY`.
-3. Authoritative DNS hosted at `bunny` or `gcore` (and that DNS host's API token).
+3. Authoritative DNS hosted at `bunny`, `gcore` or `dnssrv` (and that DNS host's API token).
    `dns.provider: none` with `dns.edge: fastly` is refused because someone must host the DNS records
    pointing at Fastly.
 
@@ -26,7 +26,7 @@ With Bunny DNS (or Gcore DNS) in front of Fastly:
 
 ```yaml
 dns:
-  provider: bunny # or "gcore"
+  provider: bunny # or "gcore", or "dnssrv"
   edge: fastly
   domain: app.example.com
   zone: example.com
@@ -36,6 +36,15 @@ security:
   httpAllowedFrom: edge
   wafCustomRules: true
 ```
+
+With `dnssrv`, OpsCrew writes the records and Fastly's validation records through a records plan of
+their own, after the infrastructure plan. At a zone's apex they are `A` and `AAAA` records at Fastly's
+anycast addresses. `security.httpAllowedFrom` must be `edge`. See
+[an edge proxy in front of OpsCrew Managed DNS](managed-dns.md#an-edge-proxy-in-front).
+
+**Moving an app people use to Fastly:** visitors get an error from the plan that moves the names until
+Fastly has issued its certificate (usually some minutes, sometimes up to an hour) and the deploy that
+follows has finished. The approval says so. Pick a quiet time, and merge the pull request right after.
 
 ## Origin protection: compact CIDRs + origin mTLS
 
@@ -105,3 +114,5 @@ and preview environments (`environment.previews`).
    the cloud firewall, and a connection without the `pull.pem` client cert fails TLS handshake.
 5. Verify during the live pass whether Fastly's `GET /backend` masks or returns `ssl_client_key` on
    OpenTofu refresh, and confirm a subsequent `opscrew provision` preserves mTLS without HTTP 503.
+6. With `dns.provider: dnssrv`, confirm that the certificate is issued once the `_acme-challenge`
+   records are written, and that the zone's apex answers at Fastly's anycast addresses.

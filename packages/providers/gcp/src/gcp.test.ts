@@ -197,10 +197,7 @@ describe("@opscrew/provider-gcp (Wave 2: T3902, T3903, T3905)", () => {
     ).toThrow(/can't be the name of a GitHub variable/);
   });
 
-  it("verifies credentials, checks terminalCondition honestly, handles operation polling + finally DELETE + 401 hints", async () => {
-    let opPolls = 0;
-    let instancePolls = 0;
-    let deleted = false;
+  it("verifies credentials, checks terminalCondition honestly, and lists backups", async () => {
     let seenLogFilter = "";
     const fakeFetch: FetchLike = async (input, init) => {
       const url = typeof input === "string" ? input : String(input);
@@ -241,48 +238,19 @@ describe("@opscrew/provider-gcp (Wave 2: T3902, T3903, T3905)", () => {
           { status: 200 },
         );
       }
-      if (url.endsWith("/backupRuns/200")) {
-        return new Response(
-          JSON.stringify({
-            id: "200",
-            windowStartTime: "2026-11-27T00:00:00Z",
-            status: "SUCCESSFUL",
-          }),
-          { status: 200 },
-        );
-      }
       if (url.endsWith("/backupRuns")) {
         return new Response(
           JSON.stringify({
             items: [
               { id: "100", windowStartTime: "2026-11-26T00:00:00Z", status: "SUCCESSFUL" },
-              { id: "200", windowStartTime: "2026-11-27T00:00:00Z", status: "SUCCESSFUL" },
+              {
+                id: "200",
+                windowStartTime: "2026-11-27T00:00:00Z",
+                startTime: "2026-11-27T02:10:00Z",
+                status: "SUCCESSFUL",
+              },
             ],
           }),
-          { status: 200 },
-        );
-      }
-      if (url.endsWith("/clone")) {
-        return new Response(JSON.stringify({ name: "op-clone-1", status: "RUNNING" }), {
-          status: 200,
-        });
-      }
-      if (url.endsWith("/operations/op-clone-1")) {
-        opPolls += 1;
-        return new Response(
-          JSON.stringify({ name: "op-clone-1", status: opPolls >= 2 ? "DONE" : "RUNNING" }),
-          { status: 200 },
-        );
-      }
-      if (url.includes("/instances/opscrew-acme-prod-db-drill")) {
-        if (method === "DELETE") {
-          deleted = true;
-          return new Response(JSON.stringify({ status: "RUNNING" }), { status: 200 });
-        }
-        if (deleted) return new Response("", { status: 404 });
-        instancePolls += 1;
-        return new Response(
-          JSON.stringify({ state: instancePolls >= 2 ? "RUNNABLE" : "PENDING_CREATE" }),
           { status: 200 },
         );
       }
@@ -329,37 +297,18 @@ describe("@opscrew/provider-gcp (Wave 2: T3902, T3903, T3905)", () => {
     });
     expect(snaps.map((s) => s.id)).toEqual(["200", "100"]);
     expect(snaps[0]?.engine).toBe("mysql");
+    // When it was taken, not when its window opened.
+    expect(snaps[0]?.createdAt).toBe("2026-11-27T02:10:00Z");
 
-    // Numeric backupRunId resolved to pointInTime, waited for op DONE before RUNNABLE and DELETE.
-    const drill = await connector.runRestoreDrill({
-      region: "us-central1",
-      snapshotId: "200",
-      service: "cloud-sql-postgres",
-      drillInstanceId: "opscrew-acme-prod-db-drill",
-    });
-    expect(drill.verified).toBe(true);
-    expect(drill.cleanedUp).toBe(true);
-    expect(opPolls).toBeGreaterThanOrEqual(2);
     expect(GCP_MANAGED_PROVIDER.id).toBe("gcp");
   });
 
-  it("refuses deleting source instance, marks missing terminalCondition unhealthy, and runs DELETE in finally on mid-poll throw", async () => {
-    let deleteCalled = false;
+  it("marks missing terminalCondition unhealthy, and says how to sign in", async () => {
     const flakyFetch: FetchLike = async (input, init) => {
       const url = typeof input === "string" ? input : String(input);
       const method = init?.method ?? "GET";
       if (url.includes("run.googleapis.com/v2/")) {
         return new Response(JSON.stringify({ uri: "https://x.run.app" }), { status: 200 });
-      }
-      if (url.endsWith("/clone")) {
-        return new Response(JSON.stringify({ name: "op-2", status: "RUNNING" }), { status: 200 });
-      }
-      if (url.endsWith("/operations/op-2")) {
-        throw new Error("network reset mid-poll");
-      }
-      if (method === "DELETE" && url.includes("/instances/opscrew-acme-prod-db-drill")) {
-        deleteCalled = true;
-        return new Response("", { status: 404 });
       }
       return new Response("Unauthorized", { status: 401 });
     };
@@ -383,25 +332,6 @@ describe("@opscrew/provider-gcp (Wave 2: T3902, T3903, T3905)", () => {
     const authCheck = await connector.verifyCredentials();
     expect(authCheck.ok).toBe(false);
     expect(authCheck.error).toContain("gcloud auth print-access-token");
-
-    await expect(
-      connector.runRestoreDrill({
-        region: "us-central1",
-        snapshotId: "2026-11-27T00:00:00Z",
-        service: "cloud-sql-postgres",
-        drillInstanceId: "opscrew-acme-prod-db",
-      }),
-    ).rejects.toThrow(/must differ from source instance/);
-
-    const failedDrill = await connector.runRestoreDrill({
-      region: "us-central1",
-      snapshotId: "2026-11-27T00:00:00Z",
-      service: "cloud-sql-postgres",
-      drillInstanceId: "opscrew-acme-prod-db-drill",
-    });
-    expect(failedDrill.verified).toBe(false);
-    expect(deleteCalled).toBe(true);
-    expect(failedDrill.cleanedUp).toBe(true);
   });
 });
 
@@ -514,6 +444,39 @@ describe("Google Cloud errors (issue #531, review of #539)", () => {
         connector.writeSecrets({ region: "europe-west1", secrets }),
       ).rejects.toMatchObject({ code: "COMMAND_FAILED", written: ["ONE"] });
     }
+  });
+});
+
+describe("Google Cloud's name of a backup (feature 104, finding 46)", () => {
+  const name = "opscrew-acme-prod-db-before-restore-20261225t100000z";
+
+  it("says the name OpsCrew gave beside Google's own id, when it takes one and lists them", async () => {
+    const { connector } = connectorWith((url) =>
+      url.endsWith("/backupRuns")
+        ? new Response(
+            JSON.stringify({
+              backupContext: { backupId: "1760000001" },
+              items: [
+                { id: "1760000001", description: name, startTime: "2026-12-25T10:00:00Z" },
+                { id: "1760000000", description: "", startTime: "2026-12-24T10:00:00Z" },
+              ],
+            }),
+            { status: 200 },
+          )
+        : new Response("Not Found", { status: 404 }),
+    );
+    const region = "europe-west1";
+    const service = "cloud-sql-postgres";
+    const taken = await connector.takeSnapshot({
+      region,
+      service,
+      instanceId: "db",
+      snapshotId: name,
+    });
+    expect(taken).toMatchObject({ id: "1760000001", name });
+    const [own, other] = await connector.listSnapshots({ region, identifierPrefix: "db" });
+    expect(own).toMatchObject({ id: "1760000001", name });
+    expect(other).not.toHaveProperty("name");
   });
 });
 

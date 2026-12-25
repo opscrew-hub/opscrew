@@ -83,6 +83,12 @@ function fakeStore() {
   const cloud: Partial<ManagedCloudConnector> = {
     storedSecrets: async ({ names }) => names.filter((name) => values.has(name)),
     storedValues: async () => [...values].map(([name, value]) => ({ name, value })),
+    readDatabase: async ({ service }) => ({
+      size: "small",
+      storageGb: 20,
+      keepsDays: 7,
+      version: service.startsWith("cloud-sql") ? "POSTGRES_16" : "16",
+    }),
     setDatabasePassword: async ({ password }) => {
       if (failing === "password") throw new Error("the database is not ready");
       passwords.push(password);
@@ -558,15 +564,26 @@ describe.each(MANAGED_CLOUDS)("TLS to the app's database on %s (#540)", (id) => 
 });
 
 describe("the sign-in to MySQL (#540)", () => {
-  it.each(MANAGED_CLOUDS)("needs another driver only where it changed: %s", async (id) => {
-    const { deps } = await project(id, {
+  it.each(MANAGED_CLOUDS)("needs another driver on MySQL 8.4: %s", async (id) => {
+    const { deps, plan } = await project(id, {
       facts: appFacts(["DB_HOST"], [["mysql", "mysql"]]),
       appServices: { database: { engine: "mysql" } },
     });
     const said = deps.reporter.text();
-    // Cloud SQL's MySQL 8.0 keeps the old sign-in.
-    if (id === "gcp") expect(said).not.toContain("can't sign in");
-    else expect(said).toMatch(/`mysql`, can't sign in to MySQL 8\.4/);
+    expect(said).toMatch(/`mysql`, can't sign in to MySQL 8\.4/);
+    if (id !== "gcp") return;
+    // Cloud SQL's MySQL 8.0, which OpsCrew made before, keeps the old sign-in.
+    const attributes = { database_version: "MYSQL_8_0" };
+    const type = "google_sql_database_instance";
+    await writeManagedState(deps, plan, {
+      resources: [
+        { mode: "managed", type, name: "app", provider: "example", instances: [{ attributes }] },
+      ],
+    });
+    await runDesign(deps, {});
+    const again = deps.reporter.text().slice(said.length);
+    expect(again).toContain("runs MySQL 8.0");
+    expect(again).not.toContain("can't sign in");
   });
 });
 
@@ -786,6 +803,12 @@ const MADE_BY_0217 = {
   ],
 } as const;
 
+/** What the state says of the database that OpsCrew 0.2.17 made, by its type. */
+const DATABASE_0217: Readonly<Record<string, Record<string, unknown>>> = {
+  google_sql_database_instance: { database_version: "POSTGRES_16" },
+  azurerm_postgresql_flexible_server: { version: "16" },
+};
+
 const CLOUD_OF_0217: Record<keyof typeof MADE_BY_0217, ManagedCloudProviderId> = {
   "compute-engine": "gcp",
   "cloud-run": "gcp",
@@ -842,7 +865,14 @@ async function from0217(
     });
   cloud.earlierSecrets = async ({ names }) =>
     Object.entries(set).flatMap(([name, value]) => (names.includes(name) ? { name, value } : []));
-  await writeManagedState(deps, plan);
+  const databases = MADE_BY_0217[runs].flatMap((address) => {
+    const [type = "", name = ""] = address.split(".");
+    const attributes = DATABASE_0217[type];
+    return attributes === undefined
+      ? []
+      : [{ mode: "managed", type, name, provider: "example", instances: [{ attributes }] }];
+  });
+  await writeManagedState(deps, plan, databases.length === 0 ? {} : { resources: databases });
   engine.resources = [...MADE_BY_0217[runs]];
   const after = engine.outputs;
   const { apply } = engine;
@@ -2466,7 +2496,12 @@ describe("a value the running app has, wherever its values move (#540)", () => {
             type,
             name,
             provider: 'provider["registry.opentofu.org/hashicorp/aws"]',
-            instances: [{ attributes: {} }],
+            instances: [
+              {
+                attributes:
+                  address === DATABASE ? { engine: "postgres", engine_version: "17.5" } : {},
+              },
+            ],
           };
         }),
       });

@@ -14,7 +14,21 @@ const capabilities = z.object({
   originAuthHeader: headerName.optional(),
   originIpFiltering: z.enum(["compact-cidrs", "dynamic-ips"]),
   realIpHeader: headerName,
+  originCertificate: z.enum(["public", "any"]).optional(),
 });
+
+const acmeDns01 = z
+  .object({
+    envVar: z.string().regex(/^OPSCREW_[A-Z0-9_]+$/, "must be an OPSCREW_ variable"),
+    tokenPattern: z.instanceof(RegExp),
+    createUrl: PlainUrlSchema,
+    create: z.string().min(1),
+    reach: z.string().min(1),
+    apiUrl: z.string().regex(/^https:\/\/[a-z0-9./-]+[a-z0-9]$/, "must be an https:// address"),
+    authHeader: z.string().regex(/^[A-Za-z-]+: (?:[A-Za-z]+ )?$/, "must be a header's start"),
+    script: z.string().min(1),
+  })
+  .optional();
 
 const credentials = z.object({
   envVars: z.array(z.string().min(1)).min(1, "names no environment variable"),
@@ -51,6 +65,7 @@ const terraform = z.object({
           tlsValidationRecords: z.string().min(1).optional(),
         })
         .optional(),
+      certificateNeedsDns: z.boolean().optional(),
       render: fn,
     })
     .optional(),
@@ -93,6 +108,7 @@ const definitionSchema = z
     terraform,
     secops,
     connector,
+    acmeDns01,
     texts,
   })
   .superRefine((definition, ctx) => {
