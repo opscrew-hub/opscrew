@@ -751,6 +751,12 @@ describe.skipIf(!findExecutable("git"))("another domain for an app at home (#607
       ...o,
     });
 
+  /** The next run, from `main` as its deployment files need. */
+  const again = async (s: Setup) => {
+    await s.git(s.root, "checkout", "-q", "main");
+    await provision(s);
+  };
+
   const isDeletion = (request: ApprovalRequest) =>
     request.title.startsWith("Delete the address updater's");
   const deletions = (s: Setup) => s.handler.requests.filter(isDeletion);
@@ -758,7 +764,8 @@ describe.skipIf(!findExecutable("git"))("another domain for an app at home (#607
   it("deletes the records at the name before, once the updater keeps the new one", async () => {
     const s = await stays();
     await provision(s);
-    expect(s.events.indexOf("host")).toBeLessThan(s.events.indexOf("approve:cloudflare-apply"));
+    expect(s.events).toContain("host");
+    expect(s.events.indexOf("host")).toBeLessThan(s.events.indexOf("records-delete"));
     const text = s.deps.reporter.text();
     expect(text).toContain(`keeps the records of ${NEW} instead of ${NAME}`);
     const [asked] = deletions(s);
@@ -773,7 +780,7 @@ describe.skipIf(!findExecutable("git"))("another domain for an app at home (#607
       expect(kept).not.toContain(value);
     }
 
-    await provision(s);
+    await again(s);
     expect(deletions(s)).toHaveLength(1);
   });
 
@@ -786,7 +793,7 @@ describe.skipIf(!findExecutable("git"))("another domain for an app at home (#607
     expect(s.deps.reporter.text()).toContain(`The address updater's records of ${NAME} are still`);
 
     refuse = false;
-    await provision(s);
+    await again(s);
     expect(s.updaterRecords()).toEqual([]);
   });
 
@@ -800,12 +807,12 @@ describe.skipIf(!findExecutable("git"))("another domain for an app at home (#607
       if (record.name === NAME && record.type === "A") record.content = "203.0.113.200";
       if (record.name === NAME && record.type === "AAAA") record.content = "2001:db8::200";
     }
-    await provision(s);
+    await again(s);
     expect(deletions(s)).toHaveLength(asked);
     expect(s.updaterRecords()).toEqual([`A ${NAME}`, `AAAA ${NAME}`]);
     const notes = () => s.deps.reporter.text().split("changed since").length - 1;
     expect(notes()).toBe(1);
-    await provision(s);
+    await again(s);
     expect(notes()).toBe(1);
   });
 
@@ -823,7 +830,7 @@ describe.skipIf(!findExecutable("git"))("another domain for an app at home (#607
       ],
     };
     const asked = deletions(s).length;
-    await provision(s);
+    await again(s);
     expect(deletions(s)).toHaveLength(asked);
     expect(s.updaterRecords()).toEqual([`A ${NAME}`, `AAAA ${NAME}`]);
   });
