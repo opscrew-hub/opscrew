@@ -488,6 +488,7 @@ CREATE ROLE reader LOGIN;`,
           "failed job=copy step=replication reason=logical-replication app=in",
         );
       }
+      expect(run("look").last).toMatch(/ others=\d+ replicates=yes$/);
       expect(look()).toBe(before);
     } finally {
       sql(live, gone);

@@ -297,6 +297,12 @@ describe("what a run says", () => {
     expect(
       result("look", "done job=look run=- at=- app=out back=no free=yes bytes=- others=-"),
     ).toMatchObject({ ok: true, found: { at: "none", app: "out", back: false, free: true } });
+    expect(
+      result(
+        "look",
+        "done job=look run=- at=- app=in back=yes free=yes bytes=9 others=7 replicates=yes",
+      ),
+    ).toMatchObject({ ok: true, found: { others: 7, replicates: true } });
     const older = result("look", "failed job=look step=start reason=bad-job app=unknown");
     expect(older).toMatchObject({ ok: false, hint: expect.stringContaining("opscrew provision") });
   });

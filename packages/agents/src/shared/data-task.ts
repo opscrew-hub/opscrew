@@ -133,6 +133,8 @@ export interface DataTaskFound {
   /** The size of the app's database, and of all others on the server; absent while it is locked. */
   readonly bytes?: number;
   readonly others?: number;
+  /** PostgreSQL has a subscription or a logical replication slot there, so no `copy` or `load` begins. */
+  readonly replicates?: true;
 }
 
 /** A run that did its job. */
@@ -181,9 +183,9 @@ const gb = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1)} GB`;
 const AGAIN = "Run the same command again: it goes on where this one stopped.";
 
 /** What each word of the task's means, and what to do; `values` are its line's own figures. */
-function explained(
+export function explained(
   reason: string,
-  values: Readonly<Record<string, string>>,
+  values: Readonly<Record<string, string>> = {},
 ): readonly [message: string, hint: string] {
   const figure = (name: string) => gb(Number(values[name] ?? 0));
   switch (reason) {
@@ -359,6 +361,7 @@ function foundOf(values: Readonly<Record<string, string>>): DataTaskFound {
     free: values.free === "yes",
     ...(bytes === undefined ? {} : { bytes }),
     ...(others === undefined ? {} : { others }),
+    ...(values.replicates === "yes" ? { replicates: true as const } : {}),
   };
 }
 

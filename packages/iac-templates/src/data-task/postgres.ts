@@ -109,6 +109,14 @@ readable() {
   [ "$app" != out ] || fail unfinished
 }
 
+# How many subscriptions and logical replication slots the live database has. Neither follows a
+# database that gives its name away, and PostgreSQL drops none that has one.
+replicates() { live postgres << 'SQL'
+SELECT (SELECT count(*) FROM pg_subscription s JOIN pg_database d ON d.oid = s.subdbid WHERE d.datname = :'db')
+  + (SELECT count(*) FROM pg_replication_slots WHERE database = :'db');
+SQL
+}
+
 # How far a run came: "ready" is loaded and hasn't the app's name, "loaded" is what the app has.
 job_look() {
   look
@@ -136,7 +144,10 @@ SELECT coalesce(sum(pg_database_size(datname)) FILTER (WHERE datname = :'db'), 0
 FROM pg_database WHERE has_database_privilege(datname, 'CONNECT') AND datname <> 'opscrew_data_new';
 SQL
 ) || broke "$err"
-  say "done job=look run=$who at=$at app=$app back=$back free=$free bytes=\${sizes% *} others=\${sizes#* }"
+  uses=$(replicates) || broke "$err"
+  also=
+  [ "$uses" = 0 ] || also=" replicates=yes"
+  say "done job=look run=$who at=$at app=$app back=$back free=$free bytes=\${sizes% *} others=\${sizes#* }$also"
 }
 
 # Makes the new, empty database as $1 is: encoding, locale, owner, rights and settings.
@@ -204,13 +215,8 @@ through() {
 # What has to hold before anything is changed: $1 is the source's version, $2 its size; its
 # extensions are in $work/extensions.
 may_load() {
-  # Neither follows a database that gives its name away, and PostgreSQL drops none that has one.
   step=replication
-  uses=$(live postgres << 'SQL'
-SELECT (SELECT count(*) FROM pg_subscription s JOIN pg_database d ON d.oid = s.subdbid WHERE d.datname = :'db')
-  + (SELECT count(*) FROM pg_replication_slots WHERE database = :'db');
-SQL
-) || broke "$err"
+  uses=$(replicates) || broke "$err"
   [ "$uses" = 0 ] || fail logical-replication
   step=versions
   to=$(version live postgres) || broke "$err"
