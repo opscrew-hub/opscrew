@@ -76,12 +76,13 @@ export async function requireNoOtherHold(run: SnapshotRun, app: ScriptHost): Pro
  */
 export async function requireNoOtherChange(
   run: SnapshotRun,
-  github: Parameters<typeof readableDeployPause>[0],
+  /** `undefined` for a repository elsewhere, whose deploys OpsCrew never pauses. */
+  github: Parameters<typeof readableDeployPause>[0] | undefined,
   o: { server: string; own: string; again: string; unread: Set<string> },
 ): Promise<void> {
   const { deps, plan, flags } = run;
   const key = checkEnvironmentKey(plan);
-  const pause = await readableDeployPause(github, plan);
+  const pause = github === undefined ? undefined : await readableDeployPause(github, plan);
   if (pause?.reason === "move" || pause?.reason === "promote") {
     const what = pause.reason === "move" ? "a move's maintenance window" : promoteWindowText(flags);
     const end =

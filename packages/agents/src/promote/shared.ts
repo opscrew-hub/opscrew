@@ -54,7 +54,7 @@ export async function githubRepository<Api extends PromoteGitHubApi>(
   deps: PhaseDeps,
   services: { github?: Api | null },
 ): Promise<PromoteRepository<Api | GitHubClient>> {
-  const { owner, repo } = await githubCoordinates(gitClient(deps));
+  const { owner, repo } = await githubCoordinates(gitClient(deps), deps.env);
   const api = services.github === undefined ? await githubClientFromToken(deps) : services.github;
   if (!api) {
     throw missing("GitHub", githubConnector({ token: undefined, fetch: deps.fetch }).credentials);

@@ -28,6 +28,7 @@ import {
   sha256Hex,
   taxLabel,
 } from "@opscrew/core";
+import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
   CLOSED_PAGE_HTML,
   canClose,
@@ -74,6 +75,7 @@ import { type OtherAppsServices, requireNoOtherApps } from "../shares/guard";
 import { serverShell } from "../status/servers";
 import { checkHealth, siteUrl, type VerifyCheckContext } from "../verify/checks";
 import { defaultDnsResolver, defaultTlsConnect } from "../verify/net";
+import { requireNoDeployAtWork } from "./deploy-at-work";
 import { READ_TIMEOUT_MS } from "./hosts";
 import { requireNoOtherChange } from "./other-hold";
 import { cloudProviders, type ProviderSnapshot, providerSnapshots, serverApi } from "./provider";
@@ -83,6 +85,7 @@ import {
   type SnapshotRun,
   snapshotRun,
   snapshotTarget,
+  unseenDeployLines,
 } from "./run";
 import {
   plannedRelogin,
@@ -541,6 +544,17 @@ export async function takeServerSnapshot(
   const found = await serverToSnapshot(run, which);
   const { provider, api, server } = found;
   await requireNoDeployOrMove(run, "take a snapshot of a server");
+  // Only shutting the server down can cut a deploy off.
+  const requireIdle = async (last = false) => {
+    if (!stop) return;
+    await requireNoDeployAtWork(
+      run,
+      [APP_SERVER, which],
+      `opscrew snapshot --server --stop${which === APP_SERVER ? "" : ` --server-name ${which}`}${flags}`,
+      { last },
+    );
+  };
+  await requireIdle();
   const profile = providerProfile(provider);
   const { noun, console: where } = destroyTexts(provider);
   // An own server OpsCrew created (no location or size in the plan) is the user's: no price.
@@ -565,6 +579,7 @@ export async function takeServerSnapshot(
           `- It holds the ${noun}'s own disk only: volumes attached to it at ${profile.displayName} are not included.`,
           `- It stays at ${profile.displayName} until you delete it (\`opscrew snapshot delete <id>${flags}\`).`,
         ]),
+    ...unseenDeployLines(run).map((line) => `- ${line}`),
   ];
   deps.reporter.info(lines.join("\n"));
   if (stop) {
@@ -579,6 +594,7 @@ export async function takeServerSnapshot(
       });
     }
   }
+  await requireIdle(true);
   const id = await snapshotWith(run, { provider, api, server, which, stop });
   const result = {
     id,
@@ -782,10 +798,22 @@ export async function restoreServerSnapshot(
     });
   }
   const keys = await restoredKeys(run, found.entry);
+  // Elsewhere than on GitHub OpsCrew never pauses the deploys, so there is no pause to respect.
+  const onGitHub = run.plan.cicd.provider === "github-actions";
   const repository = async () => {
+    if (!onGitHub) {
+      const { displayName } = gitPlatformByCicdProvider(run.plan.cicd.provider);
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `A credential on this server was rotated after the snapshot ${id} was taken, so the restore would have to pause the app's deploys while it gives the services their current values again, and OpsCrew can't pause them on ${displayName}. ${NOTHING_CHANGED}`,
+        {
+          hint: `Restore a data snapshot instead (\`opscrew snapshot list${flags}\`, then \`opscrew restore <id>${flags}\`), or a whole-server one taken after the rotation.`,
+        },
+      );
+    }
     const api = services.github === undefined ? await githubClientFromToken(deps) : services.github;
     if (!api) throw new Error("requireNoDeployOrMove checks the GitHub token first.");
-    return { api, ...(await githubCoordinates(gitClient(deps))) };
+    return { api, ...(await githubCoordinates(gitClient(deps), deps.env)) };
   };
   const relogin = await plannedRelogin(run, found.entry, repository);
   const standbys = restoredStandbys(run.plan, extra?.name ?? APP_SERVER, flags);
@@ -829,20 +857,22 @@ export async function restoreServerSnapshot(
   if (relogin !== undefined) {
     await requireNoOtherPause(deps, relogin.github, run.plan, { own: hash, again, flags });
   }
-  const github = await repository();
+  const github = onGitHub ? await repository() : undefined;
   const unread = new Set<string>();
-  const requireAlone = () =>
-    requireNoOtherChange(run, github, {
+  const requireAlone = async (last = false) => {
+    await requireNoDeployAtWork(run, [APP_SERVER, extra?.name ?? APP_SERVER], again, { last });
+    await requireNoOtherChange(run, github, {
       server: extra?.name ?? APP_SERVER,
       own: hash,
       again,
       unread,
     });
+  };
   await requireAlone();
   const approval = await deps.approvals.request({
     kind: "remote-exec",
     title: `Rebuild the ${noun} ${server.name} of ${environment} from the snapshot ${id}`,
-    details: [...lines, `Restore hash: ${hash}`].join("\n"),
+    details: [...lines, ...unseenDeployLines(run), `Restore hash: ${hash}`].join("\n"),
     planHash: hash,
     allowDestroy: true,
     confirmPhrase: server.name,
@@ -867,7 +897,7 @@ export async function restoreServerSnapshot(
     });
   const rebuild = async (): Promise<RestoredServer> => {
     // Again, since the approval, and the wait for a running deploy, may have taken long.
-    await requireAlone();
+    await requireAlone(true);
     deps.reporter.step(
       `Rebuilding the ${noun} ${server.name} from the snapshot ${id} (this can take several minutes)`,
     );

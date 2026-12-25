@@ -23,7 +23,7 @@ import type { ColdPostgres } from "./cold-postgres";
 import { type Relogin, reloginLines } from "./generations";
 import { type NativeGame, nativeGameLines } from "./native-game";
 import { offsiteNoun, type RestoreServices } from "./restore-offsite";
-import type { SnapshotRun } from "./run";
+import { type SnapshotRun, unseenDeployLines } from "./run";
 import { type About, KIND_WORDS, restorableNames } from "./store";
 
 /** `opscrew restore`'s options. */
@@ -368,6 +368,7 @@ export async function approveRestore(run: SnapshotRun, input: RestoreApproval): 
           "If the restore fails on one machine, OpsCrew puts back what it restored on the others too, under this approval.",
         ]
       : []),
+    ...unseenDeployLines(run),
     input.approvalFile
       ? `Typing ${name} approves it. OpsCrew then leaves a one-time approval in the app's folder on each server that holds a part, valid for ${APPROVAL_SECONDS / 60} minutes, which the restore uses once.`
       : `Typing ${name} approves it.`,

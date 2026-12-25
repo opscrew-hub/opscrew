@@ -243,14 +243,14 @@ export async function resolveGitHubWiring(
   if (owner === undefined || repo === undefined) {
     if (mode === "run") {
       const git = svc?.services?.git ?? (await requireGitRepo(deps));
-      const coords = await githubCoordinates(git);
+      const coords = await githubCoordinates(git, deps.env);
       owner = coords.owner;
       repo = coords.repo;
     } else {
       try {
         const git = svc?.services?.git ?? gitClient(deps);
         if (await git.isRepo()) {
-          const coords = await githubCoordinates(git);
+          const coords = await githubCoordinates(git, deps.env);
           owner = coords.owner;
           repo = coords.repo;
         }

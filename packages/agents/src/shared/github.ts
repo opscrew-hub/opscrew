@@ -5,6 +5,7 @@ import {
   resolveGitHubToken,
 } from "@opscrew/connector-github";
 import { OpsCrewError } from "@opscrew/core";
+import { detectGitPlatform } from "@opscrew/git-platforms";
 import type { PhaseDeps } from "../context";
 import { detectProjectGitPlatform, gitPlatformConnectorFor } from "./git-platform";
 
@@ -42,11 +43,26 @@ export async function requireGitRepo(deps: GitDeps, git?: string): Promise<GitCl
   return client;
 }
 
-/** `owner`/`repo` of the `origin` remote; stops when there is no GitHub remote. */
-export async function githubCoordinates(git: GitClient): Promise<{ owner: string; repo: string }> {
+/**
+ * `owner`/`repo` of the `origin` remote; stops when there is no GitHub remote. `env` says which
+ * hosts are self-hosted instances of the other platforms (`GITLAB_HOST`, `FORGEJO_HOST`, …).
+ */
+export async function githubCoordinates(
+  git: GitClient,
+  env: PhaseDeps["env"],
+): Promise<{ owner: string; repo: string }> {
   const remote = await git.remoteUrl("origin");
   const coordinates = remote ? parseGitHubRepo(remote) : undefined;
   if (!coordinates) {
+    const elsewhere = remote ? detectGitPlatform(remote, env) : undefined;
+    if (elsewhere !== undefined) {
+      const { displayName } = elsewhere.platform;
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `This repository is on ${displayName}, and OpsCrew does this only for a repository on GitHub so far.`,
+        { hint: `OpsCrew's guide on deploying from ${displayName} says what works there.` },
+      );
+    }
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       "This repository has no GitHub remote named origin, so there is nowhere to build and deploy from.",

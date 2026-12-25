@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import type { ApprovalRequest, CommandResult, RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { type DeployPlan, writeArtifact } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { generatedValuesFile } from "../shared/app-secrets";
 import { snapshotWorld, stagingPlan } from "../snapshot/__fixtures__/world";
@@ -41,6 +41,8 @@ interface FakeServer {
   /** The install's own answer, instead of installing. */
   installStdout?: string;
   installTimedOut?: boolean;
+  /** What each look at the app's start lock says, the last one from there on (free by default). */
+  looks?: string[];
   /** Someone else installs WordPress between the check and the install. */
   installedMeanwhile?: boolean;
 }
@@ -78,6 +80,10 @@ function fakeServer(server: FakeServer) {
           ].join("\n"),
         );
       }
+      if (command.includes("then echo busy; else echo free")) {
+        const looks = server.looks ?? [];
+        return result(`${(looks.length > 1 ? looks.shift() : looks[0]) ?? "free"}\n`);
+      }
       if (command.includes("wordpress.check")) {
         return result(`opscrew-wordpress=${server.installed ? "installed" : "not-installed"}\n`);
       }
@@ -101,13 +107,17 @@ function fakeServer(server: FakeServer) {
 }
 
 async function world(o: {
+  origin?: string;
   plan?: DeployPlan;
   framework?: string;
   files?: Record<string, string>;
   answer?: boolean;
 }) {
   const plan = o.plan ?? wordPressPlan();
-  const w = await snapshotWorld(plan, { answer: () => o.answer ?? true });
+  const w = await snapshotWorld(plan, {
+    answer: () => o.answer ?? true,
+    ...(o.origin === undefined ? {} : { origin: o.origin }),
+  });
   const { deps } = w;
   await writeArtifact("architecture", deps.paths.files.architecture, {
     schemaVersion: 1,
@@ -563,5 +573,64 @@ describe("installWordPress", () => {
       },
     });
     expect(new Set(hosts)).toEqual(new Set([SERVER_IPV4]));
+  });
+
+  describe("for a repository on GitLab, where OpsCrew can't see the deploys", () => {
+    const install = async (
+      looks: string[],
+      o: { interactive?: boolean; answer?: boolean } = {},
+    ) => {
+      const github = wordPressPlan();
+      const w = await world({
+        plan: DeployPlanSchema.parse({
+          ...github,
+          supplyChain: { ...github.supplyChain, sign: false },
+          cicd: {
+            provider: "gitlab-ci",
+            registry: "gitlab-registry",
+            workflowPath: ".gitlab-ci.yml",
+            branch: "main",
+            deployTags: { enabled: false },
+          },
+        }),
+        origin: "https://gitlab.com/acme/shop.git",
+        ...(o.answer === undefined ? {} : { answer: o.answer }),
+      });
+      Object.assign(w.deps, { interactive: o.interactive === true });
+      const { remote, calls } = fakeServer({ installed: false, looks });
+      const error = await installWordPress(w.deps, {
+        user: "ana",
+        email: "ana@example.com",
+        services: { remote },
+      }).then(
+        () => undefined,
+        (caught: Error) => caught,
+      );
+      const installed = calls.some((c) => c.command.includes("wordpress.install"));
+      return { error, installed, requests: w.requests };
+    };
+
+    it("looks at the app's lock before the approval, and again right before the install", async () => {
+      const before = await install(["busy"]);
+      expect(before.error?.message).toContain("is at work on the app's server");
+      expect(before.requests).toEqual([]);
+      const after = await install(["free", "busy"]);
+      expect(after.error?.message).toContain("is at work on the app's server");
+      expect(after.requests).toHaveLength(1);
+      expect([before.installed, after.installed]).toEqual([false, false]);
+      const free = await install(["free"]);
+      expect(free.error).toBeUndefined();
+      expect(free.installed).toBe(true);
+    });
+
+    it("says in the approval when the server can't tell either, and refuses a script", async () => {
+      const asked = await install(["?"], { interactive: true, answer: false });
+      expect(asked.requests[0]?.details).toContain(
+        "OpsCrew could not see on the app's server whether a deploy is at work there either",
+      );
+      const script = await install(["?"]);
+      expect(script.error?.message).toContain("could not see on the app's server");
+      expect(script.requests).toEqual([]);
+    });
   });
 });

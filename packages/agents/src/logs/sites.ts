@@ -32,7 +32,7 @@ export async function siteDeployRuns(
 ): Promise<{ first: string; lines: LogLine[] }> {
   const host = plan.target.provider === "github-pages" ? "GitHub Pages" : "Cloudflare";
   const first = `${host} keeps no request logs for this site: its files are served without running any code.`;
-  const repo = await githubCoordinates(gitClient(deps));
+  const repo = await githubCoordinates(gitClient(deps), deps.env);
   const client = await githubClientFromToken(deps);
   if (client === undefined) {
     throw new OpsCrewError(

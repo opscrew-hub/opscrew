@@ -570,7 +570,7 @@ export async function setupGitHub(
   git: GitClient,
   services: ProvisionServices,
 ): Promise<GitHubSetup> {
-  const coordinates = await githubCoordinates(git);
+  const coordinates = await githubCoordinates(git, deps.env);
   const requirement = githubConnector({ token: undefined, fetch: deps.fetch }).credentials;
   let api: GitHubApi | null | undefined = services.github;
   if (api === undefined) api = (await githubClientFromToken(deps)) ?? null;

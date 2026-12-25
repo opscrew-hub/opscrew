@@ -146,6 +146,7 @@ export { credentialsRecordFile, USER_TOKEN_NAMES, type UserTokenName } from "./r
 export {
   type DeviceLoginRotation,
   type RotateServicesOptions,
+  requireRotationOnGitHub,
   rotateDeviceLogin,
   rotateServices,
   type ServicesRotation,

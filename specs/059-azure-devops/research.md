@@ -252,7 +252,8 @@ All to verify against the Git REST pages (`git/repositories/get`, `git/pull-requ
   canceled`), `createdDate`, `finishedDate`, `pipeline`, `templateParameters`, `_links`, `url`.
   Mapping to the contract's `status`: `inProgress` -> `running` (a run queued behind a busy parallel job is
   also `inProgress`; `queued` is not an enum value, so `queued` is never returned, only `unknown` at the very
-  start), `completed` + `succeeded` -> `success`, `failed` -> `failed`, `canceled` or `canceling` -> `cancelled`.
+  start), `completed` + `succeeded` -> `success`, `failed` -> `failed`, `canceled` -> `cancelled`. `canceling` -> `running`
+  since #587: the deploy's script may still work on the server.
   There is no `skipped`. A run can also stay `inProgress` waiting on an approval (see below).
 - **Parameter declaration.** A parameter can only be passed if the pipeline file declares it with
   `parameters:`; whether the API rejects undeclared names is to verify (the fetched page says nothing).

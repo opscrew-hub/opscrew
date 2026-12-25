@@ -47,7 +47,7 @@ export function isPlatform<T extends RunnerPlace>(place: T): place is Extract<T,
  * @throws OpsCrewError `PHASE_PRECONDITION` without a remote OpsCrew knows.
  */
 export async function runnerPlace(deps: OriginDeps): Promise<RunnerPlace> {
-  return (await knownPlace(deps)) ?? (await githubCoordinates(gitClient(deps)));
+  return (await knownPlace(deps)) ?? (await githubCoordinates(gitClient(deps), deps.env));
 }
 
 /** {@link runnerPlace}, or `undefined` without a remote OpsCrew knows. */

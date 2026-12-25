@@ -188,7 +188,7 @@ async function renderChange(
 ): Promise<{ plan: DeployPlan; files: ReturnType<typeof deploymentFiles>; written: string[] }> {
   const root = deps.paths.root;
   const git = await requireGitRepo(deps);
-  const github = await githubCoordinates(git);
+  const github = await githubCoordinates(git, deps.env);
   const { cloudflare } = input;
   const plan = withCloudflareZone(change.after, cloudflare);
   const own: OwnRenderInput = {

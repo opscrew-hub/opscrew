@@ -564,7 +564,8 @@ export class ForgejoGiteaClient implements GitPlatformClient {
       : undefined;
     const filtered = rawRuns.filter((run) => {
       if (wantedWorkflow) {
-        const wf = run.workflow_id ?? run.path ?? "";
+        // Gitea's `path` is `<file>@<ref>` (its services/convert, ToActionWorkflowRun).
+        const wf = (run.workflow_id ?? run.path ?? "").replace(/@.*$/, "");
         if (wf && !wf.endsWith(wantedWorkflow)) return false;
       }
       if (options?.ref) {

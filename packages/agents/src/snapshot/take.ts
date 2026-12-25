@@ -44,6 +44,7 @@ import {
   type SnapshotRun,
   snapshotRun,
   snapshotTarget,
+  unseenDeployLines,
 } from "./run";
 import { SNAPSHOT_ID, snapshotIdAt, versionLine } from "./store";
 import type { SnapshotService, TakenSnapshot, TakeSnapshotOptions } from "./types";
@@ -152,6 +153,7 @@ async function approveSummary(
       place.take.map((part) => partLine(part, place.where, sizes.get(part.name))),
     ),
     ...(skip.size === 0 ? [] : [`Left out (--skip): ${listText([...skip])}.`]),
+    ...unseenDeployLines(run),
   ];
   deps.reporter.info(lines.join("\n"));
   const stopped = places.flatMap((place) => place.take.filter((part) => !part.online));
