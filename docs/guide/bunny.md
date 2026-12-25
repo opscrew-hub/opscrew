@@ -55,7 +55,7 @@ through a `TXT` record at `_acme-challenge.<domain>`, for which it keeps a key o
 
 | The domain's DNS | Variable | What to create |
 |---|---|---|
-| Bunny DNS | `OPSCREW_BUNNY_ACME_KEY` | A [scoped API key](https://bunny.net/docs/account/scoped-api-keys) with only the DNS Zone permission Update, for your zone only. Put the server's address under Allowed IPs once you know it. |
+| Bunny DNS | `OPSCREW_BUNNY_ACME_KEY` | A [scoped API key](https://bunny.net/docs/account/scoped-api-keys) with only the DNS Zone permission Update, for your zone only. Under Allowed IPs you can limit it to the server's address, once you know it. Bunny.net can't change a key you made: for another address, create another key. |
 | Gcore DNS | `OPSCREW_GCORE_ACME_TOKEN` | A second [API token](https://portal.gcore.com/accounts/profile/api-tokens) whose only role can change records in Managed DNS. |
 | OpsCrew Managed DNS | `OPSCREW_DNSSRV_ACME_TOKEN` | See [its guide](managed-dns.md#the-servers-own-certificate). |
 
@@ -157,6 +157,12 @@ with the recorded token pair so live traffic is never dropped.
 domain stays at Bunny.net. The new server gets its own certificate first, so set the same token as for `opscrew provision`.
 It works between servers OpsCrew creates at cloud providers:
 [how the move goes](retarget.md#behind-bunnynet-gcore-or-fastly).
+
+**If you limited the key in `OPSCREW_BUNNY_ACME_KEY` to your server's address,** the new server needs
+another one. OpsCrew shows the new server's address in the terminal before the plan for its certificate.
+Don't approve that plan yet: create a second key that allows the new address, set the variable to it and
+run `npx opscrew retarget` again. Keep the old key until `npx opscrew retarget --finish`, because the old
+server still renews its certificate with it, then delete it.
 
 ## What stays Cloudflare-only
 

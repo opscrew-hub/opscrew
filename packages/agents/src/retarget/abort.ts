@@ -223,7 +223,9 @@ async function pointDnsBack(
     session,
     "old",
     behind ? "origin server's restore" : "DNS restore",
-    `Check ${provider === undefined ? "the records in the Cloudflare dashboard (DNS → Records)" : `${provider}'s dashboard`}, then run \`${ABORT_COMMAND}\` again.`,
+    provider === undefined
+      ? `Check the records in the Cloudflare dashboard (DNS → Records), then run \`${ABORT_COMMAND}\` again.`
+      : `Put what is listed above back in ${provider}'s dashboard, then run \`${ABORT_COMMAND}\` again. \`opscrew drift\` and \`opscrew provision\` work again once the move is undone.`,
   );
   const input: InfraPlanInput = {
     action: "abort-dns",

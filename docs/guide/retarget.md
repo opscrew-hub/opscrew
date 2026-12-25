@@ -414,18 +414,24 @@ creates at two cloud providers.
 1. **Before the new server's deploy,** behind Bunny.net, the new server gets its own certificate
    through the domain's DNS, from a host plan you approve by its hash. That needs the same token as
    [`opscrew provision`](bunny.md#the-servers-certificate) (`OPSCREW_BUNNY_ACME_KEY`, for example), and
-   the move doesn't start without it. Gcore and Fastly need nothing here.
+   the move doesn't start without it. A Bunny.net key that you limited to the old server's address
+   doesn't work on the new one: OpsCrew shows the new address in the terminal before that plan, so you
+   can [create a second key for it](bunny.md#moving-to-another-server). Keep the old key until
+   `--finish`. Gcore and Fastly need nothing here.
 2. **Right before the switch,** OpsCrew starts the new server's web server for a moment and checks on
    the server that it answers a request as the edge sends it, and refuses one without the edge's secret
    header. For Fastly it checks that a request without Fastly's client certificate is refused. If not,
    nothing is switched and the app on the old side runs again.
 3. **The switch** changes the edge's origin server, from a plan you approve by its hash: an
-   infrastructure plan for Bunny.net and Gcore, a change through Fastly's API for Fastly.
+   infrastructure plan for Bunny.net and Gcore, a change through Fastly's API for Fastly. If the
+   infrastructure plan would change anything besides the origin server's address, such as a setting
+   someone changed in the dashboard, OpsCrew names it and stops.
 4. **After the switch,** OpsCrew sends a request through your domain and looks for it in the log of the
    app on the new server. When an edge doesn't pass on what that request is recognised by, OpsCrew
    checks that the app answers while the one on the old server is stopped. It never says the edge
    serves from the new server without one of these proofs, and `--finish` checks it again before it
-   removes the old server.
+   removes the old server. If the run ends while that app is stopped for the check, the next
+   `npx opscrew retarget` or `--finish` starts it before anything else.
 
 If the edge still sends visitors to the old server after 5 minutes, OpsCrew says so and keeps that
 server: run `npx opscrew retarget` again later, which only checks again. If changing the origin server

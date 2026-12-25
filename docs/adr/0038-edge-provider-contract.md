@@ -275,6 +275,18 @@ at cloud providers.
      stopped (or the old server is deleted at its provider).
 
   Without a proof the move stops, says so, and keeps the old server. `--finish` asks for it again.
+- **The plan may change nothing but where visitors go:** the attributes in the plan's JSON are compared,
+  and only the address in Bunny.net's `origin` block or Gcore's `origin` entry may differ (with only the
+  records there, their address). Both providers' schemas keep every other value over an update, so
+  anything else is a change someone made, and it stops with the resource's and the setting's name.
+- **The old app stopped for the check starts again, whatever happens:** `retarget.edgeOrigin.checking` is
+  written before the stop and goes once the app runs again or the proof is there. A later run, or
+  `--finish`, that finds it starts the app before anything that waits.
+- **Bunny.net's certificate key can be limited to addresses** ("Allowed IPs"), and
+  [can't be changed once made](https://bunny.net/docs/account/scoped-api-keys). The new server's address is
+  shown in the terminal alone before its certificate's plan, with what to do. Gcore's
+  [API tokens](https://docs.gcore.com/account-settings/create-use-or-delete-a-permanent-api-token) have no
+  such limit.
 - **The state on disk says which origin the edge has:** `retarget.edgeOrigin.at` is `switching` before the
   change is sent, then `new`, or `old` after an abort, with the time of the proof. A second run goes on
   from there: it never guesses, and `--abort` points the edge back first.
