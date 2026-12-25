@@ -146,6 +146,25 @@ describe("the object storage questions (FR-1316a)", () => {
     expect(earlier.map((q) => q.default)).toEqual([false, "garage"]);
   });
 
+  it("offer the cloud's own bucket on AWS, and no storage elsewhere (109)", () => {
+    const aws = makeRequirements({ provider: "aws" });
+    const [bucket, ...rest] = buildComponentQuestions(s3(), aws);
+    expect(rest).toEqual([]);
+    expect(bucket).toMatchObject({ id: "keepExternalServices.s3", default: false });
+    expect(bucket?.help).toMatch(/No.*private bucket.*AWS.*signs in.*no key/);
+    // One the app uses already stays by default.
+    const [keep] = buildComponentQuestions(
+      s3([{ kind: "s3", variable: "S3_ENDPOINT", provider: "Cloudflare R2" }]),
+      aws,
+    );
+    expect(keep?.default).toBe(true);
+    const chosen = makeRequirements({ provider: "aws", keepExternalServices: { s3: true } });
+    expect(buildComponentQuestions(s3(), chosen)[0]?.default).toBe(true);
+    expect(storageAnswerText({ ...aws, keepExternalServices: { s3: false } })).toBe(
+      "a new private bucket on AWS",
+    );
+  });
+
   it("name the known host the app stores its files at", () => {
     const amazon = s3([{ kind: "s3", variable: "S3_ENDPOINT", provider: "Amazon S3" }]);
     const [keep] = buildComponentQuestions(amazon, makeRequirements());
