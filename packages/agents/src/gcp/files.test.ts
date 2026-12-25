@@ -3,7 +3,7 @@
  * key of one with an S3 client (feature 109). The infrastructure files are in
  * `packages/providers/gcp/src/file-access.test.ts`.
  */
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   type DeployPlan,
@@ -13,6 +13,8 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { appKeepsOwnStorage } from "../design/cloud-storage";
+import { storageKeyVariables } from "../shared/cloud-bucket";
 import { ScriptedApprovalHandler } from "../testing/deps";
 import { fakeFileKeys } from "../testing/file-keys";
 import {
@@ -224,6 +226,102 @@ describe("109 opscrew design gives an app that keeps files a bucket on Google Cl
   });
 });
 
+/** The plan of a design that knew nothing of the bucket. */
+const withoutBucket =
+  (facts: Partial<ProjectFacts>) =>
+  (plan: DeployPlan): DeployPlan => {
+    if (plan.target.provider !== "gcp") throw new Error("a plan for Google Cloud");
+    const { storage: _left, ...components } = plan.target.components;
+    const variables = (facts.envVars ?? []).map(({ name, secretLikely }) => ({
+      name,
+      secret: secretLikely,
+      source: "user" as const,
+    }));
+    return {
+      ...plan,
+      app: { ...plan.app, env: variables },
+      target: { ...plan.target, components },
+    };
+  };
+
+describe.each([
+  ["Google's own client", GOOGLE, "GCS_BUCKET"],
+  ["an S3 client", S3, "S3_BUCKET"],
+])("109 a deployed app with %s stays where its files are", (_client, facts, name) => {
+  const keeps = async (deps: Project["deps"]) => {
+    const { facts: found } = await readArtifact("architecture", deps.paths.files.architecture);
+    return appKeepsOwnStorage(deps, found, "gcp");
+  };
+
+  it("on a computer without the state, until there is an answer", async () => {
+    const { deps } = await project(facts, { edit: withoutBucket(facts) });
+    expect(await keeps(deps)).toBe(true);
+    const { plan, warnings } = await design(deps);
+    expect(bucketOf(plan)).toBeUndefined();
+    expect(env(plan)[name]?.source).toBe("user");
+    expect(warnings.join("\n")).toContain("keepExternalServices.s3: false");
+  });
+
+  it("and its bucket stays in the plan when it goes back to its own", async () => {
+    const { deps } = await project(facts);
+    expect(await keeps(deps)).toBe(false);
+    await answer(deps, { s3: true });
+    const { plan, warnings } = await design(deps);
+    expect(bucketOf(plan)?.config).toMatchObject({ appAccess: false });
+    expect(warnings.join("\n")).toMatch(/can't tell.*components\.storage/s);
+  });
+
+  it("and a new one goes by .env", async () => {
+    const { deps } = await project(facts);
+    await rm(deps.paths.files.plan);
+    expect(await keeps(deps)).toBe(false);
+    await writeFile(join(deps.paths.root, ".env"), `${name}=acme-uploads\n`);
+    expect(await keeps(deps)).toBe(true);
+  });
+});
+
+describe("109 what the design says of the app's keys and files on Google Cloud", () => {
+  it("names a key left out with the files that read it, and no public files", async () => {
+    const envVars = [variable("GCS_BUCKET"), variable("GOOGLE_APPLICATION_CREDENTIALS", true)];
+    const { deps } = await project({ ...GOOGLE, envVars });
+    const said = (await design(deps)).warnings.join("\n");
+    expect(said).toMatch(/no GOOGLE_APPLICATION_CREDENTIALS.*src\/files\.ts/);
+    expect(said).toMatch(/makePublic/);
+  });
+
+  it("says that AWS's variables then have the bucket's key, for an app that uses SES too", async () => {
+    const { deps } = await project(S3);
+    const said = (await design(deps)).warnings.join("\n");
+    expect(said).toMatch(/SES, SQS or Bedrock.*key of the bucket on Google Cloud/);
+    expect(said).toMatch(/ACL/);
+  });
+
+  it("leaves an app with MinIO's client at its storage, and changes its code after a No", async () => {
+    const { deps, plan } = await project({
+      services: [{ kind: "s3", evidence: ["dependency:minio"] }],
+      objectStorage: { client: "minio", presignedUploads: false, variables: ["MINIO_BUCKET"] },
+      envVars: [
+        variable("MINIO_BUCKET"),
+        variable("MINIO_ROOT_PASSWORD", true),
+        variable("MINIO_ROOT_USER"),
+      ],
+    });
+    expect(bucketOf(plan)).toBeUndefined();
+    await mkdir(join(deps.paths.root, "src"), { recursive: true });
+    await writeFile(join(deps.paths.root, "src/files.ts"), 'import { Client } from "minio";\n');
+    await answer(deps, { s3: false });
+    const { plan: next } = await design(deps);
+    expect(bucketOf(next)?.config).toMatchObject({ appAccess: true, s3Key: true });
+    expect(storageKeyVariables(next)).toEqual({
+      ids: ["AWS_ACCESS_KEY_ID", "MINIO_ROOT_USER"],
+      secrets: ["AWS_SECRET_ACCESS_KEY", "MINIO_ROOT_PASSWORD"],
+    });
+    expect(next.codeChanges).toContainEqual(
+      expect.objectContaining({ id: "storage-client-1", path: "src/files.ts" }),
+    );
+  });
+});
+
 const BUCKET = `opscrew-files-${"ab12".repeat(10)}`;
 const ACCOUNT = "files-shop-prod-1a2b3c@shop-project.iam.gserviceaccount.com";
 const outputs = {
@@ -289,6 +387,24 @@ describe("109 the key of an app with an S3 client", () => {
     expect(JSON.stringify(deps.audit.entries)).toContain("GOOG1KEY0");
   });
 
+  it("tells the user to revoke the key of the storage before it, once", async () => {
+    const fake = fakeFileKeys({
+      stored: { AWS_ACCESS_KEY_ID: "the-users-own", AWS_SECRET_ACCESS_KEY: "x" },
+    });
+    const { run, engine, deps } = await started(fake);
+    const { apply } = engine;
+    engine.apply = async (...args) => {
+      engine.outputs = { ...engine.outputs, ...outputs };
+      return apply(...args);
+    };
+    await run();
+    const said = deps.reporter.text();
+    expect(said).toMatch(/AWS_ACCESS_KEY_ID.*storage of its own.*revoke/);
+    expect(said).not.toContain("the-users-own");
+    await run();
+    expect(deps.reporter.text().slice(said.length)).not.toMatch(/revoke/);
+  });
+
   it("asks nothing and makes nothing once it is there", async () => {
     const fake = fakeFileKeys();
     const { run, asked, engine } = await started(fake, { outputs });
@@ -344,6 +460,18 @@ describe("109 the key of an app with an S3 client", () => {
     });
     await expect(run()).rejects.toThrow();
     expect(fake.done).toEqual([]);
+  });
+
+  it("tells the user to revoke a key file that Google's client no longer needs", async () => {
+    const { deps, plan, engine } = await project(
+      {
+        ...GOOGLE,
+        envVars: [variable("GCS_BUCKET"), variable("GOOGLE_APPLICATION_CREDENTIALS", true)],
+      },
+      { outputs, cloud: { storedSecrets: async () => ["GOOGLE_APPLICATION_CREDENTIALS"] } },
+    );
+    await provisionWithValues("gcp", deps, { plan, engine });
+    expect(deps.reporter.text()).toMatch(/GOOGLE_APPLICATION_CREDENTIALS.*revoke/);
   });
 
   it("makes none for an app with Google's own client", async () => {

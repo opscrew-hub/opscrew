@@ -189,6 +189,16 @@ describe("109 what the bucket costs and what can be set", () => {
     expect(bigger.components.storage?.why).toContain("500 GB stored");
   });
 
+  it("is only what it holds once the app no longer uses it, with no key", () => {
+    const { storage } = design({ s3Key: true, connected: false }).components;
+    expect(storage?.config).toMatchObject({ appAccess: false, s3Key: false, ownName: true });
+    expect(storage?.monthlyCostUsd).toBeCloseTo(1 + 0.25, 2);
+    expect(storage?.why).toMatch(/no longer uses.*50 GB/);
+    const bigger = design({ connected: false }, ["storage.storageGb=500"]).components.storage;
+    expect(bigger?.why).toMatch(/no longer uses.*500 GB/);
+    expect(() => design({ connected: false }, ["storage.appAccess=true"])).toThrow(/storageGb/);
+  });
+
   it("takes the sizes and the kind of client, and nothing else", () => {
     expect(design({}, ["storage.s3Key=true"]).components.storage?.config.s3Key).toBe(true);
     expect(() => design({}, ["storage.appAccess=false"])).toThrow(/storage\.storageGb/);

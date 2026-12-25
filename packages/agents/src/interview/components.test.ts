@@ -289,30 +289,33 @@ describe("the object storage questions (FR-1316a)", () => {
     expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
   });
 
-  it("keep a deployed app's storage on AWS when the user only presses Enter (109)", async () => {
-    const deps = await withFacts(s3());
-    await runInterview(deps, { answers: { ...ANSWERS, "keepExternalServices.s3": true } });
-    await runDesign(deps, { catalog: euCatalog() });
-    const plan = await readArtifact("plan", deps.paths.files.plan);
-    await writeArtifact("plan", deps.paths.files.plan, {
-      ...plan,
-      deployment: { ...plan.deployment, lastApplyAt: "2026-12-20T00:00:00.000Z" },
-    });
-    const requirements = await readArtifact("requirements", deps.paths.files.requirements);
-    await writeArtifact("requirements", deps.paths.files.requirements, {
-      ...requirements,
-      keepExternalServices: {},
-    });
-    let defaults: unknown[] = [];
-    await runInterview(deps, {
-      answers: { ...ANSWERS, provider: "aws" },
-      askComponents: async (questions) => {
-        defaults = questions.map((q) => q.default);
-        return Object.fromEntries(questions.map((q) => [q.id, q.default]));
-      },
-    });
-    expect(defaults).toEqual([true]);
-  });
+  it.each(["aws", "gcp"])(
+    "keep a deployed app's storage on %s when the user only presses Enter (109)",
+    async (provider) => {
+      const deps = await withFacts(s3());
+      await runInterview(deps, { answers: { ...ANSWERS, "keepExternalServices.s3": true } });
+      await runDesign(deps, { catalog: euCatalog() });
+      const plan = await readArtifact("plan", deps.paths.files.plan);
+      await writeArtifact("plan", deps.paths.files.plan, {
+        ...plan,
+        deployment: { ...plan.deployment, lastApplyAt: "2026-12-20T00:00:00.000Z" },
+      });
+      const requirements = await readArtifact("requirements", deps.paths.files.requirements);
+      await writeArtifact("requirements", deps.paths.files.requirements, {
+        ...requirements,
+        keepExternalServices: {},
+      });
+      let defaults: unknown[] = [];
+      await runInterview(deps, {
+        answers: { ...ANSWERS, provider },
+        askComponents: async (questions) => {
+          defaults = questions.map((q) => q.default);
+          return Object.fromEntries(questions.map((q) => [q.id, q.default]));
+        },
+      });
+      expect(defaults).toEqual([true]);
+    },
+  );
 
   it("default to where the plan's bucket is, so accepting the defaults never moves it", async () => {
     const deps = await withFacts(s3());

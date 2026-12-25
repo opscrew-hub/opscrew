@@ -167,3 +167,43 @@ describe("109 an app that signs links to its files", () => {
     );
   });
 });
+
+describe("109 keys the code gives Google's client", () => {
+  const js = 'import { Storage } from "@google-cloud/storage";\n';
+  const py = "from google.cloud import storage\n";
+  it.each([
+    ["a key file", "a.ts", `${js}new Storage({ projectId, keyFilename: "key.json" });`],
+    [
+      "settings in a variable",
+      "a.ts",
+      `${js}const options = { credentials: JSON.parse(env.KEY) };\nnew Storage(options);`,
+    ],
+    ["a key file in Python", "a.py", `${py}storage.Client.from_service_account_json("key.json")`],
+    ["credentials in Python", "a.py", `${py}storage.Client(credentials=load(key))`],
+    [
+      "django-storages' under a condition",
+      "shop/settings.py",
+      "if PROD:\n    GS_CREDENTIALS = load(KEY)",
+    ],
+  ])("sees %s", (_what, file, text) => {
+    expect(storageCode(file, text).googleKeys).toBe(true);
+  });
+
+  it.each([
+    ["none", "a.ts", `${js}new Storage();`],
+    ["one only when there is one", "a.ts", `${js}new Storage(key ? { keyFilename: key } : {});`],
+    [
+      "one spread in only when there is one",
+      "a.ts",
+      `${js}new Storage({ projectId, ...(key ? { keyFilename: key } : {}) });`,
+    ],
+    [
+      "another client's",
+      "a.ts",
+      `${js}new Storage({ projectId });\nnew PubSub({ keyFilename: "key.json" });`,
+    ],
+    ["none in Python", "a.py", `${py}storage.Client()`],
+  ])("sees no key in %s", (_what, file, text) => {
+    expect(storageCode(file, text).googleKeys).toBe(false);
+  });
+});
