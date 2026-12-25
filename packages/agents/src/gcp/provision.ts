@@ -24,6 +24,7 @@ import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { databaseTlsText } from "../design/database-tls";
 import { managedRenderInputs } from "../design/managed-php";
+import { commandFlags } from "../environments/choice";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
 import {
   gatherManagedValues,
@@ -61,6 +62,7 @@ import { GCP_RENDERED_FILES, removedText, removeUnrendered } from "../shared/man
 import { placeOf } from "../shared/managed-place";
 import { fileRulesInput } from "../snapshot/cloud-files-rules";
 import { deletesOldVersions, fileVersionsText } from "../snapshot/cloud-files-text";
+import { planFileKey, writeFileKey } from "./file-key";
 import {
   type GcpPluginOptions,
   loadGcpPlugin,
@@ -413,13 +415,28 @@ export async function runGcpProvision(
   const deleted = deletedDataTexts(plan, planSummary.changes);
 
   values.newDatabase?.(planSummary.changes);
+  const earlier = await options.engine.output(infraDir, { env: deps.env });
+  const { root, environment, app } = deps.paths;
+  const rotate = `opscrew rotate storage${await commandFlags(root, environment, app)}`;
+  const fileKey = await beforeChanges(deps, () =>
+    planFileKey(deps, {
+      plan,
+      connector,
+      region,
+      outputs: earlier,
+      changes: planSummary.changes,
+      rotate,
+    }),
+  );
+  if (fileKey.waiting !== undefined) deps.reporter.warn(fileKey.waiting);
   const dnsInput = { plan, compute: target.compute, zone: options.cloudflare };
   if (options.planOnly === true) {
     for (const text of deleted) deps.reporter.warn(text);
+    if (fileKey.due) deps.reporter.info(`After the apply:${fileKey.text}`);
     // The records plan of what an earlier apply left in the state, so a script can approve it too.
     const dns = await syncGcpDns(deps, {
       ...dnsInput,
-      outputs: await options.engine.output(infraDir, { env: deps.env }),
+      outputs: earlier,
       planOnly: true,
     });
     return {
@@ -436,8 +453,11 @@ export async function runGcpProvision(
 
   // The app's values are written only after an approved apply, so with one to write the plan is
   // asked and applied even when it changes nothing.
-  const earlier = await options.engine.output(infraDir, { env: deps.env });
-  if (planChangesNothing(planSummary) && !(await hasManagedValues(values, earlier))) {
+  if (
+    planChangesNothing(planSummary) &&
+    !fileKey.due &&
+    !(await hasManagedValues(values, earlier))
+  ) {
     await keepEarlierServer(deps, false);
     deps.reporter.success(`The Google Cloud infrastructure of ${plan.app.name} is up to date.`);
     const dns = await syncGcpDns(deps, {
@@ -462,7 +482,7 @@ export async function runGcpProvision(
   const decision = await deps.approvals.request({
     kind: "iac-apply",
     title: `Apply GCP ${target.preset} plan for ${plan.app.name} (${target.region})`,
-    details: `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${project === undefined ? "" : ` In the Google Cloud project ${project}.`}${deleted.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${letGo.before}${await managedValuesText(values, earlier, STORE)}`,
+    details: `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${project === undefined ? "" : ` In the Google Cloud project ${project}.`}${deleted.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${letGo.before}${await managedValuesText(values, earlier, STORE)}${fileKey.text}`,
     planHash: planSummary.planHash,
     policy: policyResults,
     ...(deletes ? { allowDestroy: true, confirmPhrase: plan.app.name } : {}),
@@ -501,15 +521,21 @@ export async function runGcpProvision(
   for (const text of letGo.after) deps.reporter.info(text);
 
   const applied = appliedProject(applyResult.outputs) ?? project;
+  const store = resolveGcpConnector(plugin, inProject(deps, applied), options);
   const writtenSecretNames = await storeManagedValues(deps, {
-    ...gcpValueStore(
-      resolveGcpConnector(plugin, inProject(deps, applied), options),
-      target.region,
-      { plan, environment: deps.paths.environment },
-    ),
+    ...gcpValueStore(store, target.region, { plan, environment: deps.paths.environment }),
     values,
     outputs: applyResult.outputs,
     action: "gcp-secrets-write",
+    hash: planSummary.planHash,
+    again,
+  });
+  await writeFileKey(deps, {
+    plan,
+    connector: store,
+    region,
+    outputs: applyResult.outputs,
+    work: fileKey,
     hash: planSummary.planHash,
     again,
   });

@@ -44,7 +44,7 @@ import {
   splitSettingOf,
 } from "../shared/app-env";
 import { changeGenerated, GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
-import { MANAGED_BUCKET } from "../shared/cloud-bucket";
+import { isStorageKeyVariable, MANAGED_BUCKET, storageKeyVariables } from "../shared/cloud-bucket";
 import { makesDatabase, replacesDatabase } from "../shared/cloud-data";
 import { readValidJson } from "../shared/files";
 import { writeManagedSecrets } from "../shared/managed-cloud";
@@ -480,8 +480,16 @@ export async function gatherManagedValues(
   const managed = managedAppServices(plugin, plan.target);
   const variables = storeVariables(plan);
   const { leaves } = input;
+  // The bucket's key: `gcp/file-key.ts` makes and writes it, and this computer never keeps it.
+  const key = storageKeyVariables(plan);
+  const keyNames = new Set([...(key?.ids ?? []), ...(key?.secrets ?? [])]);
+  // The key of a bucket that the app no longer signs in to isn't one of the app's own values.
+  const former = (name: string) =>
+    key === undefined &&
+    input.outputs?.files_key_account !== undefined &&
+    isStorageKeyVariable(name);
   // What a new store has from before isn't what the app has now.
-  const stored =
+  const inStore =
     leaves === undefined
       ? await connector.storedSecrets?.({
           region,
@@ -490,6 +498,7 @@ export async function gatherManagedValues(
           names: variables.map(({ name }) => name),
         })
       : [];
+  const stored = inStore?.filter((name) => !former(name));
   const record = await readAppValues(deps);
   const carried = new Map(
     (leaves?.values ?? [])
@@ -662,6 +671,7 @@ export async function gatherManagedValues(
   const gives = (name: string) => {
     const value = assembled.values.app[name];
     if (value === undefined || stored?.includes(name) === true || said.has(name)) return false;
+    if (keyNames.has(name)) return true;
     return moving.has(name)
       ? moving.get(name) !== value
       : plan.app.env.some((variable) => variable.name === name && variable.source !== "user");
@@ -765,7 +775,8 @@ export async function gatherManagedValues(
   const settings = managedAppEnv(plan);
   const planned = new Set(plan.app.env.map(({ name }) => name));
   const values = Object.entries(assembled.values.app).filter(
-    ([name]) => name !== "PORT" && planned.has(name) && !Object.hasOwn(settings, name),
+    ([name]) =>
+      name !== "PORT" && !keyNames.has(name) && planned.has(name) && !Object.hasOwn(settings, name),
   );
   const rules = { managed: connected, ...(facts === undefined ? {} : { facts }) };
   const placed = async (
@@ -809,6 +820,7 @@ export async function gatherManagedValues(
     ...[...values, ...moved].map(([name]) => name).filter((name) => !unset.has(name)),
     ...held,
     ...missing,
+    ...keyNames,
   ].sort((a, b) => (order.get(a) ?? order.size) - (order.get(b) ?? order.size));
 
   const build = Object.entries(assembled.values.build);

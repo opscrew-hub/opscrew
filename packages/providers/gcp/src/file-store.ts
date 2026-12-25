@@ -12,6 +12,7 @@ import type {
 } from "@opscrew/contracts";
 import type { GcpTarget } from "@opscrew/plan-schema";
 import { GcpProviderError } from "./connector";
+import { gcpBucketUsed, UNFINISHED_UPLOAD_DAYS } from "./file-access";
 import { gcpFilesBucket, gcpFilesKeptDays } from "./hcl/index";
 
 const API = "https://storage.googleapis.com/storage/v1/b";
@@ -42,6 +43,18 @@ interface Tools {
 
 const succeeded = ({ status }: Answer) => status >= 200 && status < 300;
 
+const BUCKET_NAME = /^[a-z0-9][a-z0-9._-]{1,221}$/;
+
+/** Whether `rule` is OpsCrew's own for uploads that nobody finished, and no other. */
+function endsUnfinishedUploads(rule: unknown): boolean {
+  const { age, ...more } = recordOf(recordOf(rule).condition);
+  return (
+    recordOf(recordOf(rule).action).type === "AbortIncompleteMultipartUpload" &&
+    age === UNFINISHED_UPLOAD_DAYS &&
+    Object.keys(more).length === 0
+  );
+}
+
 /**
  * The connector's `fileRules`. Google's rules have
  * no name, so OpsCrew's is known by what it does: it deletes the versions that were replaced as many
@@ -58,7 +71,11 @@ export async function gcpFileRules(
   },
 ): Promise<ManagedCloudFileRules> {
   const { appName, environment, target, outputs } = input;
-  const bucket = gcpFilesBucket(appName, environment);
+  const named = recordOf(outputs.files).bucket;
+  const bucket =
+    typeof named === "string" && BUCKET_NAME.test(named)
+      ? named
+      : gcpFilesBucket(appName, environment);
   const answer = await tools.fetch("GET", `${API}/${bucket}?fields=lifecycle`);
   // No such bucket any more.
   if (answer.status === 404) return { yours: false };
@@ -75,6 +92,7 @@ export async function gcpFileRules(
     gcpFilesKeptDays(target as GcpTarget),
   ];
   const { rule: rules } = recordOf(recordOf(answer.json).lifecycle);
+  const used = gcpBucketUsed(target as GcpTarget);
   let yours = false;
   let days: number | undefined;
   for (const rule of Array.isArray(rules) ? rules : []) {
@@ -85,6 +103,7 @@ export async function gcpFileRules(
       known.includes(daysSinceNoncurrentTime) &&
       isLive === false &&
       Object.keys(more).length === 0;
+    if (used && endsUnfinishedUploads(rule)) continue;
     if (own) days = daysSinceNoncurrentTime;
     else yours = true;
   }
@@ -94,7 +113,7 @@ export async function gcpFileRules(
 /** The connector's `fileStore`. */
 export function gcpFileStore(tools: Tools, files: unknown): ManagedCloudFileStore {
   const { bucket } = recordOf(files);
-  if (typeof bucket !== "string" || !/^[a-z0-9][a-z0-9._-]{1,221}$/.test(bucket)) {
+  if (typeof bucket !== "string" || !BUCKET_NAME.test(bucket)) {
     throw new GcpProviderError(
       "PHASE_PRECONDITION",
       "The app's bucket doesn't keep old versions of its files yet. Nothing was changed.",

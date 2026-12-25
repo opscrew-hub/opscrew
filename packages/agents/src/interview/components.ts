@@ -339,10 +339,13 @@ const OFFERED_WHERE: Readonly<Record<StorageOffer["provider"], string>> = {
 };
 
 /** The clouds where OpsCrew makes the app a bucket of its own (feature 109), as they are named. */
-const CLOUD_BUCKETS: Readonly<Record<string, string>> = { aws: "AWS" };
+const CLOUD_BUCKETS: Readonly<Record<string, string>> = {
+  aws: "AWS",
+  gcp: "Google Cloud",
+};
 
 /**
- * For an app with an S3 client (FR-1316a): keep the storage it uses now (the default, named when
+ * For an app with an S3 client, or on Google Cloud with its own client (FR-1316a): keep the storage it uses now (the default, named when
  * its endpoint is at a known host), or let OpsCrew create a bucket; and where, with each offer's
  * price for where the app runs, or every storage with where it is offered when `defaults` has no
  * target (before it is known, or when the same answers may change it). Garage on a cloud server
@@ -355,6 +358,21 @@ function storageQuestions(
     | Requirements
     | Pick<Requirements, "keepExternalServices" | "workerCommands" | "objectStorage">,
 ): ComponentQuestion[] {
+  const cloud = "provider" in defaults ? CLOUD_BUCKETS[defaults.provider] : undefined;
+  const google =
+    "provider" in defaults && defaults.provider === "gcp" ? facts.googleStorage : undefined;
+  if (google !== undefined && cloud !== undefined) {
+    return [
+      {
+        id: `${KEEP}.s3`,
+        prompt: "Keep the storage the app uses now for its files?",
+        help: `The app stores files with Google's own client (${google.client}). Yes keeps that storage: OpsCrew creates no bucket, and you set its name and sign-in in the app's production environment. No lets OpsCrew create a private bucket for the app on ${cloud}, which the app signs in to as itself, so there is no key. If you have files, you move them yourself.`,
+        kind: "confirm",
+        default: defaults.keepExternalServices.s3 ?? false,
+        required: false,
+      },
+    ];
+  }
   const found = facts.objectStorage;
   if (found === undefined) return [];
   const hosted = (facts.hostedServices ?? []).filter((h) => h.kind === "s3");
@@ -373,12 +391,15 @@ function storageQuestions(
     required: false,
   };
   const known = "provider" in defaults;
-  if (known && Object.hasOwn(CLOUD_BUCKETS, defaults.provider)) {
-    const cloud = CLOUD_BUCKETS[defaults.provider];
+  if (known && cloud !== undefined) {
+    const signsIn =
+      defaults.provider === "gcp"
+        ? ", with a key for this bucket alone, which OpsCrew writes to Secret Manager"
+        : ", which the app signs in to as itself, so there is no key";
     return [
       {
         ...keep,
-        help: `The app stores files through S3 (${found.client})${where}. Yes keeps that storage: OpsCrew creates no bucket, and you set its address and keys in the app's production environment. No lets OpsCrew create a private bucket for the app on ${cloud}, which the app signs in to as itself, so there is no key${hosted.length > 0 ? ", and you move the files yourself" : ""}.`,
+        help: `The app stores files through S3 (${found.client})${where}. Yes keeps that storage: OpsCrew creates no bucket, and you set its address and keys in the app's production environment. No lets OpsCrew create a private bucket for the app on ${cloud}${signsIn}${hosted.length > 0 ? ", and you move the files yourself" : ""}.`,
         default: defaults.keepExternalServices.s3 ?? hosted.length > 0,
       },
     ];

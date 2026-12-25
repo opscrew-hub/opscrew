@@ -76,6 +76,8 @@ export interface StorageCode {
   passesKeys: readonly string[];
   /** The app signs links to its files. */
   signsLinks: boolean;
+  /** The files that give Google's own storage client a key. */
+  googleKeys?: readonly string[];
 }
 
 /** The subset of a scan report that code-change derivation reads. */
@@ -229,6 +231,7 @@ export async function collectCodeChangeSignals(
     .slice(0, MAX_SOURCE_FILES);
   const hardcoded: string[] = [];
   const passesKeys: string[] = [];
+  const googleKeys: string[] = [];
   let signsLinks = false;
   for (const file of sources) {
     const text = await read(file);
@@ -238,13 +241,14 @@ export async function collectCodeChangeSignals(
     if (literalPort) hardcoded.push(file);
     const s3 = storageCode(file, text);
     if (s3.passesKeys && isAppCodeFile(file)) passesKeys.push(file);
+    if (s3.googleKeys && isAppCodeFile(file)) googleKeys.push(file);
     signsLinks ||= s3.signsLinks && isAppCodeFile(file);
     if (signals.serverEntry === undefined && SERVER_ENTRY.some((pattern) => pattern.test(text))) {
       signals.serverEntry = file;
     }
   }
   signals.hardcodedPortFiles = hardcoded.sort();
-  signals.storage = { passesKeys: passesKeys.sort(), signsLinks };
+  signals.storage = { passesKeys: passesKeys.sort(), signsLinks, googleKeys: googleKeys.sort() };
   const dockerfile = facts.docker.dockerfile;
   if (dockerfile !== undefined) {
     signals.dockerfileExposesPort = /^\s*EXPOSE\s+\d/im.test(await read(dockerfile));

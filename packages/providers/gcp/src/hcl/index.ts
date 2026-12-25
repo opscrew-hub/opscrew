@@ -29,6 +29,13 @@ import { gcpAppServiceOutputs, gcpDatabaseDiskGb, requireGcpAppServices } from "
 import { serverMetadata } from "../compute-engine";
 import { GcpProviderError, gcpDbInstanceName, gcpSecretId, gcpServiceName } from "../connector";
 import { renderDataTask } from "./data-task";
+import {
+  browserRules,
+  bucketName,
+  fileAccess,
+  fileKeyOutputs,
+  unfinishedUploadsRule,
+} from "./files";
 
 export const GCP_PROVIDER_VERSION = "~> 8.0";
 
@@ -834,7 +841,7 @@ export function gcpFilesKeptDays(target: Pick<GcpTarget, "components">): number 
   return typeof days === "number" ? Math.max(days, 7) : 7;
 }
 
-/** The name of the app's bucket. */
+/** The name of a bucket that OpsCrew 0.2.17 or before made. */
 export const gcpFilesBucket = (appName: string, environment: string) =>
   hashedGcpId("opscrew", `${appName}-${environment}-assets`, 63);
 
@@ -865,7 +872,7 @@ removed {
     : ""
 }`;
   }
-  return `  lifecycle_rule {
+  return `${unfinishedUploadsRule(ctx.target)}  lifecycle_rule {
     condition {
       days_since_noncurrent_time = ${gcpFilesKeptDays(ctx.target)}
       with_state                 = "ARCHIVED"
@@ -894,12 +901,11 @@ resource "terraform_data" "files_since" {
 function renderStorageTf(ctx: RenderGcpHclContext): string | undefined {
   const storage = ctx.target.components.storage;
   if (storage === undefined) return undefined;
-  const bucketName = gcpFilesBucket(ctx.appName, ctx.environment);
   const publicAccess = ctx.target.guardrails.privateStorage === false;
 
   return `# Single-region GCS bucket co-located with Cloud Run (uniform access + public prevention)
 resource "google_storage_bucket" "app" {
-  name                        = ${hclString(bucketName)}
+  name                        = ${bucketName(ctx)}
   location                    = var.region
   uniform_bucket_level_access = true
   public_access_prevention    = ${hclString(publicAccess ? "inherited" : "enforced")}
@@ -910,13 +916,7 @@ resource "google_storage_bucket" "app" {
     enabled = true
   }
 
-${oldVersionsRule(ctx)}
-resource "google_storage_bucket_iam_member" "runtime_object_user" {
-  bucket = google_storage_bucket.app.name
-  role   = "roles/storage.objectUser"
-  member = "serviceAccount:\${google_service_account.runtime.email}"
-}
-`;
+${browserRules(ctx)}${oldVersionsRule(ctx)}${fileAccess(ctx)}`;
 }
 
 function renderSecretsTf(ctx: RenderGcpHclContext): string | undefined {
@@ -1131,7 +1131,7 @@ output "artifact_registry_repository" {
 output "app_endpoint" {
   value = local.app_endpoint
 }
-${acmeOutput}${gcpAppServiceOutputs(ctx.target)}${filesOutput}`;
+${acmeOutput}${gcpAppServiceOutputs(ctx.target)}${filesOutput}${fileKeyOutputs(ctx.target)}`;
 }
 
 /** A name a shell and Cloud Run take for an environment variable. */

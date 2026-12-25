@@ -14,6 +14,7 @@ import {
   type AppSources,
   isAppCodeFile,
   isRuntimeCodeFile,
+  type SourceMarker,
   type SourceSignals,
   SQLITE_URL,
 } from "./sources";
@@ -195,6 +196,50 @@ export function detectObjectStorage(
   return { client, presignedUploads, variables };
 }
 
+/** Google's own clients for Cloud Storage, the most specific first. */
+const GOOGLE_CLIENTS = [
+  "@google-cloud/storage",
+  "google-cloud-storage",
+  "google/cloud-storage",
+  "cloud.google.com/go/storage",
+  "com.google.cloud:google-cloud-storage",
+  "google.cloud.storage.v1",
+];
+/** Another vendor's bucket, or S3's own name for one. */
+const NOT_GOOGLE_VARIABLE = /(?:^|_)(?:FIREBASE|AZURE|AWS|S3|R2|MINIO|SPACES)(?:_|$)/;
+
+/**
+ * The app's own client for Google Cloud Storage, whether it signs links to its files or hands out
+ * addresses to upload to, and the variables it reads its bucket's name from.
+ */
+export function detectGoogleStorage(
+  dependencies: readonly Dependency[],
+  signals: ReadonlyMap<string, SourceSignals>,
+  envNames: readonly string[],
+): ProjectFacts["googleStorage"] {
+  const runtime = dependencies.filter((dep) => !dep.dev);
+  const client =
+    runtime.find((dep) => dep.name === "django-storages" && dep.extras.includes("google"))?.name ??
+    GOOGLE_CLIENTS.flatMap((name) =>
+      runtime.flatMap((dep) => (dep.name.toLowerCase() === name ? [dep.name] : [])),
+    )[0];
+  if (client === undefined) return undefined;
+  const marks = (marker: SourceMarker) =>
+    [...signals].some(([file, found]) => found.markers.includes(marker) && isRuntimeCodeFile(file));
+  const signsLinks = marks("google-signed-link");
+  return {
+    client,
+    // A `PUT` alone may be any request.
+    presignedUploads: signsLinks && marks("google-signed-upload"),
+    // It signs every link to a private file unless it is told not to.
+    signsLinks: signsLinks || client === "django-storages",
+    variables: envNames.filter(
+      (name) =>
+        BUCKET_VARIABLE.test(name) && !NOT_GOOGLE_VARIABLE.test(name) && !isClientExposed(name),
+    ),
+  };
+}
+
 /** JavaScript that makes an S3 client: the AWS SDK's third version, or its second. */
 const JS_S3_CLIENT = /\bnew\s+(?:\w+\.)?S3(?:Client)?\s*\(/;
 /**
@@ -216,11 +261,29 @@ const MAY_BE_MISSING =
 const SIGNS_LINKS =
   /\bgetSignedUrl(?:Promise)?\s*\(|\bgenerate_presigned_url\b|\bpresigned_?[Gg]et_?[Oo]bject\b/;
 
+/** Google's own client with a key of its own: a file with one, or the key itself. */
+const GOOGLE_KEYS = [
+  /\bnew\s+(?:\w+\.)?Storage\s*\(\s*\{[^}]*\b(?:keyFilename|keyFile|credentials)\b/,
+  /\bstorage\.Client\.from_service_account_(?:json|info)\s*\(/,
+  /\bstorage\.Client\s*\([^)]*\bcredentials\s*=/,
+  /^GS_CREDENTIALS\s*=/m,
+];
+
 /** What `text` of the app's own `file` does with S3, for an app that is to sign in without keys. */
 export function storageCode(
   file: string,
   text: string,
-): { readonly passesKeys: boolean; readonly signsLinks: boolean } {
+): {
+  readonly passesKeys: boolean;
+  readonly signsLinks: boolean;
+  /** It gives Google's own client a key. */
+  readonly googleKeys: boolean;
+} {
+  const googleKeys = GOOGLE_KEYS.some((pattern) => pattern.test(text));
+  return { ...s3Code(file, text), googleKeys };
+}
+
+function s3Code(file: string, text: string): { passesKeys: boolean; signsLinks: boolean } {
   const signsLinks = SIGNS_LINKS.test(text);
   if (!file.endsWith(".py")) {
     const passesKeys = JS_S3_CLIENT.test(text) && JS_KEYS.some((keys) => keys.test(text));

@@ -10,7 +10,6 @@ import type { DeclaredApp, DeployPlan, ProjectFacts } from "@opscrew/plan-schema
 import type { PhaseDeps } from "../context";
 import { withoutDeclaredChanges } from "../declared";
 import { serviceAppVariables } from "../shared/app-env";
-import { connectedBucket } from "../shared/cloud-bucket";
 import { managedCloudName, managedDeployed } from "../shared/managed-cloud";
 import { cacheTlsNote, managedPlanServices, withManagedServices } from "../shared/managed-services";
 import { chooseBuilder } from "./builder";
@@ -105,10 +104,7 @@ export async function withManagedApp(
     earlier === undefined ? detected : keptAppEnv(detected, earlier, input.analyzedAt),
     { plan, earlier, facts, detected },
   );
-  const code =
-    connectedBucket(plan) === undefined
-      ? { changes: [], warnings: [] }
-      : storageCodeNotes(signals.storage, facts);
+  const code = storageCodeNotes(signals.storage, facts, plan);
   warnings.push(...bucket.warnings, ...code.warnings);
   return {
     plan: {

@@ -357,6 +357,19 @@ export const ProjectFactsSchema = z.strictObject({
       variables: z.array(EnvVarNameSchema),
     })
     .optional(),
+  /** The app's client for Google Cloud Storage, which is none for S3. Absent without one. */
+  googleStorage: z
+    .strictObject({
+      /** The client library, for example `@google-cloud/storage`. */
+      client: z.string().min(1),
+      /** True when the app hands browsers addresses to upload to (the bucket then needs CORS). */
+      presignedUploads: z.boolean(),
+      /** True when the app signs links to its files, which takes a right of its own there. */
+      signsLinks: z.boolean(),
+      /** The variable names the app reads its bucket's name from. */
+      variables: z.array(EnvVarNameSchema),
+    })
+    .optional(),
   /**
    * Local per-server state detected in app code or config that breaks across >1 server (033):
    * file/memory sessions or local-disk uploads. Absent when none is found.

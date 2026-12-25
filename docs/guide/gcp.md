@@ -137,11 +137,74 @@ OpsCrew connects the app to the Cloud SQL database and the Memorystore cache of 
 - **Migrations:** OpsCrew doesn't run them on Google Cloud. Run them in the app's start command,
   before the app itself.
 
-Design doesn't offer what OpsCrew can't set up and connect: Cloud Storage buckets, Pub/Sub and other
-sizes of the database, the cache and the server. A plan that names one is refused before the apply,
-and the message says what to do. For files and a message broker, use a service of your own and give
-the app its settings. **An app that already has a bucket of OpsCrew's keeps it**, also when you run
-`design` again.
+Design doesn't offer what OpsCrew can't set up and connect: Pub/Sub and other sizes of the database,
+the cache and the server. A plan that names one is refused before the apply, and the message says what
+to do. For a message broker, use a service of your own and give the app its settings.
+
+### The app's files
+
+An app that stores files gets a private Cloud Storage bucket. `design` shows the price with the rest:
+what the bucket holds, the requests and the traffic out, for your users per month.
+`npx opscrew design --set storage.storageGb=<GB> --set storage.egressGbPerMonth=<GB>` changes the
+figures it counts with; the bucket itself has no limit.
+
+How the app signs in depends on the storage client in its code:
+
+| The app's client | How it signs in | What it gets |
+| --- | --- | --- |
+| Google's own (`@google-cloud/storage`, `google-cloud-storage`, `django-storages[google]`) | As the service account it runs as: **there is no key** | The bucket's name, in the variable its code reads (`GCS_BUCKET` when OpsCrew finds none) |
+| One for S3 (the AWS SDK, `boto3`, Laravel's `s3` disk) | With a key of an account that reaches this bucket alone | The bucket's name (`S3_BUCKET`), the key (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`), `AWS_ENDPOINT_URL_S3`, the region `auto` and the two checksum settings that Google's address needs |
+
+An app with both gets the first way, which has no key. If it keeps its files with the S3 client, run
+`npx opscrew design --set storage.s3Key=true`. In both cases the app can list, read, write and delete
+the files of this one bucket, and can't change the bucket's settings. On a Compute Engine server with
+Google's client, every container on the server can do the same.
+
+- **The key of an S3 client** is made after the apply you approved, and the approval says so. Its secret
+  goes from Google's answer straight into Secret Manager: it is in no file, state, record or log, on this
+  computer or elsewhere. If `provision` stops before it stored the key, run it again: it deletes the key
+  it can't use and makes another.
+- **New key:** `npx opscrew rotate storage`. Once you approve it, OpsCrew makes a key, waits a minute
+  until Google knows it, writes it to Secret Manager, starts your deploy workflow, checks that the app is
+  healthy, and only then deletes the old key. The deploy takes your branch as it is at that moment. The
+  old key works until the end, and if the command stops, run it again: it goes on from there.
+- **What the key needs:** your own Google Cloud login needs the rights `storage.hmacKeys.create`, `get`,
+  `list`, `update` and `delete` (the role Storage HMAC Key Admin has them). An organisation can forbid
+  such keys (`constraints/storage.restrictAuthTypes`). `provision` then says so: ask an administrator to
+  allow them, or change the app to Google's own client.
+- **Google's address for S3 clients doesn't have every feature of S3.** Try to upload, read and delete a
+  file after the first deploy.
+- **Pass no key in the code with Google's client.** Create it without them, `new Storage()` or
+  `storage.Client()`, and it finds the sign-in by itself. `design` names the files that pass a key file,
+  and `npx opscrew adapt` changes them.
+- **Signed links.** With Google's client, a link is only sure to work for 12 hours, even when the app asks
+  for days. With an S3 client it works for 7 days at most, and no longer once the key is replaced. Sign a
+  link when the page is opened, and don't store it or send it in an email. Google's clients for Node.js
+  and Go sign without a key by themselves. The one for Python has to be told:
+
+  ```python
+  credentials, _ = google.auth.default()
+  credentials.refresh(google.auth.transport.requests.Request())
+  url = blob.generate_signed_url(
+      version="v4",
+      expiration=timedelta(minutes=5),
+      service_account_email=credentials.service_account_email,
+      access_token=credentials.token,
+  )
+  ```
+
+  With `django-storages`, set `GS_IAM_SIGN_BLOB = True` and `GS_SA_EMAIL` instead.
+- **Uploads from the browser:** when the app signs them, the bucket takes them from the app's own
+  addresses only: its domain, or the address Google Cloud gives an app without one.
+- **An upload in parts that nobody finished** is deleted after 7 days.
+- **Your own storage stays** when the app's values name a bucket or an endpoint already, in `.env` or in
+  what OpsCrew has of the app, and `design` says so. The answer `keepExternalServices.s3` in
+  `npx opscrew interview` decides it: `true` keeps your storage, with its name and keys as the app's
+  variables, and `false` makes the bucket. OpsCrew doesn't copy files between the two.
+- **An app that is deployed already** stays as it is, with the bucket an earlier OpsCrew made, until you
+  answer `false`. That bucket is then connected, with its files.
+- **Going back to your own storage** leaves the bucket and its files where they are, and the key goes.
+- **Each environment** has a bucket and an account of its own.
 
 ### Old versions of the app's files
 
@@ -325,7 +388,7 @@ when there's no domain.
 - `opscrew advise`: advice on cost and safety, and to raise the most copies once autoscaling has run all of them for 24 hours. It changes nothing.
 - `opscrew secure`: scans the repository and your domain's settings. Google Cloud runs the servers, so there is no server check.
 - `opscrew snapshot list` and `opscrew snapshot`: list the backups Google Cloud keeps of the app's Cloud SQL database, and take one once you approve its hash. The approval names your Google Cloud project, the database and the backup, and OpsCrew checks the project again right before it takes it. Restore, delete, schedule and test them in the Google Cloud console (Cloud SQL, the instance's Backups page): OpsCrew doesn't do that on Google Cloud yet, and refuses those commands.
-- `opscrew rotate app:<NAME>`: writes a secret's new value to Secret Manager once you approve its hash, which also names your Google Cloud project. Set the variable to the new value in your terminal first, and start a deploy afterwards; for a value OpsCrew generates, set nothing: it makes a new one. OpsCrew keeps no old value, so there is no undo. It writes only to a secret that this environment's own infrastructure state holds, and stops before any change otherwise. `opscrew rotate database` gives the app's Cloud SQL database a new password (section 3). If Google Cloud stops answering halfway, OpsCrew says which secrets were written and which aren't confirmed; run the same command again, which is safe. Provision also writes the values set in its terminal, so don't leave an old one there.
+- `opscrew rotate app:<NAME>`: writes a secret's new value to Secret Manager once you approve its hash, which also names your Google Cloud project. Set the variable to the new value in your terminal first, and start a deploy afterwards; for a value OpsCrew generates, set nothing: it makes a new one. OpsCrew keeps no old value, so there is no undo. It writes only to a secret that this environment's own infrastructure state holds, and stops before any change otherwise. `opscrew rotate database` gives the app's Cloud SQL database a new password, and `opscrew rotate storage` replaces the key of an app whose S3 client uses OpsCrew's bucket (section 3). If Google Cloud stops answering halfway, OpsCrew says which secrets were written and which aren't confirmed; run the same command again, which is safe. Provision also writes the values set in its terminal, so don't leave an old one there.
 - The infrastructure's state (`terraform.tfstate`, beside the files in the app's infrastructure folder) stays on the computer that ran `opscrew provision`, and the [recovery copy](secrets-recovery.md) doesn't hold it: keep a copy of it yourself. It has no password or value of the app in it. On a computer without it, `status`, `drift`, `advise`, `snapshot` and `rotate` say so and read nothing. OpsCrew uses the project of the environment's own infrastructure, also when `GOOGLE_CLOUD_PROJECT` names another one, and says so. When it can't read that project (without OpenTofu or Terraform on the computer, or after a first provision that stopped partway), `rotate` and `snapshot` stop before any change, and a command that only reads uses the project in the plan, else `GOOGLE_CLOUD_PROJECT`, and says so.
 - Environments and apps can share a Google Cloud project: everything OpsCrew makes has the app and environment in its name. To keep them apart, give one its own project before its first `opscrew provision`: `opscrew design --env staging --set pins.projectId=<project id>`. The approval of `opscrew provision` names the project, and the app's values go to that project whatever `GOOGLE_CLOUD_PROJECT` says.
 - Not on Google Cloud: `opscrew rollback` (revert the commit and push instead), `opscrew start`, `stop` and `restart`, and `opscrew retarget`. To move the app away, copy its data out yourself, run `opscrew destroy`, then `opscrew interview`, `opscrew design` and `opscrew provision` for the new place.

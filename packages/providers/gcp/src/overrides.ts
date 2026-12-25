@@ -6,6 +6,7 @@
 import type { GcpTarget } from "@opscrew/plan-schema";
 import { gcpCacheMonthlyUsd, gcpDatabaseMonthlyUsd, requireGcpAppServices } from "./app-services";
 import { GcpProviderError } from "./connector";
+import { checkBucketSetting, gcpAppBucket, gcpBucketPrice } from "./file-access";
 import {
   estimateGcpMonthlyCost,
   GCP_UNIT_RATES_USD,
@@ -172,6 +173,10 @@ export function applyGcpOverrides(
           `Unknown GCP component "${head}" in --set ${expr}. Available components: ${known}.`,
         );
       }
+      const configKey = field === "config" && sub !== undefined ? sub : field;
+      if (head === "storage" && gcpAppBucket(draft) !== undefined) {
+        checkBucketSetting(configKey, expr);
+      }
       if (field === "service" && parts.length === 2 && typeof entry.value === "string") {
         const prev = comp.service;
         if (head === "compute") switchCompute(draft, entry.value);
@@ -186,7 +191,6 @@ export function applyGcpOverrides(
         changes.push(`${head}.service: ${prev} -> ${entry.value}`);
         continue;
       }
-      const configKey = field === "config" && sub !== undefined ? sub : field;
       const prev = comp.config[configKey];
       comp.config[configKey] = entry.value;
       comp.monthlyCostUsd = repriceComponent(
@@ -214,6 +218,8 @@ export function applyGcpOverrides(
   }
 
   requireGcpAppServices(parsed.data);
+  const { storage } = parsed.data.components;
+  if (storage !== undefined) Object.assign(storage, gcpBucketPrice(parsed.data));
   const after = estimateGcpMonthlyCost(parsed.data);
   return {
     target: parsed.data,

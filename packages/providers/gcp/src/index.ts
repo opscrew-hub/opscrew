@@ -28,6 +28,7 @@ export {
   defaultGcpPreset,
   designGcpTarget,
 } from "./design";
+export { gcpBucketMonthlyUsd } from "./file-access";
 export {
   GCP_PROVIDER_VERSION,
   gcpWifAttributeCondition,
@@ -96,6 +97,7 @@ export const GCP_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       requirements: input.requirements as Requirements,
       ...(input.preset === undefined ? {} : { preset: input.preset }),
       ...(input.pins === undefined ? {} : { pins: input.pins as Record<string, unknown> }),
+      ...(input.appBucket === undefined ? {} : { appBucket: input.appBucket }),
     });
     return {
       target: res.target,

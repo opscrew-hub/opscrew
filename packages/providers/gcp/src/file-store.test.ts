@@ -323,6 +323,17 @@ describe("the files of a Cloud Storage bucket (feature 104)", () => {
     });
     expect(await look([mine(30)], { files_rule_days: 30 }).own).toEqual({ yours: false, days: 30 });
     expect(await look([mine(365)]).own).toEqual({ yours: true });
+    expect(await look([mine(7), mine(365)]).own).toEqual({ yours: true, days: 7 });
+    const archive = {
+      action: { type: "SetStorageClass", storageClass: "ARCHIVE" },
+      condition: { age: 9 },
+    };
+    expect(await look([archive]).own).toEqual({ yours: true });
+    expect(await look([{ ...mine(7), condition: { ...mine(7).condition, age: 1 } }]).own).toEqual({
+      yours: true,
+    });
+    expect(await look(undefined, {}, 404).own).toEqual({ yours: false });
+    await expect(look(undefined, {}, 403).own).rejects.toThrow(/lifecycle rules/);
   });
 
   it("knows its rule for unfinished uploads only on a bucket the app is connected to (109)", async () => {
@@ -348,17 +359,6 @@ describe("the files of a Cloud Storage bucket (feature 104)", () => {
     expect((await look({}, abort)).yours).toBe(true);
     const other = { ...abort, condition: { age: 2 } };
     expect((await look({ appAccess: true }, other)).yours).toBe(true);
-    expect(await look([mine(7), mine(365)]).own).toEqual({ yours: true, days: 7 });
-    const archive = {
-      action: { type: "SetStorageClass", storageClass: "ARCHIVE" },
-      condition: { age: 9 },
-    };
-    expect(await look([archive]).own).toEqual({ yours: true });
-    expect(await look([{ ...mine(7), condition: { ...mine(7).condition, age: 1 } }]).own).toEqual({
-      yours: true,
-    });
-    expect(await look(undefined, {}, 404).own).toEqual({ yours: false });
-    await expect(look(undefined, {}, 403).own).rejects.toThrow(/lifecycle rules/);
   });
 
   it("tries again what Google is too busy for, then says so", async () => {

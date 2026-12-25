@@ -22,6 +22,7 @@ import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
 import { applyCloudChoices, withKeptGuardrails } from "../design/cloud-choices";
+import { chooseCloudBucket } from "../design/cloud-storage";
 import { withDatabaseTls } from "../design/database-tls";
 import { idleProcesses } from "../design/idle-processes";
 import { withManagedApp } from "../design/managed-app";
@@ -117,10 +118,14 @@ function buildGcpCostEstimate(target: GcpTarget, asOf: string): CostEstimate {
   };
 }
 
-/** `target` with the bucket an earlier OpsCrew made for the app, so no design deletes its files. */
-function withKeptBucket(target: GcpTarget, previous: DeployPlan | undefined): GcpTarget {
-  const storage =
-    previous?.target.provider === "gcp" ? previous.target.components.storage : undefined;
+/**
+ * `target` with the bucket its earlier plan has, for one the app isn't connected to: a plan without
+ * it would have the next provision delete the bucket and its files.
+ */
+function withKeptBucket(
+  target: GcpTarget,
+  storage: GcpTarget["components"][string] | undefined,
+): GcpTarget {
   return storage === undefined
     ? target
     : { ...target, components: { ...target.components, storage } };
@@ -165,9 +170,23 @@ export async function runGcpDesign(
     }
   >();
 
+  const files = await chooseCloudBucket(deps, {
+    cloud: "Google Cloud",
+    provider: "gcp",
+    resource: { type: "google_storage_bucket", name: "app", attribute: "name" },
+    facts,
+    requirements,
+    earlier: previous?.target.provider === "gcp" ? previous : undefined,
+  });
+
   for (const preset of PRESETS) {
-    const raw = plugin.designTarget({ facts, requirements, preset });
-    const validatedTarget = withKeptBucket(GcpTargetSchema.parse(raw.target), previous);
+    const raw = plugin.designTarget({
+      facts,
+      requirements,
+      preset,
+      ...(files.make === undefined ? {} : { appBucket: files.make }),
+    });
+    const validatedTarget = withKeptBucket(GcpTargetSchema.parse(raw.target), files.keep);
     designedByPreset.set(preset, {
       target: validatedTarget,
       estimatedMonthlyUsd: raw.estimatedMonthlyUsd,
@@ -234,7 +253,7 @@ export async function runGcpDesign(
     throw new OpsCrewError("INTERNAL", `Missing designed preset "${chosenPreset}".`);
   }
   let finalTarget = withKeptGuardrails(baseDesign.target, previous);
-  const warnings: string[] = [...baseDesign.costTrapWarnings];
+  const warnings: string[] = [...baseDesign.costTrapWarnings, ...files.warnings];
   const lines: string[] = [...baseDesign.notes];
   let appliedOverrides: readonly { component: string; field: string; value: string }[] = [];
 

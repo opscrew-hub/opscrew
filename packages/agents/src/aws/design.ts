@@ -273,7 +273,8 @@ export async function runAwsDesign(
 
   const files = await chooseCloudBucket(deps, {
     cloud: "AWS",
-    resource: { type: "aws_s3_bucket", name: "uploads" },
+    provider: "aws",
+    resource: { type: "aws_s3_bucket", name: "uploads", attribute: "bucket" },
     facts,
     requirements,
     earlier: previous?.target.provider === "aws" ? previous : undefined,

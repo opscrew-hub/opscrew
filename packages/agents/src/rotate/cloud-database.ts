@@ -57,7 +57,7 @@ export function ownKeyVault(
 }
 
 /** The cloud's package, and where the app's values go there: this environment's own store. */
-async function cloudStore(deps: PhaseDeps, plan: DeployPlan, engine: IacEngine) {
+export async function cloudStore(deps: PhaseDeps, plan: DeployPlan, engine: IacEngine) {
   const { provider, region } = plan.target as { provider: string; region: string };
   if (provider === "aws") {
     const plugin = await loadAwsPlugin(deps, {});

@@ -88,7 +88,7 @@ describe("109 the app's bucket on Google Cloud", () => {
     expect(user).toContain('"serviceAccount:${google_service_account.files.email}"');
     // The app's own account needs neither the bucket nor the right to sign.
     expect(storage).not.toMatch(/runtime_object_user|runtime_signs_links/);
-    expect(all).not.toMatch(/google_storage_hmac_key|google_service_account_key/);
+    expect(all).not.toMatch(/"google_storage_hmac_key"|"google_service_account_key"/);
     expect(outputs).toContain(
       'output "files_key_account" {\n  value = google_service_account.files.email\n}',
     );

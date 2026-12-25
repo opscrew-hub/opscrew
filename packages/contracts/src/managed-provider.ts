@@ -365,6 +365,16 @@ export interface ManagedCloudConnector {
     readonly target: unknown;
     readonly outputs: Readonly<Record<string, unknown>>;
   }): Promise<ManagedCloudFileRules>;
+  /**
+   * The keys of the identity `account` (the output `files_key_account`), for an app whose S3 client
+   * reads one. `idVariable` is the app's variable with the key's id. Optional.
+   */
+  fileKeys?(input: {
+    readonly appName: string;
+    readonly environment: string;
+    readonly account: string;
+    readonly idVariable: string;
+  }): ManagedCloudFileKeys;
   listSnapshots(input: {
     readonly region: string;
     readonly identifierPrefix: string;
@@ -547,6 +557,30 @@ export interface ManagedCloudAppBucket {
   readonly egressGbPerMonth: number;
   /** The app's infrastructure has one already whose name the cloud completed: it keeps its name. */
   readonly existing?: true;
+  /** The app signs links to its files, for a cloud where that takes a right of its own. */
+  readonly signsLinks?: boolean;
+  /** The app's client is one for S3, for a cloud whose own sign-in only its own client knows. */
+  readonly s3Key?: boolean;
+}
+
+/** One key of an app's bucket at a cloud where an S3 client needs one. */
+export interface ManagedCloudFileKey {
+  /** Its public half. */
+  readonly id: string;
+  /** ISO 8601. */
+  readonly createdAt: string;
+  readonly active: boolean;
+}
+
+/** The keys of the identity that only an app's bucket knows. */
+export interface ManagedCloudFileKeys {
+  /** The id of the key among the app's values in the cloud's store; undefined without one. */
+  stored(): Promise<string | undefined>;
+  list(): Promise<readonly ManagedCloudFileKey[]>;
+  /** Makes one. The cloud shows its secret this once, so no error may hold the answer. */
+  make(): Promise<{ readonly id: string; readonly secret: string }>;
+  /** Deletes one; one that is gone already is fine. */
+  remove(id: string): Promise<void>;
 }
 
 /** Plain-data definition exported as default / named export by `@opscrew/provider-<id>`. */

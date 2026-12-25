@@ -24,7 +24,7 @@ function connect(answer: (method: string, url: URL, body: unknown) => Response) 
       redact: (text: string) => literals.reduce((all, one) => all.replaceAll(one, "***"), text),
       addLiteral: (text: string) => void literals.push(text),
     },
-    sleep: async (ms) => void waits.push(ms),
+    sleep: async (ms: number) => void waits.push(ms),
   } as unknown as Parameters<typeof createGcpConnector>[0]);
   const keys = connector.fileKeys?.({
     appName: "shop",

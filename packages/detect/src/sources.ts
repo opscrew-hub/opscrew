@@ -93,7 +93,13 @@ export interface PythonAppObject {
  * Uses of a library the code shows: a Celery beat schedule, Dramatiq actors, presigned upload
  * URLs (boto3, the AWS SDK's presigned POST, MinIO), and an S3 client made with boto3.
  */
-export type SourceMarker = "celery-beat" | "dramatiq-actor" | "presigned-upload" | "s3-client";
+export type SourceMarker =
+  | "celery-beat"
+  | "dramatiq-actor"
+  | "presigned-upload"
+  | "s3-client"
+  | "google-signed-link"
+  | "google-signed-upload";
 
 const MARKERS: readonly (readonly [SourceMarker, RegExp])[] = [
   [
@@ -106,6 +112,15 @@ const MARKERS: readonly (readonly [SourceMarker, RegExp])[] = [
     /\bgenerate_presigned_(?:url|post)\b|\bcreatePresignedPost\b|\bpresigned_?[Pp]ut_?[Oo]bject\b|\bpresigned_?[Pp]ost_?[Pp]olicy\b/,
   ],
   ["s3-client", /\.(?:client|resource)\(\s*["']s3["']/],
+  // Google's client in each language; the names are other libraries' too, so they count only with it.
+  [
+    "google-signed-link",
+    /\bgetSignedUrl\s*\(|\bgenerateSignedPostPolicyV4\b|\bgenerate_signed_(?:url|post_policy_v4)\b|\bSignedURL\s*\(|\bGenerateSignedPostPolicyV4\b|\bsign_?[Uu]rl\b|\bsigned_?[Uu]rl\s*[( ]|\bUrlSigner\b/,
+  ],
+  [
+    "google-signed-upload",
+    /\baction\s*:\s*["'](?:write|resumable)["']|[Ss]ignedPostPolicyV4\b|\bgenerate_signed_post_policy_v4\b|\bcreateResumableUpload\b|\bcreate_resumable_upload_session\b|\bmethod\s*[:=]\s*["'](?:PUT|POST)["']|\bMethod:\s*(?:http\.Method(?:Put|Post)|"(?:PUT|POST)")|\bbeginSignedUploadSession\b/,
+  ],
 ];
 
 /**
