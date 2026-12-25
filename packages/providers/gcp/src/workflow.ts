@@ -12,7 +12,7 @@ import type { GcpTarget } from "@opscrew/plan-schema";
 import { DEPLOY_PROGRAM } from "./compute-engine";
 import { GcpProviderError, gcpSecretId, gcpServiceName } from "./connector";
 import { gcpReleaseJobName } from "./hcl/release";
-import { cloudRunReleaseStep, serverReleaseProgram } from "./release";
+import { aloneOnServer, cloudRunReleaseStep, serverReleaseProgram } from "./release";
 
 /** Commit-pinned official GitHub Actions (avoiding mutable tags; `# vX.Y.Z` for Dependabot & pin carry). */
 export const GCP_WORKFLOW_ACTIONS = {
@@ -190,7 +190,10 @@ ${program
                   ' --ssh-flag="-o ServerAliveInterval=30"',
                 ),
               ]),
-          serverStep("Deploy container revision to Compute Engine via IAP SSH", DEPLOY_PROGRAM),
+          serverStep(
+            "Deploy container revision to Compute Engine via IAP SSH",
+            release === undefined ? DEPLOY_PROGRAM : aloneOnServer(DEPLOY_PROGRAM),
+          ),
         ].join("\n\n")
       : `${releaseStep}      - name: Deploy container revision to Google Cloud Run
         env:

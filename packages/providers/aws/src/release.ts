@@ -187,7 +187,9 @@ where = f"All it wrote is in CloudWatch, in the log group {group} under {stream}
 how = f"The release command (app.releaseCommand) ended with status {status}."
 if status is None:
     how = f"AWS stopped the release command (app.releaseCommand) before its end: {why}."
-stop(f"{LATE if late else how} {where}")`;
+if late:
+    how = LATE if end else f"{TOO_LONG}, and AWS didn't confirm that it was stopped. It may still run."
+stop(f"{how} {where}")`;
 
 const block = (program: string) =>
   program

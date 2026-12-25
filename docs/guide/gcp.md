@@ -175,7 +175,7 @@ usual ones, such as `prisma migrate deploy`; set another in
   inside a secret that is JSON. It doesn't recognise one in another form, such as Base64, so don't have
   the command print secrets. A line longer than 1000 characters is cut, and says so.
 - **Never two at once:** a deploy waits for the one before it, also for a release command that a
-  cancelled run left.
+  cancelled run left, and on a server for a new version that such a run still starts.
 - **When you cancel the run** during the command, the command goes on to its end, and the new version
   isn't started. The next deploy waits for that end, for up to 35 minutes, and else changes nothing
   and says so. On Cloud Run and on a server, the command is stopped after its 30 minutes.

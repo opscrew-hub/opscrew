@@ -189,7 +189,9 @@ usual ones, such as `prisma migrate deploy`; set another in
 - **Never two at once:** a deploy waits for the one before it, also for a release command that a
   cancelled run left.
 - **When you cancel the run** during the command, the command goes on to its end, and the new version
-  isn't started. The next deploy waits for that end, on ECS for up to 30 minutes, and then stops it.
+  isn't started. On EC2 that is so too when GitHub's machine vanishes during the command: the server
+  looks whether the run still answers before it starts the new version.
+  The next deploy waits for that end, on ECS for up to 30 minutes, and then stops it.
   Until that next deploy, a command that hangs on ECS goes on, and AWS bills its task: stop it in the
   console, under the cluster's tasks, when no deploy follows.
 - **The version before keeps running meanwhile,** its workers too, on the changed database. So a

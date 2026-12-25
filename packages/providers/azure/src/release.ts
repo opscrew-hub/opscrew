@@ -258,7 +258,9 @@ def its_end():
 end = until(its_end, MINUTES + 10)
 if end is None:
     az("post", its(f"/executions/{name}/stop"), needed=False)
-    stop(LATE)
+    if until(its_end, 5):
+        stop(LATE)
+    stop(f"{TOO_LONG}, and Azure didn't confirm that it was stopped. It may still run.")
 if status(end) != "Succeeded":
     stop(f"The release command (app.releaseCommand) failed, or took longer than {MINUTES} minutes: Azure says {status(end)} of it. The next step shows what it wrote.")
 print("The release command (app.releaseCommand) finished.")`;
