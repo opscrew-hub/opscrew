@@ -64,6 +64,9 @@ npx opscrew provision
 The ports open to the internet are 25, 80, 110, 143, 443, 465, 587, 993, 995 and 4190, and SSH. A
 setup that stops on the way goes on from there when you run `npx opscrew provision` again.
 
+The server's name can't be changed once mailcow is installed: `provision` and `destroy` stop when
+`hostname` in `opscrew/plan.yaml` differs from the installed one, and the DNS records stay as they are.
+
 ### The DNS records
 
 | Record | What for |

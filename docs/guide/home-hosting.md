@@ -188,6 +188,13 @@ You approve the updater once, in the host plan, and it then changes the records 
 plan names its bounds: these records, these address families, the server's own address only,
 every 2 minutes. The script keeps to them, and every change it makes is recorded on the server.
 
+**When the app gets another domain,** `npx opscrew provision` points the updater at the new name with the
+host plan, then deletes the A and AAAA records the updater kept at the name before, through a plan of its
+own that you approve by its hash with the app's name typed. From then on nobody reaches the app at the old
+name, and the new one works once the deploy has run. If you refuse, or Cloudflare can't be reached, the
+rest goes on and the next run asks again. OpsCrew deletes only records that are as the updater left them;
+it names any other and leaves it.
+
 ### The updater's token
 
 The updater uses a Cloudflare token of its own, never OpsCrew's `CLOUDFLARE_API_TOKEN`. Make it at
