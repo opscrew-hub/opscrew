@@ -277,7 +277,8 @@ export async function checkNewOrigin(session: MoveSession): Promise<void> {
       const bare = await ask(undefined);
       if (bare.exit === 127) return "it has no curl to check with";
       if (NO_PROXY.has(bare.exit)) return `its web server does not answer (curl: ${bare.exit})`;
-      return succeeded(bare)
+      // A 5xx is an answer of what is behind the proxy: it let the request through too.
+      return succeeded(bare) || bare.status >= 500
         ? `it also answers a request without ${name}'s client certificate`
         : undefined;
     }
