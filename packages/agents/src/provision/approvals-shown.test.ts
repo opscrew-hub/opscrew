@@ -177,6 +177,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "shared/server-firewall.ts": { planned: 1 },
   "shared/wait.ts": { applying: 2 },
   "shares/join.ts": { elsewhere: 1 },
+  "snapshot/cloud-files.ts": { elsewhere: 1 },
   "snapshot/cold-fence.ts": { elsewhere: 1 },
   "snapshot/delete.ts": { elsewhere: 1 },
   "snapshot/drill-hosting.ts": { elsewhere: 1 },
