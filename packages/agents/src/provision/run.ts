@@ -184,6 +184,7 @@ import {
   requireBasicAuthSecret,
 } from "../shared/app-secrets";
 import { PlanRefusedError } from "../shared/approvals";
+import { deployedComputes } from "../shared/cloud-data";
 import {
   type DeployPause,
   deployPauseOf,
@@ -193,6 +194,7 @@ import {
 } from "../shared/deploy-pause";
 import { gitHubOnlySettingWarnings, repositoryOf } from "../shared/git-platform";
 import { hostPlanFile } from "../shared/host-plan";
+import { hostView } from "../shared/managed-cloud";
 import { placedEngine, requireOwnPlace } from "../shared/managed-place";
 import { cacheTlsNote, managedAppServices } from "../shared/managed-services";
 import {
@@ -292,6 +294,7 @@ import {
 } from "./git-platform";
 import { requireNoMoveInProgress, warnInTempFolder } from "./guard";
 import { type LeavingHome, switchAccessMode } from "./home-switch";
+import { appSetUp, requireKnownValues, requireNewestValues, storedAppValues } from "./known-values";
 import {
   applyCloudLinuxGsm,
   applyOwnLinuxGsm,
@@ -1089,6 +1092,20 @@ async function provisionFlow(
           defaultBranch: (github as GitHubSetup).defaultBranch,
           fullPath: `${(github as GitHubSetup).owner}/${(github as GitHubSetup).repo}`,
         };
+  // New values, or older ones than the app has, stop here: before anything is asked (#580). Each
+  // preview makes its own.
+  if (options.secrets !== false && !previews) {
+    const look = {
+      again: rerun,
+      planOnly: options.planOnly,
+      there: () => appSetUp(plan, { facts: early?.facts, github, gitPlatform }),
+    };
+    if (github !== undefined) await requireNewestValues(deps, plan, github, look);
+    else {
+      const host = gitPlatform?.platform.displayName ?? "your Git host";
+      await requireKnownValues(deps, plan, { ...look, host });
+    }
+  }
   // OpsCrew's agent for the dashboard (ADR 0036): on with its token and URL, by their names only;
   // its 96 MB count in the memory check, on the user's server and on one OpsCrew creates alone.
   const agent = await serverAgentOf(deps, plan, github);
@@ -4328,7 +4345,12 @@ async function provisionManagedCloud(
   ) {
     github = (await managedGitHubTarget(deps, options)) ?? null;
     // The deploy secrets stored after the apply need this token: check it before any change.
-    if (github !== null && options.secrets !== false) requireCloudflareDnsToken(deps, plan);
+    if (github !== null && options.secrets !== false) {
+      requireCloudflareDnsToken(deps, plan);
+      await requireNewestValues(deps, await hostView(deps, plan), github.github, {
+        again: `opscrew provision${flag}`,
+      });
+    }
     if (github !== null) {
       const placed = await placeDeploySecrets(deps, github.github, plan, {
         command: `opscrew provision${flag}`,
@@ -4339,6 +4361,24 @@ async function provisionManagedCloud(
         plan = placed.plan;
         await writePlanIfChanged(deps, plan);
       }
+    }
+  }
+  // An app that leaves its EC2 server takes this computer's values along (#564): older ones than
+  // the server's deploys have, or none, stop here (#580). Once it left, those deploys are over.
+  if (
+    plan.target.provider === "aws" &&
+    plan.target.compute !== "ec2-compose" &&
+    options.planOnly !== true
+  ) {
+    const target = { ...plan.target, compute: "ec2-compose" };
+    const host = await hostView(deps, { ...plan, target } as DeployPlan);
+    const on = await deployedComputes(deps.paths, plan);
+    // A state that can't be read here says nothing, so this computer's record does.
+    const leaves =
+      on.includes("ec2-compose") || (on.length === 0 && (await storedAppValues(deps, host)));
+    if (leaves) github = (await managedGitHubTarget(deps, options)) ?? null;
+    if (leaves && github) {
+      await requireNewestValues(deps, host, github.github, { again: `opscrew provision${flag}` });
     }
   }
   const common = {

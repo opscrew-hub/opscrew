@@ -39,6 +39,7 @@ import {
 import {
   deploySecretNames,
   deploySecretPlaces,
+  forgetSecretAt,
   readSecretsRecord,
   type SecretPlace,
   secretsEnvironment,
@@ -846,6 +847,7 @@ export async function removeDeploySecrets(
         what: `removing the GitHub secret ${place.name}`,
       });
     }
+    await forgetSecretAt(deps, place);
     await deps.audit.append({
       kind: "secret-set",
       actor: "opscrew",
@@ -870,6 +872,7 @@ export async function removeDeploySecrets(
         what: `deleting the GitHub environment ${environment}`,
       });
     }
+    for (const place of inEnvironment) await forgetSecretAt(deps, place);
     await deps.audit.append({
       kind: "provider-call",
       actor: "opscrew",

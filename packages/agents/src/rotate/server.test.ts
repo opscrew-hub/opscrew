@@ -30,6 +30,7 @@ import { updateServerAddresses } from "../shared";
 import { appEnvText, assembleAppEnv } from "../shared/app-env";
 import { generatedValuesFile, recordGeneratedEntries } from "../shared/app-secrets";
 import { writePoolRecord } from "../shared/pool-record";
+import { readSecretDates } from "../shared/secret-dates";
 import {
   DATA_IPV4,
   everythingShown,
@@ -273,6 +274,11 @@ class FakeGitHub {
   }
   async setActionsSecret(_owner: string, _repo: string, name: string, value: string) {
     this.put("", name, value);
+  }
+  /** When GitHub last got a repository secret, by its name. */
+  readonly dates = new Map<string, string>();
+  async actionsSecretUpdatedAt(_owner: string, _repo: string, name: string) {
+    return this.dates.get(name);
   }
   async setEnvironmentSecret(
     _owner: string,
@@ -940,6 +946,39 @@ describe("rotateServices refuses before any change", () => {
     );
     const error = await failure(w.run(["db"]));
     expect(error.hint).toContain("opscrew secrets restore");
+    await expectUntouched(w);
+  });
+
+  it("keeps no date of settings from the server while it isn't known who stored them last (#580)", async () => {
+    const w = await world(stagingPlan([{ kind: "postgres", name: "db" }]));
+    const names = ["OPSCREW_STAGING_APP_ENV", "OPSCREW_STAGING_SERVICE_DB_ENV"];
+    for (const name of names) w.github.dates.set(name, "2026-10-11T13:00:01Z");
+    const store = w.github.setActionsSecret.bind(w.github);
+    w.github.setActionsSecret = async (owner, repo, name, value) => {
+      await store(owner, repo, name, value);
+      w.github.dates.set(name, "2026-10-11T13:00:02Z");
+    };
+    // This computer stored them here before, so it asks nothing.
+    await writeFile(w.deps.paths.files.deploySecrets, JSON.stringify({ repo: "acme/shop", names }));
+    await w.run(["db"]);
+    const dates = await readSecretDates(w.deps.paths);
+    expect(dates?.["acme/shop"] ?? {}).toEqual({});
+    expect(w.deps.reporter.text()).toMatch(/can't tell whether.*OPSCREW_STAGING_APP_ENV/);
+  });
+
+  it("when another computer stored the app's values since (#580)", async () => {
+    const w = await world(stagingPlan([{ kind: "postgres", name: "db" }]));
+    const [mine, theirs] = ["2026-10-11T13:00:01Z", "2026-10-11T13:00:02Z"];
+    await writeFile(
+      join(w.deps.paths.projectHomeDir, "secret_dates.json"),
+      JSON.stringify({
+        "acme/shop": { OPSCREW_STAGING_APP_ENV: { updatedAt: mine, sha256: "a".repeat(64) } },
+      }),
+    );
+    w.github.dates.set("OPSCREW_STAGING_APP_ENV", theirs);
+    const error = await failure(w.run(["db"]));
+    expect(error.message).toContain("OPSCREW_STAGING_APP_ENV");
+    expect(error.message).toContain("SESSION_SECRET");
     await expectUntouched(w);
   });
 

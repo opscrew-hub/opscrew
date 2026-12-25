@@ -1501,9 +1501,9 @@ describe.skipIf(!findExecutable("git"))("provision with the off-server copy (024
   it("makes the recovery copy's age key before the deploy secrets on the first provision, and commits that copy", async () => {
     const o = await offsiteFlow(withOffsite(testPlan(), HETZNER_OFFSITE));
     await o.run();
-    // The copy was made once, before the secrets were approved, and committed as it was made.
+    // The copy was made before the secrets were approved, and once more with GitHub's dates of them.
     expect(o.sopsAtSecrets()).toBe(1);
-    expect(o.sops.calls).toHaveLength(1);
+    expect(o.sops.calls).toHaveLength(2);
     const files = await o.committed();
     for (const file of [".gitattributes", "opscrew/.sops.yaml", "opscrew/secrets.sops.json"]) {
       expect(files).toContain(file);

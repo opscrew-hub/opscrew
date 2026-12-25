@@ -310,6 +310,8 @@ export interface WorkflowRun {
 
 /** A secret as GitHub describes it: its name, never its value. */
 const SecretMetaSchema = z.looseObject({ name: z.string() });
+/** The same with when it was last written, by GitHub's clock. */
+const SecretDateSchema = z.looseObject({ updated_at: z.string().min(1) });
 /** A file's entry in the contents API: just its git blob SHA. */
 const ContentSchema = z.looseObject({ sha: z.string().regex(/^[0-9a-f]{40,64}$/) });
 const RepoSchema = z.looseObject({
@@ -1562,6 +1564,23 @@ export class GitHubClient {
     return status !== 404;
   }
 
+  /**
+   * When GitHub last got the Actions secret `name`, by GitHub's clock as it writes it; `undefined`
+   * where there is no such secret (404). Its value is never read. Needs Secrets: Read.
+   */
+  async actionsSecretUpdatedAt(
+    owner: string,
+    repo: string,
+    name: string,
+  ): Promise<string | undefined> {
+    assertSecretName(name);
+    return this.#secretUpdatedAt(
+      `/repos/${owner}/${repo}/actions/secrets/${name}`,
+      `read when the secret ${name} was stored`,
+      SECRETS_READ,
+    );
+  }
+
   /** Deletes an Actions secret. A secret that does not exist (404) counts as deleted. */
   async deleteActionsSecret(owner: string, repo: string, name: string): Promise<void> {
     assertSecretName(name);
@@ -1625,6 +1644,31 @@ export class GitHubClient {
     if (status === 404) return false;
     this.#parse(SecretMetaSchema, json, what);
     return true;
+  }
+
+  /** {@link actionsSecretUpdatedAt} of the GitHub environment `env`. Needs Environments: Read. */
+  async environmentSecretUpdatedAt(
+    owner: string,
+    repo: string,
+    env: string,
+    name: string,
+  ): Promise<string | undefined> {
+    assertSecretName(name);
+    return this.#secretUpdatedAt(
+      `${environmentPath(owner, repo, env)}/secrets/${name}`,
+      `read when the secret ${name} of the environment ${env} was stored`,
+      ENVIRONMENTS_READ,
+    );
+  }
+
+  async #secretUpdatedAt(
+    path: string,
+    what: string,
+    permission: typeof SECRETS_READ | typeof ENVIRONMENTS_READ,
+  ): Promise<string | undefined> {
+    const { status, json } = await this.#request("GET", path, what, { ok: [404], permission });
+    if (status === 404) return undefined;
+    return this.#parse(SecretDateSchema, json, what).updated_at;
   }
 
   /** Deletes a secret of the GitHub environment `env`; a missing one (404) counts as deleted. */

@@ -219,7 +219,14 @@ describe("rotateSiteAppSecrets", () => {
 
     // The drop: the app's name typed, APP_PREVIOUS_KEYS's secret deleted, Better Auth's current
     // version alone and BETTER_AUTH_SECRET its value.
+    const dates = join(w.deps.paths.projectHomeDir, "secret_dates.json");
+    const date = { updatedAt: "2026-10-01T10:00:00Z", sha256: "a".repeat(64) };
+    await writeFile(
+      dates,
+      JSON.stringify({ "acme/docs": { OPSCREW_ENV_APP_PREVIOUS_KEYS: date } }),
+    );
     await w.run(await dropPreviousNames(w.deps, w.plan));
+    expect(await readFile(dates, "utf8")).not.toContain("OPSCREW_ENV_APP_PREVIOUS_KEYS");
     expect(w.handler.requests[1]?.confirmPhrase).toBe(w.plan.app.name);
     expect(w.github.secrets.has("OPSCREW_ENV_APP_PREVIOUS_KEYS")).toBe(false);
     expect(w.github.log).toContain("delete OPSCREW_ENV_APP_PREVIOUS_KEYS");
@@ -229,6 +236,24 @@ describe("rotateSiteAppSecrets", () => {
     expect(dropped.BETTER_AUTH_SECRET).toBe(fresh);
     expect(w.github.secrets.get("OPSCREW_ENV_BETTER_AUTH_SECRETS")).toBe(current);
     expect(w.github.secrets.get("OPSCREW_ENV_BETTER_AUTH_SECRET")).toBe(fresh);
+  });
+
+  it("stops when GitHub got the secret from elsewhere since (#580)", async () => {
+    const w = await world();
+    const name = "OPSCREW_ENV_SESSION_SECRET";
+    const [mine, theirs] = ["2026-10-11T13:00:01Z", "2026-10-11T13:00:02Z"];
+    await writeFile(
+      join(w.deps.paths.projectHomeDir, "secret_dates.json"),
+      JSON.stringify({ "acme/docs": { [name]: { updatedAt: mine, sha256: "a".repeat(64) } } }),
+    );
+    Object.assign(w.github, {
+      actionsSecretUpdatedAt: async (_owner: string, _repo: string, secret: string) =>
+        secret === name ? theirs : undefined,
+    });
+    const error = await failure(w.run(["app:SESSION_SECRET"]));
+    expect(error.message).toMatch(new RegExp(`${name}.*Nothing was changed`, "s"));
+    expect(w.github.log).toEqual([]);
+    expect(await generatedEnv(w.deps)).toEqual(w.old);
   });
 
   it("logs the site's users out of a session secret only after the typed app name", async () => {

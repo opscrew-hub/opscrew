@@ -109,6 +109,11 @@ async function connect(
         },
       )}\n`,
     );
+    // What provision stored where the deploys read it.
+    await writeFile(
+      path.join(home, "deploy_secrets.json"),
+      JSON.stringify({ repo: "acme/shop", names: ["OPSCREW_APP_ENV"] }),
+    );
   }
   const deps = resolveMcpDeps({
     version: "0.2.15",

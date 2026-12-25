@@ -14,6 +14,7 @@ import {
   SWARM_INSPECT_SCRIPT,
   type SwarmHostPlan,
   swarmPlanHash,
+  swarmServiceEnv,
   swarmStackFilePath,
 } from "./swarm";
 
@@ -185,6 +186,28 @@ describe("inspectSwarmHost", () => {
     const facts = parseSwarmInspectOutput(inspectOutput({ swarm: nodeless }));
     expect(facts.nodeId).toBeUndefined();
     expect(facts.findings.map((f) => f.code)).toEqual(["swarm-node-id-missing"]);
+  });
+});
+
+describe("swarmServiceEnv (#580)", () => {
+  it("reads each service's environment, and shows none of it when it can't", async () => {
+    const lines = [
+      { name: "opscrew-shop_db", env: ["POSTGRES_PASSWORD=a=b", "EMPTY=", "odd"] },
+      { name: "opscrew-shop_app", env: null },
+    ].map((line) => JSON.stringify(line));
+    const { remote, calls } = fakeRemote(() => ({ exitCode: 0, stdout: `${lines.join("\n")}\n` }));
+    const services = await swarmServiceEnv(remote, "opscrew-shop");
+    expect(calls[0]?.command).toContain("opscrew-host: swarm-service-env");
+    expect([...services].map(([name, env]) => [name, Object.fromEntries(env)])).toEqual([
+      ["opscrew-shop_db", { POSTGRES_PASSWORD: "a=b", EMPTY: "" }],
+      ["opscrew-shop_app", {}],
+    ]);
+    const odd = fakeRemote(() => ({ exitCode: 0, stdout: "POSTGRES_PASSWORD=shown\n" }));
+    const error = await swarmServiceEnv(odd.remote, "opscrew-shop").catch((e: unknown) => e);
+    expect(String(error)).toContain("Nothing was changed");
+    expect(String(error)).not.toContain("shown");
+    const none = fakeRemote(() => ({ exitCode: 0, stdout: "" }));
+    expect((await swarmServiceEnv(none.remote, "opscrew-shop")).size).toBe(0);
   });
 });
 
@@ -537,6 +560,31 @@ esac`,
         `docker stack deploy -c ${h.root}/srv/apps/shop/swarm-stack.yaml --with-registry-auth --prune --resolve-image always opscrew-shop`,
       );
       expect(h.calls().join("\n")).not.toContain(env.DATABASE_URL);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  it("reads the services of the app's own stack only, and of none (#580)", async () => {
+    const h = new ShellHarness();
+    try {
+      h.stub(
+        "docker",
+        `case "$1 $2" in
+  "service ls") cat "$S/ids" ;;
+  "service inspect") printf '{"name":"opscrew-shop_db","env":["A=1"]}\\n' ;;
+esac`,
+      );
+      h.write("/state/ids", "id1\nid2\n");
+      const services = await swarmServiceEnv(shellRemote(h), "opscrew-shop");
+      expect(services.get("opscrew-shop_db")?.get("A")).toBe("1");
+      const [list, inspect] = h.calls();
+      expect(list).toContain("label=com.docker.stack.namespace=opscrew-shop");
+      expect(inspect).toMatch(/ id1 id2$/);
+      h.clearCalls();
+      h.write("/state/ids", "");
+      expect((await swarmServiceEnv(shellRemote(h), "opscrew-shop")).size).toBe(0);
+      expect(h.calls()).toHaveLength(1);
     } finally {
       h.dispose();
     }

@@ -81,6 +81,8 @@ export interface RefreshRecoveryOptions {
   sealFirstKey?: (identity: string) => Promise<void>;
   /** A backup recipient (`age1…`) offered with the first key; `undefined` for none. */
   backup?: () => Promise<string | undefined>;
+  /** The copy this run made before, not in the checkout yet: this one takes its place. */
+  earlier?: string;
 }
 
 export type RefreshRecoveryResult =
@@ -367,7 +369,7 @@ export async function refreshRecoveryCopy(
   plan: { app: Pick<DeployPlan["app"], "name"> },
   options: RefreshRecoveryOptions = {},
 ): Promise<RefreshRecoveryResult> {
-  const repositoryCopy = await readRepositoryCopy(deps.paths);
+  const repositoryCopy = options.earlier ?? (await readRepositoryCopy(deps.paths));
   const record = await readRecord(deps.paths);
   requireOwnCopy(deps.paths, repositoryCopy, record);
   const files = await readLocalFiles(deps.paths, deps.redactor);

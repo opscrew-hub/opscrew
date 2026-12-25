@@ -25,7 +25,12 @@ import { deployBranchFor, deploymentRecord } from "../provision/steps";
 import type { ProvisionOptions, ProvisionResult, ProvisionServices } from "../provision/types";
 import { approvalEntry, type Ed25519KeyPair, writePlanIfChanged } from "../shared";
 import { valuesDigest } from "./apply";
-import { hostingPlanStep, publishHostingWorkflow, storeHostingSecrets } from "./common";
+import {
+  hostingPlanStep,
+  publishHostingWorkflow,
+  requireAccountValues,
+  storeHostingSecrets,
+} from "./common";
 import { constraintAllows } from "./php";
 import { hostingPlanFile } from "./plan";
 import type { HostingProvisionInput } from "./provision";
@@ -104,6 +109,12 @@ export async function provisionSftp(
   }
   deps.reporter.step("Checking your SFTP host and GitHub access");
   const reach = await reachSftpHost(deps, plan);
+  await requireAccountValues(deps, plan, {
+    files: reach.files,
+    folder: reach.folder,
+    command,
+    planOnly,
+  });
   const github = await setupGitHub(deps, input.git, services);
   // OpsCrew's agent runs on servers only: with its token, say why there is none here.
   reportServerAgent(deps, await serverAgentOf(deps, plan, github));

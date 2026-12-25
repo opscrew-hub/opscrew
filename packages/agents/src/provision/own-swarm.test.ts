@@ -7,8 +7,9 @@ import type {
   CommandResult,
   RemoteExec,
 } from "@opscrew/contracts";
-import { Redactor, resolveProjectPaths } from "@opscrew/core";
-import { DeployPlanSchema, parseArtifact } from "@opscrew/plan-schema";
+import { type OpsCrewError, Redactor, resolveProjectPaths } from "@opscrew/core";
+import { serviceSpec } from "@opscrew/iac-templates";
+import { type DeployPlan, DeployPlanSchema, parseArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import type { PhaseDeps } from "../context";
 import { requireDataEncryptionSupported } from "../design/data-encryption";
@@ -18,6 +19,8 @@ import { ownSwarmDrift } from "../drift/own-swarm";
 import { answersToOwnServer } from "../interview/own-server";
 import { readOwnSwarmPin, recordOwnSwarmPin } from "../own/swarm";
 import { recordOwnServer } from "../shared";
+import { changeGenerated } from "../shared/app-secrets";
+import { writeAppValues } from "../values/record";
 import { verifyOwnSwarmStack } from "../verify/own-swarm";
 import { provisionOwnSwarm } from "./own-swarm";
 
@@ -232,6 +235,232 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     ).toThrow(/Docker Swarm/i);
   });
 
+  /** The stack's environment as the last deploy sent it, by name. */
+  const sent = (calls: { cmd: string; input?: string }[]) =>
+    Object.fromEntries(
+      (calls.findLast(({ cmd }) => cmd.includes("swarm-deploy"))?.input ?? "")
+        .split("\n")
+        .filter((line) => line !== "")
+        .map((line) => {
+          const [name = "", value = ""] = line.split("\t");
+          return [name, Buffer.from(value, "base64").toString("utf8")];
+        }),
+    );
+  const PASSWORD = "OPSCREW_DB_PASSWORD";
+
+  /**
+   * Provisions `plan` onto a Swarm whose stack runs `services` (each one's environment by name; an
+   * empty listing with `true`), and answers what the deploy sent.
+   */
+  async function deployed(
+    deps: PhaseDeps,
+    plan: DeployPlan,
+    services: Record<string, Record<string, string>> | boolean,
+  ) {
+    const stack = `opscrew-${plan.app.name}`;
+    const stacks = services === false ? [] : [{ Name: stack, Services: 2 }];
+    if (services !== false) {
+      await recordOwnSwarmPin(deps.paths, { clusterId: CLUSTER_1, dataNodeId: NODE_A });
+    }
+    const { remote, calls } = makeFakeRemote(swarmInspectStdout({ stacks }));
+    const inspected: RemoteExec = {
+      ...remote,
+      run: async (command, options) => {
+        const answer = await remote.run(command, options);
+        if (!command.includes("swarm-service-env")) return answer;
+        const lines = Object.entries(typeof services === "boolean" ? {} : services).map(
+          ([name, env]) =>
+            JSON.stringify({
+              name: `${stack}_${name}`,
+              env: Object.entries(env).map((one) => one.join("=")),
+            }),
+        );
+        return { ...answer, stdout: lines.map((line) => `${line}\n`).join("") };
+      },
+    };
+    await provisionOwnSwarm(deps, plan, { services: { own: { remote: () => inspected } } });
+    return sent(calls);
+  }
+
+  /** The plan with `services` in place of its own, and `env` as the app's variables. */
+  async function swarmPlanWith(
+    kinds: readonly ("neo4j" | "kafka" | "redpanda")[],
+    env: DeployPlan["app"]["env"] = [],
+  ) {
+    const base = await makeOwnSwarmPlan();
+    return DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, env },
+      services: kinds.map((kind) => {
+        const { defaultVersion, memory, licence } = serviceSpec(kind);
+        return {
+          kind,
+          name: kind,
+          enabled: true,
+          version: defaultVersion,
+          memoryMb: memory.defaultMb,
+          options: {},
+          reason: "The app uses it.",
+          licence: licence.id,
+        };
+      }),
+    });
+  }
+
+  /** The error `work` stopped with, once nothing was asked. */
+  async function stopped(deps: PhaseDeps, work: () => Promise<unknown>): Promise<OpsCrewError> {
+    const asked: string[] = [];
+    const { approvals } = deps;
+    deps.approvals = {
+      request: async (request: ApprovalRequest) => {
+        asked.push(request.title);
+        return approvals.request(request);
+      },
+    } as unknown as PhaseDeps["approvals"];
+    const error = await work().then(
+      () => new Error("it went on"),
+      (e: unknown) => e as Error,
+    );
+    deps.approvals = approvals;
+    expect(error.message).toContain("Nothing was changed");
+    expect(asked).toEqual([]);
+    return error as OpsCrewError;
+  }
+
+  it("keeps a password within other text, and needs none the stack never uses (#580)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-kinds-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    // Kafka without a login has a generated password that nothing reads.
+    const plan = await swarmPlanWith(["neo4j", "kafka"]);
+    const values = await deployed(deps, plan, {
+      app: {},
+      kafka: { KAFKA_NODE_ID: "1" },
+      neo4j: { NEO4J_AUTH: "neo4j/the-running-one" },
+    });
+    expect(values.OPSCREW_SVC_NEO4J_PASSWORD).toBe("the-running-one");
+  });
+
+  it("never replaces a database's password, and says where to read it (#580)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-other-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    const plan = await swarmPlanWith(["neo4j"]);
+    const run = (auth: string) => () =>
+      deployed(deps, plan, { app: {}, neo4j: { NEO4J_AUTH: auth } });
+    // Another value than this computer keeps.
+    await changeGenerated(deps, () => ({ services: { neo4j: { password: "an-older-one" } } }));
+    const other = await stopped(deps, run("neo4j/the-running-one"));
+    expect(other.message).toContain("the password of neo4j");
+    expect(other.hint).toContain(`docker service inspect opscrew-${plan.app.name}_neo4j`);
+    expect(other.hint).toContain("NEO4J_AUTH");
+    expect(other.hint).toContain("generated_values.json");
+    expect(`${other.message}${other.hint}`).not.toMatch(/the-running-one|an-older-one/);
+    // One nothing can read, and that this computer doesn't have.
+    await rm(join(deps.paths.projectHomeDir, "generated_values.json"));
+    const unread = await stopped(deps, run("other/form"));
+    expect(unread.hint).toContain("NEO4J_AUTH");
+  });
+
+  it("makes the password of a login the plan turns on, and compares one it can't read (#580)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-login-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    const plan = await swarmPlanWith(["redpanda"]);
+    for (const service of plan.services) service.options = { ...service.options, login: true };
+    const values = await deployed(deps, plan, { app: {}, redpanda: { OTHER: "1" } });
+    const made = values.OPSCREW_SVC_REDPANDA_PASSWORD ?? "";
+    expect(made).toMatch(/.{20}/);
+    // Neo4j's in a form of its own, with this computer's password in it, then with another.
+    const graph = await swarmPlanWith(["neo4j"]);
+    await changeGenerated(deps, () => ({ services: { neo4j: { password: made } } }));
+    const run = (auth: string) => () =>
+      deployed(deps, graph, { app: {}, neo4j: { NEO4J_AUTH: auth } });
+    expect((await run(`other/${made}`)()).OPSCREW_SVC_NEO4J_PASSWORD).toBe(made);
+    const other = await stopped(deps, run("other/form"));
+    expect(other.message).toContain("other values of the password of neo4j");
+    expect(other.hint).toContain("NEO4J_AUTH");
+  });
+
+  it("keeps the password of a service that left the plan, for when it comes back (#580)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-left-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    const plan = await swarmPlanWith(["neo4j", "kafka"]);
+    const first = (await deployed(deps, plan, false)).OPSCREW_SVC_NEO4J_PASSWORD;
+    await deployed(deps, await swarmPlanWith(["kafka"]), { app: {}, neo4j: {}, kafka: {} });
+    const again = await deployed(deps, plan, { app: {}, kafka: {} });
+    expect(again.OPSCREW_SVC_NEO4J_PASSWORD).toBe(first);
+  });
+
+  it("asks before it replaces the app's own secret by this computer's (#580)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-own-"));
+    dirs.push(dir);
+    const [deps, refusing] = [await makeDeps(dir), await makeDeps(dir, false)];
+    const env = [{ name: "SESSION_SECRET", secret: true, source: "generated" as const }];
+    const plan = await swarmPlanWith([], env);
+    await changeGenerated(deps, () => ({ env: { SESSION_SECRET: "this-computers" } }));
+    const running = { app: { SESSION_SECRET: "the-running-one" } };
+    await expect(deployed(refusing, plan, running)).rejects.toThrow(
+      /SESSION_SECRET.*Nothing was changed/s,
+    );
+    const script = await makeDeps(dir);
+    script.interactive = false;
+    const error = await stopped(script, () => deployed(script, plan, running));
+    expect(error.message).toContain("SESSION_SECRET");
+    expect((await deployed(deps, plan, running)).SESSION_SECRET).toBe("this-computers");
+  });
+
+  it("takes the running value over where only the app's record has one (#580)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-record-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    const env = [{ name: "SESSION_SECRET", secret: true, source: "generated" as const }];
+    const plan = await swarmPlanWith([], env);
+    await writeAppValues(deps, plan, { app: { SESSION_SECRET: "from-the-record" }, build: {} });
+    const running = { app: { SESSION_SECRET: "the-running-one" } };
+    expect((await deployed(deps, plan, running)).SESSION_SECRET).toBe("the-running-one");
+    // It is kept as generated now, and one the stack doesn't show stays the recorded one.
+    expect((await deployed(deps, plan, running)).SESSION_SECRET).toBe("the-running-one");
+    await rm(join(deps.paths.projectHomeDir, "generated_values.json"));
+    expect((await deployed(deps, plan, false)).SESSION_SECRET).toBe("from-the-record");
+  });
+
+  it("reads the values file from the project's folder, as its guard does (#580)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-file-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    const env = [{ name: "SESSION_SECRET", secret: true, source: "generated" as const }];
+    deps.env = { OPSCREW_APP_ENV_FILE: "production.env" };
+    await writeFile(join(dir, "production.env"), "SESSION_SECRET=from-the-file\n");
+    const plan = await swarmPlanWith([], env);
+    expect((await deployed(deps, plan, false)).SESSION_SECRET).toBe("from-the-file");
+  });
+
+  it("sends the same generated values with every deploy (#580)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-again-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    const plan = await makeOwnSwarmPlan();
+    const provision = (running: boolean, service?: Record<string, string>) =>
+      deployed(deps, plan, running && service !== undefined ? { db: service } : running);
+    const first = await provision(false);
+    expect(first[PASSWORD]).toMatch(/.{20}/);
+    expect(await provision(true)).toEqual(first);
+
+    // An app of an earlier OpsCrew, which kept no value: the running stack has them.
+    const file = join(deps.paths.projectHomeDir, "generated_values.json");
+    await rm(file);
+    const running = { POSTGRES_PASSWORD: first[PASSWORD] ?? "" };
+    expect((await provision(true, running))[PASSWORD]).toBe(first[PASSWORD]);
+    expect((await provision(true))[PASSWORD]).toBe(first[PASSWORD]);
+
+    // Nothing says what the stack has.
+    await rm(file);
+    const error = (await provision(true).catch((e: unknown) => e)) as Error;
+    expect(error.message).toMatch(/password of db.*Nothing was changed/s);
+  });
+
   it("provisions with --plan-only then applies, streams secrets via stdin, and records .opscrew/own-swarm.json", async () => {
     const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-life-"));
     dirs.push(dir);
@@ -287,6 +516,7 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
 
     expect(await show([])).not.toContain(again);
     await recordOwnSwarmPin(deps.paths, { clusterId: CLUSTER_1, dataNodeId: NODE_A });
+    await changeGenerated(deps, () => ({ dbPassword: "the-running-one" }));
     expect(await show([{ Name: `opscrew-${plan.app.name}`, Services: 2 }])).toContain(again);
   });
 

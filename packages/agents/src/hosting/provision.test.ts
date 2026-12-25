@@ -1,6 +1,6 @@
 // Feature 027 (T2711): `opscrew provision` for an app on a hosting account, through each panel's
 // fakes, the agent's part played by the test (its report, its answers to requests).
-import { mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -469,6 +469,40 @@ const changes = (fake: FakeCpanel) =>
     );
 
 describe("provision on a cPanel account", () => {
+  it.each(["no record", "an older one"])(
+    "stops before any change when the account has other generated values than this computer (%s, #580)",
+    async (kept) => {
+      const s = await setup();
+      const values = () => s.fake.readText(`${FOLDER}/shared/.env`);
+      const secret = { name: "SESSION_SECRET", secret: true, source: "generated" as const };
+      const file = join(s.root, "opscrew", "plan.yaml");
+      const plan = await readArtifact("plan", file);
+      await writeArtifact("plan", file, {
+        ...plan,
+        app: { ...plan.app, env: [...plan.app.env, secret] },
+      });
+      const first = await s.run();
+      expect(first.error).toBeUndefined();
+      await s.merge();
+      const before = values();
+      expect(before).toContain("SESSION_SECRET=");
+      const generated = join(first.deps.paths.projectHomeDir, "generated_values.json");
+      if (kept === "no record") {
+        for (const name of ["generated_values.json", "app_values.json"]) {
+          await rm(join(first.deps.paths.projectHomeDir, name), { force: true });
+        }
+      } else {
+        const now = JSON.parse(await readFile(generated, "utf8"));
+        now.env.SESSION_SECRET = "an-older-one";
+        await writeFile(generated, JSON.stringify(now));
+      }
+      const { error, handler } = await s.run();
+      expect(error).toMatchObject({ message: expect.stringContaining("SESSION_SECRET") });
+      expect((error as Error).message).toContain("Nothing was changed");
+      expect(handler.requests).toEqual([]);
+      expect(values()).toBe(before);
+    },
+  );
   it("installs the agent, sets the app up from its report, and opens the pull request", async () => {
     const s = await setup();
     const { deps, handler, error, result, log, services } = await s.run();
