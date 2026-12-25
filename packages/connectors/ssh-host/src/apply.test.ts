@@ -1189,3 +1189,22 @@ describe("a secret at the cut of a failed step's words", () => {
     },
   );
 });
+
+describe("the server's tuning beside the settings a service needs (106)", () => {
+  it("keeps its own record, so the undo of the other settings knows nothing of it", async () => {
+    const fake = new FakeHost();
+    const sysctl = () => hostRecord(fake).changes.filter(({ step }) => step === "sysctl");
+    // Both steps have one id, and a step's first entry stays: the tuning may not take it.
+    await provision(fake, desiredFor(fake, { tuning: { "vm.swappiness": "10" } }));
+    expect(sysctl()).toEqual([]);
+    await provision(
+      fake,
+      desiredFor(fake, {
+        sysctl: { "vm.max_map_count": "262144" },
+        tuning: { "vm.swappiness": "20" },
+      }),
+    );
+    expect(sysctl()).toHaveLength(1);
+    expect(JSON.stringify(sysctl())).not.toContain("swappiness");
+  });
+});

@@ -7,6 +7,7 @@ import {
   type HostPlan,
   HostPlanSchema,
   hostPlanHash,
+  isTuningStep,
   linuxGsmHomeDir,
   linuxGsmUser,
   MAILCOW_DIR,
@@ -102,6 +103,7 @@ import { readDeployPublicKey } from "../shared/ssh-keys";
 import { readShares } from "../shares/reference";
 import { offsiteCopiesLeft } from "../snapshot/offsite";
 import { removedAppPortsLines, removedSiteLines } from "../status/other-apps";
+import { tuningByHand } from "../tuning";
 import {
   cancelDates,
   cancelFailedHint,
@@ -1047,8 +1049,15 @@ export async function destroyOwnServer(
     for (const item of hostPlan?.steps ?? []) {
       if (item.params.keep !== true || item.reason === undefined || noted.has(item.reason))
         continue;
+      // A server that goes with the teardown takes its settings with it.
+      if (isTuningStep(item) && vm !== undefined) continue;
       noted.add(item.reason);
-      deps.reporter.warn(item.reason);
+      const next = !isTuningStep(item)
+        ? ""
+        : shares === undefined
+          ? " To put the settings back too, update OpsCrew and run `opscrew destroy --undo-host` once no other OpsCrew app is on the server."
+          : ` ${tuningByHand(plan.app.name)}`;
+      deps.reporter.warn(`${item.reason}${next}`);
     }
   };
 

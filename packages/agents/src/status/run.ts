@@ -42,6 +42,7 @@ import { connectAndInspectOwnServer, readOwnServerRecord } from "../shared/own-s
 import { appServers, extraServers } from "../shared/servers";
 import { siteWebPorts } from "../shares/web-ports";
 import { readStorageServerStatus, storageServerStatusLines } from "../storage-server/status";
+import { tuningStatusLines } from "../tuning";
 import { appProcessCheck, readAppProcessState } from "../verify/process";
 import { type AgentState, agentState, agentStatusLines } from "./agent";
 import { deployShell } from "./certificates";
@@ -365,8 +366,9 @@ export async function componentStatusReport(
     if (!hasDeployment(plan)) return { lines };
     const remote = services?.remote;
     const snapshots = await snapshotStatusReport(deps, plan, remote ? { remote } : {});
+    const tuning = await tuningStatusLines(deps, plan, remote ? { remote } : {});
     return {
-      lines: joinBlocks(lines, snapshots.lines),
+      lines: joinBlocks(lines, tuning, snapshots.lines),
       ...(snapshots.snapshot === undefined ? {} : { snapshot: snapshots.snapshot }),
     };
   }
@@ -501,6 +503,11 @@ async function serverStatusReport(
     options.services?.provider?.servers,
   );
   const crypt = serverless ? { lines: [] } : await cryptStatusReport(deps, plan, options);
+  const tuning = await tuningStatusLines(
+    deps,
+    plan,
+    report.status === undefined ? null : snapshotServices,
+  );
   const gameMigration = serverless
     ? { lines: [] }
     : await gameMigrationStatusReport(deps, plan, {
@@ -513,6 +520,7 @@ async function serverStatusReport(
       report.lines,
       termination.lines,
       crypt.lines,
+      tuning,
       gameMigration.lines,
       deploys.lines,
       [...snapshots.lines, ...drills.lines],

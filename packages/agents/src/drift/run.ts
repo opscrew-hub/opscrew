@@ -28,6 +28,7 @@ import { stateHoldsNothing } from "../shared/infra-state";
 import { leftPoolLine, unreadPoolLine } from "../shared/pool-record";
 import { appDeployed } from "../status/run";
 import { storageVolumeDrift } from "../storage-server/status";
+import { tuningDrift } from "../tuning";
 import { adoptionDrift } from "./adopted";
 import { cloudDrift, nothingDeployed } from "./cloud";
 import { cloudflareRulesDrift } from "./cloudflare-rules";
@@ -316,6 +317,12 @@ async function driftOf(
   const cryptDiffs = await dataCryptDrift(deps, plan, services, notes);
   if (cryptDiffs.length > 0) {
     host = { ...host, differences: [...(host?.differences ?? []), ...cryptDiffs] };
+  }
+  // 5d1a. The kernel settings of `tuning` (feature 106) on every server but the user's own `app`,
+  // whose setup is compared above.
+  const tuningDiffs = await tuningDrift(deps, plan, services, notes);
+  if (tuningDiffs.length > 0) {
+    host = { ...host, differences: [...(host?.differences ?? []), ...tuningDiffs] };
   }
   // 5d1b. A game server's bare-metal LinuxGSM runtime (feature 082, #398): its service, user,
   // folders and agent, or a service an earlier runtime left on a Docker game server's server.

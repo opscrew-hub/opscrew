@@ -39,6 +39,8 @@ through `opscrew provision` and your approval (see [Applying a proposal](#applyi
 - **A [benchmark](benchmark.md) of the last year,** when this computer keeps one of that server or you give
   one with `--benchmark`, and the server's hardware is still the same. It also says so when a benchmark
   that was cut off left something there, with the command that removes it.
+- **Each server's kernel settings and counters,** for the 10 seconds it watches them: packets dropped,
+  connections refused, and how near the limits are ([Tuning a server](tuning.md)).
 - **[Autoscaling and a canary](scaling.md),** when your plan has them: the autoscaler's state and the
   latest entries of its log on the app's server, and when a running canary started.
 
@@ -253,6 +255,17 @@ reason, under what it couldn't read.
 | **Email DNS (SPF and DMARC)** | A configured sending domain on the app's zone is missing SPF/DMARC, has duplicate or `+all` records, or still uses monitoring-only DMARC (`p=none`) |
 | **A token expiring** | Your GitHub or Cloudflare token expires within 30 days: make a new one with the same permissions |
 
+### Server tuning
+
+| Proposal | When |
+|---|---|
+| **A kernel setting of a server** (`reliability.<server>.tuning-<what>`) | The server has a job that asks for it, such as Redis, or its kernel dropped packets, refused connections or came near a limit while advise watched |
+| **A limit of one container** (`reliability.<server>.tuning-<service>-<what>`) | That container refused connections, or uses more than 75% of its files or of its ports for outgoing connections |
+
+Each one gives the old and new value, what it risks and its source. When a setting would help but
+can't be proposed, advise says why under "Would help, and isn't proposed".
+[Tuning a server for its job](tuning.md) lists them all, and how to undo one.
+
 ### Components
 
 | Proposal | When |
@@ -286,8 +299,8 @@ npx opscrew provision
 have changed) and lists the current ones. Then:
 
 - **A server's type (where the provider changes it in place, see
-  [Changing a server's type](#changing-a-servers-type)), a container's memory limit, backups or the
-  scheduled check:** it writes that
+  [Changing a server's type](#changing-a-servers-type)), a container's memory limit, a tuning
+  setting, backups or the scheduled check:** it writes that
   one field of `opscrew/plan.yaml`, and only that, and prints the change and the new monthly price.
   Nothing else changes yet. `npx opscrew provision` then shows the change and applies it once you
   approve its hash, as for every change.

@@ -54,6 +54,7 @@ import { asProvisioned, fakeCloudflare, SERVER_IPV4, testPlan } from "./deploy";
 import { createTestPhaseDeps, ScriptedRunner, type TestPhaseDeps } from "./deps";
 import { applyPlatformRunners } from "./platform-runners";
 import { noProviderSchemas, plainStateResources } from "./state";
+import { freshTuning, tunedFacts } from "./tuning";
 
 /** The user's own server: a documentation address (RFC 5737), public. */
 export const OWN_IPV4 = "203.0.113.20";
@@ -293,6 +294,7 @@ export function freshFacts(o: FactsOptions = {}): HostFacts {
     tunnels: [],
     portainer: ADDON,
     webFilter: NO_WEB_FILTER,
+    tuning: freshTuning(),
   });
 }
 
@@ -928,6 +930,9 @@ export class FakeHostServer implements HostAdapterApi {
     else if (plan.purpose === "undo") this.facts = undoneFacts(this.facts, plan);
     else if (paramsOf(plan, "app-record") !== undefined) {
       this.facts = preparedFacts(this.facts, plan);
+    }
+    if (this.facts.tuning !== undefined) {
+      this.facts = { ...this.facts, tuning: tunedFacts(this.facts.tuning, plan) };
     }
     return {
       applied: changes.map((step) => step.id),

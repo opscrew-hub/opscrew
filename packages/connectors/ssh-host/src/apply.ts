@@ -880,6 +880,7 @@ const NOTED_STEPS: ReadonlySet<HostStepId> = new Set([
   "autoscale",
   "copy-control",
   "pool-rehearsal",
+  "sysctl",
 ]);
 
 /** Runs one change step; false when the server shows it is already in place. */
@@ -891,7 +892,9 @@ async function runStep(ctx: Context, step: HostStep, scripts: StepScripts): Prom
   if (/^addon\.history=kept$/m.test(check.stdout)) ctx.historyKept.add(step.id);
   if (/^state=in-place$/m.test(check.stdout)) return false;
 
-  await ctx.recorder?.before(step.id, previousValues(check.stdout));
+  if (scripts.keepsOwnRecord !== true) {
+    await ctx.recorder?.before(step.id, previousValues(check.stdout));
+  }
 
   if (scripts.preApply !== undefined) {
     await runOk(ctx, wrap(ctx, step, scripts.preApply), scripts.timeoutMs, scripts.doing);
@@ -960,7 +963,9 @@ async function runStep(ctx: Context, step: HostStep, scripts: StepScripts): Prom
   if (scripts.verifiedInApply !== true) {
     await runOk(ctx, own(scripts.verify), 120_000, `checking the result of ${scripts.doing}`);
   }
-  if (ctx.plan.purpose === "undo") await ctx.recorder?.undone(step.id);
+  if (ctx.plan.purpose === "undo" && scripts.keepsOwnRecord !== true) {
+    await ctx.recorder?.undone(step.id);
+  }
   return true;
 }
 

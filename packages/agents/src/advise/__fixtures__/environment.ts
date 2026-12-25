@@ -23,9 +23,11 @@ import { updateServerAddresses } from "../../shared/server-record";
 import {
   createdServerFacts,
   createTestPhaseDeps,
+  freshTuning,
   makeRequirements,
   ScriptedRunner,
   type TestPhaseDeps,
+  tuningAnswer,
 } from "../../testing";
 import { READING_MARK } from "../../replica/readings";
 import type { DatabaseQuery } from "../database";
@@ -75,6 +77,8 @@ export interface FakeHost {
   database?: Partial<Record<DatabaseQuery, DatabaseAnswer>>;
   /** psql's answer to the replication reading (057, its script on stdin); absent: psql fails. */
   replica?: string;
+  /** Its kernel settings and what its counters did (default: a new server with nothing lost). */
+  tuning?: Partial<Parameters<typeof tuningAnswer>[1]>;
   /** Any other command's answer; absent or undefined: it exits 1. */
   other?: (command: string, input: string | undefined) => string | undefined;
 }
@@ -119,7 +123,9 @@ export function fakeServers(hosts: Record<string, FakeHost>) {
         if (answer instanceof Error) throw answer;
         return { exitCode: check.id === "ufw" && answer !== "" ? 1 : 0, stdout: answer, stderr: "" };
       }
-      const other = fake.other?.(command, input);
+      const other =
+        fake.other?.(command, input) ??
+        tuningAnswer(`${command}\n${input ?? ""}`, { facts: freshTuning(), ...fake.tuning });
       return other === undefined
         ? { exitCode: 1, stdout: "", stderr: "" }
         : { exitCode: 0, stdout: other, stderr: "" };
