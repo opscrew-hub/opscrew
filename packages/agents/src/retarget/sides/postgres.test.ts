@@ -550,7 +550,8 @@ describe("Postgres in a move", () => {
     await emptyPostgres(next.docker, { ...next.db, ownerPassword: OWNER });
     expect(next.ran.map((container) => container.cmd.at(-1))).toEqual(["CREATE DATABASE app"]);
     expect(loginsLoad({ host: "db", file: "/dump/app.dump", setup: false })).toContain(
-      '-c "CREATE DATABASE app" ',
+      // The load lets the app's logins in once its owners are set.
+      '-c "CREATE DATABASE app CONNECTION LIMIT 0" ',
     );
   });
 

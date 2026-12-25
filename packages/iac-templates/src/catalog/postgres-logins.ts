@@ -516,7 +516,7 @@ const LEFT_MEMBERSHIP = [
  * rights, which it has only once the dump's rights are back.
  */
 const RUNS = [
-  `awk -v d="$d" '`,
+  `awk -v d="$d" '/^;/ { next }`,
   `/^[0-9]+; [0-9]+ [0-9]+ MATERIALIZED VIEW DATA / { print > (d "/refresh"); next }`,
   `{ kind = "drop"; if ($0 ~ /${RUNTIME_ENTRY}/) kind = "keep"; else if ($0 ~ / (${OWNER})?$/) kind = now }`,
   `run == "" || kind != now { if (run != "") close(run); now = kind == "" ? "keep" : kind; run = sprintf("%s/run.%06d.%s", d, ++n, now) }`,
