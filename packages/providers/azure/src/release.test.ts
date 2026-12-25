@@ -75,6 +75,28 @@ describe("the release command on Azure (feature 104)", () => {
     },
   );
 
+  it.each(["container-apps", "app-service"])(
+    "signs in again before the new version, and before the one before it is put back, on %s",
+    (compute) => {
+      const input = { ...APP, target: target(`compute=${compute}`, OWN) };
+      const of = (more: object) =>
+        (
+          AZURE_MANAGED_PROVIDER.renderWorkflow?.({ ...input, ...more } as Parameters<
+            NonNullable<typeof AZURE_MANAGED_PROVIDER.renderWorkflow>
+          >[0]).content ?? ""
+        ).match(/(?<=\n {6}- name: ).*/g) ?? [];
+      const names = of({ release: RELEASE });
+      const start = names.findIndex((name) => name.startsWith("Deploy the image"));
+      expect(names.slice(start - 1)).toEqual([
+        "Sign in to Azure again",
+        names[start],
+        "Sign in to Azure again",
+        "Put the version before it back",
+      ]);
+      expect(of({})).not.toContain("Sign in to Azure again");
+    },
+  );
+
   it("is refused on App Service without an environment for it", () => {
     const design = target("compute=app-service");
     expect(() => render(design, { release: RELEASE })).toThrow(

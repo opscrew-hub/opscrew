@@ -36,6 +36,7 @@ interface Step {
   uses?: string;
   run?: string;
   shell?: string;
+  with?: Record<string, string>;
   env?: Record<string, string>;
 }
 
@@ -54,6 +55,13 @@ async function app(id: ManagedCloudProviderId, options: ManagedCloudProjectOptio
 }
 
 const NAME = "Run the release command (app.releaseCommand)";
+/** On AWS a step of its own, before that one. */
+const WAITS = "Wait for the release command of an earlier deploy";
+/** The step that signs in once more, where a sign-in can end before the job does. */
+const SIGNS_IN: Partial<Record<ManagedCloudProviderId, string>> = {
+  aws: "Sign in to AWS again",
+  azure: "Sign in to Azure again",
+};
 /** GitHub refuses a workflow with a longer step (#96). */
 const MAX_RUN = 21_000;
 
@@ -274,9 +282,9 @@ const RUNS = ["docker-entrypoint.sh", "npx", "prisma", "migrate", "deploy"];
 
 describe.each(MANAGED_CLOUDS)("the release command on %s", (id) => {
   const skip = python === undefined;
-  const run = async (world: World = {}) => {
+  const run = async (world: World = {}, called = NAME) => {
     const { steps } = await app(id);
-    const step = steps.find(({ name }) => name === NAME);
+    const step = steps.find(({ name }) => name === called);
     expect(step).toBeDefined();
     return { steps, ran: await ranStep(id, step as Step, world) };
   };
@@ -297,6 +305,37 @@ describe.each(MANAGED_CLOUDS)("the release command on %s", (id) => {
     expect(said).not.toMatch(/doesn't run the app's database migrations/);
     // Only an app from before has to hear that its start command may do it too.
     expect(said).not.toContain("start command runs its migrations too");
+  });
+
+  it("signs in again when the sign-in could end before the new version starts", async () => {
+    const { steps } = await app(id);
+    const before = (step: number) => steps[step - 1]?.name;
+    const release = steps.findIndex(({ name }) => name === NAME);
+    const start = steps.findIndex(({ name }) => /^Deploy|^Register/.test(name ?? ""));
+    const back = steps.findIndex(({ name }) => name === "Put the version before it back");
+    const again = SIGNS_IN[id];
+    if (again === undefined) {
+      // Google's own file asks GitHub for a new token each time, so it needs no second one.
+      expect(steps.filter(({ uses }) => uses?.includes("/auth@"))).toHaveLength(1);
+      return;
+    }
+    expect(before(start)).toBe(again);
+    expect(steps[start - 1]).not.toHaveProperty("if");
+    expect(before(release)).toMatch(/^Sign in|^Authenticate/);
+    const signs = steps.filter(({ uses }) => /login@|credentials@/.test(uses ?? ""));
+    // The same identity each time.
+    expect(new Set(signs.map((step) => JSON.stringify(step.with))).size).toBe(1);
+    if (id === "aws") {
+      // Each wait of half an hour has a sign-in of its own.
+      const wait = steps.findIndex(({ name }) => name === WAITS);
+      expect([before(wait), before(release), wait]).toEqual([again, again, release - 2]);
+      expect(back).toBe(-1);
+      return;
+    }
+    expect(before(back)).toBe(again);
+    // A cancelled job has five minutes left, and the sign-in before the start is still good then.
+    expect(steps[back - 1]?.if).toBe("${{ failure() && steps.deploy.outcome == 'failure' }}");
+    expect(steps[start]?.id).toBe("deploy");
   });
 
   it("changes nothing for an app without one", async () => {
@@ -431,14 +470,18 @@ describe.each(MANAGED_CLOUDS)("the release command on %s", (id) => {
   });
 
   it.skipIf(skip)("waits for the one of an earlier deploy, and never runs beside it", async () => {
-    const { ran } = await run({ earlier: 5 });
+    const step = id === "aws" ? WAITS : NAME;
+    const { ran } = await run({ earlier: 5 }, step);
     expect(ran.status).toBe(0);
     expect(ran.seconds).toBeGreaterThanOrEqual(50);
-    const never = (await run({ earlier: 100_000 })).ran;
+    const never = (await run({ earlier: 100_000 }, step)).ran;
     if (id === "aws") {
       // ECS stops it, and this one starts once its container is gone.
       expect(never.status).toBe(0);
       expect(never.seconds).toBeGreaterThanOrEqual(30 * 60 + 30);
+      expect(never.seconds).toBeLessThan(40 * 60);
+      expect(words(never, "ecs", "stop-task")).toHaveLength(1);
+      expect(words(never, "ecs", "run-task")).toHaveLength(0);
       return;
     }
     expect(never.status).toBe(1);
@@ -539,7 +582,7 @@ describe.each(SERVERS)("the release command on a server of $id", ({ id, compute 
   const ups = (ran: Ran) => ran.calls.findIndex((call) => / up (-d|--detach)/.test(line(call)));
 
   it("is a step of its own, before the one that starts the new version", async () => {
-    const { programs, deps } = await deploy();
+    const { programs, steps, deps } = await deploy();
     expect(programs).toHaveLength(2);
     expect(programs[0]?.step.name).toBe(`${NAME} on the server`);
     // The other step is that of an app without a release command.
@@ -549,6 +592,14 @@ describe.each(SERVERS)("the release command on a server of $id", ({ id, compute 
       expect(step).not.toHaveProperty("if");
       expect(step).not.toHaveProperty("continue-on-error");
     }
+    // Each of them can take most of an hour, which a sign-in to Azure can be good for.
+    const names = steps.map(({ name }) => name);
+    const at = names.indexOf(`${NAME} on the server`);
+    const signsIn = id === "azure" ? "Sign in to Azure again" : undefined;
+    expect(names[at + 1] === signsIn).toBe(id === "azure");
+    expect(names[at - 1] === signsIn).toBe(id === "azure");
+    // Google's tunnel ends after an hour in which nothing is sent, and the command writes nothing.
+    if (id === "gcp") expect(programs[0]?.step.run).toContain("ServerAliveInterval=30");
     const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
     const [asked] = requests.filter(({ kind }) => kind === "repo-write");
     expect(asked?.details).toContain(
