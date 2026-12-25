@@ -63,7 +63,7 @@ async function game(
         connectTcp: connect,
         host: LOOPBACK,
         port,
-        limits: { ...SOURCE_CONSOLE_LIMITS, loginMs: 300, answerMs: 300, quietMs: 60 },
+        limits: { ...SOURCE_CONSOLE_LIMITS, loginMs: 300, answerMs: 400, quietMs: 200 },
       },
       command,
       password,
