@@ -393,7 +393,8 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
   const wired = Object.fromEntries(
     Object.entries(cloud).map(([name, call]) => [
       name,
-      typeof call !== "function"
+      // `fileStore` answers at once: it only makes the store.
+      typeof call !== "function" || name === "fileStore"
         ? call
         : async (input: never) => {
             alive();

@@ -3,12 +3,16 @@
  * to the fake cloud of `cloud.ts` and finished there, with the fakes turned round. From then on the
  * new server is the side the ordinary move's fakes play, and the cloud keeps the app's usual files.
  */
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { FakeContainer, FakeRun } from "@opscrew/connector-docker/testing";
 import type { IacEngine, ManagedCloudFileStore, ManagedCloudFileVersion } from "@opscrew/contracts";
 import { IMAGES } from "@opscrew/iac-templates";
+import { tfstateFile } from "@opscrew/core";
 import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { expect } from "vitest";
 import { cliAnswer, DOMAIN, deployedResources, ScriptedDestroyEngine } from "../../testing";
+import { movingDeps } from "../managed-side";
 import { run } from "./assert";
 import { type CloudHarnessOptions, cloudHarness, finish, planOf, toSwitch } from "./cloud";
 
@@ -171,8 +175,19 @@ export async function backHarness(options: BackHarnessOptions = {}) {
       if (typeof usual !== "function" || typeof theirs !== "function") return usual;
       return (...args: unknown[]) => {
         const there = atRealPlace(args[0]);
-        const call = async () =>
-          there ? theirs(...args) : (usual as (...a: unknown[]) => unknown).apply(mine, args);
+        const call = async () => {
+          if (there) return theirs(...args);
+          const result = await (usual as (...a: unknown[]) => unknown).apply(mine, args);
+          if (name === "apply") {
+            // What the commands look for on this computer.
+            const { paths } = movingDeps(h.deps);
+            const { allowDestroy } = args[2] as { allowDestroy?: boolean };
+            await mkdir(paths.files.tfstateDir, { recursive: true });
+            const held = { version: 4, resources: allowDestroy === true ? [] : [{}] };
+            await writeFile(tfstateFile(paths), `${JSON.stringify(held)}\n`);
+          }
+          return result;
+        };
         const changing = ["apply", "stateRemove", "importResource"].includes(String(name));
         return changing ? h.effect(`${String(name)} ${there ? "there" : "here"}`, call) : call();
       };
@@ -237,7 +252,13 @@ export async function backHarness(options: BackHarnessOptions = {}) {
     undo,
     undoing: ending,
     merge: async () => {
-      await h.git(h.bare, "update-ref", "refs/heads/main", "refs/heads/opscrew/deploy-setup");
+      // The clone stands on the branch that the command pushed.
+      const head = (await readFile(join(h.root, ".git", "HEAD"), "utf8")).trim();
+      const branch = head.replace("ref: ", "");
+      expect(branch).toContain("opscrew/");
+      await h.git(h.bare, "update-ref", "refs/heads/main", branch);
+      await h.git(h.root, "fetch", h.bare, "main");
+      await h.git(h.root, "checkout", "-B", "main", "FETCH_HEAD");
     },
   };
 }
