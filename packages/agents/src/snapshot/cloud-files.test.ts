@@ -446,6 +446,11 @@ describe.each(MANAGED_CLOUDS)("a provision on %s that ends old versions (feature
     const { database: _, ...components } = target.components;
     const plan = { ...its.plan, target: { ...target, components } } as typeof its.plan;
     engine.resources = [...engine.resources, ...held];
+    // What an apply writes to the store when it isn't there yet.
+    Object.assign(deps.env, {
+      APP_SECRET: "synthetic",
+      DATABASE_URL: "postgres://app@db.example.net/app",
+    });
     const { plan: planned } = engine;
     engine.plan = async (...input) => ({
       ...(await planned(...input)),
