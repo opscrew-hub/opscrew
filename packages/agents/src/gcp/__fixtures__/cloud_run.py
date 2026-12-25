@@ -2,7 +2,8 @@
 # in the JSON file that FAKE_CLOUD names, and a clock of its own, so no wait takes time. `fails` has
 # each `<name> <image>` that never starts, `cancels` each whose change ends the run that asked for it,
 # while Google Cloud goes on with it. Nothing is said of those in `silent` once they changed, those in
-# `gone` aren't there, and a new version of those in `refuses` is an error. `twice` gets the name of a
+# `gone` aren't there, and a new version of those in `refuses` is an error. A provision makes
+# those in `turns` single once somebody asked for them. `twice` gets the name of a
 # worker that may run only once and would have run beside its other version.
 import atexit, copy, io, json, os, subprocess, time, urllib.error, urllib.request
 
@@ -115,6 +116,8 @@ def fake_open(request, timeout):
         if name in CLOUD.get("silent", []) and f"release {name}" in CLOUD["changes"]:
             fake_refuse(address, 503, "Try again.")
         shown = {key: value for key, value in now.items() if not key.startswith("_")}
+        if name in CLOUD.get("turns", []):
+            now["labels"] = {"opscrew-single": "true"}
         shown["reconciling"] = now["generation"] != now["observedGeneration"]
         return Answer(json.dumps(shown).encode())
     body = json.loads(request.data)

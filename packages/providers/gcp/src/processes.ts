@@ -295,6 +295,14 @@ def settled(part, minutes=5):
     return None
 
 
+MISFIT = "This workflow and the app's infrastructure don't agree on whether it may run only once (single in opscrew/plan.yaml): merge the deploy workflow that the last opscrew provision wrote, or run it again."
+
+
+def misfits(part, now):
+    """Whether provision made a worker single, or no longer, since this workflow was written: it would run twice."""
+    return part["kind"] == "worker" and (now.get("labels", {}).get("opscrew-single") == "true") != part["single"]
+
+
 def image_of(now):
     template = now["template"]
     return template.get("template", template)["containers"][0].get("image", "")
@@ -338,9 +346,8 @@ try:
     for part in json.loads(os.environ["EXPECTED"]):
         what = part["what"]
         now = ask(part["path"])
-        # A worker that provision made single since this workflow was written would run twice.
-        if part["single"] is not None and now.get("labels", {}).get("opscrew-single") != part["single"]:
-            error(f"The {what} doesn't fit", "This workflow and the app's infrastructure don't agree on whether it may run only once (single in opscrew/plan.yaml): merge the deploy workflow that the last opscrew provision wrote, or run it again. The app wasn't changed.")
+        if misfits(part, now):
+            error(f"The {what} doesn't fit", f"{MISFIT} The app wasn't changed.")
             sys.exit(1)
     what = "web process"
     # For the step that puts it back.
@@ -365,6 +372,9 @@ def release(part):
     now = settled(part)
     if now is None:
         raise Refused(part["why"])
+    # As the first check, which was a while ago.
+    if misfits(part, now):
+        raise Refused(MISFIT.rstrip("."))
     print(f"The {part['what']} gets {image}.")
     with open(CHANGED, "a") as file:
         file.write(json.dumps({**part, "before": now}) + "\\n")
@@ -503,9 +513,10 @@ export function processSteps(
     })),
   ];
   const expected = processes.map(({ kind, what, path, single }) => ({
+    kind,
     what,
     path,
-    single: kind === "worker" ? String(single) : null,
+    single,
   }));
   const step = (name: string, variables: string, own: string, when = "") => `      - name: ${name}
 ${when}        shell: python3 -u {0}

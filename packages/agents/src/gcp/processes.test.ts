@@ -270,7 +270,9 @@ describe("provision of an app with workers and jobs on Cloud Run", () => {
 });
 
 /** What goes wrong in one run: see `__fixtures__/cloud_run.py`. */
-type Wrong = Partial<Record<"fails" | "cancels" | "silent" | "gone" | "refuses", string[]>>;
+type Wrong = Partial<
+  Record<"fails" | "cancels" | "silent" | "gone" | "refuses" | "turns", string[]>
+>;
 interface Template {
   containers: {
     image: string;
@@ -332,7 +334,7 @@ async function cloudAfter(
     failed = false;
     const temp = `${folder}/run-${index}`;
     await mkdir(temp);
-    const none = { fails: [], cancels: [], silent: [], gone: [], refuses: [] };
+    const none = { fails: [], cancels: [], silent: [], gone: [], refuses: [], turns: [] };
     const goesWrong = Object.entries(wrong[index] ?? {}).map(([kind, all]) => [
       kind,
       all.map(idOf),
@@ -490,6 +492,17 @@ describe.skipIf(python === undefined)("a deploy of the workers and jobs on Cloud
       expect(failed).toBe(true);
       expect(now.changes).toEqual([]);
     }
+  });
+
+  it("looks again right before it changes a worker, which a provision may have made single", async () => {
+    const { workflow } = await provisioned(DECLARED);
+    const { now, running, changes, log } = await cloudAfter(workflow, ["app:1", "app:2"], {
+      1: { turns: ["mailer"] },
+    });
+    expect(log).toMatch(/The worker mailer didn't get the new version.*merge the deploy workflow/);
+    expect(running("mailer")).toEqual(["app:1"]);
+    expect(changes).toEqual(["release web", "release web"]);
+    expect(now.twice).toEqual([]);
   });
 
   it("checks that before the release command, which may change the database", async () => {
