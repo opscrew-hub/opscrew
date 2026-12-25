@@ -219,6 +219,8 @@ describe("opscrew_status: the app's components (FR-1331)", () => {
       github?: PromoteGitHubApi;
       /** What the marker's read and `opscrew stop`'s own read of the app say. */
       stopped?: { read: string; control: string };
+      /** What the canary's read says. */
+      canary?: string;
     } = {},
     snapshots?: string,
     appended = "",
@@ -243,13 +245,15 @@ describe("opscrew_status: the app's components (FR-1331)", () => {
             ? FIGURES
             : command.includes("==opscrew-deploys:")
               ? (deploys.server ?? "")
-              : command.includes("snapshot.sh")
-                ? (snapshots ?? stdout)
-                : command.includes("app-control.read")
-                  ? (deploys.stopped?.control ?? stdout)
-                  : command.includes("/.stopped")
-                    ? (deploys.stopped?.read ?? stdout)
-                    : stdout,
+              : deploys.canary !== undefined && command.includes("---OPSCREW_CANARY---")
+                ? deploys.canary
+                : command.includes("snapshot.sh")
+                  ? (snapshots ?? stdout)
+                  : command.includes("app-control.read")
+                    ? (deploys.stopped?.control ?? stdout)
+                    : command.includes("/.stopped")
+                      ? (deploys.stopped?.read ?? stdout)
+                      : stdout,
           stderr: "",
         }),
       };
@@ -374,6 +378,36 @@ describe("opscrew_status: the app's components (FR-1331)", () => {
     );
     expect(text).toContain("The app: stopped (since 2026-12-12 10:00 UTC) on app.");
     expect(data).toMatchObject({ stopped: { since: "2026-12-12T10:00:00Z", servers: ["app"] } });
+  });
+
+  it("says that a canary's promotion never finished, as text and data (#611)", async () => {
+    const image = (digit: string) => `ghcr.io/acme/shop@sha256:${digit.repeat(64)}`;
+    const canary = [
+      "---OPSCREW_CANARY---",
+      "false||0|",
+      "---OPSCREW_RELEASE---",
+      image("1"),
+      image("2"),
+      "---OPSCREW_PROXY_JSON---",
+      '{"shop":{"rollout":{"enabled":false,"percentage":0}}}',
+      "",
+    ].join("\n");
+    const plan = DeployPlanSchema.parse({
+      ...deployedPlan(),
+      scaling: { canary: { enabled: true } },
+    });
+    const running = "shop-app-1|running\nshop-worker-1|running\nshop-db-1|running\n";
+    const { text, data } = await call(plan, running, 0, undefined, { canary });
+    expect(text).toContain(`Canary promotion: not finished for ${image("2")}`);
+    expect(text).toContain("opscrew canary promote");
+    expect(data).toMatchObject({
+      unfinishedPromotion: {
+        image: image("2"),
+        promoted: ["app"],
+        waiting: [],
+        command: "opscrew canary promote",
+      },
+    });
   });
 
   it("names the last snapshot, as text and data (024 US8)", async () => {

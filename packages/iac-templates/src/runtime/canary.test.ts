@@ -6,8 +6,9 @@ import { join } from "node:path";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { testPlan } from "../__fixtures__/plans";
+import { testContext, testPlan } from "../__fixtures__/plans";
 import { localhostPlan } from "../edge/__fixtures__/localhost";
+import { workflowWithScripts } from "../workflow/__fixtures__/deploy-scripts";
 import { fakeBin, runSh, shWorks, write } from "../workflow/__fixtures__/sh";
 import { renderWorkflow, renderWorkflowFiles } from "../workflow/index";
 import {
@@ -229,11 +230,13 @@ describe("deploy workflow canary mode and active-rollout guard (058)", () => {
         const failDeployFlag = join(work, "fail-rollout-deploy");
         const failListFlag = join(work, "fail-list");
         const failPsFlag = join(work, "fail-ps");
+        const canaryStaysFlag = join(work, "canary-stays");
         const posixListFile = listFile.replaceAll("\\", "/");
         const posixLogFile = logFile.replaceAll("\\", "/");
         const posixFailDeploy = failDeployFlag.replaceAll("\\", "/");
         const posixFailList = failListFlag.replaceAll("\\", "/");
         const posixFailPs = failPsFlag.replaceAll("\\", "/");
+        const posixCanaryStays = canaryStaysFlag.replaceAll("\\", "/");
         fakeBin(work, {
           docker: [
             "#!/bin/sh",
@@ -242,6 +245,8 @@ describe("deploy workflow canary mode and active-rollout guard (058)", () => {
             `if [ -f '${posixFailPs}' ] && { [ "$1" = ps ] || [ "$2" = ps ]; }; then exit 1; fi`,
             'if [ "$1" = "ps" ]; then',
             '  case "$*" in *label=com.docker.compose.project=shop*label=com.docker.compose.service=app-proxy*) echo cid-proxy ;; esac',
+            // A canary that `docker compose rm` could not remove.
+            `  case "$*" in *label=com.docker.compose.project=shop*label=com.docker.compose.service=canary*label=com.docker.compose.oneoff=False*) if [ -f '${posixCanaryStays}' ]; then echo cid-canary; fi ;; esac`,
             "  exit 0",
             "fi",
             'if [ "$1" = "compose" ] && [ "$2" = "ps" ] && [ "$3" = "-q" ] && [ "$4" = "app-proxy" ]; then',
@@ -366,6 +371,19 @@ describe("deploy workflow canary mode and active-rollout guard (058)", () => {
         const failCalls = readFileSync(logFile, "utf8");
         expect(failCalls).toContain("compose --profile canary rm -sf canary");
         expect(failCalls).toContain("logout ghcr.io");
+        expect(failed.stdout).toContain(
+          "so OpsCrew removed it and left production traffic unchanged",
+        );
+
+        // 5a. The container can't be removed: the start says what is left, never that it is gone.
+        write(canaryStaysFlag, "1");
+        const stays = runArgs(emptyRollout, [digest, "canary", "10"]);
+        expect(stays.status, stays.output).toBe(1);
+        expect(stays.stdout).toContain("did not pass its health check");
+        expect(stays.stdout).toContain("Left on this server: the canary container.");
+        expect(stays.stdout).toContain("opscrew canary abort");
+        expect(stays.stdout).not.toContain("OpsCrew removed it");
+        rmSync(canaryStaysFlag, { force: true });
         rmSync(failDeployFlag, { force: true });
 
         // 5b. Partial start cleanup: `.start.outcome` has `canary` -> canaryRollbackCommands cleans up and prints `cleaned`.
@@ -429,15 +447,45 @@ describe("deploy workflow canary mode and active-rollout guard (058)", () => {
         }
         write(join(appDirPath, ".start.outcome"), "canary\n");
         write(logFile, "");
-        const blind = runSh(canaryRollbackCommands(withRelease), [], {
-          WORK: work.replaceAll("\\", "/"),
-          OPSCREW_APPS_DIR: apps.replaceAll("\\", "/"),
-          OPSCREW_EDGE_DIR: edge.replaceAll("\\", "/"),
-        });
-        expect(blind.status, blind.output).toBe(1);
-        expect(blind.stdout).toContain("opscrew canary abort");
+        const rollback = (payload: unknown) => {
+          write(listFile, JSON.stringify(payload, null, 2));
+          write(logFile, "");
+          return runSh(canaryRollbackCommands(withRelease), [], {
+            WORK: work.replaceAll("\\", "/"),
+            OPSCREW_APPS_DIR: apps.replaceAll("\\", "/"),
+            OPSCREW_EDGE_DIR: edge.replaceAll("\\", "/"),
+          });
+        };
+        const outcome = () => readFileSync(join(appDirPath, ".start.outcome"), "utf8").trim();
+        write(failListFlag, "1");
+        const blind = rollback(emptyRollout);
+        expect(blind.status, blind.output).toBe(0);
+        expect(blind.stdout).toBe(
+          "left: the canary container, and maybe its share of the visitors (kamal-proxy did not answer)",
+        );
         expect(readFileSync(logFile, "utf8")).not.toContain("rm -sf canary");
+        rmSync(failListFlag, { force: true });
+
+        // 5f. Each part of the cleanup that fails is named, and the next cleanup tries again.
+        const unsure = rollback(emptyRollout);
+        expect(unsure.stdout, unsure.output).toBe(
+          "left: maybe the canary container (Docker did not answer)",
+        );
         rmSync(failPsFlag, { force: true });
+        const split = rollback(activeRollout);
+        expect(split.stdout, split.output).toBe(
+          "left: the canary container and its share of the visitors",
+        );
+        // The visitors' share still goes to it.
+        expect(readFileSync(logFile, "utf8")).not.toContain("rm -sf canary");
+        write(canaryStaysFlag, "1");
+        const container = rollback(emptyRollout);
+        expect(container.stdout, container.output).toBe("left: the canary container");
+        expect(outcome()).toBe("canary");
+        rmSync(canaryStaysFlag, { force: true });
+        const second = rollback(emptyRollout);
+        expect(second.stdout, second.output).toBe("cleaned");
+        expect(existsSync(join(appDirPath, ".start.outcome"))).toBe(false);
 
         // 6. Copy server canary script syntax is valid sh.
         const key = (n: number) => `${String(n).repeat(42)}A=`;
@@ -470,6 +518,61 @@ describe("deploy workflow canary mode and active-rollout guard (058)", () => {
         expect(copyScript).toContain("opscrew canary promote");
         expect(copyScript).toContain('if [ "$MODE" = canary ]; then');
         expect(copyScript).toContain("rm -f .canary.promoted");
+      } finally {
+        rmSync(work, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(!shWorks())(
+    "says in the job what the cleanup left on the server, and that all is gone only when it is",
+    () => {
+      const work = mkdtempSync(join(tmpdir(), "opscrew-canary-job-")).replaceAll("\\", "/");
+      try {
+        const parsed = parse(workflowWithScripts(plan, testContext()).content) as {
+          jobs: { deploy: { steps: { name?: string; run?: string }[] } };
+        };
+        const run = parsed.jobs.deploy.steps.find(
+          (s) => s.name === "Roll back to the previous version",
+        )?.run;
+        write(`${work}/step.sh`, `export PATH="$(cd "$WORK/bin" && pwd):$PATH"\n${run}`);
+        fakeBin(work, {
+          ssh: '#!/bin/sh\ncat > /dev/null\ncat "$WORK/said"\nexit "$SSH_CODE"',
+        });
+        const job = (said: string, code = 0) => {
+          write(`${work}/said`, said);
+          const ran = spawnSync("bash", ["-e", `${work}/step.sh`], {
+            env: {
+              ...process.env,
+              WORK: work,
+              SSH_CODE: String(code),
+              RUNNER_TEMP: work,
+              HOST: "198.51.100.10",
+              MODE: "canary",
+              STARTED: "failure",
+              UPLOAD: "success",
+            },
+            encoding: "utf8",
+          });
+          expect(ran.status, `${ran.stdout}${ran.stderr}`).toBe(1);
+          return ran.stdout;
+        };
+        const gone = "OpsCrew removed the canary container and rollout split";
+        for (const said of ["cleaned\n", "unchanged\n"]) {
+          expect(job(said)).toContain(gone);
+          expect(job(said)).not.toContain("canary abort");
+        }
+        for (const [said, code, why] of [
+          ["left: the canary container\n", 0, "It left the canary container."],
+          ["held\n", 0, "Another operation holds the app there"],
+          ["", 255, "The cleanup did not run to its end there."],
+        ] as const) {
+          const output = job(said, code);
+          expect(output).toContain(why);
+          expect(output).toContain("on the app server");
+          expect(output).toContain("`opscrew canary abort`");
+          expect(output).not.toContain(gone);
+        }
       } finally {
         rmSync(work, { recursive: true, force: true });
       }
