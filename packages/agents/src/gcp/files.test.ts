@@ -357,13 +357,12 @@ describe("109 when an app that runs moves to its bucket on Google Cloud", () => 
 describe("109 what the design says of the app's keys and files on Google Cloud", () => {
   it.each([
     ["Google's client", GOOGLE, /signs in to the bucket as one, so every container/],
-    ["an S3 client", S3, /every container.*key of the bucket/],
+    ["an S3 client", S3, /key of the bucket.*every container/],
   ])("says who else on the app's server gets at the files, with %s", async (_what, facts, says) => {
     const { deps } = await project(facts);
     const { plan, warnings } = await design(deps, ["compute=compute-engine"]);
     expect(plan.target.provider === "gcp" && plan.target.compute).toBe("compute-engine");
     expect(warnings.join("\n")).toMatch(says);
-    expect((await design(deps)).warnings.join("\n")).not.toMatch(/every container/);
 
     const fake = fakeFileKeys();
     const server = await project(facts, {

@@ -154,8 +154,7 @@ describe("109 the key of an app's bucket on Google Cloud", () => {
       expect(await keys.lock()).toEqual({ busyUntil: "2026-12-25T12:10:00.000Z" });
       await lock.release();
       expect(await keys.busyUntil()).toBeUndefined();
-      expect(calls.at(-2)?.body).toMatchObject({ labels: { team: "shop" } });
-      expect(Object.keys((calls.at(-2)?.body as { labels: object }).labels)).toEqual(["team"]);
+      expect(calls.at(-2)?.body).toEqual({ etag: "2", labels: { team: "shop" } });
     });
 
     it("goes to one of two that ask at the same time", async () => {

@@ -4,8 +4,10 @@
  * hosts belong to, Redis services in compose files, and the names of variables Flask loads by
  * prefix (`app.config.from_prefixed_env()`). Pure functions over text.
  */
+
 import type { EnvUrlScheme, ServiceKind } from "@opscrew/plan-schema";
 import { isEnvExampleFile } from "./env";
+import { isExampleHost } from "./examples";
 import { basenameRel } from "./paths";
 
 /**
@@ -198,6 +200,12 @@ const SUPABASE_STORAGE_PATH = /^\/storage\/v1\/s3\/?$/;
  * kind from the URL's scheme, else the provider's. Undefined for no known provider, or no kind.
  */
 export function hostedService(url: EnvUrl): { kind: ServiceKind; provider: string } | undefined {
+  const found = knownService(url);
+  // An example's address of a storage says nothing of where the app keeps its files.
+  return found?.kind === "s3" && isExampleHost(url.host) ? undefined : found;
+}
+
+function knownService(url: EnvUrl): { kind: ServiceKind; provider: string } | undefined {
   if (/(?:^|\.)supabase\.co$/.test(url.host) && SUPABASE_STORAGE_PATH.test(url.path ?? "")) {
     return { kind: "s3", provider: "Supabase Storage" };
   }

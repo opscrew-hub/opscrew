@@ -17,6 +17,7 @@ import {
   type SourceMarker,
   type SourceSignals,
   SQLITE_URL,
+  sourceMarkers,
 } from "./sources";
 import { extractBalancedParenArgs } from "./trusted-proxy";
 
@@ -226,12 +227,43 @@ const GOOGLE_CLIENTS = [
   "@google-cloud/storage",
   "google-cloud-storage",
   "google/cloud-storage",
+  "spatie/laravel-google-cloud-storage",
+  "league/flysystem-google-cloud-storage",
   "cloud.google.com/go/storage",
   "com.google.cloud:google-cloud-storage",
   "google.cloud.storage.v1",
 ];
 /** Another vendor's bucket, or S3's own name for one. */
 const NOT_GOOGLE_VARIABLE = /(?:^|_)(?:FIREBASE|AZURE|AWS|S3|R2|MINIO|SPACES)(?:_|$)/;
+
+/** Rails' Active Storage at Google's: it signs a link for every file it shows. */
+const RAILS_GOOGLE = /^[ \t]*service:[ \t]*["']?GCS\b/im;
+/** The code of the languages that aren't scanned otherwise, and Rails' pages. */
+const RUBY_OR_PHP = /\.(?:rb|php|erb|haml|slim)$/;
+
+/** What Ruby and PHP code of an app with Google's client does with its files, by file. */
+export async function googleStorageMarkers(
+  appDir: string,
+  files: readonly string[],
+  read: (file: string) => Promise<string | undefined>,
+): Promise<Map<string, readonly SourceMarker[]>> {
+  const found = new Map<string, readonly SourceMarker[]>();
+  for (const file of files.filter((one) => RUBY_OR_PHP.test(one))) {
+    found.set(file, sourceMarkers((await read(file)) ?? ""));
+  }
+  const rails = joinRel(appDir, "config/storage.yml");
+  if (RAILS_GOOGLE.test((await read(rails)) ?? "")) found.set(rails, ["google-signed-link"]);
+  return found;
+}
+
+/** Whether the app has Google's own client, in a language {@link googleStorageMarkers} reads. */
+export const usesGoogleClient = (dependencies: readonly Dependency[]): boolean =>
+  dependencies.some(
+    ({ name, dev, ecosystem }) =>
+      !dev &&
+      (ecosystem === "gem" || ecosystem === "composer") &&
+      GOOGLE_CLIENTS.includes(name.toLowerCase()),
+  );
 
 /**
  * The app's own client for Google Cloud Storage, whether it signs links to its files or hands out
@@ -241,6 +273,7 @@ export function detectGoogleStorage(
   dependencies: readonly Dependency[],
   signals: ReadonlyMap<string, SourceSignals>,
   envNames: readonly string[],
+  others: ReadonlyMap<string, readonly SourceMarker[]> = new Map(),
 ): ProjectFacts["googleStorage"] {
   const runtime = dependencies.filter((dep) => !dep.dev);
   const client =
@@ -250,7 +283,9 @@ export function detectGoogleStorage(
     )[0];
   if (client === undefined) return undefined;
   const marks = (marker: SourceMarker) =>
-    [...signals].some(([file, found]) => found.markers.includes(marker) && isRuntimeCodeFile(file));
+    [...others, ...[...signals].map(([file, { markers }]) => [file, markers] as const)].some(
+      ([file, markers]) => markers.includes(marker) && isRuntimeCodeFile(file),
+    );
   const signsLinks = marks("google-signed-link");
   return {
     client,

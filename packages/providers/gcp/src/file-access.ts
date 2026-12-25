@@ -17,6 +17,7 @@ export const UNFINISHED_UPLOAD_DAYS = 7;
 /** What the user can set of the bucket: its price's sizes, and which client the app has. */
 const SIZES = ["storageGb", "egressGbPerMonth"] as const;
 const S3_KEY = "s3Key";
+const SIGNS_LINKS = "signsLinks";
 
 /** The bucket the app is let into. */
 export interface GcpAppBucket {
@@ -119,26 +120,27 @@ export function gcpBucketPrice(
       `storage.${name} is ${JSON.stringify(value)}, and it can only be a number of GB, 0 or more.`,
     );
   });
-  const key = config[S3_KEY] ?? false;
-  if (typeof key !== "boolean") {
+  for (const name of [S3_KEY, SIGNS_LINKS]) {
+    if (typeof (config[name] ?? false) === "boolean") continue;
     throw new GcpProviderError(
       "INVALID_INPUT",
-      `storage.${S3_KEY} is ${JSON.stringify(key)}, and it can only be true or false.`,
+      `storage.${name} is ${JSON.stringify(config[name])}, and it can only be true or false.`,
     );
   }
   const use = { storageGb, egressGbPerMonth };
-  return priceOf(use, target.region, { connected: config.appAccess, s3Key: key });
+  const s3Key = config[S3_KEY] === true;
+  return priceOf(use, target.region, { connected: config.appAccess, s3Key });
 }
 
 /**
- * Refuses a `--set` of the app's bucket that isn't its size, its traffic or the app's client.
+ * Refuses a `--set` of the app's bucket that isn't its size, its traffic, the app's client or its signed links.
  * @throws GcpProviderError `INVALID_INPUT`.
  */
 export function checkBucketSetting(field: string, flag: string): void {
-  if ([...SIZES, S3_KEY].includes(field)) return;
+  if ([...SIZES, S3_KEY, SIGNS_LINKS].includes(field)) return;
   throw new GcpProviderError(
     "INVALID_INPUT",
-    `OpsCrew doesn't take --set ${flag}: of the app's bucket you can set storage.storageGb and storage.egressGbPerMonth, which its price is for, and storage.${S3_KEY}, which gives an app with an S3 client a key.`,
+    `OpsCrew doesn't take --set ${flag}: of the app's bucket you can set storage.storageGb and storage.egressGbPerMonth, which its price is for, storage.${S3_KEY}, which gives an app with an S3 client a key, and storage.${SIGNS_LINKS}, which lets an app with Google's client sign links to its files.`,
     {
       hint: "To keep the storage the app uses now instead of the bucket, answer keepExternalServices.s3: true in `opscrew interview`.",
     },

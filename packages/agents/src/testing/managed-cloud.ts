@@ -239,7 +239,7 @@ export async function provisionWithValues(
     ? runAwsProvision(deps, options)
     : id === "azure"
       ? runAzureProvision(deps, options)
-      : runGcpProvision(deps, options);
+      : runGcpProvision(deps, { ...options, sleep: async () => {} });
 }
 
 /** `opscrew provision` of `plan` on `id`, with the values it writes to the cloud's store. */

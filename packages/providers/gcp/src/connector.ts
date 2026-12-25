@@ -592,6 +592,8 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
         { fetch: gcpFetch, refused, deps, sleep },
         {
           account,
+          secret: secretUrl(gcpSecretId(appName, environment, idVariable)),
+          now,
           // The key's public half, which the approval and the audit log name.
           stored: () =>
             secretValue(gcpSecretId(appName, environment, idVariable), idVariable, false),

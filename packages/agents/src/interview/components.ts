@@ -347,7 +347,7 @@ const CLOUD_BUCKETS: Readonly<Record<string, string>> = {
 
 /** What No means for an app that has files. */
 const EMPTY_BUCKET =
-  " From the next deploy the app then looks for its files in that new bucket, which is empty: copy them there before it.";
+  " The app then looks for its files in that new bucket, which is empty, and may do so right after `opscrew provision`: new copies of the version that runs now use it already. So provision when nobody uploads files, copy the files as soon as the bucket is there (before the provision, if it is there already), and then deploy.";
 
 /** Whether the app has storage of its own already, where `provider` has a bucket for it. */
 export async function keepsOwnStorage(
