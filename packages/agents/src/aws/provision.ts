@@ -96,6 +96,7 @@ import {
 import { AWS_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
 import { deployedResources } from "../shared/managed-place";
 import { managedAppServices } from "../shared/managed-services";
+import { releaseTaskText } from "../shared/release-task";
 import { isWordPressSite } from "../shared/wordpress-site";
 import { readAppValues } from "../values/record";
 import { awsHostFiles } from "./host";
@@ -1732,7 +1733,7 @@ export async function runAwsProvision(
     ? `${plan.app.name}-${deps.paths.environment}`
     : plan.app.name;
   const approvalTitle = `Apply AWS ${target.preset} plan for ${plan.app.name} (${target.region})`;
-  const baseDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${deleted.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${databaseTlsText(target)}${await managedValuesText(values, previous, STORE)}`;
+  const baseDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${deleted.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${releaseTaskText(plan, planSummary)}${databaseTlsText(target)}${await managedValuesText(values, previous, STORE)}`;
   const approvalDetails =
     autoscale === undefined ? baseDetails : `${baseDetails} ${autoscale.summary}`;
   const decision = await deps.approvals.request({
