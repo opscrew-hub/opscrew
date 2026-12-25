@@ -528,6 +528,15 @@ describe("the game-server agent's console-command with console: rcon", () => {
       const reply = await agent.handleAction(rconBounds(rcon.port), command("rc-14", "list"));
       expect(reply).toMatchObject({ ok: true, reply: "You said: [REDACTED]" });
     }
+    for (const after of ["\n", '"', '"\r\n', "' ", "`\n"]) {
+      const rcon = await fakeRcon({
+        password: PASSWORD,
+        answer: () => `password: "${PASSWORD.slice(0, 12)}${after}`,
+      });
+      const agent = await loadAgent();
+      const reply = await agent.handleAction(rconBounds(rcon.port), command("rc-14", "list"));
+      expect(reply).toMatchObject({ ok: true, reply: `password: "[REDACTED]${after}` });
+    }
   });
 
   it("redacts the password from the reply and the audit, when the game echoes it or the command holds it", async () => {

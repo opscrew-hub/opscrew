@@ -573,8 +573,12 @@ function rconCommand(port, password, command) {
 /** The game's answer as a reply: redacted, and without a part of RCON's password at its end. */
 const RCON_REPLY = `function rconReply(answer, password) {
   const text = redactString(answer);
-  for (let length = Math.min(password.length, text.length); length >= 4; length--) {
-    if (text.endsWith(password.slice(0, length))) return \`\${text.slice(0, -length)}[REDACTED]\`;
+  // Quotes and whitespace may follow the part.
+  for (let end = text.length; end >= 4; end--) {
+    for (let length = Math.min(password.length, end); length >= 4; length--) {
+      if (text.endsWith(password.slice(0, length), end)) return \`\${text.slice(0, end - length)}[REDACTED]\${text.slice(end)}\`;
+    }
+    if (!/[\\s"'\\x60]/.test(text.charAt(end - 1))) break;
   }
   return text;
 }
