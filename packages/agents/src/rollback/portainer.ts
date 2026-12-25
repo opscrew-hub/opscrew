@@ -29,6 +29,7 @@ import {
   partlyChanged,
   portainerPlace,
   readStopped,
+  saveStopped,
   saveWhole,
   settleStopped,
   stackContainers,
@@ -316,6 +317,8 @@ export function portainerRestore(
               markScript({ image: images.target, wayOut: wayOut(run, saved) }),
             );
             if (partly.exitCode !== 0) throw failed(`mark the data for ${words}`, partly.exitCode);
+            // The save that failed may have ended the list all the same. The put-back matters more.
+            await saveStopped(place, stopped).catch(() => undefined);
           }
           await putBack(snap, place, parts, saved, before, stopped, empty);
           // Only once the copy is back.

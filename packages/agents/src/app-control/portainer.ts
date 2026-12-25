@@ -79,7 +79,8 @@ interface Asked {
 
 /**
  * The stack now. `"open"` while an answer that was lost leaves open how the stop or start ended: the
- * stack still has the error from before it, or this read's answer was lost too.
+ * stack still has the error from before it, or this read's answer was lost too. A new error is told
+ * by its entry's time as well, as Portainer may start its entries anew with each stop or start.
  */
 async function readStack(
   client: PortainerClient,
@@ -95,7 +96,8 @@ async function readStack(
   }
   return before?.status === 4 &&
     current?.status === 4 &&
-    current.deploymentStatus.length === before.deploymentStatus.length
+    current.deploymentStatus.length === before.deploymentStatus.length &&
+    current.deploymentStatus.at(-1)?.time === before.deploymentStatus.at(-1)?.time
     ? "open"
     : current;
 }
@@ -106,7 +108,7 @@ async function waitForPortainerStop(
   name: string,
   wait: Wait,
   asked: Asked,
-): Promise<void> {
+): Promise<PortainerStack> {
   for (;;) {
     const read = await readStack(client, stackId, asked);
     if (read === undefined) {
@@ -117,7 +119,7 @@ async function waitForPortainerStop(
       );
     }
     const current = read === "open" ? undefined : read;
-    if (current?.status === 2) return;
+    if (current?.status === 2) return current;
     if (current?.status === 4) {
       const msg = current.deploymentStatus.at(-1)?.message;
       throw new OpsCrewError(
@@ -324,7 +326,7 @@ export async function controlPortainerApp(
   /** Why the app stays down in a start that brings up its databases only. */
   let held: string | undefined;
   if (parts.size > 0) {
-    const { what, commands, older, keep } = partlyChanged(run, parts);
+    const { what, commands, older, keep } = partlyChanged(run, parts, stopped.services);
     // Portainer removes a stopped stack's containers, and a restore needs the databases'.
     const down = stack.status === 2;
     const guarded = await place.guarded();
@@ -469,6 +471,9 @@ export async function controlPortainerApp(
     );
   };
 
+  /** The stack as it was before the next stop or start. */
+  let before = stack;
+
   const doStop = async () => {
     deps.reporter.step(`Stopping Portainer stack ${stack.name}`);
     const asked: Asked = { at: wait.now() };
@@ -476,9 +481,9 @@ export async function controlPortainerApp(
       await client.stopStack(stack.id, environmentId);
     } catch (error) {
       goOn(error, "stop");
-      asked.before = stack;
+      asked.before = before;
     }
-    await waitForPortainerStop(client, stack.id, stack.name, wait, asked);
+    before = await waitForPortainerStop(client, stack.id, stack.name, wait, asked);
   };
 
   const doStart = async () => {
@@ -489,7 +494,7 @@ export async function controlPortainerApp(
       started = await client.startStack(stack.id, environmentId);
     } catch (error) {
       goOn(error, "start");
-      asked.before = stack;
+      asked.before = before;
     }
     await waitForPortainerStart(client, stack.id, started, stack.name, wait, asked);
   };

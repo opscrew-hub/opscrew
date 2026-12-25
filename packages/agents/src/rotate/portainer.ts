@@ -78,13 +78,13 @@ async function requireWholeData(
     provision.docker?.(APP_SERVER) ?? client.dockerProxyTransport(environmentId),
   );
   const place = placeOf(client, docker, { plan, recorded, flags });
-  const { parts } = await readStopped(place, await stackContainers(place));
+  const { parts, services } = await readStopped(place, await stackContainers(place));
   if (parts.size === 0) return;
-  const { what, commands, older, keep } = partlyChanged(place, parts);
+  const { what, commands, older, keep } = partlyChanged(place, parts, services);
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `${what} ${WHERE}, and no version may start on it, so OpsCrew does not rotate: the app would not start with the new values. Nothing was changed.`,
-    { hint: `Run ${commands} first, then rotate again. ${older} ${keep}` },
+    `${what} ${WHERE}, and no version may start on it, so OpsCrew does not rotate or undo a rotation: the app would not start. Nothing was changed.`,
+    { hint: `Run ${commands} first, then run the same command again. ${older} ${keep}` },
   );
 }
 

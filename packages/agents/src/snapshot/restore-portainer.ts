@@ -35,11 +35,11 @@ import { HELD_LINES, rollbackMarkScript } from "./marks";
 import {
   appContainers,
   box,
+  copyThere,
   DIR,
   deploysText,
   failed,
   isUp,
-  MISSING,
   noteChange,
   ofService,
   type PortainerPlace,
@@ -57,6 +57,7 @@ import {
   stackContainers,
   stackValues,
   startAgain,
+  startInPortainer,
   stopAgain,
   stopCleanly,
   volumesOf,
@@ -226,7 +227,7 @@ export async function putBack(
   for (const part of parts) {
     const restore = partRestore(part);
     const file = `${DIR}/${from}/${part.file}`;
-    const there = `[ -f ${file} ] || exit ${MISSING}\n`;
+    const there = copyThere(file);
     const containers = ofService(await stackContainers(place), part.name);
     const appVolume =
       part.kind === "volume" ? (part.volumeKey ?? part.name) : APP_VOLUMES[part.kind];
@@ -441,16 +442,17 @@ function earlierText(
   const ended = among(stopped.ended);
   const listed = among(stopped.parts);
   const restart = `run \`opscrew restart${run.flags}\``;
+  const start = `${startInPortainer(stopped.services)}, then ${restart}`;
   const said = [
     ...(ended.length === 0
       ? []
       : [
-          `The app ran since an earlier restore left ${listText(ended)} partly changed, so this also replaces everything it wrote there since. To keep that instead, refuse this and ${restart}.`,
+          `The app ran since an earlier restore left ${listText(ended)} partly changed, so this also replaces everything it wrote there since. To keep that instead, refuse this${stopped.services.length === 0 ? ` and ${restart}` : `, ${start}`}.`,
         ]),
     ...(listed.length === 0
       ? []
       : [
-          `An earlier restore left ${listText(listed)} partly changed. If somebody ran the app after that restore, this also replaces everything it wrote there since. To keep that instead, refuse this, start the app's container in Portainer, then ${restart}.`,
+          `An earlier restore left ${listText(listed)} partly changed. If somebody ran the app after that restore, this also replaces everything it wrote there since. To keep that instead, refuse this, ${start}.`,
         ]),
   ];
   return said.length === 0 ? undefined : said.join(" ");

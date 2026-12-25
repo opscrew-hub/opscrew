@@ -186,7 +186,7 @@ describe.skipIf(!findExecutable("git"))(
       expect(result.next[0]).toContain(RESTORE);
       expect(result.next[0]).toContain("`opscrew restart`");
       expect(h.reporter.text()).toContain(
-        "OpsCrew did not start the app in your Portainer again: An earlier restore left cache partly changed",
+        "OpsCrew did not start the app on your Portainer again: An earlier restore left cache partly changed",
       );
       expect(h.reporter.text()).not.toContain("does not answer its health check");
     });
@@ -221,7 +221,7 @@ describe.skipIf(!findExecutable("git"))(
       };
       const error = await caught(maintenanceWindow(h.session, { allowDowntime: true }));
       expect(error.message).toContain("The maintenance window failed");
-      expect(error.message).toContain("OpsCrew did not start the app in your Portainer again");
+      expect(error.message).toContain("OpsCrew did not start the app on your Portainer again");
       expect(error.message).not.toContain("runs again");
       expect(error.hint).toMatch(/`opscrew retarget --abort`.*`opscrew restore .* --only cache`/);
       expect(touched(h).oldServices).toEqual(["running", "running"]);

@@ -201,8 +201,8 @@ Data is restored under the version it was taken with:
   - **While a service is on the list, no version starts.** A file in the snapshots volume tells the
     stack's `snapshot` step, which runs before every release, to stop: a deploy, `opscrew provision`
     or `opscrew values set --redeploy` then fails before the app, its workers and cron start, and
-    that step's log in Portainer names `opscrew status`, which names the restore. The file goes in
-    the same step that clears the list.
+    that step's log in Portainer says why and names `opscrew status`, which changes nothing and
+    names the restore. The file goes in the same step that clears the list.
   - **`opscrew restart`, `opscrew rollback`, `opscrew rotate`** and deleting the copy a service goes
     back from are refused meanwhile, each naming the restore.
   - **`opscrew start` of a stopped stack** starts its databases without the app, since a restore
@@ -222,7 +222,10 @@ Data is restored under the version it was taken with:
     and `opscrew provision` do too. A deploy before that still stops, and it replaces the container
     that showed OpsCrew that the app ran, so the services count as partly changed again.
   - **To keep what the app wrote since** when they do, don't run the restore, which replaces it (its
-    approval says so). Start the app's container in Portainer, then run `opscrew restart`.
+    approval says so). Start the app's container in Portainer, then run `opscrew restart`. When a
+    service on the list is still stopped by OpsCrew, start its container too: the messages name it.
+  - **A copy whose file is missing or empty** is never put back: OpsCrew stops before it empties or
+    drops anything, here and on a server.
   - **An empty SQLite volume** is noted as empty in a snapshot by hand and in the copy a restore
     takes first, so putting it back empties the volume again. While that service is on the list, it
     is left out of the copy instead, with a warning, since the failed restore may have emptied it.

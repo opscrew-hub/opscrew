@@ -468,8 +468,8 @@ export function portainerSide(input: PortainerSideInput): MoveSide {
         recorded: connection.created.volumes,
         flags: await commandFlags(root, environment, app),
       });
-      const { parts } = await readStopped(place, await stackContainers(place));
-      return parts.size === 0 ? undefined : partlyChanged(place, parts);
+      const { parts, services } = await readStopped(place, await stackContainers(place));
+      return parts.size === 0 ? undefined : partlyChanged(place, parts, services);
     },
 
     async volumes(session) {

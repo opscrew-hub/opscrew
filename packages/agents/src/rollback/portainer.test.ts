@@ -752,7 +752,8 @@ describe.skipIf(!SH_AVAILABLE)(
           start?.(each);
           return { exitCode: 1 };
         }
-        if (script.includes(`< /snapshots/${SAVED}/db.dump`)) return { exitCode: 1 };
+        if (script.includes("pg_restore") && script.includes(`/snapshots/${SAVED}/`))
+          return { exitCode: 1 };
         return start?.(each);
       };
       await failure(w.run({ database: "snapshot" }));

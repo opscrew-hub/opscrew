@@ -183,9 +183,9 @@ async function readSnapshotStatus(
  * or, after a cut, that only the mark on the data still says so.
  */
 async function partlyText(run: SnapshotRun, place: PortainerPlace): Promise<string | undefined> {
-  const { parts, marked } = await readStopped(place, await stackContainers(place));
+  const { parts, services, marked } = await readStopped(place, await stackContainers(place));
   if (parts.size > 0) {
-    const { what, commands, older, keep } = partlyChanged(run, parts);
+    const { what, commands, older, keep } = partlyChanged(run, parts, services);
     return `${what}. Run ${commands} to put that data back. ${older} ${keep} ${await deploysText(place)}`;
   }
   return marked

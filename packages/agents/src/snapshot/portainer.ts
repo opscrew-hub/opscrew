@@ -58,8 +58,15 @@ export const ONE_OFF_LABEL = "opscrew.snapshot";
 const SECRETS_FILE = "/tmp/opscrew-snapshot.env";
 /** Docker's exit code of a container it killed: at the end of its stop timeout, or out of memory. */
 const KILLED = 137;
-/** The exit code of a one-off whose snapshot folder, or its file there, is not there. */
-export const MISSING = 5;
+/** The exit code of a one-off whose snapshot folder, or its copy there, is not there. */
+const MISSING = 5;
+
+/** The line of a put-back that ends it before any data goes when the copy `file` is not there, or
+ * is empty, which no copy ever is. */
+export function copyThere(file: string): string {
+  return `[ -s ${file} ] || exit ${MISSING}\n`;
+}
+
 /**
  * The exit code of SQLite's copy when its volume is empty. Another kind's tool may end with it for a
  * reason of its own (`mysqldump` does), so for those it is a failure.
@@ -369,8 +376,15 @@ export interface StoppedByUs {
    * they tell whether somebody ran the app on that data since. They never cause a start.
    */
   app: Map<string, string>;
+  /**
+   * Of {@link parts}, those whose own service OpsCrew keeps stopped: the app alone does not end them,
+   * their container has to be started too.
+   */
+  services: string[];
   /** The file's lines as this run last read or wrote them: a save changes only what differs. */
   lines: Set<string>;
+  /** The last save failed, or its answer was lost: the file may hold {@link lines} or not. */
+  unsure: boolean;
   /** Whether {@link RESTORED_IMAGE_FILE} keeps every version off the data, for {@link parts}. */
   marked: boolean;
 }
@@ -410,7 +424,9 @@ export async function readStopped(
     parts: new Map(),
     ended: new Map(),
     app: new Map(),
+    services: [],
     lines: new Set(),
+    unsure: false,
     marked: false,
   };
   // Mounting the volume would create it.
@@ -438,6 +454,9 @@ export async function readStopped(
     }
   }
   if (stopped.parts.size === 0) return stopped;
+  stopped.services = [...stopped.parts.keys()].filter((name) =>
+    ofService(containers, name).some(({ id }) => stopped.containers.has(id)),
+  );
   const app = appContainers(plan, containers);
   let ranSince = app.some(isUp);
   for (const { id } of ranSince ? [] : app) {
@@ -448,7 +467,7 @@ export async function readStopped(
   }
   if (!ranSince) return stopped;
   for (const [name, saved] of [...stopped.parts]) {
-    if (ofService(containers, name).some(({ id }) => stopped.containers.has(id))) continue;
+    if (stopped.services.includes(name)) continue;
     stopped.parts.delete(name);
     stopped.ended.set(name, saved);
   }
@@ -489,20 +508,25 @@ export async function saveWhole(place: PortainerPlace, stopped: StoppedByUs): Pr
  * differ from what this run last read or wrote, so what another command wrote meanwhile stays. The
  * file goes once it is empty. In the same script, {@link RESTORED_IMAGE_FILE} says that no version may
  * start while a part is listed, and stops saying it once none is: before the first part is listed and
- * after the last is gone, so a cut in between keeps the app from starting.
+ * after the last is gone, so a cut in between keeps the app from starting. After a save that failed,
+ * which may have written the file all the same, the next one writes every line again.
  */
 export async function saveStopped(place: PortainerPlace, stopped: StoppedByUs): Promise<void> {
   const lines = stoppedLines(stopped);
-  const gone = [...stopped.lines].filter((line) => !lines.has(line));
-  const added = [...lines].filter((line) => !stopped.lines.has(line));
+  const { unsure } = stopped;
+  const gone = [...stopped.lines].filter((line) => unsure || !lines.has(line));
+  const added = [...lines].filter((line) => unsure || !stopped.lines.has(line));
   const partly = stopped.parts.size > 0;
-  if (gone.length === 0 && added.length === 0 && stopped.marked === partly) return;
+  if (!unsure && gone.length === 0 && added.length === 0 && stopped.marked === partly) return;
   const keep =
     gone.length === 0
       ? `cat ${STOPPED_FILE}`
       : `grep -vxF ${gone.map((line) => `-e ${shellQuote(line)}`).join(" ")} ${STOPPED_FILE}`;
   const mark = `${RESTORED_IMAGE_FILE}.tmp`;
   const below = `tail -n +${HELD_LINES + 1} ${RESTORED_IMAGE_FILE}`;
+  // Until its answer is here, the file may hold these lines or those from before.
+  stopped.lines = new Set([...stopped.lines, ...lines]);
+  stopped.unsure = true;
   const written = await box(
     place,
     [
@@ -536,6 +560,7 @@ export async function saveStopped(place: PortainerPlace, stopped: StoppedByUs): 
     throw failed("write down what it stops and changes", written.exitCode);
   }
   stopped.lines = lines;
+  stopped.unsure = false;
   stopped.marked = partly;
   stopped.ended = new Map();
 }
@@ -581,16 +606,24 @@ export async function stopAgain(
   await rememberStop(place, stopped, containers);
 }
 
+/** What ends the list of {@link StoppedByUs.parts}, with its {@link StoppedByUs.services}. */
+export function startInPortainer(services: readonly string[]): string {
+  return services.length === 0
+    ? "start the app's container in Portainer"
+    : `start the containers of ${listText(["the app", ...services])} in Portainer`;
+}
+
 /**
  * The parts an earlier restore left partly changed (`parts`, each with the snapshot of its data
  * from just before): what is wrong, the commands that put that data back, the other way when a copy
  * is gone, and how to keep what the app wrote if somebody ran it since, which the containers can't
  * tell once a deploy replaced them. All of the plan's parts from one snapshot take one restore of
- * it; otherwise each takes its own.
+ * it; otherwise each takes its own. `services` are {@link StoppedByUs.services}.
  */
 export function partlyChanged(
   run: Pick<SnapshotRun, "plan" | "flags">,
   parts: ReadonlyMap<string, string>,
+  services: readonly string[] = [],
 ): { what: string; commands: string; older: string; keep: string } {
   const [first, ...others] = new Set(parts.values());
   const whole =
@@ -603,7 +636,7 @@ export function partlyChanged(
     commands: listText(restores.map((command) => `\`${command}\``)),
     older:
       "If a copy named here is gone, a snapshot of the same service from before that one works too.",
-    keep: `That replaces everything the app wrote since, if somebody ran it after that restore. To keep what it wrote instead, start the app's container in Portainer, then run \`opscrew restart${run.flags}\`.`,
+    keep: `That replaces everything the app wrote since, if somebody ran it after that restore. To keep what it wrote instead, ${startInPortainer(services)}, then run \`opscrew restart${run.flags}\`.`,
   };
 }
 
