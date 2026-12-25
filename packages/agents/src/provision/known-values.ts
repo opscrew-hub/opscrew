@@ -848,6 +848,8 @@ export async function requireNewestValues(
       if (now !== undefined && kept !== undefined && now !== kept) return "newer";
       if (now !== undefined && now === kept && has) return "same";
       if (!there) return "none";
+      // Alone in a secret that GitHub doesn't have and this computer never stored: the plan adds it.
+      if (own && known && now === undefined && !stored.has(place.name)) return "none";
       return own && (now !== undefined || stored.has(place.name)) ? "there" : "among";
     };
     return [
