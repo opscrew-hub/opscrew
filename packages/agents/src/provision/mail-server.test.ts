@@ -5,7 +5,7 @@ import { FakeDocker } from "@opscrew/connector-docker/testing";
 import { hostPlanHash } from "@opscrew/connector-ssh-host";
 import { findExecutable } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { readArtifact } from "@opscrew/plan-schema";
+import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { setMailServerEnabledForTests } from "@opscrew/plan-schema/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ED25519_FINGERPRINT, everythingPrinted } from "../drift/__fixtures__/own-project";
@@ -215,9 +215,12 @@ describe.skipIf(!findExecutable("git"))("provision of a mail server (103)", () =
     const s = await mailProject();
     await provision(s);
     const records = structuredClone(s.zone.all);
-    const planFile = s.deps.paths.files.plan;
-    const plan = await readFile(planFile, "utf8");
-    await writeFile(planFile, plan.replaceAll("example.com", "example.org"));
+    const plan = await readArtifact("plan", s.deps.paths.files.plan);
+    await writeArtifact("plan", s.deps.paths.files.plan, {
+      ...plan,
+      dns: { ...plan.dns, domain: "mail.example.org", zone: "example.org" },
+      mailServer: { ...MAIL, hostname: "mail.example.org", domain: "example.org" },
+    });
     s.handler.requests.length = 0;
     const [plans, applies] = [s.engine.plans.length, s.host.applies.length];
     await expect(provision(s)).rejects.toMatchObject({

@@ -623,17 +623,19 @@ export async function deployedEdge(
 
 /**
  * What the infrastructure approval says when an app leaves an edge that proves itself with a header
- * (#607): the server serves the site only to that edge, behind Gcore with a certificate it signed
- * itself, until the deploy that follows. Undefined when the next edge gets through all the same.
+ * or, as Fastly, with a client certificate (#607): the server serves the site only to that edge,
+ * behind Gcore with a certificate it signed itself, until the deploy that follows. Undefined when
+ * the next edge gets through all the same.
  */
 export function leavesEdgeNote(plan: DeployPlan, before: string | undefined): string | undefined {
   const now = proxyingEdge(plan);
   // With OpsCrew Managed DNS the names move by their own plan: `edgeApprovalNotes` says it.
   if (before === undefined || now === before || plan.dns.provider === "dnssrv") return undefined;
   const { capabilities: left, displayName } = edgeProvider(before);
-  if (left.originAuth !== "shared-header") return undefined;
+  if (left.originAuth === "cloudflare-aop") return undefined;
   const next = now === undefined ? undefined : edgeProvider(now).capabilities;
   if (
+    left.originAuth === "shared-header" &&
     next?.originAuth === "shared-header" &&
     (next.originCertificate === "any" || left.originCertificate !== "any")
   ) {
