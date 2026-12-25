@@ -19,7 +19,9 @@ export type RconRefusalCode =
   | "malformed"
   | "oversized"
   | "timeout-after-send"
-  | "closed-after-send";
+  | "closed-after-send"
+  /** The game's one answer for a wrong password and for too many commands at once (QuakeWorld). */
+  | "refused-or-limited";
 
 /** One step's outcome. */
 export interface RconResult {

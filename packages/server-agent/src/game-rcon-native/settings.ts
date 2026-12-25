@@ -1,9 +1,9 @@
 /**
- * RCON's settings in the files of a bare-metal LinuxGSM game (#600, ADR 0043's 2026-12-25
- * amendment): which files and settings comes from the game's entry in `@opscrew/plan-schema`'s
+ * RCON's settings in the files of a bare-metal LinuxGSM game (#600, #601, ADR 0043's 2026-12-25
+ * amendments): which files and settings comes from the game's entry in `@opscrew/plan-schema`'s
  * `LINUXGSM_RCON_GAMES`, through the root-owned bounds. Only those settings change; everything else
  * keeps its bytes. The config editor's adapters read and write the formats they know; the packed
- * value, BattlEye's lines and LinuxGSM's shell variables are written here.
+ * value, XML's attributes, BattlEye's lines and LinuxGSM's shell variables are written here.
  */
 import {
   type ConfigRefusal,
@@ -22,6 +22,7 @@ import { type LineFile, rewriteLines, scanLines } from "../game-config/lines";
 import { parsePacked } from "../game-config/packed";
 import { parseGameConfigPointer } from "../game-config/pointer";
 import { propertiesAdapter } from "../game-config/properties";
+import { parseXmlTokens, plainText, type XmlElement, xmlAdapter } from "../game-config/xml";
 
 /** One file with RCON's settings; the same shape as plan-schema's `LinuxGsmRconWrite`. */
 export interface RconWrite {
@@ -35,7 +36,8 @@ export interface RconWrite {
     | "json"
     | "packed"
     | "battleye"
-    | "linuxgsm";
+    | "linuxgsm"
+    | "xml";
   readonly password?: string;
   readonly port?: string;
   readonly defaultPort?: number;
@@ -49,6 +51,8 @@ export interface RconGame {
   readonly writes: readonly RconWrite[];
   readonly emptyIsOff?: true;
   readonly adminPassword?: true;
+  readonly keepPassword?: true;
+  readonly logsPassword?: true;
 }
 
 export interface RconSettings {
@@ -56,8 +60,11 @@ export interface RconSettings {
   readonly password: string;
 }
 
-/** Why nothing is written. `password-in-use` is an admin password OpsCrew didn't write. */
-export type RconFileRefusal = ConfigRefusal["code"] | "password-in-use";
+/**
+ * Why nothing is written. `password-in-use` is a password OpsCrew didn't write and leaves,
+ * `remote-log` a game that would send its log, with RCON's password in it, to another server.
+ */
+export type RconFileRefusal = ConfigRefusal["code"] | "password-in-use" | "remote-log";
 
 export type RconFilesResult =
   | { readonly files: readonly { readonly bytes: Uint8Array; readonly changed: boolean }[] }
@@ -77,6 +84,9 @@ const ADAPTERS = {
   keyvalue: keyValueAdapter,
   json: jsonAdapter,
 } as unknown as Readonly<Record<string, GameConfigAdapter<ParsedConfig>>>;
+
+/** A GoldSrc command that sends the game's log to another server, on its own or after another. */
+const REMOTE_LOG = /^(?:[^\n]*;)?[ \t]*"?logaddress(?:_add)?"?[ \t]+[^\s;/]/im;
 
 /** A setting to write: its pointer, its value, and whether the old value already means the same. */
 interface Wanted {
@@ -111,7 +121,15 @@ export function setRconFiles(
     const current = files[index];
     let write = entry;
     if (current === undefined && !write.create) return { refused: "missing-file" };
-    if (game.adminPassword && current !== undefined) {
+    if (
+      game.logsPassword &&
+      !("off" in settings) &&
+      current !== undefined &&
+      REMOTE_LOG.test(new TextDecoder().decode(current).replace(/^[ \t]*\/\/.*$/gm, ""))
+    ) {
+      return { refused: "remote-log" };
+    }
+    if ((game.adminPassword || game.keepPassword) && current !== undefined) {
       const there = passwordIn(current, write);
       if (typeof there === "object") return { refused: there.code };
       const ours =
@@ -120,7 +138,7 @@ export function setRconFiles(
       if (!ours && !("off" in settings) && !PLACEHOLDER.test(there)) {
         return { refused: "password-in-use" };
       }
-      // Turning RCON off leaves an admin password that isn't OpsCrew's as it is.
+      // Turning RCON off leaves a password that isn't OpsCrew's as it is.
       if (!ours && "off" in settings) {
         const { password: _password, ...rest } = entry;
         write = rest;
@@ -189,6 +207,7 @@ function setFile(
   const wanted = wantedIn(write, settings, empty);
   const bytes = current ?? new Uint8Array();
   if (write.format === "packed") return setPacked(bytes, wanted);
+  if (write.format === "xml") return setXml(bytes, wanted);
   if (write.format === "battleye") return setBattleye(bytes, "off" in settings ? [] : wanted);
   if (write.format === "linuxgsm") return setLinuxGsm(bytes, wanted, "off" in settings);
   return setFields(write.format, bytes, wanted);
@@ -309,6 +328,43 @@ function memberOf(members: NonNullable<ReturnType<typeof parsePacked>>, name: st
   return member;
 }
 
+/**
+ * XML attributes that are there once, as the game's own file has them. The config editor's adapter
+ * reads the document, but writes no value the file itself names as a secret.
+ */
+function setXml(bytes: Uint8Array, wanted: readonly Wanted[]): Uint8Array | ConfigRefusal {
+  const doc = xmlAdapter.parse(bytes);
+  if (isConfigRefusal(doc)) return doc;
+  const changes: { start: number; end: number; value: string }[] = [];
+  for (const one of wanted) {
+    const path = parseXmlTokens(parseGameConfigPointer(one.pointer));
+    let at: readonly XmlElement[] = [doc.scan.root];
+    let last: XmlElement | undefined;
+    for (const { element, where } of path?.steps ?? []) {
+      const found = at.filter(
+        ({ name, attributes }) =>
+          name === element &&
+          (where === undefined ||
+            plainText(doc.text, attributes.get(where.attribute)) === where.value),
+      );
+      if (found.length > 1) return { code: "ambiguous" };
+      last = found[0];
+      at = last?.children ?? [];
+    }
+    const value = last?.attributes.get(path?.attribute ?? "");
+    if (value?.inner === undefined) return { code: "unsupported-content" };
+    if (same(one, plainText(doc.text, value) ?? "")) continue;
+    // The value is letters and digits alone, so nothing in it needs an escape.
+    changes.push({ start: value.inner.start, end: value.inner.end, value: one.value });
+  }
+  if (changes.length === 0) return bytes;
+  let { text } = doc;
+  for (const { start, end, value } of changes.sort((a, b) => b.start - a.start)) {
+    text = text.slice(0, start) + value + text.slice(end);
+  }
+  return encodeConfigText({ text, bom: doc.bom });
+}
+
 /** The password `write`'s file has now, `""` for none, or why it can't be read. */
 function passwordIn(bytes: Uint8Array, write: RconWrite): string | ConfigRefusal {
   if (write.password === undefined) return "";
@@ -402,7 +458,12 @@ function setLinuxGsm(
   const own = wanted.map((one) => `${nameOf(one.pointer)}="${one.value}"`);
   if (off && own.length > 0) {
     // LinuxGSM still starts the game with RCON, so it keeps its private port.
-    own.unshift(...block.filter((line) => /^[a-z]+="[0-9]{1,5}"$/.test(line)));
+    const written = new Set(wanted.map((one) => nameOf(one.pointer)));
+    own.unshift(
+      ...block.filter(
+        (line) => /^[a-z]+="[0-9]{1,5}"$/.test(line) && !written.has(line.split("=")[0] ?? ""),
+      ),
+    );
   }
   const all = own.length === 0 ? rest : [...rest, BLOCK_START, ...own, BLOCK_END];
   return encodeConfigText({ text: all.map((line) => `${line}\n`).join(""), bom: false });
