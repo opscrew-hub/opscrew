@@ -466,7 +466,7 @@ export function planDnssrvAcmeTls(options: PlanDnssrvAcmeTlsOptions): HostPlan {
   }
 
   HostnameSchema.parse(options.domain);
-  DnssrvUrlSchema.parse(options.dnssrvUrl);
+  const dnssrvUrl = DnssrvUrlSchema.parse(options.dnssrvUrl);
   Sha256Schema.parse(options.tokenSha256);
   const hashes = dnssrvTlsFileHashes();
   const hookSha256 = sha256Hex(options.hookScript);
@@ -486,7 +486,7 @@ export function planDnssrvAcmeTls(options: PlanDnssrvAcmeTlsOptions): HostPlan {
     params: {
       app: options.app,
       domain: options.domain,
-      dnssrvUrl: options.dnssrvUrl,
+      dnssrvUrl,
       ...(options.acmeEmail !== undefined ? { acmeEmail: options.acmeEmail } : {}),
       tokenSha256: options.tokenSha256,
       hookSha256,
@@ -531,7 +531,6 @@ function planAppTls(options: PlanDnssrvAcmeTlsOptions): HostPlan {
     elsewhere === undefined
       ? undefined
       : ZoneSchema.parse({ id: elsewhere.id, zone: elsewhere.zone, zoneId: elsewhere.zoneId });
-  if (dns === undefined) DnssrvUrlSchema.parse(options.dnssrvUrl);
   Sha256Schema.parse(options.tokenSha256);
   const { domain, acmeEmail } = options;
   const www = options.www === true;
@@ -544,7 +543,7 @@ function planAppTls(options: PlanDnssrvAcmeTlsOptions): HostPlan {
       app,
       domain,
       www,
-      ...(dns === undefined ? { dnssrvUrl: options.dnssrvUrl } : { dns }),
+      ...(dns === undefined ? { dnssrvUrl: DnssrvUrlSchema.parse(options.dnssrvUrl) } : { dns }),
       ...(acmeEmail !== undefined ? { acmeEmail } : {}),
       tokenSha256: options.tokenSha256,
       hookSha256: sha256Hex(options.hookScript),

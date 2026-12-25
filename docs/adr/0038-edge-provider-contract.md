@@ -209,6 +209,6 @@ edge, and `verify` skipped the domain checks for both and for `none`.
 
 - **`EdgeProviderDefinition.acmeDns01?`:** the provider's DNS can prove a name for Let's Encrypt: the
   credential's variable, pattern and advice, and the shell lines that write and clear the record.
-- **`capabilities.originCertificate?: "any"`:** the edge doesn't check the origin's certificate (Gcore).
+- **`capabilities.originCertificate?: "public" | "any"`:** `any` when the edge doesn't check it (Gcore).
   Absent, it needs a public one.
 - **`deployment.edgeNames.hostnames`** may be empty: no certificate was asked for yet.

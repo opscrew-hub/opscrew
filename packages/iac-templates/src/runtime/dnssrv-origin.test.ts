@@ -86,7 +86,7 @@ describe("which certificate the server serves to a third-party edge (#607)", () 
     ["Bunny DNS, Gcore", { provider: "bunny", edge: "gcore" }, "self"],
     ["other DNS, Gcore", { provider: "none", edge: "gcore" }, "self"],
     ["Bunny DNS, Fastly", { provider: "bunny", edge: "fastly" }, undefined],
-    ["Cloudflare", { provider: "cloudflare" }, undefined],
+    ["Cloudflare", { provider: "cloudflare", www: false }, undefined],
     ["Bunny DNS, no edge", { provider: "bunny", proxied: false }, undefined],
   ] as const)("%s", (_name, dns, kind) => {
     const plan = planWith("caddy", dns);
@@ -117,7 +117,7 @@ describe("which certificate the server serves to a third-party edge (#607)", () 
     const text = switchCommands(plan, [], { originTls: false, additions: false }).join("\n");
     expect(text).toContain("DNS:app.example.com,DNS:www.app.example.com");
     expect(text.indexOf("openssl req -x509")).toBeGreaterThan(-1);
-    expect(text.indexOf("openssl req -x509")).toBeLessThan(text.indexOf("sites/shop.nginx"));
+    expect(text.indexOf("openssl req -x509")).toBeLessThan(text.indexOf('uploaded="$('));
   });
 });
 

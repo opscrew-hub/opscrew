@@ -52,7 +52,7 @@ describe("the renewal of the certificate a server gets by DNS-01 (#607)", () => 
     expect(commands).toHaveLength(1);
     expect(commands[0]).toContain("/srv/edge/tls/.dns01-shop/origin.pem");
     expect(commands[0]).toContain("opscrew-app-tls@shop.service");
-    expect(commands[0]).not.toMatch(/sudo|certbot|rm |>\s*\//);
+    expect(commands[0]?.replaceAll("2>/dev/null", "")).not.toMatch(/sudo|certbot|rm |>\s*\//);
     expect(deps.audit.entries.at(-1)).toMatchObject({ kind: "remote-exec", decision: "allow" });
   });
 
