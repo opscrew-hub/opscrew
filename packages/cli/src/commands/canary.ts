@@ -1,10 +1,17 @@
-import { canaryStatus, runCanary } from "@opscrew/agents";
+import {
+  type CanaryRunResult,
+  canaryStateName,
+  canaryStatusReport,
+  runCanary,
+  unfinishedPromotionLines,
+} from "@opscrew/agents";
 import { OpsCrewError } from "@opscrew/core";
 import type { Command } from "commander";
 import type { CliContext } from "../context";
 import { createPhaseDeps, servicesOf } from "../deps";
 import {
   collect,
+  printPlanHashes,
   refusePlanOnlyWithApprove,
   runApprovalPlanOnly,
   runPhaseCommand,
@@ -54,6 +61,25 @@ function startPlanOptions(cmd: Command): Command {
       "Dispatch exactly the canary start workflow plan with this hash (printed when a run stopped at it)",
       collect,
     );
+}
+
+/** `--image` of `set`, `promote` and `abort`: optional, since their plan names the canary's image anyway. */
+const IMAGE_OPTION = [
+  "--image <digest>",
+  "Refuse unless the canary runs this image (<image>@sha256:<64 hex>) on every server",
+] as const;
+
+/**
+ * After `--plan-only`: every server's plan with its hash (the server and the image in its label) for
+ * the terminal, `report.json` and event mode, and the command that applies exactly them.
+ */
+function printCanaryPlans(ctx: CliContext, res: CanaryRunResult): void {
+  if (res.hostPlans === undefined || res.approveCommand === undefined) return;
+  printPlanHashes(
+    ctx,
+    res.hostPlans.map(({ title, hash }) => ({ label: `host plan: ${title}`, hash })),
+    res.approveCommand,
+  );
 }
 
 /** Registers `opscrew canary` (`start`, `set`, `promote`, `abort`, `status`) — Feature 058 Wave A. */
@@ -108,7 +134,8 @@ export function register(program: Command, ctx: CliContext): void {
     canary
       .command("set")
       .description("Adjust the percentage of traffic routed to the active canary (1-99)")
-      .requiredOption("--percent <n>", "Percentage of traffic routed to the canary (1-99)"),
+      .requiredOption("--percent <n>", "Percentage of traffic routed to the canary (1-99)")
+      .option(...IMAGE_OPTION),
   ).action(async (flags: CanaryFlags) => {
     await runPhaseCommand(ctx, async () => {
       refusePlanOnlyWithApprove(flags.planOnly, flags.approve, "opscrew canary set");
@@ -125,10 +152,12 @@ export function register(program: Command, ctx: CliContext): void {
         runCanary(deps, {
           action: "set",
           percent,
+          ...(flags.image !== undefined ? { image: flags.image } : {}),
           ...(flags.planOnly === true ? { planOnly: true } : {}),
           ...(servicesOf(ctx).canary !== undefined ? { services: servicesOf(ctx).canary } : {}),
         }),
       );
+      if (res !== undefined && flags.planOnly === true) printCanaryPlans(ctx, res);
       if (res?.applied === true) {
         ctx.stdout(`Canary traffic set to ${percent}% across ${res.servers.join(", ")}.\n`);
       }
@@ -140,7 +169,8 @@ export function register(program: Command, ctx: CliContext): void {
       .command("promote")
       .description(
         "Clear the canary rollout and hand off the canary image to the normal release deploy workflow",
-      ),
+      )
+      .option(...IMAGE_OPTION),
   ).action(async (flags: CanaryFlags) => {
     await runPhaseCommand(ctx, async () => {
       refusePlanOnlyWithApprove(flags.planOnly, flags.approve, "opscrew canary promote");
@@ -155,10 +185,12 @@ export function register(program: Command, ctx: CliContext): void {
       const res = await runApprovalPlanOnly(ctx, flags.planOnly, () =>
         runCanary(deps, {
           action: "promote",
+          ...(flags.image !== undefined ? { image: flags.image } : {}),
           ...(flags.planOnly === true ? { planOnly: true } : {}),
           ...(servicesOf(ctx).canary !== undefined ? { services: servicesOf(ctx).canary } : {}),
         }),
       );
+      if (res !== undefined && flags.planOnly === true) printCanaryPlans(ctx, res);
       if (res?.applied === true) {
         const digestPart = res.promotedDigest !== undefined ? ` (${res.promotedDigest})` : "";
         const runPart = res.deployRunUrl !== undefined ? ` via ${res.deployRunUrl}` : "";
@@ -174,7 +206,8 @@ export function register(program: Command, ctx: CliContext): void {
   hostPlanOptions(
     canary
       .command("abort")
-      .description("Stop routing traffic to the canary and remove the canary container"),
+      .description("Stop routing traffic to the canary and remove the canary container")
+      .option(...IMAGE_OPTION),
   ).action(async (flags: CanaryFlags) => {
     await runPhaseCommand(ctx, async () => {
       refusePlanOnlyWithApprove(flags.planOnly, flags.approve, "opscrew canary abort");
@@ -189,12 +222,24 @@ export function register(program: Command, ctx: CliContext): void {
       const res = await runApprovalPlanOnly(ctx, flags.planOnly, () =>
         runCanary(deps, {
           action: "abort",
+          ...(flags.image !== undefined ? { image: flags.image } : {}),
           ...(flags.planOnly === true ? { planOnly: true } : {}),
           ...(servicesOf(ctx).canary !== undefined ? { services: servicesOf(ctx).canary } : {}),
         }),
       );
-      if (res?.applied === true) {
-        ctx.stdout(`Aborted canary rollout across ${res.servers.join(", ")}.\n`);
+      if (res !== undefined && flags.planOnly === true) printCanaryPlans(ctx, res);
+      else if (res?.applied === true) {
+        const { abortedOn = [], clearedOn = [] } = res;
+        if (abortedOn.length > 0) {
+          ctx.stdout(`Aborted canary rollout across ${abortedOn.join(", ")}.\n`);
+        }
+        if (clearedOn.length > 0) {
+          ctx.stdout(
+            `No canary was on ${clearedOn.join(", ")}: only what an earlier one left there was cleared.\n`,
+          );
+        }
+      } else if (res !== undefined) {
+        ctx.stdout(`No canary was left on ${res.servers.join(", ")}: nothing was changed.\n`);
       }
     });
   });
@@ -205,12 +250,14 @@ export function register(program: Command, ctx: CliContext): void {
     await runPhaseCommand(ctx, async () => {
       const { app, name } = await chooseEnvironment(ctx, flags, "canary status");
       const deps = createPhaseDeps(ctx, { ai: false, app, environment: name });
-      const rows = await canaryStatus(deps, servicesOf(ctx).canary);
-      for (const { server, status } of rows) {
+      const report = await canaryStatusReport(deps, servicesOf(ctx).canary);
+      for (const { server, status } of report.servers) {
         ctx.stdout(
-          `Server ${server}: canary=${status.canaryRunning ? "running" : "absent"}${
+          `Server ${server}: canary=${canaryStateName(status)}${
             status.canaryImage !== null ? ` image=${status.canaryImage}` : ""
-          } restarts=${status.canaryRestarts}\n`,
+          } restarts=${status.canaryRestarts}${
+            status.canaryHealth !== undefined ? ` health=${status.canaryHealth}` : ""
+          }\n`,
         );
         const rolloutText = status.rolloutEnabled
           ? `enabled (${status.rolloutPercentage ?? 0}%)`
@@ -222,6 +269,11 @@ export function register(program: Command, ctx: CliContext): void {
         ctx.stdout(
           `  rollout=${rolloutText} rolloutTargets=${rolloutTargets} activeTargets=${activeTargets}\n`,
         );
+      }
+      if (report.unfinishedPromotion !== undefined) {
+        for (const line of unfinishedPromotionLines(report.unfinishedPromotion)) {
+          ctx.stdout(`${line}\n`);
+        }
       }
     });
   });

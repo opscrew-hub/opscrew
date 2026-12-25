@@ -316,7 +316,10 @@ held() {
 }
 V="$R/var/lib/docker/volumes"
 case "$*" in
-  "ps "*"service=canary"*) [ ! -f "$R/state/canary" ] || echo canary1; exit 0 ;;
+  "ps "*"service=canary"*)
+    [ ! -f "$R/state/docker-silent" ] || exit 1
+    [ ! -f "$R/state/canary" ] || echo canary1
+    exit 0 ;;
   "ps "*"service=app-proxy"*) exit 0 ;;
   "ps "*.State*)
     echo look >> "$R/state/looks"
@@ -1079,6 +1082,7 @@ describe.skipIf(!LINUX)("a move that stops at any step (#536)", () => {
       [HOLD, "", "nothing was changed"],
       [HOLD, "rotation abc\n", "nothing was changed"],
       ["state/canary", "1", "opscrew canary abort"],
+      ["state/docker-silent", "1", "or Docker could not say, so nothing was changed"],
     ] as const) {
       await on(START["the move in"].prepare, async (server) => {
         const plain = await server.inventory("in");

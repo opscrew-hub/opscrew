@@ -251,23 +251,32 @@ function canaryLeft({ canary, plan, flags }: Readings): Proposal[] {
   if (canary === undefined || !canaryEnabled(plan)) return [];
   const days = (Date.parse(canary.at) - Date.parse(canary.startedAt)) / DAY_MS;
   if (days < THRESHOLDS.canaryDays) return [];
+  const { trouble } = canary;
+  const basis: Basis = { kind: "one-reading", at: canary.at };
   return [
     {
       id: `reliability.${APP_SERVER}.canary-left-running`,
       category: "reliability",
       urgency: "soon",
       server: APP_SERVER,
-      title: "Decide on the canary release: it has been left running",
+      title:
+        trouble === undefined
+          ? "Decide on the canary release: it has been left running"
+          : "Take the canary release away: it doesn't run properly",
       reasons: [
         {
           text: `A canary has run beside the release since ${formatUtc(canary.startedAt)}, so your visitors get two versions of the app, ${canary.percent}% of them the canary's`,
           figure: plural(Math.floor(days), "day"),
-          basis: { kind: "one-reading", at: canary.at },
+          basis,
         },
+        ...(trouble === undefined ? [] : [{ text: `The canary ${trouble}`, basis }]),
       ],
       apply: {
         kind: "manual",
-        text: `Give it to everyone with \`opscrew canary promote${flags}\`, or take it away with \`opscrew canary abort${flags}\`; \`opscrew canary status${flags}\` shows it`,
+        text:
+          trouble === undefined
+            ? `Give it to everyone with \`opscrew canary promote${flags}\`, or take it away with \`opscrew canary abort${flags}\`; \`opscrew canary status${flags}\` shows it`
+            : `Take it away with \`opscrew canary abort${flags}\`; \`opscrew canary status${flags}\` shows it`,
       },
     },
   ];
