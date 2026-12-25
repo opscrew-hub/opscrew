@@ -3238,6 +3238,8 @@ describe("opscrew destroy with the domain in OpsCrew Managed DNS (#187)", () => 
     const at = (domain: string, provider: "dnssrv" | "none"): DeployPlan => ({
       ...base,
       dns: { ...base.dns, domain, provider },
+      // As the last provision recorded it, before the plan was edited.
+      deployment: { ...base.deployment, url: "https://app.example.com" },
     });
     for (const refused of [false, true]) {
       for (const provider of ["dnssrv", "none"] as const) {

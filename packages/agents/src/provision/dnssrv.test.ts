@@ -342,10 +342,9 @@ describe.skipIf(!findExecutable("git"))(
         const w = await served(moved);
         await w.run();
         // As the other computer left it: the plan is up to date, this computer's record is not.
-        const plan = await readArtifact("plan", w.deps.paths.files.plan);
+        await w.edit((plan) => plan);
         await recordServedNames(w.deps.paths, dnssrvPlan(), { ipv4: SERVER_IPV4 });
         w.dns.add(OLD, "A", SERVER_IPV4);
-        await writeArtifact("plan", w.deps.paths.files.plan, plan);
         w.handler.requests.length = 0;
         await w.run();
         expect(at(w.dns, OLD)).toEqual(["A"]);
