@@ -751,6 +751,11 @@ describe.skipIf(!SH_AVAILABLE)("a list that somebody ended by running the app", 
   it("is bound into that approval's hash, so one given before the app ran does not count", async () => {
     const hash = async (change: (s: Setup) => void) => {
       const s = await ran();
+      // The copy's script notes the real time, which can be another second in the next run.
+      const about = s.world.volume().get(`${FIRST}/about.json`)?.data?.toString() ?? "";
+      const fixed = about.replace(/"taken":"[^"]+"/, '"taken":"2026-10-11T12:00:00Z"');
+      expect(fixed).toContain('"taken":"2026-10-11T12:00:00Z"');
+      write(s.world, `${FIRST}/about.json`, fixed);
       change(s);
       await s.restore(FIRST);
       return s.world.handler.requests.at(-1)?.planHash;
