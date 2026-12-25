@@ -17,7 +17,7 @@ import {
   syncEdgeOriginHeader,
   type ThirdPartyEdgeSetup,
 } from "./edge-origin-token";
-import { syncOriginMtls } from "./fastly-origin-mtls";
+import { type OriginMove, syncOriginMtls } from "./fastly-origin-mtls";
 import { readOriginTlsValues } from "./origin-tls";
 import { keepShownHash } from "./pending-plans";
 import { follows } from "./plan-steps";
@@ -38,6 +38,8 @@ export interface EdgeOriginStepInput {
   /** With `planOnly`: the infrastructure plan shown before has changes to apply. */
   pending?: boolean;
   later?: string[];
+  /** A move to another server, which changes the origin of an edge with a client certificate. */
+  move?: OriginMove | undefined;
 }
 
 /** What {@link edgeOriginStep} did, or with `planOnly` showed. */
@@ -150,6 +152,7 @@ export async function edgeOriginStep(
         ? {}
         : { originCaCertPem: values.ORIGIN_TLS_CA_CERT }),
       ...(originAddress === undefined ? {} : { originAddress }),
+      move: input.move,
       shown: (hash) => keepShownHash(deps.paths, hash),
     });
     if (planOnly && !applied && planned.action !== "noop") {

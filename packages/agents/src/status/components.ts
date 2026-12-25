@@ -20,6 +20,7 @@ import {
 } from "@opscrew/plan-schema";
 import { hasExtraServers } from "../shared/servers";
 import { AGENT_SERVICES } from "./agent";
+import { type StartScriptState, startScriptStatusLines } from "./start-script";
 
 /** A component of the plan that runs as containers: its Compose service and what it is. */
 export interface PlannedComponent {
@@ -161,7 +162,7 @@ export interface ComponentState extends PlannedComponent {
  * Each planned component's containers, and the app's other services found on the server (never
  * OpsCrew's agent's two).
  */
-export interface ComponentStatus {
+export interface ComponentStatus extends StartScriptState {
   /** The native game belongs to systemd, outside the Compose project. */
   linuxGsm?: "running" | "unconfirmed";
   /** Redacted result of the native process check, including the next step on failure. */
@@ -323,6 +324,7 @@ export function componentStatusLines(
       ? [
           `  LinuxGSM (${linuxGsmService(plan)})${status === undefined ? "" : `: ${status.linuxGsm ?? "unconfirmed"}`}`,
           ...(status?.linuxGsmDetail ? [`    ${status.linuxGsmDetail}`] : []),
+          ...startScriptStatusLines(status ?? {}).map((line) => `    ${line}`),
         ]
       : [];
   const under = (service: string) =>

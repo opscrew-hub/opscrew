@@ -99,6 +99,7 @@ import {
   nativeGameAgentStep,
   nativeRconVariable,
 } from "./game-agent";
+import { gameReleaseFiles, gameReleaseLines } from "./game-release";
 import { renderGithubPagesWorkflow } from "./github-pages";
 import { renderGitLabPipeline } from "./gitlab";
 import { afterDeployJobs, deployJob, jobsBeforeDeploy } from "./jobs";
@@ -2987,7 +2988,8 @@ function linuxGsmWorkflow(
 ): [RenderedFile, ...RenderedFile[]] {
   const supporting = hasSupportingServices(plan) || ctx.serverAgent === "on";
   const extra = extraServerSteps(plan, ctx, []);
-  const checkout = supporting || extra.length > 0;
+  const release = gameReleaseFiles(plan);
+  const checkout = supporting || extra.length > 0 || release.length > 0;
   const own = selfHosted(plan);
   const unit = linuxGsmService(plan);
   const folder = `${artefactsFolder(plan)}/${STEP_SCRIPTS_FOLDER}`;
@@ -3014,6 +3016,7 @@ function linuxGsmWorkflow(
       : hasRemoteServices(plan)
         ? gameLoginStep(plan, reach)
         : []),
+    ...gameReleaseStep(plan, reach),
     ...nativeGameAgentStep(plan, reach, deploysInPlace(plan) ? HERE : OVER_SSH),
     `- name: Check ${unit}`,
     ...(reach.env.length > 0 ? ["  env:", ...reach.env] : []),
@@ -3049,6 +3052,7 @@ function linuxGsmWorkflow(
         plan.cicd.workflowPath,
         ...(supporting ? uploadReads(plan, upload.files, ctx.serverAgent) : []),
         ...serverReads,
+        ...release,
         ...(moved.files.length > 0 ? [inFolder(folder)] : []),
       ],
       DISPATCH_BY_HAND,
@@ -3073,6 +3077,23 @@ function linuxGsmWorkflow(
       template: templateOf("gha-deploy"),
     },
     ...moved.files,
+  ];
+}
+
+/** Puts the game's start script and its files on the server (issue #609); none without one. */
+function gameReleaseStep(plan: DeployPlan, reach: Reach): string[] {
+  const lines = gameReleaseLines(plan, deploysInPlace(plan) ? HERE : OVER_SSH, {
+    error: "::error::",
+    warning: "::warning::",
+  });
+  if (lines.length === 0) return [];
+  return [
+    "- name: Put the game's start script and its files on the server",
+    ...(reach.env.length > 0 ? ["  env:", ...reach.env] : []),
+    "  run: |",
+    "    set -euo pipefail",
+    ...reach.prelude,
+    ...runBlock(lines),
   ];
 }
 
