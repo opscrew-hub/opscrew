@@ -681,7 +681,7 @@ describe.skipIf(!findExecutable("git"))("provision with a smaller disk", () => {
 
   /** A deployed app at a provider that can't resize in place and whose plan hides the type. */
   async function fixedSizeProject(files: Record<string, string>, declines?: ApprovalKind) {
-    const provider = "kamatera";
+    const provider = "kamatera" as const;
     const { credentials, terraform } = cloudProvider(provider);
     const plan = {
       ...testPlan({ provider, backups: false }),
