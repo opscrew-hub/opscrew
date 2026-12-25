@@ -485,3 +485,24 @@ reuse them.
       representative server listed there as steps for the founder.
   - **Verify:** `OPSCREW_DOCKER_TESTS=1 pnpm --filter @opscrew/iac-templates exec vitest run src/runtime/game-rcon.docker.test.ts --maxWorkers=2`.
   - **Effort:** high.
+
+## Wave 5: the LinuxGSM games' own RCON (#600)
+
+- [x] T9117 `console: rcon` on bare metal for the games in `LINUXGSM_RCON_GAMES`
+  - **Owns:** `packages/plan-schema/src/linuxgsm-rcon.ts` and the native rules in `game-server.ts`;
+    `packages/server-agent/src/game-rcon-native/**`; `packages/iac-templates/src/runtime/native-game-rcon.ts`
+    and the native agent's scripts; the bounds and the `ufw` step in `packages/connectors/ssh-host`;
+    `packages/secops/src/policies/game-server.ts`; design, provision and rotate in `packages/agents`; the
+    guide; ADR 0043's 2026-12-25 amendment.
+  - **Reads:** plan.md D9, research.md R10, #600.
+  - **Depends:** T9112.
+  - **Accept:**
+    - every entry is written, written again without a change, preserves the rest of its file, is turned off
+      and refuses a malformed file;
+    - the plan, SecOps and the bounds refuse another protocol, a dialect, a public or taken port and a game
+      left out, with the reason;
+    - `ok` only when the game answered, one login and one command, never the tmux session instead;
+    - plans without it keep their bytes, but for unreleased ones with `controls` and no RCON;
+    - no entry counts as checked live before a live test.
+  - **Verify:** `pnpm check`.
+  - **Effort:** max.

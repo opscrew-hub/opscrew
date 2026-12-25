@@ -58,6 +58,14 @@ With OpsCrew Managed DNS, set `provider: dnssrv` and `edge: gcore`.
 [Its guide](managed-dns.md#an-edge-proxy-in-front) says how the certificates come, and how long HTTPS
 may fail meanwhile.
 
+**Moving an app people use to Gcore:** Gcore gets the visitors' certificate only once your domain points
+at it, so HTTPS fails from then on for usually some minutes, up to about half an hour. The approval that
+moves the names says so. Pick a quiet time.
+
+**With `dns.provider: none`** OpsCrew doesn't write your DNS. When the domain changes, when you remove the
+edge, and before `opscrew destroy`, the approval names the records at your DNS provider that lead to
+Gcore: change or delete them before you approve.
+
 ## Origin protection: shared header vs mTLS + CIDR firewall
 
 Cloudflare and Fastly publish compact CIDR lists (~20 ranges) and support origin mTLS client

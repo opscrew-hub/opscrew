@@ -551,6 +551,91 @@ export function ufwRuleCovers(rule: string, port: number, proto: "tcp" | "udp"):
   return { covers, limitedSource, rateLimited };
 }
 
+/** Services of /etc/services that rules name, with their port, so none of these is unknown. */
+const SERVICE_PORTS: Readonly<Record<string, number>> = {
+  ssh: 22,
+  openssh: 22,
+  http: 80,
+  https: 443,
+};
+/**
+ * The loopback interface, container bridges and VPN interfaces (WireGuard, Tailscale, ZeroTier's
+ * `zt…`, and `tun` and `tap` as OpenVPN names them): nobody on the internet uses them.
+ */
+const PRIVATE_INTERFACE =
+  /^(?:lo|docker0|br-[0-9a-f]{12}|wg[\w-]*|tailscale\d+|tun\d+|tap\d+|zt[a-z0-9]+)$/;
+
+/** Every address or most of them: `0.0.0.0/0`, `::/0`, or one half of either. */
+function wideSource(source: string): boolean {
+  if (source === "any") return true;
+  const [address = "", prefix] = source.split("/");
+  if (prefix === undefined) return false;
+  const bits = Number(prefix);
+  return Number.isInteger(bits) && bits < (address.includes(":") ? 16 : 8);
+}
+
+/**
+ * Whether a `ufw` rule lets the internet reach `port/proto`, for a port that must stay closed.
+ * Unlike {@link ufwRuleCovers}, which asks whether a port is open enough, only what surely keeps
+ * the internet out counts: some source addresses, the loopback address, or an interface that is
+ * private (`privateInterfaces` are the server's own VPNs). `unknown`: the rule names an application
+ * profile or a service whose ports the rule doesn't show.
+ */
+export function ufwRuleExposes(
+  rule: string,
+  port: number,
+  proto: "tcp" | "udp",
+  privateInterfaces: readonly string[] = [],
+): "open" | "closed" | "unknown" {
+  const words: string[] = rule.trim().match(/'[^']*'|"[^"]*"|\S+/g) ?? [];
+  const action = words.shift();
+  if (action !== "allow" && action !== "limit") return "closed";
+  if (words[0] === "out") return "closed";
+  if (words[0] === "in") words.shift();
+  const after = (key: string, from = 0) => {
+    const index = words.indexOf(key, from);
+    return index >= 0 ? words[index + 1] : undefined;
+  };
+  const named = (name: string) => {
+    const known = SERVICE_PORTS[name.toLowerCase()];
+    if (known === undefined) return "unknown" as const;
+    return known === port && proto === "tcp" ? ("open" as const) : ("closed" as const);
+  };
+  const ports = (spec: string) =>
+    /^[\d:,]+(?:\/(?:tcp|udp))?$/.test(spec)
+      ? portSpecCovers(spec, port, proto)
+        ? ("open" as const)
+        : ("closed" as const)
+      : named(spec);
+  if (!["from", "to", "on"].some((word) => words.includes(word))) return ports(words.join(" "));
+  const ruleProto = after("proto");
+  if (ruleProto !== undefined && ruleProto !== proto) return "closed";
+  const face = after("on");
+  if (face !== undefined && (PRIVATE_INTERFACE.test(face) || privateInterfaces.includes(face))) {
+    return "closed";
+  }
+  if (!wideSource(after("from") ?? "any")) return "closed";
+  const toIndex = words.indexOf("to");
+  if (toIndex < 0) return "open";
+  if (/^(?:127\.|::1(?:\/|$))/.test(words[toIndex + 1] ?? "")) return "closed";
+  const fromIndex = words.indexOf("from", toIndex);
+  const destination = words.slice(toIndex, fromIndex < 0 ? undefined : fromIndex);
+  const place = (key: string) => {
+    const index = destination.indexOf(key);
+    return index < 0 ? undefined : destination[index + 1];
+  };
+  const app = place("app");
+  if (app !== undefined) return named(app);
+  const spec = place("port");
+  return spec === undefined ? "open" : ports(spec);
+}
+
+/** Whether ufw filters IPv6 (`IPV6=` in `/etc/default/ufw`); null when the file doesn't say. */
+export function parseUfwIpv6(text: string): boolean | null {
+  const value = /^IPV6="?([a-z]+)"?/im.exec(text)?.[1]?.toLowerCase();
+  return value === "no" ? false : value === "yes" ? true : null;
+}
+
 /**
  * True when a `docker ps` ports column publishes host `port`; on a non-loopback address only,
  * unless `anyAddress` is set.

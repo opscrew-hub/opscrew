@@ -319,7 +319,7 @@ export async function unlockData(
 
   const { stopped, closed } = await readStopped(remote, plan.app.name);
   // Under a promotion's marker the app runs on; its hold says whether anything is started.
-  const appStopped = stopped.kind === "stopped" && stopped.by === undefined;
+  const appStopped = stopped.kind === "stopped" && stopped.by !== "promotion";
 
   if (facts.unlockedMarker !== null && facts.mounted) {
     deps.reporter.info(`The encrypted data for ${environment} is already unlocked.`);

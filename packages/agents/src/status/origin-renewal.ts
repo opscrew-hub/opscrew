@@ -31,7 +31,9 @@ export interface OriginRenewal {
 }
 
 /** The certificate's file and the systemd unit that renews it; undefined for every other plan. */
-function renewalOf(plan: DeployPlan): { file: string; unit: string; name: string } | undefined {
+function renewalOf(
+  plan: DeployPlan,
+): { file: string; unit: string; name: string; previews?: true } | undefined {
   const app = plan.app.name;
   if (plan.environment?.previews !== undefined) {
     return plan.dns.provider === "dnssrv"
@@ -39,6 +41,7 @@ function renewalOf(plan: DeployPlan): { file: string; unit: string; name: string
           file: `${EDGE_DIR}/tls/${app}/origin.pem`,
           unit: `opscrew-dnssrv-tls@${app}.service`,
           name: "The previews' certificate",
+          previews: true,
         }
       : undefined;
   }
@@ -109,6 +112,15 @@ export async function readOriginRenewal(
   });
   const fix = renewalFix(plan, unit, flag);
   const pem = /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/.exec(stdout)?.[0];
+  if (pem === undefined && renewal.previews !== true) {
+    // An app deployed before OpsCrew renewed through the DNS: its site has another certificate.
+    return {
+      line: `  ${name}: not set up yet`,
+      status: "warn",
+      problem: `The server doesn't renew ${plan.dns.domain}'s certificate through the domain's DNS yet. The site keeps the certificate it has until that ends, and the server can't renew that one behind the edge.`,
+      fix: `Run \`opscrew provision${flag}\`: it gets the certificate and its renewal, and the deploy that follows uses them. ${fix}`,
+    };
+  }
   if (pem === undefined) {
     return {
       line: `  ${name}: missing`,

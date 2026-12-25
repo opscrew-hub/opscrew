@@ -558,6 +558,93 @@ describe("the app's own names (dnssrv-acme-tls for an app behind an edge, #599)"
     if (proxy === "caddy") expect(reloads[0]).toContain("-H Cache-Control:must-revalidate");
   });
 
+  it.skipIf(!HAVE_SH || process.platform === "win32")(
+    "reloads for a new certificate only, and tries a reload that failed again (#607)",
+    () => {
+      for (const [render, variables, cert, dir] of [
+        [renderAppTlsScript, { OPSCREW_DOMAIN: "shop.example.com" }, "shop-dns01", ".dns01-shop"],
+        [
+          renderDnssrvTlsScript,
+          { OPSCREW_WILDCARD_DOMAIN: "preview.example.com" },
+          "shop-wildcard",
+          "shop",
+        ],
+      ] as const) {
+        const root = makeTempDir("opscrew-tls-reload-");
+        const [bin, live, tls] = [
+          join(root, "bin"),
+          join(root, "live"),
+          join(root, "edge/tls", dir),
+        ];
+        mkdirSync(bin, { recursive: true });
+        const [envFile, hook, script] = [
+          join(root, "env"),
+          join(root, "hook"),
+          join(root, "tls.sh"),
+        ];
+        writeFileSync(envFile, "", { mode: 0o600 });
+        writeFileSync(hook, TEST_HOOK, { mode: 0o755 });
+        writeFileSync(script, render(), { mode: 0o755 });
+        writeFileSync(
+          join(bin, "certbot"),
+          `#!/bin/sh\nmkdir -p "${live}/${cert}"\ncat "${root}/issued" > "${live}/${cert}/fullchain.pem"\necho key > "${live}/${cert}/privkey.pem"\n`,
+          { mode: 0o755 },
+        );
+        writeFileSync(
+          join(bin, "docker"),
+          `#!/bin/sh\nif [ "$1" = ps ]; then [ ! -e "${root}/daemon-down" ] || exit 1; case "$*" in *service=caddy*) [ -e "${root}/stopped" ] || echo cid ;; esac; exit 0; fi\necho reload >> "${root}/docker"\n[ ! -e "${root}/broken" ]\n`,
+          { mode: 0o755 },
+        );
+        const run = (issued: string, env = {}) => {
+          writeFileSync(join(root, "issued"), issued);
+          rmSync(join(root, "docker"), { force: true });
+          const res = spawnSync("sh", [script], {
+            encoding: "utf8",
+            timeout: 60_000,
+            env: {
+              ...process.env,
+              PATH: `${bin}:${process.env.PATH ?? ""}`,
+              OPSCREW_APP: "shop",
+              OPSCREW_DNSSRV_ACME_ENV: envFile,
+              OPSCREW_ACME_HOOK: hook,
+              OPSCREW_EDGE_DIR: join(root, "edge"),
+              OPSCREW_LE_LIVE_DIR: live,
+              ...variables,
+              ...env,
+            },
+          });
+          expect(res.status, res.stderr).toBe(0);
+          return {
+            reloads: existsSync(join(root, "docker")) ? 1 : 0,
+            waiting: existsSync(join(tls, ".reload")),
+          };
+        };
+        const flag = (name: string, on: boolean) =>
+          on ? writeFileSync(join(root, name), "") : rmSync(join(root, name));
+        expect(run("one")).toEqual({ reloads: 1, waiting: false });
+        // Nothing new: the connections of the server's other apps stay open.
+        expect(run("one")).toEqual({ reloads: 0, waiting: false });
+        flag("broken", true);
+        expect(run("two")).toEqual({ reloads: 1, waiting: true });
+        flag("broken", false);
+        expect(run("two")).toEqual({ reloads: 1, waiting: false });
+        flag("daemon-down", true);
+        expect(run("three")).toEqual({ reloads: 0, waiting: true });
+        flag("daemon-down", false);
+        expect(run("three")).toEqual({ reloads: 1, waiting: false });
+        // A run cut off after the files and before the reload left the marker.
+        mkdirSync(join(tls, ".reload"));
+        expect(run("three")).toEqual({ reloads: 1, waiting: false });
+        // A proxy that doesn't run reads the files when it starts.
+        flag("stopped", true);
+        expect(run("four")).toEqual({ reloads: 0, waiting: false });
+        flag("stopped", false);
+        // Installed by a host plan: an earlier script may have left the old certificate loaded.
+        expect(run("four", { OPSCREW_TLS_RELOAD: "yes" })).toEqual({ reloads: 1, waiting: false });
+      }
+    },
+  );
+
   it("makes Caddy read the certificate again although its configuration is the same", () => {
     expect(renderAppTlsScript()).toContain("-H Cache-Control:must-revalidate");
   });

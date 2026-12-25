@@ -73,8 +73,12 @@ describe("the renewal of the certificate a server gets by DNS-01 (#607)", () => 
     expect(found?.status).toBe(status);
   });
 
-  it("fails when the server has none, and warns when it can't be read", async () => {
-    expect((await read("missing\nrenewal=\n")).found).toMatchObject({ status: "fail" });
+  it("warns when the server has none yet, as after 0.2.17, and when it can't be read", async () => {
+    // The site of an app deployed before this renewal existed uses another certificate.
+    const { found } = await read("missing\nrenewal=\n");
+    expect(found).toMatchObject({ status: "warn" });
+    expect(found?.problem).not.toContain("visitors get an error.");
+    expect(found?.fix).toContain("opscrew provision");
     const deps = await createTestPhaseDeps({ clock: { now: () => NOW } });
     const plan = planWith({ provider: "bunny" });
     const [check] = await originRenewalChecks(deps, plan, async () => undefined, "");

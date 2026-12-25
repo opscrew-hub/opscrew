@@ -34,7 +34,7 @@ import {
 import { setMailServerEnabledForTests } from "@opscrew/plan-schema/testing";
 import { describe, expect, it } from "vitest";
 import { fakeUptimeAccount, provisionedUptime, WEBHOOK_URL } from "../check/uptime.fakes";
-import { recordDnssrvEdge } from "../dnssrv/edge";
+import { recordDnssrvEdge, recordServedNames } from "../dnssrv/edge";
 import { FakeDnssrv } from "../dnssrv/testing";
 import { mailPlan, mailZone } from "../provision/__fixtures__/mail-server";
 import { mailcowSecretsFile } from "../provision/mailcow-secrets";
@@ -3075,6 +3075,144 @@ describe("opscrew destroy with the domain in OpsCrew Managed DNS (#187)", () => 
         expect(atDestroy).toEqual([]);
       }
     }
+  });
+
+  it("removes the name an edit of the plan left at the edge, before the edge goes (#599)", async () => {
+    const base = dnssrvDeployed();
+    const at = (domain: string, provider: "dnssrv" | "none"): DeployPlan => ({
+      ...base,
+      dns: { ...base.dns, domain, provider, proxied: true, edge: "bunny" },
+      security: { ...base.security, httpAllowedFrom: "edge" },
+    });
+    for (const provider of ["dnssrv", "none"] as const) {
+      const dns = new FakeDnssrv(["example.com"]);
+      dns.add("app.example.com", "CNAME", "opscrew-shop.b-cdn.net");
+      const { deps, services, engine } = await setup({
+        plan: at("new.example.com", provider),
+        answer: typesEveryName,
+        services: { dnssrv: dns },
+        env: { BUNNYNET_API_KEY: fakeSecret("generic-password", "bunny-key") },
+      });
+      await recordDnssrvEdge(deps.paths, at("app.example.com", "dnssrv"), {
+        displayName: "Bunny.net",
+        cname: "opscrew-shop.b-cdn.net",
+        ipv4: [],
+        ipv6: [],
+        validation: [],
+      });
+      let atDestroy: string[] | undefined;
+      const check = engine.beforeApply;
+      engine.beforeApply = (hash, kind) => {
+        check?.(hash, kind);
+        atDestroy ??= dns.stored.map(({ fqdn }) => fqdn);
+      };
+      await runDestroy(deps, { services });
+      expect(atDestroy).toEqual([]);
+    }
+  });
+
+  it("finds that name by the edge's address in the state without this computer's record (#599)", async () => {
+    const base = dnssrvDeployed();
+    for (const provider of ["dnssrv", "none"] as const) {
+      const dns = new FakeDnssrv(["example.com"]);
+      dns.add("app.example.com", "CNAME", "opscrew-shop.b-cdn.net");
+      dns.add("shop.example.com", "CNAME", "opscrew-other.b-cdn.net");
+      const { deps, services, engine } = await setup({
+        plan: {
+          ...base,
+          dns: { ...base.dns, domain: "new.example.com", provider, proxied: true, edge: "bunny" },
+          security: { ...base.security, httpAllowedFrom: "edge" },
+        },
+        answer: typesEveryName,
+        services: { dnssrv: dns },
+        script: {
+          outputs: {
+            url: "https://app.example.com",
+            edge_cname_target: "opscrew-shop.b-cdn.net",
+          },
+        },
+        env: { BUNNYNET_API_KEY: fakeSecret("generic-password", "bunny-key") },
+      });
+      let atDestroy: string[] | undefined;
+      const check = engine.beforeApply;
+      engine.beforeApply = (hash, kind) => {
+        check?.(hash, kind);
+        atDestroy ??= dns.stored.map(({ fqdn }) => fqdn);
+      };
+      await runDestroy(deps, { services });
+      expect(atDestroy).toEqual(["shop.example.com"]);
+    }
+  });
+
+  it("never says names are deleted that it left because they point elsewhere (#599)", async () => {
+    const base = dnssrvDeployed();
+    const dns = new FakeDnssrv(["example.com"]);
+    dns.add("app.example.com", "CNAME", "another-app.b-cdn.net");
+    const { deps, services, engine } = await setup({
+      plan: {
+        ...base,
+        dns: { ...base.dns, proxied: true, edge: "bunny" },
+        security: { ...base.security, httpAllowedFrom: "edge" },
+      },
+      answer: typesEveryName,
+      services: { dnssrv: dns },
+      script: { outputs: { edge_cname_target: "opscrew-shop.b-cdn.net" } },
+      env: { BUNNYNET_API_KEY: fakeSecret("generic-password", "bunny-key") },
+    });
+    engine.beforeApply = () => {
+      throw new OpsCrewError("ENGINE_FAILED", "The apply failed.");
+    };
+    const error = await runDestroy(deps, { services }).catch((e: unknown) => e as Error);
+    expect((error as Error).message).toContain("The apply failed");
+    expect((error as Error).message).not.toContain("already deleted");
+    expect(dns.stored).toHaveLength(1);
+  });
+
+  it("covers the names of an earlier domain, and of DNS that moved elsewhere (#607)", async () => {
+    const base = dnssrvDeployed();
+    const at = (domain: string, provider: "dnssrv" | "none"): DeployPlan => ({
+      ...base,
+      dns: { ...base.dns, domain, provider },
+    });
+    for (const refused of [false, true]) {
+      for (const provider of ["dnssrv", "none"] as const) {
+        const dns = new FakeDnssrv(["example.com"]);
+        dns.add("app.example.com", "A", SERVER_IPV4);
+        const { deps, services } = await setup({
+          plan: at("new.example.com", provider),
+          answer: (request) =>
+            refused && request.title.startsWith("Delete the OpsCrew Managed DNS records")
+              ? false
+              : typesEveryName(request),
+          services: { dnssrv: dns },
+        });
+        await recordServedNames(deps.paths, at("app.example.com", "dnssrv"), {
+          ipv4: SERVER_IPV4,
+        });
+        const { remaining } = await runDestroy(deps, { services });
+        expect(dns.stored).toHaveLength(refused ? 1 : 0);
+        expect(remaining.join(" ").includes("app.example.com in OpsCrew Managed DNS")).toBe(
+          refused,
+        );
+      }
+    }
+  });
+
+  it("names the record in the user's own DNS before anything is deleted (#607)", async () => {
+    const base = dnssrvDeployed();
+    const { deps, services } = await setup({
+      plan: { ...base, dns: { ...base.dns, provider: "none" } },
+      answer: typesEveryName,
+    });
+    let asked = "";
+    await runDestroy(deps, {
+      services,
+      confirm: async (preview) => {
+        asked = JSON.stringify(preview);
+        return true;
+      },
+    });
+    expect(asked).toMatch(/app\.example\.com.*at your DNS provider.*before you confirm/);
   });
 
   it("lists the records as left when their removal is refused, and the teardown stands", async () => {

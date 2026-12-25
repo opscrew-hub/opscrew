@@ -443,8 +443,10 @@ async function dnsRecords(
       { target: host },
     );
   }
-  if (plan.dns.proxied || tunnel) {
-    const managed = thirdPartyEdge(plan);
+  const managed = thirdPartyEdge(plan);
+  // DNS of the user's own, with no edge that OpsCrew knows: `dns.proxied` says nothing there.
+  const unmanaged = plan.dns.provider === "none" && managed === undefined && !tunnel;
+  if ((plan.dns.proxied && !unmanaged) || tunnel) {
     const edge = managed ?? "Cloudflare";
     const exposed = addresses.filter(
       (address) =>
@@ -534,6 +536,18 @@ async function dnsRecords(
     ...a.filter((address) => !sameIp(address, ipv4)),
     ...aaaa.filter((address) => ipv6 === undefined || !sameIp(address, ipv6)),
   ];
+  if (unmanaged && wrong.length === addresses.length) {
+    return checkResult(
+      id,
+      title,
+      "high",
+      "warn",
+      own
+        ? `${host} doesn't resolve to your server's address. That is right when a proxy or load balancer of yours stands in front of it.`
+        : `${host} doesn't resolve to the server${shown(addresses)}. That is right when a proxy or load balancer of yours stands in front of it.`,
+      { remediation: `Without one: ${recordsFix(plan, host)}`, target: host },
+    );
+  }
   if (wrong.length > 0 || a.length === 0) {
     const expected = [ipv4, ipv6].filter((x): x is string => x !== undefined).join(" / ");
     return checkResult(

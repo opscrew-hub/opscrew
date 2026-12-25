@@ -116,6 +116,20 @@ exists, `--plan-only` shows both hashes:
 `opscrew provision --approve <infra> --approve <records>`. A records hash is never accepted in place
 of the infrastructure plan's hash.
 
+## When the domain changes
+
+When you change or remove `dns.domain`, the old domain's records go before the new ones are written,
+through a removal plan of their own for which you type the app's name. OpsCrew deletes only records it
+made that point at this app's server. It knows the names from its own record of the last provision, or
+without it from the address the plan was last deployed at. If you refuse that plan, OpsCrew writes no new
+records and asks again with the next run. The same holds for the previews' wildcard.
+
+- **DNS moved elsewhere, same domain:** the old records stay, since the server still serves them until
+  the domain changes or you run `opscrew destroy`. Keep `OPSCREW_DNSSRV_TOKEN` for that run.
+- **OpsCrew can't read the old zone** (each token is for one zone): provision names the address to look
+  for, and you delete those records in the dashboard.
+- **`opscrew destroy`** deletes the records of an earlier domain too, or lists them under what remains.
+
 ## Errors and what they mean
 
 - **`OPSCREW_DNSSRV_TOKEN was refused`:** create a new CLI token for the zone and export it again.
@@ -171,6 +185,17 @@ remove the edge or replace it with another, the names go first: once you approve
 plan that deletes the edge, provision shows a records plan that points them at the server, and deletes
 the edge only after that. If you refuse the records plan, nothing changes and the edge keeps serving
 the app. With another edge in its place, a further records plan then points the names at that one.
+
+**When you change or remove the domain behind an edge,** or move its DNS elsewhere while you remove the
+edge, the old name's records go first too, through a plan of their own for which you type the app's
+name. OpsCrew knows those names from its own record of the last provision, or without it from the
+edge's address in the infrastructure state: it looks in the old domain's zone for the app's names that
+point there, and leaves every name that points anywhere else. If the DNS has moved away and OpsCrew
+can't read the old zone, the approval names the address to look for, and you delete those records in
+the dashboard first. At Gcore and Fastly several apps can share one address, so there OpsCrew looks
+only at the domain the edge served last and its `www.`. If the DNS moves elsewhere and the edge stays,
+the records stay until the domain or the edge goes, so keep `OPSCREW_DNSSRV_TOKEN` for that run.
+
 A record OpsCrew did not create still stops provision before anything is created.
 
 **With Fastly, one stop can come later.** Fastly's record at `_acme-challenge.<domain>` would also
@@ -183,6 +208,9 @@ run `opscrew provision` again: it goes on with the records. Or remove `dns.edge`
 and `httpAllowedFrom: any`, and run it to serve the app directly.
 
 ### Without HTTPS for a while
+
+For an app people use, provision gets the certificate that Bunny.net checks on the server before the
+names move, through a host plan of its own.
 
 Bunny.net and Gcore get a certificate for your domain only once it points at them, and Fastly only
 once it sees the record that proves the domain:
@@ -209,6 +237,8 @@ has finished. The approvals say so before anything changes:
 - **Removing an edge:** the names point at the server again, which still accepts only the edge's
   requests.
 - **Replacing an edge with another:** the names point at the server until the new edge exists.
+
+If provision stops in between, it says so, and every later stop repeats it until a run has finished.
 
 Pick a quiet time, and merge the pull request right after provision, so the deploy runs.
 

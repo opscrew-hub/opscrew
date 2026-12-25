@@ -576,6 +576,8 @@ describe.skipIf(!shWorks())(
       expect(read(`${edgeDir()}/tls/.self-shop/origin.key`)).toContain("PRIVATE KEY");
       expect(deploy(false)).toBe(first);
       expect(deploy(true)).not.toBe(first);
+      // The marker of a certificate that Caddy didn't load yet goes with the reload.
+      expect(existsSync(`${edgeDir()}/tls/.self-shop/.reload`)).toBe(false);
     });
   },
 );

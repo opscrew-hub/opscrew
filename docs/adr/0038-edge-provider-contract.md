@@ -138,7 +138,14 @@ second one turns it on.
      When it deletes an edge, a records plan first points the names at the server, after this
      plan's approval and before its apply: refused, nothing changes, and no name is ever left at an
      edge that is gone. `destroy` removes the names first for the same reason. Between that change
-     and the deploy the server still answers only the old edge, and both approvals say so.
+     and the deploy the server still answers only the old edge, and both approvals say so; a stop
+     in between is recorded on this computer, and every later stop repeats it until a run finishes.
+     Names of an earlier domain are deleted first too. This computer's record of the last apply says
+     which; without it, the edge's address in the state's outputs does, and only names that point at
+     that address are deleted.
+     Names that an edit of the plan takes off the edge (another domain, none, no `www.`, or DNS
+     elsewhere with the edge gone) are read from this computer's record of the last apply and
+     deleted at the same point, by a removal plan that asks for the app's name.
   3. The records plan points the names, and writes Fastly's validation records. Its approval says
      how long HTTPS may fail, with Fastly too: its certificate comes some minutes after the
      validation records. Waiting for it before the names move would not help: the server takes only
@@ -215,9 +222,23 @@ edge, and `verify` skipped the domain checks for both and for `none`.
 - **A replaced certificate is loaded.** Caddy skips a configuration that didn't change, and the old
   certificate stays in its memory. Whatever replaces a certificate's files (a renewal, for previews too;
   a deploy with another origin certificate; the previews' setup) makes it load the same configuration
-  again with `Cache-Control: must-revalidate`. A deploy does so only when the files differ, since a
-  reload ends the open connections of the server's other apps. nginx and OpenLiteSpeed read them on
-  every reload.
+  again with `Cache-Control: must-revalidate`. It does so only when the files differ, since a reload
+  ends the open connections of the server's other apps. A folder `.reload` beside the certificate is
+  there from before its files change until a reload has succeeded, so a run that was cut off, or a
+  reload that failed, is made up for by the next deploy or daily renewal. nginx and OpenLiteSpeed read
+  the files on every reload.
+- **An app people use gets the server's certificate before its names move** to Bunny: DNS-01 needs no
+  traffic at the server, so a failure stops the run with the app as it was. It comes after the
+  infrastructure plan when the domain's DNS moves in the same run, or when the app leaves Fastly, whose
+  record holds `_acme-challenge`. The visitors' certificate can't come first:
+  [Bunny](https://bunny.net/docs/cdn/ssl-setup) issues it only for a name that points at it. The approval
+  that moves the names says how long HTTPS fails, for each edge.
+- **Names of an earlier domain** go first without an edge too: OpsCrew records the names it wrote in
+  OpsCrew Managed DNS at the server, and removes them through a plan of their own once the plan no longer
+  has them, or at the teardown. With `dns.provider: none` it can't, so the approval names the records to
+  change or delete before it.
+- **The DNS-01 credential on the server** is in a file of root's. Whoever holds the app's deploy key can
+  become root there, so it is no secret from them; that is why it is a second, smaller one.
 - **`status` and `verify`** read the renewing certificate's end date and its last renewal's result on
   the server, read-only, for apps and previews.
 

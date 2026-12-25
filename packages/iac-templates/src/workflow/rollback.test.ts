@@ -1811,6 +1811,24 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       expect(deploy(generateP256().privateKey)).toEqual([true]);
     });
 
+    it("loads the certificate of a deploy that was cut off before the reload (#607)", () => {
+      const upload = run(steps().upload, {
+        OPSCREW_ORIGIN_TLS: `${origin.certificate}${origin.key}`,
+      });
+      expect(upload.status, upload.output).toBe(0);
+      expect(run(steps().start).status).toBe(0);
+      const marker = tlsFile(".reload");
+      expect(existsSync(marker)).toBe(false);
+      mkdirSync(marker);
+      writeFileSync(join(work, "projects.log"), "");
+      const again = run(steps().start);
+      expect(again.status, again.output).toBe(0);
+      expect(readFileSync(join(work, "projects.log"), "utf8")).toContain(
+        "-H Cache-Control:must-revalidate",
+      );
+      expect(existsSync(marker)).toBe(false);
+    });
+
     it("puts the previous additions and certificate files back with the previous site when Caddy refuses them", () => {
       // What the server serves now: an earlier certificate, its key and client certificate.
       const served = {

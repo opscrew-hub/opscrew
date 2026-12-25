@@ -65,13 +65,19 @@ describe("opscrew verify checks a domain whose DNS is at Bunny, Gcore or anywher
     expect(`${none?.remediation} ${past?.message}`).not.toContain("Cloudflare");
   });
 
-  it("compares the address with the server without an edge", async () => {
-    const dns = { provider: "none", proxied: false };
-    expect(await dnsAt(dns, SERVER.ipv4)).toMatchObject({ status: "pass" });
-    const wrong = await dnsAt(dns, "198.51.100.20");
-    expect(wrong).toMatchObject({ status: "fail" });
-    expect(wrong?.remediation).toContain("at your DNS provider");
-  });
+  it.each([true, false])(
+    "accepts the user's own DNS without an edge, also with a proxy of theirs (proxied: %s)",
+    async (proxied) => {
+      const dns = { provider: "none", proxied };
+      expect(await dnsAt(dns, SERVER.ipv4)).toMatchObject({ status: "pass" });
+      const other = await dnsAt(dns, "198.51.100.20");
+      expect(other).toMatchObject({ status: "warn" });
+      expect(other?.remediation).toContain("at your DNS provider");
+      const none = await dnsAt(dns, undefined);
+      expect(none).toMatchObject({ status: "fail" });
+      expect(JSON.stringify([other, none])).not.toContain("Cloudflare");
+    },
+  );
 });
 
 describe("opscrew verify with an edge in front of OpsCrew Managed DNS (#599)", () => {

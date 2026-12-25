@@ -214,7 +214,12 @@ describe("opscrew_status: the app's components (FR-1331)", () => {
     stdout: string,
     exitCode = 0,
     github?: FakeGitHub,
-    deploys: { server?: string; github?: PromoteGitHubApi } = {},
+    deploys: {
+      server?: string;
+      github?: PromoteGitHubApi;
+      /** What the marker's read and `opscrew stop`'s own read of the app say. */
+      stopped?: { read: string; control: string };
+    } = {},
     snapshots?: string,
     appended = "",
   ) {
@@ -240,7 +245,11 @@ describe("opscrew_status: the app's components (FR-1331)", () => {
               ? (deploys.server ?? "")
               : command.includes("snapshot.sh")
                 ? (snapshots ?? stdout)
-                : stdout,
+                : command.includes("app-control.read")
+                  ? (deploys.stopped?.control ?? stdout)
+                  : command.includes("/.stopped")
+                    ? (deploys.stopped?.read ?? stdout)
+                    : stdout,
           stderr: "",
         }),
       };
@@ -343,6 +352,28 @@ describe("opscrew_status: the app's components (FR-1331)", () => {
         others: [],
       },
     });
+  });
+
+  it("says that the app was stopped on purpose, as text and data (#590)", async () => {
+    const marker = JSON.stringify({
+      stoppedAt: "2026-12-12T10:00:00Z",
+      runId: "local-0123456789ab",
+    });
+    const image = `sha256:${"a".repeat(64)}`;
+    const { text, data } = await call(
+      deployedPlan(),
+      "shop-app-1|exited\nshop-worker-1|exited\nshop-db-1|exited\n",
+      0,
+      undefined,
+      {
+        stopped: {
+          read: `---OPSCREW-STOPPED-PRESENT---\n${marker}\n`,
+          control: `===CONTAINERS===\naaaaaaaaaaaa|app|exited|2026-12-12T09:00:00Z|${image}\n===MARKER===\npresent\n${marker}\n===END===\n`,
+        },
+      },
+    );
+    expect(text).toContain("The app: stopped (since 2026-12-12 10:00 UTC) on app.");
+    expect(data).toMatchObject({ stopped: { since: "2026-12-12T10:00:00Z", servers: ["app"] } });
   });
 
   it("names the last snapshot, as text and data (024 US8)", async () => {

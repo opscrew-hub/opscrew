@@ -193,14 +193,22 @@ chmod 0600 "$TMP_KEY"
 if id deploy >/dev/null 2>&1; then
   chown deploy:deploy "$TLS_DIR" "$TMP_CERT" "$TMP_KEY"
 fi
+# The marker is there from before the files change until the proxy has loaded them, so a run that is
+# cut off, or a reload that fails, is made up for by the next one. Without a new certificate nothing
+# is reloaded: that would end the open connections of every app on the server.
+if [ "\${OPSCREW_TLS_RELOAD:-}" = yes ] || ! cmp -s "$TMP_CERT" "$TLS_DIR/origin.pem" || ! cmp -s "$TMP_KEY" "$TLS_DIR/origin.key"; then
+  mkdir -p "$TLS_DIR/.reload"
+fi
 mv -f "$TMP_CERT" "$TLS_DIR/origin.pem"
 mv -f "$TMP_KEY" "$TLS_DIR/origin.key"
 
-# Reload the shared edge proxy if Caddy is running (best-effort; first provision starts edge on first preview).
-if command -v docker >/dev/null 2>&1; then
-  CADDY_CID=$(docker ps --filter "label=com.docker.compose.project=opscrew-edge" --filter "label=com.docker.compose.service=caddy" -q 2>/dev/null | head -n 1 || true)
-  if [ -n "$CADDY_CID" ]; then
-    docker exec "$CADDY_CID" ${CADDY_FORCED_RELOAD} >/dev/null 2>&1 || true
+# Reload the shared edge proxy if Caddy is running (first provision starts edge on first preview).
+if [ -d "$TLS_DIR/.reload" ] && command -v docker >/dev/null 2>&1; then
+  if CADDY_CID=$(docker ps --filter "label=com.docker.compose.project=opscrew-edge" --filter "label=com.docker.compose.service=caddy" -q 2>/dev/null) &&
+    { [ -z "$CADDY_CID" ] || docker exec "$CADDY_CID" ${CADDY_FORCED_RELOAD} >/dev/null 2>&1; }; then
+    rmdir "$TLS_DIR/.reload"
+  else
+    echo "opscrew-dnssrv-tls: the proxy did not load the certificate; the next daily run tries again." >&2
   fi
 fi
 `;
@@ -250,17 +258,23 @@ export function renderAppTlsScript(): string {
   return reworded(wildcard, [
     [
       reload,
-      `# Reload the shared edge proxy when it runs (best-effort; the first deploy starts it).
-if command -v docker >/dev/null 2>&1; then
+      `# Reload the shared edge proxy when it runs (the first deploy starts it).
+if [ -d "$TLS_DIR/.reload" ] && command -v docker >/dev/null 2>&1; then
+  LOADED=yes
   for PROXY in caddy nginx openlitespeed; do
-    CID=$(docker ps --filter "label=com.docker.compose.project=opscrew-edge" --filter "label=com.docker.compose.service=$PROXY" -q 2>/dev/null | head -n 1 || true)
+    CID=$(docker ps --filter "label=com.docker.compose.project=opscrew-edge" --filter "label=com.docker.compose.service=$PROXY" -q 2>/dev/null) || LOADED=no
     [ -n "$CID" ] || continue
     case "$PROXY" in
-      caddy) docker exec "$CID" ${CADDY_FORCED_RELOAD} >/dev/null 2>&1 || true ;;
-      nginx) docker exec "$CID" sh -c 'nginx -t -q && nginx -s reload' >/dev/null 2>&1 || true ;;
-      openlitespeed) docker exec "$CID" sh /etc/opscrew/reload.sh >/dev/null 2>&1 || true ;;
+      caddy) docker exec "$CID" ${CADDY_FORCED_RELOAD} >/dev/null 2>&1 || LOADED=no ;;
+      nginx) docker exec "$CID" sh -c 'nginx -t -q && nginx -s reload' >/dev/null 2>&1 || LOADED=no ;;
+      openlitespeed) docker exec "$CID" sh /etc/opscrew/reload.sh >/dev/null 2>&1 || LOADED=no ;;
     esac
   done
+  if [ "$LOADED" = yes ]; then
+    rmdir "$TLS_DIR/.reload"
+  else
+    echo "opscrew-app-tls: the proxy did not load the certificate; the next daily run tries again." >&2
+  fi
 fi
 `,
     ],
@@ -532,7 +546,7 @@ export function planDnssrvAcmeTls(options: PlanDnssrvAcmeTlsOptions): HostPlan {
     title: `Configure wildcard Let's Encrypt TLS (*.${options.domain}) via OpsCrew Managed DNS ACME DNS-01`,
     scope: "app",
     state: "change",
-    reason: `Installs root-owned ${DNSSRV_ACME_HOOK_SCRIPT}, ${DNSSRV_ACME_ENV_FILE} (0600, root-only), daily renewal timer (${dnssrvTlsTimer(options.app)}), and obtains *.${options.domain} for /srv/edge/tls/${options.app}/origin.pem. After a renewal the proxy loads each renewed certificate; before, it went on with the old one until it restarted.`,
+    reason: `Installs root-owned ${DNSSRV_ACME_HOOK_SCRIPT}, ${DNSSRV_ACME_ENV_FILE} (0600, root-only), daily renewal timer (${dnssrvTlsTimer(options.app)}), and obtains *.${options.domain} for /srv/edge/tls/${options.app}/origin.pem. After a renewal the proxy loads the new certificate, and a load that failed is tried again the next day; before, the proxy went on with the old one until it restarted.`,
     params: {
       app: options.app,
       domain: options.domain,
@@ -695,8 +709,8 @@ if grep -qsF "/.dns01-$APP/" ${EDGE_DIR}/sites/"$APP".*; then used=yes; fi
       ["-wildcard", "-dns01"],
       ['if [ -d "$TLS_DIR" ]', 'if [ "$used" = no ] && [ -d "$TLS_DIR" ]'],
       [
-        'rm -f "$TLS_DIR/origin.pem" "$TLS_DIR/origin.key"',
-        'rm -f "$TLS_DIR/origin.pem" "$TLS_DIR/origin.key"\n  rmdir "$TLS_DIR" 2>/dev/null || true',
+        'rmdir "$TLS_DIR/.reload" 2>/dev/null || true',
+        'rmdir "$TLS_DIR/.reload" 2>/dev/null || true\n  rmdir "$TLS_DIR" 2>/dev/null || true',
       ],
       // The hook of every DNS provider.
       ['rm -f "$HOOK" "$TLS_SCRIPT"', `rm -f "$HOOK" ${DNSSRV_ACME_HOOK_SCRIPT}-* "$TLS_SCRIPT"`],
@@ -757,6 +771,7 @@ if command -v certbot >/dev/null 2>&1; then
 fi
 if [ -d "$TLS_DIR" ] && [ ! -L "$TLS_DIR" ]; then
   rm -f "$TLS_DIR/origin.pem" "$TLS_DIR/origin.key"
+  rmdir "$TLS_DIR/.reload" 2>/dev/null || true
 fi
 if [ "$SHARED" = yes ]; then
   rm -f "$HOOK" "$TLS_SCRIPT" "$SERVICE_UNIT" "$TIMER_UNIT"
@@ -924,7 +939,7 @@ mv -f "$env_tmp" "$ENV_FILE"
 
 systemctl daemon-reload
 systemctl enable --now "opscrew-dnssrv-tls@$APP.timer"
-OPSCREW_APP="$APP" OPSCREW_WILDCARD_DOMAIN="$DOMAIN" OPSCREW_ACME_EMAIL="$ACME_EMAIL" OPSCREW_DNSSRV_ACME_ENV="$ENV_FILE" "$TLS_SCRIPT"`,
+OPSCREW_APP="$APP" OPSCREW_WILDCARD_DOMAIN="$DOMAIN" OPSCREW_ACME_EMAIL="$ACME_EMAIL" OPSCREW_DNSSRV_ACME_ENV="$ENV_FILE" OPSCREW_TLS_RELOAD=yes "$TLS_SCRIPT"`,
     ),
     verify: buildScript(
       "dnssrv-acme-tls.verify",

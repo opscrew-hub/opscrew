@@ -3,11 +3,11 @@
  * records point at the edge, the server's certificate comes through the domain's DNS, and an edge
  * that issues its certificate only then gets a second infrastructure plan with its own approval.
  */
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { HostFactsSchema } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest, FetchLike, ResourceChange } from "@opscrew/contracts";
-import { findExecutable } from "@opscrew/core";
+import { findExecutable, OpsCrewError, Redactor } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import {
   type DeployPlan,
@@ -16,13 +16,18 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { createDnssrvClient } from "../dnssrv/client";
 import { dnssrvDrift } from "../dnssrv/drift";
 import {
+  closedFor,
   edgeCertificateNote,
+  edgeRecordFile,
   readDnssrvEdge,
   recordCertificate,
+  recordDnssrvEdge,
   recordedCertificate,
 } from "../dnssrv/edge";
+import { leftAtEdge } from "../dnssrv/left";
 import { FakeDnssrv } from "../dnssrv/testing";
 import { replaceToken } from "../rotate/tokens";
 import type { PublicAddressLookup } from "../shared/public-dns";
@@ -39,22 +44,29 @@ import {
   SERVER_IPV4,
   SERVER_IPV6,
   testPlan,
+  writeFakeState,
 } from "../testing";
 import { noOtherApps } from "../testing/other-apps";
 import {
+  certificateFirst,
   deployedEdge,
   edgeApprovalNotes,
   leavesEdgeNote,
+  namesBeforeEdgeGoes,
+  newEdgeNotes,
   originCertificateStep,
   preflightOriginCertificate,
   withServedEdgeNames,
 } from "./dnssrv-edge";
+import { ownDnsNote } from "./own-dns";
 import { runProvision } from "./run";
 import type { ProvisionServices } from "./types";
 
 const DOMAIN = "app.example.com";
 const EDGE_HOST = "opscrew-shop.b-cdn.net";
 const EDGE_IP = "198.51.100.20";
+/** The edge as an apply records it. */
+const EDGE = { displayName: "Bunny.net", cname: EDGE_HOST, ipv4: [], ipv6: [], validation: [] };
 /** What the approval of the second infrastructure plan says. */
 const SECOND = /plan 2 of 2/;
 const HCLOUD = fakeSecret("hcloud-token");
@@ -507,6 +519,321 @@ describe.skipIf(!findExecutable("git"))(
       expect(again.reporter.text()).toContain("OpsCrew didn't check that setup");
     });
 
+    describe("a domain that leaves together with its edge, or its DNS elsewhere", () => {
+      const NEW = "new.example.com";
+      const gone = [edgeChange("bunnynet_pullzone", "delete")];
+      const kept = [edgeChange("bunnynet_pullzone_hostname", "replace")];
+      const moved = (plan: DeployPlan): DeployPlan => ({
+        ...plan,
+        dns: { ...plan.dns, domain: NEW },
+      });
+      const without = (plan: DeployPlan): DeployPlan => {
+        const { domain: _domain, zone: _zone, ...dns } = directPlan(plan).dns;
+        // Only `none` may go without a domain.
+        return { ...directPlan(plan), dns: { ...dns, provider: "none" } };
+      };
+      const elsewhere = (plan: DeployPlan): DeployPlan => ({
+        ...directPlan(plan),
+        dns: { ...directPlan(plan).dns, provider: "none" },
+      });
+      const cases = [
+        ["changed, the edge kept", moved, kept],
+        ["changed, the edge removed", (plan: DeployPlan) => directPlan(moved(plan)), gone],
+        ["removed with the edge", without, gone],
+        ["in other DNS, the edge removed", elsewhere, gone],
+      ] as const;
+      const changes = (last: readonly ResourceChange[]) => (applied: number) =>
+        applied < 2 ? undefined : applied === 2 ? [...last] : [];
+
+      for (const [what, change, last] of cases) {
+        it(`leaves no name at Bunny.net: the domain ${what}`, async () => {
+          const w = await setup({ changes: changes(last) });
+          await runProvision(w.deps, { services: w.services });
+          await w.edit(change);
+          const before = w.handler.requests.length;
+          await runProvision(w.deps, { services: w.services });
+
+          expect(w.atApply[2]?.filter((record) => record.includes(` ${DOMAIN} `))).toEqual([]);
+          expect(records(w.dns).join(" ")).not.toContain(` ${DOMAIN} `);
+          const asked = w.handler.requests.slice(before).filter((r) => r.kind === "iac-apply");
+          // The infrastructure's approval names it before anything changes; the deletion is typed.
+          expect(asked[0]?.details).toContain(DOMAIN);
+          expect(asked[0]?.details).toContain("OpsCrew Managed DNS");
+          expect(asked[0]?.details).toContain("Bunny.net");
+          expect(asked[1]?.title).toContain("Delete");
+          expect(asked[1]).toMatchObject({ allowDestroy: true, confirmPhrase: "shop" });
+        });
+
+        it(`changes nothing when that is refused: the domain ${what}`, async () => {
+          let refuse = false;
+          const w = await setup({
+            changes: changes(last),
+            answer: ({ title }) => !(refuse && title.includes("Delete the OpsCrew Managed DNS")),
+          });
+          await runProvision(w.deps, { services: w.services });
+          await w.edit(change);
+          refuse = true;
+          await expect(runProvision(w.deps, { services: w.services })).rejects.toThrow(
+            /Nothing was changed/,
+          );
+          expect(w.engine.applied).toHaveLength(2);
+          expect(records(w.dns)).toEqual([`CNAME ${DOMAIN} ${EDGE_HOST}`]);
+          // The next run still knows of the name.
+          refuse = false;
+          await runProvision(w.deps, { services: w.services });
+          expect(records(w.dns).join(" ")).not.toContain(` ${DOMAIN} `);
+        });
+      }
+
+      it("shows the deletion's own hash in a plan-only run, and changes nothing", async () => {
+        const w = await setup({ changes: changes(gone) });
+        await runProvision(w.deps, { services: w.services });
+        await w.edit(elsewhere);
+        const shown = await runProvision(w.deps, { services: w.services, planOnly: true });
+        expect(shown.leftRecordsPlanHash).toMatch(/^[0-9a-f]{64}$/);
+        expect(w.deps.reporter.text()).toContain(`delete CNAME ${DOMAIN}`);
+        expect(records(w.dns)).toEqual([`CNAME ${DOMAIN} ${EDGE_HOST}`]);
+      });
+
+      it("keeps the names while the same edge serves them with DNS elsewhere, and remembers them", async () => {
+        const w = await setup();
+        const plan = bunnyPlan();
+        await recordDnssrvEdge(w.deps.paths, plan, EDGE);
+        w.dns.add(DOMAIN, "CNAME", EDGE_HOST);
+        const client = () => w.dns;
+        const other: DeployPlan = { ...plan, dns: { ...plan.dns, provider: "none" } };
+        expect(await leftAtEdge(w.deps, { plan: other, client })).toBeUndefined();
+        const later = await leftAtEdge(w.deps, { plan: elsewhere(plan), client });
+        expect(later).toMatchObject({ names: [DOMAIN], displayName: "Bunny.net" });
+      });
+
+      it("leaves a name that points elsewhere by now, and asks nothing", async () => {
+        const w = await setup();
+        await recordDnssrvEdge(w.deps.paths, bunnyPlan(), EDGE);
+        w.dns.add(DOMAIN, "CNAME", "another-app.b-cdn.net");
+        const plan = moved(bunnyPlan());
+        expect(await leftAtEdge(w.deps, { plan, client: () => w.dns })).toBeUndefined();
+      });
+
+      it("keeps the name an app serves from now on as www., and takes www. off the edge first", async () => {
+        const w = await setup();
+        const plan = bunnyPlan();
+        const at = (domain: string, www: boolean): DeployPlan => ({
+          ...plan,
+          dns: { ...plan.dns, domain, www },
+        });
+        await recordDnssrvEdge(w.deps.paths, at("example.com", true), EDGE);
+        w.dns.add("example.com", "ALIAS", EDGE_HOST);
+        w.dns.add("www.example.com", "CNAME", EDGE_HOST);
+        const client = () => w.dns;
+        const toWww = await leftAtEdge(w.deps, { plan: at("www.example.com", false), client });
+        expect(toWww?.names).toEqual(["example.com"]);
+        const noWww = await leftAtEdge(w.deps, { plan: at("example.com", false), client });
+        expect(noWww?.names).toEqual(["www.example.com"]);
+      });
+
+      it("says what it can't see: a zone that isn't there", async () => {
+        const w = await setup();
+        await recordDnssrvEdge(w.deps.paths, bunnyPlan(), EDGE);
+        w.dns.zones.clear();
+        const plan = elsewhere(bunnyPlan());
+        const left = await leftAtEdge(w.deps, { plan, client: () => w.dns });
+        expect(left?.unseen).toBe(true);
+        expect(edgeApprovalNotes(plan, gone, left).join(" ")).toMatch(
+          /app\.example\.com.*can't read.*OpsCrew dashboard/,
+        );
+      });
+
+      describe("without this computer's record of the edge", () => {
+        const SHARED = "cl-ab12cd34.gcdn.co";
+        /** The first run's state, and a record file that is gone. */
+        const forgotten = async (world: World, change: (plan: DeployPlan) => DeployPlan) => {
+          const w = await setup(world);
+          await runProvision(w.deps, { services: w.services });
+          await w.edit(change);
+          await rm(edgeRecordFile(w.deps.paths));
+          await writeFakeState(w.deps.paths);
+          return w;
+        };
+        const state = (cname: string, id = "bunny") => ({
+          id,
+          outputs: async () => ({ url: `https://${DOMAIN}`, edge_cname_target: cname }),
+        });
+
+        for (const [what, change, last] of cases) {
+          it(`finds the names by the edge's address in the state: the domain ${what}`, async () => {
+            const w = await forgotten({ changes: changes(last) }, change);
+            // A name from an earlier edit, one that points elsewhere, and one of the user's own.
+            w.dns.add("old.example.com", "CNAME", EDGE_HOST);
+            w.dns.add("shop.example.com", "CNAME", "opscrew-other.b-cdn.net");
+            w.dns.add("mine.example.com", "CNAME", EDGE_HOST, "user");
+            const before = w.handler.requests.length;
+            await runProvision(w.deps, { services: w.services });
+
+            const there = w.atApply[2]?.join(" ") ?? "";
+            expect(there).not.toContain(` ${DOMAIN} `);
+            expect(there).not.toContain(" old.example.com ");
+            expect(there).toContain(" shop.example.com ");
+            expect(there).toContain(" mine.example.com ");
+            const asked = w.handler.requests.slice(before).filter((r) => r.kind === "iac-apply");
+            for (const name of [DOMAIN, "old.example.com", EDGE_HOST]) {
+              expect(asked[0]?.details).toContain(name);
+              expect(asked[1]?.details).toContain(name);
+            }
+            expect(asked[1]).toMatchObject({ allowDestroy: true, confirmPhrase: "shop" });
+          });
+        }
+
+        it("looks at the app's own names only at an address its other apps may share", async () => {
+          const w = await setup();
+          w.dns.add(DOMAIN, "CNAME", SHARED);
+          w.dns.add("shop.example.com", "CNAME", SHARED);
+          const plan = moved(bunnyPlan());
+          const left = await leftAtEdge(w.deps, {
+            ...{ plan, client: () => w.dns, state: state(SHARED, "gcore") },
+          });
+          expect(left).toMatchObject({ names: [DOMAIN], displayName: "Gcore" });
+        });
+
+        it("names the address to look for when the DNS moved away and it can't look", async () => {
+          for (const client of [
+            () => createDnssrvClient({ fetch: bunnyApi(), env: {}, redactor: new Redactor() }),
+            () => new FakeDnssrv([]),
+          ]) {
+            const w = await setup();
+            const plan = elsewhere(bunnyPlan());
+            const left = await leftAtEdge(w.deps, { plan, client, state: state(EDGE_HOST) });
+            expect(left).toMatchObject({ unseen: true, names: [DOMAIN] });
+            const note = edgeApprovalNotes(plan, gone, left).join(" ");
+            expect(note).toContain(DOMAIN);
+            expect(note).toContain(EDGE_HOST);
+            expect(note).toMatch(/before you approve this/);
+          }
+        });
+
+        it("remembers the names an edge keeps serving after the DNS moved elsewhere", async () => {
+          const w = await forgotten({}, (plan) => ({
+            ...plan,
+            dns: { ...plan.dns, provider: "none" },
+          }));
+          await runProvision(w.deps, { services: w.services });
+          expect(records(w.dns)).toEqual([`CNAME ${DOMAIN} ${EDGE_HOST}`]);
+          const later = await leftAtEdge(w.deps, {
+            ...{ plan: elsewhere(bunnyPlan()), client: () => w.dns },
+          });
+          expect(later).toMatchObject({ names: [DOMAIN], displayName: "Bunny.net" });
+        });
+
+        it("asks nothing with nothing left there, or without an edge in the state", async () => {
+          const w = await setup();
+          const plan = moved(bunnyPlan());
+          const client = () => w.dns;
+          expect(await leftAtEdge(w.deps, { plan, client, state: state(EDGE_HOST) })).toBe(
+            undefined,
+          );
+          w.dns.add(DOMAIN, "CNAME", EDGE_HOST);
+          const outputs = async () => ({ url: `https://${DOMAIN}` });
+          expect(
+            await leftAtEdge(w.deps, { plan, client, state: { id: "bunny", outputs } }),
+          ).toBeUndefined();
+        });
+      });
+    });
+
+    it("records a certificate for the leaving edge only when the server has one", async () => {
+      const gone = [edgeChange("fastly_service_vcl", "delete")];
+      const plan = directPlan(bunnyPlan());
+      const w = await setup();
+      const look = (said: string | undefined) =>
+        namesBeforeEdgeGoes(w.deps, {
+          plan,
+          changes: gone,
+          client: w.dns,
+          address: async () => ({ ipv4: SERVER_IPV4 }),
+          command: "opscrew provision",
+          phase: "provision",
+          server: async () => {
+            if (said === undefined) throw new Error("no answer");
+            return {
+              name: "app",
+              remote: {
+                host: SERVER_IPV4,
+                run: async () => ({ exitCode: 0, stdout: said, stderr: "" }),
+              },
+              facts: w.host.facts,
+              apply: (remote, hostPlan, options) => w.host.apply(remote, hostPlan, options),
+              verifyLogin: async () => true,
+              sshPort: 22,
+              alone: true,
+            };
+          },
+        });
+      await look(undefined);
+      expect(await recordedCertificate(w.deps.paths)).toBeUndefined();
+      await look("look=app-tls\n");
+      expect(await recordedCertificate(w.deps.paths)).toBeUndefined();
+      await look(renewing(DOMAIN));
+      expect(await recordedCertificate(w.deps.paths)).toEqual({ domain: DOMAIN, www: false });
+    });
+
+    it("says in every later stop that nobody reaches the app, until a run finishes", async () => {
+      let refuse = false;
+      let fails = true;
+      const w = await setup({
+        changes: (applied) =>
+          applied < 2
+            ? undefined
+            : applied === 2
+              ? [edgeChange("bunnynet_pullzone", "delete")]
+              : [],
+        answer: ({ title }) => !(refuse && !title.includes("Managed DNS")),
+      });
+      await runProvision(w.deps, { services: w.services });
+      await w.edit(directPlan);
+      const apply = w.engine.apply.bind(w.engine);
+      w.engine.apply = async (...args) => {
+        if (fails) throw new OpsCrewError("ENGINE_FAILED", "The apply failed.");
+        return apply(...args);
+      };
+      const unreachable = /nobody reaches the app.*Bunny\.net/;
+      const stop = () => runProvision(w.deps, { services: w.services });
+      await expect(stop()).rejects.toThrow(unreachable);
+      await expect(stop()).rejects.toThrow(unreachable);
+      refuse = true;
+      await expect(stop()).rejects.toThrow(unreachable);
+      refuse = false;
+      fails = false;
+      await runProvision(w.deps, { services: w.services });
+      expect(await closedFor(w.deps.paths)).toBeUndefined();
+    });
+
+    it("shows in a plan-only run what adding Fastly to a live app means", async () => {
+      const live = bunnyPlan();
+      const w = await setup({
+        plan: DeployPlanSchema.parse({
+          ...live,
+          dns: { ...live.dns, edge: "fastly" },
+          deployment: { ...live.deployment, lastApplyAt: "2026-12-01T10:00:00.000Z" },
+        }),
+        changes: () => [edgeChange("fastly_service_vcl", "create")],
+      });
+      w.deps.env.FASTLY_API_KEY = BUNNY_KEY;
+      const services: ProvisionServices = {
+        ...w.services,
+        edgeFetch: (async (url: string | URL) =>
+          new Response(
+            JSON.stringify(
+              String(url).includes("public-ip-list")
+                ? { addresses: ["23.235.32.0/20"], ipv6_addresses: ["2a04:4e40::/32"] }
+                : { id: "tok-1" },
+            ),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          )) as unknown as FetchLike,
+      };
+      await runProvision(w.deps, { services, planOnly: true });
+      expect(w.deps.reporter.text()).toContain("takes web traffic from Fastly only");
+    });
+
     it("stops the second plan when it would delete something or change more than the edge", async () => {
       for (const extra of [
         edgeChange("bunnynet_pullzone", "replace"),
@@ -669,16 +996,72 @@ describe.skipIf(!findExecutable("git"))(
       expect(w.engine.applied).toEqual([]);
     });
 
-    it("only warns for an app that is deployed like that already", async () => {
+    it("only warns for an app that ran behind that edge already, and refuses a new edge", async () => {
       const w = await setup({
         dns: { provider: "none" },
         token: null,
         deployment: { lastApplyAt: "2026-12-01T00:00:00.000Z" },
       });
-      await runProvision(w.deps, { services: w.services });
+      const plan = await w.plan();
+      const check = () =>
+        preflightOriginCertificate(w.deps, plan, undefined, w.services, "opscrew provision");
+      // Live without an edge until now: Bunny.net would be new.
+      await expect(check()).rejects.toThrow(/Nothing was changed/);
+      const infra = join(w.deps.paths.root, "opscrew/infra/prod");
+      await mkdir(infra, { recursive: true });
+      await writeFile(
+        join(infra, "main.tf"),
+        'module "edge" {\n  source = "../modules/bunny-edge"\n',
+      );
+      await check();
       expect(w.deps.reporter.text()).toContain("Once the server's certificate ends");
-      expect(w.acmeSteps()).toEqual([]);
     });
+
+    it.each([
+      ["OpsCrew Managed DNS", {}, {}],
+      ["Bunny DNS", dns, { OPSCREW_BUNNY_ACME_KEY: bunnyAcmeKey }],
+    ])(
+      "gets the server's certificate before the names of a live app move (%s)",
+      async (_n, at, env) => {
+        const behind = bunnyPlan(at);
+        let refuse = true;
+        const w = await setup({
+          plan: directPlan(behind),
+          env,
+          changes: (applied) =>
+            applied === 1 ? [edgeChange("bunnynet_pullzone", "create")] : undefined,
+          answer: ({ title }) => !(refuse && title.includes("server's certificate")),
+        });
+        await runProvision(w.deps, { services: w.services });
+        await w.edit((plan) => ({ ...plan, dns: behind.dns, security: behind.security }));
+
+        // Refused: the app runs on as it did, and its names stay.
+        const [names, asked] = [records(w.dns), w.handler.requests.length];
+        await expect(runProvision(w.deps, { services: w.services })).rejects.toThrow();
+        expect(w.engine.applied).toHaveLength(1);
+        expect(records(w.dns)).toEqual(names);
+
+        refuse = false;
+        const applied: number[] = [];
+        const apply = w.host.apply.bind(w.host);
+        w.host.apply = (remote, plan, options) => {
+          if (plan.steps.some(({ id }) => id === "dnssrv-acme-tls")) {
+            applied.push(w.engine.applied.length);
+            expect(records(w.dns)).toEqual(names);
+          }
+          return apply(remote, plan, options);
+        };
+        await runProvision(w.deps, { services: w.services });
+        expect(applied[0]).toBe(1);
+        // The approval that moves the names says how long visitors get an error.
+        const said = w.handler.requests
+          .slice(asked)
+          .map(({ details }) => details)
+          .join("\n");
+        expect(said).toMatch(/HTTPS fails.*second infrastructure plan/s);
+        expect(said).toMatch(/up to about half an hour/);
+      },
+    );
   },
 );
 
@@ -719,6 +1102,100 @@ describe("an app that changes its edge (#607)", () => {
     expect(
       leavesEdgeNote(planOf({ edge: undefined, proxied: false }, deployed), "gcore"),
     ).toBeUndefined();
+  });
+
+  it("names the gap before the names of a live app move to each edge", () => {
+    const deployed = { lastApplyAt: at };
+    const bunny = planOf({ provider: "gcore", edge: "bunny" }, deployed);
+    const [toBunny] = newEdgeNotes(bunny, undefined);
+    expect(toBunny).toMatch(/second infrastructure plan/);
+    expect(toBunny).toMatch(/up to about half an hour/);
+    const [toGcore] = newEdgeNotes(planOf({ provider: "gcore", edge: undefined }, deployed));
+    expect(toGcore).toContain("up to about half an hour");
+    expect(toGcore).not.toContain("second infrastructure plan");
+    const [toFastly] = newEdgeNotes(planOf({ provider: "bunny", edge: "fastly" }, deployed));
+    expect(toFastly).toMatch(/up to an hour/);
+    expect(toFastly).toMatch(/takes web traffic from Fastly only/);
+    const [byHand] = newEdgeNotes(planOf({ provider: "none", edge: "gcore" }, deployed));
+    expect(byHand).toMatch(/at your DNS provider/);
+    // A new app, the same edge, and names that a records plan of their own moves.
+    expect(newEdgeNotes(planOf({ provider: "gcore", edge: "bunny" }, {}))).toEqual([]);
+    expect(newEdgeNotes(bunny, "bunny")).toEqual([]);
+    expect(newEdgeNotes(planOf({}, deployed))).toEqual([]);
+  });
+
+  it("asks for the certificate first only where the domain's DNS already is", async () => {
+    const main = async (text: string) => {
+      const deps = await createTestPhaseDeps({
+        runner: {
+          run: async (_command: string, args: readonly string[]) => ({
+            exitCode: 0,
+            stderr: "",
+            stdout: args.at(-1)?.endsWith("main.tf") ? text : "{}",
+          }),
+        },
+      } as Parameters<typeof createTestPhaseDeps>[0]);
+      return certificateFirst(
+        deps,
+        planOf({ provider: "gcore", edge: "bunny" }, { lastApplyAt: at }),
+        undefined,
+      );
+    };
+    expect(await main('module "edge" {\n  source = "../modules/gcore-edge"\n')).toBe(true);
+    expect(await main('module "dns" {\n  source = "../modules/cloudflare-dns"\n')).toBe(false);
+  });
+
+  it("asks for it later behind Fastly, whose record holds the name of the check", async () => {
+    const deps = await createTestPhaseDeps();
+    const plan = planOf({}, { lastApplyAt: at });
+    expect(await certificateFirst(deps, plan, undefined)).toBe(true);
+    expect(await certificateFirst(deps, plan, "fastly")).toBe(false);
+    expect(await certificateFirst(deps, plan, "bunny")).toBe(false);
+  });
+
+  describe("a name in the user's own DNS", () => {
+    const committed = async (main: string, tfvars = '{ "www": true }') =>
+      createTestPhaseDeps({
+        runner: {
+          run: async (_command: string, args: readonly string[]) => ({
+            exitCode: 0,
+            stderr: "",
+            stdout: args.at(-1)?.endsWith("main.tf") ? main : tfvars,
+          }),
+        },
+      } as Parameters<typeof createTestPhaseDeps>[0]);
+    const GCORE =
+      'module "edge" {\n  source = "../modules/gcore-edge"\n  manage_dns        = false\n}\n';
+    const served = { lastApplyAt: at, url: `https://${DOMAIN}` };
+    const gcore = { provider: "none", edge: "gcore", www: true };
+
+    it("is named before the approval that takes it off the edge", async () => {
+      const deps = await committed(GCORE);
+      const note = (dns: Record<string, unknown>) => ownDnsNote(deps, planOf(dns, served), {});
+      expect(await note(gcore)).toBeUndefined();
+      const changed = await note({ ...gcore, domain: "new.example.com" });
+      expect(changed).toContain(`${DOMAIN} and www.${DOMAIN}`);
+      expect(changed).toMatch(/at your DNS provider.*Gcore.*before you approve this/);
+      expect(await note({ ...gcore, edge: undefined, proxied: false })).toContain("Gcore");
+      expect(await note({ ...gcore, www: false })).toContain(`www.${DOMAIN}`);
+      // DNS that OpsCrew writes: its own plans take the names away.
+      const managed = await committed(`${GCORE}output "edge_cname_target" {\n}\n`);
+      const moved = planOf({ ...gcore, domain: "new.example.com" }, served);
+      expect(await ownDnsNote(managed, moved, {})).toBeUndefined();
+    });
+
+    it("is named before a teardown, and without an edge too", async () => {
+      const behind = await ownDnsNote(await committed(GCORE), planOf(gcore, served), {
+        teardown: true,
+      });
+      expect(behind).toMatch(/Gcore.*before you confirm/);
+      const direct = await committed("");
+      const plan = (domain: string) =>
+        planOf({ provider: "none", edge: undefined, proxied: false, domain }, served);
+      expect(await ownDnsNote(direct, plan(DOMAIN), { teardown: true })).toMatch(/the server/);
+      expect(await ownDnsNote(direct, plan(DOMAIN), {})).toBeUndefined();
+      expect(await ownDnsNote(direct, plan("new.example.com"), {})).toContain(DOMAIN);
+    });
   });
 
   it("reads the edge it was behind from the committed infrastructure", async () => {

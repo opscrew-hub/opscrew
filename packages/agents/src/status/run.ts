@@ -83,7 +83,7 @@ import {
 import { readLinks, readPublishedPorts, serverShell, unpublishedOnNetwork } from "./servers";
 import { siteStatusReport } from "./site";
 import { type SnapshotStatus, snapshotStatusReport } from "./snapshots";
-import { type AppClosedStatus, type AppStoppedStatus, appStoppedReport } from "./stopped";
+import { type AppClosedStatus, type AppStoppedOnPurpose, appStoppedReport } from "./stopped";
 import { emailTerminationStatusReport, type PendingEmailTermination } from "./termination";
 
 /** Options of {@link readServerContainers} and {@link readComponentStatus}. */
@@ -283,8 +283,8 @@ export interface ComponentStatusReport {
   snapshot?: SnapshotStatus;
   /** Scaling controllers (crash-loop rollback, autoscaler) on the app's server (058, ADR 0042). */
   controllers?: ControllersStatus;
-  /** Whether the app was stopped on purpose (`.stopped` marker or Portainer status 2, 079). */
-  stopped?: AppStoppedStatus;
+  /** `opscrew stop` stopped the app, and it is still down since then: when and where (079, #590). */
+  stopped?: AppStoppedOnPurpose;
   /** `opscrew maintenance on` closed the app: since when, why and on which servers (107). */
   closed?: AppClosedStatus;
   /** Servers at a `confirm-by-email` provider still awaiting email confirmation of termination. */
@@ -422,7 +422,7 @@ async function serverStatusReport(
     const components = await componentsReport(deps, plan, home.options, openedShells);
     const stopped =
       components.status !== undefined && linuxGsmOf(plan) === undefined
-        ? await appStoppedReport(deps, plan, home.options, openedShells)
+        ? await appStoppedReport(deps, plan, home.options, openedShells, components.status)
         : undefined;
     // The apps from other repositories on a server OpsCrew created, once it could be read (FR-3015).
     const others =
@@ -450,9 +450,7 @@ async function serverStatusReport(
         monitoring.lines,
       ),
       ...(monitoring.monitoring !== undefined ? { monitoring: monitoring.monitoring } : {}),
-      ...(stopped !== undefined && stopped.status.kind !== "absent"
-        ? { stopped: stopped.status }
-        : {}),
+      ...(stopped?.stopped === undefined ? {} : { stopped: stopped.stopped }),
       ...(stopped?.closed === undefined ? {} : { closed: stopped.closed }),
     };
     // Nothing runs on a server, in Portainer or on this computer before provision ran.
