@@ -690,7 +690,7 @@ describe.skipIf(!findExecutable("git"))("opscrew provision for the user's Portai
       message: expect.stringMatching(
         /The rotation of db in prod is unfinished.*Nothing was changed/s,
       ),
-      hint: expect.stringContaining("`opscrew provision`"),
+      hint: expect.stringContaining("`opscrew rotate db`"),
     });
     expect(s.handler.requests).toEqual([]);
   });
@@ -731,7 +731,7 @@ describe.skipIf(!findExecutable("git"))("opscrew provision for the user's Portai
         await writeFile(file, JSON.stringify(values));
       } else {
         await rm(file);
-        await rm(join(s.deps.paths.projectHomeDir, "app_values.json"));
+        await rm(join(s.deps.paths.projectHomeDir, "app_values.json"), { force: true });
       }
       if (kept === "neither record nor connection") {
         await rm(s.deps.paths.projectHomeDir, { recursive: true });

@@ -49,6 +49,7 @@ import type { PhaseDeps } from "../context";
 import { portainerNotes } from "../design/portainer";
 import { requirePostgisArch } from "../design/postgres-extensions";
 import { builderBranch } from "../environments/branches";
+import { commandFlags } from "../environments/choice";
 import {
   type PortainerSwarm,
   portainerSwarmStack,
@@ -60,6 +61,7 @@ import {
   withSwarmStack,
   withSwarmTemplate,
 } from "../portainer/swarm";
+import { readPendingRotation, unfinishedRotation } from "../rotate/values-pending";
 import { planFile } from "../runners/words";
 import { knownRecipients } from "../secrets/store";
 import {
@@ -1183,6 +1185,16 @@ export async function provisionPortainer(
     facts.stacks.find((stack) => stack.name === portainerStackName(plan))
   )?.envFingerprints;
   const secretVariables = portainerSecretVariables(plan);
+  // An unfinished rotation gave the stack other values than this computer keeps, or will.
+  const rotation = await readPendingRotation(deps);
+  if (rotation !== undefined) {
+    throw unfinishedRotation(
+      rotation,
+      deps.paths.environment,
+      await commandFlags(root, deps.paths.environment, deps.paths.app),
+      "and provision would give the app values the rotation is replacing. Nothing was changed.",
+    );
+  }
   await requireSameValues(deps, plan, {
     again: command,
     planOnly: options.planOnly,
