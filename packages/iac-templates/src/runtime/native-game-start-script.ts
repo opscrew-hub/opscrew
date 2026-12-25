@@ -95,7 +95,7 @@ export const START_SCRIPT_AGENT = String.raw`  function lastStart(token) {
   }
   // Whether the service starts or waits to, as after a boot: its start script may then work on the
   // game's files, so nothing but a stop changes anything.
-  const GAME_STARTS = "The game is starting, and its start script may still run. Wait until it has started, or stop it.";
+  const GAME_STARTS = "The game is starting or stopping, and its start script may still run. Wait until that is done, or stop it.";
   async function gameStarts(action) {
     if (action === "stop") return false;
     const shown = await execute(SYSTEMCTL, ["show", "--property=ActiveState", "--property=Job", unit], 4000);

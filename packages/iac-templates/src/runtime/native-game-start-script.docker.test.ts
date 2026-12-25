@@ -257,7 +257,9 @@ chmod 644 /etc/dash/cert.pem`);
     });
     expect(status).toMatchObject({ status: "activating", startScript: { state: "running" } });
     for (const action of ["start", "restart", "world-backup", "game-update"]) {
-      expect(ask(action)).toMatchObject({ error: expect.stringContaining("The game is starting") });
+      expect(ask(action)).toMatchObject({
+        error: expect.stringContaining("The game is starting or stopping"),
+      });
     }
     // Longer than the agent waits between two looks at RCON's settings.
     await sleep(15_000);

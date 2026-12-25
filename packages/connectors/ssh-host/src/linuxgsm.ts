@@ -1415,8 +1415,8 @@ fi`,
   // Empty for a plan without ports and public ports, whose scripts stay as they were.
   const ports = linuxGsmPortScripts(data);
   // So is this one without a start script.
-  // The helper and its folder come before the unit that needs them, and go after it: a step cut off
-  // in between never leaves a unit that can't start.
+  // The helper and its folder come before the unit that needs them, and go once systemd has read the
+  // unit without them: a step cut off in between never leaves a unit that can't start.
   const start = startScriptLines(startScriptGame(data.app, data.serverScript), data);
 
   const checkAndVerifyParams =
@@ -1842,8 +1842,8 @@ fi
 # A restore's drop-in keeps the game stopped only while a restore holds the app: a stale one goes.
 ${restoreHolds(data.app)} || ${removeRestoreGuard(linuxGsmUnitPath(data.app))}
 
-${ports.applyUfw}${data.startScript === undefined ? start.apply : ""}systemctl daemon-reload
-systemctl enable --now "$UNIT_NAME" || fail "${start.startFailure}"`,
+${ports.applyUfw}systemctl daemon-reload
+${data.startScript === undefined ? start.apply : ""}systemctl enable --now "$UNIT_NAME" || fail "${start.startFailure}"`,
     ),
     verify: buildScript(
       "linuxgsm.install.verify",

@@ -240,7 +240,9 @@ memory_events() {
   done
 }
 # Since this start, has the kernel ended something here because memory ran out? memory_mb is then the
-# game's limit when that is what ran out. What the script itself then says means nothing.
+# game's limit when that is what ran out. What the script itself then says means nothing: one that
+# goes on after the kernel ended a child of it still counts as failed. With cgroup v2 systemd stops
+# the whole unit then; with v1 it doesn't, and the answer is the same.
 out_of_memory() {
   kills_now=$(memory_events oom_kill)
   [ "\${kills_now:-0}" -gt "\${kills:-0}" ] || return 1
@@ -513,7 +515,7 @@ export interface StartScriptLines {
   check: string;
   /** Reads the standard input, before anything else can. */
   read: string;
-  /** Installs or removes, once the unit is written and before the game starts. */
+  /** Installs before the unit is written, or removes once systemd has read the unit without it. */
   apply: string;
   verify: string;
   /** Prints why the game's service did not start; the usual text without a start script. */

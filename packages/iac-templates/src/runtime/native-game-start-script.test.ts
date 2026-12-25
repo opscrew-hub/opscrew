@@ -323,7 +323,7 @@ describe("the native agent of a game with a start script (#609)", () => {
       for (const action of ["start", "restart", "world-backup", "game-update"]) {
         expect(await send(action, `r-${action}`)).toMatchObject({
           ok: false,
-          error: expect.stringContaining("The game is starting"),
+          error: expect.stringContaining("The game is starting or stopping"),
         });
       }
       expect(execute).not.toHaveBeenCalled();
