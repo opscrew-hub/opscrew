@@ -35,6 +35,7 @@ import { recoveryStatus } from "../secrets";
 import { appServerShell, checkResult } from "../shared";
 import { isCloudHost } from "../shared/managed-cloud";
 import { defaultTlsConnect, type TlsConnect } from "../verify/net";
+import { readOriginRenewal } from "./origin-renewal";
 
 /**
  * The app's hostnames whose certificate the proxy OpsCrew runs gets itself (ACME): DNS-only ones,
@@ -238,6 +239,15 @@ export async function tlsStatusReport(
   if (renewing) {
     const remote = await deployShell(deps, plan, options.services);
     warnings.push(proxyRenewalAdvice(plan, await readRenewalFailure(deps, plan, remote)));
+  }
+  const serverRenewal = await readOriginRenewal(deps, plan, () =>
+    deployShell(deps, plan, options.services),
+  );
+  if (serverRenewal !== undefined) {
+    certificates.push(serverRenewal.line);
+    if (serverRenewal.problem !== undefined) {
+      warnings.push(`${serverRenewal.problem} ${serverRenewal.fix ?? ""}`.trim());
+    }
   }
   const edgeNote = edgeCertificateNote(plan);
   if (edgeNote !== undefined) warnings.push(`${edgeNote.problem} ${edgeNote.fix}`);

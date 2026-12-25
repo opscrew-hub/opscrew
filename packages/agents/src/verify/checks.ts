@@ -3,8 +3,8 @@ import { tunnelProject } from "@opscrew/connector-ssh-host";
 import type { CheckResult, FetchLike } from "@opscrew/contracts";
 import { certificateCoversHost, normalizeHostName, upperFirst } from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
-import { homeMode, runtimeDir, tunnelMode } from "@opscrew/iac-templates";
-import { type DeployPlan, requireWebProcess } from "@opscrew/plan-schema";
+import { homeMode, proxyingEdge, runtimeDir, tunnelMode } from "@opscrew/iac-templates";
+import { type DeployPlan, isCloudProvider, requireWebProcess } from "@opscrew/plan-schema";
 import { CERTIFICATE_WARN_DAYS, daysLeft, type TcpConnect } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { edgeCertificateNote } from "../dnssrv/edge";
@@ -270,16 +270,16 @@ async function discard(response: Response): Promise<void> {
 }
 
 /**
- * The site's public hosts: the domain (and `www.` when configured); empty without a domain. In the
- * user's Portainer the domain may be on any DNS (the user creates its record for `proxy` and
- * `caddy`), and so may a server at home's (the user adds its records with DNS elsewhere).
+ * The site's public hosts: the domain (and `www.` when configured); empty without a domain. On a
+ * server and in the user's Portainer the domain may be on any DNS; with DNS elsewhere
+ * (`dns.provider: none`) the user creates its records.
  */
 export function verifyHosts(plan: DeployPlan): string[] {
   const domain =
-    plan.dns.provider === "cloudflare" ||
-    plan.dns.provider === "dnssrv" ||
+    plan.dns.provider !== "none" ||
     plan.target.provider === "portainer" ||
-    homeMode(plan)
+    plan.target.provider === "own" ||
+    isCloudProvider(plan.target.provider)
       ? plan.dns.domain
       : undefined;
   if (!domain) return [];
@@ -303,15 +303,33 @@ export function siteUrl(plan: DeployPlan, server?: ServerAddress): string | unde
   return server ? `http://${server.ipv4}` : undefined;
 }
 
-/** The edge in front of a domain in OpsCrew Managed DNS (#599), by its name; undefined without. */
-function managedDnsEdge(plan: DeployPlan): string | undefined {
-  const { provider, edge } = plan.dns;
-  return provider === "dnssrv" && edge !== undefined ? edgeProvider(edge).displayName : undefined;
+/** The third-party edge in front of the domain (#599, #607), by its name; undefined without. */
+function thirdPartyEdge(plan: DeployPlan): string | undefined {
+  const edge = proxyingEdge(plan);
+  return edge === undefined ? undefined : edgeProvider(edge).displayName;
 }
 
-/** What to do about the records of a domain in OpsCrew Managed DNS, which `opscrew dns` leaves alone. */
-const MANAGED_DNS_FIX =
-  "Run `opscrew provision` to write the records in OpsCrew Managed DNS, and check in the OpsCrew dashboard that the zone is active (DNS changes can take a few minutes).";
+/**
+ * What to do about the records of a domain whose DNS isn't Cloudflare's, which `opscrew dns` leaves
+ * alone (#607): `opscrew provision` writes them in OpsCrew Managed DNS and in Bunny's and Gcore's
+ * DNS; anywhere else they are the user's. Undefined on Cloudflare.
+ */
+function recordsFix(plan: DeployPlan, host: string): string | undefined {
+  const { provider } = plan.dns;
+  if (provider === "cloudflare") return undefined;
+  const minutes = "(DNS changes can take a few minutes)";
+  if (provider === "dnssrv") {
+    return `Run \`opscrew provision\` to write the records in OpsCrew Managed DNS, and check in the OpsCrew dashboard that the zone is active ${minutes}.`;
+  }
+  if (provider !== "none") {
+    const { displayName } = edgeProvider(provider);
+    return `Run \`opscrew provision\` to write the records in ${displayName}'s DNS, and check that the domain's registrar has ${displayName}'s name servers ${minutes}.`;
+  }
+  const edge = thirdPartyEdge(plan);
+  return edge === undefined
+    ? `OpsCrew doesn't write this domain's DNS: at your DNS provider, point ${host} at the server with an A record (and an AAAA record for IPv6) ${minutes}.`
+    : `OpsCrew doesn't write this domain's DNS: at your DNS provider, give ${host} a CNAME record for the hostname your ${edge} account shows for it, and remove its A and AAAA records ${minutes}.`;
+}
 
 /** The address ranges (CIDRs) of `ranges`, to check addresses against. */
 export function rangeList(ranges: CloudflareRanges): BlockList {
@@ -364,9 +382,8 @@ async function dnsCheck(
       remediation:
         ctx.plan.target.provider === "portainer" && !tunnel
           ? `OpsCrew creates no DNS record for ${host} in this setup: create one that points it at your Portainer host (an A record, and AAAA for IPv6, to its public address, or a CNAME to its dynamic-DNS name).`
-          : ctx.plan.dns.provider === "dnssrv"
-            ? MANAGED_DNS_FIX
-            : "Run `opscrew dns` to create the records, and check that the domain's nameservers point to Cloudflare.",
+          : (recordsFix(ctx.plan, host) ??
+            "Run `opscrew dns` to create the records, and check that the domain's nameservers point to Cloudflare."),
       target: host,
     },
   );
@@ -405,9 +422,8 @@ async function dnsRecords(
       `Could not look up ${host}: ${errorText(error)}.`,
       {
         remediation:
-          plan.dns.provider === "dnssrv"
-            ? MANAGED_DNS_FIX
-            : "Check that the domain's nameservers point to Cloudflare, then try again in a few minutes.",
+          recordsFix(plan, host) ??
+          "Check that the domain's nameservers point to Cloudflare, then try again in a few minutes.",
         target: host,
       },
     );
@@ -428,7 +444,7 @@ async function dnsRecords(
     );
   }
   if (plan.dns.proxied || tunnel) {
-    const managed = managedDnsEdge(plan);
+    const managed = thirdPartyEdge(plan);
     const edge = managed ?? "Cloudflare";
     const exposed = addresses.filter(
       (address) =>
@@ -447,7 +463,7 @@ async function dnsRecords(
         {
           remediation:
             managed !== undefined
-              ? MANAGED_DNS_FIX
+              ? recordsFix(plan, host)
               : "Turn the proxy (orange cloud) back on for the record, or run `opscrew dns`.",
           target: host,
         },
@@ -534,9 +550,8 @@ async function dnsRecords(
           : `${host} resolves to ${addresses.join(", ")} but the server is ${expected}.`,
       {
         remediation:
-          plan.dns.provider === "dnssrv"
-            ? MANAGED_DNS_FIX
-            : "Run `opscrew dns` to point the records at the server (DNS changes can take a few minutes).",
+          recordsFix(plan, host) ??
+          "Run `opscrew dns` to point the records at the server (DNS changes can take a few minutes).",
         target: host,
       },
     );
@@ -662,7 +677,7 @@ export async function checkTls(
 ): Promise<CheckResult> {
   const id = "tls-certificate";
   const title = `HTTPS certificate for ${host} is valid`;
-  const edge = managedDnsEdge(ctx.plan);
+  const edge = thirdPartyEdge(ctx.plan);
   // The edge serves the certificate, not the server: what to do about it is there (#599).
   const atEdge =
     edge === undefined

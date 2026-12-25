@@ -13,7 +13,7 @@ import {
   writeFileAtomic,
 } from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
-import { certificateLaterHosts } from "@opscrew/iac-templates";
+import { certificateLaterHosts, proxyingEdge } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { z } from "zod";
 
@@ -112,7 +112,7 @@ export function dnssrvEdgeOf(
 /**
  * `.opscrew/dnssrv-edge.json`, on this computer only: where the edge was at the last apply, for the
  * commands that don't read the infrastructure state (drift, destroy, a plan's hash before the
- * apply), and whether the server gets its certificate through OpsCrew Managed DNS.
+ * apply), and whether the server gets its certificate through the domain's DNS.
  */
 const RecordSchema = z.object({
   edge: z
@@ -126,8 +126,13 @@ const RecordSchema = z.object({
       validation: z.array(z.object({ name: z.string(), target: z.string() })),
     })
     .optional(),
-  /** The names of the certificate the server renews (`usesDnssrvOriginCertificate`). */
-  certificate: z.object({ domain: z.string(), www: z.boolean() }).optional(),
+  /**
+   * The names of the certificate the server renews (`usesDns01OriginCertificate`), and the DNS
+   * provider that proves them when it isn't OpsCrew Managed DNS (#607).
+   */
+  certificate: z
+    .object({ domain: z.string(), www: z.boolean(), dns: z.string().optional() })
+    .optional(),
 });
 
 type EdgeRecord = z.infer<typeof RecordSchema>;
@@ -189,7 +194,7 @@ export async function recordDnssrvEdge(
   });
 }
 
-/** The names of the certificate the server renews through OpsCrew Managed DNS, as recorded here. */
+/** The names of the certificate the server renews through the domain's DNS, as recorded here. */
 export async function recordedCertificate(
   paths: Pick<ProjectPaths, "stateDir">,
 ): Promise<EdgeRecord["certificate"]> {
@@ -210,8 +215,9 @@ export async function recordCertificate(
 export function edgeCertificatesPending(plan: Pick<DeployPlan, "dns" | "deployment">): string[] {
   const later = certificateLaterHosts(plan);
   const { edgeNames } = plan.deployment;
-  if (edgeNames === undefined || edgeNames.edge !== plan.dns.edge) return later;
-  return edgeNames.at === undefined ? edgeHostnames(plan) : later;
+  if (edgeNames === undefined || edgeNames.edge !== proxyingEdge(plan)) return later;
+  const asked = edgeNames.at === undefined && edgeNames.hostnames.length > 0;
+  return asked ? edgeHostnames(plan) : later;
 }
 
 /** What `status` and `verify` say of {@link edgeCertificatesPending}; undefined with none. */
@@ -219,8 +225,9 @@ export function edgeCertificateNote(
   plan: Pick<DeployPlan, "dns" | "deployment">,
 ): { problem: string; fix: string } | undefined {
   const hosts = edgeCertificatesPending(plan);
-  if (hosts.length === 0 || plan.dns.edge === undefined) return undefined;
-  const { displayName } = edgeProvider(plan.dns.edge);
+  const edge = proxyingEdge(plan);
+  if (hosts.length === 0 || edge === undefined) return undefined;
+  const { displayName } = edgeProvider(edge);
   return {
     problem: `HTTPS isn't ready yet at ${displayName} for ${listText(hosts)}: ${displayName} was not asked for the certificate, which it issues only once the name points at it.`,
     fix: "Run `opscrew provision`: once the name resolves to the edge, it shows the plan for the certificate and asks for its approval.",

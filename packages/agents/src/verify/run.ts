@@ -62,6 +62,7 @@ import {
   readRenewalFailure,
   recordCertificateCheck,
 } from "../status/certificates";
+import { originRenewalChecks } from "../status/origin-renewal";
 import { tuningChecks } from "../tuning";
 import {
   type CloudflareRanges,
@@ -471,6 +472,15 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
       ),
     );
   }
+  // The certificate the server gets by DNS-01 for the edge in front of it (#607).
+  checked.push(
+    ...(await originRenewalChecks(
+      deps,
+      plan,
+      () => deployShell(deps, plan, options.remote ? { remote: options.remote } : {}),
+      flag,
+    )),
+  );
   // An edge that has no certificate for the domain yet (#599): HTTPS isn't ready there.
   const edgeNote = edgeCertificateNote(plan);
   if (edgeNote !== undefined) {

@@ -1,4 +1,5 @@
 import { OpsCrewError } from "@opscrew/core";
+import { edgeProvider } from "@opscrew/edge-providers";
 import type { PhaseDeps } from "../context";
 
 const DNSSRV_ACME_TOKEN_RE = /^dnssrv_acme_[0-9A-Za-z_-]{8,200}$/;
@@ -31,6 +32,47 @@ export function requireDnssrvAcmeToken(
       {
         hint: `Set OPSCREW_DNSSRV_ACME_TOKEN to a valid ACME DNS-01 token (dnssrv_acme_...) scoped to _acme-challenge.${domain}, then run \`${command}\` again.`,
       },
+    );
+  }
+  return token;
+}
+
+/**
+ * The token of the DNS provider `id` for the server's certificate (`EdgeProviderAcmeDns01`, #607),
+ * added to the redactor. It stays on the server, so the key that provisions the edge is refused.
+ */
+export function requireProviderAcmeToken(
+  deps: Pick<PhaseDeps, "env" | "redactor">,
+  input: { id: string; zone: string; need: string; command: string },
+): string {
+  const { displayName, acmeDns01, credentials } = edgeProvider(input.id);
+  if (acmeDns01 === undefined) {
+    throw new OpsCrewError("INTERNAL", `${displayName} has no way to write an ACME DNS-01 record.`);
+  }
+  const { envVar, tokenPattern, createUrl, create, reach } = acmeDns01;
+  const unchanged = "Nothing on the server was changed.";
+  const hint = `Create ${create.replaceAll("{zone}", input.zone)}, at ${createUrl}. ${reach} It is kept on the server in a file only root can read. Then set ${envVar} and run \`${input.command}\` again.`;
+  const token = deps.env[envVar]?.trim();
+  if (!token) {
+    throw new OpsCrewError(
+      "CREDENTIALS_MISSING",
+      `${envVar} is missing: ${input.need} a token of its own for ${input.zone} at ${displayName}. ${unchanged}`,
+      { hint },
+    );
+  }
+  deps.redactor.addLiteral(token, envVar);
+  if (credentials.envVars.some((name) => deps.env[name]?.trim() === token)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `${envVar} is the same key as ${credentials.envVars.join(" or ")}, which can do more than the certificate needs and must not be kept on the server. ${unchanged}`,
+      { hint },
+    );
+  }
+  if (!tokenPattern.test(token)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `${envVar} doesn't look like the token OpsCrew needs from ${displayName}. ${unchanged}`,
+      { hint },
     );
   }
   return token;

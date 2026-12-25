@@ -31,6 +31,7 @@ import {
   KAMAL_PROXY_MEMORY_MB,
   loadBalancerCertificateName,
   previewRecipeDir,
+  proxyingEdge,
   renderBackups,
   renderBitbucketPipeline,
   renderCloudInit,
@@ -292,7 +293,9 @@ import {
   tfvarsText,
 } from "./disk-guard";
 import {
+  deployedEdge,
   edgeCertificateStep,
+  leavesEdgeNote,
   originCertificateStep,
   preflightOriginCertificate,
   withAppliedEdgeNames,
@@ -1311,6 +1314,12 @@ async function provisionFlow(
     await requireNoProxySwitch(deps, rerun);
     edgeNotes.push(switchNote);
   }
+  // The certificate the server serves to a third-party edge (#599, #607), before anything is created.
+  const edgeZone =
+    thirdPartyEdge?.dnsZoneId === undefined || thirdPartyEdge.dnsZoneName === undefined
+      ? undefined
+      : { id: thirdPartyEdge.dnsZoneId, name: thirdPartyEdge.dnsZoneName };
+  if (!previews) await preflightOriginCertificate(deps, plan, edgeZone, rerun);
   // OpsCrew Managed DNS (#187): what can stop its records is checked before anything is created
   // (read-only), and with the server's address known, its records plan is computed, so its hash is
   // never taken for the infrastructure plan's among `--approve` hashes.
@@ -1319,7 +1328,6 @@ async function provisionFlow(
   let dnssrvHash: string | undefined;
   if (dnssrv !== undefined) {
     await preflightDnssrv(deps, { client: dnssrv, plan });
-    await preflightOriginCertificate(deps, plan, rerun);
     const known = (await readServerAddresses(deps.paths)).deployment;
     const edge = await readDnssrvEdge(deps.paths, plan);
     if (known !== undefined && (plan.dns.edge === undefined || edge !== undefined))
@@ -1392,7 +1400,10 @@ async function provisionFlow(
   }
   const learned = withLearnedZone(deps, plan, cloudflare, command);
   // An edge's certificates that went with it are asked for again once its names point at it (#599).
-  plan = withServedEdgeNames(learned.plan);
+  const edgeBefore = previews ? undefined : await deployedEdge(deps, learned.plan);
+  plan = withServedEdgeNames(learned.plan, edgeBefore);
+  const leftEdge = leavesEdgeNote(plan, edgeBefore);
+  if (leftEdge !== undefined) edgeNotes.push(leftEdge);
 
   // 3. Engine, state encryption, deploy key
   // Ensure local origin mTLS keypair exists and is registered with deps.redactor BEFORE any
@@ -2293,8 +2304,9 @@ async function provisionFlow(
       }
     }
     const waiting = certificateLaterHosts(plan);
-    if (waiting.length > 0 && plan.dns.edge !== undefined) {
-      const { displayName } = edgeProvider(plan.dns.edge);
+    const waitingAt = proxyingEdge(plan);
+    if (waiting.length > 0 && waitingAt !== undefined) {
+      const { displayName } = edgeProvider(waitingAt);
       follows(
         deps,
         later,
@@ -3071,12 +3083,13 @@ async function provisionFlow(
     await writePlanIfChanged(deps, persisted(plan));
   }
 
-  // 7d-3. An edge in front of OpsCrew Managed DNS (#599): the server's certificate through the
+  // 7d-3. A third-party edge (#599, #607): the server's certificate through the
   // domain's DNS, before the deploy brings the site that serves it; then the certificate the edge
   // issues only now that the names point at it, an infrastructure plan of its own.
-  if (!ownServer && sharedRun === undefined) {
+  if (!ownServer) {
     const certificate = await originCertificateStep(deps, {
       plan,
+      zone: edgeZone,
       server: () => appServer(plan),
       command,
       phase,

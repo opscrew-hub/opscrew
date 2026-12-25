@@ -1,8 +1,9 @@
 import { join } from "node:path";
 import type { ApprovalRecord, ResourceChange } from "@opscrew/contracts";
 import { exists, listText, lowerFirst, OpsCrewError, plural, tfstateFile } from "@opscrew/core";
+import { edgeProvider } from "@opscrew/edge-providers";
 import { engineLabel } from "@opscrew/iac-engine";
-import { cloudTarget, runnerLabel, usesDnssrvOriginCertificate } from "@opscrew/iac-templates";
+import { cloudTarget, runnerLabel, usesDns01OriginCertificate } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type DeployPlan,
@@ -1123,10 +1124,14 @@ async function destroyDeployment(
   // their own removal plan. A refusal or failure leaves them listed: the teardown stands.
   const dnsLeft = await removeDeploymentRecords(deps, plan, services.dnssrv, address);
   // The server and the ACME token on it are gone; the token itself ends in the dashboard (#599).
-  if (usesDnssrvOriginCertificate(plan)) {
+  if (usesDns01OriginCertificate(plan)) {
     await recordCertificate(deps.paths, undefined);
+    const { provider, domain } = plan.dns;
+    const elsewhere = provider === "dnssrv" ? undefined : edgeProvider(provider);
     dnsLeft.push(
-      `the ACME token of _acme-challenge.${plan.dns.domain} in OpsCrew Managed DNS: its copy went with the server; revoke it in the OpsCrew dashboard`,
+      elsewhere === undefined
+        ? `the ACME token of _acme-challenge.${domain} in OpsCrew Managed DNS: its copy went with the server; revoke it in the OpsCrew dashboard`
+        : `the token in ${elsewhere.acmeDns01?.envVar} at ${elsewhere.displayName}: its copy went with the server; delete it at ${elsewhere.acmeDns01?.createUrl}`,
     );
   }
   const snapshotNames = new Set([
