@@ -23,7 +23,7 @@ afterEach(async () => {
 /** The repository folder of the most recent {@link connect}. */
 let lastRoot = "";
 
-async function connect(env: Record<string, string> = {}) {
+async function connect(env: Record<string, string> = {}, runner = new ScriptedRunner()) {
   const dir = await mkdtemp(path.join(tmpdir(), "opscrew-mcp-design-"));
   cleanups.push(() => rm(dir, { recursive: true, force: true }));
   const root = path.join(dir, "repo");
@@ -37,7 +37,7 @@ async function connect(env: Record<string, string> = {}) {
     version: "0.0.0-test",
     env: { OPSCREW_HOME: path.join(dir, "home"), ...env },
     fetch: forbiddenFetch,
-    runner: new ScriptedRunner(),
+    runner,
     cwd: root,
   });
   const client = new Client({ name: "opscrew-test", version: "0.0.0" });
@@ -100,6 +100,57 @@ describe("the design tools show the components", () => {
     expect(chosen).toMatch(/MySQL 8\.4 \(mysql, 512 MB\): /);
     expect(chosen).toContain("MySQL is under the GPL 2.0");
     expect(chosen).toMatch(/Memory limits: the app 512 MB \(€\d+\.\d\d\/month\), mysql 512 MB \(€/);
+  });
+});
+
+describe("the design tools on another Git host than GitHub (#594)", () => {
+  const gitAt = (origin: string) =>
+    new ScriptedRunner((_command, args) =>
+      args.includes("get-url")
+        ? { exitCode: 0, stdout: `${origin}\n`, stderr: "" }
+        : { exitCode: 1, stdout: "", stderr: "" },
+    );
+  const planFile = () => path.join(lastRoot, "opscrew", "plan.yaml");
+  type Data = { recommendedId: string };
+
+  it("writes the host's own CI", async () => {
+    const call = await connect({}, gitAt("https://gitlab.com/acme/shop.git"));
+    await call("opscrew_save_requirements", {
+      answers: { ...ANSWERS, budgetMonthly: "20 EUR", provider: "hetzner" },
+    });
+    const { recommendedId } = (await call("opscrew_design_options")).structuredContent as Data;
+    const selected = await call("opscrew_select_design", { optionId: recommendedId });
+    expect(selected.isError).toBeFalsy();
+    expect((await readArtifact("plan", planFile())).cicd).toMatchObject({
+      provider: "gitlab-ci",
+      registry: "gitlab-registry",
+      workflowPath: ".gitlab-ci.yml",
+    });
+  });
+
+  it("takes Azure DevOps' registry through set, and only the plan's cicd fields", async () => {
+    const call = await connect({}, gitAt("https://dev.azure.com/acme/Shop/_git/web"));
+    await call("opscrew_save_requirements", {
+      answers: { ...ANSWERS, budgetMonthly: "20 EUR", provider: "hetzner" },
+    });
+    const { recommendedId } = (await call("opscrew_design_options")).structuredContent as Data;
+    const missing = await call("opscrew_select_design", { optionId: recommendedId });
+    expect(missing.isError).toBe(true);
+    expect(textOf(missing)).toContain("cicd.registryHost");
+    const other = await call("opscrew_select_design", {
+      optionId: recommendedId,
+      set: ["build.phpRuntime=php-fpm"],
+    });
+    expect(other.isError).toBe(true);
+    const selected = await call("opscrew_select_design", {
+      optionId: recommendedId,
+      set: ["cicd.registryHost=acmeshop.azurecr.io"],
+    });
+    expect(selected.isError).toBeFalsy();
+    expect((await readArtifact("plan", planFile())).cicd).toMatchObject({
+      provider: "azure-pipelines",
+      registryHost: "acmeshop.azurecr.io",
+    });
   });
 });
 

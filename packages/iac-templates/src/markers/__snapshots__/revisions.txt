@@ -43,4 +43,4 @@ forgejo:.forgejo/workflows/opscrew-deploy.yml forgejo-gitea-deploy@20 sha256:f60
 gitea:.gitea/workflows/opscrew-deploy.yml forgejo-gitea-deploy@20 sha256:6e14e83a28ceac7ae4fdde6a5713c5e086a09910fffe90789966f16572033642
 azure-pipelines:.azure-pipelines/opscrew-deploy.yml azure-pipelines-deploy@15 sha256:0adceeb1ff55f8e67a944ab74bbd1a2c3171b575e1a012732fccd65347162605
 bitbucket:bitbucket-pipelines.yml bitbucket-deploy@15 sha256:ceb894ca9b10e6ac020de90eb723e6b60770e3b015d542090edb82156110485c
-linuxgsm-ports:opscrew-linuxgsm-ports.cjs linuxgsm-ports@2 sha256:42553bd3334a63c27b54de3f31a80f43e757f5e37c050fbe8f014ba946fe8a7e
+linuxgsm-ports:opscrew-linuxgsm-ports.cjs linuxgsm-ports@3 sha256:ce13119336cfd4358a9ee10d29bbeb09b199e28ae82494845d9be1d627182342

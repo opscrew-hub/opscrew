@@ -37,6 +37,26 @@ function said(last: string, app: string): string {
   return reason;
 }
 
+/** What `look` says of a cut run is what the other jobs then do. */
+function looked(state: CutState, tools: Pick<Parameters<typeof walk>[1], "app" | "run">): void {
+  state.make();
+  const { last } = tools.run("look", { ...state.env });
+  expect(last, state.name).toMatch(/^done job=look run=(snap-1|-) at=\S+ app=\S+ .*others=(\d+|-)$/);
+  const say = (name: string) => new RegExp(` ${name}=(\\S+)`).exec(last)?.[1];
+  const { undo, "copy other": other } = state.after;
+  expect({ last, app: say("app"), none: say("at") === "-", back: say("back"), free: say("free") }).toEqual({
+    last,
+    app: state.app === "out" ? "out" : "in",
+    none: undo.startsWith("nothing"),
+    back: undo.startsWith("no-way-back") ? "no" : "yes",
+    free: other.startsWith("other-run") ? "no" : "yes",
+  });
+  // The app has the new data, or the load's own run only has to give it its name.
+  const whole = /^(ready|loaded)$/.test(say("at") ?? "");
+  if (say("free") === "no") expect(whole, last).toBe(true);
+  expect(tools.app()).toBe(state.app);
+}
+
 /** Runs every job on `state`, each on a database made anew, and the cut run to its end after it. */
 export function walk(
   state: CutState,
@@ -49,6 +69,7 @@ export function walk(
 ): Partial<After> {
   const [mine, other] = ["snap-1", "snap-2"];
   const found: Partial<After> = {};
+  looked(state, tools);
   for (const name of JOBS) {
     state.make();
     expect(tools.app(), `${state.name}, before ${name}`).toBe(state.app);

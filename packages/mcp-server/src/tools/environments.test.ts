@@ -5,7 +5,14 @@ import { Client } from "@modelcontextprotocol/client";
 import type { CallToolResult, ElicitResult } from "@modelcontextprotocol/server";
 import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
 import { type DriftReport, type PromoteGitHubApi, recordOwnServer } from "@opscrew/agents";
-import { createProject, forbiddenFetch, projectRunner, testPlan } from "@opscrew/agents/testing";
+import {
+  createProject,
+  forbiddenFetch,
+  makeRequirements,
+  nextPostgresFacts,
+  projectRunner,
+  testPlan,
+} from "@opscrew/agents/testing";
 import { exists, resolveProjectPaths, sha256Hex } from "@opscrew/core";
 import {
   type DeployPlan,
@@ -481,6 +488,42 @@ describe("opscrew_promote", () => {
     expect(overridden.isError, textOf(overridden)).toBeFalsy();
     expect(h.elicited[0]).toContain("Checks (--override-check): OVERRIDDEN");
     expect(h.github.dispatches).toEqual(["opscrew-deploy.yml"]);
+  });
+});
+
+describe("opscrew_env_add on another Git host than GitHub (#594)", () => {
+  it("takes Azure DevOps' registry through set, and leaves nothing behind without it", async () => {
+    const h = await connect();
+    await writeArtifact(
+      "requirements",
+      path.join(h.root, "opscrew", "requirements.yaml"),
+      makeRequirements(),
+    );
+    await writeArtifact("architecture", path.join(h.root, "opscrew", "architecture.json"), {
+      schemaVersion: 1,
+      generatedAt: "2026-10-11T10:00:00.000Z",
+      generator: { tool: "opscrew", version: "0.0.0-test" },
+      facts: nextPostgresFacts({ name: "shop" }),
+      summary: "A shop.",
+      risks: [],
+      aiEnriched: false,
+    });
+    await h.git(h.root, "remote", "set-url", "origin", "https://dev.azure.com/acme/Shop/_git/web");
+    const input = { name: "qa", answers: { provider: "hetzner" } };
+    const missing = await h.call("opscrew_env_add", input);
+    expect(missing.isError).toBe(true);
+    expect(textOf(missing)).toContain("cicd.registryHost");
+    const folder = path.join(h.root, "opscrew", "environments", "qa");
+    expect(await exists(folder)).toBe(false);
+    const added = await h.call("opscrew_env_add", {
+      ...input,
+      set: ["cicd.registryHost=acmeshop.azurecr.io"],
+    });
+    expect(added.isError, textOf(added)).toBeFalsy();
+    expect((await readArtifact("plan", path.join(folder, "plan.yaml"))).cicd).toMatchObject({
+      provider: "azure-pipelines",
+      registryHost: "acmeshop.azurecr.io",
+    });
   });
 });
 

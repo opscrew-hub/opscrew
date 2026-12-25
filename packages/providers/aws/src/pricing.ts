@@ -176,6 +176,26 @@ export function cloudFrontMonthlyUsd(
   );
 }
 
+/**
+ * What one Single-AZ RDS server costs a month in `region`; undefined for a size that OpsCrew has no
+ * price for.
+ */
+export function awsDatabaseMonthlyUsd(
+  size: string,
+  storageGb: number,
+  region: string,
+): number | undefined {
+  const rates = AWS_UNIT_RATES_USD;
+  const base =
+    size === "db.t4g.micro"
+      ? rates.rdsMicroSingleAzMonthly
+      : size === "db.t4g.small"
+        ? rates.rdsSmallSingleAzMonthly
+        : undefined;
+  if (base === undefined) return undefined;
+  return regionalUsd(base + Math.max(0, storageGb - 20) * rates.rdsGp3GbMonthly, region);
+}
+
 /** Seconds AWS bills in a 730-hour month. */
 const SECONDS_PER_MONTH = 730 * 3600;
 

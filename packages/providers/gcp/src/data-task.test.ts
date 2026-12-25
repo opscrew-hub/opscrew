@@ -381,6 +381,20 @@ describe("a run of the data task on Google Cloud (feature 104)", () => {
     expect(long.did("/executions/")).toHaveLength(480);
   });
 
+  it("only looks when it is asked to, and refuses beside another run", async () => {
+    const free = cloud({ states: [] });
+    expect(await free.run({ lookOnly: true })).toEqual({ lines: [] });
+    expect(free.calls.map(({ method }) => method)).toEqual(["GET"]);
+    const busy = cloud({ states: [], there: [{ name: RUN, template: env("copy", "snap-2") }] });
+    await expect(busy.run({ lookOnly: true })).rejects.toThrow("still runs at Google Cloud");
+  });
+
+  it("waits no longer once it is stopped, and takes the login back", async () => {
+    const gcp = cloud({ states: [{ name: RUN, runningCount: 1 }] });
+    await expect(gcp.run({ stop: AbortSignal.abort() })).rejects.toThrow("stopped waiting");
+    expect(gcp.versions[0]?.value).toBe("");
+  });
+
   it("asks for a provision when the infrastructure has no data task", async () => {
     const gcp = cloud({ states: [DONE] });
     await expect(gcp.run({ task: undefined })).rejects.toMatchObject({

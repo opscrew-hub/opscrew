@@ -13,6 +13,8 @@ import type { PhaseDeps } from "../context";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { planFile } from "../runners/words";
 import { refuseMailDrill } from "../shared/mail-server";
+import { refuseOnCloud } from "../shared/managed-cloud";
+import { scheduleCloudSnapshots, snapshotsAtCloud } from "./cloud";
 import { drillCommandText } from "./drill-core";
 import { dataServers } from "./hosts";
 import { type SnapshotRun, snapshotRun, snapshotTarget } from "./run";
@@ -117,6 +119,7 @@ export async function snapshotScheduleOn(
 ): Promise<SnapshotSettingChange> {
   const run = await snapshotRun(deps);
   const { plan } = run;
+  if (snapshotsAtCloud(run)) return scheduleCloudSnapshots(run, options);
   requireSettingsPlace(run, "schedule", "take scheduled snapshots");
   if (plan.target.provider === "portainer" && (options.stop ?? []).length > 0) {
     throw new OpsCrewError(
@@ -160,6 +163,11 @@ export async function snapshotScheduleOn(
 export async function snapshotScheduleOff(deps: PhaseDeps): Promise<SnapshotSettingChange> {
   const run = await snapshotRun(deps);
   const { plan } = run;
+  refuseOnCloud(
+    plan,
+    "turn off the daily backups of the app's database",
+    `They are what a restore puts back. \`opscrew snapshot schedule on --keep <days>${run.flags}\` changes how long they are kept.`,
+  );
   const what = "turn off scheduled snapshots";
   // The drills prove the scheduled snapshots: their schedule goes first; drills by hand stay.
   const drills = plan.snapshots?.drills?.schedule !== undefined;
@@ -206,6 +214,15 @@ function withDrillSchedule(
   );
 }
 
+/** Refuses scheduled drills at a cloud (feature 104, FR-10411). */
+function refuseDrillSchedule(run: SnapshotRun): void {
+  refuseOnCloud(
+    run.plan,
+    "schedule restore drills",
+    `Each drill there makes a paid database server for a while, so it needs your approval every time. \`${drillCommandText(run.flags)}\` runs one.`,
+  );
+}
+
 /** The line that says restore drills by hand stay. */
 function byHandLine(run: SnapshotRun): string {
   return `Restore drills by hand stay: \`${drillCommandText(run.flags)}\` runs one.`;
@@ -226,6 +243,7 @@ export async function snapshotDrillScheduleOn(
 ): Promise<SnapshotSettingChange> {
   const run = await snapshotRun(deps);
   const { plan } = run;
+  refuseDrillSchedule(run);
   refuseMailDrill(plan, `opscrew snapshot drill schedule on${run.flags}`, run.flags);
   if (onPanelAccount(run)) return drillScheduleOnAccount(run, options);
   if (snapshotTarget(run) === "computer") {
@@ -298,6 +316,7 @@ async function drillScheduleOnAccount(
 export async function snapshotDrillScheduleOff(deps: PhaseDeps): Promise<SnapshotSettingChange> {
   const run = await snapshotRun(deps);
   const { plan } = run;
+  refuseDrillSchedule(run);
   const current = plan.snapshots?.drills?.schedule;
   const after =
     current === undefined ? plan : withDrillSchedule(plan, undefined, "turn off scheduled drills");

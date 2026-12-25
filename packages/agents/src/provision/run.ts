@@ -92,7 +92,7 @@ import { mailDnsPlanFile } from "../domain/mail-dns";
 import { builderBranch, followsBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { requireOwnHostnames } from "../environments/hostnames";
-import { requireSharedParts } from "../environments/shared-parts";
+import { requireSharedParts, sharedPartsSource } from "../environments/shared-parts";
 import { hasGameMigration, requireNoGameMigration } from "../game-migrate";
 import { runGcpProvision } from "../gcp";
 import { removeUnusedOutsideCheck } from "../home/outside-check";
@@ -192,9 +192,16 @@ import {
   readableDeployPause,
   rotationPauseRefusal,
 } from "../shared/deploy-pause";
-import { gitHubOnlySettingWarnings, repositoryOf } from "../shared/git-platform";
+import {
+  gitHubOnlySettingWarnings,
+  repositoryOf,
+  requireOriginsPlatform,
+  requirePromotes,
+  requireRootPipeline,
+  requireSourceOnHost,
+} from "../shared/git-platform";
 import { hostPlanFile } from "../shared/host-plan";
-import { hostView } from "../shared/managed-cloud";
+import { hostView, managedDeployed } from "../shared/managed-cloud";
 import { placedEngine, requireOwnPlace } from "../shared/managed-place";
 import { cacheTlsNote, managedAppServices } from "../shared/managed-services";
 import {
@@ -226,7 +233,9 @@ import {
 import { requirePortsApart, sharedPortsOf } from "../shares/ports";
 import { sharedWebProblem, webSourcesMisfit } from "../shares/web";
 import { letsIn } from "../shares/web-ports";
+import { databaseAt } from "../snapshot/cloud";
 import { deletesOldVersions } from "../snapshot/cloud-files-text";
+import { requireNoUnfinishedRestore } from "../snapshot/cloud-restore-record";
 import { neverRan } from "../snapshot/never-ran";
 import { takeSnapshot } from "../snapshot/take";
 import { deployShell } from "../status/certificates";
@@ -834,6 +843,24 @@ async function provisionFlow(
   await requireOwnHostnames(deps.paths, plan);
   requireOwnCopy(deps.paths, await readRepositoryCopy(deps.paths), await readRecord(deps.paths));
   const git = await requireGitRepo(deps);
+  // A plan for another Git host than origin's (#594); a mail server is deployed from none.
+  if (plan.mailServer === undefined) {
+    await requireOriginsPlatform(deps, plan);
+    for (const warning of [
+      await requirePromotes(deps.paths, plan, "Nothing was changed."),
+      await requireRootPipeline(
+        deps.paths,
+        { provider: plan.cicd.provider, deployed: hasDeployment(plan) },
+        "Nothing was changed.",
+      ),
+    ]) {
+      if (warning !== undefined) deps.reporter.warn(warning);
+    }
+    const source = await sharedPartsSource(deps.paths, plan);
+    if (source !== undefined) {
+      await requireSourceOnHost(deps.paths, source, plan.cicd.provider, "Nothing was changed.");
+    }
+  }
   // A run that commits stops off the environment's branch before it reaches anything.
   if (!options.planOnly || (options.approveHashes ?? []).length > 0) {
     await requireDeployCheckout(git, plan, phase);
@@ -4310,6 +4337,11 @@ async function provisionManagedCloud(
   let plan = designed;
   const chosen = await chooseEngine(deps, plan.infra.engine, options.services?.engine);
   await requireOwnPlace(deps, plan, { command: "provision", engine: chosen });
+  if (options.planOnly !== true && (await managedDeployed(deps.paths, plan))) {
+    await requireNoUnfinishedRestore(deps, plan, "change the infrastructure", () =>
+      databaseAt(deps, plan, chosen),
+    );
+  }
   // OpsCrew 0.2.17 and older designed a further app here without its key, which the names of its
   // GitHub variables and secrets need: without it they are the first app's.
   const key = deps.paths.app;

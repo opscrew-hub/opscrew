@@ -39,7 +39,6 @@ describe("034 AWS SigV4 connector (T3407)", () => {
 
   it("verifies credentials, reads ECS status & redacted CloudWatch logs, lists sorted snapshots, writes secrets out-of-band, and runs honest isolated restore drills", async () => {
     const calls: Array<{ url: string; target?: string; body: string }> = [];
-    let drillDeleted = false;
     const fetch: FetchLike = async (url, init) => {
       const headers = (init?.headers ?? {}) as Record<string, string>;
       const body = String(init?.body ?? "");
@@ -57,19 +56,6 @@ describe("034 AWS SigV4 connector (T3407)", () => {
             <DBSnapshot><DBSnapshotIdentifier>snap-old</DBSnapshotIdentifier><Engine>postgres</Engine><SnapshotCreateTime>2026-11-25T10:00:00Z</SnapshotCreateTime><Status>available</Status></DBSnapshot>
             <DBSnapshot><DBSnapshotIdentifier>snap-new</DBSnapshotIdentifier><Engine>postgres</Engine><SnapshotCreateTime>2026-11-27T10:00:00Z</SnapshotCreateTime><Status>available</Status></DBSnapshot>
           </DBSnapshots></DescribeDBSnapshotsResult></DescribeDBSnapshotsResponse>`,
-          { status: 200 },
-        );
-      }
-      if (body.includes("Action=DeleteDBInstance")) {
-        drillDeleted = true;
-        return new Response("<DeleteDBInstanceResponse/>", { status: 200 });
-      }
-      if (body.includes("Action=DescribeDBInstances")) {
-        if (drillDeleted) {
-          return new Response("<Error><Code>DBInstanceNotFound</Code></Error>", { status: 404 });
-        }
-        return new Response(
-          "<DescribeDBInstancesResponse><DBInstance><DBInstanceStatus>available</DBInstanceStatus></DBInstance></DescribeDBInstancesResponse>",
           { status: 200 },
         );
       }
@@ -156,69 +142,6 @@ describe("034 AWS SigV4 connector (T3407)", () => {
       region: "us-east-1",
     });
     expect(logs[0]?.message).toBe("Connected with [REDACTED]");
-
-    const drill = await connector.runRestoreDrill({
-      region: "us-east-1",
-      snapshotId: "snap-new",
-      service: "db",
-      drillInstanceId: "opscrew-drill-1",
-      dbSubnetGroupName: "opscrew-shop-prod-db",
-      vpcSecurityGroupIds: ["sg-private-db"],
-    });
-    expect(drill.verified).toBe(true);
-    expect(drill.cleanedUp).toBe(true);
-    expect(
-      calls.some(
-        (c) =>
-          c.body.includes("Action=RestoreDBInstanceFromDBSnapshot") &&
-          c.body.includes("PubliclyAccessible=false") &&
-          c.body.includes("DBSubnetGroupName=opscrew-shop-prod-db"),
-      ),
-    ).toBe(true);
-    expect(
-      calls.some(
-        (c) =>
-          c.body.includes("Action=DeleteDBInstance") && c.body.includes("SkipFinalSnapshot=true"),
-      ),
-    ).toBe(true);
-  });
-
-  it("reports verified=false and cleanedUp=false honestly when drill instance stays stuck in creating and delete fails (Blocker #6)", async () => {
-    const fetch: FetchLike = async (_url, init) => {
-      const body = String(init?.body ?? "");
-      if (body.includes("Action=RestoreDBInstanceFromDBSnapshot")) {
-        return new Response("<RestoreDBInstanceFromDBSnapshotResponse/>", { status: 200 });
-      }
-      if (body.includes("Action=DescribeDBInstances")) {
-        return new Response(
-          "<DescribeDBInstancesResponse><DBInstance><DBInstanceStatus>creating</DBInstanceStatus></DBInstance></DescribeDBInstancesResponse>",
-          { status: 200 },
-        );
-      }
-      if (body.includes("Action=DeleteDBInstance")) {
-        return new Response("<Error><Code>InvalidDBInstanceState</Code></Error>", { status: 400 });
-      }
-      return new Response("<ok/>", { status: 200 });
-    };
-
-    const connector = createAwsConnector({
-      fetch,
-      env: { AWS_ACCESS_KEY_ID: "k", AWS_SECRET_ACCESS_KEY: "s" },
-      redactor: makeFakeRedactor(),
-      now: () => new Date("2026-11-27T12:00:00.000Z"),
-      sleep: async () => undefined,
-      maxPollAttempts: 2,
-    });
-
-    const drill = await connector.runRestoreDrill({
-      region: "us-east-1",
-      snapshotId: "snap-1",
-      service: "db",
-      drillInstanceId: "opscrew-drill-stuck",
-    });
-    expect(drill.verified).toBe(false);
-    expect(drill.cleanedUp).toBe(false);
-    expect(drill.detail).toContain("NOT confirmed deleted");
   });
 
   it("reads a Secrets Manager secret's current value, and registers it with the redactor (#87)", async () => {

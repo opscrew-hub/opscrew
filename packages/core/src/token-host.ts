@@ -30,6 +30,13 @@ export function webHostOf(host: string, setting: string | undefined): string {
   return own?.replace(/:\d+$/, "") === host.toLowerCase() ? own : host;
 }
 
+/** Whether the user's `setting` (`GITLAB_HOST` and the like) names `host` as their own instance. */
+export function namesHost(setting: string | undefined, host: string): boolean {
+  const own = hostOf(setting);
+  const target = hostOf(host);
+  return own !== undefined && (target === own || target?.replace(/:\d+$/, "") === own);
+}
+
 /**
  * The first token set in `variables`, for requests to `host` (absent: the platform's default host).
  * A token in the environment doesn't say which host it is for, so it goes only to the default host
@@ -45,11 +52,7 @@ export function envTokenFor(
   const variable = variables.find((name) => env[name]?.trim());
   if (variable === undefined) return undefined;
   const target = hostOf(host) ?? rule.defaultHost;
-  const own = hostOf(env[rule.hostVariable]);
-  if (
-    target === rule.defaultHost ||
-    (own !== undefined && (target === own || target.replace(/:\d+$/, "") === own))
-  ) {
+  if (target === rule.defaultHost || namesHost(env[rule.hostVariable], target)) {
     return env[variable]?.trim();
   }
   throw new OpsCrewError(

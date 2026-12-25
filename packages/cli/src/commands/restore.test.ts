@@ -153,7 +153,13 @@ describe("opscrew restore <id>", () => {
     ).toBe(0);
     expect(lastCall(fake.calls, "restoreSnapshot").args).toEqual([
       ID,
-      { only: "db", allowOtherVersion: true, from: "offsite", identity: `${identity}\n` },
+      {
+        only: "db",
+        allowOtherVersion: true,
+        from: "offsite",
+        identity: `${identity}\n`,
+        stop: expect.any(Function),
+      },
     ]);
     expect(lastCall(fake.calls, "restoreSnapshot").deps.paths.environment).toBe("staging");
     expect(ctx.output).toContain("run `opscrew verify --env staging` to check the app.");
@@ -168,7 +174,10 @@ describe("opscrew restore <id>", () => {
     withServices(ctx, { snapshot: { docker } });
     fake.answers.restoreSnapshot = async () => RESTORED;
     expect(await run(ctx, "restore", ID, "--env", "staging"), ctx.errors).toBe(0);
-    expect(lastCall(fake.calls, "restoreSnapshot").args).toEqual([ID, { services: { docker } }]);
+    expect(lastCall(fake.calls, "restoreSnapshot").args).toEqual([
+      ID,
+      { services: { docker }, stop: expect.any(Function) },
+    ]);
   });
 
   it("restores in a script only with --confirm <app> and --approve <hash>, showing what is lost", async () => {
@@ -370,17 +379,19 @@ describe("opscrew restore --drill", () => {
   it("drills the latest by default, or the id given with --only, --keep and --allow-other-version", async () => {
     const ctx = await setup();
     fake.answers.drillSnapshot = async () => DRILLED;
+    // Ctrl-C, for a drill that makes a paid server.
+    const stop = expect.any(Function);
     expect(await run(ctx, "restore", "--drill", "--env", "staging"), ctx.errors).toBe(0);
-    expect(lastCall(fake.calls, "drillSnapshot").args).toEqual([undefined, {}]);
+    expect(lastCall(fake.calls, "drillSnapshot").args).toEqual([undefined, { stop }]);
     expect(lastCall(fake.calls, "drillSnapshot").deps.paths.environment).toBe("staging");
     const flags = ["--only", " db ", "--keep", "--allow-other-version"];
     expect(await run(ctx, "restore", "--drill", ` ${ID} `, ...flags, "--env", "staging")).toBe(0);
     expect(lastCall(fake.calls, "drillSnapshot").args).toEqual([
       ID,
-      { only: "db", keep: true, allowOtherVersion: true },
+      { only: "db", keep: true, allowOtherVersion: true, stop },
     ]);
     expect(await run(ctx, "restore", "--drill", "--remove", "--env", "staging")).toBe(0);
-    expect(lastCall(fake.calls, "drillSnapshot").args).toEqual([undefined, { remove: true }]);
+    expect(lastCall(fake.calls, "drillSnapshot").args).toEqual([undefined, { remove: true, stop }]);
     expect(fake.calls.map((call) => call.name)).not.toContain("restoreSnapshot");
   });
 

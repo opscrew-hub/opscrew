@@ -7,6 +7,7 @@ import {
   readArtifact,
   readOptionalArtifact,
 } from "@opscrew/plan-schema";
+import { promotesNothing } from "../shared/git-platform";
 import { environmentPaths } from "./paths";
 
 /**
@@ -128,7 +129,10 @@ export async function requireBranchFree(paths: ProjectPaths, branch: string): Pr
         "INVALID_INPUT",
         `The ${other} environment already follows ${branch}, so the ${name} environment cannot follow it too: each push to ${branch} would then build and deploy both.`,
         {
-          hint: `Name another branch for ${name}, or promote one of them from the other (\`opscrew env set ${name} --from ${other}\`).`,
+          hint:
+            promotesNothing(plan.cicd.provider, name, other) === undefined
+              ? `Name another branch for ${name}, or promote one of them from the other (\`opscrew env set ${name} --from ${other}\`).`
+              : `Name another branch for ${name}.`,
         },
       );
     }

@@ -322,7 +322,11 @@ export function register(program: Command, ctx: CliContext): void {
     schedule
       .addArgument(new Argument("<on|off>", "Turn them on or off").choices(["on", "off"]))
       .option("--every <when>", "How often: daily, weekly (the default) or <n>h, such as 6h")
-      .option("--keep <n>", "How many scheduled snapshots stay (default 4)", wholeNumber)
+      .option(
+        "--keep <n>",
+        "How many scheduled snapshots stay (default 4); on AWS, Azure and Google Cloud, how many days the cloud keeps its daily ones",
+        wholeNumber,
+      )
       .option(
         "--stop <service>",
         "Also copy this service, which stops alone for its copy (repeat for several; left out otherwise)",

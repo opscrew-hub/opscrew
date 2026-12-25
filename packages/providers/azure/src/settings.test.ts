@@ -254,6 +254,19 @@ describe("the infrastructure of an app on Azure (#540)", () => {
     }
   });
 
+  it("keeps the backups for 7 days when the plan has a number Azure doesn't take", () => {
+    const kept = (kind: "postgres" | "mysql", days: number) => {
+      const target = design([kind]);
+      if (target.components.database) target.components.database.config.backupRetentionDays = days;
+      return Number(
+        /backup_retention_days\s+= (\d+)/.exec(files(target)["database.tf"] ?? "")?.[1],
+      );
+    };
+    expect([7, 9, 35].map((days) => kept("postgres", days))).toEqual([7, 9, 35]);
+    expect([0, 3, 36, 9.5].map((days) => kept("postgres", days))).toEqual([7, 7, 7, 7]);
+    expect([1, 3, 0, 36].map((days) => kept("mysql", days))).toEqual([1, 3, 7, 7]);
+  });
+
   it("asks a new version on Container Apps whether it listens before anybody gets it", () => {
     const { "compute.tf": compute = "" } = files(design([], ON_CONTAINER_APPS));
     for (const probe of ["startup_probe", "readiness_probe"]) {
