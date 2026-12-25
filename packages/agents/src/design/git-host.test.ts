@@ -478,8 +478,11 @@ describe("what the host can't do is refused at design (#594)", () => {
       const deps = await project("https://gitlab.com/acme/shop.git", {
         requirements: { provider, region: undefined },
       });
-      for (const run of [design(deps), previewDesignOptions(deps, { catalog: euCatalog() })]) {
-        const error = await refusal(run);
+      for (const run of [
+        () => design(deps),
+        () => previewDesignOptions(deps, { catalog: euCatalog() }),
+      ]) {
+        const error = await refusal(run());
         expect(error).toMatchObject({ code: "PHASE_PRECONDITION" });
         expect(error.message).toContain("GitLab");
         expect(error.message).toContain("Nothing was written.");

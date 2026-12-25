@@ -3516,7 +3516,8 @@ async function gitHostFor(
     requirements,
     mail: declared?.mailServer !== undefined,
     targetName: providerName(requirements.provider),
-    flags: await commandFlags(paths.root, paths.environment, paths.app),
+    // Another environment's plan that can't be read is a later step's to say, not this hint's.
+    flags: await commandFlags(paths.root, paths.environment, paths.app).catch(() => ""),
   });
 }
 

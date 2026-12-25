@@ -90,7 +90,7 @@ function hostOfRemote(url: string): string | undefined {
 
 /** Reads the repository's `origin`; empty without git, a repository or an origin. */
 export async function readOrigin(
-  deps: Pick<PhaseDeps, "paths" | "runner" | "env">,
+  deps: Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor">,
 ): Promise<Origin> {
   const url = await gitClient(deps)
     .remoteUrl("origin")

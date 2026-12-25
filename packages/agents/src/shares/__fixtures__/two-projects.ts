@@ -356,7 +356,14 @@ export async function designSecond(second: SecondProject, server: SharedServer) 
   const ownServer = await inspectOwnServerForDesign(second.deps, {
     services: { remote, host: server },
   });
-  const { plan } = await runDesign(second.deps, { ownServer, github: null, agentGitHub: null });
+  const registryHost = second.cicd?.registryHost;
+  const { plan } = await runDesign(second.deps, {
+    ownServer,
+    github: null,
+    agentGitHub: null,
+    // Only the user knows the registry Azure Pipelines pushes to.
+    ...(registryHost === undefined ? {} : { setFlags: [`cicd.registryHost=${registryHost}`] }),
+  });
   if (second.cicd === undefined) return { plan, logins };
   const elsewhere = DeployPlanSchema.parse({
     ...plan,
