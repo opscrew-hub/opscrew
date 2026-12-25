@@ -13,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { IMAGES } from "@opscrew/iac-templates";
-import { DeclaredAppSchema, writeArtifact } from "@opscrew/plan-schema";
+import { DeclaredAppSchema, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { runAzureDesign } from "../azure/design";
@@ -71,14 +71,31 @@ case "$*" in login*|pull*|"image prune"*|*" pull "*) exit 0;; esac
 exec ${real} "$@"
 `;
 
+/** The builds whose containers have a read-only root (the image itself stays this test's). */
+const generated = (language: string, version: string, more = {}) => ({
+  builder: "generated-dockerfile",
+  chosen: "auto",
+  reason: "The test chose it.",
+  runtime: { language, version },
+  probe: "node",
+  ...more,
+});
 const CLOUDS = [
-  { id: "azure", compute: "vm-compose" },
-  { id: "gcp", compute: "compute-engine" },
+  { id: "azure", compute: "vm-compose", app: "any image", build: undefined },
+  { id: "gcp", compute: "compute-engine", app: "any image", build: undefined },
+  {
+    ...{ id: "azure", compute: "vm-compose", app: "an Elixir image" },
+    build: generated("elixir", "1.18"),
+  },
+  {
+    ...{ id: "gcp", compute: "compute-engine", app: "a jsRuntime image" },
+    build: generated("node", "24", { jsRuntime: "node" }),
+  },
 ] as const;
 
 describe.skipIf(!RUN).each(CLOUDS)(
-  "the server of an app at $id, with a real Docker (110)",
-  ({ id, compute }) => {
+  "the server of an app at $id, $app, with a real Docker (110)",
+  ({ id, compute, build }) => {
     let dir = "";
     let deploy: (version: string) => Promise<string>;
     const docker = async (...args: string[]) => {
@@ -115,7 +132,11 @@ describe.skipIf(!RUN).each(CLOUDS)(
         setFlags,
         declared,
       };
-      const { plan } = await (id === "azure" ? runAzureDesign : runGcpDesign)(deps, input);
+      const designed = await (id === "azure" ? runAzureDesign : runGcpDesign)(deps, input);
+      const plan = DeployPlanSchema.parse({
+        ...designed.plan,
+        app: { ...designed.plan.app, ...(build === undefined ? {} : { build }) },
+      });
       await writeArtifact("plan", deps.paths.files.plan, plan);
       const secrets = Object.entries(VALUES).map(([name, value]) => ({ name, value }));
       await provisionManagedCloud(id, deps, { plan, engine, secrets });

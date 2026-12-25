@@ -58,6 +58,27 @@ describe("the workers and jobs of an app on a managed cloud's server (feature 11
     expect(config?.content).toContain("node r.js $$HOME");
   });
 
+  it("keep a read-only root except for cron, whose crontab Compose can't write into one", () => {
+    const elixir = withBuild(testPlan(), "generated-dockerfile", {
+      language: "elixir",
+      version: "1.18",
+    });
+    const { app } = node;
+    const js = { ...node, app: { ...app, build: { ...app.build, jsRuntime: "node" } } };
+    for (const base of [elixir, js as DeployPlan]) {
+      const plan = withProcesses(base, { workers: [WORKER], cron: JOBS });
+      const cloud = cloudProcesses(plan)?.services ?? {};
+      expect(cloud.mailer).toMatchObject({ read_only: true, tmpfs: [expect.any(String)] });
+      expect(cloud.cron).not.toHaveProperty("read_only");
+      expect(cloud.cron).toHaveProperty("tmpfs", (cloud.mailer as { tmpfs?: unknown }).tmpfs);
+      // A server's crontab is a file beside compose.yaml, which a read-only root takes.
+      const own = parse(renderCompose(plan).content) as {
+        services: Record<string, object>;
+      };
+      expect(own.services.cron).toMatchObject({ read_only: true });
+    }
+  });
+
   it("add supercronic to the image only for jobs, by its hash", () => {
     const image = (processes: unknown) =>
       cloudProcesses(withProcesses(node, processes))?.imageLines;
