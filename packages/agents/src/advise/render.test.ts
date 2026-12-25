@@ -71,6 +71,13 @@ function report(over: Partial<AdviceReport> = {}): AdviceReport {
 }
 
 describe("renderAdviceReport", () => {
+  it("says which kernel setting would help and why it isn't proposed (106)", () => {
+    const why = "vm.swappiness on the app's server is 30, which OpsCrew did not set.";
+    const text = renderAdviceReport(report({ proposals: [], notProposed: [why] }), "");
+    expect(text).toContain(`\n\nWould help, and isn't proposed:\n  - ${why}`);
+    expect(renderAdviceReport(report(), "")).not.toContain("isn't proposed");
+  });
+
   it("groups the proposals by urgency, each with its reasons, price and how to apply it", () => {
     const text = renderAdviceReport(report(), " --env staging");
     expect(text).toBe(

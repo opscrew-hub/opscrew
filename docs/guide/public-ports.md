@@ -109,6 +109,12 @@ See [A second app on another app's server](shared-server.md#ports-other-than-the
 [Several games on one server](game-server-agent.md#several-games-on-one-server), where OpsCrew also
 picks free ports for you.
 
+## When listeners or players lose their connection
+
+A radio's listeners stay connected for hours, and a game or a call loses what the kernel drops. Run
+`npx opscrew advise` while people are connected: when the server drops packets, refuses connections or
+sends much of its data again, it proposes the setting for it ([Tuning a server](tuning.md)).
+
 ## Safety rules and limits
 
 OpsCrew refuses plans that declare:

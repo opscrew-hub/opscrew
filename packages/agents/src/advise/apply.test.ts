@@ -7,7 +7,14 @@ import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema, readArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { networked, splitPlan } from "../network/__fixtures__/plans";
-import { figuresOutput, makeRequirements, type TestPhaseDeps, testPlan } from "../testing";
+import {
+  figuresOutput,
+  freshTuning,
+  makeRequirements,
+  quietLook,
+  type TestPhaseDeps,
+  testPlan,
+} from "../testing";
 import {
   deployed,
   FakeAdviseGitHub,
@@ -135,6 +142,36 @@ describe("applyProposal: a plan proposal", () => {
       }),
     );
     expect(applied.summary).toContain("observability.check.enabled from off to on.");
+  });
+
+  it("adds a kernel setting, keeps the plan's others, and raises one that is there (106)", async () => {
+    const first = basePlan();
+    const files = { setting: "open-files", value: 4096, service: "app" } as const;
+    const plan = DeployPlanSchema.parse({ ...first, tuning: [files] });
+    const tuning = { look: quietLook({ packetsDropped: 4 }) };
+    const s = await setup({ plan, host: { ...ROOMY, tuning } });
+    const id = "reliability.app.tuning-packet-queue";
+    const applied = written(await applyProposal(s.deps, s.plan, id, s.options));
+    const queue = { setting: "net.core.netdev_max_backlog", value: 2000 } as const;
+    await expectPlanOnDisk(s.deps, { ...plan, tuning: [files, queue] });
+    expect(applied.summary).toContain(
+      "Changed opscrew/plan.yaml: tuning from nothing for this to net.core.netdev_max_backlog on server app: 2000.",
+    );
+
+    // Not provisioned yet: it is in the plan already.
+    const again = await applyProposal(s.deps, applied.plan, id, s.options);
+    expect(again).toEqual({ command: "opscrew provision" });
+    // Provisioned, and packets are still dropped: twice as many again.
+    const live = { "net.core.netdev_max_backlog": "2000" };
+    const later = await setup({
+      plan: applied.plan,
+      host: { ...ROOMY, tuning: { ...tuning, facts: freshTuning(live) } },
+    });
+    const raised = written(await applyProposal(later.deps, applied.plan, id, later.options));
+    expect(raised.plan.tuning).toEqual([files, { ...queue, value: 4000 }]);
+    expect(raised.summary).toContain(
+      "tuning from net.core.netdev_max_backlog on server app: 2000 to net.core.netdev_max_backlog on server app: 4000.",
+    );
   });
 
   it("names the environment in the provision it asks for", async () => {

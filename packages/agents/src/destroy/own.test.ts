@@ -36,7 +36,7 @@ import {
 } from "../drift/__fixtures__/own-project";
 import { hostPlanFile, readOwnServer, readServerAddresses } from "../shared";
 import { readPoolRecord, writePoolRecord } from "../shared/pool-record";
-import { ED25519, OTHER_DEPLOY_KEY, ownPlan, withOtherApp } from "../testing";
+import { ED25519, newerTuning, OTHER_DEPLOY_KEY, ownPlan, withOtherApp } from "../testing";
 import {
   appWithProgram,
   createdServer,
@@ -972,6 +972,25 @@ describe.skipIf(!findExecutable("git"))("runDestroy on a server the user owns", 
       "PHASE_PRECONDITION",
     );
     expect(error.hint).toContain("--undo-host");
+  });
+
+  it("removes the app beside tuning only a newer version knows, and --undo-host refuses (106)", async () => {
+    const s = await deployed();
+    const tuning = newerTuning("shop");
+    s.host.facts = { ...s.host.facts, tuning };
+    await runDestroy(s.deps, { services: services(s) });
+    expect(s.host.facts.containers.some((one) => one.project === "shop")).toBe(false);
+    expect(s.host.facts.tuning).toEqual(tuning);
+    expect(s.deps.reporter.text()).toMatch(
+      /net\.core\.busy_poll.*update OpsCrew and run `opscrew destroy --undo-host`/,
+    );
+    const before = s.host.applies.length;
+    const refused = await expectError(
+      runDestroy(s.deps, { services: services(s), undoHost: true }),
+      "PHASE_PRECONDITION",
+    );
+    expect(refused.message).toContain("net.core.busy_poll");
+    expect(s.host.applies).toHaveLength(before);
   });
 
   it("--undo-host against a host record that names no app still asks for the app's name", async () => {

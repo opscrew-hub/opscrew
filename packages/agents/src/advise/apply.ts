@@ -4,11 +4,18 @@
  * its hash is approved; the others give their command or what to do by hand. Nothing else changes.
  */
 import { OpsCrewError } from "@opscrew/core";
-import { APP_SERVER, type DeployPlan, isCloudProvider } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  type DeployPlan,
+  isCloudProvider,
+  tuningPlace,
+  tuningValue,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { planFile } from "../runners";
 import { writePlanIfChanged } from "../shared";
 import { targetOf } from "../shared/servers";
+import { sameTuningPlace } from "../tuning";
 import { priceWords } from "./render";
 import { adviseWithFlags, memoryLimitOf, PROVISION_APPLIES, type RunAdviseOptions } from "./run";
 import type { PlanChange, Proposal } from "./types";
@@ -80,6 +87,22 @@ function withChange(
         before: "off",
         after: "on",
       };
+    case "tuning": {
+      const { entries } = change;
+      const planned = plan.tuning ?? [];
+      const words = (of: typeof planned) =>
+        of.map((entry) => `${tuningPlace(entry)}: ${tuningValue(entry)}`).join("; ");
+      const before = planned.filter((entry) => entries.some((one) => sameTuningPlace(entry, one)));
+      return {
+        plan: {
+          ...plan,
+          tuning: [...planned.filter((entry) => !before.includes(entry)), ...entries],
+        },
+        field: "tuning",
+        before: before.length === 0 ? "nothing for this" : words(before),
+        after: words(entries),
+      };
+    }
     case "memory-limit": {
       const { container, memoryMb } = change;
       const mb = (value: number | undefined) => `${value ?? "no"} MB`;

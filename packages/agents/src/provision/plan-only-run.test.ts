@@ -8,7 +8,12 @@ import { hostPlanHash } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { findExecutable } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  readArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { boundHostAdapter, recordServerAddress } from "../shared";
 import {
@@ -17,6 +22,8 @@ import {
   FakeEngine,
   FakeGitHub,
   FakeHostServer,
+  FakeTunedServers,
+  freshTuning,
   projectRunner,
   readyRemote,
   ScriptedApprovalHandler,
@@ -80,7 +87,7 @@ async function deployed(plan: DeployPlan) {
     },
     own: { host: boundHostAdapter(host) },
   };
-  return { deps, engine, handler, host, ran, services };
+  return { ...project, deps, engine, handler, host, ran, services };
 }
 
 describe.skipIf(!findExecutable("git"))("provision --plan-only on a created server (#536)", () => {
@@ -135,6 +142,68 @@ describe.skipIf(!findExecutable("git"))("provision --plan-only on a created serv
       );
     },
   );
+
+  it("shows the server's tuning, applies the same plan and records where it is (106)", async () => {
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      tuning: [{ setting: "vm.swappiness", value: 10 }],
+    });
+    const s = await deployed(plan);
+    const servers = new FakeTunedServers({ [SERVER_IPV4]: freshTuning() }, s.services.remote);
+    const services: ProvisionServices = {
+      ...s.services,
+      remote: servers.remote,
+      own: {
+        host: boundHostAdapter({
+          inspect: s.services.own?.host?.inspect,
+          apply: servers.apply,
+        } as never),
+      },
+    };
+    const planned = await runProvision(s.deps, { services, planOnly: true });
+    expect(servers.applies).toEqual([]);
+    expect((await readArtifact("plan", s.deps.paths.files.plan)).deployment.tuned).toBeUndefined();
+    await runProvision(s.deps, { services });
+    expect(servers.applies.map((item) => hostPlanHash(item.plan))).toEqual(
+      planned.serverHostPlanHashes,
+    );
+    expect(servers.servers[SERVER_IPV4]?.live["vm.swappiness"]).toBe("10");
+    const after = await readArtifact("plan", s.deps.paths.files.plan);
+    expect(after.deployment.tuned).toEqual(["app"]);
+    expect(after.approvals.at(-1)?.planHash).toBe(planned.serverHostPlanHashes?.[0]);
+
+    // Taken out of the plan, the next run takes it back from the server.
+    await s.git(s.root, "checkout", "-q", "main");
+    await s.git(s.root, "merge", "-q", "opscrew/deploy-setup");
+    const { tuning: _gone, ...untuned } = after;
+    await writeArtifact("plan", s.deps.paths.files.plan, untuned);
+    await runProvision(s.deps, { services });
+    expect(servers.servers[SERVER_IPV4]).toEqual(freshTuning());
+  });
+
+  it("writes down where tuning may be before it tunes, so a cut run is taken back later (106)", async () => {
+    const s = await deployed(
+      DeployPlanSchema.parse({ ...base, tuning: [{ setting: "vm.swappiness", value: 10 }] }),
+    );
+    const servers = new FakeTunedServers({ [SERVER_IPV4]: freshTuning() }, s.services.remote);
+    const planFile = s.deps.paths.files.plan;
+    let recorded: string[] | undefined;
+    const services: ProvisionServices = {
+      ...s.services,
+      remote: servers.remote,
+      own: {
+        host: boundHostAdapter({
+          inspect: s.services.own?.host?.inspect,
+          apply: async () => {
+            recorded = (await readArtifact("plan", planFile)).deployment.tuned;
+            throw new Error("cut off");
+          },
+        } as never),
+      },
+    };
+    await expect(runProvision(s.deps, { services })).rejects.toThrow("cut off");
+    expect(recorded).toEqual(["app"]);
+  });
 
   it("names the controller's plan as one that can't be made yet when another app is on the server", async () => {
     const plan = DeployPlanSchema.parse({
