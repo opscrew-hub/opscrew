@@ -372,7 +372,8 @@ npx opscrew canary abort      # stops routing to the canary and removes the cana
   `app.releaseCommand` with its output kept on the server in `release.log`, and starts the
   `canary` Compose profile across every web server. If any server fails to start, the workflow
   rolls back the canary on every server that already started while leaving production traffic on
-  the previous version.
+  the previous version. If that cleanup can't finish on a server, the run names the server and what
+  is left there, and `opscrew canary abort` removes it.
 - **Database migrations must be expand-only:** While a canary runs, both the primary version and
   the canary version serve live traffic against the same database at once. Any migration run by
   `app.releaseCommand` must stay backwards-compatible with the currently running release (add new

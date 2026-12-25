@@ -45,6 +45,7 @@
    - `promote` runs the real `githubRepository` + `requireApplied` + `dispatchAndFollow` path (tested with `FakeGitHub`).
    - **The canary's image in every plan (#605).** `set`, `promote` and `abort` read every web server before they plan, and each server's plan names the canary there.
      - Digests are compared, never whole references: a tag can move.
+     - After a failed canary start, the deploy looks at the proxy and at Docker once its cleanup ran, and says that the canary is gone only when it is. Otherwise the job names what is left on which server and `opscrew canary abort`. The container stays while the proxy may still send it visitors.
      - Every server's plan is approved before the first server changes, for `promote` too.
      - An `abort` that can't read the image, or can't reach a server, plans `unknown` there and removes whatever canary runs at apply time: a broken canary must always be removable. Its plan says so.
      - An `abort` that found no canary plans `none` and refuses one that started since.

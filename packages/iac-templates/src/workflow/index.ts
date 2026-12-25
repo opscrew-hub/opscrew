@@ -1254,19 +1254,39 @@ function renderRollbackStep(
     .join("");
   const canary = canaryOnServer(plan);
   const webCopies = copies.filter((name) => plan.app.servers?.includes(name) ?? false);
+  const canaryOut = '"$RUNNER_TEMP/canary-rollback.out"';
   const canaryCleanupBlock = !canary
     ? []
     : [
         '    if [[ "$MODE" == canary ]]; then',
         "      cat > \"$RUNNER_TEMP/canary-rollback.sh\" <<'REMOTE'",
         ...remote(canaryRollbackCommands(plan)),
-        `      ${reach.sh} -s < "$RUNNER_TEMP/canary-rollback.sh" > /dev/null || echo "::error::OpsCrew could not clean up the canary container on the app server. ${reach.stuck}"`,
+        "      left=0",
+        // What the cleanup said on the server $1, which ended with $2.
+        "      canary_cleaned() {",
+        `        local said; said="$(tail -n 1 ${canaryOut})"`,
+        '        case "$2:$said" in',
+        "          0:cleaned | 0:unchanged) return 0 ;;",
+        '          0:left:*) said="It left${said#left:}." ;;',
+        '          0:held*) said="Another operation holds the app there, so OpsCrew changed nothing: a canary this run started may still be there." ;;',
+        '          *) said="The cleanup did not run to its end there." ;;',
+        "        esac",
+        "        left=1",
+        '        echo "::error::OpsCrew could not finish the canary cleanup on $1. $said"',
+        "      }",
+        `      code=0; ${reach.sh} -s < "$RUNNER_TEMP/canary-rollback.sh" > ${canaryOut} || code=$?`,
+        '      canary_cleaned "the app server" "$code"',
         ...webCopies.flatMap((server) => [
           `      if [[ "${outcomesInEnv ? `$${copyOutcomeVariable(server)}` : `\${{ steps.${copyStepId(server)}.outcome }}`}" != skipped ]]; then`,
-          `        copy_server_sh ${server} < "$RUNNER_TEMP/canary-rollback.sh" > /dev/null || echo "::error::OpsCrew could not clean up the canary container on copy server ${server}."`,
+          `        code=0; copy_server_sh ${server} < "$RUNNER_TEMP/canary-rollback.sh" > ${canaryOut} || code=$?`,
+          `        canary_cleaned "copy server ${server}" "$code"`,
           "      fi",
         ]),
-        '      echo "::error::The canary start failed; OpsCrew removed the canary container and rollout split on all started servers. Production traffic stays on the previous version."',
+        "      if (( left )); then",
+        `        echo ${shellQuote(`::error::The canary start failed, and part of the canary may still be on the servers named above. Run \`${opscrew(plan, "canary abort")}\` to remove it; \`${opscrew(plan, "canary status")}\` shows it.`)}`,
+        "      else",
+        '        echo "::error::The canary start failed; OpsCrew removed the canary container and rollout split on all started servers. Production traffic stays on the previous version."',
+        "      fi",
         "      exit 1",
         "    fi",
       ];
