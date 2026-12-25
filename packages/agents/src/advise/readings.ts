@@ -608,7 +608,7 @@ async function readGitHub(
       ],
     };
   }
-  const where = await attempt(deps, what, () => githubCoordinates(gitClient(deps)));
+  const where = await attempt(deps, what, () => githubCoordinates(gitClient(deps), deps.env));
   if (where.value === undefined) {
     return { pulls: [], tokens: [], checked: [], notRead: where.notRead };
   }

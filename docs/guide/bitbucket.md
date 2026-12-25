@@ -81,6 +81,22 @@ pipeline** on your deploy branch, the custom pipeline **rollback**, with the var
 `opscrew-prod-previous` is the version before the one running now, and the log of each build ends
 with its image: `OpsCrew image: <registry>/<image>@sha256:…`.
 
+## Commands that wait for a running deploy
+
+Restart, start, stop, maintenance, reboot, snapshots and restores stop while a deploy is queued or
+running. OpsCrew asks Bitbucket for that, with the token above. Without a token, or when Bitbucket
+doesn't answer or lists no run of the pipeline, the command goes on and its plan or approval says
+that OpsCrew can't see whether a deploy runs: let a running one end first.
+
+Any pipeline of the deploy branch counts, also one that waits for somebody's click.
+
+On the app's server, a deploy, a restart, maintenance, a data snapshot and a restore of one take the
+same lock, so two never change the app at once. `opscrew reboot`, `opscrew snapshot --server --stop`
+and the restore of a whole server take none. They look at that lock first, whatever Bitbucket says,
+and again right before the change, and stop while a deploy holds it. If the server doesn't answer,
+the approval says so. When Bitbucket couldn't say either, a script is refused: run the command in a
+terminal.
+
 ## What works only on GitHub
 
 - **Signed images and deploy tags:** `supplyChain.sign` and `cicd.deployTags` do nothing. The
@@ -89,6 +105,9 @@ with its image: `OpsCrew image: <registry>/<image>@sha256:…`.
   provision and status say so. With the app's DNS on Cloudflare,
   [a Worker in your Cloudflare account](alerts.md#in-your-cloudflare-account-instead-of-github-actions)
   checks the app instead.
+- **`opscrew rotate <name>`:** it stops before anything happens. It has to replace the deploy secrets and pause
+  the deploys, which OpsCrew does only on GitHub. Give the app a new value of one of its own secrets
+  with `npx opscrew values set <name>`.
 - **The check from outside a [server at home](home-hosting.md):** `opscrew verify` skips it and says
   how to check with your phone.
 

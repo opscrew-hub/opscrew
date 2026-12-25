@@ -211,7 +211,7 @@ async function readRepository(
   try {
     const api = given === undefined ? await githubClientFromToken(deps) : given;
     if (api === null || api === undefined) return { why: NO_TOKEN };
-    const { owner, repo } = await githubCoordinates(gitClient(deps));
+    const { owner, repo } = await githubCoordinates(gitClient(deps), deps.env);
     return { api, owner, repo };
   } catch (error) {
     if (!isUserFacingError(error)) throw error;

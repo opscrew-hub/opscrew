@@ -17,6 +17,7 @@ import {
   parseHold,
   upperFirst,
 } from "@opscrew/core";
+import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
   appDir,
   CREATED_DIR,
@@ -116,6 +117,24 @@ import {
   sameNames,
   unfinishedRotation,
 } from "./values-pending";
+
+/**
+ * Stops a rotation of credentials for a repository that isn't on GitHub, before anything changes. It
+ * puts the new values in the deploy secrets and holds the deploys back until the servers have them
+ * too, and OpsCrew does both only on GitHub: elsewhere the next push would deploy the old values.
+ * @throws OpsCrewError `PHASE_PRECONDITION`; `flags` are the hint's command's.
+ */
+export function requireRotationOnGitHub(plan: Pick<DeployPlan, "cicd">, flags: string): void {
+  if (plan.cicd.provider === "github-actions") return;
+  const { displayName } = gitPlatformByCicdProvider(plan.cicd.provider);
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `\`opscrew rotate\` replaces the deploy secrets and pauses the deploys meanwhile, which OpsCrew does only for a repository on GitHub so far, and this one is on ${displayName}. Nothing was changed.`,
+    {
+      hint: `For one of the app's own secrets, make a new value where it comes from, then give it to the app with \`opscrew values set <name>${flags}\`.`,
+    },
+  );
+}
 
 /** What {@link rotateServices} reaches besides this computer. */
 export interface RotateServicesOptions {
@@ -1113,6 +1132,7 @@ async function runRotation(
   flags: string,
   options: RotateServicesOptions,
 ): Promise<ServicesRotation & { values: RotationValues }> {
+  requireRotationOnGitHub(plan, flags);
   const { environment } = deps.paths;
   const { services, grants, app = [] } = request;
   const named = [...services.map((service) => service.name), ...grants.map(grantName), ...app];

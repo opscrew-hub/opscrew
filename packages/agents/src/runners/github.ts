@@ -52,7 +52,7 @@ export async function runnerRepository(
   deps: PhaseDeps,
   api?: RunnerGitHubApi,
 ): Promise<RunnerRepository> {
-  const coordinates = await githubCoordinates(gitClient(deps));
+  const coordinates = await githubCoordinates(gitClient(deps), deps.env);
   const client = api ?? (await githubClientFromToken(deps));
   if (client === undefined) {
     throw new OpsCrewError(

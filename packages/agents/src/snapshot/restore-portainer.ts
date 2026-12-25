@@ -469,7 +469,7 @@ async function repositoryOf(run: SnapshotRun) {
   try {
     const api = services.github === undefined ? await githubClientFromToken(deps) : services.github;
     if (api === undefined || api === null) return undefined;
-    return { api, ...(await githubCoordinates(gitClient(deps))) };
+    return { api, ...(await githubCoordinates(gitClient(deps), deps.env)) };
   } catch {
     return undefined;
   }

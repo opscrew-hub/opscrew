@@ -216,6 +216,22 @@ describe("GitLabClient REST API v4", () => {
     expect(write.calls).toHaveLength(1);
   });
 
+  it("lists a pipeline that is being cancelled as running until its jobs have ended", async () => {
+    const list = fakeFetch(
+      {
+        "GET /projects/": {
+          body: [
+            { id: 2, status: "canceling", web_url: "https://gitlab.com/x/2" },
+            { id: 1, status: "canceled", web_url: "https://gitlab.com/x/1" },
+          ],
+        },
+      },
+      { base: "https://gitlab.com/api/v4" },
+    );
+    const runs = await new GitLabClient({ token, fetch: list.fetch }).listPipelineRuns(remote);
+    expect(runs.map(({ status }) => status)).toEqual(["running", "cancelled"]);
+  });
+
   it("sends nothing to a host other than its own", async () => {
     const none = fakeFetch({});
     await expect(

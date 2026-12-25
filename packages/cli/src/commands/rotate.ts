@@ -31,6 +31,7 @@ import {
   requireDeploysGo,
   requireGitRepo,
   requireNewestValues,
+  requireRotationOnGitHub,
   rotateAccessToken,
   rotateAutoscaleControllerToken,
   rotateBeszel,
@@ -372,9 +373,11 @@ async function repositoryOf(
   ctx: CliContext,
   deps: PhaseDeps,
   plan: DeployPlan,
+  flag: string,
 ): Promise<Repository | undefined> {
   if (plan.target.provider === "localhost" && plan.environment?.runner !== "local")
     return undefined;
+  requireRotationOnGitHub(plan, flag);
   const git = await requireGitRepo(deps);
   const github = await setupGitHub(deps, git, servicesOf(ctx).provision ?? {});
   return { git, github, branch: await chooseDeployBranch(deps, git, github, plan) };
@@ -709,7 +712,7 @@ async function rotate(
     }
     request = { kind: "services", names };
   }
-  const repository = await repositoryOf(ctx, deps, plan);
+  const repository = await repositoryOf(ctx, deps, plan, flag);
   const github = () => {
     if (repository === undefined) {
       throw new OpsCrewError(

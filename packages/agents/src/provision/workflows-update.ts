@@ -175,7 +175,7 @@ export async function updateWorkflows(
   const forge = plan.cicd.provider !== "github-actions";
   const repository = forge
     ? (await requireGitPlatformRemote(deps)).remote
-    : await githubCoordinates(git);
+    : await githubCoordinates(git, deps.env);
   const { context } = await recordedRenderContext(deps, plan, {
     github: { owner: repository.owner, repo: repository.repo },
     createDeployKey: false,

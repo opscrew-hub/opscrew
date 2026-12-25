@@ -598,7 +598,7 @@ export async function deploymentPreviewContext(
   const git = await requireGitRepo(deps);
   const onGitHub = plan.cicd.provider === "github-actions";
   const github = onGitHub
-    ? await githubCoordinates(git)
+    ? await githubCoordinates(git, deps.env)
     : (await requireGitPlatformRemote(deps)).remote;
   const cloudflare = await setupCloudflare(deps, plan, options.services ?? {}, {
     foreignRecords: options.foreignRecords ?? "stop",

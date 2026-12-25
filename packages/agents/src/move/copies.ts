@@ -16,7 +16,6 @@ import {
   appCopyServers,
   createdCopies,
   type DeployPlan,
-  ghcrImageFor,
   hasRemoteAppCopies,
   isServerlessTarget,
   poolerName,
@@ -26,7 +25,7 @@ import { commandFlags } from "../environments/choice";
 import { removedOwnServers } from "../provision/servers";
 import type { ProvisionServices } from "../provision/types";
 import {
-  githubCoordinates,
+  appImageName,
   ON_DEMAND_FIELDS,
   readServerAddresses,
   requireGitRepo,
@@ -258,8 +257,8 @@ export async function runningCopies(
       ),
     );
     if (image === undefined && running.some((one) => !names.has(one.service))) {
-      const { owner, repo } = await githubCoordinates(await requireGitRepo(deps));
-      image = ghcrImageFor(`${owner}/${repo}`, plan.app.key);
+      await requireGitRepo(deps);
+      image = await appImageName(deps, plan);
     }
     const found = running.filter(
       (one) =>

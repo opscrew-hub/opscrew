@@ -67,7 +67,7 @@ export async function checkStateReport(
         ],
       };
     }
-    const { owner, repo } = await githubCoordinates(gitClient(deps));
+    const { owner, repo } = await githubCoordinates(gitClient(deps), deps.env);
     deps.reporter.step("Reading the scheduled check's state and alerts at GitHub (read-only)");
     const workflow = await api.checkWorkflowState(owner, repo, CHECK_WORKFLOW_FILE);
     const alerts = (await api.openIssues(owner, repo, CHECK_LABEL)).map(
