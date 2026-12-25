@@ -42,6 +42,7 @@ const workflow = (beside: Beside) =>
   renderGcpDeployWorkflow({
     ...app,
     branch: "main",
+    workflowPath: ".github/workflows/opscrew-deploy.yml",
     target,
     secretNames: ["MAIL_KEY"],
     ...beside,
