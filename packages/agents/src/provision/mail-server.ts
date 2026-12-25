@@ -90,7 +90,7 @@ import {
   withCurrentAddress,
 } from "./created";
 import { checkProvider, setupCloudflare, setupGitHub } from "./credentials";
-import { judgedByPlan, requireNoSmallerDisk } from "./disk-guard";
+import { judgedByPlan, refuseFixedResize, requireNoSmallerDisk, tfvarsText } from "./disk-guard";
 import { mailcowApplySecrets, mailcowSecretsFile, readMailcowSecrets } from "./mailcow-secrets";
 import { checkOffsiteWriteOnServers } from "./offsite-check";
 import { rebuildOrdered, resolveEarlierOrder } from "./ordered";
@@ -334,8 +334,12 @@ export async function provisionMailServer(
   const diskWarnings = await requireNoSmallerDisk(disks);
   for (const warning of diskWarnings) deps.reporter.warn(warning);
   // Again by the infrastructure plan, whose change the files may hold already (#583).
+  const before = await tfvarsText(root, plan);
   const disksOfPlan = async (planned: SavedPlan): Promise<string[]> => {
-    const lines = await judgedByPlan(() => requireNoSmallerDisk({ ...disks, planned }));
+    const lines = await judgedByPlan(async () => {
+      await refuseFixedResize({ root, plan, command, planned, before });
+      return requireNoSmallerDisk({ ...disks, planned });
+    });
     const unsaid = lines.filter((line) => !diskWarnings.includes(line));
     for (const line of unsaid) deps.reporter.warn(line);
     return unsaid;

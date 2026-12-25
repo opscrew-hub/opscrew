@@ -269,9 +269,12 @@ import { readDataKey, requireValidDataEncryptionPolicies } from "./data-encrypti
 import { deploySetupDependabot } from "./dependabot";
 import {
   judgedByPlan,
+  onlyPlannedText,
   plannedServerChanges,
+  refuseFixedResize,
   renderedServers,
   requireNoSmallerDisk,
+  tfvarsText,
 } from "./disk-guard";
 import { edgeOriginStep } from "./edge-origin-step";
 import { setupThirdPartyEdge } from "./edge-origin-token";
@@ -955,6 +958,8 @@ async function provisionFlow(
       ? vpsConnector(provider, deps).catalog()
       : (await resolveCatalog(deps, provider, location)).catalog;
   const diskWarnings = await requireNoSmallerDisk({ root, plan, catalogFor, command });
+  // What the files say of the servers until this run writes them, for the look at its plan.
+  const sizesBefore = await tfvarsText(root, plan);
   for (const warning of diskWarnings) deps.reporter.warn(warning);
   // Nor, while apps from other repositories share the server OpsCrew created, a replace, another
   // set of addresses on the web ports or a new private network; a resize keeps room for them
@@ -968,6 +973,10 @@ async function provisionFlow(
     again: rerun,
     options,
     services: lookOnce,
+  }).catch((error: unknown) => {
+    if (serverChanges.byFiles !== true || !(error instanceof OpsCrewError)) throw error;
+    const hint = [error.hint, onlyPlannedText(plan)].filter((text) => text !== undefined).join(" ");
+    throw new OpsCrewError(error.code, error.message, { hint, cause: error });
   });
   for (const line of restarts) deps.reporter.warn(line);
   const portsUnseen =
@@ -1902,6 +1911,7 @@ async function provisionFlow(
   // was declined or failed. What the first looks said isn't said twice.
   const lookAtPlan = (made: SavedPlan): Promise<string[]> =>
     judgedByPlan(async () => {
+      await refuseFixedResize({ root, plan, command, planned: made, before: sizesBefore });
       const disks = await requireNoSmallerDisk({ root, plan, catalogFor, command, planned: made });
       const lines = [
         ...disks.filter((line) => !diskWarnings.includes(line)),
@@ -3360,6 +3370,8 @@ interface AppServerChanges {
   resizeTo?: string;
   /** The files have the server on a private network, which a run that only planned it wrote too. */
   networkInFiles?: true;
+  /** The replace or resize is by the files, which may hold one that was only planned. */
+  byFiles?: true;
 }
 
 /**
@@ -3411,10 +3423,14 @@ async function appServerChanges(
       last === undefined
         ? undefined
         : appServerChange({ ...plan, target: { ...plan.target, ...last } }, plan);
-    if (change?.kind === "replace") return { what: REPLACING };
+    if (change?.kind === "replace") return { what: REPLACING, byFiles: true };
     resizeTo = change?.after.serverType;
   }
-  const changes: AppServerChanges = { ...web, ...(resizeTo !== undefined ? { resizeTo } : {}) };
+  const changes: AppServerChanges = {
+    ...web,
+    ...(resizeTo !== undefined ? { resizeTo } : {}),
+    ...(resizeTo !== undefined && saved?.planJson === undefined ? { byFiles: true } : {}),
+  };
   if (plan.network !== undefined) {
     const main = await readTextIfExists(join(root, rootMainFile(plan)));
     if (main?.includes("wireguard_port") !== true) return { what: NETWORKING, ...changes };

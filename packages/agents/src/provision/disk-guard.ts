@@ -1,5 +1,6 @@
+import { join } from "node:path";
 import type { ComputeCatalog } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import { OpsCrewError, readTextIfExists, writeFileAtomic } from "@opscrew/core";
 import { appServerVariables, extraServerVariables } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
@@ -15,12 +16,15 @@ import {
   appServerChange,
   deployedExtraServers,
   extraServerChanges,
+  noResizeText,
+  recordsServer,
+  resizesInPlace,
+  resizeWaysText,
   type ServerChange,
   type ServerSize,
 } from "../design/server-changes";
 import { providerProfile } from "../providers";
 import { planFile } from "../runners";
-import { asLastProvisioned } from "../shared/provisioned-plan";
 import { createdTarget } from "./created";
 import { committedTfvars } from "./render";
 import type { SavedPlan } from "./types";
@@ -68,7 +72,8 @@ const ServerPlanJsonSchema = z.object({
  * What the infrastructure plan `saved` does to the servers OpsCrew created for `plan`'s app, by
  * name (the app's is `app`): a replace or a delete; or a resize, an update whose server attribute
  * holding the root's `server_type` value (the provider's own name for it) differs from before.
- * It is what OpenTofu found at the provider, whatever `terraform.tfvars.json` held before.
+ * It is what OpenTofu found at the provider, whatever `terraform.tfvars.json` held before. A
+ * provider whose server takes cores, memory and disk instead of a type shows no resize here.
  */
 export function plannedServerChanges(
   saved: PlannedServers,
@@ -99,8 +104,9 @@ export function plannedServerChanges(
     }
   };
   const { target } = plan;
-  const app = isCloudTarget(target) ? target.provider : createdTarget(plan)?.provider;
-  if (app !== undefined) look(APP_SERVER, "server", app, appServerVariables().serverType);
+  if (isCloudTarget(target)) {
+    look(APP_SERVER, "server", target.provider, appServerVariables().serverType);
+  }
   for (const { name, target: extra } of plan.servers ?? []) {
     if (extra.provider === "own") continue;
     look(name, `server_${name}`, extra.provider, extraServerVariables(name).serverType);
@@ -117,9 +123,9 @@ interface Resize {
 
 /**
  * The servers OpsCrew created for `plan`'s app (the app's, by `app`, and the extra ones) as
- * they run: at `plan`'s own location and type while it is as the last provision left it, else as
- * provision last rendered them, in the committed `terraform.tfvars.json`. A server neither holds
- * is absent; the extra servers only once the plan was applied or planned.
+ * they run: at `plan`'s own location and type where it says so (`recordsServer`), else as provision
+ * last rendered them, in the committed `terraform.tfvars.json`. A server neither holds is absent;
+ * the extra servers only once the plan was applied or planned.
  */
 export async function renderedServers(
   root: string,
@@ -133,7 +139,7 @@ export async function renderedServers(
     servers.map((s) => s.name),
   );
   const { target } = plan;
-  if (isCloudTarget(target) && asLastProvisioned(plan)) {
+  if (isCloudTarget(target) && recordsServer(plan, target.provider)) {
     rendered.set(APP_SERVER, { location: target.location, serverType: target.serverType });
   } else if (isCloudProvider(target.provider)) {
     const tfvars = await committedTfvars(root, plan);
@@ -202,8 +208,7 @@ async function resizes(
 
 /**
  * The disk check of the own server OpsCrew created for `plan` (`target.created`) against the size
- * the own root last rendered (the committed `server_type`), or once the infrastructure plan is
- * made (`planned`) the size that plan changes, by the creator's catalogue: a refusal
+ * the own root last rendered (the committed `server_type`), by the creator's catalogue: a refusal
  * when the planned size has a smaller disk, a warning when the catalogue doesn't list either size
  * (a custom one). Neither without a created server or for the same size.
  */
@@ -211,18 +216,10 @@ async function createdDisk(
   root: string,
   plan: DeployPlan,
   catalogFor: DiskGuardInput["catalogFor"],
-  planned?: PlannedServers,
 ): Promise<{ refusal?: string; warning?: string }> {
   const created = createdTarget(plan);
-  if (created === undefined || (planned === undefined && asLastProvisioned(plan))) return {};
-  const change =
-    planned === undefined ? undefined : plannedServerChanges(planned, plan).get(APP_SERVER);
-  const before =
-    planned === undefined
-      ? (await committedTfvars(root, plan))?.[appServerVariables().serverType]
-      : change?.kind === "resize"
-        ? change.from
-        : undefined;
+  if (created === undefined) return {};
+  const before = (await committedTfvars(root, plan))?.[appServerVariables().serverType];
   if (typeof before !== "string" || before === created.serverType) return {};
   const offers = await (await catalogFor(created.provider)).listOffers();
   const diskOf = (type: string) => offers.find((o) => o.id === type)?.diskGb;
@@ -255,7 +252,7 @@ async function createdDisk(
  * with a warning.
  * Before the infrastructure plan it goes by the files, which a run that only planned, or whose
  * plan was declined, wrote too, and checks nothing before the first apply; run it again with that
- * plan (`planned`), which says what it resizes itself.
+ * plan (`planned`), which says what it resizes itself, except for an own server OpsCrew created.
  *
  * @throws OpsCrewError `INVALID_INPUT` naming each server, its two types and their disks.
  */
@@ -265,6 +262,8 @@ export async function requireNoSmallerDisk(input: DiskGuardInput): Promise<strin
   const refusals: string[] = [];
   const warnings: string[] = [];
   for (const { name, provider, change } of await resizes(root, plan, planned)) {
+    // No other size at all there: `refuseFixedResize`, once the plan says that the server stays.
+    if (!resizesInPlace(provider)) continue;
     const { before, after } = change;
     const profile = providerProfile(provider);
     const noun = profile.serverNoun;
@@ -302,15 +301,126 @@ export async function requireNoSmallerDisk(input: DiskGuardInput): Promise<strin
       );
     }
   }
-  const created = await createdDisk(root, plan, catalogFor, planned);
+  const created = planned === undefined ? await createdDisk(root, plan, catalogFor) : {};
   if (created.refusal !== undefined) refusals.push(created.refusal);
   if (created.warning !== undefined) warnings.push(created.warning);
   if (refusals.length > 0) {
+    const files = planned === undefined ? ` ${onlyPlannedText(plan)}` : "";
     throw new OpsCrewError("INVALID_INPUT", `${refusals.join(" ")} Nothing was changed.`, {
-      hint: `Edit ${planFile(plan)}, then run \`${command}\` again.`,
+      hint: `Edit ${planFile(plan)}, then run \`${command}\` again.${files}`,
     });
   }
   return warnings;
+}
+
+/** Where provision renders the infrastructure's values for `plan`, from the repository's root. */
+const tfvarsFile = (plan: Pick<DeployPlan, "infra">) => `${plan.infra.dir}/terraform.tfvars.json`;
+
+/**
+ * What a refusal by the files of the last run adds: they hold a size or location that never ran
+ * after a run that only planned it, or whose plan was declined.
+ */
+export function onlyPlannedText(plan: Pick<DeployPlan, "infra">): string {
+  const file = tfvarsFile(plan);
+  return `OpsCrew takes the size and location the server has now from ${file}. If they were only planned and never applied, put that file back as the last apply left it, usually your last commit (\`git checkout HEAD -- ${file}\`), before you run it again.`;
+}
+
+/** The text of the committed `terraform.tfvars.json`, for {@link refuseFixedResize}. */
+export function tfvarsText(
+  root: string,
+  plan: Pick<DeployPlan, "infra">,
+): Promise<string | undefined> {
+  return readTextIfExists(join(root, tfvarsFile(plan)));
+}
+
+/**
+ * Refuses, once the infrastructure plan is made (`planned`), another size of a server that stays,
+ * at a provider that can't change a server's size in place (`offering.resize`), as design does for
+ * a plan edited by hand. The type it had is the one the plan names, else the one `before` holds:
+ * the `terraform.tfvars.json` ({@link tfvarsText}) from before this run wrote it, which a refusal
+ * puts back, so that the next run still knows it. Judged here and not before the plan, because
+ * only the plan tells a server that stays from one that is gone and made again, or replaced, which
+ * may have any size.
+ *
+ * @throws OpsCrewError `INVALID_INPUT` naming each server and the ways to another size.
+ */
+export async function refuseFixedResize(input: {
+  root: string;
+  plan: DeployPlan;
+  command: string;
+  planned: PlannedServers;
+  before: string | undefined;
+}): Promise<void> {
+  const { root, plan, command, planned, before } = input;
+  const created = createdTarget(plan);
+  const app = isCloudTarget(plan.target)
+    ? { field: "target", target: plan.target }
+    : created === undefined
+      ? undefined
+      : { field: "target.created", target: created };
+  const servers = [
+    ...(app === undefined
+      ? []
+      : [{ name: APP_SERVER, module: "server", variables: appServerVariables(), ...app }]),
+    ...(plan.servers ?? []).flatMap(({ name, target }) =>
+      isCloudTarget(target)
+        ? [
+            {
+              name,
+              module: `server_${name}`,
+              variables: extraServerVariables(name),
+              field: "servers[].target",
+              target,
+            },
+          ]
+        : [],
+    ),
+  ];
+  const shown = plannedServerChanges(planned, plan);
+  const values = before === undefined ? {} : valuesOf(before);
+  const refusals: string[] = [];
+  const hints: string[] = [];
+  for (const { name, module, field, target, variables } of servers) {
+    const { provider, location, serverType } = target;
+    if (resizesInPlace(provider)) continue;
+    const type = providerProfile(provider).serverResourceType;
+    const stays = planned.changes.some(
+      (change) =>
+        change.type === type &&
+        change.address.startsWith(`module.${module}.`) &&
+        change.action === "update",
+    );
+    if (!stays) continue;
+    const change = shown.get(name);
+    const last = values[variables.serverType];
+    const from =
+      change?.kind === "resize"
+        ? change.from
+        : (values[variables.location] ?? location) === location && typeof last === "string"
+          ? last
+          : serverType;
+    if (from === serverType) continue;
+    refusals.push(
+      `Server ${name} is a ${from}, and ${planFile(plan)} names ${serverType} for it (${field}.serverType), but ${noResizeText(provider)}.`,
+    );
+    hints.push(
+      `Set ${field}.serverType back to ${from} for server ${name} and run \`${command}\` again. ${resizeWaysText(provider)}.`,
+    );
+  }
+  if (refusals.length === 0) return;
+  if (before !== undefined) await writeFileAtomic(join(root, tfvarsFile(plan)), before);
+  throw new OpsCrewError("INVALID_INPUT", `${refusals.join(" ")} Nothing was changed.`, {
+    hint: hints.join(" "),
+  });
+}
+
+/** The values a `terraform.tfvars.json` holds; none when it is no JSON object. */
+function valuesOf(text: string): Record<string, unknown> {
+  try {
+    return z.record(z.string(), z.unknown()).catch({}).parse(JSON.parse(text));
+  } catch {
+    return {};
+  }
 }
 
 /** How a refusal ends before a run touched anything. */
