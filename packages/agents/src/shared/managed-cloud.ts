@@ -53,7 +53,7 @@ const CONSOLES: Readonly<Record<ManagedCloudProviderId, string>> = {
 };
 
 /** Where each cloud's console keeps the backups of the databases it runs. */
-export const DATABASE_CONSOLE = {
+const DATABASE_CONSOLE = {
   aws: "the RDS console on AWS (Snapshots)",
   azure: "the Azure portal (the database's Backup and restore page)",
   gcp: "the Google Cloud console (Cloud SQL, the instance's Backups page)",

@@ -39,6 +39,11 @@ export interface RestoreSnapshotOptions {
   from?: "offsite";
   /** The recovery copy's age key, or its key file's text, for `--from offsite`. */
   identity?: string;
+  /**
+   * Called once a restore at a cloud is approved: `signal` then stops it, and what it says tells how
+   * the app is; `release` ends that.
+   */
+  stop?: () => { readonly signal: AbortSignal; readonly release: () => void };
   services?: RestoreServices;
 }
 

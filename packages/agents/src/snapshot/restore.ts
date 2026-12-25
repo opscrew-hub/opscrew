@@ -52,6 +52,8 @@ import { APPROVAL_SECONDS } from "../rollback/database";
 import { ON_DEMAND_FIELDS } from "../shared/created-copies";
 import { requireNoLeftPool } from "../shared/pool-record";
 import { serverWords } from "../shared/server-address";
+import { snapshotsAtCloud } from "./cloud";
+import { restoreAtCloud, type UndoneRestore, undoAtCloud } from "./cloud-restore";
 import { ensureColdFence } from "./cold-fence";
 import { coldPostgresPlan, coldPostgresScript, coldReceipt } from "./cold-postgres";
 import { requireNoFinishingCopies } from "./finishing-copies";
@@ -944,8 +946,9 @@ export async function restoreSnapshot(
   const run = await snapshotRun(deps, services);
   requireNoGameMigration(run.plan, `opscrew restore${run.flags}`, { flags: run.flags });
   if (run.plan.target.provider === "hosting") return restoreHostingSnapshot(run, id, options);
-  requireSnapshotId(id);
   hideIdentity(run, options.identity);
+  if (snapshotsAtCloud(run)) return restoreAtCloud(run, id, options);
+  requireSnapshotId(id);
   const target = snapshotTarget(run);
   if (target === "servers" && hasRemoteAppCopies(run.plan)) {
     throw new OpsCrewError(
@@ -969,4 +972,24 @@ export async function restoreSnapshot(
   }
   if (target === "portainer") return restoreInPortainer(run, services, id, options);
   return restoreOnHosts(run, services, id, options, target === "computer");
+}
+
+/**
+ * `opscrew restore --undo`: ends a restore at a cloud that was cut, with the data the app had before
+ * it. On a server, in Portainer and on a hosting account a restore undoes itself when it fails.
+ * @throws OpsCrewError `PHASE_PRECONDITION` elsewhere, and as {@link undoAtCloud} says.
+ */
+export async function undoRestore(
+  deps: PhaseDeps,
+  options: Pick<RestoreSnapshotOptions, "services"> = {},
+): Promise<UndoneRestore> {
+  const run = await snapshotRun(deps, options.services ?? {});
+  if (snapshotsAtCloud(run)) return undoAtCloud(run);
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `Only a restore on AWS, Azure or Google Cloud is undone with --undo. ${NOTHING_CHANGED}`,
+    {
+      hint: `Elsewhere a restore takes a snapshot of the data first and names it: \`opscrew restore <its id>${run.flags}\` puts that back.`,
+    },
+  );
 }

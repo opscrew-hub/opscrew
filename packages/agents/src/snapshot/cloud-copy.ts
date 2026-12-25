@@ -31,7 +31,7 @@ const ABSENT_POLLS = 2;
 const LATE_POLLS = 9;
 
 /** What a copy is for: one use never deletes another's. */
-export type CopyFor = "drill";
+export type CopyFor = "drill" | "restore";
 
 /** The marks of every copy of `instance` made for `use`. */
 const marksOf = (instance: string, use: CopyFor): ManagedCloudMarks => ({
@@ -119,14 +119,15 @@ export function unmarkedText(copies: readonly { readonly id: string }[], provide
   const cloud = managedCloudName(provider);
   const names = listText(copies.map(({ id }) => id));
   return copies.length === 1
-    ? `${cloud} has the database server ${names}, named like a restore drill's throwaway one but without the marks OpsCrew gives its own, so OpsCrew doesn't delete it. If you didn't make it yourself, delete it in ${cloud}'s console: it costs money until then.`
-    : `${cloud} has the database servers ${names}, named like a restore drill's throwaway ones but without the marks OpsCrew gives its own, so OpsCrew doesn't delete them. If you didn't make them yourself, delete them in ${cloud}'s console: they cost money until then.`;
+    ? `${cloud} has the database server ${names}, named like a throwaway one of OpsCrew's but without the marks OpsCrew gives its own, so OpsCrew doesn't delete it. If you didn't make it yourself, delete it in ${cloud}'s console: it costs money until then.`
+    : `${cloud} has the database servers ${names}, named like throwaway ones of OpsCrew's but without the marks OpsCrew gives its own, so OpsCrew doesn't delete them. If you didn't make them yourself, delete them in ${cloud}'s console: they cost money until then.`;
 }
 
 /**
- * Stops a destroy while a restore drill's copy is there: it isn't in the infrastructure files, and
- * the cloud keeps the network it is in, so the destroy would end halfway. An app whose `database`
- * can't be looked up, as after a provision that stopped partway, can still be destroyed.
+ * Stops a destroy while a copy that a restore or a drill made is there: it isn't in the
+ * infrastructure files, and the cloud keeps the network it is in, so the destroy would end halfway.
+ * An app whose `database` can't be looked up, as after a provision that stopped partway, can still be
+ * destroyed.
  * @throws OpsCrewError `PHASE_PRECONDITION`, with the command that removes it; nothing was deleted.
  */
 export async function requireNoCopies(
@@ -137,27 +138,36 @@ export async function requireNoCopies(
   if (managedDatabase(plan) === undefined) return;
   const { provider } = plan.target;
   const cloud = managedCloudName(provider);
-  let found: FoundCopies;
+  let drills: FoundCopies;
+  let restores: FoundCopies;
   try {
     const place = await database();
     const { listDatabaseCopies } = place.connector;
     if (listDatabaseCopies === undefined) return;
-    found = await findCopies({ ...place, connector: { listDatabaseCopies } }, "drill");
+    const at = { ...place, connector: { listDatabaseCopies } };
+    drills = await findCopies(at, "drill");
+    restores = await findCopies(at, "restore");
   } catch (error) {
     deps.reporter.warn(
-      `OpsCrew couldn't look for throwaway database servers that a restore drill left on ${cloud}: ${deps.redactor.redact(errorText(error))} If the destroy ends halfway, look for one in ${cloud}'s console.`,
+      `OpsCrew couldn't look for throwaway database servers that a restore or a drill left on ${cloud}: ${deps.redactor.redact(errorText(error))} If the destroy ends halfway, look for one in ${cloud}'s console.`,
     );
     return;
   }
-  const { own, unmarked } = found;
+  const unmarked = [...drills.unmarked, ...restores.unmarked];
   if (unmarked.length > 0) deps.reporter.warn(unmarkedText(unmarked, provider));
+  const own = [...restores.own, ...drills.own];
   if (own.length === 0) return;
   const { root, environment, app } = deps.paths;
   const flags = await commandFlags(root, environment, app);
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `A restore drill's throwaway database server is still on ${cloud}: ${listText(own.map(({ id }) => id))}. It is in the app's network, so the destroy would stop halfway. Nothing was deleted.`,
-    { hint: `Run \`opscrew restore --drill --remove${flags}\` first, then this command again.` },
+    `A ${restores.own.length > 0 ? "restore's" : "restore drill's"} throwaway database server is still on ${cloud}: ${listText(own.map(({ id }) => id))}. It is in the app's network, so the destroy would stop halfway. Nothing was deleted.`,
+    {
+      hint:
+        restores.own.length > 0
+          ? `Run \`opscrew restore --undo${flags}\` first, which ends that restore, then this command again.`
+          : `Run \`opscrew restore --drill --remove${flags}\` first, then this command again.`,
+    },
   );
 }
 

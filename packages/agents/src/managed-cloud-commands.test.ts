@@ -17,7 +17,6 @@ import { imageStatusLines } from "./shared/phase-status";
 import {
   listSnapshots,
   restoreServerSnapshot,
-  restoreSnapshot,
   snapshotListLines,
   takeServerSnapshot,
   takeSnapshot,
@@ -421,9 +420,6 @@ describe("opscrew logs on AWS's other computes", () => {
   });
 });
 
-/** A snapshot id of the form OpsCrew's own snapshots have. */
-const SNAPSHOT = "20261011T110000Z";
-
 describe.each(MANAGED_CLOUDS)("opscrew snapshot on %s", (id) => {
   const { database, region, name } = CLOUD_FACTS[id];
 
@@ -536,11 +532,10 @@ describe.each(MANAGED_CLOUDS)("opscrew snapshot on %s", (id) => {
     expect(cloud.calls).toEqual([]);
   });
 
-  it("refuses to restore and to copy a server's disk plainly, and says what to do", async () => {
+  it("refuses to copy a server's disk plainly, and says what to do", async () => {
     const { deps, cloud } = await managedCloudProject(id);
     const asked = asks(deps).length;
     for (const command of [
-      () => restoreSnapshot(deps, SNAPSHOT),
       () => takeServerSnapshot(deps),
       () => restoreServerSnapshot(deps, "1"),
     ]) {

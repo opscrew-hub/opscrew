@@ -4,12 +4,13 @@
  * runs for the app. Taking one is approved by its hash, deleting one by its typed id, and the
  * schedule is how long the cloud keeps its daily ones. `./cloud-drill` drills one.
  */
-import type { ManagedCloudSnapshotEntry } from "@opscrew/contracts";
+import type { IacEngine, ManagedCloudSnapshotEntry } from "@opscrew/contracts";
 import { errorText, listText, OpsCrewError, plural } from "@opscrew/core";
 import { type DeployPlan, isManagedCloudTarget } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import { awsDatabase, runAwsSnapshotList, runAwsSnapshotTake } from "../aws/operations";
 import { azureDatabase, runAzureSnapshotList, runAzureSnapshotTake } from "../azure/operations";
+import type { PhaseDeps } from "../context";
 import { gcpDatabase, runGcpSnapshotList, runGcpSnapshotTake } from "../gcp/operations";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { planFile } from "../runners/words";
@@ -25,6 +26,7 @@ import {
 } from "../shared/managed-cloud";
 import { requireOwnPlace } from "../shared/managed-place";
 import { writePlanIfChanged } from "../shared/plan-file";
+import { requireNoUnfinishedRestore } from "./cloud-restore-record";
 import type { SnapshotRun } from "./run";
 import type { ScheduleOnOptions } from "./schedule";
 import { provisionLine, type SnapshotSettingChange } from "./settings";
@@ -81,12 +83,21 @@ export async function cloudDatabase(run: SnapshotRun, command: string): Promise<
   const { deps, plan, services } = run;
   await requireDatabase(run);
   await requireOwnPlace(deps, plan, { command });
+  return databaseAt(deps, plan, await services.engine?.(plan.infra.engine));
+}
+
+/** Where the cloud runs the database of `plan`; `engine` reads its outputs. */
+export function databaseAt(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  engine?: IacEngine,
+): Promise<ManagedDatabaseAt> {
   const { provider } = plan.target;
   return provider === "aws"
     ? awsDatabase(deps, { plan })
     : provider === "azure"
       ? azureDatabase(deps, { plan })
-      : gcpDatabase(deps, await ownInput(run, services));
+      : gcpDatabase(deps, { plan, ...(engine === undefined ? {} : { engine }) });
 }
 
 /** The cloud's backups of `at`, as it lists them. */
@@ -157,6 +168,9 @@ export async function takeCloudSnapshot(
   }
   const kind = engineOf(await requireDatabase(run));
   await requireOwnPlace(deps, plan, { command: "snapshot" });
+  await requireNoUnfinishedRestore(deps, plan, "take a snapshot", async () =>
+    databaseAt(deps, plan, await options.services?.engine?.(plan.infra.engine)),
+  );
   const { provider } = plan.target;
   const taken =
     provider === "aws"
@@ -212,6 +226,8 @@ export async function deleteCloudSnapshot(run: SnapshotRun, id: string): Promise
   if (deleteSnapshot === undefined || readDatabase === undefined) {
     throw olderPackage(plan, "delete a snapshot");
   }
+  // It may be the one that is put back now, or the way back from that.
+  await requireNoUnfinishedRestore(deps, plan, "delete a snapshot", async () => at);
   const account = await requireManagedAccount(deps, plugin, connector);
   const backup = (await backupsOf(at)).find((one) => one.id === id);
   if (backup === undefined) throw noSuchBackup(run, id);

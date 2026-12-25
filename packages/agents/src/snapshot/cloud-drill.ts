@@ -78,7 +78,10 @@ const HOURS = 730;
 const usd = (amount: number) => formatMoney({ amount, currency: "USD" });
 
 /** What a server like the app's costs while it runs. */
-function priceText(provider: ManagedCloudProviderId, facts: ManagedCloudDatabaseFacts): string {
+export function priceText(
+  provider: ManagedCloudProviderId,
+  facts: ManagedCloudDatabaseFacts,
+): string {
   const { size, storageGb, monthlyUsd } = facts;
   const what = `${size} with ${storageGb} GB`;
   return monthlyUsd === undefined
@@ -87,14 +90,14 @@ function priceText(provider: ManagedCloudProviderId, facts: ManagedCloudDatabase
 }
 
 /** A copy as an approval and a report name it. */
-const named = ({ id, createdAt }: ManagedCloudDatabaseCopy) =>
+export const named = ({ id, createdAt }: ManagedCloudDatabaseCopy) =>
   createdAt === undefined ? id : `${id} (made ${formatUtc(createdAt)})`;
 
 /** How long a stopped run waits for the request under way, and for a login's clean-up. */
 const SETTLE_MS = 60_000;
 
 /** `work`, which ends by itself soon after a stop: a stopped run waits a minute for that at most. */
-function settled<T>(
+export function settled<T>(
   work: Promise<T>,
   signal: AbortSignal | undefined,
   sleep: (ms: number) => Promise<void>,
@@ -103,7 +106,7 @@ function settled<T>(
   const late = new Promise<never>((_, failed) => {
     const stopped = async () => {
       await sleep(SETTLE_MS);
-      failed(new OpsCrewError("COMMAND_FAILED", "The drill was stopped."));
+      failed(new OpsCrewError("COMMAND_FAILED", "It was stopped."));
     };
     if (signal.aborted) void stopped();
     else signal.addEventListener("abort", () => void stopped(), { once: true });
@@ -111,20 +114,20 @@ function settled<T>(
   return Promise.race([work, late]);
 }
 
-/** The least a sign-in that can't be renewed must last when a drill starts. */
+/** The least a sign-in that can't be renewed must last when a drill or a restore starts. */
 const SIGN_IN_MINUTES = 45;
 
 /**
- * When the cloud's sign-in ends, where it can't be renewed during a drill.
- * @throws OpsCrewError `CREDENTIALS_INVALID` when that is before a drill has ended; nothing changed.
+ * Stops a drill or a restore while the cloud's sign-in, which can't be renewed, ends too soon.
+ * @throws OpsCrewError `CREDENTIALS_INVALID` when that is before it has ended; nothing changed.
  */
-function requireLastingSignIn(run: SnapshotRun, endsAt: string | undefined): void {
+export function requireLastingSignIn(run: SnapshotRun, endsAt: string | undefined): void {
   if (endsAt === undefined) return;
   const minutes = Math.floor((Date.parse(endsAt) - run.deps.clock.now().getTime()) / 60_000);
   if (minutes >= SIGN_IN_MINUTES) return;
   throw new OpsCrewError(
     "CREDENTIALS_INVALID",
-    `Google Cloud's access token ends in ${plural(Math.max(0, minutes), "minute")}, and OpsCrew needs it until the drill's server is deleted. ${NOTHING_CHANGED}`,
+    `Google Cloud's access token ends in ${plural(Math.max(0, minutes), "minute")}, and OpsCrew needs it until the throwaway server is deleted. ${NOTHING_CHANGED}`,
     {
       hint: `Get a new one that lasts an hour: run \`gcloud auth login\`, then \`export GOOGLE_OAUTH_ACCESS_TOKEN=$(gcloud auth print-access-token)\`, then this command again.`,
     },
@@ -132,7 +135,7 @@ function requireLastingSignIn(run: SnapshotRun, endsAt: string | undefined): voi
 }
 
 /** What the approval says of the sign-in, which has to last until the server is deleted. */
-function signInLine(provider: ManagedCloudProviderId, endsAt: string | undefined): string {
+export function signInLine(provider: ManagedCloudProviderId, endsAt: string | undefined): string {
   const after = "If it ends earlier, the server stays and costs money until you sign in again and";
   switch (provider) {
     case "gcp":
@@ -145,10 +148,11 @@ function signInLine(provider: ManagedCloudProviderId, endsAt: string | undefined
 }
 
 /** The backup that `id` names, the newest finished one without it. */
-async function pickBackup(
+export async function pickBackup(
   run: SnapshotRun,
   at: CopyPlace,
   id: string | undefined,
+  verb: "drill" | "restore" = "drill",
 ): Promise<ManagedCloudSnapshotEntry> {
   const { plan, environment, flags } = run;
   const backups = await backupsOf(at);
@@ -171,13 +175,13 @@ async function pickBackup(
     "PHASE_PRECONDITION",
     `The snapshot ${id} isn't a finished one: ${managedCloudName(plan.target.provider)} says ${backup.status.toLowerCase()}. ${NOTHING_CHANGED}`,
     {
-      hint: `\`opscrew snapshot list${flags}\` shows when it is done, and the others you can drill.`,
+      hint: `\`opscrew snapshot list${flags}\` shows when it is done, and the others you can ${verb}.`,
     },
   );
 }
 
 /** What the infrastructure put out, with its data task. */
-async function outputsWithTask(run: SnapshotRun, { connector }: CopyPlace) {
+export async function outputsWithTask(run: SnapshotRun, { connector }: CopyPlace) {
   const { deps, plan, services } = run;
   const engine = await chooseEngine(deps, plan.infra.engine, services.engine);
   const outputs = await previousOutputs(engine, resolve(deps.paths.root, plan.infra.dir), deps.env);
