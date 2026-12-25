@@ -129,10 +129,26 @@ describe("the public address of an app's server on Google Cloud (#575)", () => {
     const file = join(deps.paths.root, plan.infra.dir, "compute.tf");
     expect(await readFile(file, "utf8")).toBe(compute);
 
+    read = async () => answer("HTTP 403");
+    await provisionManagedCloud("gcp", deps, { plan, engine, secrets: [] });
+    expect(await readFile(file, "utf8")).toBe(compute);
+
     await runGcpDestroy(deps, { plan, engine });
     const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
     expect(requests.at(-1)?.details).toContain("Your reserved address shop-ip stays");
     expect(deps.reporter.text()).toContain("Your reserved address shop-ip stays");
+  });
+
+  it("no longer names the user's once the server has none", async () => {
+    let status = answer("RUNNING", LENT, "shop-ip");
+    const { deps, plan, engine } = await provisioned([SERVER, ...OTHERS], async () => status);
+    engine.resources = [SERVER, `data.${RESERVED}`, ...OTHERS];
+    status = answer("TERMINATED");
+    await provisionManagedCloud("gcp", deps, { plan, engine, secrets: [] });
+    // The user may have deleted it, and then every plan that reads it fails.
+    const text = await readFile(join(deps.paths.root, plan.infra.dir, "compute.tf"), "utf8");
+    expect(text).not.toContain("shop-ip");
+    expect(deps.reporter.text()).toContain("leaves its address as it is");
   });
 
   it.each([
