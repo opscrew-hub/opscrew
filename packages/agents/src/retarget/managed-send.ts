@@ -76,10 +76,13 @@ const put = ({ url, headers, offset, bytes }) =>
 })();
 `;
 
-/** What to send: a file of the dump's volume, or `data`, which goes the same way. */
+/**
+ * What to send: a file of the dump's volume, or `data`, which goes the same way. A container of
+ * `data` that a killed run left is removed with the volume that it `goesWith`.
+ */
 export type SentDump =
   | { readonly volume: string; readonly name: string }
-  | { readonly data: Buffer };
+  | { readonly data: Buffer; readonly goesWith?: string | undefined };
 
 /** Runs `spec` with `files`, whose content may hold the cloud's addresses: never left behind. */
 async function oneOff(
@@ -159,7 +162,9 @@ export async function sendDump(
       {
         cmd: ["node", "-e", SEND_PROGRAM, PARTS],
         ...("data" in dump
-          ? {}
+          ? dump.goesWith === undefined
+            ? {}
+            : { labels: { [LABEL]: dump.goesWith } }
           : {
               labels: { [LABEL]: dump.volume },
               mounts: [{ type: "volume", source: dump.volume, target: MOUNT, readOnly: true }],

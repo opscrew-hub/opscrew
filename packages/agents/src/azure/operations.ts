@@ -462,7 +462,11 @@ export async function runAzureAdvise(
  */
 export async function runAzureDestroy(
   phase: PhaseDeps,
-  options: AzurePlanInput & { readonly engine: IacEngine },
+  options: AzurePlanInput & {
+    readonly engine: IacEngine;
+    /** The place, in words, that the domain leads to again: a move there was undone. */
+    readonly backAt?: string;
+  },
 ): Promise<{
   readonly planSummary: PlanSummary;
   readonly destroyed: boolean;
@@ -536,6 +540,7 @@ export async function runAzureDestroy(
   });
   const staticIp = outputs.static_ip;
   const { left } = await removeManagedDns(deps, {
+    ...(options.backAt === undefined ? {} : { backAt: options.backAt }),
     plan,
     provider: "Azure",
     ...written,

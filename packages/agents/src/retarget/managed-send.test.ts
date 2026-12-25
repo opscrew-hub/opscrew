@@ -66,10 +66,12 @@ describe("a dump that the old server sends to a cloud (feature 104)", () => {
 
   it("sends a small file that isn't in the volume the same way", async () => {
     const { ran, said, send } = world(() => ({ exitCode: 0, stdout: sent }));
-    await send({ data: Buffer.from("-- nothing\n") });
+    await send({ data: Buffer.from("-- nothing\n"), goesWith: "opscrew-move-dump-shop-mysql" });
     expect(said[0]).toEqual({ ...PLACE, bytes: 11 });
     expect(ran).toHaveLength(1);
     expect(ran[0]?.mounts).toEqual([]);
+    // By which a killed run's container goes with the volume.
+    expect(ran[0]?.labels).toMatchObject({ "opscrew.move-dump": "opscrew-move-dump-shop-mysql" });
     expect(ran[0]?.files?.get("tmp/opscrew-send.dump")?.data?.toString()).toBe("-- nothing\n");
   });
 

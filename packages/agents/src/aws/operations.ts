@@ -750,7 +750,11 @@ function forgetPlanChanges(
  */
 export async function runAwsDestroy(
   deps: PhaseDeps,
-  options: AwsPlanInput & { readonly engine: IacEngine },
+  options: AwsPlanInput & {
+    readonly engine: IacEngine;
+    /** The place, in words, that the domain leads to again: a move there was undone. */
+    readonly backAt?: string;
+  },
 ): Promise<{
   readonly planSummary: PlanSummary;
   readonly destroyed: boolean;
@@ -828,7 +832,12 @@ export async function runAwsDestroy(
     type: "CNAME",
     address: outputs.app_endpoint,
   });
-  const { left } = await removeManagedDns(deps, { plan, provider: "AWS", ...written });
+  const { left } = await removeManagedDns(deps, {
+    ...(options.backAt === undefined ? {} : { backAt: options.backAt }),
+    plan,
+    provider: "AWS",
+    ...written,
+  });
   return { planSummary, destroyed: true, recordsLeft: left === undefined ? [] : [left] };
 }
 

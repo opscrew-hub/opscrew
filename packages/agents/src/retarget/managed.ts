@@ -19,6 +19,8 @@ import {
   type Retarget,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { offsiteCopiesStay } from "../destroy/own";
+import { snapshotsOutlive } from "../destroy/texts";
 import { workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { readRequirements, requireStorageKey } from "../provision";
@@ -39,10 +41,12 @@ import { appRecord, planManagedDns } from "../shared/managed-dns";
 import { readAppValues, writeAppValues } from "../values/record";
 import { requireOldSideOpen } from "./closed";
 import { movedCache, movedDatabase, requireMovable } from "./managed-check";
+import { enabledWorkers } from "./managed-rest";
 import {
   type CloudMove,
   type CloudRunOptions,
   type CloudSide,
+  clearEndedMove,
   cloudNameOf,
   cloudPhases,
   cloudZone,
@@ -52,6 +56,7 @@ import {
   movingDir,
   planOfOldSide,
   recordIn,
+  requireNoMoveLeft,
   writeRepoPlan,
 } from "./managed-side";
 import {
@@ -141,13 +146,14 @@ export async function openCloudMove(
   side: CloudSide,
   old: DeployPlan,
   options: Pick<RetargetOptions, "engine" | "approvePlanHash">,
+  /** Whether visitors may be at the cloud: after the switch, or a switch that was cut. */
+  sent = moveOf(side.base).step === "switched",
 ): Promise<CloudMove> {
   const { base, fresh, plan, cloud } = side;
   const { deps, services, command, servers } = base;
   const retarget = moveOf(base);
-  // After the switch the domain leads to the cloud, which the old side's own check would refuse.
-  const dns: DeployPlan["dns"] =
-    retarget.step === "switched" ? { provider: "none", proxied: false, www: false } : old.dns;
+  // Then the domain may lead to the cloud, which the old side's own check would refuse.
+  const dns: DeployPlan["dns"] = sent ? { provider: "none", proxied: false, www: false } : old.dns;
   const session = await openSession(
     deps,
     { ...old, dns, retarget },
@@ -258,6 +264,9 @@ function requireSamePlaces(old: DeployPlan, next: DeployPlan, cloud: string, opt
   const kind = theirs === undefined ? undefined : theirs.includes("mysql") ? "mysql" : "postgres";
   const components = isManagedCloudTarget(next.target) ? next.target.components : {};
   const cache = "cache" in components && components.cache !== undefined;
+  // A design plans the workers that its compute runs, and no others.
+  const runs = enabledWorkers(next);
+  const dropped = enabledWorkers(old).filter((name) => !runs.includes(name));
   const problem =
     mine !== kind
       ? mine === undefined
@@ -265,13 +274,18 @@ function requireSamePlaces(old: DeployPlan, next: DeployPlan, cloud: string, opt
         : `${option} has ${kind === undefined ? "no database" : `a ${kind} database`} for the app's ${mine} database`
       : movedCache(old) !== undefined && !cache
         ? `${option} has no cache, and the app uses one`
-        : undefined;
+        : dropped.length > 0
+          ? `the app's ${dropped.length === 1 ? "worker" : "workers"} ${listText(dropped)} wouldn't run there`
+          : undefined;
   if (problem === undefined) return;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `OpsCrew can't move ${old.app.name} to ${cloud} with that option: ${problem}. Nothing was changed.`,
     {
-      hint: "Run `opscrew analyze`, so that OpsCrew knows what the app uses now, or pick another option with --option. Then run the same command again.",
+      hint:
+        dropped.length > 0
+          ? "Move the app to a target that runs its workers, such as another server (`opscrew retarget --to <target>`). If the app no longer needs them, set enabled: false on them under processes.workers in opscrew/plan.yaml, run `opscrew provision` and then the same command again."
+          : "Run `opscrew analyze`, so that OpsCrew knows what the app uses now, or pick another option with --option. Then run the same command again.",
     },
   );
 }
@@ -345,7 +359,14 @@ function summaryOf(
   ];
   const cache = movedCache(old);
   const bucket = providerBucket(old);
+  const workers = enabledWorkers(next);
+  const elsewhere = offsiteCopiesStay(old).trim();
   const notes = [
+    ...(workers.length === 0
+      ? []
+      : [
+          `${listText(workers)} ${workers.length === 1 ? "stays" : "stay"} stopped on ${cloud} until ${database === undefined ? "the old app is stopped after the switch" : "the window has copied the data"}.`,
+        ]),
     ...(cache === undefined ? [] : [`${cache.name} starts empty on ${cloud}.`]),
     ...(bucket === undefined
       ? []
@@ -365,6 +386,17 @@ function summaryOf(
       : [
           `OpsCrew doesn't run \`${old.app.releaseCommand}\` on ${cloud}: have the app run it when it starts, before you deploy a version that needs it.`,
         ]),
+    ...(database === undefined
+      ? []
+      : [
+          `The snapshots that OpsCrew took of the data on ${words} don't come along: ${isCloudProvider(old.target.provider) ? `\`${FINISH_COMMAND}\` deletes them with that server` : "they stay there with the app's data until you delete them"}, and they can't be restored on ${cloud}, whose database has backups of its own from then on.`,
+        ]),
+    ...(elsewhere === "" ? [] : [elsewhere]),
+    ...(isCloudProvider(old.target.provider) && snapshotsOutlive(old.target.provider)
+      ? [
+          `Snapshots of the whole server at its provider stay there and are billed until you delete them.`,
+        ]
+      : []),
     ...(old.observability?.monitoring === undefined
       ? []
       : [`The monitoring on ${words} isn't set up on ${cloud}, and its figures go with ${words}.`]),
@@ -432,6 +464,7 @@ async function start(
     );
   }
   requireMovable(old, provider, cloud, options.empty);
+  await requireNoMoveLeft(deps, old.infra.dir);
   requireAddressedOldSide(old);
   const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   const again = `${RUN_COMMAND} --to ${provider}${flags}`;
@@ -458,10 +491,16 @@ async function start(
   const phases = cloudPhases(provider);
   const { plugin, connector } = await phases.plugin(deps);
   await requireManagedAccess(deps, plugin, connector);
-  if (movedDatabase(old) !== undefined && !movesData(connector)) {
+  const lacks =
+    movedDatabase(old) !== undefined && !movesData(connector)
+      ? "copy a database"
+      : enabledWorkers(old).length > 0 && connector.stopApp === undefined
+        ? "keep the app's workers stopped until its data is there"
+        : undefined;
+  if (lacks !== undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `The installed ${cloud} package can't copy a database yet. Nothing was changed.`,
+      `The installed ${cloud} package can't ${lacks} yet. Nothing was changed.`,
       { hint: `Run \`opscrew plugin add ${provider}\` to update it, then run \`${again}\` again.` },
     );
   }
@@ -569,6 +608,8 @@ async function start(
         hint: `Run \`${again}\` again when you are ready.`,
       });
     }
+    // What a move that ended left when it was cut: its record would speak for this one.
+    await clearEndedMove(deps, old.infra.dir);
     await startMoveServers(deps, base.servers);
     await seedValues(deps, move.fresh, plan, key);
     await writeRepoPlan(deps, plan, retarget);
