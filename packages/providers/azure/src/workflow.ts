@@ -367,15 +367,23 @@ ${WEBAPP_FUNCTIONS}
           ]
         : []),
     ];
-    const script = serverDeployScript(
-      input.containerPort ?? 3000,
-      healthPath,
-      references,
-      input.release,
-    )
-      .split("\n")
-      .map((line) => (line === "" ? "" : `          ${line}`))
-      .join("\n");
+    const { release } = input;
+    const lines = (text: string, indent: string) =>
+      text
+        .trimEnd()
+        .split("\n")
+        .map((line) => (line === "" ? "" : `${indent}${line}`))
+        .join("\n");
+    // GitHub refuses a step whose `run` is longer than 21000 characters, so what core gives for the
+    // release command is in a variable, and the step puts it back in its place.
+    const script = serverDeployScript(input.containerPort ?? 3000, healthPath, references, release)
+      .split(release?.program ?? "\0")
+      .map((part) => lines(part, "          "))
+      .join(`
+          OPSCREW_SERVER
+            printf '%s\\n' "$RELEASE_PROGRAM"
+            cat <<'OPSCREW_SERVER'
+`);
     deployStep = `      - name: Deploy the image to the app's server, which reads the app's values itself
         env:
           RG_NAME: ${yamlString(rgName)}
@@ -393,7 +401,13 @@ ${WEBAPP_FUNCTIONS}
           REGISTRY: ${yamlString(registryServer)}
           TENANT_ID: \${{ vars.${tenantIdVar} }}`
               : ""
-          }${vaultEnv}
+          }${vaultEnv}${
+            release === undefined
+              ? ""
+              : `
+          RELEASE_PROGRAM: |
+${lines(release.program, "            ")}`
+          }
         run: |
           set -euo pipefail
           deploy="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
