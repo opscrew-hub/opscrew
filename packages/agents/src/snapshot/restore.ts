@@ -479,6 +479,8 @@ export async function restoreOn(
     action: string;
     /** The services it starts without waiting for their health checks (their re-login's). */
     noWait?: readonly string[];
+    /** `id` is the copy taken just before: a SQLite volume that was empty then is emptied (#571). */
+    putBack?: boolean;
   },
 ): Promise<Outcome> {
   const { deps } = run;
@@ -498,7 +500,9 @@ export async function restoreOn(
       READ_TIMEOUT_MS,
     );
     result =
-      written.exitCode === 0 ? await host.run(scriptCommand(args), RESTORE_TIMEOUT_MS) : written;
+      written.exitCode === 0
+        ? await host.run(scriptCommand(args, input.putBack), RESTORE_TIMEOUT_MS)
+        : written;
   } finally {
     if (result?.exitCode !== 0) {
       await host.run(`rm -f ${RESTORE_APPROVAL_FILE}`, READ_TIMEOUT_MS).catch(() => undefined);
@@ -694,6 +698,7 @@ async function restoreAll(
               ...(only === undefined ? {} : { only }),
               parts: restored.parts.map((part) => part.name),
               action: "put back a restore",
+              putBack: true,
             });
       if (put?.state !== "restored") {
         failedBack.push({ host: back, ...(copy === undefined ? {} : { copy }) });

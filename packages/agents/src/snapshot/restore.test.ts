@@ -535,7 +535,7 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore across the app's servers (D8, D1
       return {
         ...shell,
         run: (command, options) => {
-          const id = /snapshot\.sh '?restore'? '?([0-9A-Za-z]+)/.exec(command)?.[1];
+          const id = /snapshot\.sh \W*restore\W+([0-9A-Za-z]+)/.exec(command)?.[1];
           if (id !== undefined) {
             marks.push(`${command.includes("SNAPSHOT_PUT_BACK=1") ? "back" : "chosen"} ${id}`);
           }

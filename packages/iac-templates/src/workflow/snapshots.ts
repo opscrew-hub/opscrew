@@ -1295,6 +1295,7 @@ function partCase(
  *   was too full, with no partial left;
  * - `snapshot_complete <id>`: whether `.snapshots/<id>` has `about.json` and each file it names;
  * - `snapshot_parts <id>`: the parts whose file `.snapshots/<id>` holds;
+ *   {@link putBackPrefix} adds a SQLite volume that was empty;
  * - `snapshot_restore <id> [<part>]...`: restores each part (every one the snapshot holds by
  *   default) exactly, its output added to the log; returns 1 when one failed.
  * Every folder is 0700 and every file 0600.
@@ -1302,6 +1303,22 @@ function partCase(
 export function snapshotFunctions(plan: DeployPlan, server: string, folder: string): string[] {
   return Object.values(functionPieces(plan, server, folder, undefined)).flat();
 }
+
+/** In a snapshot's folder: the app's SQLite volume was asked for, and was empty (#571). */
+const SQLITE_EMPTY = "sqlite.empty";
+
+/**
+ * What a script puts before `snapshot_restore` (or `sh snapshot.sh restore`) to put back the copy
+ * taken just before (#571): the SQLite volume that was empty then is emptied, and the parts after it
+ * go on. Never for a snapshot the user chose, where a part without a copy keeps its data. Nothing
+ * for a plan without SQLite. A script from before this ignores it.
+ */
+export function putBackPrefix(plan: DeployPlan): string {
+  return snapshotParts(plan).some((part) => part.kind === "sqlite") ? `${PUT_BACK} ` : "";
+}
+
+/** {@link putBackPrefix}'s variable, set. */
+export const PUT_BACK = "SNAPSHOT_PUT_BACK=1";
 
 /** The pieces of {@link restoreFunctions}, in {@link snapshotFunctions}' order. */
 const RESTORE_PIECES = [
@@ -1372,6 +1389,10 @@ function functionPieces(
   );
   const names = (list: readonly SnapshotPart[]) => list.map((part) => part.name).join(" ");
   const compose = composeOf(project);
+  // A drill puts nothing back.
+  const emptied = project === undefined ? parts.find((part) => part.kind === "sqlite") : undefined;
+  const wasEmpty = (part: string, id: string) =>
+    `[ -n "\${SNAPSHOT_PUT_BACK:-}" ] && [ "${part}" = ${emptied?.name} ] && [ -f ${dir}/"${id}"/${SQLITE_EMPTY} ]`;
   const box = `docker run --rm -i --network none --volumes-from "$_box:$1" ${IMAGES.busybox.ref} sh -c "$3" 2>> ${log}`;
   return {
     parts: [
@@ -1475,6 +1496,15 @@ function functionPieces(
     ),
     part_restore: shellFunction("part_restore", [
       // Before a service stops, or its data is emptied or dropped (#571).
+      ...(emptied === undefined
+        ? []
+        : [
+            `  if ${wasEmpty("$1", "$2")}; then`,
+            "    snapshot_sqlite_volume || return 0",
+            `    docker run --rm --network none -v "$_volume":/data ${IMAGES.busybox.ref} sh -c 'find /data -mindepth 1 -delete' < /dev/null >> ${log} 2>&1`,
+            "    return",
+            "  fi",
+          ]),
       `  if [ ! -s ${dir}/"$2"/"$(part_file "$1")" ]; then`,
       `    ${said("OpsCrew: the snapshot %s has no usable copy of %s (its file is missing or empty), so its data was not touched.")} "$2" "$1" >> ${log}`,
       "    return 1",
@@ -1533,6 +1563,11 @@ function functionPieces(
       // snapshot lists as skipped.
       '    if [ "$_take_rc" -eq 3 ]; then',
       '      rm -f "$_take_in"/"$(part_file "$_take_part")"',
+      ...(emptied === undefined
+        ? []
+        : [
+            `      if [ "$_take_part" = ${emptied.name} ]; then (umask 077; : > "$_take_in"/${SQLITE_EMPTY}) || return 1; fi`,
+          ]),
       ...(isStorage
         ? ['    elif [ "$_take_rc" -eq 2 ]; then', '      rm -rf "$_take_in"', "      return 2"]
         : []),
@@ -1558,7 +1593,7 @@ function functionPieces(
     ]),
     snapshot_parts: shellFunction("snapshot_parts", [
       "  for _listed in $SNAPSHOT_PARTS; do",
-      `    if [ -f ${dir}/"$1"/"$(part_file "$_listed")" ]; then echo "$_listed"; fi`,
+      `    if [ -f ${dir}/"$1"/"$(part_file "$_listed")" ]; then echo "$_listed"; ${emptied === undefined ? "" : `elif ${wasEmpty("$_listed", "$1")}; then echo "$_listed"; `}fi`,
       "  done",
     ]),
     snapshot_restore: shellFunction("snapshot_restore", [

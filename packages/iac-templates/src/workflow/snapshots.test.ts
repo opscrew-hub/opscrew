@@ -1122,11 +1122,14 @@ describe.skipIf(!shWorks())(
       ])("puts a SQLite volume that was empty before back to empty %s (#571)", (_when, env) => {
         deployedB();
         setDb("", "sqlite");
+        write(at(".env.previous"), `APP_IMAGE=${image(B)}\n`);
         approve(A, "snapshot");
         const result = run(switchCommands(every, []), A, "rollback", env);
         // The workflow's next step puts back what the earlier version ran on.
-        if ("UNHEALTHY" in env) run(rollbackCommands(every), A, undefined);
-        else expect(result.status).toBe(1);
+        if ("UNHEALTHY" in env) {
+          const back = run(rollbackCommands(every), A);
+          expect(back.stdout, result.output + back.output).toBe("restored");
+        } else expect(result.status).toBe(1);
         for (const part of ["db", "queue", "kafka"]) expect(db(part)).toBe(`${part} rows of B\n`);
         expect(db("sqlite")).toBe("");
         expect(result.output).not.toContain("failed too");
@@ -2435,7 +2438,11 @@ describe("the part restores in another project (a restore drill's copy)", () => 
       own.indexOf("part_restore() {"),
       own.indexOf("snapshot_running() {"),
     );
-    expect(text).toContain(ownRestore);
+    // Only the app's own puts back an empty SQLite volume (#571).
+    const putBack = / {2}if \[ -n "\$\{SNAPSHOT_PUT_BACK:-\}" \][\s\S]*?\n {2}fi\n/;
+    expect(ownRestore).toMatch(putBack);
+    expect(text).toContain(ownRestore.replace(putBack, ""));
+    expect(text).not.toContain("SNAPSHOT_PUT_BACK");
   });
 
   it("are none without a part on the server", () => {
