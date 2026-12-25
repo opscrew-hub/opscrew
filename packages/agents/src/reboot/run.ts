@@ -39,9 +39,15 @@ import { parseClosedReading } from "../shared/closed";
 import { holdUnit } from "../shared/hold-unit";
 import { pollUntil } from "../shared/wait";
 import { otherAppsOnServer } from "../shares/guard";
+import { requireNoDeployAtWork } from "../snapshot/deploy-at-work";
 import { READ_TIMEOUT_MS, serverHost } from "../snapshot/hosts";
 import { readHold } from "../snapshot/other-hold";
-import { requireNoDeployOrMove, type SnapshotRun, snapshotRun } from "../snapshot/run";
+import {
+  requireNoDeployOrMove,
+  type SnapshotRun,
+  snapshotRun,
+  unseenDeployLines,
+} from "../snapshot/run";
 import { appHealth, type ServerSnapshotServices, serverToSnapshot } from "../snapshot/server";
 import { serverShell } from "../status/servers";
 import {
@@ -329,6 +335,8 @@ export async function rebootServer(
   const profile = providerProfile(provider);
   const { noun, console: where } = destroyTexts(provider);
 
+  const command = `opscrew reboot${which === APP_SERVER ? "" : ` --server-name ${which}`}${flags}`;
+  await requireNoDeployAtWork(run, [APP_SERVER, which], command);
   await requireNoRestore(run, noun);
   const { bootId, stopped, closed } = await readServerState(run, which, server, noun, services);
   const beside = await appsBeside(run, which, services);
@@ -402,6 +410,7 @@ export async function rebootServer(
           : which !== APP_SERVER
             ? `- The app's health is not checked on an extra server: run \`opscrew verify${flags}\` once it is back.`
             : "- The app's health is not checked: it has no public web endpoint.",
+    ...unseenDeployLines(run).map((line) => `- ${line}`),
     bound
       ? `- Boot ID: ${bootId}. This approval works once: after the reboot, or once another app joins the ${noun}, its hash no longer matches.`
       : `- OpsCrew could not read ${bootId === undefined ? `the ${noun}'s boot ID` : `which apps are on the ${noun}`} over SSH, so only a terminal can approve this reboot: --approve does not work for it.`,
@@ -415,20 +424,20 @@ export async function rebootServer(
     planHash,
   });
   if (!approval.approved) {
-    const again = `opscrew reboot${which === APP_SERVER ? "" : ` --server-name ${which}`}${flags}`;
     throw new OpsCrewError(
       "APPROVAL_REFUSED",
       `The ${noun} ${server.name} was not rebooted${approval.reason === undefined ? "" : `: ${approval.reason}`}. ${NOTHING_CHANGED}`,
       {
         hint: bound
-          ? `Run \`${again}\` again and approve it, or pass --approve ${planHash} in a script (it works once).`
-          : `Run \`${again}\` in a terminal and approve it there: without the ${noun}'s boot ID and the apps on it, a hash can't be limited to one reboot.`,
+          ? `Run \`${command}\` again and approve it, or pass --approve ${planHash} in a script (it works once).`
+          : `Run \`${command}\` in a terminal and approve it there: without the ${noun}'s boot ID and the apps on it, a hash can't be limited to one reboot.`,
       },
     );
   }
   await deps.approvals.assertApprovedRemoteExec(planHash);
   // Again after the wait for an answer: a restore may have begun.
   await requireNoRestore(run, noun);
+  await requireNoDeployAtWork(run, [APP_SERVER, which], command, { last: true });
 
   await powerCycle(run, provider, api, server, planHash);
   let unlocked = false;

@@ -11,7 +11,7 @@ import {
   gitPlatformByCicdProvider,
 } from "@opscrew/git-platforms";
 import { forgeHosts, onForge } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, ghcrImageFor } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { planFile } from "../runners/words";
 import { gitClient, githubCoordinates } from "./github";
@@ -64,9 +64,21 @@ export async function repositoryOf(
   deps: GitPlatformDeps,
   plan: Pick<DeployPlan, "cicd">,
 ): Promise<{ owner: string; repo: string }> {
-  if (plan.cicd.provider === "github-actions") return githubCoordinates(gitClient(deps));
+  if (plan.cicd.provider === "github-actions") return githubCoordinates(gitClient(deps), deps.env);
   const { remote } = await requireGitPlatformRemote(deps);
   return { owner: remote.owner, repo: remote.repo };
+}
+
+/** The app's image, without a tag or digest, as the pipeline on `plan`'s Git host pushes it. */
+export async function appImageName(deps: GitPlatformDeps, plan: DeployPlan): Promise<string> {
+  if (plan.cicd.provider === "github-actions") {
+    const { owner, repo } = await githubCoordinates(gitClient(deps), deps.env);
+    return ghcrImageFor(`${owner}/${repo}`, plan.app.key);
+  }
+  const { platform, remote } = await requirePlanRemote(deps, plan);
+  // The instance as the plan names it: an SSH remote doesn't give the port of its registry.
+  const registryHost = onForge(plan) ? forgeHosts(plan).registryHost : plan.cicd.registryHost;
+  return platform.containerImage(remote, plan.app.key, registryHost);
 }
 
 /** Whether `remote` is on `host`, whose https port an SSH address doesn't give. */

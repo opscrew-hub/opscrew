@@ -117,6 +117,8 @@ export interface AppControlRequestInput {
   readonly markerOnly?: boolean;
   /** The servers created on demand whose copies stop (100). */
   readonly created?: readonly string[];
+  /** The sentence that OpsCrew can't see whether a deploy runs. */
+  readonly unseenDeploy?: string;
 }
 
 const CACHE_KINDS: ReadonlySet<string> = new Set(["valkey", "redis", "dragonfly"]);
@@ -674,6 +676,8 @@ export function appControlRequest(input: AppControlRequestInput): ApprovalReques
       `Warning: older controller scripts (${listText([...input.staleControllers])}) ignore the stopped marker; run \`opscrew provision\` first so the controller skips a stopped app.`,
     );
   }
+
+  if (input.unseenDeploy !== undefined) lines.push(input.unseenDeploy);
 
   const serverCount = input.servers.length;
   const serverNoun = serverCount === 1 ? "server" : "servers";

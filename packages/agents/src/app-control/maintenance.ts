@@ -32,6 +32,7 @@ import {
   OpsCrewError,
   parseHold,
   sha256Hex,
+  upperFirst,
 } from "@opscrew/core";
 import {
   canClose,
@@ -252,6 +253,8 @@ export async function maintainApp(
   const page = verb === "on" ? await readMaintenancePage(deps.paths, plan) : undefined;
   const doing = verb === "on" ? "close the app" : "open the app";
   const warnings: string[] = [];
+  const openedDuringDeploy =
+    "while it changes the app's servers, this command may stop with the app still closed, or a server may stay closed or close again. Run it again once the deploy has ended.";
   await requireNoDeployOrMove(
     run,
     doing,
@@ -260,10 +263,15 @@ export async function maintainApp(
       : {
           opens: (why) =>
             warnings.push(
-              `OpsCrew couldn't ask GitHub whether a deploy runs (${why}). Let one that runs end first: while it changes the app's servers, this command may stop with the app still closed, or a server may stay closed or close again. Run it again once the deploy has ended.`,
+              `OpsCrew couldn't ask GitHub whether a deploy runs (${why}). Let one that runs end first: ${openedDuringDeploy}`,
             ),
         },
   );
+  if (run.unseenDeploy !== undefined) {
+    warnings.push(
+      verb === "on" ? run.unseenDeploy : `${run.unseenDeploy} ${upperFirst(openedDuringDeploy)}`,
+    );
+  }
 
   const created = createdCopiesOf(plan).map((copy) => copy.server);
   if (verb === "on") {

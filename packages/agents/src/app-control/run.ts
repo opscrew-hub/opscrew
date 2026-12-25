@@ -456,6 +456,7 @@ export async function controlApp(
     ...(staleControllers.length > 0 ? { staleControllers } : {}),
     ...(markerOnlyStop ? { markerOnly: true } : {}),
     ...(created.length > 0 ? { created } : {}),
+    ...(run.unseenDeploy === undefined ? {} : { unseenDeploy: run.unseenDeploy }),
   });
 
   const approval = await deps.approvals.request(request);

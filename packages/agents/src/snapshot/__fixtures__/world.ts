@@ -118,11 +118,11 @@ export function fakeRuns(runs: { status: string; htmlUrl: string }[] = []) {
   } as unknown as NonNullable<SnapshotServices["github"]>;
 }
 
-/** A runner whose git knows the GitHub remote `acme/shop`. */
-export function gitRemote(): ScriptedRunner {
+/** A runner whose git knows the remote `origin`: by default GitHub's `acme/shop`. */
+export function gitRemote(origin = "https://github.com/acme/shop.git"): ScriptedRunner {
   return new ScriptedRunner((_command, args) =>
     args.includes("get-url")
-      ? { exitCode: 0, stdout: "https://github.com/acme/shop.git\n", stderr: "" }
+      ? { exitCode: 0, stdout: `${origin}\n`, stderr: "" }
       : { exitCode: 1, stdout: "", stderr: "not scripted" },
   );
 }
@@ -149,13 +149,17 @@ export async function snapshotWorld(
     runs?: { status: string; htmlUrl: string }[];
     /** The run's clock (default: the test deps' fixed one). */
     clock?: Clock;
+    /** The plan's environment (default staging). */
+    environment?: string;
+    /** The repository's `origin` (default GitHub's `acme/shop`). */
+    origin?: string;
   } = {},
 ): Promise<SnapshotWorld> {
   const handler = new ScriptedApprovalHandler(o.answer ?? (() => true));
   const deps = await createTestPhaseDeps({
-    environment: "staging",
+    environment: o.environment ?? "staging",
     approvalHandler: handler,
-    runner: gitRemote(),
+    runner: gitRemote(o.origin),
     ...(o.clock === undefined ? {} : { clock: o.clock }),
   });
   await writeArtifact("plan", deps.paths.files.plan, plan);

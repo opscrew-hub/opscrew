@@ -1059,7 +1059,7 @@ describe("pipeline runs", () => {
       ["notStarted", undefined, "queued"],
       ["postponed", undefined, "queued"],
       ["inProgress", undefined, "running"],
-      ["cancelling", undefined, "cancelled"],
+      ["cancelling", undefined, "running"],
       ["completed", "succeeded", "success"],
       ["completed", "failed", "failed"],
       ["completed", "partiallySucceeded", "failed"],
