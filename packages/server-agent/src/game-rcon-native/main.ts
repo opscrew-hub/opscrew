@@ -5,7 +5,8 @@
  * `require`, which an ESM host defines with `createRequire(import.meta.url)`.
  */
 import { connect } from "node:net";
-import { type ConsoleResult, runSourceCommand } from "./console";
+import { maskedAnswer, withoutParts } from "./answer";
+import { type ConsoleResult, runSourceCommand, type SourceConsoleOptions } from "./console";
 import { rconEndpoint } from "./listeners";
 import { setRconFiles } from "./settings";
 
@@ -13,15 +14,24 @@ const api = Object.freeze({
   setRconFiles,
   rconEndpoint,
   runSourceCommand: (
-    options: { readonly host: string; readonly port: number },
+    options: Pick<SourceConsoleOptions, "host" | "port" | "zeroId" | "mask">,
     command: string,
     password: string,
   ): Promise<ConsoleResult> =>
     runSourceCommand(
-      { connectTcp: connect, host: options.host, port: options.port },
+      {
+        connectTcp: connect,
+        host: options.host,
+        port: options.port,
+        zeroId: options.zeroId === true,
+        ...(options.mask === undefined ? {} : { mask: options.mask }),
+      },
       command,
       password,
     ),
+  /** BattlEye's answers come through feature 091's adapter, which joins their parts. */
+  maskedAnswer,
+  withoutParts,
 });
 
 (globalThis as { OpsCrewGameRcon?: typeof api }).OpsCrewGameRcon = api;

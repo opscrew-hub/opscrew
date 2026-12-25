@@ -358,6 +358,7 @@ function agent(plan: DeployPlan, f: ReturnType<typeof home>, password: string | 
   };
   let clock = Date.now();
   const calls: string[] = [];
+  const shown = { screen: "" };
   const execute = vi.fn(async (file: string, args: string[], _timeout: number, input?: string) => {
     calls.push([file, ...args].join(" "));
     if (args.includes("--property=ActiveEnterTimestampMonotonic")) {
@@ -371,6 +372,7 @@ function agent(plan: DeployPlan, f: ReturnType<typeof home>, password: string | 
       const out = module.runData(f.env, JSON.parse(bounds), "--data", JSON.parse(input ?? ""));
       return { code: 0, stdout: `${JSON.stringify(out)}\n` };
     }
+    if (args.some((arg) => arg.includes("linuxgsm-tail"))) return { code: 0, stdout: shown.screen };
     if (args.includes("stop")) game.state = "inactive";
     if (args.includes("start")) Object.assign(game, { state: "active", start: RESTARTED });
     return { code: 0, stdout: `${game.tasks}\n` };
@@ -432,6 +434,9 @@ function agent(plan: DeployPlan, f: ReturnType<typeof home>, password: string | 
     game,
     kernel,
     calls,
+    set screen(text: string) {
+      shown.screen = text;
+    },
     entries: () => audit.mock.calls.map(([, entry]) => entry as Frame),
     /** Lets `ms` pass, then ticks until `check` holds. */
     later: async (ms: number, check: () => void) => {
@@ -577,6 +582,71 @@ describe("the agent of a game with console: rcon", () => {
     expect(received).toHaveLength(before);
   });
 
+  it("reads Palworld's answers, which all have id 0", async () => {
+    const { port } = await sourceGame(
+      () => PASSWORD,
+      (socket) => socket.write(packet(0, 0, "Welcome to Pal Server")),
+    );
+    const f = home("pwserver");
+    const a = agent(planOf("pwserver", { rcon: port }), f, PASSWORD);
+    a.game.state = "inactive";
+    const socket = await a.open();
+    expect(f.text()).toContain(PASSWORD);
+    Object.assign(a.game, { state: "active", start: RESTARTED });
+    await a.later(11_000, () => {});
+    await vi.waitFor(async () =>
+      expect(await socket.ask(command("Info"))).toMatchObject({
+        ok: true,
+        receipt: "answered",
+        reply: "Welcome to Pal Server",
+      }),
+    );
+  });
+
+  it("masks a long answer before it cuts it", async () => {
+    const { port } = await sourceGame(
+      () => PASSWORD,
+      (socket, id) => {
+        const text = `${"x".repeat(16_384 - 14)} ${PASSWORD} ${"y".repeat(4000)}`;
+        for (let at = 0; at < text.length; at += 4000) {
+          socket.write(packet(id, 0, text.slice(at, at + 4000)));
+        }
+      },
+    );
+    const a = agent(planOf("cssserver", { rcon: port }), home("cssserver"), PASSWORD);
+    const socket = await a.open();
+    a.game.start = RESTARTED;
+    const reply = await socket.ask(command("cvarlist"));
+    expect(reply).toMatchObject({ ok: true, truncated: true });
+    expect(reply.reply).not.toContain(PASSWORD.slice(0, 4));
+    expect(String(reply.reply).length).toBeLessThanOrEqual(16_384);
+  });
+
+  it("keeps a part of the password out of the console's lines", async () => {
+    const plan = planOf("cssserver", { rcon: 27015, actions: [...ACTIONS, "console-stream"] });
+    const a = agent(plan, home("cssserver"), PASSWORD);
+    const socket = await a.open();
+    a.screen = `${PASSWORD.slice(10)}" status\nrcon_password "${PASSWORD}"\nmap de_dust2\nrcon ${PASSWORD.slice(0, 12)}\n\n`;
+    const { lines } = await socket.ask(ask("console-stream"));
+    expect(lines).toEqual([
+      '[REDACTED]" status',
+      expect.not.stringContaining(PASSWORD),
+      "map de_dust2",
+      "rcon [REDACTED]",
+    ]);
+  });
+
+  it("says for each game what may keep it from listening", () => {
+    const hint = (script: string) =>
+      renderNativeGameAgentScript(planOf(script, { rcon: RCON_PORT(script) }));
+    expect(hint("cs2server")).toContain("only with -usercon");
+    for (const script of ["cssserver", "sbserver"]) {
+      expect(hint(script)).not.toContain("-usercon");
+      expect(hint(script)).not.toContain("BattlEye is off");
+    }
+    expect(hint("arma3server")).toContain("serverfiles/battleye/launch");
+  });
+
   it("logs in once with a refused password, then only after the game's next start", async () => {
     let current = ROTATED;
     const { port, received } = await sourceGame(() => current);
@@ -673,13 +743,18 @@ describe("the agent of a game with console: rcon", () => {
 
   it("without RCON takes the settings back, and console-command goes to the game's session", async () => {
     const f = home("mcserver");
-    await agent(planOf("mcserver", { rcon: 27020 }), f, PASSWORD).open();
+    // Minecraft stores its properties while it runs, so both changes wait until it is stopped.
+    const first = agent(planOf("mcserver", { rcon: 27020 }), f, PASSWORD);
+    first.game.state = "inactive";
+    await first.open();
     expect(f.text()).toContain("enable-rcon=true");
     const a = agent(planOf("mcserver", { controls: [] }), f, undefined);
+    a.game.state = "inactive";
     const socket = await a.open();
     expect(socket.frames[0]?.rcon).toEqual({ state: "off" });
     expect(f.text()).toContain("enable-rcon=false");
     expect(f.text()).not.toContain(PASSWORD);
+    a.game.state = "active";
     expect(await socket.ask(command("list"))).toMatchObject({ ok: true, delivery: "console" });
   });
 });
@@ -693,7 +768,7 @@ describe("the bounds and the script", () => {
       port: 25575,
       passwordVar: "RCON_PASSWORD",
       protocol: "source",
-      game: { writes: gameOf("mcserver").writes },
+      game: { writes: gameOf("mcserver").writes, whenStopped: true },
     });
     const start = (b: object) => {
       const json = JSON.stringify(b);
@@ -771,6 +846,7 @@ describe("the bounds and the script", () => {
     expect(note("sbserver")).toContain("on the server's loopback address alone");
     expect(note("sbserver")).toContain("only while the game is stopped");
     expect(note("arkserver")).toContain("the one players become admins with");
+    expect(note("arkserver")).toContain("looks like LinuxGSM's own");
     expect(note("fctrserver")).toContain("read it in the process list");
     expect(note("pwserver")).toContain("deprecated its RCON");
     for (const script of Object.keys(LINUXGSM_RCON_GAMES)) {

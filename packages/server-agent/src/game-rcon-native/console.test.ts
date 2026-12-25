@@ -1,6 +1,6 @@
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import { runSourceCommand, SOURCE_CONSOLE_LIMITS } from "./console";
+import { runSourceCommand, SOURCE_CONSOLE_LIMITS, type SourceConsoleOptions } from "./console";
 
 /** One console command over Source RCON against a fake game (#600). */
 
@@ -52,9 +52,14 @@ async function game(
   await new Promise<void>((resolve) => server.listen(0, LOOPBACK, resolve));
   const address = server.address();
   const port = typeof address === "object" && address ? address.port : 0;
-  const run = (command: string, password = PASSWORD) =>
+  const run = (
+    command: string,
+    password = PASSWORD,
+    o: Partial<Pick<SourceConsoleOptions, "zeroId" | "mask">> = {},
+  ) =>
     runSourceCommand(
       {
+        ...o,
         connectTcp: connect,
         host: LOOPBACK,
         port,
@@ -125,6 +130,35 @@ describe("runSourceCommand", () => {
     expect(result).toMatchObject({ receipt: "answered", truncated: true });
     expect(Buffer.byteLength(result.answer ?? "")).toBeLessThanOrEqual(16_384);
     expect(result.answer).toMatch(/^é+$/);
+  });
+
+  it("takes an answer with id 0 only for a game that always sends that id", async () => {
+    const palworld = () => game((socket) => socket.write(packet(0, 0, "Welcome to Pal Server")));
+    expect(await (await palworld()).run("Info", PASSWORD, { zeroId: true })).toEqual({
+      receipt: "answered",
+      answer: "Welcome to Pal Server",
+    });
+    expect(await (await palworld()).run("Info")).toMatchObject({ receipt: "unknown" });
+    // A refused login still has id -1.
+    expect(await (await palworld()).run("Info", "wrong", { zeroId: true })).toEqual({
+      receipt: "none",
+      code: "login-refused",
+    });
+  });
+
+  it("masks the answer before it cuts it", async () => {
+    const mask = (text: string) => text.split(PASSWORD).join("[REDACTED]");
+    for (const before of [16_384 - 30, 16_384 - 5, 16_384]) {
+      const { run } = await game((socket, id) => {
+        const text = `${"x".repeat(before)}${PASSWORD}${"y".repeat(5000)}`;
+        for (let at = 0; at < text.length; at += 4000) {
+          socket.write(packet(id, 0, text.slice(at, at + 4000)));
+        }
+      });
+      const result = await run("cvarlist", PASSWORD, { mask });
+      expect(result).toMatchObject({ receipt: "answered", truncated: true });
+      expect(result.answer).not.toContain(PASSWORD.slice(0, 4));
+    }
   });
 
   it("sends nothing after a refused, silent or broken login", async () => {

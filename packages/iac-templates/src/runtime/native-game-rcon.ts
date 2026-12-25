@@ -20,7 +20,7 @@ const GAME_RCON = globalThis.OpsCrewGameRcon;
 const rconPasswords = new Set();
 
 const RCON_FORMATS = ["cvars", "ini", "properties", "keyvalue", "json", "packed", "battleye", "linuxgsm"];
-const RCON_FLAGS = ["whenStopped", "emptyIsOff", "adminPassword"];
+const RCON_FLAGS = ["whenStopped", "emptyIsOff", "adminPassword", "zeroId"];
 function validRconGame(game) {
   const only = (value, keys) => value !== null && typeof value === "object" && Object.keys(value).every((key) => keys.includes(key));
   const pointer = (value) => value === undefined || (typeof value === "string" && /^\/[ -~]{1,200}$/.test(value));
@@ -28,9 +28,10 @@ function validRconGame(game) {
     value.split("/").every((part) => /^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(part));
   return only(game, ["writes", ...RCON_FLAGS]) && RCON_FLAGS.every((flag) => game[flag] === undefined || game[flag] === true) &&
     Array.isArray(game.writes) && game.writes.length >= 1 && game.writes.length <= 4 &&
-    game.writes.every((write) => only(write, ["root", "file", "format", "password", "port", "enabled", "address", "create"]) &&
+    game.writes.every((write) => only(write, ["root", "file", "format", "password", "port", "defaultPort", "enabled", "address", "create"]) &&
       (write.root === "data" || write.root === "home") && file(write.file) && RCON_FORMATS.includes(write.format) &&
       pointer(write.password) && pointer(write.port) && pointer(write.address) &&
+      (write.defaultPort === undefined || (Number.isInteger(write.defaultPort) && write.defaultPort >= 1 && write.defaultPort <= 65535)) &&
       (write.create === undefined || write.create === true) &&
       (write.enabled === undefined || (only(write.enabled, ["pointer", "text"]) && pointer(write.enabled.pointer) &&
         Array.isArray(write.enabled.text) && write.enabled.text.length === 2 &&
@@ -279,8 +280,21 @@ export const LINUXGSM_RCON_SYNC = String.raw`  // The game's start, "" while it 
   }
 `;
 
+/** What keeps a game from listening for RCON, beyond a start that isn't finished yet. */
+const NOT_LISTENING: Readonly<Record<string, string>> = {
+  cs2server:
+    "Counter-Strike 2 opens RCON only with -usercon, which LinuxGSM's start parameters don't have. Add it to startparameters in lgsm/config-lgsm/cs2server/cs2server.cfg, as OpsCrew's guide shows, and restart the game.",
+  arma3server:
+    "If this stays, BattlEye is off, or the game reads its config from another folder than serverfiles/battleye, such as serverfiles/battleye/launch.",
+  dayzserver:
+    "If this stays, BattlEye is off, or the game reads its config from another folder than serverfiles/battleye.",
+};
+
 /** With `console: rcon`: the command over RCON, its receipt and what to do next. */
-export const LINUXGSM_RCON_CONSOLE = String.raw`  const rconFiles = () => bounds.rcon.game.writes.map((write) => (write.root === "data" ? "serverfiles/" : "") + write.file).join(" and ");
+export const linuxGsmRconConsole = (
+  serverScript: string,
+): string => String.raw`  const wholeLines = (text) => [...rconPasswords].reduce((all, password) => GAME_RCON.withoutParts(all, password), text);
+  const rconFiles = () => bounds.rcon.game.writes.map((write) => (write.root === "data" ? "serverfiles/" : "") + write.file).join(" and ");
   const RCON_ERRORS = {
     "game-stopped": () => "The game isn't running. Start it, then try again.",
     "rcon-refused": () => "The game refused RCON's password, so the agent logs in again only once the game has started again. OpsCrew has written the settings again: restart the game, then try again.",
@@ -295,7 +309,7 @@ export const LINUXGSM_RCON_CONSOLE = String.raw`  const rconFiles = () => bounds
       foreign: "RCON isn't set up: the game's admin password is RCON's password too, and " + rconFiles() + " already has one that OpsCrew didn't write, so it stays. To let OpsCrew set its own, empty it there while the game is stopped; OpsCrew looks again every minute.",
       unsafe: "RCON isn't set up: OpsCrew couldn't change its settings in " + rconFiles() + " safely, so the file stays as it is. Look for a setting that is there twice or a line that is broken, and fix it; OpsCrew looks again every minute.",
     })[rconFact] ?? "RCON isn't set up yet. OpsCrew delivers its password with a deploy and writes it into the game's config; check the agent's action log on the server if this stays.",
-    "rcon-not-listening": () => "The game doesn't listen for RCON on port " + bounds.rcon.port + ". It may still be starting. If this stays, RCON is off in the game's own settings or start parameters (Counter-Strike 2 may need -usercon).",
+    "rcon-not-listening": () => "The game doesn't listen for RCON on port " + bounds.rcon.port + ". It may still be starting. " + ${JSON.stringify(NOT_LISTENING[serverScript] ?? "If this stays, RCON is off in the game's own settings or start parameters.")},
     "rcon-port-taken": () => "Another program on this server holds RCON's port " + bounds.rcon.port + ", so the agent didn't send the password. Find it with ss -lntup and stop it, or give the game another port in the plan.",
     "rcon-port-unknown": () => "The agent couldn't check which program holds RCON's port " + bounds.rcon.port + ", so it didn't send the password.",
     "login-refused": () => "The game refused RCON's password. OpsCrew writes the settings again now: restart the game, then try again.",
@@ -326,6 +340,8 @@ export const LINUXGSM_RCON_CONSOLE = String.raw`  const rconFiles = () => bounds
   // its place. Its receipt goes to the reply and the audit, the answer only to the reply.
   async function rconCommand(command, token, entry) {
     const password = rconPassword;
+    // Masked before it is cut, or the cut could leave most of a secret.
+    const mask = (text) => maskKeyLines(redact(text.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, ""), token).split("\n")).join("\n");
     let result;
     await readGameStart();
     const start = gameStart;
@@ -336,8 +352,11 @@ export const LINUXGSM_RCON_CONSOLE = String.raw`  const rconFiles = () => bounds
       const { protocol, port } = bounds.rcon;
       const { address, code } = rconAddress();
       if (code !== undefined) result = { receipt: "none", code };
-      else if (protocol === "source") result = await GAME_RCON.runSourceCommand({ host: address, port }, command, password);
-      else [result] = await GAME_CONTROLS.createRconAdapter({ protocol, host: address, port }).runSession([{ command }], { password });
+      else if (protocol === "source") result = await GAME_RCON.runSourceCommand({ host: address, port, zeroId: rconGame.zeroId === true, mask }, command, password);
+      else {
+        [result] = await GAME_CONTROLS.createRconAdapter({ protocol, host: address, port }).runSession([{ command }], { password });
+        if (result.receipt === "answered") result = { ...result, ...GAME_RCON.maskedAnswer(result.answer, { mask, secret: password, maxBytes: 16384 }) };
+      }
       if (result.code === "login-refused" && password === rconPassword) {
         // Write the settings again, so that the game's next start reads the right password.
         rconRefusedStart = start;
@@ -349,8 +368,7 @@ export const LINUXGSM_RCON_CONSOLE = String.raw`  const rconFiles = () => bounds
     if (receipt === "answered" || receipt === "acknowledged") {
       if (receipt === "acknowledged") return { ok: true, delivery: "rcon", receipt };
       entry.replyLength = result.answer.length;
-      const reply = maskKeyLines(redact(result.answer.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, ""), token).split("\n")).join("\n");
-      return { ok: true, delivery: "rcon", receipt, reply, ...(result.truncated ? { truncated: true } : {}) };
+      return { ok: true, delivery: "rcon", receipt, reply: result.answer, ...(result.truncated ? { truncated: true } : {}) };
     }
     const error = receipt === "unknown"
       ? "The command reached the game's RCON, but the game confirmed nothing in time, so it may have run. Some games don't answer a command they don't know. Check the game before you send it again; the agent never sends a command twice."

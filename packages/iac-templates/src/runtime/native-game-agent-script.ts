@@ -18,8 +18,8 @@ import { hasRemoteServices } from "./linuxgsm";
 import { renderNativeGameData } from "./native-game-data";
 import {
   LINUXGSM_RCON_AGENT,
-  LINUXGSM_RCON_CONSOLE,
   LINUXGSM_RCON_SYNC,
+  linuxGsmRconConsole,
   linuxGsmRconHeader,
 } from "./native-game-rcon";
 
@@ -259,9 +259,9 @@ function validateControlBounds(b) {
  * own actions and RCON. `console-command` stays on the game's tmux; no command goes from one to the
  * other.
  */
-const CONTROLS_AGENT = (linuxGsmRcon: boolean, rconConsole: boolean): string =>
+const CONTROLS_AGENT = (linuxGsmRcon: boolean, rconScript?: string): string =>
   linuxGsmRcon
-    ? `${RECORD_LAST}${LINUXGSM_RCON_AGENT}${READ_GAME_START}${LINUXGSM_RCON_SYNC}${rconConsole ? LINUXGSM_RCON_CONSOLE : ""}${NO_DIALECT}${CONTROL_CORE}`
+    ? `${RECORD_LAST}${LINUXGSM_RCON_AGENT}${READ_GAME_START}${LINUXGSM_RCON_SYNC}${rconScript === undefined ? "" : linuxGsmRconConsole(rconScript)}${NO_DIALECT}${CONTROL_CORE}`
     : `${RECORD_LAST}${ARMA_RCON_STATE}${READ_GAME_START}${ARMA_RCON_AGENT}${CONTROL_CORE}`;
 
 /** The moderation handlers come only with a dialect. */
@@ -775,7 +775,7 @@ function createAgent({ env, read, execute, audit, WebSocket, now = Date.now, rea
   let mutating = false;
   let windowStart = now();
   let count = 0;
-${typed ? TYPED_AGENT : ""}${controls && !typed ? GAME_RUNNING : ""}${controls ? CONTROLS_AGENT(linuxGsmRcon, rconConsole) : ""}  async function dispatch(request, token) {
+${typed ? TYPED_AGENT : ""}${controls && !typed ? GAME_RUNNING : ""}${controls ? CONTROLS_AGENT(linuxGsmRcon, rconConsole ? native?.serverScript : undefined) : ""}  async function dispatch(request, token) {
     const { requestId, action } = request;
 ${controls ? '    // A control is no action: the controls in the bounds are its grant (spec FR-9143).\n    if (action === "control") return handleControl(request);\n' : ""}    const allowed = bounds.allowedActions.includes(action);
     const entry = { requestId, action: ACTIONS.has(action) ? action : "unknown" };
@@ -859,7 +859,7 @@ ${rconConsole ? RCON_COMMAND : TMUX_COMMAND}      } else if (action === "console
         const tail = await execute(SUDO, ["-n", "-u", user, helper], 5000);
         if (tail.code === 0) {
           const limit = Number.isInteger(request.tail) ? Math.max(1, Math.min(200, request.tail)) : 100;
-          const lines = maskKeyLines(redact(tail.stdout, token).trimEnd().split(/\r?\n/)).slice(-limit)
+          const lines = maskKeyLines(${rconConsole ? "wholeLines(redact(tail.stdout, token))" : "redact(tail.stdout, token)"}.trimEnd().split(/\r?\n/)).slice(-limit)
             .map((line) => line.slice(0, 4096));
           while (lines.length && Buffer.byteLength(JSON.stringify(lines)) > MAX_BYTES - 512) lines.shift();
           result = { ok: true, lines };

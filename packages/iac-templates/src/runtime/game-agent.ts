@@ -198,7 +198,7 @@ export type GameAgentRconBounds = GameServerRcon & {
 /** What the native agent needs of a game's entry in `LINUXGSM_RCON_GAMES` (#600). */
 export type LinuxGsmRconFiles = Pick<
   LinuxGsmRconGame,
-  "writes" | "whenStopped" | "emptyIsOff" | "adminPassword"
+  "writes" | "whenStopped" | "emptyIsOff" | "adminPassword" | "zeroId"
 >;
 
 /** The target-enforced read-only JSON bounds manifest installed by a hash-approved host plan. */
@@ -761,7 +761,7 @@ function linuxGsmRconLine(
     "A command counts as done only when the game answered it, the agent never sends one twice, and never falls back to the game's console.",
     ...(game.adminPassword === true
       ? [
-          "For this game RCON's password is also the one players become admins with in the game. An admin password already there that OpsCrew didn't write stays, and RCON stays off until you empty it.",
+          "For this game RCON's password is also the one players become admins with in the game. An admin password already there that OpsCrew didn't write stays, and RCON stays off until you empty it. The one exception is a password that looks like LinuxGSM's own (admin and eight letters, digits or underscores), which its install makes: OpsCrew replaces it.",
         ]
       : []),
     ...(game.startParameter === true
@@ -779,12 +779,13 @@ function linuxGsmRconLine(
 
 /** The part of a game's entry its bounds carry (#600). */
 function rconFilesOf(game: LinuxGsmRconGame): LinuxGsmRconFiles {
-  const { writes, whenStopped, emptyIsOff, adminPassword } = game;
+  const { writes, whenStopped, emptyIsOff, adminPassword, zeroId } = game;
   return {
     writes: structuredClone(writes),
     ...(whenStopped === true ? { whenStopped } : {}),
     ...(emptyIsOff === true ? { emptyIsOff } : {}),
     ...(adminPassword === true ? { adminPassword } : {}),
+    ...(zeroId === true ? { zeroId } : {}),
   };
 }
 

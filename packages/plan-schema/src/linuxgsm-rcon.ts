@@ -36,6 +36,8 @@ export interface LinuxGsmRconWrite {
   readonly format: LinuxGsmRconFormat;
   readonly password?: string;
   readonly port?: string;
+  /** The game's own port, which it leaves out of the file: a missing setting means this one. */
+  readonly defaultPort?: number;
   /** The setting that turns RCON on and off, with its two texts (JSON's own booleans in `json`). */
   readonly enabled?: { readonly pointer: string; readonly text: readonly [string, string] };
   /** The address RCON listens on, which OpsCrew sets to this server's loopback address. */
@@ -58,6 +60,8 @@ export interface LinuxGsmRconGame {
   readonly emptyIsOff?: true;
   /** RCON's password is also the one players become admins with in the game. */
   readonly adminPassword?: true;
+  /** The game answers a command with id 0, not with the command's own. */
+  readonly zeroId?: true;
   /** LinuxGSM passes the password as a start parameter: every user of the server can read it. */
   readonly startParameter?: true;
   /** The developer has deprecated the game's RCON. */
@@ -139,6 +143,8 @@ const MINECRAFT: LinuxGsmRconGame = {
       enabled: { pointer: "/enable-rcon", text: ["true", "false"] },
     },
   ],
+  // The game stores its properties while it runs too (`/whitelist on`), over a change made meanwhile.
+  whenStopped: true,
   evidence:
     "The settings are in LinuxGSM's default server.properties; the Minecraft Wiki documents them and the protocol.",
   checkedLive: false,
@@ -192,7 +198,7 @@ export const LINUXGSM_RCON_GAMES: Readonly<Record<string, LinuxGsmRconGame>> = {
   l4dserver: sourceGame("l4dserver", "left4dead", { file: "server.cfg" }),
   cs2server: sourceGame("cs2server", "game/csgo", {
     evidence:
-      "LinuxGSM starts the game with this config, which has no rcon_password line of its own; that the game takes Source RCON without -usercon, which LinuxGSM doesn't pass, rests on clients made for it.",
+      "LinuxGSM starts the game with this config, which has no rcon_password line of its own; clients made for the game speak the protocol, and their guides start it with -usercon, which LinuxGSM doesn't pass.",
   }),
   mcserver: MINECRAFT,
   pmcserver: MINECRAFT,
@@ -253,6 +259,8 @@ export const LINUXGSM_RCON_GAMES: Readonly<Record<string, LinuxGsmRconGame>> = {
         format: "ini",
         password: "/RconPlugin/RconPassword",
         port: "/RconPlugin/RconPort",
+        // The game takes a setting at its default out of its files.
+        defaultPort: 25575,
         enabled: { pointer: "/RconPlugin/RconEnabled", text: ["1", "0"] },
         create: true,
       },
@@ -308,8 +316,9 @@ export const LINUXGSM_RCON_GAMES: Readonly<Record<string, LinuxGsmRconGame>> = {
     whenStopped: true,
     adminPassword: true,
     deprecated: true,
+    zeroId: true,
     evidence:
-      "The settings are in LinuxGSM's default config; the protocol rests on clients made for the game.",
+      "The settings are in LinuxGSM's default config; the protocol, and that every answer has id 0, rest on clients made for the game.",
     checkedLive: false,
   },
   pzserver: {
@@ -380,7 +389,7 @@ export const LINUXGSM_RCON_GAMES: Readonly<Record<string, LinuxGsmRconGame>> = {
     ],
     whenStopped: true,
     evidence:
-      "LinuxGSM's start parameters give the file's folder, and the game writes the file at its first start; the settings and the protocol rest on the game's wiki and clients made for it.",
+      "The file and its settings are in LinuxGSM's default config, and its start parameters give the folder; the protocol rests on a client made for several games.",
     checkedLive: false,
   },
   hzserver: {
@@ -440,16 +449,17 @@ export const LINUXGSM_RCON_GAMES: Readonly<Record<string, LinuxGsmRconGame>> = {
         format: "json",
         password: "/RconPassword",
         port: "/RconServerPort",
+        address: "/RconIPAddress",
       },
     ],
     whenStopped: true,
     emptyIsOff: true,
     evidence:
-      "LinuxGSM reads the port's setting in this file; the password's and the protocol rest on the game's wiki and hosting companies' guides.",
+      "LinuxGSM reads the port's setting in this file; the password's, the address's and the protocol rest on the game's wiki and hosting companies' guides. No source says that the address takes 127.0.0.1.",
     checkedLive: false,
   },
   arma3server: battleyeGame(
-    "BattlEye documents the settings, the file's name on Linux and the protocol; the folder is where the game ships BattlEye, and LinuxGSM leaves it at the game's default.",
+    "BattlEye documents the settings, the file's name on Linux and the protocol; the folder is where the game ships BattlEye. The publisher's own example for Linux has the file in battleye/launch, so the game may read it there instead.",
   ),
   dayzserver: battleyeGame(
     "BattlEye documents the settings, the file's name on Linux and the protocol; the folder is where the game ships BattlEye, and LinuxGSM leaves it at the game's default.",

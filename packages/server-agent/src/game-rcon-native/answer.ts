@@ -1,0 +1,45 @@
+/**
+ * An RCON answer as it may leave the server: masked first and cut then. A cut, and an answer the
+ * game itself ends early, can leave the beginning of a secret, which no mask recognizes.
+ */
+
+/** The shortest beginning of a secret that is taken out; fewer characters say nothing. */
+const MIN_PART = 4;
+
+/** `text` without an end that is the beginning of `secret`. */
+export function withoutPartAtEnd(text: string, secret: string): string {
+  for (let length = Math.min(secret.length, text.length); length >= MIN_PART; length--) {
+    if (text.endsWith(secret.slice(0, length))) {
+      return `${text.slice(0, text.length - length)}[REDACTED]`;
+    }
+  }
+  return text;
+}
+
+/** `text` without a part of `secret` at either end. */
+export function withoutParts(text: string, secret: string): string {
+  const rest = withoutPartAtEnd(text.trimEnd(), secret);
+  for (let length = Math.min(secret.length, rest.length); length >= MIN_PART; length--) {
+    if (rest.startsWith(secret.slice(-length))) return `[REDACTED]${rest.slice(length)}`;
+  }
+  return rest;
+}
+
+export function maskedAnswer(
+  text: string,
+  o: {
+    readonly mask: (text: string) => string;
+    readonly secret: string;
+    readonly maxBytes: number;
+  },
+): { readonly answer: string; readonly truncated: boolean } {
+  const masked = withoutPartAtEnd(o.mask(text), o.secret);
+  const bytes = Buffer.from(masked, "utf8");
+  if (bytes.length <= o.maxBytes) {
+    return { answer: masked, truncated: Buffer.byteLength(text, "utf8") > o.maxBytes };
+  }
+  // Never in the middle of a character.
+  let end = o.maxBytes;
+  while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
+  return { answer: bytes.toString("utf8", 0, end), truncated: true };
+}

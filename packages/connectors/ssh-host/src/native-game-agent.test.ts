@@ -853,6 +853,9 @@ describe("controls and RCON bounds (feature 091, T9112)", () => {
     expect(sudoers).not.toContain("opscrew-linuxgsm-send-arma");
     const tmux = installed(agentWith({}, actions)).find((text) => /^deploy ALL=/m.test(text));
     expect(tmux).toContain("opscrew-linuxgsm-send-arma");
+    // The console's lines come whole, so that the agent recognizes RCON's password in them.
+    const stream = installed(agentWith(overRcon(), ["config-edit", "console-stream"]));
+    expect(stream.join("\n")).toContain("capture-pane -p -J -S -200");
 
     // Without RCON, the files it turns off after an earlier plan's RCON.
     const off = agentWith({ schemaVersion: 3, controls: [], rconOff: GAME });

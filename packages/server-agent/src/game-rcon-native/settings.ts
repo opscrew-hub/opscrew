@@ -38,6 +38,7 @@ export interface RconWrite {
     | "linuxgsm";
   readonly password?: string;
   readonly port?: string;
+  readonly defaultPort?: number;
   readonly enabled?: { readonly pointer: string; readonly text: readonly [string, string] };
   readonly address?: string;
   readonly create?: true;
@@ -82,6 +83,8 @@ interface Wanted {
   readonly pointer: string;
   readonly kind: "text" | "port" | "switch";
   readonly value: string;
+  /** What a missing setting means, when the game leaves its own default out. */
+  readonly missing?: string;
 }
 
 /**
@@ -153,7 +156,12 @@ function wantedIn(
     wanted.push({ pointer, kind: "switch", value: off ? text[1] : text[0] });
   }
   if (write.port !== undefined && !off) {
-    wanted.push({ pointer: write.port, kind: "port", value: String(settings.port) });
+    wanted.push({
+      pointer: write.port,
+      kind: "port",
+      value: String(settings.port),
+      ...(write.defaultPort === undefined ? {} : { missing: String(write.defaultPort) }),
+    });
   }
   if (write.address !== undefined && !off) {
     wanted.push({ pointer: write.address, kind: "text", value: LOOPBACK });
@@ -213,6 +221,7 @@ function setFields(
     if (one === undefined) continue;
     if (read.state === "ambiguous") return { code: "ambiguous" };
     if (read.state === "set" && same(one, String(read.value))) continue;
+    if (read.state === "missing" && one.missing === one.value) continue;
     const type = fields[index]?.type;
     set.set(
       one.pointer,

@@ -124,7 +124,14 @@ const FILES: Record<string, { before: (string | undefined)[]; on: string[][]; of
   },
   ecoserver: {
     before: ['{\n  "PublicServer": true,\n  "RconServerPort": 3002\n}'],
-    on: [['"RconServerPort": 27020', `"RconPassword": "${PASSWORD}"`, '"PublicServer": true']],
+    on: [
+      [
+        '"RconServerPort": 27020',
+        `"RconPassword": "${PASSWORD}"`,
+        '"RconIPAddress": "127.0.0.1"',
+        '"PublicServer": true',
+      ],
+    ],
     off: [['"RconPassword": ""']],
   },
   arma3server: {
@@ -292,6 +299,17 @@ describe("what a file may hold", () => {
     const off = setRconFiles(entry("arkserver"), [bytes(file)], { off: RANDOM }, PASSWORD);
     if ("refused" in off) throw new Error(off.refused);
     expect(text(off.files[0]?.bytes)).toBe(file.replace("RCONEnabled=True", "RCONEnabled=False"));
+  });
+
+  it("takes a port the game left out at its own default for set, and no other port", () => {
+    const conan = (port: number) => {
+      const on = text(set(entry("ceserver"), [undefined], { ...ON, port })[0]?.bytes);
+      const stored = on.replace(/^RconPort=.*\n/m, "");
+      return set(entry("ceserver"), [bytes(stored)], { ...ON, port })[0];
+    };
+    expect(conan(25575)?.changed).toBe(false);
+    expect(conan(27020)?.changed).toBe(true);
+    expect(text(conan(27020)?.bytes)).toContain("RconPort=27020\n");
   });
 
   it("reads a setting the game wrote its own way as the same", () => {

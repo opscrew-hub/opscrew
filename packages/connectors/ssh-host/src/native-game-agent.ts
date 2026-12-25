@@ -107,6 +107,7 @@ const rconFilesSchema = z.strictObject({
         ]),
         password: pointer.optional(),
         port: pointer.optional(),
+        defaultPort: z.int().min(1).max(65535).optional(),
         enabled: z
           .strictObject({
             pointer,
@@ -125,6 +126,7 @@ const rconFilesSchema = z.strictObject({
   whenStopped: z.literal(true).optional(),
   emptyIsOff: z.literal(true).optional(),
   adminPassword: z.literal(true).optional(),
+  zeroId: z.literal(true).optional(),
 });
 const consoleRconSchema = z.strictObject({
   port: z.int().min(1).max(65535),
@@ -499,7 +501,7 @@ function content(app: string, serverScript: string, agent: DesiredNativeAgent) {
     AGENT_SUDO: `${sudoers.join("\n")}\n`,
     AGENT_SEND: send ? renderLinuxGsmSendHelper(app, serverScript) : undefined,
     AGENT_TAIL: actions.includes("console-stream")
-      ? renderLinuxGsmSendHelper(app, serverScript, true)
+      ? renderLinuxGsmSendHelper(app, serverScript, true, bounds.console === "rcon")
       : undefined,
     AGENT_DATA: data
       ? `#!/bin/sh\n${LINUXGSM_UNIT_HEADER}\nset -eu\numask 077\ncd /\nexec /usr/bin/timeout -k 15s 15m ${dataCommand(app, sha256Hex(agent.boundsJson))} --data\n`

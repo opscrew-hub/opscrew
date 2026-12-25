@@ -6,6 +6,7 @@
  */
 import { mayHaveRun, notSent, type RconRefusalCode, type RconResult } from "../game-rcon/receipt";
 import type { ConnectTcp, RconTcpSocket } from "../game-rcon/transport";
+import { maskedAnswer } from "./answer";
 
 export const SOURCE_CONSOLE_LIMITS = {
   /** How long the connection and the login may take together. */
@@ -26,6 +27,13 @@ export interface SourceConsoleOptions {
   readonly connectTcp: ConnectTcp;
   readonly host: string;
   readonly port: number;
+  /** The game answers with id 0 (Palworld). Other games send unasked packets with it. */
+  readonly zeroId?: boolean;
+  /**
+   * Masks secrets in the answer. It gets the text before the cut, which could leave a part of a
+   * secret that no longer looks like one.
+   */
+  readonly mask?: (text: string) => string;
   readonly limits?: { readonly [K in keyof typeof SOURCE_CONSOLE_LIMITS]: number };
 }
 
@@ -51,7 +59,14 @@ function packet(id: number, type: number, body: string): Buffer {
 
 /** Logs in, sends `command` once and collects its answer. Never rejects. */
 export function runSourceCommand(
-  { connectTcp, host, port, limits = SOURCE_CONSOLE_LIMITS }: SourceConsoleOptions,
+  {
+    connectTcp,
+    host,
+    port,
+    zeroId = false,
+    mask = (text) => text,
+    limits = SOURCE_CONSOLE_LIMITS,
+  }: SourceConsoleOptions,
   command: string,
   password: string,
 ): Promise<ConsoleResult> {
@@ -78,15 +93,11 @@ export function runSourceCommand(
       resolve(result);
     };
     const answered = () => {
-      const truncated = size > limits.maxAnswerBytes;
-      let bytes = Buffer.concat(parts);
-      if (truncated) {
-        // Never in the middle of a character.
-        let end = limits.maxAnswerBytes;
-        while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
-        bytes = bytes.subarray(0, end);
-      }
-      const answer = bytes.toString("utf8");
+      const { answer, truncated } = maskedAnswer(Buffer.concat(parts).toString("utf8"), {
+        mask,
+        secret: password,
+        maxBytes: limits.maxAnswerBytes,
+      });
       if (answer === "" || NO_RESPONSE.test(answer)) finish({ receipt: "acknowledged" });
       else finish({ receipt: "answered", answer, ...(truncated ? { truncated } : {}) });
     };
@@ -104,7 +115,7 @@ export function runSourceCommand(
         // Source games send an empty answer (type 0) before the login's (type 2).
         if (type !== 2) return;
         if (id === -1) return end("login-refused");
-        if (id !== LOGIN_ID) return;
+        if (id !== LOGIN_ID && !(zeroId && id === 0)) return;
         phase = "command";
         wait(limits.answerMs, () => end("timeout-after-send"));
         deadline = setTimeout(() => end("timeout-after-send"), limits.totalMs);
@@ -112,7 +123,7 @@ export function runSourceCommand(
         return;
       }
       // Chat, logs and keep-alives have other ids, often 0.
-      if (type !== 0 || id !== COMMAND_ID) return;
+      if (type !== 0 || (id !== COMMAND_ID && !(zeroId && id === 0))) return;
       parts.push(Buffer.from(body));
       size += body.length;
       if (size > limits.maxAnswerBytes) answered();
