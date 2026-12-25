@@ -26,7 +26,7 @@ const ARM_BASE = "https://management.azure.com";
 /** The keys of an Azure Managed Redis are read with this version of its API. */
 const REDIS_API_VERSION = "2025-07-01";
 const VAULT_API_VERSION = "7.4";
-const CONTAINER_APPS_API_VERSION = "2024-03-01";
+export const CONTAINER_APPS_API_VERSION = "2024-03-01";
 /** Azure gives a new role in up to ten minutes: how long a first write waits for it. */
 const ROLE_WAIT = { tries: 40, ms: 15_000 };
 const LOG_ANALYTICS_BASE = "https://api.loganalytics.io";
@@ -72,6 +72,11 @@ export function azureAppResourceName(appName: string, environment: string): stri
   if (raw.length <= 32) return raw;
   const suffix = createHash("sha256").update(raw).digest("hex").slice(0, 6);
   return `${raw.slice(0, 25).replace(/-+$/g, "")}-${suffix}`;
+}
+
+/** The Log Analytics workspace that has the app's logs. */
+export function azureLogWorkspaceName(appName: string, environment: string): string {
+  return `log-opscrew-${appName}-${environment}`.slice(0, 63);
 }
 
 /** The public address of the app's virtual machine, which has the server's name at Azure. */

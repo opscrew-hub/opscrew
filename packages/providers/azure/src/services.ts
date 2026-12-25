@@ -2,6 +2,7 @@
 import type { ManagedCloudAppServices } from "@opscrew/contracts";
 import type { AzureTarget } from "@opscrew/plan-schema";
 import { AzureProviderError, azureVaultSecretName } from "./connector";
+import { azureReleaseRefusal } from "./release";
 
 /**
  * Whether the app's image is in a registry of its own at Azure. A plan made before OpsCrew had one
@@ -31,6 +32,7 @@ export function azureDatabaseTls(target: AzureTarget): boolean | undefined {
 /** The managed database and cache OpsCrew connects the app to. */
 export function azureAppServices(target: AzureTarget): ManagedCloudAppServices {
   const { database, cache } = target.components;
+  const releaseCommand = azureReleaseRefusal(target);
   return {
     ...(database === undefined
       ? {}
@@ -40,6 +42,7 @@ export function azureAppServices(target: AzureTarget): ManagedCloudAppServices {
           } as const,
         }),
     ...(cache === undefined ? {} : { cache: { tls: true } }),
+    ...(releaseCommand === undefined ? {} : { releaseCommand }),
   };
 }
 

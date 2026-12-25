@@ -19,12 +19,17 @@
  * - Complete Global External ALB + Certificate Manager map + URL map + HTTPS proxy + global IP
  */
 import { createHash } from "node:crypto";
-import type { ManagedCloudDataTask, ManagedCloudRenderedFile } from "@opscrew/contracts";
+import type {
+  ManagedCloudDataTask,
+  ManagedCloudRelease,
+  ManagedCloudRenderedFile,
+} from "@opscrew/contracts";
 import type { GcpTarget } from "@opscrew/plan-schema";
 import { gcpAppServiceOutputs, gcpDatabaseDiskGb, requireGcpAppServices } from "../app-services";
 import { serverMetadata } from "../compute-engine";
 import { GcpProviderError, gcpDbInstanceName, gcpSecretId, gcpServiceName } from "../connector";
 import { renderDataTask } from "./data-task";
+import { renderRelease } from "./release";
 
 export const GCP_PROVIDER_VERSION = "~> 8.0";
 
@@ -48,6 +53,8 @@ export interface RenderGcpHclContext {
   readonly appEnv?: Readonly<Record<string, string>>;
   /** What the data task of the app's Cloud SQL database runs (feature 104). Absent: no such task. */
   readonly dataTask?: ManagedCloudDataTask;
+  /** The app's release command, for which Cloud Run needs a job. Absent: the app has none. */
+  readonly release?: ManagedCloudRelease;
   /** What the state holds (the contract's `stateResources`). */
   readonly stateResources?: readonly string[];
   readonly github: {
@@ -1087,7 +1094,7 @@ export function renderGcpHcl(ctx: RenderGcpHclContext): readonly ManagedCloudRen
 
   const db = renderDatabaseTf(ctx);
   if (db !== undefined) files.push({ path: "database.tf", content: db, kind: "iac" });
-  files.push(...renderDataTask(ctx));
+  files.push(...renderDataTask(ctx), ...renderRelease(ctx));
 
   const cache = renderCacheTf(ctx);
   if (cache !== undefined) files.push({ path: "cache.tf", content: cache, kind: "iac" });

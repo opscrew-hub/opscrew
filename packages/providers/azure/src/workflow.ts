@@ -9,16 +9,19 @@
  * #540): its variables as references to their secrets in the Key Vault, never a value. The run is
  * green only once the new version answers. When it doesn't, the version before it goes back.
  */
-import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
+import type { ManagedCloudRelease, ManagedCloudRenderedFile } from "@opscrew/contracts";
 import type { AzureTarget } from "@opscrew/plan-schema";
 import {
   AzureProviderError,
   azureAppResourceName,
+  azureLogWorkspaceName,
   azureResourceGroupName,
   azureRuntimeIdentityName,
   azureServerAddressName,
   azureUniqueNames,
+  CONTAINER_APPS_API_VERSION,
 } from "./connector";
+import { azureReleaseJobName, jobReleaseSteps, requireAzureRelease } from "./release";
 import { serverDeployScript } from "./server";
 import { azureSecretReferences, hasOwnRegistry } from "./services";
 
@@ -53,6 +56,8 @@ export interface RenderAzureWorkflowInput {
   readonly secretNames?: readonly string[];
   /** The app's plain settings, for Container Apps. */
   readonly appEnv?: Readonly<Record<string, string>>;
+  /** The app's release command, as the HCL's `release`. */
+  readonly release?: ManagedCloudRelease;
 }
 
 /** Escapes a scalar for safe inclusion inside YAML double quotes. */
@@ -170,6 +175,7 @@ const CONTAINER_APP_FUNCTIONS = `          latest="" ready="" address="" state="
 export function renderAzureDeployWorkflow(
   input: RenderAzureWorkflowInput,
 ): ManagedCloudRenderedFile {
+  requireAzureRelease(input.target, input.release);
   const clientIdVar = variableName(input.clientIdVar ?? "AZURE_CLIENT_ID");
   const tenantIdVar = variableName(input.tenantIdVar ?? "AZURE_TENANT_ID");
   const subscriptionIdVar = variableName(input.subscriptionIdVar ?? "AZURE_SUBSCRIPTION_ID");
@@ -190,13 +196,15 @@ export function renderAzureDeployWorkflow(
     ...(input.containerPort === undefined ? {} : { PORT: String(input.containerPort) }),
     ...input.appEnv,
   }).sort(([a], [b]) => (a < b ? -1 : 1));
-  const runtimeIdentity = `/subscriptions/\${{ vars.${subscriptionIdVar} }}/resourceGroups/${rgName}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/${azureRuntimeIdentityName(input.appName, input.environment)}`;
+  const group = `/subscriptions/\${{ vars.${subscriptionIdVar} }}/resourceGroups/${rgName}`;
+  const runtimeIdentity = `${group}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/${azureRuntimeIdentityName(input.appName, input.environment)}`;
   const healthPath = input.healthPath ?? "/health";
+  const vaultUrl = `https://${names.vault}.vault.azure.net`;
   const vaultEnv =
     references.length === 0
       ? ""
       : `
-          VAULT_URL: ${yamlString(`https://${names.vault}.vault.azure.net`)}`;
+          VAULT_URL: ${yamlString(vaultUrl)}`;
 
   let deployStep: string;
   if (input.target.compute === "app-service") {
@@ -359,7 +367,12 @@ ${WEBAPP_FUNCTIONS}
           ]
         : []),
     ];
-    const script = serverDeployScript(input.containerPort ?? 3000, healthPath, references)
+    const script = serverDeployScript(
+      input.containerPort ?? 3000,
+      healthPath,
+      references,
+      input.release,
+    )
       .split("\n")
       .map((line) => (line === "" ? "" : `          ${line}`))
       .join("\n");
@@ -540,6 +553,21 @@ ${CONTAINER_APP_FUNCTIONS}
           tenant-id: \${{ vars.${tenantIdVar} }}
           subscription-id: \${{ vars.${subscriptionIdVar} }}
 `;
+  const releaseSteps =
+    input.release === undefined || input.target.compute === "vm-compose"
+      ? ""
+      : jobReleaseSteps({
+          release: input.release,
+          group,
+          job: azureReleaseJobName(input.appName, input.environment),
+          workspace: azureLogWorkspaceName(input.appName, input.environment),
+          apiVersion: CONTAINER_APPS_API_VERSION,
+          settings: plain,
+          references,
+          identity: runtimeIdentity,
+          vaultUrl: references.length === 0 ? undefined : vaultUrl,
+          signIn,
+        });
   const unique = `      # The part of the app's names that no two Azure customers can share, as the infrastructure has it.
       - name: Work out the app's names at Azure
         id: names
@@ -614,7 +642,7 @@ ${
     ? ""
     : `${signIn}
 `
-}${deployStep}
+}${releaseSteps}${deployStep}
 `;
 
   return {

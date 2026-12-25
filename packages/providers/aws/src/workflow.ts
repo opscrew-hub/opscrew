@@ -9,7 +9,11 @@
  * All interpolated identifiers are YAML-escaped; ECS registers a new task-definition revision
  * pinned to the newly pushed `$IMAGE_URI` before updating the service.
  */
-import type { ManagedCloudRenderedFile, ManagedCloudWorker } from "@opscrew/contracts";
+import type {
+  ManagedCloudRelease,
+  ManagedCloudRenderedFile,
+  ManagedCloudWorker,
+} from "@opscrew/contracts";
 import type { AwsTarget } from "@opscrew/plan-schema";
 import { type AwsAppSecrets, awsAppSecrets } from "./app-secrets";
 import { awsComputeArchitecture } from "./architecture";
@@ -26,6 +30,12 @@ import {
   ecsWorkerStopTimeout,
   ecsWorkerTaskSettings,
 } from "./ecs-task";
+import {
+  AWS_RELEASE_CONTAINER,
+  AWS_RELEASE_FAMILY,
+  awsReleaseStep,
+  requireAwsRelease,
+} from "./release";
 
 /** Commit-pinned official GitHub Actions (avoiding mutable tags; `# vX.Y.Z` for Dependabot & pin carry). */
 export const AWS_WORKFLOW_ACTIONS = {
@@ -69,6 +79,8 @@ export interface RenderAwsWorkflowInput {
   readonly appEnv?: Readonly<Record<string, string>>;
   /** The web container's stop grace, as the HCL's `stopGraceSeconds`. */
   readonly stopGraceSeconds?: number;
+  /** The app's release command, as the HCL's `release`. */
+  readonly release?: ManagedCloudRelease;
   /** The Dockerfile's path from the repository's root, when it isn't `Dockerfile`. */
   readonly dockerfile?: string;
   /** Values the image's build reads and a browser gets anyway, by name. */
@@ -305,7 +317,30 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): string {
               --cluster "$SERVICE_NAME" \\
               --services "\${SERVICES[@]:i:10}"
           done`;
-  return `      - name: Register the release's ECS task definition${workers.length === 0 ? "" : "s"} and roll ${workers.length === 0 ? "it" : "them"} out
+  const { release } = input;
+  const releaseStep =
+    release === undefined
+      ? ""
+      : `      # A sign-in lasts an hour, and the image's build can take most of it.
+${signInStep(input, "Sign in to AWS again")}
+${awsReleaseStep({
+  release,
+  serviceName,
+  region: target.region,
+  logGroup: refs.logGroup,
+  // The web task's own, but for the port: nothing connects to it.
+  taskDefinition: taskDefinitionOf(
+    `${serviceName}${AWS_RELEASE_FAMILY}`,
+    task,
+    ecsAppContainer({ ...task, port: undefined }, refs, secrets.names, {
+      name: AWS_RELEASE_CONTAINER,
+      environment: appEnv,
+    }),
+  ),
+  secretNames: secrets.names,
+  secretName: hasSecrets && secrets.store === "secrets-manager" ? secrets.secretName : undefined,
+})}`;
+  return `${releaseStep}      - name: Register the release's ECS task definition${workers.length === 0 ? "" : "s"} and roll ${workers.length === 0 ? "it" : "them"} out
         env:
           SERVICE_NAME: ${yamlString(serviceName)}
           TASK_DEFINITION: ${yamlString(JSON.stringify(taskDefinition))}${
@@ -330,6 +365,17 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): string {
             --service "$SERVICE_NAME" \\
             --task-definition "$NEW_TD_ARN"${workersRollout}
           ${wait}`;
+}
+
+/** The step that signs in to AWS with GitHub's own identity. */
+function signInStep(input: Pick<RenderAwsWorkflowInput, "roleArnVar" | "target">, name: string) {
+  const roleArnVar = variableName(input.roleArnVar ?? "OPSCREW_AWS_DEPLOY_ROLE_ARN");
+  return `      - name: ${name}
+        uses: ${CONFIGURE_AWS_CREDENTIALS}
+        with:
+          role-to-assume: \${{ vars.${roleArnVar} }}
+          aws-region: ${yamlString(input.target.region)}
+`;
 }
 
 /** What the image's build gets beside the repository: lines of the step's `env`, and its flags. */
@@ -363,7 +409,7 @@ export function renderAwsDeployWorkflow(input: RenderAwsWorkflowInput): ManagedC
       "ec2-compose has no AWS deploy workflow: OpsCrew's server deploy workflow deploys it over SSH, as on OpsCrew's servers (#87).",
     );
   }
-  const roleArnVar = variableName(input.roleArnVar ?? "OPSCREW_AWS_DEPLOY_ROLE_ARN");
+  requireAwsRelease(target, input.release);
   // Refused on a compute that can't take them, as the HCL refuses them.
   checkedEnvironment(target, input.appEnv, input.secretNames);
   // The image is built for the CPU the compute runs, on GitHub's standard (amd64) runner: an arm64
@@ -449,12 +495,7 @@ jobs:
       - name: Checkout repository
         uses: ${ACTIONS_CHECKOUT}
 
-      - name: Configure short-lived AWS credentials via GitHub OIDC
-        uses: ${CONFIGURE_AWS_CREDENTIALS}
-        with:
-          role-to-assume: \${{ vars.${roleArnVar} }}
-          aws-region: ${yamlString(target.region)}
-
+${signInStep(input, "Configure short-lived AWS credentials via GitHub OIDC")}
       - name: Log in to Amazon ECR
         id: ecr
         uses: ${AMAZON_ECR_LOGIN}
