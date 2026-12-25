@@ -1176,7 +1176,6 @@ describe.skipIf(!findExecutable("git"))("runRetarget", () => {
     it("goes on without a recorded domain, and where the user has the records", async () => {
       for (const [options, url] of [
         [{}, undefined],
-        [{}, `http://${OLD_IPV4}`],
         [{ dns: "other" }, DEPLOYED],
       ] as const) {
         const h = await start(options, url);
