@@ -268,6 +268,23 @@ describe("a drill that doesn't go well leaves no server (SC-10402)", () => {
       "no-table",
       "That is right while the app has made none",
     ],
+    ...["locked", "unfinished", "unfinished-source"].map((reason): [string[], string, string] => [
+      [`failed reason=${reason} app=out`],
+      "unfinished-source",
+      "taken while a restore of the app's database was running, so it doesn't have the app's whole data. Don't restore the app from it.",
+    ]),
+    [
+      ["count of=live database=app tables=2 rows=5", "done databases=2 tables=3 rows=9"],
+      "short-log",
+      "the cloud's log shows 1 of them. Run `opscrew restore --drill backup-1` again in a few minutes.",
+    ],
+    [
+      ["failed reason=permission app=in text=permission denied for table notes"],
+      "permission",
+      "has no right to do that. It said: permission denied for table notes Give that user the rights",
+    ],
+    [["failed reason=newer-engine app=in"], "newer-engine", "Update OpsCrew"],
+    [["failed reason=no-space app=in"], "no-space", "a disk ran full while it was read"],
   ])(
     "when something can't be read, without calling the backup bad (%s)",
     async (lines, reason, said) => {

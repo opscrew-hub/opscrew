@@ -329,7 +329,8 @@ be read. The app isn't started.** The app's own database isn't touched.
   Only someone with rights in your subscription can do that.
 - **When something can't be read,** the drill says what, and doesn't call the snapshot bad: a view in the
   app's own database that no longer works does it too, and an app that has no tables yet has nothing to
-  read.
+  read. A snapshot taken while a restore of the database was running has only part of the data, and the
+  drill tells you to choose another one.
 - **`npx opscrew destroy` stops first** while a drill's server is still there, and names the command that
   removes it.
 

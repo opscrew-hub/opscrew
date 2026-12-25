@@ -217,6 +217,16 @@ function told(
         reason,
       };
     }
+    const list = `\`opscrew snapshot list${run.flags}\` shows them`;
+    const own: Readonly<Record<string, string>> = {
+      "unfinished-source": `${restored}, but it was taken while a restore of the app's database was running, so it doesn't have the app's whole data. Don't restore the app from it. Drill one from before or after that restore: ${list}.`,
+      "short-log": `${restored}, but the cloud's log doesn't show everything that was read, so the drill proves nothing either way. ${message} Run \`${again}\` again in a few minutes.`,
+      permission: `${restored}, but not everything in it could be read. ${message} Give that user the rights in the app's own database, take a new snapshot with \`opscrew snapshot${run.flags}\` and drill that.`,
+      "newer-engine": `${restored}, but its version of the database is newer than OpsCrew's data task can read, so the drill proves nothing either way. Update OpsCrew, run \`opscrew provision${run.flags}\`, then \`${again}\` again.`,
+      "no-space": `${restored}, but a disk ran full while it was read, so the drill proves nothing either way. Run \`${again}\` again. If that ends the same way, enlarge the app's database's disk in the cloud's console and take a new snapshot.`,
+    };
+    const summary = own[reason];
+    if (summary !== undefined) return { outcome: "failed", summary, reason };
     return {
       outcome: "failed",
       summary: `The copy of the snapshot ${id} was made, but not read, so the drill proves nothing either way. ${message} Run \`${again}\` again.`,
