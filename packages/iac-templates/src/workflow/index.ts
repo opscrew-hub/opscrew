@@ -42,7 +42,7 @@ import { renderSftpWorkflow, SFTP_DEPLOY_SECRETS } from "../hosting/sftp-workflo
 import { RELEASE_SIGNING_KEY_SECRET, renderHostingWorkflow } from "../hosting/workflow";
 import { usesManagedLoadBalancer } from "../load-balancer";
 import { ACTIONS, type PinArch, TOOLS, toolDownloadUrl } from "../pins";
-import { usesDnssrvOriginCertificate, usesSharedOriginHeader } from "../predicates";
+import { originCertificateFolder, usesSharedOriginHeader } from "../predicates";
 import { previousValueVariables } from "../previous-values";
 import {
   AWS_CLOUDFRONT_ORIGIN_HEADER,
@@ -2889,7 +2889,7 @@ function renderVpsFiles(
             plan,
             edgeServesTls(plan, sshHostname(plan)) &&
               !edgeFiles.originTls &&
-              !usesDnssrvOriginCertificate(plan),
+              originCertificateFolder(plan) === undefined,
             local,
           ),
         ]),

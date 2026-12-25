@@ -8,13 +8,14 @@ import type { CommandRunner, ResourceChange } from "@opscrew/contracts";
 import {
   ensureStateDir,
   listText,
+  normalizeHostName,
   OpsCrewError,
   type ProjectPaths,
   readTextIfExists,
   writeFileAtomic,
 } from "@opscrew/core";
 import { EDGE_PROVIDERS, edgeProvider } from "@opscrew/edge-providers";
-import { certificateLaterHosts, rootMainFile } from "@opscrew/iac-templates";
+import { certificateLaterHosts, proxyingEdge, rootMainFile } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { z } from "zod";
 
@@ -130,7 +131,7 @@ export function dnssrvEdgeOf(
 /**
  * `.opscrew/dnssrv-edge.json`, on this computer only: where the edge was at the last apply, for the
  * commands that don't read the infrastructure state (drift, destroy, a plan's hash before the
- * apply), and whether the server gets its certificate through OpsCrew Managed DNS.
+ * apply), and whether the server gets its certificate through the domain's DNS.
  */
 const RecordSchema = z.object({
   edge: z
@@ -145,8 +146,25 @@ const RecordSchema = z.object({
       validation: z.array(z.object({ name: z.string(), target: z.string() })),
     })
     .optional(),
-  /** The names of the certificate the server renews (`usesDnssrvOriginCertificate`). */
-  certificate: z.object({ domain: z.string(), www: z.boolean() }).optional(),
+  /**
+   * The names OpsCrew wrote at the server's own address, without an edge (#607): the domain and its
+   * `www.`, or the previews' wildcard.
+   */
+  served: z
+    .object({
+      domain: z.string(),
+      hostnames: z.array(z.string()),
+      ipv4: z.string(),
+      ipv6: z.string().optional(),
+    })
+    .optional(),
+  /**
+   * The names of the certificate the server renews (`usesDns01OriginCertificate`), and the DNS
+   * provider that proves them when it isn't OpsCrew Managed DNS (#607).
+   */
+  certificate: z
+    .object({ domain: z.string(), www: z.boolean(), dns: z.string().optional() })
+    .optional(),
   /**
    * The edge whose requests alone the server still answers, although the app's names left it: set
    * when they moved, until a provision finishes. Nobody reaches the app in between.
@@ -185,12 +203,42 @@ export async function readRecordedEdge(
   return (await readRecord(paths)).edge;
 }
 
+/** The names at the server's own address, as the last records plan here wrote them. */
+export async function readServedNames(
+  paths: Pick<ProjectPaths, "stateDir">,
+): Promise<EdgeRecord["served"]> {
+  return (await readRecord(paths)).served;
+}
+
+/** Records those names of `plan` at `address`; without an address it forgets them. */
+export async function recordServedNames(
+  paths: ProjectPaths,
+  plan: Pick<DeployPlan, "dns"> & Partial<Pick<DeployPlan, "environment">>,
+  address: { ipv4: string; ipv6?: string | undefined } | undefined,
+): Promise<void> {
+  const previews = plan.environment?.previews?.domain;
+  const domain = previews ?? plan.dns.domain;
+  await updateRecord(paths, {
+    served:
+      address === undefined || domain === undefined
+        ? undefined
+        : {
+            domain,
+            hostnames: previews === undefined ? edgeHostnames(plan) : [`*.${previews}`],
+            ipv4: address.ipv4,
+            ...(address.ipv6 === undefined ? {} : { ipv6: address.ipv6 }),
+          },
+  });
+}
+
 /** The domain the app was last deployed at, from any computer; undefined at an address. */
-export function servedDomain(plan: Pick<DeployPlan, "deployment">): string | undefined {
-  const { url } = plan.deployment;
-  if (url === undefined || !URL.canParse(url)) return undefined;
+export function servedDomain(
+  plan: Pick<DeployPlan, "deployment">,
+  url: unknown = plan.deployment.url,
+): string | undefined {
+  if (typeof url !== "string" || !URL.canParse(url)) return undefined;
   const { hostname: domain } = new URL(url);
-  return /[a-z]$/i.test(domain) ? domain : undefined;
+  return /[a-z]$/i.test(domain) ? normalizeHostName(domain) : undefined;
 }
 
 /** True for an edge's hostname that OpsCrew named for one app: the apps of an account share others. */
@@ -238,25 +286,35 @@ export async function recordDnssrvEdge(
   });
 }
 
+/** What reads the project's committed files. */
+interface CommittedDeps {
+  paths: Pick<ProjectPaths, "root">;
+  runner: CommandRunner;
+}
+
+/** A file as last committed, or as it is on disk without a commit. */
+export async function committedFile(
+  { paths: { root }, runner }: CommittedDeps,
+  path: string,
+): Promise<string | undefined> {
+  const shown = await runner
+    .run("git", ["show", `HEAD:${path}`], { cwd: root })
+    .catch(() => undefined);
+  return shown?.exitCode === 0 ? shown.stdout : await readTextIfExists(join(root, path));
+}
+
 /**
  * The infrastructure's root files as last committed, or as they are on disk without a commit: a
  * run that only planned has written them already.
  */
 export async function committedInfrastructure(
-  deps: { paths: Pick<ProjectPaths, "root">; runner: CommandRunner },
+  deps: CommittedDeps,
   plan: Pick<DeployPlan, "infra">,
 ): Promise<{ main: string | undefined; values: string | undefined }> {
-  const { root } = deps.paths;
   const mainFile = rootMainFile(plan);
-  const read = async (path: string) => {
-    const shown = await deps.runner
-      .run("git", ["show", `HEAD:${path}`], { cwd: root })
-      .catch(() => undefined);
-    return shown?.exitCode === 0 ? shown.stdout : await readTextIfExists(join(root, path));
-  };
   return {
-    main: await read(mainFile),
-    values: await read(mainFile.replace(/main\.tf$/, "terraform.tfvars.json")),
+    main: await committedFile(deps, mainFile),
+    values: await committedFile(deps, mainFile.replace(/main\.tf$/, "terraform.tfvars.json")),
   };
 }
 
@@ -267,7 +325,7 @@ const ValuesSchema = z.object({ domain: z.string(), www: z.boolean() });
  * serves another domain.
  */
 export async function committedWww(
-  deps: Parameters<typeof committedInfrastructure>[0],
+  deps: CommittedDeps,
   plan: Pick<DeployPlan, "infra">,
   domain: string,
 ): Promise<boolean | undefined> {
@@ -280,7 +338,7 @@ export async function committedWww(
   }
 }
 
-/** The names of the certificate the server renews through OpsCrew Managed DNS, as recorded here. */
+/** The names of the certificate the server renews through the domain's DNS, as recorded here. */
 export async function recordedCertificate(
   paths: Pick<ProjectPaths, "stateDir">,
 ): Promise<EdgeRecord["certificate"]> {
@@ -315,8 +373,9 @@ export async function recordClosedFor(
 export function edgeCertificatesPending(plan: Pick<DeployPlan, "dns" | "deployment">): string[] {
   const later = certificateLaterHosts(plan);
   const { edgeNames } = plan.deployment;
-  if (edgeNames === undefined || edgeNames.edge !== plan.dns.edge) return later;
-  return edgeNames.at === undefined ? edgeHostnames(plan) : later;
+  if (edgeNames === undefined || edgeNames.edge !== proxyingEdge(plan)) return later;
+  const asked = edgeNames.at === undefined && edgeNames.hostnames.length > 0;
+  return asked ? edgeHostnames(plan) : later;
 }
 
 /** What `status` and `verify` say of {@link edgeCertificatesPending}; undefined with none. */
@@ -324,8 +383,9 @@ export function edgeCertificateNote(
   plan: Pick<DeployPlan, "dns" | "deployment">,
 ): { problem: string; fix: string } | undefined {
   const hosts = edgeCertificatesPending(plan);
-  if (hosts.length === 0 || plan.dns.edge === undefined) return undefined;
-  const { displayName } = edgeProvider(plan.dns.edge);
+  const edge = proxyingEdge(plan);
+  if (hosts.length === 0 || edge === undefined) return undefined;
+  const { displayName } = edgeProvider(edge);
   return {
     problem: `HTTPS isn't ready yet at ${displayName} for ${listText(hosts)}: ${displayName} was not asked for the certificate, which it issues only once the name points at it.`,
     fix: "Run `opscrew provision`: once the name resolves to the edge, it shows the plan for the certificate and asks for its approval.",

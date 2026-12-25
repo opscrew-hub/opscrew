@@ -296,6 +296,13 @@ describe("provision on this computer", () => {
     expect(deps.reporter.text()).toContain(
       "The app on this computer is up to date at https://shop.localhost:8443; nothing changes.",
     );
+    // A new certificate for the same site: Caddy loads its files only when told to (#607).
+    const forced = () =>
+      computer.scripts.filter((s) => s.script.includes("Cache-Control:must-revalidate"));
+    expect(forced()).toEqual([]);
+    await writeFile(join(tls, "local.pem"), "not a certificate\n");
+    expect(await run()).toMatchObject({ localApplied: true });
+    expect(forced()).toHaveLength(1);
   });
 
   it("checks the app's additions to its site before any change, as on a server", async () => {

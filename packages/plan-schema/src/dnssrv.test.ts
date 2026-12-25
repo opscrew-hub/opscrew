@@ -250,6 +250,11 @@ describe("the names of an edge in front of OpsCrew Managed DNS (#599)", () => {
   it("records which hostnames the edge's certificate was asked for, and when it was applied", () => {
     const asked = DeployPlanSchema.parse(basePlan({ deployment: { edgeNames } }));
     expect(asked.deployment.edgeNames).toEqual(edgeNames);
+    // None points there yet, on DNS that the same infrastructure plan writes (#607).
+    const none = { edge: "bunny", hostnames: [] };
+    expect(
+      DeployPlanSchema.parse(basePlan({ deployment: { edgeNames: none } })).deployment.edgeNames,
+    ).toEqual(none);
     const applied = { ...edgeNames, at: "2026-12-25T10:00:00.000Z" };
     expect(
       DeployPlanSchema.parse(basePlan({ deployment: { edgeNames: applied } })).deployment.edgeNames,

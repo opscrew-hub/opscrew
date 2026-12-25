@@ -360,9 +360,7 @@ function thirdPartyEdgeRoots(
 
   if (splitDns) {
     const dnsDef = edgeProvider(dnsId);
-    // Only an edge that proves its names by DNS is paired with another provider's DNS module.
-    const outputs = edgeDef?.terraform.root?.edgeDnsOutputs;
-    const dnsOutputs = outputs?.tlsValidationRecords === undefined ? undefined : outputs;
+    const dnsOutputs = edgeDef?.terraform.root?.edgeDnsOutputs;
     const edgeDns =
       dnsOutputs === undefined
         ? undefined
@@ -405,6 +403,7 @@ function thirdPartyEdgeRoots(
   }
 
   if (edgeDef !== undefined) {
+    const later = certificateLaterHosts(plan);
     if (edgeDef.terraform.root !== undefined) {
       entries.push({
         def: edgeDef,
@@ -429,7 +428,7 @@ function thirdPartyEdgeRoots(
           hasDomainVar,
           ...(ctx.edge?.dnsZoneId === undefined ? {} : { dnsZoneId: ctx.edge.dnsZoneId }),
           ...(splitDns ? { dependsOnDnsModule: true } : {}),
-          ...(usesDnssrvEdge(plan) ? { certificateLater: certificateLaterHosts(plan) } : {}),
+          ...(usesDnssrvEdge(plan) || later.length > 0 ? { certificateLater: later } : {}),
         }),
       });
     }

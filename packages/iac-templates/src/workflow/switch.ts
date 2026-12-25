@@ -75,6 +75,7 @@ import {
   phpRequestTimeoutSeconds,
   phpRuntimeOf,
 } from "../php/server";
+import { originCertificateFolder, usesSelfSignedOriginCertificate } from "../predicates";
 import { pythonKamalProxyFlags } from "../python/server";
 import { rubyKamalProxyFlags } from "../ruby/server";
 import {
@@ -2229,6 +2230,32 @@ const PREVIOUS_ADDITIONS = ".additions.previous";
 const PREVIOUS_EDGE = ".edge.previous";
 
 /**
+ * Makes the certificate the server signs itself (`usesSelfSignedOriginCertificate`, #607), under the
+ * edge's lock: when there is none, when the site's hostnames changed, and a year before it ends.
+ */
+function selfSignedCertificate(plan: DeployPlan, restoreRoute: readonly string[]): string[] {
+  const dir = `${EDGE}/tls/${originCertificateFolder(plan)}`;
+  const hosts = siteHosts(plan);
+  const names = shellQuote(hosts.join(" "));
+  const san = shellQuote(`subjectAltName=${hosts.map((host) => `DNS:${host}`).join(",")}`);
+  return [
+    `  if [ ! -s ${dir}/origin.key ] || [ "$(cat ${dir}/names 2> /dev/null)" != ${names} ] ||`,
+    `    ! openssl x509 -checkend 31536000 -noout -in ${dir}/origin.pem > /dev/null 2>&1; then`,
+    "    if ! (",
+    `      umask 077 && mkdir -p ${dir} &&`,
+    `        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -sha256 -days 3650 -subj ${shellQuote(`/CN=${plan.app.name}`)} -addext ${san} -keyout ${dir}/origin.key.new -out ${dir}/origin.pem.new 2> /dev/null &&`,
+    `        mkdir -p ${dir}/${RELOAD_MARKER} && mv -f ${dir}/origin.key.new ${dir}/origin.key && mv -f ${dir}/origin.pem.new ${dir}/origin.pem &&`,
+    `        printf '%s\\n' ${names} > ${dir}/names`,
+    "    ); then",
+    ...restoreRoute.map((line) => `      ${line}`),
+    `      echo "The server could not make the certificate it serves to its edge, so the site stays as it was. Install openssl on the server (apt-get install openssl), then deploy again."`,
+    "      exit 1",
+    "    fi",
+    "  fi",
+  ];
+}
+
+/**
  * The uploaded edge Compose file with the server's larger Caddy memory limit
  * ({@link caddyLimitCommands}), which the deploy compares and installs in its place.
  */
@@ -2378,6 +2405,21 @@ const RELOAD: Record<EdgeProxy, string> = {
   nginx: "edge exec -T nginx sh -c 'nginx -t -q && nginx -s reload' < /dev/null",
   openlitespeed: `edge exec -T openlitespeed ${OPENLITESPEED_COMMAND.reload} < /dev/null`,
 };
+
+/**
+ * A folder beside a certificate that is there from before its files change until the proxy has
+ * loaded them (#607), so that a deploy cut off in between, or a reload that failed, is made up for.
+ * The server's own renewals keep one of the same name.
+ */
+const RELOAD_MARKER = ".reload";
+
+/**
+ * Set by the deploy while a certificate has its {@link RELOAD_MARKER}: Caddy skips a configuration
+ * that didn't change, and with it the new files, unless told to load it again; a reload for nothing
+ * would end the open connections of the server's other apps.
+ */
+const NEW_CERTIFICATE = "_new_certificate";
+const CADDY_RELOAD_FILES = `edge exec -T caddy ${CADDY_RELOAD} \${${NEW_CERTIFICATE}:+-H Cache-Control:must-revalidate} < /dev/null`;
 
 /** What the upload left for the app's edge besides its site. */
 export interface EdgeFiles {
@@ -2577,6 +2619,11 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
   ];
   /** The upload left new TLS files as `<file>.new`. */
   const newTls = local || o.originTls;
+  const replacesCertificate =
+    proxy === "caddy" && !local && (o.originTls || usesSelfSignedOriginCertificate(plan));
+  const marker = `${
+    usesSelfSignedOriginCertificate(plan) ? `${EDGE}/tls/${originCertificateFolder(plan)}` : tls
+  }/${RELOAD_MARKER}`;
   const stamp = (key: string, file: string) => `sed -n 's/^${key}: //p' ${file}`;
   /** Puts `previous` back as `file`, or removes `file` when it had none. */
   const restore = (previous: string, file: string) =>
@@ -2721,6 +2768,8 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
     `  ${takeEdgeLock(plan)}`,
     `  docker network inspect ${EDGE_PROJECT} > /dev/null 2>&1 || docker network create ${EDGE_PROJECT} > /dev/null`,
     ...deployUser,
+    ...(replacesCertificate ? [`  ${NEW_CERTIFICATE}=`] : []),
+    ...(usesSelfSignedOriginCertificate(plan) ? selfSignedCertificate(plan, restoreRoute) : []),
     `  uploaded="$(${stamp(EDGE_VERSION_KEY, "edge/compose.yaml")})"`,
     `  current="$(${stamp(EDGE_VERSION_KEY, `${EDGE}/compose.yaml`)} 2> /dev/null || true)"`,
     `  proxy="$(${stamp(EDGE_PROXY_KEY, `${EDGE}/compose.yaml`)} 2> /dev/null || true)"`,
@@ -2771,6 +2820,9 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
         ? [
             // A local rollback (.controllers/start.sh) brings no uploaded .new files: keep the live ones.
             `    if [ -f ${tls}/$f.new ]; then`,
+            ...(replacesCertificate && o.originTls
+              ? [`      cmp -s ${tls}/$f.new ${tls}/$f || mkdir -p ${marker}`]
+              : []),
             `      if [ -f ${tls}/$f ]; then mv -f ${tls}/$f ${tls}/$f.previous; else rm -f ${tls}/$f.previous; fi`,
             `      mv -f ${tls}/$f.new ${tls}/$f`,
             `    elif [ -f ${tls}/$f ]; then`,
@@ -2826,7 +2878,8 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
     `  if [ -f ${additions} ]; then cp ${additions} ${PREVIOUS_ADDITIONS}; fi`,
     ...installSite,
     o.additions ? `  cp additions.${proxy} ${additions}` : `  rm -f ${additions}`,
-    `  if ! edge up -d --wait --remove-orphans || ! ${RELOAD[proxy]}; then`,
+    ...(replacesCertificate ? [`  if [ -d ${marker} ]; then ${NEW_CERTIFICATE}=yes; fi`] : []),
+    `  if ! edge up -d --wait --remove-orphans || ! ${replacesCertificate ? CADDY_RELOAD_FILES : RELOAD[proxy]}; then`,
     ...restoreFiles("    "),
     `    if [ -f ${PREVIOUS_EDGE} ]; then`,
     ...restoreEdge("      "),
@@ -2835,6 +2888,9 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
     `    echo ${shellMessage(edgeFailed(plan, o.additions))}`,
     "    exit 1",
     "  fi",
+    ...(replacesCertificate || usesSelfSignedOriginCertificate(plan)
+      ? [`  rmdir ${marker} 2> /dev/null || true`]
+      : []),
     ...certificate,
     // Only now: a switch that failed above puts the previous proxy back with these files.
     `  rm -f ${replacedProxies(proxy)

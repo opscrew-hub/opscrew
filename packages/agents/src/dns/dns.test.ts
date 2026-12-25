@@ -174,6 +174,24 @@ describe.skipIf(!findExecutable("git"))("runDns", () => {
     expect(body).toContain("run `opscrew provision` in a terminal");
   });
 
+  it("still says that the app is unreachable when its recorded domain was served without Cloudflare", async () => {
+    const { deps, services } = await setup();
+    const plan = await readArtifact("plan", deps.paths.files.plan);
+    // dns.provider set to cloudflare by hand, as opscrew dns asks of a domain in OpsCrew Managed DNS.
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...plan,
+      dns: { ...plan.dns, provider: "cloudflare", domain: "shop.example.com", proxied: true },
+      security: { ...plan.security, httpAllowedFrom: "edge" },
+      deployment: {
+        ...plan.deployment,
+        url: "https://shop.example.com",
+        webPortsOpenTo: "any",
+      },
+    });
+    await runDns(deps, { services });
+    expect(deps.reporter.text()).toContain("the app is unreachable");
+  });
+
   it("a new domain: one Cloudflare plan removes the old hostname from the shared rules and adds the new one", async () => {
     const { deps, handler, services, github, zone } = await setup();
     await runDns(deps, { domain: "shop.example.com", services });

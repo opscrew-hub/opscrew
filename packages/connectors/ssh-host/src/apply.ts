@@ -292,6 +292,13 @@ const SECRET_CHECKS: { [K in SecretName]: SecretCheck<K> } = {
       "The OpsCrew Managed DNS ACME token must start with dnssrv_acme_ followed by 8 to 200 URL-safe characters.",
     hint: "Create an ACME DNS-01 token scoped to _acme-challenge.<your domain> (the previews' domain for previews) in your OpsCrew Managed DNS dashboard and set OPSCREW_DNSSRV_ACME_TOKEN, then try again.",
   },
+  acmeDns01Token: {
+    label: "acme-dns01-token",
+    needs: "the DNS provider's token for the server's certificate",
+    valid: (value) => /^[0-9A-Za-z_$.-]{16,500}$/.test(value),
+    invalid: "The DNS provider's token must be 16 to 500 letters, digits, _, ., - or $.",
+    hint: "Set the token the message of `opscrew provision` names, then try again.",
+  },
   cryptDataKey: {
     label: "crypt-data-key",
     needs: "the environment's data encryption key",

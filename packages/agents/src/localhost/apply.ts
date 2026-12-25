@@ -10,6 +10,9 @@ import { join } from "node:path";
 import type { PhaseName, RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, type Redactor, readTextIfExists, writeFileAtomic } from "@opscrew/core";
 import {
+  CADDY_RELOAD,
+  EDGE_PROJECT,
+  edgeProxy,
   initStepsFor,
   type LocalhostSite,
   localhostTlsUpload,
@@ -259,6 +262,7 @@ export async function applyLocal(
         image,
         registry: options.registry,
         additions: deploy.uploads.some((file) => file.path.startsWith("additions.")),
+        newLeaf: leaf?.action === "change",
       });
       if (!switched.healthy) {
         const after =
@@ -370,6 +374,8 @@ export async function switchTo(
     registry: LocalRegistry | undefined;
     /** Whether the app's folder has the user's additions to the edge. */
     additions: boolean;
+    /** Whether the start script puts another leaf certificate in the place of one that is served. */
+    newLeaf?: boolean;
   },
 ): Promise<SwitchOutcome> {
   const { exec, local, plan, site, image } = input;
@@ -388,6 +394,13 @@ export async function switchTo(
       { timeoutMs: SCRIPT_TIMEOUT_MS },
     ),
   );
+  // Caddy skips a configuration that didn't change, and with it the new files, unless told to.
+  if (start.exitCode === 0 && input.newLeaf === true && edgeProxy(plan) === "caddy") {
+    await exec.run(
+      `docker compose -p ${EDGE_PROJECT} -f "$OPSCREW_EDGE_DIR"/compose.yaml exec -T caddy ${CADDY_RELOAD} -H Cache-Control:must-revalidate < /dev/null > /dev/null 2>&1 || true`,
+      { timeoutMs: 60_000 },
+    );
+  }
   const port = localTarget(plan).ports.https;
   const healthy =
     start.exitCode === 0 &&

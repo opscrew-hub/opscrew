@@ -17,14 +17,18 @@ import {
   edgesDeleted,
   isOwnEdgeAddress,
   readDnssrvEdge,
+  readServedNames,
   recordDnssrvEdge,
+  recordServedNames,
   servedDomain,
   validationNames,
 } from "../dnssrv/edge";
 import {
   doubtfulAtEdge,
+  doubtfulAtServer,
   doubtfulNote,
   leftAtEdge,
+  leftAtServer,
   leftNote,
   removeLeftAtEdge,
   servedWww,
@@ -33,8 +37,8 @@ import { dnssrvTargetDomain, removeDnssrvRecords } from "../dnssrv/records";
 import type { ServerAddress } from "../shared";
 
 /**
- * What a removal of the plan's names looks at behind `edge`. At an address that apps share, `www.`
- * only when this app had it.
+ * What a removal of the plan's names looks at behind `edge`, or at the server's own address. At an
+ * address that apps share, `www.` only when this app had it.
  */
 async function atEdge(
   deps: Pick<PhaseDeps, "paths" | "runner">,
@@ -42,10 +46,13 @@ async function atEdge(
   edge: DnssrvEdge | undefined,
 ): Promise<{ edge?: DnssrvEdge; hostnames?: string[] }> {
   const { domain, www } = plan.dns;
-  if (edge === undefined) return {};
-  if (domain === undefined || isOwnEdgeAddress(edge.cname)) return { edge };
-  if (www || (await servedWww(deps, plan, { domain, cname: edge.cname }))) return { edge };
-  return { edge, hostnames: [domain, ...validationNames(domain).slice(0, 1)] };
+  const at = edge === undefined ? {} : { edge };
+  if (domain === undefined || www || (edge !== undefined && isOwnEdgeAddress(edge.cname)))
+    return at;
+  const record = await readServedNames(deps.paths);
+  const recorded = record?.domain === domain && record.hostnames.includes(`www.${domain}`);
+  if (await servedWww(deps, plan, { domain, cname: edge?.cname ?? "", www: recorded })) return at;
+  return { ...at, hostnames: [domain, ...validationNames(domain).slice(0, 1)] };
 }
 
 /** What {@link removeNamesBeforeEdge} did: the records left, for "What remains". */
@@ -198,7 +205,52 @@ function leftRecords(
   ];
 }
 
+/**
+ * After the teardown: the records OpsCrew wrote for this deployment at its address, those of an
+ * earlier domain included. Answers what stays, for "What remains".
+ */
 export async function removeDeploymentRecords(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  client: DnssrvClient | undefined,
+  /** The deployment's address, read before the teardown forgot it. */
+  address: ServerAddress | undefined,
+): Promise<string[]> {
+  const earlier = await removeEarlierNames(deps, plan, client, address);
+  return [...earlier, ...(await removeCurrentNames(deps, plan, client, address))];
+}
+
+/** The names an edit of the plan left at the server (#607), through a removal plan of their own. */
+async function removeEarlierNames(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  given: DnssrvClient | undefined,
+  address: ServerAddress | undefined,
+): Promise<string[]> {
+  const client = () => given ?? createDnssrvClient(deps);
+  const stays = (names: readonly string[]) =>
+    `the records OpsCrew wrote for ${listText(names)} in OpsCrew Managed DNS: delete them in the OpsCrew dashboard`;
+  let names: string[] = [];
+  try {
+    const look = { plan, client, teardown: true as const, address };
+    const left = await leftAtServer(deps, look);
+    const doubtful = await doubtfulAtServer(deps, { ...look, left });
+    if (doubtful !== undefined) deps.reporter.warn(doubtfulNote(doubtful, plan.app.name));
+    if (left === undefined) return [];
+    names = left.names;
+    await removeLeftAtEdge(deps, left, {
+      ...{ plan, client: client(), command: "opscrew destroy", phase: "provision" },
+      unchanged: "The records in OpsCrew Managed DNS stay.",
+    });
+    return left.unseen === true ? [stays(names)] : [];
+  } catch (error) {
+    if (!(error instanceof OpsCrewError)) throw error;
+    deps.reporter.warn(error.message);
+    return names.length === 0 ? [] : [stays(names)];
+  }
+}
+
+async function removeCurrentNames(
   deps: PhaseDeps,
   plan: DeployPlan,
   client: DnssrvClient | undefined,
@@ -207,7 +259,14 @@ export async function removeDeploymentRecords(
 ): Promise<string[]> {
   const domain = dnssrvTargetDomain(plan);
   if (plan.dns.provider !== "dnssrv" || domain === undefined) return [];
-  const label = plan.environment?.previews !== undefined ? `*.${domain}` : domain;
+  const previews = plan.environment?.previews !== undefined;
+  const label = previews ? `*.${domain}` : domain;
+  const served = servedDomain(plan);
+  if (!previews && served !== undefined && served !== domain) {
+    // An edit of the plan that was never deployed: another app on the server may have that name.
+    await recordServedNames(deps.paths, plan, undefined);
+    return [];
+  }
   const edge = await readDnssrvEdge(deps.paths, plan);
   try {
     const { left } = await removeDnssrvRecords(deps, {
@@ -219,6 +278,7 @@ export async function removeDeploymentRecords(
       ...(await atEdge(deps, plan, edge)),
     });
     await recordDnssrvEdge(deps.paths, plan, undefined);
+    await recordServedNames(deps.paths, plan, undefined);
     return leftRecords(plan, left, { address, edge });
   } catch (error) {
     if (!(error instanceof OpsCrewError)) throw error;
