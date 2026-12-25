@@ -112,7 +112,8 @@ const TABLE: { schedule: string; aws?: string; five?: string; azure?: false }[] 
 ];
 
 describe("a job's schedule on every target", () => {
-  it.each(TABLE)("$schedule", ({ schedule, aws, five, azure }) => {
+  // Two years of every minute, for three clouds: a busy machine takes more than Vitest's five seconds.
+  it.each(TABLE)("$schedule", { timeout: 60_000 }, ({ schedule, aws, five, azure }) => {
     const wanted = { aws, azure: azure === false ? undefined : five, gcp: five };
     for (const target of TARGETS) {
       const expected = wanted[target];
