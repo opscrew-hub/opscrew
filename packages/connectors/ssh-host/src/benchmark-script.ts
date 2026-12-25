@@ -23,7 +23,13 @@ import {
   TEST_TOOLS,
   TOOL_ENVIRONMENT,
 } from "./benchmark-loads";
-import { BENCHMARK_DIR, BENCHMARK_LABEL, BENCHMARK_REPORTS_DIR } from "./benchmark-look";
+import {
+  BENCHMARK_DIR,
+  BENCHMARK_IDS_FILE,
+  BENCHMARK_IDS_KEPT,
+  BENCHMARK_LABEL,
+  BENCHMARK_REPORTS_DIR,
+} from "./benchmark-look";
 import {
   BENCHMARK_PACKAGES,
   type BenchmarkPlan,
@@ -115,6 +121,17 @@ clean_folder() { # <run id>
     [ -z "$made" ] || rmdir -- "$BASE" 2>/dev/null || true
   fi
   return 0
+}`;
+
+/**
+ * The shell functions over the ids that ran. Only the run at work adds its own, and a start and a
+ * removal look at them under their lock while none is at work.
+ */
+export const ID_FUNCTIONS = `IDS=${BENCHMARK_IDS_FILE}
+used() { grep -qsx -- "$1" "$IDS"; } # <run id>
+keep_ids() { # <run id> [<last line>]: without the id, then with the line
+  ( umask 077; { grep -vsx -- "$1" "$IDS" || true; [ -z "\${2:-}" ] || echo "$2"; } | tail -n ${BENCHMARK_IDS_KEPT} > "$IDS.new" )
+  if [ -s "$IDS.new" ]; then mv -f -- "$IDS.new" "$IDS"; else rm -f -- "$IDS.new" "$IDS"; fi
 }`;
 
 /** `docker run`'s flags that every container of a run gets. */
@@ -586,6 +603,7 @@ MAX_PRESSURE=${stop.maxMemoryPressure}
 NL='
 '
 ${CLEAN_FUNCTIONS}
+${ID_FUNCTIONS}
 ${LOG_FUNCTION}
 ${CLEAN_MODE}
 ${FUNCTIONS}
@@ -649,6 +667,8 @@ ${plan.dataPath === undefined ? "" : `WORK=${plan.dataPath}/${DATA_FOLDER_PREFIX
 printf '%s\\n' "$RUN" > "$WORK/run"
 mkdir "$DIR/tools"
 if [ "$MODE" = host ]; then chown 65534:65534 "$WORK" "$DIR/tools"; chmod 0700 "$WORK"; fi
+# From here on the id is used: the start that waits for the next line still has its lock.
+keep_ids "$RUN" "$RUN"
 log "start"
 ${note === "" ? "" : `log 'note ${Buffer.from(note, "utf8").toString("base64")}'\n`}counters
 prepared=''

@@ -14,6 +14,7 @@ import {
   readDeployedPlan,
 } from "@opscrew/plan-schema";
 import type { EngineDeps } from "../shared/engine";
+import { failingWhenUnreachable } from "../shared/remote";
 import { serverRemote } from "../shared/server-address";
 import { appServers } from "../shared/servers";
 import { hasPublicAddress } from "./endpoints";
@@ -63,21 +64,6 @@ function roundTrip(stdout: string): number | undefined {
   const received = Number(/(\d+)\s+(?:packets\s+)?received/.exec(stdout)?.[1] ?? 0);
   const average = /=\s*[\d.]+\/([\d.]+)\//.exec(stdout)?.[1];
   return received > 0 && average !== undefined ? Math.round(Number(average) * 10) / 10 : undefined;
-}
-
-/**
- * `remote`, throwing when ssh itself fails (exit code 255): the privilege probe would otherwise
- * read a server it could not reach as one whose login cannot become root.
- */
-function failingWhenUnreachable(remote: RemoteExec): RemoteExec {
-  return {
-    host: remote.host,
-    async run(command, options) {
-      const result = await remote.run(command, options);
-      if (result.exitCode === 255) throw new Error("ssh could not reach the server.");
-      return result;
-    },
-  };
 }
 
 /**

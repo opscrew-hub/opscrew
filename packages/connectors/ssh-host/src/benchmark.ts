@@ -15,7 +15,12 @@ import {
   BenchmarkRunIdSchema,
 } from "./benchmark-look";
 import { type BenchmarkPlan, BenchmarkPlanSchema, benchmarkPlanHash } from "./benchmark-plan";
-import { CLEAN_FUNCTIONS, REPORT_UNIT_PREFIX, renderBenchmarkScript } from "./benchmark-script";
+import {
+  CLEAN_FUNCTIONS,
+  ID_FUNCTIONS,
+  REPORT_UNIT_PREFIX,
+  renderBenchmarkScript,
+} from "./benchmark-script";
 import { APPS_DIR } from "./constants";
 import { linesOf } from "./parse";
 import { readFailure, requireRootImage, runAsRoot } from "./privilege";
@@ -100,6 +105,7 @@ ${CLEAN_FUNCTIONS}
 ${CLEAN_EARLIER}
 ${WORKING}
 ${RUNNING}
+${ID_FUNCTIONS}
 REPORT=$REPORTS/$RUN
 drop_report() { rm -rf -- "$REPORT"; rmdir -- "$REPORTS" 2>/dev/null || true; }
 [ -d /run/systemd/system ] || fail "This server has no systemd, which a benchmark needs to end by itself when the connection drops. Nothing was changed."
@@ -122,7 +128,8 @@ for app in $APPS; do
   if ${holdTest("$dir")}; then echo "held $app $(head -n 1 "$dir/${HOLD_FILE}")"; exit 76; fi
   if ${moveWaitingTest("$dir")}; then echo "held $app move waiting"; exit 76; fi
 done
-if [ -e "$REPORT" ]; then echo used; exit 77; fi
+if [ -e "$REPORT" ]; then echo "used report"; exit 77; fi
+if used "$RUN"; then echo used; exit 77; fi
 # An app that was never deployed has no start lock yet: its first deploy makes it. It is made now,
 # empty and as the folder's owner, so that this deploy waits too. It stays: a deploy may wait at it.
 for app in $APPS; do
@@ -182,8 +189,8 @@ export type BenchmarkRefusal =
   | { why: "held"; app: string; line: string }
   /** A deploy, a snapshot or a timer has the app's lock. */
   | { why: "busy"; app: string }
-  /** There was a run with this id already, and its report waits to be fetched. */
-  | { why: "used" };
+  /** There was a run with this id already; `report`: its report waits to be fetched. */
+  | { why: "used"; report: boolean };
 
 export type BenchmarkStart = { started: true } | { started: false; refusal: BenchmarkRefusal };
 
@@ -232,7 +239,9 @@ export async function startBenchmark(
     const [, app = "", ...line] = last.split(" ");
     return { started: false, refusal: { why: "held", app, line: line.join(" ") } };
   }
-  if (result.exitCode === 77) return { started: false, refusal: { why: "used" } };
+  if (result.exitCode === 77) {
+    return { started: false, refusal: { why: "used", report: last === "used report" } };
+  }
   if (result.exitCode !== 0 || last === "gone") {
     throw readFailure(
       result,
@@ -479,9 +488,13 @@ export async function runningBenchmark(remote: RemoteExec): Promise<RunningBench
 
 /**
  * Ends the run at work, if any, then removes what it or an earlier one left. With `run`, only a
- * run with that id is ended; with `forget`, the report of that run goes too.
+ * run with that id is ended; with `forget`, the report of that run goes too. `undo` is for a start
+ * that was cut off: when `run` is at work or never began, its report goes and its id is free again,
+ * but a run with that id which was through already keeps both.
  */
-export function stopBenchmarkScript(options: { run?: string; forget?: string } = {}): string {
+export function stopBenchmarkScript(
+  options: { run?: string; forget?: string; undo?: boolean } = {},
+): string {
   const id = (run: string | undefined) =>
     run === undefined ? "" : BenchmarkRunIdSchema.parse(run);
   return buildScript(
@@ -490,13 +503,15 @@ export function stopBenchmarkScript(options: { run?: string; forget?: string } =
       UNIT: BENCHMARK_UNIT,
       ONLY: id(options.run),
       FORGET: id(options.forget),
+      UNDO: options.undo === true ? id(options.run) : "",
       REPORTS: BENCHMARK_REPORTS_DIR,
     },
     `${CLEAN_FUNCTIONS}
 ${CLEAN_EARLIER}
 ${WORKING}
 ${RUNNING}
-found=''
+${ID_FUNCTIONS}
+found='' ended=''
 ${ONE_AT_A_TIME}
 # A start that is on its way first gets there, so its folder isn't taken from under it.
 flock -w 120 8 2>/dev/null || true
@@ -509,6 +524,11 @@ if working; then
   n=0
   while working && [ "$n" -lt ${REMOVAL_SECONDS} ]; do n=$((n + 1)); sleep 1; done
   if working; then echo "left unit"; echo removed; exit 0; fi
+  ended=1
+fi
+if [ -n "$UNDO" ] && { [ -n "$ended" ] || ! used "$UNDO"; }; then
+  FORGET=$UNDO
+  if used "$UNDO"; then keep_ids "$UNDO"; fi
 fi
 systemctl reset-failed "$UNIT" > /dev/null 2>&1 || true
 if [ -d "$BASE" ]; then found=1; clean_earlier; fi
@@ -536,7 +556,7 @@ if [ -n "$found" ]; then echo removed; else echo nothing; fi`,
 export interface BenchmarkRemoval {
   /** There was a run, or something an earlier one left. */
   found: boolean;
-  /** The server has nothing of a benchmark left, but for a report that waits to be fetched. */
+  /** Nothing of a benchmark is left, but for a report that waits and the last runs' ids. */
   clean: boolean;
   /** What is still there when it isn't clean. */
   left: ("files" | "containers" | "the run itself")[];
@@ -548,12 +568,13 @@ export interface BenchmarkRemoval {
 
 /**
  * Ends the run at work (only `run`, when given) and removes everything a benchmark brought to the
- * server, whichever run did. The run's report waits there to be read; `forget` removes one that was.
+ * server, whichever run did. The run's report waits there to be read; `forget` removes one that was,
+ * and `undo` lets a start of `run` that was cut off be repeated ({@link stopBenchmarkScript}).
  * @throws OpsCrewError `COMMAND_FAILED` when the server doesn't answer or can't do it.
  */
 export async function stopBenchmark(
   remote: RemoteExec,
-  options: { rootImage?: string; run?: string; forget?: string } = {},
+  options: { rootImage?: string; run?: string; forget?: string; undo?: boolean } = {},
 ): Promise<BenchmarkRemoval> {
   const result = await runAsRoot(remote, stopBenchmarkScript(options), {
     timeoutMs: (REMOVAL_SECONDS * 2 + 60) * 1000,

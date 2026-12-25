@@ -530,10 +530,15 @@ describe("starting, reading and stopping", () => {
       started: false,
       refusal: { why: "busy", app: "shop" },
     });
-    await expect(startBenchmark(root("used\n", 77), input)).resolves.toEqual({
-      started: false,
-      refusal: { why: "used" },
-    });
+    for (const [line, report] of [
+      ["used report\n", true],
+      ["used\n", false],
+    ] as const) {
+      await expect(startBenchmark(root(line, 77), input)).resolves.toEqual({
+        started: false,
+        refusal: { why: "used", report },
+      });
+    }
     await expect(
       startBenchmark(root("", 3, "opscrew: This server has no systemd.\n"), input),
     ).rejects.toThrow("This server has no systemd.");

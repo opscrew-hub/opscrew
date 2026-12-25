@@ -591,8 +591,12 @@ describe("the user's own server", () => {
   it("says that the server is out of reach, not that its login may not become root", async () => {
     const { deps, server, options } = await world();
     server.closed = true;
-    for (const command of [offerBenchmark(deps, options), endBenchmark(deps, undefined, options)]) {
-      const error = await command.catch((thrown: unknown) => thrown);
+    const commands = [
+      () => offerBenchmark(deps, options),
+      () => endBenchmark(deps, undefined, options),
+    ];
+    for (const command of commands) {
+      const error = await command().catch((thrown: unknown) => thrown);
       expect(error).toMatchObject({
         code: "COMMAND_FAILED",
         hint: expect.stringContaining("reachable over SSH"),
@@ -627,7 +631,8 @@ describe("a run started on another computer", () => {
     expect((await fetchBenchmark(deps, RUN, options)).report).toEqual(report);
     await expect(fetchBenchmark(first.deps, RUN, options)).rejects.toMatchObject({
       code: "BENCHMARK_REPORT_MISSING",
-      message: expect.stringContaining("has no report"),
+      // The hosted dashboard reads this very sentence as well as the code.
+      message: expect.stringContaining(`The server has no report of a benchmark ${RUN}.`),
     });
   });
 

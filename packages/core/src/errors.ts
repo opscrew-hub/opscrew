@@ -25,6 +25,7 @@ export const ERROR_CODES = [
   "SECRETS_KEY_REJECTED",
   "SECRETS_COPY_CHANGED_ELSEWHERE",
   "INTERACTIVE_REQUIRED",
+  "BENCHMARK_REPORT_MISSING",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
