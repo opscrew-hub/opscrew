@@ -124,7 +124,7 @@ describe.skipIf(!findExecutable("git"))(
       const app = { ...plan.app, env: [...plan.app.env, session] };
       await writeArtifact("plan", file, { ...plan, app });
       s.github.secrets.set("OPSCREW_ENV_SESSION_SECRET", "running");
-      const error = await failure(move(s, { to: "cloudflare-workers" }));
+      const error = await failure(move(s, { to: "cloudflare-workers" }, false));
       expect(error.message).toMatch(/SESSION_SECRET.*Nothing was changed/s);
       expect((await readArtifact("plan", file)).retarget).toBeUndefined();
     });

@@ -1,8 +1,8 @@
 // The app's values on a second computer (#580): OpsCrew never gives a running app new values, or
 // older ones, because the computer it runs on doesn't know the ones the app has.
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { HostFacts } from "@opscrew/connector-ssh-host";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
@@ -234,7 +234,10 @@ describe.skipIf(!findExecutable("git"))("provision on a second computer (#580)",
     w.deploy();
     const kept = secretOf(w.github.secrets.get(APP_ENV));
     const bare = await w.computer("second");
-    expect((await stops(w, bare, () => bare.provision())).hint).toContain("OPSCREW_APP_ENV_FILE");
+    // In a terminal OpsCrew never reads the file, so the hint says where it works.
+    expect((await stops(w, bare, () => bare.provision())).hint).toMatch(
+      /in a script, the file that OPSCREW_APP_ENV_FILE names/i,
+    );
     await writeFile(join(w.root, ".env"), `SESSION_SECRET=${kept}\n`);
     await (await w.computer("second", { OPSCREW_APP_ENV_FILE: ".env" })).provision();
     expect(secretOf(w.github.secrets.get(APP_ENV))).toBe(kept);
@@ -246,6 +249,137 @@ describe.skipIf(!findExecutable("git"))("provision on a second computer (#580)",
     const before = w.values();
     await (await w.computer("second")).provision({ secrets: false });
     expect(w.values()).toEqual(before);
+  });
+});
+
+/** The typed confirmations `computer` was asked for, one text each. */
+const typed = (computer: Computer) =>
+  computer.handler.requests
+    .filter(({ confirmPhrase }) => confirmPhrase === "shop")
+    .map(({ title, details }) => `${title}\n${details}`);
+
+describe.skipIf(!findExecutable("git"))("a way on in a terminal (#580)", () => {
+  const withoutServices = () => ownPlan({ domain: null, postgres: false });
+
+  it("goes on without the values file on the computer that was given the value through it", async () => {
+    const w = await world({ plan: withoutServices() });
+    await writeFile(join(w.root, ".env"), "SESSION_SECRET=given\n");
+    await (await w.computer("first", { OPSCREW_APP_ENV_FILE: ".env" })).provision();
+    w.deploy();
+    for (const terminal of [false, true]) {
+      const first = await w.computer("first");
+      if (terminal) first.atTerminal(true);
+      await first.provision();
+      expect(typed(first)).toEqual([]);
+      expect(secretOf(w.github.secrets.get(APP_ENV))).toBe("given");
+    }
+  });
+
+  it("gives the app new values once the user confirms what that breaks", async () => {
+    const w = await world({ plan: withoutServices() });
+    await (await w.computer("first")).provision();
+    w.deploy();
+    const second = await w.computer("second");
+    const kept = secretOf(w.github.secrets.get(APP_ENV));
+    expect((await stops(w, second, () => second.provision())).hint).toMatch(
+      /in a terminal, which asks you to confirm/,
+    );
+    second.atTerminal(false);
+    await expect(second.provision()).rejects.toThrow("Nothing was changed");
+    expect(secretOf(w.github.secrets.get(APP_ENV))).toBe(kept);
+    const [text = "", ...more] = typed(second);
+    expect(more).toEqual([]);
+    expect(text).toContain("SESSION_SECRET");
+    expect(text).toMatch(/logged out/);
+    expect(text).toMatch(/encrypted/);
+    expect(text).not.toContain(kept);
+    // A plan alone asks nothing.
+    await stops(w, second, () => second.provision({ planOnly: true }));
+
+    second.handler.requests.length = 0;
+    second.atTerminal(true);
+    await second.provision();
+    // Asked once, not again for GitHub's dates.
+    expect(typed(second)).toHaveLength(1);
+    expect(secretOf(w.github.secrets.get(APP_ENV))).not.toBe(kept);
+  });
+
+  it("never offers that for a database, and says where its password is and how to bring it", async () => {
+    const w = await world();
+    const first = await w.computer("first");
+    await first.provision();
+    w.deploy();
+    await w.pulled();
+    const stored = w.values();
+    const second = await w.computer("second");
+    second.atTerminal(true);
+    const { hint = "" } = await stops(w, second, () => second.provision());
+    const file = await second.file("generated_values.json");
+    for (const text of ["/srv/apps/shop/db.env", "POSTGRES_PASSWORD", "/srv/apps/shop/app.env"]) {
+      expect(hint).toContain(text);
+    }
+    expect(hint).toContain(file);
+    // The hint's own example, with the server's values in it.
+    const example = /`(\{.*\})`/.exec(hint)?.[1] ?? "";
+    const password = /^POSTGRES_PASSWORD=(.+)$/m.exec(stored[DB_ENV] ?? "")?.[1] ?? "";
+    expect(JSON.parse(example)).toEqual({
+      dbPassword: "<POSTGRES_PASSWORD>",
+      env: { SESSION_SECRET: "<SESSION_SECRET>" },
+    });
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(
+      file,
+      example
+        .replace("<POSTGRES_PASSWORD>", password)
+        .replace("<SESSION_SECRET>", secretOf(stored[APP_ENV])),
+    );
+    await second.provision();
+    expect(w.values()).toEqual(stored);
+  });
+
+  it("asks before the leftover values of an earlier OpsCrew replace the app's", async () => {
+    const w = await world();
+    await (await w.computer("first")).provision();
+    w.deploy();
+    await w.pulled();
+    const stored = w.values();
+    const second = await w.computer("second");
+    const file = await second.file("generated_values.json");
+    await mkdir(dirname(file), { recursive: true });
+    const older = { dbPassword: "olderpassword", env: { SESSION_SECRET: "older" } };
+    await writeFile(file, JSON.stringify(older));
+    const error = await stops(w, second, () => second.provision());
+    expect(error.message).toContain("SESSION_SECRET");
+    expect(error.message).toContain("the password of db");
+    second.atTerminal(false);
+    await expect(second.provision()).rejects.toThrow("Nothing was changed");
+    expect(w.values()).toEqual(stored);
+    const [text = ""] = typed(second);
+    // The database keeps its own password: the user compares before going on.
+    expect(text).toContain("/srv/apps/shop/db.env");
+    expect(text).not.toContain("olderpassword");
+    second.atTerminal(true);
+    await second.provision();
+    expect(secretOf(w.values()[APP_ENV])).toBe("older");
+    second.handler.requests.length = 0;
+    await second.provision();
+    expect(typed(second)).toEqual([]);
+  });
+
+  it("names each secret it keeps no date of, also after the repository was renamed", async () => {
+    const w = await world();
+    const first = await w.computer("first");
+    await first.provision();
+    const file = await first.file("secret_dates.json");
+    const { "acme/shop": dates } = JSON.parse(await readFile(file, "utf8"));
+    const { [DB_ENV]: _none, ...others } = dates;
+    await writeFile(file, JSON.stringify({ "acme/shop": others }));
+    await first.provision();
+    expect(first.said()).toMatch(new RegExp(`can't tell whether.*${DB_ENV}`));
+    expect(first.said()).not.toMatch(new RegExp(`can't tell whether.*${APP_ENV}`));
+    await writeFile(file, JSON.stringify({ "acme/earlier-name": dates }));
+    await first.provision();
+    expect(first.said()).toMatch(new RegExp(`can't tell whether.*${APP_ENV}.*${DB_ENV}`));
   });
 });
 
@@ -451,6 +585,45 @@ describe.skipIf(!findExecutable("git"))("provision with older values than GitHub
     await storedElsewhere(w);
     const error = await stops(w, first, () => set("fourth"));
     expect(error.message).toContain("SESSION_SECRET");
+  });
+
+  it("never undoes an `opscrew values set` that was cut", async () => {
+    const plan = ownPlan({ domain: null });
+    const env = [...plan.app.env, { name: "STRIPE_KEY", secret: true, source: "user" }];
+    const w = await world({
+      plan: DeployPlanSchema.parse({ ...plan, app: { ...plan.app, env } }),
+    });
+    await writeFile(join(w.root, ".env"), "STRIPE_KEY=mine\n");
+    await (await w.computer("first", { OPSCREW_APP_ENV_FILE: ".env" })).provision();
+    const first = await w.computer("first");
+    const github = { api: w.github, owner: "acme", repo: "shop", defaultBranch: "main" };
+    const set = (value: string) =>
+      first.here(async (deps) => {
+        const now = await readArtifact("plan", deps.paths.files.plan);
+        const checked = await checkValueChange(deps, now, { set: ["STRIPE_KEY"], unset: [] });
+        return changeAppValues(deps, now, checked, { STRIPE_KEY: value }, github);
+      });
+    const store = w.github.setActionsSecret.bind(w.github);
+    const cut = (after: boolean) => {
+      w.github.setActionsSecret = async (...input) => {
+        if (after) await store(...input);
+        throw new Error("the terminal closed");
+      };
+    };
+    // Cut before GitHub got it: the same command again stores it.
+    cut(false);
+    await expect(set("second")).rejects.toThrow("the terminal closed");
+    w.github.setActionsSecret = store;
+    expect(w.github.secrets.get(APP_ENV)).toContain("STRIPE_KEY=mine");
+    await set("second");
+    expect(w.github.secrets.get(APP_ENV)).toContain("STRIPE_KEY=second");
+    // Cut after it: the next provision keeps the new value.
+    cut(true);
+    await expect(set("third")).rejects.toThrow("the terminal closed");
+    w.github.setActionsSecret = store;
+    first.atTerminal(true);
+    await first.provision();
+    expect(w.github.secrets.get(APP_ENV)).toContain("STRIPE_KEY=third");
   });
 
   it("reads the date where the environment's secrets are: its GitHub environment", async () => {

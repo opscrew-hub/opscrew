@@ -18,6 +18,8 @@ import {
   initStepsFor,
   pinnedVersion,
   SERVICE_SPECS,
+  secretVariables,
+  serviceSecrets,
   serviceSpec,
   serviceUrlKind,
   splitDatabaseSettings,
@@ -990,5 +992,43 @@ describe("connection URLs under the app's own names (FR-814)", () => {
     ["VITE_REDIS_URL", undefined],
   ])("%s → %s", (name, kind) => {
     expect(serviceUrlKind(name)).toBe(kind);
+  });
+});
+
+describe("secretVariables", () => {
+  const plan = withServices(
+    SelfHostedServiceKindSchema.options.map((kind) => ({ kind, name: kind })),
+  );
+  const service = (name: string) => plan.services.find((s) => s.name === name) as PlanService;
+
+  it("names the variable of each service that holds each of its secrets", () => {
+    expect(secretVariables(plan, service("postgres"))).toEqual([
+      { secret: "password", variable: "POSTGRES_PASSWORD", before: "" },
+    ]);
+    expect(secretVariables(plan, service("neo4j"))).toEqual([
+      { secret: "password", variable: "NEO4J_AUTH", before: "neo4j/" },
+    ]);
+    for (const one of plan.services) {
+      const names = secretVariables(plan, one).map(({ secret }) => secret);
+      // Kafka and Redpanda without the login read theirs nowhere.
+      const unused = one.kind === "kafka" || one.kind === "redpanda";
+      expect(names, one.kind).toEqual(unused ? [] : serviceSecrets(one).map(({ name }) => name));
+    }
+  });
+
+  it("says which services keep their login in their data, where a new one locks the app out", () => {
+    expect(
+      SERVICE_SPECS.filter(({ loginInData }) => loginInData === true).map(({ kind }) => kind),
+    ).toEqual([
+      "postgres",
+      "mysql",
+      "mariadb",
+      "mongodb",
+      "rabbitmq",
+      "garage",
+      "opensearch",
+      "elasticsearch",
+      "neo4j",
+    ]);
   });
 });

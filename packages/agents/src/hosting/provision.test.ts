@@ -487,8 +487,11 @@ describe("provision on a cPanel account", () => {
       const before = values();
       expect(before).toContain("SESSION_SECRET=");
       const generated = join(first.deps.paths.projectHomeDir, "generated_values.json");
-      if (kept === "no record") await rm(generated);
-      else {
+      if (kept === "no record") {
+        for (const name of ["generated_values.json", "app_values.json"]) {
+          await rm(join(first.deps.paths.projectHomeDir, name), { force: true });
+        }
+      } else {
         const now = JSON.parse(await readFile(generated, "utf8"));
         now.env.SESSION_SECRET = "an-older-one";
         await writeFile(generated, JSON.stringify(now));

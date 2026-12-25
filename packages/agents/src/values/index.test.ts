@@ -16,6 +16,7 @@ import {
 import { describe, expect, it } from "vitest";
 import { hostingTestPlan } from "../hosting/__fixtures__/account";
 import { networked, splitPlan } from "../network/__fixtures__/plans";
+import { setSecretAt } from "../provision/secrets";
 import { STORAGE_KEY_VARS } from "../provision/storage";
 import { keepPendingRotation } from "../rotate/values-pending";
 import { recordServerAddress } from "../shared";
@@ -563,6 +564,21 @@ describe("changeAppValues on a site", () => {
     await w.change({ unset: ["OLD_KEY"] });
     expect(w.github.secrets.has("OPSCREW_ENV_OLD_KEY")).toBe(false);
     expect(said(w.deps)).not.toContain(NEW_KEY);
+  });
+
+  it("stops only for a secret this change writes, stored elsewhere since (#580)", async () => {
+    const base = sitePlan({ env: ["API_KEY", "OTHER_KEY"], deployed: true });
+    const session = { name: "SESSION_SECRET", secret: true, source: "generated" as const };
+    const plan = { ...base, app: { ...base.app, env: [...base.app.env, session] } };
+    const w = await world(plan, { record: null });
+    const at = { api: w.github, owner: "acme", repo: "shop" };
+    for (const name of ["OPSCREW_ENV_OTHER_KEY", "OPSCREW_ENV_SESSION_SECRET"]) {
+      await setSecretAt(w.deps, at, { name }, "here");
+      await w.github.setActionsSecret("acme", "shop", name, "elsewhere");
+    }
+    await w.change({ set: { API_KEY: NEW_KEY } });
+    expect(w.github.secrets.get("OPSCREW_ENV_API_KEY")).toBe(NEW_KEY);
+    expect(w.github.secrets.get("OPSCREW_ENV_SESSION_SECRET")).toBe("elsewhere");
   });
 
   it("starts a site's deploy with --redeploy without values_only, which its workflow doesn't take", async () => {

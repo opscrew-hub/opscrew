@@ -948,6 +948,26 @@ describe("rotateServices refuses before any change", () => {
     await expectUntouched(w);
   });
 
+  it("keeps no date of settings from the server while it isn't known who stored them last (#580)", async () => {
+    const w = await world(stagingPlan([{ kind: "postgres", name: "db" }]));
+    const names = ["OPSCREW_STAGING_APP_ENV", "OPSCREW_STAGING_SERVICE_DB_ENV"];
+    for (const name of names) w.github.dates.set(name, "2026-10-11T13:00:01Z");
+    const store = w.github.setActionsSecret.bind(w.github);
+    w.github.setActionsSecret = async (owner, repo, name, value) => {
+      await store(owner, repo, name, value);
+      w.github.dates.set(name, "2026-10-11T13:00:02Z");
+    };
+    // This computer stored secrets here before, so it asks nothing.
+    await writeFile(
+      join(w.deps.paths.projectHomeDir, "secret_dates.json"),
+      JSON.stringify({ "acme/shop": {} }),
+    );
+    await w.run(["db"]);
+    const dates = await readFile(join(w.deps.paths.projectHomeDir, "secret_dates.json"), "utf8");
+    expect(JSON.parse(dates)["acme/shop"] ?? {}).toEqual({});
+    expect(w.deps.reporter.text()).toMatch(/can't tell whether.*OPSCREW_STAGING_APP_ENV/);
+  });
+
   it("when another computer stored the app's values since (#580)", async () => {
     const w = await world(stagingPlan([{ kind: "postgres", name: "db" }]));
     const [mine, theirs] = ["2026-10-11T13:00:01Z", "2026-10-11T13:00:02Z"];

@@ -962,6 +962,24 @@ describe("opscrew rotate", () => {
         },
       );
 
+      it.each(["storage-links", "storage-sftp"])(
+        "starts no rotation of %s when GitHub got the app's settings from elsewhere since (#580)",
+        async (name) => {
+          const { p, sops, services, siteGitHub } = await setupStorageRotation();
+          const home = resolveProjectPaths(p.root, { env: p.env }).projectHomeDir;
+          const kept = { updatedAt: "2026-10-11T13:00:01Z", sha256: "a".repeat(64) };
+          await writeFile(
+            path.join(home, "secret_dates.json"),
+            JSON.stringify({ "acme/shop": { OPSCREW_APP_ENV: kept } }),
+          );
+          await siteGitHub.setActionsSecret("acme", "shop", "OPSCREW_APP_ENV", "NEWER=1\n");
+          const { ctx } = context(p, sops, { services });
+          expect(await run(ctx, "rotate", name)).not.toBe(0);
+          expect(ctx.errors).toContain("OPSCREW_APP_ENV in GitHub was stored again");
+          expect(siteGitHub.secrets.get("OPSCREW_APP_ENV")).toBe("NEWER=1\n");
+        },
+      );
+
       it("rotates storage-sftp through the CLI and pushes rotated STORAGE_SFTP_PRIVATE_KEY to GitHub (F8)", async () => {
         const { p, sops, services, siteGitHub, initialSftpPrivateKey } =
           await setupStorageRotation();

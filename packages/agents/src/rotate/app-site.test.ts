@@ -231,6 +231,24 @@ describe("rotateSiteAppSecrets", () => {
     expect(w.github.secrets.get("OPSCREW_ENV_BETTER_AUTH_SECRET")).toBe(fresh);
   });
 
+  it("stops when GitHub got the secret from elsewhere since (#580)", async () => {
+    const w = await world();
+    const name = "OPSCREW_ENV_SESSION_SECRET";
+    const [mine, theirs] = ["2026-10-11T13:00:01Z", "2026-10-11T13:00:02Z"];
+    await writeFile(
+      join(w.deps.paths.projectHomeDir, "secret_dates.json"),
+      JSON.stringify({ "acme/docs": { [name]: { updatedAt: mine, sha256: "a".repeat(64) } } }),
+    );
+    Object.assign(w.github, {
+      actionsSecretUpdatedAt: async (_owner: string, _repo: string, secret: string) =>
+        secret === name ? theirs : undefined,
+    });
+    const error = await failure(w.run(["app:SESSION_SECRET"]));
+    expect(error.message).toMatch(new RegExp(`${name}.*Nothing was changed`, "s"));
+    expect(w.github.log).toEqual([]);
+    expect(await generatedEnv(w.deps)).toEqual(w.old);
+  });
+
   it("logs the site's users out of a session secret only after the typed app name", async () => {
     const w = await world();
     await w.run(["app:SESSION_SECRET"]);

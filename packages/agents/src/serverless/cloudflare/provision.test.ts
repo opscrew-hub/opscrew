@@ -199,7 +199,7 @@ describe.skipIf(!findExecutable("git"))("provision on Cloudflare's hosting", () 
       const secret = "OPSCREW_ENV_SESSION_SECRET";
       expect(s.github.secrets.get(secret)).toBeDefined();
       if (kept === "no record") {
-        await rm(join(s.deps.paths.projectHomeDir, "generated_values.json"));
+        await rm(s.deps.paths.projectHomeDir, { recursive: true });
         await rm(s.deps.paths.stateDir, { recursive: true });
       } else await s.github.setActionsSecret("acme", "shop", secret, "rotated-elsewhere");
       const before = s.github.secrets.get(secret);

@@ -35,6 +35,7 @@ import {
 import { describe, expect, it } from "vitest";
 import { runDns } from "../dns";
 import { swarmPortainer } from "../portainer/__fixtures__/swarm";
+import { keepPendingRotation } from "../rotate/values-pending";
 import { planAndCopyFiles } from "../secrets/__fixtures__/world";
 import { knownRecipients, sopsConfigFile } from "../secrets/store";
 import {
@@ -669,6 +670,48 @@ describe.skipIf(!findExecutable("git"))("opscrew provision for the user's Portai
     );
   });
 
+  it("names an unfinished rotation, not other values, while the stack has its old ones (#580)", async () => {
+    const s = await setup({ changes: APP_TUNNEL });
+    await s.run();
+    s.github.openPull = OPEN_PULL;
+    s.engine.scenario.changes = [];
+    const file = join(s.deps.paths.projectHomeDir, "generated_values.json");
+    const values = JSON.parse(await readFile(file, "utf8"));
+    await writeFile(file, JSON.stringify({ ...values, dbPassword: "the-new-one" }));
+    await keepPendingRotation(s.deps, {
+      names: ["db"],
+      services: {},
+      hash: "b".repeat(64),
+      step: "started",
+    });
+    s.handler.requests.length = 0;
+    const error = await s.run().catch((e: unknown) => e as OpsCrewError);
+    expect(error).toMatchObject({
+      message: expect.stringMatching(
+        /The rotation of db in prod is unfinished.*Nothing was changed/s,
+      ),
+      hint: expect.stringContaining("`opscrew provision`"),
+    });
+    expect(s.handler.requests).toEqual([]);
+  });
+
+  it("stops when GitHub got the build's values from elsewhere since (#580)", async () => {
+    const base = portainerPlan();
+    const env = [...base.app.env, { name: "VITE_SITE", secret: false, source: "user" as const }];
+    const s = await setup({ plan: { ...base, app: { ...base.app, env } }, changes: APP_TUNNEL });
+    await writeFile(join(s.root, "production.env"), `STRIPE_SECRET_KEY=${STRIPE}\nVITE_SITE=a\n`);
+    await s.run();
+    s.github.openPull = OPEN_PULL;
+    s.engine.scenario.changes = [];
+    await s.github.setActionsSecret("acme", "shop", "OPSCREW_BUILD_ENV", "VITE_SITE=b\n");
+    await writeFile(join(s.root, "production.env"), `STRIPE_SECRET_KEY=${STRIPE}\n`);
+    s.handler.requests.length = 0;
+    const error = await s.run().catch((e: unknown) => e as OpsCrewError);
+    expect((error as OpsCrewError).message).toMatch(/OPSCREW_BUILD_ENV.*Nothing was changed/s);
+    expect(s.handler.requests).toEqual([]);
+    expect(s.github.secrets.get("OPSCREW_BUILD_ENV")).toBe("VITE_SITE=b\n");
+  });
+
   it.each(["no record", "an older one", "neither record nor connection"])(
     "stops before any change when the stack has other values than this computer (%s, #580)",
     async (kept) => {
@@ -686,7 +729,10 @@ describe.skipIf(!findExecutable("git"))("opscrew provision for the user's Portai
         const values = JSON.parse(await readFile(file, "utf8"));
         values.env.SESSION_SECRET = "an-older-one";
         await writeFile(file, JSON.stringify(values));
-      } else await rm(file);
+      } else {
+        await rm(file);
+        await rm(join(s.deps.paths.projectHomeDir, "app_values.json"));
+      }
       if (kept === "neither record nor connection") {
         await rm(s.deps.paths.projectHomeDir, { recursive: true });
         await rm(s.deps.paths.stateDir, { recursive: true });
