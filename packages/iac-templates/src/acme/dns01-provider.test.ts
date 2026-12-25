@@ -168,6 +168,15 @@ describe.skipIf(!HAVE_SH || process.platform === "win32")(
       expect(result.stderr).not.toContain(FAKE);
     });
 
+    it("names the provider's limit to addresses only where it has one", async () => {
+      const bunny = await setup("bunny", ["401 {}"]);
+      const { stderr } = bunny.run();
+      expect(stderr).toContain("Allowed IPs");
+      expect(stderr).toContain("this server's address");
+      const gcore = await setup("gcore", ["401 {}"]);
+      expect(gcore.run().stderr).not.toContain("this server's address");
+    });
+
     it("waits until the record can be read, and goes on after a while when it can't", async () => {
       const { run, lines } = await setup("bunny", ['201 {"Id":1}'], { seen: false });
       expect(run().status).toBe(0);
