@@ -295,6 +295,50 @@ describe("a benchmark", () => {
     expect((await readBenchmarkStore(deps.paths)).pending).toEqual([]);
   });
 
+  it("undoes a start whose answer was lost only while no test has begun", async () => {
+    const { deps, server, options, run } = await world();
+    server.cutStart = / tools /;
+    // None of these asked M-Lab, so the day's four are still there.
+    for (let n = 0; n < 5; n++) {
+      await expect(run({ internet: true })).rejects.toMatchObject({
+        hint: expect.stringContaining("try again"),
+      });
+      expect(server.working).toBeUndefined();
+      expect(server.logs.size).toBe(0);
+      expect((await readBenchmarkStore(deps.paths)).pending).toEqual([]);
+    }
+    server.cutStart = / end /;
+    const error = await run({ internet: true }).catch((thrown: unknown) => thrown);
+    expect(error).toMatchObject({
+      code: "COMMAND_FAILED",
+      message: expect.stringContaining(`The benchmark ${RUN} had begun, so OpsCrew stopped it`),
+      hint: expect.stringContaining(`\`opscrew benchmark --fetch ${RUN} --env staging\``),
+    });
+    expect((error as OpsCrewError).hint).not.toContain("try again");
+    expect(server.working).toBeUndefined();
+    expect((await readBenchmarkStore(deps.paths)).pending).toEqual([{ runId: RUN, server: "app" }]);
+    expect((await fetchBenchmark(deps, RUN, options)).report).toMatchObject({
+      outcome: "stopped",
+      reason: { code: "asked" },
+    });
+    // That one counts.
+    for (let n = 0; n < 3; n++) await run({ internet: true }).catch(() => {});
+    await expect(offerBenchmark(deps, { ...options, internet: true })).rejects.toThrow(/4 times/);
+  });
+
+  it("tells how to go on when the server stays silent after the start", async () => {
+    const { deps, server, options } = await world();
+    const offer = await offerBenchmark(deps, options);
+    server.silent = 100;
+    const error = await runBenchmark(deps, offer, options).catch((thrown: unknown) => thrown);
+    expect(error).toMatchObject({
+      code: "COMMAND_FAILED",
+      hint: expect.stringContaining(`--fetch ${RUN}`),
+    });
+    expect((error as OpsCrewError).hint).not.toContain("try again");
+    expect((await readBenchmarkStore(deps.paths)).pending).toHaveLength(1);
+  });
+
   it("removes the image it became root in, unless the server had it", async () => {
     const { deps, server, options, run } = await world();
     // The look needs no root, so a plan that nobody approves brings nothing.
@@ -648,6 +692,19 @@ describe("a run started on another computer", () => {
       code: "COMMAND_FAILED",
     });
     expect((await fetchBenchmark(deps, RUN, options)).report.outcome).toBe("completed");
+  });
+
+  it("goes on when a second job with the same id has its start cut off", async () => {
+    const first = await world();
+    const { server, options } = first;
+    const { deps } = await world();
+    const offer = await offerBenchmark(deps, options);
+    await launchBenchmark(first.deps, await offerBenchmark(first.deps, options), options);
+    server.silent = 1;
+    const error = await busy(launchBenchmark(deps, offer, options));
+    expect(error.running).toMatchObject({ what: "benchmark", runId: RUN });
+    expect(server.working?.run).toBe(RUN);
+    expect((await readBenchmarkStore(deps.paths)).pending).toEqual([]);
   });
 
   it("is reported as cut off when it died without its last words", async () => {

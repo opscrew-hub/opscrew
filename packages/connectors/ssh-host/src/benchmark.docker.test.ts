@@ -230,6 +230,10 @@ function planOf(tests: Tests, change: Partial<BenchmarkPlan> = {}): BenchmarkPla
   });
 }
 
+/** Which start a run is of, and the one of another job. */
+const MARK = "0a1b2c3d4e5f";
+const OTHER_MARK = "f5e4d3c2b1a0";
+
 /** What the server has: what a run may not change. */
 function inventory(): Record<string, string[]> {
   const lines = (command: string) =>
@@ -298,6 +302,7 @@ describe.skipIf(skipReason !== undefined)("a benchmark on a server", () => {
     const result = await startBenchmark(on, {
       plan,
       run,
+      mark: MARK,
       approvedHash: benchmarkPlanHash(plan),
       rootImage: BUSYBOX,
     });
@@ -464,14 +469,19 @@ describe.skipIf(skipReason !== undefined)("a benchmark on a server", () => {
       }),
     ).toEqual({ started: false, refusal: { why: "used", report: true } });
     // The cleanup of a start that was cut off is not this run's, which was through before.
-    await stopBenchmark(server, { run, undo: true });
-    expect((await readBenchmark(server, run, 1)).state).toBe("ended");
+    for (const [undo, undone] of [
+      [OTHER_MARK, true],
+      [MARK, undefined],
+    ] as const) {
+      expect((await stopBenchmark(server, { run, undo })).undone).toBe(undone);
+      expect((await readBenchmark(server, run, 1)).state).toBe("ended");
+    }
     expect(await stopBenchmark(server, { forget: run })).toMatchObject({
       found: false,
       clean: true,
     });
     // It stays used without its report, by the one file that stays, in memory: the last runs' ids.
-    await stopBenchmark(server, { run, undo: true });
+    expect((await stopBenchmark(server, { run, undo: MARK })).undone).toBeUndefined();
     expect(
       await startBenchmark(server, {
         plan: planOf(CPU),
@@ -556,9 +566,16 @@ describe.skipIf(skipReason !== undefined)("a benchmark on a server", () => {
     const kept = () => must(`sudo -n cat ${BENCHMARK_IDS_FILE}`).trim().split("\n");
     const { run } = await start(LONG);
     expect(kept()).toEqual([...ids.slice(2), run]);
-    expect(await stopBenchmark(server, { run, undo: true })).toMatchObject({
+    // Another job's start with the same id was cut off: this run isn't that one's to stop.
+    expect(await stopBenchmark(server, { run, undo: OTHER_MARK })).toMatchObject({
+      other: { run },
+      undone: true,
+    });
+    expect(working()).toBe(true);
+    expect(await stopBenchmark(server, { run, undo: MARK })).toMatchObject({
       found: true,
       clean: true,
+      undone: true,
     });
     expect(kept()).toEqual(ids.slice(2));
     expect((await readBenchmark(server, run, 1)).state).toBe("gone");
@@ -570,6 +587,41 @@ describe.skipIf(skipReason !== undefined)("a benchmark on a server", () => {
     await stopBenchmark(server, { run });
     await stopBenchmark(server, { forget: run });
     expect(kept()).toEqual([...ids.slice(2), run]);
+    expectAsBefore();
+  }, 600_000);
+
+  it("frees no id once a test has begun, however late the cleanup of its start comes", async () => {
+    const { run } = await start(LONG);
+    const began = async () =>
+      (await readBenchmark(server, run, 1)).events.some(({ event }) => event === "begin");
+    for (let n = 0; n < 200 && !(await began()); n++) await pause(300);
+    expect(await began()).toBe(true);
+    const removal = await stopBenchmark(server, { run, undo: MARK });
+    expect(removal).toMatchObject({ found: true, clean: true });
+    expect(removal.undone).toBeUndefined();
+    const { events, state } = await readBenchmark(server, run, 1);
+    expect(state).toBe("ended");
+    expect(events.find((event) => event.event === "stopped")).toMatchObject({ why: "asked" });
+    await stopBenchmark(server, { forget: run });
+    const plan = planOf(LONG);
+    expect(
+      await startBenchmark(server, { plan, run, approvedHash: benchmarkPlanHash(plan) }),
+    ).toEqual({ started: false, refusal: { why: "used", report: false } });
+    expectAsBefore();
+  }, 600_000);
+
+  it("measures nothing when its id can't be recorded, and keeps the earlier ones", async () => {
+    const ids = must(`sudo -n cat ${BENCHMARK_IDS_FILE}`);
+    // Where the new list is written first, as if there were no room for it.
+    must(`sudo -n mkdir ${BENCHMARK_IDS_FILE}.new`);
+    const { run } = await start(CPU);
+    const events = await follow(run);
+    expect(events.find((event) => event.event === "stopped")).toMatchObject({ why: "ids" });
+    expect(events.some(({ event }) => event === "start" || event === "begin")).toBe(false);
+    expect(events.some(({ event }) => event === "cleaned")).toBe(true);
+    expect(await stopBenchmark(server, { forget: run })).toMatchObject({ clean: true });
+    must(`sudo -n rmdir ${BENCHMARK_IDS_FILE}.new`);
+    expect(must(`sudo -n cat ${BENCHMARK_IDS_FILE}`)).toBe(ids);
     expectAsBefore();
   }, 600_000);
 

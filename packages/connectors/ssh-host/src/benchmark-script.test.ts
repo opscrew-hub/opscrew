@@ -174,7 +174,7 @@ describe.skipIf(!BASH_AVAILABLE)("the scripts", () => {
     ["read", readBenchmarkScript(RUN, 1)],
     ["running", runningBenchmarkScript()],
     ["stop", stopBenchmarkScript({ run: RUN, forget: RUN })],
-    ["undo", stopBenchmarkScript({ run: RUN, undo: true })],
+    ["undo", stopBenchmarkScript({ run: RUN, undo: "0a1b2c3d4e5f" })],
   ])("sh reads the %s script", (_name, script) => {
     const read = spawnSync("sh", ["-n"], { input: script, encoding: "utf8" });
     expect(read.stderr).toBe("");

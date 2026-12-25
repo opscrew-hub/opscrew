@@ -114,6 +114,10 @@ export class BenchmarkTestServer {
   working: { run: string; written: number; ends: number } | undefined;
   /** What the start says instead of starting: its last line and exit code. */
   refuses: { line: string; exitCode: number } | undefined;
+  /** The start's answer is lost, and its cleanup comes once the log has this line. */
+  cutStart: RegExp | undefined;
+  /** Which start each run is of. */
+  private readonly marks = new Map<string, string>();
   /** No command sees the run at work, though its log isn't at its end. */
   gone = false;
   /** This many of the next calls fail, as when the connection is gone. */
@@ -176,7 +180,7 @@ export class BenchmarkTestServer {
           return answer(this.lookOutput());
         case "benchmark-start":
           this.brought = value("ROOT_IMAGE");
-          return this.start(text, value("RUN"), answer);
+          return this.start(text, value("RUN"), value("MARK"), answer);
         case "benchmark-read":
           return answer(this.read(/\/([0-9a-f]{12})\/log/.exec(text)?.[1] ?? "", value("FROM")));
         case "benchmark-running":
@@ -199,12 +203,24 @@ export class BenchmarkTestServer {
       .join("\n");
   }
 
-  private start<T>(text: string, run: string, answer: (stdout: string, exitCode?: number) => T): T {
+  private start<T>(
+    text: string,
+    run: string,
+    mark: string,
+    answer: (stdout: string, exitCode?: number) => T,
+  ): T {
     if (this.refuses !== undefined) return answer(this.refuses.line, this.refuses.exitCode);
     const note = Buffer.from(/note ([A-Za-z0-9+/=]{20,})/.exec(text)?.[1] ?? "", "base64");
     const { plan } = RunNoteSchema.parse(JSON.parse(note.toString("utf8")));
     this.logs.set(run, this.change(benchmarkLog(plan, note.toString("utf8"))));
     this.working = { run, written: 1, ends: BENCHMARK_START + plan.totalSeconds };
+    this.marks.set(run, mark);
+    const { cutStart } = this;
+    if (cutStart !== undefined) {
+      const log = this.logs.get(run) ?? [];
+      this.working.written = log.findIndex((line) => cutStart.test(line)) + 1;
+      return answer("", 255);
+    }
     return answer(`${BENCHMARK_START} start`);
   }
 
@@ -232,9 +248,18 @@ export class BenchmarkTestServer {
 
   private stop(only: string, forgotten: string, undo: string): string {
     const { working } = this;
-    // A start that was cut off is undone only while it is at work.
-    const forget = undo !== "" && working?.run === only ? only : forgotten;
     const lines: string[] = [];
+    let forget = forgotten;
+    // A start that was cut off is undone only while none of its tests has begun.
+    if (undo !== "") {
+      const mine = this.marks.get(only) === undo;
+      const log = (this.logs.get(only) ?? []).slice(0, working?.written);
+      if (!mine || !log.some((line) => / begin /.test(line))) lines.push("undone");
+      if (mine && lines.length > 0) forget = only;
+      if (!mine && working?.run === only) {
+        return ["undone", `running ${only} ${working.ends}`, "other"].join("\n");
+      }
+    }
     if (working !== undefined && only !== "" && only !== working.run) {
       return `running ${working.run} ${working.ends}\nother`;
     }
