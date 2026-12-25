@@ -605,7 +605,8 @@ describe.skipIf(!SH_AVAILABLE)("real sh execution with stub docker (T7901)", () 
       (err: unknown) =>
         err instanceof OpsCrewError &&
         err.code === "PLAN_HASH_MISMATCH" &&
-        err.message.includes("nothing else was changed on this server"),
+        err.message.includes("nothing else was changed on this server") &&
+        err.hint?.includes("If a container keeps restarting") === true,
     );
 
     // Failing step -> exit 78, never prints compose output, and never writes marker.

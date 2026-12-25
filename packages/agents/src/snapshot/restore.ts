@@ -783,6 +783,9 @@ async function restoreEach(
   const script = (command: "hold" | "resume") =>
     marker ? MARKER_COMMANDS[command] : scriptCommand([command]);
   const appRun = (command: string) => app.run(command, READ_TIMEOUT_MS).catch(unanswered);
+  // A Cloudflare move under way relies on the mark, also when `opscrew stop` left it before. Read
+  // before anything changes: a record that can't be read stops the restore here.
+  const moving = !native && (await windowOpenSince(deps.paths)) !== undefined;
   // Again right before the hold: something else may have taken one since the approval.
   const before = await readHoldFile(run, app);
   refuseOtherHold(before?.text, flags);
@@ -801,9 +804,7 @@ async function restoreEach(
   /** Lets the app go again, or leaves it held for what an earlier restore left. */
   const release = async (left: readonly UnfinishedService[]) => {
     if (left.length === 0) {
-      if (native) return appRun(script("resume"));
-      // A Cloudflare move under way relies on the mark, also when `opscrew stop` left it before.
-      if ((await windowOpenSince(deps.paths)) !== undefined) return appRun(script("resume"));
+      if (native || moving) return appRun(script("resume"));
       const unmarked = ({ exitCode, stdout }: CommandResult) =>
         exitCode === 0 && stdout.split(/\r?\n/).includes(UNMARKED);
       const note = (host: ScriptHost) =>

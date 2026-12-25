@@ -681,6 +681,10 @@ export function renderApplyAppControlScript(input: ApplyAppControlInput): string
   ].join("\n");
 }
 
+/** What to do when `opscrew stop` finds another app than its plan did, again and again. */
+export const KEEPS_RESTARTING_HINT =
+  "If a container keeps restarting, `opscrew logs` shows why. To stop it at once, run `docker compose stop` in the app's folder on its server, then `opscrew stop` to mark the app as stopped.";
+
 /**
  * Applies validated `docker compose` start/stop/restart steps on one server under `.start.lock`,
  * checking `.snapshots/.held` and the live containers' fingerprint before changing anything, and
@@ -726,7 +730,9 @@ export async function applyAppControl(
     throw new OpsCrewError(
       "PLAN_HASH_MISMATCH",
       "The app changed since that plan was made (a deploy, a start, a stop or a restart), so nothing else was changed on this server.",
-      { hint: "Run the command again to make a new plan." },
+      {
+        hint: `Run the command again to make a new plan.${valid.steps.some((step) => step.verb === "stop") ? ` ${KEEPS_RESTARTING_HINT}` : ""}`,
+      },
     );
   }
   if (result.exitCode === 78) {

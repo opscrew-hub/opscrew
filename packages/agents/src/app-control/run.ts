@@ -7,6 +7,7 @@ import {
   type AppControlMarkerAction,
   applyAppControl,
   containersFingerprint,
+  KEEPS_RESTARTING_HINT,
   MAILCOW_DIR,
   readAppControl,
   startedSinceStop,
@@ -363,7 +364,7 @@ export async function controlApp(
       "PLAN_HASH_MISMATCH",
       `The app changed since that plan was made (a deploy, a start, a stop or a restart), so ${NOTHING_CHANGED.toLowerCase()}`,
       {
-        hint: `Run \`opscrew ${verb}${service === undefined ? "" : ` --service ${service}`}${flags} --plan-only\` to make a new plan.`,
+        hint: `Run \`opscrew ${verb}${service === undefined ? "" : ` --service ${service}`}${flags} --plan-only\` to make a new plan.${verb === "stop" ? ` ${KEEPS_RESTARTING_HINT}` : ""}`,
       },
     );
   }

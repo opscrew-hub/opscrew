@@ -271,7 +271,12 @@ async function checked(
 ): Promise<AppStoppedStatus> {
   if (status.kind !== "stopped" || status.by !== undefined) return status;
   // The finish of a move leaves the marker that `opscrew stop` wrote before it.
-  const since = await windowOpenSince(deps.paths);
+  let since: string | undefined;
+  try {
+    since = await windowOpenSince(deps.paths);
+  } catch {
+    return { ...status, but: { kind: "unread" } };
+  }
   if (since !== undefined) return { ...status, since, by: "move" };
   const but = await markerBut(deps, plan, status.servers, options);
   return but === undefined ? status : { ...status, but };
@@ -488,7 +493,7 @@ export function stoppedStatusLines(
   ];
   if (but?.kind === "unread") {
     lines.push(
-      `  OpsCrew could not read the app's containers to check that it is still so. Run \`opscrew status${flags}\` again.`,
+      `  OpsCrew could not check that it is still so. Run \`opscrew status${flags}\` again.`,
     );
   }
   if (but?.kind === "pool") {

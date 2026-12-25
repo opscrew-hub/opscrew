@@ -83,6 +83,7 @@ export {
   type ClosedMarker,
   ClosedMarkerSchema,
   containersFingerprint,
+  KEEPS_RESTARTING_HINT,
   MAX_CLOSED_REASON,
   parseReadAppControlOutput,
   readAppControl,

@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { FakeDocker } from "@opscrew/connector-docker/testing";
 import { generateAgeIdentity, OpsCrewError } from "@opscrew/core";
@@ -12,7 +13,7 @@ import {
 } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { recordWindowStop } from "../cloudflare-move/progress";
+import { appProgressFile, recordWindowStop } from "../cloudflare-move/progress";
 import { FakeComputer, localPlan, localProject } from "../localhost/__fixtures__/computer";
 import { appFolder, localRoots } from "../localhost/services";
 import { SERVER_IPV4 } from "../testing";
@@ -306,6 +307,15 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore on servers", () => {
     await recordWindowStop(moving.deps, moving.deps.paths.environment);
     await restoreSnapshot(moving.deps, ID, { services: moving.services });
     expect(await moving.servers.app?.read(".stopped")).toBe(stopped);
+    // A record that can't be read stops the restore before it changes anything.
+    await rm(appProgressFile(moving.deps.paths));
+    await mkdir(appProgressFile(moving.deps.paths));
+    const before = await restores(moving);
+    const held = await moving.servers.app?.read(".snapshots/.held");
+    const unread = await failure(restoreSnapshot(moving.deps, ID, { services: moving.services }));
+    expect(unread.message).toContain("could not read");
+    expect(await restores(moving)).toEqual(before);
+    expect(await moving.servers.app?.read(".snapshots/.held")).toBe(held);
   });
 
   it("restores only the service --only names, its hash another than every part's", async () => {

@@ -1,3 +1,4 @@
+import { mkdir, rm } from "node:fs/promises";
 import type { PortainerClient } from "@opscrew/connector-portainer";
 import type { AppControlContainer, StoppedMarker } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
@@ -5,7 +6,7 @@ import { fakeSecret } from "@opscrew/core/testing";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { makeFakeHostFactory } from "../app-control/__fixtures__/hosts";
-import { markWindow, recordWindowStop } from "../cloudflare-move/progress";
+import { appProgressFile, markWindow, recordWindowStop } from "../cloudflare-move/progress";
 import { localPlan } from "../localhost/__fixtures__/computer";
 import { networked, splitPlan } from "../network/__fixtures__/plans";
 import { recordPortainerConnection, recordServerAddress, updateServerAddresses } from "../shared";
@@ -170,7 +171,7 @@ describe("what the containers say wins over the mark of `opscrew stop` (#590)", 
     });
     expect(silent.stopped).toBeUndefined();
     expect(silent.lines).toContain(
-      "  OpsCrew could not read the app's containers to check that it is still so. Run `opscrew status` again.",
+      "  OpsCrew could not check that it is still so. Run `opscrew status` again.",
     );
   });
 
@@ -247,6 +248,12 @@ describe("what the containers say wins over the mark of `opscrew stop` (#590)", 
     });
     await recordWindowStop(read.deps, "another");
     expect((await read(down, data)).stopped).toBeDefined();
+    // A record that can't be read settles nothing.
+    await rm(appProgressFile(read.deps.paths));
+    await mkdir(appProgressFile(read.deps.paths));
+    const unread = await read(down, data);
+    expect(unread.stopped).toBeUndefined();
+    expect(unread.lines.join("\n")).toContain("OpsCrew could not check that it is still so.");
   });
 
   it("reads the same on this computer", async () => {

@@ -6,7 +6,7 @@
  */
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { type ProjectPaths, writeFileAtomic } from "@opscrew/core";
+import { OpsCrewError, type ProjectPaths, writeFileAtomic } from "@opscrew/core";
 import {
   EnvironmentNameSchema,
   FqdnSchema,
@@ -123,9 +123,16 @@ export async function readAppProgress(paths: ProjectPaths): Promise<AppProgress>
 /**
  * Since when the finish of a move holds the app of `paths`' environment stopped, as this computer
  * recorded; undefined once its deploy on the new account started it: nothing else may until then.
+ * Throws when the record can't be read, so a caller asks before it changes anything.
  */
 export async function windowOpenSince(paths: ProjectPaths): Promise<string | undefined> {
-  const { window } = await readAppProgress(paths);
+  const { window } = await readAppProgress(paths).catch((cause: unknown) => {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `OpsCrew could not read ${appProgressFile(paths)}, which says whether a move to another Cloudflare account is under way.`,
+      { hint: "Make sure that your user can read that file, then run the command again.", cause },
+    );
+  });
   return window?.environment === paths.environment && window.endedAt === undefined
     ? window.stoppedAt
     : undefined;

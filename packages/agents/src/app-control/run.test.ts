@@ -490,7 +490,10 @@ describe("controlApp on servers and localhost (T7903)", () => {
           github: world.services.github,
         },
       }),
-    ).rejects.toMatchObject({ code: "PLAN_HASH_MISMATCH" });
+    ).rejects.toMatchObject({
+      code: "PLAN_HASH_MISMATCH",
+      hint: expect.stringContaining("If a container keeps restarting, `opscrew logs` shows why."),
+    });
   });
 
   it("removes .stopped on parked autoscaler copies on whole-app start without starting app (Finding 5)", async () => {
