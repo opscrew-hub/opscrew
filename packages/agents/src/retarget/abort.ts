@@ -37,7 +37,7 @@ import { openCommand, planBeforeMove } from "./closed";
 import { byItsData } from "./copied";
 import { dnssrvMove, pointDnssrvBack } from "./dnssrv";
 import { givesUp, giveUpOldSide, needsOldSide } from "./gave-up";
-import { oldSideTarget, previousTarget } from "./layouts";
+import { previousTarget } from "./layouts";
 import { inPlace, isLostMove, LOST_NAME, noWayBack, requireLostAbort } from "./lost";
 import { abortLeftovers } from "./lost-provider";
 import { forgetRestoreRecord } from "./lost-source";

@@ -102,11 +102,12 @@ export async function stillClosed(session: MoveBase): Promise<string> {
 
 /**
  * The plan as it was before its move, for what the move changed in it: the target, the deploy
- * settings, the image build, the bucket and the network. Its cost stays the new side's.
+ * settings, the image build, the tuning, the bucket and the network. Its cost stays the new side's.
  */
 export function planBeforeMove(plan: DeployPlan): DeployPlan {
   const { from } = moveOf({ plan });
-  const { retarget: _move, ...rest } = plan;
+  // The settings of the new server are for it alone.
+  const { retarget: _move, tuning: _new, ...rest } = plan;
   const { build: _moved, ...unbuilt } = rest.app;
   // Whom the web ports are open to was recorded for the new side.
   const { webPortsOpenTo: _web, ...deployment } = rest.deployment;
@@ -116,6 +117,7 @@ export function planBeforeMove(plan: DeployPlan): DeployPlan {
     target: oldSideTarget({ from }),
     deployment,
     deploy: from.deploy,
+    ...(from.tuning === undefined ? {} : { tuning: from.tuning }),
     ...(from.objectStorage !== undefined
       ? { storage: { ...rest.storage, objectStorage: from.objectStorage } }
       : {}),

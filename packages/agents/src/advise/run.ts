@@ -17,6 +17,7 @@ import { hasDeployment, serverWords } from "../shared";
 import { refuseMailServer } from "../shared/mail-server";
 import { managedDeployed, noManagedState } from "../shared/managed-cloud";
 import { targetOf } from "../shared/servers";
+import { sameTuningPlace } from "../tuning";
 import { cloudAdvice } from "./cloud";
 import { type ReadingsOptions, readAdvice } from "./readings";
 import { autoscalingRules } from "./rules/autoscaling";
@@ -28,6 +29,7 @@ import { databaseRules } from "./rules/database";
 import { onDemandRules } from "./rules/on-demand";
 import { reliabilityRules } from "./rules/reliability";
 import { PLAN } from "./rules/shared";
+import { tuningAdvice } from "./rules/tuning";
 import { upkeepRules } from "./rules/upkeep";
 import {
   type AdviceReport,
@@ -85,6 +87,13 @@ function planHolds(plan: DeployPlan, change: PlanChange): boolean {
       const limit = memoryLimitOf(plan, change.container);
       return limit !== undefined && limit >= change.memoryMb;
     }
+    case "tuning":
+      return change.entries.every(({ value, ...place }) => {
+        const planned = plan.tuning?.find((entry) => sameTuningPlace(entry, place))?.value;
+        return typeof planned === "number" && typeof value === "number"
+          ? planned >= value
+          : planned === value;
+      });
   }
 }
 
@@ -236,7 +245,8 @@ export async function adviseWithFlags(
     return { report: { ...cloud, proposals: ordered(cloud.proposals) }, flags };
   }
   const { readings, checked } = await readAdvice(deps, plan, flags, options);
-  const found = RULES.flatMap((rule) => rule(readings));
+  const tuning = tuningAdvice(readings);
+  const found = [...RULES.flatMap((rule) => rule(readings)), ...tuning.proposals];
   const proposals = [...found, ...onDemandRules(readings, found)].map((proposal) =>
     proposal.apply.kind === "plan" && planHolds(plan, proposal.apply.change)
       ? alreadyInPlan(proposal, flags)
@@ -258,6 +268,9 @@ export async function adviseWithFlags(
       basis: basisOf(readings),
       checked,
       notRead: readings.notRead,
+      ...(move !== undefined || tuning.notProposed.length === 0
+        ? {}
+        : { notProposed: tuning.notProposed }),
       suggestMonitoring: monitoringOf(plan) === undefined && isCloudProvider(provider),
       ...(onDemand === undefined ? {} : { onDemand }),
     },

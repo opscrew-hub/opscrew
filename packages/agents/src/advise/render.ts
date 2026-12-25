@@ -99,6 +99,13 @@ export function renderAdviceReport(report: AdviceReport, flags: string): string 
     ...(report.notRead.length === 0
       ? []
       : ["", "Couldn't read:", ...report.notRead.map((entry) => `  - ${entry}`)]),
+    ...(report.notProposed === undefined
+      ? []
+      : [
+          "",
+          "Would help, and isn't proposed:",
+          ...report.notProposed.map((entry) => `  - ${entry}`),
+        ]),
     ...(closing
       ? [
           "",

@@ -239,6 +239,7 @@ import {
   StorageRootSchema,
 } from "./storage";
 import { tailscaleMeshStepScripts } from "./tailscale";
+import { isTuningStep, tuningStepScripts } from "./tuning";
 import {
   type AccessMode,
   AccessModeSchema,
@@ -318,6 +319,11 @@ export interface StepScripts {
   /** Takes the download away again, when the Git platform gives nothing to install it with. */
   discard?: string;
   apply: string;
+  /**
+   * The step writes down on the server itself what was there before, for more changes than the
+   * first, so the host record holds nothing of it.
+   */
+  keepsOwnRecord?: true;
   /** Exits 0 when the step's end state holds. */
   verify: string;
   /** Runs after the dead-man is cancelled (package removals). */
@@ -6290,7 +6296,7 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
     case "unattended-upgrades":
       return upgradesScripts(plan.purpose, step);
     case "sysctl":
-      return sysctlScripts(plan.purpose, step);
+      return isTuningStep(step) ? tuningStepScripts(step) : sysctlScripts(plan.purpose, step);
     case "runtime-dirs":
       return runtimeScripts(plan, step);
     case "app-dirs":

@@ -234,6 +234,36 @@ describe("design with a service on a server of its own", () => {
     expect(again.reporter.text()).toContain("opscrew/plan.yaml is up to date");
   });
 
+  it("keeps the accepted tuning, and drops what named a server that is gone (106)", async () => {
+    const { deps } = await placedDb();
+    const swappiness = { setting: "vm.swappiness", value: 10 };
+    const onDb = { setting: "net.core.somaxconn", value: 8192, server: "db" };
+    await editPlan(deps, (raw) => {
+      raw.tuning = [swappiness, onDb, { ...onDb, server: undefined, service: "app" }];
+    });
+    const options = () => ({ catalog: euCatalog(), keys: testKeyMaker() });
+    const { plan } = await runDesign(deps, options());
+    expect(plan.tuning).toEqual([
+      swappiness,
+      onDb,
+      { setting: "net.core.somaxconn", value: 8192, service: "app" },
+    ]);
+    const text = await readFile(deps.paths.files.plan, "utf8");
+    await runDesign(deps, options());
+    expect(await readFile(deps.paths.files.plan, "utf8")).toBe(text);
+
+    await editPlan(deps, (raw) => {
+      delete raw.servers;
+      delete raw.network;
+      for (const service of raw.services) delete service.server;
+    });
+    const after = await runDesign(deps, options());
+    expect(after.plan.tuning).toHaveLength(2);
+    expect(after.lines.join("\n")).toContain(
+      "Taken out of tuning: net.core.somaxconn on server db",
+    );
+  });
+
   it("keeps the size and location the user set, and warns when the hop is long", async () => {
     const { deps } = await placedDb({ provider: "hetzner", location: "hel1", serverType: "cx11" });
     const result = await runDesign(deps, { catalog: euCatalog(), keys: testKeyMaker() });

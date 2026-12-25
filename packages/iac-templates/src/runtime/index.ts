@@ -75,6 +75,7 @@ import { renderCompanions } from "./companions";
 import {
   appCapAdd,
   appVolumes,
+  containerTuning,
   crontab,
   extraServer,
   garageFolder,
@@ -370,6 +371,7 @@ export function renderCompose(
     ...hardened({ noCapabilities: true, internal: true }),
     ...gameAgentAppNetworks(plan),
     ...appCapAdd(plan),
+    ...containerTuning(plan, "app"),
     ...(Object.keys(backing.dependsOn).length > 0 ? { depends_on: backing.dependsOn } : {}),
   };
   const lbBind = loadBalancerPrivateBind(plan, APP_SERVER, o.loadBalancerStage);
@@ -564,6 +566,7 @@ export function renderServerCompose(
       ...memoryLimit(plan.app.memoryMb),
       ...hardened({ noCapabilities: true, internal: true }),
       ...appCapAdd(plan),
+      ...containerTuning(plan, "app"),
       ...(Object.keys(rendered.dependsOn).length > 0
         ? { depends_on: { ...rendered.dependsOn } }
         : {}),

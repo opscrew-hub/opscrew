@@ -78,7 +78,10 @@ describe("runAdvise: a database's standby", () => {
     });
     expect(report.checked).toContain("the replication state of PostgreSQL db on server data");
     // Only the fixed scripts reach psql, and each statement in them is a SELECT.
-    const sql = servers.commands.filter((c) => c.input !== undefined);
+    // Beside the fixed reads of the kernel's settings, which are no SQL.
+    const sql = servers.commands.filter(
+      (c) => c.input !== undefined && !c.input.includes("# opscrew-host: "),
+    );
     expect(sql.map((c) => [c.host, c.command, c.input])).toEqual(
       expect.arrayContaining([
         [IPS.data, readingCommand({ app: "shop", db: "db" }), primaryScript()],
