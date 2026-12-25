@@ -84,18 +84,24 @@ function unlistedChoices(
 }
 
 /**
- * `target` without what the compute of a deployed app may not reach: the cache, which OpsCrew never
- * made for such a compute, and a database that the app has none of at the cloud yet.
+ * `target` without what the compute of a deployed app may not reach: a cache and a database that the
+ * app has none of at the cloud yet. On AWS, 0.2.17 planned a cache and never made it.
  */
 function withoutUnreached(target: CloudTarget, deployed: CloudTarget | undefined) {
   const { cache, database, ...others } = target.components;
   const keepsDatabase = database !== undefined && deployed?.components.database !== undefined;
+  const keepsCache =
+    cache !== undefined && deployed?.components.cache !== undefined && deployed.provider !== "aws";
   const left = [
-    ...(cache === undefined ? [] : ["cache"]),
+    ...(cache === undefined || keepsCache ? [] : ["cache"]),
     ...(database === undefined || keepsDatabase ? [] : ["database"]),
   ];
   if (left.length === 0) return undefined;
-  const components = { ...others, ...(keepsDatabase ? { database } : {}) };
+  const components = {
+    ...others,
+    ...(keepsCache ? { cache } : {}),
+    ...(keepsDatabase ? { database } : {}),
+  };
   return { left: orText(left), target: { ...target, components } as CloudTarget };
 }
 
@@ -104,7 +110,7 @@ const DELETES =
   "once you approve that plan, it deletes the service that runs now, with its address";
 
 /** The computes that are a server, with a disk the app writes to. */
-const SERVERS: readonly string[] = ["ec2-compose", "compute-engine"];
+const SERVERS: readonly string[] = ["ec2-compose", "compute-engine", "vm-compose"];
 
 /**
  * `target` with the guardrails the user took off in the earlier plan on its cloud, and the reasons:
@@ -146,6 +152,11 @@ export async function applyCloudChoices(
     readonly setFlags: readonly string[];
     /** The user chose this design's preset; false when OpsCrew picked it. */
     readonly presetGiven: boolean;
+    /**
+     * The caller runs {@link requireDeployedDisk} itself, once it knows whether its design makes the
+     * database anew: the size asked for then counts.
+     */
+    readonly checksDisk?: true;
     readonly applyOverrides: (
       input: Pick<Parameters<ApplyOverrides>[0], "target" | "setFlags">,
     ) => ReturnType<ApplyOverrides>;
@@ -206,7 +217,12 @@ export async function applyCloudChoices(
     return flag === undefined ? undefined : chosenIn(flag);
   };
   const [gb] = DISK_FIELDS.flatMap((field) => chosen(`database.${field}`) ?? []);
-  if (gb !== undefined && deployed !== undefined && previous !== undefined) {
+  if (
+    gb !== undefined &&
+    input.checksDisk !== true &&
+    deployed !== undefined &&
+    previous !== undefined
+  ) {
     const service = chosen("database.service") ?? deployed.components.database?.service;
     await requireDeployedDisk(deps, previous, { gb, service });
   }
@@ -263,7 +279,18 @@ export async function applyCloudChoices(
     deployed !== undefined && deployed.compute !== target.compute && !known("compute")
       ? [`compute=${deployed.compute}`, ...settingsOf(deployed, "compute", known)]
       : [];
-  if (stays.length > 0) {
+  if (deployed !== undefined && deployed.compute === target.compute && otherPreset) {
+    // An option that OpsCrew picked, not the user, changes no sizes of what runs.
+    const sizes = input.presetGiven ? [] : settingsOf(deployed, "compute", known);
+    const now = target.components.compute?.config ?? {};
+    const others = sizes.filter((flag) => chosenIn(flag) !== String(now[pathOf(flag).slice(8)]));
+    stays.push(...others);
+    if (others.length > 0) {
+      lines.push(
+        `The app keeps what it runs with now: ${listText(others)}. An option you choose with \`--option\` changes that.`,
+      );
+    }
+  } else if (stays.length > 0) {
     lines.push(
       `The app stays on ${deployed?.compute}, where it runs. \`--set compute=${target.compute}\` moves it there: ${DELETES}.`,
     );

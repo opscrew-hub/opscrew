@@ -39,6 +39,9 @@ const RUNS_ON: Readonly<Record<string, string>> = {
   aws_instance: "ec2-compose",
   google_cloud_run_v2_service: "cloud-run",
   google_compute_instance: "compute-engine",
+  azurerm_container_app: "container-apps",
+  azurerm_linux_web_app: "app-service",
+  azurerm_linux_virtual_machine: "vm-compose",
 };
 
 /** `deletes the app's …`, and what takes its place when `again`. */
@@ -165,6 +168,12 @@ export async function designLossTexts(
   });
 }
 
+const AZURE_DISK = {
+  where: "in the Azure portal (Compute + storage)",
+  field: "storageGb",
+  smaller: " Azure can't make it smaller.",
+};
+
 /**
  * How large a deployed database's disk is and where its user enlarges it, for the clouds whose plan
  * leaves the disk alone: the size in the plan counts only for a database that is made.
@@ -195,6 +204,17 @@ const DISKS: Readonly<
     where: "in the Google Cloud console (Edit, then Storage)",
     field: "diskGb",
     smaller: "",
+  },
+  azurerm_postgresql_flexible_server: {
+    gb: ({ storage_mb: megabytes }) =>
+      typeof megabytes === "number" ? megabytes / 1024 : undefined,
+    engine: () => "postgres",
+    ...AZURE_DISK,
+  },
+  azurerm_mysql_flexible_server: {
+    gb: ({ storage }) => first(storage).size_gb,
+    engine: () => "mysql",
+    ...AZURE_DISK,
   },
 };
 

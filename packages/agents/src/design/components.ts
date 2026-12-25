@@ -902,7 +902,7 @@ export function designWorkers(input: {
 }
 
 /** A cron job's name from its route: `/api/cron/cleanup` → `cleanup`. */
-function cronName(route: string): string {
+export function cronName(route: string): string {
   return nameOf(route.split("?")[0]?.split("/").filter(Boolean).at(-1) ?? "") || "job";
 }
 

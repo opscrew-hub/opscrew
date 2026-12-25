@@ -114,6 +114,8 @@ export class BenchmarkTestServer {
   working: { run: string; written: number; ends: number } | undefined;
   /** What the start says instead of starting: its last line and exit code. */
   refuses: { line: string; exitCode: number } | undefined;
+  /** No command sees the run at work, though its log isn't at its end. */
+  gone = false;
   /** This many of the next calls fail, as when the connection is gone. */
   silent = 0;
   /** What stays behind, as `left <what>`. */
@@ -174,7 +176,9 @@ export class BenchmarkTestServer {
           return answer(this.read(/\/([0-9a-f]{12})\/log/.exec(text)?.[1] ?? "", value("FROM")));
         case "benchmark-running":
           return answer(
-            this.working === undefined ? "" : `running ${this.working.run} ${this.working.ends}`,
+            this.working === undefined || this.gone
+              ? ""
+              : `running ${this.working.run} ${this.working.ends}`,
           );
         case "benchmark-stop":
           return answer(this.stop(value("ONLY"), value("FORGET")));
@@ -216,6 +220,8 @@ export class BenchmarkTestServer {
       }
     }
     const written = this.working?.run === run ? this.working.written : log.length;
+    // Nothing is at work and nothing new is there: the run ended without its last line.
+    if (this.working === undefined && Number(from) > log.length) return "@@dead\n@@log\n@@end";
     return ["@@log", ...log.slice(Number(from) - 1, written), "@@end"].join("\n");
   }
 

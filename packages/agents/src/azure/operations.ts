@@ -50,6 +50,7 @@ import {
 import { nothingToDestroy } from "../shared/managed-place";
 import {
   type AzurePluginOptions,
+  azureEngineEnv,
   loadAzurePlugin,
   requireAzureTarget,
   resolveAzureConnector,
@@ -69,8 +70,15 @@ async function resolvePlanAndTarget(
   return { plan, target };
 }
 
-function azureDbServerName(appName: string, environment: string): string {
-  return `opscrew-${appName}-${environment}-db`.slice(0, 63);
+/** The app's database server, as Azure's package names it (`azureUniqueNames`). */
+function azureDbServerName(deps: Pick<PhaseDeps, "env" | "paths">, plan: DeployPlan): string {
+  const { environment } = deps.paths;
+  const subscription = (deps.env.AZURE_SUBSCRIPTION_ID ?? "").trim().toLowerCase();
+  const unique = createHash("sha256")
+    .update(`${subscription}/${plan.app.name}/${environment}`)
+    .digest("hex")
+    .slice(0, 8);
+  return `${`opscrew-${plan.app.name}-${environment}`.slice(0, 45)}-${unique}-db`;
 }
 
 /** The outputs that hold the app's address, in order. */
@@ -114,6 +122,15 @@ export async function runAzureLogs(
   } = {},
 ): Promise<{ workspaceId: string; lines: readonly ManagedCloudLogLine[] }> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
+  if (target.compute === "vm-compose") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "OpsCrew can't read the logs of an app on a virtual machine at Azure yet: they stay on the server.",
+      {
+        hint: "In the Azure portal, open the server's Run command, choose RunShellScript and run `docker logs --tail 100 opscrew-app-1`.",
+      },
+    );
+  }
   const plugin = await loadAzurePlugin(deps, options);
   const connector = resolveAzureConnector(plugin, deps, options);
   const workspaceId =
@@ -225,12 +242,13 @@ export async function runAzureVerify(
 
 /** `opscrew drift` for Azure targets: the infrastructure files as provision renders them, then {@link managedDrift}. */
 export async function runAzureDrift(
-  deps: PhaseDeps,
+  phase: PhaseDeps,
   options: AzurePlanInput & {
     readonly engine: IacEngine;
     readonly githubRepo: string;
   },
 ): Promise<DriftReport> {
+  const deps: PhaseDeps = { ...phase, env: azureEngineEnv(phase.env) };
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const { port } = requireWebProcess(plan, "the Azure render");
   const plugin = await loadAzurePlugin(deps, options);
@@ -265,7 +283,7 @@ export async function runAzureSnapshotList(
   const connector = resolveAzureConnector(plugin, deps, options);
   return connector.listSnapshots({
     region: target.region,
-    identifierPrefix: azureDbServerName(plan.app.name, deps.paths.environment),
+    identifierPrefix: azureDbServerName(deps, plan),
     ...(target.components.database?.service === undefined
       ? {}
       : { service: target.components.database.service }),
@@ -284,7 +302,7 @@ export async function runAzureSnapshotTake(
     plugin,
     connector,
     region: target.region,
-    instanceId: options.instanceId ?? azureDbServerName(plan.app.name, deps.paths.environment),
+    instanceId: options.instanceId ?? azureDbServerName(deps, plan),
     ...(options.snapshotId === undefined ? {} : { snapshotId: options.snapshotId }),
   });
 }
@@ -326,7 +344,7 @@ export async function runAzureRestoreDrill(
   const plugin = await loadAzurePlugin(deps, options);
   const connector = resolveAzureConnector(plugin, deps, options);
   const dbComponent = target.components.database;
-  const dbId = azureDbServerName(plan.app.name, deps.paths.environment);
+  const dbId = azureDbServerName(deps, plan);
   const defaultDrillId = `${dbId}-drill`;
   const drillInstanceId = options.drillInstanceId ?? defaultDrillId;
 
@@ -490,7 +508,7 @@ export async function runAzureAdvise(
       severity: "warn",
       title: "Avoid Azure Front Door base fee on non-HA plans",
       detail:
-        "Azure Front Door Standard adds ~$35/mo base cost. Keep Cloudflare or built-in Container Apps TLS (`--set pins.noFrontDoor=true`).",
+        "Azure Front Door Standard adds ~$35/mo base cost. Keep Cloudflare or the built-in HTTPS (`--set pins.noFrontDoor=true`).",
       estimatedMonthlySavingsUsd: target.components.edge.monthlyCostUsd,
     });
   }
@@ -537,7 +555,7 @@ export async function runAzureAdvise(
  * for the user to delete by hand.
  */
 export async function runAzureDestroy(
-  deps: PhaseDeps,
+  phase: PhaseDeps,
   options: AzurePlanInput & { readonly engine: IacEngine },
 ): Promise<{
   readonly planSummary: PlanSummary;
@@ -545,6 +563,7 @@ export async function runAzureDestroy(
   /** The domain's records OpsCrew could not delete, for the user to delete by hand. */
   readonly recordsLeft: readonly string[];
 }> {
+  const deps: PhaseDeps = { ...phase, env: azureEngineEnv(phase.env) };
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
   const planFile = path.join(deps.paths.stateDir, `azure-destroy-${deps.paths.environment}.tfplan`);
@@ -600,13 +619,13 @@ export async function runAzureDestroy(
 
   deps.reporter.success(`Destroyed Azure deployment ${plan.app.name} in ${target.region}.`);
   // Only now that the resources are gone: the records OpsCrew wrote for them.
-  // As `runAzureProvision` wrote them: the `asuid` TXT records and the CNAME to `app_fqdn`, or,
-  // at the zone's root, a Container App's A record to `static_ip`.
+  // As `runAzureProvision` wrote them: the `asuid` TXT records and the CNAME to `app_fqdn`, or an
+  // A record to `static_ip` for a server, and for a Container App at the zone's root.
   const written = writtenRecords(plan, outputs, {
     validation: "asuid_validation_records",
     type: "TXT",
     hideContent: true,
-    address: outputs.app_fqdn,
+    address: target.compute === "vm-compose" ? outputs.static_ip : outputs.app_fqdn,
   });
   const staticIp = outputs.static_ip;
   const { left } = await removeManagedDns(deps, {

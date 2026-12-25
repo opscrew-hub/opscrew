@@ -22,6 +22,8 @@ import {
 } from "@opscrew/core";
 import {
   type Architecture,
+  type DeclaredApp,
+  DeclaredAppSchema,
   type DeployPlan,
   type ProjectFacts,
   type Requirements,
@@ -994,5 +996,45 @@ describe("a script approves a Gcp plan by the hash --plan-only printed (#86)", (
       vi.mocked(engine.plan).mock.invocationCallOrder[1] ?? Number.POSITIVE_INFINITY,
     ).toBeGreaterThan(vi.mocked(engine.apply).mock.invocationCallOrder[0] ?? 0);
     expect((await findSavedPlan(deps.paths.files.plansDir, hash))?.appliedAt).toBeDefined();
+  });
+});
+
+describe("the app's workers and cron jobs on Google Cloud (#540)", () => {
+  it("design names the ones that won't run, found and declared, and none that is turned off", async () => {
+    const { deps } = await createTestDeps();
+    const idle = async (facts: ProjectFacts, declared?: DeclaredApp) => {
+      const { warnings } = await runGcpDesign(deps, {
+        facts,
+        ...(declared === undefined ? {} : { declared }),
+        optionId: "gcp-balanced",
+        allowWorkspaceFallback: true,
+      });
+      return warnings.filter((one) => /won't run there|scheduled jobs/.test(one));
+    };
+    expect(await idle(sampleFacts())).toEqual([]);
+    const found: ProjectFacts = {
+      ...sampleFacts(),
+      workers: [{ name: "bullmq", source: "library", single: false, evidence: ["package.json"] }],
+      cronJobs: [{ schedule: "0 3 * * *", route: "/api/cron/cleanup", source: "vercel.json" }],
+    };
+    const [text = "", ...more] = await idle(found);
+    expect(more).toEqual([]);
+    expect(text).toMatch(
+      /^On Google Cloud, .*the worker bullmq and the cron job cleanup won't run/,
+    );
+    expect(deps.reporter.warn).toHaveBeenCalledWith(text);
+    const declared = DeclaredAppSchema.parse({
+      schemaVersion: 1,
+      processes: {
+        workers: [{ name: "bullmq", command: "node b.js", enabled: false }],
+        cron: [
+          { name: "cleanup", schedule: "@daily", command: "node c.js", enabled: false },
+          { name: "report", schedule: "@daily", command: "node r.js" },
+        ],
+      },
+    });
+    expect(await idle(found, declared)).toEqual([
+      expect.stringMatching(/: the cron job report won't run/),
+    ]);
   });
 });

@@ -10,6 +10,8 @@ import { renderAzureHcl } from "./hcl";
 import { applyAzureOverrides, parseAzureSetFlag } from "./overrides";
 import { AZURE_REGIONS } from "./pricing";
 import { StandaloneAzureTargetSchema } from "./schema";
+import { azureAppServices } from "./services";
+import { azureMadeWith } from "./sizes";
 import { renderAzureDeployWorkflow } from "./workflow";
 
 const CONTRACT_VERSION = 1 as const;
@@ -18,9 +20,9 @@ export {
   type AzureCredentials,
   AzureProviderError,
   azureAppResourceName,
-  azureDbServerName,
-  azureKeyVaultName,
   azureResourceGroupName,
+  azureUniqueNames,
+  azureUniquePart,
   createAzureConnector,
 } from "./connector";
 export {
@@ -32,7 +34,6 @@ export {
 export {
   AZURE_PROVIDER_VERSION,
   azureGithubOidcSubject,
-  azureStorageAccountName,
   hclString,
   type RenderAzureHclContext,
   renderAzureHcl,
@@ -132,6 +133,8 @@ export const AZURE_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       warnings: result.warnings,
     };
   },
+  appServices: ({ target }) => azureAppServices(StandaloneAzureTargetSchema.parse(target)),
+  madeWith: ({ target }) => azureMadeWith(StandaloneAzureTargetSchema.parse(target)),
   renderHcl: (input) => {
     const parts = input.githubRepo.trim().split("/");
     const owner = parts[0]?.trim();
@@ -167,6 +170,7 @@ export const AZURE_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       workflowPath: `.github/workflows/opscrew-deploy${input.environment === "prod" ? "" : `-${input.environment}`}.yml`,
       target: StandaloneAzureTargetSchema.parse(input.target),
       branch: input.branch ?? "main",
+      ...(input.domain === undefined ? {} : { domain: input.domain }),
       ...(input.clientIdVar === undefined ? {} : { clientIdVar: input.clientIdVar }),
       ...(input.tenantIdVar === undefined ? {} : { tenantIdVar: input.tenantIdVar }),
       ...(input.subscriptionIdVar === undefined
@@ -174,8 +178,12 @@ export const AZURE_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
         : { subscriptionIdVar: input.subscriptionIdVar }),
       ...(input.dockerfile === undefined ? {} : { dockerfile: input.dockerfile }),
       ...(input.buildArgs === undefined ? {} : { buildArgs: input.buildArgs }),
+      ...(input.containerPort === undefined ? {} : { containerPort: input.containerPort }),
+      ...(input.healthPath === undefined ? {} : { healthPath: input.healthPath }),
+      ...(input.secretNames === undefined ? {} : { secretNames: input.secretNames }),
+      ...(input.appEnv === undefined ? {} : { appEnv: input.appEnv }),
     }),
-  workflowTemplate: { id: "azure-deploy", revision: 1 },
+  workflowTemplate: { id: "azure-deploy", revision: 2 },
 };
 
 export default AZURE_MANAGED_PROVIDER;

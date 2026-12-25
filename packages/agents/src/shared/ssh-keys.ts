@@ -183,9 +183,14 @@ export async function readDeployPublicKey(
 
 const PASSWORD_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 
-/** Random password safe in URLs, dotenv files and shells (letters and digits only). */
+/**
+ * Random password safe in URLs, dotenv files and shells (letters and digits only). It has a capital,
+ * a small letter and a digit, which Azure's databases ask of a password.
+ */
 export function randomPassword(length = 32): string {
-  let out = "";
-  for (let i = 0; i < length; i++) out += PASSWORD_ALPHABET[randomInt(PASSWORD_ALPHABET.length)];
-  return out;
+  for (;;) {
+    let out = "";
+    for (let i = 0; i < length; i++) out += PASSWORD_ALPHABET[randomInt(PASSWORD_ALPHABET.length)];
+    if (length < 3 || [/[A-Z]/, /[a-z]/, /\d/].every((kind) => kind.test(out))) return out;
+  }
 }

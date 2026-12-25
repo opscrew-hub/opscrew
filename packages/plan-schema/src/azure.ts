@@ -203,7 +203,7 @@ export const AzureTargetSchema = z
       } else if (target.preset === "lean" && target.guardrails.noFrontDoorOnLean !== false) {
         issue(
           ["components", "edge", "service"],
-          'refuses Azure Front Door ($35/mo base) on the "lean" preset: use Cloudflare or built-in Container Apps TLS, or record an exception for "noFrontDoorOnLean"',
+          'refuses Azure Front Door ($35/mo base) on the "lean" preset: use Cloudflare or the built-in TLS of its compute, or record an exception for "noFrontDoorOnLean"',
         );
       }
     }
