@@ -411,7 +411,7 @@ describe.skipIf(process.platform === "win32")("the start script's helper (#609)"
     );
     const body = `#!/bin/sh\nsleep 1\n${BODY.slice("#!/bin/sh\n".length)}`;
     deploy({ [SCRIPT]: body, [LIST]: "one\n" });
-    run(helper(sha256Hex(body)));
+    expect(run(helper(sha256Hex(body)))).toMatchObject({ code: 0, err: "" });
     expect(existsSync(at("/evil"))).toBe(false);
   });
 

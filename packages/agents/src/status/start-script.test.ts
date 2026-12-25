@@ -65,7 +65,7 @@ describe("a native game's start script in opscrew status (#609)", () => {
     const last = `${key}\n-----END PRIVATE KEY-----\n${"y".repeat(490)} hunter2\n`;
     const status = await read("failed", record("failed", `exit=1\n\n${last}`));
     expect(JSON.stringify(status)).not.toContain("MIIE");
-    expect(status?.lines?.at(-1)).toBe(`${"y".repeat(490)} [redacte`);
+    expect(status?.lines?.at(-1)).toBe(`${"y".repeat(490)} [redacted`);
   });
 
   it("says that the script used up the memory", async () => {
