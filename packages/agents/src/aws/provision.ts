@@ -97,6 +97,8 @@ import { AWS_RENDERED_FILES, removedText, removeUnrendered } from "../shared/man
 import { deployedResources } from "../shared/managed-place";
 import { managedAppServices } from "../shared/managed-services";
 import { isWordPressSite } from "../shared/wordpress-site";
+import { fileRulesInput } from "../snapshot/cloud-files-rules";
+import { deletesOldVersions, fileVersionsText } from "../snapshot/cloud-files-text";
 import { readAppValues } from "../values/record";
 import { awsHostFiles } from "./host";
 import {
@@ -263,6 +265,8 @@ export interface AwsProvisionResult {
   readonly dnsRecords: readonly ManagedDnsRecord[];
   /** The Cloudflare records plan's hash while it waits for approval (`planOnly`). */
   readonly dnsPlanHash?: string;
+  /** What the approval of the plan takes typed, when it takes something (`planOnly`). */
+  readonly typedName?: string;
   /**
    * An ec2-compose host's public address (`instance_public_ip`), once applied or up to date: where
    * provision pins its SSH host key and the deploy reaches it (#87).
@@ -1496,6 +1500,7 @@ export async function runAwsProvision(
     // CloudFront's probe rule leaves a WordPress site's sign-in open (T8313).
     ...((await isWordPressSite(deps.paths)) ? { wordpress: true } : {}),
     ...probeRenderInputs(plan),
+    ...(await fileRulesInput(deps, { plan, connector, outputs: previous, held })),
   };
   const hclFiles = plugin.renderHcl(hclInput);
 
@@ -1680,6 +1685,16 @@ export async function runAwsProvision(
 
   values.newDatabase?.(planSummary.changes);
   const dnsInput = { plan, target: rendered, zone: options.cloudflare };
+  const serviceName = `opscrew-${plan.app.name}-${deps.paths.environment}`;
+  const autoscale = plugin.describeAutoscale?.({ target, serviceName });
+  const scaleInRemoval =
+    autoscale?.allowScaleInRemoval === true ||
+    target.components.compute?.config.allowScaleInRemoval === true;
+  const requiresDestroyApproval =
+    planSummary.hasDestroy || scaleInRemoval || deletesOldVersions(planSummary);
+  const confirmPhrase = scaleInRemoval
+    ? `${plan.app.name}-${deps.paths.environment}`
+    : plan.app.name;
   if (options.planOnly === true) {
     for (const text of deleted) deps.reporter.warn(text);
     // The records plan of what an earlier apply left in the state, so a script can approve it too.
@@ -1696,6 +1711,7 @@ export async function runAwsProvision(
       applied: false,
       writtenSecretNames: [],
       dnsRecords: dns.records,
+      ...(requiresDestroyApproval ? { typedName: confirmPhrase } : {}),
       ...(dns.pendingHash === undefined ? {} : { dnsPlanHash: dns.pendingHash }),
     };
   }
@@ -1722,17 +1738,8 @@ export async function runAwsProvision(
     };
   }
 
-  const serviceName = `opscrew-${plan.app.name}-${deps.paths.environment}`;
-  const autoscale = plugin.describeAutoscale?.({ target, serviceName });
-  const scaleInRemoval =
-    autoscale?.allowScaleInRemoval === true ||
-    target.components.compute?.config.allowScaleInRemoval === true;
-  const requiresDestroyApproval = planSummary.hasDestroy || scaleInRemoval;
-  const confirmPhrase = scaleInRemoval
-    ? `${plan.app.name}-${deps.paths.environment}`
-    : plan.app.name;
   const approvalTitle = `Apply AWS ${target.preset} plan for ${plan.app.name} (${target.region})`;
-  const baseDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${deleted.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${databaseTlsText(target)}${await managedValuesText(values, previous, STORE)}`;
+  const baseDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${deleted.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${await managedValuesText(values, previous, STORE)}`;
   const approvalDetails =
     autoscale === undefined ? baseDetails : `${baseDetails} ${autoscale.summary}`;
   const decision = await deps.approvals.request({

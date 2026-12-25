@@ -69,6 +69,8 @@ import {
 } from "../shared/managed-dns";
 import { AZURE_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
 import { managedAddresses } from "../shared/managed-services";
+import { fileRulesInput } from "../snapshot/cloud-files-rules";
+import { deletesOldVersions, fileVersionsText } from "../snapshot/cloud-files-text";
 import { deletedParts, deployedParts, partsOfTarget, plannedChanges } from "./deployed";
 import {
   type AzurePluginOptions,
@@ -452,6 +454,8 @@ export async function runAzureProvision(
   });
   renderedFiles.add(plan.cicd.workflowPath);
 
+  const fileRules = await fileRulesInput(deps, { plan, connector, outputs: before, held });
+
   /** `binding` marks the round that follows the records, after this run already applied once. */
   const round = async (bind: boolean, binding = false): Promise<Round> => {
     const rendered = bind || chosenBinding ? withBinding(target, apex, bind) : target;
@@ -467,6 +471,7 @@ export async function runAzureProvision(
       ...dataTaskInput(plugin, target),
       secretNames: values.names,
       ...managedRenderInputs(plan),
+      ...fileRules,
     });
     for (const file of hclFiles) safeRepoPath(infraDir, file.path);
     await mkdir(infraDir, { recursive: true });
@@ -542,15 +547,16 @@ export async function runAzureProvision(
       return { planSummary, policyResults, outputs: earlier };
     }
 
+    const deletes = planSummary.hasDestroy || deletesOldVersions(planSummary);
     const approvalTitle = `Apply Azure ${target.preset} plan for ${plan.app.name} (${target.region})`;
-    const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${lost === "" ? "" : ` ${lost}`}${dataTaskText(planSummary.changes)}${databaseTlsText(target)}${binding ? "" : await managedValuesText(values, withCache(earlier), STORE)}`;
+    const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${lost === "" ? "" : ` ${lost}`}${dataTaskText(planSummary.changes)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${binding ? "" : await managedValuesText(values, withCache(earlier), STORE)}`;
     const decision = await deps.approvals.request({
       kind: "iac-apply",
       title: approvalTitle,
       details: approvalDetails,
       planHash: planSummary.planHash,
       policy: policyResults,
-      ...(planSummary.hasDestroy ? { allowDestroy: true, confirmPhrase: plan.app.name } : {}),
+      ...(deletes ? { allowDestroy: true, confirmPhrase: plan.app.name } : {}),
     });
     // The run already applied its first plan and wrote the records: the binding waits for its own
     // approval, by the saved plan's hash, instead of failing as if nothing had changed.
@@ -564,7 +570,7 @@ export async function runAzureProvision(
       );
     }
     await deps.approvals.assertApprovedPlan(planSummary.planHash, {
-      allowDestroy: planSummary.hasDestroy,
+      allowDestroy: deletes,
     });
 
     if (!binding) await values.keep();

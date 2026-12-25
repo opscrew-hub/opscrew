@@ -234,6 +234,7 @@ import { requirePortsApart, sharedPortsOf } from "../shares/ports";
 import { sharedWebProblem, webSourcesMisfit } from "../shares/web";
 import { letsIn } from "../shares/web-ports";
 import { databaseAt } from "../snapshot/cloud";
+import { deletesOldVersions } from "../snapshot/cloud-files-text";
 import { requireNoUnfinishedRestore } from "../snapshot/cloud-restore-record";
 import { neverRan } from "../snapshot/never-ran";
 import { takeSnapshot } from "../snapshot/take";
@@ -4487,10 +4488,22 @@ async function provisionManagedCloud(
           appNote: await managedCacheNote(deps, plan, arch?.facts),
         })
       : {};
+  // The plan's own counts don't say that it takes a name when it is a rule that deletes.
+  const typedName =
+    options.planOnly !== true
+      ? undefined
+      : "typedName" in result && typeof result.typedName === "string"
+        ? result.typedName
+        : deletesOldVersions(result.planSummary)
+          ? plan.app.name
+          : undefined;
   return {
     applied: result.applied,
     outputs: result.applyResult?.outputs ?? {},
     planHash: result.planSummary.planHash,
+    ...(typedName === undefined
+      ? {}
+      : { typedNames: { [result.planSummary.planHash]: { phrase: typedName, deletes: true } } }),
     ...(result.dnsPlanHash === undefined ? {} : { cloudflarePlanHash: result.dnsPlanHash }),
     ...pr,
   };

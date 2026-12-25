@@ -36,6 +36,7 @@ import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   approveManagedRotation,
   type ManagedDatabaseAt,
+  previousOutputs,
   requireManagedAccess,
   requireSameAccount,
   rotationCommand,
@@ -50,6 +51,7 @@ import {
 } from "../shared/managed-dns-removal";
 import { nothingToDestroy } from "../shared/managed-place";
 import { requireNoCopies } from "../snapshot/cloud-copy";
+import { type FileRulesInput, fileRulesRenders } from "../snapshot/cloud-files-rules";
 import {
   type AzurePluginOptions,
   azureEngineEnv,
@@ -258,7 +260,7 @@ export async function runAzureDrift(
   await requireManagedAccess(deps, plugin, connector);
   const secretNames = await managedStoreNames(deps, plan, connector, target.region);
   /** The files with the domain bound or not: provision binds it once its records are in DNS. */
-  const render = (rendered: AzureTarget) =>
+  const render = (rendered: AzureTarget, rules: FileRulesInput) =>
     plugin.renderHcl({
       appName: plan.app.name,
       environment: deps.paths.environment,
@@ -271,9 +273,14 @@ export async function runAzureDrift(
       ...dataTaskInput(plugin, target),
       secretNames,
       ...managedRenderInputs(plan),
+      ...rules,
     });
 
-  const renders = [target, withBinding(target, false), withBinding(target, true)].map(render);
+  const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
+  const outputs = await previousOutputs(options.engine, infraDir, deps.env);
+  const renders = [target, withBinding(target, false), withBinding(target, true)].flatMap((one) =>
+    fileRulesRenders(target, outputs).map((rules) => render(one, rules)),
+  );
   return managedDrift(deps, { plan, engine: options.engine, renders });
 }
 

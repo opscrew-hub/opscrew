@@ -27,6 +27,7 @@ import type {
 } from "@opscrew/contracts";
 import { runAwsDataTask } from "./data-task";
 import { awsDatabaseCopies } from "./database-copy";
+import { awsFileRules, awsFileStore, type Tools } from "./file-store";
 
 /** Standalone user-facing error matching OpsCrew's `{ code, message, hint }` contract without importing `@opscrew/core`. */
 export class AwsProviderError extends Error {
@@ -74,7 +75,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 /** Signs an AWS HTTP request with Signature Version 4 (AWS4-HMAC-SHA256). */
 export function signAwsV4Request(input: {
-  readonly method: "GET" | "POST" | "PUT" | "DELETE";
+  readonly method: "GET" | "HEAD" | "POST" | "PUT" | "DELETE";
   readonly url: string;
   readonly service: string;
   readonly region: string;
@@ -274,6 +275,31 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
 } {
   const now = () => deps.now?.() ?? new Date();
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  /** What the calls to the app's file bucket need. */
+  const s3Tools = (region: string): Tools => ({
+    async send({ method, path, headers, body }) {
+      const url = `${endpointFor(deps, "s3", region)}${path}`;
+      const signed = signAwsV4Request({
+        method,
+        url,
+        service: "s3",
+        region,
+        body,
+        headers,
+        credentials: readAwsCredentials(deps),
+        now: now(),
+      });
+      const res = await deps.fetch(url, {
+        method,
+        headers: signed,
+        ...(body === "" ? {} : { body }),
+      });
+      return { status: res.status, headers: res.headers, text: await res.text() };
+    },
+    permissionHint,
+    deps,
+    sleep,
+  });
   const passwordPolls = deps.maxPollAttempts ?? 120;
   const defaultRegion = deps.env.AWS_REGION?.trim() || "us-east-1";
 
@@ -1004,6 +1030,9 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
 
     runDataTask: (input) => runAwsDataTask({ call: callJsonApi, deps, sleep }, input),
 
+    fileStore: ({ region, files }) => awsFileStore(s3Tools(region), files),
+
+    fileRules: ({ region, outputs }) => awsFileRules(s3Tools(region), outputs.uploads_bucket_name),
     ...awsDatabaseCopies({
       query: (region, params) =>
         callQueryApi({ service: "rds", region, params: { ...params, Version: "2014-10-31" } }),

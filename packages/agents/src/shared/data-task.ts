@@ -11,21 +11,27 @@ import type {
   ResourceChange,
 } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
-import { DATA_TASK_MARK, dataTask } from "@opscrew/iac-templates";
+import { DATA_TASK_MARK, dataTask, FILES_TASK_IMAGE } from "@opscrew/iac-templates";
 import { managedAddresses, managedAppServices } from "./managed-services";
 
 /** The data task's name in every cloud's infrastructure files. */
 export const DATA_TASK_NAME = "data_task";
 
-/** What a cloud's renderer needs for the data task; nothing for an app without its database. */
+/**
+ * What a cloud's renderer needs for the data task, which only an app with its database gets, and the
+ * image of the one that puts files back, which the renderer uses for an app with a file bucket.
+ */
 export function dataTaskInput(
   plugin: Pick<ManagedCloudProviderDefinition, "appServices">,
   target: unknown,
-): { dataTask?: ManagedCloudDataTask } {
+): { dataTask?: ManagedCloudDataTask; filesImage: string } {
   const { database } = managedAppServices(plugin, target);
-  if (database === undefined) return {};
+  if (database === undefined) return { filesImage: FILES_TASK_IMAGE };
   const { image, script, transferImage, transferScript } = dataTask(database.engine);
-  return { dataTask: { image, script, transferImage, transferScript } };
+  return {
+    dataTask: { image, script, transferImage, transferScript },
+    filesImage: FILES_TASK_IMAGE,
+  };
 }
 
 /** The resource that is the task itself, by cloud. */

@@ -50,6 +50,7 @@ import {
 import { nothingToDestroy } from "../shared/managed-place";
 import { isWordPressSite } from "../shared/wordpress-site";
 import { requireNoCopies } from "../snapshot/cloud-copy";
+import { fileRulesRenders } from "../snapshot/cloud-files-rules";
 import {
   type AwsPluginOptions,
   loadAwsPlugin,
@@ -302,7 +303,7 @@ export async function runAwsDrift(
   const ranges = ec2Compose ? await proxyRanges(deps, plan) : undefined;
   const endpointUrl = options.endpointUrl ?? deps.env.AWS_ENDPOINT_URL;
 
-  const expectedFiles = plugin.renderHcl({
+  const hclInput = {
     appName: plan.app.name,
     environment: deps.paths.environment,
     target,
@@ -332,9 +333,13 @@ export async function runAwsDrift(
     ...dataTaskInput(plugin, target),
     ...((await isWordPressSite(deps.paths)) ? { wordpress: true } : {}),
     ...probeRenderInputs(plan),
-  });
+  };
 
-  return managedDrift(deps, { plan, engine: options.engine, renders: [expectedFiles] });
+  return managedDrift(deps, {
+    plan,
+    engine: options.engine,
+    renders: fileRulesRenders(target).map((rules) => plugin.renderHcl({ ...hclInput, ...rules })),
+  });
 }
 
 /** Canonical RDS identifier matching `aws_db_instance.app.identifier` in `@opscrew/provider-aws`. */

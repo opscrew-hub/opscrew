@@ -143,6 +143,48 @@ and the message says what to do. For files and a message broker, use a service o
 the app its settings. **An app that already has a bucket of OpsCrew's keeps it**, also when you run
 `design` again.
 
+### Old versions of the app's files
+
+OpsCrew's own Cloud Storage bucket keeps the old version of each file that the app replaces or deletes, for as long as
+the database's backups are kept and never for less than 7 days. The next `opscrew provision` of an app
+from before turns this on: its approval says so, and it replaces nothing. Old versions cost storage like
+any other file.
+
+That approval takes the app's name typed when it can delete old versions that are kept today: the first
+time on a bucket that was there before, whenever the time gets shorter, and when the plan sets OpsCrew's
+rule again because someone removed or changed it outside OpsCrew.
+
+**A lifecycle rule of your own stays.** OpsCrew looks for one before the plan. When the bucket has one,
+OpsCrew changes no rule and adds none, and says so. Old versions are then kept until a rule there deletes
+them. A rule that OpsCrew added before stays beside yours and goes on deleting: Google has one list of
+rules, which OpsCrew would have to write anew, yours included, to take its own away. Delete it yourself
+if you want only yours. OpsCrew can't tell a new file from one whose old version a rule deleted, so
+putting files back then removes no file as new. Google's rules have no name, so OpsCrew knows its own by
+what it does: one that deletes replaced versions after as many days, and has no other condition, counts
+as OpsCrew's.
+
+Putting files back to an earlier moment copies old versions on top and deletes the files that weren't
+there then, which leaves their versions too. So it can be undone the same way while the bucket keeps
+those versions: **the result names the moment that undoes it**, just before its first change. Give exactly
+that one, since what the app wrote before the run then stays. You approve how many files change, come back and are removed, with the first names. A
+file that the app writes after OpsCrew looked is left as it is. When a run stops halfway, the same
+command does what is left.
+
+**The command for it isn't in OpsCrew yet**: `opscrew restore` gets it together with the restore of the
+database. Until then, copy an old version back in the Google Cloud console (the file's Version history).
+
+What can't come back:
+
+- A file whose old version is gone: replaced or deleted longer ago than those days, or before the bucket kept versions.
+- The content type or metadata of a file, when only those changed: OpsCrew compares what is in the files.
+- For a moment longer ago than about 7 days, or from before the bucket kept versions, OpsCrew can't tell a new file from
+  one whose old version is gone. It then leaves every file without a version from that moment as it is,
+  and says how many. It does the same with what is left of a run after two hours.
+
+Google Cloud also keeps what is deleted from the bucket for another 7 days (soft delete), unless you
+turned that off, and counts its storage. `opscrew destroy` can delete the bucket only once it is empty,
+old versions included.
+
 ### The data task
 
 OpsCrew's data task is one container inside the app's network. It reads the app's database to check a

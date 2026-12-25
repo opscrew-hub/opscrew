@@ -56,6 +56,9 @@ function byDigest(ref: string): string {
   return `docker.io/${bare.includes("/") ? bare : `library/${bare}`}@${digest}`;
 }
 
+/** What runs the program that puts an app's files back inside its network, on Azure. */
+export const FILES_TASK_IMAGE = byDigest(IMAGES.nodeAlpine.ref);
+
 /** What the clouds' packages run for a database of `engine`. */
 export function dataTask(engine: DataTaskEngine) {
   return {

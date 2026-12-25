@@ -21,12 +21,16 @@ import type {
 } from "@opscrew/contracts";
 import { runAzureDataTask } from "./data-task";
 import { azureDatabaseCopies } from "./database-copy";
+import { runAzureFilesTask } from "./files-task";
 
 const ARM_BASE = "https://management.azure.com";
 /** The keys of an Azure Managed Redis are read with this version of its API. */
 const REDIS_API_VERSION = "2025-07-01";
 const VAULT_API_VERSION = "7.4";
 const CONTAINER_APPS_API_VERSION = "2024-03-01";
+const STORAGE_API_VERSION = "2023-05-01";
+/** OpsCrew's own rule in the lifecycle policy of the app's storage, by its name there. */
+export const OLD_VERSIONS_RULE = "old-versions";
 /** Azure gives a new role in up to ten minutes: how long a first write waits for it. */
 const ROLE_WAIT = { tries: 40, ms: 15_000 };
 const LOG_ANALYTICS_BASE = "https://api.loganalytics.io";
@@ -1190,6 +1194,41 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
         },
         input,
       ),
+
+    putFilesBack: (input) =>
+      runAzureFilesTask(
+        {
+          arm: armRequest,
+          call: serviceCall,
+          refused,
+          apiVersion: CONTAINER_APPS_API_VERSION,
+          deps,
+          sleep,
+        },
+        input,
+      ),
+
+    async fileRules({ appName, environment, outputs }) {
+      const { storage_url: url } = outputs;
+      const account =
+        typeof url === "string" ? /^https:\/\/([a-z0-9]{3,24})\./.exec(url)?.[1] : undefined;
+      if (account === undefined) return { yours: false };
+      const policy = `/subscriptions/{subscriptionId}/resourceGroups/${encodeURIComponent(azureResourceGroupName(appName, environment))}/providers/Microsoft.Storage/storageAccounts/${account}/managementPolicies/default`;
+      const res = await armRequest("GET", `${policy}?api-version=${STORAGE_API_VERSION}`);
+      // No policy at all, or no such storage any more.
+      if (res.status === 404) return { yours: false };
+      if (!succeeded(res.status)) {
+        throw new AzureProviderError(
+          "COMMAND_FAILED",
+          `Azure didn't show the lifecycle rules of the app's storage (HTTP ${res.status}): ${answered(res.text)}`,
+        );
+      }
+      const at = (value: unknown, name: string) => (isObject(value) ? value[name] : undefined);
+      const rules = at(at(at(res.json, "properties"), "policy"), "rules");
+      const yours =
+        Array.isArray(rules) && rules.some((rule) => at(rule, "name") !== OLD_VERSIONS_RULE);
+      return yours ? { yours } : { yours, left: account };
+    },
 
     async listSnapshots(input): Promise<readonly ManagedCloudSnapshotEntry[]> {
       const service = input.service ?? "flexible-postgres";
