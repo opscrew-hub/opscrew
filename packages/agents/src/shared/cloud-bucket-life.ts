@@ -24,6 +24,7 @@ import { type DeployPlan, isManagedCloudTarget } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
+import { requireNoUnfinishedFiles } from "../snapshot/cloud-restore-record";
 import { storageVariableKind } from "./app-env";
 import { requestApproval } from "./approvals";
 import { connectedBucket, connectedBucketValue, MANAGED_BUCKET } from "./cloud-bucket";
@@ -260,6 +261,7 @@ export async function requireBucketKept(
     deps.reporter.warn(`${message} ${hint}`);
     return undefined;
   }
+  if (planOnly !== true) await requireNoUnfinishedFiles(deps, plan, "delete the app's bucket");
   const at = { plan, connector, region };
   const { emptyBucket } = connector;
   const count = await beforeChanges(deps, () => lossText(deps, at, { name, whose: "app" }));
@@ -462,6 +464,8 @@ export async function bucketAtDestroy(
   const file = leftFile(deps, plan);
   const left = (await readValidJson(file, LeftSchema))?.name;
   if (inState === undefined && left === undefined && !deleteData) return nothing;
+  // It writes to the bucket, and can't go on once the app is gone.
+  await requireNoUnfinishedFiles(deps, plan, "destroy the app");
   const connector = await input.connect();
   const at: AtCloud = { plan, region, connector };
   const look = async (name: string | undefined) =>

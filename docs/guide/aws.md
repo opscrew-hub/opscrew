@@ -312,7 +312,7 @@ command does what is left.
 puts the database back first, then the files: see
 [A restore on AWS, Azure or Google Cloud](snapshots.md#a-restore-on-aws-azure-or-google-cloud).
 Until a restore of files that you began on this computer has ended, `npx opscrew provision` doesn't take the app's bucket from
-it. OpsCrew doesn't know of one that began on another computer.
+it or delete it, and `npx opscrew destroy` doesn't start. OpsCrew doesn't know of one that began on another computer.
 
 What can't come back:
 
