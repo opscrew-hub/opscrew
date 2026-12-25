@@ -718,7 +718,7 @@ export async function appHealth(
       return last.status === "fail" ? undefined : true;
     },
     {
-      timeoutMs: HEALTH_WAIT_MS,
+      timeoutMs: Math.max(HEALTH_WAIT_MS, (plan.deploy.healthTimeoutSeconds ?? 0) * 1000),
       intervalMs: HEALTH_INTERVAL_MS,
       ...(services.sleep === undefined ? {} : { sleep: services.sleep }),
       ...(services.now === undefined ? {} : { now: services.now }),

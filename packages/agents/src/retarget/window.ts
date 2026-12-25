@@ -3,9 +3,17 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import type { DockerClient } from "@opscrew/connector-docker";
 import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL } from "@opscrew/connector-portainer";
-import { listText, OpsCrewError, replaceNames, upperFirst, writeFileAtomic } from "@opscrew/core";
+import {
+  durationText,
+  listText,
+  OpsCrewError,
+  replaceNames,
+  upperFirst,
+  writeFileAtomic,
+} from "@opscrew/core";
 import {
   checkEnvironmentKey,
+  companionServices,
   POSTGRES_OWNER,
   portainerStackName,
   processServices,
@@ -52,7 +60,7 @@ import { type MountDelta, mountDelta } from "./delta";
 import { oldPrimaries } from "./old-primary";
 import type { MoveServer } from "./removal";
 import type { DeployedState } from "./server-ops";
-import { AppClosedError } from "./server-ops";
+import { AppClosedError, webReadyTimeoutMs } from "./server-ops";
 import { assertDistinctServers } from "./servers";
 import {
   auditMove,
@@ -119,8 +127,6 @@ export function stepIndex(step: Retarget["step"]): number {
 export function stepBefore(step: Retarget["step"], other: Retarget["step"]): boolean {
   return stepIndex(step) < stepIndex(other);
 }
-
-const HEALTH_WAIT_MS = 5 * 60_000;
 
 /** The stateful services on the app's server, which stop and start around the copy. */
 function statefulServices(plan: DeployPlan): string[] {
@@ -1145,6 +1151,10 @@ async function runWindow(
     await audited(session, "start services", freshWords, () =>
       fresh.startServices(session, freshServices),
     );
+    // On their copied folders, before the release command, which may need them.
+    if (companionServices(plan).length > 0) {
+      await audited(session, "start companions", freshWords, () => fresh.startCompanions(session));
+    }
     if (postgres !== undefined && dump !== undefined) {
       await restoreDatabase(copying, postgres, dump, () => {
         changed.restoring = true;
@@ -1306,17 +1316,17 @@ async function requireCleanStop(
   );
 }
 
-/** Waits up to 5 minutes for the app to answer its health route on the new side. */
+/** Waits ({@link webReadyTimeoutMs}) for the app to answer its health route on the new side. */
 async function waitHealthy(session: MoveBase, fresh: MoveSide): Promise<void> {
   const healthy = await pollUntil(async () => ((await fresh.healthy(session)) ? true : undefined), {
-    timeoutMs: HEALTH_WAIT_MS,
+    timeoutMs: webReadyTimeoutMs(session.plan),
     intervalMs: 5000,
     ...waitsOf(session.services),
   });
   if (healthy) return;
   throw new OpsCrewError(
     "COMMAND_FAILED",
-    `The app on ${sideWords(session.plan.target, "new")} did not answer on its health route (${requireWebProcess(session.plan, "the move window").healthPath}) within 5 minutes.`,
+    `The app on ${sideWords(session.plan.target, "new")} did not answer on its health route (${requireWebProcess(session.plan, "the move window").healthPath}) within ${durationText(webReadyTimeoutMs(session.plan))}.`,
     {
       hint: "Look at the app's logs there (as deploy: `docker compose logs --tail 200 app` in the app's folder; in Portainer: the app container's logs).",
     },
@@ -1537,7 +1547,7 @@ export async function restartOldApp(
     }
     // The app starts even when a service didn't: it may serve without it. The failure is said.
     try {
-      if (!closed) await old.startApp(session);
+      await (closed ? old.startCompanions(session) : old.startApp(session));
     } catch (error) {
       if (error instanceof AppClosedError) {
         // Closed since that look.
@@ -1668,6 +1678,7 @@ export async function startOnWholeCopy(session: MoveSession): Promise<void> {
   await audited(session, "start the app on its copied data", words, async () => {
     try {
       await fresh.startServices(session, statefulServices(plan));
+      await fresh.startCompanions(session);
       // Its own words speak of the old side's data, and of a size nobody can measure any more.
       await fresh.release(session, Number.POSITIVE_INFINITY).catch((error: unknown) => {
         throw new OpsCrewError(

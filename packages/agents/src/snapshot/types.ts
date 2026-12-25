@@ -158,6 +158,8 @@ export interface DrillReport {
   removal?: "removed" | "kept" | "failed";
   /** A fixed word: why it was skipped or failed, or the part that did not restore. */
   reason?: string;
+  /** With the reason `start`: the companion that did not start or get healthy on the copy (#617). */
+  companion?: string;
   /** Restored services of the stop-only kinds: their data keeps production's logins. */
   ownLogins: string[];
 }

@@ -23,6 +23,7 @@ import {
 } from "@opscrew/connector-portainer";
 import { errorMessage, listText, OpsCrewError } from "@opscrew/core";
 import {
+  companionsInOrder,
   IMAGES,
   NO_VERSION_MARK,
   PORTAINER_STACK_VARIABLES,
@@ -344,6 +345,11 @@ export function appContainers(plan: DeployPlan, containers: readonly DockerConta
   return containers.filter((container) =>
     names.includes(container.labels[COMPOSE_SERVICE_LABEL] ?? ""),
   );
+}
+
+/** The companions among the stack's containers, which use its folders too, in the order they start. */
+export function companionContainers(plan: DeployPlan, containers: readonly DockerContainer[]) {
+  return companionsInOrder(plan).flatMap(({ name }) => ofService(containers, name));
 }
 
 /** True for a container that runs, or that Docker keeps restarting: it can write its data. */

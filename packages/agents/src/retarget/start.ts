@@ -45,7 +45,12 @@ import { pythonSettingsOf } from "../design/python-runtime";
 import { rubySettingsOf } from "../design/ruby-runtime";
 import { withoutServerCost } from "../design/servers";
 import { ownServerFreeDiskGb } from "../design/sizing";
-import { deployStrategyFor, ROLLING_NOTE, snapshotSettings } from "../design/strategy";
+import {
+  deployStrategyFor,
+  keptHealthTimeout,
+  ROLLING_NOTE,
+  snapshotSettings,
+} from "../design/strategy";
 import { forgetHostKeys } from "../destroy/deletion";
 import { followsBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
@@ -622,6 +627,7 @@ async function cloudSide(
       ...deployStrategyFor(chosen, plan.storage?.sqlite !== undefined),
       drainSeconds: plan.deploy.drainSeconds,
       ...snapshotSettings(plan.deploy),
+      ...keptHealthTimeout(chosen.target, plan.deploy),
     },
   };
 }
