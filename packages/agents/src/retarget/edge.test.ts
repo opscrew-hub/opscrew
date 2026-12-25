@@ -8,7 +8,7 @@ import { findExecutable } from "@opscrew/core";
 import { DEPLOY_SECRETS } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { readServerAddresses, writePlan } from "../shared";
+import { readServerAddresses, updateServerAddresses, writePlan } from "../shared";
 import { generatedValuesFile } from "../shared/app-secrets";
 import {
   ACME_TOKEN,
@@ -141,6 +141,8 @@ describe.skipIf(!findExecutable("git"))("opscrew retarget behind a third-party e
     expect(text).toContain(fresh);
     expect(text).toContain("OPSCREW_BUNNY_ACME_KEY");
     expect(text).toContain("Keep the old key until");
+    expect(text).toContain("`opscrew retarget --abort`");
+    expect(text).toContain("delete the new key");
     // The terminal alone has the address.
     expect(JSON.stringify(h.audit.entries)).not.toContain(fresh);
     expect(h.handler.requests.map(({ details }) => details).join("\n")).not.toContain(fresh);
@@ -427,6 +429,44 @@ describe.skipIf(!findExecutable("git"))("opscrew retarget behind a third-party e
       expect(ran[0]).toBe(true);
       expect(error.message).toContain("nothing was removed");
       expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+    });
+
+    it("starts it before the cloud's access is checked, by a run and by --finish", async () => {
+      for (const again of [
+        (h: MoveHarness) => run(h, {}),
+        (h: MoveHarness) => finishRetarget(h.deps, { services: h.services, confirm: h.confirm }),
+      ]) {
+        const { h } = await stillOld();
+        crashOn(h, "stop app");
+        await run(h, { to: "digitalocean" }).catch(() => undefined);
+        expect(h.hosts.host(OLD_IPV4).app).toBe(false);
+        h.services.providers = {
+          ...h.services.providers,
+          digitalocean: {
+            configured: true,
+            verify: async () => ({ ok: false, message: "expired" }),
+          },
+        };
+        const error = await caught(again(h));
+        expect(error.code).toBe("CREDENTIALS_INVALID");
+        expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+        expect(await checking(h)).toBeUndefined();
+      }
+    });
+
+    it("names the command when another computer's check may have stopped it", async () => {
+      const { h } = await stillOld();
+      crashOn(h, "stop app");
+      await run(h, { to: "digitalocean" }).catch(() => undefined);
+      // Another computer's record doesn't say so.
+      await updateServerAddresses(h.paths, (current) => ({
+        ...current,
+        retarget: { ...current.retarget, edgeOrigin: { at: "new" } },
+      }));
+      const error = await caught(run(h, {}));
+      expect(error.message).toContain("within 5 minutes");
+      expect(error.hint).toContain("on another computer");
+      expect(error.hint).toContain("docker compose up -d app");
     });
 
     it("takes a stop that fails for no proof, and a later run goes on", async () => {
