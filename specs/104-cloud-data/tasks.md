@@ -54,4 +54,5 @@ Starts once #540 is merged. One pull request for T10401 to T10404 and T10408
   Files: on AWS, restore one uploaded in parts and check that its ETag matches the source's; on
   Azure, check that a deleted file's versions are listed (`include=versions`).
   On Azure, bring a deleted file back, then restore to the moment the run printed: the file goes.
+  Run that undo once more: nothing changes. Check too that an old version still has its copy source.
   On each cloud, provision an app whose bucket has a lifecycle rule of the user's: the rule stays.
