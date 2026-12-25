@@ -437,17 +437,45 @@ describe.skipIf(!findExecutable("git"))("moving an app to Azure (feature 104)", 
     expect(bind).toMatchObject({ step: "switched", done: false });
     const hash = bind.pendingPlanHash;
     expect(hash).toBeDefined();
+    const until = "error in the place of the app until this";
+    expect(bind.next.join("\n")).toContain(until);
+    const plan = h.handler.requests.findLast(({ planHash }) => planHash === hash);
+    expect(plan?.details).toContain(until);
+    const first = h.handler.requests.find(({ title }) => title.startsWith("Apply Azure"));
+    expect(first?.details).not.toContain(until);
     h.cli.approve = hash;
     h.failApply.log = "Error: the domain has no CNAME yet";
     const error = await caught(run(h, { approvePlanHash: hash }));
     expect(error.message).toContain(`${DOMAIN} isn't bound to the app there`);
     expect(error.message).toContain("The app's old side is kept");
+    // The apply's own way on, by the move's command.
+    expect(error.hint).toContain("Fix the cause shown above");
+    expect(error.hint).not.toContain("opscrew provision");
     h.failApply.log = undefined;
     expect(await step()).toMatchObject({ step: "switched", done: true });
     const { target } = await planOf(h);
     if (target.provider !== "azure") throw new Error("The app is on Azure.");
     expect(target.components.compute?.config.customDomain).toBe(true);
     expect(target.components.compute?.config.customDomainValidation).toBeUndefined();
+  });
+
+  it("says how to go on when the plan that binds the domain is declined", async () => {
+    const h = await cloudHarness({ cloud: "azure", dns: "other" });
+    h.byHand.proved = true;
+    await run(h, { to: "azure" });
+    await h.merge();
+    h.byHand.moved = true;
+    const { answer } = h.handler;
+    h.handler.answer = (request) =>
+      request.details?.includes("until this is applied") === true
+        ? false
+        : typeof answer === "function"
+          ? answer(request)
+          : (answer ?? true);
+    const error = await caught(run(h));
+    expect(error.message).toContain(`${DOMAIN} isn't bound to the app there`);
+    expect(error.hint).toContain("Approve that plan");
+    expect(error.hint).not.toContain("records");
   });
 
   it("goes back after the switch", async () => {

@@ -64,6 +64,7 @@ import {
   deployStep,
   httpsGap,
   makeStep,
+  requireNobodyThere,
   settle,
   switchStep,
   windowStep,
@@ -673,6 +674,7 @@ async function goOn(
     command: RUN_COMMAND,
     ...(options.services === undefined ? {} : { services: options.services }),
   });
+  await requireNobodyThere(side);
   // Users first: a window that was cut left the old app stopped.
   await clearInterrupted(side);
   const move = await openCloudMove(side, old, options);

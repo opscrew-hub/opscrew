@@ -165,6 +165,10 @@ const RecordSchema = z.strictObject({
   files: z.array(z.string()).optional(),
   /** The domain's records before the switch. */
   before: z.array(SavedRecord).optional(),
+  /** The user was shown the records to change at their own DNS provider. */
+  asked: z.boolean().optional(),
+  /** A `--finish` that was declined later lifted the old server's delete protection. */
+  unprotected: z.boolean().optional(),
   /** What OpsCrew stopped of the app there, as it was. */
   stopped: z
     .strictObject({
