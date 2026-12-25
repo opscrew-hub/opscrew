@@ -102,7 +102,14 @@ describe.skipIf(!IT_ENABLED)(
         requirements: sampleRequirements(),
         preset: "production-ha",
       });
-      for (const fileRules of [undefined, { yours: true }, { yours: false, left: true as const }]) {
+      for (const fileRules of [
+        undefined,
+        { yours: true },
+        {
+          yours: false,
+          left: "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/stshop/managementPolicies/default",
+        },
+      ]) {
         const files = renderAzureHcl({
           appName: "acme-az",
           environment: "prod",

@@ -283,6 +283,7 @@ describe("an undo of a run on Azure", () => {
     const lines = plan.lines.join("\n");
     expect(lines).toContain("This undoes OpsCrew's run that ended on");
     expect(lines).not.toContain("no record of a run");
+    expect(lines).toContain("the app itself deleted while that run went on");
     await approveCloudFiles(run, plan, "opscrew restore --files");
     await runCloudFiles(run, plan);
     expect(asks.map(({ write, undoes: its }) => [write, its])).toEqual([
@@ -441,11 +442,16 @@ describe("what the approval of a provision says of old versions", () => {
       expect(deletes([{ type, name: "app", action: "create" }], 7, 7)).toBe(true);
       expect(deletes([{ type, name: "app", action: "update" }], 7, 7)).toBe(true);
       expect(deletes([{ type, name: "app", action: "update" }], 7, 30)).toBe(false);
+      // Made anew for longer: until now nothing deleted them.
+      expect(deletes([{ type, name: "app", action: "create" }], 7, 30)).toBe(true);
+      const made = text([{ type, name: "app", action: "create" }], 7, 30);
+      expect(made).toContain("sets it again");
+      expect(made).toContain("more than 30 days ago are deleted for good");
     }
-    const google = (before: unknown[], after: unknown[]) => ({
+    const google = (before: unknown[], after: unknown[], kept = 7) => ({
       changes: [{ type: "google_storage_bucket", name: "app", action: "update" }] as never,
       planJson: {
-        output_changes: { files_kept_days: { before: 7, after: 7 } },
+        output_changes: { files_kept_days: { before: 7, after: kept } },
         resource_changes: [
           {
             type: "google_storage_bucket",
@@ -457,6 +463,14 @@ describe("what the approval of a provision says of old versions", () => {
     const rule = { action: [{ type: "Delete" }], condition: [{ days_since_noncurrent_time: 7 }] };
     expect(deletesOldVersions(google([], [rule]))).toBe(true);
     expect(deletesOldVersions(google([rule], [rule]))).toBe(false);
+    const longer = {
+      ...rule,
+      condition: [{ days_since_noncurrent_time: 30, with_state: "ARCHIVED" }],
+    };
+    const archive = { action: [{ type: "SetStorageClass" }], condition: [{ age: 9 }] };
+    expect(deletesOldVersions(google([rule], [longer], 30))).toBe(false);
+    expect(deletesOldVersions(google([], [longer], 30))).toBe(true);
+    expect(deletesOldVersions(google([archive], [longer], 30))).toBe(true);
     expect(fileVersionsText(google([], [rule]))).toContain("sets it again");
     expect(deletesOldVersions({ changes: [], planJson: {} })).toBe(false);
   });
@@ -575,10 +589,13 @@ describe.each(MANAGED_CLOUDS)("a provision on %s that ends old versions (feature
   });
 
   it.skipIf(id !== "azure")("takes OpsCrew's rule back that the state doesn't hold", async () => {
-    const { provision, storage } = await again(false, [BUCKET], { left: true });
+    const left = "/subscriptions/s/managementPolicies/default";
+    const { provision, storage, deps, plan, engine } = await again(false, [BUCKET], { left });
     await provision(true);
     expect(await storage()).toContain(`to = ${RULE}`);
-    const known = await again(false, [BUCKET, RULE], { left: true });
+    const drift = await runAzureDrift(deps, { plan, engine, githubRepo: "acme/shop" });
+    expect(drift.files.changed.filter((file) => file.endsWith("storage.tf"))).toEqual([]);
+    const known = await again(false, [BUCKET, RULE], { left });
     await known.provision(true);
     expect(await known.storage()).not.toContain("import {");
   });

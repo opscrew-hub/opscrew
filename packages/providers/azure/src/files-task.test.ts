@@ -48,6 +48,10 @@ const render = (
 const IMAGE = "node@sha256:0";
 const OWN = "network.dataSubnetCidr=10.42.14.0/27";
 
+/** The id of a lifecycle policy that is still there. */
+const LEFT =
+  "/subscriptions/sub/resourceGroups/rg-opscrew-shop-prod/providers/Microsoft.Storage/storageAccounts/stshop1a2b/managementPolicies/default";
+
 describe("the old versions an app's storage on Azure keeps (feature 104)", () => {
   it("are kept as long as the database's backups, a week at least", () => {
     for (const [sets, kinds, kept] of [
@@ -99,12 +103,13 @@ describe("the old versions an app's storage on Azure keeps (feature 104)", () =>
   it("are ended by OpsCrew's rule that is still there, which comes back into the state", () => {
     const storage = (stateResources: string[]) =>
       render(["s3"], [], IMAGE, false, {
-        fileRules: { yours: false, left: true },
+        fileRules: { yours: false, left: LEFT },
         stateResources,
       }).get("storage.tf") ?? "";
     const again = storage(["azurerm_storage_account.app"]);
     expect(again).toContain(
-      'import {\n  to = azurerm_storage_management_policy.app\n  id = "${azurerm_storage_account.app.id}/managementPolicies/default"\n}',
+      // As text: the id of an account that the same plan replaces isn't known before the apply.
+      `import {\n  to = azurerm_storage_management_policy.app\n  id = "${LEFT}"\n}`,
     );
     expect(again).toContain('resource "azurerm_storage_management_policy" "app"');
     expect(storage(["azurerm_storage_management_policy.app"])).toBe(
@@ -736,7 +741,8 @@ describe("a run of the files task on Azure (feature 104)", () => {
     }
     const { undo: _, ...without } = its;
     const other = { ...its, undo: "2026-06-02T00:00:00.000Z" };
-    for (const records of [undefined, [], [record(without)], [record(other)]]) {
+    const vague = { ...its, ended: "later" };
+    for (const records of [undefined, [], [record(without)], [record(other)], [record(vague)]]) {
       const { run, bodies } = cloud({
         states: ["Succeeded"],
         logs: [line],
@@ -759,9 +765,12 @@ describe("a run of the files task on Azure (feature 104)", () => {
   });
 
   it("says what is known of a run that says nothing", async () => {
-    await expect(cloud({ states: ["Failed"], logs: [""] }).run(true)).rejects.toThrow(
-      /ended at Azure \(Failed\)/,
-    );
+    await expect(cloud({ states: ["Failed"], logs: [""] }).run(true)).rejects.toMatchObject({
+      message: expect.stringContaining("ended at Azure (Failed)"),
+      hint: expect.stringContaining("the moment that undoes it"),
+    });
+    const counted = cloud({ states: ["Failed"], logs: [""] }).run(false);
+    await expect(counted).rejects.toMatchObject({ hint: expect.not.stringContaining("undoes") });
     await expect(
       cloud({ states: ["Succeeded"], logs: [`${FILES_MARK} {"found":1}`] }).run(true),
     ).rejects.toThrow(/couldn't read what it did/);
@@ -808,13 +817,13 @@ describe("the lifecycle rules of the app's storage on Azure (feature 104)", () =
 
   it("are the user's unless OpsCrew's is the only one", async () => {
     const { own, asked } = look({ rules: ["old-versions"] });
-    expect(await own).toEqual({ yours: false, left: true });
+    expect(await own).toEqual({ yours: false, left: LEFT });
     expect(asked.at(-1)).toContain(
       "/resourceGroups/rg-opscrew-shop-prod/providers/Microsoft.Storage/storageAccounts/stshop1a2b/managementPolicies/default?",
     );
     expect(await look({ status: 404 }).own).toEqual({ yours: false });
     // An empty policy is in the way of a new one too.
-    expect(await look({ rules: [] }).own).toEqual({ yours: false, left: true });
+    expect(await look({ rules: [] }).own).toEqual({ yours: false, left: LEFT });
     expect(await look({ rules: ["archive"] }).own).toEqual({ yours: true });
     expect(await look({ rules: ["old-versions", "archive"] }).own).toEqual({ yours: true });
     await expect(look({ status: 403 }).own).rejects.toThrow(/lifecycle rules/);
