@@ -36,7 +36,6 @@ import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   approveManagedRotation,
   type ManagedDatabaseAt,
-  managedDatabase,
   requireManagedAccess,
   requireSameAccount,
   rotationCommand,
@@ -470,9 +469,7 @@ export async function runAzureDestroy(
     await nothingToDestroy(deps, plan);
     return { planSummary, destroyed: false, recordsLeft: [] };
   }
-  if (managedDatabase(plan) !== undefined) {
-    await requireNoCopies(deps, await azureDatabase(deps, { ...options, plan }));
-  }
+  await requireNoCopies(deps, plan, () => azureDatabase(deps, { ...options, plan }));
   // The outputs that name the domain's records, read before the destroy removes them.
   const outputs = await outputsBeforeDestroy(deps, options.engine, plan);
 

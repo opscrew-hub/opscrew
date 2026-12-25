@@ -261,7 +261,7 @@ describe.each(MANAGED_CLOUDS)("opscrew snapshot schedule on %s", (id) => {
 
 it("a plan of AWS's with days that RDS doesn't take says what is kept", async () => {
   const edit = (plan: DeployPlan) => {
-    const target = structuredClone(plan.target) as {
+    const target = structuredClone(plan.target) as unknown as {
       components: { database: { config: Record<string, unknown> } };
     };
     target.components.database.config.backupRetentionDays = 90;

@@ -11,10 +11,11 @@ import type {
   ManagedCloudSnapshotEntry,
 } from "@opscrew/contracts";
 import { errorText, listText, OpsCrewError, realSleep } from "@opscrew/core";
+import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import type { DataTaskServer } from "../shared/data-task";
-import { type ManagedDatabaseAt, managedCloudName } from "../shared/managed-cloud";
+import { type ManagedDatabaseAt, managedCloudName, managedDatabase } from "../shared/managed-cloud";
 
 /** How often the cloud is asked whether a copy is gone: every 15 seconds, for two hours at most. */
 const POLL_MS = 15_000;
@@ -124,18 +125,23 @@ export function unmarkedText(copies: readonly { readonly id: string }[], provide
 
 /**
  * Stops a destroy while a restore drill's copy is there: it isn't in the infrastructure files, and
- * the cloud keeps the network it is in, so the destroy would end halfway.
+ * the cloud keeps the network it is in, so the destroy would end halfway. An app whose `database`
+ * can't be looked up, as after a provision that stopped partway, can still be destroyed.
  * @throws OpsCrewError `PHASE_PRECONDITION`, with the command that removes it; nothing was deleted.
  */
 export async function requireNoCopies(
   deps: Pick<PhaseDeps, "paths" | "redactor" | "reporter">,
-  place: ManagedDatabaseAt,
+  plan: Pick<DeployPlan, "target">,
+  database: () => Promise<ManagedDatabaseAt>,
 ): Promise<void> {
-  const { listDatabaseCopies } = place.connector;
-  if (listDatabaseCopies === undefined) return;
-  const cloud = managedCloudName(place.plugin.id);
+  if (managedDatabase(plan) === undefined) return;
+  const { provider } = plan.target;
+  const cloud = managedCloudName(provider);
   let found: FoundCopies;
   try {
+    const place = await database();
+    const { listDatabaseCopies } = place.connector;
+    if (listDatabaseCopies === undefined) return;
     found = await findCopies({ ...place, connector: { listDatabaseCopies } }, "drill");
   } catch (error) {
     deps.reporter.warn(
@@ -144,7 +150,7 @@ export async function requireNoCopies(
     return;
   }
   const { own, unmarked } = found;
-  if (unmarked.length > 0) deps.reporter.warn(unmarkedText(unmarked, place.plugin.id));
+  if (unmarked.length > 0) deps.reporter.warn(unmarkedText(unmarked, provider));
   if (own.length === 0) return;
   const { root, environment, app } = deps.paths;
   const flags = await commandFlags(root, environment, app);
