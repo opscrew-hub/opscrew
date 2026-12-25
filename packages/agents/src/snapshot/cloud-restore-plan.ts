@@ -165,7 +165,6 @@ function goesOn(o: RestorePlanFacts): string[] {
 /** The approval's lines, but how to give it and its hash. */
 export function restoreLines(o: RestorePlanFacts): string[] {
   const { provider, backup, facts, live, flags } = o;
-  const cloud = managedCloudName(provider);
   const taken = formatUtc(backup.createdAt);
   const what = o.point
     ? `as it was at ${taken}`

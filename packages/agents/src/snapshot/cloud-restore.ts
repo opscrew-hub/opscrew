@@ -18,7 +18,6 @@ import {
   realSleep,
   sha256Hex,
 } from "@opscrew/core";
-import { formatUtc } from "@opscrew/secops";
 import { runAwsVerify } from "../aws/operations";
 import { runAzureVerify } from "../azure/operations";
 import { runGcpVerify } from "../gcp/operations";
