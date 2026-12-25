@@ -24,7 +24,8 @@ that does. This works on a server OpsCrew creates at any of
 
 ## A broken release never gets traffic
 
-The new copy has 60 seconds to pass its health check. When it does not, it is removed without ever
+The new copy has 60 seconds to pass its health check (120 on a PHP runtime, or [as long as you
+give it](#an-app-that-starts-slowly)). When it does not, it is removed without ever
 receiving a request, the old copy keeps serving, and the run fails with a message that says what to
 check: the app must listen on the port in its `PORT` variable and answer its health route. The
 message also names the builder that made the image and the setting that switches to another one
@@ -76,6 +77,29 @@ run `npx opscrew provision`. An app on SQLite always recreates, whatever the ser
 your choice while the server type stays the same. On a server you already have, it reads the
 memory again each time, and below 1 GB it goes back to `recreate`. `npx opscrew status` shows the
 strategy in use.
+
+## An app that starts slowly
+
+An app that migrates its database or loads a model at its first start can need more than a minute.
+Give each new copy more time in `opscrew/plan.yaml`, from 60 to 900 seconds:
+
+```yaml
+deploy:
+  healthTimeoutSeconds: 300
+```
+
+Then run `npx opscrew provision` and merge its pull request. It holds wherever OpsCrew waits for a
+new copy: a deploy, a rollback, a canary, a copy the [autoscaler](scaling.md) adds, a
+[restore drill](snapshots.md#restore-drills), your Portainer and a Docker Swarm.
+
+In a rolling deploy visitors notice nothing: the old copy serves until the new one is healthy. With
+`deploy.strategy: recreate` the old copy has already stopped, so **visitors wait as long as the new
+one takes**. kamal-proxy holds their requests for that time, but an edge in front of the app gives
+up sooner: [Cloudflare](https://www.cloudflare.com/) shows an error after 100 seconds.
+
+Only a target where OpsCrew starts containers takes it: a server, your computer or your Portainer.
+On a hosting account, a site host, a managed cloud, a [mail server](mail-server.md) or a game that
+runs without a container, the plan refuses it.
 
 ## In your Portainer
 

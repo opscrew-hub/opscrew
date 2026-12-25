@@ -166,7 +166,7 @@ services, and collisions with non-`derived` `app.env` entries are refused.
 |---|---|
 | `storage.sqlite.dir` | Folder kept on a persistent volume for a SQLite database (forces the `recreate` deploy strategy). |
 | `storage.files.dir` | Persistent folder kept across deploys for files the app writes. |
-| `storage.volumes` | List of 1–16 named persistent volumes (`{ name, dir, purpose? }`), each mounted on its own collision-free Docker volume (`vol_<name>`). |
+| `storage.volumes` | List of 1–16 named persistent volumes (`{ name, dir, purpose?, snapshot? }`), each mounted on its own collision-free Docker volume (`vol_<name>`). |
 
 When you declare `storage.sqlite.dir`, OpsCrew mounts that folder on a persistent volume. On a
 Laravel or Prisma app, `DB_DATABASE` or `DATABASE_URL` still points into your declared folder so
@@ -206,6 +206,9 @@ Key rules for `storage.volumes`:
 - **Snapshots, drills, and moves:** `opscrew snapshot` archives each volume under
   `volumes/<name>.tar.gz` alongside `files.tar` and `sqlite.tar`, `opscrew restore --drill` verifies
   every entry in an isolated copy, and `opscrew retarget` copies every volume into the new target.
+  `snapshot: stopped` stops the containers that use a volume while a snapshot copies it, for a
+  database's files; `snapshot: none` leaves the volume out of every snapshot. See
+  [Folders a database writes to](snapshots.md#folders-a-database-writes-to).
 
 To run additional digest-pinned container images beside your app (sharing these volumes or exposing
 their own ports), declare `companions` in `opscrew/declared.yaml` — see

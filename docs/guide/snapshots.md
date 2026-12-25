@@ -36,7 +36,7 @@ one for its kept folder:
 | [Valkey](https://valkey.io/), [Redis](https://redis.io/), [Dragonfly](https://www.dragonflydb.io/) | A copy of its data file, while it runs |
 | The app's SQLite volume | Every SQLite database in it through SQLite's backup API, and its other files as they are, while the app runs |
 | The app's kept folder (`storage.files.dir`: a plain PHP app's `storage/`, [Laravel](https://laravel.com/)'s `storage/app`) | Its files as they are, in one archive (`files.tar`), while the app runs |
-| Named persistent volumes (`storage.volumes`: up to 16 extra app folders) | Each volume as its own gzip archive (`volumes/<name>.tar.gz`), copied live while the app runs; data that needs a consistent dump belongs in `storage.sqlite` or a backing service |
+| Named persistent volumes (`storage.volumes`: up to 16 extra app folders) | Each volume as its own gzip archive (`volumes/<name>.tar.gz`), copied live while the app runs, or with the app stopped, or not at all, as its `snapshot` says: see [Folders a database writes to](#folders-a-database-writes-to) |
 | The game's shared data folder (`game-data/<dataDir>`, whenever the [game-server agent](game-server-agent.md) runs) | The folder as it is, in one archive (`game-data.tar`), while the game runs; copied and put back by a container as root, so files the game wrote as its own user keep their owners |
 | The [game-server agent's](game-server-agent.md) world backups (`game-backups/<backupLimits.dir>`, when the agent keeps them) | The folder as it is, in one archive (`game-backups.tar`), while the game runs |
 | Every other service with data: RabbitMQ, NATS, Kafka, Redpanda, OpenSearch, Elasticsearch, Meilisearch, Typesense, ClickHouse, Neo4j, Garage | That service alone stops, its files are copied, and it starts again |
@@ -92,6 +92,37 @@ OpsCrew refuses a snapshot while a deploy of the environment is queued or runnin
 `npx opscrew unlock` first). Scheduled snapshots and scheduled restore drills also skip cleanly
 without writing while the encrypted container is locked. Let the run end or unlock the data, then
 try again.
+
+### Folders a database writes to
+
+For each folder in `storage.volumes`, `snapshot` in `opscrew/plan.yaml` (or
+[`opscrew/declared.yaml`](declared-app.md#storage)) says how it is copied:
+
+| `snapshot` | What a snapshot does | What it means for you |
+|---|---|---|
+| `live` (the default) | Copies the files while the app runs | Right for uploads and other files written once. A database's files copied this way may not open again |
+| `stopped` | Stops every container that uses the folder, copies it, and starts them again | **The app isn't reachable meanwhile:** up to 120 seconds for each container to stop, then as long as copying the files takes |
+| `none` | Leaves the folder out, and out of the copies off the server too | You back it up yourself, or it can be made again. A restore leaves the folder as it is, a [drill](#restore-drills) starts with an empty one, and a [move](retarget.md) still copies it |
+
+`stopped` is for an app that [brings its own database](companions.md#an-app-that-brings-its-own-database).
+The app, its workers and its cron stop first, then the companions that use the folder, each after
+those that depend on it. They start in the opposite order. All of this holds for every snapshot:
+by hand, before a release and on the schedule.
+
+- **You approve it.** A snapshot by hand asks as a maintenance window. `opscrew snapshot schedule
+  on` and `opscrew design` say it, and the pull request that puts the snapshots on the server says
+  when the app will stop.
+- **They always start again,** also when the copy fails or the snapshot is cut off. When the server
+  itself restarts during the copy, Docker starts them. When the snapshot is killed, the next one
+  starts them first.
+- **A database that doesn't stop cleanly** within 120 seconds is not copied: the snapshot fails and
+  everything starts again.
+- `--skip vol_<name>` (hyphens as underscores) leaves the folder out of one snapshot, and stops
+  nothing for it.
+- **Not everywhere:** OpsCrew can't stop containers for a scheduled copy in your
+  [Portainer](portainer-target.md), and takes no snapshots on a [Docker Swarm](docker-swarm.md), so
+  the plan refuses `stopped` there. Use one of OpsCrew's own databases, or `none` and a backup of
+  your own.
 
 ## Listing and deleting
 
@@ -289,11 +320,18 @@ The copy holds production's data, so it can reach nothing and nothing can reach 
   plain settings, and the values of `.env.preview` when it exists (the
   [preview values](previews.md#the-preview-values-test-keys-only)). If the app needs some value to
   start, add it to `.env.preview` with a test value. Only the names of those values are shown.
-- **Only the app and the snapshot's services start:** no workers, no cron, no scheduler, so a
+- **Only the app, its [companions](companions.md) and the snapshot's services start:** no workers, no cron, no scheduler, so a
   restored queue's jobs aren't run.
 
 A service that stops for its copy (Kafka, RabbitMQ and the like) is restored from a copy of its
 files, which keeps production's logins: the copy's app can't sign in to it, and the drill says so.
+
+**Companions** start once the data is back and before the app, each after those it depends on and
+healthy before the next, on the restored folders alone. A folder with `snapshot: none` starts empty.
+They get no published port and only the copy's settings. A companion that is a database opens the
+restored files, which keep production's logins, so put what the app needs to sign in to it in
+`.env.preview`. When a companion doesn't get healthy, the app isn't started, and the drill fails
+and names the companion.
 
 ### The version
 
