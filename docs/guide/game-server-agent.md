@@ -1767,7 +1767,9 @@ doesn't follow those files. Then the login is refused: remove that line.
 
 **Commands.** The agent looks up where the game listens, checks that the game's own user holds the port,
 logs in and sends the line once. It never tries the tmux session instead. When a game gives no answer,
-as HumanitZ does for a command it doesn't know, the receipt is `unknown`: the command may have run. See
+the receipt is `unknown`: the command may have run. Clients made for the games report this of Operation:
+Harsh Doorstop's `AddBluforBots` and `AddOpforBots`, and of HumanitZ for a command it doesn't know. HumanitZ
+takes about 3 seconds for each answer. See
 [Receipts](#receipts-did-the-command-reach-the-game).
 
 **Counter-Strike 2 opens RCON only with `-usercon`,** as its clients and hosting guides say, and

@@ -110,7 +110,7 @@ describe("LINUXGSM_RCON_GAMES", () => {
 
   it("lists the games by what the owner must know", () => {
     const having = (
-      key: "adminPassword" | "startParameter" | "deprecated" | "token" | "logsPassword",
+      key: "adminPassword" | "startParameter" | "deprecated" | "token" | "logsPassword" | "zeroId",
     ) => entries.flatMap(([script, game]) => (game[key] ? [script] : []));
     const byProtocol = (protocol: string) =>
       entries.flatMap(([script, game]) => (game.protocol === protocol ? [script] : []));
@@ -119,6 +119,7 @@ describe("LINUXGSM_RCON_GAMES", () => {
     expect(having("token")).toEqual(["sfserver"]);
     expect(having("logsPassword")).toEqual(byProtocol("goldsrc"));
     expect(having("deprecated")).toEqual(["pwserver"]);
+    expect(having("zeroId")).toEqual(["ceserver", "pwserver", "hzserver"]);
     expect(byProtocol("bercon")).toEqual(["arma3server", "dayzserver"]);
   });
 
@@ -215,6 +216,25 @@ describe("console: rcon on bare metal in the plan", () => {
       gameIssues("dayzserver", { port: 2305, publicPorts: [{ port: 2305, protocol: "udp" }] })[0],
     ).toContain("give RCON another port in gameServer.agent.rcon.port");
     expect(gameIssues("mcserver", { publicPorts: [{ port: 25575, protocol: "udp" }] })).toEqual([]);
+  });
+
+  it("refuses a public port where a Source game may answer RCON, whatever rcon.port says", () => {
+    const udp = [
+      { port: 27020, protocol: "udp" },
+      { port: 27015, protocol: "udp" },
+    ];
+    const publicPorts = [...udp, { port: 27015, protocol: "tcp" }];
+    expect(gameIssues("cssserver", { port: 27020, publicPorts })).toEqual([
+      "app.publicPorts.2: is 27015/tcp, and 27015/udp is public too: cssserver's RCON answers on tcp at the game's own port, so if players connect to 27015, anyone on the internet could try its password. Remove it: players need only 27015/udp",
+    ]);
+    // A TCP port with a number of its own can't be the game's, and other games' RCON is elsewhere.
+    expect(
+      gameIssues("cssserver", {
+        port: 27020,
+        publicPorts: [...udp, { port: 8080, protocol: "tcp" }],
+      }),
+    ).toEqual([]);
+    expect(gameIssues("mcserver", { publicPorts })).toEqual([]);
   });
 
   it("needs a Source game's own port", () => {

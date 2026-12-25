@@ -27,7 +27,10 @@ export interface SourceConsoleOptions {
   readonly connectTcp: ConnectTcp;
   readonly host: string;
   readonly port: number;
-  /** The game answers with id 0 (Palworld). Other games send unasked packets with it. */
+  /**
+   * The game's answers don't carry the command's id: they have 0 (Palworld, HumanitZ) or the login's,
+   * and may have the login's type (Conan Exiles). Other games send unasked packets with these.
+   */
   readonly zeroId?: boolean;
   /**
    * Masks secrets in the answer. It gets the text before the cut, which could leave a part of a
@@ -125,7 +128,9 @@ export function runSourceCommand(
         return;
       }
       // Chat, logs and keep-alives have other ids, often 0.
-      if (type !== 0 || (id !== COMMAND_ID && !(zeroId && id === 0))) return;
+      const own = id === COMMAND_ID && type === 0;
+      const loose = zeroId && [0, LOGIN_ID, COMMAND_ID].includes(id) && (type === 0 || type === 2);
+      if (!own && !loose) return;
       parts.push(Buffer.from(body));
       size += body.length;
       if (size > limits.maxAnswerBytes) answered();
