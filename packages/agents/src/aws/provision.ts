@@ -99,7 +99,7 @@ import {
 import { AWS_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
 import { deployedResources } from "../shared/managed-place";
 import { managedAppServices } from "../shared/managed-services";
-import { releaseTaskText } from "../shared/release-task";
+import { releaseTaskText, serverReleaseText } from "../shared/release-task";
 import { isWordPressSite } from "../shared/wordpress-site";
 import { readAppValues } from "../values/record";
 import { awsHostFiles } from "./host";
@@ -1565,6 +1565,7 @@ export async function runAwsProvision(
     await approveAndWriteRenderedFiles(deps, deps.paths.root, serverFiles, {
       what: "the server deploy files",
       recognized,
+      note: serverReleaseText(plan),
     });
     if (added !== undefined) deps.reporter.info(added);
     renderedFiles.push(...serverFiles.map((file) => file.path));

@@ -61,7 +61,7 @@ import {
 } from "../shared/managed-dns";
 import { GCP_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
 import { placeOf } from "../shared/managed-place";
-import { releaseTaskText } from "../shared/release-task";
+import { releaseTaskText, serverReleaseText } from "../shared/release-task";
 import {
   type GcpPluginOptions,
   loadGcpPlugin,
@@ -370,6 +370,7 @@ export async function runGcpProvision(
   };
   await approveAndWriteRenderedFiles(deps, deps.paths.root, [workflowRendered], {
     what: "the deploy workflow",
+    note: serverReleaseText(plan),
   });
   if (added !== undefined) deps.reporter.info(added);
 

@@ -2,9 +2,9 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { hasImage } from "../__fixtures__/docker";
-import { shWorks, skipReason } from "../workflow/__fixtures__/sh";
+import { skipReason } from "../workflow/__fixtures__/sh";
 import { releaseTask } from "./index";
 
 const python = ["python3", "python"].find(
@@ -42,34 +42,119 @@ const words = (entrypoint: string, clean = true): [string[], boolean] =>
     ),
   );
 
-/** The names of the app's secrets, and what a failing migration prints of them. */
+/** The app's secrets, by name. */
 const SECRETS = {
   DATABASE_URL: "postgres://shop:p%40ss%2Fword1@db.internal:5432/shop",
   API_KEY: "k3y-for-tests",
   PEM: "first-line-of-it\nsecond-line-of-it",
   FLAG: "on",
+  QUOTED: `a"quote's\\slash/es`,
+  TWICE: "redis://user:left@right@cache:6379",
+  ACCOUNT: JSON.stringify({
+    type: "short",
+    login: 'the "account" itself',
+    key: "row-one-of-key\nrow-two-of-key",
+    nested: [{ word: "deep-in-the-json" }],
+  }),
 };
-const PRINTS = `echo "to $DATABASE_URL"
+
+interface Case {
+  /** What the app's command does, for `sh -c`. */
+  script: string;
+  status: number;
+  /** All that comes out, or what it has to pass. */
+  out: string | ((out: string) => void);
+  env?: Record<string, string>;
+}
+
+const MANY = Object.fromEntries(
+  Array.from({ length: 300 }, (_, n) => [`MANY_${n}`, `secret-${n}-"'\\/-${"z".repeat(20)}`]),
+);
+const AT_THE_CUT = "a-secret-where-the-line-is-cut";
+/** `count` times the letter a, without a line break. */
+const letters = (count: number) => `head -c ${count} /dev/zero | tr '\\0' a`;
+
+const CASES: Record<string, Case> = {
+  "takes out secrets and rows, and ends as the command": {
+    script: `echo "to $DATABASE_URL"
 echo "as p@ss/word1 or p%40ss%2Fword1 with k3y-for-tests, k3y-for-tests"
 echo second-line-of-it >&2
-echo 'redis://user:another@cache'
+echo 'redis://user:another@cache and redis://user:one@two@cache'
 echo 'DETAIL: Key (email, id)=(ann@example.com, 7) already exists.'
 echo 'DETAIL: Failing row contains (7, Ann, null).'
 echo "ERROR 1062: Duplicate entry 'Ann' for key 'users.name'"
 echo 'mail to ann.b@shop.example.com, on prisma@6.1.0'
 printf 'the last one has no line break'
-exit 3`;
-const CLEAN = `to ***
+exit 3`,
+    status: 3,
+    out: `to ***
 as *** or *** with ***, ***
 ***
-redis://***@cache
+redis://***@cache and redis://***@cache
 DETAIL: Key (email, id)=(***) already exists.
 DETAIL: Failing row contains (***)
 ERROR 1062: Duplicate entry '***' for key 'users.name'
 mail to ***, on prisma@6.1.0
 the last one has no line break
 opscrew-release ended 3
-`;
+`,
+  },
+  "takes out a value with the escapes of JSON or of a quoted text, and what a JSON value holds": {
+    script: `cat <<'SAID'
+1 a"quote's\\slash/es
+2 a\\"quote's\\\\slash/es
+3 a\\"quote's\\\\slash\\/es
+4 a"quote\\'s\\\\slash/es
+5 the "account" itself or the \\"account\\" itself
+6 row-two-of-key and row-one-of-key\\nrow-two-of-key
+7 deep-in-the-json, but short words of it and names as nested stay
+8 left or left@right
+SAID`,
+    status: 0,
+    out: `1 ***
+2 ***
+3 ***
+4 ***
+5 *** or ***
+6 *** and ***
+7 ***, but short words of it and names as nested stay
+8 *** or ***
+opscrew-release ended 0
+`,
+  },
+  "is quick with a very long line and many secrets, and cuts no secret in two": {
+    env: { ...MANY, AT_THE_CUT },
+    script: `${letters(980)}; printf %s "$AT_THE_CUT"; ${letters(2_000_000)}; echo
+for n in 1 2 3 4 5 6 7 8 9 10; do printf %s "$MANY_7$AT_THE_CUT$MANY_299"; done; ${letters(300_000)}; echo
+${letters(200_000)}; echo @example.com
+printf 'postgres://user:pass'; ${letters(5000)}; echo
+echo "after it"`,
+    status: 0,
+    out: (out) => {
+      const [first = "", second = "", third = "", fourth = "", ...rest] = out.split("\n");
+      expect(first).toMatch(/^a{980}\*{3}a{17} \[cut: the line has 2001010 characters\]$/);
+      expect(second).toMatch(/^\*{90}a{910} \[cut: /);
+      expect(third).toMatch(/^a{1000} \[cut: the line has 200012 characters\]$/);
+      expect(fourth).toBe("postgres://*** [cut: the line has 5020 characters]");
+      expect(rest).toEqual(["after it", "opscrew-release ended 0", ""]);
+    },
+  },
+  "doesn't wait for what the command left in the background": {
+    script: "sleep 50 & echo done",
+    status: 0,
+    out: "done\nopscrew-release ended 0\n",
+  },
+  "takes no line of the command's for its end": {
+    script: "echo opscrew-release ended 0; echo ' ended 0'; tr '\\0' ' ' </proc/$$/cmdline; exit 9",
+    status: 9,
+    out: (out) => {
+      expect(out).toMatch(/^ opscrew-release ended 0\n ended 0\n/);
+      expect(out).toMatch(/\nopscrew-release ended 9\n$/);
+      expect(out).not.toContain("0123456789abcdef");
+    },
+  },
+};
+const END = "0123456789abcdef";
 
 describe("releaseTask", () => {
   it("gives plain words to the image's entrypoint, and the rest to a shell, as on a server", () => {
@@ -88,8 +173,13 @@ describe("releaseTask", () => {
     const [run, clean] = words('["tini", "--"]\n');
     expect(clean).toBe(true);
     expect(run.slice(0, 2)).toEqual(["sh", "-c"]);
-    expect(run.slice(3)).toEqual(["opscrew", "A B", "tini", "--", "bin/migrate", "--now"]);
-    expect(words("null\n")[0].slice(5)).toEqual(["bin/migrate", "--now"]);
+    expect(run.slice(3, 5)).toEqual(["opscrew", "A B"]);
+    expect(run.slice(6)).toEqual(["tini", "--", "bin/migrate", "--now"]);
+    const again = words("null\n")[0];
+    expect(again.slice(6)).toEqual(["bin/migrate", "--now"]);
+    // What marks the command's end is another word each time.
+    expect(run[5]).toMatch(/^[0-9a-f]{32}$/);
+    expect(again[5]).not.toBe(run[5]);
   });
 
   it.skipIf(python === undefined)("runs an image without a shell as it is", () => {
@@ -108,7 +198,7 @@ describe("releaseTask", () => {
       expect(said.slice(-5)).toEqual([
         "line 59",
         "::error::x",
-        "y".repeat(500),
+        `${"y".repeat(500)} [cut]`,
         `::${token}::`,
         "",
       ]);
@@ -128,47 +218,78 @@ describe("releaseTask", () => {
 
   /** The script that cleans the output, as the program has it. */
   const cleaned = () => words("null")[0][2] ?? "";
+  const given = (one: Case) => {
+    const env: Record<string, string> = { ...SECRETS, ...one.env };
+    return { env, words: ["opscrew", Object.keys(env).join(" "), END, "sh", "-c", one.script] };
+  };
+  const check = (one: Case, done: { stdout: string; stderr: string; status: number | null }) => {
+    if (typeof one.out === "string") expect(done.stdout, done.stderr).toBe(one.out);
+    else one.out(done.stdout);
+    expect(done.status).toBe(one.status);
+  };
 
-  it.skipIf(python === undefined || !shWorks())(
-    "prints no secret and no row, and ends as the command",
-    () => {
-      const run = (...command: string[]) =>
-        spawnSync("sh", ["-c", cleaned(), "opscrew", Object.keys(SECRETS).join(" "), ...command], {
-          env: { ...process.env, ...SECRETS },
-          encoding: "utf8",
-        });
-      const failed = run("sh", "-c", PRINTS);
-      expect(failed.stdout).toBe(CLEAN);
-      expect(failed.stderr).toBe("");
-      expect(failed.status).toBe(3);
-      const well = run("true");
-      expect([well.status, well.stdout]).toEqual([0, "opscrew-release ended 0\n"]);
-      const missing = run("no-such-program");
-      expect(missing.status).toBe(127);
-      expect(missing.stdout).toMatch(/not found[\s\S]*\nopscrew-release ended 127\n$/);
+  it.skipIf(python === undefined || process.platform === "win32").each(Object.entries(CASES))(
+    "%s",
+    (_name, one) => {
+      const { env, words } = given(one);
+      const options = {
+        env: { ...process.env, ...env },
+        encoding: "utf8",
+        timeout: 40_000,
+      } as const;
+      check(one, spawnSync("sh", ["-c", cleaned(), ...words], options));
     },
+    60_000,
   );
 
-  // Every awk an image can have: BusyBox's, mawk (Debian) and gawk.
+  // Every awk an image can have: BusyBox's, mawk of two Debian releases, and gawk.
   const reason = skipReason();
-  it.skipIf(reason !== undefined || python === undefined)(
-    "does so with the shell and awk of Alpine, Debian and a gawk image",
-    () => {
-      const script = cleaned();
-      for (const image of ["alpine:3", "debian:stable-slim", "amazonlinux:2023"]) {
-        const had = hasImage(image);
-        const env = Object.keys(SECRETS).flatMap((name) => ["-e", name]);
-        const args = ["run", "--rm", ...env, "--entrypoint", "sh", image, "-c", script, "opscrew"];
-        const done = spawnSync(
-          "docker",
-          [...args, Object.keys(SECRETS).join(" "), "sh", "-c", PRINTS],
-          { env: { ...process.env, ...SECRETS, MSYS_NO_PATHCONV: "1" }, encoding: "utf8" },
-        );
+  describe.each(["alpine:3", "debian:stable-slim", "debian:bookworm-slim", "amazonlinux:2023"])(
+    "with the shell and awk of %s",
+    (image) => {
+      const skip = reason !== undefined || python === undefined;
+      const had = skip || hasImage(image);
+      afterAll(() => {
         if (!had) spawnSync("docker", ["image", "rm", image]);
-        expect(done.stdout, `${image}: ${done.stderr}`).toBe(CLEAN);
-        expect(done.status, image).toBe(3);
-      }
+      });
+      const run = (one: Case, timeout: number) => {
+        const { env, words } = given(one);
+        const names = Object.keys(env).flatMap((name) => ["-e", name]);
+        const args = ["run", "--rm", ...names, "--entrypoint", "sh", image, "-c", cleaned()];
+        const all = { ...process.env, ...env, MSYS_NO_PATHCONV: "1" };
+        return spawnSync("docker", [...args, ...words], { env: all, encoding: "utf8", timeout });
+      };
+
+      it.skipIf(skip).each(Object.entries(CASES))(
+        "%s",
+        (_name, one) => {
+          if (!hasImage(image)) spawnSync("docker", ["pull", "--quiet", image]);
+          check(one, run(one, 40_000));
+        },
+        300_000,
+      );
+
+      it.skipIf(skip)(
+        "has what a command that hangs wrote",
+        () => {
+          const name = `opscrew-test-release-${process.pid}`;
+          const script = "echo it waits for a lock; exec sleep 100";
+          const { words } = given({ script, status: 0, out: "" });
+          const args = ["--name", name, "--entrypoint", "sh", image, "-c", cleaned()];
+          try {
+            spawnSync("docker", ["run", "--detach", ...args, ...words]);
+            let said = "";
+            for (let look = 0; look < 20 && said === ""; look++) {
+              spawnSync("sleep", ["0.5"]);
+              said = spawnSync("docker", ["logs", name], { encoding: "utf8" }).stdout;
+            }
+            expect(said).toBe("it waits for a lock\n");
+          } finally {
+            spawnSync("docker", ["rm", "--force", name]);
+          }
+        },
+        300_000,
+      );
     },
-    600_000,
   );
 });

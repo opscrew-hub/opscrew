@@ -26,7 +26,12 @@ import {
   CONTAINER_APPS_API_VERSION,
 } from "./connector";
 import { type AzureProcesses, processSteps } from "./processes";
-import { azureReleaseJobName, jobReleaseSteps, requireAzureRelease } from "./release";
+import {
+  azureReleaseJobName,
+  jobReleaseSteps,
+  requireAzureRelease,
+  serverReleaseStep,
+} from "./release";
 import { serverDeployScript } from "./server";
 import { azureSecretReferences, hasOwnRegistry } from "./services";
 
@@ -379,19 +384,17 @@ ${WEBAPP_FUNCTIONS}
           ]
         : []),
     ];
-    const script = serverDeployScript(
+    const server = serverDeployScript(
       input.containerPort ?? 3000,
       healthPath,
       references,
       processes,
-      input.release,
-    )
+    );
+    const script = server
       .split("\n")
       .map((line) => (line === "" ? "" : `          ${line}`))
       .join("\n");
-    deployStep = `      - name: Deploy the image to the app's server, which reads the app's values itself
-        env:
-          RG_NAME: ${yamlString(rgName)}
+    const env = `          RG_NAME: ${yamlString(rgName)}
           VM_NAME: ${yamlString(appResourceName)}
           ADDRESS_NAME: ${yamlString(azureServerAddressName(input.appName, input.environment))}
           IMAGE_REF: \${{ steps.build.outputs.image }}
@@ -406,7 +409,14 @@ ${WEBAPP_FUNCTIONS}
           REGISTRY: ${yamlString(registryServer)}
           TENANT_ID: \${{ vars.${tenantIdVar} }}`
               : ""
-          }${vaultEnv}
+          }${vaultEnv}`;
+    const releaseStep =
+      input.release === undefined
+        ? ""
+        : serverReleaseStep({ release: input.release, script: server, env, given });
+    deployStep = `${releaseStep}      - name: Deploy the image to the app's server, which reads the app's values itself
+        env:
+${env}
         run: |
           set -euo pipefail
           deploy="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"

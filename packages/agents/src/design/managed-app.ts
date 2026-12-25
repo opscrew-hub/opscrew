@@ -93,7 +93,14 @@ function managedRelease(
             : `Kept app.releaseCommand \`${own}\` from ${file}; analyze found \`${found}\`.`,
         ]
       : [];
-  const said = note === undefined ? [] : [note.text];
+  // The guides had the migrations of an app on these clouds in its start command.
+  const first =
+    command !== undefined && earlier !== undefined && before === undefined
+      ? [
+          "If the app's start command runs its migrations too, take them out of there: each deploy now runs them first.",
+        ]
+      : [];
+  const said = [...(note === undefined ? [] : [note.text]), ...first];
   return {
     ...(command === undefined ? {} : { command }),
     warnings: note?.warning === true ? said : [],

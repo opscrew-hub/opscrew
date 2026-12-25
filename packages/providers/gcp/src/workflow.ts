@@ -155,7 +155,6 @@ export function renderGcpDeployWorkflow(input: RenderGcpWorkflowInput): ManagedC
   ].join("");
   const { release } = input;
   const program = deployProgram(processes);
-  const serverProgram = release === undefined ? program : serverReleaseProgram(program, release);
   const releaseStep =
     release === undefined
       ? ""
@@ -166,9 +165,8 @@ export function renderGcpDeployWorkflow(input: RenderGcpWorkflowInput): ManagedC
           secretNames: secrets.map(([name]) => name),
           variableLines,
         });
-  const deployStep =
-    input.target.compute === "compute-engine"
-      ? `      - name: Deploy container revision to Compute Engine via IAP SSH
+  /** A step that runs `program` on the server. */
+  const serverStep = (name: string, runs: string) => `      - name: ${name}
         env:
           INSTANCE_NAME: ${yamlString(serviceName)}
           REGION: ${yamlString(input.target.region)}
@@ -178,13 +176,26 @@ export function renderGcpDeployWorkflow(input: RenderGcpWorkflowInput): ManagedC
           # Names only: the server reads the values itself, with its own identity.
           APP_SECRETS: '${JSON.stringify(Object.fromEntries(secrets))}'
           PROGRAM: |
-${serverProgram
+${runs
   .trimEnd()
   .split("\n")
   .map((line) => (line === "" ? "" : `            ${line}`))
   .join("\n")}
         run: |
-          printf '%s\\n' "$PROGRAM" | gcloud compute ssh "$INSTANCE_NAME" --project "$PROJECT_ID" --zone "\${REGION}-a" --tunnel-through-iap --quiet --command "sudo python3 - '$IMAGE_REF' '$PROJECT_ID' '$APP_SECRETS' '$HEALTH_PATH'"`
+          printf '%s\\n' "$PROGRAM" | gcloud compute ssh "$INSTANCE_NAME" --project "$PROJECT_ID" --zone "\${REGION}-a" --tunnel-through-iap --quiet --command "sudo python3 - '$IMAGE_REF' '$PROJECT_ID' '$APP_SECRETS' '$HEALTH_PATH'"`;
+  const deployStep =
+    input.target.compute === "compute-engine"
+      ? [
+          ...(release === undefined
+            ? []
+            : [
+                serverStep(
+                  "Run the release command (app.releaseCommand) on the server",
+                  serverReleaseProgram(program, release),
+                ),
+              ]),
+          serverStep("Deploy container revision to Compute Engine via IAP SSH", program),
+        ].join("\n\n")
       : `${releaseStep}      - name: Deploy container revision to Google Cloud Run
         env:
           SERVICE_NAME: ${yamlString(serviceName)}

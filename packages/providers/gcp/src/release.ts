@@ -2,27 +2,49 @@
 /**
  * The app's release command on Google Cloud (feature 104, plan.md decision 12). On Cloud Run it is a
  * job in the infrastructure, which a deploy gives the new image and the app's settings and starts
- * before the service gets that image. On a Compute Engine server the deploy's own program runs it.
+ * before the service gets that image. On a Compute Engine server the start of the deploy's own
+ * program and then the command run in a step of their own.
  */
 import type { ManagedCloudRelease } from "@opscrew/contracts";
 
 /** `text` for a program in the workflow, where `${{` would be an expression of GitHub's. */
 const quoted = (value: unknown) => JSON.stringify(value).replaceAll("${{", "$\\u007b{");
 
-/** The deploy program of a Compute Engine server, `program`, with the release command in it. */
+/**
+ * What runs the release command on a Compute Engine server: `program`, its deploy program, as far as
+ * the new image's pull, and then the command. The deploy runs `program` itself in a later step, so
+ * a run that is cancelled during the command, which goes on over there, starts no new version.
+ */
 export function serverReleaseProgram(program: string, release: ManagedCloudRelease): string {
   const pulled = `run(*compose("next.json", "pull", "app"))\n`;
-  const [before, after] = program.split(pulled);
-  if (before === undefined || after === undefined) {
+  // The deploy program restarts Caddy when this file changes, so only that program writes it.
+  const [start = "", rest] = program.split(pulled);
+  const [before, after] = start.split(/^caddy = .*\n/m);
+  if (rest === undefined || after === undefined) {
     throw new Error("The server's deploy program doesn't pull the new image.");
   }
   return `${release.program}
+import fcntl
 
-${before}${pulled}status = in_compose(compose("next.json"), image, ${quoted(release.command)}, list(secrets), HOME + "/release.log")
+held = open("/run/opscrew-release.lock", "w")
+
+
+def free():
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+# A deploy that was cancelled goes on here until its release command ended.
+if not until(free, MINUTES + 5):
+    sys.exit("An earlier deploy still runs its release command on the server, so this one changed nothing. Run this workflow again once that has ended.")
+
+${before}${after}${pulled}status = in_compose(compose("next.json"), image, ${quoted(release.command)}, list(secrets), HOME + "/release.log")
 if status != 0:
     how = LATE if status is None else f"The release command (app.releaseCommand) ended with status {status}."
-    sys.exit(f"{how} {RELEASE_FAILED} All it wrote is on the server, in {HOME}/release.log.")
-${after}`;
+    sys.exit(f"{how} {RELEASE_FAILED} All it wrote is on the server, in {HOME}/release.log.")`;
 }
 
 /** The step's own program on Cloud Run, after core's (`ManagedCloudRelease.program`). */

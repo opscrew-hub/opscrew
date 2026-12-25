@@ -10,6 +10,8 @@ import { join } from "node:path";
 import type { ManagedCloudProviderId } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { runGcpDesign } from "../gcp/design";
+import type { ScriptedApprovalHandler } from "../testing/deps";
 import {
   MANAGED_CLOUDS,
   type ManagedCloudProjectOptions,
@@ -52,15 +54,21 @@ async function app(id: ManagedCloudProviderId, options: ManagedCloudProjectOptio
 }
 
 const NAME = "Run the release command (app.releaseCommand)";
+/** GitHub refuses a workflow with a longer step (#96). */
+const MAX_RUN = 21_000;
 
 /** What goes on in the fake cloud. */
 interface World {
   /** The command's end: its exit status, or it goes on for ever, or its container never starts. */
-  end?: number | "hangs" | "never starts";
+  end?: number | "hangs" | "never starts" | "loses its host";
   /** How many times the command of an earlier deploy is still there when it is looked for. */
   earlier?: number;
   /** The image has no shell with awk. */
   bare?: boolean;
+  /** Azure doesn't say which execution it started, and that one ends at once. */
+  nameless?: boolean;
+  /** How many times Azure answers that another script runs on the server. */
+  conflicts?: number;
   /** Words of a call that the cloud refuses. */
   refuses?: string;
 }
@@ -70,6 +78,7 @@ const FAKES = `import atexit, http.client, io, json, os, subprocess, sys, tempfi
 WORLD = json.loads(os.environ["WORLD"])
 END = WORLD.get("end", 0)
 calls, clock, old_ones, its_start, stopped = [], [0.0], [WORLD.get("earlier", 0)], [], []
+stopped_old = []
 time.monotonic = lambda: clock[0]
 def sleep(seconds): clock[0] += seconds
 time.sleep = sleep
@@ -81,7 +90,7 @@ def of(words, name): return words[words.index(name) + 1]
 def its_state():
     """Of the task this deploy started: a minute after it began it is over."""
     if stopped: return "stopped"
-    return "over" if END != "hangs" and clock[0] - its_start[0] >= 60 else "runs"
+    return "over" if END != "hangs" and clock[0] - its_start[0] >= (0 if WORLD.get("nameless") else 60) else "runs"
 def begins():
     assert not its_start and old_ones[0] <= 0, "two at once"
     its_start.append(clock[0])
@@ -106,20 +115,34 @@ def fake_cloud(command, words):
     what = " ".join(words[:2])
     if what == "sts get-caller-identity": return answer(command, {"Account": "1", "Arn": "arn:aws:sts::1:assumed-role/x"})
     if what == "secretsmanager describe-secret": return answer(command, {"ARN": "arn:secret"})
-    if what == "ecs list-tasks": return answer(command, {"taskArns": ["arn:task/old"] if busy() else []})
+    if what == "ecs list-tasks":
+        wanted = of(words, "--desired-status")
+        if wanted == "RUNNING": running = [] if stopped_old else ["arn:task/old"] if busy() else []
+        if wanted == "RUNNING": return answer(command, {"taskArns": running})
+        # A task that is stopped is on this list at once, and its container lives a little longer.
+        return answer(command, {"taskArns": ["arn:task/old"] if stopped_old else []})
     if what == "ecs register-task-definition": return answer(command, {"taskDefinition": {"taskDefinitionArn": "arn:definition:7"}})
     if what == "ecs describe-services": return answer(command, {"services": [{"networkConfiguration": {"subnets": ["s-1"]}}]})
     if what == "ecs run-task":
+        assert not stopped_old or clock[0] - stopped_old[0] >= 30, "two at once"
         begins()
         return answer(command, {"tasks": [{"taskArn": "arn:task/shop/abc"}], "failures": []})
     if what == "ecs stop-task":
-        stopped.append(1)
+        if of(words, "--task") == "arn:task/old":
+            stopped_old.append(clock[0])
+            old_ones[0] = 0
+        else: stopped.append(1)
         return answer(command, {})
+    if what == "ecs describe-tasks" and "arn:task/old" in words:
+        gone = stopped_old and clock[0] - stopped_old[0] >= 30
+        return answer(command, {"tasks": [{"taskArn": "arn:task/old", "lastStatus": "STOPPED" if gone else "RUNNING"}]})
     if what == "ecs describe-tasks":
         state = its_state()
         if state == "runs": return answer(command, {"tasks": [{"lastStatus": "RUNNING", "containers": [{}]}]})
         one = {"reason": "CannotPullContainerError"} if END == "never starts" else {"exitCode": END if state == "over" else 137}
-        return answer(command, {"tasks": [{"lastStatus": "STOPPED", "containers": [one]}]})
+        if END == "loses its host": one = {}
+        more = {} if END == "never starts" else {"startedAt": "2026-12-25T00:00:00Z", "stoppedReason": "Host EC2 (instance i-0) terminated."}
+        return answer(command, {"tasks": [{"lastStatus": "STOPPED", "containers": [one], **more}]})
     assert what == "logs get-log-events", what
     return answer(command, {"events": [{"message": line} for line in LINES]})
 `,
@@ -147,13 +170,13 @@ def fake_cloud(command, words):
     if "--body" in words: calls.append(["body", json.load(open(of(words, "--body")[1:]))])
     ended = "Succeeded" if END == 0 else "Failed"
     if url.endswith("/executions"):
-        had = [{"name": "old", "properties": {"status": "Running"}}] if not its_start and busy() else []
+        had = [{"name": "old", "properties": {"status": "Running" if not its_start and busy() else "Failed"}}]
         states = {"runs": "Running", "over": ended, "stopped": "Stopped"}
         mine = [{"name": "release-1", "properties": {"status": states[its_state()]}}] if its_start else []
         return answer(command, {"value": had + mine})
     if url.endswith("/start"):
         begins()
-        return answer(command, {"name": "release-1"})
+        return answer(command, {} if WORLD.get("nameless") else {"name": "release-1"})
     if url.endswith("/stop"):
         stopped.append(1)
         return answer(command, {})
@@ -245,6 +268,8 @@ const words = (ran: Ran, ...start: string[]) =>
 
 /** What a container of the new image was given to run: the words after the ones that clean it. */
 const inContainer = (given: readonly string[]) => given.slice(given.indexOf("opscrew") + 1);
+/** The names of its secrets and the words that end its output come before the command. */
+const OWN = 2;
 const RUNS = ["docker-entrypoint.sh", "npx", "prisma", "migrate", "deploy"];
 
 describe.each(MANAGED_CLOUDS)("the release command on %s", (id) => {
@@ -263,12 +288,15 @@ describe.each(MANAGED_CLOUDS)("the release command on %s", (id) => {
     const release = steps.findIndex(({ name }) => name === NAME);
     expect(at(/[Bb]uild and push/)).toBeLessThan(release);
     expect(at(/^Deploy|^Register/)).toBeGreaterThan(release);
+    for (const { run = "" } of steps) expect(run.length).toBeLessThanOrEqual(MAX_RUN);
     // A step that fails ends the job, unless one of these says otherwise.
     expect(steps[release]).not.toHaveProperty("if");
     expect(steps[release]).not.toHaveProperty("continue-on-error");
     const said = deps.reporter.lines.map(({ message }) => message).join("\n");
     expect(said).toContain(`Every deploy runs \`${COMMAND}\``);
     expect(said).not.toMatch(/doesn't run the app's database migrations/);
+    // Only an app from before has to hear that its start command may do it too.
+    expect(said).not.toContain("start command runs its migrations too");
   });
 
   it("changes nothing for an app without one", async () => {
@@ -293,7 +321,7 @@ describe.each(MANAGED_CLOUDS)("the release command on %s", (id) => {
       const [container] = task.containerDefinitions;
       expect(container).toMatchObject({ image: IMAGE, entryPoint: ["sh"] });
       expect(container).not.toHaveProperty("portMappings");
-      expect(inContainer(container.command).slice(1)).toEqual(RUNS);
+      expect(inContainer(container.command).slice(OWN)).toEqual(RUNS);
       expect(container.secrets.map(({ name }: { name: string }) => name)).toContain("APP_SECRET");
       for (const { valueFrom } of container.secrets) expect(valueFrom).toMatch(/^arn:/);
       const [begun] = words(ran, "ecs", "run-task");
@@ -306,7 +334,7 @@ describe.each(MANAGED_CLOUDS)("the release command on %s", (id) => {
         /--set-secrets=.*APP_SECRET=opscrew_shop-api_prod_APP_SECRET/,
       );
       const args = given.find((word) => word.startsWith("--args="))?.split(":opscrew:") ?? [];
-      expect(inContainer(args).slice(1)).toEqual(RUNS);
+      expect(inContainer(args).slice(OWN)).toEqual(RUNS);
     } else {
       const bodies = ran.calls.filter(([what]) => what === "body");
       expect(bodies).toHaveLength(1);
@@ -328,7 +356,7 @@ describe.each(MANAGED_CLOUDS)("the release command on %s", (id) => {
       });
       const [container] = template.containers;
       expect(container?.image).toBe(IMAGE);
-      expect(inContainer(container?.args ?? []).slice(1)).toEqual(RUNS);
+      expect(inContainer(container?.args ?? []).slice(OWN)).toEqual(RUNS);
       expect(container?.env).toContainEqual({ name: "APP_SECRET", secretRef: "app-secret" });
       expect(container?.env).toContainEqual({ name: "PORT", value: "3000" });
     }
@@ -387,11 +415,32 @@ describe.each(MANAGED_CLOUDS)("the release command on %s", (id) => {
       expect(ran.out).toContain("couldn't start its container: CannotPullContainer");
   });
 
+  it.skipIf(skip || id !== "aws")("says so when its container ran and lost its host", async () => {
+    const { ran } = await run({ end: "loses its host" });
+    expect(ran.status).toBe(1);
+    expect(ran.out).toMatch(
+      /title=The release command failed::AWS stopped .* before its end: Host/,
+    );
+    expect(ran.out).toContain("A migration that stopped halfway");
+  });
+
+  it.skipIf(skip || id !== "azure")("finds one that ended before Azure showed it", async () => {
+    const { ran } = await run({ nameless: true });
+    expect(ran.out).toBe("The release command (app.releaseCommand) finished.\n");
+    expect(ran.status).toBe(0);
+  });
+
   it.skipIf(skip)("waits for the one of an earlier deploy, and never runs beside it", async () => {
     const { ran } = await run({ earlier: 5 });
     expect(ran.status).toBe(0);
     expect(ran.seconds).toBeGreaterThanOrEqual(50);
     const never = (await run({ earlier: 100_000 })).ran;
+    if (id === "aws") {
+      // ECS stops it, and this one starts once its container is gone.
+      expect(never.status).toBe(0);
+      expect(never.seconds).toBeGreaterThanOrEqual(30 * 60 + 30);
+      return;
+    }
     expect(never.status).toBe(1);
     expect(never.out).toMatch(/title=The release command did not run::.*earlier deploy still runs/);
     expect(never.out).not.toMatch(/migration that stopped halfway/);
@@ -409,6 +458,7 @@ describe.each(MANAGED_CLOUDS)("the release command on %s", (id) => {
 const SERVER = `
 def fake_docker(command, **options):
     if command[1] == "image" and command[2] == "inspect": return subprocess.CompletedProcess(command, 0, 'null\\n', "")
+    if command[1] == "container": return subprocess.CompletedProcess(command, 0, "0ld\\n", "")
     if command[1] == "run": return subprocess.CompletedProcess(command, 127 if WORLD.get("bare") else 0)
     if command[1] == "compose" and "run" in command:
         calls.append(["given", sorted(name for name, value in (options.get("env") or {}).items() if value == ${JSON.stringify(VALUE)})])
@@ -446,81 +496,163 @@ const SERVERS = [
 ] as const;
 
 describe.each(SERVERS)("the release command on a server of $id", ({ id, compute }) => {
-  const deploy = async (world: World = {}, facts?: ManagedCloudProjectOptions["facts"]) => {
+  const skip = python === undefined || (id === "gcp" && process.platform === "win32");
+  /** The steps for the server, by name, and the program each of them runs there. */
+  const deploy = async (facts?: ManagedCloudProjectOptions["facts"]) => {
     const flag = id === "gcp" ? `compute.service=${compute}` : `compute=${compute}`;
     const made = await app(id, {
       setFlags: [flag],
       ...(facts === undefined ? {} : { facts }),
     });
     const { steps, file } = made;
-    const step = steps.find(({ name }) => /server|Compute Engine/.test(name ?? ""));
-    const program =
-      id === "gcp"
-        ? String(step?.env?.PROGRAM)
-        : (/<<'OPSCREW_PROGRAM'\n([\s\S]*?)\nOPSCREW_PROGRAM/.exec(step?.run ?? "")?.[1] ?? "");
     expect(await file("release.tf")).toBeUndefined();
-    if (python === undefined) return { ...made, program, ran: undefined };
+    // Room for the app's secrets, each of which makes Azure's longer.
+    for (const { run = "" } of steps) expect(run.length).toBeLessThanOrEqual(MAX_RUN - 5000);
+    const programs = steps
+      .filter(({ name }) => /server|Compute Engine/.test(name ?? ""))
+      .map((step) => {
+        if (id === "gcp") return { step, program: String(step.env?.PROGRAM) };
+        // The step puts the release command's own part between two of the script's.
+        const script = (step.run ?? "").replace(
+          /^OPSCREW_SERVER\n {2}printf .*"\$RELEASE_PROGRAM"\n {2}cat <<'OPSCREW_SERVER'\n/m,
+          () => String(step.env?.RELEASE_PROGRAM),
+        );
+        const found = /<<'OPSCREW_PROGRAM'\n([\s\S]*?)\nOPSCREW_PROGRAM/.exec(script);
+        return { step, program: found?.[1] ?? "" };
+      });
+    return { ...made, programs };
+  };
+  const ranThere = (program: string, world: World = {}) => {
     const args = [IMAGE, "acme-1", JSON.stringify({ APP_SECRET: "app-secret" }), "/health"];
-    const ran = await inPython(
-      `${FAKES}${SERVER}sys.argv = ["-", *${JSON.stringify(args)}]\n${program}`,
-      world,
-      {
-        OPSCREW_IMAGE: IMAGE,
-        OPSCREW_SITES: "shop.example.com",
-        OPSCREW_IDENTITY: "/identity",
-        OPSCREW_VAULT: "https://kv.vault.azure.net",
-        OPSCREW_REGISTRY: "registry.example",
-        OPSCREW_TENANT: "tenant",
-        OPSCREW_DEPLOY: "77-2",
-      },
-    );
-    return { ...made, program, ran };
+    const code = `${FAKES}${SERVER}sys.argv = ["-", *${JSON.stringify(args)}]\n${program}`;
+    return inPython(code.replaceAll("/run/opscrew-release.lock", "/opt/opscrew/lock"), world, {
+      OPSCREW_IMAGE: IMAGE,
+      OPSCREW_SITES: "shop.example.com",
+      OPSCREW_IDENTITY: "/identity",
+      OPSCREW_VAULT: "https://kv.vault.azure.net",
+      OPSCREW_REGISTRY: "registry.example",
+      OPSCREW_TENANT: "tenant",
+      OPSCREW_DEPLOY: "77-2",
+    });
   };
   const line = (call: unknown[]) => call.join(" ");
   const ups = (ran: Ran) => ran.calls.findIndex((call) => / up (-d|--detach)/.test(line(call)));
 
-  it.skipIf(python === undefined)("runs it with Compose before anything is started", async () => {
-    const { ran } = await deploy();
-    if (ran === undefined) return;
+  it("is a step of its own, before the one that starts the new version", async () => {
+    const { programs, deps } = await deploy();
+    expect(programs).toHaveLength(2);
+    expect(programs[0]?.step.name).toBe(`${NAME} on the server`);
+    // The other step is that of an app without a release command.
+    const without = await deploy({});
+    expect(without.programs.map(({ step }) => step)).toEqual([programs[1]?.step]);
+    for (const { step } of programs) {
+      expect(step).not.toHaveProperty("if");
+      expect(step).not.toHaveProperty("continue-on-error");
+    }
+    const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
+    const [asked] = requests.filter(({ kind }) => kind === "repo-write");
+    expect(asked?.details).toContain(
+      `Each deploy runs the release command (app.releaseCommand), \`${COMMAND}\`, once on the server`,
+    );
+  });
+
+  it.skipIf(skip)("runs it with Compose, and starts nothing else", async () => {
+    const { programs } = await deploy();
+    const ran = await ranThere(programs[0]?.program ?? "");
     expect(ran.out).toContain("The release command (app.releaseCommand) finished.");
     expect(ran.status).toBe(0);
+    if (id === "azure") expect(ran.out).toContain("opscrew-released 77-2");
     const release = ran.calls.findIndex((call) => call[1] === "compose" && call.includes("run"));
     expect(release).toBeGreaterThan(ran.calls.findIndex((call) => call.includes("pull")));
-    expect(ups(ran)).toBeGreaterThan(release);
+    expect(ups(ran)).toBe(-1);
     // One that a cancelled deploy left there ends first.
-    const waits = ran.calls.findIndex((call) => line(call) === "docker wait opscrew-release");
+    const waits = ran.calls.findIndex((call) => line(call) === "docker wait 0ld");
     expect(waits).toBeGreaterThan(-1);
     expect(waits).toBeLessThan(release);
+    expect(line(ran.calls[waits + 1] ?? [])).toBe("docker rm --force 0ld");
     const command = ran.calls[release] as string[];
     expect(line(command)).toMatch(
       / run --rm --no-deps -T --name opscrew-release --entrypoint sh app -c /,
     );
     expect(inContainer(command)).toEqual(expect.arrayContaining(["npx", "prisma", "migrate"]));
+    // Once it ended, the name can be the next deploy's.
+    expect(ran.calls.map(line)).not.toContain("docker rm --force opscrew-release");
     // Azure's Compose file takes each value from the environment, and Google Cloud's has them.
     const [, given] = ran.calls.find(([what]) => what === "given") ?? [];
     expect(given).toEqual(id === "azure" ? ["OPSCREW_SECRET_1", "OPSCREW_SECRET_2"] : []);
   });
 
-  it.skipIf(python === undefined).each([
-    ["fails", { end: 3 }, "ended with status 3"],
-    ["takes too long", { end: "hangs" }, "took longer than 30 minutes, so it was stopped"],
-  ] as const)("leaves the app as it was when it %s", async (_what, world, why) => {
-    const { ran } = await deploy(world);
-    if (ran === undefined) return;
+  it.skipIf(skip)("then starts the new version, in the next step", async () => {
+    const { programs } = await deploy();
+    const ran = await ranThere(programs[1]?.program ?? "");
+    expect(ran.status).toBe(0);
+    expect(ups(ran)).toBeGreaterThan(-1);
+    expect(ran.calls.some((call) => call[1] === "compose" && call.includes("run"))).toBe(false);
+  });
+
+  it.skipIf(skip).each([
+    ["fails", { end: 3 }, "ended with status 3", 0],
+    ["takes too long", { end: "hangs" }, "took longer than 30 minutes, so it was stopped", 1],
+  ] as const)("leaves the app as it was when it %s", async (_what, world, why, removed) => {
+    const { programs } = await deploy();
+    const ran = await ranThere(programs[0]?.program ?? "", world);
     expect(ran.status).toBe(1);
     expect(ran.out).toContain(why);
     expect(ran.out).toContain("what ran before it still runs.");
     expect(ran.out).toContain("~/release.log");
     expect(ran.out).toContain(SAID);
     expect(ups(ran)).toBe(-1);
-    expect(ran.out).not.toContain("opscrew-ready");
-    const removed = ran.calls.filter((call) => line(call) === "docker rm --force opscrew-release");
-    expect(removed).toHaveLength(2);
+    expect(ran.out).not.toContain("opscrew-released");
+    const itself = ran.calls.filter((call) => line(call) === "docker rm --force opscrew-release");
+    expect(itself).toHaveLength(removed);
   });
 
-  it("leaves the program of an app without one as it was", async () => {
-    const { program } = await deploy({}, {});
-    expect(program).not.toMatch(/releaseCommand|in_compose|MINUTES =/);
+  it.skipIf(skip || id !== "azure")("waits while Azure runs another script there", async () => {
+    const { programs } = await deploy();
+    const { step } = programs[0] ?? {};
+    const own = /<<'OPSCREW_STEP'\n([\s\S]*?)\nOPSCREW_STEP/.exec(step?.run ?? "")?.[1];
+    const busy = `
+def fake_cloud(command, words):
+    assert " ".join(words[:3]) == "vm run-command invoke", words
+    old_ones[0] = WORLD["conflicts"] if len(calls) == 1 else old_ones[0]
+    if busy(): return subprocess.CompletedProcess(command, 1, "", "ERROR: (Conflict) Run command extension execution is in progress.")
+    return subprocess.CompletedProcess(command, 0, "said\\n" + ("" if END else "opscrew-released 77-2\\n"), "")
+`;
+    const ran = (world: World) =>
+      inPython(`${FAKES}${busy}${step?.env?.RELEASE_PROGRAM}\n${own}`, world, {
+        RG_NAME: "rg",
+        VM_NAME: "vm",
+        OPSCREW_DEPLOY: "77-2",
+      });
+    const later = await ran({ conflicts: 6 });
+    expect([later.status, later.seconds]).toEqual([0, 120]);
+    expect(later.calls).toHaveLength(7);
+    const never = await ran({ conflicts: 100_000 });
+    expect(never.status).toBe(1);
+    expect(never.out).toMatch(/title=The release command did not run::Azure still runs a script/);
+    expect(never.seconds).toBeLessThan(36 * 60);
+    // Azure calls a script that failed a success.
+    const failed = await ran({ conflicts: 0, end: 3 });
+    expect(failed.status).toBe(1);
+    expect(failed.out).toContain("title=The release command did not finish::");
+  });
+});
+
+describe("an app that was designed without a release command", () => {
+  it("hears at the next design that its start command may run the migrations too", async () => {
+    const { deps } = await app("gcp", { facts: {} });
+    const file = deps.paths.files.architecture;
+    const found = JSON.parse(await readFile(file, "utf8"));
+    found.facts.build = { ...found.facts.build, releaseCommand: COMMAND };
+    await writeFile(file, JSON.stringify(found));
+    const heard = async () => {
+      const before = deps.reporter.lines.length;
+      await runGcpDesign(deps, { optionId: "gcp-balanced" });
+      const said = deps.reporter.lines.slice(before).map(({ message }) => message);
+      return said.filter((text) => text.includes("start command runs its migrations too"));
+    };
+    expect(await heard()).toHaveLength(1);
+    expect(await heard()).toEqual([]);
   });
 });
 
@@ -558,8 +690,11 @@ describe("a compute that can't run a release command", () => {
 });
 
 describe("what the approval says of the release command", () => {
-  const plan = { app: { releaseCommand: COMMAND } } as Parameters<typeof releaseTaskText>[0];
-  const none = { app: {} } as Parameters<typeof releaseTaskText>[0];
+  const target = { provider: "aws", compute: "ecs-fargate" };
+  const plan = { app: { releaseCommand: COMMAND }, target } as Parameters<
+    typeof releaseTaskText
+  >[0];
+  const none = { app: {}, target } as Parameters<typeof releaseTaskText>[0];
   const change = (type: string, action: "create" | "update" | "delete", name = "release") => ({
     type,
     name,
@@ -588,6 +723,7 @@ describe("what the approval says of the release command", () => {
       expect(releaseTaskText(plan, summary)).toContain(
         `Each deploy then runs the release command (app.releaseCommand), \`${COMMAND}\`, once in the new image`,
       );
+      expect(releaseTaskText(plan, summary)).toMatch(/ The deploy may .*start .* read /);
     }
     for (const summary of [
       { changes: [change("google_cloud_run_v2_job", "delete")], planJson: {} },
@@ -607,6 +743,34 @@ describe("what the approval says of the release command", () => {
     expect(releaseTaskText(none, role("{}"))).toBe("");
     const job = change("google_cloud_run_v2_job", "create", "data_task");
     expect(releaseTaskText(plan, { changes: [job], planJson: {} })).toBe("");
+  });
+
+  it("names it each time on one server, whose plan has nothing of it", () => {
+    const summary = { changes: [], planJson: {} };
+    for (const [provider, compute] of [
+      ["aws", "ec2-compose"],
+      ["azure", "vm-compose"],
+      ["gcp", "compute-engine"],
+    ]) {
+      const on = (one: typeof plan) =>
+        releaseTaskText({ ...one, target: { provider, compute } } as typeof plan, summary);
+      expect(on(plan)).toContain(`\`${COMMAND}\`, once on the server`);
+      expect(on(none)).toBe("");
+    }
+  });
+
+  it("names it with the deploy's files of a server on AWS", async () => {
+    const { deps } = await managedCloudProject("aws", {
+      facts: { build: { releaseCommand: COMMAND } },
+      setFlags: ["compute.service=ec2-compose"],
+    });
+    const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
+    const said = requests.filter(({ details }) =>
+      details?.includes(`\`${COMMAND}\`, once on the server`),
+    );
+    expect(said.map(({ title }) => title)).toEqual([
+      expect.stringContaining("Write the server deploy files"),
+    ]);
   });
 
   it("names the price of an environment that only it has", () => {

@@ -162,18 +162,25 @@ usual ones, such as `prisma migrate deploy`; set another in
 
 - **Where it runs:** on ECS (Fargate or EC2) as a task of its own in the app's cluster, with the new
   image and the app's size, network, settings and secrets. On one EC2 server with Compose, the deploy
-  runs it as on [any server](when-a-deploy-fails.md): without a time limit, and what it wrote stays on
-  the server, in `release.log` in the app's folder.
-- **When it fails,** or takes longer than 30 minutes on ECS, the deploy stops there. The new version isn't
+  runs it in a container beside the app.
+- **When it fails,** or takes longer than 30 minutes, the deploy stops there. The new version isn't
   started, and the one before it goes on. What a migration changed until then stays: fix it and push
   again.
-- **What it wrote on ECS:** the run on GitHub shows its last lines when it fails. The app's secrets, the
+- **What it wrote:** the run on GitHub shows its last lines when it fails. The app's secrets, the
   passwords in its addresses, e-mail addresses and the rows that a database quotes in its errors are
   taken out inside the app's own container, before anything is logged. An image without a shell and
-  `awk` can't take them out: then the run shows nothing of it and says so. All of it
-  is in CloudWatch, in the app's log group.
+  `awk` can't take them out: then the run shows nothing of it and says so. On ECS
+  all of it is in CloudWatch, in the app's log group, and on a server in `release.log` in the app's
+  folder.
+- **What it can't take out:** it knows a secret as it is and with the escapes of JSON, and the longer texts
+  inside a secret that is JSON. It doesn't recognise one in another form, such as Base64, so don't have
+  the command print secrets. A line longer than 1000 characters is cut, and says so.
 - **Never two at once:** a deploy waits for the one before it, also for a release command that a
   cancelled run left.
+- **When you cancel the run** during the command, the command goes on to its end, and the new version
+  isn't started. The next deploy waits for that end, on ECS for up to 30 minutes, and then stops it.
+  Until that next deploy, a command that hangs on ECS goes on, and AWS bills its task: stop it in the
+  console, under the cluster's tasks, when no deploy follows.
 - **The version before keeps running meanwhile,** its workers too, on the changed database. So a
   migration has to work with both: add first, and take away in a later deploy. See
   [Migrations and the previous version](when-a-deploy-fails.md#migrations-and-the-previous-version).
