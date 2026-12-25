@@ -1,9 +1,7 @@
 /**
  * The data task on Azure (feature 104, plan.md decision 1): one Container Apps job that OpsCrew
- * starts to check, copy or load the app's database, and that ends by itself. It has no storage: every
- * way to give it some either costs money all month (a private endpoint) or opens a storage account
- * to the internet. The file of a load comes through the app's own container registry instead, and it
- * can't dump yet.
+ * starts to check, copy or load the app's database, and that ends by itself. It has no storage of its
+ * own: the file of a load comes through the app's own container registry, and it can't dump yet.
  */
 import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
 import { azureAppResourceName } from "../connector";

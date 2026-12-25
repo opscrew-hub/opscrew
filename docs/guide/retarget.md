@@ -437,8 +437,16 @@ also when the copy fails, and names the file when it couldn't delete it.
 **Only one side works on the data.** Before OpsCrew starts the old app again, it stops the app in the
 cloud with its workers. When it can't, it takes the copied data out of the database there, as long
 as no visitor was sent there. When neither works, it leaves the old app stopped, says so, and goes on
-from there on the next run. The same holds when a switch was cut and OpsCrew can't read where your
-domain leads: it starts nothing until it knows.
+from there on the next run. The same holds when a switch was cut or declined and OpsCrew can't see
+where your domain leads: it starts and stops nothing until it knows. Once the old app serves again,
+the copied data is taken out of the cloud's database.
+
+**Going back after the switch** needs the old side. Before `--abort` asks for your approval, OpsCrew
+checks that the old server (or your Portainer) answers and still has the app. If it doesn't, nothing
+is changed. If the old app then doesn't start, or you decline an abort that was cut, OpsCrew starts
+the app in the cloud again, and you can run `--abort` or `--finish`. If the old server is gone for
+good, `--finish` keeps the app in the cloud. If a `--finish` that you declined had lifted a server's
+delete protection, `--abort` names the command that turns it back on.
 
 To Azure it goes through the app's own container registry instead, since OpsCrew opens no storage
 account to the internet. The old server encrypts it first, with a key made for that one copy, and

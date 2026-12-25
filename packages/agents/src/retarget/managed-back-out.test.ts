@@ -1,6 +1,7 @@
-import { cp, mkdir, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { findExecutable } from "@opscrew/core";
+import { writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { APP, DOMAIN, SERVER_IPV4 } from "../testing";
 import { caught, crashOn, everythingPrinted, run } from "./__fixtures__/assert";
@@ -407,6 +408,238 @@ describe.skipIf(!findExecutable("git"))("the way back of a move to a cloud (feat
     await caught(run(h));
     expect(everythingPrinted(h)).toContain("couldn't delete the database's copy move-trial.dump");
   });
+});
+
+describe.skipIf(!findExecutable("git"))("a way back that can't be walked (feature 104)", () => {
+  const container = (h: CloudHarness) => {
+    const { containers } = h.hosts.docker(SERVER_IPV4);
+    const kept = [...containers].filter(
+      ([, { labels }]) => labels["com.docker.compose.service"] === "app",
+    );
+    expect(kept).toHaveLength(1);
+    return {
+      lose: () => {
+        for (const [id] of kept) containers.delete(id);
+      },
+      bring: () => {
+        for (const [id, one] of kept) containers.set(id, one);
+      },
+    };
+  };
+  /** The old app no longer starts. */
+  const broken = (h: CloudHarness) => {
+    h.hosts.fail = (_host, op) => (op === "start app" ? new Error("no such image") : undefined);
+  };
+
+  /** A move up to the question whether the user's own DNS was changed, which is declined. */
+  const declined = async (at: Partial<CloudHarness["byHand"]>, closed = false) => {
+    const h = await cloudHarness({ dns: "other" });
+    h.byHand.proved = true;
+    await run(h, { to: "aws" });
+    await h.merge();
+    const { answer } = h.handler;
+    h.handler.answer = (request) => {
+      if (request.title.startsWith("Maintenance") && closed) {
+        h.hosts.fail = (_host, op) => {
+          if (op === "stop app") h.hosts.host(SERVER_IPV4).closed = true;
+          return undefined;
+        };
+        Object.assign(h.byHand, at);
+      }
+      if (!request.title.startsWith("Switch shop")) {
+        return typeof answer === "function" ? answer(request) : (answer ?? true);
+      }
+      Object.assign(h.byHand, at);
+      return false;
+    };
+    const error = await caught(run(h));
+    h.handler.answer = answer;
+    return { h, error };
+  };
+
+  it("stops nothing when the user says no after the record was changed", async () => {
+    const { h, error } = await declined({ moved: true });
+    expect(error.message).toContain(`${DOMAIN} leads to AWS already`);
+    expect(error.message).toContain("started and stopped nothing");
+    expect([old(h).app, h.runs.web, h.data.app]).toEqual([false, 1, DATA]);
+    expect((await planOf(h)).retarget?.step).toBe("migrated");
+    // The way back asks, and deletes nothing while the domain leads to the cloud.
+    expect((await abort(h)).done).toBe(false);
+    expect(h.handler.requests.some(({ title }) => title.startsWith("Go back to"))).toBe(true);
+    expect([old(h).app, h.runs.web, h.infra.up]).toEqual([true, 0, true]);
+    h.byHand.moved = false;
+    expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+    expect(h.clashes).toEqual([]);
+  });
+
+  it("stops nothing when it can't tell where the domain leads", async () => {
+    const { h, error } = await declined({ hidden: true });
+    expect(error.message).toContain(`It isn't known whether ${DOMAIN} leads to AWS now`);
+    expect(error.hint).toContain("asks you to type the domain");
+    expect([old(h).app, h.runs.web]).toEqual([false, 1]);
+    expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+    expect(h.handler.requests.some(({ title }) => title.startsWith("Confirm that"))).toBe(true);
+    expect([old(h).app, h.infra.up]).toEqual([true, false]);
+  });
+
+  it("goes on where the old side was closed after the record was changed", async () => {
+    const { h, error } = await declined({ moved: true }, true);
+    expect(everythingPrinted(h)).toContain("leads to AWS already, so the move goes on");
+    expect(error.message).toContain("leads to AWS already");
+    expect([old(h).app, h.runs.web]).toEqual([false, 1]);
+    // The user's no still counts: the move waits for the next run.
+    expect((await planOf(h)).retarget?.step).toBe("migrated");
+  });
+
+  it("asks before it deletes a cloud that the domain was sent to after a no", async () => {
+    const { h, error } = await declined({});
+    expect(error.message).toContain("Nothing was switched");
+    expect([old(h).app, h.runs.web, h.data.app]).toEqual([true, 0, "empty"]);
+    h.byHand.moved = true;
+    expect((await abort(h)).done).toBe(false);
+    expect([old(h).app, h.infra.up]).toEqual([true, true]);
+    h.byHand.moved = false;
+    expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+  });
+
+  it("begins no new window over what visitors wrote at the cloud", async () => {
+    const { h } = await declined({});
+    h.runs.web = 1;
+    const file = join(h.paths.stateDir, "moving", "move.json");
+    const { stopped: _stopped, ...record } = JSON.parse(await readFile(file, "utf8"));
+    await writeFile(file, JSON.stringify(record));
+    h.byHand.moved = true;
+    const error = await caught(run(h));
+    expect(error.message).toContain("would replace what visitors wrote there");
+    h.byHand.moved = false;
+    // Its record shown again, it can be declined again: nothing refuses the window now.
+    refuse(h, "Maintenance");
+    expect((await caught(run(h))).message).toContain("window was not approved");
+  });
+
+  it("changes nothing where the old side can't start the app, and names --finish", async () => {
+    const h = await switched();
+    const app = container(h);
+    app.lose();
+    const error = await caught(abort(h));
+    expect(error.message).toContain("The app's container isn't on");
+    expect(error.message).toContain("Nothing was changed; the app stays on AWS");
+    expect(error.hint).toContain("`opscrew retarget --finish` keeps the app on AWS");
+    expect(h.handler.requests.some(({ title }) => title.startsWith("Go back to"))).toBe(false);
+    expect([h.runs.web, h.data.app]).toEqual([1, DATA]);
+    expect((await planOf(h)).retarget?.abort).toBeUndefined();
+    app.bring();
+    expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+    backAtOld(h, "");
+  });
+
+  it("changes nothing where the old server doesn't answer, and finishes without it", async () => {
+    const h = await switched();
+    h.hosts.breakDocker(SERVER_IPV4, `ssh: connect to host ${SERVER_IPV4}: refused`);
+    const error = await caught(abort(h));
+    expect(error.message).toContain("doesn't answer");
+    expect(error.message).not.toContain(SERVER_IPV4);
+    expect([old(h).app, h.runs.web]).toEqual([false, 1]);
+    expect(await finish(h)).toMatchObject({ step: "finished", done: true });
+  });
+
+  it("keeps the only good copy when a switch is declined with the old side gone", async () => {
+    const h = await cloudHarness();
+    await run(h, { to: "aws" });
+    await h.merge();
+    const client = h.services.sharedCloudflare as unknown as Record<string, unknown>;
+    const write = client.createZoneRecords;
+    client.createZoneRecords = async () => {
+      container(h).lose();
+      throw new Error("cloudflare is down");
+    };
+    const error = await caught(run(h));
+    expect(error.message).toContain("The app's container isn't on");
+    expect([old(h).app, h.runs.web, h.data.app]).toEqual([false, 1, DATA]);
+    expect((await caught(abort(h))).message).toContain("Nothing was changed");
+    expect([h.runs.web, h.data.app]).toEqual([1, DATA]);
+    client.createZoneRecords = write;
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+  });
+
+  it.each([
+    ["finish", finish],
+    ["a new abort", abort],
+  ] as const)("starts the cloud's app again when the old one fails, then %s", async (_, act) => {
+    const h = await switched();
+    broken(h);
+    const error = await caught(abort(h));
+    expect(error.message).toContain("could not start the app on");
+    expect(error.message).toContain("The app runs on AWS again");
+    expect(error.message).not.toContain("offline");
+    expect(error.hint).toContain("--finish");
+    expect([old(h).app, h.runs.web, h.data.app]).toEqual([false, 1, DATA]);
+    expect(visits(h)).toEqual([`CNAME ${CLOUD_ADDRESS}`]);
+    expect((await planOf(h)).retarget).toMatchObject({ step: "switched" });
+    expect((await planOf(h)).retarget?.abort).toBeUndefined();
+    h.hosts.fail = undefined;
+    expect(await act(h)).toMatchObject({ done: true });
+    expect(h.clashes).toEqual([]);
+  });
+
+  /** An abort whose run died right after it stopped the app at the cloud. */
+  const cutAbort = async () => {
+    const h = await switched();
+    Object.assign(h.kill, { on: "stopApp", after: true });
+    await abort(h).catch(() => undefined);
+    Object.assign(h.kill, { on: undefined, after: false, dead: false });
+    expect([old(h).app, h.runs.web]).toEqual([false, 0]);
+    return h;
+  };
+
+  it.each([true, false])(
+    "undoes an abort that was cut and is declined (mark kept: %s)",
+    async (mark) => {
+      const h = await cutAbort();
+      const plan = await planOf(h);
+      if (plan.retarget === undefined) throw new Error("The move is recorded.");
+      // A process that dies writes nothing more; the fake one took its mark off.
+      const retarget = {
+        ...plan.retarget,
+        ...(mark ? { abort: { step: "started" as const } } : {}),
+      };
+      await writeArtifact("plan", h.paths.files.plan, { ...plan, retarget });
+      const usual = refuse(h, "Go back to");
+      const error = await caught(abort(h));
+      expect(error.message).toContain("The way back was not approved. The app runs on AWS again");
+      expect([old(h).app, h.runs.web]).toEqual([false, 1]);
+      usual();
+      expect(await finish(h)).toMatchObject({ step: "finished", done: true });
+      expect(h.clashes).toEqual([]);
+    },
+  );
+
+  it("makes a cut inside the undo good with the next command", async () => {
+    const h = await switched();
+    broken(h);
+    Object.assign(h.kill, { on: "startApp", after: false });
+    const error = await caught(abort(h));
+    expect(error.message).toContain("is still stopped too");
+    expect(error.hint).toContain("`opscrew retarget`");
+    Object.assign(h.kill, { on: undefined, dead: false });
+    expect([old(h).app, h.runs.web]).toEqual([false, 0]);
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect([old(h).app, h.runs.web, h.data.app]).toEqual([false, 1, DATA]);
+    expect(h.clashes).toEqual([]);
+  });
+
+  it("says how the old server's delete protection comes back", async () => {
+    const h = await switched();
+    const usual = refuse(h, "Delete shop");
+    await caught(finish(h));
+    usual();
+    expect(h.handler.requests.some(({ title }) => title.startsWith("Lift delete"))).toBe(true);
+    const { next } = await abort(h);
+    expect(next.join("\n")).toContain("Run `opscrew provision`: it turns the delete protection");
+    expect((await abortedPlain()).join("\n")).not.toContain("delete protection");
+  });
+
+  const abortedPlain = async () => (await abort(await switched())).next;
 });
 
 describe.skipIf(!findExecutable("git"))("the workers of an app that moves (feature 104)", () => {

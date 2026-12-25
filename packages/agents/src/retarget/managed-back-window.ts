@@ -191,8 +191,8 @@ export async function startAgain(side: BackSide, before = ""): Promise<void> {
     await saveMove(base, { ...moveOf(base), step: "deployed" });
   }
   await holdNewApp(base);
-  // The app on the server may have written to its bucket.
-  await forgetCopied(side);
+  // The app on the server may have written to its bucket. After the switch no window copies again.
+  if (moveOf(base).step !== "switched") await forgetCopied(side);
   try {
     await startOld(side);
   } catch (error) {

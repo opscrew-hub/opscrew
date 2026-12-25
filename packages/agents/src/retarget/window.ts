@@ -1329,7 +1329,7 @@ async function requireCleanStop(
 }
 
 /** Waits up to 5 minutes for the app to answer its health route on the new side. */
-async function waitHealthy(session: MoveBase, fresh: MoveSide): Promise<void> {
+export async function waitHealthy(session: MoveBase, fresh: MoveSide): Promise<void> {
   const healthy = await pollUntil(async () => ((await fresh.healthy(session)) ? true : undefined), {
     timeoutMs: HEALTH_WAIT_MS,
     intervalMs: 5000,

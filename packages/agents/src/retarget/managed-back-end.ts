@@ -48,7 +48,7 @@ import { pollUntil } from "../shared/wait";
 import { writeStorageFiles } from "./bucket";
 import { filesLeft } from "./managed-back-copy";
 import { atCloud, type BackMove, type BackSide, openBack, recordedBack } from "./managed-back-side";
-import { startOld } from "./managed-back-stop";
+import { startOld, stopOld } from "./managed-back-stop";
 import {
   clearInterrupted,
   lostByAbort,
@@ -64,7 +64,6 @@ import {
   destroyServices,
   filesInGit,
   keepMovingFiles,
-  leadsToCloud,
   publishFiles,
   refuseLost,
   removes,
@@ -80,6 +79,7 @@ import {
   readMoveRecord,
   type SavedDnsRecord,
 } from "./managed-side";
+import { leadsToCloud } from "./managed-where";
 import { endMoveServers } from "./servers";
 import {
   auditMove,
@@ -97,7 +97,14 @@ import { appliesNow, pendingStop } from "./steps";
 import { systemResolve } from "./switch";
 import { ABORT_COMMAND, FINISH_COMMAND } from "./texts";
 import type { AbortRetargetOptions, FinishRetargetOptions, RetargetResult } from "./types";
-import { holdNewApp, stepBefore, withoutAddresses } from "./window";
+import {
+  asOpsCrewError,
+  audited,
+  holdNewApp,
+  stepBefore,
+  waitHealthy,
+  withoutAddresses,
+} from "./window";
 
 /** The phases of the cloud that the app leaves. */
 const phasesAt = ({ old }: Pick<BackSide, "old">) =>
@@ -373,6 +380,66 @@ async function answersAtCloud(side: BackSide): Promise<boolean> {
   return status >= 200 && status < 300;
 }
 
+/** Whether the app answers at the cloud within 5 minutes. */
+async function waitAtCloud(side: BackSide): Promise<boolean> {
+  const answers = await pollUntil(
+    async () => ((await answersAtCloud(side).catch(() => false)) ? true : undefined),
+    { timeoutMs: 5 * 60_000, intervalMs: 10_000, ...waitsOf(side.base.services) },
+  );
+  return answers === true;
+}
+
+/**
+ * A way back that didn't work, with the visitors still at the new server: stops the app at the cloud,
+ * starts the one there again and gives the error to throw. The abort's mark goes last, so that a cut
+ * in it leaves `--abort` to go on.
+ */
+async function undoBack(move: BackMove, error: unknown): Promise<OpsCrewError> {
+  const { base, cloud } = move;
+  const { deps } = base;
+  const words = newWords(move);
+  const clean = await withoutAddresses(base);
+  const say = (one: unknown) => deps.redactor.redact(clean(reasonOf(one))).replace(/\.$/, "");
+  const cause = asOpsCrewError(error);
+  // It isn't, once the app there runs again.
+  const why = say(cause).replace(", so your app is offline", "");
+  const started = moveOf(base).oldAppStoppedAt === undefined;
+  try {
+    try {
+      await stopOld(move);
+    } catch (stopping) {
+      // One that did start there would work beside the other.
+      if (started) throw stopping;
+      deps.reporter.warn(
+        `OpsCrew couldn't check that the app on ${cloud} is stopped (${say(stopping)}). Look in its console whether it runs.`,
+      );
+    }
+    if (started) {
+      await saveMove(base, { ...moveOf(base), oldAppStoppedAt: deps.clock.now().toISOString() });
+    }
+    const fresh = moveSide(base, "new");
+    await audited(base, "start app", words, () => fresh.startApp(base));
+    await waitHealthy(base, fresh);
+    await fresh.markMove?.(base, undefined);
+  } catch (again) {
+    return new OpsCrewError(
+      cause.code,
+      `${why}. OpsCrew couldn't bring the app on ${words} back either (${say(again)}), so your app may be offline. Nothing was deleted.`,
+      { hint: `Run \`${ABORT_COMMAND}\` again: it goes on from there.`, cause: error },
+    );
+  }
+  const { abort: _mark, ...rest } = moveOf(base);
+  await saveMove(base, rest);
+  return new OpsCrewError(
+    cause.code,
+    `${why}. The app runs on ${words} again, with its data. Nothing was deleted.`,
+    {
+      hint: `Look at the app on ${cloud}, then run \`${ABORT_COMMAND}\` again, or \`${FINISH_COMMAND}\` to keep the app on ${words}.`,
+      cause: error,
+    },
+  );
+}
+
 /**
  * With visitors at the new server: asks once for the way back, stops the app there, starts the one at
  * the cloud and brings its records back. From the approval on the move counts as switched, so that a
@@ -395,9 +462,15 @@ async function goBack(move: BackMove): Promise<RetargetResult | undefined> {
   }
   const records = zone === undefined ? undefined : await recordsToBring(move, zone, before);
   const byHand = zone === undefined && domain !== undefined;
+  const repeat = moveOf(base).abort !== undefined;
+  // Whether the visitors are still at the new server, so that a way back that fails can be undone.
+  const undoable =
+    records !== undefined ||
+    domain === undefined ||
+    (zone === undefined && (!repeat || (await whereLeads(move, domain)) === "away"));
   let approved: string | undefined;
   // Asked once: from then on the app at the cloud may take writes again.
-  if (moveOf(base).abort === undefined || records !== undefined) {
+  if (!repeat || records !== undefined) {
     const { startedAt } = moveOf(base);
     const zoneId = zone?.zoneId ?? null;
     const body = { action: "retarget-go-back", app, startedAt, zoneId, records: records ?? null };
@@ -423,7 +496,10 @@ async function goBack(move: BackMove): Promise<RetargetResult | undefined> {
       `Plan hash (SHA-256): ${hash}`,
     ].join("\n");
     deps.reporter.info(details);
-    if (!appliesNow(base, hash)) return pendingStop(base, hash, ["--confirm", app]);
+    if (!appliesNow(base, hash)) {
+      const offline = `An earlier run began the way back: the app on ${words} may be stopped, and visitors who reach it get an error until this is done.`;
+      return pendingStop(base, hash, ["--confirm", app], repeat ? [offline] : []);
+    }
     const approval = await deps.approvals.request({
       kind: records === undefined ? "host-apply" : "cloudflare-apply",
       title: `Go back to ${cloud}`,
@@ -432,6 +508,12 @@ async function goBack(move: BackMove): Promise<RetargetResult | undefined> {
       confirmPhrase: app,
     });
     if (!approval.approved) {
+      if (repeat) {
+        throw await undoBack(
+          move,
+          new OpsCrewError("APPROVAL_REFUSED", "The way back was not approved."),
+        );
+      }
       throw new OpsCrewError(
         "APPROVAL_REFUSED",
         `The way back was not approved. Nothing was changed; the app stays on ${words}.`,
@@ -441,11 +523,24 @@ async function goBack(move: BackMove): Promise<RetargetResult | undefined> {
     approved = hash;
     await saveMove(base, { ...moveOf(base), step: "switched", abort: { step: "started" } });
   }
-  if (moveOf(base).oldAppStoppedAt === undefined) {
-    // An app without data, which a run that was cut may have stopped at the cloud.
-    await holdNewApp(base);
-    await startOld(move);
-  } else await startAgain(move);
+  try {
+    if (moveOf(base).oldAppStoppedAt === undefined) {
+      // An app without data, which a run that was cut may have stopped at the cloud.
+      await holdNewApp(base);
+      await startOld(move);
+    } else await startAgain(move);
+    deps.reporter.step(`Checking the app on ${cloud} (up to 5 minutes)`);
+    // Before a visitor is sent there, and before anything is deleted.
+    if (!(await waitAtCloud(move))) {
+      throw new OpsCrewError(
+        "COMMAND_FAILED",
+        `The app on ${cloud} didn't answer its health check within 5 minutes.${undoable ? "" : ` Nothing was deleted on ${words}, where the app is stopped.`}`,
+        { hint: `Look at the app's logs there, then run \`${ABORT_COMMAND}\` again.` },
+      );
+    }
+  } catch (error) {
+    throw undoable ? await undoBack(move, error) : error;
+  }
   if (approved !== undefined && zone !== undefined && records !== undefined) {
     await deps.approvals.assertApprovedCloudflarePlan(approved);
     const again = await recordsToBring(move, zone, before);
@@ -489,7 +584,7 @@ async function goBack(move: BackMove): Promise<RetargetResult | undefined> {
       known: at !== undefined,
       records: lines,
       leads: () => whereLeads(move, domain),
-      healthy: () => answersAtCloud(move),
+      closed: false,
     },
     domain,
   );
@@ -608,11 +703,7 @@ async function abort(
   const session = { ...base, deps, plan };
   await auditStep(session, "aborted", `the app stays on ${cloud}; what the move made is deleted`);
   await resumeCheck(deps, base.github, plan, { command: "opscrew provision", phase: "retarget" });
-  const answers = await pollUntil(
-    async () => ((await answersAtCloud(move).catch(() => false)) ? true : undefined),
-    { timeoutMs: 5 * 60_000, intervalMs: 10_000, ...waitsOf(base.services) },
-  );
-  if (answers === true) {
+  if (await waitAtCloud(move)) {
     deps.reporter.success(`The move is aborted; ${plan.app.name} runs on ${cloud} as before.`);
   } else {
     deps.reporter.warn(

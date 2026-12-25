@@ -118,6 +118,38 @@ describe.skipIf(!findExecutable("git"))("a move from AWS to a server (feature 10
     expect(late.clashes).toEqual([]);
   });
 
+  it("keeps the app on the server when the one at the cloud doesn't come up again", async () => {
+    const h = await switched({ files: { "a.png": "one" } });
+    h.app.deployed = false;
+    const error = await caught(abort(h));
+    expect(error.message).toContain(
+      "didn't answer its health check within 5 minutes. The app runs",
+    );
+    expect((await planOf(h)).retarget).toMatchObject({ step: "switched" });
+    expect((await planOf(h)).retarget?.abort).toBeUndefined();
+    atServer(h);
+    expect(h.undo.applied).toEqual([]);
+    // The move can still end either way.
+    h.app.deployed = true;
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    h.versions.length = 0;
+    expect(await finish(h)).toMatchObject({ step: "finished", done: true });
+
+    // The same after a cut, when the user then declines the way back.
+    const cut = await switched();
+    Object.assign(cut.kill, { on: "startApp", after: true });
+    await abort(cut).catch(() => undefined);
+    revive(cut);
+    const { answer } = cut.handler;
+    cut.handler.answer = (request) => !request.title.startsWith("Go back to") && answer(request);
+    expect((await caught(abort(cut))).message).toContain("was not approved. The app runs");
+    atServer(cut);
+    cut.handler.answer = answer;
+    expect(await abort(cut)).toMatchObject({ step: "aborted", done: true });
+    atCloud(cut);
+    expect(cut.clashes).toEqual([]);
+  });
+
   it("runs the release command once, in the window", async () => {
     const h = await switched({ release: true });
     expect(h.host().db).toBe(`${DATA} (migrated)`);
