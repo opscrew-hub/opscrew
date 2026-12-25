@@ -287,6 +287,13 @@ describe("what a file may hold", () => {
     );
   });
 
+  it("leaves an admin password OpsCrew didn't write when it turns RCON off", () => {
+    const file = "[ServerSettings]\nRCONEnabled=True\nServerAdminPassword=mine\n";
+    const off = setRconFiles(entry("arkserver"), [bytes(file)], { off: RANDOM }, PASSWORD);
+    if ("refused" in off) throw new Error(off.refused);
+    expect(text(off.files[0]?.bytes)).toBe(file.replace("RCONEnabled=True", "RCONEnabled=False"));
+  });
+
   it("reads a setting the game wrote its own way as the same", () => {
     const own = text(
       set(entry("arkserver"), [bytes("[ServerSettings]\nRCONPort=27020\n")], ON)[0]?.bytes,
