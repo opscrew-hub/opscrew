@@ -27,6 +27,7 @@ import type {
   ManagedRunningVariable,
 } from "@opscrew/contracts";
 import { runAwsDataTask } from "./data-task";
+import { awsFileStore } from "./file-store";
 
 /** Standalone user-facing error matching OpsCrew's `{ code, message, hint }` contract without importing `@opscrew/core`. */
 export class AwsProviderError extends Error {
@@ -74,7 +75,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 /** Signs an AWS HTTP request with Signature Version 4 (AWS4-HMAC-SHA256). */
 export function signAwsV4Request(input: {
-  readonly method: "GET" | "POST" | "PUT" | "DELETE";
+  readonly method: "GET" | "HEAD" | "POST" | "PUT" | "DELETE";
   readonly url: string;
   readonly service: string;
   readonly region: string;
@@ -1003,6 +1004,35 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     },
 
     runDataTask: (input) => runAwsDataTask({ call: callJsonApi, deps, sleep }, input),
+
+    fileStore: ({ region, files }) =>
+      awsFileStore(
+        {
+          async send({ method, path, headers, body }) {
+            const url = `${endpointFor(deps, "s3", region)}${path}`;
+            const signed = signAwsV4Request({
+              method,
+              url,
+              service: "s3",
+              region,
+              body,
+              headers,
+              credentials: readAwsCredentials(deps),
+              now: now(),
+            });
+            const res = await deps.fetch(url, {
+              method,
+              headers: signed,
+              ...(body === "" ? {} : { body }),
+            });
+            return { status: res.status, headers: res.headers, text: await res.text() };
+          },
+          permissionHint,
+          deps,
+          sleep,
+        },
+        files,
+      ),
 
     async takeSnapshot(input): Promise<ManagedCloudSnapshotEntry> {
       const xml = await callQueryApi({

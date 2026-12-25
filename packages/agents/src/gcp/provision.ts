@@ -59,6 +59,7 @@ import {
 } from "../shared/managed-dns";
 import { GCP_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
 import { placeOf } from "../shared/managed-place";
+import { fileVersionsText } from "../snapshot/cloud-files-text";
 import {
   type GcpPluginOptions,
   loadGcpPlugin,
@@ -458,7 +459,7 @@ export async function runGcpProvision(
   const decision = await deps.approvals.request({
     kind: "iac-apply",
     title: `Apply GCP ${target.preset} plan for ${plan.app.name} (${target.region})`,
-    details: `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${project === undefined ? "" : ` In the Google Cloud project ${project}.`}${deleted.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${databaseTlsText(target)}${letGo.before}${await managedValuesText(values, earlier, STORE)}`,
+    details: `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${project === undefined ? "" : ` In the Google Cloud project ${project}.`}${deleted.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${letGo.before}${await managedValuesText(values, earlier, STORE)}`,
     planHash: planSummary.planHash,
     policy: policyResults,
     ...(planSummary.hasDestroy ? { allowDestroy: true, confirmPhrase: plan.app.name } : {}),

@@ -819,6 +819,15 @@ ${queued ? '\n  # A full cache refuses new jobs instead of dropping queued ones.
 `;
 }
 
+/**
+ * How many days the bucket keeps a file's old versions: as long as the database's backups, and never
+ * under a week, which core counts on (`cloud-files.ts`).
+ */
+function gcpFilesKeptDays(target: GcpTarget): number {
+  const days = target.components.database?.config.backupRetentionDays;
+  return typeof days === "number" ? Math.max(days, 7) : 7;
+}
+
 function renderStorageTf(ctx: RenderGcpHclContext): string | undefined {
   const storage = ctx.target.components.storage;
   if (storage === undefined) return undefined;
@@ -832,6 +841,32 @@ resource "google_storage_bucket" "app" {
   uniform_bucket_level_access = true
   public_access_prevention    = ${hclString(publicAccess ? "inherited" : "enforced")}
   force_destroy               = false
+
+  # A replaced or deleted file can be put back for as long as the database's backups are kept.
+  versioning {
+    enabled = true
+  }
+
+  lifecycle_rule {
+    condition {
+      days_since_noncurrent_time = ${gcpFilesKeptDays(ctx.target)}
+      with_state                 = "ARCHIVED"
+    }
+    action {
+      type = "Delete"
+    }
+  }
+}
+
+# Since when the bucket keeps old versions: OpsCrew can't tell what it had before that.
+resource "terraform_data" "files_since" {
+  input = timestamp()
+
+  lifecycle {
+    ignore_changes = [input]
+  }
+
+  depends_on = [google_storage_bucket.app]
 }
 
 resource "google_storage_bucket_iam_member" "runtime_object_user" {
@@ -1008,6 +1043,22 @@ output "acme_validation_records" {
 }
 `;
 
+  const filesOutput =
+    ctx.target.components.storage === undefined
+      ? ""
+      : `
+output "files" {
+  value = {
+    bucket = google_storage_bucket.app.name
+    since  = terraform_data.files_since.output
+  }
+}
+
+output "files_kept_days" {
+  value = ${gcpFilesKeptDays(ctx.target)}
+}
+`;
+
   return `output "wif_provider" {
   value = google_iam_workload_identity_pool_provider.github.name
 }
@@ -1023,7 +1074,7 @@ output "artifact_registry_repository" {
 output "app_endpoint" {
   value = local.app_endpoint
 }
-${acmeOutput}${gcpAppServiceOutputs(ctx.target)}`;
+${acmeOutput}${gcpAppServiceOutputs(ctx.target)}${filesOutput}`;
 }
 
 /** A name a shell and Cloud Run take for an environment variable. */

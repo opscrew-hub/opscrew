@@ -41,6 +41,7 @@ import {
   DATA_SUBNET,
 } from "../sizes";
 import { dataTaskPlace, renderDataTask } from "./data-task";
+import { filesTaskPlace, renderFilesTask } from "./files-task";
 
 export const AZURE_PROVIDER_VERSION = "~> 5.0";
 
@@ -68,6 +69,8 @@ export interface RenderAzureHclContext {
   readonly stopGraceSeconds?: number;
   /** What the data task of the app's database runs (feature 104). Absent: no such task. */
   readonly dataTask?: ManagedCloudDataTask;
+  /** Node's image, for the task that puts files back (feature 104). Absent: no such task. */
+  readonly filesImage?: string;
   readonly github: {
     readonly owner: string;
     readonly repo: string;
@@ -1308,6 +1311,16 @@ resource "azurerm_private_dns_a_record" "${of}" {
 `;
 }
 
+/**
+ * How many days the storage keeps a file's old versions: as long as the database's backups, and never
+ * under a week, which core counts on (`cloud-files.ts`).
+ */
+function filesKeptDays({ components: { database } }: AzureTarget): number {
+  if (database === undefined) return 7;
+  const { backupRetentionDays: days } = azureDatabaseSize(database.service, database.config);
+  return Math.max(days, 7);
+}
+
 function renderStorageTf(ctx: RenderAzureHclContext): string | undefined {
   const storage = ctx.target.components.storage;
   if (storage === undefined) return undefined;
@@ -1325,6 +1338,47 @@ function renderStorageTf(ctx: RenderAzureHclContext): string | undefined {
   allow_nested_items_to_be_public = ${publicAccess ? "true" : "false"}
   public_network_access           = ${publicAccess ? '"Enabled"' : '"Disabled"'}
   shared_access_key_enabled       = false
+
+  # A replaced or deleted file can be put back for as long as the database's backups are kept.
+  # Azure counts an old version's days from when it was written, not from when it was replaced, so the
+  # rule below can delete one right away: the days it can still be undeleted are what keeps it.
+  blob_properties {
+    versioning_enabled = true
+
+    delete_retention_policy {
+      days = ${filesKeptDays(ctx.target)}
+    }
+  }
+}
+
+resource "azurerm_storage_management_policy" "app" {
+  storage_account_id = azurerm_storage_account.app.id
+
+  rule {
+    name    = "old-versions"
+    enabled = true
+
+    filters {
+      blob_types = ["blockBlob", "appendBlob"]
+    }
+
+    actions {
+      version {
+        delete_after_days_since_creation = ${filesKeptDays(ctx.target)}
+      }
+    }
+  }
+}
+
+# Since when the storage keeps old versions: OpsCrew can't tell what it had before that.
+resource "terraform_data" "files_since" {
+  input = timestamp()
+
+  lifecycle {
+    ignore_changes = [input]
+  }
+
+  depends_on = [azurerm_storage_account.app]
 }
 
 resource "azurerm_private_endpoint" "storage_blob" {
@@ -1601,6 +1655,23 @@ output "runtime_client_id" {
   description = "The client id of the identity the app signs in to its storage with."
   value       = azurerm_user_assigned_identity.runtime.client_id
 }
+
+output "files" {
+  value = {
+    url       = azurerm_storage_account.app.primary_blob_endpoint
+    since     = terraform_data.files_since.output
+    workspace = azurerm_log_analytics_workspace.app.workspace_id${
+      filesTaskPlace(ctx) === undefined
+        ? ""
+        : `
+    job       = azurerm_container_app_job.files_task.id`
+    }
+  }
+}
+
+output "files_kept_days" {
+  value = ${filesKeptDays(ctx.target)}
+}
 `
       : "";
   const registryOutput = hasOwnRegistry(ctx.target)
@@ -1701,6 +1772,7 @@ export function renderAzureHcl(ctx: RenderAzureHclContext): readonly ManagedClou
 
   const storage = renderStorageTf(ctx);
   if (storage !== undefined) files.push({ path: "storage.tf", content: storage, kind: "iac" });
+  files.push(...renderFilesTask(ctx));
 
   const edge = renderEdgeTf(ctx);
   if (edge !== undefined) files.push({ path: "edge.tf", content: edge, kind: "iac" });

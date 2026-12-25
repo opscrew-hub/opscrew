@@ -21,6 +21,7 @@ import type {
   ManagedRunningVariable,
 } from "@opscrew/contracts";
 import { runAzureDataTask } from "./data-task";
+import { runAzureFilesTask } from "./files-task";
 
 const ARM_BASE = "https://management.azure.com";
 /** The keys of an Azure Managed Redis are read with this version of its API. */
@@ -1151,6 +1152,19 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
           refused,
           vaultRoleHint,
           apiVersions: { containerApps: CONTAINER_APPS_API_VERSION, vault: VAULT_API_VERSION },
+          deps,
+          sleep,
+        },
+        input,
+      ),
+
+    putFilesBack: (input) =>
+      runAzureFilesTask(
+        {
+          arm: armRequest,
+          call: serviceCall,
+          refused,
+          apiVersion: CONTAINER_APPS_API_VERSION,
           deps,
           sleep,
         },

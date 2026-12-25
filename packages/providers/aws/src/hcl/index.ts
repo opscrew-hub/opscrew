@@ -2108,6 +2108,15 @@ resource "aws_acm_certificate" "app" {
 `;
 }
 
+/**
+ * How many days the bucket keeps a file's old versions: as long as the database's backups, and never
+ * under a week, which core counts on (`cloud-files.ts`).
+ */
+function awsFilesKeptDays(target: AwsTarget): number {
+  const days = target.components.database?.config.backupRetentionDays;
+  return typeof days === "number" ? Math.max(days, 7) : 7;
+}
+
 function renderStorageTf(ctx: RenderAwsHclContext): string | undefined {
   if (ctx.target.components.storage === undefined) return undefined;
   return `# Private S3 bucket with Block Public Access and AES-256 encryption at rest (served via CloudFront OAC).
@@ -2139,6 +2148,33 @@ resource "aws_s3_bucket_versioning" "uploads" {
   versioning_configuration {
     status = "Enabled"
   }
+}
+
+# A replaced or deleted file can be put back for as long as the database's backups are kept.
+resource "aws_s3_bucket_lifecycle_configuration" "uploads" {
+  bucket = aws_s3_bucket.uploads.id
+
+  rule {
+    id     = "old-versions"
+    status = "Enabled"
+
+    filter {}
+
+    noncurrent_version_expiration {
+      noncurrent_days = ${awsFilesKeptDays(ctx.target)}
+    }
+
+    # The mark of a deleted file goes once none of its versions is left.
+    expiration {
+      expired_object_delete_marker = true
+    }
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+
+  depends_on = [aws_s3_bucket_versioning.uploads]
 }
 `;
 }
@@ -2284,7 +2320,7 @@ output "ecr_repository_url" {
   description = "CloudWatch Logs group name for opscrew logs."
   value       = aws_cloudwatch_log_group.app.name
 }
-${ctx.target.components.storage !== undefined ? `\noutput "uploads_bucket_name" {\n  value = aws_s3_bucket.uploads.bucket\n}\n` : ""}${endpointOutput}${acmOutput}${awsAppServiceOutputs(ctx.target)}`;
+${ctx.target.components.storage !== undefined ? `\noutput "uploads_bucket_name" {\n  value = aws_s3_bucket.uploads.bucket\n}\n\noutput "files" {\n  value = {\n    bucket = aws_s3_bucket.uploads.bucket\n  }\n}\n\noutput "files_kept_days" {\n  value = ${awsFilesKeptDays(ctx.target)}\n}\n` : ""}${endpointOutput}${acmOutput}${awsAppServiceOutputs(ctx.target)}`;
 }
 
 /** Renders the complete set of vendored, standalone AWS HCL files under `ctx.infraDir`. */

@@ -339,6 +339,20 @@ export interface ManagedCloudConnector {
    * a job that changes nothing (`check`, `dump`). Optional.
    */
   runDataTask?(input: ManagedCloudDataTaskRun): Promise<ManagedCloudDataTaskEnd>;
+  /**
+   * The app's file bucket with its old versions, for a cloud whose bucket this computer reaches
+   * (feature 104). `files` is the infrastructure's output `files`, as the provider wrote it. Its
+   * two writes are called only after an approval. Optional: see `putFilesBack`.
+   */
+  fileStore?(input: { readonly region: string; readonly files: unknown }): ManagedCloudFileStore;
+  /**
+   * What core does with a `fileStore`, done in one run inside the app's network, for a cloud whose
+   * storage only that network reaches (feature 104). With `write: false` it only counts; with true it
+   * is called only after an approval that names the counts. Optional.
+   */
+  putFilesBack?(
+    input: ManagedCloudFilesAsk & { readonly region: string; readonly files: unknown },
+  ): Promise<ManagedCloudFilesResult>;
   listSnapshots(input: {
     readonly region: string;
     readonly identifierPrefix: string;
@@ -393,6 +407,90 @@ export interface ManagedCloudDataTaskEnd {
   /** The lines the task printed, in their order, redacted. */
   readonly lines: readonly string[];
   /** What the cloud says of a task that didn't start or was stopped, redacted. */
+  readonly stopped?: string;
+}
+
+/** One version of a file in the app's bucket, or the mark a cloud leaves where one was deleted. */
+export interface ManagedCloudFileVersion {
+  readonly name: string;
+  /** The cloud's own id of the version. */
+  readonly id: string;
+  /** Since when the file was this version (ISO 8601). */
+  readonly at: string;
+  /** Until when, for a cloud that says so of an old version. */
+  readonly until?: string;
+  /** Whether it is what the file is now. */
+  readonly current: boolean;
+  /** Set for a deletion's mark, which has no content. */
+  readonly deletion?: true;
+  readonly bytes: number;
+  /** Two versions with the same one and as many bytes have the same content. */
+  readonly checksum: string;
+  /** Where the cloud keeps the version (S3's storage class), for a copy to go there too. */
+  readonly storageClass?: string;
+}
+
+/** `changed`: something else wrote the file since the caller looked, so it was left as it is. */
+export type ManagedCloudFileWrite = "done" | "changed";
+
+/** The app's file bucket. Every write keeps what was there as an old version. */
+export interface ManagedCloudFileStore {
+  /** Every version, those of one file together and the newest of them first or last. */
+  versions(): AsyncIterable<ManagedCloudFileVersion>;
+  /** Copies `version` on top of the file while that is `current` (absent: while there is none). */
+  putBack(
+    version: ManagedCloudFileVersion,
+    current?: ManagedCloudFileVersion,
+  ): Promise<ManagedCloudFileWrite>;
+  /** Deletes the file while it is `current`, which stays as an old version. */
+  remove(current: ManagedCloudFileVersion): Promise<ManagedCloudFileWrite>;
+}
+
+/** The moment files go back to, and what is known of it. */
+export interface ManagedCloudFilesAsk {
+  /** ISO 8601. */
+  readonly moment: string;
+  /** When the plan looked: a file written after it is left as it is. */
+  readonly through: string;
+  /**
+   * Whether the bucket still has every version that was there at the moment. Without it, a file
+   * with no version from then is left as it is: it may be new, or have lost its old version.
+   */
+  readonly complete: boolean;
+  /** Puts the files back; false only counts. */
+  readonly write: boolean;
+}
+
+/** Files by what putting them back does with each. */
+export interface ManagedCloudFileCounts {
+  /** Gets its earlier content. */
+  readonly change: number;
+  /** Is gone now and comes back. */
+  readonly back: number;
+  /** Wasn't there and is removed. */
+  readonly remove: number;
+}
+
+/** What a count or a run found and did. */
+export interface ManagedCloudFilesResult {
+  readonly found: ManagedCloudFileCounts;
+  /** Has the same content now as then. */
+  readonly same: number;
+  /** Without a version from then, where `complete` is false. */
+  readonly unknown: number;
+  /** What the copies add up to. */
+  readonly bytes: number;
+  /** The first of the files found, in the bucket's order. */
+  readonly first: readonly {
+    readonly name: string;
+    readonly what: keyof ManagedCloudFileCounts;
+  }[];
+  readonly done: ManagedCloudFileCounts;
+  /** Written since the plan looked, and left as they are. */
+  readonly newer: number;
+  readonly failed: number;
+  readonly firstFailed: readonly { readonly name: string; readonly why: string }[];
+  /** Why it ended before the last file, redacted. */
   readonly stopped?: string;
 }
 
@@ -548,6 +646,11 @@ export interface ManagedCloudProviderDefinition {
      * for an app whose database OpsCrew doesn't make. Absent: no such task.
      */
     readonly dataTask?: ManagedCloudDataTask;
+    /**
+     * Node's image by its digest, for a cloud whose `putFilesBack` runs in the app's network
+     * (feature 104). Ignored by every other, and for an app without a file bucket.
+     */
+    readonly filesImage?: string;
   }) => readonly ManagedCloudRenderedFile[];
   /** Pure keyless OIDC GitHub Actions deploy workflow renderer. */
   readonly renderWorkflow?: (input: {

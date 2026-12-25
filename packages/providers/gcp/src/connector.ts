@@ -19,6 +19,7 @@ import type {
   ManagedRunningVariable,
 } from "@opscrew/contracts";
 import { runGcpDataTask } from "./data-task";
+import { gcpFileStore } from "./file-store";
 
 export class GcpProviderError extends Error {
   readonly code: string;
@@ -572,6 +573,8 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
 
     runDataTask: (input) =>
       runGcpDataTask({ fetch: gcpFetch, refused, secretUrl, deps, sleep }, input),
+
+    fileStore: ({ files }) => gcpFileStore({ fetch: gcpFetch, refused, deps, sleep }, files),
 
     async listSnapshots(input): Promise<readonly ManagedCloudSnapshotEntry[]> {
       const items: unknown[] = [];
