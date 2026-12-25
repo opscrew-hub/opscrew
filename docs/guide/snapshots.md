@@ -128,11 +128,15 @@ approval names the account, subscription or project.
 |---|---|
 | `snapshot`, `snapshot list` | Takes a backup, or lists them: yours and the cloud's own daily ones |
 | `restore --drill` | [Proves that one restores](#a-drill-on-aws-azure-or-google-cloud) in a throwaway database server |
-| `snapshot delete <id>` | Deletes one you took, after you type its id. The daily ones stay: OpsCrew says until when the cloud keeps them |
+| `snapshot delete <id>` | Deletes one you took, after you type its id. The daily ones stay: OpsCrew says until when the cloud keeps them. Azure can't delete a single backup of a MySQL database, so there yours stay as long, too |
 | `snapshot schedule on --keep <days>` | Sets how many days the cloud keeps its daily backups, in the plan; `npx opscrew provision` then sets it. Without `--keep` it says how long now |
 
 The days `--keep` takes: 1 to 35 for RDS and Azure's MySQL, 7 to 35 for Azure's PostgreSQL, and 1 to
 365 for Cloud SQL. The daily backups can't be turned off there, or taken more or less often.
+
+**On Azure, `--keep` counts for the snapshots you took by hand too:** Azure keeps both kinds equally
+long. A lower number deletes the older ones of both once `npx opscrew provision` has set it. On AWS and
+Google Cloud yours stay until you delete them.
 
 Not there: restoring the app's own database (use the cloud's console), an
 [encrypted copy elsewhere](#an-encrypted-copy-off-the-server), a drill on a schedule, and a snapshot
@@ -308,14 +312,26 @@ be read. The app isn't started.** The app's own database isn't touched.
   15 to 60 minutes, and longer with much data.
 - **You approve it** by typing `<app>-drill`. The approval names the snapshot, the account, the
   server and its price.
-- **Nobody reaches the copy.** It has no public address and a new password that is kept nowhere. Only
-  the data task in the app's network connects to it.
+- **The copy isn't on the internet.** It has no public address, and a new password that is kept
+  nowhere. On AWS only OpsCrew's data task can reach it. On Azure and Google Cloud it sits in the app's
+  own private network, so what runs there can reach it, and the snapshot's own database logins open it.
 - **It is always deleted,** also after an error and after Ctrl-C, and OpsCrew checks that it is gone.
   When it can't, it names the server and the command: `npx opscrew restore --drill --remove`. The next
-  drill deletes it first, too. OpsCrew deletes only a server that has its own marks for this app.
-- **If your computer stops meanwhile,** the server stays and costs money until you run that command.
-- **On Google Cloud,** start with a fresh access token. It lasts an hour, and OpsCrew needs it to
-  delete the server at the end.
+  drill deletes it first, too. OpsCrew deletes only a server that has its own marks for this app. When
+  the cloud made one without them, OpsCrew names it, and you delete it in the cloud's console.
+- **The drill runs from your computer.** If the computer stops, or you close the terminal or the AI app
+  the drill runs in, it ends halfway: the server stays and costs money until you run that command.
+- **Your sign-in has to last until the server is deleted.** Google Cloud's access token lasts an hour:
+  OpsCrew shows when yours ends, and starts no drill with less than 45 minutes left. On AWS that
+  counts for a temporary sign-in (SSO or a role, with `AWS_SESSION_TOKEN`), and on Azure for an
+  `AZURE_ACCESS_TOKEN`. If it ends earlier, sign in again and run `npx opscrew restore --drill --remove`.
+- **Azure can bring a deleted server back for five days,** the copy too, with production's data in it.
+  Only someone with rights in your subscription can do that.
+- **When something can't be read,** the drill says what, and doesn't call the snapshot bad: a view in the
+  app's own database that no longer works does it too, and an app that has no tables yet has nothing to
+  read.
+- **`npx opscrew destroy` stops first** while a drill's server is still there, and names the command that
+  removes it.
 
 It needs the data task, which `npx opscrew provision` adds. On Azure App Service and VM + Compose you
 turn that on yourself, for about $22 a month: `npx opscrew design --set
