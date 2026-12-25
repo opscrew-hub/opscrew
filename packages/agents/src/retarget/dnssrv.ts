@@ -10,7 +10,12 @@
  */
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { createDnssrvClient, DNSSRV_CUTOVER_TTL, DNSSRV_STANDARD_TTL } from "../dnssrv/client";
-import { type DnssrvRecordsOutcome, syncDnssrvRecords } from "../dnssrv/records";
+import {
+  type DnssrvRecordsOutcome,
+  type OwnTargets,
+  syncDnssrvRecords,
+  targetsOf,
+} from "../dnssrv/records";
 import type { ServerAddress } from "../shared";
 import type { MoveSession } from "./session";
 import { appliesNow, pendingStop } from "./steps";
@@ -44,18 +49,20 @@ interface StepInput {
 }
 
 /**
+ * What a `www.` record points at when it is this app's, for each records plan of a move and the
+ * switch's preview, so they all have one hash: the old side. The move writes `www.` at the new side
+ * only with `dns.www`; without it, another app may serve that name from there already.
+ */
+const movedTargets = ({ servers }: MoveSession): OwnTargets => ({
+  only: targetsOf(servers.from, undefined),
+});
+
+/**
  * The step's records plan: shown with its hash in a run without a terminal, which stops unless
  * `--approve` names that hash; otherwise asked for and written.
  */
 async function step(session: MoveSession, input: StepInput): Promise<DnssrvStep> {
-  const { deps, plan, servers } = session;
-  // Both sides are this app's own: without `dns.www`, a `www.` that points at either goes.
-  const ours = [
-    servers.from?.ipv4,
-    servers.from?.ipv6,
-    servers.next?.ipv4,
-    servers.next?.ipv6,
-  ].filter((address) => address !== undefined);
+  const { deps, plan } = session;
   const sync = (planOnly: boolean) =>
     syncDnssrvRecords(deps, {
       client: session.services.dnssrv ?? createDnssrvClient(deps),
@@ -67,7 +74,7 @@ async function step(session: MoveSession, input: StepInput): Promise<DnssrvStep>
       ttl: input.ttl,
       purpose: input.purpose,
       unchanged: input.unchanged,
-      ours,
+      ours: movedTargets(session),
       ...(planOnly || input.beforeWrite === undefined ? {} : { beforeWrite: input.beforeWrite }),
     });
   if (!deps.interactive) {
@@ -96,6 +103,7 @@ export async function previewDnssrvSwitch(
     command: session.command,
     phase: "retarget",
     ttl: DNSSRV_CUTOVER_TTL,
+    ours: movedTargets(session),
   });
   if (shown.pendingHash === undefined || session.approve === shown.pendingHash) return undefined;
   return pendingStop(session, shown.pendingHash, flags);

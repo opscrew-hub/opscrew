@@ -50,7 +50,7 @@ import {
 } from "./session";
 import { composeProject, moveSide, sideTarget, sideWords } from "./sides";
 import { appliesNow, pendingStop } from "./steps";
-import { edgeName, FINISH_COMMAND, RUN_COMMAND } from "./texts";
+import { ABORT_COMMAND, edgeName, FINISH_COMMAND, RUN_COMMAND } from "./texts";
 import type { RetargetResult } from "./types";
 
 const MINUTE = 60_000;
@@ -197,7 +197,7 @@ function sayTokenAddress(session: MoveSession): void {
   const at = ipv6 === undefined ? ipv4 : `${ipv4} and ${ipv6}`;
   const old = isLostMove(session)
     ? "Then delete the old key."
-    : `Keep the old key until \`${FINISH_COMMAND}\`: the old server still renews its certificate with it.`;
+    : `Keep the old key until \`${FINISH_COMMAND}\`: the old server still renews its certificate with it. After \`${ABORT_COMMAND}\` instead, set ${envVar} back to the old key and delete the new key.`;
   deps.reporter.warn(
     `The address of ${sideWords(plan.target, "new")} is ${at}. If you limited the key in ${envVar} to other addresses (${addressLimit} at ${displayName}), the server can't use it. Then don't approve the next plan: create another such key that allows this address, at ${acmeDns01.createUrl}, set ${envVar} to it and run \`${session.command}\` again. ${old}`,
   );
@@ -503,6 +503,10 @@ async function markCheck(
   });
 }
 
+/** How the user starts the old side's app themselves. */
+export const startOldByHand = (plan: DeployPlan, old: string): string =>
+  `as deploy on ${old}, \`cd ${appDir(plan)} && docker compose up -d app\``;
+
 /** Starts the old side's app that {@link proveEdge} stopped, then clears the mark; or why not. */
 async function startOldAgain(session: MoveBase, detail: string): Promise<Unsettled | undefined> {
   const { plan } = session;
@@ -516,7 +520,7 @@ async function startOldAgain(session: MoveBase, detail: string): Promise<Unsettl
     if (!(error instanceof AppClosedError)) {
       return {
         problem: `OpsCrew could not start the app on ${old} again, which it had stopped to see whether ${edgeName(plan)} still needs it (${reasonOf(error)}), so your visitors may get errors until it runs`,
-        hint: `Start it as deploy on ${old} (\`cd ${appDir(plan)} && docker compose up -d app\`), or run \`${session.command}\` again: OpsCrew starts it first.`,
+        hint: `Start it ${startOldByHand(plan, old)}, or run \`${session.command}\` again: OpsCrew starts it first.`,
       };
     }
     said = "it is closed for maintenance now";

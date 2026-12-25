@@ -4,7 +4,13 @@ import { DnssrvApiError } from "../dnssrv/client";
 import { FakeDnssrv } from "../dnssrv/testing";
 import { OLD_IPV4 } from "../testing";
 import { NEW_IPV4, pairHarness } from "./__fixtures__/pairs";
-import { pointDnssrvBack, restoreDnssrvTtl, switchDnssrvRecords } from "./dnssrv";
+import {
+  lowerDnssrvTtl,
+  pointDnssrvBack,
+  previewDnssrvSwitch,
+  restoreDnssrvTtl,
+  switchDnssrvRecords,
+} from "./dnssrv";
 import { oldServer } from "./servers";
 import { moveOf, newServer } from "./session";
 import { switchStep } from "./switch";
@@ -38,6 +44,8 @@ async function dnssrvMove(options: { www?: boolean } = {}) {
   };
   return { h, dns, later };
 }
+
+type Moving = Awaited<ReturnType<typeof dnssrvMove>>["h"];
 
 /** The A record at `host`: its address and TTL. */
 const aRecord = (dns: FakeDnssrv, host = "shop.example.com") =>
@@ -76,24 +84,55 @@ describe.skipIf(!findExecutable("git"))("opscrew retarget with OpsCrew Managed D
     expect(h.session.plan.deployment.url).toBe("https://shop.example.com");
   });
 
-  it("without dns.www, deletes www. where it points at either side, and leaves another", async () => {
-    const elsewhere = "203.0.113.77";
-    for (const [at, left] of [
-      [OLD_IPV4, []],
-      [elsewhere, [`${elsewhere} 300`]],
-    ] as const) {
-      const { h, dns } = await dnssrvMove();
-      dns.add("www.shop.example.com", "A", at);
-      await switchDnssrvRecords(
-        h.session,
-        newServer(h.session),
-        "the new server",
-        [],
-        async () => {},
-      );
-      expect(aRecord(dns, "www.shop.example.com")).toEqual(left);
-      expect(aRecord(dns)).toEqual([`${NEW_IPV4} 60`]);
+  it("without dns.www, deletes www. where it points at the old side, and leaves any other", async () => {
+    // Another app may serve `www.` from the new server already.
+    for (const at of [OLD_IPV4, NEW_IPV4, "203.0.113.77"]) {
+      const steps = {
+        lower: (h: Moving) => lowerDnssrvTtl(h.session, oldServer(h.session), "the old server", []),
+        switch: (h: Moving) =>
+          switchDnssrvRecords(
+            h.session,
+            newServer(h.session),
+            "the new server",
+            [],
+            async () => {},
+          ),
+        abort: (h: Moving) =>
+          pointDnssrvBack(h.session, oldServer(h.session), "the old server", [], async () => {}),
+        finish: (h: Moving) => restoreDnssrvTtl(h.session, newServer(h.session)),
+      };
+      for (const [name, step] of Object.entries(steps)) {
+        const { h, dns } = await dnssrvMove();
+        dns.add("www.shop.example.com", "A", at);
+        await step(h);
+        expect([name, at, aRecord(dns, "www.shop.example.com")]).toEqual([
+          name,
+          at,
+          at === OLD_IPV4 ? [] : [`${at} 300`],
+        ]);
+      }
     }
+  });
+
+  it("shows a script one hash for the switch off a lost server, with a www. record left there", async () => {
+    const { h, dns } = await dnssrvMove();
+    dns.add("www.shop.example.com", "A", OLD_IPV4);
+    Object.assign(h.session.deps, { interactive: false });
+    const next = newServer(h.session);
+    const shown = await previewDnssrvSwitch(h.session, next, []);
+    expect(shown?.pendingPlanHash).toMatch(/^[0-9a-f]{64}$/);
+    h.session.approve = shown?.pendingPlanHash as string;
+    expect(await previewDnssrvSwitch(h.session, next, [])).toBeUndefined();
+    const switched = await switchDnssrvRecords(
+      h.session,
+      next,
+      "the new server",
+      [],
+      async () => {},
+    );
+    expect(switched).toMatchObject({ outcome: { applied: true } });
+    expect(aRecord(dns)).toEqual([`${NEW_IPV4} 60`]);
+    expect(aRecord(dns, "www.shop.example.com")).toEqual([]);
   });
 
   it("puts the 300-second TTL back at --finish, and points back at the old side on --abort", async () => {

@@ -36,7 +36,7 @@ import {
   proveEdge,
   recordEdgeOrigin,
   requireEdgeValues,
-  startAfterCheck,
+  startOldByHand,
   type Unsettled,
 } from "./edge";
 import { edgeSwitchChange } from "./edge-plan";
@@ -849,11 +849,6 @@ async function settleSwitch(
   const site = publicUrl(plan, next.ipv4);
   const check = `${site}${requireWebProcess(plan, "the move cutover").healthPath}`;
   const logs = logsHint(session);
-  // Users first: a run that died during the edge's check left the old app stopped.
-  if (!isLostMove(session) && session.gaveUp === undefined) {
-    const offline = await startAfterCheck(session);
-    if (offline !== undefined) throw refuse(offline);
-  }
   deps.reporter.step(`Starting ${label} on ${fresh}`);
   try {
     await moveSide(session, "new").startEdge(session);
@@ -901,9 +896,17 @@ async function settleSwitch(
       domain !== undefined && !behind
         ? `${label} on ${fresh} may still be getting its TLS certificate${managedDns(plan) ? ", or the DNS change has not reached this computer yet" : ""}. `
         : "";
+    // The check that stops the old app marks it on that computer only (`stoppedForCheck`).
+    const elsewhere =
+      behind &&
+      !isLostMove(session) &&
+      session.gaveUp === undefined &&
+      moveOf(session).oldAppStoppedAt === undefined
+        ? `If a run on another computer ended while it had the app on ${old} stopped for the edge's check, start that app: ${startOldByHand(plan, old)}. `
+        : "";
     throw refuse({
       problem: `the app did not answer at ${check} within 5 minutes${why}${edgeSwitchedNote(plan, fresh)}`,
-      hint: `${tls}${logs}`,
+      hint: `${tls}${elsewhere}${logs}`,
     });
   }
   if (behind) {

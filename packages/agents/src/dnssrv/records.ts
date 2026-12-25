@@ -577,7 +577,8 @@ function describe(plan: DnssrvRecordsPlan): string {
  * The app's records plan for the server's `address`, or for the `edge` in front of it (needed with
  * `dns.edge`: never the server's address instead), read-only: its zone found, the wanted records
  * computed and compared. Used to show the plan (with its hash) and to tell its hash apart from the
- * infrastructure plan's among `--approve` hashes.
+ * infrastructure plan's among `--approve` hashes. `ours`: what else of this app a `www.` may point at
+ * without `dns.www`, besides `address` and `edge`.
  */
 export async function dnssrvRecordsPlan(
   client: DnssrvClient,
@@ -586,7 +587,7 @@ export async function dnssrvRecordsPlan(
   reporter?: Pick<PhaseDeps["reporter"], "warn">,
   ttl?: number,
   edge?: DnssrvEdge,
-  ours: readonly string[] | "any" = [],
+  ours: OwnTargets = [],
 ): Promise<{
   request: { app: string; zone: string; wanted: DnssrvHostRecords[] };
   plan: DnssrvRecordsPlan;
@@ -598,8 +599,9 @@ export async function dnssrvRecordsPlan(
   if (plan.dns.edge !== undefined) refuseOldService(plan, zone);
   const zoned: DeployPlan = { ...plan, dns: { ...plan.dns, zone: zone.zone } };
   const wanted = wantedDnssrvRecords(zoned, address, ttl, edge);
-  const kept =
-    ours === "any" ? [] : await foreignWww(client, zoned, [...targetsOf(address, edge), ...ours]);
+  const own =
+    ours === "any" || "only" in ours ? ours : { only: [...targetsOf(address, edge), ...ours] };
+  const kept = own === "any" ? [] : await foreignWww(client, zoned, own.only);
   const others = kept.flatMap(({ fqdn }) => [fqdn, `${CHALLENGE}${fqdn}`]);
   const request = {
     app: plan.app.name,
@@ -610,6 +612,12 @@ export async function dnssrvRecordsPlan(
   };
   return { request, plan: await planDnssrvRecords(client, request), kept };
 }
+
+/**
+ * What of this app a `www.` may point at without `dns.www`: addresses besides the ones the records
+ * get, those `only`, or anything.
+ */
+export type OwnTargets = readonly string[] | { only: readonly string[] } | "any";
 
 /** What the records of an app at `address`, or behind `edge`, point at. */
 export const targetsOf = (
@@ -661,7 +669,7 @@ export async function syncDnssrvRecords(
      */
     unchanged?: string;
     /** Where the app's names pointed before, besides `address` and `edge`: a `www.` there is its own. */
-    ours?: readonly string[];
+    ours?: OwnTargets;
     /** The addresses' TTL (default 300; 60 during a move's cutover). */
     ttl?: number;
     /** What the approval asks to do, in words (default: write the records). */
