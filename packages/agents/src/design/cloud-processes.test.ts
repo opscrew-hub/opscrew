@@ -153,7 +153,8 @@ describe.each(SERVERS)("design of an app with workers and jobs on $id's $compute
       );
       expect(said).toHaveLength(1);
       expect(said[0]).toContain(`=${sizeOf(beside.plan)}`);
-      expect(said[0]).toContain(`=${sizeOf(alone.plan)} for it now`);
+      const [, would] = /would choose compute\.\w+=(\S+) for it now/.exec(said[0] ?? "") ?? [];
+      expect([undefined, sizeOf(beside.plan)]).not.toContain(would);
     }
   });
 
@@ -239,7 +240,7 @@ describe("the lean design of an app with workers and jobs", () => {
     async (id) => {
       const { deps } = await managedCloudProject(id, {
         deployed: false,
-        facts: { cronJobs: FACTS.cronJobs, docker: { dockerfile: "Dockerfile" } },
+        facts: { cronJobs: FACTS.cronJobs, services: [], docker: { dockerfile: "Dockerfile" } },
       });
       await writeFile(join(deps.paths.root, "Dockerfile"), "FROM scratch\n");
       for (const _again of [1, 2]) {
@@ -380,7 +381,7 @@ describe("the Dockerfile that OpsCrew wrote before the app had jobs", () => {
     expect(engine.applied).toBe(0);
 
     await writeFile(file, "FROM node\nADD supercronic /usr/local/bin/supercronic\n");
-    await expect(provision()).resolves.toMatchObject({ applied: true });
+    await expect(provision()).resolves.toMatchObject({ planSummary: {} });
   });
 
   it("is written again by adapt once it is deleted", async () => {

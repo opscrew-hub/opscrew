@@ -84,11 +84,13 @@ const CLOUDS = [
   { id: "azure", compute: "vm-compose", app: "any image", build: undefined },
   { id: "gcp", compute: "compute-engine", app: "any image", build: undefined },
   {
-    ...{ id: "azure", compute: "vm-compose", app: "an Elixir image" },
+    ...({ id: "azure", compute: "vm-compose" } as const),
+    app: "an Elixir image",
     build: generated("elixir", "1.18"),
   },
   {
-    ...{ id: "gcp", compute: "compute-engine", app: "a jsRuntime image" },
+    ...({ id: "gcp", compute: "compute-engine" } as const),
+    app: "a jsRuntime image",
     build: generated("node", "24", { jsRuntime: "node" }),
   },
 ] as const;
