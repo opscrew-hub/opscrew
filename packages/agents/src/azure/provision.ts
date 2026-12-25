@@ -100,6 +100,12 @@ export interface RunAzureProvisionOptions extends AzurePluginOptions {
    * `--plan-only`) is applied instead of planning again.
    */
   readonly approveHashes?: readonly string[];
+  /**
+   * A move's new side (feature 104): the domain still leads to the old one, so the records that send
+   * visitors here come back as `heldDnsRecords` and only the ones that prove the domain are written.
+   * Azure binds the domain and makes its certificate only once it leads here: a later run does that.
+   */
+  readonly holdAddress?: boolean;
 }
 
 export interface AzureProvisionResult {
@@ -113,6 +119,8 @@ export interface AzureProvisionResult {
   readonly writtenSecretNames: readonly string[];
   /** The records the domain needs (verification, then the app's), as far as the outputs tell. */
   readonly dnsRecords: readonly ManagedDnsRecord[];
+  /** With `holdAddress`: the records that send visitors to the app here, for later. */
+  readonly heldDnsRecords?: readonly ManagedDnsRecord[];
   /** The Cloudflare records plan's hash while it waits for approval (`planOnly`). */
   readonly dnsPlanHash?: string;
   /** The domain is bound to the app (its binding rendered in this run's last plan). */
@@ -405,12 +413,14 @@ export async function runAzureProvision(
   /** Where the domain points: `static_ip` for an A record, else `app_fqdn`. */
   const addressOf = (outputs: Record<string, unknown>) =>
     byAddress ? outputs.static_ip : outputs.app_fqdn;
+  const hold = options.holdAddress === true ? { issuer: "digicert.com" } : undefined;
   const chosenBinding = target.components.compute?.config.customDomain === true;
   // Azure makes the certificate only for a domain that points at the app: the first plan of an app
   // that moves can't have it.
   let bound =
     bindable &&
     !moves &&
+    hold === undefined &&
     (chosenBinding || (zone !== undefined && (await verifiedEarlier(zone, domain))));
 
   const renderedFiles = new Set<string>();
@@ -647,6 +657,7 @@ export async function runAzureProvision(
     address: typeof address === "string" ? address : undefined,
     noAddress: `The Azure ${target.compute} setup has no address (the \`${byAddress ? "static_ip" : "app_fqdn"}\` output) for ${domain} to point at, so OpsCrew wrote no record for the domain itself: the domain does not reach the app yet.`,
     planOnly,
+    hold,
     // Without the zone OpsCrew can't tell a root domain, where a Container App needs an A record.
     ...(zone === undefined &&
     domain !== undefined &&
@@ -661,7 +672,7 @@ export async function runAzureProvision(
     dns.plan !== undefined &&
     dns.records.some((record) => record.type === "TXT") &&
     dns.records.some((record) => record.type === appType && record.name === domain);
-  if (bindable && !bound && !planOnly && verified) {
+  if (bindable && !bound && !planOnly && hold === undefined && verified) {
     deps.reporter.step(
       `Binding ${domain} to the Azure app with its managed certificate, now that its records are in DNS (a second infrastructure plan)`,
     );
@@ -693,6 +704,7 @@ export async function runAzureProvision(
     ...(applyResult === undefined ? {} : { applyResult }),
     writtenSecretNames,
     dnsRecords: dns.records,
+    ...(dns.held === undefined ? {} : { heldDnsRecords: dns.held }),
     ...(dns.pendingHash === undefined ? {} : { dnsPlanHash: dns.pendingHash }),
     domainBound: bound,
     ...(bindingPlanHash === undefined ? {} : { bindingPlanHash }),

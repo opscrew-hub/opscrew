@@ -33,6 +33,8 @@ import {
 import { z } from "zod";
 import { runAwsDesign, runAwsDestroy, runAwsProvision } from "../aws";
 import { loadAwsPlugin, resolveAwsConnector } from "../aws/loader";
+import { runAzureDesign, runAzureDestroy, runAzureProvision } from "../azure";
+import { loadAzurePlugin, resolveAzureConnector } from "../azure/loader";
 import type { PhaseDeps } from "../context";
 import { runGcpDesign, runGcpDestroy, runGcpProvision } from "../gcp";
 import { loadGcpPlugin, resolveGcpConnector } from "../gcp/loader";
@@ -153,6 +155,8 @@ const RecordSchema = z.strictObject({
     .optional(),
   /** The copy made while the old app serves: in the database there, or taken out again. */
   trial: z.enum(["loaded", "cleared"]).optional(),
+  /** The domain is bound to the app at Azure, with its certificate. */
+  bound: z.boolean().optional(),
   /** The seconds it took. */
   seconds: z.number().nonnegative().optional(),
   /** A finished load of MySQL's is there, of which the data task's `look` says nothing. */
@@ -319,6 +323,9 @@ interface CloudPhases {
     applyResult?: { outputs: Record<string, unknown> };
     heldDnsRecords?: readonly ManagedDnsRecord[];
     renderedFiles: readonly string[];
+    /** Azure's: whether the domain is bound to the app, or the plan that would and waits. */
+    domainBound?: boolean;
+    bindingPlanHash?: string;
   }>;
   destroy(
     deps: PhaseDeps,
@@ -348,14 +355,14 @@ interface ProvisionInput {
   readonly plan: DeployPlan;
   readonly engine: Parameters<typeof runAwsProvision>[1]["engine"];
   readonly githubRepo: string;
-  readonly holdAddress: true;
+  readonly holdAddress: boolean;
   readonly cloudflare?: ManagedDnsZone;
   readonly approveHashes?: readonly string[];
   readonly valueServices: RetargetServices;
 }
 
 /** The clouds a move goes to, each by its own phases. */
-const CLOUDS: Partial<Record<ManagedCloudProviderId, CloudPhases>> = {
+const CLOUDS: Record<ManagedCloudProviderId, CloudPhases> = {
   aws: {
     design: (deps, input) => runAwsDesign(deps, { ...input, preview: true }),
     provision: runAwsProvision,
@@ -366,6 +373,21 @@ const CLOUDS: Partial<Record<ManagedCloudProviderId, CloudPhases>> = {
     },
     endpoint: ({ app_endpoint }) => textOf(app_endpoint),
     signIn: ({ deploy_role_arn }) => given({ roleArnVar: deploy_role_arn }),
+  },
+  azure: {
+    design: (deps, input) => runAzureDesign(deps, { ...input, preview: true }),
+    provision: runAzureProvision,
+    destroy: runAzureDestroy,
+    plugin: async (deps) => {
+      const plugin = await loadAzurePlugin(deps);
+      return { plugin, connector: resolveAzureConnector(plugin, deps) };
+    },
+    // The app's own name there, for which Azure has a certificate from the start.
+    endpoint: ({ app_fqdn }) => {
+      const name = textOf(app_fqdn);
+      return name === undefined ? undefined : `https://${name}`;
+    },
+    signIn: ({ deploy_client_id }) => given({ clientIdVar: deploy_client_id }),
   },
   gcp: {
     design: (deps, input) => runGcpDesign(deps, { ...input, preview: true }),
@@ -386,16 +408,8 @@ const CLOUDS: Partial<Record<ManagedCloudProviderId, CloudPhases>> = {
   },
 };
 
-/** True for a cloud `opscrew retarget` moves an app to. */
-export const movesToCloud = (provider: string): provider is ManagedCloudProviderId =>
-  Object.hasOwn(CLOUDS, provider);
-
 /** The phases of the cloud `provider`. */
-export function cloudPhases(provider: ManagedCloudProviderId): CloudPhases {
-  const phases = CLOUDS[provider];
-  if (phases === undefined) throw new Error(`No move goes to ${provider}.`);
-  return phases;
-}
+export const cloudPhases = (provider: ManagedCloudProviderId): CloudPhases => CLOUDS[provider];
 
 const providerOf = (plan: Pick<DeployPlan, "target">) =>
   plan.target.provider as ManagedCloudProviderId;
@@ -456,11 +470,12 @@ export async function orStop<T>(
 
 /**
  * Makes or updates the infrastructure there, by its own approved plan. The domain keeps leading to
- * the old side: only what proves it to the cloud is written.
+ * the old side: only what proves it to the cloud is written. With `hold` false it already leads there.
  */
 export async function provisionCloud(
   move: CloudMove,
-): Promise<OrStop<{ outputs: Record<string, unknown> }>> {
+  hold = true,
+): Promise<OrStop<{ outputs: Record<string, unknown>; domainBound: boolean }>> {
   const { base, fresh } = move;
   const { owner, repo } = base.github;
   const plan = await writeMovingPlan(move);
@@ -471,7 +486,7 @@ export async function provisionCloud(
       plan,
       engine,
       githubRepo: `${owner}/${repo}`,
-      holdAddress: true,
+      holdAddress: hold,
       valueServices: base.services,
       ...(zone === undefined ? {} : { cloudflare: zone }),
       ...(base.approve === undefined ? {} : { approveHashes: [base.approve] }),
@@ -481,12 +496,14 @@ export async function provisionCloud(
   await readMovingPlan(move);
   await writeRepoPlan(base.deps, move.plan, moveOf(base));
   if ("stop" in made) return made;
-  const { applyResult, heldDnsRecords, renderedFiles } = made.value;
+  const { applyResult, bindingPlanHash, domainBound, heldDnsRecords, renderedFiles } = made.value;
   await noteMove(move, {
     files: renderedFiles.filter((path) => path !== plan.cicd.workflowPath),
     ...(heldDnsRecords === undefined ? {} : { held: [...heldDnsRecords] }),
   });
-  return { value: { outputs: applyResult?.outputs ?? (await cloudOutputs(move)) } };
+  if (bindingPlanHash !== undefined) return { stop: pendingStop(base, bindingPlanHash, []) };
+  const outputs = applyResult?.outputs ?? (await cloudOutputs(move));
+  return { value: { outputs, domainBound: domainBound === true } };
 }
 
 /** Deletes the new side's infrastructure, by its own approved plan; the app is `backAt` the old one. */

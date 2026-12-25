@@ -116,7 +116,6 @@ import {
   writeRestoreRecord,
 } from "./lost-source";
 import type { StateEngine } from "./lost-state";
-import { movesToCloud } from "./managed-side";
 import { recordMoveKey, startNetwork } from "./network";
 import {
   type OldPrimary,
@@ -282,12 +281,12 @@ export function siteServerNoMove(plan: Pick<DeployPlan, "app">): OpsCrewError {
   );
 }
 
-/** The stop for a cloud that no move goes to, or for an app that is on one already. */
+/** The stop for an app that is on a managed cloud already. */
 export function cloudNoMove(provider: ManagedCloudProvider): OpsCrewError {
   const cloud = managedCloudName(provider);
   return new OpsCrewError(
     "PHASE_PRECONDITION",
-    `OpsCrew doesn't move an app ${movesToCloud(provider) ? "" : "to or "}away from ${cloud} yet. Nothing was changed.`,
+    `OpsCrew doesn't move an app away from ${cloud} yet. Nothing was changed.`,
     {
       hint: "Copy the app's data out yourself, run `opscrew destroy`, then `opscrew interview`, `opscrew design` and `opscrew provision` for the new target, and put the data back there.",
     },

@@ -2,26 +2,30 @@
  * A database's dump on its way from a managed cloud to the app's new server (feature 104, plan.md
  * decision 10), the other way round of `managed-send.ts`: the server has no sign-in to the cloud, so
  * this computer asks for an address that gives the one file for a few hours, and a one-off container
- * on the server reads it into the dump's volume. The address reaches that container only in a file
- * written before it starts, never in its command, its environment or its output.
+ * on the server reads it into the dump's volume. The address reaches that container only in a file of
+ * a folder in the server's memory, once it runs: never in its command, its environment or its output,
+ * and never on the server's disk.
  */
+import { tarStream } from "@opscrew/connector-docker";
 import type { ManagedCloudConnector, ManagedCloudDumpPlace } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
-import { LABEL, MOUNT, oneOff } from "./managed-send";
+import { COMES, LABEL, MEMORY, MOUNT, oneOff } from "./managed-send";
 import type { SideDocker } from "./sides/types";
 
 /** Where the container finds what to read. */
-const FROM = "/tmp/opscrew-fetch.json";
+const FROM = `${MEMORY}/fetch.json`;
 
 /**
  * The program: the file with one `GET`, and the rest of it again where the cloud or the line fails,
  * until five tries in a row brought nothing. It prints how many bytes it has or why it stopped, and
  * never the address, a header or an answer's text.
  */
-export const FETCH_PROGRAM = `
-const { createWriteStream, readFileSync, rmSync, statSync } = require("node:fs");
+export const FETCH_PROGRAM = `${COMES}
+const { createWriteStream, rmSync, statSync } = require("node:fs");
 const { pipeline } = require("node:stream/promises");
-const { file, url, headers } = JSON.parse(readFileSync(process.argv[1], "utf8"));
+let file;
+let url;
+let headers;
 const size = () => {
   try {
     return statSync(file).size;
@@ -48,6 +52,7 @@ const get = (from) =>
     asked.end();
   });
 (async () => {
+  ({ file, url, headers } = await comes(process.argv[1], (text) => JSON.parse(text)));
   // What an earlier run left is of another dump.
   rmSync(file, { force: true });
   for (let time = 1; ; time++) {
@@ -106,20 +111,26 @@ export async function fetchDump(
     {
       cmd: ["node", "-e", FETCH_PROGRAM, FROM],
       labels: { [LABEL]: dump.volume },
+      memory: MEMORY,
       mounts: [{ type: "volume", source: dump.volume, target: MOUNT }],
     },
-    [
-      {
-        type: "file",
-        mode: 0o600,
-        uid: 0,
-        gid: 0,
-        name: FROM.slice(1),
-        data: Buffer.from(given),
-      },
-    ],
+    (id) =>
+      docker.client.putArchive(
+        id,
+        "/",
+        tarStream([
+          {
+            type: "file",
+            mode: 0o600,
+            uid: 0,
+            gid: 0,
+            name: FROM.slice(1),
+            data: Buffer.from(given),
+          },
+        ]),
+      ),
+    " It holds an address that gives the database's copy for a few hours.",
     "on the new server",
-    "an address that gives the database's copy",
   );
   if (exitCode !== 0) {
     const why = /"why":"([A-Za-z0-9_ ]+)"/.exec(stdout)?.[1];

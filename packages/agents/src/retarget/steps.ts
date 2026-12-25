@@ -1030,6 +1030,8 @@ export interface DispatchDeployWorkflowInput {
   };
   readonly plan: DeployPlan;
   readonly how: DeployRun;
+  /** How long the run may take (default 30 minutes). */
+  readonly timeoutMs?: number | undefined;
   /** Audit phase (default `"retarget"`). */
   readonly phase?: PhaseName | undefined;
   /** Command named in failure hint when dispatch/wait fails (default `RUN_COMMAND`). */
@@ -1095,7 +1097,7 @@ export async function dispatchAndWaitDeployWorkflow(
       workflowFile,
       ref: branch,
       runId,
-      timeoutMs: WORKFLOW_WAIT_MS,
+      timeoutMs: input.timeoutMs ?? WORKFLOW_WAIT_MS,
       // In the maintenance window the app is offline while a reviewer is awaited.
       onWaiting: (url: string) =>
         deps.reporter.info(

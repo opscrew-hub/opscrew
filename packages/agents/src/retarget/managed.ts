@@ -51,7 +51,6 @@ import {
   cloudPhases,
   cloudZone,
   movesData,
-  movesToCloud,
   movingDeps,
   movingDir,
   planOfOldSide,
@@ -63,6 +62,7 @@ import {
   clearInterrupted,
   copyMinutes,
   deployStep,
+  httpsGap,
   makeStep,
   settle,
   switchStep,
@@ -229,7 +229,9 @@ function newPlan(old: DeployPlan, design: DeployPlan): DeployPlan {
         .map((variable) => ({ ...variable, source: "user" as const }))
     : [];
   const names = new Set(kept.map(({ name }) => name));
-  const { build: _designed, ...designed } = app;
+  // The old plan says what runs before a new version, also that nothing does.
+  const { build: _build, releaseCommand: _release, migrations: _undo, ...designed } = app;
+  const { releaseCommand, migrations } = old.app;
   return {
     ...design,
     createdAt: old.createdAt,
@@ -239,6 +241,8 @@ function newPlan(old: DeployPlan, design: DeployPlan): DeployPlan {
       dockerfile: old.app.dockerfile,
       ...(old.app.healthPath === undefined ? {} : { healthPath: old.app.healthPath }),
       ...(old.app.build === undefined ? {} : { build: old.app.build }),
+      ...(releaseCommand === undefined ? {} : { releaseCommand }),
+      ...(migrations === undefined ? {} : { migrations }),
       env: [...app.env.filter(({ name }) => !names.has(name)), ...kept],
     },
     cost: carryRecords(design.cost, old.cost),
@@ -318,6 +322,9 @@ async function seedValues(
   await writeAppValues(fresh, plan, { app, build: values?.build ?? {} });
 }
 
+/** The largest dump that the package of Azure takes: what fits on its data task's disk. */
+const MOST_AZURE_BYTES = 7 * 1024 ** 3;
+
 function summaryOf(
   old: DeployPlan,
   next: DeployPlan,
@@ -334,9 +341,10 @@ function summaryOf(
   const database = movedDatabase(old);
   const bytes = data.find(({ copy }) => copy)?.bytes ?? 0;
   const minutes = copyMinutes(bytes);
+  const late = httpsGap(next, cloud);
   const steps = [
     `Create the app's infrastructure on ${cloud}, with a plan you approve by its hash. ${domain === undefined ? "The app" : domain} stays on ${words}.`,
-    ...(domain === undefined
+    ...(domain === undefined || late !== undefined
       ? []
       : [`Prove that ${cloud} serves ${domain} over HTTPS, before anything is switched.`]),
     ...(database === undefined
@@ -348,13 +356,14 @@ function summaryOf(
     ...(database === undefined
       ? []
       : [
-          `Maintenance window: stop the app on ${words}, copy ${database.name} to ${cloud}, deploy the app there on that data and check it. If anything fails, the old app starts again.`,
+          `Maintenance window: stop the app on ${words}, copy ${database.name} to ${cloud}, deploy the app there on that data${old.app.releaseCommand === undefined ? "" : ", which runs its release command first,"} and check it. If anything fails, the old app starts again.`,
         ]),
     domain === undefined
       ? `You give your users the app's new address, which OpsCrew shows.`
       : managedDns(old)
         ? `Point ${domain} at ${cloud} in Cloudflare, with a plan you approve by its hash.`
         : `You change ${domain}'s record at your DNS provider, which OpsCrew shows, then OpsCrew checks the app there.`,
+    ...(late === undefined ? [] : [`Bind ${domain} to the app on ${cloud}. ${late}`]),
     `Until \`${FINISH_COMMAND}\`, \`${ABORT_COMMAND}\` brings the app on ${words} back.`,
   ];
   const cache = movedCache(old);
@@ -362,10 +371,15 @@ function summaryOf(
   const workers = enabledWorkers(next);
   const elsewhere = offsiteCopiesStay(old).trim();
   const notes = [
+    ...(next.target.provider === "azure" && bytes > MOST_AZURE_BYTES
+      ? [
+          `${database?.name} takes ${sizeText(bytes)} on disk, and Azure's data task takes a dump of at most ${sizeText(MOST_AZURE_BYTES)}. A dump is often much smaller than its database; the trial copy tells, before your app stops.`,
+        ]
+      : []),
     ...(workers.length === 0
       ? []
       : [
-          `${listText(workers)} ${workers.length === 1 ? "stays" : "stay"} stopped on ${cloud} until ${database === undefined ? "the old app is stopped after the switch" : "the window has copied the data"}.`,
+          `${listText(workers)} ${workers.length === 1 ? "stays" : "stay"} stopped on ${cloud} until ${database === undefined ? "the old app is stopped after the switch" : "the window has copied the data"}. Until its infrastructure is complete, usually some minutes, ${workers.length === 1 ? "its service runs" : "their services run"} a placeholder that does nothing, never the app's code.`,
         ]),
     ...(cache === undefined ? [] : [`${cache.name} starts empty on ${cloud}.`]),
     ...(bucket === undefined
@@ -381,11 +395,6 @@ function summaryOf(
     ...(old.dns.www && domain !== undefined
       ? [`www.${domain} isn't served on ${cloud}. Redirect it yourself if your visitors use it.`]
       : []),
-    ...(old.app.releaseCommand === undefined
-      ? []
-      : [
-          `OpsCrew doesn't run \`${old.app.releaseCommand}\` on ${cloud}: have the app run it when it starts, before you deploy a version that needs it.`,
-        ]),
     ...(database === undefined
       ? []
       : [
@@ -724,5 +733,5 @@ export async function cloudMoveOf(
   if (plan.retarget !== undefined || isManagedCloudProvider(provider)) return undefined;
   const wanted = to ?? (await readRequirements(deps))?.provider;
   if (wanted === undefined) return undefined;
-  return isManagedCloudProvider(wanted) && movesToCloud(wanted) ? wanted : undefined;
+  return isManagedCloudProvider(wanted) ? wanted : undefined;
 }

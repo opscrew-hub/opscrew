@@ -17,6 +17,7 @@ import { type DeployPlan, DeployPlanSchema, readArtifact, writeArtifact } from "
 import { expect } from "vitest";
 import { generatedValuesFile } from "../../shared/app-secrets";
 import { loadAwsPlugin } from "../../aws/loader";
+import { loadAzurePlugin } from "../../azure/loader";
 import { loadGcpPlugin } from "../../gcp/loader";
 import { writeRenderedFiles } from "../../shared";
 import {
@@ -39,6 +40,7 @@ import {
   writeManagedState,
 } from "../../testing/managed-cloud";
 import { abortRetarget, finishRetarget } from "../index";
+import type { CloudProbeInput } from "../managed-probe";
 import { openSession, renderFiles } from "../session";
 import type { RetargetOptions, RetargetResult } from "../types";
 import { run } from "./assert";
@@ -46,6 +48,9 @@ import { run } from "./assert";
 const ROLE_ARN = "arn:aws:iam::123456789012:role/opscrew-shop-prod-deploy";
 const POOL = "projects/1/locations/global/workloadIdentityPools/opscrew/providers/github";
 const DEPLOYER = "deploy@shop-project.iam.gserviceaccount.com";
+
+const AZURE_APP = "opscrew-shop-prod.blueriver-1a2b3c.westeurope.azurecontainerapps.io";
+const AZURE_CLIENT = "00000000-0000-4000-8000-000000000001";
 
 /** What each fake cloud says of itself. */
 export const CLOUDS = {
@@ -58,6 +63,25 @@ export const CLOUDS = {
     proves: "acm_validation_records",
     variables: { OPSCREW_AWS_DEPLOY_ROLE_ARN: ROLE_ARN },
     load: loadAwsPlugin,
+  },
+  azure: {
+    address: AZURE_APP,
+    record: "CNAME",
+    // A TXT record, and nothing of the certificate, which Azure makes after the switch.
+    proof: { name: `asuid.${DOMAIN}`, value: "VERIFICATION-ID" },
+    outputs: {
+      app_fqdn: AZURE_APP,
+      static_ip: "203.0.113.90",
+      deploy_client_id: AZURE_CLIENT,
+      data_task: { task: "data", registry: "shop.azurecr.io" },
+    },
+    proves: "asuid_validation_records",
+    variables: {
+      AZURE_CLIENT_ID: AZURE_CLIENT,
+      AZURE_TENANT_ID: "tenant",
+      AZURE_SUBSCRIPTION_ID: "subscription",
+    },
+    load: loadAzurePlugin,
   },
   gcp: {
     address: "203.0.113.80",
@@ -299,10 +323,20 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     listDatabaseCopies: async () => [],
     startDumpUpload: async ({ file, bytes }) => {
       sending = file;
+      const url = `https://bucket.example/${file}?X-Signature=0123`;
       return {
-        parts: [
-          { url: `https://bucket.example/${file}?X-Signature=0123`, headers: {}, offset: 0, bytes },
-        ],
+        parts: id === "azure" ? [] : [{ url, headers: {}, offset: 0, bytes }],
+        ...(id === "azure"
+          ? {
+              sealed: {
+                registry: "https://shop.azurecr.io",
+                repository: "opscrew_move_dump",
+                name: file,
+                key: Buffer.alloc(32, "k").toString("base64"),
+                token: async () => "X-Signature",
+              },
+            }
+          : {}),
         finish: async () => void sent.push(file),
         cancel: async () => undefined,
       };
@@ -367,8 +401,9 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     if (container.image !== IMAGES.nodeAlpine.ref) return start?.(container);
     const mount = container.mounts.find(({ target }) => target === "/dump");
     const files = docker.volumes.get(mount?.source ?? "")?.files;
+    const memory = container.mounts.find((one) => one.memory === true);
     const dump =
-      container.files?.get("tmp/opscrew-send.dump")?.data ??
+      docker.volumes.get(memory?.source ?? "")?.files.get("send.dump")?.data ??
       files?.get("app.dump")?.data ??
       files?.get("all.sql")?.data ??
       Buffer.from("");
@@ -390,7 +425,7 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
   const applied: string[] = [];
   let current: string | undefined;
   /** The cloud's infrastructure is there. */
-  const infra = { up: false };
+  const infra = { up: false, bound: false };
   const failApply: { log?: string } = {};
   const textOf = async (dir: string) => {
     const names = (await readdir(dir)).filter((name) => name.endsWith(".tf")).sort();
@@ -431,6 +466,7 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
       applied.push(hash);
       if (approval.allowDestroy === true) {
         infra.up = false;
+        made.resources = [];
         Object.assign(runs, { web: 0, workers: {} });
         current = undefined;
         await writeManagedState(h.deps, { infra: { dir: relativeDir(dir) } } as never, {
@@ -443,6 +479,8 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
         Object.assign(runs, { web: 1, workers: Object.fromEntries(names.map((n) => [n, 2])) });
       }
       infra.up = true;
+      infra.bound = (await textOf(dir)).includes('"azurerm_container_app_custom_domain"');
+      if (id === "azure") made.resources = ["azurerm_container_app.app"];
       current = hash;
       await writeManagedState(h.deps, { infra: { dir: relativeDir(dir) } } as never);
       return { ok: true, outputs, log: "Apply complete!" };
@@ -486,8 +524,11 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     accounts.addRecord(zone, { ...own, type: "A", content: SERVER_IPV4 });
     accounts.addRecord(zone, { ...own, type: "AAAA", content: SERVER_IPV6 });
   }
-  /** Where the user's own DNS sends the domain, and whether it proves the domain to the cloud. */
-  const byHand = { proved: false, moved: false };
+  /**
+   * Where the user's own DNS sends the domain, and whether it proves the domain to the cloud; `hidden`
+   * when a proxy's addresses are all that is seen of it.
+   */
+  const byHand = { proved: false, moved: false, hidden: false };
   /** Cloudflare answers no question. */
   const lost: { reads?: boolean } = {};
   const atCloud = () =>
@@ -504,20 +545,38 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     return accounts.fetch(input, init);
   };
   const { sleep, now } = h.services;
+  const provedHere = () =>
+    dns === "cloudflare"
+      ? zone.records.some((one) => normal(one.name) === normal(there.proof.name))
+      : byHand.proved;
+  const normal = (name: string) => name.replace(/\.$/, "").toLowerCase();
+  const probes: CloudProbeInput[] = [];
   Object.assign(h.services, {
     engine: async () => both,
     sharedCloudflare: new CloudflareClient({ token, fetch: atCloudflare, sleep: async () => {} }),
-    resolve: async () =>
-      atCloud() ? ["198.51.100.77"] : dns === "cloudflare" ? ["104.16.0.1"] : [SERVER_IPV4],
+    resolve: async (name: string) =>
+      name === there.address
+        ? ["198.51.100.77"]
+        : byHand.hidden
+          ? ["104.16.0.9"]
+          : atCloud() ? ["198.51.100.77"] : dns === "cloudflare" ? ["104.16.0.1"] : [SERVER_IPV4],
     resolveCname: async (name: string) => {
-      const known =
-        dns === "cloudflare"
-          ? zone.records.some((one) => one.type === "CNAME" && `${one.name}.` === there.proof.name)
-          : byHand.proved;
-      if (known && there.proof.name.startsWith(name.replace(/\.$/, ""))) return [there.proof.value];
+      if (id === "azure" && name === DOMAIN && atCloud()) return [there.address];
+      if (id !== "azure" && provedHere() && normal(name) === normal(there.proof.name)) {
+        return [there.proof.value];
+      }
       throw new Error("queryCname ENOTFOUND");
     },
-    cloudProbe: async () => (works() ? 200 : 503),
+    resolveTxt: async (name: string) => {
+      if (id === "azure" && provedHere() && normal(name) === normal(there.proof.name)) {
+        return [["VERIFICATION", "-ID"]];
+      }
+      throw new Error("queryTxt ENOTFOUND");
+    },
+    cloudProbe: async (input: CloudProbeInput) => {
+      probes.push(input);
+      return works() ? 200 : 503;
+    },
     sleep,
     now,
   });
@@ -527,6 +586,9 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
   h.deps.fetch = async (input, init) => {
     const { hostname } = new URL(String(input));
     if (hostname === "api.cloudflare.com") return atCloudflare(input, init);
+    if (id === "azure" && hostname === DOMAIN && atCloud() && !infra.bound) {
+      throw new Error("no certificate for this name");
+    }
     if (hostname === there.address || (hostname === DOMAIN && atCloud())) {
       return new Response("ok", { status: works() ? 200 : 503 });
     }
@@ -579,6 +641,7 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     kill,
     lost,
     runs,
+    probes,
     sent,
     workflow,
     zone,

@@ -3,7 +3,15 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import type { DockerClient } from "@opscrew/connector-docker";
 import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL } from "@opscrew/connector-portainer";
-import { listText, OpsCrewError, replaceNames, upperFirst, writeFileAtomic } from "@opscrew/core";
+import {
+  type ErrorCode,
+  isUserFacingError,
+  listText,
+  OpsCrewError,
+  replaceNames,
+  upperFirst,
+  writeFileAtomic,
+} from "@opscrew/core";
 import {
   checkEnvironmentKey,
   POSTGRES_OWNER,
@@ -1784,6 +1792,14 @@ export async function recoverInterruptedWindow(
 /** `error` itself when it is an `OpsCrewError`, else a plain internal error. */
 export function asOpsCrewError(error: unknown): OpsCrewError {
   if (error instanceof OpsCrewError) return error;
+  // A provider's package has an error class of its own, with a code and a hint like ours.
+  if (isUserFacingError(error)) {
+    const { code, message, hint } = error;
+    return new OpsCrewError(code as ErrorCode, message, {
+      ...(hint === undefined ? {} : { hint }),
+      cause: error,
+    });
+  }
   return new OpsCrewError("INTERNAL", "OpsCrew stopped because of an unexpected error.", {
     hint: "This is a bug in OpsCrew; please report it.",
     cause: error,

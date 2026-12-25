@@ -6,7 +6,14 @@ import { DATA_TASK_MARK, IMAGES } from "@opscrew/iac-templates";
 import { describe, expect, it } from "vitest";
 import { MemoryReporter } from "../testing";
 import { DATA_TASK_OUTPUTS, fakeCloud } from "../testing/managed-cloud";
-import { type CloudDatabase, clearCloud, finishCloud, requireCloudRoom } from "./managed-copy";
+import {
+  type CloudDatabase,
+  clearCloud,
+  finishCloud,
+  loadCloud,
+  MOVE_RUNS,
+  requireCloudRoom,
+} from "./managed-copy";
 
 /** The cloud's data task, whose `look` says `found`; the jobs it ran, in order. */
 function world(kind: "postgres" | "mysql", found: string) {
@@ -86,6 +93,38 @@ describe("a move's copy in the cloud's database (feature 104)", () => {
     const one = world("postgres", state("move-window", "loaded"));
     await finishCloud(one.db);
     expect(one.jobs).toEqual(["finish move-window"]);
+  });
+
+  it("deletes the dump in Azure's registry also after a failed load, and names what is left", async () => {
+    const one = world("postgres", state("move-window", "loaded"));
+    const reporter = new MemoryReporter();
+    const deleted: string[] = [];
+    const connector = {
+      ...one.db.connector,
+      runDataTask: async () => ({ lines: [`${DATA_TASK_MARK} failed reason=other-file app=in`] }),
+      deleteDump: async ({ file }: { file: string }) => {
+        deleted.push(file);
+        throw Object.assign(new Error("The registry is busy"), {
+          code: "COMMAND_FAILED",
+          hint: "Remove what is left yourself with `az acr repository delete`.",
+        });
+      },
+    };
+    const db = {
+      ...one.db,
+      connector,
+      deps: { reporter, redactor: new Redactor() },
+      outputs: { ...DATA_TASK_OUTPUTS, data_task: { task: "data", registry: "shop.azurecr.io" } },
+    } as unknown as CloudDatabase;
+    const dump = { volume: "v", name: "app.dump" };
+    await expect(
+      loadCloud(db, MOVE_RUNS.window, { dump, sha256: "a".repeat(64), sourceBytes: 100 }),
+    ).rejects.toThrow("didn't take the copy");
+    expect(deleted).toEqual(["move-window.dump"]);
+    const said = JSON.stringify(reporter);
+    expect(said).toContain("The registry is busy");
+    expect(said).toContain("az acr repository delete");
+    expect(said).not.toContain("after a week");
   });
 
   it("stops where the new database's disk has no room for the copy", () => {

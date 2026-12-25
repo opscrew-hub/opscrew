@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { dockerClient } from "@opscrew/connector-docker";
-import { type FakeContainer, FakeDocker } from "@opscrew/connector-docker/testing";
+import { type FakeContainer, FakeDocker, type FakeFile } from "@opscrew/connector-docker/testing";
 import { IMAGES } from "@opscrew/iac-templates";
 import { afterEach, describe, expect, it } from "vitest";
 import { FETCH_PROGRAM, fetchDump } from "./managed-fetch";
@@ -18,9 +18,10 @@ function world(answer: { exitCode: number; stdout?: string }) {
   const docker = new FakeDocker();
   docker.images.add(IMAGES.nodeAlpine.ref);
   docker.addVolume(DUMP.volume, {});
-  const ran: FakeContainer[] = [];
+  const ran: (FakeContainer & { memory: Map<string, FakeFile> })[] = [];
   docker.onStart = (container) => {
-    ran.push({ ...container });
+    const { source = "" } = container.mounts.find((mount) => mount.memory === true) ?? {};
+    ran.push({ ...container, memory: new Map(docker.volumes.get(source)?.files) });
     return answer;
   };
   const asked: unknown[] = [];
@@ -35,20 +36,21 @@ function world(answer: { exitCode: number; stdout?: string }) {
 }
 
 describe("a dump that the new server reads from a cloud (feature 104)", () => {
-  it("goes into the volume, with the address in a file alone", async () => {
+  it("goes into the volume, with the address in a file in memory alone", async () => {
     const { docker, ran, asked, fetch } = world({ exitCode: 0, stdout: '{"bytes":12}\n' });
     await fetch();
     expect(asked).toEqual([PLACE]);
     const [reader] = ran;
     expect(reader?.mounts).toMatchObject([
       { type: "volume", source: DUMP.volume, target: "/dump" },
+      { type: "volume", target: "/opscrew", memory: true },
     ]);
     // By which a killed run's container goes with the volume.
     expect(reader?.labels).toMatchObject({ "opscrew.move-dump": DUMP.volume });
-    const { files, ...shown } = reader ?? {};
+    const { memory: files, ...shown } = reader ?? {};
     expect(JSON.stringify(shown)).not.toContain("X-Signature");
     expect(JSON.stringify(shown)).not.toContain("a login");
-    const given = files?.get("tmp/opscrew-fetch.json");
+    const given = files?.get("fetch.json");
     expect(given?.mode).toBe(0o600);
     expect(JSON.parse(given?.data?.toString() ?? "")).toEqual({
       file: "/dump/app.dump",

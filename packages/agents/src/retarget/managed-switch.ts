@@ -4,15 +4,16 @@
  * copy and the first deploy (`deployed`), the maintenance window (`migrated`) and the switch. The
  * old app serves until the window, and starts again when anything in it fails.
  */
-import { resolveCname } from "node:dns/promises";
+import { resolveCname, resolveTxt } from "node:dns/promises";
 import type { ManagedCloudProviderDefinition } from "@opscrew/contracts";
-import { errorText, normalizeHostName, OpsCrewError } from "@opscrew/core";
+import { errorMessage, errorText, normalizeHostName, OpsCrewError } from "@opscrew/core";
 import {
   AwsTargetSchema,
   type DeployPlan,
   isCloudProvider,
   requireWebProcess,
 } from "@opscrew/plan-schema";
+import { withBinding } from "../azure/provision";
 import { changeCheckPause } from "../check/pause";
 import { workflowBranch } from "../environments/branches";
 import { withDeploysPaused } from "../move/deploys";
@@ -47,6 +48,7 @@ import {
   movingWorkflowText,
   noteMove,
   notHere,
+  type OrStop,
   phasesOf,
   provisionCloud,
   readMoveRecord,
@@ -87,6 +89,8 @@ import {
 } from "./window";
 
 const MB_100 = 100 * 1024 ** 2;
+/** A release command has 30 minutes, and one that an earlier run left has as long to end. */
+const RELEASE_WAIT_MS = 90 * 60_000;
 const LISTENER = "edge.httpsListener=true";
 
 /** The minutes that a copy of `bytes` takes at most, before one showed how long it is. */
@@ -105,6 +109,17 @@ const stop = (move: CloudMove, next: string[], pendingPlanHash?: string): Retarg
   ...(pendingPlanHash === undefined ? {} : { pendingPlanHash }),
   next,
 });
+
+/**
+ * Said before a switch to a cloud that makes the domain's certificate only once the domain leads
+ * there: Azure looks for it over HTTP or by its CNAME, and documents no other way for a Container
+ * App. `undefined` where HTTPS is proved before the switch.
+ */
+export function httpsGap(plan: Pick<DeployPlan, "dns" | "target">, cloud: string) {
+  const { domain } = plan.dns;
+  if (plan.target.provider !== "azure" || domain === undefined) return undefined;
+  return `${cloud} makes the certificate of ${domain} only once the domain leads there, with a second plan that you approve then. Until that one is applied, some minutes after the switch, visitors see an error in the place of the app. Browsers that remember that the site is HTTPS only (HSTS, which OpsCrew's web server and many others ask of them) let nobody past that error.`;
+}
 
 /**
  * `plan` with its load balancer serving HTTPS. AWS makes that listener only once the certificate is
@@ -136,27 +151,31 @@ export function withHttps(
 }
 
 /** Where the app answers at the cloud, before its domain leads there. */
-async function addressOf(move: CloudMove): Promise<string> {
+export async function addressOf(move: CloudMove): Promise<string> {
   const address = phasesOf(move).endpoint(await cloudOutputs(move));
   if (address === undefined) throw notHere(move);
   return address;
 }
 
-/** The records the domain's certificate still waits for: none once it can be issued. */
+/** The records that prove the domain and aren't in public DNS yet: none once the move can go on. */
 async function awaitRecords(
   move: CloudMove,
   domain: string,
   outputs: Record<string, unknown>,
 ): Promise<{ name: string; value: string }[]> {
   const { base } = move;
-  const lookup = base.services.resolveCname ?? resolveCname;
+  // Azure's own is a TXT record, for which it takes the domain.
+  const { asuid_validation_records: asuid } = outputs;
+  const { resolveCname: cname = resolveCname, resolveTxt: txt = resolveTxt } = base.services;
+  const lookup = async (name: string) =>
+    asuid === undefined ? cname(name) : (await txt(name)).map((pieces) => pieces.join(""));
   const records = validationPairs(
-    outputs.acm_validation_records ?? outputs.acme_validation_records,
+    asuid ?? outputs.acm_validation_records ?? outputs.acme_validation_records,
   );
   if (records.length === 0) {
     throw new OpsCrewError(
       "PROVIDER_ERROR",
-      `${move.cloud} named no DNS record that proves ${domain} for its certificate. ${serves(move)}`,
+      `${move.cloud} named no DNS record that proves ${domain}. ${serves(move)}`,
       { hint: `Run \`${RUN_COMMAND}\` again.` },
     );
   }
@@ -173,7 +192,7 @@ async function awaitRecords(
   await ask();
   // The user's own DNS may take hours: the next run looks again.
   if (left.length > 0 && move.plan.dns.provider === "cloudflare") {
-    base.deps.reporter.step("Waiting until the certificate's record is in public DNS");
+    base.deps.reporter.step("Waiting until the record that proves the domain is in public DNS");
     await pollUntil(ask, {
       timeoutMs: 10 * 60_000,
       intervalMs: 15_000,
@@ -193,17 +212,18 @@ export async function makeStep(move: CloudMove): Promise<RetargetResult | undefi
   if (domain !== undefined) {
     const records = await awaitRecords(move, domain, made.value.outputs);
     if (records.length > 0) {
-      const lines = records.map(({ name, value }) => `  CNAME ${name} → ${value}`);
+      const type = move.plan.target.provider === "azure" ? "TXT" : "CNAME";
+      const lines = records.map(({ name, value }) => `  ${type} ${name} → ${value}`);
       return stop(
         move,
         move.plan.dns.provider === "cloudflare"
           ? [
-              `The record that proves ${domain} for its certificate isn't in public DNS yet. ${serves(move)}`,
+              `The record that proves ${domain} isn't in public DNS yet. ${serves(move)}`,
               ...lines,
               `Run \`${RUN_COMMAND}\` again in a few minutes.`,
             ]
           : [
-              `Create this record at your DNS provider. It proves ${domain} for its certificate and sends no visitor anywhere. ${serves(move)}`,
+              `Create this record at your DNS provider. It proves ${domain} to ${cloud} and sends no visitor anywhere. ${serves(move)}`,
               ...lines,
               `Then run \`${RUN_COMMAND}\` again.`,
             ],
@@ -217,6 +237,10 @@ export async function makeStep(move: CloudMove): Promise<RetargetResult | undefi
       const secured = await provisionCloud(move);
       if ("stop" in secured) return secured.stop;
     }
+  }
+  // After the last apply, which would set their counts again. Only a placeholder ran until now.
+  await stopWorkers(move);
+  if (domain !== undefined && httpsGap(plan, cloud) === undefined) {
     base.deps.reporter.step(`Checking the certificate of ${domain} on ${cloud}`);
     await awaitApp(
       base.services,
@@ -398,14 +422,17 @@ async function publishWorkflow(move: CloudMove): Promise<RetargetResult | undefi
 async function deployThere(move: CloudMove, still: string): Promise<void> {
   const { base, cloud, plan } = move;
   const { deps, github, githubApi } = base;
-  const again = `Open the run to see what failed and push a fix, then run \`${RUN_COMMAND}\` again.`;
+  const released = plan.app.releaseCommand !== undefined;
+  const again = `Open the run to see what failed${released ? " (of the release command it shows the last lines)" : ""} and push a fix, then run \`${RUN_COMMAND}\` again.`;
   await dispatchAndWaitDeployWorkflow({
     deps,
     github: { api: githubApi, owner: github.owner, repo: github.repo },
     plan,
     how: { inputs: {}, purpose: `for ${cloud}`, still, hint: again },
+    ...(released ? { timeoutMs: RELEASE_WAIT_MS } : {}),
   });
-  const { domain } = plan.dns;
+  // Before the switch Azure knows the app by its own name alone.
+  const domain = httpsGap(plan, cloud) === undefined ? plan.dns.domain : undefined;
   deps.reporter.step(`Checking the app on ${cloud} at its own address`);
   await awaitApp(
     base.services,
@@ -424,7 +451,7 @@ async function deployThere(move: CloudMove, still: string): Promise<void> {
 export async function deployStep(move: CloudMove): Promise<RetargetResult | undefined> {
   const { base, cloud } = move;
   await trialCopy(move);
-  // Before the workflow is there, which a merge runs by itself.
+  // Again before the workflow is there, which a merge runs by itself: nobody else may have started them.
   await stopWorkers(move);
   const waits = await publishWorkflow(move);
   if (waits !== undefined) return waits;
@@ -440,6 +467,8 @@ type Switch = { stop: RetargetResult } | { write: (() => Promise<void>) | undefi
 /** Asks for the plan of the domain's records in Cloudflare, before anything stops. */
 async function approveRecords(move: CloudMove, flags: string[]): Promise<Switch> {
   const { base, plan } = move;
+  const gap = httpsGap(plan, move.cloud);
+  if (gap !== undefined) base.deps.reporter.warn(gap);
   const zone = await cloudZone(move);
   if (zone === undefined) return { write: undefined };
   const { held } = await readMoveRecord(move);
@@ -471,14 +500,20 @@ async function recordLines(move: CloudMove): Promise<string[]> {
   }
   const { held } = await readMoveRecord(move);
   if (held === undefined || held.length === 0) throw notHere(move);
+  const { static_ip: root } = await cloudOutputs(move);
   return [
     `Put this in the place of ${domain}'s A, AAAA and CNAME records at your DNS provider:`,
     ...held.map(({ type, name, content }) => `  ${type} ${name} → ${content}`),
-    ...(held.some(({ type, name }) => type === "CNAME" && name === domain)
-      ? [
-          "A domain without a subdomain takes a CNAME only at some providers (often called ALIAS, ANAME or CNAME flattening).",
-        ]
-      : []),
+    ...(!held.some(({ type, name }) => type === "CNAME" && name === domain)
+      ? []
+      : move.plan.target.provider === "azure" && typeof root === "string"
+        ? [
+            `If ${domain} is the root of its zone (example.com, not app.example.com), put this there instead:`,
+            `  A ${domain} → ${root}`,
+          ]
+        : [
+            "A domain without a subdomain takes a CNAME only at some providers (often called ALIAS, ANAME or CNAME flattening).",
+          ]),
   ];
 }
 
@@ -580,8 +615,9 @@ async function copyInWindow(
   });
   // An earlier window that failed stopped it.
   await startThere(move, "web");
-  // With the deploys on again: this one starts the app there on the copied data.
-  await deployThere(move, `Your app is offline: ${words} has it stopped for the copy.`);
+  // With the deploys on again: this one runs the release command on the copied data, then starts the
+  // app there on it.
+  await deployThere(move, "Nothing was switched.");
   await startThere(move, "workers");
   await saveMove(base, { ...moveOf(base), step: "migrated" });
   deps.reporter.success(`The app runs on ${cloud} with its data. The one on ${words} is stopped.`);
@@ -616,6 +652,7 @@ export async function windowStep(
     const after = byHand
       ? `, and stays offline until ${plan.dns.domain === undefined ? "your users use the new address" : "your DNS change has reached your users"}`
       : "";
+    const gap = httpsGap(plan, cloud);
     const approved = await approveRecords(move, ["--allow-downtime"]);
     if ("stop" in approved) return approved.stop;
     if (!deps.interactive && options.allowDowntime !== true) {
@@ -628,6 +665,7 @@ export async function windowStep(
         move,
         [
           `The next step stops ${plan.app.name} on ${words} for about ${minutes} minutes while its database is copied to ${cloud}${after}.`,
+          ...(gap === undefined ? [] : [gap]),
           `Run \`${command}\` when that is acceptable, or \`${ABORT_COMMAND}\` to undo the move.`,
         ],
         hash,
@@ -639,9 +677,12 @@ export async function windowStep(
       details: [
         `1. Stop the app, its workers and its cron on ${words}. Its database keeps running and is only read.`,
         `2. Dump the database there, send the dump to ${cloud} and load it, in the place of what the app on ${cloud} has now.`,
-        `3. Deploy the app on ${cloud} again and check it at its own address.`,
+        plan.app.releaseCommand === undefined
+          ? `3. Deploy the app on ${cloud} again and check it at its own address.`
+          : `3. Deploy the app on ${cloud} again, which first runs the release command (app.releaseCommand) on the copied data, and check it at its own address. What that command takes on all the data comes on top of the minutes above.`,
         `If a step fails, the app on ${words} starts again with its data as it was.`,
         ...(byHand ? [`The app is offline for that long${after}.`] : []),
+        ...(gap === undefined ? [] : [gap]),
       ].join("\n"),
     });
     if (!approval.approved) {
@@ -797,10 +838,40 @@ export const lostByAbort = (move: Pick<CloudSide, "base" | "cloud">): string =>
     : ` What the app wrote on ${move.cloud} is lost with that.`;
 
 /**
+ * Azure's last step: a provision that binds the domain, which leads there now, and makes its
+ * certificate, by a plan of its own. Once done it isn't asked again.
+ */
+async function bindDomain(move: CloudMove): Promise<RetargetResult | undefined> {
+  const { base, cloud, plan } = move;
+  const { domain, provider } = plan.dns;
+  const { target } = plan;
+  if (domain === undefined || target.provider !== "azure") return undefined;
+  if ((await readMoveRecord(move)).bound === true) return undefined;
+  if (provider !== "cloudflare") {
+    // How Azure checks the domain: by its CNAME, or over HTTP where it has an address (its zone's root).
+    const lookup = base.services.resolveCname ?? resolveCname;
+    const named = (await lookup(domain).catch((): string[] => [])).length > 0;
+    const next = withBinding(target, !named);
+    if (named) delete next.components.compute?.config.customDomainValidation;
+    move.plan = { ...plan, target: next };
+  }
+  base.deps.reporter.step(
+    `Binding ${domain} to the app on ${cloud}, with its certificate (this can take several minutes)`,
+  );
+  const made = await provisionCloud(move, false);
+  if ("stop" in made) return made.stop;
+  if (!made.value.domainBound) {
+    throw new OpsCrewError("PROVIDER_ERROR", `${cloud} has no plan that binds ${domain}`);
+  }
+  await noteMove(move, { bound: true });
+  return undefined;
+}
+
+/**
  * After the switch: stops unless the app answers at its domain from the cloud, then stops an old app
  * that still runs (one with no data to copy). Asked again before `--finish` deletes the old side.
  */
-export async function requireServed(move: CloudMove): Promise<string> {
+export async function requireServed(move: CloudMove): Promise<OrStop<string>> {
   const { base, cloud, plan } = move;
   const { deps, services, servers } = base;
   const { domain } = plan.dns;
@@ -842,6 +913,17 @@ export async function requireServed(move: CloudMove): Promise<string> {
       );
     }
   }
+  try {
+    const waiting = await bindDomain(move);
+    if (waiting !== undefined) return { stop: waiting };
+  } catch (error) {
+    const why = deps.redactor.redact(errorMessage(error)).replace(/\.$/, "");
+    const { hint } = asOpsCrewError(error);
+    throw refuse(
+      `${domain} isn't bound to the app there, so it has no HTTPS (${why})`,
+      hint ?? "The records of a domain can take a while to reach the cloud.",
+    );
+  }
   const check = `${site}${healthPath(plan)}`;
   deps.reporter.step(`Checking the app at ${check} (up to 5 minutes)`);
   const answer = await waitForUrl(deps.fetch, check, waits);
@@ -867,13 +949,15 @@ export async function requireServed(move: CloudMove): Promise<string> {
   }
   // Without a window they waited for the old app to stop.
   await startThere(move, "workers");
-  return site;
+  return { value: site };
 }
 
 /** The end of `opscrew retarget`: the app is served from the cloud. */
 export async function settle(move: CloudMove): Promise<RetargetResult> {
   const { base, cloud, plan } = move;
-  const site = await requireServed(move);
+  const served = await requireServed(move);
+  if ("stop" in served) return served.stop;
+  const site = served.value;
   const from = moveOf(base).from.target;
   const words = oldWords(move);
   base.deps.reporter.success(`${plan.app.name} now runs on ${cloud} at ${site}.`);

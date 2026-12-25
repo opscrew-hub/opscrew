@@ -107,6 +107,8 @@ export interface RetargetServices
   cloudProbe?: CloudProbe;
   /** CNAME lookups in public DNS, for a certificate's records (default `node:dns/promises`). */
   resolveCname?: (name: string) => Promise<string[]>;
+  /** TXT lookups there, each record in its pieces (default `node:dns/promises`). */
+  resolveTxt?: (name: string) => Promise<string[][]>;
   sleep?: (ms: number) => Promise<void>;
   /** Monotonic milliseconds for wait loops. */
   now?: () => number;

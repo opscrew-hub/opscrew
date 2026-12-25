@@ -2,7 +2,7 @@
  * Stops the app on AWS and starts it again (feature 104), with no change of the infrastructure. On
  * Amazon ECS each service's count of tasks goes to 0 and back; autoscaling would raise it again, so
  * it is suspended first. A Lambda function may run 0 at a time, and a Lightsail container service is
- * disabled. What the docs say of each is in specs/104-cloud-data/research.md, 8.
+ * disabled. What the docs say of each is in specs/104-cloud-data/research.md, 9.
  */
 import type {
   ManagedCloudConnector,

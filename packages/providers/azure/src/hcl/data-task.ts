@@ -1,12 +1,14 @@
 /**
  * The data task on Azure (feature 104, plan.md decision 1): one Container Apps job that OpsCrew
- * starts to check or copy the app's database, and that ends by itself. It has no storage: every
+ * starts to check, copy or load the app's database, and that ends by itself. It has no storage: every
  * way to give it some either costs money all month (a private endpoint) or opens a storage account
- * to the internet, so it can't dump or load yet.
+ * to the internet. The file of a load comes through the app's own container registry instead, and it
+ * can't dump yet.
  */
 import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
 import { azureAppResourceName } from "../connector";
-import { azureAppServices } from "../services";
+import { DATA_TASK_SIZE } from "../data-task";
+import { azureAppServices, hasOwnRegistry } from "../services";
 import { DATA_SUBNET } from "../sizes";
 import { hclString, type RenderAzureHclContext } from "./index";
 
@@ -60,6 +62,8 @@ export function renderDataTask(
   const task = ctx.dataTask;
   if (place === undefined || task === undefined) return [];
   const name = azureAppResourceName(ctx.appName, `${ctx.environment}-data`);
+  // The app's registry is where a move's copy of the database comes from.
+  const registry = place === "app" && hasOwnRegistry(ctx.target) ? ctx.filesImage : undefined;
   const environment = `azurerm_container_app_environment.${place === "own" ? "data_task" : "app"}`;
   const tf = `# The data task: what checks a restored copy of the app's database, and puts one in its place. It
 # runs only when OpsCrew starts it, for a check or a restore you asked for, and ends by itself:
@@ -96,7 +100,18 @@ resource "azurerm_role_assignment" "data_task_operator" {
   principal_id         = data.azurerm_client_config.current.object_id
 }
 
-resource "azurerm_container_app_job" "data_task" {
+${
+  registry === undefined
+    ? ""
+    : `# A move brings the app's database here through the app's container registry, encrypted.
+resource "azurerm_role_assignment" "data_task_registry" {
+  scope                = azurerm_container_registry.app.id
+  role_definition_name = "AcrPull"
+  principal_id         = azurerm_user_assigned_identity.data_task.principal_id
+}
+
+`
+}resource "azurerm_container_app_job" "data_task" {
   name                         = ${hclString(name)}
   location                     = azurerm_resource_group.app.location
   resource_group_name          = azurerm_resource_group.app.name
@@ -119,8 +134,8 @@ resource "azurerm_container_app_job" "data_task" {
     container {
       name    = "data"
       image   = ${hclString(task.image)}
-      cpu     = 1
-      memory  = "2Gi"
+      cpu     = ${DATA_TASK_SIZE.cpu}
+      memory  = "${DATA_TASK_SIZE.memory}"
       command = ["sh"]
       args    = ["-c", replace(file("\${path.module}/data-task.sh"), "\\r\\n", "\\n")]
     }
@@ -139,7 +154,14 @@ output "data_task" {
     job       = azurerm_container_app_job.data_task.id
     identity  = azurerm_user_assigned_identity.data_task.id
     vault     = azurerm_key_vault.data_task.vault_uri
-    workspace = azurerm_log_analytics_workspace.app.workspace_id
+    workspace = azurerm_log_analytics_workspace.app.workspace_id${
+      registry === undefined
+        ? ""
+        : `
+
+    registry    = azurerm_container_registry.app.login_server
+    fetch_image = ${hclString(registry)}`
+    }
   }
 }
 `;

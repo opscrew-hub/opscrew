@@ -127,6 +127,20 @@ describe.skipIf(!findExecutable("git"))("the way back of a move to a cloud (feat
     expect(everythingPrinted(h)).toContain("They proved shop.example.com to AWS");
   });
 
+  it.each(["gcp", "azure"] as const)("stops and starts the app on %s too", async (cloud) => {
+    const h = await cloudHarness({ cloud });
+    await run(h, { to: cloud });
+    await h.merge();
+    crashOn(h, "load db");
+    await caught(run(h));
+    expect([old(h).app, h.runs.web]).toEqual([true, 0]);
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect([old(h).app, h.runs.web]).toEqual([false, 1]);
+    expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+    backAtOld(h, cloud);
+    expect(h.clashes).toEqual([]);
+  });
+
   it("changes nothing while the way back waits for its approval", async () => {
     const h = await switched();
     refuse(h, "Go back to");
@@ -174,6 +188,61 @@ describe.skipIf(!findExecutable("git"))("the way back of a move to a cloud (feat
     expect(await go(abort)).toMatchObject({ step: "aborted", done: true });
     expect(h.infra.up).toBe(false);
     expect(h.clashes).toEqual([]);
+  });
+
+  /** A move whose domain is switched at the user's own DNS, behind a proxy. */
+  const hiddenMove = async (interactive: boolean) => {
+    const h = await cloudHarness({ dns: "other" });
+    h.byHand.proved = true;
+    await run(h, { to: "aws" });
+    await h.merge();
+    h.byHand.moved = true;
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    h.byHand.hidden = true;
+    h.deps.interactive = interactive;
+    return h;
+  };
+
+  it("takes the user's typed word where a proxy hides the domain, once the old app answers", async () => {
+    const h = await hiddenMove(true);
+    const usual = refuse(h, "Confirm that shop.example.com");
+    const refused = await caught(abort(h));
+    expect(refused.message).toContain("You didn't confirm that shop.example.com leads to");
+    expect([old(h).app, h.runs.web, h.infra.up]).toEqual([true, 0, true]);
+    usual();
+    h.byHand.moved = false;
+    expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+    const asked = h.handler.requests.findLast(({ title }) => title.startsWith("Confirm that"));
+    expect(asked).toMatchObject({ confirmPhrase: DOMAIN });
+    expect(asked?.details).toContain("OpsCrew could NOT check that shop.example.com leads to it");
+    expect(h.infra.up).toBe(false);
+    expect(h.clashes).toEqual([]);
+  });
+
+  it("asks for no word while the old app doesn't answer", async () => {
+    const h = await hiddenMove(true);
+    h.hosts.fail = (_host, op) => (op === "health" ? new Error("no answer") : undefined);
+    expect((await caught(abort(h))).message).toContain("didn't answer its health check");
+    expect(h.handler.requests.some(({ title }) => title.startsWith("Confirm that"))).toBe(false);
+    expect(h.infra.up).toBe(true);
+  });
+
+  it("stops a script with that question", async () => {
+    const h = await hiddenMove(false);
+    const error = await caught(
+      (async () => {
+        const first = await abort(h);
+        h.cli.approve = first.pendingPlanHash;
+        h.cli.confirm = APP;
+        return abort(h, { approvePlanHash: first.pendingPlanHash });
+      })(),
+    );
+    expect(error).toMatchObject({
+      code: "APPROVAL_REFUSED",
+      message: expect.stringContaining("Does it lead to the old server"),
+      hint: expect.stringContaining("typing the domain"),
+    });
+    expect([old(h).app, h.runs.web, h.infra.up]).toEqual([true, 0, true]);
   });
 
   it("stops the app at the cloud before the old one starts, when the window fails", async () => {
@@ -354,6 +423,11 @@ describe.skipIf(!findExecutable("git"))("the workers of an app that moves (featu
       },
     });
     expect(said).toContain("mailer and reports stay stopped on AWS until the window");
+    expect(said).toContain("a placeholder that does nothing, never the app's code");
+    // Right after the last apply: before the trial copy, too.
+    const stopped = h.kill.seen.indexOf("stopApp");
+    expect(stopped).toBeGreaterThan(h.kill.seen.lastIndexOf("apply there"));
+    expect(stopped).toBeLessThan(h.kill.seen.indexOf("runDataTask load"));
     expect(said).toContain("don't come along");
     expect(h.runs).toEqual({ web: 1, workers: { mailer: 0, reports: 0 } });
     await h.merge();
@@ -367,11 +441,15 @@ describe.skipIf(!findExecutable("git"))("the workers of an app that moves (featu
     expect(h.clashes).toEqual([]);
   });
 
-  it.each([{ found: "mailer" }, { own: "reports" }])(
-    "are refused where only the web process runs: %o",
-    async (named) => {
-      const h = await cloudHarness({ cloud: "gcp", workers: named });
-      const error = await caught(run(h, { to: "gcp" }));
+  it.each([
+    { cloud: "gcp", named: { found: "mailer" } },
+    { cloud: "gcp", named: { own: "reports" } },
+    { cloud: "azure", named: { own: "reports" } },
+  ] as const)(
+    "are refused where only the web process runs: $cloud $named",
+    async ({ cloud, named }) => {
+      const h = await cloudHarness({ cloud, workers: named });
+      const error = await caught(run(h, { to: cloud }));
       expect(error.message).toContain(`${Object.values(named)[0]} wouldn't run there`);
       expect(error.hint).toContain("enabled: false");
       expect(h.applied).toEqual([]);

@@ -3,6 +3,8 @@
  * the new one the app's usual files, and `--abort` brings the old side back, until then also after
  * the switch. Both go on where a run of theirs stopped.
  */
+
+import { resolveCname } from "node:dns/promises";
 import { cp, mkdir, rename, rm } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { OPSCREW_MANAGED_COMMENT } from "@opscrew/connector-cloudflare";
@@ -47,6 +49,7 @@ import {
   type CloudMove,
   type CloudSide,
   cloudDatabaseOf,
+  cloudOutputs,
   cloudZone,
   destroyCloud,
   forgetMovingFiles,
@@ -243,7 +246,8 @@ async function finish(
   const swapped =
     !(await exists(stateIn(root, movingDir(dir)))) && (await exists(stateIn(root, dir)));
   if (!swapped) {
-    await requireServed(move);
+    const served = await requireServed(move);
+    if ("stop" in served) return served.stop;
     deps.reporter.info(movedNote(move, old));
   }
   const removed = await destroyOldSide(move, old, options);
@@ -528,29 +532,126 @@ async function goBack(move: CloudMove, old: DeployPlan): Promise<RetargetResult 
   return byHand ? awaitOldRecord(move, domain, words) : undefined;
 }
 
+/** Where `domain` leads from this computer: `hidden` when its addresses are neither side's. */
+async function whereLeads(
+  move: CloudMove,
+  domain: string,
+): Promise<"old" | "cloud" | "hidden" | "nowhere"> {
+  const { base } = move;
+  const { resolve = systemResolve, resolveCname: cname = resolveCname } = base.services;
+  const addresses = (name: string) => resolve(name).catch((): string[] => []);
+  if (await leadsToOld(base, domain)) return "old";
+  const now = await addresses(domain);
+  if (now.length === 0) return "nowhere";
+  const outputs = await cloudOutputs(move);
+  const endpoint = phasesOf(move).endpoint(outputs);
+  if (endpoint === undefined) return "hidden";
+  const host = new URL(endpoint.includes("://") ? endpoint : `http://${endpoint}`).hostname;
+  const names = (await cname(domain).catch((): string[] => [])).map(normalizeHostName);
+  const theirs = [host, String(outputs.static_ip), ...(await addresses(host))];
+  return names.includes(normalizeHostName(host)) || now.some((ip) => theirs.includes(ip))
+    ? "cloud"
+    : "hidden";
+}
+
+/**
+ * The domain's addresses are neither side's, as behind a proxy: only the user can say that it leads
+ * back. The old app has to answer on its own side first.
+ */
+async function confirmBack(move: CloudMove, domain: string, words: string): Promise<void> {
+  const { base, cloud } = move;
+  const { deps } = base;
+  const why =
+    oldAddresses(base).length === 0
+      ? `OpsCrew doesn't know the public address of ${words}, so it can't check that ${domain} leads there.`
+      : `The public addresses of ${domain} are neither those of ${words} nor those of ${cloud}, as behind a proxy, so OpsCrew can't check where it leads.`;
+  const state = `The app runs on ${words} and is stopped on ${cloud}, where nothing was deleted.`;
+  if (!deps.interactive) {
+    throw new OpsCrewError("APPROVAL_REFUSED", `${why} Does it lead to ${words} again? ${state}`, {
+      hint: `Point ${domain} at ${words} again at your DNS provider or proxy. Then run \`${ABORT_COMMAND}\` in a terminal: it asks you to confirm that by typing the domain.`,
+    });
+  }
+  deps.reporter.step(`Checking the app on ${words} (up to 3 minutes)`);
+  const answers = await pollUntil(
+    async () =>
+      (await moveSide(base, "old")
+        .healthy(base)
+        .catch(() => false))
+        ? true
+        : undefined,
+    { timeoutMs: 3 * 60_000, intervalMs: 5_000, ...waitsOf(base.services) },
+  );
+  if (answers !== true) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `The app on ${words} didn't answer its health check within 3 minutes. Nothing was deleted on ${cloud}, where the app is stopped.`,
+      { hint: `Look at the app's logs there, then run \`${ABORT_COMMAND}\` again.` },
+    );
+  }
+  const { startedAt } = moveOf(base);
+  const body = { action: "retarget-domain-back", app: base.plan.app.name, domain, startedAt };
+  const planHash = sha256Hex(canonicalJson(body));
+  const details = [
+    why,
+    `The app on ${words} answers there. OpsCrew could NOT check that ${domain} leads to it.`,
+    `If you confirm, OpsCrew goes on to delete what the move made on ${cloud}, with a plan that you approve next. If ${domain} still leads to ${cloud} then, your visitors get an error.`,
+    `Confirm only once you pointed ${domain} at ${words} again at your DNS provider or proxy, and your app opens there.`,
+    `Hash (SHA-256): ${planHash}`,
+  ].join("\n");
+  deps.reporter.info(details);
+  const approval = await deps.approvals.request({
+    kind: "host-apply",
+    title: `Confirm that ${domain} leads to ${words} again`,
+    details,
+    planHash,
+    confirmPhrase: domain,
+  });
+  if (!approval.approved) {
+    throw new OpsCrewError(
+      "APPROVAL_REFUSED",
+      `You didn't confirm that ${domain} leads to ${words} again. ${state}`,
+      { hint: `Point it there, then run \`${ABORT_COMMAND}\` again.` },
+    );
+  }
+  await auditMove(base, {
+    kind: "phase",
+    action: "domain confirmed by the user",
+    target: planHash,
+    decision: "approved",
+    detail: `${domain} leads to the old side again as the user says; OpsCrew couldn't check it`,
+  });
+}
+
 /** The user's own record leads back before the side that it leads to now is deleted. */
 async function awaitOldRecord(
-  { base, cloud }: CloudMove,
+  move: CloudMove,
   domain: string,
   words: string,
 ): Promise<RetargetResult | undefined> {
+  const { base, cloud } = move;
   const { services, deps } = base;
   const old = oldAddresses(base);
-  const leads = () => leadsToOld(base, domain);
-  if (old.length === 0 || (await leads())) return undefined;
+  let where = await whereLeads(move, domain);
+  if (where === "old") return undefined;
   const lines = [
     `Point ${domain} at ${words} again at your DNS provider:`,
     ...old.map((ip) => `  ${ip.includes(":") ? "AAAA" : "A"} ${domain} → ${ip}`),
   ];
-  if (deps.interactive) {
-    deps.reporter.info(lines.join("\n"));
+  if (deps.interactive) deps.reporter.info(lines.join("\n"));
+  if (deps.interactive && where !== "hidden") {
     deps.reporter.step(`Waiting until ${domain} leads there (up to 10 minutes)`);
-    const back = await pollUntil(async () => ((await leads()) ? true : undefined), {
-      timeoutMs: 10 * 60_000,
-      intervalMs: 15_000,
-      ...waitsOf(services),
-    });
-    if (back === true) return undefined;
+    await pollUntil(
+      async () => {
+        where = await whereLeads(move, domain);
+        return where === "old" || where === "hidden" ? true : undefined;
+      },
+      { timeoutMs: 10 * 60_000, intervalMs: 15_000, ...waitsOf(services) },
+    );
+    if (where === "old") return undefined;
+  }
+  if (where === "hidden") {
+    await confirmBack(move, domain, words);
+    return undefined;
   }
   return {
     step: moveOf(base).step,
