@@ -315,9 +315,11 @@ describe("the design tools for an app that is deployed on Azure (#540)", () => {
     const chosen = await call("opscrew_select_design", { optionId: "azure-lean" });
     for (const result of [offered, chosen]) {
       expect(result.isError, textOf(result)).toBeFalsy();
-      expect(textOf(result)).toMatch(/mailer.*won't run/);
     }
-    const moves = /azure-lean .*from container-apps to app-service.*another address/;
+    // Where it is, nothing runs the worker; lean has a server, which does.
+    expect(textOf(offered)).toMatch(/mailer.*won't run/);
+    expect(textOf(chosen)).not.toContain("won't run");
+    const moves = /azure-lean .*from container-apps to vm-compose.*another address/;
     expect(textOf(offered)).not.toMatch(moves);
     expect(textOf(chosen)).toMatch(moves);
   });

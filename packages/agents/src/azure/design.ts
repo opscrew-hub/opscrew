@@ -348,7 +348,7 @@ export async function runAzureDesign(
   }
   const declaredFor = (runs: { workers?: boolean; cron?: boolean }) =>
     declaredForTarget(rawDeclared, "managed-cloud", "Azure", declaredPath, runs);
-  const facts = withDeclaredFacts(rawFacts, declaredFor({}).declared);
+  const facts = withDeclaredFacts(rawFacts, declaredFor({ workers: true }).declared);
   const requirements = options.requirements ?? (await readEnvironmentRequirements(deps.paths));
   const plugin = await loadAzurePlugin(deps, options);
   const nowIso = deps.clock.now().toISOString();

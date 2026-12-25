@@ -91,7 +91,7 @@ describe.each(SERVERS)("design of an app with workers and jobs on $id's $compute
 
   it("refuses a schedule that no target runs, and names the job", async () => {
     const { deps } = await managedCloudProject(id, { deployed: false });
-    const declared = jobs({ name: "report", schedule: "0 0 30 2 *", command: "node r.js" });
+    const declared = jobs({ name: "report", schedule: "0 0 * * 07", command: "node r.js" });
     await expect(design(id, deps, { setFlags, declared })).rejects.toThrow(/report/);
   });
 
@@ -117,10 +117,10 @@ describe.each(SERVERS)("design of an app with workers and jobs on $id's $compute
       processes: { workers: [{ name: "mailer", command: "node m.js", memoryMb: 512 }] },
     });
     const { plan, warnings } = await design(id, made.deps, { declared });
-    const kept = (one: DeployPlan) =>
-      "components" in one.target ? one.target.components.compute?.config : undefined;
-    expect(kept(plan)).toEqual(kept(made.plan));
     const [setting = "", size = ""] = small.split("=");
+    const key = setting.replace("compute.", "");
+    if (!("components" in plan.target)) throw new Error("not a cloud's plan");
+    expect(plan.target.components.compute?.config[key]).toBe(size);
     expect(warnings.join("\n")).toMatch(
       new RegExp(
         `The server \\(${size}, 1 GB\\) has too little memory .*mailer .*--set ${setting}=`,
@@ -149,11 +149,13 @@ describe("the lean design of an app with workers and jobs", () => {
   });
 
   it("leaves an app that runs on App Service there, and says what doesn't run", async () => {
-    const { deps, plan: first } = await managedCloudProject("azure", {
-      deployed: false,
-      setFlags: ["compute=app-service"],
+    const { deps } = await managedCloudProject("azure", { deployed: false });
+    const { plan: first } = await design("azure", deps, { preset: "lean" });
+    expect(first.target).toMatchObject({ compute: "app-service" });
+    const web = { mode: "managed", type: "azurerm_linux_web_app", name: "app" };
+    await writeManagedState(deps, first, {
+      resources: [{ ...web, instances: [{ attributes: {} }] }],
     });
-    await writeManagedState(deps, first);
     const declared = jobs({ name: "report", schedule: "@daily", command: "node r.js" });
     const { plan, warnings } = await design("azure", deps, { preset: "lean", declared });
     expect(plan.target).toMatchObject({ compute: "app-service" });
@@ -200,7 +202,7 @@ describe.each(SERVERS)("provision of an app on $id's $compute", ({ id, compute, 
         cron: [{ name: "report", schedule: "@daily", command: "node r.js" }],
       },
     });
-    const { plan } = await design(id, deps, { declared });
+    const { plan } = await design(id, deps, { setFlags: [`compute=${compute}`], declared });
     expect(await provision(plan)).toEqual([
       "This adds to the app's server, beside its web process: the worker mailer and the cron job report. They start with the next deploy.",
     ]);
