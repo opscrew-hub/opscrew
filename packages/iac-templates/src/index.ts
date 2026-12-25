@@ -149,6 +149,7 @@ export {
   type SizedPythonRuntime,
 } from "./python/sizer";
 export { imageDigest } from "./registry";
+export * from "./release-task";
 export * from "./render";
 export type { RubyBuiltApp } from "./ruby/dockerfile";
 export { rubySizing } from "./ruby/sizer";
