@@ -43,6 +43,13 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const records = (value: unknown) => (Array.isArray(value) ? value : []).filter(isRecord);
 
+/** Whether `lines` have the task's last one, and a check's one for each database: logs come late. */
+function complete(lines: readonly string[], last: RegExp): boolean {
+  const end = lines.find((line) => last.test(line));
+  const databases = Number(/ databases=(\d+)/.exec(end ?? "")?.[1] ?? 0);
+  return end !== undefined && lines.filter((line) => line.includes(" count ")).length >= databases;
+}
+
 /** The output `data_task`, checked. */
 function placement(task: unknown): Placement {
   const its = isRecord(task) ? task : {};
@@ -147,7 +154,23 @@ export async function runAwsDataTask(
     );
   }
 
-  /** Waits until the task `arn` has stopped. */
+  let forgotten = false;
+  /** Whether the login is gone from Parameter Store. */
+  async function forgetLogin(): Promise<boolean> {
+    forgotten ||= await call({
+      service: "ssm",
+      region,
+      target: "AmazonSSM.DeleteParameter",
+      payload: { Name: login },
+      missing: "ParameterNotFound",
+    }).then(
+      () => true,
+      () => false,
+    );
+    return forgotten;
+  }
+
+  /** Waits until the task `arn` has stopped, and deletes the login once its container has it. */
   async function stopped(arn: string): Promise<Record<string, unknown>> {
     let silent = 0;
     for (let poll = 0; poll < (deps.maxPollAttempts ?? POLLS); poll++) {
@@ -158,6 +181,8 @@ export async function runAwsDataTask(
       });
       silent = task === undefined ? silent + 1 : 0;
       if (task?.lastStatus === "STOPPED") return task;
+      const data = records(task?.containers).find(({ name }) => name === "data");
+      if (!forgotten && /^(?:RUNNING|STOPPED)$/.test(String(data?.lastStatus))) await forgetLogin();
       if (silent >= SILENT_POLLS) break;
       await sleep(POLL_MS);
     }
@@ -202,7 +227,7 @@ export async function runAwsDataTask(
     let lines: string[] = [];
     for (let poll = 0; ran && poll < LOG_POLLS; poll++) {
       lines = await printed(arn.split("/").at(-1) ?? "");
-      if (lines.some((line) => last.test(line))) break;
+      if (complete(lines, last)) break;
       await sleep(LOG_POLL_MS);
     }
     if (well) return { lines };
@@ -211,16 +236,10 @@ export async function runAwsDataTask(
     const text = deps.redactor.redact(texts.join("; ")).slice(0, 300);
     return { lines, stopped: text === "" ? "AWS stopped it" : text };
   } finally {
-    await call({
-      service: "ssm",
-      region,
-      target: "AmazonSSM.DeleteParameter",
-      payload: { Name: login },
-      missing: "ParameterNotFound",
-    }).catch(() => {
+    if (!(await forgetLogin())) {
       deps.warn?.(
         `OpsCrew couldn't delete ${login} from AWS's Parameter Store, which has the password of the app's database for the data task. The next run deletes it, or delete it there yourself.`,
       );
-    });
+    }
   }
 }
