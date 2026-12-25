@@ -43,6 +43,7 @@ import {
   committedInfrastructure,
   edgeHostnames,
   edgesDeleted,
+  readServedNames,
   recordCertificate,
   recordClosedFor,
   recordedCertificate,
@@ -51,6 +52,7 @@ import { type LeftAtEdge, leftNote } from "../dnssrv/left";
 import { type DnssrvRecordsOutcome, syncDnssrvRecords } from "../dnssrv/records";
 import { approveAndApplyHostPlan, type HostPlanOutcome } from "../shared/host-plan";
 import { lookupPublicAddresses, type PublicAddressLookup } from "../shared/public-dns";
+import { committableUrl } from "../shared/server-address";
 import type { ServerAddress } from "../shared/server-record";
 import { pollUntil } from "../shared/wait";
 import type { NetworkServer } from "./network";
@@ -408,6 +410,40 @@ export async function namesBeforeEdgeGoes(
   });
   if (input.planOnly !== true) await recordClosedFor(deps.paths, leaving);
   return outcome;
+}
+
+/**
+ * A stop of the infrastructure plan after the server got its certificate for a new edge, which
+ * comes before that plan's approval.
+ */
+export function afterCertificate(error: unknown): unknown {
+  if (!(error instanceof OpsCrewError)) return error;
+  const message = error.message.replace(/Nothing was changed/g, "Nothing else was changed");
+  if (message !== error.message) {
+    error.message = `${message} The server's new certificate and its daily renewal are on the server already, and the next run goes on with them.`;
+  }
+  return error;
+}
+
+/**
+ * The URL the plan records as deployed: `output`, the infrastructure's, when it names a domain.
+ * With the names in OpsCrew Managed DNS at the server's own address the infrastructure knows only
+ * that address, so the domain is the plan's; also once the DNS moved elsewhere, while the server
+ * still serves the names OpsCrew wrote. It tells every computer which name is this app's.
+ */
+export async function deployedUrl(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+  output: string | undefined,
+): Promise<string | undefined> {
+  const url = committableUrl(output);
+  const { domain, provider } = plan.dns;
+  if (url !== undefined || domain === undefined || plan.environment?.previews !== undefined) {
+    return url ?? (output === undefined ? plan.deployment.url : undefined);
+  }
+  const names = await readServedNames(deps.paths);
+  if (provider === "dnssrv" || names?.domain === domain) return `https://${domain}`;
+  return output === undefined ? plan.deployment.url : undefined;
 }
 
 /** A stop of {@link namesBeforeEdgeGoes} after the records of the older `names` were deleted. */

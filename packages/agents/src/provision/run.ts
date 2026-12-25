@@ -101,10 +101,12 @@ import {
   recordCertificate,
   recordClosedFor,
   recordDnssrvEdge,
+  recordServedNames,
   servedDomain,
 } from "../dnssrv/edge";
 import {
   doubtfulAtEdge,
+  doubtfulAtServer,
   doubtfulNote,
   edgeInState,
   type LeftAtEdge,
@@ -181,7 +183,6 @@ import {
   approveAndWriteRenderedFiles,
   chooseEngine,
   closedPlan,
-  committableUrl,
   continuesHint,
   createsServer,
   ensureDeployKey,
@@ -321,6 +322,7 @@ import {
   tfvarsText,
 } from "./disk-guard";
 import {
+  afterCertificate,
   afterOlderNames,
   beforeNamesNote,
   certificateFirst,
@@ -2139,7 +2141,13 @@ async function provisionFlow(
         ...{ plan, client: managedDns, left },
         ...(unknownEdge === undefined ? {} : { state: unknownEdge }),
       });
-  if (doubtful !== undefined) deps.reporter.warn(doubtfulNote(doubtful, plan.app.name));
+  const doubtfulHere =
+    previews || edgeBefore !== undefined
+      ? undefined
+      : await doubtfulAtServer(deps, { plan, client: managedDns, left });
+  for (const names of [doubtful, doubtfulHere]) {
+    if (names !== undefined) deps.reporter.warn(doubtfulNote(names, plan.app.name));
+  }
   const servedNow =
     unknownEdge === undefined || dnssrv !== undefined || thirdPartyEdgeId(plan) !== edgeBefore
       ? undefined
@@ -2171,6 +2179,7 @@ async function provisionFlow(
   let ownDnsSaid = false;
   const newEdge = previews ? [] : newEdgeNotes(plan, edgeBefore);
   let certificateDone = false;
+  let certificateAdded = false;
   /** The certificate a new edge checks, while the app's names still are where they were (#607). */
   const certificateBeforeNames = async (saved: SavedPlan): Promise<void> => {
     if (
@@ -2192,6 +2201,7 @@ async function provisionFlow(
         phase,
       });
       certificateDone = true;
+      certificateAdded = outcome?.applied === true;
       if (outcome?.approval) approvals.push(approvalEntry(outcome.approval));
     } catch (error) {
       deps.reporter.warn(beforeNamesNote(plan));
@@ -2333,7 +2343,8 @@ async function provisionFlow(
     if (!ownServer && isUserFacingError(error) && error.code === "ENGINE_FAILED") {
       await refreshServerAddress(deps, engine, dir, engineEnv);
     }
-    throw first.stopped(error);
+    const stop = first.stopped(error);
+    throw certificateAdded ? afterCertificate(stop) : stop;
   }
   // A plan that asked for no approval (`--plan-only`, or nothing to change) said nothing of it yet.
   if (ownDns !== undefined && !ownDnsSaid) deps.reporter.warn(ownDns);
@@ -2950,7 +2961,7 @@ async function provisionFlow(
       : undefined;
   const recordOf = deploymentRecord(deps, {
     plan,
-    url: outputUrl === undefined ? plan.deployment.url : committableUrl(outputUrl),
+    url: await deployedUrl(deps, plan, outputUrl),
     iac: applied,
     approvals,
     setupFee,
@@ -2970,6 +2981,7 @@ async function provisionFlow(
 
   // Said once: the outdated record has no more to tell. Behind an edge the next lines write it anew.
   if (doubtful !== undefined) await recordDnssrvEdge(deps.paths, plan, undefined);
+  if (doubtfulHere !== undefined) await recordServedNames(deps.paths, plan, undefined);
 
   // The DNS moved elsewhere and the same edge stays: a later run has to find its names again.
   if (stillServed !== undefined && stillServed.domain === plan.dns.domain) {

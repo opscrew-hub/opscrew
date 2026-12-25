@@ -149,64 +149,108 @@ const removalOf = (
   };
 };
 
+/** The app's names at a server's own address. */
+interface ServerClaim {
+  domain: string;
+  hostnames: string[];
+  address: ServerAddress;
+}
+
+/** What {@link leftAtServer} and {@link doubtfulAtServer} look at. */
+interface ServerInput {
+  plan: DeployPlan;
+  client: () => DnssrvClient;
+  teardown?: true;
+  /** The server's address, when the caller knows it. */
+  address?: ServerAddress | undefined;
+  state?: Pick<EdgeState, "outputs">;
+}
+
 /** The names of an earlier domain at the server, without this computer's record of them. */
 async function servedBefore(
-  deps: Pick<PhaseDeps, "paths">,
-  plan: DeployPlan,
-  input: { address?: ServerAddress | undefined; state?: Pick<EdgeState, "outputs"> },
-): Promise<{ domain: string; hostnames: string[]; address: ServerAddress } | undefined> {
+  deps: Pick<PhaseDeps, "paths" | "runner">,
+  { plan, state, ...input }: ServerInput,
+): Promise<ServerClaim | undefined> {
   if (plan.dns.provider !== "dnssrv" || plan.environment?.previews !== undefined) return undefined;
   const domain = servedDomain(plan);
   if (domain === undefined || domain === plan.dns.domain) return undefined;
   let address = input.address ?? (await readServerAddresses(deps.paths)).deployment;
   if (address === undefined) {
-    const { server_ipv4: ipv4, server_ipv6: ipv6 } = (await input.state?.outputs()) ?? {};
+    const { server_ipv4: ipv4, server_ipv6: ipv6 } = (await state?.outputs()) ?? {};
     if (typeof ipv4 !== "string") return undefined;
     address = { ipv4, ...(typeof ipv6 === "string" ? { ipv6 } : {}) };
   }
-  const www = domain.startsWith("www.") ? [] : [`www.${domain}`];
+  const www = (await committedWww(deps, plan, domain)) === true ? [`www.${domain}`] : [];
   return { domain, hostnames: [domain, ...www], address };
+}
+
+/**
+ * The names this computer notes at the server: `sure` with the domain deployed last, or of a
+ * preview environment, whose URL is an address; `doubtful` may be another app's on that server.
+ */
+async function serverClaims(
+  deps: Pick<PhaseDeps, "paths" | "runner">,
+  input: ServerInput,
+): Promise<{ sure: ServerClaim | undefined; doubtful: ServerClaim[] }> {
+  const { plan } = input;
+  const found = await readServedNames(deps.paths);
+  const record =
+    found === undefined
+      ? undefined
+      : {
+          ...{ domain: found.domain, hostnames: found.hostnames },
+          address: {
+            ipv4: found.ipv4,
+            ...(found.ipv6 === undefined ? {} : { ipv6: found.ipv6 }),
+          },
+        };
+  if (record !== undefined && plan.environment?.previews !== undefined) {
+    return { sure: record, doubtful: [] };
+  }
+  if (record !== undefined && record.domain === servedDomain(plan)) {
+    // Another computer may have turned `www.` off since.
+    const off = (await committedWww(deps, plan, record.domain)) === false;
+    const hostnames = record.hostnames.filter((name) => !off || name === record.domain);
+    return { sure: { ...record, hostnames }, doubtful: [record] };
+  }
+  const sure = await servedBefore(deps, input);
+  const outdated = record === undefined ? [] : [record];
+  if (sure === undefined || sure.domain.startsWith("www.")) return { sure, doubtful: outdated };
+  // Nothing may say whether the app had `www.` there.
+  return { sure, doubtful: [{ ...sure, hostnames: [`www.${sure.domain}`] }, ...outdated] };
+}
+
+/**
+ * The names the records plan settles: the domain and its `www.`. In a teardown it settles none with
+ * DNS elsewhere, where the server served the names until now, or for a domain that was never
+ * deployed.
+ */
+function settledAtServer({ plan, teardown }: ServerInput): string[] {
+  const now = dnssrvTargetDomain(plan);
+  const served = servedDomain(plan);
+  const undeployed =
+    plan.environment?.previews === undefined && served !== undefined && served !== now;
+  if (now === undefined) return [];
+  if (teardown === true && (plan.dns.provider !== "dnssrv" || undeployed)) return [];
+  return [now, `www.${now}`, `*.${now}`];
 }
 
 /**
  * The names that `plan` leaves in OpsCrew Managed DNS at the server's own address (#607), read-only:
  * its domain changed, or with `teardown` its DNS moved elsewhere before. This computer's record says
- * which; without it the domain of the last apply does. Undefined with none there.
+ * which while it has the domain deployed last; otherwise that domain does. Undefined with none.
  */
 export async function leftAtServer(
-  deps: Pick<PhaseDeps, "paths">,
-  input: {
-    plan: DeployPlan;
-    client: () => DnssrvClient;
-    teardown?: true;
-    /** The server's address, when the caller knows it. */
-    address?: ServerAddress | undefined;
-    state?: Pick<EdgeState, "outputs">;
-  },
+  deps: Pick<PhaseDeps, "paths" | "runner">,
+  input: ServerInput,
 ): Promise<LeftAtEdge | undefined> {
   const { plan } = input;
-  const record = await readServedNames(deps.paths);
-  const known =
-    record === undefined
-      ? await servedBefore(deps, plan, input)
-      : {
-          ...{ domain: record.domain, hostnames: record.hostnames },
-          address: {
-            ipv4: record.ipv4,
-            ...(record.ipv6 === undefined ? {} : { ipv6: record.ipv6 }),
-          },
-        };
-  if (known === undefined) return undefined;
-  const now = dnssrvTargetDomain(plan);
-  // The records plan settles the domain and its `www.`; with DNS elsewhere the server still serves
-  // the same names until it goes.
-  const settled =
-    now === undefined || (input.teardown === true && plan.dns.provider !== "dnssrv")
-      ? []
-      : [now, `www.${now}`, `*.${now}`];
-  const hostnames = known.hostnames.filter((name) => !settled.includes(name));
+  const { sure } = await serverClaims(deps, input);
+  if (sure === undefined) return undefined;
+  const settled = settledAtServer(input);
+  const hostnames = sure.hostnames.filter((name) => !settled.includes(name));
   if (hostnames.length === 0) return undefined;
-  const found = { ...known, hostnames, displayName: "the server", whole: true };
+  const found = { ...sure, hostnames, displayName: "the server", whole: true };
   try {
     const { plan: planned } = await dnssrvRemovalPlan(input.client(), removalOf(plan, found));
     if (planned.changes.length === 0) return undefined;
@@ -218,6 +262,53 @@ export async function leftAtServer(
     if (!blind && !(error instanceof NoDnssrvZoneError)) throw error;
     return { ...found, names: hostnames, unseen: true };
   }
+}
+
+/** {@link doubtfulAtEdge} for names at the server's own address, which its other apps share. */
+export async function doubtfulAtServer(
+  deps: Pick<PhaseDeps, "paths" | "runner">,
+  input: ServerInput & { left?: LeftAtEdge | undefined },
+): Promise<DoubtfulNames | undefined> {
+  const { doubtful } = await serverClaims(deps, input);
+  const settled = [...settledAtServer(input), ...(input.left?.hostnames ?? [])];
+  const [first] = doubtful;
+  if (first === undefined) return undefined;
+  const still = await stillPointing(
+    input.client,
+    doubtful.flatMap(({ domain, hostnames, address }) =>
+      hostnames
+        .filter((name) => !settled.includes(name))
+        .map((name) => ({ domain, name, targets: [address.ipv4, address.ipv6 ?? ""] })),
+    ),
+  );
+  return still && { ...still, displayName: "the server", at: first.address.ipv4 };
+}
+
+/** Which of `candidates` still point at their `targets`, or can't be looked at; undefined for none. */
+async function stillPointing(
+  client: () => DnssrvClient,
+  candidates: readonly { domain: string; name: string; targets: readonly string[] }[],
+): Promise<Pick<DoubtfulNames, "names" | "unseen"> | undefined> {
+  const names = new Set<string>();
+  let unseen = false;
+  for (const { domain, name, targets } of candidates) {
+    try {
+      const { zone } = await findDnssrvZone(client(), { dns: { domain } as DeployPlan["dns"] });
+      const there = (await client().records(zone, name)).some(
+        ({ managedBy, content }) =>
+          managedBy === "opscrew" &&
+          targets.includes(content.trim().replace(/\.+$/, "").toLowerCase()),
+      );
+      if (there) names.add(name);
+    } catch (error) {
+      if (!(error instanceof OpsCrewError)) throw error;
+      // Another project's name is not this app's.
+      if (error instanceof DnssrvApiError && error.apiCode === "hostname_not_allowed") continue;
+      names.add(name);
+      unseen = true;
+    }
+  }
+  return names.size === 0 ? undefined : { names: [...names], ...(unseen ? { unseen } : {}) };
 }
 
 /** What {@link leftAtEdge} and {@link doubtfulAtEdge} look at. */
@@ -346,11 +437,12 @@ async function leftOf(
   }
 }
 
-/** Names at an edge that were this app's once, by an outdated note on this computer. */
+/** Names at an edge or a server that were this app's once, by an outdated note on this computer. */
 export interface DoubtfulNames {
   names: string[];
   displayName: string;
-  cname: string;
+  /** The edge's hostname, or the server's address. */
+  at: string;
   /** True when OpsCrew couldn't look whether they still point there. */
   unseen?: true;
 }
@@ -368,45 +460,26 @@ export async function doubtfulAtEdge(
   const { sure, others } = await edgeClaims(deps, input);
   const teardown = input.teardown === true;
   const served = servedDomain(plan);
-  const names = new Set<string>();
-  let unseen = false;
-  for (const claim of [...(sure === undefined ? [] : [sure]), ...others]) {
-    // A teardown doesn't delete the plan's name where another domain was deployed last.
-    const undeployed = teardown && served !== undefined && served !== plan.dns.domain;
-    const settled = undeployed ? new Set<string>() : settledNames(claim.id, plan, teardown);
-    const { domain, www, cname, ipv4, ipv6 } = claim;
-    const targets = new Set([cname, ...ipv4, ...ipv6]);
-    for (const name of [domain, ...(www === true ? [`www.${domain}`] : [])]) {
-      if (settled.has(name) || left?.hostnames.includes(name) === true) continue;
-      try {
-        const { zone } = await findDnssrvZone(input.client(), {
-          dns: { domain } as DeployPlan["dns"],
-        });
-        const there = await input.client().records(zone, name);
-        const ours = there.some(
-          ({ managedBy, content }) =>
-            managedBy === "opscrew" &&
-            targets.has(content.trim().replace(/\.+$/, "").toLowerCase()),
-        );
-        if (ours) names.add(name);
-      } catch (error) {
-        if (!(error instanceof OpsCrewError)) throw error;
-        // Another project's name is not this app's.
-        if (error instanceof DnssrvApiError && error.apiCode === "hostname_not_allowed") continue;
-        names.add(name);
-        unseen = true;
-      }
-    }
-  }
-  const at = sure ?? others[0];
-  if (names.size === 0 || at === undefined) return undefined;
-  const { displayName, cname } = at;
-  return { names: [...names], displayName, cname, ...(unseen ? { unseen } : {}) };
+  // A teardown doesn't delete the plan's name where another domain was deployed last.
+  const undeployed = teardown && served !== undefined && served !== plan.dns.domain;
+  const claims = [...(sure === undefined ? [] : [sure]), ...others];
+  const [first] = claims;
+  if (first === undefined) return undefined;
+  const still = await stillPointing(
+    input.client,
+    claims.flatMap(({ id, domain, www, cname, ipv4, ipv6 }) => {
+      const settled = undeployed ? new Set<string>() : settledNames(id, plan, teardown);
+      return [domain, ...(www === true ? [`www.${domain}`] : [])]
+        .filter((name) => !settled.has(name) && left?.hostnames.includes(name) !== true)
+        .map((name) => ({ domain, name, targets: [cname, ...ipv4, ...ipv6] }));
+    }),
+  );
+  return still && { ...still, displayName: first.displayName, at: first.cname };
 }
 
 /** What a run says of {@link doubtfulAtEdge}. */
 export function doubtfulNote(
-  { names, displayName, cname, unseen }: DoubtfulNames,
+  { names, displayName, at, unseen }: DoubtfulNames,
   app: string,
 ): string {
   const one = names.length === 1;
@@ -414,7 +487,7 @@ export function doubtfulNote(
     unseen === true
       ? "OpsCrew can't look now whether"
       : `${one ? "It still does" : "They still do"}, and OpsCrew can't tell whether`;
-  return `${listText(names)} pointed at ${displayName} (${cname}) in OpsCrew Managed DNS when this computer last set ${app} up, and ${app} was deployed at another name since. ${now} ${unseen === true ? `${one ? "it still does, or" : "they still do, or"} ` : ""}another app uses ${one ? "it" : "them"} by now, so it deleted nothing there. If no app does, delete ${one ? "its record" : "their records"} in the OpsCrew dashboard.`;
+  return `${listText(names)} pointed at ${displayName} (${at}) in OpsCrew Managed DNS when this computer last set ${app} up, and ${app} may have moved to another name since. ${now} ${unseen === true ? `${one ? "it still does, or" : "they still do, or"} ` : ""}another app uses ${one ? "it" : "them"} by now, so it deleted nothing there. If no app does, delete ${one ? "its record" : "their records"} in the OpsCrew dashboard.`;
 }
 
 /** Why the names go, for each approval that has to do with it. */
