@@ -3144,6 +3144,42 @@ describe("opscrew destroy with the domain in OpsCrew Managed DNS (#187)", () => 
     }
   });
 
+  it("leaves another app's name at the edge address they share, by record and by state (#599)", async () => {
+    const base = dnssrvDeployed();
+    const SHARED = "cl-ab12cd34.gcdn.co";
+    const at = (domain: string, deployed: string): DeployPlan => ({
+      ...base,
+      dns: { ...base.dns, domain, www: false, proxied: true, edge: "gcore" },
+      security: { ...base.security, httpAllowedFrom: "edge" },
+      deployment: { ...base.deployment, url: `https://${deployed}` },
+    });
+    // The app moved to new.example.com elsewhere; the plan names that, or was edited back since.
+    for (const domain of ["new.example.com", "app.example.com"]) {
+      for (const stateUrl of ["new.example.com", "app.example.com"]) {
+        const dns = new FakeDnssrv(["example.com"]);
+        dns.add("new.example.com", "CNAME", SHARED);
+        dns.add("app.example.com", "CNAME", SHARED);
+        dns.add("www.new.example.com", "CNAME", SHARED);
+        const { deps, services } = await setup({
+          plan: at(domain, "new.example.com"),
+          answer: typesEveryName,
+          services: { dnssrv: dns },
+          script: { outputs: { url: `https://${stateUrl}`, edge_cname_target: SHARED } },
+          env: { GCORE_PERMANENT_API_TOKEN: fakeSecret("generic-password", "gcore-key") },
+        });
+        const record = { displayName: "Gcore", cname: SHARED, ipv4: [], ipv6: [], validation: [] };
+        await recordDnssrvEdge(deps.paths, at("app.example.com", "app.example.com"), record);
+        await runDestroy(deps, { services });
+        const there = dns.stored.map(({ fqdn }) => fqdn);
+        expect(there).toContain("app.example.com");
+        expect(there).toContain("www.new.example.com");
+        // Its own goes, whichever of the three is outdated.
+        expect(there).not.toContain("new.example.com");
+        expect(deps.reporter.text()).toContain("deleted nothing");
+      }
+    }
+  });
+
   it("never says names are deleted that it left because they point elsewhere (#599)", async () => {
     const base = dnssrvDeployed();
     const dns = new FakeDnssrv(["example.com"]);
