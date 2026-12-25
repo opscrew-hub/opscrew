@@ -65,7 +65,7 @@ const release = (name, app, template) => {
 
 const name = args[0] === "rest" ? flag("uri").split("?")[0].split("/").at(-1) : flag("name");
 /** Azure takes a change at once and makes it a few questions later. */
-const SLOW = 6;
+const SLOW = 40;
 const change = (kind, name, template, configuration) => {
   if (kind === "app") {
     if (configuration !== undefined) made(name).secrets = configuration.secrets;

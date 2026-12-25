@@ -459,12 +459,12 @@ describe.skipIf(!HAS_JQ)(
       const { workflow } = await provisioned(DECLARED);
       const { running, log } = await azureAfter(workflow, ["app:1", "app:2", "app:3"], {
         1: {
-          cancels: ["worker-beat app:2"],
+          fails: ["worker-beat app:2"],
           refuses: ["containerapp revision activate worker-beat"],
         },
         2: { fails: ["worker-beat app:3"] },
       });
-      expect(running("worker-beat"), log).toHaveLength(1);
+      expect(running("worker-beat"), log).toEqual(["app:1"]);
       expect(log).not.toContain("No version of beat ran before it");
     });
 

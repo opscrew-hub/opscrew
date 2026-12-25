@@ -1,6 +1,6 @@
 import { join } from "node:path";
+import type { PlanSummary } from "@opscrew/contracts";
 import { listText, readTextIfExists } from "@opscrew/core";
-import type { PlanSummary } from "@opscrew/iac-engine";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { parse } from "yaml";
 import { z } from "zod";

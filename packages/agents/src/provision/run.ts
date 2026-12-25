@@ -4482,7 +4482,7 @@ async function provisionManagedCloud(
           appNote: await managedCacheNote(deps, plan, arch?.facts),
         })
       : {};
-  if ("mergeFirst" in result && result.mergeFirst !== undefined) {
+  if ("mergeFirst" in result && typeof result.mergeFirst === "string") {
     deps.reporter.warn(result.mergeFirst);
   }
   return {
