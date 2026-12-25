@@ -410,12 +410,12 @@ describe.skipIf(!findExecutable("git"))("the companions of a moved app (#617)", 
     await side.startCompanions(own);
     expect(ops(h, OLD_IPV4)).toEqual([
       "stop app",
-      expect.stringContaining("docker compose stop -t 120 pg search"),
-      expect.stringContaining("docker compose up -d --no-deps --wait pg"),
-      expect.stringContaining("docker compose up -d --no-deps --wait search"),
+      "stop pg search",
+      "start --wait pg",
+      "start --wait search",
       "start app",
-      expect.stringContaining("--wait pg"),
-      expect.stringContaining("--wait search"),
+      "start --wait pg",
+      "start --wait search",
     ]);
   });
 });

@@ -3,7 +3,7 @@
  * stops the app, of one no snapshot holds, and of a database copied while it writes.
  */
 import { readFile } from "node:fs/promises";
-import { type DrillRecord, snapshotParts } from "@opscrew/iac-templates";
+import { COMPANION_FOLDERS_SERVICE, type DrillRecord, snapshotParts } from "@opscrew/iac-templates";
 import { type DeployPlan, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { readingsOf, validated } from "../advise/rules/__fixtures__/rule-readings";
@@ -11,6 +11,7 @@ import { reliabilityRules } from "../advise/rules/reliability";
 import { snapshotDesignLines } from "../design/snapshots";
 import { healthTimeoutSentence, keptHealthTimeout } from "../design/strategy";
 import { deploySetupPullRequestBody } from "../provision/publish";
+import { oneShotServices } from "../status/components";
 import { createTestPhaseDeps, testPlan } from "../testing";
 import { portainerPlan } from "../testing/portainer";
 import { withOwnDatabase } from "./__fixtures__/own-database";
@@ -194,5 +195,12 @@ describe("deploy.healthTimeoutSeconds in the design", () => {
     }
     expect(keptHealthTimeout({ provider: "github-pages" }, deploy)).toEqual({});
     expect(keptHealthTimeout({ provider: "hetzner" }, SERVER.deploy)).toEqual({});
+  });
+});
+
+describe("opscrew status", () => {
+  it("takes the step that gives new folders their owner for no stopped service", () => {
+    expect(oneShotServices(withOwnDatabase(STAGING)).has(COMPANION_FOLDERS_SERVICE)).toBe(true);
+    expect(oneShotServices(SERVER).has(COMPANION_FOLDERS_SERVICE)).toBe(false);
   });
 });
