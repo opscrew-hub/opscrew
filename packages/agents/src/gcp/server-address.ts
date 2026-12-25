@@ -38,6 +38,7 @@ export async function serverAddress(
   let found = "";
   // Whether Google Cloud said what the server has now.
   let answered = false;
+  let addressless = false;
   try {
     const { compute } = await connector.readStatus({
       appName: app.appName,
@@ -52,10 +53,10 @@ export async function serverAddress(
     if (compute.address !== undefined && compute.addressReservedAs === false) {
       return { present: compute.address };
     }
+    addressless = compute.address === undefined && !compute.status.startsWith("HTTP ");
     // A server that isn't found says nothing of the reservation; the list of them may.
     answered =
-      compute.address === undefined &&
-      (!compute.status.startsWith("HTTP ") || compute.addressReservedAs === false);
+      addressless || (compute.address === undefined && compute.addressReservedAs === false);
     found =
       compute.address === undefined
         ? `the server's state there is ${compute.status}`
@@ -65,6 +66,11 @@ export async function serverAddress(
   }
   // The files may name a reservation that the user has deleted since, and no plan works with that.
   if (input.reservedAs !== undefined && !answered) return { reservedAs: input.reservedAs };
+  if (addressless) {
+    return {
+      unknown: `Google Cloud answered that the app's server has no public address now (${found}), so this plan leaves its address as it is, and the server can get another one when it next starts. Once it has one, run \`${again}\`: it reserves the address the server has then.`,
+    };
+  }
   return {
     unknown: `Google Cloud didn't say which public address the app's server has and whether it is reserved (${found}), so this plan leaves its address as it is, and another one can take its place whenever the server stops and starts. Once the server runs, run \`${again}\`: it reserves the address the server has then.`,
   };

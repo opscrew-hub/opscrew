@@ -272,6 +272,9 @@ const FUNCTIONS = `          api="api-version=2024-03-01"
             [ "$now" = "$1" ]
           }`;
 
+const MISFIT =
+  "This workflow and the app's infrastructure don't agree on whether it may run only once (single in opscrew/plan.yaml): merge the deploy workflow that the last opscrew provision wrote, or run it again.";
+
 /** The steps that give the workers and jobs a release, and that undo it when one of them fails. */
 export function processSteps(
   { workers = [], jobs = [] }: AzureProcesses,
@@ -338,12 +341,12 @@ ${env}
           # $1 is containerApps or jobs, $2 what it is, $3 its name at Azure, and $4 a worker's mode.
           fits() {
             if ! mode=$(az rest --method get --uri "/subscriptions/{subscriptionId}/resourceGroups/$RG_NAME/providers/Microsoft.App/$1/$3?api-version=2024-03-01" --query "properties.configuration.activeRevisionsMode || 'Single'" --output tsv); then
-              echo "::error title=The $2 isn't there::Azure's own message is above. When it says that $3 wasn't found, this workflow and the app's infrastructure aren't from the same opscrew provision: merge the deploy workflow that the last one wrote, or run it again. The app wasn't changed."
+              echo "::error title=The $2 isn't there::Azure's own message is above. When it says that $3 wasn't found, this workflow and the app's infrastructure aren't from the same opscrew provision: merge the deploy workflow that the last one wrote, or run it again. Right after a provision, wait a few minutes and run this workflow again: Azure may not have given it the right to a new one yet. The app wasn't changed."
               return 1
             fi
             # A worker that provision made single since this workflow was written would run twice.
             if [ "$1" = containerApps ] && [ "$mode" != "$4" ]; then
-              echo "::error title=The $2 doesn't fit::This workflow and the app's infrastructure don't agree on whether it may run only once (single in opscrew/plan.yaml): merge the deploy workflow that the last opscrew provision wrote, or run it again. The app wasn't changed."
+              echo "::error title=The $2 doesn't fit::${MISFIT} The app wasn't changed."
               return 1
             fi
           }
@@ -403,6 +406,15 @@ ${FUNCTIONS}
                 exit 1
               fi
               continue
+            fi
+            # As the first check, which was a while ago: a worker that provision made single since would
+            # run twice.
+            mode=$(jq -r '.properties.configuration.activeRevisionsMode // "Single"' "$RUNNER_TEMP/opscrew-$app.json")
+            fits=Single
+            if [ "$(of .single)" = true ]; then fits=Multiple; fi
+            if [ "$mode" != "$fits" ]; then
+              echo "::error title=The $what doesn't fit::${MISFIT} The worker wasn't changed."
+              exit 1
             fi
             look
             before=$latest previous=$ready
@@ -523,6 +535,8 @@ ${FUNCTIONS}
             # Looked at meanwhile, all at once.
             if [ "$answer" != 2 ]; then says "$answer" & fi
           done
+          # The web process goes back only after this. It can take ten minutes or more when Azure says
+          # nothing of a worker.
           wait
 `;
   return { check, deploy, back };
