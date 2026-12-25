@@ -86,7 +86,7 @@ export const RELEASE_TASK_NAME = "release";
  * - `gathered(lines, minutes)`: what `lines()` answers once the command's end is among them, or
  *   the last of it: a cloud's logs come later than the container's end;
  * - `stop(text, ran)`: ends a job on GitHub that way, with what it means for the app;
- * - `in_compose(...)`: runs it on a server, in a container of the Compose service `app`.
+ * - `in_compose(...)`: runs it on a server, in a container of a Compose service, `app` by default.
  */
 const PRELUDE = `import json
 import os
@@ -154,10 +154,9 @@ def stop(text, ran=True):
     sys.exit(1)
 
 
-def in_compose(compose, image, command, names, log, env=None):
+def in_compose(compose, image, command, names, log, env=None, service="app", name="opscrew-release"):
     """How the command ended (its exit status, or None when it took too long). What it wrote is in
-    the file log, for root only, and its last lines are shown when they are clean."""
-    name = "opscrew-release"
+    the file log, for its owner only, and its last lines are shown when they are clean."""
     quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     # One that a cancelled deploy left ends first: two never run at once.
     try:
@@ -166,7 +165,7 @@ def in_compose(compose, image, command, names, log, env=None):
         pass
     subprocess.run(["docker", "rm", "--force", name], **quiet)
     words, clean = release_words(image, command, names)
-    start = ["run", "--rm", "--no-deps", "-T", "--name", name, "--entrypoint", words[0], "app", *words[1:]]
+    start = ["run", "--rm", "--no-deps", "-T", "--name", name, "--entrypoint", words[0], service, *words[1:]]
     status = None
     with open(os.open(log, os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o600), "w+", errors="replace") as file:
         try:
