@@ -379,6 +379,8 @@ export async function namesBeforeEdgeGoes(
     server: () => Promise<NetworkServer>;
     /** The names the plan leaves at that edge: with all of them left, none goes to the server. */
     left?: LeftAtEdge | undefined;
+    /** Where the app's names pointed before ({@link syncDnssrvRecords}). */
+    ours?: readonly string[];
     planOnly?: boolean;
   },
 ): Promise<DnssrvRecordsOutcome | undefined> {
@@ -401,6 +403,7 @@ export async function namesBeforeEdgeGoes(
     client: input.client,
     plan: withoutEdge(plan),
     address,
+    ...(input.ours === undefined ? {} : { ours: input.ours }),
     planOnly: input.planOnly === true,
     command,
     phase: input.phase,

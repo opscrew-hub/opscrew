@@ -35,6 +35,7 @@ import {
   findDnssrvZone,
   NoDnssrvZoneError,
   removeDnssrvRecords,
+  targetsOf,
 } from "./records";
 
 /** What {@link leftAtEdge} found. */
@@ -475,6 +476,13 @@ export async function doubtfulAtEdge(
     }),
   );
   return still && { ...still, displayName: first.displayName, at: first.cname };
+}
+
+/** Where this computer notes that the plan's names pointed at the last apply. */
+export async function notedTargets(paths: PhaseDeps["paths"], plan: DeployPlan): Promise<string[]> {
+  const [edge, server] = [await readRecordedEdge(paths), await readServedNames(paths)];
+  const at = (found: { domain: string } | undefined) => found?.domain === plan.dns.domain;
+  return targetsOf(at(server) ? server : undefined, at(edge) ? edge : undefined);
 }
 
 /** What a run says of {@link doubtfulAtEdge}. */

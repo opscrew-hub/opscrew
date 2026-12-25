@@ -113,6 +113,7 @@ import {
   leftAtEdge,
   leftAtServer,
   leftNote,
+  notedTargets,
   removeLeftAtEdge,
   servedWww,
 } from "../dnssrv/left";
@@ -122,6 +123,7 @@ import {
   preflightDnssrv,
   replacedForMs,
   syncDnssrvRecords,
+  targetsOf,
 } from "../dnssrv/records";
 import { mailDnsPlanFile } from "../domain/mail-dns";
 import { builderBranch, followsBranch, workflowBranch } from "../environments/branches";
@@ -1367,7 +1369,9 @@ async function provisionFlow(
   // never taken for the infrastructure plan's among `--approve` hashes.
   const dnssrv =
     plan.dns.provider === "dnssrv" ? (services.dnssrv ?? createDnssrvClient(deps)) : undefined;
-  let dnssrvHash: string | undefined;
+  const dnssrvHashes: string[] = [];
+  // Where the app's names pointed before this run, which changes what this computer notes of it.
+  const pointedAt = await notedTargets(deps.paths, plan);
   if (dnssrv !== undefined) {
     await preflightDnssrv(deps, { client: dnssrv, plan });
     const known = (await readServerAddresses(deps.paths)).deployment;
@@ -1375,8 +1379,13 @@ async function provisionFlow(
     // An edge not on record yet: the names may go to the server first, before the one it replaces.
     if (known !== undefined) {
       const target = edge === undefined ? withoutEdge(plan) : plan;
-      dnssrvHash = (await dnssrvRecordsPlan(dnssrv, target, known, undefined, undefined, edge)).plan
-        .planHash;
+      // The state may tell later that a `www.` is the app's (`pointedAt`), and that is another hash.
+      for (const ours of [pointedAt, "any"] as const) {
+        const found = await dnssrvRecordsPlan(
+          ...([dnssrv, target, known, undefined, undefined, edge, ours] as const),
+        );
+        dnssrvHashes.push(found.plan.planHash);
+      }
     }
   }
   // The names an edit of the plan leaves at an edge: their records go before the infrastructure.
@@ -1405,7 +1414,7 @@ async function provisionFlow(
   const saved = await savedInfrastructureHashes(deps, options, plan, [
     ...cloudflarePlanHashes(shared),
     ...uptimeHashes,
-    ...(dnssrvHash === undefined ? [] : [dnssrvHash]),
+    ...dnssrvHashes,
     ...(left?.planHash === undefined ? [] : [left.planHash]),
     ...(certificateHash === undefined ? [] : [certificateHash]),
   ]);
@@ -2148,10 +2157,10 @@ async function provisionFlow(
   for (const names of [doubtful, doubtfulHere]) {
     if (names !== undefined) deps.reporter.warn(doubtfulNote(names, plan.app.name));
   }
+  const inState = unknownEdge === undefined ? undefined : await edgeInState(plan, unknownEdge);
+  if (inState?.domain === plan.dns.domain) pointedAt.push(...targetsOf(undefined, inState));
   const servedNow =
-    unknownEdge === undefined || dnssrv !== undefined || thirdPartyEdgeId(plan) !== edgeBefore
-      ? undefined
-      : await edgeInState(plan, unknownEdge);
+    dnssrv !== undefined || thirdPartyEdgeId(plan) !== edgeBefore ? undefined : inState;
   const stillServed =
     servedNow === undefined
       ? undefined
@@ -2285,6 +2294,7 @@ async function provisionFlow(
             phase,
             server: edgeServer,
             left: leaves,
+            ours: pointedAt,
           }).catch((error: unknown) => {
             throw older?.applied === true ? afterOlderNames(error, leaves?.names ?? []) : error;
           });
@@ -2483,6 +2493,7 @@ async function provisionFlow(
         phase,
         server: edgeServer,
         left,
+        ours: pointedAt,
         planOnly: true,
       });
       dnsRecordsPlanHash = before?.pendingHash;
@@ -2502,6 +2513,7 @@ async function provisionFlow(
             plan,
             address: known,
             ...(edge === undefined ? {} : { edge }),
+            ours: pointedAt,
             planOnly: true,
             command: rerun,
             phase,
@@ -3004,6 +3016,7 @@ async function provisionFlow(
           plan,
           address,
           ...(edge === undefined ? {} : { edge }),
+          ours: pointedAt,
           planOnly: false,
           command: rerun,
           phase,
