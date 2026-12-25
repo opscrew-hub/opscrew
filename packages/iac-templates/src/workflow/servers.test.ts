@@ -23,7 +23,7 @@ import { POOLER_PORT } from "../catalog/pooler";
 import { renderCompose } from "../runtime";
 import { workflowWithScripts } from "./__fixtures__/deploy-scripts";
 import { inEnvironment, jobYaml, serverPlan, splitPlan } from "./__fixtures__/plans";
-import { fakeBin, runSh, shWorks, write } from "./__fixtures__/sh";
+import { FAKE_FLOCK, fakeBin, runSh, shWorks, write } from "./__fixtures__/sh";
 import { DEPLOY_SECRETS, deploySecretNamesFor, serverDeploySecrets } from "./index";
 import { portRepair, standbysPublished } from "./servers";
 import { ROLLBACK_APPROVAL_FILE, RUNNING_FILE } from "./snapshots";
@@ -496,6 +496,25 @@ describe("a PostgreSQL standby on the app's servers (057, T5711)", () => {
     expect(app).not.toMatch(/\bdb\b|db-pooler|5432|6432/);
   });
 
+  it("takes the app's lock on every extra server before anything starts there, a standby alone too (#592)", () => {
+    const beside = withStandby("box-2");
+    const alone = DeployPlanSchema.parse({
+      ...beside,
+      services: beside.services.filter((service) => service.name !== "orders"),
+    });
+    for (const plan of [splitPlan(), beside, alone]) {
+      for (const name of [DATA, BOX]) {
+        const run = stepOf(plan, name).run ?? "";
+        const script = run.slice(run.lastIndexOf("sh -s"));
+        expect(script.split("exec 7> .start.lock")).toHaveLength(2);
+        const lock = script.indexOf("flock 7");
+        expect(lock).toBeGreaterThan(-1);
+        expect(lock).toBeLessThan(script.indexOf("docker compose"));
+        expect(script).not.toMatch(/sh \.\/snapshot\.sh/);
+      }
+    }
+  });
+
   it("lists each standby a server publishes, with its pooler's port when it has one", () => {
     expect(standbysPublished(withStandby("box-2"), "box-2")).toEqual([
       { service: "db", port: 5432, address: "10.200.4.3" },
@@ -885,7 +904,10 @@ describe("the storage volume's check before the rollback and the running record 
     beforeEach(() => {
       work = mkdtempSync(join(tmpdir(), "opscrew-storage-scripts-")).replaceAll("\\", "/");
       // A mount point once $WORK/mounted exists.
-      fakeBin(work, { mountpoint: ["#!/bin/sh", '[ -f "$WORK/mounted" ]'].join("\n") });
+      fakeBin(work, {
+        mountpoint: ["#!/bin/sh", '[ -f "$WORK/mounted" ]'].join("\n"),
+        flock: FAKE_FLOCK,
+      });
       mkdirSync(`${work}/srv/apps/shop`, { recursive: true });
       mkdirSync(`${work}/srv/storage`, { recursive: true });
     });
@@ -946,7 +968,8 @@ describe("the storage volume's check before the rollback and the running record 
         ].join("\n"),
       });
       const snapScript = `${work}/srv/apps/shop/snapshot.sh`;
-      write(snapScript, '#!/bin/sh\necho "snapshot $*" >> "$WORK/docker.log"\n');
+      // Read for its functions: as a script of its own it would wait for the lock the step holds.
+      write(snapScript, 'snapshot_cmd_take() { echo "snapshot take $*" >> "$WORK/docker.log"; }\n');
       chmodSync(snapScript, 0o755);
       const marker = `${work}/srv/apps/shop/${STOPPED_MARKER}`;
       write(marker, '{"version":1,"stoppedAt":"2026-12-12T10:00:00Z"}\n');
@@ -958,6 +981,9 @@ describe("the storage volume's check before the rollback and the running record 
       expect(res.status, res.output).toBe(0);
       expect(existsSync(marker)).toBe(false);
       const log = readFileSync(`${work}/docker.log`, "utf8").split("\n");
+      // The app's lock on that server first, once, before anything there (#592).
+      expect(log.map((line) => line === "flock 7").indexOf(true)).toBe(0);
+      expect(log.filter((line) => line.startsWith("flock"))).toHaveLength(1);
       const startIdx = log.indexOf("docker compose start --wait db docs");
       const snapIdx = log.findIndex((l) => l.startsWith("snapshot take release"));
       const upIdx = log.indexOf("docker compose up -d --wait --remove-orphans");
@@ -981,7 +1007,8 @@ describe("the storage volume's check before the rollback and the running record 
         ].join("\n"),
       });
       const snapScript = `${work}/srv/apps/shop/snapshot.sh`;
-      write(snapScript, '#!/bin/sh\necho "snapshot $*" >> "$WORK/docker.log"\n');
+      // Read for its functions: as a script of its own it would wait for the lock the step holds.
+      write(snapScript, 'snapshot_cmd_take() { echo "snapshot take $*" >> "$WORK/docker.log"; }\n');
       chmodSync(snapScript, 0o755);
       const marker = `${work}/srv/apps/shop/${STOPPED_MARKER}`;
       write(marker, '{"version":1,"stoppedAt":"2026-12-12T10:00:00Z"}\n');
