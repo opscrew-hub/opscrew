@@ -427,7 +427,7 @@ describe.skipIf(!findExecutable("git"))(
       };
       const add = [edgeChange("fastly_service_vcl", "create")];
       expect(edgeApprovalNotes(fastly, add).join(" ")).toMatch(
-        /takes web traffic from Fastly only.*nobody reaches.*until the deploy that follows/,
+        /takes web traffic from Fastly only.*nobody reaches.*and the deploy that follows this run has finished/,
       );
       // Nobody visits a first deployment yet; Bunny.net's server stays open.
       expect(edgeApprovalNotes({ ...fastly, deployment: live.deployment }, add)).toEqual([]);

@@ -225,7 +225,7 @@ export async function namesBeforeEdgeGoes(
     planOnly: input.planOnly === true,
     command,
     phase: input.phase,
-    purpose: `Point the names of ${plan.app.name} at the server before ${leaving} is deleted`,
+    purpose: `Point the OpsCrew Managed DNS records of ${plan.app.name} at the server before ${leaving} is deleted`,
     notes: [outageNote(plan, leaving)],
     unchanged: `Nothing was changed: ${leaving} is still in front of the app, which keeps working.`,
   });
