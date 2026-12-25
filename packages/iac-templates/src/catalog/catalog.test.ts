@@ -1025,6 +1025,7 @@ describe("secretVariables", () => {
       "mariadb",
       "mongodb",
       "rabbitmq",
+      "redpanda",
       "garage",
       "opensearch",
       "elasticsearch",

@@ -20,6 +20,7 @@ import { answersToOwnServer } from "../interview/own-server";
 import { readOwnSwarmPin, recordOwnSwarmPin } from "../own/swarm";
 import { recordOwnServer } from "../shared";
 import { changeGenerated } from "../shared/app-secrets";
+import { writeAppValues } from "../values/record";
 import { verifyOwnSwarmStack } from "../verify/own-swarm";
 import { provisionOwnSwarm } from "./own-swarm";
 
@@ -377,6 +378,21 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     const error = await stopped(script, () => deployed(script, plan, running));
     expect(error.message).toContain("SESSION_SECRET");
     expect((await deployed(deps, plan, running)).SESSION_SECRET).toBe("this-computers");
+  });
+
+  it("takes the running value over where only the app's record has one (#580)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-record-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    const env = [{ name: "SESSION_SECRET", secret: true, source: "generated" as const }];
+    const plan = await swarmPlanWith([], env);
+    await writeAppValues(deps, plan, { app: { SESSION_SECRET: "from-the-record" }, build: {} });
+    const running = { app: { SESSION_SECRET: "the-running-one" } };
+    expect((await deployed(deps, plan, running)).SESSION_SECRET).toBe("the-running-one");
+    // It is kept as generated now, and one the stack doesn't show stays the recorded one.
+    expect((await deployed(deps, plan, running)).SESSION_SECRET).toBe("the-running-one");
+    await rm(join(deps.paths.projectHomeDir, "generated_values.json"));
+    expect((await deployed(deps, plan, false)).SESSION_SECRET).toBe("from-the-record");
   });
 
   it("reads the values file from the project's folder, as its guard does (#580)", async () => {

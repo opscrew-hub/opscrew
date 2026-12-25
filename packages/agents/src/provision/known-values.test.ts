@@ -368,6 +368,59 @@ describe.skipIf(!findExecutable("git"))("a way on in a terminal (#580)", () => {
     expect(w.values()).toEqual(stored);
   });
 
+  it("says that the app's own secret would be new with a file that has only the database's password", async () => {
+    const w = await world();
+    await (await w.computer("first")).provision();
+    w.deploy();
+    await w.pulled();
+    const stored = w.values();
+    const second = await w.computer("second");
+    const file = await second.file("generated_values.json");
+    const dbPassword = /^POSTGRES_PASSWORD=(.+)$/m.exec(stored[DB_ENV] ?? "")?.[1];
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, JSON.stringify({ dbPassword }));
+    const error = await stops(w, second, () => second.provision());
+    expect(error.message).toContain(
+      "It has none of SESSION_SECRET, so the app would get a new one",
+    );
+    second.atTerminal(false);
+    await expect(second.provision()).rejects.toThrow("Nothing was changed");
+    expect(typed(second)).toHaveLength(1);
+    expect(w.values()).toEqual(stored);
+  });
+
+  it("asks before leftover values replace the ones on a server whose secrets left GitHub", async () => {
+    const w = await world({ plan: withoutServices() });
+    await (await w.computer("first")).provision();
+    w.deploy();
+    await w.github.deleteActionsSecret("acme", "shop", APP_ENV);
+    const second = await w.computer("second");
+    const file = await second.file("generated_values.json");
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, JSON.stringify({ env: { SESSION_SECRET: "older" } }));
+    const error = await stops(w, second, () => second.provision());
+    expect(error.message).toMatch(/^The app is set up already, .*SESSION_SECRET may be older/);
+  });
+
+  it("never sends the user to app.env for a value that only the build reads", async () => {
+    const base = withoutServices();
+    const env = [
+      ...base.app.env,
+      { name: "BUILD_KEY", secret: true, source: "generated", buildSecret: true },
+    ];
+    const w = await world({
+      plan: DeployPlanSchema.parse({ ...base, app: { ...base.app, env } }),
+    });
+    await (await w.computer("first")).provision();
+    w.deploy();
+    const second = await w.computer("second");
+    const { message, hint = "" } = await stops(w, second, () => second.provision());
+    expect(message).toContain("BUILD_KEY");
+    expect(hint).toContain("the running app has SESSION_SECRET in /srv/apps/shop/app.env");
+    expect(hint).toContain("Only the app's build uses BUILD_KEY, so no running app has it.");
+    expect(hint).not.toContain("<BUILD_KEY>");
+  });
+
   it("asks before the leftover values of an earlier OpsCrew replace the app's", async () => {
     const w = await world();
     await (await w.computer("first")).provision();
@@ -650,6 +703,13 @@ describe.skipIf(!findExecutable("git"))("provision with older values than GitHub
     expect(w.github.secrets.get(APP_ENV)).toContain("STRIPE_KEY=mine");
     await set("second");
     expect(w.github.secrets.get(APP_ENV)).toContain("STRIPE_KEY=second");
+    // The same without a date of the secret, which nothing says GitHub has.
+    cut(false);
+    await expect(set("undated")).rejects.toThrow("the terminal closed");
+    w.github.setActionsSecret = store;
+    await rm(await first.file("secret_dates.json"));
+    await set("undated");
+    expect(w.github.secrets.get(APP_ENV)).toContain("STRIPE_KEY=undated");
     // Cut after it: the next provision keeps the new value.
     cut(true);
     await expect(set("third")).rejects.toThrow("the terminal closed");

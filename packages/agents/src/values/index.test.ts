@@ -486,15 +486,21 @@ describe("changeAppValues on a server", () => {
 
   it("changes nothing and asks nothing when the values are the same", async () => {
     const w = await world();
+    const { requests } = w.deps.approvalHandler as ScriptedApprovalHandler;
+    // Nothing says yet that GitHub has them, so the first time they are stored (#580).
     await w.change({ set: { STRIPE_SECRET_KEY: KEY } });
-    expect((w.deps.approvalHandler as ScriptedApprovalHandler).requests).toEqual([]);
-    expect(w.github.secrets.size).toBe(0);
+    expect(valueIn(w.github.secrets.get("OPSCREW_APP_ENV"), "STRIPE_SECRET_KEY")).toBe(KEY);
+    requests.length = 0;
+    const dates = new Map(w.github.secretDates);
+    await w.change({ set: { STRIPE_SECRET_KEY: KEY } });
+    expect(requests).toEqual([]);
+    expect(w.github.secretDates).toEqual(dates);
   });
 });
 
 describe("changePlatformAppValues", () => {
   /** A deployed server plan on Forgejo Actions, its values recorded, with a fake Forgejo. */
-  async function forgejo() {
+  async function forgejo(stored: readonly string[] = ["OPSCREW_APP_ENV"]) {
     const base = testPlan({ deployed: true });
     const plan = DeployPlanSchema.parse({
       ...base,
@@ -510,10 +516,16 @@ describe("changePlatformAppValues", () => {
     });
     await writeArtifact("plan", deps.paths.files.plan, plan);
     await writeAppValues(deps, plan, RECORDED);
+    await writeFile(
+      deps.paths.files.deploySecrets,
+      JSON.stringify({ repo: "acme/shop", names: stored }),
+    );
     const triggered: unknown[] = [];
+    const written: string[] = [];
     const client = {
+      secretExists: async () => true,
       environmentCapability: async () => ({ available: false, protectedAvailable: false }),
-      setSecret: async () => {},
+      setSecret: async (_remote: unknown, name: string) => void written.push(name),
       deleteSecret: async () => {},
       triggerPipeline: async (_remote: unknown, options: unknown) => {
         triggered.push(options);
@@ -533,7 +545,7 @@ describe("changePlatformAppValues", () => {
           defaultBranch: "main",
         },
       );
-    return { deps, triggered, change };
+    return { deps, triggered, written, change };
   }
 
   it("says a push that changes the app, or --redeploy, gives the app the new values", async () => {
@@ -543,6 +555,15 @@ describe("changePlatformAppValues", () => {
       "The app gets the new values at its next deploy: a push to main that changes the app, or `opscrew values set --redeploy` next time.",
     );
     expect(f.triggered).toEqual([]);
+  });
+
+  it("asks first on a computer that never stored the app's other values there (#580)", async () => {
+    const f = await forgejo(["OPSCREW_HOST"]);
+    f.deps.interactive = false;
+    const change = f.change({ set: { STRIPE_SECRET_KEY: NEW_KEY } });
+    await expect(change).rejects.toThrow(/SESSION_SECRET may be older ones.*Nothing was changed/s);
+    expect(f.written).toEqual([]);
+    expect(await readAppValues(f.deps)).toEqual(RECORDED);
   });
 
   it("starts the whole pipeline with --redeploy, as before", async () => {
