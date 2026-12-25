@@ -225,7 +225,8 @@ async function finish(
   const swapped =
     !(await exists(stateIn(root, movingDir(dir)))) && (await exists(stateIn(root, dir)));
   if (!swapped) {
-    await requireServed(move);
+    const served = await requireServed(move);
+    if ("stop" in served) return served.stop;
     deps.reporter.info(movedNote(move, old));
   }
   const removed = await destroyOldSide(move, old, options);

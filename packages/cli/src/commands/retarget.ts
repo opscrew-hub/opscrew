@@ -1,12 +1,10 @@
 import {
   abortRetarget,
-  cloudNoMove,
   finishRetarget,
   HOST_KEY_FINGERPRINT,
   LOST_NAME,
   type MoveCloudId,
   type MoveTargetId,
-  movesToCloud,
   NEW_STORAGE_KEY_VARS,
   type RetargetResult,
   type RetargetServices,
@@ -24,7 +22,6 @@ import {
 import {
   type DeployPlan,
   isCloudProvider,
-  isManagedCloudProvider,
   ManagedCloudProviderSchema,
   readArtifact,
   type ServerlessProvider,
@@ -265,7 +262,7 @@ const CLOUDS: readonly RetargetTo[] = CLOUD_TARGET_PROVIDERS.map((p) => p.id).fi
 const SERVERS: readonly RetargetTo[] = [...CLOUDS, "own", "portainer"];
 
 /** The clouds whose managed services a move goes to (feature 104). */
-const MANAGED: readonly RetargetTo[] = ManagedCloudProviderSchema.options.filter(movesToCloud);
+const MANAGED: readonly RetargetTo[] = ManagedCloudProviderSchema.options;
 
 /**
  * The given flags that only some targets use: the own server's and Portainer's answers, the
@@ -481,7 +478,6 @@ async function runCommand(
       ctx.isInteractive && option === undefined ? requirements?.budgetMonthly : undefined;
     const to = flags.to ?? requirements?.provider;
     if (to === "hosting") throw noMoveToHosting();
-    if (to !== undefined && isManagedCloudProvider(to) && !movesToCloud(to)) throw cloudNoMove(to);
     const side = starting
       ? await newSideAnswers(ctx, deps0, {
           to,
@@ -636,7 +632,7 @@ const HOW_A_MOVE_WORKS = [
   "Your own server and your Portainer are never deleted: finishing removes only the app from them.",
   `The cloud providers' credentials (${CLOUD_CREDENTIALS}), PORTAINER_API_KEY for Portainer and`,
   "your GitHub access are needed for the sides involved. A bucket at the provider being left moves",
-  "to the new provider's object storage (--keep-bucket leaves it). A move to AWS or Google Cloud uses",
+  "to the new provider's object storage (--keep-bucket leaves it). A move to AWS, Azure or Google Cloud uses",
   "their managed database, cache and containers, copies one PostgreSQL or MySQL database, and leaves the bucket",
   "where it is. A site moves between Cloudflare's",
   "hosting and GitHub Pages, with no maintenance window.",
@@ -677,14 +673,14 @@ export function register(program: Command, ctx: CliContext): void {
     .addOption(
       new Option(
         "--to <target>",
-        "Where to move to: a cloud provider, AWS or Google Cloud (their managed services), your own server (own) or your existing Portainer; a site moves between cloudflare-workers and github-pages (default: the one in your answers)",
+        "Where to move to: a cloud provider, AWS, Azure or Google Cloud (their managed services), your own server (own) or your existing Portainer; a site moves between cloudflare-workers and github-pages (default: the one in your answers)",
       )
         .choices([
           ...CLOUDS,
           "own",
           "portainer",
           ...ServerlessProviderSchema.options,
-          // These offered only to say plainly that a move can't go there.
+          // Offered only to say plainly that a move can't go there.
           "hosting",
           ...ManagedCloudProviderSchema.options,
         ])
@@ -785,14 +781,15 @@ export function register(program: Command, ctx: CliContext): void {
         "                                       or beside another of your OpsCrew apps on its server",
         "  opscrew retarget --to portainer      move into your Portainer (asks for it)",
         "  opscrew retarget --to aws            move to AWS: its database, cache and containers",
+        "  opscrew retarget --to azure          move to Azure, likewise",
         "  opscrew retarget --to gcp            move to Google Cloud, likewise",
         "  opscrew retarget --to github-pages   move a site to GitHub Pages",
         "  opscrew retarget --to <place> --server-lost app",
         "                                       the old server is gone: go on without it, its data",
         "                                       back from a copy off the server (--key-file <file>)",
         "  opscrew retarget --finish            after the switch, remove the old side",
-        "  opscrew retarget --abort             before the switch, undo the move (one to AWS or",
-        "                                       Google Cloud until --finish)",
+        "  opscrew retarget --abort             before the switch, undo the move (one to AWS, Azure",
+        "                                       or Google Cloud until --finish)",
         "",
         "In scripts each infrastructure plan stops with its hash: run the printed command with",
         "--approve <hash> to apply it. The maintenance window needs --allow-downtime, the GitHub",
@@ -807,8 +804,6 @@ export function register(program: Command, ctx: CliContext): void {
     )
     .action(async ({ to, ...rest }: Omit<RetargetFlags, "to"> & { to?: string }) => {
       if (to === "hosting") throw noMoveToHosting();
-      const cloud = ManagedCloudProviderSchema.options.find((id) => id === to);
-      if (cloud !== undefined && !movesToCloud(cloud)) throw cloudNoMove(cloud);
       const flags: RetargetFlags = {
         ...rest,
         ...(to === undefined ? {} : { to: to as NonNullable<RetargetFlags["to"]> }),

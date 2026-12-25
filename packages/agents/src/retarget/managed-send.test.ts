@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
+import { createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -7,8 +8,8 @@ import { join } from "node:path";
 import { dockerClient } from "@opscrew/connector-docker";
 import { type FakeContainer, FakeDocker } from "@opscrew/connector-docker/testing";
 import { IMAGES } from "@opscrew/iac-templates";
-import { afterEach, describe, expect, it } from "vitest";
-import { SEND_PROGRAM, sendDump } from "./managed-send";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { renewSignIn, SEAL_PROGRAM, SEND_PROGRAM, sendDump } from "./managed-send";
 
 const SECRET_URL = "https://bucket.example/dumps/move.dump?X-Signature=0123";
 const PLACE = { region: "eu-central-1", task: { bucket: "b" }, file: "move.dump" };
@@ -201,4 +202,221 @@ describe("the program that sends it", () => {
     expect(status).toBe(1);
     expect(stdout).toBe('{"failed":0,"why":"ERR_INVALID_PROTOCOL"}\n');
   }, 20_000);
+});
+
+describe("a dump that goes into the app's registry on Azure", () => {
+  const KEY = randomBytes(32).toString("base64");
+  const DIGEST = `sha256:${"a".repeat(64)}`;
+
+  function registry(
+    answer: { exitCode: number; stdout: string },
+    cancel: () => Promise<void> = async () => undefined,
+  ) {
+    const one = world(() => answer);
+    const finished: unknown[] = [];
+    const connector = {
+      startDumpUpload: async () => ({
+        parts: [],
+        sealed: {
+          registry: "https://shop.azurecr.io",
+          repository: "opscrew_move_dump",
+          name: "move.dump",
+          key: KEY,
+          token: async () => "a-sign-in",
+        },
+        finish: async (etags: readonly (string | undefined)[]) => void finished.push(etags),
+        cancel,
+      }),
+    };
+    const send = () =>
+      sendDump({ client: dockerClient(one.docker) }, connector, PLACE, DUMP, "Microsoft Azure");
+    return { ...one, finished, send };
+  }
+
+  it("gives the key and the sign-in to the container in files alone", async () => {
+    const { finished, ran, send } = registry({
+      exitCode: 0,
+      stdout: `{"part":0,"etag":"${DIGEST}"}\n`,
+    });
+    await send();
+    expect(finished).toEqual([[DIGEST]]);
+    const { files, ...shown } = ran[1] ?? {};
+    expect(JSON.stringify(shown)).not.toContain(KEY);
+    expect(JSON.stringify(shown)).not.toContain("a-sign-in");
+    expect(files?.get("tmp/opscrew-send.json")?.data?.toString()).toContain(KEY);
+    expect(files?.get("tmp/opscrew-send.token")).toMatchObject({ mode: 0o600 });
+    expect(files?.get("tmp/opscrew-send.token")?.data?.toString()).toBe("a-sign-in\n");
+  });
+
+  it("says what is left there, and that the registry has no IPv6 address", async () => {
+    const { send } = registry({ exitCode: 1, stdout: '{"failed":0,"why":"ENETUNREACH"}\n' }, () =>
+      Promise.reject(Object.assign(new Error("It is busy"), { hint: "Remove it with `az acr`." })),
+    );
+    await expect(send()).rejects.toMatchObject({
+      message: expect.stringMatching(/ENETUNREACH.*couldn't delete.*It is busy\./),
+      hint: expect.stringMatching(/IPv6.*`az acr`/),
+    });
+  });
+
+  it("renews the sign-in while the container runs, also after a failure", async () => {
+    vi.useFakeTimers();
+    try {
+      const put = vi.fn(async (_id: string, _path: string, _archive: unknown) => undefined);
+      const token = vi.fn(async () => "next").mockRejectedValueOnce(new Error("busy"));
+      const end = renewSignIn({ putArchive: put }, "abc", { token });
+      await vi.advanceTimersByTimeAsync(15 * 60_000);
+      expect(put).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(15 * 60_000);
+      expect(put).toHaveBeenCalledOnce();
+      expect(put.mock.calls[0]?.slice(0, 2)).toEqual(["abc", "/"]);
+      end();
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(token).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("the program that seals it", () => {
+  const CHUNK = 4 * 1024 * 1024;
+  const NAME = "move-window.dump";
+
+  /** Runs the program against a registry that `fault` breaks, by the number of the request. */
+  async function push(
+    plain: Buffer,
+    fault: (n: number, line: string) => "cut" | "half" | "lost" | number | undefined = () =>
+      undefined,
+  ) {
+    const key = randomBytes(32);
+    const lines: string[] = [];
+    let blob = Buffer.alloc(0);
+    let done: string | undefined;
+    const folder = await mkdtemp(join(tmpdir(), "opscrew-seal-"));
+    const signIn = join(folder, "token");
+    const server = createServer((request, answer) => {
+      const chunks: Buffer[] = [];
+      request.on("data", (chunk: Buffer) => chunks.push(chunk));
+      request.on("end", async () => {
+        const { method, headers } = request;
+        const url = new URL(request.url ?? "", "http://registry");
+        const at = "/v2/opscrew_move_dump/blobs/uploads/";
+        const line = `${method} ${url.pathname.replace(at, "")}${headers["content-range"] === undefined ? "" : ` ${headers["content-range"]}`}`;
+        lines.push(line);
+        const wrong = fault(lines.length, line);
+        if (wrong === "cut") return request.socket.destroy();
+        if (typeof wrong === "number") {
+          if (wrong === 401) await writeFile(signIn, "second\n");
+          return answer.writeHead(wrong).end("an answer with a secret");
+        }
+        if (headers.authorization === undefined) return answer.writeHead(401).end();
+        const body = Buffer.concat(chunks);
+        const state = () => ({
+          location: `${at}one?_state=${blob.length}`,
+          range: `0-${Math.max(0, blob.length - 1)}`,
+        });
+        if (method === "POST") return answer.writeHead(202, state()).end();
+        if (method === "GET") return answer.writeHead(204, state()).end();
+        if (method === "HEAD") {
+          return answer
+            .writeHead(done !== undefined && url.pathname.endsWith(done) ? 200 : 404)
+            .end();
+        }
+        if (method === "PATCH") {
+          const [from] = (headers["content-range"] ?? "").split("-").map(Number);
+          if (from !== blob.length) return answer.writeHead(416).end();
+          blob = Buffer.concat([blob, wrong === "half" ? body.subarray(0, body.length / 2) : body]);
+          if (wrong !== undefined) return request.socket.destroy();
+          return answer.writeHead(202, state()).end();
+        }
+        if (method === "PUT") {
+          const digest = url.searchParams.get("digest") ?? "";
+          const own = `sha256:${createHash("sha256").update(blob).digest("hex")}`;
+          if (digest !== own) return answer.writeHead(400).end();
+          done = digest;
+          if (wrong === "lost") return request.socket.destroy();
+          return answer.writeHead(201).end();
+        }
+        answer.writeHead(204).end();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const { port } = server.address() as AddressInfo;
+      const file = join(folder, "app.dump");
+      const list = join(folder, "send.json");
+      await writeFile(file, plain);
+      await writeFile(signIn, "first\n");
+      const registry = `http://127.0.0.1:${port}`;
+      const given = { file, registry, repository: "opscrew_move_dump", name: NAME };
+      await writeFile(list, JSON.stringify({ ...given, key: key.toString("base64") }));
+      const child = spawn(process.execPath, ["-e", SEAL_PROGRAM, list, signIn]);
+      let printed = "";
+      for (const stream of [child.stdout, child.stderr]) {
+        stream.on("data", (chunk: Buffer) => {
+          printed += chunk.toString();
+        });
+      }
+      const code = await new Promise((resolve) => child.on("close", resolve));
+      const opened = () => {
+        const open = createDecipheriv("aes-256-gcm", key, blob.subarray(0, 12));
+        open.setAAD(Buffer.from(NAME)).setAuthTag(blob.subarray(-16));
+        return Buffer.concat([open.update(blob.subarray(12, -16)), open.final()]);
+      };
+      return { code, done, lines, opened, printed };
+    } finally {
+      server.closeAllConnections();
+      server.close();
+      await rm(folder, { recursive: true, force: true });
+    }
+  }
+
+  it("pushes the sealed file in chunks and prints its digest alone", async () => {
+    const plain = randomBytes(CHUNK + 1000);
+    const { code, done, lines, opened, printed } = await push(plain);
+    expect(printed).toBe(`{"part":0,"etag":"${done}"}\n`);
+    expect(code).toBe(0);
+    expect(opened().equals(plain)).toBe(true);
+    expect(lines).toEqual([
+      "POST ",
+      `PATCH one 0-${CHUNK - 1}`,
+      `PATCH one ${CHUNK}-${CHUNK + 1027}`,
+      "PUT one",
+    ]);
+  }, 30_000);
+
+  it.each([
+    ["a chunk that never came", "cut", `PATCH one 0-${CHUNK - 1}`],
+    ["half a chunk", "half", `PATCH one ${CHUNK / 2}-${CHUNK - 1}`],
+    ["an answer that got lost", "lost", `PATCH one ${CHUNK}-${CHUNK + 1027}`],
+    ["a busy registry", 503, `PATCH one 0-${CHUNK - 1}`],
+    ["a sign-in that ran out", 401, `PATCH one 0-${CHUNK - 1}`],
+  ] as const)(
+    "goes on after %s",
+    async (_what, fault, next) => {
+      const plain = randomBytes(CHUNK + 1000);
+      const { code, lines, opened } = await push(plain, (n) => (n === 2 ? fault : undefined));
+      expect(code).toBe(0);
+      expect(opened().equals(plain)).toBe(true);
+      expect(lines.slice(2, 4)).toEqual(["GET one", next]);
+    },
+    30_000,
+  );
+
+  it("knows the blob whose last answer got lost", async () => {
+    const { code, lines, done } = await push(Buffer.from("rows"), (_n, line) =>
+      line.startsWith("PUT") ? "lost" : undefined,
+    );
+    expect(code).toBe(0);
+    expect(lines.at(-1)).toBe(`HEAD /v2/opscrew_move_dump/blobs/${done}`);
+  }, 30_000);
+
+  it("ends the upload it can't go on with, and says why without the answer", async () => {
+    const { code, lines, printed } = await push(Buffer.from("rows"), (_n, line) =>
+      line.startsWith("PATCH") ? 403 : undefined,
+    );
+    expect(code).toBe(1);
+    expect(printed).toBe('{"failed":0,"why":"403"}\n');
+    expect(lines.at(-1)).toBe("DELETE one");
+  }, 30_000);
 });

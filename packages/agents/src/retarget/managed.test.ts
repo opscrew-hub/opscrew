@@ -392,3 +392,89 @@ describe.skipIf(!findExecutable("git"))("moving an app to Google Cloud (feature 
     expect((await planOf(h)).target).toEqual(h.plan.target);
   });
 });
+
+describe.skipIf(!findExecutable("git"))("moving an app to Azure (feature 104)", () => {
+  const { address } = CLOUDS.azure;
+
+  it("copies the data through the registry, and binds the domain after the switch", async () => {
+    const h = await cloudHarness({ cloud: "azure" });
+    const first = await run(h, { to: "azure" });
+    expect(first).toMatchObject({ step: "created", done: false });
+    const next = first.next.join("\n");
+    expect(next).toContain("AZURE_CLIENT_ID = 00000000-");
+    expect(next).toContain("AZURE_TENANT_ID = (your Azure tenant ID)");
+    expect(visits(h)).toContain(`A ${SERVER_IPV4}`);
+    expect(h.applied).toHaveLength(1);
+    expect(h.infra.bound).toBe(false);
+    expect(h.zone.records.map(({ type }) => type)).toContain("TXT");
+
+    await h.merge();
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect(h.app.saw).toEqual(["empty", DATA]);
+    expect(old(h).app).toBe(false);
+    expect(visits(h)).toEqual([`CNAME ${address}`]);
+    // Before the switch the app was asked by its own name at Azure.
+    expect(new Set(h.probes.map((probe) => `${probe.address} ${probe.domain}`))).toEqual(
+      new Set([`https://${address} undefined`]),
+    );
+    expect(h.applied).toHaveLength(2);
+    expect(h.infra.bound).toBe(true);
+    expect(h.bucket.size).toBe(0);
+    const window = h.handler.requests.find(({ title }) => title.startsWith("Maintenance"));
+    expect(window?.details).toContain("only once the domain leads there");
+    expect(window?.details).toContain("HSTS");
+
+    expect(await finish(h)).toMatchObject({ step: "finished", done: true });
+    // The domain is bound once.
+    expect(h.applied).toHaveLength(2);
+    expect((await planOf(h)).target.provider).toBe("azure");
+  });
+
+  it("waits for the user's own records, and asks a script for the plan that binds the domain", async () => {
+    const h = await cloudHarness({ cloud: "azure", dns: "other", interactive: false });
+    const step = async (options: RetargetOptions = {}) => {
+      h.cli.approve = undefined;
+      h.cli.allowDowntime = options.allowDowntime;
+      const result = await run(h, options);
+      if (result.pendingPlanHash === undefined) return result;
+      h.cli.approve = result.pendingPlanHash;
+      return run(h, { ...options, approvePlanHash: result.pendingPlanHash });
+    };
+    const proves = (await step({ to: "azure" })).next.join("\n");
+    expect(proves).toContain(`TXT asuid.${DOMAIN} → VERIFICATION-ID`);
+    h.byHand.proved = true;
+    expect(await step()).toMatchObject({ step: "created" });
+    await h.merge();
+    const waits = (await step({ allowDowntime: true })).next.join("\n");
+    expect(waits).toContain(`CNAME ${DOMAIN} → ${address}`);
+    expect(waits).toContain(`A ${DOMAIN} → 203.0.113.90`);
+
+    h.byHand.moved = true;
+    h.cli.approve = undefined;
+    const bind = await run(h, { dnsSwitched: true });
+    expect(bind).toMatchObject({ step: "switched", done: false });
+    const hash = bind.pendingPlanHash;
+    expect(hash).toBeDefined();
+    h.cli.approve = hash;
+    h.failApply.log = "Error: the domain has no CNAME yet";
+    const error = await caught(run(h, { approvePlanHash: hash }));
+    expect(error.message).toContain(`${DOMAIN} isn't bound to the app there`);
+    expect(error.message).toContain("The app's old side is kept");
+    h.failApply.log = undefined;
+    expect(await step()).toMatchObject({ step: "switched", done: true });
+    const { target } = await planOf(h);
+    if (target.provider !== "azure") throw new Error("The app is on Azure.");
+    expect(target.components.compute?.config.customDomain).toBe(true);
+    expect(target.components.compute?.config.customDomainValidation).toBeUndefined();
+  });
+
+  it("goes back after the switch", async () => {
+    const h = await cloudHarness({ cloud: "azure" });
+    const before = visits(h);
+    expect(await toSwitch(h, { to: "azure" })).toMatchObject({ step: "switched", done: true });
+    expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+    expect(visits(h).sort()).toEqual([...before].sort());
+    expect(old(h)).toMatchObject({ app: true, db: DATA });
+    expect(h.infra.up).toBe(false);
+  });
+});

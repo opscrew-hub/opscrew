@@ -47,7 +47,6 @@ import {
   cloudPhases,
   cloudZone,
   movesData,
-  movesToCloud,
   movingDeps,
   movingDir,
   planOfOldSide,
@@ -58,6 +57,7 @@ import {
   clearInterrupted,
   copyMinutes,
   deployStep,
+  httpsGap,
   makeStep,
   settle,
   switchStep,
@@ -304,6 +304,9 @@ async function seedValues(
   await writeAppValues(fresh, plan, { app, build: values?.build ?? {} });
 }
 
+/** The largest dump that the package of Azure takes: what fits on its data task's disk. */
+const MOST_AZURE_BYTES = 7 * 1024 ** 3;
+
 function summaryOf(
   old: DeployPlan,
   next: DeployPlan,
@@ -320,9 +323,10 @@ function summaryOf(
   const database = movedDatabase(old);
   const bytes = data.find(({ copy }) => copy)?.bytes ?? 0;
   const minutes = copyMinutes(bytes);
+  const late = httpsGap(next, cloud);
   const steps = [
     `Create the app's infrastructure on ${cloud}, with a plan you approve by its hash. ${domain === undefined ? "The app" : domain} stays on ${words}.`,
-    ...(domain === undefined
+    ...(domain === undefined || late !== undefined
       ? []
       : [`Prove that ${cloud} serves ${domain} over HTTPS, before anything is switched.`]),
     ...(database === undefined
@@ -341,11 +345,17 @@ function summaryOf(
       : managedDns(old)
         ? `Point ${domain} at ${cloud} in Cloudflare, with a plan you approve by its hash.`
         : `You change ${domain}'s record at your DNS provider, which OpsCrew shows, then OpsCrew checks the app there.`,
+    ...(late === undefined ? [] : [`Bind ${domain} to the app on ${cloud}. ${late}`]),
     `Until \`${FINISH_COMMAND}\`, \`${ABORT_COMMAND}\` brings the app on ${words} back.`,
   ];
   const cache = movedCache(old);
   const bucket = providerBucket(old);
   const notes = [
+    ...(next.target.provider === "azure" && bytes > MOST_AZURE_BYTES
+      ? [
+          `${database?.name} takes ${sizeText(bytes)} on disk, and Azure's data task takes a dump of at most ${sizeText(MOST_AZURE_BYTES)}. A dump is often much smaller than its database; the trial copy tells, before your app stops.`,
+        ]
+      : []),
     ...(cache === undefined ? [] : [`${cache.name} starts empty on ${cloud}.`]),
     ...(bucket === undefined
       ? []
@@ -683,5 +693,5 @@ export async function cloudMoveOf(
   if (plan.retarget !== undefined || isManagedCloudProvider(provider)) return undefined;
   const wanted = to ?? (await readRequirements(deps))?.provider;
   if (wanted === undefined) return undefined;
-  return isManagedCloudProvider(wanted) && movesToCloud(wanted) ? wanted : undefined;
+  return isManagedCloudProvider(wanted) ? wanted : undefined;
 }

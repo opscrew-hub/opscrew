@@ -20,6 +20,7 @@ const CLOUD_VERSIONS = { postgres: 17, mysql: 8.4 } as const;
  * The PostgreSQL extensions of OpsCrew's list that a cloud doesn't have for version 17.
  * AWS: https://docs.aws.amazon.com/AmazonRDS/latest/PostgreSQLReleaseNotes/postgresql-extensions.html
  * Google Cloud, which has them all: https://docs.cloud.google.com/sql/docs/postgres/extensions
+ * Azure, which has them all: https://learn.microsoft.com/azure/postgresql/extensions/concepts-extensions-versions
  */
 const NO_EXTENSION: Partial<Record<ManagedCloudProvider, readonly string[]>> = {
   aws: ["postgis_sfcgal"],

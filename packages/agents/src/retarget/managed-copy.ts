@@ -116,6 +116,22 @@ const placeOf = (db: CloudDatabase, file: string): ManagedCloudDumpPlace => ({
 const fileOf = (db: CloudDatabase, run: string) =>
   `${run}.${db.kind === "postgres" ? "dump" : "sql"}`;
 
+/** Azure has no bucket that forgets by itself: the dump is in the app's own container registry. */
+const inRegistry = ({ outputs }: Pick<CloudDatabase, "outputs">) =>
+  typeof outputs.data_task === "object" &&
+  outputs.data_task !== null &&
+  "registry" in outputs.data_task;
+
+/** Deletes `file` at the cloud. What is left is named, and never stops the move. */
+async function dropDump(db: CloudDatabase, file: string): Promise<void> {
+  await db.connector.deleteDump(placeOf(db, file)).catch((error: unknown) => {
+    const why = db.deps.redactor.redact(errorText(error)).replace(/\.?$/, ".");
+    db.deps.reporter.warn(
+      `OpsCrew couldn't delete the database's copy that OpsCrew's data task on ${db.cloud} loads from: ${why}${inRegistry(db) ? "" : " Its bucket deletes the copy after a week."}`,
+    );
+  });
+}
+
 /**
  * Takes the move's copy out of the database there, whatever a run that was cut left: PostgreSQL has
  * what was there before beside it, and MySQL gets an empty dump. Where nothing of the move's is
@@ -148,21 +164,24 @@ export async function clearCloud(
   const data = Buffer.from(EMPTY_MYSQL_DUMP);
   const file = fileOf(db, MOVE_RUNS.empty);
   await sendDump(old, db.connector, placeOf(db, file), { data }, db.cloud);
-  await must(
-    db,
-    run,
-    {
-      job: "load",
-      file,
-      sourceBytes: data.length,
-      diskBytes: db.diskGb * GB,
-      owners: "drop",
-      way: "in-place",
-    },
-    what,
-  );
+  try {
+    await must(
+      db,
+      run,
+      {
+        job: "load",
+        file,
+        sourceBytes: data.length,
+        diskBytes: db.diskGb * GB,
+        owners: "drop",
+        way: "in-place",
+      },
+      what,
+    );
+  } finally {
+    await dropDump(db, file);
+  }
   await must(db, run, { job: "finish" }, what);
-  await db.connector.deleteDump(placeOf(db, file)).catch(() => undefined);
 }
 
 /**
@@ -200,30 +219,31 @@ export function uploadToCloud(
 /** Puts the dump of `run` in the place of the app's database there, and deletes the file. */
 export async function loadCloud(db: CloudDatabase, run: string, old: OldDump): Promise<void> {
   const file = fileOf(db, run);
-  await must(
-    db,
-    run,
-    {
-      job: "load",
-      file,
-      sha256: old.sha256,
-      sourceBytes: old.sourceBytes,
-      diskBytes: db.diskGb * GB,
-      owners: "drop",
-      ...(db.kind === "mysql" ? { way: "in-place" as const } : {}),
-    },
-    `The app's database on ${db.cloud} didn't take the copy`,
-  );
-  // The bucket deletes it by itself after a week.
-  await db.connector.deleteDump(placeOf(db, file)).catch((error: unknown) => {
-    db.deps.reporter.warn(
-      `OpsCrew couldn't delete the database's copy in the data task's bucket on ${db.cloud}, which deletes it after a week: ${db.deps.redactor.redact(errorText(error))}`,
+  try {
+    await must(
+      db,
+      run,
+      {
+        job: "load",
+        file,
+        sha256: old.sha256,
+        sourceBytes: old.sourceBytes,
+        diskBytes: db.diskGb * GB,
+        owners: "drop",
+        ...(db.kind === "mysql" ? { way: "in-place" as const } : {}),
+      },
+      `The app's database on ${db.cloud} didn't take the copy`,
     );
-  });
+  } finally {
+    // Also after a failure: the next run makes a new dump.
+    await dropDump(db, file);
+  }
 }
 
 /** Once the move is finished: deletes what a load kept beside the app's database there. */
 export async function finishCloud(db: CloudDatabase): Promise<void> {
+  // A copy that couldn't be deleted after its load.
+  if (inRegistry(db)) await dropDump(db, fileOf(db, MOVE_RUNS.window));
   const { run, at } = await lookAtCloud(db);
   if (!moves(run) || at === "none") return;
   await must(
