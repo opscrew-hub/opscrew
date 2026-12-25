@@ -143,7 +143,8 @@ terminal.
 
 - **One production app per repository:** Bitbucket Pipelines reads a single `bitbucket-pipelines.yml`
   at the repository root, so v1 supports one production environment and one app per repository (no
-  `app.key` or additional non-production environments yet).
+  `app.key` or additional non-production environments yet). Its pipeline promotes no image either:
+  prod is deployed on each push to its branch, never promoted from another environment.
 - **Hosted runners only:** v1 runs on Bitbucket-hosted Pipelines runners (`runner: github`);
   self-hosted runners (`runner: server` / `runner: host`) and pull-request previews are refused
   until built.

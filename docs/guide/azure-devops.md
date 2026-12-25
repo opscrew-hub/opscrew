@@ -262,7 +262,9 @@ command in a terminal.
     status say so. With the app's DNS on Cloudflare,
     [a Worker in your Cloudflare account](alerts.md#in-your-cloudflare-account-instead-of-github-actions)
     checks the app instead.
-  - `opscrew promote` stops before anything happens: this pipeline promotes no image.
+  - This pipeline promotes no image, so an environment can't be promoted from another
+    (`--from staging`), and `opscrew promote` stops before anything happens; give the environment a
+    branch of its own, which deploys it on each push.
   - `opscrew retarget` stops before anything happens: OpsCrew moves an app to another server only for
     a repository on GitHub.
   - `opscrew rotate <name>` stops before anything happens: it has to replace the deploy secrets and pause the

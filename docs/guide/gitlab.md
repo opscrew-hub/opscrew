@@ -67,7 +67,8 @@ cicd:
   `.gitlab/opscrew-deploy-<app>.yml` (`-<app>-<env>.yml` outside prod).
 - **That prod comes first.** GitLab runs the other files only through its `.gitlab-ci.yml`, so design
   and provision stop for any other environment or app until the first app's prod has a GitLab plan on
-  a server. While that prod is on your computer, they can't be deployed from GitLab yet.
+  a server. While that prod is on your computer, they can't be deployed from GitLab yet. Merge prod's
+  merge request before theirs: their pipelines start only once it is merged.
 - **What GitLab can't have is left out or refused with the reason:** signed images, deploy tags,
   encryption at rest, and every target but a cloud server, a server you already have and this
   computer. Behind a Cloudflare Tunnel the deploys run on your server
@@ -179,8 +180,9 @@ terminal.
   [a Worker in your Cloudflare account](alerts.md#in-your-cloudflare-account-instead-of-github-actions)
   checks the app instead.
 - **`opscrew rollback` and `opscrew promote`:** they stop before anything happens. A rollback is the
-  pipeline above; OpsCrew's GitLab pipeline promotes no image, so merge the version you want into
-  the environment's branch.
+  pipeline above.
+- **Promoted environments:** OpsCrew's GitLab pipeline promotes no image, so an environment can't be
+  promoted from another (`--from staging`); give it a branch of its own, which deploys it on each push.
 - **`opscrew retarget`:** it stops before anything happens. OpsCrew moves an app to another server
   only for a repository on GitHub.
 - **`opscrew rotate <name>`:** it stops before anything happens. It has to replace the deploy secrets and pause
