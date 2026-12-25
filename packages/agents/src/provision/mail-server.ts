@@ -105,6 +105,7 @@ import {
 import { findSavedPlan, planAndApply } from "./plan-apply";
 import { plannedImports } from "./plan-json";
 import { deploymentFiles, deploymentRenderContext, requireSavedWebPorts } from "./render";
+import { type LastRootFiles, lastRootFiles } from "./root-files";
 import { sharedCloudflareClient } from "./shared-cloudflare";
 import {
   currentOutputs,
@@ -137,6 +138,8 @@ export interface MailServerRun {
   requirements: Requirements | undefined;
   git: GitClient;
   phase: ProvisionPhase;
+  /** Puts the last run's infrastructure files back when this run stops before its plan. */
+  lastFiles: LastRootFiles;
   /** The command again for this environment. */
   command: string;
   /** The saved infrastructure plan the `--approve` hashes name. */
@@ -336,10 +339,7 @@ export async function provisionMailServer(
   // Again by the infrastructure plan, whose change the files may hold already (#583).
   const before = await tfvarsText(root, plan);
   const disksOfPlan = async (planned: SavedPlan): Promise<string[]> => {
-    const lines = await judgedByPlan(async () => {
-      await refuseFixedResize({ root, plan, command, planned, before });
-      return requireNoSmallerDisk({ ...disks, planned });
-    });
+    const lines = await judgedByPlan(() => requireNoSmallerDisk({ ...disks, planned }));
     const unsaid = lines.filter((line) => !diskWarnings.includes(line));
     for (const line of unsaid) deps.reporter.warn(line);
     return unsaid;
@@ -474,6 +474,7 @@ export async function provisionMailServer(
   });
   const rendered = deploymentFiles(plan, context);
   const files = withServerImports(rendered, plan, lost.takeovers);
+  run.lastFiles.putBack = await lastRootFiles(deps, plan, files, renderBackups(plan, context));
   const written = await approveAndWriteRenderedFiles(
     deps,
     root,
@@ -505,6 +506,10 @@ export async function provisionMailServer(
         plan,
         ...(services.remote !== undefined ? { remote: services.remote } : {}),
         ...(services.serverHost !== undefined ? { host: services.serverHost } : {}),
+      },
+      planMade: async (planned) => {
+        await judgedByPlan(() => refuseFixedResize({ plan, command, planned, before }));
+        delete run.lastFiles.putBack;
       },
       approvalNotes: async (planned) => [
         ...(await disksOfPlan(planned)),

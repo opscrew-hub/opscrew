@@ -408,6 +408,7 @@ import {
   requireSavedWebPorts,
 } from "./render";
 import { planReplicas, provisionReplicas, replicasLeft, withoutFilledCaps } from "./replica";
+import { type LastRootFiles, lastRootFiles } from "./root-files";
 import {
   buildAppEnvironment,
   deploySecrets,
@@ -730,6 +731,7 @@ async function provisionFlow(
   optionsArg: ProvisionOptions,
   phase: ProvisionPhase,
   extras: PhaseFlowExtras,
+  lastFiles: LastRootFiles,
 ): Promise<ProvisionResult> {
   const root = deps.paths.root;
   // A native game deployed before 093 records no placement: where its services really ran.
@@ -880,6 +882,7 @@ async function provisionFlow(
       requirements,
       git,
       phase,
+      lastFiles,
       command: rerun,
       saved: await savedInfrastructureHashes(deps, options, plan, uptimeHashes),
       refreshAddress: (engine, dir, env) => refreshServerAddress(deps, engine, dir, env),
@@ -1771,6 +1774,10 @@ async function provisionFlow(
       ? [`Cloudflare plan ${zone.plan.hash}, ${plural(zone.plan.changes.length, "change")}`]
       : [],
   );
+  lastFiles.putBack = await lastRootFiles(deps, plan, files, [
+    ...renderStorage(plan, ctx),
+    ...renderBackups(plan, ctx),
+  ]);
   const writtenFiles = await approveAndWriteRenderedFiles(
     deps,
     root,
@@ -1911,7 +1918,6 @@ async function provisionFlow(
   // was declined or failed. What the first looks said isn't said twice.
   const lookAtPlan = (made: SavedPlan): Promise<string[]> =>
     judgedByPlan(async () => {
-      await refuseFixedResize({ root, plan, command, planned: made, before: sizesBefore });
       const disks = await requireNoSmallerDisk({ root, plan, catalogFor, command, planned: made });
       const lines = [
         ...disks.filter((line) => !diskWarnings.includes(line)),
@@ -1926,6 +1932,14 @@ async function provisionFlow(
       for (const line of lines) deps.reporter.warn(line);
       return lines;
     });
+  // Another size where the provider can't change it, by the made plan; until then, a run that stops
+  // leaves the last run's files, which tell what the servers run on.
+  const planMade = async (made: SavedPlan): Promise<void> => {
+    await judgedByPlan(() =>
+      refuseFixedResize({ plan, command, planned: made, before: sizesBefore }),
+    );
+    delete lastFiles.putBack;
+  };
   // Encryption at rest that was turned off: the infrastructure plan deletes its volume, so the
   // app's data is moved out before that plan is made (7b-4 finds nothing left to do then).
   if (commits && ownRun === undefined && plan.dataEncryption === undefined) {
@@ -1979,6 +1993,7 @@ async function provisionFlow(
         ...(services.serverHost !== undefined ? { host: services.serverHost } : {}),
       },
       ...first.hooks,
+      planMade,
       // An extra server no longer in the plan is deleted only with its name typed, as destroy asks.
       // A saved plan's servers taken over are named from its imports (it is not planned again).
       approvalNotes: async (saved) => {
@@ -4016,6 +4031,7 @@ export async function runPhaseFlow(
   return runPhase(deps, phase, async () => {
     const logins = await loginsFirst(deps, phase, options, extras);
     if (logins.stop !== undefined) return logins.stop;
+    const lastFiles: LastRootFiles = {};
     try {
       const { beforeSwitch } = logins;
       const result = await provisionFlow(
@@ -4023,6 +4039,7 @@ export async function runPhaseFlow(
         logins.options,
         phase,
         beforeSwitch === undefined ? extras : { ...extras, beforeSwitch },
+        lastFiles,
       );
       if (!(options.planOnly && (options.approveHashes ?? []).length === 0)) {
         await deps.state.markPhase(
@@ -4038,6 +4055,9 @@ export async function runPhaseFlow(
       };
       if (options.planOnly === true) await keepShownHashes(deps.paths, whole);
       return whole;
+    } catch (error) {
+      await lastFiles.putBack?.();
+      throw error;
     } finally {
       // A run that only showed a switch, or left it for another one, keeps none of the new logins'
       // passwords it rendered: with them, the next run would take the switch for made.

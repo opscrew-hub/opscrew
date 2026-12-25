@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import type { ComputeCatalog } from "@opscrew/contracts";
-import { OpsCrewError, readTextIfExists, writeFileAtomic } from "@opscrew/core";
+import { OpsCrewError, readTextIfExists } from "@opscrew/core";
 import { appServerVariables, extraServerVariables } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
@@ -27,6 +27,7 @@ import { providerProfile } from "../providers";
 import { planFile } from "../runners";
 import { createdTarget } from "./created";
 import { committedTfvars } from "./render";
+import { tfvarsFile } from "./root-files";
 import type { SavedPlan } from "./types";
 
 /** What {@link requireNoSmallerDisk} needs. */
@@ -69,6 +70,40 @@ const ServerPlanJsonSchema = z.object({
 });
 
 /**
+ * The type a server's update in `saved` starts from and ends at, by the attribute that holds the
+ * root's `variable` (the provider's own name for it); `undefined` when the plan updates no server
+ * of `module`, or the provider's server takes cores, memory and disk instead of a type.
+ */
+function updatedType(
+  saved: PlannedServers,
+  module: string,
+  provider: CloudProvider,
+  variable: string,
+): { from: string; to: string } | undefined {
+  const json = ServerPlanJsonSchema.safeParse(saved.planJson).data;
+  const to = json?.variables?.[variable]?.value;
+  const server = serverChanges(saved, module, provider);
+  const updated = json?.resource_changes?.find((resource) =>
+    server.some((change) => change.action === "update" && change.address === resource.address),
+  );
+  if (typeof to !== "string" || updated === undefined) return undefined;
+  const { before, after } = updated.change;
+  const types = Object.entries(after ?? {}).flatMap(([key, value]) => {
+    const from = before?.[key];
+    return value === to && typeof from === "string" ? [{ from, to }] : [];
+  });
+  return types.find(({ from }) => from !== to) ?? types[0];
+}
+
+/** What `saved` does to the server resource of the root's `module`. */
+function serverChanges(saved: PlannedServers, module: string, provider: CloudProvider) {
+  const type = providerProfile(provider).serverResourceType;
+  return saved.changes.filter(
+    (change) => change.type === type && change.address.startsWith(`module.${module}.`),
+  );
+}
+
+/**
  * What the infrastructure plan `saved` does to the servers OpsCrew created for `plan`'s app, by
  * name (the app's is `app`): a replace or a delete; or a resize, an update whose server attribute
  * holding the root's `server_type` value (the provider's own name for it) differs from before.
@@ -80,28 +115,14 @@ export function plannedServerChanges(
   plan: DeployPlan,
 ): Map<string, PlannedServerChange> {
   const found = new Map<string, PlannedServerChange>();
-  const json = ServerPlanJsonSchema.safeParse(saved.planJson).data;
   const look = (name: string, module: string, provider: CloudProvider, variable: string) => {
-    const type = providerProfile(provider).serverResourceType;
-    const server = saved.changes.filter(
-      (change) => change.type === type && change.address.startsWith(`module.${module}.`),
-    );
+    const server = serverChanges(saved, module, provider);
     if (server.some((change) => change.action === "delete" || change.action === "replace")) {
       found.set(name, { kind: "replace" });
       return;
     }
-    const to = json?.variables?.[variable]?.value;
-    const updated = json?.resource_changes?.find((resource) =>
-      server.some((change) => change.action === "update" && change.address === resource.address),
-    );
-    if (typeof to !== "string" || updated === undefined) return;
-    const { before, after } = updated.change;
-    for (const [key, value] of Object.entries(after ?? {})) {
-      const from = before?.[key];
-      if (value !== to || typeof from !== "string" || from === to) continue;
-      found.set(name, { kind: "resize", from, to });
-      return;
-    }
+    const type = updatedType(saved, module, provider, variable);
+    if (type !== undefined && type.from !== type.to) found.set(name, { kind: "resize", ...type });
   };
   const { target } = plan;
   if (isCloudTarget(target)) {
@@ -262,8 +283,6 @@ export async function requireNoSmallerDisk(input: DiskGuardInput): Promise<strin
   const refusals: string[] = [];
   const warnings: string[] = [];
   for (const { name, provider, change } of await resizes(root, plan, planned)) {
-    // No other size at all there: `refuseFixedResize`, once the plan says that the server stays.
-    if (!resizesInPlace(provider)) continue;
     const { before, after } = change;
     const profile = providerProfile(provider);
     const noun = profile.serverNoun;
@@ -313,9 +332,6 @@ export async function requireNoSmallerDisk(input: DiskGuardInput): Promise<strin
   return warnings;
 }
 
-/** Where provision renders the infrastructure's values for `plan`, from the repository's root. */
-const tfvarsFile = (plan: Pick<DeployPlan, "infra">) => `${plan.infra.dir}/terraform.tfvars.json`;
-
 /**
  * What a refusal by the files of the last run adds: they hold a size or location that never ran
  * after a run that only planned it, or whose plan was declined.
@@ -337,21 +353,20 @@ export function tfvarsText(
  * Refuses, once the infrastructure plan is made (`planned`), another size of a server that stays,
  * at a provider that can't change a server's size in place (`offering.resize`), as design does for
  * a plan edited by hand. The type it had is the one the plan names, else the one `before` holds:
- * the `terraform.tfvars.json` ({@link tfvarsText}) from before this run wrote it, which a refusal
- * puts back, so that the next run still knows it. Judged here and not before the plan, because
- * only the plan tells a server that stays from one that is gone and made again, or replaced, which
- * may have any size.
+ * the `terraform.tfvars.json` ({@link tfvarsText}) from before this run wrote it, which the caller
+ * puts back when this refuses (`lastRootFiles`), so that the next run still knows it. Judged here
+ * and not before the plan, because only the plan tells a server that stays from one that is gone
+ * and made again, or replaced, which may have any size.
  *
  * @throws OpsCrewError `INVALID_INPUT` naming each server and the ways to another size.
  */
 export async function refuseFixedResize(input: {
-  root: string;
   plan: DeployPlan;
   command: string;
   planned: PlannedServers;
   before: string | undefined;
 }): Promise<void> {
-  const { root, plan, command, planned, before } = input;
+  const { plan, command, planned, before } = input;
   const created = createdTarget(plan);
   const app = isCloudTarget(plan.target)
     ? { field: "target", target: plan.target }
@@ -376,39 +391,30 @@ export async function refuseFixedResize(input: {
         : [],
     ),
   ];
-  const shown = plannedServerChanges(planned, plan);
   const values = before === undefined ? {} : valuesOf(before);
   const refusals: string[] = [];
   const hints: string[] = [];
   for (const { name, module, field, target, variables } of servers) {
     const { provider, location, serverType } = target;
     if (resizesInPlace(provider)) continue;
-    const type = providerProfile(provider).serverResourceType;
-    const stays = planned.changes.some(
-      (change) =>
-        change.type === type &&
-        change.address.startsWith(`module.${module}.`) &&
-        change.action === "update",
-    );
-    if (!stays) continue;
-    const change = shown.get(name);
+    const server = serverChanges(planned, module, provider);
+    if (!server.some((change) => change.action === "update")) continue;
+    const named = updatedType(planned, module, provider, variables.serverType);
     const last = values[variables.serverType];
     const from =
-      change?.kind === "resize"
-        ? change.from
-        : (values[variables.location] ?? location) === location && typeof last === "string"
-          ? last
-          : serverType;
+      named?.from ??
+      ((values[variables.location] ?? location) === location && typeof last === "string"
+        ? last
+        : serverType);
     if (from === serverType) continue;
     refusals.push(
       `Server ${name} is a ${from}, and ${planFile(plan)} names ${serverType} for it (${field}.serverType), but ${noResizeText(provider)}.`,
     );
     hints.push(
-      `Set ${field}.serverType back to ${from} for server ${name} and run \`${command}\` again. ${resizeWaysText(provider)}.`,
+      `Set ${field}.serverType back to ${from} for server ${name} and run \`${command}\` again. ${resizeWaysText(provider)}.${named === undefined ? ` ${onlyPlannedText(plan)}` : ""}`,
     );
   }
   if (refusals.length === 0) return;
-  if (before !== undefined) await writeFileAtomic(join(root, tfvarsFile(plan)), before);
   throw new OpsCrewError("INVALID_INPUT", `${refusals.join(" ")} Nothing was changed.`, {
     hint: hints.join(" "),
   });
