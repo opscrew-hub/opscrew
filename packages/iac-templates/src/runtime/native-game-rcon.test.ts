@@ -897,7 +897,9 @@ describe("the agent of a game with console: rcon", () => {
       const a = agent(plan, f, PASSWORD, undefined, { module });
       a.game.state = "activating";
       const socket = await a.open();
-      const before = f.text();
+      // Rust's file is OpsCrew's own, and not there yet.
+      const text = () => (existsSync(f.file) ? f.text() : undefined);
+      const before = text();
       for (const password of [PASSWORD, ROTATED, ROTATED]) {
         a.setPassword(password);
         await a.later(61_000, () => {});
@@ -906,7 +908,7 @@ describe("the agent of a game with console: rcon", () => {
         expect(reply.error, script).toContain("The game is starting or stopping");
       }
       expect(cycleOf(a.calls), script).toEqual([]);
-      expect(f.text(), script).toBe(before);
+      expect(text(), script).toBe(before);
       // Once the game has started, the agent looks again.
       Object.assign(a.game, { state: "active", start: RESTARTED });
       await a.later(61_000, () => expect(cycleOf(a.calls), script).toContain("data-bot"));
