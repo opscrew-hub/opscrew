@@ -265,6 +265,29 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore on servers", () => {
     expect(everythingShown(world)).not.toContain(SERVER_IPV4);
   });
 
+  it("takes the mark of `opscrew stop` away once it started the app (#590)", async () => {
+    const stopped = '{"stoppedAt":"2026-11-06T18:00:00Z","runId":"local-0123456789ab"}\n';
+    const marked = async (text: string) => {
+      const world = await snapshotWorld(plan());
+      await store(world, "app", about([DB, KAFKA]));
+      await world.servers.app?.write(".stopped", text);
+      return world;
+    };
+    const world = await marked(stopped);
+    await restoreSnapshot(world.deps, ID, { services: world.services });
+    expect(await world.servers.app?.read(".stopped")).toBeUndefined();
+
+    // A closed app stays down, and a promotion's mark is its own to take away.
+    const closed = await marked(stopped);
+    await closed.servers.app?.write(".maintenance", "{}");
+    await restoreSnapshot(closed.deps, ID, { services: closed.services });
+    expect(await closed.servers.app?.read(".stopped")).toBe(stopped);
+    const promotion = stopped.replace("local-0123456789ab", "promotion-db");
+    const held = await marked(promotion);
+    await restoreSnapshot(held.deps, ID, { services: held.services });
+    expect(await held.servers.app?.read(".stopped")).toBe(promotion);
+  });
+
   it("restores only the service --only names, its hash another than every part's", async () => {
     const world = await snapshotWorld(plan());
     await store(world, "app", about([DB, KAFKA]));
@@ -468,6 +491,16 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore across the app's servers (D8, D1
     const shown = everythingShown(world);
     expect(shown).not.toContain(SERVER_IPV4);
     expect(shown).not.toContain(DATA_IPV4);
+  });
+
+  it("takes the mark of `opscrew stop` away on each server it restored (#590)", async () => {
+    const world = await split();
+    const stopped = '{"stoppedAt":"2026-11-06T18:00:00Z","runId":"local-0123456789ab"}\n';
+    for (const server of ["app", "data"]) await world.servers[server]?.write(".stopped", stopped);
+    await restoreSnapshot(world.deps, ID, { services: world.services });
+    for (const server of ["app", "data"]) {
+      expect(await world.servers[server]?.read(".stopped")).toBeUndefined();
+    }
   });
 
   it("says a PostgreSQL's standby follows the restore through replication (057)", async () => {

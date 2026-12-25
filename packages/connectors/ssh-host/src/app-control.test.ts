@@ -6,6 +6,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,6 +26,7 @@ import {
   renderReadAppControlScript,
   STOPPED_MARKER,
   StoppedMarkerSchema,
+  startedSinceStop,
 } from "./app-control";
 
 const SH_AVAILABLE = spawnSync("sh", ["-c", "true"]).error === undefined;
@@ -475,6 +477,40 @@ describe.skipIf(!SH_AVAILABLE)("real sh execution with stub docker (T7901)", () 
       writeFileSync(join(controllers, "pool.slots"), text, "utf8");
       expect(await read()).toEqual(said);
     }
+  });
+
+  it("tells a stop that still holds from one after which somebody started the app again (#590)", async () => {
+    const env = createShellEnv("shop");
+    const marker = join(env.appDir, STOPPED_MARKER);
+    const at = (startedAt: string) =>
+      stubDocker(
+        env,
+        sampleContainers.map((c) => ({ ...c, state: "exited", startedAt })),
+      );
+    at("2026-12-11T09:59:59.123456789Z");
+    expect((await readAppControl(env.remote, "shop")).markerAt).toBeUndefined();
+    // Written by the computer that ran the stop, whose clock may differ from the server's.
+    writeFileSync(
+      marker,
+      JSON.stringify({ stoppedAt: "2026-12-11T09:00:00Z", runId: "local-1" }),
+      "utf8",
+    );
+    const when = new Date("2026-12-11T10:00:00Z");
+    utimesSync(marker, when, when);
+    const still = await readAppControl(env.remote, "shop");
+    expect(still.markerAt).toBe("2026-12-11T10:00:00Z");
+    expect(startedSinceStop(still, ["app"])).toBe(false);
+
+    at("2026-12-11T10:00:05.123456789Z");
+    const again = await readAppControl(env.remote, "shop");
+    expect(startedSinceStop(again, ["app"])).toBe(true);
+    // Only the services asked for count: a snapshot starts a database alone.
+    expect(startedSinceStop(again, ["mailer"])).toBe(false);
+
+    // Never started, and no marker at all.
+    at("0001-01-01T00:00:00Z");
+    expect(startedSinceStop(await readAppControl(env.remote, "shop"), ["app"])).toBe(false);
+    expect(startedSinceStop({ containers: again.containers }, ["app"])).toBe(false);
   });
 
   it("containersFingerprint matches the shell script's hash regardless of container order", async () => {

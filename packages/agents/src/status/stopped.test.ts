@@ -1,8 +1,11 @@
 import type { PortainerClient } from "@opscrew/connector-portainer";
+import type { AppControlContainer, StoppedMarker } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { makeFakeHostFactory } from "../app-control/__fixtures__/hosts";
+import { localPlan } from "../localhost/__fixtures__/computer";
 import { networked, splitPlan } from "../network/__fixtures__/plans";
 import { recordPortainerConnection, recordServerAddress, updateServerAddresses } from "../shared";
 import { FakeHold } from "../shared/__fixtures__/app-hold";
@@ -25,6 +28,164 @@ import {
   stoppedStatusLines,
 } from "./stopped";
 
+const DATA_IPV4 = "203.0.113.20";
+const STOP: StoppedMarker = { stoppedAt: "2026-12-12T10:00:00Z", runId: "local-0123456789ab" };
+
+/** A container of the app, last started an hour before {@link STOP}. */
+const container = (
+  service: string,
+  state = "exited",
+  startedAt = "2026-12-12T09:00:00Z",
+): AppControlContainer => ({
+  id: `${service}000000000000`,
+  service,
+  state,
+  startedAt,
+  image: `sha256:${"a".repeat(64)}`,
+});
+
+interface Server {
+  containers: AppControlContainer[];
+  marker?: StoppedMarker;
+  poolSlots?: string;
+}
+
+/** The app's servers by address, as `opscrew stop` reads them and as `status` does. */
+function servers(by: Record<string, Server>) {
+  const { remote: control } = makeFakeHostFactory(by);
+  return (host: string): RemoteExec => ({
+    host,
+    run: async (command, options) => {
+      if (command.includes("app-control.read")) return control(host).run(command, options);
+      const marker = by[host]?.marker;
+      return {
+        exitCode: 0,
+        stdout: !command.includes(".stopped")
+          ? ""
+          : marker === undefined
+            ? `${STOPPED_READ_ABSENT}\n`
+            : `${STOPPED_READ_PRESENT}\n${JSON.stringify(marker)}\n`,
+        stderr: "",
+      };
+    },
+  });
+}
+
+/** An app on its server and, with `copy`, on `data` too, where its database is. */
+async function splitApp(copy = false) {
+  const base = networked(splitPlan()).plan;
+  const plan = DeployPlanSchema.parse({
+    ...base,
+    app: { ...base.app, ...(copy ? { servers: ["data"] } : {}) },
+    deployment: { ...base.deployment, firstDeployAt: "2026-10-12T09:00:00.000Z" },
+  });
+  const deps = await createTestPhaseDeps();
+  await updateServerAddresses(deps.paths, (current) => ({
+    ...current,
+    deployment: { ipv4: SERVER_IPV4 },
+    servers: { data: { ipv4: DATA_IPV4 } },
+  }));
+  return (app: Server, data: Server) =>
+    appStoppedReport(deps, plan, {
+      services: { remote: servers({ [SERVER_IPV4]: app, [DATA_IPV4]: data }) },
+    });
+}
+
+describe("what the containers say wins over the mark of `opscrew stop` (#590)", () => {
+  it("says stopped on purpose, since when and where, while no process of the app runs", async () => {
+    const read = await splitApp();
+    const down = { containers: [container("app")], marker: STOP };
+    const both = await read(down, { containers: [container("db")], marker: STOP });
+    expect(both.stopped).toEqual({ since: STOP.stoppedAt, servers: ["app", "data"] });
+    // The stop didn't get to the database, or a snapshot started it: the app is stopped all the same.
+    const db = await read(down, {
+      containers: [container("db", "running", "2026-12-12T11:00:00Z")],
+    });
+    expect(db.stopped).toEqual({ since: STOP.stoppedAt, servers: ["app"] });
+    expect(db.lines[0]).toContain("The app: stopped (since 2026-12-12 10:00 UTC) on app.");
+  });
+
+  it("doesn't for an app that runs, on its server or on a copy the stop didn't get to", async () => {
+    const read = await splitApp(true);
+    const byHand = await read(
+      { containers: [container("app", "running", "2026-12-12T11:00:00Z")], marker: STOP },
+      { containers: [container("app"), container("db")], marker: STOP },
+    );
+    expect(byHand.stopped).toBeUndefined();
+    expect(byHand.lines).toEqual([
+      "The app: it runs on app, though `opscrew stop` left its mark on app and data (2026-12-12 10:00 UTC): somebody started it without OpsCrew, or a stop or a start ended on its way. The scheduled check, the uptime Worker, autoscaling and scheduled snapshots still count it as stopped. Run `opscrew start` to start the rest and take the mark away, or `opscrew stop` to stop it.",
+    ]);
+    const halfway = await read(
+      { containers: [container("app")], marker: STOP },
+      { containers: [container("app", "running"), container("db", "running")] },
+    );
+    expect(halfway.stopped).toBeUndefined();
+    expect(halfway.lines[0]).toContain("The app: it runs on data, though");
+  });
+
+  it("doesn't for an app that somebody started again and that went down since", async () => {
+    const read = await splitApp();
+    const crashed = await read(
+      { containers: [container("app", "exited", "2026-12-12T11:00:00Z")], marker: STOP },
+      { containers: [container("db")], marker: STOP },
+    );
+    expect(crashed.stopped).toBeUndefined();
+    expect(crashed.lines).toEqual([
+      "The app: down, and not by `opscrew stop`: it ran again after that stop (2026-12-12 10:00 UTC), started without OpsCrew, and has stopped or crashed since. `opscrew logs` shows its last lines. Run `opscrew start` to start it, or `opscrew stop` to say that it should stay stopped.",
+    ]);
+  });
+
+  it("doesn't for a mark left on another server only, or when the containers can't be read", async () => {
+    const read = await splitApp();
+    const left = await read(
+      { containers: [container("app")] },
+      { containers: [container("db")], marker: STOP },
+    );
+    expect(left.stopped).toBeUndefined();
+    expect(left.lines[0]).toContain("left its mark on data only");
+
+    const base = testPlan({ deployed: true });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      deployment: { ...base.deployment, firstDeployAt: "2026-10-12T09:00:00.000Z" },
+    });
+    const deps = await createTestPhaseDeps();
+    await recordServerAddress(deps.paths, { ipv4: SERVER_IPV4 });
+    const marked = servers({ [SERVER_IPV4]: { containers: [], marker: STOP } });
+    const silent = await appStoppedReport(deps, plan, {
+      services: {
+        remote: (host) => ({
+          host,
+          run: async (command, options) =>
+            command.includes("app-control.read")
+              ? { exitCode: 1, stdout: "", stderr: "" }
+              : marked(host).run(command, options),
+        }),
+      },
+    });
+    expect(silent.stopped).toBeUndefined();
+    expect(silent.lines).toContain(
+      "  OpsCrew could not read the app's containers to check that it is still so. Run `opscrew status` again.",
+    );
+  });
+
+  it("reads the same on this computer", async () => {
+    const deps = await createTestPhaseDeps();
+    const read = (state: Server) =>
+      appStoppedReport(deps, localPlan(), { services: { remote: servers({ localhost: state }) } });
+    expect((await read({ containers: [container("app")], marker: STOP })).stopped).toEqual({
+      since: STOP.stoppedAt,
+      servers: ["app"],
+    });
+    const runs = await read({
+      containers: [container("app", "running", "2026-12-12T11:00:00Z")],
+      marker: STOP,
+    });
+    expect(runs.stopped).toBeUndefined();
+    expect((await read({ containers: [container("app")] })).lines).toEqual([]);
+  });
+});
+
 describe("status/stopped (T7910)", () => {
   it("reports stopped with since, servers, start command and expected site check when .stopped is valid", async () => {
     const base = networked(splitPlan()).plan;
@@ -46,9 +207,11 @@ describe("status/stopped (T7910)", () => {
       host,
       run: async (cmd) => ({
         exitCode: 0,
-        stdout: cmd.includes(".stopped")
-          ? `${STOPPED_READ_PRESENT}\n${marker}\n`
-          : "shop-app-1|exited\nshop-db-1|exited\n",
+        stdout: cmd.includes("app-control.read")
+          ? "===CONTAINERS===\n===END===\n"
+          : cmd.includes(".stopped")
+            ? `${STOPPED_READ_PRESENT}\n${marker}\n`
+            : "shop-app-1|exited\nshop-db-1|exited\n",
         stderr: "",
       }),
     });
@@ -104,7 +267,10 @@ describe("status/stopped (T7910)", () => {
       }),
     });
 
-    const { status, lines } = await appStoppedReport(deps, plan, { services: { remote } });
+    const { status, stopped, lines } = await appStoppedReport(deps, plan, {
+      services: { remote },
+    });
+    expect(stopped).toBeUndefined();
     expect(status).toEqual({
       kind: "stopped",
       since: "2026-12-24T10:00:00Z",
@@ -133,10 +299,11 @@ describe("status/stopped (T7910)", () => {
       environmentName: "local",
       arch: "amd64",
     });
+    let running = false;
     const client = {
       listStacks: async () => [{ id: 7, name: "opscrew-shop", status: 2, endpointId: 3 }],
       listContainers: async () => [
-        { id: "c1", project: "opscrew-shop", service: "app", running: false, publishedPorts: [] },
+        { id: "c1", project: "opscrew-shop", service: "app", running, publishedPorts: [] },
       ],
       dockerInfo: async () => ({ cpus: 2, memoryBytes: 4_000_000_000 }),
       containerStats: async () => ({ cpuPercent: 0, memoryUsedBytes: 0, memoryLimitBytes: 0 }),
@@ -146,13 +313,22 @@ describe("status/stopped (T7910)", () => {
     const full = await componentStatusReport(deps, plan, {
       services: { portainer: { client: () => client } },
     });
-    expect(full.stopped).toEqual({ kind: "portainer-stopped" });
+    // Portainer keeps no time of it.
+    expect(full.stopped).toEqual({ servers: ["app"] });
     expect(full.lines.join("\n")).toContain(
       "The app: stopped (Portainer reports the stack stopped). Start it with `opscrew start`.",
     );
     expect(full.lines.join("\n")).toContain(
       "Site check: a failing site check is expected while the app is stopped, not a fault.",
     );
+
+    // Somebody started its containers beside Portainer: it runs, whatever the stack says.
+    running = true;
+    const byHand = await componentStatusReport(deps, plan, {
+      services: { portainer: { client: () => client } },
+    });
+    expect(byHand.stopped).toBeUndefined();
+    expect(byHand.lines.join("\n")).not.toContain("The app: stopped");
   });
 
   it("shows no app-stopped line for a one-service stop (no marker) and leaves output unchanged", async () => {
