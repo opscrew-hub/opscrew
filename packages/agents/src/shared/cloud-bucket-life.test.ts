@@ -597,6 +597,68 @@ describe("109 the keys of the bucket in a status on Google Cloud", () => {
   });
 });
 
+describe("109 a destroy on Google Cloud beside a run that changes the bucket's key", () => {
+  const start = async (keys: ReturnType<typeof fakeFileKeys>, approve?: ScriptedApprovalHandler) =>
+    app("gcp", {
+      facts: S3,
+      cloud: keys.cloud,
+      outputs: { files_key_account: "files@shop.iam.gserviceaccount.com" },
+      ...(approve === undefined ? {} : { approve }),
+    });
+  const stored = { AWS_ACCESS_KEY_ID: "GOOG1A", AWS_SECRET_ACCESS_KEY: "x" };
+  const stops = {
+    message: expect.stringMatching(/another run.*key of the app's bucket.*01:10/i),
+    hint: expect.stringMatching(/opscrew destroy/),
+  };
+
+  it("stops before anything is asked", async () => {
+    const keys = fakeFileKeys({ keys: ["GOOG1A"], stored });
+    keys.locked = true;
+    const { destroy, asked, bucket } = await start(keys);
+    await expect(destroy()).rejects.toMatchObject(stops);
+    expect(asked.requests).toEqual([]);
+    expect(bucket.done).not.toContain("applies");
+    expect(keys.locked).toBe(true);
+  });
+
+  it("stops before anything goes when the run began while the approval waited", async () => {
+    const keys = fakeFileKeys({ keys: ["GOOG1A"], stored });
+    const { destroy, bucket } = await start(
+      keys,
+      new ScriptedApprovalHandler(() => {
+        keys.locked = true;
+        return true;
+      }),
+    );
+    await expect(destroy()).rejects.toMatchObject(stops);
+    expect(bucket.done).not.toContain("applies");
+    expect(bucket.done).not.toContain("lets go in place");
+  });
+
+  it.each(["works", "stops halfway"])("lets no other run change them while it %s", async (how) => {
+    const keys = fakeFileKeys({ keys: ["GOOG1A"], stored });
+    const { destroy, engine } = await start(keys);
+    const { apply } = engine;
+    const held: boolean[] = [];
+    engine.apply = async (...args) => {
+      held.push(keys.locked);
+      if (how !== "works") throw new Error("the connection broke");
+      return apply(...args);
+    };
+    await destroy().catch(() => undefined);
+    expect(held).toEqual([true]);
+    expect(keys.locked).toBe(false);
+  });
+
+  it("goes on for an app whose store is gone already", async () => {
+    const keys = fakeFileKeys();
+    keys.destroyed = true;
+    const { destroy, bucket } = await start(keys);
+    await destroy();
+    expect(bucket.done).toContain("applies");
+  });
+});
+
 describe("109 on a computer with other files beside the infrastructure's", () => {
   it("copies only what the plan needs", async () => {
     const made = await app("aws");
