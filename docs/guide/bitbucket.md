@@ -74,16 +74,24 @@ deployment variable (`secured: true`), masked in logs and unreadable via the UI 
 
 ### A game server's agent
 
-For a game in a container with [OpsCrew's agent](game-server-agent.md), add two variables to the
+For a game in a container with [OpsCrew's agent](game-server-agent.md), add one variable to the
 deployment environment `opscrew-production` under **Repository settings > Deployments**:
 
-- `OPSCREW_GAME_AGENT_URL`, the dashboard's address (`wss://…`);
-- `OPSCREW_GAME_AGENT_TOKEN`, the agent's token, with **Secured** on.
+- **Name:** `OPSCREW_GAME_AGENT_CONNECTION`
+- **Value:** the dashboard's address, a space and the agent's token, on one line:
+  `wss://<address> <token>`
+- **Secured:** on
 
-The next deploy brings them to the server. Someone allowed to start a pipeline with variables of
-their own can override both for that run, as with the values above. They could point the agent at
-another address, which then receives its token. Let only people you trust with the game run
-pipelines.
+The next deploy brings both to the server. A value of another form stops the deploy before anything
+changes on the server.
+
+The two are one variable because someone allowed to start a pipeline can replace a variable for
+that run. With one, a run can't send the stored token to another address. It can still replace the
+whole value, and so connect the agent to another dashboard with that one's token, which can then use
+[the actions you allowed](game-server-agent.md#what-the-agent-can-do-target-enforced-bounds) until
+your next deploy. Let only people you trust with the game start pipelines. On Bitbucket Premium that
+can include people who can't push to the deploy branch, so
+[restrict the environment](#deployment-environments-secret-exposure-and-security) too.
 
 ## Roll back
 

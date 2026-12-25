@@ -1406,6 +1406,15 @@ export function startLock(plan: DeployPlan, timedOut?: string): string[] {
 }
 
 /**
+ * Takes {@link START_LOCK} on the extra server `server` for the deploy's step there: at once when it
+ * is free, else it says what it waits for and waits as long as it takes, as {@link startLock} does.
+ */
+export function serverStartLock(server: string): string[] {
+  const waits = `A snapshot, a restore or another change of the app is at work on ${serverWords(server)}: this deploy waits until it ends.`;
+  return [`exec 7> ${START_LOCK}`, `flock -n 7 || { echo ${shellQuote(waits)}; flock 7; }`];
+}
+
+/**
  * The marker in the app's folder while the app is held, so nothing deploys, starts the app or
  * changes its data ({@link heldRefusal}). It says who holds it: empty while `opscrew restore` holds
  * the app (`snapshot.sh hold` leaves it and `resume` removes it), as its data may be partly
@@ -3577,8 +3586,7 @@ function serverSnapshotStep(plan: DeployPlan, server: string): string[] {
 /**
  * The script that updates the services on the extra server `server` (POSIX sh, in the app's folder
  * there, where the deploy uploaded the server's Compose file and its services' env files): takes
- * the app's lock on that server ({@link startLock}, waiting as the start script does on the app's
- * server) and holds it until it ends, before the app's own step begins, so it never runs beside a
+ * the app's lock on that server ({@link serverStartLock}, waiting as long as it takes) and holds it until it ends, before the app's own step begins, so it never runs beside a
  * restore, a snapshot or a drill there; pulls their images, takes the server's part of the release
  * snapshot when it has one ({@link releaseSnapshotOn}, {@link serverSnapshotStep}), starts them
  * (Compose recreates only what
@@ -3609,7 +3617,7 @@ export function serverCommands(
     ...SCRIPT_ROOTS,
     "set -eu",
     `cd ${appFolder(plan)}`,
-    ...startLock(plan),
+    ...serverStartLock(server),
     ...(rollbackServers(plan).includes(server) ? [`rm -f ${DATABASE_CHANGED}`] : []),
     ...(release
       ? [
@@ -3708,7 +3716,7 @@ export function serverRollbackCommands(plan: DeployPlan, server: string): string
     SNAPSHOT_FUNCTIONS,
     ...startLock(
       plan,
-      `::error::A snapshot on ${where} kept the app's start lock there for 15 minutes, so the rollback changed nothing there. Run opscrew rollback again.`,
+      `::error::A deploy, a snapshot or a restore on ${where} kept the app's start lock there for 15 minutes, so the rollback changed nothing there. Let it end, then run opscrew rollback again.`,
     ),
     "mark() {",
     `  (umask 077; printf 'target=%s\\nsaved=%s\\nchanged=%s\\nchoice=%s\\n' "$target" "$running" "$1" "$2" > ${marker})`,

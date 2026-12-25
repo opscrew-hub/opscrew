@@ -203,7 +203,7 @@ describe.each(PROVIDERS)("a container game's agent from %s (#589)", (provider) =
             /^APP_IMAGE=kept\nOPSCREW_DEPLOY_UID=\d+\nOPSCREW_DEPLOY_GID=\d+\n$/,
           );
           expect(done.data).toBe(true);
-          expect(done.audit.isFile()).toBe(true);
+          expect(done.audit?.isFile()).toBe(true);
         }
       },
     );

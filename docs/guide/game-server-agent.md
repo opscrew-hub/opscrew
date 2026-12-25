@@ -671,12 +671,14 @@ prod: `OPSCREW_STAGING_GAME_AGENT_TOKEN` for `staging`.
 | Forgejo, Gitea | a repository Actions variable | a repository Actions secret |
 | [GitLab CI/CD](gitlab.md#a-game-servers-agent) | a project CI/CD variable | a masked project CI/CD variable |
 | [Azure Pipelines](azure-devops.md#a-game-servers-agent) | in OpsCrew's variable group | a secret variable in the same group |
-| [Bitbucket Pipelines](bitbucket.md#a-game-servers-agent) | in OpsCrew's deployment environment | a secured variable in the same environment |
 
-- **Without them** the agent runs but stands by: it connects to nothing. Store both, then deploy.
+On [Bitbucket Pipelines](bitbucket.md#a-game-servers-agent) one secured variable holds both,
+`OPSCREW_GAME_AGENT_CONNECTION`: the address, a space and the token.
+
+- **Without them** the agent runs but stands by: it connects to nothing. Store them, then deploy.
 - **A new token** reaches the agent with the next deploy as well.
 - **`gameServer.agent.enabled: false`:** the next deploy removes the agent and `game-agent.env`. Then
-  remove the two values yourself.
+  remove the values yourself.
 - **A bare-metal LinuxGSM game's agent** works only with GitHub Actions. On another platform the
   plan is refused.
 

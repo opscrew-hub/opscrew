@@ -31,6 +31,16 @@ export const GAME_AGENT_TOKEN_SECRET = "OPSCREW_GAME_AGENT_TOKEN";
 export const GAME_AGENT_URL_VARIABLE = "OPSCREW_GAME_AGENT_URL";
 
 /**
+ * Bitbucket's one variable for the agent: the address, a space and the token. There, anyone who may
+ * start a pipeline may replace a deployment variable for that run, so with two they could send the
+ * stored token to an address of their own.
+ */
+export const GAME_AGENT_CONNECTION_VARIABLE = "OPSCREW_GAME_AGENT_CONNECTION";
+
+/** The form of a game agent's token (`grep -E`, bash `=~`). */
+const GAME_AGENT_TOKEN_PATTERN = "^opscrew_game_agent_[a-zA-Z0-9_-]{43,128}$";
+
+/**
  * RCON's password for a native game's agent (feature 091, spec FR-9112): the deploy secret, and
  * its line in the agent's credentials file.
  */
@@ -104,7 +114,9 @@ export function nativeGameAgentStep(
     '    if [[ -z "$_token" ]]; then',
     `      ${clear}`,
     '      echo "::warning::The native game agent is waiting for a dashboard token."',
-    '    elif [[ ! "$_url" =~ $_endpoint || ! "$_token" =~ ^opscrew_game_agent_[a-zA-Z0-9_-]{43,128}$ ]]; then',
+    '    elif [[ ! "$_url" =~ $_endpoint || ! "$_token" =~ ' +
+      GAME_AGENT_TOKEN_PATTERN +
+      " ]]; then",
     `      ${clear}`,
     '      echo "::error::Invalid game agent URL or token. Configure the game agent in the dashboard and run the workflow again." >&2',
     "      exit 1",
@@ -138,11 +150,36 @@ export function gameAgentUploadEnv(plan: DeployPlan): string[] {
 /**
  * The variables a pipeline outside GitHub reads for the agent of a game in a container, under the
  * names GitHub has them: the address's is the same for every environment, the token's has the
- * environment's prefix. None for every other plan.
+ * environment's prefix. On Bitbucket {@link GAME_AGENT_CONNECTION_VARIABLE} alone holds both. None
+ * for every other plan.
  */
 export function gameAgentVariables(plan: DeployPlan): string[] {
   if (linuxGsmOf(plan) !== undefined || gameServerAgentOf(plan) === undefined) return [];
+  if (plan.cicd.provider === "bitbucket-pipelines") {
+    return [deploySecretName(plan, GAME_AGENT_CONNECTION_VARIABLE)];
+  }
   return [GAME_AGENT_URL_VARIABLE, deploySecretName(plan, GAME_AGENT_TOKEN_SECRET)];
+}
+
+/**
+ * Reads the one variable `name` into `$_agent_url` and `$_agent_token` (POSIX sh; any white space
+ * between and around them), both empty without it. A value of another form stops the job; the
+ * message never shows it.
+ */
+export function gameAgentConnectionLines(name: string): string[] {
+  const matches = (variable: string, pattern: string) =>
+    `printf '%s\\n' "$${variable}" | LC_ALL=C grep -Eq ${shellQuote(pattern)}`;
+  return [
+    [
+      `_agent="$(printf '%s' "\${${name}:-}" | tr '\\t\\r\\n' '   ' | tr -s ' ')"`,
+      '_agent="${_agent# }"; _agent="${_agent% }"',
+      '_agent_url="${_agent%% *}"; _agent_token="${_agent#* }"',
+      `if [ -n "$_agent" ] && ! { ${matches("_agent_url", NATIVE_GAME_URL_PATTERN)} && ${matches("_agent_token", GAME_AGENT_TOKEN_PATTERN)}; }; then`,
+      `  echo ${shellQuote(`The variable ${name} doesn't hold the game agent's address and token, so nothing changed. Set it to the address (wss://...), a space and the token, all on one line, both copied from the dashboard, then run the pipeline again.`)} >&2`,
+      "  exit 1",
+      "fi",
+    ].join("\n"),
+  ];
 }
 
 /**

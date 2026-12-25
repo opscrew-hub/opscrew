@@ -203,7 +203,7 @@ import {
   scaledWorkers,
   serverCommands,
   serverRollbackCommands,
-  startLock,
+  serverStartLock,
   switchCommands,
   VALUES_BEFORE,
   valuesBackCommands,
@@ -1998,9 +1998,11 @@ function runningStep(
  *    the published-port repair, the services' one-time setup, the scheduled snapshots' crontab
  *    line) and the standbys' own start rule ({@link standbyStart}); on a server that runs only
  *    standbys, that rule and the crontab line alone. Either script holds the app's lock on that
- *    server while it runs ({@link startLock}). A server among `snapshotting`, which holds
- *    part of the release snapshot ({@link releaseSnapshotServers}), gets the new image, the mode
- *    and the one the app's server runs ({@link outgoingStep}) as its arguments, each checked first.
+ *    server while it runs ({@link serverStartLock}), and the step's connection asks for a sign of
+ *    life, so a step whose connection is lost while it waits fails instead of hanging. A server
+ *    among `snapshotting`, which holds part of the release snapshot
+ *    ({@link releaseSnapshotServers}), gets the new image, the mode and the one the app's server
+ *    runs ({@link outgoingStep}) as its arguments, each checked first.
  */
 function extraServerSteps(
   plan: DeployPlan,
@@ -2089,7 +2091,7 @@ function extraServerSteps(
           : isCopy
             ? block(CHECK_IMAGE, 4)
             : []),
-        `    ssh_opts=(-i ${serversFile("key")} -o UserKnownHostsFile=${serversFile("known_hosts")} -F ${serversFile("config")} ${SSH_OPTS_BASE}${portOption(port)})`,
+        `    ssh_opts=(-i ${serversFile("key")} -o UserKnownHostsFile=${serversFile("known_hosts")} -F ${serversFile("config")} ${SSH_OPTS_BASE}${portOption(port)} -o ServerAliveInterval=30)`,
         // The storage server's volume first: nothing changes there without it.
         ...(storage.length === 0
           ? []
@@ -2117,7 +2119,7 @@ function extraServerSteps(
                 ...SCRIPT_ROOTS,
                 "set -eu",
                 `cd ${appFolder(plan)}`,
-                ...startLock(plan),
+                ...serverStartLock(server.name),
                 ...wakeStoppedLines(plan, server.name),
                 ...standbyStart(plan, server.name),
                 ...snapshotScheduleLines(plan, server.name),

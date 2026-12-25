@@ -141,7 +141,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
             echo "::error::The step for the server data was given no running version or mode it can use, so nothing changed there; re-run the workflow."
             exit 1
           fi
-          ssh_opts=(-i "$RUNNER_TEMP/opscrew-servers/key" -o UserKnownHostsFile="$RUNNER_TEMP/opscrew-servers/known_hosts" -F "$RUNNER_TEMP/opscrew-servers/config" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
+          ssh_opts=(-i "$RUNNER_TEMP/opscrew-servers/key" -o UserKnownHostsFile="$RUNNER_TEMP/opscrew-servers/known_hosts" -F "$RUNNER_TEMP/opscrew-servers/config" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30)
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/shop'
           scp "\${ssh_opts[@]}" opscrew/runtime/servers/data/compose.yaml "deploy@\${HOST}:/srv/apps/shop/compose.yaml"
           printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/db.env'
@@ -573,10 +573,8 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
           set -eu
           cd "$APPS_DIR"/shop
-          if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-deploy}" != rollback ]; then
-            exec 7> .start.lock
-            flock 7
-          fi
+          exec 7> .start.lock
+          flock -n 7 || { echo 'A snapshot, a restore or another change of the app is at work on the server data: this deploy waits until it ends.'; flock 7; }
           rm -f .database.changed
           target="\${1:-}"
           MODE="\${2:-}"
@@ -668,7 +666,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
             echo "::error::The step for the server box-2 was given no running version or mode it can use, so nothing changed there; re-run the workflow."
             exit 1
           fi
-          ssh_opts=(-i "$RUNNER_TEMP/opscrew-servers/key" -o UserKnownHostsFile="$RUNNER_TEMP/opscrew-servers/known_hosts" -F "$RUNNER_TEMP/opscrew-servers/config" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
+          ssh_opts=(-i "$RUNNER_TEMP/opscrew-servers/key" -o UserKnownHostsFile="$RUNNER_TEMP/opscrew-servers/known_hosts" -F "$RUNNER_TEMP/opscrew-servers/config" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30)
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/shop/services'
           scp "\${ssh_opts[@]}" opscrew/runtime/servers/box-2/compose.yaml "deploy@\${HOST}:/srv/apps/shop/compose.yaml"
           scp -r "\${ssh_opts[@]}" opscrew/runtime/services/orders "deploy@\${HOST}:/srv/apps/shop/services/"
@@ -1085,10 +1083,8 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
           set -eu
           cd "$APPS_DIR"/shop
-          if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-deploy}" != rollback ]; then
-            exec 7> .start.lock
-            flock 7
-          fi
+          exec 7> .start.lock
+          flock -n 7 || { echo 'A snapshot, a restore or another change of the app is at work on the server box-2: this deploy waits until it ends.'; flock 7; }
           rm -f .database.changed
           target="\${1:-}"
           MODE="\${2:-}"
@@ -2055,7 +2051,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           }
           OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
           exec 7> .start.lock
-          flock -w 900 7 || { echo '::error::A snapshot on the server data kept the app'\\''s start lock there for 15 minutes, so the rollback changed nothing there. Run opscrew rollback again.' >&2; exit 1; }
+          flock -w 900 7 || { echo '::error::A deploy, a snapshot or a restore on the server data kept the app'\\''s start lock there for 15 minutes, so the rollback changed nothing there. Let it end, then run opscrew rollback again.' >&2; exit 1; }
           mark() {
             (umask 077; printf 'target=%s\\nsaved=%s\\nchanged=%s\\nchoice=%s\\n' "$target" "$running" "$1" "$2" > .database.changed)
           }
@@ -2178,7 +2174,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           }
           OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
           exec 7> .start.lock
-          flock -w 900 7 || { echo '::error::A snapshot on the server box-2 kept the app'\\''s start lock there for 15 minutes, so the rollback changed nothing there. Run opscrew rollback again.' >&2; exit 1; }
+          flock -w 900 7 || { echo '::error::A deploy, a snapshot or a restore on the server box-2 kept the app'\\''s start lock there for 15 minutes, so the rollback changed nothing there. Let it end, then run opscrew rollback again.' >&2; exit 1; }
           mark() {
             (umask 077; printf 'target=%s\\nsaved=%s\\nchanged=%s\\nchoice=%s\\n' "$target" "$running" "$1" "$2" > .database.changed)
           }
@@ -2941,7 +2937,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           }
           OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
           exec 7> .start.lock
-          flock -w 900 7 || { echo '::error::A snapshot on the server data kept the app'\\''s start lock there for 15 minutes, so the rollback changed nothing there. Run opscrew rollback again.' >&2; exit 1; }
+          flock -w 900 7 || { echo '::error::A deploy, a snapshot or a restore on the server data kept the app'\\''s start lock there for 15 minutes, so the rollback changed nothing there. Let it end, then run opscrew rollback again.' >&2; exit 1; }
           mark() {
             (umask 077; printf 'target=%s\\nsaved=%s\\nchanged=%s\\nchoice=%s\\n' "$target" "$running" "$1" "$2" > .database.changed)
           }
@@ -3064,7 +3060,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           }
           OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
           exec 7> .start.lock
-          flock -w 900 7 || { echo '::error::A snapshot on the server box-2 kept the app'\\''s start lock there for 15 minutes, so the rollback changed nothing there. Run opscrew rollback again.' >&2; exit 1; }
+          flock -w 900 7 || { echo '::error::A deploy, a snapshot or a restore on the server box-2 kept the app'\\''s start lock there for 15 minutes, so the rollback changed nothing there. Let it end, then run opscrew rollback again.' >&2; exit 1; }
           mark() {
             (umask 077; printf 'target=%s\\nsaved=%s\\nchanged=%s\\nchoice=%s\\n' "$target" "$running" "$1" "$2" > .database.changed)
           }
