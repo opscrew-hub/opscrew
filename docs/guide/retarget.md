@@ -531,7 +531,9 @@ abort: both start it on AWS first.
 **Until you finish,** `npx opscrew retarget --abort` brings the app on AWS back, also after the
 switch, and removes what the move made: the server OpsCrew created, or only the app from your own.
 What the app wrote on the server since the switch is lost then, so it asks for the app's name first.
-With DNS elsewhere you point your domain back yourself, and OpsCrew waits for that.
+With DNS elsewhere you point your domain back yourself, and OpsCrew waits for that. Nothing is deleted
+until the app answers on AWS. If it doesn't come up there while your domain still leads to the server,
+OpsCrew starts the app on the server again.
 
 **`npx opscrew retarget --finish`** deletes the app's infrastructure on AWS, its database included, from
 a plan you approve. Before that it looks at the app's bucket there once more. It stops when a file

@@ -11,9 +11,9 @@ import { OpsCrewError, writeFileAtomic } from "@opscrew/core";
 import { z } from "zod";
 import { providerBucket, storageLogin } from "../provision";
 import { requireStorageKey } from "../provision/storage";
-import { storageEndpoint } from "../shared/app-env";
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { readValidJson } from "../shared/files";
+import { storageBucket } from "../shared/s3";
 import { olderPackage } from "../snapshot/cloud";
 import { serverDatabase } from "./managed-back-check";
 import {
@@ -237,14 +237,8 @@ async function targetOf(
     already: "The new bucket is there; set its key and run the command again to go on.",
   });
   const login = storageLogin(plan, key, cloudflare);
-  const endpoint = storageEndpoint(bucket, login);
-  if (endpoint === undefined) throw new Error(`No S3 endpoint is known for ${bucket.provider}.`);
   const { accessKeyId, secretAccessKey } = login;
-  // As OpsCrew's own calls sign there.
-  const region = ["contabo", "digitalocean"].includes(bucket.provider)
-    ? "us-east-1"
-    : bucket.region;
-  return { target: { endpoint, region, bucket: bucket.bucket, accessKeyId, secretAccessKey } };
+  return { target: { ...storageBucket(bucket, login), accessKeyId, secretAccessKey } };
 }
 
 /**
