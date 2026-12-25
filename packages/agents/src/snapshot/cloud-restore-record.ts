@@ -39,9 +39,20 @@ const UnfinishedSchema = z.object({
 });
 export type UnfinishedRestore = z.infer<typeof UnfinishedSchema>;
 
+const FilesSchema = z.object({
+  /** What was given: the snapshot's id, or a moment. */
+  of: z.string(),
+  /** Whether the database goes back first: with no `unfinished` restore, it has. */
+  withDatabase: z.boolean(),
+  /** When the first run began to write: what undoes them all is before it. */
+  began: z.string().optional(),
+});
+
 const RecordSchema = z.object({
   version: z.literal(1),
   unfinished: UnfinishedSchema.optional(),
+  /** The app's files that still have to go back. */
+  files: FilesSchema.optional(),
   /** The size of the data in a snapshot, for one that turned out larger than the app's now. */
   size: z.object({ snapshot: z.string(), bytes: z.number() }).optional(),
   /** The last load that ran from its start to its end, by its way. */

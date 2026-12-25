@@ -131,6 +131,8 @@ export interface RestorePlanFacts {
   readonly unknown: boolean;
   /** What brings back what the app had before an earlier run of this restore, where known. */
   readonly wayBack: string | undefined;
+  /** Whether the app's files go back too, stay as they are, or OpsCrew has none of them. */
+  readonly files: "too" | "stay" | "none";
   readonly signIn: string;
   readonly canStop: boolean;
 }
@@ -170,7 +172,7 @@ export function restoreLines(o: RestorePlanFacts): string[] {
     ? `as it was at ${taken}`
     : `from the snapshot ${backup.id} (${backup.automatic === true ? "a daily backup" : "taken by hand"}, ${taken})`;
   const whole = live.at === "ready" || live.at === "loaded";
-  const again = `opscrew restore ${backup.id}${flags}`;
+  const again = `opscrew restore ${backup.id}${o.files === "too" ? " --files" : ""}${flags}`;
   return [
     `It puts back the database ${o.database} of ${o.environment} ${what}. The database server ${o.instance} (${o.service}, ${o.region}, in ${o.account}) stays, with its address, its login and its settings.`,
     ...goesOn(o),
@@ -178,8 +180,17 @@ export function restoreLines(o: RestorePlanFacts): string[] {
       ? []
       : [
           `WHAT IS LOST: everything that was written to it after ${taken}, and what is written until the app has the old data.`,
-          `Only this database changes. Others on the same server, the app's files and its version stay as they are: if its tables have changed since ${taken}, deploy again afterwards, so that its migrations run.`,
+          `Only this database changes. Others on the same server and the app's version stay as they are: if its tables have changed since ${taken}, deploy again afterwards, so that its migrations run.`,
         ]),
+    ...(o.files === "too"
+      ? [
+          "The app's files go back to the same time after it, and have an approval of their own, asked for next. Without both approvals nothing is changed. If the database's restore fails, the files stay as they are.",
+        ]
+      : o.files === "stay"
+        ? [
+            `The app's files stay as they are now, so the old data may name files that are gone or have another content. With \`--files\` they go back to the same time too; \`opscrew restore ${backup.id} --only files${flags}\` does that later.`,
+          ]
+        : []),
     ...(whole || !live.back ? [] : [`The way back: ${wayBackLine(provider, facts, flags)}`]),
     ...(live.at === "loaded" ? [] : [awayLine(o.kind, o.chosen, facts.storageGb * GB, o.loads)]),
     ...(live.at !== "loaded" && o.chosen.way === "beside"

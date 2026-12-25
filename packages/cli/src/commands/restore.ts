@@ -13,7 +13,7 @@ import type { CliContext } from "../context";
 import { createPhaseDeps, servicesOf } from "../deps";
 import { CliExit, exitCodeFor, printError, REFUSED_EXIT_CODE } from "../exit";
 import { quietReporter } from "../reporter";
-import { refusePlanOnlyWithApprove, runApprovalPlanOnly } from "../ui/deploy";
+import { collect, refusePlanOnlyWithApprove, runApprovalPlanOnly } from "../ui/deploy";
 import { type AppEnvFlags, addEnvOption, chooseEnvironment, givenFlags } from "../ui/environment";
 import { printNextSteps } from "../ui/output";
 import { endProcess, stopSignal } from "../ui/stop";
@@ -34,8 +34,10 @@ interface RestoreFlags extends AppEnvFlags {
   keyFile?: string;
   /** `--confirm <name>`: in a script, the name typed to approve the restore. */
   confirm?: string;
-  /** `--approve <hash>`: in a script, the restore's hash an earlier run showed. */
-  approve?: string;
+  /** `--approve <hash>`: in a script, the hash an earlier run showed, once per approval. */
+  approve?: string[];
+  /** `--files`: at a cloud, the app's files go back too. */
+  files?: boolean;
   /** `--undo`: puts back what the app had before a restore at a cloud that was cut. */
   undo?: boolean;
   /** `--drill`: restore the snapshot into a throwaway copy to prove it, never the app's data. */
@@ -97,27 +99,24 @@ function checkDrillFlags(flags: RestoreFlags, id: string | undefined, given: str
 }
 
 /** `--undo` ends whichever restore was cut, so it takes nothing but its own approval. */
-function checkUndoFlags(
-  flags: RestoreFlags,
-  raw: string | undefined,
-  given: string,
-): string | undefined {
+function checkUndoFlags(flags: RestoreFlags, raw: string | undefined, given: string): string[] {
   const extra = [
     [raw !== undefined, "snapshot id"],
     [flags.drill === true, "--drill"],
     [flags.server === true, "--server"],
     [flags.only !== undefined, "--only"],
     [flags.allowOtherVersion === true, "--allow-other-version"],
+    [flags.files === true, "--files"],
     [flags.from !== undefined, "--from"],
     [flags.keyFile !== undefined, "--key-file"],
     [flags.skipOtherAppsCheck === true, "--skip-other-apps-check"],
   ] as const;
   const named = extra.filter(([set]) => set).map(([, name]) => name);
-  const approve = flags.approve?.trim();
+  const approve = (flags.approve ?? []).map((hash) => hash.trim());
   const wrong =
     named.length > 0
       ? `--undo takes no ${named.join(", ")}: it undoes the restore that hasn't ended.`
-      : approve !== undefined && !isPlanHash(approve)
+      : approve.some((hash) => !isPlanHash(hash))
         ? "--approve expects the 64-character SHA-256 hash an earlier run showed."
         : undefined;
   if (wrong === undefined) return approve;
@@ -131,11 +130,7 @@ function checkUndoFlags(
  * `--approve` hash. `given` holds the `--app`/`--env` flags the user gave, for the hints. Only a
  * drill goes without the snapshot's id (then the latest).
  */
-function checkFlags(
-  flags: RestoreFlags,
-  raw: string | undefined,
-  given: string,
-): string | undefined {
+function checkFlags(flags: RestoreFlags, raw: string | undefined, given: string): string[] {
   checkDrillFlags(flags, raw, given);
   if (flags.undo === true) return checkUndoFlags(flags, raw, given);
   const drill = flags.drill === true;
@@ -149,8 +144,8 @@ function checkFlags(
     ? `opscrew restore --drill${raw === undefined ? "" : ` ${raw}`}${given}`
     : `opscrew restore${flags.server === true ? " --server" : ""} ${id}${given}`;
   const what = drill ? "drill" : "restore";
-  const approve = flags.approve?.trim();
-  if (approve !== undefined && !isPlanHash(approve)) {
+  const approve = (flags.approve ?? []).map((hash) => hash.trim());
+  if (approve.some((hash) => !isPlanHash(hash))) {
     throw new OpsCrewError(
       "INVALID_INPUT",
       `--approve expects the 64-character SHA-256 ${what} hash an earlier run showed.`,
@@ -164,10 +159,22 @@ function checkFlags(
       { hint: `Run \`${command}\` without it.` },
     );
   }
+  if (flags.files === true && (drill || flags.only !== undefined)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      drill
+        ? "--drill takes no --files: it proves that the database's snapshot restores."
+        : "--files puts the files back beside the database, so it takes no --only.",
+      {
+        hint: `Run \`${command}\` without it${drill ? "" : ", or with `--only files` for the files alone"}.`,
+      },
+    );
+  }
   if (drill) return approve;
   const data = [
     [flags.only !== undefined, "--only"],
     [flags.allowOtherVersion === true, "--allow-other-version"],
+    [flags.files === true, "--files"],
     [flags.from !== undefined, "--from"],
     [flags.keyFile !== undefined, "--key-file"],
   ] as const;
@@ -209,7 +216,7 @@ function checkFlags(
 function restoreApprovals(
   ctx: CliContext,
   confirm: string | undefined,
-  approve: string | undefined,
+  approve: readonly string[],
 ): (base: ApprovalHandler, clock: Clock) => ApprovalHandler {
   return (base, clock) =>
     new FlagConfirmation(base, {
@@ -217,7 +224,7 @@ function restoreApprovals(
       kinds: ["remote-exec", "stack-apply", "host-apply"],
       what: "a restore",
       names: confirm === undefined ? [] : [confirm],
-      hashes: approve === undefined ? [] : [approve],
+      hashes: approve,
       interactive: ctx.isInteractive,
       print: ctx.stdout,
       clock,
@@ -277,7 +284,11 @@ export function register(program: Command, ctx: CliContext): void {
       "[id]",
       "The snapshot's id, as `opscrew snapshot list` shows it (with --drill, the latest by default)",
     )
-    .option("--only <service>", "Put back only this service's data")
+    .option("--only <service>", "Put back only this service's data (files: the app's files alone)")
+    .option(
+      "--files",
+      "On AWS, Azure and Google Cloud: put the app's files back to the snapshot's time too, after the database",
+    )
     .option(
       "--allow-other-version",
       "Put back the data alone of a snapshot taken while another version ran (the version that runs stays)",
@@ -317,7 +328,8 @@ export function register(program: Command, ctx: CliContext): void {
     )
     .option(
       "--approve <hash>",
-      "In a script: restore exactly as the restore with this hash, which an earlier run showed",
+      "In a script: restore exactly as the restore with this hash, which an earlier run showed; with --files, once per approval",
+      collect,
     )
     .addOption(skipOtherAppsOption("With --server"));
   addEnvOption(command)
@@ -329,6 +341,8 @@ export function register(program: Command, ctx: CliContext): void {
         "  opscrew restore <id>                          put a snapshot's data back",
         "  opscrew restore <id> --only db                only the service db",
         "  opscrew restore <id> --from offsite --key-file <path>   from the copy off the server",
+        "  opscrew restore <id> --files                  at a cloud: the database and the app's files",
+        "  opscrew restore <id or time> --only files     at a cloud: the app's files alone",
         "  opscrew restore --undo                        undo a restore at a cloud that was cut",
         "  opscrew restore --server <id>                 rebuild the server from it",
         "  opscrew restore --drill                       prove the latest snapshot restores",
@@ -339,7 +353,7 @@ export function register(program: Command, ctx: CliContext): void {
       const trimmed = raw?.trim();
       const given = givenFlags(flags);
       const approve = checkFlags(flags, trimmed, given);
-      refusePlanOnlyWithApprove(flags.planOnly, approve, `opscrew restore${given}`);
+      refusePlanOnlyWithApprove(flags.planOnly, approve[0], `opscrew restore${given}`);
       const id = trimmed ?? "";
       const json = flags.json === true;
       const { app, name, flag } = await chooseEnvironment(ctx, flags, "restore");
@@ -412,6 +426,7 @@ export function register(program: Command, ctx: CliContext): void {
             return stopping;
           },
           ...(only === undefined ? {} : { only }),
+          ...(flags.files === true ? { files: true } : {}),
           ...(flags.allowOtherVersion === true ? { allowOtherVersion: true } : {}),
           ...(flags.from === undefined ? {} : { from: flags.from }),
           ...(identity === undefined ? {} : { identity }),

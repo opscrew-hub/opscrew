@@ -204,12 +204,21 @@ describe("a restore of the app's own database, as typed", () => {
     expect((await type(["--undo"])).said).toContain("nothing to undo");
   });
 
+  it("--files is refused for an app without files at the cloud, and changes nothing", async () => {
+    const { live, type } = await deployed();
+    const { code, errors } = await type(["backup-1", "--files"]);
+    expect(code).not.toBe(0);
+    expect(errors).toContain("there are no files to put back. Nothing was changed.");
+    expect(live.data).toBe("own");
+  });
+
   it("--undo takes no id and no option of a restore", async () => {
     const { type } = await deployed();
     for (const args of [
       ["backup-1", "--undo"],
       ["--undo", "--drill"],
       ["--undo", "--only", "db"],
+      ["--undo", "--files"],
       ["--undo", "--approve", "abc"],
     ]) {
       const { code, errors } = await type(args);

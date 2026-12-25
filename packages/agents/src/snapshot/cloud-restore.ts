@@ -92,7 +92,7 @@ const ANSWER_POLLS = 8;
 /** What ends a load that the same run again would only repeat. */
 const FIXED = new Set(["password-rules", "bad-user", "not-loadable", "permission", "no-space"]);
 
-const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z$/;
+export const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z$/;
 
 /** One run at the cloud: where the database is, what it has, and who may change it. */
 interface Session {
@@ -115,7 +115,8 @@ interface Session {
 const failure = (message: string, hint: string) =>
   new OpsCrewError("COMMAND_FAILED", message, { hint });
 
-const again = ({ flags }: SnapshotRun, id: string) => `opscrew restore ${id}${flags}`;
+const again = ({ flags, withFiles }: SnapshotRun, id: string) =>
+  `opscrew restore ${id}${withFiles === id ? " --files" : ""}${flags}`;
 const undoing = ({ flags }: SnapshotRun) => `opscrew restore --undo${flags}`;
 
 /** Runs `job` of the data task as `name`. */
@@ -166,7 +167,7 @@ async function waitUntilFree(
 }
 
 /** The app's database, at a cloud whose package can restore it. */
-async function databaseOf(run: SnapshotRun, command: string): Promise<CopyPlace> {
+export async function databaseOf(run: SnapshotRun, command: string): Promise<CopyPlace> {
   const at = await cloudDatabase(run, command);
   const { connector } = at;
   if (!makesCopies(connector)) throw olderPackage(run.plan, "restore a snapshot");
@@ -238,9 +239,10 @@ async function keep(s: Session, record: RestoreRecord): Promise<void> {
     );
   });
 }
-const ended = async (s: Session) => {
-  const { unfinished: _done, ...rest } = s.record;
-  await keep(s, rest);
+/** The restore of the database has ended; `files` still go back only when it has the snapshot's data. */
+const ended = async (s: Session, files: "stay" | "go back") => {
+  const { unfinished: _done, files: after, ...rest } = s.record;
+  await keep(s, files === "go back" && after !== undefined ? { ...rest, files: after } : rest);
 };
 
 /** Deletes the throwaway servers `ids`; what the user is told of those that may still be there. */
@@ -316,7 +318,7 @@ async function wayBack(s: Session, stop: AbortSignal | undefined): Promise<strin
 }
 
 /** The snapshot `id`, or on Azure the point in time it says. */
-async function chosen(
+export async function chosen(
   run: SnapshotRun,
   at: CopyPlace,
   id: string,
@@ -342,7 +344,12 @@ async function chosen(
 }
 
 /** @throws OpsCrewError `INVALID_INPUT` for an option that a cloud's snapshot has nothing for. */
-function refuseOptions(run: SnapshotRun, id: string, o: RestoreSnapshotOptions, kind: string) {
+export function refuseOptions(
+  run: SnapshotRun,
+  id: string,
+  o: RestoreSnapshotOptions,
+  kind: string,
+) {
   const cloud = managedCloudName(run.plan.target.provider);
   const why =
     o.from !== undefined
@@ -358,6 +365,10 @@ function refuseOptions(run: SnapshotRun, id: string, o: RestoreSnapshotOptions, 
   });
 }
 
+/** Whether the app has a bucket that OpsCrew made. */
+const hasFiles = ({ plan }: SnapshotRun) =>
+  "components" in plan.target && plan.target.components.storage !== undefined;
+
 /** What Ctrl-C does now, by how far the run is. */
 type Phase = "before" | "load" | "after";
 
@@ -371,6 +382,8 @@ export async function restoreAtCloud(
   run: SnapshotRun,
   id: string,
   options: RestoreSnapshotOptions,
+  /** Asks for the files' own approval, once the database's is given with this hash. */
+  files?: (approved: string) => Promise<void>,
 ): Promise<RestoredSnapshot> {
   const { deps, plan, environment, flags } = run;
   const { provider } = plan.target;
@@ -441,6 +454,7 @@ export async function restoreAtCloud(
         unknown: kept && earlier?.run !== name,
         wayBack: before,
         signIn: `${signInLine(plugin.id, s.signInEndsAt)} run \`${again(run, backup.id)}\` again.`,
+        files: files !== undefined ? "too" : hasFiles(run) ? "stay" : "none",
         canStop: options.stop !== undefined,
       }),
       ...unseenDeployLines(run),
@@ -461,6 +475,7 @@ export async function restoreAtCloud(
     );
   }
   await deps.approvals.assertApprovedRemoteExec(hash);
+  await files?.(hash);
   requireLastingSignIn(run, s.signInEndsAt);
   await requireSameAccount(deps, plugin, connector, s.account);
 
@@ -478,7 +493,12 @@ export async function restoreAtCloud(
     ...(server === undefined ? {} : { server }),
   };
   // Without this record nothing is begun.
-  s.record = { ...s.record, unfinished };
+  const { files: _earlier, ...rest } = s.record;
+  s.record = {
+    ...rest,
+    unfinished,
+    ...(files === undefined ? {} : { files: { of: backup.id, withDatabase: true } }),
+  };
   await writeRestoreRecord(deps, s.record);
   await audited(run, "restore a database's snapshot", hash, `${backup.id} into ${instance}`);
 
@@ -723,7 +743,7 @@ async function giveUp(s: Session, why: string): Promise<OpsCrewError> {
     s,
     found.own.map((one) => one.id),
   );
-  if (left === undefined) await ended(s);
+  if (left === undefined) await ended(s, "stay");
   await audited(
     run,
     "restore a database's snapshot",
@@ -811,7 +831,7 @@ async function transfer(
       unfinished.server === undefined ? [] : [unfinished.server.id],
     );
     if (left !== undefined) deps.reporter.warn(left);
-    await ended(s);
+    await ended(s, "stay");
     throw failure(
       `The snapshot ${snapshot} wasn't restored: another restore of this database, begun meanwhile, loaded its own data first.`,
       `End that one: the command that began it goes on, or \`${undoing(run)}\` puts back what the app had. Then run \`${again(run, snapshot)}\` again.`,
@@ -886,7 +906,7 @@ async function finish(s: Session, signal: AbortSignal | undefined): Promise<Rest
       `Run \`${again(run, snapshot)}\` again: it only ends the restore.`,
     );
   }
-  if (left === undefined) await ended(s);
+  if (left === undefined) await ended(s, "go back");
   await audited(run, "restore a database's snapshot", hash, `${snapshot}: restored`);
   deps.reporter.success(
     `Restored ${snapshot} of ${environment} ${place(plan)}${answered === true ? ", and the app answers" : ""}.${back === undefined ? "" : ` The data as it was just before: \`${again(run, back)}\`.`}`,
@@ -938,8 +958,17 @@ export async function undoAtCloud(run: SnapshotRun): Promise<UndoneRestore> {
     );
   }
   const ids = copies.own.map((one) => one.id).sort();
+  // Cut after the database was done, only its server is left, and the files still go back.
+  const kept = live.at === "none" && unfinished?.step === "loaded" ? "go back" : "stay";
   if (live.at === "none" && ids.length === 0) {
-    if (unfinished !== undefined) await ended(s);
+    if (unfinished !== undefined) await ended(s, kept);
+    if (s.record.files?.withDatabase === true) {
+      const { of } = s.record.files;
+      deps.reporter.info(
+        `The database has the data of ${of}, and its restore has ended. Only the app's files aren't all back: \`opscrew restore ${of} --only files${flags}\` goes on with them. ${NOTHING_CHANGED}`,
+      );
+      return "nothing";
+    }
     deps.reporter.info(
       `No restore of ${environment} ${place(plan)} is unfinished, so there is nothing to undo. ${NOTHING_CHANGED}`,
     );
@@ -1022,7 +1051,7 @@ export async function undoAtCloud(run: SnapshotRun): Promise<UndoneRestore> {
   if (left !== undefined) {
     throw failure(`The app has its own data. ${left}`, `Run \`${undoing(run)}\` again.`);
   }
-  await ended(s);
+  await ended(s, kept);
   deps.reporter.success(
     live.at === "none"
       ? `Deleted what the restore left ${place(plan)}: ${listText(ids)}. The app's database wasn't changed.`

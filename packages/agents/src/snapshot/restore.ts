@@ -53,7 +53,8 @@ import { ON_DEMAND_FIELDS } from "../shared/created-copies";
 import { requireNoLeftPool } from "../shared/pool-record";
 import { serverWords } from "../shared/server-address";
 import { snapshotsAtCloud } from "./cloud";
-import { restoreAtCloud, type UndoneRestore, undoAtCloud } from "./cloud-restore";
+import { type UndoneRestore, undoAtCloud } from "./cloud-restore";
+import { restoreFromCloud } from "./cloud-restore-files";
 import { ensureColdFence } from "./cold-fence";
 import { coldPostgresPlan, coldPostgresScript, coldReceipt } from "./cold-postgres";
 import { requireNoFinishingCopies } from "./finishing-copies";
@@ -947,7 +948,14 @@ export async function restoreSnapshot(
   requireNoGameMigration(run.plan, `opscrew restore${run.flags}`, { flags: run.flags });
   if (run.plan.target.provider === "hosting") return restoreHostingSnapshot(run, id, options);
   hideIdentity(run, options.identity);
-  if (snapshotsAtCloud(run)) return restoreAtCloud(run, id, options);
+  if (snapshotsAtCloud(run)) return restoreFromCloud(run, id, options);
+  if (options.files === true) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `--files is for an app on AWS, Azure or Google Cloud. Elsewhere a snapshot has the app's kept folder in it. ${NOTHING_CHANGED}`,
+      { hint: `Run \`opscrew restore ${id}${run.flags}\` without it.` },
+    );
+  }
   requireSnapshotId(id);
   const target = snapshotTarget(run);
   if (target === "servers" && hasRemoteAppCopies(run.plan)) {
