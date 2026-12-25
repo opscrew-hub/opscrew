@@ -179,10 +179,15 @@ const COMPUTES: Record<ManagedCloudProvider, readonly string[]> = {
 function chooser(
   provider: ManagedCloudProvider,
   cloud: string,
+  domain: string | undefined,
   options: Pick<RetargetOptions, "option" | "choose">,
 ) {
+  // Without its load balancer, Google Cloud serves the app at an address of Google's alone.
+  const bare = ({ id }: DesignOption) => domain !== undefined && id === "gcp-lean";
   return async (all: readonly DesignOption[]): Promise<string> => {
-    const fits = all.filter(({ target }) => COMPUTES[provider].includes(target.serverType));
+    const fits = all.filter(
+      (option) => COMPUTES[provider].includes(option.target.serverType) && !bare(option),
+    );
     const [first] = fits;
     if (first === undefined) {
       throw new OpsCrewError(
@@ -198,7 +203,7 @@ function chooser(
       if (named !== undefined && fits.includes(named)) return named.id;
       throw new OpsCrewError(
         "INVALID_INPUT",
-        `${named === undefined ? `There is no option "${options.option}" on ${cloud}` : `A move doesn't go to ${named.title}: it needs the app on ${listText([...COMPUTES[provider]])}`}. Nothing was changed.`,
+        `${named === undefined ? `There is no option "${options.option}" on ${cloud}` : bare(named) ? `${named.title} has no load balancer that serves ${domain}, so the domain can't move there` : `A move doesn't go to ${named.title}: it needs the app on ${listText([...COMPUTES[provider]])}`}. Nothing was changed.`,
         { hint: `Choose one of: ${fits.map(({ id }) => id).join(", ")}.` },
       );
     }
@@ -471,7 +476,7 @@ async function start(
     },
     branch: old.cicd.branch,
     appName: old.app.name,
-    choose: chooser(provider, cloud, options),
+    choose: chooser(provider, cloud, domain, options),
   });
   const plan = newPlan(old, design.plan);
   requireSamePlaces(old, plan, cloud, design.chosen.title);

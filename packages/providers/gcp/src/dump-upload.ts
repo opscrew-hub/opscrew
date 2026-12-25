@@ -88,7 +88,10 @@ export async function startGcpDumpUpload(
       return { url, headers: { "content-range": range }, offset, bytes: size };
     }),
     async finish() {
-      const there = await tools.fetch("GET", `${API}/storage/v1/b/${bucket}/o/${object}?fields=size`);
+      const there = await tools.fetch(
+        "GET",
+        `${API}/storage/v1/b/${bucket}/o/${object}?fields=size`,
+      );
       if (there.status !== 404 && !succeeded(there)) {
         throw tools.refused(
           "Cloud Storage doesn't show the copy of the database",
