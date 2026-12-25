@@ -9,6 +9,7 @@ import { listText } from "@opscrew/core";
 import type { AzureComputeKind, AzureTarget, DeployPlan } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { DATA_TASK_NAME } from "../shared/data-task";
 import { deployedResources } from "../shared/managed-place";
 import type { LoadedAzurePlugin } from "./loader";
 
@@ -88,6 +89,8 @@ const PART_TYPES: Readonly<Record<string, AzurePart>> = {
 };
 
 function partOf({ type, name }: Pick<Held, "type" | "name">): AzurePart | undefined {
+  // The data task has an environment and a Key Vault that aren't the app's.
+  if (name === DATA_TASK_NAME) return undefined;
   if (COMPUTE_TYPES[type] !== undefined) return "compute";
   // The cache and its database.
   if (type === "azapi_resource") return name.startsWith("cache") ? "cache" : undefined;
@@ -194,10 +197,11 @@ const SETTINGS: Readonly<Record<string, (values: Values) => Record<string, unkno
 };
 
 /**
- * What `resources` are. While an app moves to another compute than `to`, Azure can have both: the
+ * What `all` are, without the data task's. While an app moves to another compute than `to`, Azure can have both: the
  * app still runs on the old one.
  */
-function partsOf(resources: readonly Held[], to?: AzureComputeKind): AzureParts {
+function partsOf(all: readonly Held[], to?: AzureComputeKind): AzureParts {
+  const resources = all.filter(({ name }) => name !== DATA_TASK_NAME);
   const kinds = new Set(resources.flatMap(({ type }) => COMPUTE_TYPES[type] ?? []));
   const compute = [...kinds].find((kind) => kind !== to) ?? [...kinds][0];
   const has = new Set<AzurePart>();
@@ -478,7 +482,7 @@ export function changesText(
     }
     if (smaller("database.backupRetentionDays")) {
       said.push(
-        `Its database's backups go back ${now("database.backupRetentionDays")} days instead of ${had.settings["database.backupRetentionDays"]}${keeps(["database.backupRetentionDays"])}.`,
+        `Its database's backups go back ${now("database.backupRetentionDays")} days instead of ${had.settings["database.backupRetentionDays"]}${keeps(["database.backupRetentionDays"])}. Azure deletes the older ones, also those you took by hand with \`opscrew snapshot\`.`,
       );
     }
   }

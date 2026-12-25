@@ -293,13 +293,19 @@ function describeCopyState(state: Exclude<CopyState, "recognized">, current: str
  * - `wording.recognized` names paths whose existing copy the caller knows is OpsCrew's own and
  *   untouched (a copy from before the marker, such as an earlier AWS deploy workflow): they join
  *   the shared approval as recognized copies.
+ * `wording.note` is in the details of each approval: what the user should know of these files.
  * Once anything is written, the plan records OpsCrew's version ({@link recordGeneratedBy}).
  */
 export async function approveAndWriteRenderedFiles(
   deps: Pick<PhaseDeps, "approvals" | "reporter" | "paths" | "clock" | "version">,
   root: string,
   files: readonly RenderedFile[],
-  wording: { what?: string; refused?: string; recognized?: readonly string[] } = {},
+  wording: {
+    what?: string;
+    refused?: string;
+    recognized?: readonly string[];
+    note?: string | undefined;
+  } = {},
 ): Promise<RenderedFile[]> {
   const diff = await diffRenderedFiles(root, files, { version: deps.version });
   const recognizedChanged: RenderedFile[] = [];
@@ -331,6 +337,7 @@ export async function approveAndWriteRenderedFiles(
       details: [
         ...diff.created.map((f) => `  new      ${f.path}`),
         ...recognizedChanged.map((f) => `  changed  ${f.path}`),
+        ...(wording.note === undefined ? [] : ["", wording.note]),
       ].join("\n"),
       artifacts,
     });
@@ -355,7 +362,12 @@ export async function approveAndWriteRenderedFiles(
     const approval = await deps.approvals.request({
       kind: "repo-write",
       title: `Replace ${file.path} (${stateText})`,
-      details: [`State: ${stateText}`, "", patch].join("\n"),
+      details: [
+        `State: ${stateText}`,
+        ...(wording.note === undefined ? [] : [wording.note]),
+        "",
+        patch,
+      ].join("\n"),
       confirmPhrase: file.path,
       artifacts,
     });

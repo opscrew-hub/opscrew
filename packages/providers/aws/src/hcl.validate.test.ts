@@ -11,6 +11,8 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { DATA_TASK } from "./__fixtures__/data-task";
+import { RELEASE } from "./__fixtures__/release";
 import { applyAwsOverrides, designAwsTarget, renderAwsHcl } from "./index";
 
 const execFileAsync = promisify(execFile);
@@ -43,7 +45,15 @@ const VARIANTS: ReadonlyArray<{
   appImage?: true;
   /** Also serve www.<domain> (the plan's dns.www). */
   www?: true;
+  /** The bucket has a lifecycle rule of the user's, and the state holds OpsCrew's. */
+  ownFileRules?: true;
 }> = [
+  {
+    name: "ecs-fargate, a bucket with a rule of the user's",
+    preset: "balanced",
+    sets: [],
+    ownFileRules: true,
+  },
   {
     name: "lambda-web, before its first image",
     preset: "lean",
@@ -239,7 +249,8 @@ describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute 
   for (const variant of VARIANTS) {
     it(variant.name, async () => {
       for (const name of await readdir(dir)) {
-        if (name.endsWith(".tf") || name === "cloud-init.yaml") await rm(path.join(dir, name));
+        if (name.endsWith(".tf") || ["cloud-init.yaml", "data-task.sh"].includes(name))
+          await rm(path.join(dir, name));
       }
       const { target } = designAwsTarget({
         facts: {
@@ -271,8 +282,22 @@ describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute 
         github: { owner: "acme", repo: "shop", environmentName: "prod" },
         containerPort: 3000,
         secretNames: ["API_KEY"],
+        dataTask: DATA_TASK,
+        // Those two can't run one.
+        ...(variant.sets.some((set) => /=(lambda|lightsail)-/.test(set))
+          ? {}
+          : { release: RELEASE }),
         // ec2-compose's SSH rule, with both address families (the plan's default).
         sshAllowedCidrs: ["0.0.0.0/0", "::/0"],
+        ...(variant.ownFileRules === true
+          ? {
+              fileRules: { yours: true },
+              stateResources: [
+                "aws_s3_bucket_lifecycle_configuration.uploads",
+                "terraform_data.files_since",
+              ],
+            }
+          : {}),
         ...(variant.appImage === true
           ? {
               appImage: `123456789012.dkr.ecr.us-east-1.amazonaws.com/opscrew-shop-prod@sha256:${"a".repeat(64)}`,

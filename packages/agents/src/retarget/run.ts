@@ -20,10 +20,13 @@ import { requireNoSharedPreviews } from "../previews/host";
 import { requireNoCloudflareMove } from "../provision/guard";
 import { platformBesideGitHub } from "../shared/git-platform";
 import { refuseMailServer } from "../shared/mail-server";
+import { managedDeployed } from "../shared/managed-cloud";
 import { runPhase } from "../shared/phase-status";
 import { serverAddress } from "../shared/server-address";
 import { hasExtraServers } from "../shared/servers";
 import { requireNoOtherApps } from "../shares/guard";
+import { restoredDatabase } from "../snapshot/cloud";
+import { requireNoUnfinishedRestore } from "../snapshot/cloud-restore-record";
 import { requireOldSideOpen } from "./closed";
 import { byItsData } from "./copied";
 import { dnssrvMove } from "./dnssrv";
@@ -358,6 +361,15 @@ export async function runRetarget(
     };
     await requireNoCopiesElsewhere(deps, plan, words);
     await requireNoRemovedServers(deps, plan, words);
+  }
+  // A restore of the cloud's database that hasn't ended has a server and data of its own there.
+  if (plan.retarget === undefined && (await managedDeployed(deps.paths, plan))) {
+    await requireNoUnfinishedRestore(
+      deps,
+      plan,
+      "move the app",
+      restoredDatabase(deps, plan, options.services?.engine),
+    );
   }
   await requireNoSharedPreviews(
     deps.paths,

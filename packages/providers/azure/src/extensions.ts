@@ -3,7 +3,7 @@ import type { AzureTarget } from "@opscrew/plan-schema";
 import { AzureProviderError } from "./connector";
 
 /**
- * The extensions of OpsCrew's own list that Azure has for PostgreSQL 16, each with the one it is
+ * The extensions of OpsCrew's own list that Azure has for PostgreSQL 16 and 17, each with the one it is
  * built on. https://learn.microsoft.com/azure/postgresql/extensions/concepts-extensions-versions
  */
 const EXTENSIONS: Readonly<Record<string, string | undefined>> = {

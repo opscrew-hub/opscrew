@@ -14,7 +14,6 @@ export {
   runAzureDestroy,
   runAzureDrift,
   runAzureLogs,
-  runAzureRestoreDrill,
   runAzureRotateSecrets,
   runAzureSnapshotList,
   runAzureSnapshotTake,
