@@ -260,6 +260,17 @@ export function olderText(
     : `${what} ${older.length === 1 ? "It costs" : "They cost"} money until you delete ${older.length === 1 ? "it" : "them"}: \`opscrew snapshot delete <its id>${flags}\`.`;
 }
 
+/** What Ctrl-C does, for a run that has something of its own to stop. */
+const STOPS: Readonly<Record<Course, string>> = {
+  new: "Ctrl-C before the load deletes the throwaway server and changes nothing; during the load, that goes on at the cloud by itself. ",
+  swap: "Ctrl-C before the change keeps the app's own data and deletes what was loaded; after that, the change goes on at the cloud by itself. ",
+  refill: "",
+  give: "",
+  open: "",
+  end: "",
+  over: "",
+};
+
 /** The approval's lines, but how to give it and its hash. */
 export function restoreLines(o: RestorePlanFacts): string[] {
   const { provider, backup, facts, live, flags, course } = o;
@@ -320,7 +331,7 @@ export function restoreLines(o: RestorePlanFacts): string[] {
       ? []
       : [
           "Don't deploy until it has ended: OpsCrew looks that no deploy runs, but can't keep one from starting. Workers and scheduled jobs lose their connections as the app does.",
-          `It runs from here, so keep this computer on and the terminal or AI app open. ${o.canStop && keepsFirst(course) ? `Ctrl-C before the ${course === "new" ? "load deletes the throwaway server and" : "change"} changes nothing; ${course === "new" ? "during the load, that goes on" : "after that, it goes on"} at the cloud by itself. ` : ""}After any stop, \`${again}\` goes on, and \`opscrew restore --undo${flags}\` puts back what the app had where it is still there. Until one of them has ended it, the throwaway server costs money.`,
+          `It runs from here, so keep this computer on and the terminal or AI app open. ${o.canStop ? STOPS[course] : ""}After any stop, \`${again}\` goes on, and \`opscrew restore --undo${flags}\` puts back what the app had where it is still there. Until one of them has ended it, the throwaway server costs money.`,
         ]),
     o.signIn,
   ];
