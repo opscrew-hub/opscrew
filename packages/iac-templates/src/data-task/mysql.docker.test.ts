@@ -443,6 +443,16 @@ ALTER DATABASE app CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;`,
     expect(finds()).toBe("40");
   });
 
+  it("locks no user out that it couldn't let in again", () => {
+    fresh(live, 40);
+    // MySQL lets only a user with that right change one that has it.
+    sql(live, "GRANT SYSTEM_USER ON *.* TO opscrew;");
+    expect(copies().last).toMatch(/^failed job=copy step=keeper reason=permission app=in /);
+    expect(finds()).toBe("40");
+    sql(live, "REVOKE SYSTEM_USER ON *.* FROM opscrew;");
+    expect(copies().last).toBe("done job=copy tables=3 rows=50");
+  });
+
   it("refuses a file that names its database, and a server that wouldn't take the password back", () => {
     fresh(live, 40);
     const before = look();
