@@ -27,6 +27,7 @@ import type { PromoteGitHubApi } from "../promote/types";
 import { requirePortainerConnection, requirePortainerToken } from "../provision/portainer";
 import type { ProvisionServices } from "../provision/types";
 import { runnerStatusLines } from "../runners";
+import type { CanaryState, UnfinishedPromotion } from "../scaling/canary";
 import { readReleases, releaseLines } from "../scaling/copies";
 import {
   appServerShell,
@@ -71,6 +72,7 @@ import { mailServerStatusLines } from "./mailcow";
 import { monitoringStatusReport } from "./monitoring";
 import { networkStatusLines, type UnpublishedPort } from "./network";
 import { otherAppsLines, secondAppPortsLines } from "./other-apps";
+import { promotionStatusReport } from "./promotion";
 import { replicaStatusLines } from "./replica";
 import {
   type ResourceReading,
@@ -81,7 +83,7 @@ import {
 import { readLinks, readPublishedPorts, serverShell, unpublishedOnNetwork } from "./servers";
 import { siteStatusReport } from "./site";
 import { type SnapshotStatus, snapshotStatusReport } from "./snapshots";
-import { type AppClosedStatus, type AppStoppedStatus, appStoppedReport } from "./stopped";
+import { type AppClosedStatus, type AppStoppedOnPurpose, appStoppedReport } from "./stopped";
 import { emailTerminationStatusReport, type PendingEmailTermination } from "./termination";
 
 /** Options of {@link readServerContainers} and {@link readComponentStatus}. */
@@ -281,10 +283,14 @@ export interface ComponentStatusReport {
   snapshot?: SnapshotStatus;
   /** Scaling controllers (crash-loop rollback, autoscaler) on the app's server (058, ADR 0042). */
   controllers?: ControllersStatus;
-  /** Whether the app was stopped on purpose (`.stopped` marker or Portainer status 2, 079). */
-  stopped?: AppStoppedStatus;
+  /** `opscrew stop` stopped the app, and it is still down since then: when and where (079, #590). */
+  stopped?: AppStoppedOnPurpose;
   /** `opscrew maintenance on` closed the app: since when, why and on which servers (107). */
   closed?: AppClosedStatus;
+  /** The canary on each server that has one: whether it runs or restarts, and how often (#611). */
+  canary?: CanaryState[];
+  /** A canary's promotion that never finished: where it is done, and what to run (#605). */
+  unfinishedPromotion?: UnfinishedPromotion;
   /** Servers at a `confirm-by-email` provider still awaiting email confirmation of termination. */
   awaitingTermination?: PendingEmailTermination[];
   /** Encryption at rest container state when `plan.dataEncryption` is enabled (081, FR-8119). */
@@ -420,8 +426,12 @@ async function serverStatusReport(
     const components = await componentsReport(deps, plan, home.options, openedShells);
     const stopped =
       components.status !== undefined && linuxGsmOf(plan) === undefined
-        ? await appStoppedReport(deps, plan, home.options, openedShells)
+        ? await appStoppedReport(deps, plan, home.options, openedShells, components.status)
         : undefined;
+    const promotion =
+      components.status !== undefined && appDeployed(plan)
+        ? await promotionStatusReport(deps, plan, home.options.services)
+        : { lines: [], canary: undefined, unfinishedPromotion: undefined };
     // The apps from other repositories on a server OpsCrew created, once it could be read (FR-3015).
     const others =
       isCloudTarget(plan.target) && components.status !== undefined
@@ -441,6 +451,7 @@ async function serverStatusReport(
       lines: joinBlocks(
         stopped?.lines ?? [],
         components.lines,
+        promotion.lines,
         others.map((line) => deps.redactor.redact(line)),
         sharedPorts.map((line) => deps.redactor.redact(line)),
         home.lines,
@@ -448,10 +459,12 @@ async function serverStatusReport(
         monitoring.lines,
       ),
       ...(monitoring.monitoring !== undefined ? { monitoring: monitoring.monitoring } : {}),
-      ...(stopped !== undefined && stopped.status.kind !== "absent"
-        ? { stopped: stopped.status }
-        : {}),
+      ...(stopped?.stopped === undefined ? {} : { stopped: stopped.stopped }),
       ...(stopped?.closed === undefined ? {} : { closed: stopped.closed }),
+      ...(promotion.canary === undefined ? {} : { canary: promotion.canary }),
+      ...(promotion.unfinishedPromotion === undefined
+        ? {}
+        : { unfinishedPromotion: promotion.unfinishedPromotion }),
     };
     // Nothing runs on a server, in Portainer or on this computer before provision ran.
     if (hasDeployment(plan) && linuxGsmOf(plan) === undefined) {

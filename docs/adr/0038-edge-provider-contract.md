@@ -94,3 +94,86 @@ all four providers in view so the contract is never shaped by one.
 - **The managed inputs:**
   - `renderHcl` takes `wordpressXmlrpc?` and `wafCustomRules?`; `designTarget` and `applyOverrides` take `wafCustomRules?`. Absent means true.
   - `wafCustomRules: false` turns CloudFront's probe function off like every other edge's rule. Behind a load balancer, the function and its association go and the estimate counts no Function calls; on `ec2-compose`, the function stays for the origin header and blocks nothing.
+
+## Addendum: an edge in front of OpsCrew Managed DNS (#599, 2026-12-25)
+
+`dns.provider: "dnssrv"` with `dns.edge` was refused, because the domain's records could only be A
+and AAAA at the server. OpsCrew writes those records after the infrastructure apply, through a
+records plan of their own, so an edge there isn't paired inside the Terraform root as D5's split
+DNS is.
+
+### What the official documentation says
+
+| | Bunny.net | Gcore | Fastly |
+|---|---|---|---|
+| Name below the apex | CNAME to `<name>.b-cdn.net` | CNAME to the account's `cl-….gcdn.co` | CNAME to the TLS configuration's hostname |
+| Zone apex | ALIAS/ANAME: [no stable anycast IP exists for A records](https://bunny.net/docs/cdn/custom-hostname) | ALIAS: [the resource needs a CNAME](https://docs.gcore.com/cdn/ssl-certificates/configure-lets-encrypt-certificate), and no apex addresses are published | [Anycast A and AAAA](https://www.fastly.com/documentation/guides/full-site-delivery/domains-and-origins/using-fastly-with-apex-domains/), which Fastly prefers to ALIAS |
+| Visitors' certificate | [Only once the name points at Bunny](https://bunny.net/docs/cdn/ssl-setup), and only when asked again | [By HTTP-01, only once the CNAME is there](https://docs.gcore.com/cdn/ssl-certificates/configure-lets-encrypt-certificate); up to 30 minutes for a new resource, and [given up after five failed attempts](https://docs.gcore.com/cdn/troubleshooting/an-ssl-certificate-isn-t-working-how-to-solve-to-issue) | [By DNS, before or while the traffic moves](https://www.fastly.com/documentation/guides/getting-started/domains/securing-domains/setting-up-tls-with-certificates-fastly-manages/), proved by a CNAME at `_acme-challenge.<name>` that must stay for the renewals |
+| Issuer a CAA must allow | `letsencrypt.org` | `letsencrypt.org` | `certainly.com` |
+
+The BunnyWay Terraform provider asks for the certificate inside the apply (`tls_enabled`). For a
+name that doesn't point at Bunny yet a create fails and removes the hostname, while an update that
+fails leaves it as it was. So the first apply creates the hostname without a certificate, and a
+second one turns it on.
+
+### Decisions
+
+- **Records:** below the apex a CNAME, at the apex A and AAAA when the edge publishes anycast
+  addresses, else ALIAS. Without the edge's hostname in the outputs OpsCrew stops; it never writes
+  the server's address for a name behind an edge. Each name changes in one call, and the records
+  plan shows the old and the new side.
+- **What stands in the way of a CNAME:** any record a write doesn't replace, the user's own TXT or MX
+  included. The preflight lists the name's records and stops on them before the edge exists.
+- **Validation records are written first,** before any name moves. The service refuses one while
+  another project holds a name below it, since it also proves the wildcard; no list shows that
+  beforehand. The names then stay as they were, and the next provision goes on with the records.
+- **ALIAS resolves at the DNS service's own servers,** so an edge that locates visitors by DNS may
+  serve them all from near those servers. The plan and the guide say so, with the way around it: a
+  subdomain such as `www.`.
+- **Order of a provision:**
+  1. Everything that can stop it is checked first: the service takes CNAME and ALIAS, the zone is
+     delegated where a certificate needs it, no foreign record holds a name, the server's
+     certificate token is there.
+  2. The infrastructure plan creates the edge, for Bunny without the visitors' certificate.
+     When it deletes an edge, a records plan first points the names at the server, after this
+     plan's approval and before its apply: refused, nothing changes, and no name is ever left at an
+     edge that is gone. `destroy` removes the names first for the same reason. Between that change
+     and the deploy the server still answers only the old edge, and both approvals say so; a stop
+     in between is recorded on this computer, and every later stop repeats it until a run finishes.
+     Names of an earlier domain are deleted first too. This computer's record of the last apply says
+     which; without it, the edge's address in the state's outputs does, and only names that point at
+     that address are deleted.
+     Names that an edit of the plan takes off the edge (another domain, none, no `www.`, or DNS
+     elsewhere with the edge gone) are read from this computer's record of the last apply and
+     deleted at the same point, by a removal plan that asks for the app's name.
+  3. The records plan points the names, and writes Fastly's validation records. Its approval says
+     how long HTTPS may fail, with Fastly too: its certificate comes some minutes after the
+     validation records. Waiting for it before the names move would not help: the server takes only
+     Fastly's traffic by then, so the app is unreachable either way until the deploy.
+  4. The server's own certificate comes by DNS-01 (Bunny, Gcore), through a host plan.
+     The server itself says whether it renews one; this computer's record counts only while the
+     server can't be asked. A plan that makes a new server needs the token before its approval.
+  5. For Bunny, OpsCrew waits up to 10 minutes for the names, after the TTL of the records it
+     replaced, then asks for a second infrastructure plan that turns the certificate on. That plan
+     may only create or update the edge's own resources: anything else waits for the next run's
+     first plan, with all its checks. A run that stops before it continues there next time.
+- **The server's own certificate:** HTTP-01 can't pass an edge that answers the challenge itself,
+  so for `shared-header` edges the server gets it by DNS-01 with an ACME token scoped to
+  `_acme-challenge.<domain>`. With `dns.www` it also covers `*.<domain>`, proved at the same name.
+  Fastly's edge uses OpsCrew's own CA and mTLS (D6), so nothing there needs that name, which holds
+  Fastly's CNAME. Fastly with `httpAllowedFrom: "any"` has no such certificate and is refused.
+- **CAA:** none beside a CNAME (DNS allows nothing there), and still none at the apex.
+
+### The contract
+
+- **`EdgeRootInput.certificateLater?: readonly string[]`:** given only when the domain's records are
+  written outside the root. The hostnames the edge must not ask a certificate for yet; empty when
+  there are none. Its presence also tells an edge that no DNS module of the root follows it: Fastly
+  leaves out the resource that waits for the validation, Gcore reads its CNAME target.
+- **`EdgeProviderTerraformRoot.certificateNeedsDns?: boolean`:** the edge's apply asks for a
+  certificate only for names that already point at it (Bunny).
+- Absent, every root renders byte for byte as before.
+- `edgeDnsOutputs` names what the records need, for Bunny and Gcore too. The root shows them under
+  generic output names (`edge_cname_target` and so on), so no code reads a provider's own.
+- `deployment.edgeNames` in the plan records which hostnames the certificate was asked for, and when
+  it was applied. Until then `status` and `verify` say HTTPS isn't ready at the edge.

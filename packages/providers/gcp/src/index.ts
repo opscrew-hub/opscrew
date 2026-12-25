@@ -154,8 +154,10 @@ export const GCP_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.secretNames === undefined ? {} : { secretNames: input.secretNames }),
       ...(input.appEnv === undefined ? {} : { appEnv: input.appEnv }),
       ...(input.stateResources === undefined ? {} : { stateResources: input.stateResources }),
+      ...(input.deployedDatabase === undefined ? {} : { deployedDatabase: input.deployedDatabase }),
       ...(input.fileRules === undefined ? {} : { fileRules: input.fileRules }),
       ...(input.dataTask === undefined ? {} : { dataTask: input.dataTask }),
+      ...(input.release === undefined ? {} : { release: input.release }),
       github: {
         owner,
         repo,
@@ -176,6 +178,7 @@ export const GCP_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.buildArgs === undefined ? {} : { buildArgs: input.buildArgs }),
       ...(input.secretNames === undefined ? {} : { secretNames: input.secretNames }),
       ...(input.appEnv === undefined ? {} : { appEnv: input.appEnv }),
+      ...(input.release === undefined ? {} : { release: input.release }),
       ...(input.wifProviderVar === undefined ? {} : { wifProviderVar: input.wifProviderVar }),
       ...(input.deployServiceAccountVar === undefined
         ? {}

@@ -70,6 +70,7 @@ export {
   SharedAlloyMetaSchema,
 } from "./alloy-shared";
 export {
+  APP_CONTROL_RUN_ID_ERE,
   type AppControlContainer,
   AppControlContainerSchema,
   type AppControlFacts,
@@ -82,6 +83,7 @@ export {
   type ClosedMarker,
   ClosedMarkerSchema,
   containersFingerprint,
+  KEEPS_RESTARTING_HINT,
   MAX_CLOSED_REASON,
   parseReadAppControlOutput,
   readAppControl,
@@ -90,6 +92,7 @@ export {
   STOPPED_MARKER,
   type StoppedMarker,
   StoppedMarkerSchema,
+  startedSinceStop,
 } from "./app-control";
 export { applyHostPlan, HostApplyError } from "./apply";
 export {
@@ -205,6 +208,7 @@ export {
   parseKamalProxyList,
   planCanaryRollout,
   readCanaryStatus,
+  UNNAMED_CANARY_IMAGES,
 } from "./canary";
 export {
   ADDON_PROJECTS,
@@ -512,6 +516,8 @@ export {
   renderDnsUpdaterScript,
 } from "./dns-updater";
 export {
+  type AppTlsLook,
+  appTlsLookCommand,
   DNSSRV_ACME_ENV_DIR,
   DNSSRV_ACME_ENV_FILE,
   DNSSRV_ACME_HOOK_SCRIPT,
@@ -532,6 +538,7 @@ export {
   dnssrvTlsTimer,
   type PlanDnssrvAcmeTlsOptions,
   planDnssrvAcmeTls,
+  readAppTls,
   renderDnssrvTlsScript,
 } from "./dnssrv-acme-tls";
 export {

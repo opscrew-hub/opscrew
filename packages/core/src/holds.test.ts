@@ -156,12 +156,28 @@ describe("the rendered checks", () => {
 
   it("reads a canary from its container, and from kamal-proxy once the container is gone", () => {
     expect(sh(WAITS, 'case "$*" in *service=canary*) echo c1 ;; esac')).toBe(true);
+    // Docker lists a container between two restarts as restarting, not as running (finding 15).
+    expect(sh(WAITS, 'case "$*" in *service=canary*status=restarting*) echo c1 ;; esac')).toBe(
+      true,
+    );
     const proxy = (list: string) =>
       `case "$*" in *service=app-proxy*) echo p1 ;; exec*) echo '${list}' ;; esac`;
     expect(sh(WAITS, proxy('{"a": {"rollout": {"enabled": true, "targets": []}}}'))).toBe(true);
     expect(sh(WAITS, proxy('{"a": {"rollout": {"targets": ["canary:80"]}}}'))).toBe(true);
     expect(sh(WAITS, proxy('{"a": {"rollout": {"enabled": false, "targets": []}}}'))).toBe(false);
     expect(sh(WAITS, proxy('{"a": {}}'))).toBe(false);
+  });
+
+  it("waits when Docker can't say whether a canary runs (#611, finding 1)", () => {
+    expect(sh(WAITS, "return 1")).toBe(true);
+    // The canary's containers were listed, the proxy's not.
+    expect(sh(WAITS, 'case "$*" in *service=app-proxy*) return 1 ;; esac')).toBe(true);
+    // A proxy that doesn't answer: only an app with a canary's container, in any state, waits.
+    const silent = (exited: string) =>
+      `case "$*" in *"ps -a"*service=canary*) ${exited} ;; *service=app-proxy*) echo p1 ;; exec*) return 1 ;; esac`;
+    expect(sh(WAITS, silent("echo c1"))).toBe(true);
+    expect(sh(WAITS, silent("return 1"))).toBe(true);
+    expect(sh(WAITS, silent(":"))).toBe(false);
   });
 });
 

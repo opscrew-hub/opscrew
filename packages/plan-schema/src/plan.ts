@@ -66,6 +66,7 @@ import {
 import { AbsolutePathSchema } from "./facts";
 import {
   checkLinuxGsmPublicPorts,
+  checkLinuxGsmRconPort,
   GameServerSchema,
   gameServerAgentOf,
   linuxGsmOf,
@@ -1562,6 +1563,7 @@ function checkGameServer(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       }
     }
     checkLinuxGsmPublicPorts(plan, ctx);
+    checkLinuxGsmRconPort(plan, ctx);
     if (plan.environment?.previews !== undefined) {
       issue(
         ["runtime"],
@@ -3515,6 +3517,19 @@ const DeployPlanFieldsSchema = z.strictObject({
        * older OpsCrew's apply), so another app on the server can't tell from here.
        */
       webPortsOpenTo: WebPortsOpenToSchema.optional(),
+      /**
+       * An edge that gets a hostname's certificate only once the hostname points at it, in front
+       * of OpsCrew Managed DNS (#599): the edge, the hostnames whose certificate the
+       * infrastructure plan asks for, and when that was applied. Without `at` it is asked and not
+       * applied yet. A hostname not listed doesn't point at the edge yet, as far as OpsCrew knows.
+       */
+      edgeNames: z
+        .strictObject({
+          edge: z.enum(["bunny", "gcore", "fastly"]),
+          hostnames: z.array(z.string().min(1)).min(1),
+          at: IsoDateTimeSchema.optional(),
+        })
+        .optional(),
       /** When the first deploy `opscrew verify` saw succeed started; set once, never updated. */
       firstDeployAt: IsoDateTimeSchema.optional(),
       /** When `opscrew destroy` removed the infrastructure. */
@@ -3655,7 +3670,7 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
       path: ["dns", "edge"],
       message:
         plan.dns.edge === "fastly"
-          ? 'cannot be combined with dns.provider: "cloudflare" yet: set dns.provider to "bunny" or "gcore"'
+          ? 'cannot be combined with dns.provider: "cloudflare" yet: set dns.provider to "bunny", "gcore" or "dnssrv"'
           : `cannot be combined with dns.provider: "cloudflare" yet: use dns.provider: "${plan.dns.edge}" or dns.provider: "none" with dns.edge: "${plan.dns.edge}"`,
     });
   }
@@ -3713,7 +3728,7 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
       code: "custom",
       path: ["dns", "provider"],
       message:
-        'cannot be "none" when dns.edge is "fastly": Fastly does not host DNS, so set dns.provider to "bunny" or "gcore"',
+        'cannot be "none" when dns.edge is "fastly": Fastly does not host DNS, so set dns.provider to "bunny", "gcore" or "dnssrv"',
     });
   }
   if (

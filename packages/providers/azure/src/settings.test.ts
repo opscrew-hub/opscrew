@@ -76,13 +76,17 @@ describe("the services an app on Azure is connected to (#540)", () => {
 
   it("are its managed database and cache, on every compute", () => {
     for (const compute of ["container-apps", "app-service", "vm-compose"]) {
-      const sets = [`compute=${compute}`];
-      expect(services(design([], sets))).toEqual({});
-      expect(services(design(["postgres", "redis"], sets))).toEqual({
+      const connected = (...kinds: Parameters<typeof design>[0]) => {
+        const { releaseCommand: _, ...rest } =
+          services(design(kinds, [`compute=${compute}`])) ?? {};
+        return rest;
+      };
+      expect(connected()).toEqual({});
+      expect(connected("postgres", "redis")).toEqual({
         database: { engine: "postgres" },
         cache: { tls: true },
       });
-      expect(services(design(["mysql"], sets))).toEqual({ database: { engine: "mysql" } });
+      expect(connected("mysql")).toEqual({ database: { engine: "mysql" } });
     }
   });
 });
@@ -230,6 +234,27 @@ describe("the infrastructure of an app on Azure (#540)", () => {
     }
   });
 
+  it.each([
+    ["postgres", undefined, "17"],
+    ["postgres", { engine: "postgres", version: "16" }, "16"],
+    ["mysql", undefined, "8.4"],
+    ["mysql", { engine: "mysql", version: "8.0.21" }, "8.0.21"],
+    // Previews, which the provider's own check refuses in the files.
+    ["postgres", { engine: "postgres", version: "19" }, "17"],
+    ["mysql", { engine: "mysql", version: "9.5" }, "8.4"],
+    // The plan moves the app to the other engine: a new server.
+    ["mysql", { engine: "postgres", version: "16" }, "8.4"],
+  ] as const)(
+    "makes a new %s server with its version of today, and one that is there keeps its own (%o)",
+    (kind, deployedDatabase, version) => {
+      for (const sets of [[], ["database.requireTls=true"], ["database.requireTls=false"]]) {
+        const extra = deployedDatabase === undefined ? {} : { deployedDatabase };
+        const file = files(design([kind], sets), extra)["database.tf"];
+        expect(file).toMatch(new RegExp(`\n  version\\s+= "${version}"\n`));
+      }
+    },
+  );
+
   it("makes a database with the disk that is asked for, of a size that Azure has (#558)", () => {
     const disk = (kind: string, ...sets: string[]) =>
       /(?:storage_mb|size_gb)\s+= (\d+)/.exec(
@@ -252,6 +277,19 @@ describe("the infrastructure of an app on Azure (#540)", () => {
       if (target.components.database) target.components.database.config.storageGb = wrong;
       expect(() => files(target)).toThrow(sizes);
     }
+  });
+
+  it("keeps the backups for 7 days when the plan has a number Azure doesn't take", () => {
+    const kept = (kind: "postgres" | "mysql", days: number) => {
+      const target = design([kind]);
+      if (target.components.database) target.components.database.config.backupRetentionDays = days;
+      return Number(
+        /backup_retention_days\s+= (\d+)/.exec(files(target)["database.tf"] ?? "")?.[1],
+      );
+    };
+    expect([7, 9, 35].map((days) => kept("postgres", days))).toEqual([7, 9, 35]);
+    expect([0, 3, 36, 9.5].map((days) => kept("postgres", days))).toEqual([7, 7, 7, 7]);
+    expect([1, 3, 0, 36].map((days) => kept("mysql", days))).toEqual([1, 3, 7, 7]);
   });
 
   it("asks a new version on Container Apps whether it listens before anybody gets it", () => {

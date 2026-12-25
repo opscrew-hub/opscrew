@@ -24,6 +24,55 @@ export function thirdPartyEdgeId(plan: DeployPlan): string | undefined {
 }
 
 /**
+ * True when an edge stands in front of a domain in OpsCrew Managed DNS (#599): the domain's records
+ * are written after the infrastructure apply and point at the edge, not at the server.
+ */
+export function usesDnssrvEdge(plan: Pick<DeployPlan, "dns">): boolean {
+  return (
+    plan.dns.provider === "dnssrv" && plan.dns.edge !== undefined && plan.dns.domain !== undefined
+  );
+}
+
+/**
+ * The hostnames that the edge in front of OpsCrew Managed DNS must not ask a certificate for yet,
+ * because they don't point at it (`EdgeProviderTerraformRoot.certificateNeedsDns`): those that
+ * `deployment.edgeNames` doesn't list for this edge. Empty for an edge without that need.
+ */
+export function certificateLaterHosts(plan: Pick<DeployPlan, "dns" | "deployment">): string[] {
+  const { domain, edge, www } = plan.dns;
+  if (!usesDnssrvEdge(plan) || domain === undefined || edge === undefined) return [];
+  if (edgeProvider(edge).terraform.root?.certificateNeedsDns !== true) return [];
+  const { edgeNames } = plan.deployment;
+  // A deployment that was destroyed took its edge along: a new one starts without certificates.
+  const recorded = plan.deployment.destroyedAt === undefined && edgeNames?.edge === edge;
+  const pointed = recorded ? edgeNames.hostnames : [];
+  return [domain, ...(www ? [`www.${domain}`] : [])].filter((host) => !pointed.includes(host));
+}
+
+/**
+ * True when the app's server gets its own certificate by DNS-01 through OpsCrew Managed DNS (#599):
+ * its edge proves itself with a secret header and answers Let's Encrypt's HTTP challenge itself, so
+ * the server's proxy could never get one. A host plan installs it and renews it on the server.
+ */
+export function usesDnssrvOriginCertificate(
+  plan: Pick<DeployPlan, "dns" | "environment">,
+): boolean {
+  if (!usesDnssrvEdge(plan) || plan.environment?.previews !== undefined) return false;
+  return (
+    plan.dns.edge !== undefined &&
+    edgeProvider(plan.dns.edge).capabilities.originAuth === "shared-header"
+  );
+}
+
+/**
+ * The folder of that certificate in the server's `/srv/edge/tls`, apart from the app's own, which
+ * every deploy replaces.
+ */
+export function dnssrvOriginFolder(app: string): string {
+  return `.dns01-${app}`;
+}
+
+/**
  * True when the server's web ports serve other apps' websites behind Cloudflare's proxy, as this
  * app has none (`target.sharedWeb: cloudflare`, spec 108).
  */

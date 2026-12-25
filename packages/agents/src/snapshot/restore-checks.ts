@@ -11,7 +11,7 @@ import {
   sha256Hex,
   type UnfinishedService,
 } from "@opscrew/core";
-import { type SnapshotPart, serviceSpec } from "@opscrew/iac-templates";
+import { canClose, type SnapshotPart, serviceSpec } from "@opscrew/iac-templates";
 import { APP_SERVER } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import { NOTHING_CHANGED } from "../promote/shared";
@@ -35,10 +35,17 @@ export interface RestoreSnapshotOptions {
    * ran, or one that records no version or no service's image.
    */
   allowOtherVersion?: boolean;
+  /** `--files`, at a cloud: the app's files go back to the snapshot's time too, after the database. */
+  files?: boolean;
   /** `--from offsite`: the copy in the off-server bucket, downloaded and decrypted here. */
   from?: "offsite";
   /** The recovery copy's age key, or its key file's text, for `--from offsite`. */
   identity?: string;
+  /**
+   * Called once a restore at a cloud is approved: `signal` then stops it, and what it says tells how
+   * the app is; `release` ends that.
+   */
+  stop?: () => { readonly signal: AbortSignal; readonly release: () => void };
   services?: RestoreServices;
 }
 
@@ -51,6 +58,8 @@ export interface RestoredSnapshot {
   services: { name: string; server?: string }[];
   /** The snapshot each machine took of its data just before, by server (`app` for one machine). */
   saved: Record<string, string>;
+  /** When a cloud's was taken: its id may not say it, as a server's does. */
+  savedAt?: string;
 }
 
 /** One machine's part of a snapshot to restore: its record, what runs there, what goes back. */
@@ -361,6 +370,12 @@ export async function approveRestore(run: SnapshotRun, input: RestoreApproval): 
         ? nativeGameLines(input.game, input.left !== undefined)
         : [
             "While it runs, the app's requests wait and the app stops until its data is back. OpsCrew first copies the data as it is now, and puts that copy back if the restore fails.",
+            // In a Portainer, an app that was stopped before stays so.
+            ...(input.approvalFile && input.left === undefined
+              ? [
+                  `Then the app starts, also one that \`opscrew stop\` had stopped.${canClose(plan) ? " One closed for maintenance stays closed." : ""}`,
+                ]
+              : []),
           ]),
     ...(input.left === undefined ? [] : [input.left.text]),
     ...(holders.length > 1

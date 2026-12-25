@@ -10,6 +10,12 @@ import { orText } from "@opscrew/core";
 import { z } from "zod";
 import { AbsContainerPathSchema, normalizeContainerPath } from "./companions";
 import { EnvVarNameSchema, PortSchema } from "./enums";
+import {
+  LINUXGSM_RCON_PROTOCOLS,
+  linuxGsmRconGame,
+  linuxGsmRconRefusal,
+  linuxGsmRconTransport,
+} from "./linuxgsm-rcon";
 import { type PublicPort, PublicPortProtocolSchema } from "./public-ports";
 
 /** Every day-to-day action the game-server standing approval may permit (ADR 0043 D2). */
@@ -140,9 +146,10 @@ export type LinuxGsmAptPackage = z.output<typeof LinuxGsmAptPackageSchema>;
 /**
  * Checks `rcon` against the runtime (feature 091, spec FR-9102), for the plan's agent and the
  * declared app's `game` and `game.agent`: natively, `rcon` takes only a dialect that runs on bare
- * metal, with that dialect's `linuxgsm.serverScript`. `rconPath` is where `rcon` sits. Without a
- * dialect, {@link checkGameRcon} refuses `rcon` natively; `console: rcon` natively is
- * {@link checkGameRuntime}'s.
+ * metal, with that dialect's `linuxgsm.serverScript`, or with `console: rcon` the protocol of the
+ * game's entry in `LINUXGSM_RCON_GAMES` and no dialect (#600). `rconPath` is where `rcon` sits.
+ * Without a dialect, {@link checkGameRcon} refuses `rcon` beside another console; a game without
+ * an entry is {@link checkGameRuntime}'s.
  */
 export function checkGameRconRuntime(
   game: {
@@ -155,6 +162,36 @@ export function checkGameRconRuntime(
   rconPath: readonly (string | number)[],
 ): void {
   const dialect = game.rcon?.dialect;
+  const native = game.runtime === "linuxgsm" && game.console === "rcon";
+  const named = game.rcon?.protocol;
+  if (!native && LINUXGSM_RCON_PROTOCOLS.some((protocol) => protocol === named)) {
+    ctx.addIssue({
+      code: "custom",
+      path: [...rconPath, "protocol"],
+      message: `is ${named}, which only some games on bare metal speak, with runtime: linuxgsm and console: rcon; set ${orText([...GAME_RCON_PROTOCOLS])}`,
+    });
+    return;
+  }
+  if (native && game.rcon !== undefined) {
+    const own = linuxGsmRconGame(game.linuxgsm?.serverScript);
+    if (own === undefined) return;
+    const script = game.linuxgsm?.serverScript;
+    const protocol = game.rcon.protocol ?? "source";
+    if (dialect !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: [...rconPath, "dialect"],
+        message: `is ${dialect}, which isn't ${script}'s; remove dialect: console: rcon needs none`,
+      });
+    } else if (protocol !== own.protocol) {
+      ctx.addIssue({
+        code: "custom",
+        path: [...rconPath, "protocol"],
+        message: `is ${game.rcon.protocol ?? "left out, which means source"}, but ${script} speaks ${own.protocol}; set protocol: ${own.protocol}`,
+      });
+    }
+    return;
+  }
   // `console: rcon` natively keeps checkGameRuntime's message alone.
   if (game.runtime === "linuxgsm" && dialect !== undefined && game.console !== "rcon") {
     const own: GameRconDialect = GAME_RCON_DIALECTS[dialect];
@@ -197,12 +234,25 @@ export function checkGameRuntime(
           'is required with runtime: "linuxgsm": set linuxgsm.serverScript (for example { serverScript: "armarserver" })',
       });
     }
-    // Natively, console commands go only through the game's tmux session; RCON serves controls.
-    if (game.console === "attach" || game.console === "rcon") {
+    // Natively, console commands go through the game's tmux session, or over RCON for the games
+    // OpsCrew sets RCON up for (#600).
+    const script = game.linuxgsm?.serverScript;
+    if (game.console === "attach") {
       ctx.addIssue({
         code: "custom",
         path: ["console"],
-        message: `cannot be "${game.console}" with runtime: "linuxgsm": bare-metal LinuxGSM sends console commands through the game's tmux session, so set console to "linuxgsm"${game.console === "rcon" ? ' (or use runtime: "docker" to reach the game over RCON)' : ""}`,
+        message:
+          'cannot be "attach" with runtime: "linuxgsm": bare-metal LinuxGSM sends console commands through the game\'s tmux session, so set console to "linuxgsm"',
+      });
+    } else if (
+      game.console === "rcon" &&
+      script !== undefined &&
+      linuxGsmRconGame(script) === undefined
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["console"],
+        message: `cannot be "rcon" with runtime: "linuxgsm" and linuxgsm.serverScript: ${script}: ${linuxGsmRconRefusal(script)}. Set console to "linuxgsm", which sends console commands through the game's tmux session (or use runtime: "docker" to reach the game over RCON)`,
       });
     }
   } else if (game.linuxgsm !== undefined) {
@@ -228,8 +278,9 @@ export const GAME_RCON_PASSWORD_MIN_LENGTH = 24;
  */
 export const GAME_RCON_PROTOCOLS = ["source", "bercon"] as const;
 
-export const GameRconProtocolSchema = z.enum(GAME_RCON_PROTOCOLS, {
-  error: `must be one of: ${GAME_RCON_PROTOCOLS.join(", ")}, the RCON protocols OpsCrew speaks; leave it out for source`,
+/** Those, and the ones only a bare-metal game of `LINUXGSM_RCON_GAMES` speaks (#601). */
+export const GameRconProtocolSchema = z.enum([...GAME_RCON_PROTOCOLS, ...LINUXGSM_RCON_PROTOCOLS], {
+  error: `must be one of: ${GAME_RCON_PROTOCOLS.join(", ")}, the RCON protocols OpsCrew speaks, or for some games on bare metal ${LINUXGSM_RCON_PROTOCOLS.join(", ")}; leave it out for source`,
 });
 export type GameRconProtocol = z.output<typeof GameRconProtocolSchema>;
 
@@ -317,7 +368,8 @@ export const GameServerRconSchema = z
   .strictObject({
     /**
      * RCON's port: TCP for `source`, UDP for `bercon` (spec FR-9103). Reached only on the agent's
-     * private network in Docker and on the loopback address natively; never a public port.
+     * private network in Docker and on the loopback address natively; never a public port, but for
+     * the bare-metal games whose console answers on the game's own (`LINUXGSM_RCON_GAMES`, #601).
      */
     port: PortSchema,
     /** The app variable the game reads RCON's password from, such as `RCON_PASSWORD`. */
@@ -2426,6 +2478,129 @@ export function checkLinuxGsmPortGrants(
 }
 
 /**
+ * With `console: rcon` natively (#600), refuses a `writableConfigs` grant, read or write, on a
+ * setting OpsCrew writes for RCON: nobody reads its password or turns it on, off or elsewhere
+ * through config-edit. Settings are compared by name in the same file, whatever the grant's format.
+ */
+export function checkLinuxGsmRconGrants(
+  game: {
+    readonly linuxgsm?: LinuxGsmConfig | undefined;
+    readonly agent?:
+      | {
+          readonly console?: GameServerConsole | undefined;
+          readonly rcon?: GameServerRcon | undefined;
+          readonly writableConfigs?: readonly GameServerWritableConfig[] | undefined;
+        }
+      | undefined;
+  },
+  ctx: z.core.$RefinementCtx,
+): void {
+  const { agent } = game;
+  if (agent?.console !== "rcon" || agent.rcon === undefined) return;
+  const own = linuxGsmRconGame(game.linuxgsm?.serverScript);
+  for (const [index, grant] of (agent.writableConfigs ?? []).entries()) {
+    const file = normalizeGameRelativePath(grant.path);
+    const pointers = (own?.writes ?? [])
+      .filter((write) => write.root === gameConfigRoot(grant) && write.file === file)
+      .flatMap((write) => [write.password, write.port, write.enabled?.pointer, write.address])
+      .filter((pointer) => pointer !== undefined);
+    if (pointers.length === 0) continue;
+    // An XML attribute's own name says nothing about its setting.
+    const names = new Set(
+      pointers
+        .map((pointer) => pointerKey(pointer).toLowerCase())
+        .filter((name) => !name.startsWith("@")),
+    );
+    const refuse = (path: (string | number)[], name: string, what: string) =>
+      ctx.addIssue({
+        code: "custom",
+        path: ["agent", "writableConfigs", index, ...path],
+        message: `names ${name} of ${grant.path}, a setting of the game's RCON, which only OpsCrew writes with console: rcon and nobody reads or changes through config-edit; remove this ${what}`,
+      });
+    if ("fields" in grant) {
+      for (const [at, { pointer }] of grant.fields.entries()) {
+        if (
+          names.has(pointerKey(pointer).toLowerCase()) ||
+          pointers.some((one) => pointersOverlap(one, pointer, true))
+        ) {
+          refuse(["fields", at, "pointer"], pointer, "field");
+        }
+      }
+    } else {
+      for (const [at, key] of grant.allowedKeys.entries()) {
+        const same = pointers.some((one) =>
+          one.toLowerCase().split("/").includes(key.toLowerCase()),
+        );
+        if (same || names.has(key.toLowerCase())) refuse(["allowedKeys", at], key, "key");
+      }
+    }
+  }
+}
+
+/**
+ * With `console: rcon` natively (#600), RCON's port against the public ports. OpsCrew opens no port
+ * for RCON, so its number is not among the public ports of RCON's own transport; a game whose RCON
+ * answers at the game's own number needs that number to be the game's.
+ */
+export function checkLinuxGsmRconPort(
+  plan: {
+    readonly app: { readonly publicPorts?: readonly PublicPort[] | undefined };
+    readonly gameServer?: GameServerSettings | undefined;
+  },
+  ctx: z.core.$RefinementCtx,
+): void {
+  const agent = plan.gameServer?.agent;
+  const script = linuxGsmOf(plan)?.serverScript;
+  const own = linuxGsmRconGame(script);
+  if (agent?.console !== "rcon" || agent.rcon === undefined || own === undefined) return;
+  const transport = linuxGsmRconTransport(own);
+  const { port } = agent.rcon;
+  const published = plan.app.publicPorts ?? [];
+  const index = published.findIndex((one) => one.port === port && one.protocol === transport);
+  if (own.port === "public") {
+    // The console answers where players connect (#601), so this is one of the game's public ports.
+    const open = published.flatMap((one) => (one.protocol === transport ? [one.port] : []));
+    if (index === -1 && open.length > 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["gameServer", "agent", "rcon", "port"],
+        message: `is ${port}, but ${script}'s console answers on ${transport} at the game's own public port; set it to ${orText(open.map(String))}, the one players connect to`,
+      });
+    }
+    return;
+  }
+  if (index !== -1) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["app", "publicPorts", index],
+      message: `is ${port}/${transport}, where ${script}'s RCON answers: a public port would let anyone on the internet try its password. ${
+        own.port === "game"
+          ? `Remove it: players need only ${port}/udp`
+          : "Remove it, or give RCON another port in gameServer.agent.rcon.port"
+      }`,
+    });
+  }
+  if (own.port !== "game") return;
+  const udp = published.flatMap((one) => (one.protocol === "udp" ? [one.port] : []));
+  // `rcon.port` can name the wrong one of several public udp ports; the game's own is among them.
+  for (const [at, one] of published.entries()) {
+    if (at === index || one.protocol !== "tcp" || !udp.includes(one.port)) continue;
+    ctx.addIssue({
+      code: "custom",
+      path: ["app", "publicPorts", at],
+      message: `is ${one.port}/tcp, and ${one.port}/udp is public too: ${script}'s RCON answers on tcp at the game's own port, so if players connect to ${one.port}, anyone on the internet could try its password. Remove it: players need only ${one.port}/udp`,
+    });
+  }
+  if (udp.length > 0 && !udp.includes(port)) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["gameServer", "agent", "rcon", "port"],
+      message: `is ${port}, but ${script}'s RCON answers on tcp at the game's own port, which is a public udp port; set it to ${orText(udp.map(String))}`,
+    });
+  }
+}
+
+/**
  * With `linuxgsm.ports`, the public ports' moved ports are exactly the native game's
  * `app.publicPorts`, with the same protocols, and no other port is there (spec FR-9403). Called
  * from the plan's game-server rules.
@@ -3482,10 +3657,8 @@ export const GameMigrationSchema = z.strictObject(
 export type GameMigration = z.output<typeof GameMigrationSchema>;
 
 /** What each RCON protocol runs over. */
-const RCON_TRANSPORTS = { source: "tcp", bercon: "udp" } as const satisfies Record<
-  GameRconProtocol,
-  "tcp" | "udp"
->;
+const rconTransport = (protocol: GameRconProtocol): "tcp" | "udp" =>
+  linuxGsmRconTransport({ protocol });
 
 /**
  * RCON's port among a native game's ports (094 spec FR-9403, plan.md Q9): a port with
@@ -3497,7 +3670,46 @@ function checkRconPort(
   offset: number,
   rcon: GameServerRcon | undefined,
   ctx: z.core.$RefinementCtx,
+  consoleRcon?: string,
 ): void {
+  const game = linuxGsmRconGame(consoleRcon);
+  if (game !== undefined && rcon !== undefined) {
+    // #600: `console: rcon` natively. The port is listed, so that design moves it with the others
+    // and no other game takes it, and never public.
+    const transport = linuxGsmRconTransport(game);
+    if (game.port === "public") {
+      // The game's own port, already listed as the one players use (#601).
+      const played = ports.filter(
+        (entry) => entry.protocol === transport && entry.public && entry.set !== "agent",
+      );
+      if (!played.some((entry) => entry.default + offset === rcon.port)) {
+        const where = played.map((entry) => String(entry.default + offset));
+        ctx.addIssue({
+          code: "custom",
+          path: ["agent", "rcon", "port"],
+          message: `is ${rcon.port}, but ${consoleRcon}'s console answers on ${transport} at the game's own public port; ${where.length === 0 ? "list that port in linuxgsm.ports" : `set it to ${orText(where)}, the one players connect to`}`,
+        });
+      }
+      return;
+    }
+    const index = ports.findIndex(
+      (entry) => entry.default + offset === rcon.port && entry.protocol === transport,
+    );
+    const entry = ports[index];
+    const set = game.port === "game" ? "derived" : "agent";
+    const wanted = `{ name: rcon, protocol: ${transport}, default: ${rcon.port - offset}, public: false, set: ${set} }`;
+    if (entry === undefined || entry.set !== set || entry.public) {
+      ctx.addIssue({
+        code: "custom",
+        path: entry === undefined ? ["agent", "rcon", "port"] : ["linuxgsm", "ports", index],
+        message:
+          entry === undefined
+            ? `is ${rcon.port}, and ${consoleRcon}'s RCON answers there on ${transport}, which linuxgsm.ports doesn't list; add ${wanted}`
+            : `is where ${consoleRcon}'s RCON answers, so it must be private and ${set === "agent" ? "written by the agent" : "follow the game's own port"}; make it ${wanted}`,
+      });
+    }
+    return;
+  }
   for (const [index, entry] of ports.entries()) {
     const moved = entry.default + offset;
     if (entry.set !== "agent" || rcon?.port === moved) continue;
@@ -3522,7 +3734,7 @@ function checkRconPort(
   }
   // The agent's own port, else any port of that number: another protocol leaves RCON's port free.
   const protocol = rcon.protocol ?? "source";
-  const transport = RCON_TRANSPORTS[protocol];
+  const transport = rconTransport(protocol);
   const own = there.filter((entry) => entry.set === "agent");
   const listed = own.length > 0 ? own : there;
   const [first] = listed;
@@ -3592,6 +3804,7 @@ export const GameServerSchema = z
       });
     }
     checkLinuxGsmPortGrants(gameServer.linuxgsm, gameServer.agent?.writableConfigs, ctx);
+    if (runtime === "linuxgsm") checkLinuxGsmRconGrants(gameServer, ctx);
     if (runtime !== "linuxgsm") {
       for (const [index, entry] of (gameServer.agent?.writableConfigs ?? []).entries()) {
         if (!("fields" in entry) || entry.root === undefined) continue;
@@ -3623,7 +3836,13 @@ export const GameServerSchema = z
       }
     }
     if (ports !== undefined) {
-      checkRconPort(ports, gameServer.linuxgsm?.portOffset ?? 0, gameServer.agent?.rcon, ctx);
+      checkRconPort(
+        ports,
+        gameServer.linuxgsm?.portOffset ?? 0,
+        gameServer.agent?.rcon,
+        ctx,
+        gameServer.agent?.console === "rcon" ? gameServer.linuxgsm?.serverScript : undefined,
+      );
     }
     if (gameServer.migration !== undefined && gameServer.migration.from.runtime === runtime) {
       ctx.addIssue({
@@ -3654,6 +3873,50 @@ export function linuxGsmOf(plan: {
   readonly gameServer?: GameServerSettings | undefined;
 }): LinuxGsmConfig | undefined {
   return plan.gameServer?.runtime === "linuxgsm" ? plan.gameServer.linuxgsm : undefined;
+}
+
+/**
+ * A native game's ports on its server, `<port>/<tcp|udp>`: `linuxgsm.ports` moved by `portOffset`,
+ * public and loopback-only alike (feature 094), and with `console: rcon` RCON's own (#600), so a
+ * game without `ports` keeps it for itself too.
+ */
+export function linuxGsmPortSpecs(plan: {
+  readonly gameServer?: GameServerSettings | undefined;
+}): string[] {
+  const linuxgsm = linuxGsmOf(plan);
+  const offset = linuxgsm?.portOffset ?? 0;
+  const ports = (linuxgsm?.ports ?? []).map(
+    (entry) => `${entry.default + offset}/${entry.protocol}`,
+  );
+  const rcon = linuxGsmRconPort(plan);
+  return rcon === undefined || ports.includes(rcon) ? ports : [...ports, rcon];
+}
+
+/**
+ * Where RCON of a native game with `console: rcon` answers, `<port>/<tcp|udp>` (#600), when OpsCrew
+ * keeps that port off the public ones; none for a console on the game's own public port (#601).
+ */
+export function linuxGsmRconPort(plan: {
+  readonly gameServer?: GameServerSettings | undefined;
+}): string | undefined {
+  const agent = gameServerAgentOf(plan);
+  const game = linuxGsmRconGame(linuxGsmOf(plan)?.serverScript);
+  if (agent?.console !== "rcon" || agent.rcon === undefined || game === undefined) return undefined;
+  if (game.port === "public") return undefined;
+  return `${agent.rcon.port}/${linuxGsmRconTransport(game)}`;
+}
+
+/**
+ * True when RCON of this native game takes a token the game makes (Satisfactory, #601): its owner
+ * gives it to OpsCrew, which can't generate it.
+ */
+export function linuxGsmRconToken(plan: {
+  readonly gameServer?: GameServerSettings | undefined;
+}): boolean {
+  return (
+    gameServerAgentOf(plan)?.console === "rcon" &&
+    linuxGsmRconGame(linuxGsmOf(plan)?.serverScript)?.token === true
+  );
 }
 
 /**

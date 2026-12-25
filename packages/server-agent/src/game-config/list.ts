@@ -35,8 +35,12 @@ export type ListedValue =
 /** The limits of a setting nobody described: what the plan and JavaScript hold exactly. */
 const ANY = { maxLength: 256, min: Number.MIN_SAFE_INTEGER, max: Number.MAX_SAFE_INTEGER } as const;
 
-/** The formats whose values are text, where only its look says what a value is. */
-const TEXT_FORMATS: ReadonlySet<GameConfigFormat> = new Set([
+/**
+ * The formats whose values are text, where only its look says what a value is. In the others a value
+ * has a type of its own: there an agent doesn't write a text in a number's place (armacfg, sii, lua
+ * and toml), or changes the value's type for the game by doing so (json and yaml).
+ */
+export const TEXT_FORMATS: ReadonlySet<GameConfigFormat> = new Set([
   "ini",
   "properties",
   "keyvalue",

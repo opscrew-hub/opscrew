@@ -59,6 +59,11 @@ function formatOutput(name: string, expr: string): string[] {
   return [`output "${name}" {`, `  value = ${expr}`, "}", ""];
 }
 
+/** `values` as an HCL list of strings (hostnames, which need no escaping). */
+function hclList(values: readonly string[]): string {
+  return `[${values.map((value) => `"${value}"`).join(", ")}]`;
+}
+
 /** Renders Bunny.net's root Terraform module block, variables, outputs, and tfvars. */
 export function renderBunnyRoot(input: EdgeRootInput): EdgeRootContribution {
   const { recordName, wwwRecordName } = bunnyRecordNames(input.domain, input.zone);
@@ -153,6 +158,9 @@ export function renderBunnyRoot(input: EdgeRootInput): EdgeRootContribution {
       ? ([["origin_host", `coalesce(${input.ipv4Expr}, ${input.ipv6Expr})`]] as [string, string][])
       : []),
     ["proxied", "var.bunny_proxied"],
+    ...(input.certificateLater === undefined || input.certificateLater.length === 0
+      ? []
+      : ([["certificate_later", hclList(input.certificateLater)]] as [string, string][])),
     ["waf_custom_rules", "var.bunny_waf_custom_rules"],
     ...(input.wordpress === true
       ? ([["wordpress", "var.bunny_wordpress"]] as [string, string][])

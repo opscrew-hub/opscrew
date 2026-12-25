@@ -4,21 +4,20 @@
  * Zero `@google-cloud/*` SDK dependencies and zero runtime `@opscrew/*` imports.
  * Uses `GOOGLE_OAUTH_ACCESS_TOKEN` / `GCP_ACCESS_TOKEN` + `GOOGLE_CLOUD_PROJECT` / `GCP_PROJECT_ID`
  * through injected `deps.fetch` with per-request timeouts, redacts every error/log line via
- * `deps.redactor.redact()`, writes Secret Manager versions out-of-band (never `.tfstate`), and
- * runs honest, operation-polled Cloud SQL restore drills with `try/finally` cleanup guarantees.
+ * `deps.redactor.redact()`, and writes Secret Manager versions out-of-band (never `.tfstate`).
  */
 import { createHash } from "node:crypto";
 import type {
   ManagedCloudConnector,
   ManagedCloudConnectorDeps,
   ManagedCloudLogLine,
-  ManagedCloudRestoreDrillResult,
   ManagedCloudScalingSummary,
   ManagedCloudSnapshotEntry,
   ManagedCloudStatusSummary,
   ManagedRunningVariable,
 } from "@opscrew/contracts";
 import { runGcpDataTask } from "./data-task";
+import { gcpDatabaseCopies } from "./database-copy";
 import { gcpFileKeys } from "./file-keys";
 import { gcpFileRules, gcpFileStore } from "./file-store";
 
@@ -109,9 +108,8 @@ const DEFAULT_SLEEP = (ms: number) => new Promise<void>((resolve) => setTimeout(
 const REQUEST_TIMEOUT_MS = 30_000;
 /** The most pages one read of the backups asks for. */
 const MAX_PAGES = 20;
-const DRILL_POLL_INTERVAL_MS = 15_000;
-/** Default 180 polls x 15s = 45 minutes (covers realistic 10-30 min Cloud SQL clones). */
-const DEFAULT_MAX_DRILL_POLLS = 180;
+/** Default 180 polls x 15s = 45 minutes. */
+const DEFAULT_MAX_POLLS = 180;
 /** A change of a database's user: seconds, or as long as another change of the instance takes. */
 const USER_POLL_INTERVAL_MS = 5_000;
 
@@ -136,7 +134,7 @@ function atMostSince(
 export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedCloudConnector {
   const now = deps.now ?? (() => new Date());
   const sleep = deps.sleep ?? DEFAULT_SLEEP;
-  const maxPolls = deps.maxPollAttempts ?? DEFAULT_MAX_DRILL_POLLS;
+  const maxPolls = deps.maxPollAttempts ?? DEFAULT_MAX_POLLS;
   /** What Google Cloud answered, for an error: redacted whole, then cut, so no part of a secret is left. */
   const answered = (text: string) => deps.redactor.redact(text).slice(0, 200);
 
@@ -267,6 +265,23 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
   };
 
   return {
+    async signInEndsAt() {
+      const { accessToken } = readCredentials(deps.env);
+      try {
+        const res = await deps.fetch(
+          `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(accessToken)}`,
+          { method: "GET", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) },
+        );
+        const its: unknown = res.ok ? await res.json() : undefined;
+        // Google writes the seconds as a string.
+        const seconds = isObject(its) ? Number(its.expires_in) : Number.NaN;
+        return seconds > 0 ? new Date(now().getTime() + seconds * 1000).toISOString() : undefined;
+      } catch {
+        // Never the error itself: it may hold the address, which has the token.
+        return undefined;
+      }
+    },
+
     async verifyCredentials() {
       try {
         const res = await gcpFetch(
@@ -601,6 +616,7 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       ),
 
     fileRules: (input) => gcpFileRules({ fetch: gcpFetch, refused, deps, sleep }, input),
+    ...gcpDatabaseCopies({ fetch: gcpFetch, refused, deps, sleep }),
 
     async listSnapshots(input): Promise<readonly ManagedCloudSnapshotEntry[]> {
       const items: unknown[] = [];
@@ -635,14 +651,16 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       const engine = dbService.includes("mysql") ? "mysql" : "postgres";
       const snapshots: ManagedCloudSnapshotEntry[] = items.filter(isObject).map((item) => ({
         id: String(item.id ?? "unknown"),
+        ...(typeof item.description === "string" && item.description !== ""
+          ? { name: item.description }
+          : {}),
         service: dbService,
         engine,
         createdAt:
-          typeof item.windowStartTime === "string"
-            ? item.windowStartTime
-            : typeof item.enqueuedTime === "string"
-              ? item.enqueuedTime
-              : now().toISOString(),
+          // The window of a daily one opens up to four hours before it is taken.
+          [item.startTime, item.windowStartTime, item.enqueuedTime].find(
+            (time): time is string => typeof time === "string",
+          ) ?? now().toISOString(),
         status: typeof item.status === "string" ? item.status : "SUCCESSFUL",
         ...(item.type === "AUTOMATED" ? { automatic: true } : {}),
       }));
@@ -663,172 +681,15 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
           ),
         );
       }
+      const run = isObject(res.json) ? res.json.backupContext : undefined;
       return {
-        id: input.snapshotId,
+        // The backup's own id, which the list shows; ours is its description.
+        id: isObject(run) && run.backupId !== undefined ? String(run.backupId) : input.snapshotId,
+        name: input.snapshotId,
         service: input.service,
         engine: input.service.includes("mysql") ? "mysql" : "postgres",
         createdAt: now().toISOString(),
         status: "ENQUEUED",
-      };
-    },
-
-    async runRestoreDrill(input): Promise<ManagedCloudRestoreDrillResult> {
-      const started = now().getTime();
-      const sourceInstance = input.drillInstanceId.replace(/-drill$/, "");
-      if (input.drillInstanceId === sourceInstance || !input.drillInstanceId.endsWith("-drill")) {
-        throw new GcpProviderError(
-          "INVALID_INPUT",
-          `Refused restore drill: throwaway drillInstanceId "${input.drillInstanceId}" must differ from source instance "${sourceInstance}" and end with "-drill".`,
-        );
-      }
-
-      // Resolve backupRunId -> exact ISO pointInTime so the drill clones the backup, not live HEAD.
-      let pointInTime: string | undefined;
-      if (/^\d{4}-\d{2}-\d{2}T/.test(input.snapshotId)) {
-        pointInTime = input.snapshotId;
-      } else {
-        const bkpRes = await gcpFetch(
-          "GET",
-          `https://sqladmin.googleapis.com/v1/projects/{projectId}/instances/${encodeURIComponent(sourceInstance)}/backupRuns/${encodeURIComponent(input.snapshotId)}`,
-        );
-        if (bkpRes.status < 200 || bkpRes.status >= 300 || !isObject(bkpRes.json)) {
-          return {
-            snapshotId: input.snapshotId,
-            service: input.service,
-            verified: false,
-            durationMs: Math.max(0, now().getTime() - started),
-            cleanedUp: true,
-            detail: deps.redactor.redact(
-              `Could not resolve Cloud SQL backup run "${input.snapshotId}" to a point-in-time timestamp (HTTP ${bkpRes.status})${authExpiryHint(bkpRes.status)}.`,
-            ),
-          };
-        }
-        const ts =
-          typeof bkpRes.json.endTime === "string"
-            ? bkpRes.json.endTime
-            : typeof bkpRes.json.windowStartTime === "string"
-              ? bkpRes.json.windowStartTime
-              : undefined;
-        if (ts === undefined) {
-          return {
-            snapshotId: input.snapshotId,
-            service: input.service,
-            verified: false,
-            durationMs: Math.max(0, now().getTime() - started),
-            cleanedUp: true,
-            detail: `Cloud SQL backup run "${input.snapshotId}" has no endTime or windowStartTime; refusing to clone current HEAD instead of the backup.`,
-          };
-        }
-        pointInTime = ts;
-      }
-
-      const cloneUrl = `https://sqladmin.googleapis.com/v1/projects/{projectId}/instances/${encodeURIComponent(sourceInstance)}/clone`;
-      const drillUrl = `https://sqladmin.googleapis.com/v1/projects/{projectId}/instances/${encodeURIComponent(input.drillInstanceId)}`;
-
-      const createRes = await gcpFetch("POST", cloneUrl, {
-        cloneContext: {
-          destinationInstanceName: input.drillInstanceId,
-          pointInTime,
-        },
-      });
-      if (createRes.status < 200 || createRes.status >= 300) {
-        return {
-          snapshotId: input.snapshotId,
-          service: input.service,
-          verified: false,
-          durationMs: Math.max(0, now().getTime() - started),
-          cleanedUp: true,
-          detail: deps.redactor.redact(
-            `Cloud SQL restore drill clone failed (HTTP ${createRes.status}): ${answered(createRes.text)}${authExpiryHint(createRes.status)}`,
-          ),
-        };
-      }
-
-      const opName =
-        isObject(createRes.json) && typeof createRes.json.name === "string"
-          ? createRes.json.name
-          : undefined;
-
-      let verified = false;
-      let cleanedUp = false;
-      let deleteStatus = 0;
-      let pollError: string | undefined;
-
-      try {
-        // 1. Wait for the clone operation to reach DONE before checking instance or issuing DELETE (prevents HTTP 409).
-        if (opName !== undefined) {
-          const opUrl = `https://sqladmin.googleapis.com/v1/projects/{projectId}/operations/${encodeURIComponent(opName)}`;
-          for (let attempt = 0; attempt < maxPolls; attempt++) {
-            const opRes = await gcpFetch("GET", opUrl);
-            if (opRes.status === 401) {
-              pollError = `Operation poll failed with HTTP 401.${authExpiryHint(401)}`;
-              break;
-            }
-            const opStatus = isObject(opRes.json) ? String(opRes.json.status ?? "") : "";
-            if (opRes.status >= 200 && opRes.status < 300 && opStatus === "DONE") {
-              if (isObject(opRes.json) && opRes.json.error !== undefined) {
-                pollError = `Clone operation failed: ${answered(JSON.stringify(opRes.json.error))}`;
-              }
-              break;
-            }
-            await sleep(DRILL_POLL_INTERVAL_MS);
-          }
-        }
-
-        // 2. Verify throwaway clone instance reaches RUNNABLE.
-        if (pollError === undefined) {
-          for (let attempt = 0; attempt < maxPolls; attempt++) {
-            const poll = await gcpFetch("GET", drillUrl);
-            if (poll.status === 401) {
-              pollError = `Instance poll failed with HTTP 401.${authExpiryHint(401)}`;
-              break;
-            }
-            const state = isObject(poll.json) ? String(poll.json.state ?? "") : "";
-            if (poll.status >= 200 && poll.status < 300 && state === "RUNNABLE") {
-              verified = true;
-              break;
-            }
-            await sleep(DRILL_POLL_INTERVAL_MS);
-          }
-        }
-      } catch (err) {
-        pollError = err instanceof Error ? err.message : String(err);
-      } finally {
-        // Always attempt cleanup of the throwaway drill instance even if polling threw or returned 401.
-        try {
-          const deleteRes = await gcpFetch("DELETE", drillUrl);
-          deleteStatus = deleteRes.status;
-          cleanedUp = deleteRes.status === 404;
-          if (deleteRes.status >= 200 && deleteRes.status < 300) {
-            for (let attempt = 0; attempt < maxPolls; attempt++) {
-              const check = await gcpFetch("GET", drillUrl);
-              if (check.status === 404) {
-                cleanedUp = true;
-                break;
-              }
-              await sleep(DRILL_POLL_INTERVAL_MS);
-            }
-          }
-        } catch (cleanupErr) {
-          cleanedUp = false;
-          const msg = cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr);
-          pollError = pollError ? `${pollError}; cleanup failed: ${msg}` : `cleanup failed: ${msg}`;
-        }
-      }
-
-      return {
-        snapshotId: input.snapshotId,
-        service: input.service,
-        verified,
-        durationMs: Math.max(0, now().getTime() - started),
-        cleanedUp,
-        detail: deps.redactor.redact(
-          verified
-            ? cleanedUp
-              ? `Cloned private throwaway Cloud SQL instance ${input.drillInstanceId} at ${pointInTime}, verified RUNNABLE, and confirmed deleted.`
-              : `Cloned and verified ${input.drillInstanceId} at ${pointInTime}, but deletion was not confirmed (DELETE HTTP ${deleteStatus}).`
-            : `Throwaway Cloud SQL clone ${input.drillInstanceId} did not reach RUNNABLE (${pollError ?? `timed out after ${maxPolls} polls`}; DELETE HTTP ${deleteStatus}, cleanedUp=${String(cleanedUp)}).`,
-        ),
       };
     },
   };

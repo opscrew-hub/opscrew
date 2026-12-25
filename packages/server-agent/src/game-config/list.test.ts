@@ -3,7 +3,7 @@ import { expandFakeSecrets } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import type { FieldValue, GameConfigField, GameConfigFormat } from "./adapter";
 import { ADAPTERS } from "./edit";
-import { type ListedValue, listGameConfig } from "./list";
+import { type ListedValue, listGameConfig, TEXT_FORMATS } from "./list";
 import type { ValueChecks } from "./values";
 
 const NO_CHECKS: ValueChecks = { knownSecrets: [], redact: (text) => text };
@@ -45,6 +45,43 @@ describe("a name without a value", () => {
     expect(listed("cvars", 'motd ""\n')).not.toMatchObject([{ unset: true }]);
     expect(listed("json", '{"motd": ""}')).not.toMatchObject([{ unset: true }]);
   });
+});
+
+describe("a text in a number's place", () => {
+  it.each<[GameConfigFormat, string, string, string | undefined]>([
+    ["ini", "/S/z", "[S]\nz=1234\n", "[S]\nz=word\n"],
+    ["properties", "/z", "z=1234\n", "z=word\n"],
+    ["keyvalue", "/z", "z=1234\n", "z=word\n"],
+    ["cvars", "/z", "z 1234\n", "z word\n"],
+    ["xml", "/s/@z", '<s z="1234"/>', '<s z="word"/>'],
+    ["unturned", "/z", "z 1234\n", "z word\n"],
+    ["miniyaml", "/z", "z: 1234\n", "z: word\n"],
+    // Here it would become another type, or the adapter refuses it.
+    ["json", "/z", '{"z":1234}', '{"z":"word"}'],
+    ["yaml", "/z", "z: 1234\n", "z: word\n"],
+    ["armacfg", "/z", "z = 1234;\n", undefined],
+    ["sii", "/z", "z: 1234\n", undefined],
+    ["toml", "/z", "z = 1234\n", undefined],
+    ["lua", "/z", "z = 1234\n", undefined],
+  ])(
+    "is what an agent reads and writes in a text format only: %s",
+    (format, pointer, text, out) => {
+      const adapter = ADAPTERS[format];
+      const doc = adapter.parse(new TextEncoder().encode(text));
+      if ("code" in doc) throw new Error(doc.code);
+      const field: GameConfigField = {
+        pointer,
+        access: "read-write",
+        type: "string",
+        maxLength: 9,
+      };
+      expect(adapter.read(doc, [field])[0]?.state).toBe(
+        TEXT_FORMATS.has(format) ? "set" : "invalid",
+      );
+      const after = adapter.patch(doc, new Map([[pointer, "word"]]), [field]);
+      expect("code" in after ? undefined : new TextDecoder().decode(after)).toBe(out);
+    },
+  );
 });
 
 describe("listGameConfig", () => {

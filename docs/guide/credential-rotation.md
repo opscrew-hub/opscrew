@@ -138,7 +138,10 @@ Kafka and Redpanda without their login have nothing to rotate; the list says so.
   give `--confirm <app>` with `--approve <hash>`. With `app`, you type it once for all of them.
 - **A LinuxGSM game's RCON password** on bare metal, such as `app:RCON_PASSWORD`, logs nobody out.
   Its deploy secret is replaced and a deploy gives the game's agent the new one. Restart the game
-  afterwards (see [The RCON password](game-server-agent.md#the-rcon-password)). When the app has
+  afterwards (see [The RCON password](game-server-agent.md#the-rcon-password)); a game that writes its
+  own config takes it only while it is stopped, and the command says so. Satisfactory makes its console's
+  token itself, so OpsCrew can't rotate that one (see
+  [Consoles on the game's public port](game-server-agent.md#consoles-on-the-games-public-port)). When the app has
   other secrets too, rotate this one by its own name.
 - **`CRON_SECRET`** changes for the app and its cron jobs in one switch, with no confirmation.
 - **On a server, in your Portainer and on this computer**, the app switches to the new values as
@@ -262,11 +265,17 @@ The other tokens:
 | `ghcr` | `OPSCREW_GHCR_READ_TOKEN` |
 | `ntfy` | `OPSCREW_CHECK_NTFY_TOKEN` |
 | `dns-updater` | `OPSCREW_DNS_UPDATER_TOKEN` |
+| `dnssrv-acme` | `OPSCREW_DNSSRV_ACME_TOKEN` |
 | `controller-token` | `OPSCREW_CONTROLLER_HCLOUD_TOKEN` at Hetzner; `OPSCREW_CONTROLLER_DIGITALOCEAN_TOKEN` at DigitalOcean; `OPSCREW_CONTROLLER_SCW_SECRET_KEY` and `OPSCREW_CONTROLLER_SCW_PROJECT_ID` at Scaleway; `OPSCREW_CONTROLLER_OVH_CLIENT_ID`, `OPSCREW_CONTROLLER_OVH_CLIENT_SECRET` and `OPSCREW_CONTROLLER_OVH_PROJECT_ID` at OVHcloud |
 
 `dns-updater` is the address updater's token of a [server at home](home-hosting.md): its only copy
 is on the server, which OpsCrew replaces through the server's host plan, approved by its hash (see
 [Rotating the updater's token](home-hosting.md#rotating-the-updaters-token)).
+
+`dnssrv-acme` is the token that renews the server's certificate behind Bunny.net or Gcore with
+[OpsCrew Managed DNS](managed-dns.md#the-servers-own-certificate). Its only copy is on the server and
+is replaced the same way. OpsCrew checks only its format: whether it may write its record shows at the
+next renewal.
 
 `controller-token` is the token that makes and deletes an app's
 [servers on demand](scaling.md#on-demand-cloud-pool-autoscaling-version-2). OpsCrew's copy is on the

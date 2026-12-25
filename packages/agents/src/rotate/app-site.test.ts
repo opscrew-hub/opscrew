@@ -503,6 +503,34 @@ describe("a native game's RCON password (feature 091)", () => {
     expect(said).toContain("until then its RCON controls answer restart-needed");
   });
 
+  it("says when a game's own config takes the new password (#600)", async () => {
+    const over = (serverScript: string, port: number): DeployPlan => {
+      const plan = native();
+      const agent = {
+        ...plan.gameServer?.agent,
+        console: "rcon",
+        rcon: { port, passwordVar: "RCON_PASSWORD", protocol: "source" },
+        controls: undefined,
+      };
+      return DeployPlanSchema.parse({
+        ...plan,
+        gameServer: { ...plan.gameServer, linuxgsm: { serverScript }, agent },
+      });
+    };
+    for (const [plan, words] of [
+      [over("cssserver", 27015), "Restart the game to use it: until then console commands answer"],
+      [over("ceserver", 25575), "stop the game, wait half a minute and start it again"],
+    ] as const) {
+      const password = hex();
+      const w = await world(plan, { RCON_PASSWORD: password });
+      w.github.deployJob = "Check the LinuxGSM service";
+      await w.run([NAME]);
+      expect((await generatedEnv(w.deps)).RCON_PASSWORD).not.toBe(password);
+      expect(w.handler.requests[0]?.details).toContain(words);
+      expect(everythingShown(w)).not.toContain(password);
+    }
+  });
+
   it("puts the old password back with --undo after a failed deploy", async () => {
     const password = hex();
     const w = await world(native(), { RCON_PASSWORD: password });

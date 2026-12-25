@@ -347,7 +347,9 @@ export async function hasGatheredValues(deps: PhaseDeps): Promise<boolean> {
 }
 
 /** The database's password as this computer keeps it, if it does. */
-async function databasePassword(deps: PhaseDeps): Promise<string | undefined> {
+export async function databasePassword(
+  deps: Pick<PhaseDeps, "paths">,
+): Promise<string | undefined> {
   const kept = await generatedValues(deps);
   return kept?.dbPassword ?? kept?.services?.[MANAGED_DATABASE]?.password;
 }

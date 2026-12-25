@@ -776,13 +776,25 @@ describe("opscrew status and the server's address", () => {
       stoppedAt: "2026-12-12T10:00:00Z",
       runId: "local-0123456789ab",
     });
+    const image = `sha256:${"a".repeat(64)}`;
+    const appControlRead = [
+      "===CONTAINERS===",
+      `aaaaaaaaaaaa|app|exited|2026-12-12T09:00:00Z|${image}`,
+      "===MARKER===",
+      "present",
+      marker,
+      "===END===",
+      "",
+    ].join("\n");
     const remote = (host: string): RemoteExec => ({
       host,
       run: async (command) => ({
         exitCode: 0,
-        stdout: command.includes(".stopped")
-          ? `---OPSCREW-STOPPED-PRESENT---\n${marker}\n`
-          : "shop-app-1|exited\nshop-db-1|exited\n",
+        stdout: command.includes("app-control.read")
+          ? appControlRead
+          : command.includes(".stopped")
+            ? `---OPSCREW-STOPPED-PRESENT---\n${marker}\n`
+            : "shop-app-1|exited\nshop-db-1|exited\n",
         stderr: "",
       }),
     });
@@ -798,5 +810,89 @@ describe("opscrew status and the server's address", () => {
     expect(ctx.output).toContain(
       "Site check: a failing site check is expected while the app is stopped, not a fault.",
     );
+
+    // The hosted dashboard reads this field (#590).
+    const json = withServices(createTestContext({ cwd: dir }), {
+      runner: new ScriptedRunner(),
+      provision: { remote },
+    });
+    expect(await main(argv("status", "--json"), json), json.errors).toBe(0);
+    expect(JSON.parse(json.output).stopped).toEqual({
+      since: "2026-12-12T10:00:00Z",
+      servers: ["app"],
+    });
+  });
+
+  it("shows a canary's promotion that never finished, and what to run (#611)", async () => {
+    const paths = resolveProjectPaths(dir, { env: {} });
+    const base = testPlan({ deployed: true, userSecret: false });
+    await writeArtifact(
+      "plan",
+      paths.files.plan,
+      DeployPlanSchema.parse({
+        ...base,
+        scaling: { canary: { enabled: true } },
+        deployment: { ...base.deployment, firstDeployAt: "2026-10-12T09:00:00.000Z" },
+      }),
+    );
+    await recordServerAddress(paths, { ipv4: SERVER_IPV4 });
+    await new ProjectStateStore(paths.files.state).markPhase("provision", "ok");
+    const image = (digit: string) => `ghcr.io/acme/shop@sha256:${digit.repeat(64)}`;
+    const canary = [
+      "---OPSCREW_CANARY---",
+      "false||0|",
+      "---OPSCREW_RELEASE---",
+      image("1"),
+      image("2"),
+      "---OPSCREW_PROXY_JSON---",
+      '{"shop":{"rollout":{"enabled":false,"percentage":0}}}',
+      "",
+    ].join("\n");
+    let read = canary;
+    const services = {
+      runner: new ScriptedRunner(),
+      provision: {
+        remote: (host: string): RemoteExec => ({
+          host,
+          run: async (command) => ({
+            exitCode: 0,
+            stdout: command.includes("---OPSCREW_CANARY---")
+              ? read
+              : "shop-app-1|running\nshop-db-1|running\n",
+            stderr: "",
+          }),
+        }),
+      },
+    };
+    const ctx = withServices(createTestContext({ cwd: dir }), services);
+    expect(await main(argv("status"), ctx), ctx.errors).toBe(0);
+    expect(ctx.output).toContain(`Canary promotion: not finished for ${image("2")}`);
+    expect(ctx.output).toContain("run `opscrew canary promote`");
+
+    // The hosted dashboard reads this field.
+    const json = withServices(createTestContext({ cwd: dir }), services);
+    expect(await main(argv("status", "--json"), json), json.errors).toBe(0);
+    expect(JSON.parse(json.output).canary).toBeUndefined();
+    expect(JSON.parse(json.output).unfinishedPromotion).toEqual({
+      image: image("2"),
+      promoted: ["app"],
+      waiting: [],
+      command: "opscrew canary promote",
+    });
+
+    // A canary Docker keeps restarting (#611, finding 15).
+    const at = "2026-12-01T10:00:00Z";
+    read = canary.replace(
+      "false||0|",
+      `true|${image("2")}|7|/shop-canary-1|${at}|true|${at}|\n${at}`,
+    );
+    const text = withServices(createTestContext({ cwd: dir }), services);
+    expect(await main(argv("status"), text), text.errors).toBe(0);
+    expect(text.output).toContain("Canary on server app: restarting (7 restarts).");
+    const restarting = withServices(createTestContext({ cwd: dir }), services);
+    expect(await main(argv("status", "--json"), restarting), restarting.errors).toBe(0);
+    expect(JSON.parse(restarting.output).canary).toEqual([
+      { server: "app", state: "restarting", restarts: 7, image: image("2") },
+    ]);
   });
 });

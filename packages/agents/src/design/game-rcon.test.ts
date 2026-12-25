@@ -118,6 +118,56 @@ describe("design with RCON protocols, dialects and controls (feature 091, T9113)
       expect(passwords(second.plan)).toEqual([GENERATED]);
     });
 
+    it("keeps console: rcon for a game OpsCrew sets RCON up for, also on a re-design, and nowhere else (#600)", async () => {
+      const deps = await setup();
+      const rcon = { port: 27015, passwordVar: "RCON_PASSWORD", protocol: "source" };
+      const css = (agent: object) => ({
+        ...nativeGame({
+          allowedActions: ["status", "console-command", "world-backup"],
+          worldDir: "cstrike",
+          ...agent,
+        }),
+        linuxgsm: { serverScript: "cssserver" },
+      });
+      await declare(deps, { game: css({ console: "rcon", rcon }) });
+      const first = await design(deps);
+      expect(first.plan.gameServer?.agent).toMatchObject({ console: "rcon", rcon });
+      expect(passwords(first.plan)).toEqual([GENERATED]);
+      const second = await design(deps);
+      expect(second.plan.gameServer).toEqual(first.plan.gameServer);
+
+      // Taken back, the console is the game's own again, and RCON goes.
+      await declare(deps, { game: css({}) });
+      const dropped = await design(deps);
+      expect(dropped.plan.gameServer?.agent?.console).toBe("linuxgsm");
+      expect(dropped.plan.gameServer?.agent).not.toHaveProperty("rcon");
+    });
+
+    it("says that a console is on the game's public port, and leaves a game's own token to its owner (#601)", async () => {
+      const deps = await setup();
+      const game = (serverScript: string, rcon: object) => ({
+        ...nativeGame({
+          allowedActions: ["status", "console-command", "world-backup"],
+          console: "rcon",
+          rcon: { passwordVar: "RCON_PASSWORD", ...rcon },
+        }),
+        linuxgsm: { serverScript },
+      });
+      await declare(deps, { game: game("csserver", { port: 27015, protocol: "goldsrc" }) });
+      const cs = await design(deps);
+      expect(passwords(cs.plan)).toEqual([GENERATED]);
+      expect(deps.reporter.text()).toContain(gameAgentControlsLine(cs.plan));
+      expect(deps.reporter.text()).toContain(
+        "The console listens on the game's own public port, 27015/UDP, which players reach from the internet",
+      );
+
+      const own = { name: "RCON_PASSWORD", secret: true, source: "user", optional: true };
+      await declare(deps, { game: game("sfserver", { port: 7777, protocol: "satisfactory" }) });
+      for (const plan of [(await design(deps)).plan, (await design(deps)).plan]) {
+        expect(passwords(plan)).toEqual([own]);
+      }
+    });
+
     it("adds no control of its own", async () => {
       const deps = await setup();
       await declare(deps, { game: nativeGame({ rcon: BERCON }) });

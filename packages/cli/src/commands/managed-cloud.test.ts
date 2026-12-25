@@ -40,13 +40,15 @@ describe.each(MANAGED_CLOUDS)("the commands on %s", (id) => {
   });
 
   it.each([
-    ["restore", "20261011T110000Z"],
-    ["snapshot", "schedule", "on"],
+    ["restore", "--server", "123456"],
+    ["snapshot", "--server"],
+    ["snapshot", "schedule", "off"],
+    ["snapshot", "drill", "schedule", "on"],
   ])("%s %s is refused with where to do it", async (...args) => {
     const { code, errors } = await command(...args);
     expect(code).not.toBe(0);
     expect(errors).toContain(`on ${name}. Nothing was changed.`);
-    expect(errors).toContain("opscrew snapshot list");
+    expect(errors).toMatch(/opscrew (snapshot|restore --drill)/);
   });
 
   it.each([
@@ -63,6 +65,13 @@ describe.each(MANAGED_CLOUDS)("the commands on %s", (id) => {
     expect(code).not.toBe(0);
     expect(errors).toContain(`on ${name}. Nothing was changed.`);
     expect(errors).not.toMatch(/not (deployed|provisioned)|isn't set up|bug/i);
+  });
+
+  it("snapshot schedule on --keep changes the plan and names the next command", async () => {
+    const { code, output } = await command("snapshot", "schedule", "on", "--keep", "9");
+    expect(code).toBe(0);
+    expect(output).toContain("9 days");
+    expect(output).toContain("opscrew provision");
   });
 
   it("values list says where the values are, never that provision records them here", async () => {
