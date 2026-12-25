@@ -162,12 +162,15 @@ from before turns this on: its approval says so, and it replaces nothing. Old ve
 any other file.
 
 That approval takes the app's name typed when it can delete old versions that are kept today: the first
-time on a bucket that was there before, and whenever the time gets shorter.
+time on a bucket that was there before, whenever the time gets shorter, and when the plan sets OpsCrew's
+rule again because someone removed or changed it outside OpsCrew.
 
 **A lifecycle rule of your own stays.** OpsCrew looks for one before the plan. When the bucket has one,
-OpsCrew changes no rule and adds none, says so, and old versions are kept until a rule of yours deletes
-them. OpsCrew then can't tell a new file from one whose old version your rule deleted, so putting files
-back removes none. OpsCrew knows its own rule by its name, `old-versions`.
+OpsCrew changes no rule and adds none, and says so. Old versions are then kept until a rule there deletes
+them. A rule that OpsCrew added before stays beside yours and goes on deleting: S3 has one list of rules,
+which OpsCrew would have to write anew, yours included, to take its own away. Delete it yourself if you
+want only yours. OpsCrew can't tell a new file from one whose old version a rule deleted, so putting
+files back then removes no file as new. OpsCrew knows its own rule by its name, `old-versions`.
 
 **Until now S3 kept every old version without an end.** From that provision on, the versions that were
 replaced or deleted more than that many days ago are deleted for good.
@@ -195,6 +198,10 @@ What can't come back:
 A file that was uploaded in parts is copied in parts of the same size, so that S3 gives the copy the same
 checksum (ETag) and a next run sees that it is back. S3 doesn't document how it makes that checksum. When
 it comes out different, the next run copies the file again, which costs a copy and changes nothing.
+
+When such a copy fails and S3 doesn't delete the parts that were done either, or the run is cut off, those
+parts stay in the bucket and cost storage. OpsCrew's rule deletes them after 7 days. With a rule of your
+own, add one that deletes incomplete multipart uploads. OpsCrew says so when it couldn't delete them.
 
 S3 dates a file that is uploaded in parts from the start of its upload. So a file whose upload began
 before the moment counts as there then, and one whose upload was running while OpsCrew looked can be

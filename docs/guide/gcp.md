@@ -151,13 +151,17 @@ from before turns this on: its approval says so, and it replaces nothing. Old ve
 any other file.
 
 That approval takes the app's name typed when it can delete old versions that are kept today: the first
-time on a bucket that was there before, and whenever the time gets shorter.
+time on a bucket that was there before, whenever the time gets shorter, and when the plan sets OpsCrew's
+rule again because someone removed or changed it outside OpsCrew.
 
 **A lifecycle rule of your own stays.** OpsCrew looks for one before the plan. When the bucket has one,
-OpsCrew changes no rule and adds none, says so, and old versions are kept until a rule of yours deletes
-them. OpsCrew then can't tell a new file from one whose old version your rule deleted, so putting files
-back removes none. Google's rules have no name, so OpsCrew knows its own by what it does: one that deletes
-replaced versions after as many days, and has no other condition, counts as OpsCrew's.
+OpsCrew changes no rule and adds none, and says so. Old versions are then kept until a rule there deletes
+them. A rule that OpsCrew added before stays beside yours and goes on deleting: Google has one list of
+rules, which OpsCrew would have to write anew, yours included, to take its own away. Delete it yourself
+if you want only yours. OpsCrew can't tell a new file from one whose old version a rule deleted, so
+putting files back then removes no file as new. Google's rules have no name, so OpsCrew knows its own by
+what it does: one that deletes replaced versions after as many days, and has no other condition, counts
+as OpsCrew's.
 
 Putting files back to an earlier moment copies old versions on top and deletes the files that weren't
 there then, which leaves their versions too. So it can be undone the same way while the bucket keeps
