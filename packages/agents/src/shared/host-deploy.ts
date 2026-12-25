@@ -38,6 +38,19 @@ const reason = (why: string) =>
     .trim()
     .replace(/\.$/, "");
 
+/**
+ * The id of the pipeline this command runs in, where it would count as a deploy: GitLab and
+ * Bitbucket list the whole repository's pipelines (`CI_PIPELINE_ID`,
+ * https://docs.gitlab.com/ci/variables/predefined_variables/, and `BITBUCKET_BUILD_NUMBER`,
+ * https://support.atlassian.com/bitbucket-cloud/docs/variables-and-secrets/). Bitbucket counts per
+ * repository, so another repository's pipeline is none of these.
+ */
+function ownRun(env: PhaseDeps["env"], provider: string, remote: { fullPath: string }): number {
+  if (provider === "gitlab-ci") return Number(env.CI_PIPELINE_ID);
+  const here = env.BITBUCKET_REPO_FULL_NAME?.toLowerCase() === remote.fullPath.toLowerCase();
+  return provider === "bitbucket-pipelines" && here ? Number(env.BITBUCKET_BUILD_NUMBER) : NaN;
+}
+
 /** A run of the deploys of `plan`, whose repository isn't on GitHub, at its host. Never throws. */
 export async function hostDeploy(
   deps: Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor" | "fetch" | "version">,
@@ -60,9 +73,11 @@ export async function hostDeploy(
       limit: RUNS,
     });
     if (runs.length === 0) return unseen("it lists no run of the deploy pipeline");
-    const running = runs.find(({ status }) => status === "queued" || status === "running");
+    const own = ownRun(deps.env, provider, remote);
+    const others = runs.filter(({ id }) => id !== own);
+    const running = others.find(({ status }) => status === "queued" || status === "running");
     if (running !== undefined) return { running: running.url };
-    return runs[0]?.status === "unknown"
+    return others[0]?.status === "unknown"
       ? unseen("its newest run is in a state OpsCrew doesn't know")
       : {};
   };
