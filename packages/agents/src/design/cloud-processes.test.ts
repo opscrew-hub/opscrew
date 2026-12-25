@@ -38,6 +38,7 @@ const SERVERS = [
     id: "gcp",
     compute: "compute-engine",
     address: "google_compute_instance.app",
+    // Runs both too (../gcp/processes.test.ts), so no compute of Google Cloud drops them.
     web: "cloud-run",
   },
 ] as const;
@@ -77,6 +78,7 @@ describe.each(SERVERS)("design of an app with workers and jobs on $id's $compute
   const { id, compute, web } = cloud;
   const setFlags = [`compute=${compute}`];
   const onWeb = { setFlags: [`compute=${web}`] };
+  const whereDropped = it.runIf(id !== "gcp");
 
   it("plans both, with the jobs' secret and a server that is large enough", async () => {
     const { deps } = await managedCloudProject(id, { deployed: false, facts: FACTS });
@@ -161,58 +163,64 @@ describe.each(SERVERS)("design of an app with workers and jobs on $id's $compute
     }
   });
 
-  it("keeps the plan's own ones in a move to it, and says what another compute drops", async () => {
-    const { deps } = await managedCloudProject(id, { deployed: false });
-    const { plan } = await design(id, deps, onWeb);
-    expect(plan.target).toMatchObject({ compute: web });
-    const processes = {
-      workers: [
-        {
-          ...{ name: "mailer", command: "node m.js", source: "user" as const, count: 1 },
-          ...{ single: false, stopGraceSeconds: 30, memoryMb: 256, enabled: true },
-        },
-      ],
-      cron: [{ name: "report", schedule: "@daily", command: "node r.js", enabled: true }],
-    };
-    await writeArtifact("plan", deps.paths.files.plan, { ...plan, processes });
-    const moved = await design(id, deps, { setFlags });
-    expect(moved.plan.processes).toMatchObject(processes);
-
-    await writeArtifact("plan", deps.paths.files.plan, { ...plan, processes });
-    const stayed = await design(id, deps, onWeb);
-    expect(stayed.plan.processes.cron).toEqual([]);
-    const dropped =
-      id === "aws"
-        ? "report (@daily, node r.js)"
-        : "mailer (node m.js) and report (@daily, node r.js)";
-    expect(stayed.warnings.join("\n")).toContain(
-      `Only opscrew/plan.yaml had ${dropped}, and this design takes ${id === "aws" ? "it" : "them"} out of it.`,
-    );
-    expect(stayed.warnings.join("\n")).toContain("in opscrew/declared.yaml (processes) to keep");
-  });
-
-  it("names what the user changed of the ones it finds, where it takes them out", async () => {
-    const cronJobs = [
-      { schedule: "* * * * *", command: "php cron.php", source: "cron.php" as const },
-    ];
-    const facts = { ...FACTS, cronJobs };
-    const { deps } = await managedCloudProject(id, { deployed: false, facts });
-    const { plan } = await design(id, deps, { setFlags });
-    const keep = async (processes: DeployPlan["processes"]) => {
+  whereDropped(
+    "keeps the plan's own ones in a move to it, and says what another compute drops",
+    async () => {
+      const { deps } = await managedCloudProject(id, { deployed: false });
+      const { plan } = await design(id, deps, onWeb);
+      expect(plan.target).toMatchObject({ compute: web });
+      const processes = {
+        workers: [
+          {
+            ...{ name: "mailer", command: "node m.js", source: "user" as const, count: 1 },
+            ...{ single: false, stopGraceSeconds: 30, memoryMb: 256, enabled: true },
+          },
+        ],
+        cron: [{ name: "report", schedule: "@daily", command: "node r.js", enabled: true }],
+      };
       await writeArtifact("plan", deps.paths.files.plan, { ...plan, processes });
-      return (await design(id, deps, onWeb)).warnings.join("\n");
-    };
-    expect(await keep(plan.processes)).not.toContain("Only opscrew/plan.yaml had");
-    const changes = { count: 3, memoryMb: 640, stopGraceSeconds: 90 };
-    const said = await keep({
-      workers: plan.processes.workers.map((worker) => ({ ...worker, ...changes })),
-      cron: plan.processes.cron.map((job) => ({ ...job, schedule: "@hourly" })),
-    });
-    const cron = "cron (@hourly)";
-    expect(said).toContain(
-      `Only opscrew/plan.yaml had your changes to ${id === "aws" ? cron : `worker (3 copies, 640 MB, 90 seconds to stop) and ${cron}`}, and this design takes them out of it.`,
-    );
-  });
+      const moved = await design(id, deps, { setFlags });
+      expect(moved.plan.processes).toMatchObject(processes);
+
+      await writeArtifact("plan", deps.paths.files.plan, { ...plan, processes });
+      const stayed = await design(id, deps, onWeb);
+      expect(stayed.plan.processes.cron).toEqual([]);
+      const dropped =
+        id === "aws"
+          ? "report (@daily, node r.js)"
+          : "mailer (node m.js) and report (@daily, node r.js)";
+      expect(stayed.warnings.join("\n")).toContain(
+        `Only opscrew/plan.yaml had ${dropped}, and this design takes ${id === "aws" ? "it" : "them"} out of it.`,
+      );
+      expect(stayed.warnings.join("\n")).toContain("in opscrew/declared.yaml (processes) to keep");
+    },
+  );
+
+  whereDropped(
+    "names what the user changed of the ones it finds, where it takes them out",
+    async () => {
+      const cronJobs = [
+        { schedule: "* * * * *", command: "php cron.php", source: "cron.php" as const },
+      ];
+      const facts = { ...FACTS, cronJobs };
+      const { deps } = await managedCloudProject(id, { deployed: false, facts });
+      const { plan } = await design(id, deps, { setFlags });
+      const keep = async (processes: DeployPlan["processes"]) => {
+        await writeArtifact("plan", deps.paths.files.plan, { ...plan, processes });
+        return (await design(id, deps, onWeb)).warnings.join("\n");
+      };
+      expect(await keep(plan.processes)).not.toContain("Only opscrew/plan.yaml had");
+      const changes = { count: 3, memoryMb: 640, stopGraceSeconds: 90 };
+      const said = await keep({
+        workers: plan.processes.workers.map((worker) => ({ ...worker, ...changes })),
+        cron: plan.processes.cron.map((job) => ({ ...job, schedule: "@hourly" })),
+      });
+      const cron = "cron (@hourly)";
+      expect(said).toContain(
+        `Only opscrew/plan.yaml had your changes to ${id === "aws" ? cron : `worker (3 copies, 640 MB, 90 seconds to stop) and ${cron}`}, and this design takes them out of it.`,
+      );
+    },
+  );
 
   it("says when it takes out a job on a route that vercel.json doesn't call", async () => {
     const { deps } = await managedCloudProject(id, { deployed: false, facts: FACTS });
@@ -231,7 +239,7 @@ describe.each(SERVERS)("design of an app with workers and jobs on $id's $compute
     expect(kept.plan.processes.cron.map(({ name }) => name)).toContain("own");
   });
 
-  it("keeps them out of the plan on its other compute, and says so", async () => {
+  whereDropped("keeps them out of the plan on its other compute, and says so", async () => {
     const { deps } = await managedCloudProject(id, { deployed: false, facts: FACTS });
     const { plan, warnings } = await design(id, deps, onWeb);
     expect(plan.target).toMatchObject({ compute: web });
@@ -400,6 +408,8 @@ describe("a job on a route", () => {
     const file = join(deps.paths.root, "Dockerfile");
     await mkdir(dirname(file), { recursive: true });
     await writeFile(file, "FROM scratch\n");
+    // The project's own design has said it already.
+    await rm(deps.paths.files.plan);
     const { plan, warnings } = await design("gcp", deps, { setFlags: ["compute=compute-engine"] });
     expect(plan.processes.cron).toMatchObject([{ name: "cleanup", enabled: false }]);
     expect(warnings.join("\n")).toMatch(/cleanup.*give each job a command/);

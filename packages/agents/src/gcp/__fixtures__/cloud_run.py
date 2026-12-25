@@ -2,7 +2,7 @@
 # in the JSON file that FAKE_CLOUD names, and a clock of its own, so no wait takes time. `fails` has
 # each `<name> <image>` that never starts, `cancels` each whose change ends the run that asked for it,
 # while Google Cloud goes on with it. Nothing is said of those in `silent` once they changed, those in
-# `gone` aren't there, and a change of those in `refuses` is an error. `twice` gets the name of a
+# `gone` aren't there, and a new version of those in `refuses` is an error. `twice` gets the name of a
 # worker that may run only once and would have run beside its other version.
 import atexit, copy, io, json, os, subprocess, time, urllib.error, urllib.request
 
@@ -16,13 +16,13 @@ def fake_sleep(seconds):
     CLOUD["clock"] += seconds
 
 
-def keep():
+def fake_keep():
     with open(os.environ["FAKE_CLOUD"], "w") as file:
         json.dump(CLOUD, file)
 
 
 time.sleep = fake_sleep
-atexit.register(keep)
+atexit.register(fake_keep)
 
 
 def fake_run(command, **options):
@@ -33,7 +33,7 @@ def fake_run(command, **options):
 subprocess.run = fake_run
 
 
-def made(path):
+def fake_part(path):
     """What the infrastructure made: a sample, and of a worker no copy."""
     kind = path.split("/")[0]
     if path not in CLOUD["there"]:
@@ -54,15 +54,15 @@ def made(path):
     return CLOUD["there"][path]
 
 
-def image_in(template):
+def fake_image(template):
     return template.get("template", template)["containers"][0]["image"]
 
 
-def finish(path, now):
+def fake_finish(path, now):
     """Google Cloud is done with the last change of it."""
     if now["generation"] == now["observedGeneration"] or CLOUD["clock"] < now["_until"]:
         return
-    name, image = path.split("/")[1], image_in(now["template"])
+    name, image = path.split("/")[1], fake_image(now["template"])
     now["observedGeneration"] = now["generation"]
     works = f"{name} {image}" not in CLOUD.get("fails", [])
     now["terminalCondition"] = {"state": "CONDITION_SUCCEEDED"} if works else {"state": "CONDITION_FAILED", "message": "The container\nended."}
@@ -70,7 +70,7 @@ def finish(path, now):
         now["latestReadyRevision"] = now["latestCreatedRevision"]
 
 
-def change(path, now, body):
+def fake_change(path, now, body):
     name = path.split("/")[1]
     now["generation"] = str(int(now["generation"]) + 1)
     if "template" in body:
@@ -87,14 +87,14 @@ def change(path, now, body):
             CLOUD["twice"].append(name)
         for one in left:
             one["gone"] = one["gone"] or at + 40
-        now["_copies"] = left + [{"image": image_in(now["template"]), "gone": None}] * (count > 0)
+        now["_copies"] = left + [{"image": fake_image(now["template"]), "gone": None}] * (count > 0)
 
 
 class Answer(io.BytesIO):
     pass
 
 
-def refuse(url, code, message):
+def fake_refuse(url, code, message):
     said = io.BytesIO(json.dumps({"error": {"message": message}}).encode())
     raise urllib.error.HTTPError(url, code, "", {}, said)
 
@@ -108,22 +108,22 @@ def fake_open(request, timeout):
     name = path.split("/")[1]
     CLOUD["clock"] += 1
     if any(name == one for one in CLOUD.get("gone", [])):
-        refuse(address, 404, f"Resource {name} was not found.")
-    now = made(path)
-    finish(path, now)
+        fake_refuse(address, 404, f"Resource {name} was not found.")
+    now = fake_part(path)
+    fake_finish(path, now)
     if request.get_method() == "GET":
         if name in CLOUD.get("silent", []) and now["generation"] != "1" and CLOUD["changes"]:
-            refuse(address, 503, "Try again.")
+            fake_refuse(address, 503, "Try again.")
         shown = {key: value for key, value in now.items() if not key.startswith("_")}
         shown["reconciling"] = now["generation"] != now["observedGeneration"]
         return Answer(json.dumps(shown).encode())
     body = json.loads(request.data)
     assert query == "updateMask=" + ",".join(body), (query, list(body))
-    if name in CLOUD.get("refuses", []):
-        refuse(address, 409, "Conflict.")
+    if "template" in body and name in CLOUD.get("refuses", []):
+        fake_refuse(address, 409, "Conflict.")
     CLOUD["changes"].append(f"{'stop' if list(body) == ['scaling'] else 'release'} {name}")
-    change(path, now, body)
-    if "template" in body and f"{name} {image_in(body['template'])}" in CLOUD.get("cancels", []):
+    fake_change(path, now, body)
+    if "template" in body and f"{name} {fake_image(body['template'])}" in CLOUD.get("cancels", []):
         now["_until"] = CLOUD["clock"] + 120
         raise SystemExit("cancelled")
     return Answer(b"{}")

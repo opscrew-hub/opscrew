@@ -408,6 +408,16 @@ describe.skipIf(!IT_ENABLED)("GCP HCL OpenTofu validation against hashicorp/goog
       ],
       dataTask: DATA_TASK,
       release: RELEASE,
+      workers: [
+        { name: "mailer", command: "node m.js", count: 2, single: false },
+        { name: "beat", command: "node b.js", count: 1, single: true },
+      ],
+      jobs: [
+        {
+          ...{ name: "tick", schedule: "*/5 * * * *", start: ["node", "t.js"] },
+          ...{ memoryMb: 512, timeoutSeconds: 300, callsApp: true },
+        },
+      ],
       github: { owner: "acme", repo: "web", environmentName: "prod" },
     });
     const result = await runTofuValidate(files);

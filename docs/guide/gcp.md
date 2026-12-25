@@ -19,7 +19,8 @@ The project needs these APIs switched on (Google Cloud console, APIs & Services)
 Registry, Compute Engine, IAM, IAM Service Account Credentials, Security Token Service, Cloud Resource
 Manager and Secret Manager; for a database also Cloud SQL Admin and Service Networking; for a cache
 also Memorystore for Valkey and Network Connectivity; for a domain on Cloud Run also Certificate
-Manager; for a Compute Engine server also Cloud Identity-Aware Proxy.
+Manager; for a Compute Engine server also Cloud Identity-Aware Proxy; for cron jobs on Cloud Run also
+Cloud Scheduler.
 
 Deployments from GitHub Actions never use static service account JSON keys — OpsCrew configures **keyless Workload Identity Federation** (`google-github-actions/auth@v2`) with `attribute_condition` pinned strictly to `assertion.repository == '<owner>/<repo>'` and `assertion.environment == '<env>'`.
 
@@ -36,7 +37,7 @@ names, and check that the usual ones still have the values of the first app's pr
 
 | Preset | Compute | Database | Cache | With your domain |
 | --- | --- | --- | --- | --- |
-| `gcp-lean` | Cloud Run, down to no instance without visitors (1 vCPU, 512 MiB) | Cloud SQL `db-f1-micro` | Memorystore for Valkey, one `SHARED_CORE_NANO` node | Not served: only the `run.app` address |
+| `gcp-lean` | Cloud Run, down to no instance without visitors (1 vCPU, 512 MiB); for an app with workers or cron jobs, a server or Cloud Run, whichever costs less | Cloud SQL `db-f1-micro` | Memorystore for Valkey, one `SHARED_CORE_NANO` node | Not served: only the `run.app` address |
 | `gcp-balanced` | Cloud Run, at least 1 instance (1 vCPU, 512 MiB) | Cloud SQL `db-custom-1-3840` | Memorystore for Valkey, one `SHARED_CORE_NANO` node | Global load balancer |
 | `gcp-production-ha` | Cloud Run, at least 2 instances (1 vCPU, 1 GiB) | Cloud SQL `db-custom-1-3840` with a standby in another zone | Memorystore for Valkey, one `STANDARD_SMALL` node and a replica | Global load balancer |
 
@@ -214,8 +215,57 @@ an app whose database is OpsCrew's, and its approval says so; an app from before
 
 ### Workers and cron jobs
 
-On a server (`--set compute=compute-engine`), OpsCrew runs the app's [workers and cron
-jobs](workers-and-cron.md) beside its web process, in the same Docker Compose project.
+Cloud Run and a server run the app's [workers and cron jobs](workers-and-cron.md) beside its web process.
+For an app that has any, `gcp-lean` picks a server large enough for all of them, or Cloud Run when that
+costs less, and names the other's price. The other two presets stay on Cloud Run, and an app that is
+deployed stays where it is.
+
+An app that is deployed already gets them with the next `design`, `provision` and deploy. `provision`
+names what it adds.
+
+#### On Cloud Run
+
+Each worker is a [worker pool](https://cloud.google.com/run/docs/deploy-worker-pools) of its own that
+nothing can connect to, and each cron job a Cloud Run job that Cloud Scheduler starts. They get the app's
+image, all of its settings and its private network.
+
+- **Size:** a worker or a job gets at least 512 MB and one CPU, and at most 32 GB. A worker's copies run
+  all month, at about $31 for the smallest in `us-central1`. A job costs what its runs take, and $0.10 a
+  month for its schedule. The price leaves out what Google gives each account for free.
+- **Time to finish:** Cloud Run gives a worker 10 seconds when it stops, whatever `stopGraceSeconds` says.
+  `design` names each worker that asks for more. A job that takes longer is cut off, so make it safe to
+  repeat, or choose a server.
+- **A deploy** gives them the new version once the web process runs. When Google can't start one of them,
+  the deploy fails and puts the version before back for the web process and for all of them.
+- **What a deploy can't see:** Google says that a worker's new version is ready, and not whether the worker
+  keeps running. A worker that starts and then fails doesn't fail the deploy: look at `npx opscrew logs`
+  after a change of one.
+- **A `single` worker:** a deploy stops the old one, waits until Google has done that and 30 seconds more,
+  and then starts the new one. Nothing does its work in between. OpsCrew can't promise that it never runs
+  twice when Google itself replaces a copy, so make its work safe to repeat.
+- **When you take a worker or a job away, or change whether a worker is `single`,** merge the deploy
+  workflow that `npx opscrew provision` writes before you push anything else. Until then every deploy fails
+  before it changes anything, and the app keeps the version it has; the approval and the end of `provision`
+  say so.
+- **When you cancel a deploy,** GitHub ends the run about five minutes later, also while it puts things
+  back. The run therefore starts with a `single` worker that it had stopped, and says of each what it does.
+  What it didn't reach keeps the new version, and a `single` worker may stay stopped. Run the workflow
+  again: it repairs whatever is left.
+- **Cron jobs** start at their times in UTC. **When the next run is due, Google stops the one that still
+  runs**, at the latest after 24 hours; a server lets it finish and skips the next one instead. `design`
+  names each job's limit. A failed run isn't repeated. Cloud Scheduler can start a job twice in rare
+  cases, so make it safe to repeat.
+- **A job that calls a route** calls it at the app's own address, so Cloud Run's limit of five minutes for
+  a request counts. An image whose only tool is bash can't do that: `design` turns the job off and says
+  so. Give it a `command`.
+- **Changes** of a command, a size or the copies come with the next deploy, and need no approval of the
+  infrastructure. A new worker or job, another schedule, and taking one away do.
+- **`npx opscrew status`** shows each worker with its copies and each job with its last run.
+  `npx opscrew logs` shows their lines too, with the worker's or job's name.
+
+#### On a server
+
+On a server (`--set compute=compute-engine`), they run in the same Docker Compose project as the app.
 
 - **What they get:** the app's image and all of its settings, each in a container of its own with the
   memory, copies and time to finish of `opscrew/plan.yaml`. The jobs run in UTC, as
@@ -230,16 +280,11 @@ jobs](workers-and-cron.md) beside its web process, in the same Docker Compose pr
   that starts the jobs finish and stop before their new ones start, so none runs twice. When one of
   them doesn't keep running for 30 seconds, the earlier version of everything comes back and the
   deploy fails.
-- **An app that is deployed already** gets them with the next `design`, `provision` and deploy.
-  `provision` names what it adds.
 - **A job that still runs** when a deploy or a restart stops the jobs' program is cut off after
   10 seconds. See [Workers and cron jobs](workers-and-cron.md#cron-jobs).
 - **Their logs** are on the server: `sudo docker logs opscrew-<worker>-1`, and `opscrew-cron-1` for the
   jobs, after `gcloud compute ssh <server> --tunnel-through-iap`. `npx opscrew logs` and `status`
   don't show them.
-
-On Cloud Run, OpsCrew runs only the app's web process: `design` names the workers and jobs that won't
-run there. Choose a server for the app, or run them somewhere else.
 
 ### The app's settings
 

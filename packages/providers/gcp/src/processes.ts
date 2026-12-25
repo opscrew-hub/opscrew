@@ -413,8 +413,11 @@ else:
 def order(part):
     # GitHub ends a cancelled run after about five minutes, wherever it is. So first comes a worker that
     # the run may have stopped, then what keeps running until Google Cloud has made the change, and then
-    # each other single worker, which is away for a moment.
-    return 1 if not part["single"] else 0 if part is changed[-1] else 2
+    # each other single worker, which is away for a moment. A last one of the others may still be under way.
+    last = bool(changed) and part is changed[-1]
+    if part["single"]:
+        return 0 if last else 2
+    return 3 if last else 1
 
 
 asked = []

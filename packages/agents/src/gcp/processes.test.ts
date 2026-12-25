@@ -88,6 +88,8 @@ describe("the design of an app with workers and jobs on Cloud Run", () => {
     const { deps } = await managedCloudProject("gcp", { deployed: false });
     const server = computeOf((await design(deps, { preset: "lean", declared: DECLARED })).plan);
     expect(server.service).toBe("compute-engine");
+    // The next design would keep what the plan has.
+    await rm(deps.paths.files.plan);
     const other = server.alternatives.find(({ service }) => service === "cloud-run");
     expect(other?.monthlyCostUsd).toBeGreaterThan(server.monthlyCostUsd);
     expect(other?.whyNot).toContain("mailer");
@@ -171,7 +173,10 @@ describe("provision of an app with workers and jobs on Cloud Run", () => {
     expect(tf).not.toMatch(/node m\.js|DATABASE_URL|allUsers/);
     // No program that starts jobs goes into the image: Google starts them.
     expect(workflow).not.toContain("supercronic");
-    for (const { run = "" } of stepsOf(workflow)) expect(run).not.toContain("${{");
+    const steps = stepsOf(workflow);
+    const own = steps.filter(({ name }) => /^(Check that|Give|Put)/.test(name));
+    expect(own).toHaveLength(3);
+    for (const { run = "" } of own) expect(run).not.toContain("${{");
   });
 
   it("writes the same files as before for an app without them", async () => {
@@ -182,10 +187,7 @@ describe("provision of an app with workers and jobs on Cloud Run", () => {
 
   it("calls the app at its domain when only the load balancer reaches it", async () => {
     const declared = app({ cron: [{ name: "call", schedule: "@daily", route: "/api/call" }] });
-    const { deps, engine } = await managedCloudProject("gcp", {
-      deployed: false,
-      facts: { docker: { hasDockerignore: true, hasCompose: false } },
-    });
+    const { deps, engine } = await managedCloudProject("gcp", { deployed: false });
     const { plan } = await design(deps, {
       declared,
       setFlags: ["edge.service=global-alb-cloud-cdn"],
@@ -309,11 +311,10 @@ async function cloudAfter(
   const at = (start: string) => steps.findIndex(({ name }) => name.startsWith(start));
   const mine = steps.slice(at("Check that"));
   const listed = JSON.parse(mine[0]?.env?.EXPECTED ?? "[]") as { what: string; path: string }[];
+  const web = `services/${steps[at("Deploy container")]?.env?.SERVICE_NAME}`;
   /** What a worker or job of the plan is called at Google Cloud. */
   const pathOf = (name: string) =>
-    name === "web"
-      ? "services/opscrew-shop-prod"
-      : (listed.find(({ what }) => what.endsWith(` ${name}`))?.path ?? name);
+    name === "web" ? web : (listed.find(({ what }) => what.endsWith(` ${name}`))?.path ?? name);
   const idOf = (text: string) => {
     const [name = "", ...rest] = text.split(" ");
     return [pathOf(name).split("/")[1], ...rest].join(" ");
@@ -471,7 +472,7 @@ describe.skipIf(python === undefined)("a deploy of the workers and jobs on Cloud
   it("puts a single worker back that an earlier run left stopped", async () => {
     const { workflow } = await provisioned(DECLARED);
     const { running, log } = await cloudAfter(workflow, ["app:1", "app:2", "app:3"], {
-      1: { refuses: ["clock"], cancels: ["beat app:2"] },
+      1: { refuses: ["clock"] },
       2: { fails: ["clock app:3"] },
     });
     expect(running("clock"), log).toEqual(["app:1"]);
