@@ -10,7 +10,7 @@ import { hasImage } from "../__fixtures__/docker";
 import { IMAGES } from "../pins";
 import { skipReason } from "../workflow/__fixtures__/sh";
 import { type After, type CutState, walk } from "./__fixtures__/states";
-import { cut, DataTaskWorld, PASSWORD, until } from "./__fixtures__/world";
+import { cut, DataTaskWorld, inject, PASSWORD, until, words } from "./__fixtures__/world";
 
 const reason = skipReason();
 if (reason) console.warn(`[iac-templates] skipping the data task on PostgreSQL: ${reason}`);
@@ -368,18 +368,105 @@ CREATE ROLE reader LOGIN;`,
     1_200_000,
   );
 
-  it("keeps the live data in place until the source has shown that it loads", () => {
+  it.each(["beside", "in-place"])(
+    "isn't ended by what the databases' owner set for every session, %s",
+    (way) => {
+      fresh(live, 40);
+      fresh(copy, 25);
+      const limits = [
+        ...["statement_timeout", "idle_in_transaction_session_timeout", "idle_session_timeout"],
+        ...[
+          "lock_timeout",
+          "tcp_user_timeout",
+          ...(version === "16" ? [] : ["transaction_timeout"]),
+        ],
+      ].map((name) => `SET ${name} = '1s'`);
+      const all = [...limits, "SET default_transaction_isolation = 'serializable'"];
+      const on = ["ROLE opscrew", "DATABASE app"].flatMap((of) =>
+        all.map((one) => `ALTER ${of} ${one};`),
+      );
+      for (const host of [live, copy]) sql(host, on.join("\n"), "postgres");
+      try {
+        // Long statements on both sides, one of them in the copy's snapshot, and long waits between.
+        const slow = [
+          ["SELECT format('SELECT %L, count(*)", "SELECT pg_sleep(2) \\g /dev/null\n"],
+          ["ANALYZE;", "SELECT pg_sleep(2);\n"],
+          ["  through pg_dump -h", "  sleep 3\n"],
+        ].reduce((script, [at = "", more = ""]) => inject(script, at, more), world.script);
+        expect(copies({ DATA_WAY: way }, slow).last).toBe("done job=copy tables=4 rows=75");
+        expect(run("dump", { DATA_FILE: "slow.dump" }, slow).last).toContain("done job=dump");
+        expect(run("finish", { DATA_RUN: "snap-1" }).last).toBe("done job=finish");
+      } finally {
+        for (const host of [live, copy]) sql(host, "ALTER ROLE opscrew RESET ALL;", "postgres");
+      }
+      fresh(live, 40);
+      fresh(copy, 25);
+    },
+  );
+
+  /** Ends the connection that keeps the copy's snapshot. */
+  const ENDS =
+    "  echo \"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE state = 'idle in transaction';\" | origin postgres > /dev/null\n";
+
+  it("keeps the live one in place when the copy's snapshot is gone", () => {
+    fresh(live, 40);
+    const env = { DATA_WAY: "in-place" };
+    const gone = inject(world.script, "  step=drop\n", ENDS);
+    expect(copies(env, gone).last).toMatch(/reason=connection-lost app=in text=/);
+    expect(orders()).toBe("40");
+    // Nor is it the data's fault when it goes while the source is tried.
+    const early = inject(world.script, "  step=schema\n  pg_dump", ENDS);
+    expect(copies(env, early).last).toMatch(/step=schema reason=connection-lost app=in/);
+    expect(orders()).toBe("40");
+    expect(copies(env).last).toBe("done job=copy tables=4 rows=75");
+  });
+
+  it("tells a connection that ended from an error that only names one", () => {
+    const texts: [text: string, word: string][] = [
+      ["server closed the connection unexpectedly", "connection-lost"],
+      ["FATAL:  terminating connection due to transaction timeout", "connection-lost"],
+      ["pg_dump: error: query failed: FATAL:  terminating connection", "connection-lost"],
+      [
+        "pg_dump: detail: Error message from server: SSL SYSCALL error: EOF detected",
+        "connection-lost",
+      ],
+      ["FATAL:  sorry, too many clients already", "connection-lost"],
+      ["ERROR:  view server closed the connection does not exist", "error"],
+      ['pg_dump: error: query failed: ERROR:  column "No space left" does not exist', "error"],
+      ["ERROR:  function permission denied() does not exist", "error"],
+      ["ERROR:  permission denied for table items", "permission"],
+      ['ERROR:  could not extend file "base/1/2": No space left on device', "no-space"],
+      ['connection to server at "live" failed: Connection refused', "unreachable"],
+    ];
+    const { output } = run(
+      "check",
+      {},
+      words(
+        world.script,
+        texts.map(([text]) => text),
+      ),
+    );
+    expect(output.trim().split("\n")).toEqual(texts.map(([, word]) => word));
+  });
+
+  it.each([
+    "stamp",
+    // It says the same as a connection that ended.
+    "server closed the connection unexpectedly",
+  ])("keeps the live data in place until the source has shown that it loads (%s)", (name) => {
     fresh(live, 40);
     fresh(copy, 25);
+    if (name !== "stamp") sql(copy, `ALTER FUNCTION shop.stamp() RENAME TO "${name}";`);
     // A server without that function: the view can't be made there.
     const breaks = world.script.replace(
       '  listed "$work/schema"',
-      '  listed "$work/schema"\n  sed -i "/ FUNCTION shop stamp/d" "$work/list"',
+      '  listed "$work/schema"\n  sed -i "/ FUNCTION shop /d" "$work/list"',
     );
     const { last } = copies({ DATA_WAY: "in-place" }, breaks);
     expect(last).toMatch(/^failed job=copy step=schema reason=not-loadable app=in text=/);
     expect(orders()).toBe("40");
     expect(copies({ DATA_WAY: "in-place" }).last).toBe("done job=copy tables=4 rows=75");
+    fresh(copy, 25);
   });
 
   it("says that the app is out when the server is gone in place", () => {

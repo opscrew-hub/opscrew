@@ -146,6 +146,22 @@ function last(output: string): string {
   return lines.at(-1)?.slice(DATA_TASK_MARK.length + 1) ?? output;
 }
 
+/** `script` with `more` before the one place that is `at`. */
+export function inject(script: string, at: string, more: string): string {
+  if (script.split(at).length !== 2) throw new Error(`The script has not one ${at}`);
+  return script.replace(at, () => `${more}${at}`);
+}
+
+/** `script`, saying only which word it has for each of the errors `texts`. */
+export function words(script: string, texts: readonly string[]): string {
+  const each = texts.map(
+    (text) => `printf '%s\\n' '${text.replaceAll("'", `'\\''`)}' > "$work/text"; reason "$work/text"\n`,
+  );
+  const [start = "", ...rest] = script.split('say "start job=$DATA_JOB"');
+  if (rest.length !== 1) throw new Error("The script starts elsewhere.");
+  return `${start}${each.join("")}`;
+}
+
 /** Waits until `holds` does. */
 export async function until(holds: () => boolean): Promise<void> {
   const end = Date.now() + 60_000;

@@ -307,6 +307,24 @@ describe("what a run says", () => {
     expect(older).toMatchObject({ ok: false, hint: expect.stringContaining("opscrew provision") });
   });
 
+  it.each([
+    ["connection-lost", "broke off"],
+    ["held-up", "FLUSH TABLES"],
+  ])("says that a run that ended with %s can be repeated", (reason, what) => {
+    const failed = result("copy", `failed job=copy step=load reason=${reason} app=out`);
+    expect(failed).toMatchObject({
+      ok: false,
+      app: "out",
+      message: expect.stringContaining(what),
+      hint: expect.stringContaining("Run the same command again"),
+    });
+  });
+
+  it("names no check as what keeps a restore waiting, since a check takes no lock", () => {
+    const failed = result("copy", "failed job=copy step=alone reason=other-job app=unknown");
+    expect(failed.ok ? "" : failed.message).toMatch(/^Another restore, undo or dump /);
+  });
+
   it("says how the app gets its database back when what was loaded isn't whole", () => {
     const failed = result("copy", "failed job=copy step=compare reason=other-counts app=out");
     expect(failed).toMatchObject({ ok: false, app: "out" });
