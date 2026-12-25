@@ -536,7 +536,7 @@ describe.skipIf(!BASH_AVAILABLE)(
       expect(after.canaryRunning).toBe(false);
     });
 
-    const planOf = (action: "set" | "abort", image: string, percent = 50) =>
+    const planOf = (action: "set" | "abort" | "promote", image: string, percent = 50) =>
       planCanaryRollout({
         app: "shop",
         server: "app",
@@ -619,6 +619,55 @@ describe.skipIf(!BASH_AVAILABLE)(
         "canary-rollout",
       ]);
       expect(harness.exists("/state/canary_cid")).toBe(false);
+    });
+
+    const RELEASE = `ghcr.io/acme/shop@sha256:${"c".repeat(64)}`;
+    const releaseRecord = (at: string) => `{"digest":"${RELEASE}","finishedAt":"${at}"}\n`;
+    const promotable = () => {
+      const harness = setup(true);
+      harness.write("/srv/apps/shop/.env", `APP_IMAGE=${RELEASE}\n`);
+      harness.write("/srv/apps/shop/.release", releaseRecord("2026-12-24T10:00:00Z"));
+      return harness;
+    };
+
+    it("counts a server where the same image was already promoted as done (#605)", async () => {
+      const harness = promotable();
+      expect(await readCanaryStatus(shellRemote(harness), "shop")).toMatchObject({
+        releaseImage: RELEASE,
+        canaryImage: DIGEST_A,
+      });
+      expect((await applyPlan(harness, planOf("promote", DIGEST_A))).applied).toEqual([
+        "canary-rollout",
+      ]);
+      expect(await readCanaryStatus(shellRemote(harness), "shop")).toMatchObject({
+        canaryImage: null,
+        promotedImage: DIGEST_A,
+      });
+      // The repeat finds it done; another image was never promoted there.
+      expect((await applyPlan(harness, planOf("promote", DIGEST_A))).applied).toEqual([]);
+      await expect(applyPlan(harness, planOf("promote", DIGEST_B))).rejects.toThrow(
+        /No canary container was found.*was not promoted/,
+      );
+      // A server that runs the image as its release is done too.
+      harness.write("/srv/apps/shop/.env", `APP_IMAGE=${DIGEST_B}\n`);
+      expect((await applyPlan(harness, planOf("promote", DIGEST_B))).applied).toEqual([]);
+    });
+
+    it("forgets a promotion once a later release finished or the canary was aborted (#605)", async () => {
+      const harness = promotable();
+      await applyPlan(harness, planOf("promote", DIGEST_A));
+      // A failed deploy that was taken back leaves the same record: still to be finished.
+      harness.write("/srv/apps/shop/.release", releaseRecord("2026-12-24T10:00:00Z"));
+      expect((await readCanaryStatus(shellRemote(harness), "shop")).promotedImage).toBe(DIGEST_A);
+      // The same image deployed again since, as a rollback after the promotion does.
+      harness.write("/srv/apps/shop/.release", releaseRecord("2026-12-25T10:00:00Z"));
+      expect((await readCanaryStatus(shellRemote(harness), "shop")).promotedImage).toBeUndefined();
+      await expect(applyPlan(harness, planOf("promote", DIGEST_A))).rejects.toThrow(/No canary/);
+
+      harness.write("/srv/apps/shop/.release", releaseRecord("2026-12-24T10:00:00Z"));
+      await applyPlan(harness, planOf("abort", "none"));
+      expect((await readCanaryStatus(shellRemote(harness), "shop")).promotedImage).toBeUndefined();
+      expect(harness.exists("/srv/apps/shop/.canary.promoted")).toBe(false);
     });
 
     it("reads and aborts a canary whose container exited (#605)", async () => {

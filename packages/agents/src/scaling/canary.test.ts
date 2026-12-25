@@ -372,6 +372,118 @@ describe("the canary's image in the plans of set and abort (#605)", () => {
     }
   });
 
+  const github = async (root: string) => {
+    const fake = new FakeCanaryGitHub();
+    await writeWorkflow(root, twoServerPlan(), fake);
+    return fake;
+  };
+
+  it("refuses promote before anything changes when a server runs another canary or none", async () => {
+    const { deps, handler } = await setup();
+    const fake = await github(deps.paths.root);
+    const cases: Array<[CanaryStatus, RegExp]> = [
+      [runningStatus("shop", { canaryImage: OTHER }), new RegExp(`server web2 runs ${OTHER}`)],
+      [idleStatus("shop"), /No canary was found on server web2/],
+      [
+        runningStatus("shop", { canaryImage: `${REPO}:latest` }),
+        /server web2 runs ghcr\.io\/acme\/shop:latest, which names no digest/,
+      ],
+      // It was promoted there once, but another image.
+      [{ ...idleStatus("shop"), promotedImage: OTHER }, /No canary was found on server web2/],
+    ];
+    for (const [web2, message] of cases) {
+      const { applied, services } = twoServers({ app: runningStatus("shop"), web2 });
+      for (const planOnly of [true, false]) {
+        await expect(
+          runCanary(deps, {
+            action: "promote",
+            planOnly,
+            services: { ...services, github: fake, drift: cleanDrift },
+          }),
+        ).rejects.toMatchObject({
+          code: "PHASE_PRECONDITION",
+          message: expect.stringMatching(message),
+        });
+      }
+      expect(applied).toEqual([]);
+    }
+    expect(handler.requests).toEqual([]);
+    expect(fake.dispatchedCalls).toEqual([]);
+  });
+
+  it("takes --image on promote, and refuses when the canaries run another", async () => {
+    const { deps } = await setup();
+    const { applied, services } = twoServers({
+      app: runningStatus("shop"),
+      web2: runningStatus("shop"),
+    });
+    const planned = await runCanary(deps, {
+      action: "promote",
+      image: DIGEST,
+      planOnly: true,
+      services,
+    });
+    expect(planned.approveCommand).toContain(`opscrew canary promote --image ${DIGEST} --approve `);
+    await expect(
+      runCanary(deps, { action: "promote", image: OTHER, planOnly: true, services }),
+    ).rejects.toMatchObject({
+      message: expect.stringMatching(/server app runs .*server web2 runs /),
+    });
+    await expect(
+      runCanary(deps, { action: "promote", image: `${REPO}:latest`, services }),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    expect(applied).toEqual([]);
+  });
+
+  it("finishes a promote that stopped half-way, with the hashes approved before", async () => {
+    const { deps } = await setup();
+    const fake = await github(deps.paths.root);
+    const statuses: Record<string, CanaryStatus> = {
+      app: runningStatus("shop"),
+      web2: runningStatus("shop"),
+    };
+    const { services } = twoServers(statuses);
+    services.github = fake;
+    services.drift = cleanDrift;
+    let broken = true;
+    services.apply = async (remote): Promise<ApplyResult> => {
+      if (remote.host === "web2" && broken) throw new Error("web2 went away");
+      if (statuses[remote.host]?.canaryImage === null) {
+        return { applied: [], skipped: ["canary-rollout"] };
+      }
+      statuses[remote.host] = { ...idleStatus("shop"), promotedImage: DIGEST };
+      return { applied: ["canary-rollout"], skipped: [] };
+    };
+    const planned = await runCanary(deps, { action: "promote", planOnly: true, services });
+    await expect(runCanary(deps, { action: "promote", services })).rejects.toThrow(
+      "web2 went away",
+    );
+    expect(fake.dispatchedCalls).toEqual([]);
+
+    broken = false;
+    const finished = await runCanary(deps, { action: "promote", services });
+    expect(finished.hostPlanHashes).toEqual(planned.hostPlanHashes);
+    expect(finished).toMatchObject({ applied: true, promotedDigest: `sha256:${SHA}` });
+    expect(fake.dispatchedCalls).toHaveLength(1);
+
+    // It stopped after the last server and before the deploy: the servers say which image.
+    const again = await runCanary(deps, { action: "promote", services });
+    expect(again).toMatchObject({ applied: true, promotedDigest: `sha256:${SHA}` });
+    expect(fake.dispatchedCalls).toHaveLength(2);
+
+    // Deployed on app already, not yet on web2.
+    statuses.app = { ...idleStatus("shop"), releaseImage: DIGEST };
+    await runCanary(deps, { action: "promote", services });
+    expect(fake.dispatchedCalls).toHaveLength(3);
+
+    // Deployed everywhere: nothing is left to promote.
+    statuses.web2 = { ...idleStatus("shop"), releaseImage: DIGEST };
+    await expect(runCanary(deps, { action: "promote", services })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+    });
+    expect(fake.dispatchedCalls).toHaveLength(3);
+  });
+
   it("still aborts on the servers it reaches when another can't be reached", async () => {
     const { deps } = await setup();
     const { applied, services } = twoServers({ app: runningStatus("shop") });
@@ -870,7 +982,7 @@ describe("058 runCanary & canaryStatus (Wave A)", () => {
       message: expect.stringContaining(
         "so the canary's version was not deployed, and the canary is stopped",
       ),
-      hint: expect.stringContaining("opscrew canary start"),
+      hint: expect.stringContaining("opscrew canary promote"),
     });
     expect(github.dispatchedCalls).toHaveLength(2);
   });
@@ -911,7 +1023,7 @@ describe("058 runCanary & canaryStatus (Wave A)", () => {
     status = runningStatus(base.app.name);
     await expect(runCanary(deps, { action: "promote", services })).rejects.toMatchObject({
       message: expect.stringContaining("OpsCrew doesn't count the canary's version as deployed"),
-      hint: "Open the run to see it. Then look at `opscrew status`: if the canary's version runs, its promotion is done. If it doesn't, start the canary again with `opscrew canary start`, and promote it.",
+      hint: "Open the run to see it. Then look at `opscrew status`: if the canary's version runs, its promotion is done. If it doesn't, run `opscrew canary promote` again.",
     });
   });
 

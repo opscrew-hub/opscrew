@@ -200,7 +200,7 @@ describe("opscrew canary (Feature 058 Wave A)", () => {
     const replaced = await canary("abort", "--approve", hash);
     expect(replaced.code).toBe(1);
     expect(replaced.report.status).not.toBe("ok");
-    for (const args of [["set", "--percent", "50"], ["abort"]]) {
+    for (const args of [["set", "--percent", "50"], ["abort"], ["promote"]]) {
       const refused = await canary(...args, "--image", DIGEST);
       expect(refused.code).toBe(1);
       expect(refused.report.failure?.code).toBe("PHASE_PRECONDITION");
