@@ -195,10 +195,11 @@ const APP = "n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'";
 
 /**
  * The owners and ACLs of the database, the app's schemas and objects, the large objects and the
- * default privileges, by name (the same in a copy of the database).
+ * default privileges, by name (the same in a copy of the database), each list of rights in one
+ * order: a load grants them in the dump's.
  */
 function objects(db: Database): string {
-  return db.sql(
+  const listed = db.sql(
     [
       "SELECT datname, datdba::regrole, datacl FROM pg_database ORDER BY 1;",
       `SELECT nspname, nspowner::regrole, nspacl FROM pg_namespace n WHERE ${APP} ORDER BY 1;`,
@@ -209,6 +210,10 @@ function objects(db: Database): string {
       "SELECT oid, lomowner::regrole, lomacl FROM pg_largeobject_metadata ORDER BY 1;",
       "SELECT defaclrole::regrole, defaclnamespace, defaclobjtype, defaclacl FROM pg_default_acl ORDER BY 1, 2, 3;",
     ].join("\n"),
+  );
+  return listed.replace(
+    /\{([^{}]*)\}/g,
+    (_, rights: string) => `{${rights.split(",").sort().join(",")}}`,
   );
 }
 
@@ -345,7 +350,10 @@ const OWNER_SIDE = [
   "CREATE MATERIALIZED VIEW plain_count AS SELECT count(*) AS n FROM plain;",
   "CREATE SCHEMA boss;",
   "GRANT USAGE, CREATE ON SCHEMA public, boss TO app_runtime;",
-  "GRANT CREATE ON DATABASE app TO app_runtime;",
+  // Rights on the database itself, which nobody else has: not even to connect.
+  "GRANT CREATE, TEMPORARY ON DATABASE app TO app_runtime;",
+  "GRANT CONNECT ON DATABASE app TO app_runtime WITH GRANT OPTION;",
+  "REVOKE CONNECT ON DATABASE app FROM PUBLIC;",
   "GRANT REFERENCES ON plain TO app_runtime;",
 ].join("\n");
 
@@ -412,18 +420,12 @@ const RUNTIME_SIDE = [
   ]),
 ].join("\n");
 
-/**
- * Every kind of object with its name, owner and rights, each list of rights in one order (a load
- * grants them in the dump's). The database's own rights aren't in a dump.
- */
+/** Every kind of object with its name, owner and rights, the database itself too. */
 function owned(db: Database): string {
   const named = (catalog: string, name: string, owner: string, namespace: string) =>
     `SELECT '${catalog}', nspname, ${name}, ${owner}::regrole FROM ${catalog} o JOIN pg_namespace n ON n.oid = o.${namespace} WHERE ${APP} ORDER BY 2, 3;`;
   return [
-    objects(db)
-      .split("\n")
-      .filter((line) => !/^(app|postgres|template[01])\|app(_owner)?\|/.test(line))
-      .join("\n"),
+    objects(db),
     db.sql(
       [
         named("pg_collation", "collname", "collowner", "collnamespace"),
@@ -435,9 +437,7 @@ function owned(db: Database): string {
         "SELECT oid::regprocedure FROM pg_proc WHERE prosecdef ORDER BY oid::regprocedure::text;",
       ].join("\n"),
     ),
-  ]
-    .join("\n")
-    .replace(/\{([^{}]*)\}/g, (_, rights: string) => `{${rights.split(",").sort().join(",")}}`);
+  ].join("\n");
 }
 
 /** What the app does as its runtime login with what it made, before a dump and after each load. */
@@ -461,6 +461,8 @@ function runtimeWork(db: Database): void {
       "ALTER TYPE boss.pair ADD ATTRIBUTE c int;",
       "INSERT INTO own.t (v) VALUES ('o2') RETURNING id;",
       "CREATE TABLE own.later (i int);",
+      "CREATE TEMPORARY TABLE scratch (i int);",
+      "CREATE SCHEMA more;",
       "SELECT convert_from(lo_get(4711), 'UTF8');",
       ...ODD_NAMES.flatMap((name) => [
         `INSERT INTO ${ident(name)} (v) VALUES ('more') RETURNING id;`,
@@ -814,6 +816,8 @@ describe.skipIf(reason !== undefined).each(VERSIONS)(
 
       it("keeps a migration's narrowing of the runtime login through the setup", () => {
         expect(db.owner("REVOKE DELETE ON shop.lines FROM app_runtime;").output).toBe("");
+        // And the database guide's own example of a right on the database itself.
+        expect(db.owner("GRANT TEMPORARY ON DATABASE app TO app_runtime;").output).toBe("");
         expect(db.checks()).toBe(true);
         const again = db.sh(loginsSetup("db"));
         expect(again.status).toBe(0);
@@ -849,6 +853,7 @@ describe.skipIf(reason !== undefined).each(VERSIONS)(
           target.sql('SELECT (SELECT k FROM public.cfg), (SELECT i FROM public."cfg trap");'),
         ).toBe("x|1");
         expect(target.checks()).toBe(true);
+        expect(target.runtime("CREATE TEMPORARY TABLE scratch (i int);").output).toBe("");
         expect(target.owner("CREATE TABLE after_load (id serial, v text);").output).toBe("");
         dataWork(target, "after_load");
         expect(target.owner("DROP TABLE after_load;").output).toBe("");
@@ -901,6 +906,7 @@ describe.skipIf(reason !== undefined).each(VERSIONS)(
         load(pre, "/tmp/pre.dump", true);
         expect(pre.sql(ROW_COUNTS)).toBe("1000|1000|1000");
         expect(pre.checks()).toBe(true);
+        expect(pre.sql("SELECT has_database_privilege('public', 'app', 'CONNECT');")).toBe("t");
         const owner = (table: string) =>
           `SELECT relowner::regrole FROM pg_class WHERE oid = '${table}'::regclass;`;
         for (const table of ["items", "shop.orders", "shop.lines", "shop.slots"]) {
@@ -974,6 +980,17 @@ describe.skipIf(reason !== undefined).each(VERSIONS)(
         copyDump(move, "/tmp/own.dump");
       }, HOOK_MS);
 
+      it("PROBE settings", () => {
+        db.owner("ALTER DATABASE app SET work_mem = '5MB';");
+        db.runtime("ALTER ROLE app_runtime IN DATABASE app SET work_mem = '6MB';");
+        const read = "SELECT setrole::regrole, setconfig FROM pg_db_role_setting ORDER BY 1;";
+        const was = db.sql(read);
+        db.sh("pg_dump -U app -Fc -f /tmp/set.dump app");
+        const toc = db.sh("pg_restore -C -l /tmp/set.dump | grep DATABASE").output;
+        db.load(loginsLoad({ host: "db", file: "/tmp/set.dump", setup: true }));
+        expect(`${toc}\nNOW ${db.sql(read)}`).toBe(`${toc}\nNOW ${was}`);
+      });
+
       it("come back with their owner in place", () => {
         same(db, db.load(loginsLoad({ host: "db", file: "/tmp/own.dump", setup: true })));
       });
@@ -1029,6 +1046,22 @@ describe.skipIf(reason !== undefined).each(VERSIONS)(
         copy.sql("DROP TABLE by_hand; DROP TABLE boss.by_hand;");
         db.sql("DROP TABLE by_hand; DROP TABLE boss.by_hand;");
         same(copy, result);
+      });
+
+      it("leave out a right on the database of a login the copy lacks, and say so", () => {
+        db.sql("CREATE ROLE reader LOGIN; GRANT CONNECT ON DATABASE app TO reader;");
+        expect(db.sh("pg_dump -U app -Fc -f /tmp/reader.dump app").status).toBe(0);
+        copyDump(copy, "/tmp/reader.dump");
+        const result = copy.load(loginsLoad({ host: "db", file: "/tmp/reader.dump", setup: true }));
+        expect(result.output).toContain("rights on the database itself");
+        same(copy, { ...result, output: "" });
+        // Where the login is, it keeps its right.
+        const again = db.load(loginsLoad({ host: "db", file: "/tmp/reader.dump", setup: true }));
+        expect(again.output).toBe("");
+        const connects =
+          "SELECT datacl::text LIKE '%reader=c/app_owner%' FROM pg_database WHERE datname = 'app';";
+        expect(db.sql(connects)).toBe("t");
+        db.sql("REVOKE CONNECT ON DATABASE app FROM reader; DROP ROLE reader;");
       });
 
       it("leave no function of theirs with the owner login when a load fails late, and load again", () => {
