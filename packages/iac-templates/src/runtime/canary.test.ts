@@ -1,6 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: Compose and shell syntax in expected contents, not JavaScript templates.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
@@ -228,16 +228,20 @@ describe("deploy workflow canary mode and active-rollout guard (058)", () => {
         const logFile = join(work, "docker.log");
         const failDeployFlag = join(work, "fail-rollout-deploy");
         const failListFlag = join(work, "fail-list");
+        const failPsFlag = join(work, "fail-ps");
         const posixListFile = listFile.replaceAll("\\", "/");
         const posixLogFile = logFile.replaceAll("\\", "/");
         const posixFailDeploy = failDeployFlag.replaceAll("\\", "/");
         const posixFailList = failListFlag.replaceAll("\\", "/");
+        const posixFailPs = failPsFlag.replaceAll("\\", "/");
         fakeBin(work, {
           docker: [
             "#!/bin/sh",
             `printf '%s\\n' "$*" >> '${posixLogFile}'`,
-            'if [ "$1" = "compose" ] && [ "$2" = "ps" ] && [ "$3" = "--status" ] && [ "$4" = "running" ] && [ "$5" = "-q" ] && [ "$6" = "app-proxy" ]; then',
-            "  echo cid-proxy",
+            // A Docker that can't answer: neither Compose nor docker ps lists the proxy.
+            `if [ -f '${posixFailPs}' ] && { [ "$1" = ps ] || [ "$2" = ps ]; }; then exit 1; fi`,
+            'if [ "$1" = "ps" ]; then',
+            '  case "$*" in *label=com.docker.compose.project=shop*label=com.docker.compose.service=app-proxy*) echo cid-proxy ;; esac',
             "  exit 0",
             "fi",
             'if [ "$1" = "compose" ] && [ "$2" = "ps" ] && [ "$3" = "-q" ] && [ "$4" = "app-proxy" ]; then',
@@ -320,7 +324,10 @@ describe("deploy workflow canary mode and active-rollout guard (058)", () => {
         rmSync(join(appDirPath, ".snapshots"), { recursive: true, force: true });
 
         // 4. MODE=canary with clean rollout -> pulls canary, runs release into release.log, starts canary, sets 10%, enables rollout, logs out.
+        // An earlier canary's promotion says nothing of this one (#611, finding 3).
+        write(join(appDirPath, ".canary.promoted"), "image=x\n");
         const started = runArgs(emptyRollout, [digest, "canary", "10"]);
+        expect(existsSync(join(appDirPath, ".canary.promoted"))).toBe(false);
         expect(started.status, started.output).toBe(0);
         const calls = readFileSync(logFile, "utf8");
         expect(calls).toContain("compose --profile canary pull canary");
@@ -410,6 +417,28 @@ describe("deploy workflow canary mode and active-rollout guard (058)", () => {
         expect(failClosed.stdout).not.toContain("REACHED_PULL");
         rmSync(failListFlag, { force: true });
 
+        // 5e. Docker can't say whether app-proxy runs: no deploy over a canary that may be active, and
+        // no cleanup that leaves the split without its canary (#611, finding 1).
+        write(failPsFlag, "1");
+        for (const args of [[digest], [digest, "canary", "10"]]) {
+          const unknown = runArgs(emptyRollout, args);
+          expect(unknown.status, unknown.output).toBe(1);
+          expect(unknown.stdout, unknown.output).toContain("Docker could not say");
+          expect(unknown.stdout).not.toContain("REACHED_PULL");
+          expect(readFileSync(logFile, "utf8")).not.toContain("--force-recreate canary");
+        }
+        write(join(appDirPath, ".start.outcome"), "canary\n");
+        write(logFile, "");
+        const blind = runSh(canaryRollbackCommands(withRelease), [], {
+          WORK: work.replaceAll("\\", "/"),
+          OPSCREW_APPS_DIR: apps.replaceAll("\\", "/"),
+          OPSCREW_EDGE_DIR: edge.replaceAll("\\", "/"),
+        });
+        expect(blind.status, blind.output).toBe(1);
+        expect(blind.stdout).toContain("opscrew canary abort");
+        expect(readFileSync(logFile, "utf8")).not.toContain("rm -sf canary");
+        rmSync(failPsFlag, { force: true });
+
         // 6. Copy server canary script syntax is valid sh.
         const key = (n: number) => `${String(n).repeat(42)}A=`;
         const scaled = DeployPlanSchema.parse({
@@ -440,6 +469,7 @@ describe("deploy workflow canary mode and active-rollout guard (058)", () => {
         expect(copySyntax.status, copySyntax.stderr).toBe(0);
         expect(copyScript).toContain("opscrew canary promote");
         expect(copyScript).toContain('if [ "$MODE" = canary ]; then');
+        expect(copyScript).toContain("rm -f .canary.promoted");
       } finally {
         rmSync(work, { recursive: true, force: true });
       }

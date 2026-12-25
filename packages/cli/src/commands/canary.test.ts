@@ -215,6 +215,53 @@ describe("opscrew canary (Feature 058 Wave A)", () => {
     expect(applied).toHaveLength(1);
   });
 
+  it("says that no canary was there after a promotion, and which one is unfinished (#611)", async () => {
+    const { cwd, github } = await setup();
+    let promoted: { promotedImage?: string } = { promotedImage: DIGEST };
+    const services = {
+      canary: {
+        github,
+        drift: cleanDrift,
+        remote: async (server: string): Promise<RemoteExec> => ({
+          host: server,
+          run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+        }),
+        apply: async () => ({ applied: ["canary-rollout"], skipped: [] }),
+        readStatus: async () => ({
+          app: "shop",
+          activeTargets: ["shop-app-1:3000"],
+          rolloutEnabled: false,
+          rolloutPercentage: 0,
+          rolloutTargets: [],
+          canaryContainer: null,
+          canaryRunning: false,
+          canaryImage: null,
+          canaryRestarts: 0,
+          ...promoted,
+        }),
+      },
+    };
+    const run = async (...args: string[]) => {
+      const ctx = withServices(createTestContext({ cwd }), services);
+      const code = await main(["node", "opscrew", "canary", ...args], ctx);
+      return { code, ctx };
+    };
+    const unfinished = await run("status");
+    expect(unfinished.code, unfinished.ctx.errors).toBe(0);
+    expect(unfinished.ctx.output).toContain(`Canary promotion: not finished for ${DIGEST}`);
+    expect(unfinished.ctx.output).toContain("run `opscrew canary promote`");
+
+    const dry = await run("abort");
+    const hash = /--approve ([0-9a-f]{64})/.exec(`${dry.ctx.output}\n${dry.ctx.errors}`)?.[1];
+    const aborted = await run("abort", "--approve", hash ?? "");
+    expect(aborted.code, aborted.ctx.errors).toBe(0);
+    expect(aborted.ctx.output).toContain("No canary was on app: only what an earlier one left");
+    expect(aborted.ctx.output).not.toContain("Aborted canary rollout");
+
+    promoted = {};
+    expect((await run("status")).ctx.output).not.toContain("Canary promotion");
+  });
+
   it("dispatches canary start via deploy workflow with --approve <hash>, reads status, and promotes via workflow", async () => {
     const { cwd, github } = await setup();
     const applied: HostPlan[] = [];

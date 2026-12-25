@@ -27,7 +27,14 @@ import {
   ScriptedRunner,
   testPlan,
 } from "../testing";
-import { type CanaryGitHubApi, type CanaryServices, canaryStatus, runCanary } from "./canary";
+import {
+  type CanaryGitHubApi,
+  type CanaryServices,
+  canaryStatus,
+  canaryStatusReport,
+  runCanary,
+  unfinishedPromotionLines,
+} from "./canary";
 
 const REPO = "ghcr.io/acme/shop";
 const SHA = "c".repeat(64);
@@ -506,6 +513,157 @@ describe("the canary's image in the plans of set and abort (#605)", () => {
     expect(applied.map((plan) => plan.steps[0]?.params.server)).toEqual(["app"]);
     const saved = await readArtifact("plan", deps.paths.files.plan);
     expect(saved.approvals).toHaveLength(1);
+  });
+
+  it("goes on with the abort after a server where it fails, and names each one (#611, finding 4)", async () => {
+    const { deps } = await setup();
+    const { applied, services } = twoServers({
+      app: runningStatus("shop"),
+      web2: runningStatus("shop"),
+    });
+    const down = new Set(["app"]);
+    services.apply = async (shell, plan): Promise<ApplyResult> => {
+      if (down.has(shell.host)) throw new Error(`${shell.host} is unreachable.`);
+      applied.push(plan);
+      return { applied: ["canary-rollout"], skipped: [] };
+    };
+    await expect(runCanary(deps, { action: "abort", services })).rejects.toMatchObject({
+      message: "The canary was not aborted on server app (app is unreachable). It is done on web2.",
+      hint: expect.stringContaining("`opscrew canary abort`"),
+    });
+    expect(applied.map((plan) => plan.steps[0]?.params.server)).toEqual(["web2"]);
+    expect((await readArtifact("plan", deps.paths.files.plan)).approvals).toHaveLength(1);
+
+    down.add("web2");
+    await expect(runCanary(deps, { action: "abort", services })).rejects.toMatchObject({
+      message:
+        "The canary was not aborted on server app (app is unreachable), server web2 (web2 is unreachable). It is done on no server.",
+    });
+    // Only an abort: a set or a promote stops where it fails.
+    applied.length = 0;
+    down.delete("web2");
+    await expect(runCanary(deps, { action: "set", percent: 50, services })).rejects.toThrow(
+      "app is unreachable",
+    );
+    expect(applied).toEqual([]);
+  });
+
+  it("refuses to raise the share of a stopped canary (#611, finding 5)", async () => {
+    const { deps, handler } = await setup();
+    const { applied, services } = twoServers({
+      app: runningStatus("shop"),
+      web2: runningStatus("shop", { canaryRunning: false }),
+    });
+    for (const image of [undefined, DIGEST]) {
+      await expect(
+        runCanary(deps, {
+          action: "set",
+          percent: 50,
+          ...(image === undefined ? {} : { image }),
+          services,
+        }),
+      ).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("The canary on server web2 is stopped"),
+        hint: expect.stringContaining("`opscrew canary abort`"),
+      });
+    }
+    // A stopped canary is what an abort is for.
+    await expect(runCanary(deps, { action: "abort", services })).resolves.toMatchObject({
+      abortedOn: ["app", "web2"],
+      clearedOn: [],
+    });
+    expect(applied).toHaveLength(2);
+    expect(handler.requests).toHaveLength(2);
+  });
+
+  it("says on which servers a canary was there to abort (#611, finding 7)", async () => {
+    const { deps } = await setup();
+    const { services } = twoServers({ app: idleStatus("shop"), web2: runningStatus("shop") });
+    expect(await runCanary(deps, { action: "abort", services })).toMatchObject({
+      applied: true,
+      abortedOn: ["web2"],
+      clearedOn: ["app"],
+    });
+    services.apply = async () => ({ applied: [], skipped: ["canary-rollout"] });
+    expect(await runCanary(deps, { action: "abort", services })).toMatchObject({
+      applied: false,
+      abortedOn: [],
+      clearedOn: [],
+    });
+  });
+
+  it("counts a copy's promotion only while the app server's does (#611, finding 3)", async () => {
+    const { deps } = await setup();
+    const fake = await github(deps.paths.root);
+    const old = { ...idleStatus("shop"), releaseImage: OTHER };
+    // Promoted and deployed, then rolled back: only the copy's file still looks as before.
+    const statuses: Record<string, CanaryStatus> = {
+      app: old,
+      web2: { ...old, promotedImage: DIGEST },
+    };
+    const { applied, services } = twoServers(statuses);
+    services.github = fake;
+    services.drift = cleanDrift;
+    for (const image of [undefined, DIGEST]) {
+      await expect(
+        runCanary(deps, { action: "promote", ...(image === undefined ? {} : { image }), services }),
+      ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+    }
+    expect((await canaryStatusReport(deps, services)).unfinishedPromotion).toBeUndefined();
+    expect(applied).toEqual([]);
+    expect(fake.dispatchedCalls).toEqual([]);
+
+    // The app server's own promotion of that image counts, and so does its release.
+    for (const app of [
+      { ...old, promotedImage: DIGEST },
+      { ...idleStatus("shop"), releaseImage: DIGEST },
+    ]) {
+      statuses.app = app;
+      await runCanary(deps, { action: "promote", services });
+    }
+    expect(fake.dispatchedCalls).toHaveLength(2);
+  });
+
+  it("says in the status which promotion is unfinished and what to run (#611, finding 6)", async () => {
+    const { deps } = await setup();
+    const old = { ...idleStatus("shop"), releaseImage: OTHER };
+    const promoted = { ...old, promotedImage: DIGEST };
+    const report = async (app: CanaryStatus, web2: CanaryStatus) =>
+      (await canaryStatusReport(deps, twoServers({ app, web2 }).services)).unfinishedPromotion;
+
+    const half = await report(promoted, runningStatus("shop"));
+    expect(half).toEqual({
+      image: DIGEST,
+      promoted: ["app"],
+      waiting: ["web2"],
+      command: "opscrew canary promote",
+    });
+    expect(half === undefined ? [] : unfinishedPromotionLines(half)).toEqual([
+      `Canary promotion: not finished for ${DIGEST} (done on server app, not done on server web2).`,
+      "  Unless its deploy runs now, run `opscrew canary promote`.",
+    ]);
+    const undeployed = await report(promoted, promoted);
+    expect(undeployed).toMatchObject({ promoted: ["app", "web2"], waiting: [] });
+    expect(undeployed === undefined ? "" : unfinishedPromotionLines(undeployed)[0]).toContain(
+      "its deploy has not finished",
+    );
+    // Deployed on app, not yet on web2.
+    expect(await report({ ...idleStatus("shop"), releaseImage: DIGEST }, promoted)).toMatchObject({
+      promoted: ["app", "web2"],
+      command: "opscrew canary promote",
+    });
+    // A promote would be refused: only an abort is left.
+    expect(await report(promoted, runningStatus("shop", { canaryImage: OTHER }))).toMatchObject({
+      waiting: ["web2"],
+      command: "opscrew canary abort",
+    });
+    expect(await report(promoted, old)).toMatchObject({ command: "opscrew canary abort" });
+    // Nothing is unfinished: no canary, a running one, a release that finished.
+    const deployed = { ...idleStatus("shop"), releaseImage: DIGEST };
+    expect(await report(old, old)).toBeUndefined();
+    expect(await report(runningStatus("shop"), runningStatus("shop"))).toBeUndefined();
+    expect(await report(deployed, deployed)).toBeUndefined();
   });
 });
 

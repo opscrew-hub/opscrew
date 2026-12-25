@@ -20,8 +20,9 @@ const DIGEST_B = `ghcr.io/acme/shop@sha256:${"b".repeat(64)}`;
 /**
  * Stateful `docker` + `kamal-proxy` shim inside `ShellHarness`, implementing:
  * - `docker compose exec -T app-proxy kamal-proxy list --json|rollout set|enable|disable|remove`
- * - `docker compose --profile canary ps|rm`
- * - `docker inspect --format ...`
+ * - `docker ps -a -q` by Compose's labels, `docker stop|rm <id>` and `docker inspect --format ...`
+ * - `docker compose --profile canary ps|rm`, which know no canary once compose.yaml has none
+ *   (`$S/no_canary_service`)
  */
 const DOCKER_SHIM = `#!/bin/sh
 set -eu
@@ -58,7 +59,28 @@ emit_json() {
 JSON
 }
 
+# docker ps: a container that exited is only listed with -a.
+if [ "$1" = "ps" ]; then
+  if [ -f "$S/ps_fails" ]; then echo "Cannot connect to the Docker daemon" >&2; exit 1; fi
+  case "$*" in *"label=com.docker.compose.project=shop"*"label=com.docker.compose.service=canary"*) ;; *) exit 0 ;; esac
+  if [ "$(cat "$S/canary_running" 2>/dev/null || echo true)" = false ]; then
+    case " $* " in *" -a "*) ;; *) exit 0 ;; esac
+  fi
+  cat "$S/canary_cid" 2>/dev/null || true
+  exit 0
+fi
+
+if [ "$1" = "stop" ] || [ "$1" = "rm" ]; then
+  [ "$(cat "$S/canary_cid" 2>/dev/null)" = "$2" ] || { echo "No such container: $2" >&2; exit 1; }
+  if [ "$1" = "stop" ]; then echo false > "$S/canary_running"; echo "$2"; exit 0; fi
+  [ "$(cat "$S/canary_running" 2>/dev/null)" = false ] || { echo "container is running" >&2; exit 1; }
+  rm -f "$S/canary_cid" "$S/canary_running" "$S/canary_image" "$S/canary_restarts"
+  echo "removed-canary" >> "$S/actions.log"
+  exit 0
+fi
+
 if [ "$1" = "inspect" ]; then
+  if [ -f "$S/inspect_fails" ]; then echo "Cannot connect to the Docker daemon" >&2; exit 1; fi
   fmt="$3"
   cid="$4"
   [ -f "$S/canary_cid" ] && [ "$(cat "$S/canary_cid")" = "$cid" ] || exit 1
@@ -70,6 +92,7 @@ if [ "$1" = "inspect" ]; then
     "{{.State.Running}}") echo "$running" ;;
     "{{.Config.Image}}") echo "$image" ;;
     "{{.Name}}") echo "$name" ;;
+    "{{.State.Running}}|{{.Config.Image}}|{{.Name}}") echo "$running|$image|$name" ;;
     "{{.State.Running}}|{{.Config.Image}}|{{.RestartCount}}|{{.Name}}|{{.Created}}")
       echo "$running|$image|$restarts|$name|2026-12-01T10:00:00.123456789Z" ;;
     *) echo "$name" ;;
@@ -85,12 +108,14 @@ if [ "$1" = "compose" ]; then
   sub="$1"; shift
   case "$sub" in
     ps)
+      if [ -f "$S/no_canary_service" ]; then echo "no such service: canary" >&2; exit 1; fi
       # As Compose: a container that exited is only listed with -a.
       if [ "$(cat "$S/canary_running" 2>/dev/null || echo true)" = false ] && [ "$1" != "-a" ]; then exit 0; fi
       cat "$S/canary_cid" 2>/dev/null || true
       exit 0
       ;;
     rm)
+      if [ -f "$S/no_canary_service" ]; then echo "no such service: canary" >&2; exit 1; fi
       rm -f "$S/canary_cid" "$S/canary_running" "$S/canary_image" "$S/canary_restarts"
       echo "removed-canary" >> "$S/actions.log"
       exit 0
@@ -680,6 +705,97 @@ describe.skipIf(!BASH_AVAILABLE)(
       );
       await applyPlan(harness, planOf("abort", DIGEST_A));
       expect(harness.exists("/state/canary_cid")).toBe(false);
+    });
+
+    it("finds the canary when compose.yaml has no canary service any more (#611, finding 1)", async () => {
+      const harness = promotable();
+      harness.write("/state/no_canary_service", "1");
+      expect(await readCanaryStatus(shellRemote(harness), "shop")).toMatchObject({
+        canaryRunning: true,
+        canaryImage: DIGEST_A,
+        canaryContainer: "shop-canary-1",
+      });
+      // An approval for another image doesn't reach it, nor does one planned without a canary.
+      for (const plan of [
+        planOf("set", DIGEST_B),
+        planOf("promote", DIGEST_B),
+        planOf("abort", DIGEST_B),
+        planOf("abort", "none"),
+      ]) {
+        await expect(applyPlan(harness, plan)).rejects.toThrow(
+          /not the approved|where the approved plan found none/,
+        );
+      }
+      expect(changes(harness)).toEqual([]);
+      expect(harness.exists("/state/canary_cid")).toBe(true);
+      // Its own approval takes it away.
+      expect((await applyPlan(harness, planOf("abort", DIGEST_A))).applied).toEqual([
+        "canary-rollout",
+      ]);
+      expect(harness.exists("/state/canary_cid")).toBe(false);
+    });
+
+    it("never takes a failed look for a server without a canary (#611, finding 1)", async () => {
+      for (const failure of ["ps_fails", "inspect_fails"]) {
+        const harness = promotable();
+        harness.write(`/state/${failure}`, "1");
+        await expect(readCanaryStatus(shellRemote(harness), "shop")).rejects.toThrow(
+          /could not read canary status/,
+        );
+        for (const plan of [
+          planOf("set", DIGEST_A),
+          planOf("promote", DIGEST_A),
+          planOf("abort", DIGEST_A),
+          planOf("abort", "none"),
+          planOf("abort", "unknown"),
+        ]) {
+          await expect(applyPlan(harness, plan), failure).rejects.toThrow(/Docker could not say/);
+        }
+        expect(changes(harness), failure).toEqual([]);
+        expect(harness.exists("/state/canary_cid"), failure).toBe(true);
+        harness.dispose();
+      }
+    });
+
+    it("refuses to promote or raise a canary that stopped since its plan (#611, findings 2 and 5)", async () => {
+      const harness = promotable();
+      harness.write("/state/canary_running", "false");
+      // The split is at 10% already: a stopped canary is no canary at 10% either.
+      for (const plan of [
+        planOf("promote", DIGEST_A),
+        planOf("set", DIGEST_A),
+        planOf("set", DIGEST_A, 10),
+      ]) {
+        await expect(applyPlan(harness, plan)).rejects.toThrow(/is stopped/);
+      }
+      expect(changes(harness)).toEqual([]);
+      expect(harness.exists("/srv/apps/shop/.canary.promoted")).toBe(false);
+      // Its promotion had begun: the container was stopped and not removed.
+      harness.write("/state/canary_running", "true");
+      await applyPlan(harness, planOf("promote", DIGEST_A));
+      harness.write("/state/canary_cid", "cid-canary-1");
+      harness.write("/state/canary_running", "false");
+      harness.write("/state/canary_image", DIGEST_A);
+      expect((await applyPlan(harness, planOf("promote", DIGEST_A))).applied).toEqual([
+        "canary-rollout",
+      ]);
+      expect(harness.exists("/state/canary_cid")).toBe(false);
+    });
+
+    it("has nothing to abort once the promoted release finished (#611, finding 7)", async () => {
+      const harness = promotable();
+      await applyPlan(harness, planOf("promote", DIGEST_A));
+      harness.write("/srv/apps/shop/.env", `APP_IMAGE=${DIGEST_A}\n`);
+      harness.write("/srv/apps/shop/.release", releaseRecord("2026-12-25T10:00:00Z"));
+      expect((await applyPlan(harness, planOf("abort", "none"))).applied).toEqual([]);
+    });
+
+    it("names the server it couldn't read (#611)", async () => {
+      const harness = setup(false);
+      harness.write("/state/proxy_down", "1");
+      await expect(
+        readCanaryStatus(shellRemote(harness), "shop", { server: "web-2" }),
+      ).rejects.toThrow(/on server web-2/);
     });
 
     it("refuses canary set while a deploy holds .start.lock", async () => {

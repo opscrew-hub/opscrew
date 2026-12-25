@@ -163,6 +163,18 @@ describe("the rendered checks", () => {
     expect(sh(WAITS, proxy('{"a": {"rollout": {"enabled": false, "targets": []}}}'))).toBe(false);
     expect(sh(WAITS, proxy('{"a": {}}'))).toBe(false);
   });
+
+  it("waits when Docker can't say whether a canary runs (#611, finding 1)", () => {
+    expect(sh(WAITS, "return 1")).toBe(true);
+    // The canary's containers were listed, the proxy's not.
+    expect(sh(WAITS, 'case "$*" in *service=app-proxy*) return 1 ;; esac')).toBe(true);
+    // A proxy that doesn't answer: only an app with a canary's container, in any state, waits.
+    const silent = (exited: string) =>
+      `case "$*" in *"ps -a"*service=canary*) ${exited} ;; *service=app-proxy*) echo p1 ;; exec*) return 1 ;; esac`;
+    expect(sh(WAITS, silent("echo c1"))).toBe(true);
+    expect(sh(WAITS, silent("return 1"))).toBe(true);
+    expect(sh(WAITS, silent(":"))).toBe(false);
+  });
 });
 
 describe("who holds the app", () => {
