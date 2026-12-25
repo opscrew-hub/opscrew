@@ -348,6 +348,23 @@ If 090 lands first, 091 keeps 090's hello field as it is; if 091 lands first, 09
   "your BE working directory" only, so the folder is inferred from where the games ship it. A wrong folder
   shows as `rcon-not-listening`, never as ready to use.
 
+### D10. Consoles on the players' port, WebSocket, Telnet and HTTPS (#601, 2026-12-25)
+
+- **`port: public` in the table** is the founder's exception, by game. `checkLinuxGsmRconPort` then wants the
+  game's own public port instead of refusing it, and SecOps names the exception. No plan setting reaches it.
+- **Seven protocols for bare metal alone** (`LINUXGSM_RCON_PROTOCOLS`), refused in Docker and for any game
+  whose entry doesn't have them. One UDP client serves the four datagram ones.
+- **The end of an answer is a pause** of 600 ms, not an `echo` marker: these servers send an answer in one
+  go, and a second command would count against the game's limit, or arrive inside it and be dropped. Commands
+  run one after another for the same reason.
+- **`refused-or-limited`** (QuakeWorld) is `unknown` and sets no lock, because outsiders can cause it. Rust
+  closing the connection after the command does set the lock, because a wrong password looks the same.
+- **`keepPassword`** and **`logsPassword`** are the reasons `password-in-use` and `remote-log`.
+- **Satisfactory's token** uses `passwordVar` as a user's optional secret, and the same deploy secret and line
+  in `game-agent.env`. The bounds say `writes: []` with `token: true`, and the data helper is never called.
+- **`rconweb` and `TelnetEnabled`** have the same text on and off: the console stays on, and without RCON its
+  password becomes a random one.
+
 ## Security model
 
 - **Who grants:** the owner, by approving the plan's hash. The approval note and a line of the
