@@ -88,7 +88,8 @@ deploy:
   healthTimeoutSeconds: 300
 ```
 
-Then run `npx opscrew provision` and merge its pull request. It holds wherever OpsCrew waits for a
+Then run `npx opscrew provision` and merge its pull request. A repository that declares its app in
+[`opscrew/declared.yaml`](declared-app.md) sets the same as `app.healthTimeoutSeconds`. It holds wherever OpsCrew waits for a
 new copy: a deploy, a rollback, a canary, a copy the [autoscaler](scaling.md) adds, a
 [restore drill](snapshots.md#restore-drills), your Portainer and a Docker Swarm.
 

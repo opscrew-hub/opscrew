@@ -64,6 +64,12 @@
             }
           ]
         },
+        "healthTimeoutSeconds": {
+          "description": "The longest a new version may take to pass its health check, in seconds, 60 to 900 (the plan's deploy.healthTimeoutSeconds); left out, 60, or 120 for a PHP app.",
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 900
+        },
         "publicPorts": {
           "description": "Extra public TCP/UDP ports exposed on the server outside the web edge (such as mail or game ports).",
           "minItems": 1,

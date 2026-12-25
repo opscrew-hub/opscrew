@@ -74,7 +74,7 @@ import {
 import { GcpTargetSchema } from "./gcp";
 import { GiteaSchema, giteaOf } from "./gitea";
 import { HeadscaleSchema, headscaleOf } from "./headscale";
-import { checkHealthCheck, HealthCheckSchema } from "./health-check";
+import { checkHealthCheck, HealthCheckSchema, HealthTimeoutSecondsSchema } from "./health-check";
 import { checkHome } from "./home";
 import { JS_BUILD_FIELDS, jsBuildIssues } from "./js-runtime";
 import { checkMailServer, MailServerSchema } from "./mail-server";
@@ -2687,7 +2687,7 @@ export const DeploySettingsSchema = z.strictObject({
    * for: a deploy, a rollback, a canary, a copy the autoscaler adds, a restore drill (#617). Absent:
    * 60, or 120 for a PHP app.
    */
-  healthTimeoutSeconds: z.int().min(60).max(900).optional(),
+  healthTimeoutSeconds: HealthTimeoutSecondsSchema.optional(),
 });
 
 /** How many versions' snapshots stay on the server: `deploy.keepSnapshots`, or 3. */

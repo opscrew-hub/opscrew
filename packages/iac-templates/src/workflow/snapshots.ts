@@ -1352,13 +1352,13 @@ function shellFunction(name: string, body: readonly string[]): string[] {
  * app's user.
  */
 function appVolumeFunction(
+  plan: DeployPlan,
   name: string,
   volume: string,
   project: RestoreProject | undefined,
   encrypted: boolean,
 ): string[] {
-  const owner =
-    project === undefined ? '${COMPOSE_PROJECT_NAME:-$(basename "$PWD")}' : project.name;
+  const owner = project === undefined ? composeProjectShell(plan) : project.name;
   const suffix = encrypted && project === undefined ? `crypt_${volume}` : volume;
   return shellFunction(name, [
     `  _volume="${owner}_${suffix}"`,
@@ -1620,6 +1620,7 @@ function functionPieces(
     ]),
     snapshot_sqlite_volume: parts.some((part) => part.kind === "sqlite")
       ? appVolumeFunction(
+          plan,
           "snapshot_sqlite_volume",
           SQLITE_VOLUME,
           project,
@@ -1628,6 +1629,7 @@ function functionPieces(
       : [],
     snapshot_files_volume: parts.some((part) => part.kind === "files")
       ? appVolumeFunction(
+          plan,
           "snapshot_files_volume",
           FILES_VOLUME,
           project,

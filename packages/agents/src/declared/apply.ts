@@ -393,11 +393,21 @@ function overrideLines(declared: DeclaredApp, facts: ProjectFacts, file: string)
   return lines;
 }
 
+/** What runs instead of a container of the app that a deploy waits for, or `undefined`. */
+function noHealthWait(plan: DeployPlan): string | undefined {
+  if (plan.mailServer !== undefined) {
+    return "a mail server, which OpsCrew starts with mailcow's own files";
+  }
+  return linuxGsmOf(plan) === undefined
+    ? undefined
+    : "a game server on bare metal, which has no container to wait for";
+}
+
 /**
  * `plan` with `declared` applied over it (FR-6604, FR-6605): run after design's keep rules, so a
  * declared value wins over detection and over a value kept from the previous plan. It sets the
  * web process's port, health route, build folder, Dockerfile, release command, memory and body
- * size, and the public ports (a native game's where the plan's `portOffset` moves them,
+ * size, the time a new version gets to answer, and the public ports (a native game's where the plan's `portOffset` moves them,
  * {@link movedGamePort}); merges the variables by name ({@link envWith}); makes a declared builder
  * the user's choice (`app.build.chosen: user`; design passes it to `chooseBuilder` first, so its
  * refusal applies) with the declared runtime and probe; and merges the components
@@ -417,8 +427,14 @@ export function applyDeclared(
 ): { plan: DeployPlan; lines: string[] } {
   if (declared === undefined) return { plan, lines: [] };
   const file = declaredFile(plan.app.key);
-  const merged = withDeclaredComponents(plan, declared, facts, plan.app.key);
   const own = declared.app ?? {};
+  const { healthTimeoutSeconds } = own;
+  const components = withDeclaredComponents(plan, declared, facts, plan.app.key);
+  const notWaited = healthTimeoutSeconds === undefined ? undefined : noHealthWait(components);
+  const merged =
+    healthTimeoutSeconds === undefined || notWaited !== undefined
+      ? components
+      : { ...components, deploy: { ...components.deploy, healthTimeoutSeconds } };
   const env = envWith(merged.app.env, own.env, facts);
   const routeJob = merged.processes.cron.some((job) => job.enabled && job.route !== undefined);
   if (routeJob && !env.some((variable) => variable.name === "CRON_SECRET")) {
@@ -513,7 +529,11 @@ export function applyDeclared(
     "",
     file,
   );
-  return { plan: applied, lines: overrideLines(declared, facts, file) };
+  const lines = overrideLines(declared, facts, file);
+  if (notWaited !== undefined) {
+    lines.push(`app.healthTimeoutSeconds from ${file} is not used for ${notWaited}.`);
+  }
+  return { plan: applied, lines };
 }
 
 /**

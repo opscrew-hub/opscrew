@@ -45,7 +45,7 @@ import {
   LinuxGsmConfigSchema,
   nativeGameRootIssue,
 } from "./game-server";
-import { HealthCheckSchema } from "./health-check";
+import { HealthCheckSchema, HealthTimeoutSecondsSchema } from "./health-check";
 import { JS_BUILD_FIELDS, jsBuildIssues } from "./js-runtime";
 import { linuxGsmRconGame, linuxGsmRconRefusal } from "./linuxgsm-rcon";
 import { MailServerSchema } from "./mail-server";
@@ -257,6 +257,9 @@ const DeclaredWebSchema = z
     ),
     healthCheck: HealthCheckSchema.optional().describe(
       "Health check for an app without a web process (process or command); never with port, healthPath or maxBodyMb.",
+    ),
+    healthTimeoutSeconds: HealthTimeoutSecondsSchema.optional().describe(
+      "The longest a new version may take to pass its health check, in seconds, 60 to 900 (the plan's deploy.healthTimeoutSeconds); left out, 60, or 120 for a PHP app.",
     ),
     publicPorts: PublicPortsSchema.optional().describe(
       "Extra public TCP/UDP ports exposed on the server outside the web edge (such as mail or game ports).",

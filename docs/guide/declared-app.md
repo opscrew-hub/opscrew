@@ -78,6 +78,7 @@ validation rules as `opscrew/plan.yaml`.
 | `app.port` | Port the app listens on in its container. Declaring it skips the `port-config` code change. |
 | `app.healthPath` | HTTP route that answers when the app is healthy (for example `/healthz`). Declaring it skips the `health-endpoint` code change. |
 | `app.healthCheck` | Health check for an [app without a web process](apps-without-web.md): `{ kind: "process" }` or `{ kind: "command", command: "...", startPeriodSeconds?: 0..900 }` (default `startPeriodSeconds`: `60`). Replaces `app.port`, `app.healthPath` and `app.maxBodyMb` (cannot be combined with them). **Never put secrets in `command`.** |
+| `app.healthTimeoutSeconds` | The longest a new version may take to pass its health check, 60 to 900 seconds, for an [app that starts slowly](zero-downtime.md#an-app-that-starts-slowly) (default: `60`, or `120` for a PHP app). Design copies it into `deploy.healthTimeoutSeconds` in `plan.yaml`; a value set there by hand stays while `declared.yaml` sets none. |
 | `app.buildContext` | Repository-relative folder the image is built from. |
 | `app.dockerfile` | Repository-relative path to your own Dockerfile. |
 | `app.releaseCommand` | Command run before each new version takes traffic (for example database migrations). |
