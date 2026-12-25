@@ -197,7 +197,7 @@ export async function oldMysqlText(
     ({ type, attributes: its }) =>
       HOLDS[type] === "database" &&
       [its.database_version, its.engine_version_actual, its.engine_version, its.version].some(
-        (one) => typeof one === "string" && /^(?:MYSQL_8_0|8\.0(?:\..*)?)$/.test(one),
+        (one) => typeof one === "string" && /^(?:MYSQL_8_0(?:_.*)?|8\.0(?:\..*)?)$/.test(one),
       ),
   );
   if (!old) return undefined;

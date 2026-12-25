@@ -118,7 +118,12 @@ variables.
   upgrade it, use the RDS console
   ([PostgreSQL](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_UpgradeDBInstance.PostgreSQL.html),
   [MySQL](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_UpgradeDBInstance.MySQL.html)),
-  and later plans leave the new version alone.
+  and later plans leave the new version alone. OpsCrew's parameter group (`opscrew-<app>-<environment>-db`,
+  on a database with the TLS setting above) fits one major version. For a new major version, choose
+  AWS's default group for it in the console. Then run `npx opscrew provision`: it replaces OpsCrew's
+  group with one for the new version, which asks you to approve a deletion, and attaches it. The
+  database uses it once you restart it. Until then AWS's default group holds, which can refuse
+  connections without TLS.
 - **MySQL 8.4's sign-in** (`caching_sha2_password`) needs TLS or the server's
   RSA key. Drivers get the key by themselves (PHP's from 7.4.4, Go's, Elixir's MyXQL, Ruby's
   `trilogy` from 2.11) or use TLS when the server has it (mysqlclient, Ruby's `mysql2`,
