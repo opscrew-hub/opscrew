@@ -84,24 +84,30 @@ const ADAPTERS = {
 } as unknown as Readonly<Record<string, GameConfigAdapter<ParsedConfig>>>;
 
 /** Text in quotes, or a comment, which the game ends at a semicolon too. */
-const QUOTED_OR_COMMENT = /("[^"\r\n]*"?)|(^|[\s;])\/\/[^;\r\n]*/gm;
+const QUOTED_OR_COMMENT = /("[^"\n]*"?)|(^|[\s;])\/\/[^;\n]*/gm;
 /** A GoldSrc command that sends the game's log to another server, also inside an alias. */
-const LOG_AWAY = /(?:^|[\s;"])logaddress(?:_add)?"?[ \t]+"?[^\s;"]/im;
+const LOG_AWAY = /(?:^|[\s;"])logaddress(?:_add)?(?:" *| +)"?[^\s;"]/im;
 /** A GoldSrc command or setting that names a config to run. */
 const RUNS =
-  /(?:^|[\s;"])(?:exec|servercfgfile|mapchangecfgfile)"?[ \t]+(?:"([^"\r\n]*)"|([^\s;"]+))/gim;
+  /(?:^|[\s;"])(?:exec|servercfgfile|mapchangecfgfile)(?:" *| +)(?:"([^"\n]*)|([^\s;"]+))/gim;
 
 /**
  * What a GoldSrc config does with the game's log, which holds RCON's password: whether it sends the
- * log to another server, and the other configs it runs, which may do so too.
+ * log to another server, and the other configs it runs, which may do so too. As the game does, it
+ * takes every control character as a space, a value right behind a quoted command, and a quote that
+ * the line leaves open. A byte order mark in front hides nothing.
  */
 export function gameLog(bytes: Uint8Array): { readonly away: boolean; readonly runs: string[] } {
+  const marked = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+  const spaced = bytes.slice(marked ? 3 : 0).map((byte) => (byte < 32 && byte !== 10 ? 32 : byte));
   const text = new TextDecoder("latin1")
-    .decode(bytes)
+    .decode(spaced)
     .replace(QUOTED_OR_COMMENT, (_, quoted?: string, before?: string) => quoted ?? before ?? "");
   return {
     away: LOG_AWAY.test(text),
-    runs: [...text.matchAll(RUNS)].map(([, quoted, plain]) => quoted ?? plain ?? ""),
+    runs: [...text.matchAll(RUNS)]
+      .map(([, quoted, plain]) => (quoted ?? plain ?? "").trim())
+      .filter((name) => name !== ""),
   };
 }
 

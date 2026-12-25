@@ -709,7 +709,7 @@ export function gameAgentControlsLine(plan: Pick<DeployPlan, "gameServer">): str
     lines.push(
       `RCON (ADR 0043, 2026-12-17 amendment, #383 and #391): ${protocol} over ${protocol === "bercon" ? "UDP" : "TCP"} on port ${rcon.port}` +
         `${rcon.dialect === undefined ? "" : ` with the ${rcon.dialect} dialect`}, reached ${where}. ` +
-        `Each reply that uses it says whether the command reached the game, and the agent never sends a command twice.${setting}`,
+        `Each reply that uses it says whether the command reached the game, and the agent never sends a command twice.${native ? ` ${refusedLine("password")}` : ""}${setting}`,
     );
   }
   const handlers = [...new Set(rconControls(agent).map((control) => control.handler))];
@@ -745,6 +745,10 @@ export function gameAgentControlsLine(plan: Pick<DeployPlan, "gameServer">): str
   if (widens.length > 0) lines.push(`What this widens: ${widens.join("; ")}.`);
   return lines.join(" ");
 }
+
+/** What the native agent does after a refused login (spec FR-9115). */
+const refusedLine = (secret: "password" | "token"): string =>
+  `A ${secret} the game refuses isn't sent again until the game has started again or a deploy delivers another, also after the agent itself restarts: for that the agent keeps a salted hash of it on the server, never the ${secret}.`;
 
 /** How each protocol of a public console sends its secret, in words that follow "The game takes". */
 const PUBLIC_CONSOLE_SECRET: Partial<Record<LinuxGsmRconProtocol, string>> = {
@@ -830,7 +834,7 @@ function linuxGsmRconLine(
       : []),
     ...(game.logsPassword === true
       ? [
-          "The game writes each command with its password to its own log on the server. Before each command the agent reads the game's config, autoexec.cfg and the configs they run (exec), and RCON stays off while one of them sends that log to another server (logaddress or logaddress_add) or can't be read. It doesn't see what a plugin, a map's own config, a start parameter or a command typed in the game's console sends away: check those yourself.",
+          "The game writes each command with its password to its own log on the server. Before each command the agent reads the game's config, autoexec.cfg, valve.rc and the configs they run (exec), and RCON stays off while one of them sends that log to another server (logaddress or logaddress_add), one can't be read, or there are more than 32 configs, or one over 1 MiB. It doesn't see what a plugin, the mod's own files, a map's own config, the game's _downloads and _addon folders, a start parameter or a command typed in the game's console sends away: check those yourself.",
         ]
       : []),
     ...(game.startParameter === true
@@ -842,6 +846,7 @@ function linuxGsmRconLine(
       ? ["The game's developer has deprecated its RCON and may remove it."]
       : []),
     ...untried,
+    refusedLine(game.token === true ? "token" : "password"),
     isPublic
       ? "What this widens: a leaked agent token can run any RCON command of the game, as it already can in the game's console, and with one of them it can set another RCON password, which works from anywhere on the internet until the game's next start. RCON's password is in that file, in GitHub's secrets and in the deploy user's game-agent.env, and whoever holds it can run any RCON command from anywhere on the internet: kick and ban players, change the map and the settings, run the game's other config files, and stop the game. Before each command the agent checks that the game's own user holds the port, but a program that takes it between the check and the command gets what the agent sends."
       : "What this widens: a leaked agent token can run any RCON command of the game, as it already can in the game's console; RCON's password is in that file and in the deploy user's game-agent.env, and whoever holds it can run any RCON command from any program on the server; before each login the agent checks that the game's own user holds the port, but a program that takes it between the check and the login gets the password.",

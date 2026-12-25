@@ -17,10 +17,12 @@ import {
 import { hasRemoteServices } from "./linuxgsm";
 import { renderNativeGameData } from "./native-game-data";
 import {
+  KEEP_FILE,
   LINUXGSM_RCON_AGENT,
   LINUXGSM_RCON_SYNC,
   linuxGsmRconConsole,
   linuxGsmRconHeader,
+  RCON_REFUSAL,
 } from "./native-game-rcon";
 
 /** Shared Bash ERE and JS regexp. Allow URI path characters and percent escapes,
@@ -247,6 +249,7 @@ ${linuxGsmRcon ? linuxGsmRconHeader() : ARMA_RCON_HEADER}`;
 const ARMA_RCON_HEADER = `// RCON's passwords read since the start: a rotated one may still be in the game's output.
 const rconPasswords = new Set();
 
+${KEEP_FILE}
 // RCON natively is a dialect's own protocol and LinuxGSM server, for controls alone.
 function validateControlBounds(b) {
   requireSafe(b.controls === undefined || Array.isArray(b.controls));
@@ -291,12 +294,13 @@ const ARMA_RCON_STATE = String.raw`  // RCON's settings reach the game's config 
   let rconSyncing = false;
   let rconSyncAt = 0;
   let rconSyncFailed = false;
-  // The running game's start on systemd's monotonic clock, "" while it doesn't run.
-  let gameStart = "";
+  // The running game's start on systemd's monotonic clock, "" while it doesn't run, undefined
+  // before the first look.
+  let gameStart;
   // The start of the game that still has RCON's settings from before, or that refused the password.
   let rconStaleStart;
   let rconRefusedStart;
-
+${RCON_REFUSAL}
 `;
 
 const READ_GAME_START = String.raw`  // Unprivileged. False when systemd doesn't answer, or while the game starts or stops.
@@ -317,7 +321,11 @@ const ARMA_RCON_AGENT = String.raw`  // Starts the sync when one is due. Its pas
       rconRefusedStart = undefined;
       rconSynced = false;
       rconSyncAt = 0;
-      if (password !== undefined) rconPasswords.add(password);
+      if (password !== undefined) {
+        rconPasswords.add(password);
+        rconRefusedStart = readRefusal(password);
+        if (rconRefusedStart === undefined) setRefusal(undefined);
+      }
     }
     if (rconSynced || rconSyncing || mutating || now() < rconSyncAt || (bounds.rcon !== undefined && password === undefined)) return;
     rconSyncing = mutating = true;
@@ -352,7 +360,7 @@ const ARMA_RCON_AGENT = String.raw`  // Starts the sync when one is due. Its pas
   // Each of the two states lasts until the game has started again (spec FR-9114, FR-9115).
   function rconState() {
     if (bounds.rcon === undefined || rconPassword === undefined) return "off";
-    if (rconRefusedStart !== undefined && rconRefusedStart !== gameStart) rconRefusedStart = undefined;
+    if (rconRefusedStart !== undefined && gameStart !== undefined && rconRefusedStart !== gameStart) setRefusal(undefined);
     if (rconStaleStart !== undefined && rconStaleStart !== gameStart) rconStaleStart = undefined;
     // Said first: the sync that follows a refused login changes nothing until the game's next start.
     if (rconRefusedStart !== undefined) return "refused";
@@ -426,7 +434,7 @@ const ARMA_RCON_AGENT = String.raw`  // Starts the sync when one is due. Its pas
         if (reply.code === "login-refused" && password === rconPassword) {
           // The game runs with another password than its config should hold: write the settings
           // again, so that its next start reads the right one.
-          rconRefusedStart = start;
+          setRefusal(start ?? "", password);
           rconSynced = false;
           rconSyncAt = 0;
         }
@@ -760,7 +768,7 @@ function gameStartedAt(controlGroup, unit, readKernel) {
   }
 }
 
-function createAgent({ env, read, execute, audit, WebSocket, now = Date.now, readKernel = readKernelFile${held ? ", readHold: heldBy = readHold" : ""}${controls ? ", monotonic = () => Number(process.hrtime.bigint() / 1000n)" : ""}${linuxGsmRcon ? ", keep = keepFile" : ""} }) {
+function createAgent({ env, read, execute, audit, WebSocket, now = Date.now, readKernel = readKernelFile${held ? ", readHold: heldBy = readHold" : ""}${controls ? ", monotonic = () => Number(process.hrtime.bigint() / 1000n)" : ""}${controls ? ", keep = keepFile" : ""} }) {
   const bounds = loadBounds(env, read);
   const app = bounds.app;
   const unit = bounds.service;

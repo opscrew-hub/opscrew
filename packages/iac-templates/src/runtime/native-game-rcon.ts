@@ -11,6 +11,38 @@ import { GAME_RCON_SCRIPT } from "@opscrew/server-agent";
  * earlier plan's settings back. No request names a file, a setting or a port.
  */
 
+/** Module level, for every game with controls or RCON: the agent's own small file. */
+export const KEEP_FILE = `// Writes a file only the agent's own user reads, or removes it.
+function keepFile(file, text) {
+  if (text === undefined) return fs.rmSync(file, { force: true });
+  const next = file + ".new";
+  fs.rmSync(next, { force: true });
+  fs.writeFileSync(next, text, { flag: "wx", mode: 0o600 });
+  fs.renameSync(next, file);
+}
+`;
+
+/** Inside `createAgent`, for the same games: the refused password, remembered over a restart. */
+export const RCON_REFUSAL = String.raw`  // A refusal outlasts the agent: some games ban an address after a few. The file holds a salted
+  // hash of the refused password and the game's start, never the password.
+  const refusalFile = path.posix.join(path.posix.dirname(env.OPSCREW_GAME_CREDENTIALS_FILE), "game-agent.rcon-refused");
+  const refusalHash = (password, salt) => createHash("sha256").update(salt + password).digest("hex");
+  function setRefusal(start, password) {
+    rconRefusedStart = start;
+    const salt = randomBytes(16).toString("hex");
+    try {
+      keep(refusalFile, start === undefined ? undefined : [salt, refusalHash(password, salt), start, ""].join("\n"));
+    } catch {}
+  }
+  function readRefusal(password) {
+    try {
+      const [, salt, hash, start] = /^([0-9a-f]{32})\n([0-9a-f]{64})\n(\d{0,16})\n$/.exec(read(refusalFile, true));
+      if (refusalHash(password, salt) === hash) return start;
+    } catch {}
+    return undefined;
+  }
+`;
+
 /** Module level: the fragment, and the check of version 3 bounds. */
 export function linuxGsmRconHeader(): string {
   return String.raw`// RCON of a bare-metal game (#600): the settings' files, the console client and the listener check,
@@ -20,15 +52,7 @@ const GAME_RCON = globalThis.OpsCrewGameRcon;
 // RCON's passwords read since the start: a rotated one may still be in the game's output.
 const rconPasswords = new Set();
 
-// Writes a file only the agent's own user reads, or removes it.
-function keepFile(file, text) {
-  if (text === undefined) return fs.rmSync(file, { force: true });
-  const next = file + ".new";
-  fs.rmSync(next, { force: true });
-  fs.writeFileSync(next, text, { flag: "wx", mode: 0o600 });
-  fs.renameSync(next, file);
-}
-
+${KEEP_FILE}
 const RCON_FORMATS = ["cvars", "ini", "properties", "keyvalue", "json", "packed", "battleye", "linuxgsm", "xml"];
 const RCON_PROTOCOLS = ["source", "bercon", "goldsrc", "quake", "quakeworld", "darkplaces", "webrcon", "telnet", "satisfactory"];
 const RCON_UDP = ["bercon", "goldsrc", "quake", "quakeworld", "darkplaces"];
@@ -123,14 +147,16 @@ function writeRconFile({ target, st, own }, bytes) {
 }
 
 // "logged" when a config the game runs sends its log to another server, "unread" when one can't be
-// read safely, else undefined. The game looks for a config in its own folder, then
-// in serverfiles itself, then in valve.
+// read safely, else undefined. The game runs valve.rc by itself when it starts. It looks for a
+// config in its own folder, then in serverfiles itself, then in valve.
 function logSentAway(data, file) {
-  const runs = [path.posix.basename(file), "autoexec.cfg"];
+  const runs = [path.posix.basename(file), "autoexec.cfg", "valve.rc"];
   let state;
   for (let at = 0; at < runs.length; at++) {
     const name = runs[at];
-    if (at === 32 || !name.split("/").every((part) => /^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(part))) {
+    // The game refuses a name with a backslash.
+    if (at < 32 && name.includes("\\")) continue;
+    if (at === 32 || !name.split("/").every((part) => /^[A-Za-z0-9_+-][A-Za-z0-9._+-]*$/.test(part))) {
       state = "unread";
       if (at === 32) break;
       continue;
@@ -229,25 +255,7 @@ export const LINUXGSM_RCON_AGENT = String.raw`  // RCON's settings reach the gam
   // The start of the game that still has RCON's settings from before, or that refused the password.
   let rconStaleStart;
   let rconRefusedStart;
-  // A refusal outlasts the agent: some games ban an address after a few. The file holds a salted
-  // hash of the refused password and the game's start, never the password.
-  const refusalFile = path.posix.join(path.posix.dirname(env.OPSCREW_GAME_CREDENTIALS_FILE), "game-agent.rcon-refused");
-  const refusalHash = (password, salt) => createHash("sha256").update(salt + password).digest("hex");
-  function setRefusal(start, password) {
-    rconRefusedStart = start;
-    const salt = randomBytes(16).toString("hex");
-    try {
-      keep(refusalFile, start === undefined ? undefined : [salt, refusalHash(password, salt), start, ""].join("\n"));
-    } catch {}
-  }
-  function readRefusal(password) {
-    try {
-      const [, salt, hash, start] = /^([0-9a-f]{32})\n([0-9a-f]{64})\n(\d{0,16})\n$/.exec(read(refusalFile, true));
-      if (refusalHash(password, salt) === hash) return start;
-    } catch {}
-    return undefined;
-  }
-
+${RCON_REFUSAL}
 `;
 
 export const LINUXGSM_RCON_SYNC = String.raw`  // The game's start, "" while it doesn't run, undefined while systemd can't tell. A unit that is up
@@ -410,8 +418,8 @@ export const linuxGsmRconConsole = (
       foreign: rconGame.keepPassword
         ? "RCON isn't set up: " + rconFiles() + " already has an RCON password that OpsCrew didn't write, so it stays. To let OpsCrew set its own, empty it there; OpsCrew looks again every minute."
         : "RCON isn't set up: the game's admin password is RCON's password too, and " + rconFiles() + " already has one that OpsCrew didn't write, so it stays. To let OpsCrew set its own, empty it there while the game is stopped; OpsCrew looks again every minute.",
-      logged: "RCON isn't set up: the game writes RCON's password to its log with each command, and " + rconFiles() + ", autoexec.cfg or a config one of them runs sends that log to another server (logaddress_add or logaddress). Remove that line and restart the game to use RCON; OpsCrew looks again every minute.",
-      unread: "RCON isn't set up: the game writes RCON's password to its log with each command, and OpsCrew couldn't read every config the game runs, so it can't tell whether one sends that log to another server. In " + rconFiles() + " and autoexec.cfg, look for an exec of a file that is a link, that the game's user can't read or that has an unusual name, and fix it; then restart the game. OpsCrew looks again every minute.",
+      logged: "RCON isn't set up: the game writes RCON's password to its log with each command, and " + rconFiles() + ", autoexec.cfg, valve.rc or a config one of them runs sends that log to another server (logaddress_add or logaddress). Remove that line and restart the game to use RCON; OpsCrew looks again every minute.",
+      unread: "RCON isn't set up: the game writes RCON's password to its log with each command, and OpsCrew couldn't read every config the game runs, so it can't tell whether one sends that log to another server. In " + rconFiles() + ", autoexec.cfg and valve.rc, look for an exec of a file that is a link, that the game's user can't read, that has an unusual name or that is over 1 MiB, or for more than 32 configs in all, and fix it; then restart the game. OpsCrew looks again every minute.",
       unsafe: "RCON isn't set up: OpsCrew couldn't change its settings in " + rconFiles() + " safely, so the file stays as it is. Look for a setting that is there twice or a line that is broken, and fix it; OpsCrew looks again every minute.",
     })[rconFact] ?? "RCON isn't set up yet. OpsCrew delivers its password with a deploy and writes it into the game's config; check the agent's action log on the server if this stays.",
     "rcon-not-listening": () => "The game doesn't listen for RCON on port " + bounds.rcon.port + ". It may still be starting. " + ${JSON.stringify(notListening(serverScript))},
