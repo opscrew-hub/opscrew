@@ -655,6 +655,12 @@ export interface ManagedCloudFileStore {
   ): Promise<ManagedCloudFileWrite>;
   /** Deletes the file while it is `current`, which stays as an old version. */
   remove(current: ManagedCloudFileVersion): Promise<ManagedCloudFileWrite>;
+  /**
+   * Where one `GET` reads `version`, for a few hours: the app's new server copies its files from
+   * there without a sign-in to the cloud. Secret, as {@link ManagedCloudConnector.openDump}'s is, and
+   * called only after an approval that names the move (feature 104). Optional.
+   */
+  open?(version: ManagedCloudFileVersion): ManagedCloudDumpRead;
 }
 
 /** The moment files go back to, and what is known of it. */

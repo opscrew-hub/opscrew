@@ -92,7 +92,7 @@ function signatureV4(
  * 4 in the query, over the host alone.
  */
 export function presignAwsV4Url(input: {
-  readonly method: "PUT";
+  readonly method: "GET" | "PUT";
   /** Its path is already encoded. */
   readonly url: string;
   readonly service: string;
@@ -331,9 +331,9 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
 } {
   const now = () => deps.now?.() ?? new Date();
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  /** The secret address of a dump, for one `method` alone. */
-  const dumpAddress = (method: "PUT" | "GET", region: string) => (path: string) => {
-    const url = presignAwsV4Url({
+  /** The secret address of one object in S3, for one `method` alone. */
+  const address = (method: "PUT" | "GET", region: string) => (path: string) =>
+    presignAwsV4Url({
       method,
       url: `${endpointFor(deps, "s3", region)}${path}`,
       service: "s3",
@@ -342,6 +342,8 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       now: now(),
       seconds: DUMP_SECONDS,
     });
+  const dumpAddress = (method: "PUT" | "GET", region: string) => (path: string) => {
+    const url = address(method, region)(path);
     deps.redactor.addLiteral(url, "upload-address");
     return url;
   };
@@ -1118,7 +1120,7 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
 
     deleteDump: (input) => deleteAwsDump(s3Tools(input.region), input),
 
-    fileStore: ({ region, files }) => awsFileStore(s3Tools(region), files),
+    fileStore: ({ region, files }) => awsFileStore(s3Tools(region), files, address("GET", region)),
 
     fileRules: ({ region, outputs }) => awsFileRules(s3Tools(region), outputs.uploads_bucket_name),
     ...awsDatabaseCopies({

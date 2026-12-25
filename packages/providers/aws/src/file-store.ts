@@ -160,8 +160,12 @@ export async function awsFileRules(tools: Tools, bucket: unknown): Promise<Manag
   return { yours };
 }
 
-/** The connector's `fileStore`. */
-export function awsFileStore(tools: Tools, files: unknown): ManagedCloudFileStore {
+/** The connector's `fileStore`. `sign` makes the address that gives one version of a file. */
+export function awsFileStore(
+  tools: Tools,
+  files: unknown,
+  sign: (path: string) => string,
+): ManagedCloudFileStore {
   const bucket =
     typeof files === "object" && files !== null && "bucket" in files ? files.bucket : undefined;
   if (typeof bucket !== "string" || !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket)) {
@@ -325,6 +329,11 @@ export function awsFileStore(tools: Tools, files: unknown): ManagedCloudFileStor
   }
 
   return {
+    open: ({ name, id }) => ({
+      url: sign(`/${bucket}${object(name)}?versionId=${encode(id)}`),
+      headers: {},
+    }),
+
     async time() {
       const { headers } = await must("S3 didn't answer", "s3:ListBucketVersions", {
         method: "GET",
