@@ -1872,7 +1872,6 @@ async function design(
     set: cicdSet,
   });
   for (const warning of gitHost.warnings) warn(warning);
-  for (const line of gitHost.lines) reporter.info(say(line));
   const { pick: chooseBy, keptRecorded } = await optionChoice(
     deps,
     options,
@@ -2630,7 +2629,7 @@ async function design(
     declaredLines: ownDeclaredLines,
     added: ownAdded,
   } = ownPlan(fresh);
-  if (runnerLine !== undefined) reporter.info(say(runnerLine));
+  if (runnerLine !== undefined) warn(runnerLine);
   if (
     gitHost.imagesOn !== undefined &&
     own.target.provider === "localhost" &&

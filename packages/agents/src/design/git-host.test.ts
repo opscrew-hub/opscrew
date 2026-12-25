@@ -532,7 +532,9 @@ describe("what the host can't do is refused at design (#594)", () => {
     expect(plan.target).toMatchObject({ access: "tunnel" });
     expect(plan.environment?.runner).toBe("server");
     expect(DeployPlanSchema.safeParse(plan).success).toBe(true);
-    expect(gitlab.reporter.text()).toContain("environment.runner: server");
+    expect(
+      warningsOf(gitlab).filter((text) => text.includes("environment.runner: server")),
+    ).toHaveLength(1);
 
     for (const [origin, set] of [
       ["https://dev.azure.com/acme/Shop/_git/web", ["cicd.registryHost=ghcr.io/acme"]],
@@ -559,5 +561,15 @@ describe("what the host can't do is refused at design (#594)", () => {
     });
     expect(plan.target).toMatchObject({ provider: "localhost", image: "local-build" });
     expect(warnings.join("\n")).not.toContain("cicd.provider");
+    // The local runner deploys only an image GitHub Actions built.
+    const local = await later(deps, "https://gitlab.com/acme/shop.git", {}, "local");
+    const error = await refusal(
+      runDesign(local, {
+        environment: { deploySource: { from: "main" }, runner: "local" },
+        localhost: { arch: "x64", portFree: async () => true },
+      }),
+    );
+    expect(error.message).toContain("can't run on this computer yet");
+    expect(existsSync(local.paths.files.plan)).toBe(false);
   });
 });

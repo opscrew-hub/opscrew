@@ -175,8 +175,6 @@ export interface DesignedGitHost {
    * can't run one of them here and builds its own.
    */
   imagesOn?: string;
-  /** Said with the plan. */
-  lines: string[];
   /** What the user has to know or do, each said once. */
   warnings: string[];
 }
@@ -226,7 +224,6 @@ export function designGitHost(input: {
       ...(input.mail || previous !== undefined || at === undefined || at === "github-actions"
         ? {}
         : { imagesOn: gitPlatformByCicdProvider(at).displayName }),
-      lines: [],
       warnings: [],
     };
   }
@@ -303,8 +300,7 @@ export function designGitHost(input: {
       : {}),
     previous: moved?.plan ?? previous,
     provider: fields.provider,
-    lines: moved?.line === undefined ? [] : [moved.line],
-    warnings,
+    warnings: moved?.line === undefined ? warnings : [...warnings, moved.line],
   };
 }
 
