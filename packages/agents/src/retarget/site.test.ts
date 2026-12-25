@@ -20,6 +20,7 @@ import {
   type TestPhaseDeps,
 } from "../testing";
 import { sitePlan } from "../testing/serverless";
+import { requireProvisionedDomain } from "./domain";
 import { runRetarget } from "./run";
 import type { RetargetOptions } from "./types";
 
@@ -144,6 +145,23 @@ describe("retarget for a site: the refusals, before any change", () => {
         message: expect.stringMatching(SITE_TO_SERVER),
       });
       expect(error.hint).toContain("`opscrew destroy`");
+    }
+  });
+
+  it("refuses a site whose domain was never provisioned, and none on its host's address (#607)", async () => {
+    const plan = sitePlan({ deployed: true });
+    const at = (host: string) => ({
+      ...plan,
+      deployment: { ...plan.deployment, url: `https://${host}` },
+    });
+    const deployed = at("before.example.com");
+    const deps = await project(deployed);
+    const to = plan.target.provider === "github-pages" ? "cloudflare-workers" : "github-pages";
+    const error = await refusal(deps, { to }, deployed);
+    expect(error.message).toContain("last deployed at before.example.com");
+    expect(error.hint).toContain("Run `opscrew provision` first");
+    for (const host of ["example-app.acme.workers.dev", "acme.github.io"]) {
+      await expect(requireProvisionedDomain(deps, at(host), {})).resolves.toBeUndefined();
     }
   });
 

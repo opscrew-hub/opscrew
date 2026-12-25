@@ -10,7 +10,7 @@ export function usesCloudflare(plan: DeployPlan): boolean {
  * The non-Cloudflare edge/DNS provider id used by `plan`'s Terraform root (`dns.edge` if set,
  * otherwise `dns.provider` when it is not `"cloudflare"` or `"none"` and a domain is set).
  */
-export function thirdPartyEdgeId(plan: DeployPlan): string | undefined {
+export function thirdPartyEdgeId(plan: Pick<DeployPlan, "dns">): string | undefined {
   if (plan.dns.domain === undefined) return undefined;
   if (plan.dns.edge !== undefined) return plan.dns.edge;
   if (

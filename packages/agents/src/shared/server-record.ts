@@ -698,6 +698,19 @@ const ServerAddressesSchema = z.strictObject({
        * old app runs again: without it, `copied` missing here says nothing about the copy.
        */
       window: z.iso.datetime().optional(),
+      /**
+       * The server a third-party edge sends visitors to (#607): `switching` from right before its
+       * origin is changed until that is known to have worked. `proven`: when a check showed that
+       * the edge serves from the new one. `checking`: since when the old side's app is stopped to
+       * show that, until it is shown or the app runs again. Absent while nothing has touched it.
+       */
+      edgeOrigin: z
+        .strictObject({
+          at: z.enum(["old", "switching", "new"]),
+          proven: z.iso.datetime().optional(),
+          checking: z.iso.datetime().optional(),
+        })
+        .optional(),
       /** The old side's login when it is a server the user owns (its `own`, set aside). */
       fromOwn: OwnServerSchema.optional(),
       /** The old side's connection when it is the user's Portainer (its `portainer`, set aside). */
