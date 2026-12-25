@@ -613,8 +613,9 @@ ALTER DATABASE app CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;`,
   ])("ends when FLUSH TABLES waits for the copy, %s, and goes on", (_name, at, app) => {
     fresh(live, 40);
     fresh(copy, 25);
+    // Its output is closed, or the load's connection would wait for it as for more of the dump.
     const flush =
-      '  ( err=/dev/null; echo "SET SESSION lock_wait_timeout = 600; FLUSH TABLES;" | origin > /dev/null ) &\n  sleep 2\n';
+      '  ( err=/dev/null; echo "SET SESSION lock_wait_timeout = 600; FLUSH TABLES;" | origin ) > /dev/null &\n  sleep 2\n';
     const soon = world.script.replace("lock_wait_timeout = 300", "lock_wait_timeout = 3");
     expect(soon).not.toBe(world.script);
     const { last } = copies({}, inject(soon, at, flush));
