@@ -9,6 +9,7 @@ import { runAzureDrift } from "../azure/operations";
 import { runDesign } from "../design";
 import { runGcpDrift } from "../gcp/operations";
 import { managedCloudProject, provisionWithValues, writeManagedState } from "../testing";
+import { deployedDatabaseInput } from "./deployed-database";
 
 type Cloud = "aws" | "azure" | "gcp";
 type Engine = "postgres" | "mysql";
@@ -206,6 +207,20 @@ describe("the version of a database on a cloud (feature 104)", () => {
     expect(one.iac.planned).toHaveLength(planned);
   });
 
+  it.each(CLOUDS)("on %s isn't looked for when the plan has no database any more", async (id) => {
+    const { deps, plan, iac, holds } = await app(id, "postgres");
+    await holds({});
+    const { target } = plan;
+    if (!("components" in target)) throw new Error("no components");
+    const { database: _gone, ...components } = target.components;
+    const without = { ...plan, target: { ...target, components } } as DeployPlan;
+    const input = { connector: {}, engine: iac, infraDir: plan.infra.dir, outputs: OUTPUTS };
+    await expect(deployedDatabaseInput(deps, { ...input, plan })).rejects.toThrow(
+      /can't read which version/,
+    );
+    expect(await deployedDatabaseInput(deps, { ...input, plan: without })).toEqual({});
+  });
+
   it("is the new engine's own when the app moves to another engine on AWS", async () => {
     const one = await app("aws", "mysql");
     await one.provision();
@@ -217,13 +232,16 @@ describe("the version of a database on a cloud (feature 104)", () => {
   it.each(CLOUDS)("on %s: design says what MySQL 8.0 costs extra", async (id) => {
     const { held } = DATABASES[id].mysql;
     const one = await app(id, "mysql");
+    const old = id === "gcp" ? [held, "MYSQL_8_0_35"] : [held, "8.0"];
     const said = async () => {
       const start = one.deps.reporter.text().length;
       await runDesign(one.deps, {});
       return one.deps.reporter.text().slice(start);
     };
-    await one.holds(attributesOf(id, "mysql", held));
-    expect(await said()).toMatch(/runs MySQL 8\.0\. .*charges extra.*never upgrades/s);
+    for (const version of old) {
+      await one.holds(attributesOf(id, "mysql", version));
+      expect(await said()).toMatch(/runs MySQL 8\.0\. .*charges extra.*never upgrades/s);
+    }
     await one.holds(attributesOf(id, "mysql", id === "gcp" ? "MYSQL_8_4" : "8.4.9"));
     expect(await said()).not.toContain("charges extra");
   });
