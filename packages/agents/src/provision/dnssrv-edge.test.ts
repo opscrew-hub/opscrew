@@ -58,6 +58,7 @@ import {
   preflightOriginCertificate,
   withServedEdgeNames,
 } from "./dnssrv-edge";
+import { ownDnsNote } from "./own-dns";
 import { runProvision } from "./run";
 import type { ProvisionServices } from "./types";
 
@@ -1149,6 +1150,51 @@ describe("an app that changes its edge (#607)", () => {
     expect(await certificateFirst(deps, plan, undefined)).toBe(true);
     expect(await certificateFirst(deps, plan, "fastly")).toBe(false);
     expect(await certificateFirst(deps, plan, "bunny")).toBe(false);
+  });
+
+  describe("a name in the user's own DNS", () => {
+    const committed = async (main: string, tfvars = '{ "www": true }') =>
+      createTestPhaseDeps({
+        runner: {
+          run: async (_command: string, args: readonly string[]) => ({
+            exitCode: 0,
+            stderr: "",
+            stdout: args.at(-1)?.endsWith("main.tf") ? main : tfvars,
+          }),
+        },
+      } as Parameters<typeof createTestPhaseDeps>[0]);
+    const GCORE =
+      'module "edge" {\n  source = "../modules/gcore-edge"\n  manage_dns        = false\n}\n';
+    const served = { lastApplyAt: at, url: `https://${DOMAIN}` };
+    const gcore = { provider: "none", edge: "gcore", www: true };
+
+    it("is named before the approval that takes it off the edge", async () => {
+      const deps = await committed(GCORE);
+      const note = (dns: Record<string, unknown>) => ownDnsNote(deps, planOf(dns, served), {});
+      expect(await note(gcore)).toBeUndefined();
+      const changed = await note({ ...gcore, domain: "new.example.com" });
+      expect(changed).toContain(`${DOMAIN} and www.${DOMAIN}`);
+      expect(changed).toMatch(/at your DNS provider.*Gcore.*before you approve this/);
+      expect(await note({ ...gcore, edge: undefined, proxied: false })).toContain("Gcore");
+      expect(await note({ ...gcore, www: false })).toContain(`www.${DOMAIN}`);
+      // DNS that OpsCrew writes: its own plans take the names away.
+      const managed = await committed(`${GCORE}output "edge_cname_target" {\n}\n`);
+      const moved = planOf({ ...gcore, domain: "new.example.com" }, served);
+      expect(await ownDnsNote(managed, moved, {})).toBeUndefined();
+    });
+
+    it("is named before a teardown, and without an edge too", async () => {
+      const behind = await ownDnsNote(await committed(GCORE), planOf(gcore, served), {
+        teardown: true,
+      });
+      expect(behind).toMatch(/Gcore.*before you confirm/);
+      const direct = await committed("");
+      const plan = (domain: string) =>
+        planOf({ provider: "none", edge: undefined, proxied: false, domain }, served);
+      expect(await ownDnsNote(direct, plan(DOMAIN), { teardown: true })).toMatch(/the server/);
+      expect(await ownDnsNote(direct, plan(DOMAIN), {})).toBeUndefined();
+      expect(await ownDnsNote(direct, plan("new.example.com"), {})).toContain(DOMAIN);
+    });
   });
 
   it("reads the edge it was behind from the committed infrastructure", async () => {
