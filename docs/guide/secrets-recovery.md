@@ -145,13 +145,32 @@ every key in it to sops, so the one file opens older copies and newer ones.
   its pull request, then `git pull` and restore here. If this computer's values are the right ones
   (an earlier run was cut right after it stored them), run the command in a terminal and type the
   app's name. OpsCrew doesn't store a secret again that GitHub still has with the same value.
+- **Values left on a computer that never stored them** (from an earlier OpsCrew, or copied there)
+  may be older than the app's too, so OpsCrew asks for the app's name in a terminal before it uses
+  them, and stops in a script.
 - **Where OpsCrew can look at the app's values themselves,** in your Portainer, on your Docker
   Swarm and on a hosting account, it compares them and stops the same way.
 
+### When nobody has the values any more
+
+Run the command in a terminal. OpsCrew names the values and what new ones break, and goes on once
+you type the app's name: people are logged out, tokens the app issued stop working, and what the
+app encrypted with the old value can't be read any more. A script, `--plan-only` and an AI agent's
+MCP client stop instead.
+
+OpsCrew never does that to a service whose data keeps its password: PostgreSQL, MySQL, MariaDB,
+MongoDB, RabbitMQ, Garage, OpenSearch, Elasticsearch and Neo4j. A new password would lock the app
+out of its own data. The running app still has the old one, so the message says where to read it
+and how to bring it to this computer. On a server of yours, for example, read `POSTGRES_PASSWORD`
+in `/srv/apps/<app>/db.env` (the file has the service's name) and write it into the
+`generated_values.json` that the message names, as `{"dbPassword":"<the password>"}`. Then run the
+command again.
+
 The dates work with GitHub only. [Forgejo](https://forgejo.org/), [Gitea](https://about.gitea.com/)
 and the other Git hosts don't say when a secret was last changed, so there OpsCrew stops a computer
-without the app's values, but can't tell that a computer has older ones. The same goes for secrets
-stored by an OpsCrew from before it kept the dates: provision says so once.
+without the app's values, but can't tell that a computer has older ones. The same goes for a secret
+this computer stored with an OpsCrew from before it kept the dates, or before the repository was
+renamed: provision names it once and goes on.
 
 **When the server is lost too,** restore the copy as above, but run
 `npx opscrew retarget --to <target> --server-lost app` in place of `provision`: it needs the app's

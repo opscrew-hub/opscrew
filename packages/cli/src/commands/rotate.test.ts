@@ -967,7 +967,7 @@ describe("opscrew rotate", () => {
         async (name) => {
           const { p, sops, services, siteGitHub } = await setupStorageRotation();
           const home = resolveProjectPaths(p.root, { env: p.env }).projectHomeDir;
-          const kept = { updatedAt: "2026-10-11T13:00:01Z", sha256: "a".repeat(64) };
+          const kept = { updatedAt: "2026-10-10T13:00:00Z", sha256: "a".repeat(64) };
           await writeFile(
             path.join(home, "secret_dates.json"),
             JSON.stringify({ "acme/shop": { OPSCREW_APP_ENV: kept } }),
