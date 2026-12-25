@@ -459,6 +459,11 @@ const command = (text: string) => ({
   command: text,
 });
 const ask = (action: string) => ({ requestId: `ask-${++ids}`, action });
+/** The service's actions and the data helper's runs among an agent's calls, in their order. */
+const cycleOf = (calls: readonly string[]) =>
+  calls.flatMap((call) =>
+    (/(stop|start|restart|data-bot)(?: opscrew\S+)?$/.exec(call) ?? []).slice(1),
+  );
 const stateOf = async (socket: { ask: (frame: Frame) => Promise<Frame> }) =>
   (await socket.ask(ask("status"))).rcon as Frame;
 
@@ -710,11 +715,51 @@ describe("the agent of a game with console: rcon", () => {
     a.calls.length = 0;
     expect(await socket.ask(ask("restart"))).toMatchObject({ ok: true, status: 204 });
     expect(f.text()).toContain(PASSWORD);
-    expect(
-      a.calls.flatMap((call) =>
-        (/(stop|start|restart|data-bot)(?: opscrew\S+)?$/.exec(call) ?? []).slice(1),
-      ),
-    ).toEqual(["stop", "data-bot", "start"]);
+    expect(cycleOf(a.calls)).toEqual(["stop", "data-bot", "start"]);
+  });
+
+  it("changes Minecraft's properties only between a stop and a start", async () => {
+    const f = home("mcserver");
+    const old = f.text();
+    const actions = [...ACTIONS, "start", "stop"];
+    const a = agent(planOf("mcserver", { rcon: 27020, actions }), f, PASSWORD);
+    const socket = await a.open();
+    const stopFirst = { protocol: "source", state: "restart-needed", reason: "stop-first" };
+    expect(await stateOf(socket)).toEqual(stopFirst);
+    expect(f.text()).toBe(old);
+
+    // The owner's stop, then the start, which writes before the game runs.
+    expect(await socket.ask(ask("stop"))).toMatchObject({ ok: true });
+    expect(f.text()).toBe(old);
+    a.calls.length = 0;
+    expect(await socket.ask(ask("start"))).toMatchObject({ ok: true });
+    expect(cycleOf(a.calls)).toEqual(["data-bot", "start"]);
+    const written = f.text();
+    expect(written).toContain(`rcon.password=${PASSWORD}`);
+    expect(written).toContain("enable-rcon=true");
+    expect(written).toContain("rcon.port=27020");
+    expect(await stateOf(socket)).toEqual({ protocol: "source", state: "ready" });
+
+    // The game stores its old properties while RCON is ready: one restart brings them back.
+    writeFileSync(f.file, old);
+    expect(await stateOf(socket)).toEqual({ protocol: "source", state: "ready" });
+    a.calls.length = 0;
+    expect(await socket.ask(ask("restart"))).toMatchObject({ ok: true });
+    expect(cycleOf(a.calls)).toEqual(["stop", "data-bot", "start"]);
+    expect(f.text()).toBe(written);
+    expect(await stateOf(socket)).toEqual({ protocol: "source", state: "ready" });
+  });
+
+  it("leaves Minecraft's restart to systemd where stop and start aren't granted", async () => {
+    const f = home("mcserver");
+    const old = f.text();
+    const a = agent(planOf("mcserver", { rcon: 27020 }), f, PASSWORD);
+    const socket = await a.open();
+    a.calls.length = 0;
+    expect(await socket.ask(ask("restart"))).toMatchObject({ ok: true });
+    expect(cycleOf(a.calls)).toEqual(["restart"]);
+    expect(f.text()).toBe(old);
+    expect((await socket.ask(command("list"))).error).toContain("a restart alone isn't enough");
   });
 
   it("says why RCON is off: no config yet, or an admin password that isn't OpsCrew's", async () => {

@@ -259,9 +259,9 @@ export const LINUXGSM_RCON_SYNC = String.raw`  // The game's start, "" while it 
     const reason = state === "ready" || state === "refused" ? undefined : RCON_REASONS[rconFact];
     return { protocol: bounds.rcon.protocol, state, ...(reason === undefined ? {} : { reason }) };
   }
-  // start, stop and restart as an owner asked for them. RCON's settings go in right before a start,
-  // and where they need the game stopped, a restart stops it, writes them and starts it: only with
-  // stop and start granted as well.
+  // start, stop and restart as an owner asked for them. RCON's settings go in right before a start.
+  // A game that writes its files itself may have changed them since the last look, so each restart
+  // stops it, writes them and starts it: only with stop and start granted as well.
   const canCycle = ["stop", "start"].every((action) => bounds.allowedActions.includes(action));
   async function runService(action) {
     const service = (verb, timeout) => execute(SUDO, ["-n", SYSTEMCTL, verb, unit], timeout);
@@ -269,7 +269,7 @@ export const LINUXGSM_RCON_SYNC = String.raw`  // The game's start, "" while it 
     const sync = async () => {
       if (pendingRcon) rconSyncAt = now() + (await runRconSync(rconPassword).catch(() => 60000));
     };
-    if (action === "restart" && pendingRcon && rconGame.whenStopped && rconFact === "stop" && canCycle) {
+    if (action === "restart" && pendingRcon && rconGame.whenStopped && canCycle) {
       const stopped = await service("stop", 60000);
       if (stopped.code !== 0) return stopped;
       await sync();
