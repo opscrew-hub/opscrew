@@ -49,7 +49,9 @@ export async function requireNoDeployAtWork(
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
         `A deploy or another change of the app is at work on ${serverWords(server)}. ${NOTHING_CHANGED}`,
-        { hint: `Let it end, then run \`${command}\` again.` },
+        {
+          hint: `Let it end, then run \`${command}\` again. If no deploy runs any more and this stays so, it hangs: restart that server yourself (in its provider's console, or on the machine), then run it again.`,
+        },
       );
     }
     if (lock === "unknown") unsure.push(server);
