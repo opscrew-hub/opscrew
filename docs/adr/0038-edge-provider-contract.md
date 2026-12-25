@@ -233,6 +233,10 @@ edge, and `verify` skipped the domain checks for both and for `none`.
   record holds `_acme-challenge`. The visitors' certificate can't come first:
   [Bunny](https://bunny.net/docs/cdn/ssl-setup) issues it only for a name that points at it. The approval
   that moves the names says how long HTTPS fails, for each edge.
+- **Names of an earlier domain** go first without an edge too: OpsCrew records the names it wrote in
+  OpsCrew Managed DNS at the server, and removes them through a plan of their own once the plan no longer
+  has them, or at the teardown. With `dns.provider: none` it can't, so the approval names the records to
+  change or delete before it.
 - **The DNS-01 credential on the server** is in a file of root's. Whoever holds the app's deploy key can
   become root there, so it is no secret from them; that is why it is a second, smaller one.
 - **`status` and `verify`** read the renewing certificate's end date and its last renewal's result on

@@ -29,7 +29,7 @@ import {
   type DnssrvZone,
   replacedTypes,
 } from "./client";
-import { type DnssrvEdge, edgeProvesByDns, validationNames } from "./edge";
+import { type DnssrvEdge, edgeProvesByDns, recordServedNames, validationNames } from "./edge";
 
 /** The record types OpsCrew manages at an app's hostnames, in the plan's order. */
 const TYPES: readonly DnssrvRecordType[] = ["A", "AAAA", "CNAME", "ALIAS", "CAA"];
@@ -609,7 +609,7 @@ export async function dnssrvRecordsPlan(
  * the records are planned again and written only when the hash is the same.
  */
 export async function syncDnssrvRecords(
-  deps: Pick<PhaseDeps, "approvals" | "audit" | "reporter">,
+  deps: Pick<PhaseDeps, "approvals" | "audit" | "reporter" | "paths">,
   input: {
     client: DnssrvClient;
     plan: DeployPlan;
@@ -648,7 +648,11 @@ export async function syncDnssrvRecords(
     input.ttl,
     input.edge,
   );
+  // Which names are at the server, for the day one of them leaves the plan (#607).
+  const served = () =>
+    recordServedNames(deps.paths, plan, input.edge === undefined ? input.address : undefined);
   if (planned.changes.length === 0) {
+    if (!input.planOnly) await served();
     deps.reporter.success(
       `The OpsCrew Managed DNS records of ${plan.app.name} are already in place; nothing changes.`,
     );
@@ -687,6 +691,7 @@ export async function syncDnssrvRecords(
     );
   }
   await input.beforeWrite?.();
+  await served();
   const written: string[] = [];
   let failed = false;
   try {

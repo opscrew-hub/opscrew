@@ -116,6 +116,20 @@ exists, `--plan-only` shows both hashes:
 `opscrew provision --approve <infra> --approve <records>`. A records hash is never accepted in place
 of the infrastructure plan's hash.
 
+## When the domain changes
+
+When you change or remove `dns.domain`, the old domain's records go before the new ones are written,
+through a removal plan of their own for which you type the app's name. OpsCrew deletes only records it
+made that point at this app's server. It knows the names from its own record of the last provision, or
+without it from the address the plan was last deployed at. If you refuse that plan, OpsCrew writes no new
+records and asks again with the next run. The same holds for the previews' wildcard.
+
+- **DNS moved elsewhere, same domain:** the old records stay, since the server still serves them until
+  the domain changes or you run `opscrew destroy`. Keep `OPSCREW_DNSSRV_TOKEN` for that run.
+- **OpsCrew can't read the old zone** (each token is for one zone): provision names the address to look
+  for, and you delete those records in the dashboard.
+- **`opscrew destroy`** deletes the records of an earlier domain too, or lists them under what remains.
+
 ## Errors and what they mean
 
 - **`OPSCREW_DNSSRV_TOKEN was refused`:** create a new CLI token for the zone and export it again.

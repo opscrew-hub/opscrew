@@ -146,6 +146,18 @@ const RecordSchema = z.object({
     })
     .optional(),
   /**
+   * The names OpsCrew wrote at the server's own address, without an edge (#607): the domain and its
+   * `www.`, or the previews' wildcard.
+   */
+  served: z
+    .object({
+      domain: z.string(),
+      hostnames: z.array(z.string()),
+      ipv4: z.string(),
+      ipv6: z.string().optional(),
+    })
+    .optional(),
+  /**
    * The names of the certificate the server renews (`usesDns01OriginCertificate`), and the DNS
    * provider that proves them when it isn't OpsCrew Managed DNS (#607).
    */
@@ -188,6 +200,34 @@ export async function readRecordedEdge(
   paths: Pick<ProjectPaths, "stateDir">,
 ): Promise<EdgeRecord["edge"]> {
   return (await readRecord(paths)).edge;
+}
+
+/** The names at the server's own address, as the last records plan here wrote them. */
+export async function readServedNames(
+  paths: Pick<ProjectPaths, "stateDir">,
+): Promise<EdgeRecord["served"]> {
+  return (await readRecord(paths)).served;
+}
+
+/** Records those names of `plan` at `address`; without an address it forgets them. */
+export async function recordServedNames(
+  paths: ProjectPaths,
+  plan: Pick<DeployPlan, "dns"> & Partial<Pick<DeployPlan, "environment">>,
+  address: { ipv4: string; ipv6?: string | undefined } | undefined,
+): Promise<void> {
+  const previews = plan.environment?.previews?.domain;
+  const domain = previews ?? plan.dns.domain;
+  await updateRecord(paths, {
+    served:
+      address === undefined || domain === undefined
+        ? undefined
+        : {
+            domain,
+            hostnames: previews === undefined ? edgeHostnames(plan) : [`*.${previews}`],
+            ipv4: address.ipv4,
+            ...(address.ipv6 === undefined ? {} : { ipv6: address.ipv6 }),
+          },
+  });
 }
 
 /** The edge in front of the plan's domain as the last apply here left it, when it is known. */

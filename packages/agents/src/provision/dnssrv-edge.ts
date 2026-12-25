@@ -336,7 +336,7 @@ export async function certificateFirst(
   }
   if (plan.dns.provider === "dnssrv") return true;
   const module = edgeProvider(plan.dns.provider).terraform.module?.name;
-  const main = await committed(deps, rootMainFile(plan));
+  const main = await committedFile(deps, rootMainFile(plan));
   return module !== undefined && main?.includes(`../modules/${module}"`) === true;
 }
 
@@ -587,7 +587,7 @@ export async function replaceOriginCertificateToken(
 }
 
 /** A file as last committed, or as it is on disk without a commit. */
-async function committed(
+export async function committedFile(
   { paths: { root }, runner }: Pick<PhaseDeps, "paths" | "runner">,
   path: string,
 ): Promise<string | undefined> {
@@ -608,7 +608,7 @@ export async function deployedEdge(
   const { lastApplyAt, destroyedAt } = plan.deployment;
   if (lastApplyAt === undefined || destroyedAt !== undefined) return undefined;
   const mainFile = rootMainFile(plan);
-  const read = (path: string) => committed(deps, path);
+  const read = (path: string) => committedFile(deps, path);
   const [main, values] = [
     await read(mainFile),
     await read(mainFile.replace(/main\.tf$/, "terraform.tfvars.json")),

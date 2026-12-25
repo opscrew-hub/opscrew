@@ -17,8 +17,9 @@ import {
   edgesDeleted,
   readDnssrvEdge,
   recordDnssrvEdge,
+  recordServedNames,
 } from "../dnssrv/edge";
-import { leftAtEdge, leftNote, removeLeftAtEdge } from "../dnssrv/left";
+import { leftAtEdge, leftAtServer, leftNote, removeLeftAtEdge } from "../dnssrv/left";
 import { dnssrvTargetDomain, removeDnssrvRecords } from "../dnssrv/records";
 import type { ServerAddress } from "../shared";
 
@@ -159,7 +160,49 @@ function leftRecords(
   ];
 }
 
+/**
+ * After the teardown: the records OpsCrew wrote for this deployment at its address, those of an
+ * earlier domain included. Answers what stays, for "What remains".
+ */
 export async function removeDeploymentRecords(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  client: DnssrvClient | undefined,
+  /** The deployment's address, read before the teardown forgot it. */
+  address: ServerAddress | undefined,
+): Promise<string[]> {
+  const earlier = await removeEarlierNames(deps, plan, client, address);
+  return [...earlier, ...(await removeCurrentNames(deps, plan, client, address))];
+}
+
+/** The names an edit of the plan left at the server (#607), through a removal plan of their own. */
+async function removeEarlierNames(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  given: DnssrvClient | undefined,
+  address: ServerAddress | undefined,
+): Promise<string[]> {
+  const client = () => given ?? createDnssrvClient(deps);
+  const stays = (names: readonly string[]) =>
+    `the records OpsCrew wrote for ${listText(names)} in OpsCrew Managed DNS: delete them in the OpsCrew dashboard`;
+  let names: string[] = [];
+  try {
+    const left = await leftAtServer(deps, { plan, client, teardown: true, address });
+    if (left === undefined) return [];
+    names = left.names;
+    await removeLeftAtEdge(deps, left, {
+      ...{ plan, client: client(), command: "opscrew destroy", phase: "provision" },
+      unchanged: "The records in OpsCrew Managed DNS stay.",
+    });
+    return left.unseen === true ? [stays(names)] : [];
+  } catch (error) {
+    if (!(error instanceof OpsCrewError)) throw error;
+    deps.reporter.warn(error.message);
+    return names.length === 0 ? [] : [stays(names)];
+  }
+}
+
+async function removeCurrentNames(
   deps: PhaseDeps,
   plan: DeployPlan,
   client: DnssrvClient | undefined,
@@ -180,6 +223,7 @@ export async function removeDeploymentRecords(
       ...(edge === undefined ? {} : { edge }),
     });
     await recordDnssrvEdge(deps.paths, plan, undefined);
+    await recordServedNames(deps.paths, plan, undefined);
     return leftRecords(plan, left, { address, edge });
   } catch (error) {
     if (!(error instanceof OpsCrewError)) throw error;

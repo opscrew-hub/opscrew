@@ -97,11 +97,19 @@ import {
   dnssrvEdgeOf,
   readDnssrvEdge,
   readRecordedEdge,
+  readServedNames,
   recordCertificate,
   recordClosedFor,
   recordDnssrvEdge,
 } from "../dnssrv/edge";
-import { edgeInState, type LeftAtEdge, leftAtEdge, removeLeftAtEdge } from "../dnssrv/left";
+import {
+  edgeInState,
+  type LeftAtEdge,
+  leftAtEdge,
+  leftAtServer,
+  leftNote,
+  removeLeftAtEdge,
+} from "../dnssrv/left";
 import {
   type DnssrvRecordsOutcome,
   dnssrvRecordsPlan,
@@ -409,6 +417,7 @@ import {
   secondAppPortsStep,
   secondAppWebStep,
 } from "./own";
+import { ownDnsNote } from "./own-dns";
 import { provisionOwnSwarm } from "./own-swarm";
 import { keepShownHashes, shownHashFile } from "./pending-plans";
 import {
@@ -1365,10 +1374,15 @@ async function provisionFlow(
   }
   // The names an edit of the plan leaves at an edge: their records go before the infrastructure.
   const managedDns = () => services.dnssrv ?? createDnssrvClient(deps);
-  let left = await leftAtEdge(deps, { plan, client: managedDns });
+  let left =
+    (await leftAtEdge(deps, { plan, client: managedDns })) ??
+    (await leftAtServer(deps, { plan, client: managedDns }));
+  let leftSaid = false;
   /** Deletes those records, or shows the plan for it; undefined with nothing left. */
   const settleLeft = async (planOnly: boolean, unchanged: (left: LeftAtEdge) => string) => {
     if (left === undefined) return undefined;
+    if (left.unseen === true && !leftSaid) deps.reporter.warn(leftNote(left));
+    leftSaid = true;
     const outcome = await removeLeftAtEdge(deps, left, {
       ...{ plan, client: managedDns(), command: rerun, phase, planOnly },
       unchanged: unchanged(left),
@@ -2097,6 +2111,11 @@ async function provisionFlow(
       : undefined;
   if (unknownEdge !== undefined) {
     left = await leftAtEdge(deps, { plan, client: managedDns, state: unknownEdge });
+  } else if (left === undefined && edgeBefore === undefined && hadDeployment) {
+    // Another computer's app: the state has the server's address (#607).
+    const outputs = () =>
+      infrastructureOutputs(deps, plan, { engine: async () => engine, engineEnv });
+    left = await leftAtServer(deps, { plan, client: managedDns, state: { outputs } });
   }
   const stillServed =
     unknownEdge === undefined || dnssrv !== undefined || thirdPartyEdgeId(plan) !== edgeBefore
@@ -2117,6 +2136,12 @@ async function provisionFlow(
           pending: (await readPendingPromotion(deps.paths)) !== undefined,
         })
       : [];
+  // Names in DNS that OpsCrew doesn't write (#607); the ones above are in OpsCrew Managed DNS.
+  const ownDns =
+    previews || left !== undefined || (await readServedNames(deps.paths)) !== undefined
+      ? undefined
+      : await ownDnsNote(deps, plan, {});
+  let ownDnsSaid = false;
   const newEdge = previews ? [] : newEdgeNotes(plan, edgeBefore);
   let certificateDone = false;
   /** The certificate a new edge checks, while the app's names still are where they were (#607). */
@@ -2179,11 +2204,14 @@ async function provisionFlow(
         if (nativeToDockerNote !== undefined) nativeToDockerNoteShown = true;
         // The server is still there, so what couldn't be read of it stops this run as before.
         if (runnerUnread !== undefined && !remakesLostServer(plan, saved)) throw runnerUnread.error;
+        leftSaid = true;
+        ownDnsSaid = true;
         await certificateBeforeNames(saved);
         return [
           ...(await lostNotes(saved)),
           ...first.hooks.approvalNotes(saved),
           ...edgeApprovalNotes(plan, saved.changes, left),
+          ...(ownDns === undefined ? [] : [ownDns]),
           ...newEdge,
           ...seen,
           ...warnClosed(saved),
@@ -2217,10 +2245,10 @@ async function provisionFlow(
           });
           replacedNames(namesFirst);
         }
-        await settleLeft(
-          false,
-          ({ displayName }) =>
-            `Nothing was changed: ${displayName} is still in front of the app, which keeps working.`,
+        await settleLeft(false, ({ displayName, edge, names }) =>
+          edge === undefined
+            ? `Nothing was changed: the app keeps working at ${listText(names)}.`
+            : `Nothing was changed: ${displayName} is still in front of the app, which keeps working.`,
         );
         // The certificate went with the server it was on.
         if (replacesAppServer(plan, saved)) await recordCertificate(deps.paths, undefined);
@@ -2278,6 +2306,7 @@ async function provisionFlow(
     throw first.stopped(error);
   }
   // A plan that asked for no approval (`--plan-only`, or nothing to change) said nothing of it yet.
+  if (ownDns !== undefined && !ownDnsSaid) deps.reporter.warn(ownDns);
   if (
     runnerUnread !== undefined &&
     !(applied.plan !== undefined && remakesLostServer(plan, applied.plan))
@@ -2905,8 +2934,8 @@ async function provisionFlow(
   // Names left at an edge that an earlier run took them off: no infrastructure plan was due now.
   await settleLeft(
     false,
-    ({ names, displayName }) =>
-      `The records of ${listText(names)} still point at ${displayName}, which no longer serves them.`,
+    ({ names, displayName, edge }) =>
+      `The records of ${listText(names)} still point at ${displayName}, which ${edge === undefined ? "stops serving them with the next deploy" : "no longer serves them"}.`,
   );
 
   // The DNS moved elsewhere and the same edge stays: a later run has to find its names again.

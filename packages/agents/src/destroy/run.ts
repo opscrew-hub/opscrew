@@ -30,6 +30,7 @@ import { planProvider, providerProfile } from "../providers";
 import { checkProvider, providerBucket } from "../provision";
 import { LOST_MOVE_WAYS, requireNoCloudflareMove } from "../provision/guard";
 import { removeMailcowSecrets } from "../provision/mailcow-secrets";
+import { ownDnsNote } from "../provision/own-dns";
 import {
   createdServersLine,
   type PoolRemovalInput,
@@ -919,8 +920,13 @@ async function destroyDeployment(
   // With `--delete-data`, the data on the user's own extra servers goes too (its server named).
   const ownLoss = options.deleteData === true ? extraDataLoss(plan) : undefined;
   const warning =
-    [dataWarning(plan, serverInState), ownLoss].filter((text) => text !== undefined).join(" ") ||
-    undefined;
+    [
+      dataWarning(plan, serverInState),
+      ownLoss,
+      preview.changes.length === 0 ? undefined : await ownDnsNote(deps, plan, { teardown: true }),
+    ]
+      .filter((text) => text !== undefined)
+      .join(" ") || undefined;
   if (warning) deps.reporter.warn(warning);
   // Said here too, so a script (which sees no approval's details) learns where the copies stay.
   const copies = offsiteCopiesStay(plan).trim();
