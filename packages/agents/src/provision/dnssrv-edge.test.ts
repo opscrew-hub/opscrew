@@ -1104,6 +1104,19 @@ describe("an app that changes its edge (#607)", () => {
     ).toBeUndefined();
   });
 
+  it("says that the site fails until the deploy when it leaves Fastly, whose certificate the server asks for", () => {
+    const deployed = { lastApplyAt: at };
+    for (const provider of ["bunny", "gcore"]) {
+      const direct = planOf({ provider, edge: undefined, proxied: false }, deployed);
+      expect(leavesEdgeNote(direct, "fastly")).toBe(
+        `${DOMAIN} moves away from Fastly. Until the next deploy the server serves the site only to Fastly, so visitors get an error once this plan is applied: merge the pull request and let the deploy run right after.`,
+      );
+      // No other edge shows Fastly's client certificate either.
+      const other = planOf({ provider, edge: undefined }, deployed);
+      expect(leavesEdgeNote(other, "fastly")).toContain("only to Fastly, so");
+    }
+  });
+
   it("names the gap before the names of a live app move to each edge", () => {
     const deployed = { lastApplyAt: at };
     const bunny = planOf({ provider: "gcore", edge: "bunny" }, deployed);

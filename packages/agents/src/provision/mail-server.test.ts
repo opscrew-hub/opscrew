@@ -211,6 +211,26 @@ describe.skipIf(!findExecutable("git"))("provision of a mail server (103)", () =
     expect(s.host.applies).toHaveLength(applies);
   });
 
+  it("stops before anything changes when the plan names another mail server than the deployed one (#607)", async () => {
+    const s = await mailProject();
+    await provision(s);
+    const records = structuredClone(s.zone.all);
+    const planFile = s.deps.paths.files.plan;
+    const plan = await readFile(planFile, "utf8");
+    await writeFile(planFile, plan.replaceAll("example.com", "example.org"));
+    s.handler.requests.length = 0;
+    const [plans, applies] = [s.engine.plans.length, s.host.applies.length];
+    await expect(provision(s)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message:
+        "The mail server is deployed as mail.example.com, and the plan names mail.example.org for example.org. OpsCrew can't rename it yet, and its DNS records stay as they are, because mail may still use them. Nothing was changed.",
+      hint: expect.stringContaining("Set mailServer.hostname back to mail.example.com"),
+    });
+    expect(s.zone.all).toEqual(records);
+    expect(s.handler.requests).toEqual([]);
+    expect([s.engine.plans.length, s.host.applies.length]).toEqual([plans, applies]);
+  });
+
   it("prints the records when OpsCrew does not manage the domain's DNS", async () => {
     const s = await mailProject({ dns: "none" });
     s.engine.changes = [];
