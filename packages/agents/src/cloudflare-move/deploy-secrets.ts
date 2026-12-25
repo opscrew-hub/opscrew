@@ -188,12 +188,15 @@ export function secretPlace({ name, environment }: SecretPlace): SecretPlace {
 /** Stores each of `set` where GitHub keeps it, sealed on this computer; audited by name. */
 export async function storeSecrets(
   session: MoveSession,
+  environment: Pick<MoveEnvironment, "paths">,
   set: readonly StoredSecret[],
 ): Promise<void> {
   const { owner, repo } = session.github;
   const at = { api: session.githubApi, owner, repo };
+  const deps = { ...session.deps, paths: environment.paths };
+  const fromServer = { fromServer: true } as const;
   for (const stored of set) {
-    await setSecretAt(session.deps, at, secretPlace(stored), stored.value, MOVE_PHASE);
+    await setSecretAt(deps, at, secretPlace(stored), stored.value, MOVE_PHASE, fromServer);
   }
 }
 
@@ -269,7 +272,7 @@ async function applySecretsChange(
       again: session.command,
     },
   });
-  await storeSecrets(session, change.set);
+  await storeSecrets(session, environment, change.set);
   const at = { api: session.githubApi, owner: github.owner, repo: github.repo };
   for (const place of change.delete) await deleteSecretAt(deps, at, place, MOVE_PHASE);
   await change.after?.(inputs);

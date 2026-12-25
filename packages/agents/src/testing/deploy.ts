@@ -699,8 +699,27 @@ export class FakeGitHub implements GitHubApi {
   async getActionsPublicKey() {
     return { keyId: "key-1", key: "dGVzdC1wdWJsaWMta2V5LXRlc3QtcHVibGljLWtleQ==" };
   }
+  /** GitHub's clock (an hour ahead of the tests'), one second on at each write of a secret. */
+  #seconds = 0;
+  /** When GitHub last got each secret, by its name (`<environment>/<name>` in an environment). */
+  readonly secretDates = new Map<string, string>();
+  #stored(key: string) {
+    this.secretDates.set(
+      key,
+      new Date(Date.UTC(2026, 9, 11, 13, 0, ++this.#seconds)).toISOString().replace(".000Z", "Z"),
+    );
+  }
   async setActionsSecret(_owner: string, _repo: string, name: string, value: string) {
     this.secrets.set(name, value);
+    this.#stored(name);
+  }
+  async actionsSecretUpdatedAt(_owner: string, _repo: string, name: string) {
+    return this.secrets.has(name) ? this.secretDates.get(name) : undefined;
+  }
+  async environmentSecretUpdatedAt(_owner: string, _repo: string, env: string, name: string) {
+    return this.environments.get(env)?.has(name)
+      ? this.secretDates.get(`${env}/${name}`)
+      : undefined;
   }
   async deleteActionsSecret(_owner: string, _repo: string, name: string) {
     this.secrets.delete(name);
@@ -782,6 +801,7 @@ export class FakeGitHub implements GitHubApi {
     const secrets = this.environments.get(env);
     if (secrets === undefined) throw new Error(`The GitHub environment ${env} does not exist.`);
     secrets.set(name, value);
+    this.#stored(`${env}/${name}`);
   }
   async deleteEnvironmentSecret(_owner: string, _repo: string, env: string, name: string) {
     this.environments.get(env)?.delete(name);

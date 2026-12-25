@@ -1,4 +1,4 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
   ageIdentities,
@@ -13,6 +13,7 @@ import {
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { restrictPrivateKeyPermissions } from "../shared/key-permissions";
+import { laterSecretDates } from "../shared/secret-dates";
 import {
   copyPath,
   differingGeneratedNames,
@@ -22,6 +23,7 @@ import {
   localPath,
   planPublicNames,
   registerGeneratedValues,
+  SECRET_DATES_PATH,
 } from "./files";
 import { readRecord, readRepositoryCopy, sopsBinary, writeRecord } from "./store";
 
@@ -118,6 +120,7 @@ export async function restoreRecoveryCopy(
   registerGeneratedValues(deps.redactor, local, shown);
   const differing = Object.keys(copy)
     .filter((path) => local[path] !== undefined && local[path] !== copy[path])
+    .filter((path) => path !== SECRET_DATES_PATH)
     .sort();
   if (differing.length > 0 && input.onConflict === undefined) {
     return {
@@ -126,8 +129,15 @@ export async function restoreRecoveryCopy(
     };
   }
   const kept = new Set(input.onConflict === "keep-local" ? differing : []);
-  const restored = Object.keys(copy)
-    .filter((path) => local[path] !== copy[path] && !kept.has(path))
+  // The dates go with the values: this computer's when it keeps its own (#580).
+  if (kept.size > 0) kept.add(SECRET_DATES_PATH);
+  const written = { ...copy };
+  const dates = copy[SECRET_DATES_PATH];
+  if (dates !== undefined && differing.length === 0) {
+    written[SECRET_DATES_PATH] = laterSecretDates(dates, local[SECRET_DATES_PATH]);
+  }
+  const restored = Object.keys(written)
+    .filter((path) => local[path] !== written[path] && !kept.has(path))
     .sort();
   if (restored.some((path) => path.startsWith("home/"))) {
     await mkdir(deps.paths.projectHomeDir, { recursive: true, mode: 0o700 });
@@ -135,12 +145,17 @@ export async function restoreRecoveryCopy(
   await ensureStateDir(deps.paths);
   for (const path of restored) {
     const target = localPath(deps.paths, path);
-    await writeFileAtomic(target, copy[path] as string, {
+    await writeFileAtomic(target, written[path] as string, {
       mode: fileMode(path),
     });
     if (isPrivateKeyCopyPath(path)) {
       await restrictPrivateKeyPermissions(target);
     }
+  }
+  // A copy from before OpsCrew kept the dates: its values are the ones to go on with, whoever stored
+  // them last, so nothing here says otherwise.
+  if (dates === undefined && !kept.has(SECRET_DATES_PATH)) {
+    await rm(localPath(deps.paths, SECRET_DATES_PATH), { force: true });
   }
   await writeRecord(deps.paths, {
     ...(await readRecord(deps.paths)),

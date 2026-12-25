@@ -262,14 +262,12 @@ export async function moveProject(
     seedStack(hosts, hosts.docker(PORTAINER_DOCKER));
     Object.assign(hosts.host(OLD_IPV4), { app: false, caddy: false, db: "empty" });
   }
-  // The database's password in the app's generated values.
+  // The app's generated values: the database's password and its own secret.
   await writeFile(
     path.join(paths.projectHomeDir, "generated_values.json"),
     `${JSON.stringify({
       dbPassword: fakeSecret("generic-password", "move db password"),
-      ...(options.lost === true
-        ? { env: { SESSION_SECRET: fakeSecret("generic-password", "session") } }
-        : {}),
+      env: { SESSION_SECRET: fakeSecret("generic-password", "session") },
     })}\n`,
   );
 

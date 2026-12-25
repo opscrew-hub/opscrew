@@ -31,13 +31,20 @@ import { followsBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { type RunningReads, runningInputs } from "../promote/running";
 import { moveInProgress, requireNoCloudflareMove } from "../provision/guard";
-import { deploySecretPlace, type SecretPlace, setSecretAt } from "../provision/secrets";
+import { requireNewestValues } from "../provision/known-values";
+import {
+  deploySecretPlace,
+  forgetSecretAt,
+  type SecretPlace,
+  setSecretAt,
+} from "../provision/secrets";
 import type { ProvisionServices } from "../provision/types";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import { registerAppSecrets } from "../shared/app-secrets";
 import { requestApproval } from "../shared/approvals";
 import { type DispatchRepository, followDeploy } from "../shared/deploy-run";
 import { continued } from "../shared/errors";
+import type { DatedRepository } from "../shared/secret-dates";
 import {
   type AppValues,
   appConsequence,
@@ -76,6 +83,7 @@ export interface SiteRotationOptions {
       | "dispatchWorkflow"
       | "waitForWorkflowRun"
     > &
+      DatedRepository["api"] &
       DeployReads &
       RunningReads;
   };
@@ -213,6 +221,7 @@ async function setSecrets(
       continue;
     }
     await api.deleteActionsSecret(owner, repo, name);
+    await forgetSecretAt(deps, place);
     await deps.audit.append({
       kind: "secret-set",
       actor: "opscrew",
@@ -349,6 +358,10 @@ export async function rotateSiteAppSecrets(
   };
   const command = options.undo === true ? `${again} --undo` : again;
   await requireDeploysGo(deps, plan, options.github, command);
+  // One that began wrote some of them itself, and goes on with the values it kept.
+  if (began === undefined) {
+    await requireNewestValues(deps, plan, options.github, { again, writes: secrets });
+  }
   // What the deploy puts live, before anything is kept, asked or changed.
   const inputs = await runningInputs(deps, plan, options.github, options.services ?? {}, {
     unchanged: "Nothing was changed.",

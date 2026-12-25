@@ -1061,7 +1061,10 @@ export async function recoveryCopyFiles(
   input: {
     github: GitHubSetup;
     plan: DeployPlan;
-    recovery?: Pick<RefreshRecoveryOptions, "recipient" | "keyOut" | "sealFirstKey" | "backup">;
+    recovery?: Pick<
+      RefreshRecoveryOptions,
+      "recipient" | "keyOut" | "sealFirstKey" | "backup" | "earlier"
+    >;
   },
 ): Promise<RecoveryCopy> {
   const { github } = input;
@@ -1084,6 +1087,23 @@ export async function recoveryCopyFiles(
   return result.changed
     ? { files: result.repositoryFiles, recipients: result.recipients }
     : { files: [] };
+}
+
+/**
+ * `copy`, made before the deploy secrets were stored, brought up to date after them: another
+ * computer needs GitHub's dates of the secrets with the values (#580).
+ */
+async function copyAgain(
+  deps: PhaseDeps,
+  github: GitHubSetup,
+  plan: DeployPlan,
+  copy: RecoveryCopy,
+): Promise<RecoveryCopy> {
+  const earlier = copy.files.find((file) => file.path === copyPath(deps.paths))?.content;
+  const recovery = earlier === undefined ? {} : { earlier };
+  const { files } = await recoveryCopyFiles(deps, { github, plan, recovery });
+  const renewed = new Set(files.map((file) => file.path));
+  return { ...copy, files: [...copy.files.filter((file) => !renewed.has(file.path)), ...files] };
 }
 
 /** A path a commit or pull request changes; `added` when the file is new there. */
@@ -1375,7 +1395,10 @@ export async function publishDeploySetup(
             phase,
           ),
         });
-  const recovery = (input.recoveryCopy ?? (await recoveryCopyFiles(deps, input))).files;
+  const { files: recovery } =
+    input.recoveryCopy === undefined
+      ? await recoveryCopyFiles(deps, input)
+      : await copyAgain(deps, input.github, input.plan, input.recoveryCopy);
   const paths = [
     ...input.paths,
     ...(await providerLockFiles(deps.paths.root, input.paths)),

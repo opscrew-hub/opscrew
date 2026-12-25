@@ -22,6 +22,7 @@ export {
   releaseVariables,
   SERVICE_SPECS,
   type ServiceUrlKind,
+  secretVariables,
   serviceImageKey,
   serviceImageRef,
   serviceRotation,

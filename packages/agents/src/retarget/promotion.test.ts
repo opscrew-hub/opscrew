@@ -301,7 +301,7 @@ describe.skipIf(!findExecutable("git"))("a move with the deploys paused for a pr
     expect(await w.move()).toMatchObject({ step: "switched", done: true });
   });
 
-  it("goes on when run again after GitHub refused to end the pause, with the secrets stored again", async () => {
+  it("goes on when run again after GitHub refused to end the pause, with the secrets it stored", async () => {
     const w = await promotedWorld();
     await w.merge();
     await w.move();
@@ -318,8 +318,7 @@ describe.skipIf(!findExecutable("git"))("a move with the deploys paused for a pr
     expect(stored).toBeGreaterThan(0);
 
     expect(await w.move()).toMatchObject({ step: "switched", done: true });
-    expect(w.order.slice(stored, 2 * stored)).toEqual(w.order.slice(0, stored));
-    expect(w.order[2 * stored]).toBe("deploy, resumed");
+    expect(w.order.slice(stored)).toEqual(["deploy, resumed"]);
   });
 
   it.each([

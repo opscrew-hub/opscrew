@@ -213,6 +213,12 @@ export interface ServiceSpec {
    */
   dataDir: string | Record<string, string>;
   /**
+   * True for an image that takes its login from the environment only on empty data (PostgreSQL,
+   * Neo4j, Garage's key): the data keeps it, so an environment with another one locks the app out.
+   * Every other one uses the environment's from the container's next start on.
+   */
+  loginInData?: true;
+  /**
    * True for an image that starts as its own user (Kafka, Redpanda): it cannot write to a folder
    * Docker creates for it as root, so on a server too it keeps its data in the volume
    * `<service>_data`, which Docker creates with the image's owner.
