@@ -140,6 +140,13 @@ with the recorded token pair so live traffic is never dropped.
   [`security.wordpressXmlrpc: true`](php-runtimes.md#xmlrpcphp) it leaves that site's
   `xmlrpc.php` open as well, for Jetpack and the WordPress mobile apps.
 
+## Moving to another server
+
+`opscrew retarget` switches Bunny.net's origin server from the old server to the new one, and your
+domain stays at Bunny.net. The new server gets its own certificate first, so set the same token as for `opscrew provision`.
+It works between servers OpsCrew creates at cloud providers:
+[how the move goes](retarget.md#behind-bunnynet-gcore-or-fastly).
+
 ## What stays Cloudflare-only
 
 Cloudflare-specific products remain on Cloudflare: Cloudflare Tunnel, Cloudflare Access / Zero
@@ -167,3 +174,6 @@ pass with a real Bunny.net account to confirm end-to-end:
    permission Update can write and remove the `TXT` record.
 9. With `dns.provider: gcore`, confirm that a CNAME at the zone's apex reaches Bunny.net, that Bunny.net
    issues its certificate there, and that the second Gcore token can write the `TXT` record.
+10. Move the app to a server at another provider with `opscrew retarget`. Confirm that the switch's plan
+    changes only the pull zone's origin, how long Bunny.net takes to use it, and that the check after it
+    finds its request in the new server's log.

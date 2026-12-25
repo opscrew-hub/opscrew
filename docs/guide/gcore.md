@@ -144,6 +144,13 @@ pair.
   [`security.wordpressXmlrpc: true`](php-runtimes.md#xmlrpcphp) it leaves that site's
   `xmlrpc.php` open as well, for Jetpack and the WordPress mobile apps.
 
+## Moving to another server
+
+`opscrew retarget` switches Gcore's origin server from the old server to the new one, and your
+domain stays at Gcore. The new server signs its own certificate, as the old one did.
+It works between servers OpsCrew creates at cloud providers:
+[how the move goes](retarget.md#behind-bunnynet-gcore-or-fastly).
+
 ## What stays Cloudflare-only
 
 Cloudflare-specific products remain on Cloudflare: Cloudflare Tunnel, Cloudflare Access / Zero
@@ -163,3 +170,6 @@ and preview environments (`environment.previews`).
    checks none, not in so many words that it accepts one like this).
 7. With `dns.provider: bunny`, confirm that a CNAME at the zone's apex reaches Gcore, and that Gcore
    issues its certificate there.
+8. Move the app to a server at another provider with `opscrew retarget`. Confirm that the switch's plan
+   changes only the origin, how long Gcore takes to use it, and whether the check after it finds its
+   request in the new server's log or has to stop the app on the old server for it.

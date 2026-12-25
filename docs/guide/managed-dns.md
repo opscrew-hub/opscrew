@@ -47,7 +47,7 @@ HTTPS is required except for `http://localhost`):
 | Preview environments (`*.<preview-domain>` DNS-only + ACME DNS-01 wildcard TLS) | Supported |
 | Portainer targets (`target.provider: portainer`) | Not supported yet (`provision` refuses before changing anything) |
 | [An edge proxy in front](#an-edge-proxy-in-front): `dns.edge: bunny`, `gcore` or `fastly`, on a server OpsCrew creates at a cloud provider | Supported |
-| Moving servers with `opscrew retarget` behind an edge proxy | Not supported yet (`retarget` refuses before changing anything) |
+| Moving servers with `opscrew retarget` behind an edge proxy | Supported between servers OpsCrew creates at cloud providers; to or from your own server `retarget` refuses before changing anything |
 | Cloudflare Proxy/Tunnel/Access/WAF | Not supported (`provision` refuses before changing anything) |
 
 ## Prerequisites
@@ -245,13 +245,17 @@ fail once the certificate has ended. The timer's log says why:
 
 ### Moving to another server
 
-`opscrew retarget` can't switch the edge to a new server yet, so it stops before anything changes.
-Remove `dns.edge`, set `proxied: false` and `httpAllowedFrom: any`, run `opscrew provision` and the
-deploy, move the app, then put the edge back.
+`opscrew retarget` gives the edge the new server as its origin server; the records here don't change.
+See [Behind Bunny.net, Gcore or Fastly](retarget.md#behind-bunnynet-gcore-or-fastly). Behind Bunny.net set
+`OPSCREW_DNSSRV_ACME_TOKEN` for the move: the new server gets a certificate of its own.
+
+To or from your own server a move stops before anything changes. Remove `dns.edge`, set
+`proxied: false` and `httpAllowedFrom: any`, run `opscrew provision` and the deploy, move the app, then
+put the edge back.
 
 ## Moving the app with `opscrew retarget`
 
-A move switches your domain's records for you, each step through a records plan approved by its
+Without an edge proxy, a move switches your domain's records for you, each step through a records plan approved by its
 SHA-256 hash:
 
 1. **Before the switch,** the records still point at the old server, with their TTL lowered from

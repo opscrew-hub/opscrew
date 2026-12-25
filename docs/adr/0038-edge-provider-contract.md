@@ -228,3 +228,41 @@ edge, and `verify` skipped the domain checks for both and for `none`.
 - **`capabilities.originCertificate?: "public" | "any"`:** `any` when the edge doesn't check it (Gcore).
   Absent, it needs a public one.
 - **`deployment.edgeNames.hostnames`** may be empty: no certificate was asked for yet.
+
+## Addendum: a move switches the edge's origin server (#607, 2026-12-25)
+
+`opscrew retarget` refused every app behind Bunny.net, Gcore or Fastly, because it switched by DNS records
+and those stay at the edge. It now switches the edge's origin server, between servers OpsCrew creates
+at cloud providers.
+
+### Decisions
+
+- **How the origin changes** follows from how `provision` sets it: for Bunny.net and Gcore in the
+  move's infrastructure plan, for Fastly (`compact-cidrs`, whose module ignores the backend) through
+  its API, by a plan with its own hash. Nothing new can be approved, and no approval covers more.
+- **The new server is checked first,** on the server itself: its proxy, started for the check alone, must
+  answer as the edge asks it and refuse a request without the secret header (or without the client
+  certificate). It is stopped again, so no visitor writes there while the move can still be aborted.
+  Behind Bunny.net the server gets its DNS-01 certificate before its first deploy.
+- **"The domain resolves to the new server" becomes a proof** that the edge serves from it. The old server
+  could answer just the same, so an answer alone shows nothing:
+  1. A request to the app's health path, with a random name in `User-Agent` and `X-Request-ID`, is in the
+     log of the app's own proxy on the new server. That proxy is there and logs whichever web server is in
+     front, and the health path leaves no finding in the app's alerts, as an unknown path would.
+  2. Bunny.net documents that it passes a client's headers on; Gcore and Fastly don't say it outright. When
+     neither server's log has the request, the app must answer while the one on the old server is
+     stopped (or the old server is deleted at its provider).
+
+  Without a proof the move stops, says so, and keeps the old server. `--finish` asks for it again.
+- **The state on disk says which origin the edge has:** `retarget.edgeOrigin.at` is `switching` before the
+  change is sent, then `new`, or `old` after an abort, with the time of the proof. A second run goes on
+  from there: it never guesses, and `--abort` points the edge back first.
+- **Refused before anything changes:** a move to or from the user's own server or Portainer; Bunny.net with
+  `dns.provider: none` (the new server can't get the certificate Bunny.net checks); Fastly with
+  `httpAllowedFrom: any` (OpsCrew doesn't set its origin then).
+
+### Limits
+
+- One request seen on the new server is the proof; an edge may take a few minutes more to use the new
+  origin everywhere. The old server stays until `--finish`.
+- A second hostname (`www`) isn't checked by itself.
