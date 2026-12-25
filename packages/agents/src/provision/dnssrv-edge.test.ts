@@ -1087,12 +1087,15 @@ describe.skipIf(!findExecutable("git"))(
       async (_n, at, env) => {
         const behind = bunnyPlan(at);
         let refuse = true;
+        let refuseInfra = false;
         const w = await setup({
           plan: directPlan(behind),
           env,
           changes: (applied) =>
             applied === 1 ? [edgeChange("bunnynet_pullzone", "create")] : undefined,
-          answer: ({ title }) => !(refuse && title.includes("server's certificate")),
+          answer: ({ title }) =>
+            !(refuse && title.includes("server's certificate")) &&
+            !(refuseInfra && title.startsWith("Apply the infrastructure plan")),
         });
         await runProvision(w.deps, { services: w.services });
         await w.edit((plan) => ({ ...plan, dns: behind.dns, security: behind.security }));
@@ -1113,6 +1116,19 @@ describe.skipIf(!findExecutable("git"))(
           }
           return apply(remote, plan, options);
         };
+        // The certificate is on the server by the time the infrastructure plan is refused.
+        refuseInfra = true;
+        const stop = await runProvision(w.deps, { services: w.services }).catch(
+          (error: unknown) => error as Error,
+        );
+        expect(applied).toHaveLength(1);
+        expect(w.engine.applied).toHaveLength(1);
+        const { message } = stop as Error;
+        expect(message).not.toContain("Nothing was changed");
+        expect(message).toContain("certificate and its daily renewal are on the server");
+        expect(records(w.dns)).toEqual(names);
+
+        refuseInfra = false;
         await runProvision(w.deps, { services: w.services });
         expect(applied[0]).toBe(1);
         // The approval that moves the names says how long visitors get an error.

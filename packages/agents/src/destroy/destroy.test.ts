@@ -3180,6 +3180,35 @@ describe("opscrew destroy with the domain in OpsCrew Managed DNS (#187)", () => 
     }
   });
 
+  it("leaves the names of another app on its server, by the plan and by the record (#607)", async () => {
+    const base = dnssrvDeployed();
+    const at = (domain: string, deployed: string): DeployPlan => ({
+      ...base,
+      dns: { ...base.dns, domain, www: false },
+      deployment: { ...base.deployment, url: `https://${deployed}` },
+    });
+    // The app moved to new.example.com elsewhere; the plan names that, or was edited back since.
+    for (const domain of ["new.example.com", "app.example.com"]) {
+      const dns = new FakeDnssrv(["example.com"]);
+      for (const name of ["new.example.com", "www.new.example.com", "app.example.com"]) {
+        dns.add(name, "A", SERVER_IPV4);
+      }
+      const { deps, services } = await setup({
+        plan: at(domain, "new.example.com"),
+        answer: typesEveryName,
+        services: { dnssrv: dns },
+      });
+      const outdated = at("app.example.com", "app.example.com");
+      await recordServedNames(deps.paths, outdated, { ipv4: SERVER_IPV4 });
+      await runDestroy(deps, { services });
+      expect(dns.stored.map(({ fqdn }) => fqdn).sort()).toEqual([
+        "app.example.com",
+        "www.new.example.com",
+      ]);
+      expect(deps.reporter.text()).toContain("deleted nothing");
+    }
+  });
+
   it("never says names are deleted that it left because they point elsewhere (#599)", async () => {
     const base = dnssrvDeployed();
     const dns = new FakeDnssrv(["example.com"]);
