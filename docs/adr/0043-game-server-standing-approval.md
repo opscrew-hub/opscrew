@@ -906,8 +906,8 @@ brings that commit's files back.
 **Stopping it.** The agent's `stop` ends a script that runs, though it refuses every other change during a
 start: systemd cancels the start, the helper ends the script and all it started, and the game stays stopped.
 
-**With RCON's settings (#600).** The agent writes them before it asks for a start, and nothing of its own while
-one runs, so they and the script don't work on the game's files at once. A `restart` that stops, writes
+**With RCON's settings (#600, #601).** The agent writes them before it asks for a start. While one runs it writes
+nothing of its own and doesn't look at a GoldSrc game's configs either, so they and the script don't work on the game's files at once. A `restart` that stops, writes
 and starts runs the script once, at that start.
 
 **What this widens (D7's disclosure).**
@@ -919,3 +919,80 @@ and starts runs the script once, at that start.
 - **The script itself** can do what the game can: read and change all of the game's files, its world and
   settings included, and use the network. What it downloads runs with the game. The approval says so.
 - **Root, and the deploy user through the `docker` group,** can still exceed these bounds, as D7 says.
+
+## Amendment (2026-12-25, #601): consoles on the players' port, and three more protocols
+
+**Context.** The #600 amendment left out every game whose remote console isn't Source RCON or BattlEye's.
+Two of them, Rust and 7 Days to Die, have a console port of their own. The GoldSrc and Quake families and
+Satisfactory answer on the very port players connect to. The rule that refuses RCON on a public port kept
+those out, although LinuxGSM's install turns most of these consoles on already, with a password of `admin`
+and eight characters.
+
+**Decision (the founder, 2026-12-25).** RCON on a port that is also public is allowed, as an exception by
+name, where it is usual for the game and secure enough. `LINUXGSM_RCON_GAMES` marks these games with
+`port: public`. Every other game keeps the rule, in the plan's schema and in SecOps.
+- **Newly allowed on the game's public port** (33 games):
+  - GoldSrc, UDP, password readable in each command: `ahlserver`, `bbserver`, `bdserver`, `csserver`,
+    `csczserver`, `cswonserver`, `dmcserver`, `dodserver`, `hldmserver`, `hlwonserver`, `nsserver`,
+    `opforserver`, `ricochetserver`, `svenserver`, `tfcserver`, `tsserver`, `vsserver`. No source confirms
+    the two WON2 ones, `cswonserver` and `hlwonserver`.
+  - Quake's family, UDP, password readable in each command: `q2server`, `q3server`, `etlserver`,
+    `wetserver`, `rtcwserver`, `jk2server`, `jk3server`, `sof2server`, `wfserver`, `codserver`,
+    `coduoserver`, `cod2server`, `codwawserver`.
+  - QuakeWorld (`qwserver`), UDP: a hash of the password and the time, which can be sent again within about
+    a minute. Xonotic (`xntserver`), UDP: a hash with a challenge, which works once.
+  - Satisfactory (`sfserver`), TCP: the game's own HTTPS API with a token.
+- **Not public** (2 games): Rust (`rustserver`, a WebSocket) and 7 Days to Die (`sdtdserver`, Telnet) take
+  the password readable on a port of their own. #600's rules hold for them: the plan refuses the port among
+  the public ones, and provision stops when it can tell that the firewall lets the internet reach it.
+- **Only when asked.** Nothing picks RCON by itself. For a game above without `console: rcon`, OpsCrew
+  neither turns the console on nor off, and says nothing about the one LinuxGSM's install turned on.
+- **The password** is 32 random letters and digits that OpsCrew generates. It is stored as a GitHub secret,
+  and reaches the server over the deploy's SSH connection. No login with it ever leaves the server: the
+  agent talks to the game only inside the server, after it has checked that the game's own user holds the port.
+- **A password somebody set stays** and RCON stays off, except one of LinuxGSM's own form (`admin` and
+  eight letters, digits or underscores), which OpsCrew replaces. In Rust and 7 Days to Die, whose password
+  has no other use, OpsCrew's own replaces it, as in #600's other games.
+- **A refused password isn't sent again** until the game has started again or another password arrives, also
+  after the agent restarts, and for #600's games and Arma Reforger too: the agent keeps a salted hash of it and the game's
+  start in a file of its own (`game-agent.rcon-refused`, mode 0600), never the password. GoldSrc bans an address after
+  five, Rust for five minutes.
+- **Two games give one answer for a wrong password and for something outsiders can cause:** QuakeWorld for
+  too many commands at once, Xonotic for a challenge that a flood of requests pushed out. There the command
+  counts as unconfirmed, the agent doesn't send it again, and a later command is sent, since otherwise anyone
+  on the internet could lock the console.
+- **GoldSrc logs each command with its password.** Before each command, and after each start of the game, the
+  agent reads the game's config, `autoexec.cfg`, `valve.rc` and the configs they run, inside
+  `serverfiles`, at most 32 files of 1 MiB. RCON stays off while one of them sends that log to another
+  server (`logaddress`, `logaddress_add`) or can't be read safely, and after that until the game has started
+  again. **It can't see** what a plugin, the mod's own files, a map's own config, the game's `_downloads` and
+  `_addon` folders, a start parameter or a command in the game's console sends away: the approval and the
+  guide leave those to the owner by name.
+- **7 Days to Die's console stays on** without RCON too, with a random password that OpsCrew keeps nowhere:
+  LinuxGSM stops the game through it.
+- **Satisfactory's token** is made by the game's owner in its console (`server.GenerateAPIToken`) and stored
+  with `opscrew values set`. OpsCrew neither makes, rotates nor revokes it, and writes nothing into the
+  game's files. Until it is there the agent runs without RCON. The game signs its certificate itself, so the
+  agent checks who holds the port and not the certificate.
+- **Still refused,** each with its reason: FiveM, Quake Live, Teeworlds, TeamSpeak 3, Project CARS, the
+  Unreal Tournaments and the others in the guide's list.
+
+**What this widens (D7's disclosure).**
+- **The password, for the first time, works from the internet.** Whoever holds it, from the game's config,
+  the deploy user's `game-agent.env`, GitHub or the game's log, can use the console of a game on the first
+  list from anywhere, not only from the server: kick and ban players, change the map and the settings, run
+  the game's other config files, and stop the game.
+- **Satisfactory's token** does more. It works for the whole API from anywhere: console commands, new
+  settings and passwords, loading and deleting saved games, and stopping the server.
+  `server.InvalidateAPITokens` ends every token.
+- **Anyone on the internet can guess.** The port can't be closed without closing the game. 32 random
+  characters make a guess hopeless; attempts can use up some games' limits, so that commands stay unconfirmed.
+- **A leaked agent token** already gave any console command. With one of these games it can also set another
+  RCON password in the running game and then reach the console directly from the internet, past the agent's
+  log, until the game's next start reads OpsCrew's again.
+- **A password used from another computer** would cross the internet readable, or in a form that can be sent
+  again. The approval and the guide say not to.
+- **Rust's password** is a start parameter, so every user of the server can read it in the process list.
+- The plan, the design summary, SecOps and the guide say plainly that the console is on the public port.
+
+No entry has been checked on a live server yet. This amendment loosens no other bound.

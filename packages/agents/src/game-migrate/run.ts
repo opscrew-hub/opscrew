@@ -76,6 +76,7 @@ import {
   isCloudTarget,
   isMeshOnlyNetwork,
   linuxGsmOf,
+  linuxGsmRconToken,
 } from "@opscrew/plan-schema";
 import type { CreateQuerySocket } from "@opscrew/server-agent";
 import { parse as parseYaml } from "yaml";
@@ -1681,7 +1682,10 @@ export async function runGameMigration(
   const proposeFiles = await resolveDeployFileProposer(deps, options, gitHub);
   // The native deploy's pull request. Its agent's step needs RCON's password in GitHub, and
   // provision, which stores it otherwise, waits until the move is finished.
-  const rconSecret = toRuntime === "linuxgsm" && nativeRconVariable(destination) !== undefined;
+  const rconSecret =
+    toRuntime === "linuxgsm" &&
+    nativeRconVariable(destination) !== undefined &&
+    !linuxGsmRconToken(destination);
   const proposeNativeFiles = async (): Promise<DeployFilesProposal> => {
     const files = await renderFiles(destination);
     if (rconSecret) await storeNativeRconPassword(deps, await gitHub(), destination, "provision");

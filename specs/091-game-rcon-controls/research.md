@@ -266,3 +266,38 @@ the games' own wikis. Each entry of `LINUXGSM_RCON_GAMES` says in `evidence` wha
 - **Eco** has `RconIPAddress` (the game's wiki), default `Any`. Whether it takes `127.0.0.1` isn't documented.
 - **Counter-Strike 2:** a run on a Linux server answered Source RCON with `-usercon` (odin, pull request 163), and
   the client guides start it that way. No source shows it without.
+
+## R11. GoldSrc, Quake's family, Rust, 7 Days to Die and Satisfactory (#601)
+
+Read on 2026-12-25: LinuxGSM v26.6.0 and its Game-Server-Configs at 0908d34 for the files and start
+parameters; ReHLDS; the released or rebuilt sources of Quake 2, Quake 3, ET: Legacy, Enemy Territory, iortcw,
+JK2MV, OpenJK, Warsow, MVDSV and DarkPlaces; clients made for Soldier of Fortune 2, Call of Duty, Rust and
+7 Days to Die; and Satisfactory's wiki. Each entry says in `evidence` what it rests on.
+
+- **GoldSrc:** `challenge rcon`, then `rcon <challenge> "<password>" <command>`. A failed login always starts
+  with `Bad rcon_password.`. Five failures in 30 seconds ban the address until the server restarts. The
+  server logs the whole command line, the password included, and `logaddress` sends that log elsewhere.
+  LinuxGSM's configs of `nsserver` and `vsserver` have no `rcon_password` line. No source covers the two WON2 servers.
+- **Quake's family:** `rcon <password> <command>`, one or more `print` answers and no end marker. The words
+  for a refusal differ by game (`Bad rconpassword.`, `Bad rcon_password.`, `Invalid password.`,
+  `No rconpassword set`, `The server must set 'rcon_password'`). Several drop a command that comes within
+  500 ms of another, or past a limit, without an answer. Call of Duty 2 and World at War read
+  `rcon_password`, although LinuxGSM's config sets `rconpassword`.
+- **QuakeWorld (MVDSV):** SHA-1 over the password, a time and the command's words, valid for about 60 seconds
+  either way. Over its limit it answers `Bad rcon_password.` too.
+- **DarkPlaces:** `srcon HMAC-MD4 CHALLENGE`, one challenge for one command. It keeps a fixed number of
+  challenges, so a flood of `getchallenge` pushes the agent's out, and the answer is the one for a wrong password.
+- **One answer for a wrong password and for an outsider's doing** (read again for the review of #612): only
+  MVDSV and DarkPlaces have it. ReHLDS adds `Bad challenge.` to a lost challenge, so GoldSrc tells the two
+  apart. At their limits Quake 3, Enemy Territory, ET: Legacy, iortcw and CoD4x drop the command without a word;
+  JK2MV, OpenJK, Warfork and Quake 2 have no limit there. No source for Soldier of Fortune 2, Call of Duty,
+  United Offensive, Call of Duty 2 and World at War.
+- **GoldSrc's configs** (ReHLDS, `cmd.cpp`): `exec` takes a `.cfg` or `.rc` name from the game's folder, then
+  from the server's own folder, then from `valve`, never a name with a backslash. The game runs `valve.rc` by
+  itself at its start. It takes control characters as spaces, and a semicolon ends a comment in the original server. A packet over 1400 bytes comes in pieces:
+  `-2`, the packet's number, then a byte with the piece's index and their count.
+- **Rust:** JSON over a WebSocket whose path is the password; answers carry the command's number. Five wrong
+  passwords ban an address for five minutes.
+- **7 Days to Die:** lines of text with the game's log between them and no end marker. With a password the
+  console listens on every address. LinuxGSM's stop logs in with the password from the config.
+- **Satisfactory:** `POST /api/v1` with `RunCommand` and a bearer token, a self-signed certificate.

@@ -13,8 +13,8 @@ const ANY6 = `${"0".repeat(32)}:6987`;
 const MAPPED = "0000000000000000FFFF00000A00000A:6987";
 
 describe("rconEndpoint", () => {
-  const at = (tcp: string, tcp6 = table(), protocol: "source" | "bercon" = "source") =>
-    rconEndpoint(protocol, 27015, 1001, [tcp, tcp6]);
+  const at = (tcp: string, tcp6 = table(), transport: "tcp" | "udp" = "tcp") =>
+    rconEndpoint(transport, 27015, 1001, [tcp, tcp6]);
 
   it("takes the loopback address when the game listens there or everywhere", () => {
     for (const local of [ANY, LOOP]) {
@@ -41,6 +41,6 @@ describe("rconEndpoint", () => {
   });
 
   it("reads UDP sockets, which have no listening state", () => {
-    expect(at(table(row(LOOP, 1001, "07")), table(), "bercon")).toEqual({ address: "127.0.0.1" });
+    expect(at(table(row(LOOP, 1001, "07")), table(), "udp")).toEqual({ address: "127.0.0.1" });
   });
 });

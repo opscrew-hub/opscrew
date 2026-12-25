@@ -332,6 +332,14 @@ describe("cloud bare-metal LinuxGSM host plan (feature 082, ADR 0043)", () => {
       "remove OpsCrew's block at the end of HOME/lgsm/config-lgsm/fctrserver/secrets-fctrserver.cfg",
     );
     expect(note("dayzserver")).toContain("remove RConPassword and RConPort from");
+    expect(note("q3server")).toContain(
+      "empty rconpassword in HOME/serverfiles/baseq3/q3server.cfg",
+    );
+    // Its console stays on, since LinuxGSM stops the game through it: only the password changes.
+    expect(note("sdtdserver")).toContain(
+      "stop the game, change TelnetPassword in HOME/serverfiles/sdtdserver.xml, and start",
+    );
+    expect(note("sfserver")).toContain("run server.InvalidateAPITokens");
   });
 
   it("claims RCON's port for the game on the server (#600)", () => {

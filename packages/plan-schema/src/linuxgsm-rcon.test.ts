@@ -4,15 +4,17 @@ import {
   DeployPlanSchema,
   LINUXGSM_RCON_FORMATS,
   LINUXGSM_RCON_GAMES,
+  LINUXGSM_RCON_PROTOCOLS,
   LINUXGSM_SERVER_SCRIPT_RE,
   linuxGsmPortSpecs,
   linuxGsmRconGame,
   linuxGsmRconPort,
   linuxGsmRconRefusal,
+  linuxGsmRconToken,
   linuxGsmRconTransport,
 } from "./index";
 
-/** RCON on bare metal (#600): the table of games and the plan's rules around it. */
+/** RCON on bare metal (#600, #601): the table of games and the plan's rules around it. */
 
 const entries = Object.entries(LINUXGSM_RCON_GAMES);
 
@@ -35,7 +37,10 @@ function gameIssues(
       name: "bot",
       env: [],
       healthCheck: { kind: "process" },
-      publicPorts: o.publicPorts ?? [{ port: 27015, protocol: "udp" }],
+      publicPorts: o.publicPorts ?? [
+        { port: 27015, protocol: "udp" },
+        ...(own?.protocol === "satisfactory" ? [{ port: 27015, protocol: "tcp" }] : []),
+      ],
     },
     target: {
       provider: "hetzner",
@@ -66,9 +71,9 @@ function gameIssues(
         allowedActions: ["status", "console-command"],
         console: "rcon",
         rcon: {
-          port: o.port ?? (own?.port === "game" ? 27015 : 25575),
+          port: o.port ?? (own?.port === "own" ? 25575 : 27015),
           passwordVar: "RCON_PASSWORD",
-          ...(own?.protocol === "bercon" ? { protocol: "bercon" } : {}),
+          ...(own === undefined || own.protocol === "source" ? {} : { protocol: own.protocol }),
           ...o.rcon,
         },
         ...o.agent,
@@ -83,7 +88,10 @@ describe("LINUXGSM_RCON_GAMES", () => {
     expect(script).toMatch(LINUXGSM_SERVER_SCRIPT_RE);
     expect(game.checkedLive).toBe(false);
     expect(game.evidence).toMatch(/^[A-Z].{30,}\.$/);
-    expect(game.writes.filter((write) => write.password !== undefined)).toHaveLength(1);
+    // A console with a token the game makes has nothing to write.
+    expect(game.writes.filter((write) => write.password !== undefined)).toHaveLength(
+      game.token ? 0 : 1,
+    );
     // RCON of its own port has a setting for it, and one at the game's port has none.
     expect(game.writes.some((write) => write.port !== undefined)).toBe(game.port === "own");
     for (const write of game.writes) {
@@ -101,20 +109,55 @@ describe("LINUXGSM_RCON_GAMES", () => {
   });
 
   it("lists the games by what the owner must know", () => {
-    const having = (key: "adminPassword" | "startParameter" | "deprecated") =>
-      entries.flatMap(([script, game]) => (game[key] ? [script] : []));
+    const having = (
+      key: "adminPassword" | "startParameter" | "deprecated" | "token" | "logsPassword",
+    ) => entries.flatMap(([script, game]) => (game[key] ? [script] : []));
+    const byProtocol = (protocol: string) =>
+      entries.flatMap(([script, game]) => (game.protocol === protocol ? [script] : []));
     expect(having("adminPassword")).toEqual(["arkserver", "pwserver"]);
-    expect(having("startParameter")).toEqual(["fctrserver", "inssserver"]);
+    expect(having("startParameter")).toEqual(["fctrserver", "inssserver", "rustserver"]);
+    expect(having("token")).toEqual(["sfserver"]);
+    expect(having("logsPassword")).toEqual(byProtocol("goldsrc"));
     expect(having("deprecated")).toEqual(["pwserver"]);
-    expect(entries.filter(([, game]) => game.protocol === "bercon").map(([s]) => s)).toEqual([
-      "arma3server",
-      "dayzserver",
-    ]);
+    expect(byProtocol("bercon")).toEqual(["arma3server", "dayzserver"]);
+  });
+
+  it("answers on a public port only for the games approved by name (#601)", () => {
+    const open = entries.flatMap(([script, game]) => (game.port === "public" ? [script] : []));
+    expect(open.toSorted()).toEqual(
+      [
+        // GoldSrc, 17.
+        "ahlserver bbserver bdserver csserver csczserver cswonserver dmcserver dodserver hldmserver",
+        "hlwonserver nsserver opforserver ricochetserver svenserver tfcserver tsserver vsserver",
+        // Quake's family, 15.
+        "q2server q3server qwserver etlserver wetserver rtcwserver jk2server jk3server sof2server",
+        "wfserver xntserver codserver coduoserver cod2server codwawserver",
+        "sfserver",
+      ]
+        .join(" ")
+        .split(" ")
+        .toSorted(),
+    );
+    for (const script of open) {
+      const game = linuxGsmRconGame(script);
+      // A password somebody set themselves stays.
+      expect(game?.token ?? game?.keepPassword, script).toBe(true);
+      expect(LINUXGSM_RCON_PROTOCOLS).toContain(game?.protocol);
+    }
   });
 
   it("names its transport, and only its own scripts", () => {
     expect(linuxGsmRconTransport({ protocol: "source" })).toBe("tcp");
     expect(linuxGsmRconTransport({ protocol: "bercon" })).toBe("udp");
+    expect(LINUXGSM_RCON_PROTOCOLS.map((protocol) => linuxGsmRconTransport({ protocol }))).toEqual([
+      "udp",
+      "udp",
+      "udp",
+      "udp",
+      "tcp",
+      "tcp",
+      "tcp",
+    ]);
     expect(linuxGsmRconGame("constructor")).toBeUndefined();
     expect(linuxGsmRconGame(undefined)).toBeUndefined();
   });
@@ -123,10 +166,10 @@ describe("LINUXGSM_RCON_GAMES", () => {
 describe("console: rcon on bare metal in the plan", () => {
   it("says why a game is left out", () => {
     for (const [script, reason] of [
-      ["csserver", "GoldSrc's over UDP"],
-      ["q3server", "Quake's over UDP"],
-      ["rustserver", "WebSocket"],
-      ["sdtdserver", "Telnet"],
+      ["fivemserver", "a protocol of its own"],
+      ["qlserver", "ZeroMQ"],
+      ["kfserver", "a web page"],
+      ["mohaaserver", "no source confirms"],
       ["armarserver", "rcon.dialect: arma-reforger"],
       ["vhserver", "it has no remote console"],
       ["ckserver", "OpsCrew has no confirmed RCON settings for it"],
@@ -177,6 +220,53 @@ describe("console: rcon on bare metal in the plan", () => {
   it("needs a Source game's own port", () => {
     expect(gameIssues("cssserver", { port: 27016 })).toEqual([
       "gameServer.agent.rcon.port: is 27016, but cssserver's RCON answers on tcp at the game's own port, which is a public udp port; set it to 27015",
+    ]);
+  });
+
+  it("needs the port players use for a console that answers there (#601)", () => {
+    for (const [script, transport] of [
+      ["csserver", "udp"],
+      ["sfserver", "tcp"],
+    ] as const) {
+      const publicPorts = [
+        { port: 27015, protocol: transport },
+        { port: 27020, protocol: transport === "tcp" ? "udp" : "tcp" },
+      ];
+      expect(gameIssues(script, { publicPorts })).toEqual([]);
+      expect(gameIssues(script, { publicPorts, port: 27020 })).toEqual([
+        `gameServer.agent.rcon.port: is 27020, but ${script}'s console answers on ${transport} at the game's own public port; set it to 27015, the one players connect to`,
+      ]);
+    }
+    // Rust's and 7 Days to Die's stay private.
+    for (const script of ["rustserver", "sdtdserver"]) {
+      expect(
+        gameIssues(script, { port: 8081, publicPorts: [{ port: 8081, protocol: "tcp" }] })[0],
+      ).toContain("a public port would let anyone on the internet try its password");
+    }
+  });
+
+  it("finds that port among linuxgsm.ports, moved with the others (#601)", () => {
+    const game = { name: "game", protocol: "udp", default: 27015, set: [{ lgsm: "port" }] };
+    const at = (ports: object[], port = 27025) => ({
+      linuxgsm: { ports, portOffset: 10 },
+      port,
+      publicPorts: [{ port: 27025, protocol: "udp" }],
+    });
+    expect(gameIssues("csserver", at([game]))).toEqual([]);
+    expect(gameIssues("csserver", at([game], 27015))).toContain(
+      "gameServer.agent.rcon.port: is 27015, but csserver's console answers on udp at the game's own public port; set it to 27025, the one players connect to",
+    );
+  });
+
+  it("keeps these protocols to bare metal (#601)", () => {
+    expect(
+      gameIssues("cssserver", {
+        agent: { console: "linuxgsm" },
+        rcon: { protocol: "goldsrc" },
+      }).join("\n"),
+    ).toContain("is goldsrc, which only some games on bare metal speak");
+    expect(gameIssues("cssserver", { rcon: { protocol: "goldsrc" } })).toEqual([
+      "gameServer.agent.rcon.protocol: is goldsrc, but cssserver speaks source; set protocol: source",
     ]);
   });
 
@@ -265,6 +355,16 @@ describe("console: rcon on bare metal in the plan", () => {
     expect(
       gameIssues("mcserver", grant({ path: "server.properties", allowedKeys: ["motd"] })),
     ).toEqual([]);
+    // Every setting of 7 Days to Die is an attribute with the same name.
+    const property = (name: string) => ({
+      ...field(`/ServerSettings/property[@name=${name}]/@value`),
+    });
+    const xml = (name: string) =>
+      grant({ path: "sdtdserver.xml", format: "xml", fields: [property(name)] });
+    expect(gameIssues("sdtdserver", xml("ServerMaxPlayerCount"))).toEqual([]);
+    expect(gameIssues("sdtdserver", xml("TelnetPort")).join("\n")).toContain(
+      "a setting of the game's RCON",
+    );
   });
 });
 
@@ -286,8 +386,8 @@ describe("console: rcon on bare metal in declared.yaml", () => {
   });
 
   it("refuses a game without an entry, and settings beside the agent's", () => {
-    expect(issues({ linuxgsm: { serverScript: "rustserver" }, agent })).toEqual([
-      'game.agent.console: cannot be "rcon" for rustserver on bare metal: its RCON runs over WebSocket, which OpsCrew doesn\'t speak yet. Set it to "linuxgsm" and remove game.agent.rcon',
+    expect(issues({ linuxgsm: { serverScript: "qlserver" }, agent })).toEqual([
+      'game.agent.console: cannot be "rcon" for qlserver on bare metal: its RCON runs over ZeroMQ, which OpsCrew doesn\'t speak. Set it to "linuxgsm" and remove game.agent.rcon',
     ]);
     expect(
       issues({ linuxgsm: { serverScript: "cssserver" }, console: "linuxgsm", agent })[0],
@@ -325,6 +425,20 @@ describe("linuxGsmPortSpecs and linuxGsmRconPort", () => {
 
   it("names BattlEye's as udp, and none for a game without an entry", () => {
     expect(linuxGsmRconPort(plan("rcon", { serverScript: "dayzserver" }, 2305))).toBe("2305/udp");
-    expect(linuxGsmRconPort(plan("rcon", { serverScript: "rustserver" }))).toBeUndefined();
+    expect(linuxGsmRconPort(plan("rcon", { serverScript: "qlserver" }))).toBeUndefined();
+  });
+
+  it("names Rust's as private, and none for a console on the game's public port (#601)", () => {
+    expect(linuxGsmRconPort(plan("rcon", { serverScript: "rustserver" }, 28016))).toBe("28016/tcp");
+    expect(linuxGsmRconPort(plan("rcon", { serverScript: "csserver" }))).toBeUndefined();
+    expect(linuxGsmPortSpecs(plan("rcon", { serverScript: "csserver", ports }))).toEqual([
+      "27015/udp",
+    ]);
+  });
+
+  it("knows a console that takes the game's own token (#601)", () => {
+    expect(linuxGsmRconToken(plan("rcon", { serverScript: "sfserver" }))).toBe(true);
+    expect(linuxGsmRconToken(plan("linuxgsm", { serverScript: "sfserver" }))).toBe(false);
+    expect(linuxGsmRconToken(plan("rcon", { serverScript: "csserver" }))).toBe(false);
   });
 });
