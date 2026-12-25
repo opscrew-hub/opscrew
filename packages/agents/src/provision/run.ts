@@ -2228,6 +2228,9 @@ async function provisionFlow(
           phase,
         };
   const engineOutputs = () => currentOutputs(applied, engine, dir, engineEnv);
+  /** The edge in front of a domain in OpsCrew Managed DNS (#599), from the outputs. */
+  const managedDnsEdge = async () =>
+    plan.dns.edge === undefined ? undefined : dnssrvEdgeOf(plan, await engineOutputs());
   const encryptionInput = {
     services,
     ownRun,
@@ -2261,7 +2264,7 @@ async function provisionFlow(
     let dnsRecordsPlanHash: string | undefined;
     if (dnssrv !== undefined) {
       const known = sharedRun?.address ?? (await readServerAddresses(deps.paths)).deployment;
-      const edge = dnssrvEdgeOf(plan, await engineOutputs());
+      const edge = await managedDnsEdge();
       if (known !== undefined && plan.dns.edge !== undefined && edge === undefined) {
         follows(
           deps,
@@ -2749,7 +2752,7 @@ async function provisionFlow(
     const notYet =
       "The server is set up; only its records in OpsCrew Managed DNS are not written yet.";
     try {
-      const edge = dnssrvEdgeOf(plan, await engineOutputs());
+      const edge = await managedDnsEdge();
       await recordDnssrvEdge(deps.paths, plan, edge);
       await syncDnssrvRecords(deps, {
         client: dnssrv,
