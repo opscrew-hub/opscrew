@@ -437,6 +437,8 @@ export async function deployedEdge(
   // DNS only: the edge's module is there, and no visitor goes through it.
   if (/"[a-z]+_proxied": false/.test(values ?? "")) return undefined;
   const module = /module "edge" \{\s+source = "\.\.\/modules\/([a-z0-9-]+)"/.exec(main ?? "")?.[1];
+  // Some edges have no module of their own: without one in the file there is no edge.
+  if (module === undefined) return undefined;
   return EDGE_PROVIDERS.find(({ terraform }) => terraform.module?.name === module)?.id;
 }
 
