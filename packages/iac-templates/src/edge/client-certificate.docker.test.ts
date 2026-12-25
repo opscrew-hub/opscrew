@@ -103,7 +103,8 @@ const PROXIES: Record<string, Proxy> = {
       ["sites", "/etc/opscrew/sites"],
       ["tls", "/etc/opscrew/tls"],
     ],
-    args: ["--init", "--entrypoint", "sh"],
+    // It looks up the app's proxy at its start; here that is itself, over HTTP.
+    args: ["--init", "--entrypoint", "sh", "--add-host", "shop-kamal-proxy:127.0.0.1"],
     run: ["/loop.sh"],
     refusal: "000 56",
   },
@@ -177,14 +178,17 @@ describe.skipIf(!runDocker)("a request without the edge's client certificate (#6
         return `${stdout.trim()} ${exitCode}`;
       };
       const shown = ["--cert", join(dir, "client.pem"), "--key", join(dir, "client.key")];
-      // With the certificate the proxy goes on to the app, which isn't there.
+      // With the certificate the proxy goes on to the app, which isn't there (a 5xx, or the
+      // redirect of OpenLiteSpeed's own HTTP site, which stands in for it).
       const deadline = Date.now() + 60_000;
       let through = "";
-      while (Date.now() < deadline && !/^50[0-9] 0$/.test(through)) {
+      while (Date.now() < deadline && !/^[35]0[0-9] 0$/.test(through)) {
         await new Promise((resolve) => setTimeout(resolve, 500));
         through = await ask(SITE, secure, shown);
       }
-      expect(through, (await runner.run("docker", ["logs", name])).stderr).toMatch(/^50[0-9] 0$/);
+      expect(through, (await runner.run("docker", ["logs", name])).stderr).toMatch(
+        /^[35]0[0-9] 0$/,
+      );
 
       expect(await ask(SITE, secure)).toBe(proxy.refusal);
       // No TLS on the port at all.
