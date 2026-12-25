@@ -9,13 +9,16 @@ import { sha256Hex } from "@opscrew/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   linuxGsmHomeDir,
+  linuxGsmStepScripts,
   linuxGsmTmuxDir,
   linuxGsmUnitName,
   linuxGsmUnitPath,
   linuxGsmUser,
+  parseLinuxGsmFacts,
+  planLinuxGsm,
   renderLinuxGsmUnit,
 } from "./linuxgsm";
-import { APT_FUNCTIONS, buildScript } from "./shell";
+import { APT_FUNCTIONS, buildScript, FAIL_FUNCTION } from "./shell";
 import {
   startScriptHelperPath,
   startScriptLines,
@@ -377,5 +380,54 @@ pgrep -u ${USER} -x sleep`);
     expect(sh(`pgrep -u ${USER}`).stdout).toBe("");
     expect(file(`${STATE}/last-start`)).toMatch(/^outcome=stopped\n/);
     expect(sh(`ls ${STATE}/run`).exitCode).not.toBe(0);
+    ok(`rm ${HOME}/slow`);
   }, 180_000);
+
+  it("leaves a game that starts, or a step that runs again, wherever its removal is cut off", () => {
+    const [step] = planLinuxGsm({
+      enabled: true,
+      app: APP,
+      serverScript: "armarserver",
+      linuxgsmUrl: `https://raw.githubusercontent.com/GameServerManagers/LinuxGSM/${"9".repeat(40)}/linuxgsm.sh`,
+      linuxgsmSha256: "a".repeat(64),
+      current: parseLinuxGsmFacts(`user_present=yes\nstart_helper_sha256=${"c".repeat(64)}`),
+    }).steps;
+    if (step === undefined) throw new Error("no step");
+    const { apply, check } = linuxGsmStepScripts(step);
+    // The step from where it writes the unit on, with its own variables. The game itself is there.
+    const from = apply.indexOf('tmp_unit="$UNIT_PATH.tmp.$$"');
+    expect(from).toBeGreaterThan(0);
+    const head = `set -eu\n${apply.match(/^[A-Z][A-Z0-9_]*='.*'$/gm)?.join("\n")}\n${FAIL_FUNCTION}\n`;
+    const unitCheck = /^if \[ -f "\$UNIT_PATH" \][\s\S]*?\nfi$/m.exec(check)?.[0];
+    const helperCheck = /^\[ ! -e "\$START_HELPER" \].*$/m.exec(check)?.[0];
+    expect(unitCheck).toContain("ok=0");
+    expect(helperCheck).toContain("ok=0");
+    ok("printf '#!/bin/sh\\n' > /usr/local/bin/visudo && chmod 755 /usr/local/bin/visudo");
+    ok("cat > /tmp/check.sh", `${head}ok=1\n${unitCheck}\n${helperCheck}\necho "ok=$ok"\n`);
+    // bash, whose DEBUG trap ends the step before its command number CUT + 1.
+    ok(
+      "cat > /tmp/removal.sh",
+      `${head}n=0\ntrap 'n=$((n + 1)); [ "$n" -le "$CUT" ] || exit 99' DEBUG\n${apply.slice(from)}\n`,
+    );
+    const unit = renderLinuxGsmUnit({ app: APP, serverScript: "armarserver", startScript: true });
+    const answers: string[] = [];
+    for (let cut = 0; ; cut += 1) {
+      expect(cut).toBeLessThan(100);
+      stop();
+      provision(APPROVED, "one");
+      ok(`cat > ${linuxGsmUnitPath(APP)} && systemctl daemon-reload`, unit);
+      const done = sh(`CUT=${cut} bash /tmp/removal.sh`);
+      expect([0, 99], `${cut}: ${done.stderr}`).toContain(done.exitCode);
+      const answer = ok("sh /tmp/check.sh").split("\n").at(-1) ?? "";
+      answers.push(answer);
+      if (answer === "ok=1") {
+        const started = start();
+        expect(started.exitCode, `cut after ${cut} commands: ${started.stderr}`).toBe(0);
+      }
+      if (done.exitCode === 0) break;
+    }
+    expect(answers[0]).toBe("ok=0");
+    expect(answers.at(-1)).toBe("ok=1");
+    expect(sh(`ls ${startScriptHelperPath(APP)} ${STATE}`).stdout).toBe("");
+  }, 600_000);
 });

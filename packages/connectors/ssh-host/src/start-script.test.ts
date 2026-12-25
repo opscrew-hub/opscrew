@@ -174,13 +174,16 @@ describe("a start script in the LinuxGSM host step (#609)", () => {
       expect(apply.indexOf(text)).toBeGreaterThan(0);
       expect(apply.indexOf(text)).toBeLessThan(unit);
     }
-    // Taken away the other way round: first the unit that names them.
+    // Taken away the other way round: first the unit that names them, also in systemd's memory.
     const current = parseLinuxGsmFacts(
       `user_present=yes\nstart_helper_sha256=${"c".repeat(64)}\nstart_helper_stat=0:0:755`,
     );
     const removal = linuxGsmStepScripts(install({ current })).apply;
     expect(removal.indexOf('rm -f -- "$START_HELPER"')).toBeGreaterThan(
       removal.indexOf('mv -f "$tmp_unit" "$UNIT_PATH"'),
+    );
+    expect(removal.indexOf('rm -f -- "$START_HELPER"')).toBeGreaterThan(
+      removal.indexOf("systemctl daemon-reload"),
     );
   });
 
