@@ -137,6 +137,7 @@ const RecordSchema = z.object({
     .object({
       id: z.string(),
       domain: z.string(),
+      www: z.boolean().optional(),
       displayName: z.string(),
       cname: z.string(),
       ipv4: z.array(z.string()),
@@ -151,17 +152,23 @@ const RecordSchema = z.object({
   certificate: z
     .object({ domain: z.string(), www: z.boolean(), dns: z.string().optional() })
     .optional(),
+  /**
+   * The edge whose requests alone the server still answers, although the app's names left it: set
+   * when they moved, until a provision finishes. Nobody reaches the app in between.
+   */
+  closedFor: z.string().optional(),
 });
 
 type EdgeRecord = z.infer<typeof RecordSchema>;
 
-const recordFile = (paths: Pick<ProjectPaths, "stateDir">) =>
+/** Where the record is, for a message that has the user delete it. */
+export const edgeRecordFile = (paths: Pick<ProjectPaths, "stateDir">): string =>
   join(paths.stateDir, "dnssrv-edge.json");
 
 /** The record; one that is missing or can't be read is empty, as the next provision writes it. */
 async function readRecord(paths: Pick<ProjectPaths, "stateDir">): Promise<EdgeRecord> {
   try {
-    const text = await readTextIfExists(recordFile(paths));
+    const text = await readTextIfExists(edgeRecordFile(paths));
     return text === undefined ? {} : (RecordSchema.safeParse(JSON.parse(text)).data ?? {});
   } catch {
     return {};
@@ -173,7 +180,14 @@ async function updateRecord(paths: ProjectPaths, change: Partial<EdgeRecord>): P
   const next = { ...current, ...change };
   if (JSON.stringify(next) === JSON.stringify(current)) return;
   await ensureStateDir(paths);
-  await writeFileAtomic(recordFile(paths), `${JSON.stringify(next, null, 2)}\n`);
+  await writeFileAtomic(edgeRecordFile(paths), `${JSON.stringify(next, null, 2)}\n`);
+}
+
+/** The edge the last apply here recorded, with the domain it served then, whatever the plan says now. */
+export async function readRecordedEdge(
+  paths: Pick<ProjectPaths, "stateDir">,
+): Promise<EdgeRecord["edge"]> {
+  return (await readRecord(paths)).edge;
 }
 
 /** The edge in front of the plan's domain as the last apply here left it, when it is known. */
@@ -181,11 +195,11 @@ export async function readDnssrvEdge(
   paths: Pick<ProjectPaths, "stateDir">,
   plan: Pick<DeployPlan, "dns">,
 ): Promise<DnssrvEdge | undefined> {
-  const { edge } = await readRecord(paths);
+  const edge = await readRecordedEdge(paths);
   if (edge === undefined || edge.id !== plan.dns.edge || edge.domain !== plan.dns.domain) {
     return undefined;
   }
-  const { id: _id, domain: _domain, ...found } = edge;
+  const { id: _id, domain: _domain, www: _www, ...found } = edge;
   return found;
 }
 
@@ -195,7 +209,7 @@ export async function recordDnssrvEdge(
   plan: Pick<DeployPlan, "dns">,
   edge: DnssrvEdge | undefined,
 ): Promise<void> {
-  const { edge: id, domain } = plan.dns;
+  const { edge: id, domain, www } = plan.dns;
   await updateRecord(paths, {
     edge:
       edge === undefined || id === undefined || domain === undefined
@@ -203,6 +217,7 @@ export async function recordDnssrvEdge(
         : {
             id,
             domain,
+            www,
             displayName: edge.displayName,
             cname: edge.cname,
             ipv4: [...edge.ipv4],
@@ -224,6 +239,20 @@ export async function recordCertificate(
   certificate: EdgeRecord["certificate"],
 ): Promise<void> {
   await updateRecord(paths, { certificate });
+}
+
+/** The edge whose requests alone the server answers although the app's names left it. */
+export async function closedFor(
+  paths: Pick<ProjectPaths, "stateDir">,
+): Promise<string | undefined> {
+  return (await readRecord(paths)).closedFor;
+}
+
+export async function recordClosedFor(
+  paths: ProjectPaths,
+  displayName: string | undefined,
+): Promise<void> {
+  await updateRecord(paths, { closedFor: displayName });
 }
 
 /**

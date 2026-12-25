@@ -171,6 +171,15 @@ remove the edge or replace it with another, the names go first: once you approve
 plan that deletes the edge, provision shows a records plan that points them at the server, and deletes
 the edge only after that. If you refuse the records plan, nothing changes and the edge keeps serving
 the app. With another edge in its place, a further records plan then points the names at that one.
+
+**When you change or remove the domain behind an edge,** or move its DNS elsewhere while you remove the
+edge, the old name's records go first too, through a plan of their own for which you type the app's
+name. A name that still points at an edge which no longer serves it might be claimed by somebody else
+there. This needs the computer that set the domain up last (or its `.opscrew` folder): on another one
+provision names the old domain, and you delete its records in the dashboard. If the DNS moves
+elsewhere and the edge stays, the records stay until the domain or the edge goes, so keep
+`OPSCREW_DNSSRV_TOKEN` for that run.
+
 A record OpsCrew did not create still stops provision before anything is created.
 
 **With Fastly, one stop can come later.** Fastly's record at `_acme-challenge.<domain>` would also
@@ -209,6 +218,8 @@ has finished. The approvals say so before anything changes:
 - **Removing an edge:** the names point at the server again, which still accepts only the edge's
   requests.
 - **Replacing an edge with another:** the names point at the server until the new edge exists.
+
+If provision stops in between, it says so, and every later stop repeats it until a run has finished.
 
 Pick a quiet time, and merge the pull request right after provision, so the deploy runs.
 

@@ -426,6 +426,9 @@ function edgeNotes(
   return notes;
 }
 
+/** The domain is in no zone that this token sees. */
+export class NoDnssrvZoneError extends OpsCrewError {}
+
 /**
  * The app's zone in OpsCrew Managed DNS: `dns.zone`, or else the domain's closest parent (down to
  * two labels) that the API knows. A suspended zone stops; one not yet delegated is used with a
@@ -481,7 +484,7 @@ export async function findDnssrvZone(
     }
     return zone;
   }
-  throw new OpsCrewError(
+  throw new NoDnssrvZoneError(
     "PHASE_PRECONDITION",
     `${domain} is in no zone of OpsCrew Managed DNS for this token, so OpsCrew can't write its records. Nothing was changed.`,
     {
@@ -781,6 +784,43 @@ function scopedRemoval(
   return { plan: { ...body, planHash: sha256Hex(canonicalJson(body)) }, left };
 }
 
+/** What {@link removeDnssrvRecords} may delete. */
+interface RemovalScope {
+  plan: DeployPlan;
+  /** The deployment's address as recorded before the teardown; unknown: no address records go. */
+  address: ServerAddress | undefined;
+  /** The edge's names, read before the teardown; unknown: records that point at an edge stay. */
+  edge?: DnssrvEdge;
+  /** The names looked at (default: the domain, its `www.` and what proved them to an edge). */
+  hostnames?: readonly string[];
+}
+
+/** The removal plan of the deployment's records there now, read-only, and what it leaves. */
+export async function dnssrvRemovalPlan(
+  client: DnssrvClient,
+  { plan, address, edge, hostnames }: RemovalScope,
+): Promise<{ plan: DnssrvRecordsPlan; left: string[] }> {
+  const previewDomain = plan.environment?.previews?.domain;
+  const domain = plan.dns.domain;
+  const zone = await findDnssrvZone(client, plan);
+  const names =
+    hostnames ??
+    (previewDomain !== undefined
+      ? [`*.${previewDomain}`]
+      : domain === undefined
+        ? []
+        : [domain, ...(domain.startsWith("www.") ? [] : [`www.${domain}`])]);
+  const request = {
+    app: plan.app.name,
+    zone: zone.zone,
+    wanted: [
+      ...names.map((hostname) => ({ hostname, records: [] as DnssrvRecordSet[] })),
+      ...(hostnames === undefined ? leftoverValidation(zone, domain, []) : []),
+    ],
+  };
+  return scopedRemoval(await planDnssrvRecords(client, request), address, edge);
+}
+
 /**
  * `opscrew destroy` (#187): deletes the records OpsCrew wrote for this deployment in OpsCrew Managed
  * DNS (at its recorded `address` or its `edge`, and CAA, at the domain and at `www.`), never anyone
@@ -790,47 +830,25 @@ function scopedRemoval(
  */
 export async function removeDnssrvRecords(
   deps: Pick<PhaseDeps, "approvals" | "audit" | "reporter">,
-  input: {
+  input: RemovalScope & {
     client: DnssrvClient;
-    plan: DeployPlan;
     command: string;
     phase: PhaseName;
-    /** The deployment's address as recorded before the teardown; unknown: no address records go. */
-    address: ServerAddress | undefined;
-    /** The edge's names, read before the teardown; unknown: records that point at an edge stay. */
-    edge?: DnssrvEdge;
     /** What a refusal says stays as it was (default: the records). */
     unchanged?: string;
+    /** Shows the plan and its hash, and deletes nothing. */
+    planOnly?: boolean;
   },
 ): Promise<DnssrvRecordsOutcome & { left: string[] }> {
   const { client, plan, command } = input;
-  const previewDomain = plan.environment?.previews?.domain;
-  const domain = plan.dns.domain;
-  if (previewDomain === undefined && domain === undefined) return { applied: false, left: [] };
-  const zone = await findDnssrvZone(client, plan);
-  const hostnames =
-    previewDomain !== undefined
-      ? [`*.${previewDomain}`]
-      : [
-          domain as string,
-          ...((domain as string).startsWith("www.") ? [] : [`www.${domain as string}`]),
-        ];
-  const request = {
-    app: plan.app.name,
-    zone: zone.zone,
-    wanted: [
-      ...hostnames.map((hostname) => ({ hostname, records: [] as DnssrvRecordSet[] })),
-      ...leftoverValidation(zone, domain, []),
-    ],
-  };
-  const { plan: planned, left } = scopedRemoval(
-    await planDnssrvRecords(client, request),
-    input.address,
-    input.edge,
-  );
+  if (dnssrvTargetDomain(plan) === undefined) return { applied: false, left: [] };
+  const { plan: planned, left } = await dnssrvRemovalPlan(client, input);
   if (planned.changes.length === 0) return { plan: planned, applied: false, left };
   const details = describe(planned);
   deps.reporter.info(details);
+  if (input.planOnly === true) {
+    return { plan: planned, pendingHash: planned.planHash, applied: false, left };
+  }
   await requestApproval(deps, {
     kind: "iac-apply",
     title: `Delete the OpsCrew Managed DNS records of ${plan.app.name} (${planned.changes.length} to delete)`,
@@ -844,7 +862,7 @@ export async function removeDnssrvRecords(
     },
   });
   await deps.approvals.assertApprovedPlan(planned.planHash, { allowDestroy: true });
-  const again = scopedRemoval(await planDnssrvRecords(client, request), input.address, input.edge);
+  const again = await dnssrvRemovalPlan(client, input);
   if (again.plan.planHash !== planned.planHash) {
     throw new OpsCrewError(
       "PLAN_HASH_MISMATCH",

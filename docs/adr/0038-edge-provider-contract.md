@@ -138,7 +138,11 @@ second one turns it on.
      When it deletes an edge, a records plan first points the names at the server, after this
      plan's approval and before its apply: refused, nothing changes, and no name is ever left at an
      edge that is gone. `destroy` removes the names first for the same reason. Between that change
-     and the deploy the server still answers only the old edge, and both approvals say so.
+     and the deploy the server still answers only the old edge, and both approvals say so; a stop
+     in between is recorded on this computer, and every later stop repeats it until a run finishes.
+     Names that an edit of the plan takes off the edge (another domain, none, no `www.`, or DNS
+     elsewhere with the edge gone) are read from this computer's record of the last apply and
+     deleted at the same point, by a removal plan that asks for the app's name.
   3. The records plan points the names, and writes Fastly's validation records. Its approval says
      how long HTTPS may fail, with Fastly too: its certificate comes some minutes after the
      validation records. Waiting for it before the names move would not help: the server takes only

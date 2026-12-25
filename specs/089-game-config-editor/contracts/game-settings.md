@@ -77,7 +77,8 @@ format or a new error code doesn't. A reader ignores fields it doesn't know.
 argument that starts with `/`. A program that shows a command to copy leaves the `/` out, and shows none
 for a name that isn't safe in a shell, such as `$(id)`. The pointers here always have the `/`.
 
-With `--allow` or `--allow-all`, the same shape has `granted` too. The MCP tool never grants, so it
+With `--allow`, `--allow-all`, `--as-text`, `--require-stopped` or `--no-require-stopped`, the same
+shape has `granted` too. The MCP tool never grants, so it
 never has it.
 
 `--allow-all` grants every setting with a value, and the names without one only together with
@@ -89,6 +90,9 @@ never has it.
     "file": "opscrew/declared.yaml",
     "added": ["/ServerSettings/DifficultyOffset"],
     "kept": [],
+    "retyped": [],
+    "requireStopped": false,
+    "requireStoppedChanged": false,
     "next": ["Run `opscrew design` to take the grant into the plan.", "Run `opscrew provision`: …"]
   }
 }
@@ -97,7 +101,12 @@ never has it.
 - `file`: where the grant was written, from the project's folder: `opscrew/declared.yaml` for a
   bare-metal game, `opscrew/plan.yaml` for one in Docker, whose typed grants come only from the plan.
 - `added` and `kept`: the pointers written now, and the chosen ones that were already granted.
-- `next`: what to run, in plain English. Empty when nothing was added. The grant takes effect only
+- `retyped`: settings already granted that `--as-text` made text, as `{ "pointer", "from", "dropped" }`:
+  the type before, and the limits that went with it.
+- `requireStopped`: whether the agent changes this file only while the game is stopped, as the grant
+  says now (`--require-stopped`, `--no-require-stopped`). `requireStoppedChanged`: whether this run
+  changed that.
+- `next`: what to run, in plain English. Empty when nothing changed. The grant takes effect only
   with a plan approved by its hash.
 
 ## An error
@@ -121,7 +130,7 @@ are there only where the table says so.
 | `too-large` | The file is over 1 MiB. | |
 | `no-format` | No format reads the whole file. | `line`, when the reason has one |
 | `several-formats` | Formats read it differently. Ask again with `--format`. | `formats`: their names |
-| `not-listed` | `--allow` names a setting the list doesn't have. Nothing was changed. | |
+| `not-listed` | `--allow` or `--as-text` names a setting the list doesn't have. Nothing was changed. | |
 | `not-granted` | The plan's checks or an entry already there refuse the grant. Nothing was changed. | |
 | `server-error` | The server couldn't run the read. | |
 | `failed` | Any other error OpsCrew explains, such as a missing plan. | |

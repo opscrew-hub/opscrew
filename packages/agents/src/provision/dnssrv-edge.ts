@@ -44,8 +44,10 @@ import {
   edgeHostnames,
   edgesDeleted,
   recordCertificate,
+  recordClosedFor,
   recordedCertificate,
 } from "../dnssrv/edge";
+import { type LeftAtEdge, leftNote } from "../dnssrv/left";
 import { type DnssrvRecordsOutcome, syncDnssrvRecords } from "../dnssrv/records";
 import { approveAndApplyHostPlan, type HostPlanOutcome } from "../shared/host-plan";
 import { lookupPublicAddresses, type PublicAddressLookup } from "../shared/public-dns";
@@ -233,11 +235,52 @@ function outageNote(plan: DeployPlan, leaving: string): string {
 
 /**
  * What the approval of the infrastructure plan says of an edge it deletes, or adds to an app that
- * people use (#599): when the app stops answering, and until when.
+ * people use (#599): when the app stops answering, and until when; and of the names an edit of the
+ * plan leaves at the edge (`left`).
  */
-export function edgeApprovalNotes(plan: DeployPlan, changes: readonly ResourceChange[]): string[] {
+export function edgeApprovalNotes(
+  plan: DeployPlan,
+  changes: readonly ResourceChange[],
+  left?: LeftAtEdge,
+): string[] {
+  return [
+    ...(left === undefined ? unknownNameNote(plan, changes) : [leftNote(left)]),
+    ...managedEdgeNotes(plan, changes, left),
+  ];
+}
+
+/**
+ * The domain the last apply served, when the plan names another one and this computer, without a
+ * record of the edge, takes it off there.
+ */
+function unknownNameNote(plan: DeployPlan, changes: readonly ResourceChange[]): string[] {
+  const { url } = plan.deployment;
+  const { domain, provider } = plan.dns;
+  if (url === undefined || provider !== "dnssrv" || !URL.canParse(url)) return [];
+  const before = new URL(url).hostname;
+  const served = domain === undefined ? [] : [domain, `www.${domain}`];
+  const taken = changes.some(
+    ({ action, address }) => action !== "create" && address.startsWith("module.edge."),
+  );
+  // An address is no name: the app had no domain.
+  if (!taken || !/[a-z]$/i.test(before) || served.includes(before)) return [];
+  return [
+    `This takes ${before} off its edge. That name was set up from another computer, so OpsCrew doesn't know here where its records point: a name that stays at an edge which doesn't serve it might be claimed by somebody else. Delete its records in the OpsCrew dashboard before you approve this, or run it on that computer, which does it for you.`,
+  ];
+}
+
+/** True when the app's names now have nothing to do with the ones at the edge that goes. */
+const allLeft = (plan: DeployPlan, left: LeftAtEdge | undefined): boolean =>
+  left?.whole === true && !edgeHostnames(plan).includes(`www.${left.domain}`);
+
+function managedEdgeNotes(
+  plan: DeployPlan,
+  changes: readonly ResourceChange[],
+  left: LeftAtEdge | undefined,
+): string[] {
   if (plan.dns.provider !== "dnssrv" || plan.dns.domain === undefined) return [];
   const leaving = leavingEdges(plan, changes);
+  if (leaving !== "" && allLeft(plan, left)) return [];
   if (leaving !== "") {
     return [
       `This plan deletes ${leaving}. Before that, OpsCrew points the names at the server through a records plan it shows next; if you refuse that one, nothing changes. ${outageNote(plan, leaving)}`,
@@ -282,12 +325,18 @@ export async function namesBeforeEdgeGoes(
     address: () => Promise<ServerAddress | undefined>;
     command: string;
     phase: ProvisionPhase;
+    /** The app's server, asked whether it renews a certificate for the edge. */
+    server: () => Promise<NetworkServer>;
+    /** The names the plan leaves at that edge: with all of them left, none goes to the server. */
+    left?: LeftAtEdge | undefined;
     planOnly?: boolean;
   },
 ): Promise<DnssrvRecordsOutcome | undefined> {
   const { plan, command } = input;
   const leaving = leavingEdges(plan, input.changes);
   if (leaving === "") return undefined;
+  if (input.planOnly !== true) await noteCertificate(deps, plan, input.server);
+  if (allLeft(plan, input.left)) return undefined;
   const address = await input.address();
   if (address === undefined) {
     throw new OpsCrewError(
@@ -309,14 +358,33 @@ export async function namesBeforeEdgeGoes(
     notes: [outageNote(plan, leaving)],
     unchanged: `Nothing was changed: ${leaving} is still in front of the app, which keeps working.`,
   });
-  const { domain, www } = plan.dns;
-  if (input.planOnly !== true && domain !== undefined) {
-    if ((await recordedCertificate(deps.paths)) === undefined) {
-      await recordCertificate(deps.paths, { domain, www });
-    }
-  }
+  if (input.planOnly !== true) await recordClosedFor(deps.paths, leaving);
   return outcome;
 }
+
+/**
+ * Records a certificate that the server renews for a leaving edge and that this computer doesn't
+ * know of, so that {@link originCertificateStep} removes it: only what the server itself shows.
+ */
+async function noteCertificate(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+  server: () => Promise<NetworkServer>,
+): Promise<void> {
+  if ((await recordedCertificate(deps.paths)) !== undefined) return;
+  const look = await lookAtServer(server, plan);
+  const { domain, www } = plan.dns;
+  const found =
+    look?.renews ?? (look?.left === true && domain !== undefined ? { domain, www } : undefined);
+  if (found !== undefined) await recordCertificate(deps.paths, found);
+}
+
+/**
+ * What every stop says after the app's names left an edge and before a run finished: `closed` is
+ * the edge whose requests alone the server answers.
+ */
+export const unreachableNote = (closed: string, command: string): string =>
+  `The app's names left ${closed}, and nobody reaches the app, because the server still answers only requests from ${closed}: run \`${command}\` again to finish, then merge its pull request, whose deploy opens the server.`;
 
 /**
  * The host plan of the server's certificate through the domain's DNS: installed for an edge that

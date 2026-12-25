@@ -25,7 +25,13 @@ import {
   nativeRconVariable,
   siteEnvSecret,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, isServerlessTarget } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  gameServerAgentOf,
+  isServerlessTarget,
+  linuxGsmOf,
+  linuxGsmRconGame,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { followsBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
@@ -109,6 +115,14 @@ interface SiteSecret extends SecretPlace {
 /** What a new RCON password needs, as a native game reads its config only at its start. */
 const RCON_RESTART =
   " Restart the game to use it: until then its RCON controls answer restart-needed.";
+
+/** The same with `console: rcon` (#600), where some games write their config themselves. */
+function rconRestart(plan: DeployPlan): string {
+  if (gameServerAgentOf(plan)?.console !== "rcon") return RCON_RESTART;
+  return linuxGsmRconGame(linuxGsmOf(plan)?.serverScript)?.whenStopped === true
+    ? " The agent writes it only while the game is stopped: stop the game, wait half a minute and start it again. Until then console commands answer restart-needed."
+    : " Restart the game to use it: until then console commands answer restart-needed.";
+}
 
 /**
  * True when `names` ask for a native game's RCON password alone, which
@@ -407,7 +421,7 @@ export async function rotateSiteAppSecrets(
     }
     await dropPendingRotation(deps);
     deps.reporter.success(
-      `Put the old values of ${listText(named)} back in ${environment}: ${words.undone}, and the new ones are forgotten.${rcon ? RCON_RESTART : ""}`,
+      `Put the old values of ${listText(named)} back in ${environment}: ${words.undone}, and the new ones are forgotten.${rcon ? rconRestart(plan) : ""}`,
     );
     return { hash: undo, copy: await refreshRecoveryCopy(deps, plan) };
   }
@@ -420,7 +434,7 @@ export async function rotateSiteAppSecrets(
       `New values made on this computer replace those of ${listText(named)} in ${environment}; neither the old nor the new ones are ever shown.`,
       ...(rcon ? [] : appSecretLines(appValues)),
       `1. ${secretsText} ${secrets.length === 1 ? "is" : "are"} replaced with the new values, encrypted on this computer before upload.`,
-      `2. ${rcon ? "The" : "The site's"} deploy (${on}) is started and followed to its end: ${words.after}${rcon ? `.${RCON_RESTART}` : " from then on."}`,
+      `2. ${rcon ? "The" : "The site's"} deploy (${on}) is started and followed to its end: ${words.after}${rcon ? `.${rconRestart(plan)}` : " from then on."}`,
       "3. The new values become the app's own on this computer, the rotation is recorded, and the recovery copy is refreshed.",
       `The old values stay on this computer until the deploy passed: if a step fails, \`${again}\` goes on, and \`${again} --undo\` puts the old values back.`,
       `Rotation hash: ${hash}`,
@@ -443,7 +457,7 @@ export async function rotateSiteAppSecrets(
   }
   await completePendingRotation(deps, plan, values);
   deps.reporter.success(
-    `Rotated ${listText(named)} in ${environment}: ${words.after}${rcon ? `.${RCON_RESTART}` : ", and the old ones no longer work."}`,
+    `Rotated ${listText(named)} in ${environment}: ${words.after}${rcon ? `.${rconRestart(plan)}` : ", and the old ones no longer work."}`,
   );
   return { hash, copy: await refreshRecoveryCopy(deps, plan) };
 }

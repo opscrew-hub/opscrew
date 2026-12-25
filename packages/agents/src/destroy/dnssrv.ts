@@ -18,12 +18,32 @@ import {
   readDnssrvEdge,
   recordDnssrvEdge,
 } from "../dnssrv/edge";
+import { leftAtEdge, leftNote, removeLeftAtEdge } from "../dnssrv/left";
 import { dnssrvTargetDomain, removeDnssrvRecords } from "../dnssrv/records";
 import type { ServerAddress } from "../shared";
 
 /** What {@link removeNamesBeforeEdge} did: the records left, for "What remains". */
 export interface NamesRemoved {
   left: string[];
+  /** False when nothing was deleted, since what is there points elsewhere. */
+  deleted: boolean;
+}
+
+/** The names an edit of the plan left at the edge, which no other removal looks at (#599). */
+async function removeStrays(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  input: { client: DnssrvClient | undefined; command: string },
+): Promise<boolean> {
+  const client = () => input.client ?? createDnssrvClient(deps);
+  const strays = await leftAtEdge(deps, { plan, client, teardown: true });
+  if (strays === undefined) return false;
+  if (strays.unseen === true) deps.reporter.warn(leftNote(strays));
+  const { applied } = await removeLeftAtEdge(deps, strays, {
+    ...{ plan, client: client(), command: input.command, phase: "provision" },
+    unchanged: `Nothing was deleted: ${strays.displayName} and the server are still there.`,
+  });
+  return applied;
 }
 
 /**
@@ -43,8 +63,10 @@ export async function removeNamesBeforeEdge(
     command: string;
   },
 ): Promise<NamesRemoved | undefined> {
-  if (plan.dns.provider !== "dnssrv" || plan.dns.domain === undefined) return undefined;
   if (input.changes.length === 0) return undefined;
+  const strays = await removeStrays(deps, plan, input);
+  const only = strays ? { left: [], deleted: true } : undefined;
+  if (plan.dns.provider !== "dnssrv" || plan.dns.domain === undefined) return only;
   const ids = [
     ...new Set([
       ...edgesDeleted(input.changes),
@@ -52,7 +74,7 @@ export async function removeNamesBeforeEdge(
     ]),
   ];
   const [id] = ids;
-  if (id === undefined) return undefined;
+  if (id === undefined) return only;
   const names = listText(ids.map((edge) => edgeProvider(edge).displayName));
   const stays = `${names} and the server are still there, and the app keeps working.`;
   try {
@@ -60,7 +82,7 @@ export async function removeNamesBeforeEdge(
     const edge =
       dnssrvEdgeOf(at, await input.outputs().catch(() => ({}))) ??
       (await readDnssrvEdge(deps.paths, at));
-    const { left } = await removeDnssrvRecords(deps, {
+    const { left, applied } = await removeDnssrvRecords(deps, {
       client: input.client ?? createDnssrvClient(deps),
       plan,
       command: input.command,
@@ -70,7 +92,11 @@ export async function removeNamesBeforeEdge(
       unchanged: stays,
     });
     await recordDnssrvEdge(deps.paths, plan, undefined);
-    return { left: leftRecords(plan, left, { address: input.address, edge }) };
+    return {
+      left: leftRecords(plan, left, { address: input.address, edge }),
+      // With nothing there at all, an earlier run deleted them.
+      deleted: strays || applied || left.length === 0,
+    };
   } catch (error) {
     if (!(error instanceof OpsCrewError)) throw error;
     const said = error.message.replace(
