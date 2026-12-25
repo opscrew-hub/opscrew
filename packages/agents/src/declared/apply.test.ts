@@ -187,6 +187,34 @@ describe("applyDeclared", () => {
     });
   });
 
+  describe("the time a new version gets to answer (#617)", () => {
+    const edited = () => {
+      const base = designed();
+      return DeployPlanSchema.parse({
+        ...base,
+        deploy: { ...base.deploy, healthTimeoutSeconds: 120 },
+      });
+    };
+
+    it("is the declared one over plan.yaml's, and plan.yaml's when none is declared", () => {
+      const { plan, lines } = apply({ app: { healthTimeoutSeconds: 300 } });
+      expect(plan.deploy).toEqual({ ...designed().deploy, healthTimeoutSeconds: 300 });
+      expect(lines).toEqual([]);
+      const timeout = (declared: Partial<DeclaredApp>) =>
+        apply(declared, edited()).plan.deploy.healthTimeoutSeconds;
+      expect(timeout({ app: { port: 3000 } })).toBe(120);
+      expect(timeout({ app: { healthTimeoutSeconds: 300 } })).toBe(300);
+    });
+
+    it("stays where the declared parts make the app recreate", () => {
+      const { plan } = apply({
+        app: { healthTimeoutSeconds: 300, healthCheck: { kind: "process" } },
+        services: [],
+      });
+      expect(plan.deploy).toMatchObject({ strategy: "recreate", healthTimeoutSeconds: 300 });
+    });
+  });
+
   describe("variables", () => {
     const env = (declared: NonNullable<NonNullable<DeclaredApp["app"]>["env"]>) =>
       apply({ app: { env: declared } });
@@ -808,6 +836,20 @@ function valheim(offset?: number): DeployPlan {
     },
   });
 }
+
+describe("applyDeclared: a health timeout a native game can't use (#617)", () => {
+  it("is left out, with a line that says so", () => {
+    const { plan, lines } = applyDeclared(
+      valheim(),
+      { schemaVersion: 1, app: { healthTimeoutSeconds: 300 } },
+      FACTS,
+    );
+    expect(plan.deploy.healthTimeoutSeconds).toBeUndefined();
+    expect(lines).toContain(
+      `app.healthTimeoutSeconds from ${FILE} is not used for a game server on bare metal, which has no container to wait for.`,
+    );
+  });
+});
 
 describe("movedGamePort (094, FR-9413)", () => {
   const ports = valheim().gameServer?.linuxgsm?.ports ?? [];

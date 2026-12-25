@@ -19,7 +19,7 @@ import { parse } from "yaml";
 import { testContext, testPlan } from "../__fixtures__/plans";
 import { serviceSpec } from "../catalog";
 import { garageStoragePlan, withServices } from "../catalog/__fixtures__/plans";
-import { localhostPlan } from "../edge/__fixtures__/localhost";
+import { localhostPlan, onThisComputer } from "../edge/__fixtures__/localhost";
 import { IMAGES } from "../pins";
 import { renderCompose, renderEdgeSite, renderRuntimeFiles } from "../runtime";
 import { runtimeDir } from "../runtime-dir";
@@ -2233,6 +2233,13 @@ describe("the kept folder's part of a snapshot", () => {
       "      snapshot_files_volume || return 3",
       "      snapshot_files_volume || return 1",
     ]);
+  });
+
+  it("is this computer's Compose project's volume, which the app's folder isn't called (#617)", () => {
+    const text = functions(onThisComputer(kept));
+    expect(text).toContain(`_volume="\${COMPOSE_PROJECT_NAME:-opscrew-shop}_files"`);
+    expect(text).toContain(`_volume="\${COMPOSE_PROJECT_NAME:-opscrew-shop}_sqlite"`);
+    expect(text).not.toContain("basename");
   });
 
   it("leaves a plan without it as it was", () => {

@@ -25,6 +25,7 @@ const EVERY_FIELD = `schemaVersion: 1
 app:
   port: 8080
   healthPath: /healthz
+  healthTimeoutSeconds: 300
   buildContext: apps/web
   dockerfile: apps/web/Dockerfile
   releaseCommand: npm run migrate
@@ -110,6 +111,7 @@ describe("DeclaredAppSchema", () => {
       app: {
         port: 8080,
         healthPath: "/healthz",
+        healthTimeoutSeconds: 300,
         buildContext: "apps/web",
         dockerfile: "apps/web/Dockerfile",
         releaseCommand: "npm run migrate",
@@ -503,6 +505,20 @@ processes:
         agent: { rcon: { port: 19999, protocol: "bercon" } },
       },
     });
+  });
+
+  it("bounds app.healthTimeoutSeconds as the plan does, with or without a web process (#617)", () => {
+    for (const seconds of [59, 901, 90.5]) {
+      expect(
+        issuesOf(`schemaVersion: 1\napp:\n  healthTimeoutSeconds: ${seconds}\n`).map(
+          (issue) => issue.path,
+        ),
+        String(seconds),
+      ).toEqual(["app.healthTimeoutSeconds"]);
+    }
+    const text =
+      "schemaVersion: 1\napp:\n  healthTimeoutSeconds: 900\n  healthCheck:\n    kind: process\n";
+    expect(parseArtifact("declared", text, FILE).app?.healthTimeoutSeconds).toBe(900);
   });
 
   it("accepts app.healthCheck and refuses it together with port, healthPath or maxBodyMb (FR-6805)", () => {
