@@ -388,6 +388,10 @@ describe("what a file may hold", () => {
       'hostname "a // b"; logaddress 203.0.113.7 27500',
       // The game ends a comment at a semicolon.
       "// mine; logaddress_add 203.0.113.7 27500",
+      // The game takes every control character as a space, and needs none behind a quote.
+      "\vlogaddress_add\v203.0.113.7 27500",
+      '"logaddress_add"203.0.113.7 27500',
+      '"logaddress_add""203.0.113.7" 27500',
     ]) {
       expect(gameLog(bytes(`${SOURCE_CFG}${line}\n`)).away, line).toBe(true);
     }
@@ -396,6 +400,7 @@ describe("what a file may hold", () => {
       "log on // logaddress 203.0.113.7 27500",
       "logaddress_delall",
       "logaddress_del 203.0.113.7 27500",
+      '"logaddress_add"',
       "log on",
     ]) {
       expect(gameLog(bytes(`${SOURCE_CFG}${line}\n`)).away, line).toBe(false);
@@ -406,6 +411,17 @@ describe("what a file may hold", () => {
       away: false,
       runs: ["banned.cfg", "sub/My.cfg", "map.cfg"],
     });
+    // Behind a byte order mark, with a vertical tab, right behind a quote, and with the quote open.
+    const mark = [0xef, 0xbb, 0xbf];
+    expect(gameLog(Uint8Array.of(...mark, ...bytes("exec first.cfg\n"))).runs).toEqual([
+      "first.cfg",
+    ]);
+    expect(gameLog(Uint8Array.of(...mark, ...bytes("logaddress 203.0.113.7\n"))).away).toBe(true);
+    expect(
+      gameLog(bytes('exec\vtab.cfg\n"exec"plain.cfg\n"exec""quoted.cfg"\nexec "open.cfg\r\n')).runs,
+    ).toEqual(["tab.cfg", "plain.cfg", "quoted.cfg", "open.cfg"]);
+    // A setting's empty value names no file.
+    expect(gameLog(bytes('mapchangecfgfile ""\nservercfgfile " "\nexec\n')).runs).toEqual([]);
   });
 
   it("leaves an admin password OpsCrew didn't write when it turns RCON off", () => {

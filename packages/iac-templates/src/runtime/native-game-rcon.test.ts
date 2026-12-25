@@ -343,6 +343,29 @@ describe("what the helper decides", () => {
     expect(run()).toBe("unread");
   });
 
+  it("reads valve.rc too, and takes an empty or harmless config name for what it is", () => {
+    const f = home("csserver");
+    const run = () => native.runData(f.env, bounds("csserver"), "--data", request()).state;
+    const away = "logaddress_add 192.0.2.1 7130\n";
+    mkdirSync(join(f.data, "valve"));
+    // The game runs valve.rc by itself when it starts.
+    writeFileSync(join(f.data, "valve/valve.rc"), "exec started.cfg\n");
+    expect(run()).toBe("ready");
+    writeFileSync(join(f.data, "valve/started.cfg"), away);
+    expect(run()).toBe("logged");
+    rmSync(join(f.data, "valve/valve.rc"));
+    expect(run()).toBe("ready");
+    // The setting's own default, and a name the game refuses.
+    writeFileSync(f.file, 'rcon_password ""\nmapchangecfgfile ""\nexec sub\\\\my.cfg\n');
+    expect(run()).toBe("ready");
+    for (const name of ["c++.cfg", "+plus.cfg", "-minus.cfg"]) {
+      writeFileSync(f.file, `rcon_password ""\nexec ${name}\n`);
+      expect(run(), name).toBe("ready");
+      writeFileSync(join(dirname(f.file), name), away);
+      expect(run(), name).toBe("logged");
+    }
+  });
+
   it("wants a restart after such a line has gone, since the running game still follows it", () => {
     const f = home("csserver");
     const run = (since?: number) =>
@@ -1309,7 +1332,9 @@ describe("the bounds and the script", () => {
     const note = (script: string) =>
       gameAgentApprovalNote(planOf(script, { rcon: RCON_PORT(script) })) ?? "";
     expect(note("csserver")).toContain("logaddress or logaddress_add");
-    expect(note("csserver")).toContain("a plugin, a map's own config, a start parameter");
+    expect(note("csserver")).toContain("a plugin, the mod's own files");
+    expect(note("csserver")).toContain("more than 32 configs, or one over 1 MiB");
+    expect(note("csserver")).toContain("also after the agent itself restarts");
     expect(note("qwserver")).toContain("send again within a minute");
     expect(note("xntserver")).toContain("that works once");
     expect(note("sfserver")).toContain("open to the internet with or without OpsCrew");
