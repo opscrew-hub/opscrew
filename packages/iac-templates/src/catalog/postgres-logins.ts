@@ -4,7 +4,7 @@
  * `app_runtime`, for the web, the workers and cron, may only read and write data. The image's
  * superuser `app` keeps OpsCrew's administration. It never runs the app's own code: the setup
  * only reads the catalogs and changes owners and rights, and a load restores the app's objects
- * and rows as `app_owner` ({@link loginsLoad}).
+ * and rows as `app_owner` ({@link loginsLoad}), which gives `app_runtime` back what it had made.
  *
  * Each script is sh for the database's own image, with fixed names. No password is in an argument:
  * psql binds them with `\getenv` from its environment, the owner's login reads its password from
@@ -393,7 +393,10 @@ export interface LoginsLoad {
    * as the owner with its password from this container's environment.
    */
   host: string;
-  /** The superuser's `pg_dump -Fc` of the database, as a shell word. */
+  /**
+   * The superuser's `pg_dump -Fc` of the database, as a shell word. `/dev/stdin` is kept in the
+   * load's own folder first, since the load reads the dump several times.
+   */
   file: string;
   /**
    * Whether the logins are made first, with the passwords from this container's environment (the
@@ -442,6 +445,85 @@ const EXTENSION_TABLES = [
 ];
 
 /**
+ * The end of a table-of-contents line of an object of the runtime login's. The owner is always the
+ * line's last word, whatever the object's name holds: `pg_restore -l` gives each entry one line,
+ * with a name's line breaks as spaces, and only a superuser names the logins. The name itself is
+ * never read: a list gives `pg_restore` its entries by their IDs.
+ */
+const RUNTIME_ENTRY = ` ${RUNTIME}$`;
+
+/** The table-of-contents lines of the runtime login's own schemas. */
+const RUNTIME_SCHEMAS = `'^[0-9]+; [0-9]+ [0-9]+ SCHEMA .*${RUNTIME_ENTRY}'`;
+
+/** The app's schemas the runtime login doesn't own. */
+const OTHERS_SCHEMAS = `FROM pg_namespace n WHERE n.nspowner <> '${RUNTIME}'::regrole AND ${APP_SCHEMA}`;
+
+/**
+ * Before the owner login restores a dump with objects of the runtime login's: what PostgreSQL asks
+ * of a login that isn't a superuser to give an object to another one, and to fill and index it
+ * afterwards. The owner login becomes a member of the runtime login, with its rights, and the
+ * runtime login gets `CREATE` where its objects are. Only the owner login and the superuser can
+ * connect to the database meanwhile. PostgreSQL 15 has no `INHERIT` option on a membership, so the
+ * role's own setting changes, which a new membership takes over from 16 on.
+ */
+const LEND = [
+  "SET LOCAL client_min_messages = warning;",
+  `ALTER ROLE ${OWNER} INHERIT;`,
+  `GRANT ${RUNTIME} TO ${OWNER};`,
+  `REVOKE CONNECT ON DATABASE ${DATABASE} FROM PUBLIC;`,
+  `GRANT CREATE ON DATABASE ${DATABASE} TO ${RUNTIME};`,
+  `SELECT format('GRANT USAGE, CREATE ON SCHEMA %I TO ${RUNTIME}', n.nspname) ${OTHERS_SCHEMAS}`,
+  "\\gexec",
+];
+
+/**
+ * After the owner login's restore and before the dump's rights: the runtime login's rights of
+ * {@link LEND} taken back. Before PostgreSQL 17, also each multirange given to its range's owner,
+ * since `ALTER TYPE` on the range leaves it behind there.
+ */
+const TAKE_BACK_RIGHTS = [
+  `REVOKE CREATE ON DATABASE ${DATABASE} FROM ${RUNTIME};`,
+  `SELECT format('REVOKE USAGE, CREATE ON SCHEMA %I FROM ${RUNTIME}', n.nspname) ${OTHERS_SCHEMAS}`,
+  "UNION ALL",
+  `SELECT format('ALTER TYPE %s OWNER TO ${RUNTIME}', m.oid::regtype)`,
+  "  FROM pg_range r JOIN pg_type t ON t.oid = r.rngtypid JOIN pg_type m ON m.oid = r.rngmultitypid",
+  `  WHERE t.typowner = '${RUNTIME}'::regrole AND m.typowner <> t.typowner AND current_setting('server_version_num')::int < 170000`,
+  "\\gexec",
+];
+
+/** The membership of {@link LEND} taken back. */
+const TAKE_BACK_MEMBERSHIP = [`REVOKE ${RUNTIME} FROM ${OWNER}`, `ALTER ROLE ${OWNER} NOINHERIT`];
+
+/**
+ * The membership a load left when it was cut off (its container stopped), taken back before
+ * {@link roles} looks at the logins, which would refuse it.
+ */
+const LEFT_MEMBERSHIP = [
+  "DO $$",
+  "BEGIN",
+  `  IF EXISTS (SELECT FROM pg_auth_members m WHERE m.roleid = to_regrole('${RUNTIME}') AND m.member = to_regrole('${OWNER}')) THEN`,
+  ...TAKE_BACK_MEMBERSHIP.map((sql) => `    ${sql};`),
+  "  END IF;",
+  "END $$;",
+];
+
+/**
+ * The owner login's list cut into runs, which `pg_restore` restores one after the other in the
+ * dump's order, as `run.<number>.<keep|drop>`: with the owners the dump names, or without them.
+ * Only an object of another login than these two is restored without its owner (a table the
+ * superuser made by hand, which the owner login can't give back to it), so there is one run unless
+ * the dump has some. The materialized views' rows go to `refresh`: each is filled with its owner's
+ * rights, which it has only once the dump's rights are back.
+ */
+const RUNS = [
+  `awk -v d="$d" '`,
+  `/^[0-9]+; [0-9]+ [0-9]+ MATERIALIZED VIEW DATA / { print > (d "/refresh"); next }`,
+  `{ kind = "drop"; if ($0 ~ /${RUNTIME_ENTRY}/) kind = "keep"; else if ($0 ~ / (${OWNER})?$/) kind = now }`,
+  `run == "" || kind != now { if (run != "") close(run); now = kind == "" ? "keep" : kind; run = sprintf("%s/run.%06d.%s", d, ++n, now) }`,
+  `{ print > run }' "$d/owner"`,
+].join("\n");
+
+/**
  * The dump's table-of-contents lines that are (`rows`) or aren't an extension's table's rows, each
  * compared whole without its ID and OIDs, owner included: the owner login's table named like one
  * (`cfg trap` beside `cfg`) never matches, and it can't own anything as the superuser.
@@ -459,20 +541,31 @@ function extensionRows(rows: boolean): string {
  * 2. the logins made (`setup`), or a refusal without them, before anything is dropped;
  * 3. the database made anew, the superuser's until its extensions are made, so the owner can't
  *    add anything to it before them;
- * 4. as the superuser, the dump's schemas and extensions, then the owners moved (the database's
- *    too);
+ * 4. as the superuser, the dump's schemas (the runtime login's own stay its own) and extensions,
+ *    then the owners moved (the database's too), and only then the app's logins may connect;
  * 5. as the owner, everything else, without the owners (`--no-owner`: a dump from before the
  *    logins gives the owner every object), the rights and the extensions' tables' rows;
  * 6. as the superuser, the extensions' tables' rows, whose constraints are the extension's, and the
  *    rights, as the dump has them;
  * 7. the grants part, for the database's own grants, which a dump without `--create` lacks, and the
  *    runtime login's rights on a dump from before the logins.
+ *
+ * When the dump has objects of the runtime login's, `pg_restore` gives each one back right after it
+ * makes it, in the transaction of step 5, so a failure leaves none with the owner login. For that:
+ * - before step 5's restore, the superuser lends the two logins the rights this takes
+ *   ({@link LEND}). It takes them back after it, and the membership at the very end or when the
+ *   load fails;
+ * - step 5 keeps the owners ({@link RUNS});
+ * - the materialized views are filled last, as the owner login, once the rights are back.
+ *
  * With `extensions` (T4508), the image's offer of them is checked right after step 1, and after
  * step 4's restore of the dump's schemas and extensions, before the owners move, the superuser
  * installs each one the dump lacks into `public`, which is still its own.
  */
 export function loginsLoad(o: LoginsLoad): string {
-  const { host, file } = o;
+  const { host } = o;
+  const piping = o.file === "/dev/stdin";
+  const file = piping ? '"$d/dump"' : o.file;
   const extensions = o.extensions ?? [];
   // Validated here, so a bad name throws before any script is written.
   const available = extensionsAvailable(host, extensions, host);
@@ -480,28 +573,64 @@ export function loginsLoad(o: LoginsLoad): string {
   const withExtensions = extensions.length > 0;
   const roleCount = `SELECT count(*) FROM pg_roles WHERE rolname IN ('${OWNER}', '${RUNTIME}')`;
   const logins = o.setup
-    ? piped(transaction(roles(host)), "postgres", host)
+    ? piped(transaction([...LEFT_MEMBERSHIP, ...roles(host)]), "postgres", host)
     : `{ [ "$(${psql("postgres", host, " -At")} -c "${roleCount}")" = 2 ] || { echo ${shellQuote(missingLogins(host))} >&2; false; }; }`;
   const restore = (login: string, list: string, flags = "") =>
     `pg_restore -h ${host} -U ${login} -d ${DATABASE}${flags}${o.strict ? " --exit-on-error" : ""} --single-transaction -L "$d/${list}" ${file}`;
+  const asOwner = (list: string, flags = "") =>
+    `PGPASSWORD="$${OWNER_PASSWORD_ENV}" ${restore(OWNER, list, flags)}`;
+  /** `step`, only when the dump has objects of the runtime login's. */
+  const ifOwn = (step: string) => `{ [ ! -e "$d/own" ] || ${step}; }`;
   const steps = [
     'd="$(mktemp -d)"',
     `trap 'rm -rf "$d"' EXIT`,
+    ...(piping ? [`cat > ${file}`] : []),
     `pg_restore -l ${file} > "$d/toc"`,
+    `{ ! grep -q '${RUNTIME_ENTRY}' "$d/toc" || : > "$d/own"; }`,
     `{ ! grep -qE ${entries("EVENT TRIGGER")} "$d/toc" || { echo ${shellQuote(eventTriggers(host))} >&2; false; }; }`,
     ...(withExtensions ? [available] : []),
     logins,
-    `${psql("postgres", host)} -c "DROP DATABASE IF EXISTS ${DATABASE} WITH (FORCE)" -c "CREATE DATABASE ${DATABASE}"`,
-    `{ grep -E ${entries(FIRST)} "$d/toc" || true; } > "$d/first"`,
+    `${psql("postgres", host)} -c "DROP DATABASE IF EXISTS ${DATABASE} WITH (FORCE)" -c "CREATE DATABASE ${DATABASE} CONNECTION LIMIT 0"`,
+    `{ grep -E ${RUNTIME_SCHEMAS} "$d/toc" || true; } > "$d/schemas"`,
+    `{ [ ! -s "$d/schemas" ] || ${restore(SUPERUSER, "schemas")}; }`,
+    `{ grep -E ${entries(FIRST)} "$d/toc" | grep -vE ${RUNTIME_SCHEMAS} || true; } > "$d/first"`,
     restore(SUPERUSER, "first", " --no-owner"),
     ...(withExtensions ? [install] : []),
-    piped(transaction([...OWNERS, ...TOPOLOGY_GRANTS]), DATABASE, host),
+  ];
+  // From here on a failure takes back what the load lent, so it is no part of `steps`.
+  const lent = [
+    ifOwn(piped(transaction(LEND), DATABASE, host)),
+    piped(
+      transaction([
+        ...OWNERS,
+        ...TOPOLOGY_GRANTS,
+        `ALTER DATABASE ${DATABASE} CONNECTION LIMIT -1;`,
+      ]),
+      DATABASE,
+      host,
+    ),
     `${piped(EXTENSION_TABLES, DATABASE, host, " -At")} > "$d/extension-tables"`,
     `{ ${extensionRows(false)} | grep -vE ${entries(`${FIRST}|${LAST}`)} || true; } > "$d/owner"`,
-    `PGPASSWORD="$${OWNER_PASSWORD_ENV}" ${restore(OWNER, "owner", " --no-owner")}`,
+    [
+      `if [ -e "$d/own" ]; then ${RUNS} && ( for run in "$d"/run.*; do [ -e "$run" ] || continue;`,
+      `run="\${run##*/}"; case "$run" in *.keep) ${asOwner("$run")} ;; *) ${asOwner("$run", " --no-owner")} ;; esac || exit 1; done )`,
+      `&& ${piped(transaction(TAKE_BACK_RIGHTS), DATABASE, host)}; else ${asOwner("owner", " --no-owner")}; fi`,
+    ].join(" "),
     `{ grep -E ${entries(LAST)} "$d/toc"; ${extensionRows(true)}; true; } > "$d/last"`,
     restore(SUPERUSER, "last"),
     loginsGrants(host),
+    `{ [ ! -e "$d/refresh" ] || ${asOwner("refresh", " --no-owner")}; }`,
+    ifOwn(
+      piped(
+        transaction([
+          ...TAKE_BACK_MEMBERSHIP.map((sql) => `${sql};`),
+          `GRANT CONNECT ON DATABASE ${DATABASE} TO PUBLIC;`,
+        ]),
+        DATABASE,
+        host,
+      ),
+    ),
   ];
-  return `( ${steps.join(" && ")} )`;
+  const takeBack = `${psql("postgres", host)} ${TAKE_BACK_MEMBERSHIP.map((sql) => `-c "${sql}"`).join(" ")} > /dev/null 2>&1`;
+  return `( ${steps.join(" && ")} && { ${lent.join(" && ")} || { ${ifOwn(takeBack)}; false; }; } )`;
 }

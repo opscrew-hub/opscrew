@@ -351,7 +351,7 @@ describe.skipIf(!shWorks())("the load of a dump", () => {
     expect(toc).toBe(`pg_restore [-l] [${file}]`);
     expect(roles).toContain("[-h] [db] [-U] [app] [-d] [postgres]");
     expect(database).toContain(
-      "[-c] [DROP DATABASE IF EXISTS app WITH (FORCE)] [-c] [CREATE DATABASE app]",
+      "[-c] [DROP DATABASE IF EXISTS app WITH (FORCE)] [-c] [CREATE DATABASE app CONNECTION LIMIT 0]",
     );
     expect(superuser).toMatch(/^pg_restore \[-h\] \[db\] \[-U\] \[app\] .*\[--no-owner\] .*\[-L\]/);
     expect(moves).toContain("[-U] [app] [-d] [app]");
@@ -373,6 +373,74 @@ describe.skipIf(!shWorks())("the load of a dump", () => {
     // Topology grants also run right after OWNERS (before app_owner restores tables referencing
     // topology.topogeometry or topology.relationtrigger) and again in loginsGrants.
     expect(ran.psqlStdin.match(/GRANT USAGE ON SCHEMA topology TO app_owner;/g)).toHaveLength(2);
+  });
+
+  it("without objects of the runtime login's, lends no rights", () => {
+    const sql = run(loginsLoad({ host: "db", file, setup: true }), DUMP).psqlStdin;
+    expect(sql).not.toContain("ALTER ROLE app_owner INHERIT;");
+    expect(sql).not.toContain("REVOKE CONNECT ON DATABASE");
+    // The app's logins connect once the owners moved.
+    expect(sql.indexOf("CONNECTION LIMIT -1;")).toBeGreaterThan(
+      sql.indexOf("ALTER DATABASE app OWNER TO app_owner;"),
+    );
+  });
+
+  it("keeps the owner of what the runtime login made, in the dump's order", () => {
+    const own = [
+      "8; 2615 16470 SCHEMA - own app_runtime",
+      "3470; 0 0 COMMENT - SCHEMA own app_runtime",
+      "219; 1259 16471 TABLE own a app_runtime",
+      // Another login's, and names that end like an owner.
+      "220; 1259 16472 TABLE public by hand app",
+      "221; 1259 16473 TABLE public fake app_runtime app_owner",
+      "222; 1259 16474 TABLE public fake app_owner app_runtime",
+      "223; 1259 16475 MATERIALIZED VIEW own m app_runtime",
+      "3471; 0 16475 MATERIALIZED VIEW DATA own m app_runtime",
+      "3472; 0 0 ACL own TABLE a app_runtime",
+    ];
+    const ran = run(loginsLoad({ host: "db", file, setup: true }), {
+      ...DUMP,
+      PG_RESTORE_PRINTS: [...TOC, ...own].join("\n"),
+    });
+    expect(ran.status, ran.output).toBe(0);
+    const [schemas, first, one, two, three, last, refresh, ...rest] = ran.lists.map(entries);
+    expect(rest).toEqual([]);
+    expect(schemas).toEqual([own[0]]);
+    expect(first).toEqual([TOC[3], TOC[5], TOC[6], TOC[7], own[1]]);
+    expect(one).toEqual([TOC[8], TOC[9], TOC[11], TOC[13], TOC[15], own[2]]);
+    // The next run starts with the first object of the other kind; the owner login's fit in both.
+    expect(two).toEqual([own[3], own[4]]);
+    expect(three).toEqual([own[5], own[6]]);
+    expect(last).toEqual([TOC[4], TOC[10], TOC[16], own[8], TOC[12], TOC[14]]);
+    expect(refresh).toEqual([own[7]]);
+    const restores = ran.calls.filter((call) => /^pg_restore \[-h\]/.test(call));
+    expect(
+      restores.map((call) => [
+        /\[-U\] \[(\w+)\]/.exec(call)?.[1],
+        call.includes("[--no-owner]") ? "drop" : "keep",
+        call.includes("[--single-transaction]"),
+      ]),
+    ).toEqual([
+      ["app", "keep", true],
+      ["app", "drop", true],
+      ["app_owner", "keep", true],
+      ["app_owner", "drop", true],
+      ["app_owner", "keep", true],
+      ["app", "keep", true],
+      ["app_owner", "drop", true],
+    ]);
+    // What the load lends is taken back, the membership last.
+    const sql = ran.psqlStdin;
+    const order = [
+      "ALTER ROLE app_owner INHERIT;",
+      "ALTER DATABASE app OWNER TO app_owner;",
+      "REVOKE CREATE ON DATABASE app FROM app_runtime;",
+      "ALTER DEFAULT PRIVILEGES FOR ROLE app_owner",
+      "GRANT CONNECT ON DATABASE app TO PUBLIC;",
+    ].map((line) => sql.indexOf(line));
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(order[0]).toBeGreaterThan(0);
+    expect(sql.lastIndexOf("REVOKE app_runtime FROM app_owner;")).toBeGreaterThan(order[3] ?? 0);
   });
 
   it("refuses a dump with event triggers before anything changes", () => {
