@@ -498,7 +498,7 @@ describe.skipIf(!findExecutable("git")).each(["aws", "azure", "gcp"] as const)(
       expect((await planOf(h)).app.releaseCommand).toBe(h.plan.app.releaseCommand);
       const files = await rendered(h);
       expect(files).toContain("Run the release command (app.releaseCommand)");
-      expect(files).toContain("manage.py migrate --noinput");
+      expect(files).toMatch(/RELEASE_COMMAND: .*manage\.py.*migrate/);
       expect(everythingPrinted(h)).not.toContain("OpsCrew doesn't run");
 
       // The run fails once the app's data is there.
