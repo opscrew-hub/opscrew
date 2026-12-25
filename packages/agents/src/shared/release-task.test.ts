@@ -460,9 +460,16 @@ describe.each(SERVERS)("the release command on a server of $id", ({ id, compute 
     const program =
       id === "gcp"
         ? String(step?.env?.PROGRAM)
-        : (/<<'OPSCREW_PROGRAM'\n([\s\S]*?)\nOPSCREW_PROGRAM/.exec(step?.run ?? "")?.[1] ?? "");
+        : (/<<'OPSCREW_PROGRAM'\n([\s\S]*?)\nOPSCREW_PROGRAM/.exec(
+            // The step puts the release command's own part between two of the script's.
+            (step?.run ?? "").replace(
+              /^OPSCREW_SERVER\n {2}printf .*"\$RELEASE_PROGRAM"\n {2}cat <<'OPSCREW_SERVER'\n/m,
+              () => String(step?.env?.RELEASE_PROGRAM),
+            ),
+          )?.[1] ?? "");
     expect(await file("release.tf")).toBeUndefined();
-    for (const { run = "" } of steps) expect(run.length).toBeLessThanOrEqual(MAX_RUN);
+    // Room for the app's secrets, each of which makes Azure's longer.
+    for (const { run = "" } of steps) expect(run.length).toBeLessThanOrEqual(MAX_RUN - 5000);
     if (python === undefined) return { ...made, program, ran: undefined };
     const args = [IMAGE, "acme-1", JSON.stringify({ APP_SECRET: "app-secret" }), "/health"];
     const ran = await inPython(

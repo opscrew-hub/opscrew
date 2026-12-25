@@ -38,23 +38,22 @@ const plan = onEc2(own);
 const START = "if ! python3 - <<'OPSCREW_RELEASE'";
 
 describe("the release command on EC2 with Compose", () => {
-  it("is OpsCrew's own servers' start script but for how the command runs", () => {
+  it("is run by the program there alone, in the same place of the start script", () => {
+    const old = "docker compose run --rm --no-deps -T release < /dev/null > ";
     const before = switchCommands(own, []);
-    const now = switchCommands(plan, []);
     expect(before).not.toContain(START);
-    expect(before.join("\n")).toContain(
-      "docker compose run --rm --no-deps -T release < /dev/null > ",
-    );
+    expect(before.filter((line) => line.includes(old))).toHaveLength(1);
+    const now = switchCommands(plan, []);
+    expect(now.filter((line) => line.includes(old))).toEqual([]);
     const lines = managedReleaseCommands(plan, COMMAND);
     const at = now.indexOf(START);
     expect(now.slice(at, at + lines.length)).toEqual(lines);
-    // The four lines it stands for: the run, what it says when it fails, and the end.
-    expect([...now.slice(0, at), ...now.slice(at + lines.length)]).toEqual([
-      ...before.slice(0, at),
-      ...before.slice(at + 4),
-    ]);
-    // The same servers' scripts without a release command have nothing of it.
-    expect(switchCommands(onEc2(testPlan()), [])).toEqual(switchCommands(testPlan(), []));
+    const place = before.findIndex((line) => line.includes(old));
+    expect(now[at - 1]).toBe(before[place - 1]);
+    expect(now[at + lines.length]).toBe("  _release_ran=true");
+    expect(now[at + lines.length]).toBe(before[place + 4]);
+    // An app without a release command has nothing of it.
+    expect(switchCommands(onEc2(testPlan()), [])).not.toContain(START);
     expect(hasManagedRelease(own)).toBe(false);
   });
 
