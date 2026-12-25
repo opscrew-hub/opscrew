@@ -45,7 +45,8 @@ Cloudflare setup to another Cloudflare account instead, see
 - **The tokens of both sides:** a cloud provider's variables are on its own guide page, with
   anything to do at the provider first (such as a region to activate), and `npx opscrew providers`
   lists them for every provider. Add `PORTAINER_API_KEY` for Portainer, plus your GitHub token,
-  and `CLOUDFLARE_API_TOKEN` when your domain's DNS is on Cloudflare. A missing or rejected token stops the move before anything
+  and `CLOUDFLARE_API_TOKEN` when your domain's DNS is on Cloudflare, or the keys `opscrew provision`
+  uses for [Bunny.net, Gcore or Fastly](#behind-bunnynet-gcore-or-fastly). A missing or rejected token stops the move before anything
   changes. In Portainer, use the token of the user who deployed the app's stacks (OpsCrew's own
   token for them), or an administrator's: a standard user's token can't stop containers another
   user created.
@@ -55,9 +56,9 @@ Cloudflare setup to another Cloudflare account instead, see
 - **[Public SSH](public-ssh.md) open:** servers are reached over public SSH before they join the
   app's private network. If you closed it, open it with `npx opscrew secure --open-public-ssh`,
   move, then close it again with `npx opscrew secure --close-public-ssh`.
-- **Your DNS, if it isn't on Cloudflare:** lower the TTL of the app's records (for example to 60
+- **Your DNS, if OpsCrew doesn't manage it:** lower the TTL of the app's records (for example to 60
   seconds) beforehand, so the switch reaches your visitors quickly (see
-  [Without DNS on Cloudflare](#without-dns-on-cloudflare)).
+  [Without DNS on Cloudflare](#without-dns-on-cloudflare)). An edge proxy in front needs nothing.
 - **The cost:** both sides run until you finish the move. A new cloud server is billed from its
   creation, and the old one until `--finish` deletes it. The summary shows the new side's monthly
   price before anything changes; your own server, your Portainer and another app's server have
@@ -538,6 +539,45 @@ With data to copy, the app on the old side stays stopped from the maintenance wi
 change has reached your visitors, so the downtime is the window plus your DNS change. That is why a low TTL
 matters.
 
+## Behind Bunny.net, Gcore or Fastly
+
+With [Bunny.net](bunny.md), [Gcore](gcore.md) or [Fastly](fastly.md) in front of the app, wherever the
+domain's DNS is, no DNS record changes in a move: your domain keeps pointing at the edge, and the
+switch gives the edge the new server as its origin server. This works between servers OpsCrew
+creates at two cloud providers.
+
+1. **Before the new server's deploy,** behind Bunny.net, the new server gets its own certificate
+   through the domain's DNS, from a host plan you approve by its hash. That needs the same token as
+   [`opscrew provision`](bunny.md#the-servers-certificate) (`OPSCREW_BUNNY_ACME_KEY`, for example), and
+   the move doesn't start without it. A Bunny.net key that you limited to the old server's address
+   doesn't work on the new one: OpsCrew shows the new address in the terminal before that plan, so you
+   can [create a second key for it](bunny.md#moving-to-another-server). Keep the old key until
+   `--finish`. Gcore and Fastly need nothing here.
+2. **Right before the switch,** OpsCrew starts the new server's web server for a moment and checks on
+   the server that it answers a request as the edge sends it, and refuses one without the edge's secret
+   header. For Fastly it checks that a request without Fastly's client certificate is refused. If not,
+   nothing is switched and the app on the old side runs again.
+3. **The switch** changes the edge's origin server, from a plan you approve by its hash: an
+   infrastructure plan for Bunny.net and Gcore, a change through Fastly's API for Fastly. If the
+   infrastructure plan would change anything besides the origin server's address, such as a setting
+   someone changed in the dashboard, OpsCrew names it and stops.
+4. **After the switch,** OpsCrew sends a request through your domain and looks for it in the log of the
+   app on the new server. When an edge doesn't pass on what that request is recognised by, OpsCrew
+   checks that the app answers while the one on the old server is stopped. It never says the edge
+   serves from the new server without one of these proofs, and `--finish` checks it again before it
+   removes the old server. If the run ends while that app is stopped for the check, the next
+   `npx opscrew retarget` or `--finish` on the same computer starts it before anything else. Another
+   computer doesn't know that it was stopped: start it yourself then, as `deploy` on the old server, in
+   the app's folder, with `docker compose up -d app`.
+
+If the edge still sends visitors to the old server after 5 minutes, OpsCrew says so and keeps that
+server: run `npx opscrew retarget` again later, which only checks again. If changing the origin server
+itself failed, OpsCrew says that the edge may already send visitors to the new server; `npx opscrew
+retarget` completes the switch, and `npx opscrew retarget --abort` points the edge back first.
+
+With only the domain's **records** at Bunny.net or Gcore (`proxied: false`), the switch changes those
+records, as it does on Cloudflare, and OpsCrew waits until the domain resolves to the new server.
+
 ## Finishing the move
 
 Once the app runs on the new side and you are happy with it:
@@ -891,13 +931,20 @@ offers a snapshot first), so back up your data first and restore it on the new t
   subdomain off first (`npx opscrew portainer disable`, `npx opscrew addon disable beszel`), and on
   again afterwards. To use a tunnel on the new side, move first, then change its answers and run
   `design` and `provision`.
+- **A domain you changed in `opscrew/plan.yaml` but haven't provisioned,** when OpsCrew writes the
+  app's DNS records or its edge's settings: run `npx opscrew provision` first, then move. Off a lost
+  server, put the domain before back, move, and change it after.
 - **Portainer behind your own proxy, with Cloudflare DNS:** serve the app with the stack's Caddy
   first (`portainer.web: caddy`, then `interview`, `design` and `provision`), then move.
-- **[Bunny.net](bunny.md), [Gcore](gcore.md) or [Fastly](fastly.md) in front of the app:** a move can't
-  switch the edge to the new server. With the domain's DNS in
-  [OpsCrew Managed DNS](managed-dns.md#moving-to-another-server) or with a provider of your own, take the
-  edge off first, move, then put it back. With the DNS at Bunny.net or Gcore, keep the app where it is
-  for now, also without the edge: a move can't change the records there yet.
+- **[Bunny.net](bunny.md), [Gcore](gcore.md) or [Fastly](fastly.md) in front of the app,** or the
+  domain's records at Bunny.net or Gcore, to or from your own server or your Portainer: such a move
+  works only [between servers OpsCrew creates](#behind-bunnynet-gcore-or-fastly). With the domain's DNS
+  in [OpsCrew Managed DNS](managed-dns.md#moving-to-another-server) or with a provider of your own, take
+  the edge off first, move, then put it back. Otherwise keep the app where it is for now.
+- **Bunny.net in front, with `dns.provider: none`:** the new server could never get the certificate
+  Bunny.net checks. Move the domain's DNS to Bunny.net, Gcore or OpsCrew Managed DNS first.
+- **Fastly in front, with `security.httpAllowedFrom: any`:** OpsCrew then doesn't set Fastly's origin
+  server. Set it to `edge`, run `npx opscrew provision` and the deploy, then move.
 - **An Edge Agent environment in Portainer:** use an environment Portainer reaches through its
   Docker socket or the Portainer Agent, or a server. Otherwise remove the app with `destroy` and
   set it up there with `interview`, `design` and `provision`.

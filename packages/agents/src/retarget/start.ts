@@ -9,15 +9,7 @@ import {
   OpsCrewError,
   upperFirst,
 } from "@opscrew/core";
-import { edgeProvider } from "@opscrew/edge-providers";
-import {
-  canClose,
-  edgeProxy,
-  proxyingEdge,
-  thirdPartyEdgeId,
-  usesTunnel,
-  webPortsOpenTo,
-} from "@opscrew/iac-templates";
+import { canClose, edgeProxy, usesTunnel, webPortsOpenTo } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type AppBuild,
@@ -105,6 +97,8 @@ import {
   syncMinutes,
 } from "./bucket";
 import { dnssrvMove } from "./dnssrv";
+import { requireProvisionedDomain } from "./domain";
+import { edgeMove, refuseEdgeMove, requireEdgeSecrets } from "./edge";
 import {
   approveLost,
   type LostProof,
@@ -140,6 +134,7 @@ import { firstDeployInputs } from "./steps";
 import {
   ABORT_COMMAND,
   downtimeUntilDnsChange,
+  edgeName,
   emptyLoses,
   FINISH_COMMAND,
   managedDns,
@@ -148,6 +143,7 @@ import {
   noSideCost,
   preCopyWords,
   RUN_COMMAND,
+  rootSwitches,
   sizeText,
   untilSwitched,
 } from "./texts";
@@ -314,39 +310,6 @@ function addressOnly(side: string, why: string, hint: string): OpsCrewError {
   );
 }
 
-/**
- * Stops before any change for an app with a third-party edge or DNS provider (#599, #607): behind an
- * edge the names stay there during a move, so its origin server would have to switch, and records at
- * Bunny or Gcore would have to follow the new server. A move can do neither yet, and its first
- * infrastructure plan would fail without the provider's zone and key.
- */
-function refuseThirdPartyEdge(plan: DeployPlan): void {
-  const id = thirdPartyEdgeId(plan);
-  if (id === undefined) return;
-  const { provider, domain } = plan.dns;
-  const { displayName } = edgeProvider(id);
-  // OpsCrew Managed DNS and records the user writes can follow the new server without the edge.
-  const follows = provider === "dnssrv" || provider === "none";
-  const wait = "Keep the app on its server for now, and say in an issue that you need the move.";
-  if (proxyingEdge(plan) === undefined) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `The DNS records of ${domain} are at ${displayName}, and OpsCrew can't point them at the new server in a move yet. Nothing was changed.`,
-      { hint: wait },
-    );
-  }
-  const direct = provider === "none" ? `, point ${domain} at your server at your DNS provider` : "";
-  throw new OpsCrewError(
-    "PHASE_PRECONDITION",
-    `Your app is behind ${displayName}, and a move switches the app's DNS from the old server's address to the new one's, while its names point at ${displayName}. OpsCrew can't switch ${displayName}'s origin server in a move yet. Nothing was changed.`,
-    {
-      hint: follows
-        ? `Remove dns.edge from opscrew/plan.yaml, set dns.proxied to false and security.httpAllowedFrom to "any", and run \`opscrew provision\` and the deploy${direct}; then move the app with \`opscrew retarget\`, and put ${displayName} back afterwards.`
-        : wait,
-    },
-  );
-}
-
 /** Stops before any change when the old side serves the app other than at a public address. */
 export function requireAddressedOldSide(plan: DeployPlan): void {
   const from = plan.target;
@@ -460,6 +423,13 @@ function switchSentence(plan: DeployPlan, fresh: string): string {
   const domain = plan.dns.domain;
   if (managedDns(plan) && domain !== undefined) {
     return `Switch the Cloudflare DNS records of ${domain} to ${fresh} and check the app through its domain.`;
+  }
+  if (edgeMove(plan)) {
+    const edge = edgeName(plan);
+    return `Check that ${fresh} answers as ${edge} asks it, switch ${edge}'s origin server to it and check that ${edge} serves the app from there; the records of ${domain} stay as they are.`;
+  }
+  if (rootSwitches(plan)) {
+    return `Switch the DNS records of ${domain} at ${edgeName(plan)} to ${fresh} and check the app through its domain.`;
   }
   if (dnssrvMove(plan) && domain !== undefined) {
     return `Lower the TTL of ${domain}'s records in OpsCrew Managed DNS to 60 seconds, switch them to ${fresh} and check the app through its domain; \`--finish\` puts the 300-second TTL back.`;
@@ -1339,7 +1309,8 @@ export async function startMove(
     );
   }
   requireAddressedOldSide(plan);
-  refuseThirdPartyEdge(plan);
+  await requireProvisionedDomain(deps, plan, options);
+  refuseEdgeMove(plan, options.to);
   // A start that was cut off left the old side's connection set aside, and maybe the new side's in
   // its place: back as it was, before anyone is asked.
   const { retarget: cutOff } = await readServerAddresses(deps.paths);
@@ -1349,6 +1320,7 @@ export async function startMove(
   }
   const oldAddress = await liveOldSide(deps, plan, options);
   const to = await newTargetId(deps, plan, options);
+  refuseEdgeMove(plan, to);
   if (to === "own" && answersAtHome(options.ownServer)) throw homeNoMove();
   if (to === "portainer" && options.portainer?.swarm === true) throw swarmNoMove(plan, "new");
   if (to === "portainer" && (plan.network !== undefined || monitoringOf(plan) !== undefined)) {
@@ -1523,6 +1495,8 @@ export async function startMove(
         ? { approvePlanHash: options.approvePlanHash }
         : {}),
     });
+    // What the new server needs behind the app's edge, before any change.
+    await requireEdgeSecrets(session);
     if (!isLost) {
       await requireNewestValues(deps, plan, session.github, { again: moveAgain, sets });
     }

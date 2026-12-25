@@ -10,7 +10,12 @@ import {
   selfSignedClientCertificate,
 } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  readArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { ROLLING_NOTE } from "../design/strategy";
 import { staleServerFirewallPlanJson } from "../provision/__fixtures__/stale-server-firewall";
@@ -45,6 +50,7 @@ import {
   trail,
 } from "./__fixtures__/assert";
 import { abortRetarget } from "./abort";
+import { requireProvisionedDomain } from "./domain";
 import type { MoveSession } from "./session";
 import type { RetargetSummary } from "./types";
 import { maintenanceWindow } from "./window";
@@ -1111,6 +1117,72 @@ describe.skipIf(!findExecutable("git"))("runRetarget", () => {
     expect(ops(h, n, "health")).toBeGreaterThan(0);
     expect(ops(h, n, "services up?")).toBe(0);
     expect(summary?.steps.join(" ")).not.toContain("only the app's image and services");
+  });
+
+  describe("a domain that was never provisioned (#607)", () => {
+    /** Deployed as `options`, with the domain edited in `opscrew/plan.yaml` since. */
+    const start = async (options: Parameters<typeof moveHarness>[0], url?: string) => {
+      const h = await moveHarness(options);
+      const before = await readArtifact("plan", h.paths.files.plan);
+      const { url: _before, ...deployment } = before.deployment;
+      await writeArtifact("plan", h.paths.files.plan, {
+        ...before,
+        dns: { ...before.dns, domain: "new.example.com" },
+        deployment: { ...deployment, ...(url === undefined ? {} : { url }) },
+      });
+      return h;
+    };
+    const at = (provider: string, edge?: string) => ({
+      edgeDns: {
+        provider,
+        domain: DOMAIN,
+        zone: "example.com",
+        proxied: edge !== undefined,
+        www: false,
+        ...(edge === undefined || edge === provider ? {} : { edge }),
+      } as DeployPlan["dns"],
+    });
+    const DEPLOYED = `https://${DOMAIN}`;
+
+    it("refuses to start, whichever provider has the records OpsCrew writes", async () => {
+      for (const options of [
+        {},
+        at("dnssrv"),
+        at("bunny"),
+        at("bunny", "bunny"),
+        at("none", "gcore"),
+        at("dnssrv", "fastly"),
+      ]) {
+        const h = await start(options, DEPLOYED);
+        const error = await caught(run(h));
+        expect(error.code).toBe("PHASE_PRECONDITION");
+        expect(error.message).toContain(`last deployed at ${DOMAIN}`);
+        expect(error.message).toContain("new.example.com");
+        expect(error.message).toContain("Nothing was changed.");
+        expect(error.hint).toContain("Run `opscrew provision` first");
+        expect(trail(h.events)).toEqual([]);
+        expect((await readArtifact("plan", h.paths.files.plan)).retarget).toBeUndefined();
+      }
+    });
+
+    it("off a lost server, says to put the domain before back, as nothing can be provisioned", async () => {
+      const h = await start({}, DEPLOYED);
+      const error = await caught(run(h, { serverLost: "app" }));
+      expect(error.message).toContain(`last deployed at ${DOMAIN}`);
+      expect(error.hint).toContain(`Set dns.domain in opscrew/plan.yaml back to ${DOMAIN}`);
+      expect(error.hint).not.toContain("provision` first");
+    });
+
+    it("goes on without a recorded domain, and where the user has the records", async () => {
+      for (const [options, url] of [
+        [{}, undefined],
+        [{ dns: "other" }, DEPLOYED],
+      ] as const) {
+        const h = await start(options, url);
+        const plan = await readArtifact("plan", h.paths.files.plan);
+        await expect(requireProvisionedDomain(h.deps, plan, {})).resolves.toBeUndefined();
+      }
+    });
   });
 
   it("DNS at another provider: shows the records and continues once the user confirms", async () => {

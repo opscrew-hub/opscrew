@@ -19,6 +19,7 @@ import {
   ROLLBACK_INPUTS,
   renderCloudInit,
   serverDeploySecrets,
+  usesOriginMtls,
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
@@ -51,6 +52,7 @@ import {
   setDeploySecrets,
   storageLogin,
 } from "../provision";
+import { formatEdgeOriginTokenSecret } from "../provision/edge-origin-token";
 import { originTlsSecret } from "../provision/origin-tls";
 import { PORTAINER_SECRETS_RECORD, portainerDeploySecrets } from "../provision/secrets";
 import {
@@ -74,6 +76,7 @@ import { codeOf, hintOf, reasonOf } from "../shared/errors";
 import { moveProvider } from "../shared/vps-target";
 import { readWorkflowScripts } from "../shared/workflow-scripts";
 import { bucketKeys, copyBucket, createBucket, movingBucket, renameBucket } from "./bucket";
+import { edgeMove, edgeOriginSecret, newOriginCertificate, recordEdgeOrigin } from "./edge";
 import { oldSideTarget, previousCloud } from "./layouts";
 import { isLostMove, lostImage, newSideExists, requireStillLost, rolledBackTo } from "./lost";
 import { endLostLeftovers } from "./lost-leftovers";
@@ -101,7 +104,14 @@ import {
 } from "./session";
 import { composeProject, moveSide, placeWords, sideTarget, sideWords } from "./sides";
 import type { MoveSide } from "./sides/types";
-import { ABORT_COMMAND, approveCommand, managedDns, providerWords, RUN_COMMAND } from "./texts";
+import {
+  ABORT_COMMAND,
+  approveCommand,
+  edgeName,
+  providerWords,
+  RUN_COMMAND,
+  rootSwitches,
+} from "./texts";
 import type { RetargetGitHubApi, RetargetOptions, RetargetResult } from "./types";
 import { copiesData, stepBefore } from "./window";
 
@@ -277,6 +287,8 @@ export async function createStep(session: MoveSession): Promise<RetargetResult |
   if (!made) await beforeLostPlan(session);
   // What a lost server OpsCrew created left at its provider goes with this plan.
   const leaves = lost && isCloudProvider(move.from.target.provider);
+  // An edge that takes its origin through its API gets it at the switch.
+  const originInRoot = lost && edgeMove(session.plan) && !usesOriginMtls(session.plan);
   const outcome = await planThenApply(session, {
     action: "create",
     files,
@@ -303,9 +315,14 @@ export async function createStep(session: MoveSession): Promise<RetargetResult |
                   `What it deletes is only what ${old} left at ${placeWords(move.from.target)}, such as its firewall and its SSH key. No server, volume or snapshot is deleted there.`,
                 ]
               : []),
-            ...(managedDns(session.plan)
+            ...(rootSwitches(session.plan) && !edgeMove(session.plan)
               ? [
                   `It points ${domain} at the new ${fresh.noun} too; the app answers there once OpsCrew has deployed it.`,
+                ]
+              : []),
+            ...(originInRoot
+              ? [
+                  `It also points ${edgeName(session.plan)}'s origin server at the new ${fresh.noun}; the app answers there once OpsCrew has deployed it.`,
                 ]
               : []),
             `The new ${fresh.noun} costs about ${formatMoney(session.plan.cost.monthly)} per month from its creation on. Once it exists, the move can't be aborted any more.`,
@@ -348,6 +365,7 @@ export async function createStep(session: MoveSession): Promise<RetargetResult |
   }
   // The address goes to OpsCrew's local state, never into opscrew/plan.yaml.
   await recordNewServer(session, next.address);
+  if (originInRoot) await recordEdgeOrigin(session, "new");
   // The new side is billed from its creation, with the setup fee its provider charged when the
   // plan created the server. Nothing to apply means an earlier run's apply created it and stopped
   // before this step ended: the times are recorded now if they weren't, the fee once (031 US4).
@@ -645,6 +663,7 @@ export async function storeDeploySecrets(session: MoveSession, which: MoveServer
       );
     } else {
       const basicAuthEntry = await requireBasicAuthSecret(deps, plan);
+      const originToken = await edgeOriginSecret(session);
       await setDeploySecrets(
         deps,
         session.github,
@@ -659,6 +678,9 @@ export async function storeDeploySecrets(session: MoveSession, which: MoveServer
             ? { originTls: originTlsSecret(session.site.values) }
             : {}),
           ...(basicAuthEntry !== undefined ? { basicAuth: basicAuthEntry } : {}),
+          ...(originToken === undefined
+            ? {}
+            : { edgeOriginToken: formatEdgeOriginTokenSecret(originToken) }),
         }),
         environment.names,
         "retarget",
@@ -1224,6 +1246,8 @@ export async function deployStep(
   // services on the extra servers.
   const joined = await joinMoveNetwork(session);
   if (joined !== undefined) return joined;
+  const certificate = await newOriginCertificate(session);
+  if (certificate !== undefined) return certificate;
   const words = sideWords(plan.target, "new");
   // A server's deploys bring up only the image and the services until the window copied the data.
   const waits = side.markMove !== undefined && copiesData(plan);

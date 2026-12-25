@@ -103,7 +103,7 @@ async function lookAtServer(
  * replaced, or set up, from another computer. This computer's record counts only while the server
  * can't be asked.
  */
-async function certificateInstalled(
+export async function certificateInstalled(
   deps: Pick<PhaseDeps, "paths">,
   plan: DeployPlan,
   server: () => Promise<NetworkServer>,
@@ -503,7 +503,7 @@ export async function originCertificateStep(
     before?: string | undefined;
     server: () => Promise<NetworkServer>;
     command: string;
-    phase: ProvisionPhase;
+    phase: ProvisionPhase | "retarget";
     planOnly?: boolean;
   },
 ): Promise<HostPlanOutcome | undefined> {
