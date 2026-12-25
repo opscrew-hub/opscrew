@@ -213,6 +213,16 @@ variable "environment" {\n  default = "prod"\n}\n\n${database}`,
       const [settings] = Array.isArray(made.settings) ? made.settings : [];
       const larger = id === "aws" ? {} : { settings: [{ ...settings, disk_size: 64 }] };
       expect(await changedBy(larger)).toEqual([]);
+      // Nor does it upgrade an older one, whatever version the files have (feature 104).
+      const mysql = kind === "mysql";
+      const older =
+        id === "gcp"
+          ? { database_version: mysql ? "MYSQL_8_0" : "POSTGRES_16" }
+          : {
+              engine_version: mysql ? "8.0.39" : "16.4",
+              engine_version_actual: mysql ? "8.0.39" : "16.4",
+            };
+      expect(await changedBy({ ...larger, ...older })).toEqual([]);
       // The plan does compare: something else that differs is a change.
       expect(await changedBy({ ...larger, ...resized })).toHaveLength(1);
     },

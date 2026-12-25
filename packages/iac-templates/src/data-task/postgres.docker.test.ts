@@ -484,6 +484,41 @@ CREATE ROLE reader LOGIN;`,
     expect(Date.now() - from).toBeLessThan(10_000);
   });
 
+  it("changes the names while several copies of the app keep connecting", () => {
+    fresh(live, 40);
+    // Each opens a connection, writes, and opens the next at once, whatever it was told.
+    const write = "INSERT INTO shop.orders (item, note) VALUES (1, 'again')";
+    const again = `until [ -e /tmp/stop ]; do psql -X -q -U opscrew -d app -c "${write}"; done`;
+    const apps = Array.from({ length: 6 }, () => world.background(live, ["sh", "-c", again]));
+    try {
+      expect(copies().last).toMatch(/^done job=copy tables=4 rows=\d+$/);
+      // They are all back, on the new data: what they write goes there.
+      const had = Number(orders());
+      expect(had).toBeGreaterThanOrEqual(25);
+      sql(live, "SELECT pg_sleep(2);");
+      expect(Number(orders())).toBeGreaterThan(had);
+      expect(run("undo", { DATA_RUN: "snap-1" }).last).toBe("done job=undo back=yes");
+      expect(Number(orders())).toBeGreaterThan(40);
+    } finally {
+      world.exec(live, ["touch", "/tmp/stop"], "");
+      for (const one of apps) one.kill();
+    }
+    sql(live, "SELECT pg_sleep(1);");
+    world.exec(live, ["rm", "/tmp/stop"], "");
+  });
+
+  it("says how large the databases are, and changes nothing", () => {
+    fresh(live, 40);
+    const before = look();
+    const { last } = run("look");
+    expect(last).toMatch(
+      /^done job=look run=- at=- app=in back=yes free=yes bytes=\d{7,} others=\d{7,}$/,
+    );
+    expect(look()).toBe(before);
+    expect(run("look", { DATA_NAME: "missing" }).last).toContain("reason=no-database");
+    expect(run("look", { DATA_HOST: "nowhere" }).last).toContain("reason=unreachable app=unknown");
+  });
+
   it("puts an empty copy in the live one's place", () => {
     fresh(live, 40);
     fresh(copy, 0);

@@ -69,6 +69,14 @@ terminal. The options below are terminal-only.
   `npx opscrew retarget --to <target> --server-lost app --key-file <age key file>` instead: it sets
   the app up on a new server and brings the newest copy back in the same run.
 
+On AWS, Azure and Google Cloud the app's own database gets the snapshot's data through a paid
+throwaway database server, in up to a few hours. The dialog says how long the app is away (seconds, or
+with MySQL as long as the load takes), what brings back the present data, and the price: pass that on.
+Keep this app open until the result comes. After any stop, the same call goes on; the user can run
+`npx opscrew restore --undo` in their terminal instead, which puts back what the app had where the
+database still has it. Until one of them has ended the restore, tell the user not to deploy. The other
+options above don't apply there.
+
 ## Proving one restores (a drill)
 
 A drill restores a snapshot into a throwaway copy with no internet, starts the app on it, checks
@@ -78,10 +86,17 @@ dialog. A drill that doesn't pass comes back as an error with its summary: say w
 Without dialogs, the user runs `npx opscrew restore --drill [<id>]` in their terminal, which also
 takes `--only <service>`, `--keep` (keep the copy to look at) and `--remove` (remove a kept copy).
 
+On AWS, Azure and Google Cloud the copy is a paid database server for up to a few hours, so say that
+first; the dialog shows its price. The drill reads every table and doesn't start the app. When the
+result says that the server may still be there, give the user its name and what the result says to
+do. The drill runs from this app: tell the user to keep it open until the result comes, or the server
+stays and costs money until `npx opscrew restore --drill --remove`.
+
 ## Deleting one
 
 `npx opscrew snapshot delete <id>` removes it for good after the user types its id, with its
-encrypted copy off the server. A whole-server snapshot is deleted at its provider.
+encrypted copy off the server. A whole-server snapshot is deleted at its provider. On AWS, Azure and
+Google Cloud only the ones taken by hand can be deleted, and none of a MySQL database on Azure.
 
 ## A snapshot of the whole server
 

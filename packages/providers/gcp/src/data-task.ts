@@ -244,6 +244,9 @@ export async function runGcpDataTask(
   async function ended(name: string): Promise<Record<string, unknown>> {
     let silent = 0;
     for (let poll = 0; poll < (deps.maxPollAttempts ?? POLLS); poll++) {
+      if (input.stop?.aborted === true) {
+        throw new GcpProviderError("COMMAND_FAILED", "OpsCrew stopped waiting for the data task.");
+      }
       // Two hours outlast a lost connection.
       const its = await execution(name).catch((error: unknown) => {
         if (++silent >= SILENT_POLLS) throw error;
@@ -289,6 +292,7 @@ export async function runGcpDataTask(
   }
 
   let name = await running();
+  if (input.lookOnly === true) return { lines: [] };
   try {
     name ??= await start();
     const its = await ended(name);

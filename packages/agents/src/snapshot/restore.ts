@@ -17,8 +17,10 @@
  *   the snapshots' folder first ({@link copyToServer}); the servers never hold the key.
  * Nothing it prints, audits or asks holds a password, a key, an address or data.
  */
+import { APP_CONTROL_RUN_ID_ERE } from "@opscrew/connector-ssh-host";
 import type { CommandResult } from "@opscrew/contracts";
 import {
+  closedTest,
   errorMessage,
   HOLD_FILE,
   listText,
@@ -32,6 +34,7 @@ import {
   RESTORE_STUCK,
   restoreApprovalLine,
   type SnapshotPart,
+  STOPPED_MARKER,
   shellQuote,
   snapshotParts,
 } from "@opscrew/iac-templates";
@@ -43,6 +46,7 @@ import {
   linuxGsmOf,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
+import { windowOpenSince } from "../cloudflare-move/progress";
 import type { PhaseDeps } from "../context";
 import { requireNoUnfinishedMove, requireUnlockedHost } from "../crypt";
 import { requireNoGameMigration } from "../game-migrate";
@@ -52,6 +56,8 @@ import { APPROVAL_SECONDS } from "../rollback/database";
 import { ON_DEMAND_FIELDS } from "../shared/created-copies";
 import { requireNoLeftPool } from "../shared/pool-record";
 import { serverWords } from "../shared/server-address";
+import { snapshotsAtCloud } from "./cloud";
+import { restoreAtCloud, type UndoneRestore, undoAtCloud } from "./cloud-restore";
 import { ensureColdFence } from "./cold-fence";
 import { coldPostgresPlan, coldPostgresScript, coldReceipt } from "./cold-postgres";
 import { requireNoFinishingCopies } from "./finishing-copies";
@@ -575,6 +581,16 @@ interface Stuck {
   copy?: string;
 }
 
+/** What {@link UNMARK_STOPPED} prints when there was a mark. */
+const UNMARKED = "opscrew-unmarked";
+
+/**
+ * Takes the mark of `opscrew stop` away once a restore started the app (#590), as a start does; not
+ * while the app is closed for maintenance, which starts nothing, and never the mark of anything else
+ * (a promotion, a move), which ends it itself.
+ */
+const UNMARK_STOPPED = `if [ -f ${STOPPED_MARKER} ] && ! ${closedTest()} && grep -qE '"runId":"${APP_CONTROL_RUN_ID_ERE}"' ${STOPPED_MARKER}; then rm -f ${STOPPED_MARKER} && echo ${UNMARKED}; fi`;
+
 /** The command that ends a restore's hold on the app's server by hand, once its data is whole. */
 function resumeCommand(run: SnapshotRun): string {
   return markerOnly(run) ? `rm ${HOLD_FILE}` : "sh snapshot.sh resume";
@@ -769,6 +785,9 @@ async function restoreEach(
   const script = (command: "hold" | "resume") =>
     marker ? MARKER_COMMANDS[command] : scriptCommand([command]);
   const appRun = (command: string) => app.run(command, READ_TIMEOUT_MS).catch(unanswered);
+  // A Cloudflare move under way relies on the mark, also when `opscrew stop` left it before. Read
+  // before anything changes: a record that can't be read stops the restore here.
+  const moving = !native && (await windowOpenSince(deps.paths)) !== undefined;
   // Again right before the hold: something else may have taken one since the approval.
   const before = await readHoldFile(run, app);
   refuseOtherHold(before?.text, flags);
@@ -786,7 +805,32 @@ async function restoreEach(
     writeHoldLines(unfinished, { game: starts });
   /** Lets the app go again, or leaves it held for what an earlier restore left. */
   const release = async (left: readonly UnfinishedService[]) => {
-    if (left.length === 0) return appRun(script("resume"));
+    if (left.length === 0) {
+      if (native || moving) return appRun(script("resume"));
+      const unmarked = ({ exitCode, stdout }: CommandResult) =>
+        exitCode === 0 && stdout.split(/\r?\n/).includes(UNMARKED);
+      const note = (host: ScriptHost) =>
+        auditOn(
+          run,
+          host,
+          "take away the mark of a stopped app",
+          `${id}: the restore started the app`,
+        );
+      const resumed = await appRun(`${script("resume")} && ${UNMARK_STOPPED}`);
+      if (unmarked(resumed)) {
+        await note(app);
+        for (const host of hosts.values()) {
+          if (host.server === APP_SERVER) continue;
+          if (unmarked(await host.run(UNMARK_STOPPED, READ_TIMEOUT_MS).catch(unanswered))) {
+            await note(host);
+          }
+        }
+        deps.reporter.info(
+          `\`opscrew stop\` had stopped the app, and the restore started it, so it no longer counts as stopped. If a service of it still doesn't run, \`opscrew start${flags}\` starts it.`,
+        );
+      }
+      return resumed;
+    }
     const kept = await appRun(write(left));
     if (kept.exitCode !== 0) {
       deps.reporter.warn(
@@ -944,8 +988,9 @@ export async function restoreSnapshot(
   const run = await snapshotRun(deps, services);
   requireNoGameMigration(run.plan, `opscrew restore${run.flags}`, { flags: run.flags });
   if (run.plan.target.provider === "hosting") return restoreHostingSnapshot(run, id, options);
-  requireSnapshotId(id);
   hideIdentity(run, options.identity);
+  if (snapshotsAtCloud(run)) return restoreAtCloud(run, id, options);
+  requireSnapshotId(id);
   const target = snapshotTarget(run);
   if (target === "servers" && hasRemoteAppCopies(run.plan)) {
     throw new OpsCrewError(
@@ -969,4 +1014,24 @@ export async function restoreSnapshot(
   }
   if (target === "portainer") return restoreInPortainer(run, services, id, options);
   return restoreOnHosts(run, services, id, options, target === "computer");
+}
+
+/**
+ * `opscrew restore --undo`: ends a restore at a cloud that was cut, with the data the app had before
+ * it. On a server, in Portainer and on a hosting account a restore undoes itself when it fails.
+ * @throws OpsCrewError `PHASE_PRECONDITION` elsewhere, and as {@link undoAtCloud} says.
+ */
+export async function undoRestore(
+  deps: PhaseDeps,
+  options: Pick<RestoreSnapshotOptions, "services"> = {},
+): Promise<UndoneRestore> {
+  const run = await snapshotRun(deps, options.services ?? {});
+  if (snapshotsAtCloud(run)) return undoAtCloud(run);
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `Only a restore on AWS, Azure or Google Cloud is undone with --undo. ${NOTHING_CHANGED}`,
+    {
+      hint: `Elsewhere a restore takes a snapshot of the data first and names it: \`opscrew restore <its id>${run.flags}\` puts that back.`,
+    },
+  );
 }

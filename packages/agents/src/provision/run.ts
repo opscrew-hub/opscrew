@@ -201,7 +201,7 @@ import {
   requireSourceOnHost,
 } from "../shared/git-platform";
 import { hostPlanFile } from "../shared/host-plan";
-import { hostView } from "../shared/managed-cloud";
+import { hostView, managedDeployed } from "../shared/managed-cloud";
 import { placedEngine, requireOwnPlace } from "../shared/managed-place";
 import { cacheTlsNote, managedAppServices } from "../shared/managed-services";
 import {
@@ -233,6 +233,9 @@ import {
 import { requirePortsApart, sharedPortsOf } from "../shares/ports";
 import { sharedWebProblem, webSourcesMisfit } from "../shares/web";
 import { letsIn } from "../shares/web-ports";
+import { databaseAt } from "../snapshot/cloud";
+import { deletesOldVersions } from "../snapshot/cloud-files-text";
+import { requireNoUnfinishedRestore } from "../snapshot/cloud-restore-record";
 import { neverRan } from "../snapshot/never-ran";
 import { takeSnapshot } from "../snapshot/take";
 import { deployShell } from "../status/certificates";
@@ -4334,6 +4337,11 @@ async function provisionManagedCloud(
   let plan = designed;
   const chosen = await chooseEngine(deps, plan.infra.engine, options.services?.engine);
   await requireOwnPlace(deps, plan, { command: "provision", engine: chosen });
+  if (options.planOnly !== true && (await managedDeployed(deps.paths, plan))) {
+    await requireNoUnfinishedRestore(deps, plan, "change the infrastructure", () =>
+      databaseAt(deps, plan, chosen),
+    );
+  }
   // OpsCrew 0.2.17 and older designed a further app here without its key, which the names of its
   // GitHub variables and secrets need: without it they are the first app's.
   const key = deps.paths.app;
@@ -4480,10 +4488,22 @@ async function provisionManagedCloud(
           appNote: await managedCacheNote(deps, plan, arch?.facts),
         })
       : {};
+  // The plan's own counts don't say that it takes a name when it is a rule that deletes.
+  const typedName =
+    options.planOnly !== true
+      ? undefined
+      : "typedName" in result && typeof result.typedName === "string"
+        ? result.typedName
+        : deletesOldVersions(result.planSummary)
+          ? plan.app.name
+          : undefined;
   return {
     applied: result.applied,
     outputs: result.applyResult?.outputs ?? {},
     planHash: result.planSummary.planHash,
+    ...(typedName === undefined
+      ? {}
+      : { typedNames: { [result.planSummary.planHash]: { phrase: typedName, deletes: true } } }),
     ...(result.dnsPlanHash === undefined ? {} : { cloudflarePlanHash: result.dnsPlanHash }),
     ...pr,
   };

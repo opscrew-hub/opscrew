@@ -1,0 +1,1032 @@
+/**
+ * `opscrew restore <id>` and `opscrew restore --undo` of an app on AWS, Azure or Google Cloud (feature
+ * 104, plan.md decisions 2 to 6): the cloud restores a snapshot into a throwaway server
+ * (`./cloud-copy`), and the data task copies that server's data into the app's own database, whose
+ * server stays as it is.
+ *
+ * It can be cut off anywhere. The database itself says how far it came (the data task's `look`),
+ * the run is named by its snapshot alone, and the throwaway server stays at the cloud until the
+ * restore has ended, so the same command goes on from any computer. The record beside the state
+ * (`./cloud-restore-record`) adds what the cloud doesn't say.
+ */
+import type { ManagedCloudDatabaseFacts, ManagedCloudSnapshotEntry } from "@opscrew/contracts";
+import {
+  canonicalJson,
+  errorText,
+  listText,
+  OpsCrewError,
+  realSleep,
+  sha256Hex,
+} from "@opscrew/core";
+import { runAwsVerify } from "../aws/operations";
+import { runAzureVerify } from "../azure/operations";
+import { runGcpVerify } from "../gcp/operations";
+import { NOTHING_CHANGED } from "../promote/shared";
+import { databasePassword } from "../provision/managed-values";
+import {
+  type DataTaskFailed,
+  type DataTaskFound,
+  type DataTaskJob,
+  type DataTaskResult,
+  requireDataTask,
+  requireFreeDataTask,
+  runDataTask,
+} from "../shared/data-task";
+import {
+  accountText,
+  managedCloudName,
+  requireManagedAccount,
+  requireSameAccount,
+} from "../shared/managed-cloud";
+import {
+  audited,
+  backupsOf,
+  cloudDatabase,
+  engineOf,
+  olderPackage,
+  place,
+  UNFINISHED,
+} from "./cloud";
+import {
+  type CopyPlace,
+  copyPrefix,
+  type FoundCopies,
+  findCopies,
+  makeCopy,
+  makesCopies,
+  removeCopy,
+  unmarkedText,
+} from "./cloud-copy";
+import {
+  named,
+  outputsWithTask,
+  pickBackup,
+  requireLastingSignIn,
+  settled,
+  signInLine,
+} from "./cloud-drill";
+import { chooseWay, restoreLines, takesNone } from "./cloud-restore-plan";
+import {
+  type RestoreRecord,
+  type RestoreWay,
+  readRestoreRecord,
+  restoreRun,
+  snapshotKey,
+  type UnfinishedRestore,
+  writeRestoreRecord,
+} from "./cloud-restore-record";
+import {
+  type RestoredSnapshot,
+  type RestoreSnapshotOptions,
+  typedApprovalRefused,
+} from "./restore-checks";
+import { requireNoDeployOrMove, type SnapshotRun, unseenDeployLines } from "./run";
+
+/** How often the cloud is asked, and for how long at most: 15 seconds, for two hours. */
+const POLL_MS = 15_000;
+const POLLS = 480;
+/** The looks in a row without an answer after which a wait ends. */
+const SILENT_POLLS = 8;
+/** How often the app is asked whether it answers on the old data: for two minutes. */
+const ANSWER_POLLS = 8;
+/** What ends a load that the same run again would only repeat. */
+const FIXED = new Set(["password-rules", "bad-user", "not-loadable", "permission", "no-space"]);
+
+const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z$/;
+
+/** One run at the cloud: where the database is, what it has, and who may change it. */
+interface Session {
+  readonly run: SnapshotRun;
+  readonly at: CopyPlace;
+  readonly outputs: Readonly<Record<string, unknown>>;
+  /** The database's user and name, as the app has them. */
+  readonly user: string;
+  readonly database: string;
+  readonly password: string;
+  readonly account: string;
+  readonly facts: ManagedCloudDatabaseFacts;
+  readonly copies: FoundCopies;
+  readonly live: DataTaskFound;
+  readonly signInEndsAt: string | undefined;
+  readonly sleep: (ms: number) => Promise<void>;
+  record: RestoreRecord;
+}
+
+const failure = (message: string, hint: string) =>
+  new OpsCrewError("COMMAND_FAILED", message, { hint });
+
+const again = ({ flags }: SnapshotRun, id: string) => `opscrew restore ${id}${flags}`;
+const undoing = ({ flags }: SnapshotRun) => `opscrew restore --undo${flags}`;
+
+/** Runs `job` of the data task as `name`. */
+function task(
+  s: Pick<Session, "run" | "at" | "outputs" | "password">,
+  name: string,
+  job: DataTaskJob,
+  stop?: AbortSignal,
+): Promise<DataTaskResult> {
+  const { plan, environment } = s.run;
+  return runDataTask({
+    connector: s.at.connector,
+    appName: plan.app.name,
+    environment,
+    region: s.at.region,
+    outputs: s.outputs,
+    password: s.password,
+    run: name,
+    job,
+    ...(stop === undefined ? {} : { stop }),
+  });
+}
+
+/**
+ * Waits for a run of the data task that an earlier restore started and that goes on by itself.
+ * @throws what the cloud says, when no restore is known to have started one.
+ */
+async function waitUntilFree(
+  s: Pick<Session, "run" | "at" | "outputs" | "sleep">,
+  unfinished: boolean,
+): Promise<void> {
+  const { deps, plan, environment } = s.run;
+  const { connector, region } = s.at;
+  const input = { connector, appName: plan.app.name, environment, region, outputs: s.outputs };
+  for (let poll = 0; ; poll++) {
+    try {
+      return await requireFreeDataTask(input);
+    } catch (error) {
+      if (!unfinished || poll >= POLLS || !errorText(error).includes("still runs")) throw error;
+      if (poll === 0) {
+        deps.reporter.step(
+          `The data task still runs ${place(plan)}, from an earlier restore: OpsCrew waits until it ends, two hours at most, and then goes on`,
+        );
+      }
+      await s.sleep(POLL_MS);
+    }
+  }
+}
+
+/** The app's database, at a cloud whose package can restore it. */
+async function databaseOf(run: SnapshotRun, command: string): Promise<CopyPlace> {
+  const at = await cloudDatabase(run, command);
+  const { connector } = at;
+  if (!makesCopies(connector)) throw olderPackage(run.plan, "restore a snapshot");
+  return { ...at, connector };
+}
+
+/** What there is before anything is asked, read-only. */
+async function session(run: SnapshotRun, at: CopyPlace): Promise<Session> {
+  const { deps, plan, services } = run;
+  const { region, service, instance, plugin, connector } = at;
+  const { outputs, user } = await outputsWithTask(run, at);
+  const { name: database } = requireDataTask(connector, outputs).database;
+  await requireNoDeployOrMove(run, "restore a snapshot");
+  const account = await requireManagedAccount(deps, plugin, connector);
+  const password = await databasePassword(deps);
+  if (password === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `This computer doesn't have the password of the app's database, which a restore needs. ${NOTHING_CHANGED}`,
+      {
+        hint: "Bring it here with `opscrew secrets restore`, then run this command again.",
+      },
+    );
+  }
+  deps.redactor.addLiteral(password, "database-password");
+  const signInEndsAt = await connector.signInEndsAt?.();
+  requireLastingSignIn(run, signInEndsAt);
+  const record = await readRestoreRecord(deps);
+  const copies = await findCopies(at, "restore");
+  if (copies.unmarked.length > 0) {
+    deps.reporter.warn(unmarkedText(copies.unmarked, plan.target.provider));
+  }
+  const facts = await connector.readDatabase({ region, service, instance });
+  const sleep = services.sleep ?? realSleep;
+  await waitUntilFree(
+    { run, at, outputs, sleep },
+    record.unfinished !== undefined || copies.own.length > 0,
+  );
+  deps.reporter.step(
+    `Looking at the app's database ${place(plan)} with OpsCrew's data task, which changes nothing: this can take minutes`,
+  );
+  const found = await task({ run, at, outputs, password }, "look", { job: "look" });
+  if (!found.ok || found.found === undefined) {
+    const { message, hint } = found as DataTaskFailed;
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `OpsCrew couldn't look at the app's database. ${message} ${NOTHING_CHANGED}`,
+      { hint },
+    );
+  }
+  return {
+    ...{ run, at, outputs, user, database, password, account, facts, copies, signInEndsAt, sleep },
+    live: found.found,
+    record,
+  };
+}
+
+/** Notes how far the restore came. What is done stays done, so a full disk here is a warning. */
+async function note(s: Session, change: Partial<UnfinishedRestore>): Promise<void> {
+  if (s.record.unfinished === undefined) return;
+  await keep(s, { ...s.record, unfinished: { ...s.record.unfinished, ...change } });
+}
+async function keep(s: Session, record: RestoreRecord): Promise<void> {
+  s.record = record;
+  const { deps } = s.run;
+  await writeRestoreRecord(deps, record).catch((error: unknown) => {
+    deps.reporter.warn(
+      `OpsCrew couldn't write its record of the restore: ${deps.redactor.redact(errorText(error))}`,
+    );
+  });
+}
+const ended = async (s: Session) => {
+  const { unfinished: _done, ...rest } = s.record;
+  await keep(s, rest);
+};
+
+/** Deletes the throwaway servers `ids`; what the user is told of those that may still be there. */
+async function removeServers(s: Session, ids: readonly string[]): Promise<string | undefined> {
+  const { deps, plan } = s.run;
+  const left: string[] = [];
+  for (const id of ids) {
+    deps.reporter.step(
+      `Deleting the throwaway database server ${id} ${place(plan)}: this can take minutes`,
+    );
+    const removal = await removeCopy(deps, s.at, "restore", id, () => "listed", s.sleep);
+    if (removal.state === "left") left.push(`${id} is gone (${removal.why})`);
+  }
+  if (left.length === 0) return undefined;
+  const cloud = managedCloudName(plan.target.provider);
+  return `OpsCrew couldn't confirm that the throwaway database server ${left.join(", nor that ")}. It costs money until it is deleted: run \`${undoing(s.run)}\`, which looks for it again, or delete it in ${cloud}'s console.`;
+}
+
+/** Whether the app answers at its address; undefined when that can't be told. */
+async function answers({ run }: Session): Promise<boolean | undefined> {
+  const { deps, plan, services } = run;
+  try {
+    const engine = await services.engine?.(plan.infra.engine);
+    const options = { plan, ...(engine === undefined ? {} : { engine }) };
+    const { provider } = plan.target;
+    const { checks } =
+      provider === "aws"
+        ? await runAwsVerify(deps, options)
+        : provider === "azure"
+          ? await runAzureVerify(deps, options)
+          : await runGcpVerify(deps, options);
+    return checks.find(({ id }) => id.endsWith("-https-endpoint"))?.ok;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Takes the snapshot that brings back what the app has now, and waits until it is done. */
+async function wayBack(s: Session, stop: AbortSignal | undefined): Promise<string> {
+  const { deps } = s.run;
+  const { connector, region, service, instance, plugin } = s.at;
+  const cloud = managedCloudName(plugin.id);
+  const stamp = deps.clock.now().toISOString().replace(/\.\d+/, "");
+  if (takesNone(plugin.id, s.facts.size)) return stamp;
+  deps.reporter.step(
+    `${cloud} takes a snapshot of the database as it is now, the way back: this can take minutes`,
+  );
+  const { id } = await connector.takeSnapshot({
+    region,
+    service,
+    instanceId: instance,
+    snapshotId: `${instance}-before-restore-${stamp.replace(/[-:]/g, "").toLowerCase()}`,
+  });
+  await note(s, { wayBack: id });
+  let silent = 0;
+  for (let poll = 0; poll < POLLS; poll++) {
+    stop?.throwIfAborted();
+    const found = await backupsOf(s.at).catch((error: unknown) => {
+      if (++silent >= SILENT_POLLS) throw error;
+      return undefined;
+    });
+    if (found !== undefined) silent = 0;
+    const status = found?.find((one) => one.id === id)?.status;
+    if (status !== undefined && !UNFINISHED.test(status)) return id;
+    if (status !== undefined && /fail|delet/i.test(status)) {
+      throw new Error(
+        `${cloud} couldn't take the snapshot ${id}: it says ${status.toLowerCase()}.`,
+      );
+    }
+    await s.sleep(POLL_MS);
+  }
+  throw new Error(`${cloud} didn't finish the snapshot ${id} in the two hours OpsCrew waits.`);
+}
+
+/** The snapshot `id`, or on Azure the point in time it says. */
+async function chosen(
+  run: SnapshotRun,
+  at: CopyPlace,
+  id: string,
+): Promise<{ backup: ManagedCloudSnapshotEntry; point: boolean }> {
+  if (at.plugin.id !== "azure" || !TIME.test(id)) {
+    return { backup: await pickBackup(run, at, id, "restore"), point: false };
+  }
+  const [then, now] = [Date.parse(id), run.deps.clock.now().getTime()];
+  const { region, service, instance, connector } = at;
+  const { keepsDays: days } = await connector.readDatabase({ region, service, instance });
+  if (Number.isNaN(then) || then >= now || now - then > days * 86_400_000) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Azure can't go back to ${id}: it keeps ${days} days, up to now. ${NOTHING_CHANGED}`,
+      { hint: `\`opscrew snapshot list${run.flags}\` shows the snapshots.` },
+    );
+  }
+  const engine = engineOf(service);
+  return {
+    backup: { id, service, engine, createdAt: new Date(then).toISOString(), status: "available" },
+    point: true,
+  };
+}
+
+/** @throws OpsCrewError `INVALID_INPUT` for an option that a cloud's snapshot has nothing for. */
+function refuseOptions(run: SnapshotRun, id: string, o: RestoreSnapshotOptions, kind: string) {
+  const cloud = managedCloudName(run.plan.target.provider);
+  const why =
+    o.from !== undefined
+      ? `${cloud} keeps the snapshots itself, so there is no copy off it to restore from.`
+      : o.allowOtherVersion === true
+        ? `A snapshot at ${cloud} doesn't say which version of the app ran, so there is none to allow.`
+        : o.only !== undefined && o.only !== kind
+          ? `A snapshot at ${cloud} holds the app's database (${kind}) alone, not ${o.only}.`
+          : undefined;
+  if (why === undefined) return;
+  throw new OpsCrewError("INVALID_INPUT", `${why} ${NOTHING_CHANGED}`, {
+    hint: `Run \`${again(run, id)}\` without that option.`,
+  });
+}
+
+/** What Ctrl-C does now, by how far the run is. */
+type Phase = "before" | "load" | "after";
+
+/**
+ * Puts the snapshot `id` in the place of the app's database (see the module's comment).
+ * @throws OpsCrewError `PHASE_PRECONDITION`, `INVALID_INPUT`, `CREDENTIALS_INVALID` and
+ * `APPROVAL_REFUSED`, when nothing changed, and `COMMAND_FAILED`, whose message says whether the app
+ * has its database and whose hint has the command that goes on or undoes.
+ */
+export async function restoreAtCloud(
+  run: SnapshotRun,
+  id: string,
+  options: RestoreSnapshotOptions,
+): Promise<RestoredSnapshot> {
+  const { deps, plan, environment, flags } = run;
+  const { provider } = plan.target;
+  const cloud = managedCloudName(provider);
+  const at = await databaseOf(run, `restore ${id}`);
+  const { service, region, instance, plugin, connector } = at;
+  const kind = engineOf(service);
+  refuseOptions(run, id, options, kind);
+  const { backup, point } = await chosen(run, at, id);
+
+  // 1. What there is, read-only.
+  const seen = await session(run, at);
+  const { facts, copies } = seen;
+  const name = restoreRun(backup.id);
+  const copyId = `${copyPrefix(instance, "restore")}${snapshotKey(backup.id)}`;
+  const earlier = seen.record.unfinished;
+  const kept = copies.own.some((one) => one.id === copyId);
+  // It was cut after the database was done with it, so a second load would lose what the app wrote since.
+  const onlyServer =
+    seen.live.at === "none" && earlier?.run === name && earlier.step === "loaded" && kept;
+  const s: Session = onlyServer
+    ? { ...seen, live: { ...seen.live, at: "loaded", run: name, free: false } }
+    : seen;
+  const { live } = s;
+  const mine = live.run === name;
+  if (!live.free && !mine) throw await otherRun(s);
+  const loaded = live.at === "ready" || live.at === "loaded";
+  const picked = way(s, kind, backup.id);
+  const server =
+    earlier?.run === name && copies.own.some((one) => one.id === earlier.server?.id)
+      ? earlier.server
+      : undefined;
+  const leftovers = copies.own.filter((one) => one.id !== server?.id || loaded);
+  const before = live.back ? undefined : earlier?.wayBack;
+
+  // 2. The approval.
+  const hash = sha256Hex(
+    canonicalJson({
+      environment,
+      kind: "restore",
+      app: plan.app.name,
+      cloud: provider,
+      account: s.account,
+      region,
+      service,
+      instance,
+      database: s.database,
+      snapshot: backup.id,
+      way: picked.way,
+      found: { at: live.at, app: live.app, back: live.back, run: live.run ?? "" },
+      copy: loaded ? "" : copyId,
+      reused: server !== undefined,
+      ...facts,
+      leftovers: leftovers.map((one) => one.id).sort(),
+    }),
+  );
+  const approval = await deps.approvals.request({
+    kind: "remote-exec",
+    title: `Restore the ${point ? "database as it was at" : "snapshot"} ${backup.id} of ${environment} on ${cloud}`,
+    details: [
+      ...restoreLines({
+        ...{ provider: plugin.id, kind, environment, flags, database: s.database, instance },
+        ...{ service, region, backup, point, facts, live, chosen: picked, copyId },
+        account: accountText(plugin, s.account),
+        loads: s.record.loads,
+        reused: server !== undefined,
+        leftovers,
+        unknown: kept && earlier?.run !== name,
+        wayBack: before,
+        signIn: `${signInLine(plugin.id, s.signInEndsAt)} run \`${again(run, backup.id)}\` again.`,
+        canStop: options.stop !== undefined,
+      }),
+      ...unseenDeployLines(run),
+      `Typing ${plan.app.name} approves it.`,
+      `Restore hash: ${hash}`,
+    ].join("\n"),
+    planHash: hash,
+    allowDestroy: true,
+    confirmPhrase: plan.app.name,
+  });
+  if (!approval.approved) {
+    throw typedApprovalRefused(
+      `The snapshot ${backup.id} was not restored`,
+      approval.reason,
+      again(run, backup.id),
+      plan.app.name,
+      hash,
+    );
+  }
+  await deps.approvals.assertApprovedRemoteExec(hash);
+  requireLastingSignIn(run, s.signInEndsAt);
+  await requireSameAccount(deps, plugin, connector, s.account);
+
+  const unfinished: UnfinishedRestore = {
+    snapshot: backup.id,
+    run: name,
+    hash,
+    startedAt: deps.clock.now().toISOString(),
+    step: loaded ? "loaded" : "copy",
+    way: picked.way,
+    ...(before === undefined ? {} : { wayBack: before }),
+    ...(earlier?.run === name && earlier.answered !== undefined
+      ? { answered: earlier.answered }
+      : {}),
+    ...(server === undefined ? {} : { server }),
+  };
+  // Without this record nothing is begun.
+  s.record = { ...s.record, unfinished };
+  await writeRestoreRecord(deps, s.record);
+  await audited(run, "restore a database's snapshot", hash, `${backup.id} into ${instance}`);
+
+  let phase: Phase = loaded ? "after" : "before";
+  const stopping = options.stop?.();
+  const signal = stopping?.signal;
+  signal?.addEventListener("abort", () => deps.reporter.warn(stopText(s, phase, backup.id)), {
+    once: true,
+  });
+  try {
+    if (!loaded) {
+      await load(s, { backup, way: picked.way, server, copyId, leftovers, signal }, (now) => {
+        phase = now;
+      });
+    } else if (live.at === "ready") {
+      phase = "load";
+      const source = { host: "loaded.invalid", port: "1" };
+      await transfer(s, { source, way: picked.way, signal });
+      phase = "after";
+    }
+    return await finish(s, signal);
+  } finally {
+    stopping?.release();
+  }
+}
+
+/** The stop for another restore whose data the app has, or is about to get. */
+async function otherRun(s: Session): Promise<OpsCrewError> {
+  const { run, live, record, at } = s;
+  const cloud = managedCloudName(run.plan.target.provider);
+  const known =
+    record.unfinished?.run === live.run
+      ? record.unfinished?.snapshot
+      : (await backupsOf(at)).find((one) => restoreRun(one.id) === live.run)?.id;
+  const what = known === undefined ? "another snapshot" : `the snapshot ${known}`;
+  const goOn =
+    known === undefined
+      ? `run \`opscrew restore <id>${run.flags}\` with its snapshot (\`opscrew snapshot list${run.flags}\`)`
+      : `run \`${again(run, known)}\``;
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The restore of ${what} on ${cloud} hasn't ended: its data is loaded, and ${live.app === "in" ? "the app reaches its database" : "THE APP CAN'T REACH ITS DATABASE"}. ${NOTHING_CHANGED}`,
+    {
+      hint: `To keep that data, ${goOn}, which only ends it. ${live.back ? `To go back to what the app had before it, run \`${undoing(run)}\`.` : "What the app had before it is in the snapshot that restore took first."} Then run this command again.`,
+    },
+  );
+}
+
+/** How the data gets in, and the stop where the disk has no room or its size isn't known. */
+function way(
+  s: Session,
+  kind: "postgres" | "mysql",
+  snapshot: string,
+): { way: RestoreWay; lacks?: number } {
+  const { live, facts, record, run } = s;
+  const cloud = managedCloudName(run.plan.target.provider);
+  const { size } = record;
+  if (live.at === "ready" || live.at === "loaded") {
+    return { way: live.back ? "beside" : "in-place" };
+  }
+  if (!(facts.storageGb > 0)) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${cloud} doesn't say how large the disk of the app's database is, so OpsCrew can't tell whether the data fits. A full disk would stop the database. ${NOTHING_CHANGED}`,
+      {
+        hint: `Look in ${cloud}'s console that the database runs and shows its disk's size, then run this command again.`,
+      },
+    );
+  }
+  // Locked or emptied, it doesn't say how large it is: the data task looks at the room itself.
+  if (!live.back || live.bytes === undefined) return { way: "in-place" };
+  const source = size?.snapshot === snapshot ? size.bytes : live.bytes;
+  const picked = chooseWay(kind, facts.storageGb * 1024 ** 3, live, source);
+  if (picked.way !== undefined) return picked;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The database's disk has ${facts.storageGb} GB, and the restore needs ${(picked.needs / 1024 ** 3).toFixed(1)} GB of it, even without keeping what the app has now. ${NOTHING_CHANGED}`,
+    { hint: `Enlarge the database's disk in ${cloud}'s console, then run this command again.` },
+  );
+}
+
+/** What the user is told at Ctrl-C. */
+function stopText(s: Session, phase: Phase, id: string): string {
+  const { run } = s;
+  const cloud = managedCloudName(run.plan.target.provider);
+  switch (phase) {
+    case "before":
+      return `Stopping: the app's database is as it was before this run, and OpsCrew deletes the throwaway database server first, which can take minutes. Ctrl-C again ends OpsCrew at once and leaves the server, which costs money until \`${undoing(run)}\`.`;
+    case "load":
+      return `Stopping: the load goes on at ${cloud} by itself, and the app may not reach its database until it ends. \`${again(run, id)}\` waits for it and ends the restore.`;
+    case "after":
+      return "The app has the snapshot's data: OpsCrew only ends the restore now, which can take minutes. Ctrl-C again ends OpsCrew at once, and the same command ends the restore later.";
+  }
+}
+
+interface Load {
+  readonly backup: ManagedCloudSnapshotEntry;
+  readonly way: RestoreWay;
+  /** The server an earlier run made and that still answers. */
+  readonly server: UnfinishedRestore["server"] | undefined;
+  readonly copyId: string;
+  readonly leftovers: readonly { readonly id: string }[];
+  readonly signal: AbortSignal | undefined;
+}
+
+/** Makes the throwaway server and the way back, then puts the server's data in the app's place. */
+async function load(s: Session, o: Load, entered: (phase: Phase) => void): Promise<void> {
+  const { run, at, live, sleep } = s;
+  const { deps, plan } = run;
+  const { backup, copyId, signal } = o;
+  const making: { state?: "sent" | "refused" } = {};
+  let server = o.server;
+  try {
+    const kept = await removeServers(
+      s,
+      o.leftovers.map(({ id }) => id),
+    );
+    if (kept !== undefined) throw new Error(kept);
+    if (server === undefined) {
+      signal?.throwIfAborted();
+      deps.reporter.step(
+        `Restoring ${backup.id} into the throwaway database server ${copyId}: this can take an hour`,
+      );
+      const made = await settled(
+        makeCopy(at, {
+          use: "restore",
+          copyId,
+          backup,
+          task: s.outputs.data_task,
+          user: s.user,
+          password: s.password,
+          onRequest: (what) => {
+            making.state = what;
+          },
+          stop: signal,
+        }),
+        signal,
+        sleep,
+      );
+      server = { id: copyId, ...made };
+      await note(s, { server });
+    }
+    // Only a whole database has something to go back to.
+    if (live.back) {
+      await note(s, { step: "way-back" });
+      const wayBackId = await settled(wayBack(s, signal), signal, sleep);
+      await note(s, { wayBack: wayBackId });
+      deps.reporter.info(
+        `The way back: \`${again(run, wayBackId)}\` puts back the data as it was before this restore.`,
+      );
+    }
+    signal?.throwIfAborted();
+    await requireNoDeployOrMove(run, "restore a snapshot");
+    await requireSameAccount(deps, at.plugin, at.connector, s.account);
+    const answered = live.app === "in" ? await answers(s) : undefined;
+    if (answered !== undefined) await note(s, { answered });
+  } catch (error) {
+    const said = saidBy(s, error, signal);
+    if (server === undefined && making.state !== undefined) {
+      // Half made, it is of no use to a later run.
+      const removal = await removeCopy(
+        deps,
+        at,
+        "restore",
+        copyId,
+        () => making.state ?? "sent",
+        sleep,
+      );
+      if (removal.state === "left") {
+        deps.reporter.warn(
+          `The throwaway database server ${copyId} may still be there (${removal.why}). It costs money until it is deleted: run \`${undoing(run)}\`, or delete it in ${managedCloudName(plan.target.provider)}'s console.`,
+        );
+      }
+    }
+    throw await stopped(s, `The restore stopped before the load. ${said}`, server !== undefined);
+  }
+  entered("load");
+  await transfer(s, { source: server, way: o.way, signal });
+  entered("after");
+}
+
+/** An error's text with its hint, for the message of another. */
+function saidBy(s: Session, error: unknown, signal: AbortSignal | undefined): string {
+  if (signal?.aborted === true) return "It was stopped from here.";
+  const { redactor } = s.run.deps;
+  const { hint } = error as { hint?: unknown };
+  return redactor.redact(`${errorText(error)}${typeof hint === "string" ? ` ${hint}` : ""}`);
+}
+
+/**
+ * The end of a run that changed nothing of what the app has now. An app that has its own data gets rid
+ * of all else, so that nothing paid stays; for one that is out, all is kept for the run that goes on.
+ */
+async function stopped(s: Session, why: string, server: boolean): Promise<OpsCrewError> {
+  const { run, live } = s;
+  const { unfinished } = s.record;
+  const id = unfinished?.snapshot ?? "<id>";
+  if (!live.back) {
+    return failure(
+      `${why} THE APP CAN'T REACH ITS DATABASE, which an earlier run of a restore emptied.${server ? " The throwaway server stays for the next run, and costs money until then." : ""}`,
+      `Run \`${again(run, id)}\` again: it goes on, and the app gets the snapshot's data.`,
+    );
+  }
+  return giveUp(s, why);
+}
+
+/** Takes away all a restore left, for an app that has what it had before, or gets it back now. */
+async function giveUp(s: Session, why: string): Promise<OpsCrewError> {
+  const { run, at } = s;
+  const { deps } = run;
+  const { unfinished } = s.record;
+  const id = unfinished?.snapshot ?? "<id>";
+  let undone: string | undefined;
+  if (
+    unfinished !== undefined &&
+    (s.live.at !== "none" || unfinished.step === "load" || unfinished.step === "loaded")
+  ) {
+    await note(s, { step: "undo" });
+    // What another run left is taken away as its own.
+    const names = [...new Set([unfinished.run, s.live.run ?? unfinished.run])];
+    for (const name of names) {
+      const result = await task(s, name, { job: "undo" }).catch(
+        (error: unknown): DataTaskResult => ({
+          ok: false,
+          reason: "error",
+          app: "unknown",
+          message: saidBy(s, error, undefined),
+          hint: "",
+        }),
+      );
+      if (!result.ok && result.reason !== "other-run") undone = result.message;
+    }
+  }
+  if (undone !== undefined) {
+    return failure(
+      `${why} OpsCrew then couldn't put the database back as it was: ${undone} The app MAY NOT REACH ITS DATABASE.`,
+      `Run \`${undoing(run)}\`: it puts back what the app had. The throwaway server stays until then, and costs money.`,
+    );
+  }
+  const found = await findCopies(at, "restore").catch(() => s.copies);
+  const left = await removeServers(
+    s,
+    found.own.map((one) => one.id),
+  );
+  if (left === undefined) await ended(s);
+  await audited(
+    run,
+    "restore a database's snapshot",
+    unfinished?.hash ?? "",
+    `${id}: not restored`,
+  );
+  if (left !== undefined) deps.reporter.warn(left);
+  const back =
+    unfinished?.wayBack === undefined || TIME.test(unfinished.wayBack)
+      ? ""
+      : ` The snapshot ${unfinished.wayBack}, taken as the way back, stays.`;
+  return failure(
+    `${why} The app has its database, with the data it had before.${left === undefined ? " Nothing of the restore is left." : ""}${back}`,
+    `Run \`${again(run, id)}\` to start it again.`,
+  );
+}
+
+/** The load itself: the data task copies `source` into the app's database, tried again once. */
+async function transfer(
+  s: Session,
+  o: {
+    source: { readonly host: string; readonly port: string };
+    way: RestoreWay;
+    signal: AbortSignal | undefined;
+  },
+): Promise<void> {
+  const { run, sleep, facts } = s;
+  const { deps, plan } = run;
+  const { signal } = o;
+  const cloud = managedCloudName(plan.target.provider);
+  const { unfinished } = s.record;
+  if (unfinished === undefined) return;
+  const { snapshot, run: name } = unfinished;
+  await note(s, { step: "load" });
+  deps.reporter.step(
+    `Loading the snapshot's data into the app's database: ${o.way === "beside" ? "the app is away for seconds at the end" : "the app is away until it is done"}`,
+  );
+  const job: DataTaskJob = {
+    job: "copy",
+    source: { host: o.source.host, port: o.source.port },
+    diskBytes: facts.storageGb * 1024 ** 3,
+    ...(o.way === "in-place" ? { way: "in-place" as const } : {}),
+  };
+  const began = deps.clock.now().getTime();
+  let result: DataTaskResult | undefined;
+  let said = "";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0) {
+      deps.reporter.step("The load stopped, so OpsCrew goes on with it once more");
+      await sleep(POLL_MS);
+    }
+    try {
+      result = await settled(task(s, name, job, signal), signal, sleep);
+      if (result.ok) {
+        const seconds = (deps.clock.now().getTime() - began) / 1000;
+        await note(s, { step: "loaded" });
+        // Only a load from its start to its end says how long one takes.
+        if (attempt === 0 && s.live.at === "none" && result.bytes !== undefined) {
+          const loads = { ...s.record.loads, [o.way]: { seconds, bytes: result.bytes } };
+          await keep(s, { ...s.record, loads });
+        }
+        await audited(run, "restore a database's snapshot", unfinished.hash, `${snapshot}: loaded`);
+        return;
+      }
+      said = `${result.message} ${result.hint}`;
+      if (result.app === "in" || FIXED.has(result.reason)) break;
+    } catch (error) {
+      result = undefined;
+      said = saidBy(s, error, signal);
+      if (signal?.aborted === true) {
+        throw failure(
+          `OpsCrew stopped waiting for the load, which goes on at ${cloud} by itself. THE APP MAY NOT REACH ITS DATABASE until it ends. The throwaway server costs money until the restore has ended.`,
+          `Run \`${again(run, snapshot)}\`: it waits for the load and ends the restore. \`${undoing(run)}\` puts back what the app had, where that is still there.`,
+        );
+      }
+    }
+  }
+  if (result?.ok === false && result.bytes !== undefined && result.reason === "no-space") {
+    await keep(s, { ...s.record, size: { snapshot, bytes: result.bytes } });
+    said = `${result.message} OpsCrew knows the size of the snapshot's data now, and works out the way to load it anew.`;
+  }
+  if (result?.ok === false && result.reason === "other-run") {
+    const left = await removeServers(
+      s,
+      unfinished.server === undefined ? [] : [unfinished.server.id],
+    );
+    if (left !== undefined) deps.reporter.warn(left);
+    await ended(s);
+    throw failure(
+      `The snapshot ${snapshot} wasn't restored: another restore of this database, begun meanwhile, loaded its own data first.`,
+      `End that one: the command that began it goes on, or \`${undoing(run)}\` puts back what the app had. Then run \`${again(run, snapshot)}\` again.`,
+    );
+  }
+  // The app has a whole database, and which one only the database itself says.
+  const now = await task(s, "look", { job: "look" }).catch(() => undefined);
+  const found = now?.ok === true ? now.found : undefined;
+  if (found?.at === "loaded" && found.run === name && found.app === "in") {
+    await note(s, { step: "loaded" });
+    return;
+  }
+  if (found?.app === "in" && found.back) {
+    throw await giveUp(s, `The snapshot ${snapshot} wasn't restored. ${said}`);
+  }
+  const state = found === undefined ? "MAY NOT REACH ITS DATABASE" : "CAN'T REACH ITS DATABASE now";
+  throw failure(
+    `The load of the snapshot ${snapshot} stopped. ${said} THE APP ${state}. The throwaway server stays for the next run, and costs money until then.`,
+    `Run \`${again(run, snapshot)}\` again: it goes on, and the app gets the snapshot's data. \`${undoing(run)}\` puts back what the app had, where that is still there.${s.record.unfinished?.wayBack === undefined ? "" : ` What the app had is also in ${s.record.unfinished.wayBack}.`}`,
+  );
+}
+
+/** Ends a restore whose data the app has: once it answers, what it had before goes. */
+async function finish(s: Session, signal: AbortSignal | undefined): Promise<RestoredSnapshot> {
+  const { run, at, sleep } = s;
+  const { deps, plan, environment } = run;
+  const { unfinished } = s.record;
+  if (unfinished === undefined) throw new Error("a restore that ended is finished once");
+  const { snapshot, run: name, wayBack: back, hash } = unfinished;
+  const fresh = s.live.at !== "loaded";
+  let answered: boolean | undefined;
+  if (fresh) {
+    deps.reporter.step("Looking whether the app answers on the old data");
+    for (let poll = 0; poll < ANSWER_POLLS && signal?.aborted !== true; poll++) {
+      if (poll > 0) await sleep(POLL_MS);
+      answered = await answers(s);
+      if (answered !== false) break;
+    }
+    if (answered === false && unfinished.answered === true && signal?.aborted !== true) {
+      if (unfinished.way === "beside") {
+        throw await giveUp(
+          s,
+          `The app answered before the restore and didn't in the two minutes after it, so OpsCrew put its own data back. The snapshot's tables may be older than this version of the app needs.`,
+        );
+      }
+      deps.reporter.warn(
+        `The app answered before the restore and doesn't now. The snapshot's tables may be older than this version of the app needs: deploy again, so that its migrations run.${back === undefined ? "" : ` \`${again(run, back)}\` puts back the data as it was before.`}`,
+      );
+    } else if (answered === false) {
+      deps.reporter.warn("The app doesn't answer, and it didn't before the restore either.");
+    }
+  }
+  deps.reporter.step("Ending the restore: what the app had before goes from the server");
+  const result = await task(s, name, { job: "finish" }).catch(
+    (error: unknown): DataTaskResult => ({
+      ok: false,
+      reason: "error",
+      app: "in",
+      message: saidBy(s, error, undefined),
+      hint: "",
+    }),
+  );
+  const found = await findCopies(at, "restore").catch(() => s.copies);
+  const left = await removeServers(
+    s,
+    found.own.map((one) => one.id),
+  );
+  if (left !== undefined) deps.reporter.warn(left);
+  if (!result.ok) {
+    throw failure(
+      `The app has the data of the snapshot ${snapshot} and reaches its database, but the restore hasn't ended: ${result.message} What the app had before still takes room on the server.`,
+      `Run \`${again(run, snapshot)}\` again: it only ends the restore.`,
+    );
+  }
+  if (left === undefined) await ended(s);
+  await audited(run, "restore a database's snapshot", hash, `${snapshot}: restored`);
+  deps.reporter.success(
+    `Restored ${snapshot} of ${environment} ${place(plan)}${answered === true ? ", and the app answers" : ""}.${back === undefined ? "" : ` The data as it was just before: \`${again(run, back)}\`.`}`,
+  );
+  return {
+    id: snapshot,
+    where: place(plan),
+    services: [{ name: engineOf(at.service) }],
+    saved: back === undefined ? {} : { app: back },
+  };
+}
+
+/** What `opscrew restore --undo` did. */
+export type UndoneRestore = "undone" | "removed" | "nothing";
+
+/**
+ * `opscrew restore --undo`: puts back what the app had before a restore that hasn't ended, and takes
+ * away what that one left at the cloud.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when the database no longer has it, with the commands that
+ * help then, `APPROVAL_REFUSED`, and `COMMAND_FAILED` with how the app is.
+ */
+export async function undoAtCloud(run: SnapshotRun): Promise<UndoneRestore> {
+  const { deps, plan, environment, flags } = run;
+  const { provider } = plan.target;
+  const at = await databaseOf(run, "restore --undo");
+  const s = await session(run, at);
+  const { live, copies } = s;
+  const { region, service, instance, plugin, connector } = at;
+  const { unfinished } = s.record;
+  const cloud = managedCloudName(provider);
+  if (!live.back) {
+    const known =
+      unfinished?.run === live.run || live.run === undefined
+        ? unfinished?.snapshot
+        : (await backupsOf(at)).find((one) => restoreRun(one.id) === live.run)?.id;
+    const goOn = again(run, known ?? "<its snapshot>");
+    const before =
+      unfinished?.wayBack === undefined
+        ? `the snapshot it took first, which \`opscrew snapshot list${flags}\` shows`
+        : `\`${again(run, unfinished.wayBack)}\``;
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The database no longer has what the app had before the restore, so there is nothing to undo there, and the app ${live.app === "in" ? "has the snapshot's data" : "CAN'T REACH ITS DATABASE"}. ${NOTHING_CHANGED}`,
+      {
+        hint: live.free
+          ? `Run \`${goOn}\` to give the app that snapshot's data. For the data it had, restore ${before}.`
+          : `Run \`${goOn}\`, which ends that restore. For the data the app had, then restore ${before}.`,
+      },
+    );
+  }
+  const ids = copies.own.map((one) => one.id).sort();
+  if (live.at === "none" && ids.length === 0) {
+    if (unfinished !== undefined) await ended(s);
+    deps.reporter.info(
+      `No restore of ${environment} ${place(plan)} is unfinished, so there is nothing to undo. ${NOTHING_CHANGED}`,
+    );
+    return "nothing";
+  }
+  const name = plan.app.name;
+  const hash = sha256Hex(
+    canonicalJson({
+      environment,
+      kind: "restore-undo",
+      app: name,
+      cloud: provider,
+      account: s.account,
+      region,
+      service,
+      instance,
+      found: { at: live.at, app: live.app, run: live.run ?? "" },
+      copies: ids,
+    }),
+  );
+  const approval = await deps.approvals.request({
+    kind: "remote-exec",
+    title: `Undo the restore of ${environment} on ${cloud}`,
+    details: [
+      live.at === "none"
+        ? `The app's database on ${instance} has its own data, and nothing of the restore is there. It isn't changed.`
+        : live.at === "loaded"
+          ? `The app gets back the data it had before the restore, on ${instance}. WHAT IS LOST: everything that was written to the database ${s.database} since the restore gave the app its data. The app is away for seconds.`
+          : `The app keeps the data it had before the restore, on ${instance}, and what the restore loaded is deleted. The app ${live.app === "in" ? "reaches its database all along" : "CAN'T REACH its database now, and can then"}.`,
+      ...(ids.length === 0
+        ? []
+        : [
+            `It deletes ${listText(copies.own.map(named))} ${place(plan)} (${region}, in ${accountText(plugin, s.account)}), the restore's throwaway database server. If the restore runs now on another computer, this stops it.`,
+          ]),
+      ...unseenDeployLines(run),
+      `Typing ${name} approves it.`,
+      `Undo hash: ${hash}`,
+    ].join("\n"),
+    planHash: hash,
+    allowDestroy: true,
+    confirmPhrase: name,
+  });
+  if (!approval.approved) {
+    throw typedApprovalRefused(
+      "The restore was not undone",
+      approval.reason,
+      undoing(run),
+      name,
+      hash,
+    );
+  }
+  await deps.approvals.assertApprovedRemoteExec(hash);
+  await requireSameAccount(deps, plugin, connector, s.account);
+  if (live.at !== "none") {
+    await note(s, { step: "undo" });
+    deps.reporter.step("Putting back what the app had before the restore");
+    const result = await task(s, live.run ?? unfinished?.run ?? "undo", { job: "undo" }).catch(
+      (error: unknown): DataTaskResult => ({
+        ok: false,
+        reason: "error",
+        app: "unknown",
+        message: saidBy(s, error, undefined),
+        hint: "",
+      }),
+    );
+    if (!result.ok) {
+      throw failure(
+        `The restore wasn't undone. ${result.message} The app ${result.app === "in" ? "has its database" : result.app === "out" ? "CAN'T REACH ITS DATABASE" : "MAY NOT REACH ITS DATABASE"}.`,
+        `Run \`${undoing(run)}\` again. ${result.hint}`.trim(),
+      );
+    }
+  }
+  const left = await removeServers(s, ids);
+  await audited(
+    run,
+    "undo a database's restore",
+    hash,
+    `${live.at}: ${left === undefined ? "undone" : "a throwaway server may be left"}`,
+  );
+  if (left !== undefined) {
+    throw failure(`The app has its own data. ${left}`, `Run \`${undoing(run)}\` again.`);
+  }
+  await ended(s);
+  deps.reporter.success(
+    live.at === "none"
+      ? `Deleted what the restore left ${place(plan)}: ${listText(ids)}. The app's database wasn't changed.`
+      : `Undid the restore of ${environment} ${place(plan)}: the app has the data it had before.`,
+  );
+  return live.at === "none" ? "removed" : "undone";
+}

@@ -74,6 +74,11 @@ SET SESSION information_schema_stats_expiry = 0;
 SELECT COALESCE(SUM(DATA_LENGTH + INDEX_LENGTH), 0) FROM information_schema.TABLES WHERE TABLE_SCHEMA = '$DATA_NAME';
 SQL
 }
+others() { live << SQL
+SET SESSION information_schema_stats_expiry = 0;
+SELECT COALESCE(SUM(DATA_LENGTH + INDEX_LENGTH), 0) FROM information_schema.TABLES WHERE TABLE_SCHEMA <> '$DATA_NAME';
+SQL
+}
 # The version as a number: 8.4 is 804.
 version() { "$1" << 'SQL'
 SELECT SUBSTRING_INDEX(VERSION(), '.', 1) * 100 + SUBSTRING_INDEX(SUBSTRING_INDEX(VERSION(), '.', 2), '.', -1);
@@ -138,6 +143,24 @@ readable() {
   [ "$locked" = no ] || fail locked "$work/refused"
   case "$state" in *:emptied) fail unfinished ;; esac
 }
+# How far a run came: "loaded" is what the app has, or gets as soon as it is let in.
+job_look() {
+  look
+  at=- back=yes free=yes who=-
+  case "$state" in
+    *:locked) at=part ;;
+    *:emptied) at=part back=no ;;
+    *:ready) at=loaded back=no free=no ;;
+  esac
+  [ "$state" = - ] || who=\${state%:*}
+  has=- held=-
+  step=space
+  if [ "$locked" = no ]; then
+    has=$(size live) || broke "$err"
+    held=$(others) || broke "$err"
+  fi
+  say "done job=look run=$who at=$at app=$app back=$back free=$free bytes=$has others=$held"
+}
 note() { echo "ALTER USER '$keeper'@'%' COMMENT '$DATA_RUN:$1:$(echo "$charset" | cut -d " " -f 3,5 | tr " " :)';"; }
 let_in() {
   keep << SQL || { app=out; broke "$err"; }
@@ -190,11 +213,7 @@ SQL
     [ "$trusted" = 1 ] || fail no-triggers
   fi
   step=space
-  held=$(live << SQL
-SET SESSION information_schema_stats_expiry = 0;
-SELECT COALESCE(SUM(DATA_LENGTH + INDEX_LENGTH), 0) FROM information_schema.TABLES WHERE TABLE_SCHEMA <> '$DATA_NAME';
-SQL
-) || broke "$err"
+  held=$(others) || broke "$err"
   needs=$(awk -v a="$held" -v b="$(roomy "$2")" 'BEGIN { printf "%.0f", a + b }')
   ! more "$needs" "$DATA_DISK_BYTES" || fail no-space "" "needs=$needs disk=$DATA_DISK_BYTES"
 }

@@ -54,10 +54,13 @@ on a server. Today nothing runs it on a cloud, and `design` only warns (#540).
 - **FR-10408** `snapshot delete` deletes only a snapshot taken by hand, of this app's database.
   Automatic ones are left to the cloud, and OpsCrew says until when it keeps them.
 - **FR-10409** `retarget` moves an app with at most one PostgreSQL or MySQL database, a cache, and
-  files in a bucket or in the app's own data folder. Before it creates anything, it refuses an app
-  with other services, and names them and the way that exists.
+  files in a bucket. Before it creates anything, it refuses an app with other services or with a data
+  folder of its own (SQLite too: no cloud target keeps one), and names them and the way that exists.
 - **FR-10410** A move's data copy can be repeated. Until the switch, the old side serves. Until
   `--finish`, `--abort` brings the old side back.
+- **FR-10413** A new database on the three clouds gets the same engine version as on a server
+  (PostgreSQL 17, MySQL 8.4), so that a move isn't refused for an older one. A database that exists
+  keeps the version it has: no provision upgrades or replaces it.
 - **FR-10412** On every kind of compute on the three clouds, a deploy runs `app.releaseCommand` once,
   in the new image, with the app's settings and network, before the new version gets traffic. When
   it fails or takes too long, the deploy stops, the old version keeps serving, and the run shows the

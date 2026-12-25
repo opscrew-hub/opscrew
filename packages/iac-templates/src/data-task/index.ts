@@ -6,7 +6,8 @@
  * Its settings are variables. Only the first is a secret, and it comes from the cloud's store:
  *
  * - `DATA_PASSWORD`: the password of `DATA_USER`, on both databases of a copy;
- * - `DATA_JOB`: `check` reads all of every database; `copy` puts `DATA_SOURCE_HOST`'s in the place of
+ * - `DATA_JOB`: `look` says how far a run came and how large the databases are; `check` reads all of
+ *   every database; `copy` puts `DATA_SOURCE_HOST`'s in the place of
  *   the live one; `dump` writes the live one to `DATA_FILE`, and `load` puts such a file in its place;
  *   after a copy or a load, `finish` drops what was kept for the way back, and `undo` goes back to it
  *   (its `back=no` says that there was nothing to go back to);
@@ -54,6 +55,9 @@ function byDigest(ref: string): string {
   const bare = name.replace(/:[^:/]+$/, "");
   return `docker.io/${bare.includes("/") ? bare : `library/${bare}`}@${digest}`;
 }
+
+/** What runs the program that puts an app's files back inside its network, on Azure. */
+export const FILES_TASK_IMAGE = byDigest(IMAGES.nodeAlpine.ref);
 
 /** What the clouds' packages run for a database of `engine`. */
 export function dataTask(engine: DataTaskEngine) {

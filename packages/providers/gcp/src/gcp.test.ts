@@ -197,10 +197,7 @@ describe("@opscrew/provider-gcp (Wave 2: T3902, T3903, T3905)", () => {
     ).toThrow(/can't be the name of a GitHub variable/);
   });
 
-  it("verifies credentials, checks terminalCondition honestly, handles operation polling + finally DELETE + 401 hints", async () => {
-    let opPolls = 0;
-    let instancePolls = 0;
-    let deleted = false;
+  it("verifies credentials, checks terminalCondition honestly, and lists backups", async () => {
     let seenLogFilter = "";
     const fakeFetch: FetchLike = async (input, init) => {
       const url = typeof input === "string" ? input : String(input);
@@ -241,16 +238,6 @@ describe("@opscrew/provider-gcp (Wave 2: T3902, T3903, T3905)", () => {
           { status: 200 },
         );
       }
-      if (url.endsWith("/backupRuns/200")) {
-        return new Response(
-          JSON.stringify({
-            id: "200",
-            windowStartTime: "2026-11-27T00:00:00Z",
-            status: "SUCCESSFUL",
-          }),
-          { status: 200 },
-        );
-      }
       if (url.endsWith("/backupRuns")) {
         return new Response(
           JSON.stringify({
@@ -259,30 +246,6 @@ describe("@opscrew/provider-gcp (Wave 2: T3902, T3903, T3905)", () => {
               { id: "200", windowStartTime: "2026-11-27T00:00:00Z", status: "SUCCESSFUL" },
             ],
           }),
-          { status: 200 },
-        );
-      }
-      if (url.endsWith("/clone")) {
-        return new Response(JSON.stringify({ name: "op-clone-1", status: "RUNNING" }), {
-          status: 200,
-        });
-      }
-      if (url.endsWith("/operations/op-clone-1")) {
-        opPolls += 1;
-        return new Response(
-          JSON.stringify({ name: "op-clone-1", status: opPolls >= 2 ? "DONE" : "RUNNING" }),
-          { status: 200 },
-        );
-      }
-      if (url.includes("/instances/opscrew-acme-prod-db-drill")) {
-        if (method === "DELETE") {
-          deleted = true;
-          return new Response(JSON.stringify({ status: "RUNNING" }), { status: 200 });
-        }
-        if (deleted) return new Response("", { status: 404 });
-        instancePolls += 1;
-        return new Response(
-          JSON.stringify({ state: instancePolls >= 2 ? "RUNNABLE" : "PENDING_CREATE" }),
           { status: 200 },
         );
       }
@@ -330,36 +293,15 @@ describe("@opscrew/provider-gcp (Wave 2: T3902, T3903, T3905)", () => {
     expect(snaps.map((s) => s.id)).toEqual(["200", "100"]);
     expect(snaps[0]?.engine).toBe("mysql");
 
-    // Numeric backupRunId resolved to pointInTime, waited for op DONE before RUNNABLE and DELETE.
-    const drill = await connector.runRestoreDrill({
-      region: "us-central1",
-      snapshotId: "200",
-      service: "cloud-sql-postgres",
-      drillInstanceId: "opscrew-acme-prod-db-drill",
-    });
-    expect(drill.verified).toBe(true);
-    expect(drill.cleanedUp).toBe(true);
-    expect(opPolls).toBeGreaterThanOrEqual(2);
     expect(GCP_MANAGED_PROVIDER.id).toBe("gcp");
   });
 
-  it("refuses deleting source instance, marks missing terminalCondition unhealthy, and runs DELETE in finally on mid-poll throw", async () => {
-    let deleteCalled = false;
+  it("marks missing terminalCondition unhealthy, and says how to sign in", async () => {
     const flakyFetch: FetchLike = async (input, init) => {
       const url = typeof input === "string" ? input : String(input);
       const method = init?.method ?? "GET";
       if (url.includes("run.googleapis.com/v2/")) {
         return new Response(JSON.stringify({ uri: "https://x.run.app" }), { status: 200 });
-      }
-      if (url.endsWith("/clone")) {
-        return new Response(JSON.stringify({ name: "op-2", status: "RUNNING" }), { status: 200 });
-      }
-      if (url.endsWith("/operations/op-2")) {
-        throw new Error("network reset mid-poll");
-      }
-      if (method === "DELETE" && url.includes("/instances/opscrew-acme-prod-db-drill")) {
-        deleteCalled = true;
-        return new Response("", { status: 404 });
       }
       return new Response("Unauthorized", { status: 401 });
     };
@@ -383,25 +325,6 @@ describe("@opscrew/provider-gcp (Wave 2: T3902, T3903, T3905)", () => {
     const authCheck = await connector.verifyCredentials();
     expect(authCheck.ok).toBe(false);
     expect(authCheck.error).toContain("gcloud auth print-access-token");
-
-    await expect(
-      connector.runRestoreDrill({
-        region: "us-central1",
-        snapshotId: "2026-11-27T00:00:00Z",
-        service: "cloud-sql-postgres",
-        drillInstanceId: "opscrew-acme-prod-db",
-      }),
-    ).rejects.toThrow(/must differ from source instance/);
-
-    const failedDrill = await connector.runRestoreDrill({
-      region: "us-central1",
-      snapshotId: "2026-11-27T00:00:00Z",
-      service: "cloud-sql-postgres",
-      drillInstanceId: "opscrew-acme-prod-db-drill",
-    });
-    expect(failedDrill.verified).toBe(false);
-    expect(deleteCalled).toBe(true);
-    expect(failedDrill.cleanedUp).toBe(true);
   });
 });
 

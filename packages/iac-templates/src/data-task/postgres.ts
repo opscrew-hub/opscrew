@@ -109,6 +109,36 @@ readable() {
   [ "$app" != out ] || fail unfinished
 }
 
+# How far a run came: "ready" is loaded and hasn't the app's name, "loaded" is what the app has.
+job_look() {
+  look
+  [ "$is_live" != - ] || [ "$app" = out ] || fail no-database
+  at=- back=yes free=yes who=$is_new
+  if [ "$is_old $live_is" != "- -" ]; then
+    at=loaded free=no who=$live_is
+    [ "$is_old" = old ] || back=no
+  else
+    case "$is_new" in
+      opscrew:*:ready) at=ready ;;
+      -) ;;
+      *) at=part ;;
+    esac
+    if [ "$is_live" = - ]; then
+      back=no
+      if [ "$at" = ready ]; then free=no; else at=part; fi
+    fi
+  fi
+  case "$who" in opscrew:*) who=\${who#opscrew:} who=\${who%:*} ;; *) who=- ;; esac
+  step=space
+  sizes=$(live postgres << 'SQL'
+SELECT coalesce(sum(pg_database_size(datname)) FILTER (WHERE datname = :'db'), 0),
+  coalesce(sum(pg_database_size(datname)) FILTER (WHERE datname <> :'db'), 0)
+FROM pg_database WHERE has_database_privilege(datname, 'CONNECT') AND datname <> 'opscrew_data_new';
+SQL
+) || broke "$err"
+  say "done job=look run=$who at=$at app=$app back=$back free=$free bytes=\${sizes% *} others=\${sizes#* }"
+}
+
 # Makes the new, empty database as $1 is: encoding, locale, owner, rights and settings.
 make_new() {
   step=make

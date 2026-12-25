@@ -360,6 +360,21 @@ describe("a run of the data task on AWS (feature 104)", () => {
     expect(lost.names().filter((name) => name === "DescribeTasks")).toHaveLength(480);
   });
 
+  it("only looks when it is asked to, and refuses beside another run", async () => {
+    const free = cloud({ states: [DONE] });
+    expect(await free.run({ lookOnly: true })).toEqual({ lines: [] });
+    expect(free.names()).toEqual(["ListTasks"]);
+    const there = [{ taskArn: TASK, lastStatus: "RUNNING", startedBy: "opscrew-copy/snap-2" }];
+    const busy = cloud({ states: [DONE], there });
+    await expect(busy.run({ lookOnly: true })).rejects.toThrow("still runs at AWS");
+  });
+
+  it("waits no longer once it is stopped, and takes the login back", async () => {
+    const aws = cloud({ states: [{ lastStatus: "RUNNING" }] });
+    await expect(aws.run({ stop: AbortSignal.abort() })).rejects.toThrow("stopped waiting");
+    expect(aws.names().at(-1)).toBe("DeleteParameter");
+  });
+
   it("asks for a provision when the infrastructure has no data task", async () => {
     const aws = cloud({ states: [DONE] });
     await expect(aws.run({ task: undefined })).rejects.toMatchObject({

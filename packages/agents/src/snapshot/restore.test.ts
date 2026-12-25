@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { FakeDocker } from "@opscrew/connector-docker/testing";
 import { generateAgeIdentity, OpsCrewError } from "@opscrew/core";
@@ -12,6 +13,7 @@ import {
 } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { appProgressFile, recordWindowStop } from "../cloudflare-move/progress";
 import { FakeComputer, localPlan, localProject } from "../localhost/__fixtures__/computer";
 import { appFolder, localRoots } from "../localhost/services";
 import { SERVER_IPV4 } from "../testing";
@@ -265,6 +267,57 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore on servers", () => {
     expect(everythingShown(world)).not.toContain(SERVER_IPV4);
   });
 
+  it("takes the mark of `opscrew stop` away once it started the app (#590)", async () => {
+    const stopped = '{"stoppedAt":"2026-11-06T18:00:00Z","runId":"local-0123456789ab"}\n';
+    const marked = async (text: string) => {
+      const world = await snapshotWorld(plan());
+      await store(world, "app", about([DB, KAFKA]));
+      await world.servers.app?.write(".stopped", text);
+      return world;
+    };
+    const world = await marked(stopped);
+    await restoreSnapshot(world.deps, ID, { services: world.services });
+    expect(await world.servers.app?.read(".stopped")).toBeUndefined();
+    const unmarked = expect.objectContaining({
+      kind: "remote-exec",
+      action: "take away the mark of a stopped app",
+      target: "server app",
+      decision: "approved",
+      detail: `${ID}: the restore started the app`,
+    });
+    expect(world.deps.audit.entries).toContainEqual(unmarked);
+    expect(world.handler.requests.at(-1)?.details).toContain(
+      "Then the app starts, also one that `opscrew stop` had stopped.",
+    );
+
+    // A closed app stays down, and the mark of anything else is its own to take away.
+    const closed = await marked(stopped);
+    await closed.servers.app?.write(".maintenance", "{}");
+    await restoreSnapshot(closed.deps, ID, { services: closed.services });
+    expect(await closed.servers.app?.read(".stopped")).toBe(stopped);
+    for (const runId of ["promotion-db", "move-cloudflare", "local-lost"]) {
+      const other = stopped.replace("local-0123456789ab", runId);
+      const held = await marked(other);
+      await restoreSnapshot(held.deps, ID, { services: held.services });
+      expect(await held.servers.app?.read(".stopped")).toBe(other);
+      expect(held.deps.audit.entries).not.toContainEqual(unmarked);
+    }
+    // Nor the mark that a Cloudflare move under way relies on.
+    const moving = await marked(stopped);
+    await recordWindowStop(moving.deps, moving.deps.paths.environment);
+    await restoreSnapshot(moving.deps, ID, { services: moving.services });
+    expect(await moving.servers.app?.read(".stopped")).toBe(stopped);
+    // A record that can't be read stops the restore before it changes anything.
+    await rm(appProgressFile(moving.deps.paths));
+    await mkdir(appProgressFile(moving.deps.paths));
+    const before = await restores(moving);
+    const held = await moving.servers.app?.read(".snapshots/.held");
+    const unread = await failure(restoreSnapshot(moving.deps, ID, { services: moving.services }));
+    expect(unread.message).toContain("could not read");
+    expect(await restores(moving)).toEqual(before);
+    expect(await moving.servers.app?.read(".snapshots/.held")).toBe(held);
+  });
+
   it("restores only the service --only names, its hash another than every part's", async () => {
     const world = await snapshotWorld(plan());
     await store(world, "app", about([DB, KAFKA]));
@@ -468,6 +521,22 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore across the app's servers (D8, D1
     const shown = everythingShown(world);
     expect(shown).not.toContain(SERVER_IPV4);
     expect(shown).not.toContain(DATA_IPV4);
+  });
+
+  it("takes the mark of `opscrew stop` away on each server it restored (#590)", async () => {
+    const world = await split();
+    const stopped = '{"stoppedAt":"2026-11-06T18:00:00Z","runId":"local-0123456789ab"}\n';
+    for (const server of ["app", "data"]) await world.servers[server]?.write(".stopped", stopped);
+    await restoreSnapshot(world.deps, ID, { services: world.services });
+    for (const server of ["app", "data"]) {
+      expect(await world.servers[server]?.read(".stopped")).toBeUndefined();
+      expect(world.deps.audit.entries).toContainEqual(
+        expect.objectContaining({
+          action: "take away the mark of a stopped app",
+          target: `server ${server}`,
+        }),
+      );
+    }
   });
 
   it("says a PostgreSQL's standby follows the restore through replication (057)", async () => {

@@ -39,6 +39,8 @@ export const AZURE_RENDERED_FILES = [
   "data-task.tf",
   "database.tf",
   "edge.tf",
+  "files-task.mjs",
+  "files-task.tf",
   "iam.tf",
   "main.tf",
   "network.tf",

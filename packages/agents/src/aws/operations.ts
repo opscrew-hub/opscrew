@@ -1,17 +1,15 @@
 /**
  * AWS operational phases (Feature 034, T3409):
- * status, logs (CloudWatch), verify, drift, snapshot/restore drills, rotate (out-of-band),
+ * status, logs (CloudWatch), verify, drift, snapshots, rotate (out-of-band),
  * advise, destroy (typed confirmation + hash-bound apply), and `planAwsRetarget`, which no command
  * uses: `opscrew retarget` refuses AWS (issue #531).
  */
-import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type {
   IacEngine,
   ManagedCloudConnector,
   ManagedCloudLogLine,
-  ManagedCloudRestoreDrillResult,
   ManagedCloudSnapshotEntry,
   ManagedCloudStatusSummary,
   PlanSummary,
@@ -33,10 +31,13 @@ import type { DriftReport } from "../drift/types";
 import { forgetDatabaseLogin, managedStoreNames } from "../provision/managed-values";
 import { writePlanIfChanged } from "../shared";
 import { dataTaskInput } from "../shared/data-task";
+import { deployedDatabaseInput } from "../shared/deployed-database";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   approveManagedRotation,
+  type ManagedDatabaseAt,
+  previousOutputs,
   requireManagedAccess,
   requireSameAccount,
   rotationCommand,
@@ -50,6 +51,8 @@ import {
 } from "../shared/managed-dns-removal";
 import { nothingToDestroy } from "../shared/managed-place";
 import { isWordPressSite } from "../shared/wordpress-site";
+import { requireNoCopies } from "../snapshot/cloud-copy";
+import { fileRulesRenders } from "../snapshot/cloud-files-rules";
 import {
   type AwsPluginOptions,
   loadAwsPlugin,
@@ -302,7 +305,7 @@ export async function runAwsDrift(
   const ranges = ec2Compose ? await proxyRanges(deps, plan) : undefined;
   const endpointUrl = options.endpointUrl ?? deps.env.AWS_ENDPOINT_URL;
 
-  const expectedFiles = plugin.renderHcl({
+  const hclInput = {
     appName: plan.app.name,
     environment: deps.paths.environment,
     target,
@@ -332,9 +335,23 @@ export async function runAwsDrift(
     ...dataTaskInput(plugin, target),
     ...((await isWordPressSite(deps.paths)) ? { wordpress: true } : {}),
     ...probeRenderInputs(plan),
-  });
+  };
 
-  return managedDrift(deps, { plan, engine: options.engine, renders: [expectedFiles] });
+  const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
+  const database = await deployedDatabaseInput(deps, {
+    plan,
+    connector,
+    engine: options.engine,
+    infraDir,
+    outputs: await previousOutputs(options.engine, infraDir, deps.env),
+  });
+  return managedDrift(deps, {
+    plan,
+    engine: options.engine,
+    renders: fileRulesRenders(target).map((rules) =>
+      plugin.renderHcl({ ...hclInput, ...rules, ...database }),
+    ),
+  });
 }
 
 /** Canonical RDS identifier matching `aws_db_instance.app.identifier` in `@opscrew/provider-aws`. */
@@ -374,136 +391,20 @@ export async function runAwsSnapshotTake(
   });
 }
 
-/**
- * Runs an isolated throwaway RDS restore drill (ADR 0034: `PubliclyAccessible=false`, private DB
- * subnet group, verified `available`, confirmed deleted). Always enforces SHA-256 approval via
- * `ApprovalGate`: either a fresh per-run approval or a pre-installed scheduled standing approval
- * verified by `standingApprovalHash`.
- */
-export function awsStandingRestoreDrillHash(input: {
-  readonly app: string;
-  readonly environment: string;
-  readonly region: string;
-  readonly drillInstanceId: string;
-}): string {
-  return createHash("sha256")
-    .update(
-      JSON.stringify({
-        action: "aws-restore-drill-standing",
-        app: input.app,
-        environment: input.environment,
-        region: input.region,
-        drillInstanceId: input.drillInstanceId,
-      }),
-    )
-    .digest("hex");
-}
-
-export async function runAwsRestoreDrill(
+/** The app's RDS database, for what OpsCrew does with its backups. */
+export async function awsDatabase(
   deps: PhaseDeps,
-  options: AwsPlanInput & {
-    readonly snapshotId?: string;
-    readonly drillInstanceId?: string;
-    readonly dbSubnetGroupName?: string;
-    readonly vpcSecurityGroupIds?: readonly string[];
-    readonly standingApprovalHash?: string;
-  },
-): Promise<ManagedCloudRestoreDrillResult> {
+  options: AwsPlanInput = {},
+): Promise<ManagedDatabaseAt> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadAwsPlugin(deps, options);
-  const connector = resolveAwsConnector(plugin, deps, options);
-  const dbComponent = target.components.database;
-  const dbId = awsDbIdentifier(plan.app.name, deps.paths.environment);
-  const defaultDrillId = `${dbId}-drill`;
-  const drillInstanceId = options.drillInstanceId ?? defaultDrillId;
-  const dbSubnetGroupName = options.dbSubnetGroupName ?? `${dbId}-db`;
-
-  if (drillInstanceId === dbId || !drillInstanceId.endsWith("-drill")) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `Refused AWS restore drill: drillInstanceId "${drillInstanceId}" must differ from source instance "${dbId}" and end with "-drill".`,
-    );
-  }
-
-  let snapshotId = options.snapshotId;
-
-  if (options.standingApprovalHash !== undefined) {
-    if (options.drillInstanceId !== undefined && options.drillInstanceId !== defaultDrillId) {
-      throw new OpsCrewError(
-        "INVALID_INPUT",
-        `Scheduled standing restore drill cannot override drillInstanceId (expected "${defaultDrillId}").`,
-      );
-    }
-    const expectedHash = awsStandingRestoreDrillHash({
-      app: plan.app.name,
-      environment: deps.paths.environment,
-      region: target.region,
-      drillInstanceId: defaultDrillId,
-    });
-    if (options.standingApprovalHash !== expectedHash) {
-      throw new OpsCrewError(
-        "PLAN_NOT_APPROVED",
-        "Standing restore-drill approval hash does not match this app, environment, region, and fixed throwaway drill instance (ADR 0034).",
-      );
-    }
-    await deps.approvals.assertApprovedRemoteExec(expectedHash);
-    const latestList = await connector.listSnapshots({
-      region: target.region,
-      identifierPrefix: dbId,
-    });
-    const latest = latestList[0];
-    if (latest === undefined) {
-      throw new OpsCrewError(
-        "PHASE_PRECONDITION",
-        `No RDS snapshot found for ${dbId}; cannot run scheduled restore drill.`,
-      );
-    }
-    snapshotId = latest.id;
-  } else {
-    if (!snapshotId) {
-      throw new OpsCrewError(
-        "INVALID_INPUT",
-        "snapshotId is required for an interactive AWS restore drill.",
-      );
-    }
-    const drillHash = createHash("sha256")
-      .update(
-        JSON.stringify({
-          action: "aws-restore-drill",
-          app: plan.app.name,
-          environment: deps.paths.environment,
-          region: target.region,
-          snapshotId,
-          drillInstanceId,
-          dbSubnetGroupName,
-        }),
-      )
-      .digest("hex");
-    const decision = await deps.approvals.request({
-      kind: "remote-exec",
-      title: `Run isolated RDS restore drill for ${plan.app.name} (${snapshotId})`,
-      details: `Restores snapshot ${snapshotId} into private throwaway RDS instance ${drillInstanceId} (PubliclyAccessible=false, subnet group ${dbSubnetGroupName}), verifies it becomes available, and deletes it.`,
-      planHash: drillHash,
-    });
-    if (!decision.approved) {
-      throw new OpsCrewError(
-        "PLAN_NOT_APPROVED",
-        `AWS restore drill was not approved (${decision.reason ?? "declined"}).`,
-      );
-    }
-    await deps.approvals.assertApprovedRemoteExec(drillHash);
-  }
-
-  return connector.runRestoreDrill({
+  return {
+    plugin,
+    connector: resolveAwsConnector(plugin, deps, options),
     region: target.region,
-    snapshotId,
-    service: dbComponent?.service ?? "rds-postgres",
-    drillInstanceId,
-    dbSubnetGroupName,
-    ...(options.vpcSecurityGroupIds === undefined
-      ? {}
-      : { vpcSecurityGroupIds: options.vpcSecurityGroupIds }),
-  });
+    service: target.components.database?.service ?? "rds-postgres",
+    instance: awsDbIdentifier(plan.app.name, deps.paths.environment),
+  };
 }
 
 /**
@@ -879,6 +780,7 @@ export async function runAwsDestroy(
     await nothingToDestroy(deps, plan);
     return { planSummary, destroyed: false, recordsLeft: [] };
   }
+  await requireNoCopies(deps, plan, () => awsDatabase(deps, { ...options, plan }));
   // The outputs that name the domain's records, read before the destroy removes them.
   const outputs = await outputsBeforeDestroy(deps, options.engine, plan);
 

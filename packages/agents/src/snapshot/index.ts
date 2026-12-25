@@ -6,6 +6,8 @@
  * where their data lives, also from the bucket, and the plan's schedule and off-server copy; and
  * `opscrew restore --drill` (029 US7), a snapshot restored into a throwaway copy where it is.
  */
+
+export type { UndoneRestore } from "./cloud-restore";
 export { type DeleteSnapshotOptions, deleteSnapshot } from "./delete";
 export { drillSnapshot } from "./drill";
 export { type ListSnapshotsOptions, listSnapshots, snapshotListLines } from "./list";
@@ -16,7 +18,7 @@ export {
   snapshotOffsiteOff,
   snapshotOffsiteOn,
 } from "./offsite";
-export { restoreSnapshot } from "./restore";
+export { restoreSnapshot, undoRestore } from "./restore";
 export type { RestoredSnapshot, RestoreSnapshotOptions } from "./restore-checks";
 export { offsiteRclone, RCLONE_NOT_FOUND, type RestoreServices } from "./restore-offsite";
 export {

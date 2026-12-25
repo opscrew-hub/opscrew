@@ -11,21 +11,27 @@ import type {
   ResourceChange,
 } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
-import { DATA_TASK_MARK, dataTask } from "@opscrew/iac-templates";
+import { DATA_TASK_MARK, dataTask, FILES_TASK_IMAGE } from "@opscrew/iac-templates";
 import { managedAddresses, managedAppServices } from "./managed-services";
 
 /** The data task's name in every cloud's infrastructure files. */
 export const DATA_TASK_NAME = "data_task";
 
-/** What a cloud's renderer needs for the data task; nothing for an app without its database. */
+/**
+ * What a cloud's renderer needs for the data task, which only an app with its database gets, and the
+ * image of the one that puts files back, which the renderer uses for an app with a file bucket.
+ */
 export function dataTaskInput(
   plugin: Pick<ManagedCloudProviderDefinition, "appServices">,
   target: unknown,
-): { dataTask?: ManagedCloudDataTask } {
+): { dataTask?: ManagedCloudDataTask; filesImage: string } {
   const { database } = managedAppServices(plugin, target);
-  if (database === undefined) return {};
+  if (database === undefined) return { filesImage: FILES_TASK_IMAGE };
   const { image, script, transferImage, transferScript } = dataTask(database.engine);
-  return { dataTask: { image, script, transferImage, transferScript } };
+  return {
+    dataTask: { image, script, transferImage, transferScript },
+    filesImage: FILES_TASK_IMAGE,
+  };
 }
 
 /** The resource that is the task itself, by cloud. */
@@ -68,6 +74,8 @@ export interface DataTaskServer {
 
 /** What one run does. `at` is the app's own database unless it names a restored copy. */
 export type DataTaskJob =
+  /** Reads how far a `copy` or a `load` came, whose it is, and how large the databases are. */
+  | { readonly job: "look" }
   /** Reads every row of every database of the server, and counts them. */
   | { readonly job: "check"; readonly at?: DataTaskServer }
   /**
@@ -106,6 +114,27 @@ export interface DataTaskCounts {
   readonly rows: number;
 }
 
+/** What a `look` found of the app's database. */
+export interface DataTaskFound {
+  /** Whose `copy` or `load` left something there, by its `run`; absent when that can't be told. */
+  readonly run?: string;
+  /**
+   * `none`: nothing of a run is there. `part`: it was cut before all was loaded. `ready`: all is
+   * loaded, and the app doesn't have it yet. `loaded`: it is what the app has, or gets with its lock
+   * undone.
+   */
+  readonly at: "none" | "part" | "ready" | "loaded";
+  /** Whether the app reaches its database now. */
+  readonly app: "in" | "out";
+  /** Whether what the app had before the run is still there, for an `undo`. */
+  readonly back: boolean;
+  /** Whether another `run` can take its place without an `undo` or a `finish` first. */
+  readonly free: boolean;
+  /** The size of the app's database, and of all others on the server; absent while it is locked. */
+  readonly bytes?: number;
+  readonly others?: number;
+}
+
 /** A run that did its job. */
 export interface DataTaskDone extends Partial<DataTaskCounts> {
   readonly ok: true;
@@ -122,6 +151,8 @@ export interface DataTaskDone extends Partial<DataTaskCounts> {
    * or had changed nothing: the app has the data it had before this `undo`.
    */
   readonly undone?: boolean;
+  /** `look`: what it found. */
+  readonly found?: DataTaskFound;
 }
 
 /** A run that didn't. */
@@ -136,6 +167,8 @@ export interface DataTaskFailed {
    * again clears up. A run on a restored copy says nothing about the app, and is `in`.
    */
   readonly app: "in" | "out" | "unknown";
+  /** `copy`: the size of the source, once it was read. */
+  readonly bytes?: number;
   /** What happened, for the user. */
   readonly message: string;
   /** What to do next. */
@@ -183,6 +216,11 @@ function explained(
       return [
         "The database refused the app's password.",
         "Run `opscrew rotate database`, which sets a new one everywhere, then run this command again.",
+      ];
+    case "bad-job":
+      return [
+        "The data task at the cloud is of an older OpsCrew than this one.",
+        "Run `opscrew provision`: its plan changes the task. Then run this command again.",
       ];
     case "locked":
       return [
@@ -308,6 +346,22 @@ const counts = (values: Readonly<Record<string, string>>): DataTaskCounts | unde
 /** Whether a job can leave the app without its database. */
 const changes = (job: DataTaskJob["job"]) => job !== "check" && job !== "dump";
 
+/** What a `look` printed. */
+function foundOf(values: Readonly<Record<string, string>>): DataTaskFound {
+  const size = (text: string | undefined) => (/^\d+$/.test(text ?? "") ? Number(text) : undefined);
+  const [bytes, others] = [size(values.bytes), size(values.others)];
+  const at = (["part", "ready", "loaded"] as const).find((one) => one === values.at) ?? "none";
+  return {
+    ...(values.run === undefined || values.run === "-" ? {} : { run: values.run }),
+    at,
+    app: values.app === "in" ? "in" : "out",
+    back: values.back === "yes",
+    free: values.free === "yes",
+    ...(bytes === undefined ? {} : { bytes }),
+    ...(others === undefined ? {} : { others }),
+  };
+}
+
 /** What a finished run says. */
 export function dataTaskResult(
   job: DataTaskJob["job"],
@@ -324,12 +378,15 @@ export function dataTaskResult(
     const word =
       ofCopy && (reason === "locked" || reason === "unfinished") ? "unfinished-source" : reason;
     const [what, hint] = explained(word, failed);
+    const source = said.find(({ verb, values }) => verb === "count" && values.of === "source");
+    const bytes = source?.values.bytes;
     const app = !ofCopy && (failed.app === "out" || failed.app === "unknown") ? failed.app : "in";
     return {
       ok: false,
       reason: word,
       ...(failed.step === undefined ? {} : { step: failed.step }),
       app,
+      ...(bytes === undefined ? {} : { bytes: Number(bytes) }),
       message: `${what}${failed.text === undefined ? "" : ` It said: ${failed.text}`}`,
       hint: app === "out" && hint !== AGAIN ? `${hint} Until then the app can't reach it.` : hint,
     };
@@ -356,7 +413,8 @@ export function dataTaskResult(
   }
   const source = read.find(({ of }) => of === "source");
   const file = said.find(({ verb }) => verb === "file")?.values;
-  const bytes = done.bytes ?? source?.bytes;
+  // `look` says it in `found`, where it may be unknown.
+  const bytes = job === "look" ? undefined : (done.bytes ?? source?.bytes);
   return {
     ok: true,
     ...counts(done),
@@ -368,6 +426,7 @@ export function dataTaskResult(
           }),
         }
       : {}),
+    ...(job === "look" ? { found: foundOf(done) } : {}),
     ...(job === "undo" && done.back !== undefined ? { undone: done.back === "yes" } : {}),
     ...(source === undefined ? {} : { source: counts(source) }),
     ...(bytes === undefined ? {} : { bytes: Number(bytes) }),
@@ -402,6 +461,45 @@ function variables(
 }
 
 /**
+ * The app's database and the data task that reads it, from the infrastructure's `outputs`.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when the infrastructure has no data task yet; `hint`
+ * replaces what to do then.
+ */
+export function requireDataTask(
+  connector: Pick<ManagedCloudConnector, "runDataTask">,
+  outputs: Readonly<Record<string, unknown>>,
+  hint = "Run `opscrew provision`: its plan adds the task, and the approval says so. Then run this command again.",
+) {
+  const { database } = managedAddresses(outputs);
+  const task = outputs[DATA_TASK_NAME];
+  if (database !== undefined && task !== undefined && connector.runDataTask !== undefined) {
+    return { database, task, runs: connector.runDataTask };
+  }
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    "The app's infrastructure has no data task yet, which reads and restores its database.",
+    { hint },
+  );
+}
+
+/**
+ * Stops before a change that a run of the data task has to follow, while another one is under way:
+ * two never run at once, so that one would be refused after the change. Read-only.
+ */
+export async function requireFreeDataTask(input: {
+  readonly connector: Pick<ManagedCloudConnector, "runDataTask">;
+  readonly appName: string;
+  readonly environment: string;
+  readonly region: string;
+  readonly outputs: Readonly<Record<string, unknown>>;
+}): Promise<void> {
+  const { connector, outputs, ...place } = input;
+  const { task, runs } = requireDataTask(connector, outputs);
+  const variables = { DATA_JOB: "check" };
+  await runs({ ...place, task, run: "look", variables, password: "", lookOnly: true });
+}
+
+/**
  * Runs `job` in the app's cloud and waits for it, for up to two hours. The same `run` again waits
  * for one that still runs, or goes on where a `copy` or a `load` was cut. The caller has the
  * approval of a job that changes the database, and writes the audit entry.
@@ -419,20 +517,12 @@ export async function runDataTask(input: {
   /** Names the run: at most 60 letters, digits and hyphens. */
   readonly run: string;
   readonly job: DataTaskJob;
+  /** Once aborted, it waits no longer, takes the login back and throws. */
+  readonly stop?: AbortSignal;
 }): Promise<DataTaskResult> {
-  const { connector, outputs, job } = input;
-  const { database } = managedAddresses(outputs);
-  const task = outputs[DATA_TASK_NAME];
-  if (database === undefined || task === undefined || connector.runDataTask === undefined) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      "The app's infrastructure has no data task yet, which reads and restores its database.",
-      {
-        hint: "Run `opscrew provision`: its plan adds the task, and the approval says so. Then run this command again.",
-      },
-    );
-  }
-  const end = await connector.runDataTask({
+  const { job } = input;
+  const { database, task, runs } = requireDataTask(input.connector, input.outputs);
+  const end = await runs({
     region: input.region,
     appName: input.appName,
     environment: input.environment,
@@ -440,6 +530,7 @@ export async function runDataTask(input: {
     run: input.run,
     variables: variables(job, database),
     password: input.password,
+    ...(input.stop === undefined ? {} : { stop: input.stop }),
   });
   return dataTaskResult(job.job, end, "at" in job && job.at !== undefined);
 }

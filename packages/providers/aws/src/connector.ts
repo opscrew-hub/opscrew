@@ -18,7 +18,6 @@ import type {
   ManagedCloudConnector,
   ManagedCloudConnectorDeps,
   ManagedCloudLogLine,
-  ManagedCloudRestoreDrillResult,
   ManagedCloudScalingSummary,
   ManagedCloudSecretWrite,
   ManagedCloudSnapshotEntry,
@@ -27,6 +26,8 @@ import type {
   ManagedRunningVariable,
 } from "@opscrew/contracts";
 import { runAwsDataTask } from "./data-task";
+import { awsDatabaseCopies } from "./database-copy";
+import { awsFileRules, awsFileStore, type Tools } from "./file-store";
 
 /** Standalone user-facing error matching OpsCrew's `{ code, message, hint }` contract without importing `@opscrew/core`. */
 export class AwsProviderError extends Error {
@@ -74,7 +75,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 /** Signs an AWS HTTP request with Signature Version 4 (AWS4-HMAC-SHA256). */
 export function signAwsV4Request(input: {
-  readonly method: "GET" | "POST" | "PUT" | "DELETE";
+  readonly method: "GET" | "HEAD" | "POST" | "PUT" | "DELETE";
   readonly url: string;
   readonly service: string;
   readonly region: string;
@@ -207,12 +208,12 @@ function endpointFor(deps: ManagedCloudConnectorDeps, service: string, region: s
   return `https://${service}.${region}.amazonaws.com`;
 }
 
-function xmlTag(xml: string, tag: string): string | undefined {
+export function xmlTag(xml: string, tag: string): string | undefined {
   const match = new RegExp(`<${tag}>([^<]+)</${tag}>`).exec(xml);
   return match?.[1];
 }
 
-function xmlBlocks(xml: string, tag: string): string[] {
+export function xmlBlocks(xml: string, tag: string): string[] {
   const out: string[] = [];
   const re = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "g");
   for (const match of xml.matchAll(re)) {
@@ -274,7 +275,31 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
 } {
   const now = () => deps.now?.() ?? new Date();
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  const maxPollAttempts = deps.maxPollAttempts ?? 12;
+  /** What the calls to the app's file bucket need. */
+  const s3Tools = (region: string): Tools => ({
+    async send({ method, path, headers, body }) {
+      const url = `${endpointFor(deps, "s3", region)}${path}`;
+      const signed = signAwsV4Request({
+        method,
+        url,
+        service: "s3",
+        region,
+        body,
+        headers,
+        credentials: readAwsCredentials(deps),
+        now: now(),
+      });
+      const res = await deps.fetch(url, {
+        method,
+        headers: signed,
+        ...(body === "" ? {} : { body }),
+      });
+      return { status: res.status, headers: res.headers, text: await res.text() };
+    },
+    permissionHint,
+    deps,
+    sleep,
+  });
   const passwordPolls = deps.maxPollAttempts ?? 120;
   const defaultRegion = deps.env.AWS_REGION?.trim() || "us-east-1";
 
@@ -360,6 +385,7 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       throw new AwsProviderError(
         "PROVIDER_ERROR",
         `AWS ${input.service} (${input.params.Action ?? "query"}) returned HTTP ${res.status}: ${answered(deps, text)}`,
+        permissionHint(text, `${input.service}:${input.params.Action ?? "query"}`),
       );
     }
     return text;
@@ -1004,6 +1030,16 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
 
     runDataTask: (input) => runAwsDataTask({ call: callJsonApi, deps, sleep }, input),
 
+    fileStore: ({ region, files }) => awsFileStore(s3Tools(region), files),
+
+    fileRules: ({ region, outputs }) => awsFileRules(s3Tools(region), outputs.uploads_bucket_name),
+    ...awsDatabaseCopies({
+      query: (region, params) =>
+        callQueryApi({ service: "rds", region, params: { ...params, Version: "2014-10-31" } }),
+      deps,
+      sleep,
+    }),
+
     async takeSnapshot(input): Promise<ManagedCloudSnapshotEntry> {
       const xml = await callQueryApi({
         service: "rds",
@@ -1021,152 +1057,6 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
         engine: xmlTag(xml, "Engine") ?? "postgres",
         createdAt: xmlTag(xml, "SnapshotCreateTime") ?? now().toISOString(),
         status: xmlTag(xml, "Status") ?? "creating",
-      };
-    },
-
-    /**
-     * Runs an honest, isolated RDS restore drill (ADR 0034):
-     * 1. Restores into private DB subnet group + VPC security group (`PubliclyAccessible=false`).
-     * 2. Polls `DescribeDBInstances` until `available` to verify the restored instance actually boots.
-     * 3. Deletes the throwaway instance (`SkipFinalSnapshot=true`) and polls until gone.
-     * 4. Reports the true `verified` and `cleanedUp` booleans — never falsely reporting success.
-     */
-    async runRestoreDrill(input): Promise<ManagedCloudRestoreDrillResult> {
-      const start = now().getTime();
-      let verified = false;
-      let cleanedUp = false;
-      let detail = "";
-
-      const restoreParams: Record<string, string> = {
-        Action: "RestoreDBInstanceFromDBSnapshot",
-        Version: "2014-10-31",
-        DBInstanceIdentifier: input.drillInstanceId,
-        DBSnapshotIdentifier: input.snapshotId,
-        PubliclyAccessible: "false",
-      };
-      if (input.dbSubnetGroupName !== undefined) {
-        restoreParams.DBSubnetGroupName = input.dbSubnetGroupName;
-      }
-      if (input.vpcSecurityGroupIds !== undefined) {
-        input.vpcSecurityGroupIds.forEach((sg, idx) => {
-          restoreParams[`VpcSecurityGroupIds.member.${idx + 1}`] = sg;
-        });
-      }
-
-      let restoreStarted = false;
-      try {
-        await callQueryApi({
-          service: "rds",
-          region: input.region,
-          params: restoreParams,
-        });
-        restoreStarted = true;
-
-        // Poll until the throwaway instance reaches `available`.
-        let lastStatus = "creating";
-        for (let attempt = 0; attempt < maxPollAttempts; attempt += 1) {
-          const descXml = await callQueryApi({
-            service: "rds",
-            region: input.region,
-            params: {
-              Action: "DescribeDBInstances",
-              Version: "2014-10-31",
-              DBInstanceIdentifier: input.drillInstanceId,
-            },
-          });
-          lastStatus = xmlTag(descXml, "DBInstanceStatus") ?? "unknown";
-          if (lastStatus === "available") {
-            verified = true;
-            break;
-          }
-          if (lastStatus === "failed" || lastStatus === "incompatible-restore") {
-            detail = `Restore drill instance ${input.drillInstanceId} entered terminal state "${lastStatus}".`;
-            break;
-          }
-          if (attempt + 1 < maxPollAttempts) await sleep(500);
-        }
-        if (!verified && detail === "") {
-          detail = `Restore drill instance ${input.drillInstanceId} did not become available (last status: "${lastStatus}").`;
-        }
-      } catch (error) {
-        detail = deps.redactor.redact(
-          `Restore drill failed: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
-
-      if (restoreStarted) {
-        // Attempt deletion only once the instance is deletable, retrying if still creating.
-        let deleteIssued = false;
-        let lastCleanupError = "";
-        for (let attempt = 0; attempt < maxPollAttempts; attempt += 1) {
-          try {
-            if (!deleteIssued) {
-              await callQueryApi({
-                service: "rds",
-                region: input.region,
-                params: {
-                  Action: "DeleteDBInstance",
-                  Version: "2014-10-31",
-                  DBInstanceIdentifier: input.drillInstanceId,
-                  SkipFinalSnapshot: "true",
-                },
-              });
-              deleteIssued = true;
-            }
-            // Confirm deletion via DescribeDBInstances (404 / DBInstanceNotFound means gone!).
-            try {
-              const checkXml = await callQueryApi({
-                service: "rds",
-                region: input.region,
-                params: {
-                  Action: "DescribeDBInstances",
-                  Version: "2014-10-31",
-                  DBInstanceIdentifier: input.drillInstanceId,
-                },
-              });
-              const status = xmlTag(checkXml, "DBInstanceStatus") ?? "";
-              if (status === "deleted" || status === "") {
-                cleanedUp = true;
-                break;
-              }
-            } catch (checkErr) {
-              const msg = checkErr instanceof Error ? checkErr.message : String(checkErr);
-              if (msg.includes("404") || msg.includes("DBInstanceNotFound")) {
-                cleanedUp = true;
-                break;
-              }
-              lastCleanupError = msg;
-            }
-          } catch (delErr) {
-            const msg = delErr instanceof Error ? delErr.message : String(delErr);
-            if (msg.includes("404") || msg.includes("DBInstanceNotFound")) {
-              cleanedUp = true;
-              break;
-            }
-            lastCleanupError = msg;
-          }
-          if (attempt + 1 < maxPollAttempts) await sleep(500);
-        }
-
-        if (!cleanedUp) {
-          const warn = `WARNING: throwaway drill instance ${input.drillInstanceId} was NOT confirmed deleted (${deps.redactor.redact(lastCleanupError || "still present")}); delete it manually in AWS RDS console to avoid ongoing charges.`;
-          detail = detail === "" ? warn : `${detail} ${warn}`;
-        }
-      } else {
-        cleanedUp = true;
-      }
-
-      if (verified && cleanedUp) {
-        detail = `Verified restore of ${input.snapshotId} into isolated private instance ${input.drillInstanceId} (available) and confirmed deletion.`;
-      }
-
-      return {
-        snapshotId: input.snapshotId,
-        service: input.service,
-        verified,
-        durationMs: Math.max(0, now().getTime() - start),
-        cleanedUp,
-        detail,
       };
     },
 

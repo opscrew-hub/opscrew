@@ -11,7 +11,7 @@ import {
   sha256Hex,
   type UnfinishedService,
 } from "@opscrew/core";
-import { type SnapshotPart, serviceSpec } from "@opscrew/iac-templates";
+import { canClose, type SnapshotPart, serviceSpec } from "@opscrew/iac-templates";
 import { APP_SERVER } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import { NOTHING_CHANGED } from "../promote/shared";
@@ -39,6 +39,11 @@ export interface RestoreSnapshotOptions {
   from?: "offsite";
   /** The recovery copy's age key, or its key file's text, for `--from offsite`. */
   identity?: string;
+  /**
+   * Called once a restore at a cloud is approved: `signal` then stops it, and what it says tells how
+   * the app is; `release` ends that.
+   */
+  stop?: () => { readonly signal: AbortSignal; readonly release: () => void };
   services?: RestoreServices;
 }
 
@@ -361,6 +366,12 @@ export async function approveRestore(run: SnapshotRun, input: RestoreApproval): 
         ? nativeGameLines(input.game, input.left !== undefined)
         : [
             "While it runs, the app's requests wait and the app stops until its data is back. OpsCrew first copies the data as it is now, and puts that copy back if the restore fails.",
+            // In a Portainer, an app that was stopped before stays so.
+            ...(input.approvalFile && input.left === undefined
+              ? [
+                  `Then the app starts, also one that \`opscrew stop\` had stopped.${canClose(plan) ? " One closed for maintenance stays closed." : ""}`,
+                ]
+              : []),
           ]),
     ...(input.left === undefined ? [] : [input.left.text]),
     ...(holders.length > 1

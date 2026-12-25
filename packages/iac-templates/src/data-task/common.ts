@@ -119,7 +119,7 @@ need plain "$DATA_USER" user
 need plain "$DATA_NAME" name
 [ -n "$DATA_PASSWORD" ] || fail no-login
 case "$DATA_JOB" in
-  check) ;;
+  check | look) ;;
   copy | finish | undo | load) need plain "$DATA_RUN" run ;;
   dump) ;;
   *) fail bad-job ;;

@@ -16,6 +16,8 @@ import { createHash } from "node:crypto";
 import type {
   ManagedCloudDataTask,
   ManagedCloudRelease,
+  ManagedCloudDeployedDatabase,
+  ManagedCloudFileRules,
   ManagedCloudRenderedFile,
   ManagedCloudWorker,
 } from "@opscrew/contracts";
@@ -62,6 +64,7 @@ import {
   ecsWorkerTaskSettings,
 } from "../ecs-task";
 import { AWS_RELEASE_FAMILY, hclReleaseStatements, requireAwsRelease } from "../release";
+import { OLD_VERSIONS_RULE } from "../file-store";
 import {
   acmCertificateResources,
   CLOUDFRONT_ORIGIN_SECURITY_GROUP,
@@ -238,6 +241,12 @@ export interface RenderAwsHclContext {
   readonly dataTask?: ManagedCloudDataTask;
   /** The app's release command: the deploy role may then run it. Absent: the app has none. */
   readonly release?: ManagedCloudRelease;
+  /** The rules already on the bucket (the contract's `fileRules`). */
+  readonly fileRules?: ManagedCloudFileRules;
+  /** What the state holds (the contract's `stateResources`). */
+  readonly stateResources?: readonly string[];
+  /** The database the app has already (the contract's `deployedDatabase`). */
+  readonly deployedDatabase?: ManagedCloudDeployedDatabase;
 }
 
 /** Builds the exact, wildcard-free GitHub OIDC `sub` claim (research R4). */
@@ -1930,30 +1939,51 @@ ${renderEcsWorkers(workers, task, refs, secrets.names, placement, ec2, environme
   );
 }
 
+/** The major version of the app's database: the deployed one's, or OpsCrew's for a new one. */
+function databaseVersion(
+  engine: ManagedCloudDeployedDatabase["engine"],
+  deployed: ManagedCloudDeployedDatabase | undefined,
+): string {
+  if (deployed?.engine !== engine) return engine === "mysql" ? "8.4" : "17";
+  const major = engine === "mysql" ? /^\d+\.\d+/ : /^\d+/;
+  return major.exec(deployed.version)?.[0] ?? deployed.version;
+}
+
 function renderDatabaseTf(ctx: RenderAwsHclContext): string | undefined {
   const db = ctx.target.components.database;
   const engine = awsDatabaseEngine(ctx.target);
   if (db === undefined || engine === undefined) return undefined;
   const publiclyAccessible = ctx.target.guardrails.privateDatabase ? "false" : "true";
   const storageEncrypted = ctx.target.guardrails.encryptionAtRest ? "true" : "false";
-  const backupDays = ctx.target.guardrails.automatedBackups ? 7 : 0;
+  const { backupRetentionDays } = db.config;
+  // RDS takes 1 to 35, and 0 would turn the backups off, which is the guardrail's to say.
+  const keepsDays =
+    typeof backupRetentionDays === "number" &&
+    Number.isInteger(backupRetentionDays) &&
+    backupRetentionDays >= 1 &&
+    backupRetentionDays <= 35
+      ? backupRetentionDays
+      : 7;
+  const backupDays = ctx.target.guardrails.automatedBackups ? keepsDays : 0;
   const instanceClass = hclString(
     typeof db.config.instanceClass === "string" ? db.config.instanceClass : "db.t4g.micro",
   );
   const multiAz = db.config.multiAz === true ? "true" : "false";
   const deletionProtection = ctx.target.preset === "production-ha" ? "true" : "false";
   const dbPort = engine === "mysql" ? 3306 : 5432;
+  // A new database gets the version of OpsCrew's own servers; one that is there keeps its own.
+  const version = databaseVersion(engine, ctx.deployedDatabase);
   // Whether RDS refuses a connection without TLS is a parameter, and its group belongs to one major
-  // version. A database made before the plan had the setting keeps its version and AWS's own group:
-  // it would take another only at a restart.
+  // version. A database made before the plan had the setting keeps AWS's own group: it would take
+  // another only at a restart.
   const { requireTls } = db.config;
   const tls =
     requireTls === undefined
       ? undefined
       : {
           ...(engine === "mysql"
-            ? { version: "8.4", family: "mysql8.4", name: "require_secure_transport" }
-            : { version: "17", family: "postgres17", name: "rds.force_ssl" }),
+            ? { family: `mysql${version}`, name: "require_secure_transport" }
+            : { family: `postgres${version}`, name: "rds.force_ssl" }),
           value: requireTls === false && ctx.target.guardrails.privateDatabase ? "0" : "1",
         };
   const parameterGroup =
@@ -2006,11 +2036,11 @@ ${parameterGroup}
 resource "aws_db_instance" "app" {
   identifier                  = "opscrew-\${var.app_name}-\${var.environment}"
   engine                      = "${engine}"
+  engine_version              = "${version}"
 ${
   tls === undefined
     ? ""
-    : `  engine_version              = "${tls.version}"
-  parameter_group_name        = aws_db_parameter_group.app.name
+    : `  parameter_group_name        = aws_db_parameter_group.app.name
 `
 }  db_name                     = "${AWS_DATABASE_NAME}"
   username                    = "${AWS_DATABASE_USER}"
@@ -2032,7 +2062,8 @@ ${
 
   lifecycle {
     # AWS can't make a disk smaller, so one that was enlarged there, or grows by itself, stays as it is.
-    ignore_changes = [allocated_storage, max_allocated_storage, final_snapshot_identifier, manage_master_user_password${tls === undefined ? "" : ", engine_version"}]
+    # The version counts only when the database is made: no later plan upgrades it.
+    ignore_changes = [allocated_storage, max_allocated_storage, final_snapshot_identifier, manage_master_user_password, engine_version]
   }
 }
 `;
@@ -2116,6 +2147,111 @@ resource "aws_acm_certificate" "app" {
 `;
 }
 
+/**
+ * How many days the bucket keeps a file's old versions: as long as the database's backups, and never
+ * under a week, which core counts on (`cloud-files.ts`).
+ */
+function awsFilesKeptDays(target: AwsTarget): number {
+  const days = target.components.database?.config.backupRetentionDays;
+  return typeof days === "number" ? Math.max(days, 7) : 7;
+}
+
+/** Takes `addresses` that the state holds out of it, and leaves what they are in the cloud. */
+function letGo(addresses: readonly string[], held: readonly string[] | undefined): string {
+  return addresses
+    .filter((address) => held?.includes(address) === true)
+    .map(
+      (address) => `
+removed {
+  from = ${address}
+
+  lifecycle {
+    destroy = false
+  }
+}
+`,
+    )
+    .join("");
+}
+
+/** Where the app's files are and what is known of their old versions, for `opscrew restore`. */
+const filesOutputs = (ctx: RenderAwsHclContext) =>
+  ctx.fileRules?.yours === true
+    ? `output "files" {
+  value = {
+    bucket    = aws_s3_bucket.uploads.bucket
+    own_rules = true
+  }
+}
+
+output "files_rules" {
+  value = "yours"
+}
+`
+    : `output "files" {
+  value = {
+    bucket = aws_s3_bucket.uploads.bucket
+    since  = terraform_data.files_since.output
+  }
+}
+
+output "files_kept_days" {
+  value = ${awsFilesKeptDays(ctx.target)}
+}
+`;
+
+/**
+ * What ends the old versions of the app's files, and since when it does. S3 has one list of rules per
+ * bucket, and this resource replaces all of it: with a rule of the user's in it, it is left alone.
+ */
+function oldVersionsRule(ctx: RenderAwsHclContext): string {
+  if (ctx.fileRules?.yours === true) {
+    return `# The bucket has a lifecycle rule of yours, so OpsCrew adds none and changes none: S3 has one list of
+# them per bucket. Old versions are kept until a rule there deletes them.
+${letGo(["aws_s3_bucket_lifecycle_configuration.uploads", "terraform_data.files_since"], ctx.stateResources)}`;
+  }
+  return `# A replaced or deleted file can be put back for as long as the database's backups are kept.
+resource "aws_s3_bucket_lifecycle_configuration" "uploads" {
+  bucket = aws_s3_bucket.uploads.id
+
+  rule {
+    id     = "${OLD_VERSIONS_RULE}"
+    status = "Enabled"
+
+    filter {}
+
+    noncurrent_version_expiration {
+      noncurrent_days = ${awsFilesKeptDays(ctx.target)}
+    }
+
+    # The mark of a deleted file goes once none of its versions is left.
+    expiration {
+      expired_object_delete_marker = true
+    }
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+
+  depends_on = [aws_s3_bucket_versioning.uploads]
+}
+
+# Since when the bucket surely keeps old versions that long: another rule may have deleted some
+# before. Another bucket in its place starts anew.
+resource "terraform_data" "files_since" {
+  input            = timestamp()
+  triggers_replace = aws_s3_bucket.uploads.id
+
+  lifecycle {
+    ignore_changes = [input]
+  }
+
+  depends_on = [aws_s3_bucket_lifecycle_configuration.uploads]
+}
+`;
+}
+
 function renderStorageTf(ctx: RenderAwsHclContext): string | undefined {
   if (ctx.target.components.storage === undefined) return undefined;
   return `# Private S3 bucket with Block Public Access and AES-256 encryption at rest (served via CloudFront OAC).
@@ -2148,7 +2284,8 @@ resource "aws_s3_bucket_versioning" "uploads" {
     status = "Enabled"
   }
 }
-`;
+
+${oldVersionsRule(ctx)}`;
 }
 
 function renderSecretsTf(ctx: RenderAwsHclContext): string {
@@ -2292,7 +2429,7 @@ output "ecr_repository_url" {
   description = "CloudWatch Logs group name for opscrew logs."
   value       = aws_cloudwatch_log_group.app.name
 }
-${ctx.target.components.storage !== undefined ? `\noutput "uploads_bucket_name" {\n  value = aws_s3_bucket.uploads.bucket\n}\n` : ""}${endpointOutput}${acmOutput}${awsAppServiceOutputs(ctx.target)}`;
+${ctx.target.components.storage !== undefined ? `\noutput "uploads_bucket_name" {\n  value = aws_s3_bucket.uploads.bucket\n}\n\n${filesOutputs(ctx)}` : ""}${endpointOutput}${acmOutput}${awsAppServiceOutputs(ctx.target)}`;
 }
 
 /** Renders the complete set of vendored, standalone AWS HCL files under `ctx.infraDir`. */

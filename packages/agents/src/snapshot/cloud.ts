@@ -1,25 +1,42 @@
 /**
- * `opscrew snapshot` and `snapshot list` of an app on AWS, Azure or Google Cloud (issue #531): the
- * backups the cloud keeps of the database it runs for the app. Taking one is approved by its hash;
- * putting one back, deleting, scheduling and drilling stay with the cloud (`snapshotTarget`).
+ * `opscrew snapshot`, `snapshot list`, `snapshot delete` and `snapshot schedule` of an app on AWS,
+ * Azure or Google Cloud (issue #531, feature 104): the backups the cloud keeps of the database it
+ * runs for the app. Taking one is approved by its hash, deleting one by its typed id, and the
+ * schedule is how long the cloud keeps its daily ones. `./cloud-drill` drills one.
  */
-import type { ManagedCloudSnapshotEntry } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import type { IacEngine, ManagedCloudSnapshotEntry } from "@opscrew/contracts";
+import { errorText, listText, OpsCrewError, plural } from "@opscrew/core";
 import { type DeployPlan, isManagedCloudTarget } from "@opscrew/plan-schema";
-import { runAwsSnapshotList, runAwsSnapshotTake } from "../aws/operations";
-import { runAzureSnapshotList, runAzureSnapshotTake } from "../azure/operations";
-import { runGcpSnapshotList, runGcpSnapshotTake } from "../gcp/operations";
+import { formatUtc } from "@opscrew/secops";
+import { awsDatabase, runAwsSnapshotList, runAwsSnapshotTake } from "../aws/operations";
+import { azureDatabase, runAzureSnapshotList, runAzureSnapshotTake } from "../azure/operations";
+import type { PhaseDeps } from "../context";
+import { gcpDatabase, runGcpSnapshotList, runGcpSnapshotTake } from "../gcp/operations";
 import { NOTHING_CHANGED } from "../promote/shared";
+import { planFile } from "../runners/words";
 import {
-  DATABASE_CONSOLE,
+  accountText,
+  type ManagedDatabaseAt,
   managedCloudName,
   managedDatabase,
   managedDeployed,
   noManagedState,
+  requireManagedAccount,
+  requireSameAccount,
 } from "../shared/managed-cloud";
 import { requireOwnPlace } from "../shared/managed-place";
+import { writePlanIfChanged } from "../shared/plan-file";
+import { requireNoUnfinishedRestore } from "./cloud-restore-record";
 import type { SnapshotRun } from "./run";
-import type { SnapshotEntry, SnapshotServices, TakenSnapshot, TakeSnapshotOptions } from "./types";
+import type { ScheduleOnOptions } from "./schedule";
+import { provisionLine, type SnapshotSettingChange } from "./settings";
+import type {
+  DeletedSnapshot,
+  SnapshotEntry,
+  SnapshotServices,
+  TakenSnapshot,
+  TakeSnapshotOptions,
+} from "./types";
 
 /** True when `run`'s snapshots are the cloud's own. */
 export function snapshotsAtCloud(run: Pick<SnapshotRun, "plan">): boolean {
@@ -27,33 +44,83 @@ export function snapshotsAtCloud(run: Pick<SnapshotRun, "plan">): boolean {
 }
 
 /** A backup's state that isn't a finished one, as the clouds word it. */
-const UNFINISHED = /creat|progress|queue|pending|running|fail|delet/i;
+export const UNFINISHED =
+  /creat|progress|queue|pending|running|fail|delet|skipped|overdue|unspecified/i;
 
 /** The kind of the database `service` is, as a snapshot's part names it. */
-const engineOf = (service: string) => (service.includes("mysql") ? "mysql" : "postgres");
+export const engineOf = (service: string) => (service.includes("mysql") ? "mysql" : "postgres");
 
-/** @throws OpsCrewError `PHASE_PRECONDITION` when there is no database of the cloud's to read. */
-async function requireDatabase(run: SnapshotRun): Promise<string> {
-  const { deps, plan, environment } = run;
+/** @throws OpsCrewError `PHASE_PRECONDITION` for an app without a database of the cloud's. */
+function plannedDatabase({ plan, environment }: SnapshotRun): string {
   const cloud = managedCloudName(plan.target.provider);
   const database = managedDatabase(plan);
-  if (database === undefined) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `${environment} has no RDS, Azure Flexible Server or Cloud SQL database of its own on ${cloud}, so OpsCrew has nothing to snapshot there. ${NOTHING_CHANGED}`,
-      { hint: `Back up the app's data in ${cloud}'s own console.` },
-    );
-  }
+  if (database !== undefined) return database;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${environment} has no RDS, Azure Flexible Server or Cloud SQL database of its own on ${cloud}, so OpsCrew has nothing to snapshot there. ${NOTHING_CHANGED}`,
+    { hint: `Back up the app's data in ${cloud}'s own console.` },
+  );
+}
+
+/** @throws OpsCrewError `PHASE_PRECONDITION` when there is no database of the cloud's to read. */
+export async function requireDatabase(run: SnapshotRun): Promise<string> {
+  const { deps, plan } = run;
+  const database = plannedDatabase(run);
   if (await managedDeployed(deps.paths, plan)) return database;
   throw await noManagedState(deps, plan, "OpsCrew can't tell whether its database exists");
 }
 
-const place = (plan: DeployPlan) => `on ${managedCloudName(plan.target.provider)}`;
+export const place = (plan: DeployPlan) => `on ${managedCloudName(plan.target.provider)}`;
 
 /** `run`'s plan, and the engine that reads its outputs when `services` has one. */
 async function ownInput({ plan }: SnapshotRun, services: SnapshotServices | undefined) {
   const engine = await services?.engine?.(plan.infra.engine);
   return { plan, ...(engine === undefined ? {} : { engine }) };
+}
+
+/** The app's database at its cloud, once this terminal is known to reach the app's own place. */
+export async function cloudDatabase(run: SnapshotRun, command: string): Promise<ManagedDatabaseAt> {
+  const { deps, plan, services } = run;
+  await requireDatabase(run);
+  await requireOwnPlace(deps, plan, { command });
+  return databaseAt(deps, plan, await services.engine?.(plan.infra.engine));
+}
+
+/** Where the cloud runs the database of `plan`; `engine` reads its outputs. */
+export function databaseAt(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  engine?: IacEngine,
+): Promise<ManagedDatabaseAt> {
+  const { provider } = plan.target;
+  return provider === "aws"
+    ? awsDatabase(deps, { plan })
+    : provider === "azure"
+      ? azureDatabase(deps, { plan })
+      : gcpDatabase(deps, { plan, ...(engine === undefined ? {} : { engine }) });
+}
+
+/** The cloud's backups of `at`, as it lists them. */
+export function backupsOf({ connector, region, service, instance }: ManagedDatabaseAt) {
+  return connector.listSnapshots({ region, service, identifierPrefix: instance });
+}
+
+/** @throws OpsCrewError `PHASE_PRECONDITION`: the cloud has no backup `id` of the app's database. */
+export function noSuchBackup({ plan, environment, flags }: SnapshotRun, id: string): OpsCrewError {
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${environment} has no snapshot ${id} ${place(plan)}. ${NOTHING_CHANGED}`,
+    { hint: `\`opscrew snapshot list${flags}\` shows its snapshots.` },
+  );
+}
+
+/** The stop when the cloud's installed package is older than `what`. */
+export function olderPackage(plan: DeployPlan, what: string): OpsCrewError {
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The installed ${managedCloudName(plan.target.provider)} package can't ${what} yet. ${NOTHING_CHANGED}`,
+    { hint: `Run \`opscrew plugin add ${plan.target.provider}\`, then this command again.` },
+  );
 }
 
 /** The cloud's backups of the app's database, newest first. */
@@ -101,6 +168,9 @@ export async function takeCloudSnapshot(
   }
   const kind = engineOf(await requireDatabase(run));
   await requireOwnPlace(deps, plan, { command: "snapshot" });
+  await requireNoUnfinishedRestore(deps, plan, "take a snapshot", async () =>
+    databaseAt(deps, plan, await options.services?.engine?.(plan.infra.engine)),
+  );
   const { provider } = plan.target;
   const taken =
     provider === "aws"
@@ -115,6 +185,233 @@ export async function takeCloudSnapshot(
     id: taken.id,
     where: place(plan),
     services: [{ name: kind, kind, state: "copied" }],
-    next: `\`opscrew snapshot list${flags}\` shows when it is done; restore it in ${DATABASE_CONSOLE[provider as keyof typeof DATABASE_CONSOLE]}.`,
+    next: `\`opscrew snapshot list${flags}\` shows when it is done; \`opscrew restore --drill ${taken.id}${flags}\` then proves that it restores.`,
+  };
+}
+
+/** Writes to the audit log. What was done stays done, so a log that can't be written is a warning. */
+export async function audited(run: SnapshotRun, action: string, target: string, detail: string) {
+  const { deps } = run;
+  await deps.audit
+    .append({
+      kind: "provider-call",
+      actor: "opscrew",
+      action,
+      target,
+      decision: "approved",
+      detail: deps.redactor.redact(detail),
+    })
+    .catch((error: unknown) => {
+      deps.reporter.warn(
+        `OpsCrew could not write "${action}" in its audit log: ${deps.redactor.redact(errorText(error))}`,
+      );
+    });
+}
+
+/** The days in `count`, for a user. */
+const days = (count: number) => plural(count, "day");
+
+/**
+ * Deletes the backup `id`, which was taken by hand, of the app's database, once its id is typed
+ * (FR-10408). The cloud's own daily ones are left to it.
+ * @throws OpsCrewError `PHASE_PRECONDITION` for an automatic one, with until when the cloud keeps it,
+ * or one the cloud doesn't have, and `APPROVAL_REFUSED`; nothing changed.
+ */
+export async function deleteCloudSnapshot(run: SnapshotRun, id: string): Promise<DeletedSnapshot> {
+  const { deps, plan, environment, flags } = run;
+  const cloud = managedCloudName(plan.target.provider);
+  const at = await cloudDatabase(run, `snapshot delete ${id}`);
+  const { connector, plugin, region, service, instance } = at;
+  const { deleteSnapshot, readDatabase } = connector;
+  if (deleteSnapshot === undefined || readDatabase === undefined) {
+    throw olderPackage(plan, "delete a snapshot");
+  }
+  // It may be the one that is put back now, or the way back from that.
+  await requireNoUnfinishedRestore(deps, plan, "delete a snapshot", async () => at);
+  const account = await requireManagedAccount(deps, plugin, connector);
+  const backup = (await backupsOf(at)).find((one) => one.id === id);
+  if (backup === undefined) throw noSuchBackup(run, id);
+  const kept = async () => {
+    const { keepsDays } = await readDatabase({ region, service, instance });
+    const until = new Date(Date.parse(backup.createdAt) + keepsDays * 86_400_000);
+    return { keepsDays, until: formatUtc(until.toISOString()) };
+  };
+  if (backup.automatic === true) {
+    const { keepsDays, until } = await kept();
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The snapshot ${id} is one of ${cloud}'s own daily backups, which OpsCrew leaves to ${cloud}: it keeps each for ${days(keepsDays)}, this one until about ${until}. ${NOTHING_CHANGED}`,
+      {
+        hint: `\`opscrew snapshot schedule on --keep <days>${flags}\` changes how long. \`opscrew snapshot delete\` deletes the ones taken by hand.`,
+      },
+    );
+  }
+  if (service === "flexible-mysql") {
+    // Its API has no deletion of a backup but in preview versions.
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Azure can't delete a single backup of a MySQL database: it keeps ${id} until about ${(await kept()).until}, then deletes it by itself. ${NOTHING_CHANGED}`,
+    );
+  }
+  const where = place(plan);
+  const approval = await deps.approvals.request({
+    kind: "remote-exec",
+    title: `Delete the snapshot ${id} of ${environment} ${where}`,
+    details: [
+      `The snapshot ${id} taken by hand, ${formatUtc(backup.createdAt)}, ${where}: a backup of the database ${instance} (${service}, ${region}, in ${accountText(plugin, account)}).`,
+      "It is deleted for good: nothing can put it back. The app's database and its other backups stay as they are.",
+      `Typing ${id} approves it.`,
+    ].join("\n"),
+    allowDestroy: true,
+    confirmPhrase: id,
+  });
+  if (!approval.approved) {
+    throw new OpsCrewError(
+      "APPROVAL_REFUSED",
+      `The snapshot ${id} was not deleted${approval.reason === undefined ? "" : `: ${approval.reason}`}. ${NOTHING_CHANGED}`,
+      {
+        hint: `Run \`opscrew snapshot delete ${id}${flags}\` again and type ${id} (in a script: --confirm ${id}).`,
+      },
+    );
+  }
+  await requireSameAccount(deps, plugin, connector, account);
+  deps.reporter.step(`Deleting the snapshot ${id} ${where}`);
+  const outcome = await deleteSnapshot({ region, service, instance, snapshotId: id });
+  const listed = ({ id: its, status }: ManagedCloudSnapshotEntry) =>
+    its === id && !/^deleted$/i.test(status);
+  if (outcome === "already gone" && (await backupsOf(at)).some(listed)) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `${cloud} answered that it has no snapshot ${id}, and still lists it, so OpsCrew can't tell whether it is deleted.`,
+      { hint: `Look again in a few minutes with \`opscrew snapshot list${flags}\`.` },
+    );
+  }
+  await audited(run, "delete a snapshot", `${cloud} database ${instance}`, `${id}: ${outcome}`);
+  if (outcome === "deleted") {
+    deps.reporter.success(`Deleted the snapshot ${id} of ${environment} ${where}.`);
+  } else {
+    deps.reporter.info(`The snapshot ${id} of ${environment} ${where} was already gone.`);
+  }
+  return { id, where, outcome };
+}
+
+/** How many days each database can keep its daily backups. */
+const KEEPS: Readonly<Record<string, readonly [least: number, most: number]>> = {
+  "rds-postgres": [1, 35],
+  "rds-mysql": [1, 35],
+  "flexible-postgres": [7, 35],
+  "flexible-mysql": [1, 35],
+  "cloud-sql-postgres": [1, 365],
+  "cloud-sql-mysql": [1, 365],
+};
+/** What the infrastructure files have for a plan that doesn't say. */
+const KEEPS_DEFAULT = 7;
+/** The plan's setting, as `opscrew design --set` takes it. */
+const KEEPS_SETTING = "database.backupRetentionDays";
+
+/**
+ * `opscrew snapshot schedule on` at a cloud: how many days it keeps its daily backups (`--keep`),
+ * which the plan then says and the next provision sets. Nothing else of a schedule can be chosen
+ * there, and the lines name what was asked for.
+ * @throws OpsCrewError `PHASE_PRECONDITION` without a database of the cloud's or with its backups
+ * turned off in the plan, and `INVALID_INPUT` for days the cloud doesn't take; nothing changed.
+ */
+export async function scheduleCloudSnapshots(
+  run: SnapshotRun,
+  options: ScheduleOnOptions,
+): Promise<SnapshotSettingChange> {
+  const { deps, plan, environment, flags } = run;
+  const { target } = plan;
+  const service = plannedDatabase(run);
+  if (!isManagedCloudTarget(target)) throw new Error("only a managed cloud's plan gets here");
+  const cloud = managedCloudName(target.provider);
+  if (target.provider === "aws" && !target.guardrails.automatedBackups) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The plan of ${environment} has ${cloud}'s daily backups turned off. ${NOTHING_CHANGED}`,
+      {
+        hint: `Run \`opscrew design --set guardrails.automatedBackups=true${flags}\` first, then this command again.`,
+      },
+    );
+  }
+  const [least, most] = KEEPS[service] ?? [1, 35];
+  const { keep } = options;
+  if (keep !== undefined && (keep < least || keep > most)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `${cloud} keeps the daily backups of this database for ${least} to ${most} days, not ${keep}. ${NOTHING_CHANGED}`,
+      { hint: `Give \`--keep\` a number of days from ${least} to ${most}.` },
+    );
+  }
+  const { database } = target.components;
+  const set = database?.config.backupRetentionDays;
+  // The infrastructure files have the default for days the cloud doesn't take, too.
+  const now = typeof set === "number" && set >= least && set <= most ? set : KEEPS_DEFAULT;
+  const others = [
+    ...(options.every === undefined || options.every === "daily"
+      ? []
+      : [`--every ${options.every}`]),
+    ...(options.stop ?? []).map((name) => `--stop ${name}`),
+  ];
+  const lines = [
+    ...(others.length === 0
+      ? []
+      : [
+          `${listText(others)} ${others.length === 1 ? "isn't" : "aren't"} available ${place(plan)}: it backs the database up once a day while it runs, and only how long it keeps each backup can be changed.`,
+        ]),
+  ];
+  if (keep === undefined || keep === now || database === undefined) {
+    return {
+      plan,
+      changed: false,
+      lines: [
+        `${cloud} backs up ${environment}'s database once a day and keeps each backup for ${days(now)}, as the plan says. ${NOTHING_CHANGED}`,
+        ...lines,
+        ...(keep === undefined
+          ? [`\`opscrew snapshot schedule on --keep <days>${flags}\` changes how long.`]
+          : []),
+      ],
+    };
+  }
+  const config = { ...database.config, backupRetentionDays: keep };
+  const after = {
+    ...plan,
+    target: {
+      ...target,
+      // A later design keeps it as a choice of the user's.
+      ...(target.choices === undefined
+        ? {}
+        : {
+            choices: [
+              ...target.choices.filter(
+                (flag) => !/^database\.(?:config\.)?backupRetentionDays=/.test(flag),
+              ),
+              `${KEEPS_SETTING}=${keep}`,
+            ],
+          }),
+      components: { ...target.components, database: { ...database, config } },
+    },
+  } as DeployPlan;
+  await writePlanIfChanged(deps, after);
+  return {
+    plan: after,
+    changed: true,
+    lines: [
+      `Daily backups of ${environment}'s database at ${cloud} (${KEEPS_SETTING} in ${planFile(plan)}): each kept for ${days(now)} → ${days(keep)}.`,
+      ...lines,
+      ...(target.provider === "azure"
+        ? [
+            keep < now
+              ? `Once that is set, Azure deletes every backup older than ${days(keep)}, the snapshots you took by hand too: it keeps both kinds equally long.`
+              : "Azure keeps the snapshots you took by hand equally long, so theirs changes too.",
+          ]
+        : [
+            ...(keep < now
+              ? [`Once that is set, ${cloud} deletes its daily backups older than ${days(keep)}.`]
+              : []),
+            "The snapshots taken by hand don't change.",
+          ]),
+      provisionLine(run, `have ${cloud} keep them that long`),
+    ],
   };
 }
