@@ -95,7 +95,8 @@ function lambdaOf({ lambda, sleep }: Tools, app: ManagedRunningApp): Single {
       });
       const reserved = was?.ReservedConcurrentExecutions;
       if (reserved === 0 || was === undefined) return { there: was !== undefined };
-      return { there: true, ran: typeof reserved === "number" ? { reserved } : {} };
+      const ran: ManagedStoppedPart = typeof reserved === "number" ? { reserved } : {};
+      return { there: true, ran };
     },
     stop: () => put(0),
     // Lambda says of no call when it ends, only that none outlasts the function's timeout.
