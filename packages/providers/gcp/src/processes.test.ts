@@ -199,6 +199,7 @@ describe("the status and logs of an app with workers and jobs on Cloud Run", () 
           entries: [
             entry("cloud_run_revision", { service_name: "opscrew-shop-prod" }, "a"),
             entry("cloud_run_worker_pool", { worker_pool_name: pool }, "b"),
+            entry("cloud_run_workerpool", { workerpool_name: pool }, "d"),
             entry("cloud_run_job", { job_name: gcpJobName(app, "tick") }, "c"),
           ],
         },
@@ -212,6 +213,7 @@ describe("the status and logs of an app with workers and jobs on Cloud Run", () 
     });
     expect(lines.map(({ stream, message }) => `${stream} ${message}`).sort()).toEqual([
       "mailer b",
+      "mailer d",
       "tick c",
       "web a",
     ]);

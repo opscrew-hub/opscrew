@@ -155,13 +155,13 @@ const DEPLOYS_OWN: readonly string[] = ["OPSCREW_DEPLOY"];
 
 /**
  * Cloud Logging's filter for the app's service on Cloud Run, its workers and its jobs. Google's
- * documentation has two names for a worker pool there.
+ * documentation has two names for a worker pool there, and for the label with its name.
  */
 function cloudRunLogs(service: string, beside: ReadonlyMap<string, string>): string {
   const main = `resource.type="cloud_run_revision" AND resource.labels.service_name=${JSON.stringify(service)}`;
   if (beside.size === 0) return main;
   const names = [...beside.keys()].map((name) => JSON.stringify(name)).join(" OR ");
-  return `((${main}) OR (resource.type=("cloud_run_worker_pool" OR "cloud_run_workerpool") AND resource.labels.worker_pool_name=(${names})) OR (resource.type="cloud_run_job" AND resource.labels.job_name=(${names})))`;
+  return `((${main}) OR (resource.type=("cloud_run_worker_pool" OR "cloud_run_workerpool") AND (resource.labels.worker_pool_name=(${names}) OR resource.labels.workerpool_name=(${names}))) OR (resource.type="cloud_run_job" AND resource.labels.job_name=(${names})))`;
 }
 
 /** The names in the plan of the app's workers and jobs, by those they have at Google Cloud. */
@@ -567,7 +567,9 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
               : "";
         const labels =
           isObject(entry.resource) && isObject(entry.resource.labels) ? entry.resource.labels : {};
-        const own = beside.get(String(labels.worker_pool_name ?? labels.job_name));
+        const own = beside.get(
+          String(labels.worker_pool_name ?? labels.workerpool_name ?? labels.job_name),
+        );
         return {
           timestamp: typeof entry.timestamp === "string" ? entry.timestamp : now().toISOString(),
           stream:
