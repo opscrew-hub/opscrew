@@ -190,6 +190,31 @@ data. A load that has begun goes on at the cloud by itself.
 Each names the two commands above. A restore doesn't start while a deploy runs, and OpsCrew looks again
 right before the load, but it can't keep one from starting: don't deploy until it has ended.
 
+**The app's files.** A snapshot there holds the database alone. The app's
+[object storage](object-storage.md) keeps old versions of its files, so they go back to a moment:
+
+| Command | What goes back |
+|---|---|
+| `npx opscrew restore <id>` | The database. The files stay as they are, and the old data may name files that are gone |
+| `npx opscrew restore <id> --files` | The database, then the files to the snapshot's time |
+| `npx opscrew restore <id> --only files` | The files alone. Instead of an id it takes a moment, such as `2026-12-25T10:00:00Z` |
+
+- **Two approvals:** with `--files` the database and the files are approved one after the other, and
+  nothing changes before both are. The files' approval counts those that change, come back and are
+  removed. In a script, each has its hash: run the command once for each, and add the `--approve <hash>`
+  it shows.
+- **The database goes first.** When its restore fails, the files stay as they are. When files fail or the
+  run is cut after it, the database's restore has ended: OpsCrew says so, and
+  `npx opscrew restore <id> --only files` does what is left. On the same computer the command with
+  `--files` does that too, without loading the database again.
+- **What the app writes meanwhile stays:** a file written after OpsCrew counted, while the database was
+  loaded, isn't changed.
+- **To undo the files,** put them back to the moment the run names:
+  `npx opscrew restore <that moment> --only files`. `--undo` is for a database's restore that was cut.
+- **How far back:** as long as the cloud keeps old versions, and only since `npx opscrew provision` turned
+  that on. See the guide of [AWS](aws.md#old-versions-of-the-apps-files),
+  [Azure](azure.md#old-versions-of-the-apps-files) or [Google Cloud](gcp.md#old-versions-of-the-apps-files).
+
 `--from`, `--allow-other-version` and `--server` don't apply there. It needs the data task, as
 [a drill](#a-drill-on-aws-azure-or-google-cloud) does.
 
