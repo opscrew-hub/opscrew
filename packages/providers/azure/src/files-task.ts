@@ -17,6 +17,9 @@ const POLL_MS = 15_000;
 const POLLS = 480;
 /** The polls in a row without an answer after which the wait ends: the job goes on by itself. */
 const SILENT_POLLS = 8;
+/** Where a run whose result didn't reach OpsCrew says how to undo it. */
+const IN_THE_LOG =
+  "What it did is then in the app's Log Analytics workspace, in the line that starts with opscrew-files, with the moment that undoes it (undo).";
 /** Log Analytics has a line minutes after it was printed: ten at most. */
 const LOG_POLLS = 40;
 const ENDED = /^(?:Succeeded|Failed|Stopped)$/;
@@ -35,9 +38,9 @@ const ResultSchema = z.object({
   newer: count,
   failed: count,
   firstFailed: z.array(z.object({ name: z.string(), why: z.string() })),
-  through: z.string(),
-  undo: z.string().optional(),
-  ended: z.string().optional(),
+  through: z.iso.datetime(),
+  undo: z.iso.datetime().optional(),
+  ended: z.iso.datetime().optional(),
   stopped: z.string().optional(),
 });
 
@@ -211,7 +214,7 @@ export async function runAzureFilesTask(
       "PROVIDER_ERROR",
       "The files task still runs at Azure, and OpsCrew stopped waiting for it.",
       {
-        hint: "It goes on by itself. Once it ended, run this command again: it counts what is left to put back. What it did is then in the app's Log Analytics workspace, in the line that starts with opscrew-files, with the moment that undoes it (undo).",
+        hint: `It goes on by itself. Once it ended, run this command again: it counts what is left to put back.${input.write ? ` ${IN_THE_LOG}` : ""}`,
       },
     );
   }
@@ -226,7 +229,9 @@ export async function runAzureFilesTask(
   throw new AzureProviderError(
     "PROVIDER_ERROR",
     `The files task ended at Azure (${status}), and OpsCrew couldn't read what it did.`,
-    { hint: "Run this command again: it counts what is left to put back." },
+    {
+      hint: `${input.write ? "Wait some minutes, then run" : "Run"} this command again: it counts what is left to put back.${input.write ? ` ${IN_THE_LOG}` : ""}`,
+    },
   );
 }
 

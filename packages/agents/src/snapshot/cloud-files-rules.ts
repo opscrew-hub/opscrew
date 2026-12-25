@@ -27,21 +27,28 @@ export interface FileRulesInput {
   readonly stateResources?: readonly string[];
 }
 
+/** The name of an app's storage account on Azure, from the address in its outputs. */
+function storageAccount({ storage_url: url }: Readonly<Record<string, unknown>>) {
+  return typeof url === "string" ? /^https:\/\/([a-z0-9]{3,24})\.blob\./.exec(url)?.[1] : undefined;
+}
+
 /**
- * Each way a provision may have rendered the bucket's rules, for `opscrew drift`. `days` is the
- * infrastructure's output `files_rule_days`.
+ * Each way a provision may have rendered the bucket's rules, for `opscrew drift`. `outputs`
+ * are the infrastructure's from its last apply.
  */
 export function fileRulesRenders(
   target: { readonly components: { readonly storage?: unknown } },
-  days?: unknown,
+  outputs: Readonly<Record<string, unknown>> = {},
 ): readonly FileRulesInput[] {
   if (target.components.storage === undefined) return [{}];
+  const days = outputs.files_rule_days;
+  const left = storageAccount(outputs);
   const fileRules = { yours: true, ...(typeof days === "number" ? { days } : {}) };
   return [
     {},
     { fileRules },
     { fileRules, stateResources: LET_GO },
-    { fileRules: { yours: false, left: true } },
+    ...(left === undefined ? [] : [{ fileRules: { yours: false, left } }]),
   ];
 }
 
@@ -70,9 +77,14 @@ export async function fileRulesInput(
     }),
   );
   if (fileRules === undefined) return {};
+  if (held.includes("azurerm_storage_account.app") && storageAccount(outputs) === undefined) {
+    deps.reporter.info(
+      "OpsCrew doesn't know the address of the app's storage yet, so it couldn't look for lifecycle rules there. If Azure refuses the storage's policy because one exists already, provision again: OpsCrew then knows the address, and leaves a rule of yours alone.",
+    );
+  }
   if (!fileRules.yours) {
     const taken =
-      fileRules.left === true && !held.includes("azurerm_storage_management_policy.app");
+      fileRules.left !== undefined && !held.includes("azurerm_storage_management_policy.app");
     return taken ? { fileRules, stateResources: held } : {};
   }
   deps.reporter.info(

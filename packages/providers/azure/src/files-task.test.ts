@@ -48,9 +48,8 @@ const render = (
 const IMAGE = "node@sha256:0";
 const OWN = "network.dataSubnetCidr=10.42.14.0/27";
 
-/** The id of a lifecycle policy that is still there. */
-const LEFT =
-  "/subscriptions/sub/resourceGroups/rg-opscrew-shop-prod/providers/Microsoft.Storage/storageAccounts/stshop1a2b/managementPolicies/default";
+/** The storage account whose lifecycle policy is still there. */
+const LEFT = "stshop1a2b";
 
 describe("the old versions an app's storage on Azure keeps (feature 104)", () => {
   it("are kept as long as the database's backups, a week at least", () => {
@@ -108,8 +107,8 @@ describe("the old versions an app's storage on Azure keeps (feature 104)", () =>
       }).get("storage.tf") ?? "";
     const again = storage(["azurerm_storage_account.app"]);
     expect(again).toContain(
-      // As text: the id of an account that the same plan replaces isn't known before the apply.
-      `import {\n  to = azurerm_storage_management_policy.app\n  id = "${LEFT}"\n}`,
+      // As text: the id of an account that the same plan replaces isn't known before the apply, and an import needs one that is.
+      `import {\n  to = azurerm_storage_management_policy.app\n  id = "/subscriptions/\${data.azurerm_client_config.current.subscription_id}/resourceGroups/rg-opscrew-shop-prod/providers/Microsoft.Storage/storageAccounts/stshop1a2b/managementPolicies/default"\n}`,
     );
     expect(again).toContain('resource "azurerm_storage_management_policy" "app"');
     expect(storage(["azurerm_storage_management_policy.app"])).toBe(

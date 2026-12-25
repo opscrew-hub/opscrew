@@ -1360,11 +1360,12 @@ ${letGo(["azurerm_storage_management_policy.app", "terraform_data.files_since"],
   }
   const policy = "azurerm_storage_management_policy.app";
   const taken =
-    ctx.fileRules?.left === true && ctx.stateResources?.includes(policy) !== true
-      ? `# OpsCrew's own policy from before is still there, and Azure has one per storage account.
+    ctx.fileRules?.left !== undefined && ctx.stateResources?.includes(policy) !== true
+      ? `# OpsCrew's own policy from before is still there, and Azure has one per storage account. Its id
+# is written out, because an import can't wait for an account that the same plan replaces.
 import {
   to = ${policy}
-  id = "\${azurerm_storage_account.app.id}/managementPolicies/default"
+  id = "/subscriptions/${"$"}{data.azurerm_client_config.current.subscription_id}/resourceGroups/${azureResourceGroupName(ctx.appName, ctx.environment)}/providers/Microsoft.Storage/storageAccounts/${ctx.fileRules.left}/managementPolicies/default"
 }
 
 `

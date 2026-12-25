@@ -107,7 +107,7 @@ describe.skipIf(!IT_ENABLED)(
         { yours: true },
         {
           yours: false,
-          left: "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/stshop/managementPolicies/default",
+          left: "stshop1a2b",
         },
       ]) {
         const files = renderAzureHcl({

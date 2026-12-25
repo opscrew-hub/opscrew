@@ -194,7 +194,7 @@ function planLines(
           result.undoes === undefined
             ? "OpsCrew has no record of a run that began right after that moment, so a file that an earlier run brought back stays. A run's result names the exact moment that undoes it."
             : now - Date.parse(ask.moment) < KEPT_MS
-              ? `This undoes OpsCrew's run that ended on ${formatUtc(result.undoes)}: the files that it brought back go again, and what a later run brought back stays.`
+              ? `This undoes OpsCrew's run that ended on ${formatUtc(result.undoes)}: the files that it brought back go again, and what a later run brought back stays. A file that the app itself deleted while that run went on, and that the run then brought back, goes too: Azure can't tell it from the others.`
               : `This is the moment before OpsCrew's run that ended on ${formatUtc(result.undoes)}, but it is longer ago than 7 days, and Azure may no longer say what else was there. So the files that the run brought back stay.`,
         ]
       : []),

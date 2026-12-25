@@ -23,23 +23,30 @@ function keptDays(planJson: unknown): { before?: number; after?: number } {
 
 const isEmpty = (value: unknown) => !Array.isArray(value) || value.length === 0;
 
+/** Whether one of a Google bucket's rules, as the plan's JSON has them, deletes old versions. */
+const endsVersions = (rules: unknown) =>
+  /"days_since_noncurrent_time":[1-9]/.test(JSON.stringify(rules) ?? "");
+
 /**
  * Whether the plan makes or changes the rule that ends old versions. Google's is a part of the
  * bucket, which can change for other reasons.
  */
-function setsRule({ changes, planJson }: Planned): boolean {
+function setsRule({ changes, planJson }: Planned): "makes" | "changes" | undefined {
   const types = ["aws_s3_bucket_lifecycle_configuration", "azurerm_storage_management_policy"];
-  if (changes.some(({ type, action }) => types.includes(type) && action !== "delete")) return true;
+  const rule = changes.find(({ type, action }) => types.includes(type) && action !== "delete");
+  if (rule !== undefined) return rule.action === "update" ? "changes" : "makes";
   const { resource_changes: all } = (planJson ?? {}) as { resource_changes?: unknown };
-  return (Array.isArray(all) ? all : []).some((one) => {
+  for (const one of Array.isArray(all) ? all : []) {
     const { type, change } = one as {
       type?: unknown;
       change?: { before?: Record<string, unknown> | null; after?: Record<string, unknown> | null };
     };
-    if (type !== "google_storage_bucket") return false;
+    if (type !== "google_storage_bucket") continue;
     const [before, after] = [change?.before?.lifecycle_rule, change?.after?.lifecycle_rule];
-    return !isEmpty(after) && JSON.stringify(before) !== JSON.stringify(after);
-  });
+    if (isEmpty(after) || JSON.stringify(before) === JSON.stringify(after)) continue;
+    return endsVersions(before) ? "changes" : "makes";
+  }
+  return undefined;
 }
 
 /** Whether the plan makes the bucket, which then has no old versions yet. */
@@ -51,14 +58,16 @@ const makesBucket = ({ changes }: Planned) =>
 /**
  * Whether `plan` can delete old versions of files for good that are kept today: its rule is new to a
  * bucket that was there before, keeps them for a shorter time, or is set again after someone removed
- * or changed it outside OpsCrew. Its approval then takes the app's
- * name typed, as for anything else that is deleted, although nothing in the plan is.
+ * or changed it outside OpsCrew. Its approval then takes the app's name typed, as for anything else
+ * that is deleted, although nothing in the plan is.
  */
 export function deletesOldVersions(plan: Planned): boolean {
   const { before, after } = keptDays(plan.planJson);
   if (after === undefined) return false;
   if (makesBucket(plan)) return false;
-  return before === undefined || after < before || (after === before && setsRule(plan));
+  if (before === undefined || after < before) return true;
+  const rule = setsRule(plan);
+  return rule === "makes" || (rule === "changes" && after === before);
 }
 
 /** The sentences for `plan`'s approval, with a space before them; empty for no change. */
@@ -72,10 +81,11 @@ export function fileVersionsText(plan: Planned): string {
   }
   if (after === undefined) return "";
   const days = plural(after, "day");
-  if (before === after) {
-    return deletesOldVersions(plan)
-      ? ` The rule that ends old versions of the app's files was removed or changed outside OpsCrew, and this sets it again: those of files replaced or deleted more than ${days} ago are deleted for good.`
-      : "";
+  if (before !== undefined && before <= after) {
+    if (deletesOldVersions(plan)) {
+      return ` The rule that ends old versions of the app's files was removed or changed outside OpsCrew, and this sets it again: those of files replaced or deleted more than ${days} ago are deleted for good.`;
+    }
+    if (before === after) return "";
   }
   if (before !== undefined) {
     return ` The app's file storage keeps old versions of files for ${days} instead of ${before}${after < before ? ": older ones are deleted for good" : ", and they cost storage for as long"}.`;

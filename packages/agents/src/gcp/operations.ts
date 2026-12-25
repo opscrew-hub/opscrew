@@ -251,11 +251,11 @@ export async function runGcpDrift(
   };
 
   const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
-  const { files_rule_days: days } = await previousOutputs(options.engine, infraDir, own.env);
+  const outputs = await previousOutputs(options.engine, infraDir, own.env);
   return managedDrift(own, {
     plan,
     engine: options.engine,
-    renders: fileRulesRenders(target, days).map((rules) =>
+    renders: fileRulesRenders(target, outputs).map((rules) =>
       plugin.renderHcl({ ...hclInput, ...rules }),
     ),
   });

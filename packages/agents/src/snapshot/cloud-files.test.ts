@@ -589,15 +589,25 @@ describe.each(MANAGED_CLOUDS)("a provision on %s that ends old versions (feature
   });
 
   it.skipIf(id !== "azure")("takes OpsCrew's rule back that the state doesn't hold", async () => {
-    const left = "/subscriptions/s/managementPolicies/default";
+    const left = "stshop1a2b";
     const { provision, storage, deps, plan, engine } = await again(false, [BUCKET], { left });
     await provision(true);
     expect(await storage()).toContain(`to = ${RULE}`);
+    engine.outputs = { ...engine.outputs, storage_url: `https://${left}.blob.core.windows.net/` };
     const drift = await runAzureDrift(deps, { plan, engine, githubRepo: "acme/shop" });
     expect(drift.files.changed.filter((file) => file.endsWith("storage.tf"))).toEqual([]);
     const known = await again(false, [BUCKET, RULE], { left });
     await known.provision(true);
     expect(await known.storage()).not.toContain("import {");
+  });
+
+  it.skipIf(id !== "azure")("says when it can't know the user's rules yet", async () => {
+    const { provision, deps, engine } = await again(false, [BUCKET]);
+    const { storage_url: _, ...without } = engine.outputs;
+    engine.outputs = without;
+    await provision(true);
+    const { lines } = deps.reporter as unknown as { lines: { message: string }[] };
+    expect(lines.map(({ message }) => message).join("\n")).toContain("provision again");
   });
 
   it.skipIf(id !== "aws")("names what to type when only the plan is made", async () => {

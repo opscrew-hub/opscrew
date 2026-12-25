@@ -358,12 +358,13 @@ What can't come back:
 The approval says all three. **To undo a run**, give exactly the moment that its result names. OpsCrew then
 looks up in the app's Log Analytics workspace when that run ended, and removes again the files that this run
 brought back, by the version that Azure says each was copied from. What a later run brought back stays, so
-the same undo can run twice, and an undo can be undone. These files stay:
+the same undo can run twice, and an undo can be undone. A file that the app itself deleted while the run went
+on, and that the run then brought back, goes too, because Azure can't tell it from the others. The approval
+says so. These files stay:
 
 - All that a run brought back, when there is no record of it: for another moment than the one named, a run
-  that Azure cut off before it could say what it did, or a workspace that no longer has its line (it keeps the app's logs for
-  a month unless you chose longer).
-  Azure also shows a new line only after some minutes. The approval says that there is no record.
+  that Azure cut off before it could say what it did, or a workspace that no longer has its line (it keeps
+  the app's logs for a month unless you chose longer). Azure also shows a new line only after some minutes. The approval says that there is no record.
 - All that a run brought back, once the moment is longer than 7 days ago. The approval says so.
 - One that came back with a content from before its last one: it gets the last one instead.
 

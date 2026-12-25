@@ -451,9 +451,9 @@ export interface ManagedCloudFileRules {
   readonly yours: boolean;
   /**
    * There is a policy without a rule of the user's, which a new one can't be made beside (Azure): the
-   * infrastructure takes it over when its state doesn't hold it.
+   * infrastructure takes it over when its state doesn't hold it. The name of the storage account.
    */
-  readonly left?: true;
+  readonly left?: string;
   /** After how many days OpsCrew's own rule deletes an old version, where only that tells it (Google). */
   readonly days?: number;
 }
