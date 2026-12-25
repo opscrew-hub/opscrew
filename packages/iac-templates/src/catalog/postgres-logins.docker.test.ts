@@ -412,7 +412,10 @@ const RUNTIME_SIDE = [
   ]),
 ].join("\n");
 
-/** Every kind of object with its name, owner and rights: the database's own rights aren't in a dump. */
+/**
+ * Every kind of object with its name, owner and rights, each list of rights in one order (a load
+ * grants them in the dump's). The database's own rights aren't in a dump.
+ */
 function owned(db: Database): string {
   const named = (catalog: string, name: string, owner: string, namespace: string) =>
     `SELECT '${catalog}', nspname, ${name}, ${owner}::regrole FROM ${catalog} o JOIN pg_namespace n ON n.oid = o.${namespace} WHERE ${APP} ORDER BY 2, 3;`;
@@ -432,7 +435,9 @@ function owned(db: Database): string {
         "SELECT oid::regprocedure FROM pg_proc WHERE prosecdef ORDER BY oid::regprocedure::text;",
       ].join("\n"),
     ),
-  ].join("\n");
+  ]
+    .join("\n")
+    .replace(/\{([^{}]*)\}/g, (_, rights: string) => `{${rights.split(",").sort().join(",")}}`);
 }
 
 /** What the app does as its runtime login with what it made, before a dump and after each load. */

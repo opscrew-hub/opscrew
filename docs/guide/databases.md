@@ -195,6 +195,42 @@ Then start pg-boss with `createSchema: false`, so it doesn't try to create the s
 tables it makes there are `app_runtime`'s own. The same works for any library that creates its own
 schema when the app starts.
 
+### Repairing a database an earlier version restored
+
+Up to OpsCrew 0.2.17, a restore, a rollback or a move gave `app_owner` the tables your app had made
+itself, as pg-boss does. The app then gets `permission denied for table …` or `must be owner of
+table …` on them. Restores by a later version keep their owner, but nothing in a database that was
+already restored says whose they were, so you hand them back yourself, once:
+
+1. On the server, in the app's folder, open the database as its superuser:
+
+   ```bash
+   docker compose exec db psql -U app -d app
+   ```
+
+2. List the tables `app_runtime` can't read:
+
+   ```sql
+   SELECT c.oid::regclass AS name
+   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+   WHERE c.relkind IN ('r', 'p', 'v', 'm')
+     AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'
+     AND c.relowner = 'app_owner'::regrole
+     AND NOT has_table_privilege('app_runtime', c.oid, 'SELECT');
+   ```
+
+   A table your migrations made and then closed to `app_runtime` is on the list too: leave that one.
+3. Give back each one your app made. Its `serial` and `IDENTITY` sequences go with it:
+
+   ```sql
+   ALTER TABLE pgboss.job OWNER TO app_runtime;
+   ```
+
+If the app also made schemas, functions or types itself, hand those back too, with `ALTER SCHEMA`,
+`ALTER ROUTINE` and `ALTER TYPE … OWNER TO app_runtime`. `\df+ pgboss.*` and `\dT+ pgboss.*` list a
+schema's functions and types with their owners. A snapshot taken before the first such restore still
+has the right owners: restoring that one with a later version brings them back without these steps.
+
 ### PostgreSQL 15 or later
 
 Separate logins need PostgreSQL 15 or later; OpsCrew runs 17. A database that pins an older
