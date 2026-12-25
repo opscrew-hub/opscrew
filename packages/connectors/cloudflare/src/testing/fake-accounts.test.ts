@@ -449,7 +449,7 @@ describe("fakeCloudflareAccounts: records", () => {
       fake.fetch(`${CLOUDFLARE_API}/zones/${created.id}/dns_records/batch`, {
         method: "POST",
         headers: { Authorization: `Bearer ${TOKEN_B}` },
-        body: JSON.stringify({ deletes: [{ id: ids[0] }] }),
+        body: JSON.stringify({ patches: [{ id: ids[0], ttl: 60 }] }),
       }),
     ).rejects.toThrow("only its posts are answered");
 
