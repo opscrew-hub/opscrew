@@ -293,7 +293,8 @@ advanced certificate; ACM stays on (and billed) until turned off in the dashboar
   other OpsCrew app is in it), and the account's Zero Trust organization and one-time PIN login
   stay for the other apps.
 - **Moving the app somewhere else.** Moving a live app to another cloud provider, to a server the
-  user owns or into their Portainer (and from any of these to another) is terminal-only on purpose;
+  user owns or into their Portainer (and from any of these to another, or to AWS or Google Cloud) is
+  terminal-only on purpose;
   there is no tool for it, and you must not try to perform its steps yourself. Tell the user to run
   `npx opscrew retarget --to <target>` (the server's instructions list the targets)
   in their own terminal (`npx opscrew retarget --help` explains the flags). For their own server or
@@ -305,7 +306,11 @@ advanced certificate; ACM stays on (and billed) until turned off in the dashboar
   DNS. After checking the app, the user runs `npx opscrew retarget --finish` to remove the old side
   (it asks them to type the app name): an old server OpsCrew created is deleted, and from their own
   server or Portainer only the app and its data are removed, never the server or Portainer itself.
-  `npx opscrew retarget --abort` restores the old deployment, but only before the DNS switch. A
+  `npx opscrew retarget --abort` restores the old deployment, but only before the DNS switch (a move to AWS or Google Cloud can be aborted until
+  `--finish`, and loses what the app wrote there since the switch). A move to AWS or Google Cloud takes
+  one PostgreSQL or MySQL database, a cache that starts empty and files in a bucket; it lists GitHub
+  repository variables for the user to add before they merge its pull request. OpsCrew doesn't move an
+  app away from AWS, Azure or Google Cloud, or to Azure. A
   server at a cloud provider is billed until the move is finished. `opscrew_status` (or
   `npx opscrew status`) shows where a move stands; while it is in progress, design, provision and
   drift stop with the commands to continue, finish or abort it, so pass those on to the user.

@@ -420,7 +420,21 @@ describe.skipIf(!GIT)("opscrew retarget", () => {
     expect((await readArtifact("plan", move.paths.files.plan)).retarget).toBeUndefined();
   });
 
-  it.each(["azure", "gcp"])("refuses a move to %s plainly (#531)", async (cloud) => {
+  it("offers a move to AWS and Google Cloud, with the flags those take", async () => {
+    move = await moveProject();
+    const ctx = move.context();
+    expect(await run(ctx, "retarget", "--help")).toBe(0);
+    expect(ctx.output).toContain("opscrew retarget --to aws");
+    expect(ctx.output).toContain("opscrew retarget --to gcp");
+    for (const to of ["aws", "gcp"] as const) {
+      const flags = { to, option: "balanced", empty: ["cache"], allowDowntime: true };
+      expect(flagProblems(flags)).toEqual([]);
+      expect(flagProblems({ to, keepBucket: true })).toHaveLength(1);
+      expect(flagProblems({ to, serverLost: "app" })).toHaveLength(1);
+    }
+  });
+
+  it.each(["azure"])("refuses a move to %s plainly (#531)", async (cloud) => {
     move = await moveProject();
     const ctx = move.context();
     expect(await run(ctx, "retarget", "--to", cloud)).toBe(1);

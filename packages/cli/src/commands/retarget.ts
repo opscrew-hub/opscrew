@@ -636,8 +636,8 @@ const HOW_A_MOVE_WORKS = [
   "Your own server and your Portainer are never deleted: finishing removes only the app from them.",
   `The cloud providers' credentials (${CLOUD_CREDENTIALS}), PORTAINER_API_KEY for Portainer and`,
   "your GitHub access are needed for the sides involved. A bucket at the provider being left moves",
-  "to the new provider's object storage (--keep-bucket leaves it). A move to AWS uses its managed",
-  "database, cache and containers, copies one PostgreSQL or MySQL database, and leaves the bucket",
+  "to the new provider's object storage (--keep-bucket leaves it). A move to AWS or Google Cloud uses",
+  "their managed database, cache and containers, copies one PostgreSQL or MySQL database, and leaves the bucket",
   "where it is. A site moves between Cloudflare's",
   "hosting and GitHub Pages, with no maintenance window.",
 ].join(" ");
@@ -677,7 +677,7 @@ export function register(program: Command, ctx: CliContext): void {
     .addOption(
       new Option(
         "--to <target>",
-        "Where to move to: a cloud provider, AWS (its managed services), your own server (own) or your existing Portainer; a site moves between cloudflare-workers and github-pages (default: the one in your answers)",
+        "Where to move to: a cloud provider, AWS or Google Cloud (their managed services), your own server (own) or your existing Portainer; a site moves between cloudflare-workers and github-pages (default: the one in your answers)",
       )
         .choices([
           ...CLOUDS,
@@ -785,13 +785,14 @@ export function register(program: Command, ctx: CliContext): void {
         "                                       or beside another of your OpsCrew apps on its server",
         "  opscrew retarget --to portainer      move into your Portainer (asks for it)",
         "  opscrew retarget --to aws            move to AWS: its database, cache and containers",
+        "  opscrew retarget --to gcp            move to Google Cloud, likewise",
         "  opscrew retarget --to github-pages   move a site to GitHub Pages",
         "  opscrew retarget --to <place> --server-lost app",
         "                                       the old server is gone: go on without it, its data",
         "                                       back from a copy off the server (--key-file <file>)",
         "  opscrew retarget --finish            after the switch, remove the old side",
-        "  opscrew retarget --abort             before the switch, undo the move (one to AWS",
-        "                                       until --finish)",
+        "  opscrew retarget --abort             before the switch, undo the move (one to AWS or",
+        "                                       Google Cloud until --finish)",
         "",
         "In scripts each infrastructure plan stops with its hash: run the printed command with",
         "--approve <hash> to apply it. The maintenance window needs --allow-downtime, the GitHub",
