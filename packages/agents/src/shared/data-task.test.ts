@@ -301,6 +301,17 @@ describe("what a run says", () => {
     expect(older).toMatchObject({ ok: false, hint: expect.stringContaining("opscrew provision") });
   });
 
+  it("says how the app gets its database back when what was loaded isn't whole", () => {
+    const failed = result("copy", "failed job=copy step=compare reason=other-counts app=out");
+    expect(failed).toMatchObject({ ok: false, app: "out" });
+    expect(failed.ok ? "" : failed.hint).toMatch(
+      /^Run this command again\. If it ends the same way, restore another snapshot.* Until then the app can't reach it\.$/,
+    );
+    const rules = result("copy", "failed job=copy step=password reason=password-rules app=in");
+    // No earlier restore has to have stopped for this one.
+    expect(JSON.stringify(rules)).not.toContain("earlier restore");
+  });
+
   it("says when it didn't get to see the app, and when an undo had nothing to go back to", () => {
     expect(
       result("copy", "failed job=copy step=look reason=unreachable app=unknown"),

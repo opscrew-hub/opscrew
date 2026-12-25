@@ -15,6 +15,11 @@ import { PRELUDE } from "./common";
  * user all the same, so it opens the lock with a password that only this run knows, and gives the user
  * its own back with the lock, before it loads.
  *
+ * The copy is a running server, whose events would go on writing between the count and the dump. So
+ * their text is kept there as it is (`opscrew_data_events`, for the run after a cut one), they are
+ * turned off, and its tables are locked for as long as the task runs. On the live server the events
+ * come last, once the rows are compared, or they would write before it.
+ *
  * Before anything of the live database goes, the source's tables, views, triggers and routines are
  * loaded without their rows into `opscrew_data_try`: what can't be loaded there stops the run while the
  * app still has all it had.
@@ -23,6 +28,9 @@ export const MYSQL_SCRIPT = `${PRELUDE}${String.raw`
 export MYSQL_PWD="$DATA_PASSWORD"
 keeper=opscrew_data
 try=opscrew_data_try
+kept=opscrew_data_events
+# What a connection that only holds something says, so that the server knows it is there.
+beat="DO 1;"
 # The password of the app's user now: its own, or one that lets in this run alone.
 key=$DATA_PASSWORD
 err="$work/err"
@@ -45,20 +53,19 @@ live() (
 )
 origin() { client mysql --connect-timeout=15 -N -B -h "$DATA_SOURCE_HOST" -P "$DATA_SOURCE_PORT" -u "$DATA_USER" "$@" 2> "$err"; }
 dumped() {
-  client mysqldump --single-transaction --quick --routines --events --triggers --hex-blob --no-tablespaces --set-gtid-purged=OFF -u "$DATA_USER" "$@"
+  client mysqldump --single-transaction --quick --routines --triggers --hex-blob --no-tablespaces --set-gtid-purged=OFF -u "$DATA_USER" "$@"
 }
 
 # $1: live, origin or keep; $2: the database; $3: the file for its counts.
-counts() {
+tally() {
   { cat << SQL
 SET SESSION group_concat_max_len = 1048576;
 SELECT CONCAT('SELECT ''', MD5(TABLE_NAME), ''', COUNT(*) FROM \`', REPLACE(TABLE_SCHEMA, '\`', '\`\`'), '\`.\`', REPLACE(TABLE_NAME, '\`', '\`\`'), '\`;')
 FROM information_schema.TABLES WHERE TABLE_SCHEMA = '$(quoted "$2")' AND TABLE_TYPE = 'BASE TABLE';
 SQL
-  } | "$1" --raw > "$work/counting" || broke "$err"
-  "$1" < "$work/counting" > "$3.all" || broke "$err"
-  sort "$3.all" > "$3"
+  } | "$1" --raw > "$work/counting" && "$1" < "$work/counting" > "$3.all" && sort "$3.all" > "$3"
 }
+counts() { tally "$@" || broke "$err"; }
 keep() { as "$keeper" "$@"; }
 # $1 inside a string of SQL.
 quoted() { printf %s "$1" | sed "s/[\\\\']/\\\\&/g"; }
@@ -83,6 +90,23 @@ SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = '$DATA_NAME
 SQL
 ) || broke "$err"
   [ "$found" = 1 ]
+}
+
+# One job at a time: another one waits a little and stops. Without a word from this script the server
+# ends the lock after two minutes.
+alone() {
+  step=alone
+  ours=0
+  for who in live keep; do
+    holds "$work/alone" "SET SESSION wait_timeout = 120; SELECT CONCAT('lock ', COALESCE(GET_LOCK('opscrew_data', 15), 0), ' ', CONNECTION_ID());" "$who" --unbuffered --skip-reconnect
+    ! waits_for '^lock ' "$work/alone" || break
+  done
+  case "$(head -n 1 "$work/alone")" in
+    "lock 1 "*) ours=$(sed -n '1s/^lock 1 //p' "$work/alone") ;;
+    "lock "*) fail other-job ;;
+    # Neither gets in: this says why.
+    *) look; broke "$work/alone.err" ;;
+  esac
 }
 
 # Sets state and charset to what the keeper's comment says, and locked and app to how the app is.
@@ -145,14 +169,19 @@ SQL
   locked=no
   app=in
 }
+# Stops when the server, asked by $1, wouldn't take the app's own password back.
+forgets() {
+  step=password
+  strict=$(echo "SELECT @@GLOBAL.password_history + @@GLOBAL.password_reuse_interval;" | "$1") || broke "$err"
+  own=$(echo "SHOW CREATE USER CURRENT_USER();" | "$1") || broke "$err"
+  case "$strict $own" in "0 "*"PASSWORD HISTORY "[1-9]* | "0 "*"PASSWORD REUSE INTERVAL "[1-9]* | [1-9]*) fail password-rules ;; esac
+}
 # The app's user for this run alone, on a database that isn't whole; shut puts back its password and
 # the lock, at the latest when the run ends.
 hide() {
-  step=lock
   app=out
-  strict=$(echo "SELECT @@GLOBAL.password_history + @@GLOBAL.password_reuse_interval;" | keep) || broke "$err"
-  # The server wouldn't take the app's own password back.
-  [ "$strict" = 0 ] || fail password-rules
+  forgets keep
+  step=lock
   key="Aa1!$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
   keep << SQL || broke "$err"
 ALTER USER '$DATA_USER'@'%' IDENTIFIED BY '$key' ACCOUNT UNLOCK;
@@ -173,6 +202,7 @@ may_load() {
   [ "$to" -ge "$1" ] || fail newer-engine
   # The user as the server knows it: only one from everywhere has a lock of its own here.
   [ "$me" = "$DATA_USER@%" ] || fail bad-user
+  forgets live
   step=triggers
   if [ "$3" -gt 0 ]; then
     trusted=$(live << 'SQL'
@@ -201,16 +231,8 @@ SQL
   echo "ALTER USER '$DATA_USER'@'%' ACCOUNT UNLOCK;" | keep > /dev/null || broke "$err"
 }
 
-waits_for() {
-  tries=0
-  until grep -q "$1" "$2" 2> /dev/null; do
-    tries=$((tries + 1))
-    [ "$tries" -le 300 ] || return 1
-    sleep 0.2
-  done
-}
-
-# Locks the app's user out and ends its connections, but $1 (the load's own).
+# Locks the app's user out and ends its connections, but $1 (the load's own, and the one that holds
+# this job's lock).
 lock_out() {
   its=
   [ "$key" = "$DATA_PASSWORD" ] || its="IDENTIFIED BY '$(quoted "$DATA_PASSWORD")'"
@@ -234,9 +256,11 @@ lock_out() {
 # writes a row's line breaks as \n, so no line of data starts another statement.
 tick=$(printf '\140')
 suited() {
-  set -- -e "s/^ALTER DATABASE $tick[^$tick]*$tick /ALTER DATABASE $tick$1$tick /"
-  [ "$DATA_OWNERS" = keep ] || set -- "$@" -e "/^INSERT INTO /!s/DEFINER=$tick[^$tick]*$tick@$tick[^$tick]*$tick//g"
-  sed "$@"
+  to_name=$1
+  set --
+  [ "$DATA_OWNERS" = keep ] || set -- -e "/^INSERT INTO /!s/DEFINER=$tick[^$tick]*$tick@$tick[^$tick]*$tick//g"
+  # Within a routine or an event only a whole statement is the dump's own.
+  sed "$@" -e '/^DELIMITER ;;/,/^DELIMITER ;$/{' -e '/ ;;$/!b' -e '}' -e "s/^ALTER DATABASE $tick[^$tick]*$tick /ALTER DATABASE $tick$to_name$tick /"
 }
 # A dump without its rows, whose events never run. A routine may have such lines of its own.
 bare() {
@@ -268,7 +292,11 @@ proved() {
 sent() {
   echo "SELECT CONCAT('id ', CONNECTION_ID());"
   waits_for '^id ' "$work/load" || return 1
-  if ! lock_out "$(sed -n 's/^id //p' "$work/load")"; then
+  if [ -e "$work/alone.ended" ]; then
+    cat "$work/alone.err" > "$work/made.err"
+    return 1
+  fi
+  if ! lock_out "$(sed -n 's/^id //p' "$work/load"), $ours"; then
     : > "$work/open"
     return 1
   fi
@@ -277,10 +305,25 @@ sent() {
   "$@" 2> "$work/made.err" > "$work/pipe" &
   suited "$DATA_NAME" < "$work/pipe"
   wait "$!" || return 1
+  if [ -e "$work/events" ]; then
+    # However long the last rows take, and while the connection lives.
+    echo "SELECT 'rows';"
+    waits_for '^rows$' "$work/load" 999999999 || return 1
+    if ! tally keep "$DATA_NAME" "$work/after"; then
+      cat "$err" > "$work/made.err"
+      return 1
+    fi
+    if ! same "$work/before" "$work/after"; then
+      : > "$work/differs"
+      return 1
+    fi
+    suited "$DATA_NAME" < "$work/events"
+  fi
   echo "SELECT 'loaded';"
 }
 
-# Empties the database and fills it with what $@ prints; $work/before has the tables' counts.
+# Empties the database and fills it with what $@ prints. A copy's rows are held against the counts in
+# $work/before, and only then come its events, from $work/events.
 replace() {
   # What a cut run emptied may be gone, or not yet as it was: its comment knows.
   case "$state" in
@@ -311,9 +354,15 @@ SQL
   sent "$@" | (
     MYSQL_PWD=$key
     client mysql --unbuffered --connect-timeout=15 --max-allowed-packet=1G -N -B -h "$DATA_HOST" -P "$DATA_PORT" -u "$DATA_USER"
+    its=$?
+    : > "$work/load.ended"
+    exit "$its"
   ) > "$work/load" 2> "$work/load.err"
   ended=$?
   leave || broke "$err"
+  step=compare
+  [ ! -e "$work/differs" ] || fail other-counts "" "$(totals "$work/after")"
+  step=load
   if [ -e "$work/open" ]; then
     step=lock
     [ "$starts" = emptied ] || let_in
@@ -373,7 +422,7 @@ SQL
   : > "$work/every"
   while IFS= read -r name; do
     # Reads every row whole; the counts alone may come from an index.
-    dumped -h "$DATA_HOST" -P "$DATA_PORT" -- "$name" 2> "$err" > /dev/null || broke "$err"
+    dumped --events -h "$DATA_HOST" -P "$DATA_PORT" -- "$name" 2> "$err" > /dev/null || broke "$err"
     counts live "$name" "$work/one"
     cat "$work/one" >> "$work/every"
     databases=$((databases + 1))
@@ -384,23 +433,60 @@ SQL
   say "done job=check databases=$databases $(totals "$work/every")"
 }
 
+from_copy() { dumped -h "$DATA_SOURCE_HOST" -P "$DATA_SOURCE_PORT" "$@" "$DATA_NAME"; }
+without_rows() { from_copy --no-data && cat "$work/events"; }
+# Stops everything that writes to the copy by itself, and leaves the events' text in $work/events as it
+# was when the first run came.
+stilled() {
+  has=$(echo "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = '$kept' AND TABLE_NAME = 'kept';" | origin) || broke "$err"
+  : > "$work/events"
+  [ "$has" = 0 ] || echo "SELECT body FROM $kept.kept;" | origin --raw > "$work/events" || broke "$err"
+  if [ ! -s "$work/events" ]; then
+    # It looks at the views too, and stops at one that no longer works.
+    step=schema
+    from_copy --events --no-data --no-create-info --skip-triggers --skip-routines > "$work/events" 2> "$err" || broke "$err"
+    step=source
+    origin << SQL || broke "$err"
+CREATE DATABASE IF NOT EXISTS $kept;
+CREATE TABLE IF NOT EXISTS $kept.kept (id INT PRIMARY KEY, body LONGBLOB NOT NULL);
+INSERT INTO $kept.kept VALUES (1, x'$(od -An -v -tx1 < "$work/events" | tr -d ' \n')');
+SQL
+  fi
+  # Those of other databases too. One that stays on only waits for the lock below.
+  origin --raw << SQL > "$work/off" || broke "$err"
+SELECT CONCAT('ALTER EVENT \`', REPLACE(EVENT_SCHEMA, '\`', '\`\`'), '\`.\`', REPLACE(EVENT_NAME, '\`', '\`\`'), '\` DISABLE;')
+FROM information_schema.EVENTS WHERE STATUS = 'ENABLED' AND EVENT_SCHEMA NOT IN ('mysql', 'sys');
+SQL
+  origin --force < "$work/off" || :
+  origin --raw << SQL > "$work/still.sql" || broke "$err"
+SET SESSION group_concat_max_len = 16777216;
+SELECT CONCAT('LOCK TABLES ', GROUP_CONCAT('\`', REPLACE(TABLE_SCHEMA, '\`', '\`\`'), '\`.\`', REPLACE(TABLE_NAME, '\`', '\`\`'), '\` READ' SEPARATOR ', '), ';')
+FROM information_schema.TABLES WHERE TABLE_SCHEMA = '$DATA_NAME' AND TABLE_TYPE = 'BASE TABLE' HAVING COUNT(*) > 0;
+SQL
+  [ -s "$work/still.sql" ] || return 0
+  holds "$work/still" "SET SESSION lock_wait_timeout = 240;
+$(cat "$work/still.sql")
+SELECT 'held';" origin --unbuffered --skip-reconnect
+  waits_for '^held$' "$work/still" 1500 && return
+  ! grep -q "Lock wait timeout" "$work/still.err" || fail busy-source
+  broke "$work/still.err"
+}
+
 job_copy() {
   if resumed; then finished; return; fi
   step=source
   has_database origin || fail no-database
   cut=$(echo "SELECT COUNT(*) FROM information_schema.USER_ATTRIBUTES WHERE USER = '$keeper' AND ATTRIBUTE ->> '$.comment' LIKE '%:emptied:%';" | origin) || broke "$err"
   [ "$cut" = 0 ] || fail unfinished-source
+  stilled
   bytes=$(size origin) || broke "$err"
   counts origin "$DATA_NAME" "$work/before"
   say "count of=source $(totals "$work/before") bytes=$bytes"
   from=$(version origin) || broke "$err"
   has=$(programs origin) || broke "$err"
   may_load "$from" "$bytes" "$has"
-  proved dumped -h "$DATA_SOURCE_HOST" -P "$DATA_SOURCE_PORT" --no-data "$DATA_NAME"
-  replace dumped -h "$DATA_SOURCE_HOST" -P "$DATA_SOURCE_PORT" "$DATA_NAME"
-  step=compare
-  counts keep "$DATA_NAME" "$work/after"
-  same "$work/before" "$work/after" || fail other-counts "" "$(totals "$work/after")"
+  proved without_rows
+  replace from_copy
   opened
   finished
 }
@@ -444,7 +530,7 @@ job_dump() {
   fits "$bytes"
   step=dump
   rm -f "$work/made"
-  { dumped -h "$DATA_HOST" -P "$DATA_PORT" "$DATA_NAME" 2> "$err" && : > "$work/made"; } | case "$DATA_FILE" in *.gz) gzip ;; *) cat ;; esac > "$file" 2> "$work/file.err" || broke "$work/file.err"
+  { dumped --events -h "$DATA_HOST" -P "$DATA_PORT" "$DATA_NAME" 2> "$err" && : > "$work/made"; } | case "$DATA_FILE" in *.gz) gzip ;; *) cat ;; esac > "$file" 2> "$work/file.err" || broke "$work/file.err"
   [ -e "$work/made" ] || broke "$err"
   # Read back: a full disk or bucket may say so only when the file is closed.
   text_of 2> "$err" | tail -n 1 | grep -q '^-- Dump completed' || fail cut-file "$err"
@@ -489,5 +575,7 @@ job_undo() {
 }
 
 say "start job=$DATA_JOB"
+# A check changes nothing and waits for nobody.
+[ "$DATA_JOB" = check ] || alone
 "job_$DATA_JOB"
 `.replaceAll("\\${", "${")}`;

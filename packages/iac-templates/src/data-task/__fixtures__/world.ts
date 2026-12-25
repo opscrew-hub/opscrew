@@ -101,15 +101,33 @@ export class DataTaskWorld {
 
   /** The program, as a cloud runs it; `last` is the last line it has for OpsCrew. */
   task(env: Record<string, string>, script = this.script) {
+    const { args, all } = this.#task(env, script);
+    const { status, output } = this.attempt(args, all);
+    return { status, output, last: last(output) };
+  }
+
+  /** The program beside this test; the answer is its last line. */
+  taskBeside(env: Record<string, string>, script = this.script): Promise<string> {
+    const { args, all } = this.#task(env, script);
+    const its = spawn("docker", args, {
+      env: { ...dockerEnv(), ...all },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let output = "";
+    for (const stream of [its.stdout, its.stderr]) {
+      stream.on("data", (part) => {
+        output += part;
+      });
+    }
+    return new Promise((resolve) => its.on("close", () => resolve(last(output))));
+  }
+
+  #task(env: Record<string, string>, script: string) {
     const all = { DATA_USER: "opscrew", DATA_PASSWORD: PASSWORD, ...env };
     const names = Object.keys(all).flatMap((one) => ["-e", one]);
     // With --init, or a script that is process 1 would survive its own kill -9.
-    const { status, output } = this.attempt(
-      ["run", "--rm", "--init", "--network", this.#id, "-v", `${this.#id}:/data`, ...names, "--entrypoint", "sh", this.#image, "-c", script],
-      all,
-    );
-    const lines = output.split("\n").filter((line) => line.startsWith(`${DATA_TASK_MARK} `));
-    return { status, output, last: lines.at(-1)?.slice(DATA_TASK_MARK.length + 1) ?? output };
+    const args = ["run", "--rm", "--init", "--network", this.#id, "-v", `${this.#id}:/data`, ...names, "--entrypoint", "sh", this.#image, "-c", script];
+    return { args, all };
   }
 
   remove(): void {
@@ -119,6 +137,21 @@ export class DataTaskWorld {
       this.attempt(["volume", "rm", this.#id]);
     }
     for (const image of this.#pulled) this.attempt(["rmi", image]);
+  }
+}
+
+/** The last line of `output` for OpsCrew, or all of it without one. */
+function last(output: string): string {
+  const lines = output.split("\n").filter((line) => line.startsWith(`${DATA_TASK_MARK} `));
+  return lines.at(-1)?.slice(DATA_TASK_MARK.length + 1) ?? output;
+}
+
+/** Waits until `holds` does. */
+export async function until(holds: () => boolean): Promise<void> {
+  const end = Date.now() + 60_000;
+  while (!holds()) {
+    if (Date.now() > end) throw new Error("It never came to that.");
+    await new Promise((resolve) => setTimeout(resolve, 300));
   }
 }
 

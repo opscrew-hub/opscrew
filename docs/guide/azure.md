@@ -429,6 +429,23 @@ an app whose database is OpsCrew's, and its approval says so; an app from before
   Azure's log shows that the task has started, or at the latest when it ends. OpsCrew says so when it
   can't turn it off.
 - **It writes no file yet.** Checking a restored copy and putting it in the database's place need none.
+- **While it restores,** nobody else starts one: a second restore, undo or dump of the same database
+  waits a few seconds and stops, also from another computer. Checks go on.
+- **What runs by itself in the database** (MySQL's events, jobs of `pg_cron`) also runs on the restored
+  copy, because that is a running server. OpsCrew turns the copy's MySQL events off, locks its tables while
+  it reads them, and makes the events in the app's database, each on or off as it was, once all rows are
+  there. On PostgreSQL it reads one moment of the copy, whatever writes there meanwhile. But a job that
+  sends mail or calls an address does so from the copy too, as long as the copy exists.
+- **PostgreSQL with logical replication:** a restore stops before any change when the app's database has a
+  subscription or a logical replication slot. Drop it, restore, and set it up again.
+- **MySQL that remembers old passwords:** a restore needs `password_history` and
+  `password_reuse_interval` at 0, and stops before any change when they aren't.
+- **Names that are OpsCrew's:** the databases `opscrew_data_try`, `opscrew_data_events`,
+  `opscrew_data_new`, `opscrew_data_old` and `opscrew_data_base`, and the MySQL user `opscrew_data`.
+  Don't use them for your own: a restore deletes what has one of these names.
+- **If you stop OpsCrew while the task runs,** run the same command again before the next `provision`: it
+  follows the task to its end and takes the login's address out of the job. Azure may refuse to change a
+  job that names a login that is turned off.
 
 ### An app on a virtual machine
 

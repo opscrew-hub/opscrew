@@ -145,6 +145,40 @@ esac
 case "$DATA_WAY" in beside | in-place) ;; *) fail bad-way ;; esac
 case "$DATA_OWNERS" in keep | drop) ;; *) fail bad-owners ;; esac
 
+# Runs the SQL $2 in a connection of its own, the client $3 with its arguments, which stays open for
+# as long as this script runs: the server ends what it holds with it, however the script ends. What it
+# prints goes to $1 and its error to $1.err; $1.ended says that it is gone.
+holds() {
+  into=$1
+  first=$2
+  shift 2
+  rm -f "$into.ended"
+  : > "$into"
+  {
+    printf '%s\n' "$first"
+    while sleep 1 && kill -0 "$$" 2> /dev/null; do echo "$beat"; done
+  } | {
+    err="$into.err"
+    "$@" > "$into"
+    : > "$into.ended"
+  } 2> /dev/null &
+}
+# Waits until a line of the file $2 matches $1: a minute, or $3 fifths of a second, and no longer than
+# $2.ended isn't there.
+waits_for() {
+  tries=0
+  until grep -q "$1" "$2" 2> /dev/null; do
+    if [ -e "$2.ended" ] || [ "$tries" -ge "\${3:-300}" ]; then
+      grep -q "$1" "$2"
+      return
+    fi
+    tries=$((tries + 1))
+    sleep 0.2
+  done
+}
+# Stops when another job may be at work by now.
+still_alone() { [ ! -e "$work/alone.ended" ] || broke "$work/alone.err"; }
+
 # The tables and rows in the counts file $1, as "tables=<n> rows=<n>".
 totals() { awk '{ rows += $2 } END { printf "tables=%d rows=%.0f", NR, rows }' "$1"; }
 
