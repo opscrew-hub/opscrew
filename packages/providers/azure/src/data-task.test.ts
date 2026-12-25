@@ -270,7 +270,7 @@ describe("a run of the data task on Azure (feature 104)", () => {
   it("starts it, waits for it and reads what it printed, also when that comes late", async () => {
     const azure = cloud({
       states: ["Processing", "Running", "Succeeded"],
-      logs: [undefined, [], SAID.slice(0, 1), SAID],
+      logs: [undefined, [], [], SAID.slice(0, 1), SAID],
     });
     expect(await azure.run()).toEqual({ lines: SAID });
     expect(azure.did("POST", "/start")).toHaveLength(1);
@@ -321,6 +321,58 @@ describe("a run of the data task on Azure (feature 104)", () => {
       ["PUT", new URL(VAULT).hostname, "Bearer vault"],
     ]);
     expect(azure.versions.map(({ enabled }) => enabled)).toEqual([false]);
+  });
+
+  it("turns the login off as soon as the task says that it runs", async () => {
+    const azure = cloud({
+      states: ["Processing", "Processing", "Running", "Running", "Succeeded"],
+      logs: [[], SAID.slice(0, 1), SAID],
+    });
+    await azure.run();
+    const order = azure.calls.map(({ method, url }) => `${method} ${url.pathname}`);
+    const at = order.findIndex((one) => one.startsWith("PATCH /secrets/"));
+    const ended = order.findLastIndex((one) => one.endsWith("/executions"));
+    expect(at).toBeGreaterThan(0);
+    expect(at).toBeLessThan(ended);
+    // The job keeps its settings while it runs.
+    expect(order.lastIndexOf(`PATCH ${JOB}`)).toBeGreaterThan(ended);
+  });
+
+  it("stops what it started when another command's settings were in the job", async () => {
+    let started = false;
+    const theirs = execution("Running", "check", "drill-9");
+    const azure = cloud({
+      states: [],
+      logs: [SAID],
+      answers: ({ url }) => {
+        if (url.pathname.endsWith("/start")) started = true;
+        if (url.pathname.endsWith("/stop")) return new Response("{}");
+        return url.pathname.endsWith("/executions")
+          ? new Response(JSON.stringify({ value: started ? [theirs] : [] }))
+          : undefined;
+      },
+    });
+    await expect(azure.run()).rejects.toMatchObject({
+      message: expect.stringContaining("Another command started the data task at the same moment"),
+      hint: expect.stringContaining("run this command again"),
+    });
+    expect(azure.did("POST", `/executions/${RUN}/stop`)).toHaveLength(1);
+    // Its own login goes; the job's settings are the other's.
+    expect(azure.versions.map(({ enabled }) => enabled)).toEqual([false]);
+    expect(azure.did("PATCH", JOB)).toHaveLength(1);
+  });
+
+  it("doesn't wait two hours for a run that Azure no longer shows", async () => {
+    let lists = 0;
+    const azure = cloud({
+      states: ["Running"],
+      answers: ({ url }) =>
+        url.pathname.endsWith("/executions") && ++lists > 3
+          ? new Response(JSON.stringify({ value: [] }))
+          : undefined,
+    });
+    await expect(azure.run()).rejects.toThrow("Azure no longer shows the run of the data task");
+    expect(lists).toBeLessThan(15);
   });
 
   it("goes on with the same run, and starts none beside another", async () => {
@@ -383,6 +435,20 @@ describe("a run of the data task on Azure (feature 104)", () => {
     expect(await azure.run()).toEqual({ lines: SAID });
     expect(azure.warnings).toEqual([expect.stringContaining("kd-shop-prod-0a1b2c3d")]);
     expect(azure.warnings[0]).not.toContain(azure.password);
+    // The job's reference goes all the same, and the other way round.
+    expect(azure.seen.at(-1)).toMatchObject({ configuration: { secrets: [] } });
+    let patches = 0;
+    const stays = cloud({
+      states: ["Succeeded"],
+      logs: [SAID],
+      answers: ({ method, url }) =>
+        method === "PATCH" && url.pathname === JOB && patches++ > 0
+          ? new Response("{}", { status: 500 })
+          : undefined,
+    });
+    expect(await stays.run()).toEqual({ lines: SAID });
+    expect(stays.versions.map(({ enabled }) => enabled)).toEqual([false]);
+    expect(stays.warnings).toEqual([expect.stringContaining("opscrew-shop-prod-data")]);
   });
 
   it("outlasts a lost answer, and stops waiting while the job goes on", async () => {
@@ -398,7 +464,7 @@ describe("a run of the data task on Azure (feature 104)", () => {
     expect((await one.run())?.lines).toEqual(SAID);
     const long = cloud({ states: ["Running"] });
     await expect(long.run()).rejects.toThrow("The data task still runs at Azure");
-    expect(long.did("GET", "/executions")).toHaveLength(481);
+    expect(long.did("GET", "/executions")).toHaveLength(482);
   });
 
   it("starts nothing without its infrastructure, and nothing that needs a file", async () => {
