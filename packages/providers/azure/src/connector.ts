@@ -389,12 +389,17 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
   /**
    * Waits for the change `started` began to finish at Azure, where its headers say: at
    * `Azure-AsyncOperation`, whose answer has a status, or else at `Location`, which answers 202
-   * until then. `wait.silent` polls in a row without an answer end the wait.
+   * until then. `wait.silent` polls in a row without an answer end the wait, and so does
+   * `wait.stop`.
    */
   async function finished(
     started: { status: number; headers: Headers },
     what: string,
-    wait = { polls: maxPolls, ms: 5_000, silent: 1 },
+    wait: { polls: number; ms: number; silent: number; stop?: AbortSignal | undefined } = {
+      polls: maxPolls,
+      ms: 5_000,
+      silent: 1,
+    },
   ) {
     const operation = started.headers.get("azure-asyncoperation");
     const link = operation ?? started.headers.get("location");
@@ -408,6 +413,9 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
     }
     let silent = 0;
     for (let attempt = 0; attempt < wait.polls; attempt++) {
+      if (wait.stop?.aborted === true) {
+        throw new AzureProviderError("COMMAND_FAILED", `OpsCrew stopped waiting for ${what}.`);
+      }
       const poll = await armRequest("GET", link.slice(ARM_BASE.length)).catch((error: unknown) => {
         if (silent + 1 >= wait.silent) throw error;
         return undefined;

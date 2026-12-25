@@ -90,7 +90,11 @@ export function awsDatabaseCopies(tools: {
     throw new AwsProviderError("PROVIDER_ERROR", `RDS didn't show the database server ${id}.`);
   }
 
-  async function copies(input: ManagedCloudDatabase, marks: ManagedCloudMarks): Promise<Server[]> {
+  async function copies(
+    input: ManagedCloudDatabase,
+    marks: ManagedCloudMarks,
+    namePrefix?: string,
+  ): Promise<Server[]> {
     const found: Server[] = [];
     let marker: string | undefined;
     for (let page = 0; page < PAGES; page++) {
@@ -101,7 +105,12 @@ export function awsDatabaseCopies(tools: {
       found.push(...xmlBlocks(xml, "DBInstance").map(server));
       marker = xmlTag(xml, "Marker");
       if (marker === undefined) {
-        return found.filter((its) => its.id !== input.instance && hasMarks(its.marks, marks));
+        return found.filter(
+          (its) =>
+            its.id !== input.instance &&
+            (hasMarks(its.marks, marks) ||
+              (namePrefix !== undefined && its.id.startsWith(namePrefix))),
+        );
       }
     }
     // Never "there is none" from a list that was cut.
@@ -142,12 +151,19 @@ export function awsDatabaseCopies(tools: {
       };
     },
 
-    listDatabaseCopies: ({ marks, ...input }) => copies(input, marks),
+    listDatabaseCopies: ({ marks, namePrefix, ...input }) => copies(input, marks, namePrefix),
 
-    async makeDatabaseCopy({ marks, copyId, snapshotId, task, ...input }) {
+    async makeDatabaseCopy({ marks, copyId, snapshotId, task, onRequest, stop, ...input }) {
+      const goOn = () => {
+        if (stop?.aborted === true) {
+          throw new AwsProviderError("COMMAND_FAILED", "The restore was stopped.");
+        }
+      };
       const { region } = input;
       const { group, subnets } = copyNetwork(task);
       const { size } = await one(region, input.instance);
+      goOn();
+      onRequest?.("sent");
       await query(region, {
         Action: "RestoreDBInstanceFromDBSnapshot",
         DBInstanceIdentifier: copyId,
@@ -165,9 +181,15 @@ export function awsDatabaseCopies(tools: {
             [`Tags.Tag.${i + 1}.Value`, value],
           ]),
         ),
+      }).catch((error: unknown) => {
+        if (error instanceof Error && /returned HTTP 4\d\d:/.test(error.message)) {
+          onRequest?.("refused");
+        }
+        throw error;
       });
       let silent = 0;
       for (let poll = 0; poll < (deps.maxPollAttempts ?? POLLS); poll++) {
+        goOn();
         // Two hours outlast a lost connection.
         const its = await one(region, copyId).catch((error: unknown) => {
           if (++silent >= SILENT_POLLS) throw error;

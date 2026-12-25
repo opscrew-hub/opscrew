@@ -59,7 +59,7 @@ export function azureDatabaseCopies(tools: {
   readonly finished: (
     started: Answer,
     what: string,
-    wait: { polls: number; ms: number; silent: number },
+    wait: { polls: number; ms: number; silent: number; stop?: AbortSignal | undefined },
   ) => Promise<void>;
   readonly deps: Pick<ManagedCloudConnectorDeps, "maxPollAttempts">;
   readonly sleep: (ms: number) => Promise<void>;
@@ -87,7 +87,11 @@ export function azureDatabaseCopies(tools: {
     return { id: path, location, sku, properties: recordOf(properties) };
   }
 
-  async function copies(input: ManagedCloudDatabase, marks: ManagedCloudMarks) {
+  async function copies(
+    input: ManagedCloudDatabase,
+    marks: ManagedCloudMarks,
+    namePrefix?: string,
+  ) {
     const where = await source(input);
     const found: Record<string, unknown>[] = [];
     let next: string | undefined = where.path();
@@ -111,7 +115,9 @@ export function azureDatabaseCopies(tools: {
     }
     return found.filter(
       ({ name, tags }) =>
-        typeof name === "string" && name !== input.instance && hasMarks(tags, marks),
+        typeof name === "string" &&
+        name !== input.instance &&
+        (hasMarks(tags, marks) || (namePrefix !== undefined && name.startsWith(namePrefix))),
     );
   }
 
@@ -125,11 +131,18 @@ export function azureDatabaseCopies(tools: {
   > = {
     async deleteSnapshot({ snapshotId, ...input }) {
       const where = await source(input);
+      if (where.engine === "mysql") {
+        // `Microsoft.DBforMySQL` has an operation for it only in preview versions.
+        throw new AzureProviderError(
+          "INVALID_INPUT",
+          "Azure can't delete a single backup of a MySQL database. Nothing was changed.",
+        );
+      }
       const answer = await arm(
         "DELETE",
         where.ofServer(input.instance, `/backups/${encodeURIComponent(snapshotId)}`),
       );
-      if (answer.status === 404) return "already gone";
+      if (answer.status === 404 || answer.status === 204) return "already gone";
       if (!succeeded(answer)) {
         throw refused(`Azure didn't delete the backup ${snapshotId}`, answer, where.group);
       }
@@ -151,8 +164,8 @@ export function azureDatabaseCopies(tools: {
       };
     },
 
-    async listDatabaseCopies({ marks, ...input }) {
-      return (await copies(input, marks)).map(({ name, tags, systemData }) => {
+    async listDatabaseCopies({ marks, namePrefix, ...input }) {
+      return (await copies(input, marks, namePrefix)).map(({ name, tags, systemData }) => {
         const { createdAt } = recordOf(systemData);
         return {
           id: String(name),
@@ -164,7 +177,12 @@ export function azureDatabaseCopies(tools: {
       });
     },
 
-    async makeDatabaseCopy({ marks, copyId, takenAt, ...input }) {
+    async makeDatabaseCopy({ marks, copyId, takenAt, onRequest, stop, ...input }) {
+      const goOn = () => {
+        if (stop?.aborted === true) {
+          throw new AzureProviderError("COMMAND_FAILED", "The restore was stopped.");
+        }
+      };
       const where = await source(input);
       const { id, location, sku, properties } = await show(where, input.instance);
       const network = recordOf(properties.network);
@@ -180,6 +198,8 @@ export function azureDatabaseCopies(tools: {
           },
         );
       }
+      goOn();
+      onRequest?.("sent");
       const started = await arm("PUT", where.ofServer(copyId), {
         location,
         tags: marks,
@@ -196,11 +216,13 @@ export function azureDatabaseCopies(tools: {
         },
       });
       if (!succeeded(started)) {
+        if (started.status < 500) onRequest?.("refused");
         throw refused("Azure didn't restore the backup into a copy", started, where.group);
       }
-      await finished(started, `the restore into ${copyId}`, wait);
+      await finished(started, `the restore into ${copyId}`, { ...wait, stop });
       let silent = 0;
       for (let poll = 0; poll < polls; poll++) {
+        goOn();
         const its = await show(where, copyId).catch((error: unknown) => {
           if (++silent >= SILENT_POLLS) throw error;
           return undefined;

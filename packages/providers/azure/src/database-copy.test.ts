@@ -112,6 +112,44 @@ describe("the throwaway copy of an Azure Flexible Server (feature 104)", () => {
     },
   );
 
+  it("says what became of its request, and stops when told to", async () => {
+    const run = async (o: Parameters<typeof azure>[0], stop?: AbortSignal) => {
+      const said: string[] = [];
+      const { connector, at, asked } = azure(o);
+      const made = connector.makeDatabaseCopy?.({
+        ...at,
+        ...make,
+        onRequest: (what) => said.push(what),
+        ...(stop === undefined ? {} : { stop }),
+      });
+      const ended = await made?.then(
+        () => "made",
+        (thrown: Error) => thrown.message,
+      );
+      return { said, ended, asked: asked() };
+    };
+    const put = (status: number) => (call: string) =>
+      call.startsWith("PUT") ? new Response("{}", { status }) : undefined;
+    expect(await run({})).toMatchObject({ said: ["sent"], ended: "made" });
+    expect((await run({ answer: put(409) })).said).toEqual(["sent", "refused"]);
+    expect((await run({ answer: put(503) })).said).toEqual(["sent"]);
+    const before = await run({}, AbortSignal.abort());
+    expect(before.said).toEqual([]);
+    expect(before.asked.some((call) => call.startsWith("PUT"))).toBe(false);
+    // While Azure makes it, the wait ends.
+    const controller = new AbortController();
+    const during = await run(
+      {
+        answer: (call) => {
+          if (call.startsWith("PUT")) controller.abort();
+          return undefined;
+        },
+      },
+      controller.signal,
+    );
+    expect(during.ended).toContain("stopped waiting");
+  });
+
   it("is not made for a database on the internet", async () => {
     const { connector, asked, at } = azure({ network: { publicNetworkAccess: "Enabled" } });
     await expect(connector.makeDatabaseCopy?.({ ...at, ...make })).rejects.toThrow(
@@ -153,6 +191,9 @@ describe("the throwaway copy of an Azure Flexible Server (feature 104)", () => {
     expect(await connector.listDatabaseCopies?.({ ...at, marks: MARKS })).toEqual([
       { id: COPY, marks: MARKS, createdAt: "2026-12-25T10:00:00Z" },
     ]);
+    const namePrefix = `${LIVE}-drill-`;
+    const named = await connector.listDatabaseCopies?.({ ...at, marks: MARKS, namePrefix });
+    expect(named?.map(({ id }) => id)).toEqual([COPY, `${LIVE}-drill-zzz`]);
     expect(await connector.listDatabaseCopies?.({ ...at, marks: {} })).toEqual([]);
   });
 
@@ -183,7 +224,17 @@ describe("a Flexible Server's backups and price (feature 104)", () => {
     expect(await there.connector.deleteSnapshot?.(input)).toBe("deleted");
     expect(there.asked()[0]).toBe(`DELETE /${LIVE}/backups/backup-1`);
     expect(there.asked()).toHaveLength(2);
-    const gone = azure({ answer: () => new Response("{}", { status: 404 }) });
-    expect(await gone.connector.deleteSnapshot?.(input)).toBe("already gone");
+    for (const status of [404, 204]) {
+      const gone = azure({ answer: () => new Response(null, { status }) });
+      expect(await gone.connector.deleteSnapshot?.(input)).toBe("already gone");
+    }
+  });
+
+  it("asks for no deletion of a MySQL backup, which the API doesn't have", async () => {
+    const { connector, at, asked } = azure({ service: "flexible-mysql" });
+    await expect(connector.deleteSnapshot?.({ ...at, snapshotId: "b" })).rejects.toThrow(
+      /Nothing was changed/,
+    );
+    expect(asked()).toEqual([]);
   });
 });

@@ -67,10 +67,17 @@ export function gcpDatabaseCopies(tools: {
     );
 
   /** Waits until the operation `started` has done `what`. */
-  async function finished(started: Record<string, unknown>, what: string): Promise<void> {
+  async function finished(
+    started: Record<string, unknown>,
+    what: string,
+    stop?: AbortSignal,
+  ): Promise<void> {
     const url = `${BASE}/operations/${encodeURIComponent(String(started.name))}`;
     let silent = 0;
     for (let poll = 0; poll < (deps.maxPollAttempts ?? POLLS); poll++) {
+      if (stop?.aborted === true) {
+        throw new GcpProviderError("COMMAND_FAILED", `OpsCrew stopped waiting for ${what}.`);
+      }
       // Two hours outlast a lost connection.
       const its = await ask(
         `Cloud SQL didn't say whether it finished ${what}`,
@@ -97,16 +104,31 @@ export function gcpDatabaseCopies(tools: {
     );
   }
 
-  async function copies(input: ManagedCloudDatabase, marks: ManagedCloudMarks) {
+  async function copies(
+    input: ManagedCloudDatabase,
+    marks: ManagedCloudMarks,
+    namePrefix?: string,
+  ) {
     const found: Record<string, unknown>[] = [];
     let token = "";
     for (let page = 0; page < PAGES; page++) {
-      const { items, nextPageToken } = await ask(
+      const { items, nextPageToken, warnings } = await ask(
         "Cloud SQL didn't list the project's instances",
         "cloudsql.instances.list",
         "GET",
         `${BASE}/instances${token === "" ? "" : `?pageToken=${encodeURIComponent(token)}`}`,
       );
+      const missing = records(warnings).find(({ code }) =>
+        /^(?:REGION_UNREACHABLE|MAX_RESULTS_EXCEEDS_LIMIT)$/.test(String(code)),
+      );
+      if (missing !== undefined) {
+        // Never "there is none" from a list that Google says may be incomplete.
+        const region = typeof missing.region === "string" ? ` of ${missing.region}` : "";
+        throw new GcpProviderError(
+          "PROVIDER_ERROR",
+          `Google Cloud's list of instances is incomplete now: it can't show those${region}.`,
+        );
+      }
       found.push(...records(items));
       token = typeof nextPageToken === "string" ? nextPageToken : "";
       if (token === "") {
@@ -114,7 +136,8 @@ export function gcpDatabaseCopies(tools: {
           ({ name, settings }) =>
             typeof name === "string" &&
             name !== input.instance &&
-            hasMarks(recordOf(settings).userLabels, marks),
+            (hasMarks(recordOf(settings).userLabels, marks) ||
+              (namePrefix !== undefined && name.startsWith(namePrefix))),
         );
       }
     }
@@ -166,8 +189,8 @@ export function gcpDatabaseCopies(tools: {
       };
     },
 
-    async listDatabaseCopies({ marks, ...input }) {
-      return (await copies(input, marks)).map(({ name, settings, createTime }) => ({
+    async listDatabaseCopies({ marks, namePrefix, ...input }) {
+      return (await copies(input, marks, namePrefix)).map(({ name, settings, createTime }) => ({
         id: String(name),
         marks: Object.fromEntries(
           Object.entries(recordOf(recordOf(settings).userLabels)).map(([key, value]) => [
@@ -179,7 +202,7 @@ export function gcpDatabaseCopies(tools: {
       }));
     },
 
-    async makeDatabaseCopy({ marks, copyId, snapshotId, ...input }) {
+    async makeDatabaseCopy({ marks, copyId, snapshotId, onRequest, stop, ...input }) {
       const { databaseVersion, region, project, ...own } = await show(input.instance);
       const settings = recordOf(own.settings);
       const network = recordOf(settings.ipConfiguration);
@@ -196,31 +219,33 @@ export function gcpDatabaseCopies(tools: {
         Object.fromEntries(
           names.flatMap((name) => (from[name] === undefined ? [] : [[name, from[name]]])),
         );
-      const made = await ask(
-        "Cloud SQL didn't make the copy",
-        "cloudsql.instances.create",
-        "POST",
-        `${BASE}/instances`,
-        {
-          name: copyId,
-          region,
-          databaseVersion,
-          settings: {
-            ...optional(settings, ["tier", "edition", "dataDiskSizeGb", "dataDiskType"]),
-            ...optional(settings, ["databaseFlags"]),
-            availabilityType: "ZONAL",
-            activationPolicy: "ALWAYS",
-            deletionProtectionEnabled: false,
-            backupConfiguration: { enabled: false },
-            userLabels: marks,
-            ipConfiguration: {
-              ipv4Enabled: false,
-              ...optional(network, ["privateNetwork", "sslMode", "allocatedIpRange"]),
-            },
+      if (stop?.aborted === true) {
+        throw new GcpProviderError("COMMAND_FAILED", "The restore was stopped.");
+      }
+      onRequest?.("sent");
+      const made = await fetch("POST", `${BASE}/instances`, {
+        name: copyId,
+        region,
+        databaseVersion,
+        settings: {
+          ...optional(settings, ["tier", "edition", "dataDiskSizeGb", "dataDiskType"]),
+          ...optional(settings, ["databaseFlags"]),
+          availabilityType: "ZONAL",
+          activationPolicy: "ALWAYS",
+          deletionProtectionEnabled: false,
+          backupConfiguration: { enabled: false },
+          userLabels: marks,
+          ipConfiguration: {
+            ipv4Enabled: false,
+            ...optional(network, ["privateNetwork", "sslMode", "allocatedIpRange"]),
           },
         },
-      );
-      await finished(made, `the copy ${copyId}`);
+      });
+      if (!succeeded(made)) {
+        if (made.status < 500) onRequest?.("refused");
+        throw refused("Cloud SQL didn't make the copy", made, "cloudsql.instances.create");
+      }
+      await finished(recordOf(made.json), `the copy ${copyId}`, stop);
       const restored = await ask(
         "Cloud SQL didn't restore the backup into the copy",
         "cloudsql.instances.restoreBackup",
@@ -234,7 +259,7 @@ export function gcpDatabaseCopies(tools: {
           },
         },
       );
-      await finished(restored, `the restore into the copy ${copyId}`);
+      await finished(restored, `the restore into the copy ${copyId}`, stop);
       const { ipAddresses } = await show(copyId);
       const host = records(ipAddresses).find(({ type }) => type === "PRIVATE")?.ipAddress;
       if (typeof host === "string") {

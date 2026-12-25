@@ -106,7 +106,7 @@ const DEFAULT_SLEEP = (ms: number) => new Promise<void>((resolve) => setTimeout(
 const REQUEST_TIMEOUT_MS = 30_000;
 /** The most pages one read of the backups asks for. */
 const MAX_PAGES = 20;
-/** Default 180 polls x 15s = 45 minutes (covers realistic 10-30 min Cloud SQL clones). */
+/** Default 180 polls x 15s = 45 minutes. */
 const DEFAULT_MAX_POLLS = 180;
 /** A change of a database's user: seconds, or as long as another change of the instance takes. */
 const USER_POLL_INTERVAL_MS = 5_000;
@@ -253,6 +253,23 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
   };
 
   return {
+    async signInEndsAt() {
+      const { accessToken } = readCredentials(deps.env);
+      try {
+        const res = await deps.fetch(
+          `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(accessToken)}`,
+          { method: "GET", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) },
+        );
+        const its: unknown = res.ok ? await res.json() : undefined;
+        // Google writes the seconds as a string.
+        const seconds = isObject(its) ? Number(its.expires_in) : Number.NaN;
+        return seconds > 0 ? new Date(now().getTime() + seconds * 1000).toISOString() : undefined;
+      } catch {
+        // Never the error itself: it may hold the address, which has the token.
+        return undefined;
+      }
+    },
+
     async verifyCredentials() {
       try {
         const res = await gcpFetch(

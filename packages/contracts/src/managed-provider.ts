@@ -231,6 +231,11 @@ export interface ManagedCloudConnector {
     readonly error?: string;
   }>;
   /**
+   * When the sign-in in use ends, as an ISO time; `undefined` when the cloud doesn't say. Only for a
+   * cloud whose sign-in can't be renewed while a command runs. Read-only. Optional.
+   */
+  signInEndsAt?(): Promise<string | undefined>;
+  /**
    * Whether the account already has GitHub Actions' OIDC identity provider
    * (`token.actions.githubusercontent.com`). Read-only. Throws, naming the missing permission,
    * when the cloud refuses the read: an unreadable answer is never taken as "missing".
@@ -379,11 +384,15 @@ export interface ManagedCloudConnector {
   /** What the cloud says of `instance`. Read-only. Optional, as the three below. */
   readDatabase?(input: ManagedCloudDatabase): Promise<ManagedCloudDatabaseFacts>;
   /**
-   * The database servers in the place of `instance` that have all of `marks`, whatever their state;
-   * never `instance` itself. Read-only.
+   * The database servers in the place of `instance` that have all of `marks`, or whose name starts
+   * with `namePrefix`, whatever their state; never `instance` itself. It throws when the cloud may
+   * have left one out. Read-only.
    */
   listDatabaseCopies?(
-    input: ManagedCloudDatabase & { readonly marks: ManagedCloudMarks },
+    input: ManagedCloudDatabase & {
+      readonly marks: ManagedCloudMarks;
+      readonly namePrefix?: string;
+    },
   ): Promise<readonly ManagedCloudDatabaseCopy[]>;
   /**
    * Restores a backup of `instance` into a new server `copyId`, marked with `marks` from its first
@@ -400,6 +409,13 @@ export interface ManagedCloudConnector {
       readonly marks: ManagedCloudMarks;
       /** The infrastructure's output `data_task`, as the provider wrote it. */
       readonly task: unknown;
+      /**
+       * Told `sent` right before the one request that makes the server, and `refused` when the
+       * cloud answered that it makes none. After `sent` alone, the server may be there.
+       */
+      readonly onRequest?: (what: "sent" | "refused") => void;
+      /** Once aborted, it asks for nothing more and throws after the request under way. */
+      readonly stop?: AbortSignal;
     },
   ): Promise<{
     /** What `setDatabasePassword` takes. */
@@ -443,6 +459,10 @@ export interface ManagedCloudDataTaskRun {
   readonly variables: Readonly<Record<string, string>>;
   /** The login of the database's user, for `DATA_PASSWORD`. */
   readonly password: string;
+  /** Starts nothing: only throws when another run is under way, which a run would refuse too. */
+  readonly lookOnly?: boolean;
+  /** Once aborted, it waits no longer, takes the login back and throws. */
+  readonly stop?: AbortSignal;
 }
 
 /** How a run of the data task ended. */
