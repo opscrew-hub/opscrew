@@ -1457,6 +1457,34 @@ describe("the game-server agent's typed config-edit (feature 089)", () => {
     expect(arma()).toBe(ARMA_TEXT);
   });
 
+  it("changes a requireStopped file only while the game is stopped, and still reads it", async () => {
+    const agent = await loadTyped();
+    const bounds = {
+      ...TYPED,
+      allowedActions: [...TYPED.allowedActions, "stop"],
+      writableConfigs: [{ ...ARMA, requireStopped: true }],
+    };
+    const read1 = await agent.handleAction(bounds, configRequest("read"));
+    expect(read1).toMatchObject({ ok: true, requireStopped: true, running: true });
+    const { revision } = read1;
+    const patch = () =>
+      agent.handleAction(bounds, configRequest("patch", { revision, set: ARMA_PATCH }));
+    for (const reply of [
+      await patch(),
+      await agent.handleAction(bounds, configRequest("rollback", { revision })),
+    ]) {
+      expect(reply).toMatchObject({
+        ok: false,
+        code: "game-running",
+        error: expect.stringContaining("Stop the game, then try again."),
+      });
+    }
+    expect(arma()).toBe(ARMA_TEXT);
+    await agent.handleAction(bounds, { requestId: "stop-1", action: "stop" });
+    expect(await patch()).toMatchObject({ ok: true, restartRequired: false });
+    expect(arma()).toBe(ARMA_PATCHED);
+  });
+
   it("passes the edit core only the request's own keys, so an envelope field is no bad request", async () => {
     const agent = await loadTyped();
     const reply = await agent.handleAction(TYPED, {
