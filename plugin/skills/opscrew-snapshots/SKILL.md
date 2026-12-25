@@ -69,6 +69,14 @@ terminal. The options below are terminal-only.
   `npx opscrew retarget --to <target> --server-lost app --key-file <age key file>` instead: it sets
   the app up on a new server and brings the newest copy back in the same run.
 
+On AWS, Azure and Google Cloud the app's own database gets the snapshot's data through a paid
+throwaway database server, in up to a few hours. The dialog says how long the app is away (seconds, or
+with MySQL as long as the load takes), what brings back the present data, and the price: pass that on.
+Keep this app open until the result comes. After any stop, the same call goes on; the user can run
+`npx opscrew restore --undo` in their terminal instead, which puts back what the app had where the
+database still has it. Until one of them has ended the restore, tell the user not to deploy. The other
+options above don't apply there.
+
 ## Proving one restores (a drill)
 
 A drill restores a snapshot into a throwaway copy with no internet, starts the app on it, checks

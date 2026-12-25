@@ -127,6 +127,7 @@ approval names the account, subscription or project.
 | Command | What it does there |
 |---|---|
 | `snapshot`, `snapshot list` | Takes a backup, or lists them: yours and the cloud's own daily ones |
+| `restore <id>` | [Puts one back](#a-restore-on-aws-azure-or-google-cloud) in the app's own database |
 | `restore --drill` | [Proves that one restores](#a-drill-on-aws-azure-or-google-cloud) in a throwaway database server |
 | `snapshot delete <id>` | Deletes one you took, after you type its id. The daily ones stay: OpsCrew says until when the cloud keeps them. Azure can't delete a single backup of a MySQL database, so there yours stay as long, too |
 | `snapshot schedule on --keep <days>` | Sets how many days the cloud keeps its daily backups, in the plan; `npx opscrew provision` then sets it. Without `--keep` it says how long now |
@@ -138,9 +139,59 @@ The days `--keep` takes: 1 to 35 for RDS and Azure's MySQL, 7 to 35 for Azure's 
 long. A lower number deletes the older ones of both once `npx opscrew provision` has set it. On AWS and
 Google Cloud yours stay until you delete them.
 
-Not there: restoring the app's own database (use the cloud's console), an
-[encrypted copy elsewhere](#an-encrypted-copy-off-the-server), a drill on a schedule, and a snapshot
-of a whole server's disk (`--server`). OpsCrew refuses each and says so.
+Not there: an [encrypted copy elsewhere](#an-encrypted-copy-off-the-server), a drill on a schedule,
+and a snapshot of a whole server's disk (`--server`). OpsCrew refuses each and says so.
+
+### A restore on AWS, Azure or Google Cloud
+
+```bash
+npx opscrew restore <id>
+```
+
+The cloud restores the snapshot into a throwaway database server, OpsCrew's data task copies the data
+from it into the app's own database, and OpsCrew deletes that server. **The app's database server
+stays, with its address, its login and its settings,** so your infrastructure files still match.
+
+- **What is lost:** everything written to the database after the snapshot, up to the moment the app has
+  the old data. The approval says it with the snapshot's time, and you type the app's name.
+- **The way back:** before anything changes, the cloud takes a snapshot of the database as it is, and
+  OpsCrew waits for it and names it. `npx opscrew restore <that id>` brings that data back. The
+  approval says how long it is kept and what it costs. Azure's smallest servers (burstable, `B_…`)
+  take none by hand: there the way back is a point in time, such as
+  `npx opscrew restore 2026-12-25T10:00:00Z`.
+- **How long the app is away:** with PostgreSQL seconds, as long as the disk has room for both
+  databases: the data is loaded beside the app's own, then both change their names. **With MySQL, or
+  without that room, the app is away for as long as the load takes,** since its own database is
+  emptied first. The approval says which it is, and how long the last load took once there was one.
+- **The disk's size comes from the cloud.** When the cloud doesn't say it, or the disk is too small even
+  for the snapshot alone, OpsCrew stops before any change.
+- **When the app no longer answers** within two minutes after a load beside its own data, and did
+  before, OpsCrew puts its own data back by itself. After a load in its place it says so and names the
+  way back. The snapshot's tables may be older than the version that runs: a deploy runs that
+  version's migrations again.
+- **The throwaway server costs money** until the restore has ended, as [in a drill](#a-drill-on-aws-azure-or-google-cloud).
+  Your sign-in has to last as long, too.
+
+**It can be cut off anywhere:** Ctrl-C, a closed terminal, a computer that stops, a sign-in that ends.
+OpsCrew says whether the app reaches its database, as far as it can still tell. Then, from any computer
+with the app's state and the database's password (`npx opscrew secrets restore` brings that):
+
+| Command | What it does |
+|---|---|
+| `npx opscrew restore <id>` with the same id | Asks the database how far the restore came, and goes on from there |
+| `npx opscrew restore --undo` | Puts back what the app had, where the database still has it, and deletes the throwaway server |
+
+Without the data the app had, as after MySQL's database was emptied, `--undo` changes nothing and says
+how to go on. Ctrl-C before the load ends the restore cleanly: the server goes, and the app keeps its
+data. A load that has begun goes on at the cloud by itself.
+
+**Until the restore has ended,** `rotate database`, `provision`, `snapshot`, `snapshot delete` and
+`destroy` stop before any change, and another snapshot isn't put back over one the app already has.
+Each names the two commands above. A restore doesn't start while a deploy runs, and OpsCrew looks again
+right before the load, but it can't keep one from starting: don't deploy until it has ended.
+
+`--from`, `--allow-other-version` and `--server` don't apply there. It needs the data task, as
+[a drill](#a-drill-on-aws-azure-or-google-cloud) does.
 
 ## Restoring
 

@@ -722,8 +722,9 @@ task or a deployment starts.
   `npx opscrew restore --drill` proves that one restores, in a throwaway database server that costs
   money while it runs. `npx opscrew snapshot delete <id>` deletes one you took, and
   `npx opscrew snapshot schedule on --keep <days>` sets how long AWS keeps its daily ones. See
-  [Snapshots and restores](snapshots.md#on-aws-azure-and-google-cloud). Restore the app's own
-  database in the RDS console: OpsCrew doesn't do that on AWS yet.
+  [Snapshots and restores](snapshots.md#on-aws-azure-and-google-cloud). `npx opscrew restore <id>`
+  puts one back in the app's own database, which keeps its address and login: see
+  [A restore on AWS, Azure or Google Cloud](snapshots.md#a-restore-on-aws-azure-or-google-cloud).
 - **Secrets:** `npx opscrew rotate app:<NAME>` writes a secret's new value to the store of section 7
   once you approve its hash, which also names your AWS account. Set the variable to the new value in
   your terminal first, and start a deploy afterwards; for a value OpsCrew generates, set nothing: it
