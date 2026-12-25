@@ -43,11 +43,12 @@
    - `runCanary` requires `canaryEnabled(plan)` on `start`, builds a SHA-256 `canaryStartHash`, requests `promote`-kind hash-bound approval, and dispatches the deploy workflow via `dispatchAndFollow`.
    - `abort` skips `checkNoRunningDeploy`.
    - `promote` runs the real `githubRepository` + `requireApplied` + `dispatchAndFollow` path (tested with `FakeGitHub`).
-   - **The canary's image in every plan (#605).** `set` and `abort` read every web server before they plan, and each server's plan names the canary there.
+   - **The canary's image in every plan (#605).** `set`, `promote` and `abort` read every web server before they plan, and each server's plan names the canary there.
      - Digests are compared, never whole references: a tag can move.
      - Every server's plan is approved before the first server changes, for `promote` too.
      - An `abort` that can't read the image, or can't reach a server, plans `unknown` there and removes whatever canary runs at apply time: a broken canary must always be removable. Its plan says so.
      - An `abort` that found no canary plans `none` and refuses one that started since.
+     - `promote` writes `.canary.promoted` in the app's folder before it takes a canary away: the image, `.env`'s `APP_IMAGE` and a checksum of `.release`. A repeat counts such a server as done while both still match, so a stop before the last server or before the deploy can be finished, and a later release or rollback ends it. A server whose release is that image is done too. `abort` removes the file.
      - A canary that exited is read with `docker compose ps -a`, so `abort` names and removes it.
      - `--plan-only` puts these plans and hashes in `report.json` (`plans[]`), the image in `title`. No new report field: the schema is bundled into the controllers' program, whose hash the servers hold.
      - The controllers (ADR 0042) never run a `canary-rollout` step and only wait while a canary runs, so their recipes name no canary image.

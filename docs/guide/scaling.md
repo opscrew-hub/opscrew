@@ -412,14 +412,19 @@ npx opscrew canary abort      # stops routing to the canary and removes the cana
   the one you reviewed.
   - **On several servers,** each server's plan names the canary there. No server changes until every
     server's plan is approved.
-  - **`--image <repository>@sha256:<digest>`** on `set` and `abort` is optional. It refuses the
-    plan when a server runs another canary.
+  - **`--image <repository>@sha256:<digest>`** on `set`, `promote` and `abort` is optional. It
+    refuses the plan when a server runs another canary.
   - **Before it changes a server,** OpsCrew compares the digest there again and stops when it is
     another one. A tag never counts as the same image, because a tag can move.
   - **`set`** makes no plan when a server has no canary or its image can't be read.
   - **`abort`** still works then. Where no canary is found, its plan says so: an abort on a server
     whose canary is gone is done, and one that finds a new canary stops. Where the image can't be
     read, the plan says it is unknown, and approving it removes whatever canary runs there by then.
+  - **`promote`** needs the same canary on every server. It refuses before anything changes, and
+    names each server that runs another canary or none.
+  - **A `promote` that stopped half-way,** or whose deploy failed, can be run again with the same
+    hashes. A server where that image was already promoted counts as done, until another release
+    finishes there or you abort.
   - **A hash from an older OpsCrew** no longer matches: make the plan again.
 - **Plan-hash-bound approvals:** `canary start` requires approval bound to the SHA-256 hash of its
   workflow dispatch inputs, and `set`, `promote`, and `abort` require approval bound to the
