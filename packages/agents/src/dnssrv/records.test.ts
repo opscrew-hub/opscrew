@@ -256,6 +256,35 @@ describe("the records plan's second round (#187)", () => {
     ]);
   });
 
+  it("leaves a www. that points at another app, names it, and settles it where the app was before", async () => {
+    const { deps, handler } = await setup();
+    const dns = new FakeDnssrv();
+    await sync(deps, dns, false);
+    const elsewhere = "198.51.100.50";
+    dns.add("www.app.example.com", "A", elsewhere);
+    dns.add("www.app.example.com", "CAA", '0 issue "letsencrypt.org"');
+    dns.add("_acme-challenge.www.app.example.com", "CNAME", "theirs.example.net");
+    dns.writes.length = 0;
+    handler.requests.length = 0;
+    await sync(deps, dns, false);
+    expect(dns.writes).toEqual([]);
+    expect(handler.requests).toEqual([]);
+    expect(deps.reporter.text()).toMatch(/www\.app\.example\.com.*198\.51\.100\.50.*left/s);
+
+    // The app itself was at that address before: its own www. goes.
+    await syncDnssrvRecords(deps, {
+      client: dns,
+      plan: plan(false),
+      address: ADDRESS,
+      ours: [elsewhere],
+      planOnly: false,
+      command: "opscrew provision",
+      phase: "provision",
+    });
+    expect(dns.writes.join(" ")).toContain("DELETE www.app.example.com A,CAA");
+    expect(dns.stored.some(({ fqdn }) => fqdn.includes("www."))).toBe(false);
+  });
+
   it("reads CAA values as the API may spell them, so nothing changes", async () => {
     const { deps, handler } = await setup();
     const dns = new FakeDnssrv();

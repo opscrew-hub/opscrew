@@ -306,6 +306,12 @@ describe.skipIf(!findExecutable("git"))(
       expect(plan.deployment.url).toBe(`https://${OLD}`);
     });
 
+    it("does not record the first deploy as checked: only verify does", async () => {
+      const w = await served((plan) => plan);
+      const plan = await readArtifact("plan", w.deps.paths.files.plan);
+      expect(plan.deployment.firstDeployAt).toBeUndefined();
+    });
+
     describe("two apps on one server", () => {
       /** App 1 left {@link OLD} for {@link NEW} on another computer; app 2 serves {@link OLD} now. */
       async function outdated(www = false) {
