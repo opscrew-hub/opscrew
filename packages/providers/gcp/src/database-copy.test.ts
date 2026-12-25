@@ -38,7 +38,7 @@ const copy = (labels: Record<string, string>, name = COPY) => ({
   createTime: "2026-12-25T10:00:00Z",
   settings: { ...own.settings, userLabels: labels },
   ipAddresses: [
-    { type: "PRIMARY", ipAddress: "34.1.1.1" },
+    { type: "PRIMARY", ipAddress: "203.0.113.9" },
     { type: "PRIVATE", ipAddress: "10.1.0.9" },
   ],
 });
