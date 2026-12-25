@@ -386,10 +386,10 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-left-"));
     dirs.push(dir);
     const deps = await makeDeps(dir);
-    const plan = await swarmPlanWith(["neo4j"]);
+    const plan = await swarmPlanWith(["neo4j", "kafka"]);
     const first = (await deployed(deps, plan, false)).OPSCREW_SVC_NEO4J_PASSWORD;
-    await deployed(deps, await swarmPlanWith([]), { app: {}, neo4j: {} });
-    const again = await deployed(deps, plan, { app: {} });
+    await deployed(deps, await swarmPlanWith(["kafka"]), { app: {}, neo4j: {}, kafka: {} });
+    const again = await deployed(deps, plan, { app: {}, kafka: {} });
     expect(again.OPSCREW_SVC_NEO4J_PASSWORD).toBe(first);
   });
 
