@@ -35,7 +35,8 @@ const PROCESSES = DeclaredAppSchema.parse({
   },
 });
 const envVars = several(60, (index) => ({
-  name: `THIRD_PARTY_INTEGRATION_NUMBER_${index}_SECRET_KEY`,
+  // Two digits each, so that they are in order.
+  name: `THIRD_PARTY_INTEGRATION_NUMBER_${index + 10}_SECRET_KEY`,
   files: ["src/env.ts"],
   clientExposed: false,
   secretLikely: true,
@@ -84,6 +85,6 @@ describe("a large app's deploy workflow", () => {
     );
     expect(lengths.length).toBeGreaterThan(3);
     expect(lengths.filter(({ length }) => length > MAX_RUN)).toEqual([]);
-    expect(text).toContain("THIRD_PARTY_INTEGRATION_NUMBER_60_SECRET_KEY");
+    expect(text).toContain("THIRD_PARTY_INTEGRATION_NUMBER_70_SECRET_KEY");
   });
 });
