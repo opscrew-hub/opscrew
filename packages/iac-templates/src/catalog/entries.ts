@@ -428,6 +428,7 @@ const POSTGRES: ServiceSpec = {
   // Not measured by the 013 spike; the default is what design gave Postgres before 013.
   memory: { defaultMb: 512, minimumMb: 256, smallestServerMb: 1024 },
   port: 5432,
+  loginInData: true,
   dataDir: "/var/lib/postgresql/data",
   // With a standby (057): OpsCrew's pg_hba.conf and the replication settings, on both servers.
   configFiles: (ctx) => {
@@ -902,6 +903,7 @@ const MYSQL: ServiceSpec = {
   // Idle 435 MiB with the image's defaults, which my.cnf lowers (no performance schema).
   memory: { defaultMb: 512, minimumMb: 384, smallestServerMb: 1024 },
   port: 3306,
+  loginInData: true,
   dataDir: "/var/lib/mysql",
   configFiles: (ctx) => [
     {
@@ -1018,6 +1020,7 @@ const MARIADB: ServiceSpec = {
   // Idle 125 MiB.
   memory: { defaultMb: 384, minimumMb: 256, smallestServerMb: 1024 },
   port: 3306,
+  loginInData: true,
   dataDir: "/var/lib/mysql",
   command: mariadbCommand,
   environment: (ctx) => ({
@@ -1148,6 +1151,7 @@ const MONGODB: ServiceSpec = {
   // Idle 121–157 MiB with a 0.25 GB cache.
   memory: { defaultMb: 512, minimumMb: 384, smallestServerMb: 1024 },
   port: 27017,
+  loginInData: true,
   // The image declares both as volumes: each needs a mount, or Docker adds an anonymous one.
   dataDir: { db: "/data/db", configdb: "/data/configdb" },
   command: mongoCommand,
@@ -1217,6 +1221,7 @@ const RABBITMQ: ServiceSpec = {
   // Idle 130 MiB.
   memory: { defaultMb: 384, minimumMb: 256, smallestServerMb: 1024 },
   port: 5672,
+  loginInData: true,
   dataDir: "/var/lib/rabbitmq",
   configFiles: (ctx) => [
     {
@@ -1734,6 +1739,7 @@ const GARAGE: ServiceSpec = {
   // Idle 6–7 MiB.
   memory: { defaultMb: 64, minimumMb: 32, smallestServerMb: 512 },
   port: 3900,
+  loginInData: true,
   dataDir: "/var/lib/garage",
   configFiles: (ctx) => [
     { name: "garage.toml", target: "/etc/garage.toml", content: garageToml(ctx) },
@@ -1896,6 +1902,7 @@ const OPENSEARCH: ServiceSpec = {
   // A heap of 512 MB in a 1 GB limit; 4 GB servers, 2 GB being tight (R5).
   memory: { defaultMb: 1024, minimumMb: 768, smallestServerMb: 4096 },
   port: 9200,
+  loginInData: true,
   dataDir: "/usr/share/opensearch/data",
   // It runs as uid 1000.
   namedVolume: true,
@@ -1955,6 +1962,7 @@ const ELASTICSEARCH: ServiceSpec = {
   },
   memory: { defaultMb: 1024, minimumMb: 768, smallestServerMb: 4096 },
   port: 9200,
+  loginInData: true,
   dataDir: "/usr/share/elasticsearch/data",
   // It runs as uid 1000.
   namedVolume: true,
@@ -2218,6 +2226,7 @@ const NEO4J: ServiceSpec = {
   },
   memory: { defaultMb: 1536, minimumMb: 1024, smallestServerMb: 4096 },
   port: 7687,
+  loginInData: true,
   // The image declares both as volumes.
   dataDir: { data: "/data", logs: "/logs" },
   // Its clean stop took 10.5 seconds on an empty database (T2306, local Docker), so Compose's 10
