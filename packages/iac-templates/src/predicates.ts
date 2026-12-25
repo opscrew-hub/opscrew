@@ -1,10 +1,5 @@
 import { edgeProvider } from "@opscrew/edge-providers";
-import {
-  activeEdgeProvider,
-  type DeployPlan,
-  type EdgeProviderId,
-  type WebPortsOpenTo,
-} from "@opscrew/plan-schema";
+import { activeEdgeProvider, type DeployPlan, type WebPortsOpenTo } from "@opscrew/plan-schema";
 
 /** True when the plan's DNS is a domain on Cloudflare. */
 export function usesCloudflare(plan: DeployPlan): boolean {
@@ -39,7 +34,7 @@ export function usesDnssrvEdge(plan: Pick<DeployPlan, "dns">): boolean {
 }
 
 /** The third-party edge that proxies the plan's domain, wherever its DNS is. */
-export function proxyingEdge({ dns }: Pick<DeployPlan, "dns">): EdgeProviderId | undefined {
+export function proxyingEdge({ dns }: Pick<DeployPlan, "dns">): DeployPlan["dns"]["edge"] {
   if (dns.domain === undefined || !dns.proxied) return undefined;
   if (dns.edge !== undefined) return dns.edge;
   const { provider } = dns;
