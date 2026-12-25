@@ -40,7 +40,14 @@ import { managedDatabase, requireManagedAccess } from "../shared/managed-cloud";
 import { appRecord, planManagedDns } from "../shared/managed-dns";
 import { readAppValues, writeAppValues } from "../values/record";
 import { requireOldSideOpen } from "./closed";
-import { movedCache, movedDatabase, requireMovable } from "./managed-check";
+import {
+  isMoveCompute,
+  MOVE_COMPUTES,
+  movedCache,
+  movedDatabase,
+  requireMovable,
+  requireStoppable,
+} from "./managed-check";
 import { enabledWorkers } from "./managed-rest";
 import {
   type CloudMove,
@@ -175,13 +182,6 @@ export async function openCloudMove(
   return move;
 }
 
-/** The computes whose app runs all the time as the old server's did, with the database's network. */
-const COMPUTES: Record<ManagedCloudProvider, readonly string[]> = {
-  aws: ["ecs-fargate", "ecs-ec2"],
-  azure: ["container-apps"],
-  gcp: ["cloud-run"],
-};
-
 /** The option the user names or picks, among those a move can go to. */
 function chooser(
   provider: ManagedCloudProvider,
@@ -193,13 +193,13 @@ function chooser(
   const bare = ({ id }: DesignOption) => domain !== undefined && id === "gcp-lean";
   return async (all: readonly DesignOption[]): Promise<string> => {
     const fits = all.filter(
-      (option) => COMPUTES[provider].includes(option.target.serverType) && !bare(option),
+      (option) => isMoveCompute(provider, option.target.serverType) && !bare(option),
     );
     const [first] = fits;
     if (first === undefined) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
-        `None of ${cloud}'s options for this app runs it on ${listText([...COMPUTES[provider]])}, which a move needs. Nothing was changed.`,
+        `None of ${cloud}'s options for this app runs it on ${listText([...MOVE_COMPUTES[provider]])}, which a move needs. Nothing was changed.`,
         { hint: "Check the answers with `opscrew interview`, then run the command again." },
       );
     }
@@ -210,7 +210,7 @@ function chooser(
       if (named !== undefined && fits.includes(named)) return named.id;
       throw new OpsCrewError(
         "INVALID_INPUT",
-        `${named === undefined ? `There is no option "${options.option}" on ${cloud}` : bare(named) ? `${named.title} has no load balancer that serves ${domain}, so the domain can't move there` : `A move doesn't go to ${named.title}: it needs the app on ${listText([...COMPUTES[provider]])}`}. Nothing was changed.`,
+        `${named === undefined ? `There is no option "${options.option}" on ${cloud}` : bare(named) ? `${named.title} has no load balancer that serves ${domain}, so the domain can't move there` : `A move doesn't go to ${named.title}: it needs the app on ${listText([...MOVE_COMPUTES[provider]])}`}. Nothing was changed.`,
         { hint: `Choose one of: ${fits.map(({ id }) => id).join(", ")}.` },
       );
     }
@@ -488,6 +488,7 @@ async function start(
   requireNoSharedFirewall(old, `${RUN_COMMAND} --to ${provider}`, flags);
   await requireOpenApp(deps, old, options);
   const requirements = await requireRequirements(deps);
+  await requireStoppable(deps, old, provider, cloud, requirements);
   const key =
     providerBucket(old) === undefined
       ? undefined

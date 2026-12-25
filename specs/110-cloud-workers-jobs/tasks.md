@@ -3,7 +3,7 @@
 One pull request, `claude/575-cloud-workers`.
 
 - [x] T11000 (lead) `research.md`, `spec.md`, `plan.md` and this file
-- [ ] T11001 Schedules, `design`, and the three Compose servers
+- [X] T11001 Schedules, `design`, and the three Compose servers
   - **Owns:** the schedule code and its table of tests in `packages/plan-schema`,
     `packages/agents/src/design/idle-processes.ts` and the clouds' `design.ts`, the Compose files of
     `packages/providers/{azure,gcp}/src` and AWS EC2's, their prices, tests and guides
@@ -14,7 +14,7 @@ One pull request, `claude/575-cloud-workers`.
   - **Owns:** `packages/providers/gcp/src/**`, `packages/agents/src/gcp/**`, their tests, the guide
   - **Accept:** decisions 4 to 8, 10; FR-11001 to FR-11004, FR-11009, FR-11010; SC-11001.
   - **Effort:** high.
-- [ ] T11003 Azure Container Apps (after T11002)
+- [X] T11003 Azure Container Apps (after T11002)
   - **Owns:** `packages/providers/azure/src/**`, `packages/agents/src/azure/**`, their tests, the guide
   - **Accept:** as T11002, and decision 2.
   - **Effort:** high.

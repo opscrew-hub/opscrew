@@ -6,6 +6,7 @@
  * second app's game, on the server OpsCrew created for its first app (feature 094).
  */
 import {
+  type DesiredStartScript,
   type HostPrivilege,
   type HostStep,
   inspectLinuxGsm,
@@ -23,6 +24,7 @@ import {
   linuxGsmUnitPath,
   linuxGsmUser,
   probePrivilege,
+  startScriptHelperPath,
 } from "@opscrew/connector-ssh-host";
 import { errorText, listText } from "@opscrew/core";
 import { IMAGES } from "@opscrew/iac-templates";
@@ -31,6 +33,7 @@ import type { PhaseDeps } from "../context";
 import { hasGameMigration } from "../game-migrate";
 import { cloudLinuxGsmPlan, linuxGsmPortsOf } from "../provision/linuxgsm";
 import { sharesOf } from "../provision/own";
+import { readStartScript } from "../provision/start-script";
 import { SECOND_APP_ROOT_IMAGE } from "../shared/own-server";
 import { loginShell } from "../shared/servers";
 import type { ComponentStatusOptions } from "../status/run";
@@ -92,6 +95,30 @@ function portDetails(app: string, step: HostStep, current: LinuxGsmFacts): strin
   return out;
 }
 
+/** What differs of the game's start script (issue #609) from the LinuxGSM `step`. */
+function startScriptDetails(app: string, step: HostStep, current: LinuxGsmFacts): string[] {
+  const { startScript, startScriptHelperSha256, startScriptRelease, removeStartScript } =
+    step.params;
+  const helper = startScriptHelperPath(app);
+  if (removeStartScript === true) {
+    return [`The start script an earlier plan approved (${helper}) is still on the server.`];
+  }
+  if (typeof startScript !== "string") return [];
+  if (current.startScriptHelperSha256 !== startScriptHelperSha256) {
+    return [
+      `The game's start script ${startScript} in this commit is not the one approved for the server, or its check (${helper}) is missing or changed. Until you approve it with provision, the server goes on with the last approved script and its files, if it has them.`,
+    ];
+  }
+  if (startScriptRelease !== undefined) {
+    return [
+      `The files on the server lack the approved start script ${startScript} or a file it reads, so the game does not start again. A deploy of this commit, or provision, puts them there.`,
+    ];
+  }
+  return current.startScriptHelperStat === "0:0:755" && current.startScriptStateStat === "0:0:755"
+    ? []
+    : [`The start script's check ${helper} or its folder is not root's with mode 755.`];
+}
+
 /** Why provision would apply the LinuxGSM `step`, from what the server has (`current`). */
 function linuxGsmDetails(plan: DeployPlan, step: HostStep, current: LinuxGsmFacts): string[] {
   const app = plan.app.name;
@@ -139,6 +166,9 @@ function linuxGsmDetails(plan: DeployPlan, step: HostStep, current: LinuxGsmFact
   }
   if (current.unitEnabled !== true) out.push(`The service ${unit} does not start at boot.`);
   if (current.unitFailed === true) out.push(`The service ${unit} failed.`);
+  if (current.unitReloadDue === true) {
+    out.push(`systemd hasn't read the newest files of the service ${unit} yet.`);
+  }
   if (current.envPresent === true) {
     out.push(`The environment file an older version created (${linuxGsmEnvPath(app)}) is there.`);
   }
@@ -150,7 +180,7 @@ function linuxGsmDetails(plan: DeployPlan, step: HostStep, current: LinuxGsmFact
   ) {
     out.push("The sudoers rule or helpers of an older game agent are still there.");
   }
-  out.push(...portDetails(app, step, current));
+  out.push(...portDetails(app, step, current), ...startScriptDetails(app, step, current));
   return out.length > 0 ? out : [`differs from ${PLAN}.`];
 }
 
@@ -161,12 +191,19 @@ function linuxGsmDetails(plan: DeployPlan, step: HostStep, current: LinuxGsmFact
  * such as a port setting in LinuxGSM's secrets file, is reported with its next step: provision
  * changes nothing on the server until it is fixed.
  */
-export function linuxGsmDifferences(plan: DeployPlan, current: LinuxGsmFacts): HostDifference[] {
+export function linuxGsmDifferences(
+  plan: DeployPlan,
+  current: LinuxGsmFacts,
+  startScript?: DesiredStartScript,
+): HostDifference[] {
   // Feature 092 (FR-9270): during an active runtime migration, drift proposes no game step changes.
   if (hasGameMigration(plan)) return [];
   const enabled = linuxGsmOf(plan) !== undefined;
   if (!enabled && !linuxGsmInstalled(current)) return [];
-  const host = cloudLinuxGsmPlan(plan, current, { removing: !enabled });
+  const host = cloudLinuxGsmPlan(plan, current, {
+    removing: !enabled,
+    ...(startScript === undefined ? {} : { startScript }),
+  });
   const blocking: HostDifference[] = (host?.findings ?? []).map((finding) => ({
     area: "server",
     title: "What OpsCrew found",
@@ -249,7 +286,8 @@ export async function linuxGsmDrift(
       decision: "allow",
     });
     // With extra servers, each difference names the game host too (093).
-    return namedDifferences(plan, APP_SERVER, linuxGsmDifferences(plan, current));
+    const startScript = await readStartScript(deps, plan);
+    return namedDifferences(plan, APP_SERVER, linuxGsmDifferences(plan, current, startScript));
   } catch (error) {
     // A Docker game server's server is only checked for leftovers: other checks say it's unreachable.
     if (lgsm !== undefined) notes.push(`${cannot} ${errorText(error)}`);

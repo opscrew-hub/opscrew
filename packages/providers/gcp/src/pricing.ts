@@ -5,7 +5,11 @@
  * region multiplier, explicitly surfacing GCP cost traps (Global External ALB ~$18/mo, Cloud NAT,
  * legacy Serverless VPC Access Connectors, and Cloud SQL dedicated-core jump).
  */
-import type { ManagedCloudCostLine, ManagedCloudRegion } from "@opscrew/contracts";
+import type {
+  ManagedCloudCostLine,
+  ManagedCloudRegion,
+  ManagedCloudServerSizes,
+} from "@opscrew/contracts";
 import type { GcpTarget } from "@opscrew/plan-schema";
 
 export const GCP_PRICES_AS_OF = "2026-11-27";
@@ -60,6 +64,13 @@ const COMPUTE_ENGINE_MONTHLY: Readonly<Record<string, number>> = {
   "e2-medium": 24.46,
   "e2-standard-2": 48.92,
 };
+/** Their memory, in MB: https://cloud.google.com/compute/docs/general-purpose-machines#e2_machine_types */
+const MACHINE_MEMORY_MB: Readonly<Record<string, number>> = {
+  "e2-micro": 1024,
+  "e2-small": 2048,
+  "e2-medium": 4096,
+  "e2-standard-2": 8192,
+};
 export const GCP_MACHINE_TYPES: readonly string[] = Object.keys(COMPUTE_ENGINE_MONTHLY);
 
 export function roundUsd(amount: number): number {
@@ -89,6 +100,19 @@ export function regionalUsd(usCentral1Usd: number, regionId: string): number {
 }
 
 type Config = Readonly<Record<string, string | number | boolean>>;
+
+/** The sizes of the app's Compute Engine server; undefined on Cloud Run. */
+export function gcpServerSizes(target: GcpTarget): ManagedCloudServerSizes | undefined {
+  if (target.compute !== "compute-engine") return undefined;
+  const current = String(target.components.compute?.config.machineType ?? "e2-small");
+  const memoryMb = MACHINE_MEMORY_MB[current];
+  return {
+    setting: "compute.machineType",
+    current,
+    ...(memoryMb === undefined ? {} : { currentMemoryMb: memoryMb }),
+    sizes: Object.entries(MACHINE_MEMORY_MB).map(([name, memoryMb]) => ({ name, memoryMb })),
+  };
+}
 
 /** The app's compute: a server with its disk and address, or Cloud Run's warm instances. */
 export function gcpComputeMonthlyUsd(service: string, config: Config, region: string): number {

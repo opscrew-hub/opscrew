@@ -63,7 +63,8 @@ const APP_FIELD_ORDER: readonly (keyof DeclaredWeb)[] = [
  * - `serverless-static` (static Cloudflare hosting, GitHub Pages): also strips `app.port` and `app.healthPath`.
  * - `hosting` (a hosting account): strips `processes`, `services`, and image-only `app` fields
  *   (`dockerfile`, `memoryMb`, `maxBodyMb`, `build`).
- * - `runs.workers` keeps `processes.workers`, for the managed cloud that runs the app's workers (AWS).
+ * - `runs` keeps `processes.workers` and `processes.cron`, for a managed cloud's compute that runs
+ *   them.
  * Every kind strips `companions` and `game` (the game-server action agent runs only on a server).
  * Undefined `declared` returns `{ declared: undefined, notUsed: [] }`.
  */
@@ -72,7 +73,7 @@ export function declaredForTarget(
   kind: DeclaredTargetKind,
   targetLabel: string,
   file: string,
-  runs: { readonly workers?: true } = {},
+  runs: { readonly workers?: boolean; readonly cron?: boolean } = {},
 ): { declared: DeclaredApp | undefined; notUsed: string[] } {
   if (declared === undefined) return { declared: undefined, notUsed: [] };
   const allowedApp =
@@ -112,10 +113,17 @@ export function declaredForTarget(
     }
   }
 
-  const workers = runs.workers === true ? declared.processes?.workers : undefined;
-  if (runs.workers === true) {
-    if (declared.processes?.cron !== undefined) unused("processes.cron");
-  } else if (declared.processes !== undefined) unused("processes");
+  const { workers, cron } = declared.processes ?? {};
+  const processes = {
+    ...(runs.workers === true && workers !== undefined ? { workers } : {}),
+    ...(runs.cron === true && cron !== undefined ? { cron } : {}),
+  };
+  if (runs.workers !== true && runs.cron !== true) {
+    if (declared.processes !== undefined) unused("processes");
+  } else {
+    if (runs.workers !== true && workers !== undefined) unused("processes.workers");
+    if (runs.cron !== true && cron !== undefined) unused("processes.cron");
+  }
   if (declared.services !== undefined) unused("services");
   if (declared.companions !== undefined) unused("companions");
   if (declared.game !== undefined) unused("game");
@@ -131,14 +139,14 @@ export function declaredForTarget(
 
   const hasApp = Object.keys(keptApp).length > 0;
   const hasStorage = keptStorage !== undefined;
-  if (!hasApp && !hasStorage && workers === undefined) {
+  if (!hasApp && !hasStorage && Object.keys(processes).length === 0) {
     return { declared: undefined, notUsed };
   }
   return {
     declared: {
       schemaVersion: declared.schemaVersion,
       ...(hasApp ? { app: keptApp as DeclaredWeb } : {}),
-      ...(workers === undefined ? {} : { processes: { workers } }),
+      ...(Object.keys(processes).length === 0 ? {} : { processes }),
       ...(hasStorage ? { storage: keptStorage } : {}),
     },
     notUsed,

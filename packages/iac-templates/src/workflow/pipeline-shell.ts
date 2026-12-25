@@ -22,6 +22,7 @@ import { tunnelMode } from "../tunnel";
 import { composeTakeOver } from "./crypt-unlock";
 import { COMMIT_LABEL, pipelineDeployedLines, sayNotDeployed, saysDeployed } from "./deployed-line";
 import { gameAgentConnectionLines, gameAgentUploadLines, gameAgentVariables } from "./game-agent";
+import { gameReleaseLines } from "./game-release";
 import { linuxGsmCheckScript } from "./linuxgsm";
 import {
   DEPLOY_SECRETS,
@@ -489,10 +490,13 @@ export function serverSteps(
     checkLinuxGsm: (before = []) => {
       const supporting = hasSupportingServices(plan);
       const sh = onServer ? "sh" : 'ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh';
+      // One entry: some platforms run each as a script of its own.
+      const release = gameReleaseLines(plan, onTarget);
       return [
         ...connect(before),
         ...(onServer ? [] : [HOST_GUARDS, 'safe_word DEPLOY_HOST "$DEPLOY_HOST"']),
         ...(supporting ? [...pauseCheckLines, ...upload, ...envWriteLines] : []),
+        ...(release.length > 0 ? [release.join("\n")] : []),
         [
           `${sh} -s <<'OPSCREW_NATIVE'`,
           ...linuxGsmCheckScript(plan, supporting),

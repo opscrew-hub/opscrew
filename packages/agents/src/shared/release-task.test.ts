@@ -590,10 +590,8 @@ describe.each(SERVERS)("the release command on a server of $id", ({ id, compute 
       .map((step) => {
         if (id === "gcp") return { step, program: String(step.env?.PROGRAM) };
         // The step puts the release command's own part between two of the script's.
-        const script = (step.run ?? "").replace(
-          /^OPSCREW_SERVER\n {2}printf .*"\$RELEASE_PROGRAM"\n {2}cat <<'OPSCREW_SERVER'\n/m,
-          () => String(step.env?.RELEASE_PROGRAM),
-        );
+        const parts = ["SERVER_SCRIPT", "RELEASE_PROGRAM", "SERVER_SCRIPT_END"];
+        const script = parts.map((name) => step.env?.[name] ?? "").join("");
         const found = /<<'OPSCREW_PROGRAM'\n([\s\S]*?)\nOPSCREW_PROGRAM/.exec(script);
         return { step, program: found?.[1] ?? "" };
       });

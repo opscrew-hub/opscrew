@@ -85,6 +85,7 @@ import {
 import { checkLeftOut, requireCheckSettingsPlace, requireUptimeSettings } from "../check/settings";
 import { planProvisionUptime, provisionUptime } from "../check/uptime";
 import type { PhaseDeps } from "../context";
+import { requireCronInImage } from "../design/cloud-processes";
 import { setupFeeOf } from "../design/cost";
 import { requireNoNativeMove, withRanPlacement } from "../design/moves";
 import { resolveCatalog } from "../design/run";
@@ -512,6 +513,7 @@ import {
   readCloudflareRecord,
   sharedCloudflareClient,
 } from "./shared-cloudflare";
+import { readStartScript } from "./start-script";
 import {
   currentOutputs,
   deployBranchFor,
@@ -589,6 +591,7 @@ async function requireDockerfile(deps: PhaseDeps, git: GitClient, plan: DeployPl
       },
     );
   }
+  await requireCronInImage(deps.paths.root, plan);
 }
 
 /**
@@ -905,6 +908,8 @@ async function provisionFlow(
   // A plan for another Git host than origin's (#594); a mail server is deployed from none.
   if (plan.mailServer === undefined) {
     await requireOriginsPlatform(deps, plan);
+    // A native game's start script that the server couldn't run stops the run before any change.
+    await readStartScript(deps, plan);
     for (const warning of [
       await requirePromotes(deps.paths, plan, "Nothing was changed."),
       await requireRootPipeline(
@@ -4878,6 +4883,9 @@ async function provisionManagedCloud(
           appNote: await managedCacheNote(deps, plan, arch?.facts),
         })
       : {};
+  if ("mergeFirst" in result && typeof result.mergeFirst === "string") {
+    deps.reporter.warn(result.mergeFirst);
+  }
   // The plan's own counts don't say that it takes a name when it is a rule that deletes.
   const typedName =
     options.planOnly !== true

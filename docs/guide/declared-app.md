@@ -281,7 +281,7 @@ user's home folder instead: see
 | Field | What it declares |
 |---|---|
 | `game.runtime` | `linuxgsm` for a native game or `docker` for a container. |
-| `game.linuxgsm` | Native launcher settings, including the required `serverScript`. |
+| `game.linuxgsm` | Native launcher settings, including the required `serverScript` and the optional [`startScript`](game-server-agent.md#running-a-script-before-each-start-linuxgsmstartscript). |
 | `game.agent` | Optional native action agent. Enabling it requires a nonempty list of distinct `allowedActions`. |
 | `game.writableConfigs` | Native only, and never beside `game.agent`: the config files and fields the dashboard may change, with the agent's other settings left to the plan. |
 | `game.console` | The native agent uses `linuxgsm` for direct tmux access; for RCON on bare metal set `console: rcon` in `game.agent` instead. Docker games can use `attach` (stdin), `linuxgsm` (tmux through the console relay) or `rcon`. |

@@ -372,12 +372,14 @@ the new database gets a password of its own.
 - to Azure, a database whose dump is larger than 7 GB: the task that loads it there has no larger
   disk. A dump is often much smaller than its database, so this shows at the trial copy, before your
   app stops;
-- scheduled commands, copies on other servers, a private network, ports of its own, encrypted
+- copies on other servers, a private network, ports of its own, encrypted
   data, a password or Cloudflare Access in front of the app, a DNS provider other than Cloudflare
   that OpsCrew manages, an image built without a Dockerfile, and an environment that takes only
   promotions;
-- workers that run beside the web process, on Google Cloud and Azure: OpsCrew runs only the web process there.
-  When the app can do without one, set `enabled: false` on it in `opscrew/plan.yaml` and run
+- scheduled commands, on every cloud, and workers that run beside the web process, on Google Cloud and Azure.
+  A move doesn't take what OpsCrew can't run there yet (workers and scheduled commands on Cloud Run,
+  scheduled commands on Amazon ECS) or can't stop there yet (both on Azure Container Apps), because
+  then both sides could work on the same data. When the app can do without one, set `enabled: false` on it in `opscrew/plan.yaml` and run
   `npx opscrew provision` first;
 - an option that runs the app on something else (Lambda, App Runner, App Service or a server), and with a
   domain, one that can't serve it over HTTPS (`gcp-lean`).

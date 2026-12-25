@@ -78,6 +78,56 @@ export interface ManagedCloudWorker {
   readonly memoryMb?: number;
   /** Seconds a stopping copy gets to finish its job; absent: the platform's default. */
   readonly stopGraceSeconds?: number;
+  /**
+   * How the app's image starts it: the arguments its container gets, as they are. A renderer that
+   * doesn't take them starts `command` itself.
+   */
+  readonly start?: readonly string[];
+}
+
+/**
+ * One of the app's enabled scheduled jobs (the plan's `processes.cron`), for a cloud that starts a
+ * container of the app's image at the job's times (feature 110).
+ */
+export interface ManagedCloudJob {
+  /** The job's name: lower-case letters, digits and hyphens. */
+  readonly name: string;
+  /** Its times in UTC, in the cloud's own syntax. */
+  readonly schedule: string;
+  /** How the app's image starts it, as {@link ManagedCloudWorker.start}. */
+  readonly start: readonly string[];
+  readonly memoryMb: number;
+  /** Seconds after which the cloud stops a run: the next one is due then. */
+  readonly timeoutSeconds: number;
+  /** Whether it calls the app, at the address its deploy gives it in `OPSCREW_APP_URL`. */
+  readonly callsApp: boolean;
+}
+
+/**
+ * The app's workers and cron service for a compute that is a server with Docker Compose (feature
+ * 110), rendered once for every such server: plain Compose, `$` already escaped for it.
+ */
+export interface ManagedCloudProcesses {
+  /**
+   * The Compose services by name (`cron` runs the scheduled jobs), without their `image` and
+   * `environment`: the server's deploy gives each the app's own.
+   */
+  readonly services: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  /** The project's `configs`: the crontab. */
+  readonly configs: Readonly<Record<string, { readonly content: string }>>;
+  /** Dockerfile lines that go on top of the app's image: the program that runs the jobs. */
+  readonly imageLines: readonly string[];
+}
+
+/** The sizes of a compute that is one server, each with the `--set` value that chooses it. */
+export interface ManagedCloudServerSizes {
+  /** What `--set` calls the size, such as `compute.vmSize`. */
+  readonly setting: string;
+  /** The target's size, and its memory when OpsCrew knows it. */
+  readonly current: string;
+  readonly currentMemoryMb?: number;
+  /** What a new server can have, from the cheapest. */
+  readonly sizes: readonly { readonly name: string; readonly memoryMb: number }[];
 }
 
 /** Out-of-band secret write performed after plan-hash approval (never embedded in Terraform state). */
@@ -117,6 +167,14 @@ export interface ManagedCloudStatusSummary {
     readonly desiredCount?: number;
     readonly runningCount?: number;
     readonly endpoint?: string;
+    /** The app's server's public IPv4 address, on a compute with one, while the cloud gives it one. */
+    readonly address?: string;
+    /**
+     * The name of the reservation that keeps `address`; false when the cloud only lends it. Absent:
+     * nobody could tell. Without an answer about the server: whether the reservation that the
+     * question names is still there.
+     */
+    readonly addressReservedAs?: string | false;
   };
   readonly services: readonly {
     readonly name: string;
@@ -272,6 +330,10 @@ export interface ManagedCloudConnector {
     readonly computeKind: string;
     /** The app's enabled workers, by name, for a compute that runs each as a service of its own. */
     readonly workers?: readonly string[];
+    /** Its enabled scheduled jobs, by name, for a compute whose cloud starts them. */
+    readonly jobs?: readonly string[];
+    /** The user's reservation that the server's files name, asked about when the server isn't found. */
+    readonly reservedAs?: string;
   }): Promise<ManagedCloudStatusSummary>;
   /**
    * How long the cloud's autoscaling has kept the app at `most` copies. Read-only. `undefined`
@@ -791,6 +853,10 @@ export interface ManagedCloudProviderDefinition {
    * without one of them: the user gives the app its address. Optional.
    */
   readonly appServices?: (input: { readonly target: unknown }) => ManagedCloudAppServices;
+  /** The sizes of the target's server; absent, or undefined, when it runs on none (feature 110). */
+  readonly serverSizes?: (input: {
+    readonly target: unknown;
+  }) => ManagedCloudServerSizes | undefined;
   /**
    * What the infrastructure files of `target` have for each setting, by the path that `--set` takes:
    * the provider's own value where the target gives none, and the one it needs where the cloud can't
@@ -820,6 +886,8 @@ export interface ManagedCloudProviderDefinition {
     readonly secretNames?: readonly string[];
     /** The app's enabled workers (the plan's `processes.workers`). */
     readonly workers?: readonly ManagedCloudWorker[];
+    /** The app's enabled scheduled jobs, for a compute whose cloud starts them. */
+    readonly jobs?: readonly ManagedCloudJob[];
     /**
      * The app's newest image in its own registry (`repository@sha256:…`, from the connector's
      * `latestImage`), for a compute that can't start without it: until it is set, that compute is
@@ -881,6 +949,11 @@ export interface ManagedCloudProviderDefinition {
      */
     readonly stateResources?: readonly string[];
     /**
+     * The server in the state has an address that isn't reserved, and nobody could read it: the
+     * files leave it as it is. Ignored by a provider whose servers have one of their own.
+     */
+    readonly serverAddressUnknown?: boolean;
+    /**
      * What a managed database of the app gets beside it (feature 104): a task that runs only when
      * the connector's `runDataTask` starts it, with the output `data_task` that says where. Ignored
      * for an app whose database OpsCrew doesn't make. Absent: no such task.
@@ -891,6 +964,8 @@ export interface ManagedCloudProviderDefinition {
      * compute that `appServices` says can't run one refuses it. Absent: the app has none.
      */
     readonly release?: ManagedCloudRelease;
+    /** The name of the user's own reservation that the server's address has: the files only read it. */
+    readonly serverAddressReservedAs?: string;
     /**
      * Node's image by its digest, for a cloud whose `putFilesBack` runs in the app's network
      * (feature 104). Ignored by every other, and for an app without a file bucket.
@@ -928,6 +1003,10 @@ export interface ManagedCloudProviderDefinition {
     readonly secretNames?: readonly string[];
     /** The app's enabled workers, as `renderHcl`'s `workers`. */
     readonly workers?: readonly ManagedCloudWorker[];
+    /** The app's enabled scheduled jobs, as `renderHcl`'s `jobs`. */
+    readonly jobs?: readonly ManagedCloudJob[];
+    /** What runs beside the app's web process on a server with Docker Compose. */
+    readonly processes?: ManagedCloudProcesses;
     /**
      * The app's plain, non-secret environment variables, as `renderHcl`'s `appEnv`, for a
      * deploy that registers the container's settings itself (ECS's task definition revision).

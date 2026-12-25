@@ -298,7 +298,7 @@ describe("the design tools for AWS, Azure and Google Cloud (#540)", () => {
 });
 
 describe("the design tools for an app that is deployed on Azure (#540)", () => {
-  it("say what another option moves, and which processes won't run", async () => {
+  it("say what another option moves, and that both run the app's worker", async () => {
     await managedCloudProject("azure");
     const call = await connect();
     await writeFile(path.join(lastRoot, "Procfile"), "web: node index.js\nmailer: node mail.js\n");
@@ -315,9 +315,10 @@ describe("the design tools for an app that is deployed on Azure (#540)", () => {
     const chosen = await call("opscrew_select_design", { optionId: "azure-lean" });
     for (const result of [offered, chosen]) {
       expect(result.isError, textOf(result)).toBeFalsy();
-      expect(textOf(result)).toMatch(/mailer.*won't run/);
     }
-    const moves = /azure-lean .*from container-apps to app-service.*another address/;
+    for (const result of [offered, chosen]) expect(textOf(result)).not.toContain("won't run");
+    expect(plan.processes.workers).toMatchObject([{ name: "mailer", enabled: true }]);
+    const moves = /azure-lean .*from container-apps to vm-compose.*another address/;
     expect(textOf(offered)).not.toMatch(moves);
     expect(textOf(chosen)).toMatch(moves);
   });

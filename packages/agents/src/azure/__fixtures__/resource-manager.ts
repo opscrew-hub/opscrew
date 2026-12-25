@@ -171,6 +171,21 @@ export class FakeResourceManager {
     }
   }
 
+  /** Another schedule and command of a job, which the app's deploy gives it. */
+  reschedule(cronExpression: string): void {
+    // Beside the one that runs the release command, which has no schedule.
+    const [properties] = [...this.#resources.values()]
+      .filter(({ path }) => kindOf(path).type === "microsoft.app/jobs")
+      .map(({ body }) => body.properties)
+      .filter((one) => (at(one, "configuration") as Json).scheduleTriggerConfig !== undefined);
+    if (properties === undefined) throw new Error("The fake Azure has no scheduled job.");
+    const configuration = at(properties, "configuration") as Json;
+    configuration.replicaTimeout = 300;
+    Object.assign(configuration.scheduleTriggerConfig as Json, { cronExpression });
+    const [container] = at(properties, "template", "containers") as Json[];
+    Object.assign(container ?? {}, { image: "shop.azurecr.io/shop:1", args: ["node", "r.js"] });
+  }
+
   /** What somebody adds to the deployed app in Azure's portal. */
   setByHand(): void {
     for (const { path, body } of [...this.#resources.values()]) {
@@ -577,13 +592,18 @@ export class FakeResourceManager {
           configuration: {
             activeRevisionsMode: "Single",
             identitySettings: [],
-            ingress: {
-              allowInsecure: false,
-              clientCertificateMode: null,
-              exposedPort: 0,
-              fqdn: `${name}.kind-1.${location}.azurecontainerapps.io`,
-              transport: "Auto",
-            },
+            // A worker has none.
+            ...(at(given, "properties", "configuration", "ingress") === undefined
+              ? {}
+              : {
+                  ingress: {
+                    allowInsecure: false,
+                    clientCertificateMode: null,
+                    exposedPort: 0,
+                    fqdn: `${name}.kind-1.${location}.azurecontainerapps.io`,
+                    transport: "Auto",
+                  },
+                }),
             // Of the versions that serve nothing.
             maxInactiveRevisions: 100,
           },
@@ -597,6 +617,14 @@ export class FakeResourceManager {
             revisionSuffix: "",
             scale: { cooldownPeriod: 300, maxReplicas: 10, minReplicas: 0, pollingInterval: 30 },
           },
+        },
+      }),
+      "microsoft.app/jobs": () => ({
+        properties: {
+          configuration: { identitySettings: [] },
+          eventStreamEndpoint: `https://${location}.azurecontainerapps.dev${path}/eventstream`,
+          outboundIpAddresses: ["192.0.2.21"],
+          runningStatus: "Ready",
         },
       }),
       "microsoft.web/serverfarms": () => ({
