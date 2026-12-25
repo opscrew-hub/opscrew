@@ -194,3 +194,42 @@ export function detectObjectStorage(
   );
   return { client, presignedUploads, variables };
 }
+
+/** JavaScript that makes an S3 client: the AWS SDK's third version, or its second. */
+const JS_S3_CLIENT = /\bnew\s+(?:\w+\.)?S3(?:Client)?\s*\(/;
+/**
+ * Keys in the client's own settings: `credentials: { accessKeyId: … }`, or the second version's
+ * `new S3({ accessKeyId: … })`. Not what the code gives only when it has some (`key ? { … } : …`).
+ */
+const JS_KEYS = [
+  /(?<![?&]\s*\{\s*)\bcredentials\s*:\s*\{[^}]*\baccessKeyId\b/,
+  /\bnew\s+(?:\w+\.)?S3(?:Client)?\s*\(\s*\{(?:(?!credentials|\?)[^}])*\baccessKeyId\b/,
+];
+/** boto3's client or resource for S3 with a key, up to the key's value. */
+const PY_CLIENT_KEY =
+  /\.(?:client|resource)\(\s*["']s3["'][^()]*(?:\([^()]*\)[^()]*)*?\baws_access_key_id\s*=\s*/;
+/** django-storages' own settings. */
+const DJANGO_KEY = /^AWS_(?:S3_)?ACCESS_KEY_ID\s*=\s*/m;
+/** A Python value that is None without its variable: boto3 then finds the role by itself. */
+const MAY_BE_MISSING =
+  /^(?:None\b|(?:os\.)?(?:getenv|environ\.get)\(\s*["']\w+["']\s*(?:,\s*None\s*)?\))/;
+const SIGNS_LINKS =
+  /\bgetSignedUrl(?:Promise)?\s*\(|\bgenerate_presigned_url\b|\bpresigned_?[Gg]et_?[Oo]bject\b/;
+
+/** What `text` of the app's own `file` does with S3, for an app that is to sign in without keys. */
+export function storageCode(
+  file: string,
+  text: string,
+): { readonly passesKeys: boolean; readonly signsLinks: boolean } {
+  const signsLinks = SIGNS_LINKS.test(text);
+  if (!file.endsWith(".py")) {
+    const passesKeys = JS_S3_CLIENT.test(text) && JS_KEYS.some((keys) => keys.test(text));
+    return { passesKeys, signsLinks };
+  }
+  const settings = /(?:^|\/)settings(?:\.py$|\/)/.test(file) ? [DJANGO_KEY] : [];
+  const passesKeys = [PY_CLIENT_KEY, ...settings].some((pattern) => {
+    const found = pattern.exec(text);
+    return found !== null && !MAY_BE_MISSING.test(text.slice(found.index + found[0].length));
+  });
+  return { passesKeys, signsLinks };
+}

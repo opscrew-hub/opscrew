@@ -10,9 +10,11 @@ import type { DeclaredApp, DeployPlan, ProjectFacts } from "@opscrew/plan-schema
 import type { PhaseDeps } from "../context";
 import { withoutDeclaredChanges } from "../declared";
 import { serviceAppVariables } from "../shared/app-env";
+import { connectedBucket } from "../shared/cloud-bucket";
 import { managedCloudName, managedDeployed } from "../shared/managed-cloud";
 import { cacheTlsNote, managedPlanServices, withManagedServices } from "../shared/managed-services";
 import { chooseBuilder } from "./builder";
+import { storageCodeNotes, withBucketVariables } from "./cloud-storage";
 import {
   appDirOf,
   appDockerfile,
@@ -98,7 +100,16 @@ export async function withManagedApp(
   const running =
     earlier !== undefined && (await managedDeployed(deps.paths, earlier)) ? earlier : undefined;
 
-  const env = managedAppVariables(input);
+  const detected = managedAppVariables(input);
+  const bucket = withBucketVariables(
+    earlier === undefined ? detected : keptAppEnv(detected, earlier, input.analyzedAt),
+    { plan, earlier, facts, detected },
+  );
+  const code =
+    connectedBucket(plan) === undefined
+      ? { changes: [], warnings: [] }
+      : storageCodeNotes(signals.storage, facts);
+  warnings.push(...bucket.warnings, ...code.warnings);
   return {
     plan: {
       ...plan,
@@ -110,10 +121,14 @@ export async function withManagedApp(
         ...(dockerfile === undefined ? {} : { dockerfile }),
         env: managedSymfonyEnv({
           facts,
-          env: earlier === undefined ? env : keptAppEnv(env, earlier, input.analyzedAt),
+          env: bucket.env,
         }),
       },
-      codeChanges: running?.codeChanges.length === 0 ? [] : withStatuses(derived, earlier),
+      codeChanges: withStatuses(
+        // Those of a new bucket count for an app that runs, too.
+        [...(running?.codeChanges.length === 0 ? [] : derived), ...code.changes],
+        earlier,
+      ),
     },
     warnings,
   };

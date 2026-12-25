@@ -145,14 +145,60 @@ variables.
   app itself.
 
 Design doesn't offer what OpsCrew can't set up and connect: Aurora, DocumentDB, Keyspaces, a
-database on the instance's own disk, S3 buckets, SES, EventBridge schedules, and a database or cache
+database on the instance's own disk, SES, EventBridge schedules, and a database or cache
 beside Lambda or Lightsail, which don't reach the private network. A plan that names one is refused
-before the apply, and the message says what to do. For files, mail and scheduled jobs, use a service
+before the apply, and the message says what to do. For mail and scheduled jobs, use a service
 of your own and give the app its settings. OpsCrew runs no cron jobs on AWS (from `vercel.json`,
 `cron.php` or `opscrew/declared.yaml`): `design` names the ones it found. Jobs that the app's own code
 starts, with node-cron or APScheduler for example, run where the app runs all the time, once in each
-copy of it; on Lambda they don't run on time, and `design` says so. **An app that already has a
-bucket of OpsCrew's keeps it**, also when you run `design` again.
+copy of it; on Lambda they don't run on time, and `design` says so.
+
+### The app's files
+
+An app whose code uses S3 gets a private bucket, and signs in to it as itself: **there is no access key
+anywhere**, so there is none to leak or renew. `design` shows the price with the rest: what the bucket
+holds, the requests and the traffic out, for your users per month.
+`npx opscrew design --set storage.storageGb=<GB> --set storage.egressGbPerMonth=<GB>` changes the
+figures it counts with; the bucket itself has no limit.
+
+| Where the app runs | How it signs in |
+| --- | --- |
+| ECS (Fargate or EC2) | A role of its own for its web and worker tasks |
+| EC2 + Compose | The server's role: **every container on that server can read and write the files** |
+| Lambda | The function's role |
+| Lightsail Containers | It can't: AWS gives those containers no role. OpsCrew refuses a bucket there before it makes anything. Use EC2 + Compose or ECS, or keep your own storage |
+
+The role can list, read, write and delete the files of this one bucket. It can't change the bucket's
+settings or delete a file's old versions. The bucket is private, and answers over TLS only.
+
+- **What the app gets:** the bucket's name in the variable its code reads (`S3_BUCKET` when OpsCrew finds
+  none, and `design` says so), `AWS_REGION` and `AWS_DEFAULT_REGION`. On Lambda, AWS sets those two, and
+  the app reads the bucket's name from its secret store at start, like its other settings.
+- **Pass no key and no endpoint in the code.** Create the client without them, `new S3Client({})` or
+  `boto3.client("s3")`, and it finds the sign-in by itself. `design` names the files that pass keys, and
+  `npx opscrew adapt` changes them.
+- **A signed link works for a few hours at most,** even when the app asks for days, because it ends with
+  the sign-in that made it. Sign a link when the page is opened, and don't store it or send it in an email:
+
+  ```ts
+  app.get("/files/:id", async (req, res) => {
+    const file = await fileOfThisUser(req);
+    const command = new GetObjectCommand({ Bucket: process.env.S3_BUCKET, Key: file.key });
+    res.redirect(await getSignedUrl(s3, command, { expiresIn: 300 }));
+  });
+  ```
+
+- **Uploads from the browser:** when the app signs them, the bucket takes them from the app's own
+  addresses only: its domain and `www`, or the address AWS gives an app without a domain.
+- **Your own storage stays** when the app's values name a bucket or an endpoint already, in `.env` or in
+  what OpsCrew has of the app, and `design` says so. The answer `keepExternalServices.s3` in
+  `npx opscrew interview` decides it: `true` keeps your storage, with its name and keys as the app's
+  variables, and `false` makes the bucket. OpsCrew doesn't copy files between the two.
+- **An app that is deployed already** stays as it is, with the bucket an earlier OpsCrew made, until you
+  answer `false`. That bucket is then connected, with its files. A bucket policy or a CORS rule that you
+  set on it by hand is replaced.
+- **Going back to your own storage** leaves the bucket and its files where they are.
+- **Each environment** has a bucket and a role of its own.
 
 ### Old versions of the app's files
 

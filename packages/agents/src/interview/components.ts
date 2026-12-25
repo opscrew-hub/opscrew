@@ -183,6 +183,8 @@ export function answeredKinds(requirements: Requirements, keep: boolean): Servic
 export function storageAnswerText(requirements: Requirements): string | undefined {
   if (requirements.keepExternalServices.s3 !== false) return undefined;
   const storage = requirements.objectStorage;
+  const cloud = CLOUD_BUCKETS[requirements.provider];
+  if (cloud !== undefined) return `a new private bucket on ${cloud}`;
   return storage === undefined
     ? "a new bucket, at the storage design picks"
     : `a new bucket in ${STORAGE_NAMES[storage]}`;
@@ -336,12 +338,16 @@ const OFFERED_WHERE: Readonly<Record<StorageOffer["provider"], string>> = {
   r2: "with the domain on Cloudflare",
 };
 
+/** The clouds where OpsCrew makes the app a bucket of its own (feature 109), as they are named. */
+const CLOUD_BUCKETS: Readonly<Record<string, string>> = { aws: "AWS" };
+
 /**
  * For an app with an S3 client (FR-1316a): keep the storage it uses now (the default, named when
  * its endpoint is at a known host), or let OpsCrew create a bucket; and where, with each offer's
  * price for where the app runs, or every storage with where it is offered when `defaults` has no
  * target (before it is known, or when the same answers may change it). Garage on a cloud server
- * is listed, never the default.
+ * is listed, never the default. On a cloud with a bucket of the app's own, only whether to keep: No
+ * is the default unless the app's files are at a known host.
  */
 function storageQuestions(
   facts: ProjectFacts,
@@ -367,6 +373,16 @@ function storageQuestions(
     required: false,
   };
   const known = "provider" in defaults;
+  if (known && Object.hasOwn(CLOUD_BUCKETS, defaults.provider)) {
+    const cloud = CLOUD_BUCKETS[defaults.provider];
+    return [
+      {
+        ...keep,
+        help: `The app stores files through S3 (${found.client})${where}. Yes keeps that storage: OpsCrew creates no bucket, and you set its address and keys in the app's production environment. No lets OpsCrew create a private bucket for the app on ${cloud}, which the app signs in to as itself, so there is no key${hosted.length > 0 ? ", and you move the files yourself" : ""}.`,
+        default: defaults.keepExternalServices.s3 ?? hosted.length > 0,
+      },
+    ];
+  }
   const expected = expectedStorageUse(known ? defaults.expectedMonthlyUsers : "<1k");
   const offers: StorageOffer[] = known
     ? storageOffers(defaults, expected)

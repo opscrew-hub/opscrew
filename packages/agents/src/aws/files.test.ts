@@ -330,7 +330,7 @@ describe("109 the app gets the bucket's name by the road its other settings take
       cloud: {
         storedSecrets: async () => [],
         writeSecrets: async ({ secrets }) => {
-          for (const { name, value } of secrets) written[name] = value;
+          for (const { name, value } of secrets) written[name.replace(/^.*\//, "")] = value;
           return { written: secrets.map(({ name }) => name) };
         },
       },

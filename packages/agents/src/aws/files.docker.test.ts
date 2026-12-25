@@ -164,7 +164,6 @@ ${bucket}`,
 
     await writeFile(path.join(dir, "main.tf"), before);
     await tofu("init", "-input=false", "-no-color");
-    const first = await planned(before);
     const resource = (type: string, name: string, version: number, attributes: unknown) => ({
       mode: "managed",
       type,
@@ -172,23 +171,30 @@ ${bucket}`,
       provider: 'provider["registry.opentofu.org/hashicorp/aws"]',
       instances: [{ schema_version: version, attributes }],
     });
-    const state = {
-      version: 4,
-      terraform_version: "1.11.0",
-      serial: 1,
-      lineage: "opscrew-test",
-      outputs: {},
-      resources: [
-        resource(
-          "aws_instance",
-          "app",
-          2,
-          made(first.server, { id: "i-0123456789abcdef0", iam_instance_profile: "" }),
-        ),
-        resource("aws_s3_bucket", "uploads", 0, made(first.bucket, { id: NAME, bucket: NAME })),
-      ],
-    };
-    await writeFile(path.join(dir, "terraform.tfstate"), JSON.stringify(state));
+    // The second round fills in what the provider still made of the first one's state.
+    let last = await planned(before);
+    for (let round = 0; round < 2; round += 1) {
+      const state = {
+        version: 4,
+        terraform_version: "1.11.0",
+        serial: 1,
+        lineage: "opscrew-test",
+        outputs: {},
+        resources: [
+          resource(
+            "aws_instance",
+            "app",
+            2,
+            made(last.server, { id: "i-0123456789abcdef0", iam_instance_profile: "" }),
+          ),
+          resource("aws_s3_bucket", "uploads", 0, made(last.bucket, { id: NAME, bucket: NAME })),
+        ],
+      };
+      await writeFile(path.join(dir, "terraform.tfstate"), JSON.stringify(state));
+      last = await planned(before);
+    }
+    // The state is as after an apply: the files from before change nothing.
+    expect([last.server.actions, last.bucket.actions]).toEqual([["no-op"], ["no-op"]]);
 
     const { server, bucket } = await planned(after);
     expect(bucket.actions).toEqual(["no-op"]);

@@ -44,6 +44,7 @@ import {
   splitSettingOf,
 } from "../shared/app-env";
 import { changeGenerated, GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
+import { MANAGED_BUCKET } from "../shared/cloud-bucket";
 import { makesDatabase, replacesDatabase } from "../shared/cloud-data";
 import { readValidJson } from "../shared/files";
 import { writeManagedSecrets } from "../shared/managed-cloud";
@@ -79,7 +80,7 @@ interface ManagedChanges {
   waiting: string[];
   /** The database user whose password OpsCrew sets first, or `true` before its name is known. */
   password?: { user: string; instance: string; password: string } | true;
-  /** The addresses of the cloud's database and cache that change with a host's next deploy. */
+  /** The addresses of the cloud's database, cache and bucket that change with a host's next deploy. */
   deployed?: string[];
 }
 
@@ -836,6 +837,7 @@ export async function gatherManagedValues(
       connected[service] === undefined ? [] : variablesOf[service],
     ),
   );
+  for (const [name, value] of values) if (value === MANAGED_BUCKET) connects.add(name);
   const password = assembled.values.services[MANAGED_DATABASE]?.password;
   let renewed = false;
   return {

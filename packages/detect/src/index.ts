@@ -110,6 +110,7 @@ export {
   type StatelessContext,
   type StatelessIssue,
 } from "./stateless";
+export { storageCode } from "./storage";
 export {
   type DetectTrustedProxyOptions,
   DJANGO_SETTINGS,

@@ -11,6 +11,7 @@ import {
   listProjectFiles,
   MAX_SOURCE_FILES,
   pathDepth,
+  storageCode,
   TEST_FILE,
   type TrustedProxyFinding,
 } from "@opscrew/detect";
@@ -47,6 +48,8 @@ export interface CodeChangeSignals {
   hardcodedPortFiles?: readonly string[];
   /** The app's own Dockerfile (`facts.docker.dockerfile`) sets its port with `EXPOSE`. */
   dockerfileExposesPort?: boolean;
+  /** What the app's code does with its S3 client. */
+  storage?: StorageCode;
   /** File where the server app is created; the health endpoint is added there. */
   serverEntry?: string;
   /**
@@ -65,6 +68,14 @@ export interface CodeChangeSignals {
   npmTokenFiles?: readonly string[];
   /** Existing `.env.example` (or sample/template) path and content for names-only drift checks (#374). */
   envExample?: { path: string; content: string };
+}
+
+/** What a bucket that the app signs in to without keys asks of its code (feature 109). */
+export interface StorageCode {
+  /** The files that give the S3 client keys of the app's own. */
+  passesKeys: readonly string[];
+  /** The app signs links to its files. */
+  signsLinks: boolean;
 }
 
 /** The subset of a scan report that code-change derivation reads. */
@@ -217,17 +228,23 @@ export async function collectCodeChangeSignals(
     .sort((a, b) => pathDepth(a) - pathDepth(b) || (a < b ? -1 : 1))
     .slice(0, MAX_SOURCE_FILES);
   const hardcoded: string[] = [];
+  const passesKeys: string[] = [];
+  let signsLinks = false;
   for (const file of sources) {
     const text = await read(file);
     const literalPort = file.endsWith(".py")
       ? PY_LITERAL_RUN.test(text)
       : JS_LITERAL_LISTEN.test(text);
     if (literalPort) hardcoded.push(file);
+    const s3 = storageCode(file, text);
+    if (s3.passesKeys && isAppCodeFile(file)) passesKeys.push(file);
+    signsLinks ||= s3.signsLinks && isAppCodeFile(file);
     if (signals.serverEntry === undefined && SERVER_ENTRY.some((pattern) => pattern.test(text))) {
       signals.serverEntry = file;
     }
   }
   signals.hardcodedPortFiles = hardcoded.sort();
+  signals.storage = { passesKeys: passesKeys.sort(), signsLinks };
   const dockerfile = facts.docker.dockerfile;
   if (dockerfile !== undefined) {
     signals.dockerfileExposesPort = /^\s*EXPOSE\s+\d/im.test(await read(dockerfile));
