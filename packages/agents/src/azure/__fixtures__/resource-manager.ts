@@ -173,7 +173,12 @@ export class FakeResourceManager {
 
   /** Another schedule and command of a job, which the app's deploy gives it. */
   reschedule(cronExpression: string): void {
-    const { properties } = this.one("Microsoft.App/jobs");
+    // Beside the one that runs the release command, which has no schedule.
+    const [properties] = [...this.#resources.values()]
+      .filter(({ path }) => kindOf(path).type === "microsoft.app/jobs")
+      .map(({ body }) => body.properties)
+      .filter((one) => (at(one, "configuration") as Json).scheduleTriggerConfig !== undefined);
+    if (properties === undefined) throw new Error("The fake Azure has no scheduled job.");
     const configuration = at(properties, "configuration") as Json;
     configuration.replicaTimeout = 300;
     Object.assign(configuration.scheduleTriggerConfig as Json, { cronExpression });
