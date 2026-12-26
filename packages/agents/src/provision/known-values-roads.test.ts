@@ -344,6 +344,7 @@ describe("a token that may not look at the Git host's secrets (#644)", () => {
     platform: (typeof GIT_PLATFORMS)[number],
     status: number,
     plans: boolean,
+    deployment: DeployPlan["deployment"] = own.plan.deployment,
   ): Road {
     const owner = platform.id === "azure-devops" ? "acme/Shop" : "acme";
     const host = platform.defaultHost;
@@ -357,6 +358,7 @@ describe("a token that may not look at the Git host's secrets (#644)", () => {
     if (client === undefined) throw new Error(`${platform.id} has no client`);
     const plan = {
       ...own.plan,
+      deployment,
       cicd: { ...own.plan.cicd, provider: platform.cicdProvider },
     } as DeployPlan;
     const input = { again, ...(plans ? { planOnly: true, mayRefuse: true } : {}) };
@@ -409,21 +411,14 @@ describe("a token that may not look at the Git host's secrets (#644)", () => {
     );
   });
 
-  it.each(platforms)("%s: an app that was never applied is new", async (_, platform) => {
-    const road = refusing(platform, 403, true);
-    const deps = await createTestPhaseDeps({ interactive: false });
-    const { deployment: _applied, ...plan } = road.plan;
-    if (platform.id === "github") {
-      const github = {
-        api: { actionsSecretUpdatedAt: () => Promise.reject(forbidden) },
-      } as unknown as GitHubSetup;
-      const input = { again, planOnly: true, mayRefuse: true };
-      expect(await requireNewestValues(deps, plan as DeployPlan, github, input)).toEqual([]);
-      expect(deps.reporter.text()).not.toContain("can't tell");
+  it("counts nothing as there for an app that was never applied, and warns of nothing", async () => {
+    for (const platform of GIT_PLATFORMS) {
+      const road = refusing(platform, 403, true, {});
+      const deps = await createTestPhaseDeps({ interactive: false });
+      expect(await road.look(deps, road.plan), platform.id).toEqual([]);
+      expect(deps.reporter.text(), platform.id).not.toContain("can't tell");
     }
-    expect(await appSetUp(plan as DeployPlan, { mayRefuse: true })).toBe(false);
   });
-  const forbidden = new OpsCrewError("CREDENTIALS_INVALID", "GitHub refused.", { forbidden: true });
 
   it.each(platforms)("%s: a 401, or a run that changes something, stops", async (_, platform) => {
     for (const [status, plans] of [
