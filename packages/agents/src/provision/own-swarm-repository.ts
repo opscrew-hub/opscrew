@@ -95,7 +95,7 @@ export async function ownSwarmRepository(
     },
     async publish(environment) {
       const where = { host: OWN_SWARM_SECRETS_RECORD, owner, repo };
-      const has = environment.buildEnv !== "" || environment.buildSecrets !== "";
+      const has = Object.keys(environment.values.build).length > 0;
       const stored = await deploySecretsStoredFor(deps, plan, where);
       // Also without build values, once some were stored: the build would go on with those.
       if (options.secrets !== false && (has || stored)) {

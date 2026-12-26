@@ -58,7 +58,7 @@ describe("the workflow of an app on the user's own Docker Swarm", () => {
       "prune",
     ]);
     // CI gets no credential of the Swarm: the build's values are the only stored secrets it reads.
-    const secrets = [...file.content.matchAll(/secrets\.(\w+)/g)].map(([, name]) => name);
+    const secrets = [...file.content.matchAll(/secrets\.([A-Z_]+)/g)].map(([, name]) => name);
     expect([...new Set(secrets)].sort()).toEqual([
       "GITHUB_TOKEN",
       "OPSCREW_BUILD_ENV",

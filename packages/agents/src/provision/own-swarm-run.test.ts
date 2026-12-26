@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { OpsCrewError } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
@@ -84,6 +84,23 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
     const [stack] = s.manager.inputs("swarm-write-file");
     expect(stack).toContain(`image: ghcr.io/acme/shop@${DIGEST}`);
     expect(s.manager.inputs("swarm-deploy")).toHaveLength(1);
+  });
+
+  it("stores only the values the image's build needs in GitHub", async () => {
+    const plan = ownSwarmPlan();
+    const s = await project({
+      ...plan,
+      app: {
+        ...plan.app,
+        env: [...plan.app.env, { name: "VITE_SITE_NAME", secret: false, source: "user" }],
+      },
+    } as DeployPlan);
+    s.deps.env.OPSCREW_APP_ENV_FILE = "production.env";
+    await writeFile(join(s.root, "production.env"), "VITE_SITE_NAME=Shop\n");
+    await runProvision(s.deps, { services: s.services });
+    const stored = [...s.github.secrets.keys()].sort();
+    expect(stored).toEqual(["OPSCREW_BUILD_ENV", "OPSCREW_BUILD_SECRETS"]);
+    expect(s.github.secrets.get("OPSCREW_BUILD_ENV")).not.toContain("SESSION_SECRET");
   });
 
   it("stops before anything changes when the manager can't pull the image", async () => {
