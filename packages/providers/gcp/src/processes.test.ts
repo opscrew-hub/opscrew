@@ -164,7 +164,10 @@ describe("the status and logs of an app with workers and jobs on Cloud Run", () 
     expect(status.healthy).toBe(true);
     const service = "cloud-run-job";
     expect(status.services).toEqual([
-      { name: "mailer", service: "cloud-run-worker-pool", status: "Running", detail: "2 copies" },
+      {
+        ...{ name: "mailer", service: "cloud-run-worker-pool", status: "Ready" },
+        detail: "2 copies; opscrew logs shows whether they keep running",
+      },
       {
         ...{ name: "report", service, status: "last run Failed" },
         detail: "0 3 * * * UTC, started 2026-12-24T03:00:00Z",
