@@ -233,6 +233,7 @@ describe.skipIf(reason !== undefined)(
       // The plan calls it pg now, so a restore's stop didn't reach it: nothing empties its folder.
       const restore = spawnSync("sh", ["-s"], {
         cwd: dir(),
+        env: { ...process.env, OPSCREW_APPS_DIR: `${root}/apps` },
         encoding: "utf8",
         input: [
           "cat > snapshot.sh <<'SCRIPT'",
