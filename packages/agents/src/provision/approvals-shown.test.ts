@@ -23,6 +23,7 @@ type Shown = "planned" | "named" | "stops" | "applying" | "shared" | "elsewhere"
 const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "adapt/run.ts": { elsewhere: 3 },
   "addons/run.ts": { elsewhere: 1 },
+  "app-control/cloud.ts": { elsewhere: 1 },
   "app-control/maintenance.ts": { elsewhere: 1 },
   "app-control/portainer.ts": { elsewhere: 1 },
   "app-control/run.ts": { elsewhere: 1 },
