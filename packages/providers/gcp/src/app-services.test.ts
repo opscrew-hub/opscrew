@@ -796,6 +796,9 @@ describe("Google Cloud's connector for the app's values (#540)", () => {
       { name: "DATABASE_URL", value: PASSWORD },
     ]);
     expect(literals).toContain(PASSWORD);
+    expect(await connector.readSecret?.({ region: "us-central1", name: "mine" })).toBe("of-mine");
+    expect(literals).toContain("of-mine");
+    expect(await connector.readSecret?.({ region: "us-central1", name: "none" })).toBeUndefined();
     const running = { ...app, computeKind: "cloud-run", settings: {}, former: {} };
     // Neither an empty one, nor one that reads where OpsCrew keeps it now.
     expect(await connector.runningVariables?.(running)).toEqual([

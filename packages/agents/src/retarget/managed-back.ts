@@ -26,6 +26,7 @@ import { commandFlags } from "../environments/choice";
 import { requireKnownValues, requireNewestValues } from "../provision/known-values";
 import { lackingVariables } from "../provision/managed-values";
 import { carryRecords, ensureDeployKey, projectEngine } from "../shared";
+import { partsFromBucket } from "../shared/cloud-bucket";
 import { requireNoOtherPause } from "../shared/deploy-pause";
 import {
   type ManagedDatabaseAt,
@@ -37,6 +38,7 @@ import { requireOwnPlace } from "../shared/managed-place";
 import { inspectOwnServerForDesign } from "../shared/own-server-design";
 import { olderPackage, restoredDatabase } from "../snapshot/cloud";
 import { seedValues } from "./managed";
+import { bucketVariables, type KeptBucket, keepsBucket, keptBucket } from "./managed-back-bucket";
 import {
   type CloudFiles,
   requireFits,
@@ -117,10 +119,17 @@ async function designDeps(fresh: PhaseDeps, requirements: Requirements): Promise
 /** What the app keeps of its cloud's plan on the server that `design` describes. */
 function serverPlan(old: DeployPlan, design: DeployPlan): DeployPlan {
   const { app } = design;
-  const kept = new Map(
-    old.app.env.filter(({ source }) => source !== "derived").map((one) => [one.name, one]),
+  // The bucket stays, so its variables are the user's own from here on.
+  const bucket = new Map(bucketVariables(old).map((one) => [one.name, one]));
+  const kept = new Map([
+    ...old.app.env
+      .filter(({ source }) => source !== "derived")
+      .map((one) => [one.name, one] as const),
+    ...bucket,
+  ]);
+  const env = app.env.map((one) =>
+    one.source === "derived" && !bucket.has(one.name) ? one : (kept.get(one.name) ?? one),
   );
-  const env = app.env.map((one) => (one.source === "derived" ? one : (kept.get(one.name) ?? one)));
   const names = new Set(env.map(({ name }) => name));
   const { releaseCommand: _designed, migrations: _undo, ...designed } = app;
   const { releaseCommand, migrations } = old.app;
@@ -170,6 +179,9 @@ async function designServer(
   const { domain } = old.dns;
   const deps = await designDeps(fresh, {
     ...requirements,
+    ...(keepsBucket(old)
+      ? { keepExternalServices: { ...requirements.keepExternalServices, s3: true } }
+      : {}),
     provider: to,
     ...(domain === undefined ? {} : { domain }),
     dnsProvider: managedDns(old) ? "cloudflare" : domain === undefined ? "none" : "other",
@@ -217,15 +229,17 @@ async function designServer(
   };
 }
 
-/** The current files of the app's bucket at the cloud; `undefined` for an app without one. */
+/**
+ * The current files of the app's bucket at the cloud; `undefined` for an app without one, or with one
+ * that comes along or that it no longer uses.
+ */
 async function filesAt(
   deps: PhaseDeps,
   old: DeployPlan,
   { connector, region }: ManagedDatabaseAt,
   files: unknown,
 ): Promise<CloudFiles | undefined> {
-  const components = "components" in old.target ? old.target.components : {};
-  if (!("storage" in components) || components.storage === undefined) return undefined;
+  if (partsFromBucket(old) || keepsBucket(old)) return undefined;
   if (files === undefined || files === null) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -325,10 +339,11 @@ function summaryOf(
     cost: DesignOption["cost"];
     bytes: number | undefined;
     files: CloudFiles | undefined;
+    kept: KeptBucket | undefined;
     notes: readonly string[];
   },
 ): RetargetSummary {
-  const { cost, bytes, files, notes } = input;
+  const { cost, bytes, files, kept, notes } = input;
   const cloud = sideWords(old.target, "old");
   const words = sideWords(next.target, "new");
   const { domain } = next.dns;
@@ -366,6 +381,11 @@ function summaryOf(
   const beside = [...workers, ...crons];
   const changes = [
     ...(cache === undefined ? [] : [`${cache.name} starts empty on ${words}.`]),
+    ...(kept === undefined
+      ? []
+      : [
+          `The app keeps its bucket ${kept.name} on ${cloud}, with the same key: no file is copied, and neither \`${FINISH_COMMAND}\` nor \`${ABORT_COMMAND}\` deletes it or the key. OpsCrew reads the key from ${cloud}'s Secret Manager for that, and keeps it like the app's other secrets, on this computer and on ${words}. ${cloud} goes on billing the bucket.`,
+        ]),
     ...(domain === undefined || servesAtOnce(next)
       ? []
       : [
@@ -441,7 +461,7 @@ export async function planBack(
   to: string,
   options: RetargetOptions,
   /** What else has to be right before the user is asked. */
-  ready?: (plan: DeployPlan) => Promise<void>,
+  ready?: (plan: DeployPlan, kept: KeptBucket | undefined) => Promise<void>,
 ): Promise<BackStart> {
   requireServerTarget(old, to, options);
   const where = sideWords({ provider: to }, "new");
@@ -462,6 +482,7 @@ export async function planBack(
   const outputs = await cloud.outputs();
   const database = await databaseAtCloud(deps, old, at, outputs, options);
   const files = await filesAt(deps, old, at, outputs.files);
+  const kept = await keptBucket(deps, old, at, outputs);
 
   // What a start that was cut off left: no move is recorded, so nothing uses it.
   await requireNoServerLeft(deps);
@@ -481,10 +502,11 @@ export async function planBack(
       cost: chosen.cost,
       bytes: database?.bytes,
       files,
+      kept,
       notes,
     });
     requireRoomForCopy(plan, { ...side, target: plan.target }, summary.data);
-    await ready?.(plan);
+    await ready?.(plan, kept);
     deps.reporter.info(deps.redactor.redact(summaryLines(old, plan, summary)));
     if (options.confirmStart !== undefined && !(await options.confirmStart(summary))) {
       throw new OpsCrewError("APPROVAL_REFUSED", "The move was not started. Nothing was changed.", {
@@ -523,7 +545,7 @@ export async function startBack(
   const again = `${RUN_COMMAND} --to ${to}${flags}`;
   const fresh = backDeps(deps);
   let session: MoveSession | undefined;
-  await planBack(deps, old, to, options, async (plan) => {
+  await planBack(deps, old, to, options, async (plan, kept) => {
     const sets = await requireKnownValues(deps, old, { again, there: () => true });
     const retarget: Retarget = {
       from: {
@@ -544,7 +566,7 @@ export async function startBack(
       services,
       ...(options.engine === undefined ? {} : { preference: options.engine }),
     });
-    await seedValues(deps, fresh, plan, undefined);
+    await seedValues(deps, fresh, { plan, bucket: (await kept?.values()) ?? {} });
     session = await openSession(
       fresh,
       { ...plan, retarget },

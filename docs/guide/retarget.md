@@ -518,13 +518,23 @@ a server at home and a Portainer aren't possible: move to a server of the app's 
 the server's design has a bucket for them. A cache starts empty; name it with `--empty <service>` when
 the app keeps queued jobs in it. The app's variables and secrets come along from this computer.
 
+**A bucket on Google Cloud** that the app reaches with an S3 client stays, and the app goes on using it
+from the server: the same bucket, address and [key](gcp.md#the-apps-files). No file is
+copied. The key's secret is only in Google Cloud's Secret Manager, which goes with the rest of the app
+there. So OpsCrew reads it when the move starts, and keeps it like the app's other secrets, on this
+computer and on the server. Neither `--finish` nor `--abort` deletes the bucket, the key or the service
+account the key is of. After `--finish` they are yours alone: OpsCrew no longer manages them, and Google
+Cloud goes on billing the bucket.
+
 **What is refused,** all of it named at once, before anything is made:
 
 - a database newer than the server's, or a PostgreSQL extension that the server's wouldn't have:
   OpsCrew reads both from the live database first;
-- files in a bucket on Azure or Google Cloud. The app reaches them with that cloud's own library and
-  its identity there, and a server has neither. Have the app keep its files in an S3-compatible
-  bucket first, copy them there and delete them at the cloud. An empty bucket is no obstacle;
+- files that the app reaches with Azure's or Google Cloud's own library, without a key, as its account
+  there: a server can't sign in like that. On Google Cloud, have the app's code use an S3 client; after
+  `npx opscrew analyze`, `design`, `provision` and a deploy it has a key, and its bucket comes along. On
+  Azure, have the app keep its files in an S3-compatible bucket first, and copy them there. An empty
+  bucket is no obstacle;
 - files on AWS without a bucket in the server's design. Answer `keepExternalServices.s3: false` in
   `npx opscrew interview`, and `objectStorage` with where the bucket goes (`garage` keeps it on the
   server). A file over 5 GB, one in the storage classes Glacier Flexible Retrieval and Deep Archive,
@@ -588,10 +598,11 @@ until the app answers at the cloud. If it doesn't come up there while your domai
 OpsCrew starts the app on the server again.
 
 **`npx opscrew retarget --finish`** deletes the app's infrastructure at the cloud, its database included,
-from a plan you approve. On AWS it looks at the app's bucket once more before that. It stops when a file
-changed after the copy, so that none is lost. It also stops while the bucket holds anything, since AWS deletes only
-an empty one: check that your app shows its files, empty the bucket in the AWS console, old versions
-included, and run it again.
+from a plan you approve. The app's bucket there stays with its files, also the ones that were copied:
+the result names it and what it costs. Once your app shows its files and you need nothing in the old
+bucket, delete it in the cloud's console. On AWS OpsCrew looks at the bucket once more before
+`--finish` deletes anything. It stops when a file changed after the copy, and names it: copy what you
+need of it to the new bucket, delete it in the old one, and run the command again.
 
 **Addresses of files on AWS that your app saved.** If the app keeps whole addresses of the bucket or of
 CloudFront in its data (`https://<bucket>.s3.<region>.amazonaws.com/…`), rather than the files' names,

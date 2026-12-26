@@ -43,6 +43,7 @@ import { managedCloudflareZone } from "../provision/managed-dns";
 import { databasePassword } from "../provision/managed-values";
 import type { ManagedCloudVariable } from "../provision/publish";
 import { chooseEngine, readValidJson, writePlan } from "../shared";
+import type { MovedAway } from "../shared/cloud-bucket-life";
 import { stateHoldsNothing } from "../shared/infra-state";
 import { managedCloudName, managedDatabase, previousOutputs } from "../shared/managed-cloud";
 import type { ManagedDnsRecord, ManagedDnsZone } from "../shared/managed-dns";
@@ -191,6 +192,8 @@ const RecordSchema = z.strictObject({
   finishing: z.boolean().optional(),
   /** It did, all of it. */
   removed: z.boolean().optional(),
+  /** What stays at the cloud then, in sentences for the user. */
+  left: z.array(z.string()).optional(),
 });
 export type CloudMoveRecord = z.infer<typeof RecordSchema>;
 export type SavedDnsRecord = z.infer<typeof SavedRecord>;
@@ -342,7 +345,10 @@ interface CloudPhases {
   }>;
   destroy(
     deps: PhaseDeps,
-    input: Pick<ProvisionInput, "plan" | "engine"> & { readonly backAt: string },
+    input: Pick<ProvisionInput, "plan" | "engine"> & {
+      readonly backAt: string;
+      readonly moved: MovedAway;
+    },
   ): Promise<{ recordsLeft: readonly string[] }>;
   plugin(
     deps: PhaseDeps,
@@ -528,7 +534,12 @@ export async function destroyCloud(
   const plan = await writeMovingPlan(move);
   const engine = await engineOf(move);
   const gone = await orStop(base, fresh, (deps) =>
-    phasesOf(move).destroy(deps, { plan, engine, backAt }),
+    phasesOf(move).destroy(deps, {
+      plan,
+      engine,
+      backAt,
+      moved: { command: ABORT_COMMAND, keepsBucket: false },
+    }),
   );
   return "stop" in gone ? gone : { value: gone.value.recordsLeft };
 }

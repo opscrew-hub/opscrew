@@ -12,9 +12,11 @@ import { z } from "zod";
 import { providerBucket, storageLogin } from "../provision";
 import { requireStorageKey } from "../provision/storage";
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
+import { partsFromBucket } from "../shared/cloud-bucket";
 import { readValidJson } from "../shared/files";
 import { storageBucket } from "../shared/s3";
 import { olderPackage } from "../snapshot/cloud";
+import { keepsBucket } from "./managed-back-bucket";
 import { serverDatabase } from "./managed-back-check";
 import {
   atCloud,
@@ -183,11 +185,13 @@ const copiedFile = ({ fresh }: Pick<BackSide, "fresh">) => join(fresh.paths.stat
 export const forgetCopied = (side: Pick<BackSide, "fresh">): Promise<void> =>
   rm(copiedFile(side), { force: true });
 
-/** The app's bucket at the cloud; `undefined` for an app without one, or one OpsCrew can't list. */
+/**
+ * The app's bucket at the cloud whose files go to another; `undefined` for an app without one, or one
+ * OpsCrew can't list.
+ */
 async function filesAt(side: BackSide): Promise<ManagedCloudFileStore | undefined> {
   const { old } = side;
-  const components = "components" in old.target ? old.target.components : {};
-  if (!("storage" in components) || components.storage === undefined) return undefined;
+  if (partsFromBucket(old) || keepsBucket(old)) return undefined;
   const { connector, region, outputs } = await atCloud(side);
   return connector.fileStore?.({ region, files: outputs.files });
 }
@@ -298,19 +302,15 @@ export async function copyBucketFiles(
   });
 }
 
-/**
- * What the app's bucket at the cloud still holds: the files that no copy of this move took, which
- * `--finish` would lose, and whether anything is in it, old versions too.
- */
-export async function filesLeft(side: BackSide): Promise<{ uncopied: number; any: boolean }> {
+/** The files in the app's bucket at the cloud that no copy of this move took. */
+export async function filesLeft(side: BackSide): Promise<string[]> {
   const store = await filesAt(side);
-  if (store === undefined) return { uncopied: 0, any: false };
+  if (store === undefined) return [];
   const kept = await readValidJson(copiedFile(side), CopiedSchema);
   const copied = new Map(kept?.startedAt === moveOf(side.base).startedAt ? kept.files : []);
-  const left = { uncopied: 0, any: false };
+  const left: string[] = [];
   for await (const { current, deletion, id, name } of store.versions()) {
-    left.any = true;
-    if (current && deletion !== true && copied.get(name) !== id) left.uncopied += 1;
+    if (current && deletion !== true && copied.get(name) !== id) left.push(name);
   }
   return left;
 }

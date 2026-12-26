@@ -30,7 +30,12 @@ import { managedRenderInputs } from "../design/managed-php";
 import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
 import { forgetDatabaseLogin, managedStoreNames } from "../provision/managed-values";
-import { appBucketName, bucketAtDestroy, bucketStatusLines } from "../shared/cloud-bucket-life";
+import {
+  appBucketName,
+  bucketAtDestroy,
+  bucketStatusLines,
+  type MovedAway,
+} from "../shared/cloud-bucket-life";
 import { cloudWorkerAndJobNames, cloudWorkersAndJobs } from "../shared/cloud-jobs";
 import { dataTaskInput } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
@@ -466,6 +471,8 @@ type AzureDestroyOptions = AzurePlanInput & {
   readonly deleteData?: boolean;
   /** The place, in words, that the domain leads to again: a move there was undone. */
   readonly backAt?: string;
+  /** The app runs elsewhere: what becomes of its bucket then. */
+  readonly moved?: MovedAway;
 };
 
 interface AzureDestroyResult {
@@ -509,6 +516,7 @@ async function destroy(
     engine: options.engine,
     infraDir,
     deleteData: options.deleteData === true,
+    moved: options.moved,
     end,
   });
   try {

@@ -53,6 +53,8 @@ interface BucketOfCloud {
   attribute: string;
   /** What stays with it: its own settings, and what it is in. */
   with: readonly string[];
+  /** The account of the key that the app reaches it with, and that account's right to it. */
+  key?: readonly string[];
   /** The right the app has to its files, the narrower one first, and who has it. */
   rights: readonly { type: string; name: string; identity: string; right?: string }[];
   /** The outputs that name a bucket the state doesn't hold, for the look at its rules. */
@@ -80,6 +82,7 @@ const BUCKETS: Readonly<Record<Cloud, BucketOfCloud>> = {
     name: "app",
     attribute: "name",
     with: [],
+    key: ["google_service_account.files", "google_storage_bucket_iam_member.files_object_user"],
     rights: ["files_object_user", "runtime_object_user"].map((name) => ({
       type: "google_storage_bucket_iam_member",
       name,
@@ -527,6 +530,14 @@ const leftName = async (deps: Pick<PhaseDeps, "paths">, plan: Pick<DeployPlan, "
 const isOwn = ({ name, whose }: ManagedCloudBucket, left: string | undefined) =>
   whose === "app" || (whose === "unmarked" && name === left);
 
+/** A destroy at the end of a move: the app runs elsewhere, and `opscrew destroy` would be of there. */
+export interface MovedAway {
+  /** The command that goes on where this destroy stops. */
+  readonly command: string;
+  /** The app goes on using the bucket with its key, so that key's account stays too. */
+  readonly keepsBucket: boolean;
+}
+
 /** The bucket's part in a destroy. */
 export interface BucketAtDestroy {
   /** Where the destroy is planned, and what the engine needs there. */
@@ -563,10 +574,11 @@ export async function bucketAtDestroy(
     engine: IacEngine;
     infraDir: string;
     deleteData: boolean;
+    moved?: MovedAway | undefined;
     end: RunEnd;
   },
 ): Promise<BucketAtDestroy> {
-  const { plan, region, engine, infraDir, deleteData, end } = input;
+  const { plan, region, engine, infraDir, deleteData, moved, end } = input;
   const its = cloudOf(plan);
   const nothing: { -readonly [key in keyof BucketAtDestroy]: BucketAtDestroy[key] } = {
     dir: infraDir,
@@ -610,7 +622,7 @@ export async function bucketAtDestroy(
   const cloud = nameOf(plan);
   const word = thing(plan);
   const { root, environment, app } = deps.paths;
-  const plain = `opscrew destroy${await commandFlags(root, environment, app)}`;
+  const plain = moved?.command ?? `opscrew destroy${await commandFlags(root, environment, app)}`;
   const again = `${plain} --delete-data`;
 
   let bucket: ManagedCloudBucket | undefined;
@@ -674,7 +686,8 @@ export async function bucketAtDestroy(
           (one) =>
             one === `${its.type}.${its.name}` ||
             // Without it nothing keeps Azure's group, so that goes with the rest.
-            (its.with.includes(one) && !(gone && one === AZURE_GROUP)),
+            (its.with.includes(one) && !(gone && one === AZURE_GROUP)) ||
+            (moved?.keepsBucket === true && its.key?.includes(one)),
         );
 
   const count = deletesFiles
@@ -693,7 +706,18 @@ export async function bucketAtDestroy(
     }),
   );
   const holds = holdsText(bucket);
+  const account = text(
+    (await deployedResources(deps.paths, plan)).find(
+      ({ type, name: called }) => `${type}.${called}` === its.key?.[0],
+    )?.attributes.email,
+  );
   const stays = `The app's ${word} ${name} on ${cloud} stays with its files${holds === "" ? "" : ` (${holds})`}, and ${costText(plan, bucket)}.`;
+
+  /** Whose it is after a move, which `opscrew destroy` no longer deletes. */
+  const yours =
+    moved?.keepsBucket === true
+      ? `The app goes on using it, with its key of the account ${account ?? "that OpsCrew made for it"}. Both are yours alone now: OpsCrew no longer manages them, and without either the app can't reach its files.`
+      : `The app no longer uses it, and it is yours alone now: once you need nothing in it, delete it in ${plan.target.provider === "azure" ? "the Azure portal" : `${cloud}'s console`}.`;
 
   // Copied so that a refused plan leaves the state as it was.
   const copy = addresses.length > 0 ? await planningCopy(infraDir, deps.paths.stateDir) : undefined;
@@ -764,6 +788,7 @@ export async function bucketAtDestroy(
         plan.target.provider === "azure"
           ? " It is reached only from inside a network of its own, which is gone: to copy files out, allow your address under Networking in the Azure portal."
           : "";
+      if (moved !== undefined) return [`${stays} ${yours}${group}`];
       // S3 completed the name of an earlier OpsCrew's bucket, so no other run comes to it.
       const other =
         plan.target.provider === "aws" &&
@@ -794,7 +819,9 @@ export async function bucketAtDestroy(
       ? ` The app's ${word} ${name} is gone from ${cloud} already.`
       : deleteData
         ? ` The app's ${word} ${name} and its files go last, with an approval of their own.`
-        : ` ${stays} To delete it with every file as well, stop here and run \`${again}\`.`,
+        : moved !== undefined
+          ? ` ${stays} ${yours}`
+          : ` ${stays} To delete it with every file as well, stop here and run \`${again}\`.`,
     check: check([`${its.type}.${its.name}`, ...addresses]),
     approve,
     letGo,
@@ -807,6 +834,7 @@ export async function bucketAtDestroy(
         );
         // Nothing has to change for it: the state goes on naming it.
         if (inState !== undefined && !gone) {
+          if (moved !== undefined) return [`${stays} ${yours}`];
           return [
             `Only the app's ${word} ${name} is left on ${cloud}, with its files${holds === "" ? "" : ` (${holds})`}, and ${costText(plan, bucket)}. To delete it with every file in it, run \`${again}\`.`,
           ];

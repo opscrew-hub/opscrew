@@ -11,6 +11,7 @@ import type { ApprovalRequest } from "@opscrew/contracts";
 import {
   canonicalJson,
   exists,
+  listText,
   normalizeHostName,
   OpsCrewError,
   readTextIfExists,
@@ -44,6 +45,7 @@ import { ADDRESS_TYPES, appRecord, comparable, type ManagedDnsZone } from "../sh
 import { placedEngine } from "../shared/managed-place";
 import { runPhase } from "../shared/phase-status";
 import { writeStorageFiles } from "./bucket";
+import { keepsBucket } from "./managed-back-bucket";
 import { filesGone, filesLeft } from "./managed-back-copy";
 import {
   type BackMove,
@@ -93,29 +95,21 @@ import { ABORT_COMMAND, FINISH_COMMAND, managedDns, RUN_COMMAND } from "./texts"
 import type { AbortRetargetOptions, FinishRetargetOptions, RetargetResult } from "./types";
 import { removeLeftoverDumps, stepBefore, withoutAddresses } from "./window";
 
-/** Stops while the app's bucket at the cloud holds files that would go with it, or keep it there. */
+/** Stops while the app's bucket at the cloud has files that the new one lacks. */
 async function requireFilesTaken(move: BackMove): Promise<void> {
   const { base, cloud } = move;
   base.deps.reporter.step(`Looking at the app's files on ${cloud}`);
-  const { any, uncopied } = await filesLeft(move);
-  if (uncopied > 0) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `${uncopied === 1 ? "1 file" : `${uncopied} files`} in the app's bucket on ${cloud} changed after the move copied it, so ${uncopied === 1 ? "it is" : "they are"} only there. Nothing was deleted.`,
-      {
-        hint: `Copy what the app needs to its new bucket yourself, then empty the one on ${cloud} in its console, old versions included. Then run \`${FINISH_COMMAND}\` again.`,
-      },
-    );
-  }
-  if (any) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `The app's bucket on ${cloud} still has files, or old versions of them, and ${cloud} deletes a bucket only once it is empty. Nothing was deleted.`,
-      {
-        hint: `Check that your app shows its files, then empty that bucket in ${cloud}'s console, old versions included, and run \`${FINISH_COMMAND}\` again. From then on \`${ABORT_COMMAND}\` brings the app back without its files.`,
-      },
-    );
-  }
+  const left = await filesLeft(move);
+  if (left.length === 0) return;
+  const one = left.length === 1;
+  const names = left.length > 5 ? [...left.slice(0, 5), `${left.length - 5} more`] : left;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${one ? "1 file" : `${left.length} files`} in the app's bucket on ${cloud} changed after the move copied it, so ${one ? "it is" : "they are"} only there: ${listText(names)}. Nothing was deleted.`,
+    {
+      hint: `Copy what the app needs of ${one ? "it" : "them"} to its new bucket yourself, and delete ${one ? "that file" : "those files"} in the one on ${cloud}, in its console. Then run \`${FINISH_COMMAND}\` again.`,
+    },
+  );
 }
 
 /**
@@ -172,7 +166,7 @@ async function destroyOld(
   // `--abort` stays possible until the removal itself is approved.
   const approvals: PhaseDeps["approvals"] = Object.assign(Object.create(deps.approvals), {
     request: async (request: ApprovalRequest) => {
-      // Last, so that nobody empties the bucket for a removal that is refused for another reason.
+      // Last: until then the app may have written there.
       if (!began && removes(request)) await requireFilesTaken(move);
       const record = await deps.approvals.request(request);
       if (record.approved && removes(request)) await noteMove(move, { finishing: true });
@@ -180,7 +174,12 @@ async function destroyOld(
     },
   });
   const gone = await orStop(base, { ...deps, approvals }, (watched) =>
-    phasesAt(move).destroy(watched, { plan: old, engine, backAt: newWords(move) }),
+    phasesAt(move).destroy(watched, {
+      plan: old,
+      engine,
+      backAt: newWords(move),
+      moved: { command: FINISH_COMMAND, keepsBucket: keepsBucket(old) },
+    }),
   );
   return "stop" in gone ? gone : { value: gone.value.recordsLeft };
 }
@@ -199,20 +198,20 @@ async function finish(move: BackMove, options: FinishRetargetOptions): Promise<R
   const { base, cloud, deps, fresh, old } = move;
   const { root } = deps.paths;
   const words = newWords(move);
-  const { finishing, removed } = await readMoveRecord(move);
+  const { finishing, left: known = [], removed } = await readMoveRecord(move);
   if (finishing !== true) {
     await requireServed(move);
     deps.reporter.info(
       `The app is served from ${words}. This deletes its infrastructure on ${cloud}, its data there included, and there is no way back after it. Run \`${FINISH_COMMAND}\` again if it stops halfway.`,
     );
   }
-  let left: readonly string[] = [];
+  let left: readonly string[] = known;
   if (removed !== true) {
     await adoptRecords(move);
     const gone = await destroyOld(move, options, finishing === true);
     if ("stop" in gone) return gone.stop;
     left = gone.value;
-    await noteMove(move, { removed: true });
+    await noteMove(move, { removed: true, left: [...left] });
   }
 
   // The server's files in the place of the cloud's.

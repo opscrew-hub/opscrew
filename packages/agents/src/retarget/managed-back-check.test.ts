@@ -166,8 +166,10 @@ describe("what a move from a cloud takes (feature 104)", () => {
     );
     expect(() => fits(cloud(), bucket, facts)).not.toThrow();
     for (const id of ["azure", "gcp"] as const) {
-      expect(() => fits(cloud(id), bucket, facts)).toThrow("own library and the app's identity");
+      expect(() => fits(cloud(id), bucket, facts)).toThrow("own library and no key");
     }
+    expect(() => fits(cloud("gcp"), bucket, facts)).toThrow("reach the bucket with an S3 client");
+    expect(() => fits(cloud("azure"), bucket, facts)).toThrow("in an S3-compatible bucket");
     const none = { version: "17", files: { count: 0, bytes: 0 } };
     expect(() => fits(cloud("gcp"), server(POSTGRES), none)).not.toThrow();
   });

@@ -669,6 +669,8 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       return { written };
     },
 
+    readSecret: ({ name }) => secretValue(name, "secret"),
+
     async storedSecrets({ appName, environment, names }): Promise<readonly string[]> {
       const stored: string[] = [];
       for (const name of names) {

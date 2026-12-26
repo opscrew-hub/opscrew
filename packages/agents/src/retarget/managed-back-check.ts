@@ -252,8 +252,11 @@ function fileProblems(
   if (files === undefined || files.count === 0) return [];
   const has = `the app's bucket on ${cloud} has ${plural(files.count, "file")}`;
   if (old.target.provider !== "aws") {
+    const why = `${has}, which the app reaches with ${cloud}'s own library and no key, as its account there. A server can't sign in like that`;
     return [
-      `${has}, which the app's code reaches with ${cloud}'s own library and the app's identity there. A server has neither, so the files stay out of its reach. Have the app keep its files in an S3-compatible bucket, copy them there, delete them on ${cloud}, and provision the app there`,
+      old.target.provider === "gcp"
+        ? `${why}. Have the app's code reach the bucket with an S3 client. Then run \`opscrew analyze\`, \`opscrew design\` and \`opscrew provision\`, which makes a key for it, and deploy: the app then keeps that bucket and its files on the server`
+        : `${why}. Have the app keep its files in an S3-compatible bucket and copy them there. Then run \`opscrew analyze\` and answer keepExternalServices.s3: true in \`opscrew interview\`, run \`opscrew design\` and \`opscrew provision\`, and deploy`,
     ];
   }
   if (next.storage?.objectStorage !== undefined) return [];

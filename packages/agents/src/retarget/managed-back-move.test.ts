@@ -356,19 +356,13 @@ describe.skipIf(!findExecutable("git"))("a move from AWS to a server (feature 10
     expect(Object.fromEntries(h.newBucket)).toEqual({ "a.png": "one", "c.png": "three" });
     expect(everythingPrinted(h)).not.toContain("https://files.example/");
 
-    // A file that only the cloud has stops the end, and so does a bucket that isn't empty.
+    // A file that only the cloud has stops the end; the ones that were copied may stay there.
     h.put("d.png", "four");
     expect((await caught(finish(h))).message).toContain(
-      "1 file in the app's bucket on AWS changed",
+      "1 file in the app's bucket on AWS changed after the move copied it, so it is only there: d.png",
     );
     for (const one of h.versions) if (one.name === "d.png") Object.assign(one, { current: false });
-    // Asked last: nobody empties it for an end that something else refuses.
-    h.hosts.host(h.server.ipv4).app = false;
-    expect((await caught(finish(h))).message).toContain("does not serve the app yet");
-    h.hosts.host(h.server.ipv4).app = true;
-    expect((await caught(finish(h))).message).toContain("deletes a bucket only once it is empty");
     expect(h.infra.up).toBe(true);
-    h.versions.length = 0;
     expect(await finish(h)).toMatchObject({ step: "finished", done: true });
     expect(h.infra.up).toBe(false);
   });

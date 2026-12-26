@@ -12,10 +12,10 @@ import type {
 } from "@opscrew/contracts";
 import type { DeployPlan, ProjectFacts } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { runAwsDrift, runAwsStatus } from "../aws";
-import { runAzureDrift, runAzureStatus } from "../azure";
+import { runAwsDestroy, runAwsDrift, runAwsStatus } from "../aws";
+import { runAzureDestroy, runAzureDrift, runAzureStatus } from "../azure";
 import { runDestroy } from "../destroy";
-import { runGcpDrift, runGcpStatus } from "../gcp";
+import { runGcpDestroy, runGcpDrift, runGcpStatus } from "../gcp";
 import { readRestoreRecord, writeRestoreRecord } from "../snapshot/cloud-restore-record";
 import { ScriptedApprovalHandler, type TestPhaseDeps } from "../testing/deps";
 import { fakeFileKeys } from "../testing/file-keys";
@@ -250,6 +250,23 @@ describe.each(MANAGED_CLOUDS)("109 opscrew destroy of an app with files on %s", 
     expect(asked.requests).toHaveLength(1);
     // The copy of the state is gone too.
     expect((await readdir(deps.paths.stateDir)).filter((one) => /^destroy-/.test(one))).toEqual([]);
+  });
+
+  it("is the user's own once a move took the app elsewhere", async () => {
+    const { deps, plan, engine, bucket, asked } = await app(id);
+    const run = { aws: runAwsDestroy, azure: runAzureDestroy, gcp: runGcpDestroy }[id];
+    const command = "opscrew retarget --finish";
+    const input = { plan, engine, backAt: "your server", moved: { command, keepsBucket: false } };
+    const said = (await run(deps, input)).recordsLeft.join("\n");
+    for (const text of [said, asked.requests[0]?.details ?? ""]) {
+      expect(text).toContain(`${NAME} on`);
+      expect(text).toContain("stays with its files");
+      expect(text).toContain("The app no longer uses it, and it is yours alone now");
+      // That command would be of the app's new server.
+      expect(text).not.toContain("opscrew destroy");
+    }
+    expect(bucket.done).toContain("applies");
+    expect(bucket.done.join()).not.toContain(`deletes ${NAME}`);
   });
 
   it("changes neither the state nor the bucket when it isn't approved", async () => {
@@ -847,6 +864,40 @@ describe("109 the keys of the bucket in a status on Google Cloud", () => {
       /doesn't use: GOOG1A and GOOG1C.*opscrew rotate storage/,
     );
     expect(await status(fakeFileKeys({ keys: ["GOOG1B"], stored }))).not.toMatch(/doesn't use/);
+  });
+});
+
+describe("104 a destroy on Google Cloud at the end of a move that takes the bucket along", () => {
+  it.each([true, false])("keeps the key's account only for the app: %s", async (keepsBucket) => {
+    const stored = { AWS_ACCESS_KEY_ID: "GOOG1A", AWS_SECRET_ACCESS_KEY: "x" };
+    const keys = fakeFileKeys({ keys: ["GOOG1A"], stored });
+    const { deps, plan, engine } = await app("gcp", {
+      facts: S3,
+      cloud: keys.cloud,
+      outputs: { files_key_account: "files@shop.iam.gserviceaccount.com" },
+    });
+    const key = [
+      "google_service_account.files",
+      "google_storage_bucket_iam_member.files_object_user",
+    ];
+    engine.resources.push(...key);
+    const left: string[][] = [];
+    const { stateRemove } = engine;
+    engine.stateRemove = async (dir, addresses, how) => {
+      left.push([...addresses]);
+      return stateRemove(dir, addresses, how);
+    };
+    const moved = { command: "opscrew retarget --finish", keepsBucket };
+    const { recordsLeft } = await runGcpDestroy(deps, { plan, engine, moved });
+    // On the copy that the destroy is planned on, and in the state itself.
+    expect(left).toHaveLength(2);
+    for (const addresses of left) {
+      expect(addresses).toEqual([addressOf("gcp"), ...(keepsBucket ? key : [])]);
+    }
+    expect(recordsLeft.join("\n")).toContain(
+      keepsBucket ? "The app goes on using it, with its key" : "The app no longer uses it",
+    );
+    expect(keys.keys.map(({ id }) => id)).toEqual(["GOOG1A"]);
   });
 });
 

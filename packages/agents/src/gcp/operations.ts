@@ -40,6 +40,7 @@ import {
   appBucketName,
   bucketAtDestroy,
   bucketStatusLines,
+  type MovedAway,
   spareKeysText,
 } from "../shared/cloud-bucket-life";
 import { cloudWorkerAndJobNames, cloudWorkersAndJobs } from "../shared/cloud-jobs";
@@ -498,6 +499,8 @@ type GcpDestroyOptions = GcpPlanInput & {
   readonly deleteData?: boolean;
   /** The place, in words, that the domain leads to again: a move there was undone. */
   readonly backAt?: string;
+  /** The app runs elsewhere: what becomes of its bucket then. */
+  readonly moved?: MovedAway;
 };
 
 interface GcpDestroyResult {
@@ -540,7 +543,9 @@ async function destroy(
       options,
     );
   const { root, environment, app } = deps.paths;
-  const again = `opscrew destroy${await commandFlags(root, environment, app)}${options.deleteData === true ? " --delete-data" : ""}`;
+  const again =
+    options.moved?.command ??
+    `opscrew destroy${await commandFlags(root, environment, app)}${options.deleteData === true ? " --delete-data" : ""}`;
   // A run that gives the app another key would go on beside the destroy, and end with neither.
   const keys =
     storageKeyVariables(plan) === undefined
@@ -557,6 +562,7 @@ async function destroy(
     engine: options.engine,
     infraDir,
     deleteData: options.deleteData === true,
+    moved: options.moved,
     end,
   });
   let release = async (): Promise<void> => undefined;

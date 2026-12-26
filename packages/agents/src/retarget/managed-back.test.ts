@@ -24,7 +24,10 @@ import {
   ownRunner,
   ScriptedRunner,
 } from "../testing";
+import { fakeFileKeys } from "../testing/file-keys";
+import { writeManagedState } from "../testing/managed-cloud";
 import { planBack } from "./managed-back";
+import { keptBucket } from "./managed-back-bucket";
 import { movingDeps } from "./managed-side";
 import type { RetargetOptions, RetargetSummary } from "./types";
 
@@ -248,6 +251,68 @@ describe.skipIf(!findExecutable("git"))("the start of a move from a cloud to a s
   it("refuses an app that was never provisioned", async () => {
     const { back } = await deployed("gcp", { deployed: false });
     await expect(back("hetzner")).rejects.toThrow("no live deployment on this computer");
+  });
+
+  it("takes a bucket on Google Cloud along that the app has a key of", async () => {
+    const secret = fakeSecret("aws-secret-access-key", "files");
+    const stored = { AWS_ACCESS_KEY_ID: "GOOG1A", AWS_SECRET_ACCESS_KEY: secret };
+    const keys = fakeFileKeys({ keys: ["GOOG1A"], stored });
+    const outputs = {
+      ...DATA_TASK_OUTPUTS,
+      files: { bucket: "files" },
+      files_key_account: "files@shop.iam.gserviceaccount.com",
+    };
+    const { deps, plan, cloud, engine, back, shown } = await deployed("gcp", {
+      facts: {
+        services: [{ kind: "s3", evidence: ["dependency:@aws-sdk/client-s3"] }],
+        objectStorage: {
+          client: "@aws-sdk/client-s3",
+          presignedUploads: false,
+          variables: ["S3_BUCKET"],
+        },
+        envVars: [
+          { name: "S3_BUCKET", files: ["files.ts"], clientExposed: false, secretLikely: false },
+        ],
+      },
+      outputs,
+      cloud: keys.cloud,
+    });
+    const instances = [{ schema_version: 0, attributes: { name: "files" } }];
+    const bucket = { mode: "managed", type: "google_storage_bucket", name: "app", instances };
+    await writeManagedState(deps, plan, { resources: [bucket] });
+    const start = await back("hetzner");
+    expect(start.files).toBeUndefined();
+    expect(start.plan.storage?.objectStorage).toBeUndefined();
+    const said = shown()?.changes.join("\n") ?? "";
+    expect(said).toContain("The app keeps its bucket files on Google Cloud, with the same key");
+    // Every setting that led the app there is its own now, with the value it had.
+    const kept = await keptBucket(
+      deps,
+      plan,
+      { connector: keys.cloud as never, region: "x" },
+      outputs,
+    );
+    const values = (await kept?.values()) ?? {};
+    expect(values).toMatchObject({
+      S3_BUCKET: "files",
+      AWS_ACCESS_KEY_ID: "GOOG1A",
+      AWS_SECRET_ACCESS_KEY: secret,
+      AWS_ENDPOINT_URL_S3: "https://storage.googleapis.com",
+    });
+    expect(JSON.stringify(values)).not.toContain("opscrew.invalid");
+    for (const name of Object.keys(values)) {
+      expect(start.plan.app.env.find((one) => one.name === name)).toMatchObject({ source: "user" });
+    }
+    // Reading them changes no key, and the secret is in nothing it said.
+    expect(keys.keys.map(({ id }) => id)).toEqual(["GOOG1A"]);
+    expect([engine.applied, cloud.calls.filter(({ method }) => WRITES.includes(method))]).toEqual([
+      0,
+      [],
+    ]);
+    expect(`${deps.reporter.text()}${JSON.stringify(shown())}`).not.toContain(secret);
+    // Half a key can't go along.
+    keys.store.delete("AWS_SECRET_ACCESS_KEY");
+    await expect(back("hetzner")).rejects.toThrow("has no whole key yet");
   });
 
   it("counts the bucket's current files, and refuses them without a bucket there", async () => {
