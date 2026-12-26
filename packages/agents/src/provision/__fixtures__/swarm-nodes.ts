@@ -18,8 +18,12 @@ export const MINUTES = 60_000;
 const REGISTRY = "registry:3.0.0";
 const LOGIN = "opscrew-test";
 
-/** The app's start: waits for the database, writes the start there, then answers requests. */
+/**
+ * The app's start: waits for the database, writes the start there, then answers requests. The version
+ * `broken` never starts.
+ */
 const WEB = `set -eu
+[ "$VERSION" != broken ] || exit 1
 until psql "$DATABASE_URL" -qc "create table if not exists starts(kind text, version text, login text, at timestamptz default now())" 2>/dev/null; do sleep 1; done
 psql "$DATABASE_URL" -qc "insert into starts(kind, version, login) values ('web', '$VERSION', current_user)"
 exec nc -lk -p "$PORT" -e /app/answer.sh

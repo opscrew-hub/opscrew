@@ -12,6 +12,7 @@ import {
   swarmPlanHash,
 } from "@opscrew/connector-ssh-host";
 import type { OpsCrewError } from "@opscrew/core";
+import { writeArtifact } from "@opscrew/plan-schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ownSwarmStack, ownSwarmStackEnv, recordOwnSwarmPin } from "../own/swarm";
 import { recordOwnServer } from "../shared";
@@ -24,6 +25,7 @@ import {
   projectRunner,
   type TestPhaseDeps,
 } from "../testing";
+import { verifyOwnSwarmStack } from "../verify/own-swarm";
 import { MINUTES, type SwarmNodes, swarmNodes, until } from "./__fixtures__/swarm-nodes";
 import { provisionOwnSwarm } from "./own-swarm";
 
@@ -45,17 +47,28 @@ describe.skipIf(SKIP !== undefined)("an app on the user's own Swarm", () => {
       { services: { own: { remote: () => nodes.manager } } },
       {
         image,
+        build: undefined,
         private: true,
         write: async () => undefined,
-        publish: async () => ({ branch: "main", base: "main", published: false, pushed: false }),
+        publish: async () => ({
+          branch: "main",
+          base: "main",
+          published: false,
+          pushed: false,
+          storedNow: false,
+        }),
       },
     );
+  /** The state of the last update of the app's service. */
+  const state = () =>
+    nodes.onManager("service", "inspect", "--format", "{{.UpdateStatus.State}}", `${STACK}_app`);
   const answers = (version: string) =>
     until(`the site of ${version}`, () => (nodes.site() === version ? true : undefined));
 
   beforeAll(async () => {
     nodes = await swarmNodes();
     deps = await createTestPhaseDeps({ runner: projectRunner(`ssh-ed25519 ${ED25519}`) });
+    await writeArtifact("plan", deps.paths.files.plan, plan);
     await recordOwnServer(deps.paths, {
       host: OWN_IPV4,
       port: 22,
@@ -138,5 +151,24 @@ describe.skipIf(SKIP !== undefined)("an app on the user's own Swarm", () => {
     await answers("v2");
     // The data and its password stayed.
     expect(nodes.query(STACK, "select distinct version from starts order by 1")).toBe("v1\nv2");
+  });
+
+  it("sees that Swarm went back when a version doesn't start, though every copy runs", {
+    timeout: 15 * MINUTES,
+  }, async () => {
+    const version = async () => {
+      const checks = await verifyOwnSwarmStack(deps, plan, {
+        own: { remote: () => nodes.manager },
+      });
+      return checks.find(({ id }) => id === "swarm-version");
+    };
+    await until("v2's update to end", () => (state() === "completed" ? true : undefined));
+    expect(await version()).toMatchObject({ status: "pass" });
+    await provision(nodes.build("broken"));
+    await until("Swarm to go back", () => (state() === "rollback_completed" ? true : undefined), 8);
+    const back = await version();
+    expect(back).toMatchObject({ status: "fail" });
+    expect(back?.detail).toMatch(/app runs sha256:\w{12}, not the approved sha256:\w{12}/);
+    expect(nodes.site()).toBe("v2");
   });
 });
