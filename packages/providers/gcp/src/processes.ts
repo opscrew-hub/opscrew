@@ -286,7 +286,8 @@ def settled(part, minutes=5):
     for _ in range(minutes * 12):
         try:
             now = ask(part["path"], tries=1)
-            if not now.get("reconciling") and now.get("generation") == now.get("observedGeneration"):
+            # After a change that failed, observedGeneration stays that of the version before it.
+            if not now.get("reconciling") and now.get("terminalCondition", {}).get("state") not in ("CONDITION_PENDING", "CONDITION_RECONCILING"):
                 return now
             part["why"] = f"Google Cloud was still at work on it after {minutes} minutes"
         except Refused as refused:

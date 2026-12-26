@@ -271,8 +271,11 @@ describe("provision of an app with workers and jobs on Cloud Run", () => {
 
 /** What goes wrong in one run: see `__fixtures__/cloud_run.py`. */
 type Wrong = Partial<
-  Record<"fails" | "cancels" | "silent" | "gone" | "refuses" | "turns", string[]>
->;
+  Record<"fails" | "cancels" | "silent" | "gone" | "refuses" | "turns" | "breaks", string[]>
+> & {
+  /** The run ends before it puts anything back. */
+  ends?: boolean;
+};
 interface Template {
   containers: {
     image: string;
@@ -334,11 +337,17 @@ async function cloudAfter(
     failed = false;
     const temp = `${folder}/run-${index}`;
     await mkdir(temp);
-    const none = { fails: [], cancels: [], silent: [], gone: [], refuses: [], turns: [] };
-    const goesWrong = Object.entries(wrong[index] ?? {}).map(([kind, all]) => [
-      kind,
-      all.map(idOf),
-    ]);
+    const none = {
+      fails: [],
+      cancels: [],
+      silent: [],
+      gone: [],
+      refuses: [],
+      turns: [],
+      breaks: [],
+    };
+    const { ends = false, ...kinds } = wrong[index] ?? {};
+    const goesWrong = Object.entries(kinds).map(([kind, all]) => [kind, all.map(idOf)]);
     const before = await read();
     await writeFile(
       state,
@@ -351,13 +360,15 @@ async function cloudAfter(
         .replaceAll("${{ vars.GCP_PROJECT_ID }}", "acme-1")
         .replaceAll("\u0000", "${{");
     for (const step of mine) {
-      if ((step.if !== undefined) !== failed) continue;
+      if ((step.if !== undefined) !== failed || (failed && ends)) continue;
       const env = Object.entries(step.env ?? {}).map(([name, value]) => [name, filled(value)]);
       // gcloud, which deploys the web process and waits for it.
       const program = step.run?.startsWith("gcloud run deploy")
         ? `image = os.environ["IMAGE_REF"]
 urllib.request.urlopen(urllib.request.Request("https://run.googleapis.com/v2/projects/acme-1/locations/europe-west1/services/" + os.environ["SERVICE_NAME"] + "?updateMask=template", method="PATCH", headers={"Authorization": "Bearer synthetic"}, data=json.dumps({"template": {"containers": [{"image": image}]}}).encode()), timeout=1)
-time.sleep(60)`
+time.sleep(60)
+state = json.load(urllib.request.urlopen(urllib.request.Request("https://run.googleapis.com/v2/projects/acme-1/locations/europe-west1/services/" + os.environ["SERVICE_NAME"], headers={"Authorization": "Bearer synthetic"}), timeout=1))["terminalCondition"]["state"]
+raise SystemExit(0 if state == "CONDITION_SUCCEEDED" else 1)`
         : step.run;
       const file = `${temp}/step.py`;
       await writeFile(file, `${fake}\n${program}`);
@@ -456,6 +467,28 @@ describe.skipIf(python === undefined)("a deploy of the workers and jobs on Cloud
       ...["release report", "release tick", "stop beat", "release beat"],
     ]);
     expect(log.indexOf("The worker clock goes back to app:1")).toBeGreaterThan(0);
+  });
+
+  it("puts the web process back when its new version doesn't start", async () => {
+    const { workflow } = await provisioned(DECLARED);
+    const { imageOf, changes, log } = await cloudAfter(workflow, ["app:1", "app:2"], {
+      1: { fails: ["web app:2"] },
+    });
+    expect(changes).toEqual(["release web", "release web"]);
+    expect(imageOf("web")).toBe("app:1");
+    expect(log).toContain("The web process is back");
+  });
+
+  it.each(["web", "mailer", "clock"])("deploys again after a deploy of %s failed", async (name) => {
+    const { workflow } = await provisioned(DECLARED);
+    // GitHub's five minutes were over before anything was put back.
+    const wrong = { 1: { fails: [`${name} app:2`], ends: true } };
+    const after = await cloudAfter(workflow, ["app:1", "app:2", "app:3"], wrong);
+    expect(after.failed, after.log).toBe(false);
+    for (const worker of ["mailer", "beat", "clock"]) {
+      expect(after.running(worker)).toEqual(["app:3"]);
+    }
+    for (const other of ["web", "report", "tick"]) expect(after.imageOf(other)).toBe("app:3");
   });
 
   // A cancelled run ends while Google Cloud goes on with what it was asked for.
