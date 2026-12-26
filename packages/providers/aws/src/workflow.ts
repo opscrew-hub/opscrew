@@ -345,6 +345,7 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): string {
               environment: appEnv,
             }),
           ),
+          appRole: awsAppBucket(target) === undefined ? undefined : ECS_APP_ROLE_SUFFIX,
           secretNames: secrets.names,
           secretName:
             hasSecrets && secrets.store === "secrets-manager" ? secrets.secretName : undefined,
