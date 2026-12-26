@@ -186,6 +186,46 @@ export async function awsFileRules(tools: Tools, bucket: unknown): Promise<Manag
   return { yours };
 }
 
+/** Every version of every file in the bucket, deletions too. */
+export async function* fileVersions({
+  must,
+}: Pick<ReturnType<typeof bucketCalls>, "must">): AsyncGenerator<ManagedCloudFileVersion> {
+  let next: Record<string, string> = {};
+  for (;;) {
+    const { text } = await must("S3 didn't list the app's files", "s3:ListBucketVersions", {
+      method: "GET",
+      query: { "encoding-type": "url", "max-keys": "1000", versions: "", ...next },
+    });
+    for (const [, kind, one = ""] of text.matchAll(/<(Version|DeleteMarker)>([\s\S]*?)<\/\1>/g)) {
+      const [name, id, at] = ["Key", "VersionId", "LastModified"].map((its) => tag(one, its));
+      if (name === undefined || id === undefined || at === undefined) {
+        throw new AwsProviderError(
+          "PROVIDER_ERROR",
+          "S3's list of the app's files isn't one OpsCrew can read.",
+        );
+      }
+      const storageClass = tag(one, "StorageClass");
+      yield {
+        name: decode(name),
+        id,
+        at,
+        current: tag(one, "IsLatest") === "true",
+        ...(kind === "DeleteMarker" ? { deletion: true as const } : {}),
+        bytes: Number(tag(one, "Size") ?? 0),
+        checksum: tag(one, "ETag") ?? "",
+        ...(storageClass === undefined ? {} : { storageClass }),
+      };
+    }
+    if (tag(text, "IsTruncated") !== "true") return;
+    const key = tag(text, "NextKeyMarker");
+    const id = tag(text, "NextVersionIdMarker");
+    if (key === undefined || key === "") {
+      throw new AwsProviderError("PROVIDER_ERROR", "S3's list of the app's files broke off.");
+    }
+    next = { "key-marker": decode(key), ...(id ? { "version-id-marker": id } : {}) };
+  }
+}
+
 /** The connector's `fileStore`. `sign` makes the address that gives one version of a file. */
 export function awsFileStore(
   tools: Tools,
@@ -375,44 +415,7 @@ export function awsFileStore(
       return new Date(Number.isNaN(at) ? Date.now() : at).toISOString();
     },
 
-    async *versions() {
-      let next: Record<string, string> = {};
-      for (;;) {
-        const { text } = await must("S3 didn't list the app's files", "s3:ListBucketVersions", {
-          method: "GET",
-          query: { "encoding-type": "url", "max-keys": "1000", versions: "", ...next },
-        });
-        for (const [, kind, one = ""] of text.matchAll(
-          /<(Version|DeleteMarker)>([\s\S]*?)<\/\1>/g,
-        )) {
-          const [name, id, at] = ["Key", "VersionId", "LastModified"].map((its) => tag(one, its));
-          if (name === undefined || id === undefined || at === undefined) {
-            throw new AwsProviderError(
-              "PROVIDER_ERROR",
-              "S3's list of the app's files isn't one OpsCrew can read.",
-            );
-          }
-          const storageClass = tag(one, "StorageClass");
-          yield {
-            name: decode(name),
-            id,
-            at,
-            current: tag(one, "IsLatest") === "true",
-            ...(kind === "DeleteMarker" ? { deletion: true as const } : {}),
-            bytes: Number(tag(one, "Size") ?? 0),
-            checksum: tag(one, "ETag") ?? "",
-            ...(storageClass === undefined ? {} : { storageClass }),
-          };
-        }
-        if (tag(text, "IsTruncated") !== "true") return;
-        const key = tag(text, "NextKeyMarker");
-        const id = tag(text, "NextVersionIdMarker");
-        if (key === undefined || key === "") {
-          throw new AwsProviderError("PROVIDER_ERROR", "S3's list of the app's files broke off.");
-        }
-        next = { "key-marker": decode(key), ...(id ? { "version-id-marker": id } : {}) };
-      }
-    },
+    versions: () => fileVersions({ must }),
 
     async putBack(version, current) {
       const path = object(version.name);

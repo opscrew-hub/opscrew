@@ -8,10 +8,10 @@ import type { ManagedCloudBucket } from "@opscrew/contracts";
 import { AwsProviderError } from "./connector";
 import { awsBucketMonthlyUsd } from "./file-access";
 import {
-  awsFileStore,
   bucketCalls,
   encode,
   escaped,
+  fileVersions,
   type Tools,
   tag,
   unfinishedUploads,
@@ -192,17 +192,6 @@ export async function emptyAwsBucket(
   const { name: bucket, account, remove } = input;
   const calls = ownBucket(tools, bucket, account);
   const { ask, refused, must } = calls;
-  const store = awsFileStore(
-    {
-      ...tools,
-      send: (one) =>
-        tools.send({
-          ...one,
-          headers: { ...one.headers, "x-amz-expected-bucket-owner": account },
-        }),
-    },
-    { bucket },
-  );
 
   async function erase(some: readonly { name: string; id: string }[]): Promise<void> {
     const listed = some.filter(({ name }) => inXml(name));
@@ -267,7 +256,7 @@ export async function emptyAwsBucket(
     let some: { name: string; id: string }[] = [];
     let found = 0;
     try {
-      for await (const { name, id } of store.versions()) {
+      for await (const { name, id } of fileVersions(calls)) {
         found += 1;
         some.push({ name, id });
         if (some.length === AT_ONCE) {
