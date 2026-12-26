@@ -227,7 +227,9 @@ describe.skipIf(!findExecutable("git"))("provision of a mail server (103)", () =
       code: "PHASE_PRECONDITION",
       message:
         "The mail server is deployed as mail.example.com, and the plan names mail.example.org for example.org. OpsCrew can't rename it yet, and its DNS records stay as they are, because mail may still use them. Nothing was changed.",
-      hint: expect.stringContaining("Set mailServer.hostname back to mail.example.com"),
+      hint: expect.stringMatching(
+        /Set mailServer\.hostname back to mail\.example\.com.*dns\.domain back to mail\.example\.com and dns\.zone/,
+      ),
     });
     expect(s.zone.all).toEqual(records);
     expect(s.handler.requests).toEqual([]);

@@ -468,6 +468,21 @@ describe("removeManagedDns", () => {
     );
   });
 
+  it("keeps them too while a record of the user's own is at the domain", async () => {
+    const cf = withRecords();
+    cf.zone.records.splice(cf.zone.records.indexOf(cf.app), 1);
+    cf.fake.addRecord(cf.zone, { type: "CNAME", name: DOMAIN, content: "elsewhere.example.net" });
+    const { deps, handler } = await depsFor(cf);
+
+    const { deletion, left } = await remove(deps);
+
+    expect(deletion).toBeUndefined();
+    expect(handler.requests).toEqual([]);
+    expect(remaining(cf)).toContain(`CNAME ${VALIDATION} ${TARGET}`);
+    expect(left).toContain(`Kept the validation records CNAME ${VALIDATION}`);
+    expect(left).toContain(`CNAME ${DOMAIN} → elsewhere.example.net`);
+  });
+
   it("says only the validation records stay when the domain's record is already gone and another deployment's is there", async () => {
     const cf = withRecords();
     cf.zone.records.splice(

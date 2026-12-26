@@ -340,6 +340,47 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy for an app at home", ()
     expect(s.records().updater).toEqual(["A store.example.com"]);
   });
 
+  it("deletes the records its updater keeps now when the domain deployed last is the one before", async () => {
+    const s = await deployedAtHome();
+    const plan = await readArtifact("plan", s.deps.paths.files.plan);
+    // Provisioned for the new domain, and not verified since.
+    await writeArtifact("plan", s.deps.paths.files.plan, {
+      ...plan,
+      deployment: { ...plan.deployment, url: "https://old.example.com" },
+    });
+    s.answer((request) => !request.title.includes("address updater's records"));
+    await expect(runDestroy(s.deps, { services: services(s) })).rejects.toThrow(
+      "Nothing in Cloudflare was changed.",
+    );
+    expect(s.records().updater).toEqual([`A ${NAME}`, `AAAA ${NAME}`]);
+    s.host.facts = { ...s.host.facts, dnsUpdaters: [] };
+    s.answer(() => true);
+    await runDestroy(s.deps, { services: services(s) });
+    expect(s.records().updater).toEqual([]);
+  });
+
+  it("stops when Cloudflare can't be read instead of giving up the plan's domain, and goes on later", async () => {
+    const s = await deployedAtHome();
+    s.answer((request) => !request.title.includes("address updater's records"));
+    await expect(runDestroy(s.deps, { services: services(s) })).rejects.toThrow();
+    s.host.facts = { ...s.host.facts, dnsUpdaters: [] };
+    s.answer(() => true);
+    const { fetch } = s.deps;
+    s.deps.fetch = async (url, init) =>
+      String(url).includes("/dns_records")
+        ? new Response(
+            JSON.stringify({ success: false, errors: [{ code: 9109, message: "no" }] }),
+            {
+              status: 403,
+            },
+          )
+        : (fetch as NonNullable<typeof fetch>)(url, init);
+    await expect(runDestroy(s.deps, { services: services(s) })).rejects.toThrow();
+    s.deps.fetch = fetch;
+    await runDestroy(s.deps, { services: services(s) });
+    expect(s.records().updater).toEqual([]);
+  });
+
   it("keeps the outside check while another environment is at home", async () => {
     const s = await deployedAtHome();
     const plan = await readArtifact("plan", s.deps.paths.files.plan);

@@ -548,7 +548,7 @@ describe.skipIf(!findExecutable("git"))("leaving home on one server", () => {
     // the records' deletion (found by the live home pass, H7).
     expect(planned).toMatchObject({
       leaveHomeHostPlanHash: hostHash,
-      homeRecordsPlanHash: recordsHash,
+      homeRecordsPlanHashes: [recordsHash],
     });
 
     await provision(s, {
@@ -842,19 +842,44 @@ describe.skipIf(!findExecutable("git"))("another domain for an app at home (#607
   it("--plan-only shows the deletion with its hash, which approves it", async () => {
     const s = await stays();
     const planned = await provision(s, { planOnly: true });
-    expect(planned.homeRecordsPlanHash).toMatch(/^[0-9a-f]{64}$/);
-    expect(s.deps.reporter.text()).toContain(planned.homeRecordsPlanHash as string);
+    const [hash = ""] = planned.homeRecordsPlanHashes ?? [];
+    expect(hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(s.deps.reporter.text()).toContain(hash);
     expect(s.updaterRecords()).toEqual([`A ${NAME}`, `AAAA ${NAME}`]);
     await provision(s, {
       approveHashes: [
         planned.hostPlanHash,
-        planned.homeRecordsPlanHash,
+        hash,
         planned.planHash,
         planned.cloudflarePlanHash,
       ].filter((hash) => hash !== undefined),
     });
-    expect(deletions(s)[0]?.planHash).toBe(planned.homeRecordsPlanHash);
+    expect(deletions(s)[0]?.planHash).toBe(hash);
     expect(s.updaterRecords()).toEqual([]);
+  });
+
+  it("--plan-only gives the hash of each deletion when several names are left", async () => {
+    let refuse = true;
+    const s = await stays({ answer: (request) => !(refuse && isDeletion(request)) });
+    await provision(s);
+    // Another change of the domain, while the records of the first name are still there.
+    const branch = (await s.git(s.root, "rev-parse", "--abbrev-ref", "HEAD")).trim();
+    await s.git(s.root, "checkout", "-q", "main");
+    await s.git(s.root, "merge", "-q", branch);
+    const plan = await readArtifact("plan", s.deps.paths.files.plan);
+    await writeArtifact("plan", s.deps.paths.files.plan, {
+      ...plan,
+      dns: { ...plan.dns, domain: "third.example.com" },
+    });
+    s.zone.records.push(
+      ...s.zone.records
+        .filter((record) => record.name === NAME && record.type === "A")
+        .map((record) => ({ ...record, id: "f".repeat(32), name: NEW })),
+    );
+    refuse = false;
+    const { homeRecordsPlanHashes = [] } = await provision(s, { planOnly: true });
+    expect(new Set(homeRecordsPlanHashes).size).toBe(2);
+    for (const hash of homeRecordsPlanHashes) expect(s.deps.reporter.text()).toContain(hash);
   });
 
   it("leaving home with another domain, deletes what the server's updater kept, not the new name's", async () => {
