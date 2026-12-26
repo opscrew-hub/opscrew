@@ -757,7 +757,8 @@ function remainingOnOwnServer(input: {
   others: readonly string[];
   /** Portainer runs on the server (shared by the apps). */
   portainer: boolean;
-  files: DeploymentFiles;
+  /** Absent when the app goes on elsewhere. */
+  files: DeploymentFiles | undefined;
   /** A second app's first app, whose server OpsCrew created: its setup and the edge stay. */
   firstApp?: string;
   /** The own server OpsCrew created, which the teardown deleted with everything on it. */
@@ -773,12 +774,20 @@ function remainingOnOwnServer(input: {
             ...deploySecretsLeft(github, { plan, removed: input.secretsRemoved }),
             ...(plan.mailServer !== undefined
               ? [
-                  `The deployment files in the repository (${files.folder}/): \`${files.provision}\` creates a new ${vm.noun} from them.`,
+                  ...(files === undefined
+                    ? []
+                    : [
+                        `The deployment files in the repository (${files.folder}/): \`${files.provision}\` creates a new ${vm.noun} from them.`,
+                      ]),
                 ]
               : [
                   containerImagesLeft(github, plan),
                   ...zeroTrustLeft(plan),
-                  `The deployment files in the repository (${files.folder}/ and ${plan.cicd.workflowPath}). Pushes still build an image, but the deploy step fails until \`${files.provision}\` creates a new ${vm.noun} from these files.`,
+                  ...(files === undefined
+                    ? []
+                    : [
+                        `The deployment files in the repository (${files.folder}/ and ${plan.cicd.workflowPath}). Pushes still build an image, but the deploy step fails until \`${files.provision}\` creates a new ${vm.noun} from these files.`,
+                      ]),
                 ]),
             `The ${vm.noun}'s address and login in .opscrew/server.json are cleared with it, and the project's SSH deploy key on this computer stays: \`opscrew interview\` asks about a new ${vm.noun} again.`,
           ]
@@ -814,12 +823,20 @@ function remainingOnOwnServer(input: {
     ...deploySecretsLeft(github, { plan, removed: input.secretsRemoved }),
     ...(plan.mailServer !== undefined
       ? [
-          `The deployment files in the repository (${files.folder}/): \`${files.provision}\` sets the mail server up again from them.`,
+          ...(files === undefined
+            ? []
+            : [
+                `The deployment files in the repository (${files.folder}/): \`${files.provision}\` sets the mail server up again from them.`,
+              ]),
         ]
       : [
           containerImagesLeft(github, plan),
           ...zeroTrustLeft(plan),
-          `The deployment files in the repository (${files.folder}/ and ${plan.cicd.workflowPath}). Pushes still build an image, but the deploy step fails until \`${files.provision}\` prepares your server again from these files.`,
+          ...(files === undefined
+            ? []
+            : [
+                `The deployment files in the repository (${files.folder}/ and ${plan.cicd.workflowPath}). Pushes still build an image, but the deploy step fails until \`${files.provision}\` prepares your server again from these files.`,
+              ]),
         ]),
     "How OpsCrew reaches your server (.opscrew/server.json) with its confirmed host key, and the project's SSH deploy key on this computer, kept so a new deployment can reuse them.",
   );
@@ -1790,7 +1807,7 @@ export async function destroyOwnServer(
     removedApp: removeApp,
     others,
     portainer: facts?.portainer.installed ?? false,
-    files: await deploymentFiles(deps, plan),
+    files: options.moved === true ? undefined : await deploymentFiles(deps, plan),
     ...(shares !== undefined ? { firstApp: shares.app } : {}),
     ...(vm !== undefined ? { vm } : {}),
   });

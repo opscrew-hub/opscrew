@@ -322,3 +322,13 @@ export async function filesLeft(side: BackSide): Promise<{ uncopied: number; any
   }
   return left;
 }
+
+/** The files that the move copied and that the app's bucket at the cloud no longer has. */
+export async function filesGone(side: BackSide): Promise<number> {
+  const kept = await readValidJson(copiedFile(side), CopiedSchema);
+  if (kept?.startedAt !== moveOf(side.base).startedAt || kept.files.length === 0) return 0;
+  const store = await filesAt(side);
+  if (store === undefined) return 0;
+  const there = new Set((await currentFiles(store)).map(({ name }) => name));
+  return kept.files.filter(([name]) => !there.has(name)).length;
+}

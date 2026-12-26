@@ -144,6 +144,11 @@ export interface DestroyOptions {
    * runs there, and approves nothing.
    */
   skipOtherAppsCheck?: boolean;
+  /**
+   * A move deletes the side that the app left: the app goes on elsewhere, so its deployment files
+   * aren't named among what remains.
+   */
+  moved?: boolean;
   /** `--plan-only`: the plan of the servers on demand is shown too, before {@link confirm}. */
   planOnly?: boolean;
 }

@@ -24,7 +24,7 @@ import { changeCheckPause } from "../check/pause";
 import { workflowBranch } from "../environments/branches";
 import { withDeploysPaused } from "../move/deploys";
 import { managedCloudVariables } from "../provision/publish";
-import { approveManagedDns, validationPairs, zoneHolds } from "../shared/managed-dns";
+import { approveManagedDns, validationPairs } from "../shared/managed-dns";
 import { pollUntil } from "../shared/wait";
 import { requireOldSideOpen } from "./closed";
 import { movedDatabase } from "./managed-check";

@@ -618,7 +618,8 @@ function remainingAfterDestroy(input: {
   secretsRemoved: readonly string[];
   /** `--delete-data`: the bucket goes with the app's data; otherwise it is said to stay. */
   bucketDeleted: boolean;
-  files: DeploymentFiles;
+  /** Absent when the app goes on elsewhere. */
+  files: DeploymentFiles | undefined;
 }): string[] {
   const { plan, texts, github, files } = input;
   const bucket = input.bucketDeleted ? undefined : bucketKept(plan);
@@ -634,12 +635,20 @@ function remainingAfterDestroy(input: {
     ...deploySecretsLeft(github, { plan, removed: input.secretsRemoved }),
     ...(plan.mailServer !== undefined
       ? [
-          `The deployment files in the repository (${files.folder}/): \`${files.provision}\` creates a new ${texts.noun} from them.`,
+          ...(files === undefined
+            ? []
+            : [
+                `The deployment files in the repository (${files.folder}/): \`${files.provision}\` creates a new ${texts.noun} from them.`,
+              ]),
         ]
       : [
           containerImagesLeft(github, plan),
           ...zeroTrustLeft(plan),
-          `The deployment files in the repository (${files.folder}/ and ${plan.cicd.workflowPath}). Pushes still build an image, but the deploy step fails until \`${files.provision}\` creates a new ${texts.noun} from these files.`,
+          ...(files === undefined
+            ? []
+            : [
+                `The deployment files in the repository (${files.folder}/ and ${plan.cicd.workflowPath}). Pushes still build an image, but the deploy step fails until \`${files.provision}\` creates a new ${texts.noun} from these files.`,
+              ]),
         ]),
     "The project's SSH deploy key on this computer, kept so a new deployment can reuse it.",
   ];
@@ -1177,7 +1186,7 @@ async function destroyDeployment(
     github,
     secretsRemoved,
     bucketDeleted: options.deleteData === true,
-    files: await deploymentFiles(deps, plan),
+    files: options.moved === true ? undefined : await deploymentFiles(deps, plan),
   });
   // The extra servers' snapshots and kept backups, each by its name at the provider.
   remaining.push(...extraServersRemaining(plan, snapshotIds, earlier, snapshots));

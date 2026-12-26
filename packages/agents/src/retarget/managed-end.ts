@@ -167,6 +167,7 @@ async function destroyOldSide(
       paths: { ...deps.paths, files: { ...deps.paths.files, plan: file } },
     },
     {
+      moved: true,
       services: destroyServices(services, old),
       ...(options.snapshot === undefined ? {} : { snapshot: options.snapshot }),
       ...(options.engine === undefined ? {} : { engine: options.engine }),

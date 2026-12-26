@@ -57,6 +57,8 @@ describe.skipIf(!findExecutable("git"))("moving an app from a server to AWS (fea
 
     const finished = await finish(h);
     expect(finished).toMatchObject({ step: "finished", done: true });
+    // The app goes on: its deploys work.
+    expect([...finished.next, h.reporter.text()].join("\n")).not.toContain("the deploy step fails");
     expect(h.destroyer.applied.map(({ kind }) => kind)).toContain("destroy");
     expect(h.infra.up).toBe(true);
     const plan = await planOf(h);

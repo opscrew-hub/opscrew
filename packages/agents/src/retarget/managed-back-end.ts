@@ -46,7 +46,7 @@ import { placedEngine } from "../shared/managed-place";
 import { runPhase } from "../shared/phase-status";
 import { pollUntil } from "../shared/wait";
 import { writeStorageFiles } from "./bucket";
-import { filesLeft } from "./managed-back-copy";
+import { filesGone, filesLeft } from "./managed-back-copy";
 import { atCloud, type BackMove, type BackSide, openBack, recordedBack } from "./managed-back-side";
 import { startOld, stopOld } from "./managed-back-stop";
 import {
@@ -177,6 +177,7 @@ async function adoptRecords(move: BackMove): Promise<void> {
 async function destroyOld(
   move: BackMove,
   options: Pick<FinishRetargetOptions, "engine">,
+  began: boolean,
 ): Promise<OrStop<readonly string[]>> {
   const { base, cloud, deps, old } = move;
   const engine = placedEngine(
@@ -188,6 +189,8 @@ async function destroyOld(
   // `--abort` stays possible until the removal itself is approved.
   const approvals: PhaseDeps["approvals"] = Object.assign(Object.create(deps.approvals), {
     request: async (request: ApprovalRequest) => {
+      // Last, so that nobody empties the bucket for a removal that is refused for another reason.
+      if (!began && removes(request)) await requireFilesTaken(move);
       const record = await deps.approvals.request(request);
       if (record.approved && removes(request)) await noteMove(move, { finishing: true });
       return record;
@@ -215,7 +218,6 @@ async function finish(move: BackMove, options: FinishRetargetOptions): Promise<R
   const { finishing, removed } = await readMoveRecord(move);
   if (finishing !== true) {
     await requireServed(move);
-    await requireFilesTaken(move);
     deps.reporter.info(
       `The app is served from ${words}. This deletes its infrastructure on ${cloud}, its data there included, and there is no way back after it. Run \`${FINISH_COMMAND}\` again if it stops halfway.`,
     );
@@ -223,7 +225,7 @@ async function finish(move: BackMove, options: FinishRetargetOptions): Promise<R
   let left: readonly string[] = [];
   if (removed !== true) {
     await adoptRecords(move);
-    const gone = await destroyOld(move, options);
+    const gone = await destroyOld(move, options, finishing === true);
     if ("stop" in gone) return gone.stop;
     left = gone.value;
     await noteMove(move, { removed: true });
@@ -590,9 +592,6 @@ async function goBack(move: BackMove): Promise<RetargetResult | undefined> {
   );
 }
 
-/** Lines of `opscrew destroy` that aren't so when the app goes on at the cloud. */
-const NOT_LEFT = ["The deployment files in the repository", "The project's SSH deploy key"];
-
 /**
  * Deletes the new server's side as `opscrew destroy --delete-data` does: the server OpsCrew made, or
  * only the app on the user's own; its bucket, its deploy secrets and what is in Cloudflare for it.
@@ -631,6 +630,7 @@ async function destroyNew(
   const gone = await orStop(base, { ...fresh, state, paths }, (watched) =>
     runDestroy(watched, {
       deleteData: true,
+      moved: true,
       snapshot: false,
       services: destroyServices(services, made),
       ...(options.engine === undefined ? {} : { engine: options.engine }),
@@ -638,9 +638,7 @@ async function destroyNew(
     }),
   );
   if ("stop" in gone) return gone;
-  const remaining = gone.value.remaining.filter(
-    (line) => !NOT_LEFT.some((start) => line.startsWith(start)),
-  );
+  const { remaining } = gone.value;
   return { value: { plan: await readArtifact("plan", file), remaining } };
 }
 
@@ -660,6 +658,55 @@ async function oldDeployFiles(move: BackMove): Promise<string[]> {
     }
   }
   return changed;
+}
+
+/**
+ * After the copy, before anything starts or stops: the app at the cloud would come back without the
+ * files that aren't in its bucket there any more, and the abort deletes the new bucket, which has them.
+ */
+async function requireFilesThere(side: BackSide): Promise<void> {
+  const { base, cloud, deps, old } = side;
+  const { abort: begun, startedAt, step } = moveOf(base);
+  if (begun !== undefined || stepBefore(step, "migrated")) return;
+  const bucket = base.plan.storage?.objectStorage?.bucket;
+  if (bucket === undefined) return;
+  const gone = await filesGone(side);
+  if (gone === 0) return;
+  const words = newWords(side);
+  const one = gone === 1;
+  const what = `${one ? "1 file" : `${gone} files`} that the move copied ${one ? "is" : "are"} no longer in the app's bucket on ${cloud}`;
+  const where = `${one ? "It is" : "They are"} in the new bucket ${bucket} of the app on ${words}`;
+  const hint = `Copy ${one ? "it" : "them"} back to the app's bucket on ${cloud}, then run \`${ABORT_COMMAND}\` again, or run \`${FINISH_COMMAND}\` to keep the app on ${words}.`;
+  if (!deps.interactive) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${what}. ${where}, which \`${ABORT_COMMAND}\` deletes. Nothing was changed.`,
+      { hint: `${hint} To go back without ${one ? "it" : "them"}, run the command in a terminal.` },
+    );
+  }
+  const planHash = sha256Hex(
+    canonicalJson({ action: "retarget-back-without-files", app: old.app.name, gone, startedAt }),
+  );
+  const details = [
+    `${what}. ${where}.`,
+    `If you go on, the app comes back on ${cloud} without ${one ? "it" : "them"}, and this abort then deletes the new bucket too: ${one ? "the file is" : "the files are"} lost for good.`,
+    `To keep ${one ? "it" : "them"}, decline and copy ${one ? "it" : "them"} back first.`,
+    `Hash (SHA-256): ${planHash}`,
+  ].join("\n");
+  deps.reporter.info(details);
+  const approval = await deps.approvals.request({
+    kind: "host-apply",
+    title: `Go back to ${cloud} without ${one ? "1 file" : `${gone} files`} of the app`,
+    details,
+    planHash,
+    confirmPhrase: old.app.name,
+  });
+  if (approval.approved) return;
+  throw new OpsCrewError(
+    "APPROVAL_REFUSED",
+    `Going back without the app's files was not approved. Nothing was changed.`,
+    { hint },
+  );
 }
 
 async function abort(
@@ -737,6 +784,7 @@ export async function abortBackMove(
       );
     }
     const sent = await visitorsThere(side);
+    await requireFilesThere(side);
     if (!sent) {
       // Users first: nothing else is needed to start the app at the cloud again before the switch.
       await clearInterrupted(side);

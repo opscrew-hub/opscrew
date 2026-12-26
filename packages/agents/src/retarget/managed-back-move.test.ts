@@ -272,11 +272,37 @@ describe.skipIf(!findExecutable("git"))("a move from AWS to a server (feature 10
       "1 file in the app's bucket on AWS changed",
     );
     for (const one of h.versions) if (one.name === "d.png") Object.assign(one, { current: false });
+    // Asked last: nobody empties it for an end that something else refuses.
+    h.hosts.host(h.server.ipv4).app = false;
+    expect((await caught(finish(h))).message).toContain("does not serve the app yet");
+    h.hosts.host(h.server.ipv4).app = true;
     expect((await caught(finish(h))).message).toContain("deletes a bucket only once it is empty");
     expect(h.infra.up).toBe(true);
     h.versions.length = 0;
     expect(await finish(h)).toMatchObject({ step: "finished", done: true });
     expect(h.infra.up).toBe(false);
+  });
+
+  it("says before a way back that the cloud's bucket was emptied", async () => {
+    const files = { "a.png": "one", "b.png": "two" };
+    const h = await switched({ files });
+    h.versions.splice(0, 1);
+    const { answer } = h.handler;
+    h.handler.answer = (request) => !request.title.includes("without 1 file") && answer(request);
+    const seen = h.kill.seen.length;
+    expect((await caught(abort(h))).message).toContain("Nothing was changed");
+    expect(h.kill.seen.slice(seen)).toEqual([]);
+    const asked = h.handler.requests.find(({ title }) => title.includes("without 1 file"));
+    expect(asked).toMatchObject({ confirmPhrase: APP });
+    expect(asked?.details).toContain("in the new bucket");
+    atServer(h);
+    // A script stops there.
+    h.deps.interactive = false;
+    expect((await caught(abort(h))).message).toContain("1 file that the move copied is no longer");
+    h.deps.interactive = true;
+    h.handler.answer = answer;
+    expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+    atCloud(h);
   });
 
   it("goes by hashes alone in a script, and by the user's own DNS", async () => {
