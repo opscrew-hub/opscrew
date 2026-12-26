@@ -212,6 +212,9 @@ describe("stopping a Lambda function and a Lightsail service (feature 104)", () 
       await lambda.stop();
       expect(lambda.asked).toEqual(["noted", "PUT 0"]);
       expect(lambda.waits).toHaveLength(2);
+      // Right after a stop that returned, nothing it stopped still runs.
+      await lambda.stop({ again: true });
+      expect(lambda.waits).toHaveLength(2);
       await lambda.start(lambda.notes[0] ?? {});
       expect(lambda.asked.at(-1)).toBe(back);
     },

@@ -48,8 +48,6 @@ import {
   loginsVersion,
   newPostgresOptions,
   poolerLine,
-  swarmLoginsLine,
-  swarmPostgres,
 } from "./postgres-logins";
 import {
   defaultStorageOffer,
@@ -783,10 +781,13 @@ function unique(name: string, taken: ReadonlySet<string>): string {
   return `${name}-${i}`;
 }
 
+/** The workers and cron jobs of a plan, whose edits a design keeps, and when it was written. */
+export type PlannedProcesses = Pick<DeployPlan, "processes" | "updatedAt">;
+
 interface WorkersInput {
   facts: ProjectFacts;
   requirements: Requirements;
-  previous: DeployPlan | undefined;
+  previous: PlannedProcesses | undefined;
   /** True when the interview was answered after the previous plan was written. */
   answeredLater: boolean;
   /** Service names, which a worker's name must not take. */
@@ -919,7 +920,11 @@ export function cronName(route: string): string {
  * job among them once planned (a previous job that runs the same file, whatever its arguments). A
  * new job takes a name no previous command job has.
  */
-function cronFor(facts: ProjectFacts, previous: DeployPlan | undefined, notes: Notes): CronJob[] {
+function cronFor(
+  facts: ProjectFacts,
+  previous: PlannedProcesses | undefined,
+  notes: Notes,
+): CronJob[] {
   const before = previous?.processes.cron ?? [];
   const taken = new Set(before.flatMap((job) => (job.command === undefined ? [] : [job.name])));
   const jobs: CronJob[] = [];
@@ -1259,14 +1264,14 @@ export function designComponents(input: {
   requirements: Requirements;
   /** The plan being replaced, whose component edits are kept. */
   previous?: DeployPlan | undefined;
+  /** Without a `previous`: the workers and cron jobs that the app runs elsewhere. */
+  running?: PlannedProcesses | undefined;
   /** The inspected vCPUs of the user's own server, which decide whether Dragonfly is offered. */
   vcpus?: number | undefined;
   /** Optional merge applied to the designed components before component lines are generated. */
   merge?: ((components: Components) => Components) | undefined;
   /** The chosen image builder, when known: builders other than `own-dockerfile` drop absolute image folders. */
   builder?: ImageBuilder | undefined;
-  /** The app runs on a Docker Swarm in Portainer: PostgreSQL has one login ({@link swarmPostgres}). */
-  swarm?: boolean | undefined;
   /** The storage server of kind `s3` (076): the bucket is its Garage's. */
   storageServer?: string | undefined;
 }): DesignedComponents {
@@ -1274,8 +1279,10 @@ export function designComponents(input: {
   const lines: string[] = [];
   const warnings: string[] = [];
   const notes: Notes = { kept: [], changed: [] };
-  const answeredLater =
-    previous !== undefined && Date.parse(requirements.answeredAt) > Date.parse(previous.updatedAt);
+  const answeredAfter = (plan: PlannedProcesses | undefined) =>
+    plan !== undefined && Date.parse(requirements.answeredAt) > Date.parse(plan.updatedAt);
+  const answeredLater = answeredAfter(previous);
+  const running = previous ?? input.running;
   const keeps = keepsExternal(facts, requirements.keepExternalServices);
   // A Portainer target and this computer cannot run the engines that need a setting of the Docker
   // host: they stay where the app reaches them, with the line that says why.
@@ -1332,25 +1339,24 @@ export function designComponents(input: {
     dragonflyFits === false
       ? withoutChosenDragonfly(fresh, previous?.services, input.vcpus ?? 0, notes)
       : previous?.services;
-  const resolved = resolveVariables(
+  const services = resolveVariables(
     withBullmqLocks(keepServices(fresh, before, notes), usesBullmq(facts)),
     lines,
   );
-  const services = input.swarm === true ? resolved.map(swarmPostgres) : resolved;
   warnings.push(...hashtagWarnings(services));
   if (dragonflyFits === false) warnings.push(...oneThreadWarnings(services, input.vcpus ?? 0));
   const workers = workersFor(
     {
       facts,
       requirements,
-      previous,
-      answeredLater,
+      previous: running,
+      answeredLater: answeredAfter(running),
       serviceNames: new Set(services.map((s) => s.name)),
     },
     notes,
     warnings,
   );
-  const cron = cronFor(facts, previous, notes);
+  const cron = cronFor(facts, running, notes);
   const memoryMb = previous?.app.memoryMb ?? APP_MEMORY_MB;
   if (memoryMb !== APP_MEMORY_MB) notes.kept.unshift(`the app's memory (${memoryMb} MB)`);
 
@@ -1401,7 +1407,7 @@ export function designComponents(input: {
     ...(filtered.storage === undefined ? {} : { storage: filtered.storage }),
   };
 
-  lines.push(...componentLines(components, facts, input.swarm === true));
+  lines.push(...componentLines(components, facts));
   lines.push(...filtered.lines);
   lines.push(...externalLines(facts, externalServices, settingProblem));
   const bucketLine =
@@ -1435,11 +1441,8 @@ export function designComponents(input: {
   };
 }
 
-/**
- * The components, one plain sentence each, with each licence that is not permissive (FR-1327);
- * on a Docker Swarm (`swarm`), PostgreSQL's single login.
- */
-function componentLines(components: Components, facts: ProjectFacts, swarm: boolean): string[] {
+/** The components, one plain sentence each, with each licence that is not permissive (FR-1327). */
+function componentLines(components: Components, facts: ProjectFacts): string[] {
   const lines: string[] = [];
   for (const service of components.services) {
     const spec = serviceSpec(service.kind);
@@ -1452,11 +1455,9 @@ function componentLines(components: Components, facts: ProjectFacts, swarm: bool
       ...brokerLoginLine(service),
       ...(service.kind !== "postgres"
         ? []
-        : swarm
-          ? [swarmLoginsLine(service)]
-          : !loginsVersion(service.version)
-            ? [loginsUpgradeNotice(service)]
-            : []),
+        : !loginsVersion(service.version)
+          ? [loginsUpgradeNotice(service)]
+          : []),
       ...(postgresPooler(service) ? [poolerLine(service)] : []),
     );
   }

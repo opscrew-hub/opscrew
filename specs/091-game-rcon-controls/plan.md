@@ -389,7 +389,11 @@ The commands and the answers, with their sources, are in #634, sections 2 and 3.
 - **No name on a console line** (FR-9153 stays). Where a game acts on names, use a form that takes the checked
   id: in Minecraft `kick <uuid>`, and `execute as <uuid> run ban @s` where `ban` refuses a UUID. The builder
   reads in Mojang's `server.jar` which forms the supported versions take. A handler that works only with a
-  name is left out, and the issue gets the finding: only the founder can widen that rule.
+  name is left out of T9119 to T9121, and the issue gets the finding.
+- **Games that act only on names** (the founder, 2026-12-26): later dialects may send one under ADR 0043's
+  #634 conditions. One shared function checks and places the name for every dialect; a dialect gives only its
+  allowed characters, its quoting and how the game compares names. Its tests feed it quotes, `;`, line breaks,
+  selectors, numbers, names that are part of another, and two players of one name: nothing is sent.
 - **Which handlers a dialect has** is only what #634 confirms. No `players.ban` in Minecraft, no bans in id's
   games, no kick in Enemy Territory.
 - **`nativeServerScript` becomes a list**, `nativeServerScripts`; the plan, SecOps and the config file's name

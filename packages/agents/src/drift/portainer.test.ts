@@ -3,7 +3,7 @@ import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path";
 import { findExecutable } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { serviceSpec } from "@opscrew/iac-templates";
+import { PORTAINER_STAGE_MARK, serviceSpec } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   DeployPlanSchema,
@@ -266,6 +266,32 @@ describe.skipIf(!findExecutable("git"))("opscrew drift for the user's Portainer"
     report = await drift(s);
     expect(titles(report)).toEqual([
       `compose.yaml on the opscrew-deploy branch of acme/shop differs from OpsCrew's template with the image ${APP_IMAGE}`,
+    ]);
+  });
+
+  it("accepts a Swarm's stack of any deploy, and names one that stopped before the new version (#619)", async () => {
+    const base = swarmPlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, releaseCommand: "npm run migrate" },
+    });
+    const s = await deployed({ plan, swarm: true });
+    const content = await deployImage(s);
+    // The deploy workflow names its own run in the file.
+    const written = content.replace(/(?<=OPSCREW_RUN: )\S+/g, "51896955498-1");
+    expect(written).not.toBe(content);
+    await writeBranch(s.bare, "opscrew-deploy", written);
+    let report = await drift(s);
+    expect(report.portainer?.differences).toEqual([]);
+
+    await writeBranch(
+      s.bare,
+      "opscrew-deploy",
+      `${PORTAINER_STAGE_MARK} the release command.\n${written}`,
+    );
+    report = await drift(s);
+    expect(titles(report)).toEqual([
+      "The last deploy stopped before the app's new version: the opscrew-deploy branch of acme/shop holds a stage of it",
     ]);
   });
 

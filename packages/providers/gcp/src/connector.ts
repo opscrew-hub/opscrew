@@ -23,7 +23,7 @@ import { gcpAppParts, startGcpApp, stopGcpApp } from "./app-stop";
 import { emptyGcpBucket, gcpBucketName, readGcpBucket } from "./bucket";
 import { runGcpDataTask } from "./data-task";
 import { gcpDatabaseCopies } from "./database-copy";
-import { deleteGcpDump, startGcpDumpUpload } from "./dump-upload";
+import { deleteGcpDump, openGcpDump, startGcpDumpUpload } from "./dump-upload";
 import { gcpFileKeys } from "./file-keys";
 import { gcpFileRules, gcpFileStore } from "./file-store";
 import { gcpJobName, gcpWorkerPoolName } from "./processes";
@@ -754,6 +754,8 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       return { written };
     },
 
+    readSecret: ({ name }) => secretValue(name, "secret"),
+
     async storedSecrets({ appName, environment, names }): Promise<readonly string[]> {
       const stored: string[] = [];
       for (const name of names) {
@@ -865,6 +867,10 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     appParts: (input) => gcpAppParts({ fetch: gcpFetch, refused, sleep }, input),
 
     startDumpUpload: (input) => startGcpDumpUpload({ fetch: gcpFetch, refused, deps }, input),
+    openDump: (input) => {
+      const { accessToken } = readCredentials(deps.env);
+      return openGcpDump({ fetch: deps.fetch, refused, deps, accessToken }, input);
+    },
     deleteDump: (input) => deleteGcpDump({ fetch: gcpFetch, refused, deps }, input),
 
     fileStore: ({ files }) => gcpFileStore({ fetch: gcpFetch, refused, deps, sleep }, files),

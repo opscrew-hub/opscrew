@@ -407,8 +407,8 @@ export interface ManagedCloudConnector {
   }): Promise<{ readonly written: readonly string[] }>;
   /**
    * The current value of one secret (registered with the redactor), for a provider that keeps an
-   * app's secrets together in one, to change some of them; `undefined` when it has no value yet.
-   * Optional.
+   * app's secrets together in one, to change some of them, and for a value that only the store has
+   * and that the app takes along when it moves; `undefined` when it has no value yet. Optional.
    */
   readSecret?(input: {
     readonly region: string;
@@ -436,6 +436,11 @@ export interface ManagedCloudConnector {
     input: ManagedRunningApp & {
       /** Stops the workers and jobs alone. */
       readonly keepWeb?: boolean;
+      /**
+       * The caller's last call returned a moment ago, and it started nothing since: where a compute
+       * doesn't say what still runs, only what this call stops is waited for.
+       */
+      readonly again?: boolean;
       readonly note: (ran: ManagedStoppedApp) => Promise<void>;
     },
   ): Promise<void>;
@@ -528,6 +533,13 @@ export interface ManagedCloudConnector {
   startDumpUpload?(
     input: ManagedCloudDumpPlace & { readonly bytes: number },
   ): Promise<ManagedCloudDumpUpload>;
+  /**
+   * Where the app's new server reads a file that a `dump` left in the data task's bucket (or in the
+   * app's container registry, see `ManagedCloudDumpRead.sealed`): an address that gives that one file
+   * and nothing else, for a few hours. Whoever has it can read the app's data, so it is secret.
+   * Called only after an approval that names the move (feature 104). Optional.
+   */
+  openDump?(input: ManagedCloudDumpPlace): Promise<ManagedCloudDumpRead>;
   /** Deletes such a file; one that isn't there is no error. Optional. */
   deleteDump?(input: ManagedCloudDumpPlace): Promise<void>;
   /**
@@ -780,6 +792,18 @@ export interface ManagedCloudDumpPart {
   readonly bytes: number;
 }
 
+/** Where one `GET` reads a dump's file. A `range` header may ask for the rest of it. */
+export interface ManagedCloudDumpRead {
+  readonly url: string;
+  readonly headers: Readonly<Record<string, string>>;
+  /**
+   * Set where the file is encrypted, as `ManagedCloudSealedDump` says: the name it is bound to and
+   * its key in Base64, which is secret. The address then redirects once, to one that takes none of
+   * `headers`.
+   */
+  readonly sealed?: { readonly name: string; readonly key: string };
+}
+
 /** How a run of the data task ended. */
 export interface ManagedCloudDataTaskEnd {
   /** The lines the task printed, in their order, redacted. */
@@ -837,6 +861,12 @@ export interface ManagedCloudFileStore {
   ): Promise<ManagedCloudFileWrite>;
   /** Deletes the file while it is `current`, which stays as an old version. */
   remove(current: ManagedCloudFileVersion): Promise<ManagedCloudFileWrite>;
+  /**
+   * Where one `GET` reads `version`, for a few hours: the app's new server copies its files from
+   * there without a sign-in to the cloud. Secret, as {@link ManagedCloudConnector.openDump}'s is, and
+   * called only after an approval that names the move (feature 104). Optional.
+   */
+  open?(version: ManagedCloudFileVersion): ManagedCloudDumpRead;
   /**
    * How many uploads in parts nobody finished: the cloud keeps and bills their parts, and no version
    * shows them (feature 109). Optional.
