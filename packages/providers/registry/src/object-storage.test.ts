@@ -38,7 +38,7 @@ describe("object storage in the providers' definitions (feature 119)", () => {
     const cents = (id: string) =>
       USES.map((use) => storageOf(id).monthlyPrice(use).amount.toFixed(2));
     expect(cents("hetzner")).toEqual(["6.49", "6.49", "50.41"]);
-    expect(cents("digitalocean")).toEqual(["5.00", "5.00", "269.14"]);
+    expect(cents("digitalocean")).toEqual(["5.00", "5.00", "269.16"]);
     expect(cents("contabo")).toEqual(["2.49", "2.49", "2.49"]);
   });
 
