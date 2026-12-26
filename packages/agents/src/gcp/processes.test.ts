@@ -567,6 +567,17 @@ describe.skipIf(python === undefined)("a deploy of the workers and jobs on Cloud
     expect(log).not.toContain("mailer is back");
   });
 
+  it("puts the others back when Google Cloud's answer about one breaks off", async () => {
+    const { workflow } = await provisioned(DECLARED);
+    const { running, imageOf, log } = await cloudAfter(workflow, ["app:1", "app:2"], {
+      1: { breaks: ["mailer"] },
+    });
+    expect(log).toContain("no answer (IncompleteRead)");
+    expect(log).toContain("mailer may not run");
+    for (const worker of ["beat", "clock"]) expect(running(worker)).toEqual(["app:1"]);
+    for (const other of ["web", "report", "tick"]) expect(imageOf(other)).toBe("app:1");
+  });
+
   it("says that one is back only when it is", async () => {
     const { workflow } = await provisioned(DECLARED);
     // The version before it doesn't start any more.

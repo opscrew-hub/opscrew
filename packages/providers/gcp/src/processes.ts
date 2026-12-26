@@ -229,7 +229,7 @@ ${workerBlock}${jobBlock}`,
 }
 
 /** Shared by the three steps, in front of each one's own part. */
-const PROGRAM = `import json, os, subprocess, sys, time, urllib.error, urllib.request
+const PROGRAM = `import http.client, json, os, subprocess, sys, time, urllib.error, urllib.request
 
 CHANGED = os.path.join(os.environ["RUNNER_TEMP"], "opscrew-processes")
 WEB = os.path.join(os.environ["RUNNER_TEMP"], "opscrew-web")
@@ -264,12 +264,12 @@ def ask(path, change=None, fields="", tries=3):
     except urllib.error.HTTPError as error:
         try:
             said = json.load(error)["error"]["message"]
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OSError, http.client.HTTPException):
             said = "nothing more"
         if error.code < 500:
             raise Refused(f"HTTP {error.code}, {' '.join(said.split())}") from None
         problem = f"HTTP {error.code}, {' '.join(said.split())}"
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, http.client.HTTPException) as error:
         problem = f"no answer ({type(error).__name__})"
     if change is not None or tries < 2:
         raise Refused(problem)
