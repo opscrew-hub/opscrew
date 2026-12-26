@@ -62,7 +62,7 @@ export async function runAzureDataTask(
       url: string,
       payload?: unknown,
     ) => Promise<Answer>;
-    readonly finished: (started: ArmAnswer, what: string) => Promise<void>;
+    readonly finished: (started: ArmAnswer, what: string) => Promise<unknown>;
     readonly refused: (what: string, answer: Answer, group: string) => Error;
     readonly vaultRoleHint: (vault: string) => string;
     readonly apiVersions: { readonly containerApps: string; readonly vault: string };

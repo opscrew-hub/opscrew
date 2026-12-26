@@ -36,7 +36,7 @@ interface Tools {
   readonly arm: (method: "GET" | "POST", path: string) => Promise<Answer>;
   readonly refused: (what: string, answer: Answer, group: string) => Error;
   /** Waits for a change that Azure goes on with after its answer. */
-  readonly finished: (started: Answer, what: string) => Promise<void>;
+  readonly finished: (started: Answer, what: string) => Promise<unknown>;
   /** The name of the app's App Service, which has a part of the subscription's in it. */
   readonly webApp: (app: ManagedRunningApp) => string;
   readonly sleep: (ms: number) => Promise<void>;
