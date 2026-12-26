@@ -28,10 +28,11 @@ import {
   type LinuxGsmFacts,
   linuxGsmUser,
 } from "@opscrew/connector-ssh-host";
-import type { RemoteExec, RenderedFile } from "@opscrew/contracts";
+import type { RemoteExec } from "@opscrew/contracts";
 import { sha256Hex } from "@opscrew/core";
 import { materializeFixture } from "@opscrew/core/testing";
 import {
+  type RenderedFile,
   renderDeployment,
   renderGameAgentBounds,
   renderWorkflowFiles,
