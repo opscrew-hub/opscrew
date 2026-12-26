@@ -1186,3 +1186,42 @@ describe.skipIf(!findExecutable("git"))("the workers of an app that moves (featu
     },
   );
 });
+
+describe.skipIf(!findExecutable("git"))("a domain changed by hand during a move (#607)", () => {
+  it.each(["aws", "azure", "gcp"] as const)(
+    "loses no record on %s while the move can still go back",
+    async (cloud) => {
+      const h = await cloudHarness({ cloud });
+      const before = visits(h);
+      // The infrastructure is there and the record that proves the domain, and nothing after them.
+      Object.assign(h.kill, { on: "Cloudflare", after: true });
+      await run(h, { to: cloud }).catch(() => undefined);
+      expect(h.kill.dead).toBe(true);
+      Object.assign(h.kill, { on: undefined, after: false, dead: false });
+      const at = () =>
+        h.zone.records
+          .filter(({ name }) => name.endsWith(DOMAIN))
+          .map(({ type, name, content }) => `${type} ${name} ${content}`);
+      const records = at();
+      expect(records.length).toBeGreaterThan(before.length);
+
+      const plan = await planOf(h);
+      await writeArtifact("plan", h.paths.files.plan, {
+        ...plan,
+        dns: { ...plan.dns, domain: "store.example.com" },
+      });
+      await run(h).catch(() => undefined);
+      expect(everythingPrinted(h)).toContain(`${APP} leaves ${DOMAIN} during its move`);
+      expect(at()).toEqual(expect.arrayContaining(records));
+      expect(h.handler.requests.filter(({ title }) => title.startsWith("Delete the"))).toEqual([]);
+
+      await writeArtifact("plan", h.paths.files.plan, {
+        ...(await planOf(h)),
+        dns: plan.dns,
+      });
+      expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+      expect(visits(h)).toEqual(before);
+      expect(old(h)).toMatchObject({ app: true, db: DATA });
+    },
+  );
+});

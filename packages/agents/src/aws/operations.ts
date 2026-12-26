@@ -35,6 +35,7 @@ import {
   appBucketName,
   bucketAtDestroy,
   bucketStatusLines,
+  endDestroy,
   type MovedAway,
 } from "../shared/cloud-bucket-life";
 import { dataTaskInput } from "../shared/data-task";
@@ -51,6 +52,7 @@ import {
   takeManagedSnapshot,
   writeManagedSecrets,
 } from "../shared/managed-cloud";
+import { notedDomain } from "../shared/managed-dns-left";
 import {
   outputsBeforeDestroy,
   removeManagedDns,
@@ -866,23 +868,28 @@ async function destroy(
     if (clearRecordAfterDestroy) await clearOidcRecord(deps, plan, target);
     // Only now that the resources are gone: the records OpsCrew wrote for them.
     // As `runAwsProvision` wrote them: ACM's validation CNAMEs and the record to `app_endpoint`.
-    const written = writtenRecords(plan, outputs, {
-      validation: "acm_validation_records",
-      type: "CNAME",
-      address: outputs.app_endpoint,
-      www: awsCloudFrontLiveNames(target)?.includes(`www.${plan.dns.domain}`) === true,
-    });
-    const { left } = await removeManagedDns(deps, {
-      ...(options.backAt === undefined ? {} : { backAt: options.backAt }),
+    const noted = await notedDomain(deps.paths);
+    const live = awsCloudFrontLiveNames(target) ?? [];
+    const written = writtenRecords(
       plan,
-      provider: "AWS",
-      ...written,
-    });
-    return {
-      planSummary,
-      destroyed: true,
-      recordsLeft: [...(left === undefined ? [] : [left]), ...(await bucket.finish())],
-    };
+      outputs,
+      {
+        validation: "acm_validation_records",
+        type: "CNAME",
+        address: outputs.app_endpoint,
+        www: [plan.dns.domain, noted].some((name) => live.includes(`www.${name}`)),
+      },
+      noted,
+    );
+    const records = () =>
+      removeManagedDns(deps, {
+        ...(options.backAt === undefined ? {} : { backAt: options.backAt }),
+        plan,
+        provider: "AWS",
+        ...written,
+      });
+    const recordsLeft = await endDestroy(deps, records, bucket);
+    return { planSummary, destroyed: true, recordsLeft };
   } finally {
     await bucket.close();
   }

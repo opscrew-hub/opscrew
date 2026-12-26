@@ -5,11 +5,13 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { chmod, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { OPSCREW_MANAGED_COMMENT } from "@opscrew/connector-cloudflare";
 import type {
   ManagedCloudBucket,
   ManagedCloudConnector,
   ManagedCloudFileVersion,
 } from "@opscrew/contracts";
+import type { OpsCrewError } from "@opscrew/core";
 import type { DeployPlan, ProjectFacts } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { runAwsDestroy, runAwsDrift, runAwsStatus } from "../aws";
@@ -26,6 +28,7 @@ import {
   provisionWithValues,
   writeManagedState,
 } from "../testing/managed-cloud";
+import { fakeManagedZone } from "./__fixtures__/cloudflare-zone";
 
 const NAME = "theappsfiles0a1b2c3d";
 type Cloud = (typeof MANAGED_CLOUDS)[number];
@@ -497,6 +500,91 @@ describe.each(MANAGED_CLOUDS)("109 opscrew destroy of an app with files on %s", 
     expect((await destroy()).remaining).toEqual([]);
     expect(bucket.done).toEqual(["plans in place", "applies"]);
     expect(cloud.calls.map(({ method }) => method)).not.toContain("bucket");
+  });
+});
+
+/** The records of the app's domain that a destroy takes from its outputs, by cloud. */
+const DOMAIN = "shop.example.com";
+const AT_DOMAIN = {
+  aws: { outputs: { app_endpoint: "lb.example.net" }, record: ["CNAME", "lb.example.net"] },
+  azure: { outputs: { app_fqdn: "app.example.net" }, record: ["CNAME", "app.example.net"] },
+  gcp: { outputs: { alb_ip: "203.0.113.9" }, record: ["A", "203.0.113.9"] },
+} as const;
+
+describe.each(MANAGED_CLOUDS)("a destroy of an app with a domain and files on %s", (id) => {
+  const both = async (options: { records?: boolean; token?: boolean } = {}) => {
+    const cf = fakeManagedZone();
+    const { outputs, record } = AT_DOMAIN[id];
+    const [type, content] = record;
+    cf.fake.addRecord(cf.zone, { type, name: DOMAIN, content, comment: OPSCREW_MANAGED_COMMENT });
+    const bucket = bucketAt();
+    /** The zone's records when the files went. */
+    const then: string[][] = [];
+    const made = await app(id, {
+      bucket,
+      outputs: { ...outputs },
+      fetch: cf.fake.fetch,
+      env: options.token === false ? {} : { CLOUDFLARE_API_TOKEN: cf.token },
+      edit: (plan) => ({
+        ...plan,
+        dns: { ...plan.dns, provider: "cloudflare", domain: DOMAIN, zone: "example.com" },
+      }),
+      approve: new ScriptedApprovalHandler(
+        ({ kind }) => kind !== "cloudflare-apply" || options.records !== false,
+      ),
+      cloud: {
+        emptyBucket: async (input) => {
+          then.push(cf.records());
+          await bucket.cloud.emptyBucket?.(input);
+        },
+      },
+    });
+    return { ...made, cf, then, line: `${type} ${DOMAIN} ${content}` };
+  };
+
+  it("deletes the records once the rest is gone, and the files last", async () => {
+    const { destroy, asked, bucket, cf, then } = await both();
+    const { remaining } = await destroy(true);
+    expect(asked.requests.map(({ kind }) => kind)).toEqual([
+      "iac-apply",
+      "iac-apply",
+      "cloudflare-apply",
+    ]);
+    expect(then).toEqual([[]]);
+    expect(bucket.done.slice(-2)).toEqual(["applies", `deletes ${NAME}`]);
+    expect(cf.records()).toEqual([]);
+    expect(remaining).toEqual([]);
+  });
+
+  it("still deletes the files when the records' deletion is refused, and says both", async () => {
+    const { destroy, bucket, cf, line } = await both({ records: false });
+    const error = (await destroy(true).catch((e: unknown) => e)) as OpsCrewError;
+    expect(bucket.done.slice(-2)).toEqual(["applies", `deletes ${NAME}`]);
+    expect(cf.records()).toEqual([line]);
+    expect(error.message).toContain("DNS records");
+    expect(error.message).toContain(`The files in ${NAME} are deleted already`);
+    expect(error.hint).toContain(DOMAIN);
+  });
+
+  it("says where the kept files are when the records' deletion is refused", async () => {
+    const { destroy, deps } = await both({ records: false });
+    await expect(destroy()).rejects.toThrow(/DNS records/);
+    expect(deps.reporter.text()).toMatch(new RegExp(`${NAME}.* stays with its files`));
+  });
+
+  it("says which records are left when the files can't be deleted either", async () => {
+    const { destroy, bucket, deps } = await both({ records: false });
+    bucket.fails = true;
+    await expect(destroy(true)).rejects.toThrow("too busy");
+    expect(deps.reporter.text()).toContain(`${DOMAIN} →`);
+  });
+
+  it("answers the records left for the user beside the kept files", async () => {
+    const { destroy } = await both({ token: false });
+    const { remaining } = await destroy();
+    expect(remaining).toHaveLength(2);
+    expect(remaining[0]).toContain(`The DNS records of ${DOMAIN}`);
+    expect(remaining[1]).toContain(NAME);
   });
 });
 

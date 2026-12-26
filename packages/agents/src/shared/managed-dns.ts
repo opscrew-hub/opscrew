@@ -82,6 +82,14 @@ export function appRecord(domain: string, address: string, purpose: string): Man
   return { type: "CNAME", name: domain, content: host, purpose };
 }
 
+/** The app's record at the plan's domain, from the `address` of an apply; none without either. */
+export function appRecords(plan: Pick<DeployPlan, "dns">, address: unknown): ManagedDnsRecord[] {
+  const { domain } = plan.dns;
+  return domain === undefined || typeof address !== "string" || address === ""
+    ? []
+    : [appRecord(domain, address, "Points the domain at the app.")];
+}
+
 /** The name/value pairs a validation output lists (`[{ name, value }]`); none when it is absent. */
 export function validationPairs(output: unknown): { name: string; value: string }[] {
   if (!Array.isArray(output)) return [];
@@ -133,7 +141,7 @@ interface Blocking {
  * target, address records OpsCrew did not create, and other records (mail, text) that a CNAME
  * can't sit beside, which are never suggested for deletion.
  */
-function blocked(app: string, command: string, records: readonly Blocking[]): OpsCrewError {
+export function blocked(app: string, command: string, records: readonly Blocking[]): OpsCrewError {
   const label = (r: Blocking) => `${r.type} ${r.name}`;
   const own = records.filter((r) => r.comment === OPSCREW_MANAGED_COMMENT);
   const theirs = records.filter((r) => r.comment !== OPSCREW_MANAGED_COMMENT);

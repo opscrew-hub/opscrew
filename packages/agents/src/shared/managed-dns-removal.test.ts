@@ -172,6 +172,18 @@ describe("writtenRecords", () => {
     expect(writtenRecords(plan(), {}, input).fromPlan).toBe(true);
   });
 
+  it("without validation records, takes the domain deployed last before the plan's", () => {
+    const input = { validation: "acm_validation_records", type: "CNAME" as const, address: IP };
+    const written = writtenRecords(plan("none", null), {}, input, "old.example.com");
+    expect(written).toMatchObject({ domain: "old.example.com", records: [{ type: "A" }] });
+    expect(written.fromPlan).toBeUndefined();
+    expect(writtenRecords(plan(), {}, input, "old.example.com").domain).toBe("old.example.com");
+    // The last run's plan had none, or no run noted one.
+    expect(writtenRecords(plan(), {}, input, null).fromPlan).toBe(true);
+    const outputs = { acm_validation_records: [{ name: `${VALIDATION}.`, value: `${TARGET}.` }] };
+    expect(writtenRecords(plan(), outputs, input, "old.example.com").domain).toBe(DOMAIN);
+  });
+
   it("takes the domain from the validation records' names, whatever the plan says now", () => {
     const outputs = {
       asuid_validation_records: [{ name: "asuid.old.example.com", value: "ID" }],
@@ -487,6 +499,21 @@ describe("removeManagedDns", () => {
     expect(deps.reporter.lines.some((l) => l.message.includes("None of the DNS records"))).toBe(
       false,
     );
+  });
+
+  it("keeps them too while a record of the user's own is at the domain", async () => {
+    const cf = withRecords();
+    cf.zone.records.splice(cf.zone.records.indexOf(cf.app), 1);
+    cf.fake.addRecord(cf.zone, { type: "CNAME", name: DOMAIN, content: "elsewhere.example.net" });
+    const { deps, handler } = await depsFor(cf);
+
+    const { deletion, left } = await remove(deps);
+
+    expect(deletion).toBeUndefined();
+    expect(handler.requests).toEqual([]);
+    expect(remaining(cf)).toContain(`CNAME ${VALIDATION} ${TARGET}`);
+    expect(left).toContain(`Kept the validation records CNAME ${VALIDATION}`);
+    expect(left).toContain(`CNAME ${DOMAIN} → elsewhere.example.net`);
   });
 
   it("says the validation records are the app's own when the app went back to where it was", async () => {

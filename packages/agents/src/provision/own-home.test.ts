@@ -52,6 +52,7 @@ import {
   HOME_IPV6,
   homeNetworkFacts,
   LAN_IPV4,
+  OTHER_DEPLOY_KEY,
   OwnEngine,
   ownCloudflare,
   ownPlan,
@@ -67,6 +68,7 @@ import {
   ownEngineEnv,
   ownTarget,
   ownWebSources,
+  prepareOwnServer,
 } from "./own";
 import { runProvision } from "./run";
 import type { ProvisionServices } from "./types";
@@ -448,6 +450,43 @@ describe.skipIf(!findExecutable("git"))("runProvision on a server at home", () =
     expect(updater?.params).not.toHaveProperty("tokenSha256");
     expect(s.host.applies[0]?.options.secrets).not.toHaveProperty("dnsUpdaterToken");
     expect(s.cloudflare.calls).toEqual([]);
+  });
+
+  it("another command stops while the updater still keeps the domain before (#607)", async () => {
+    const s = await setup();
+    s.host.facts = HostFactsSchema.parse({
+      ...s.host.facts,
+      dnsUpdaters: [
+        {
+          app: "shop",
+          config: {
+            schemaVersion: 1,
+            app: "shop",
+            zoneId: s.zoneId,
+            name: "old.example.com",
+            proxied: true,
+            ipv4: true,
+            ipv6: false,
+          },
+          configFile: { mode: "600", owner: "root" },
+          token: { present: true, mode: "600", owner: "root", sha256: "a".repeat(64) },
+          timer: { enabled: true, active: true },
+          state: null,
+        },
+      ],
+    });
+    const error = await prepareOwnServer(s.deps, {
+      plan: homePlan(),
+      options: { hostKey: ED25519_FINGERPRINT },
+      services: s.services,
+      deployPublicKey: OTHER_DEPLOY_KEY,
+      deployKeyFile: s.deps.paths.files.deployKey,
+      phase: "portainer",
+      command: "opscrew portainer enable",
+    }).catch((e: unknown) => e);
+    expect((error as OpsCrewError).message).toContain("still keeps the records of old.example.com");
+    expect((error as OpsCrewError).hint).toContain("`opscrew provision`");
+    expectNothingChanged(s);
   });
 
   it("repeats design's warning of a connection that looks like it has no public IPv4 address", async () => {
