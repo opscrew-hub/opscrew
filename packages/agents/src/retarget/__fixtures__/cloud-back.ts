@@ -196,10 +196,20 @@ export async function backHarness(options: BackHarnessOptions = {}) {
     resources: deployedResources({ provider: h.to }),
     serverId: server.id,
   });
+  /** The provider finds the server again once a destroy is planned, after it had said "not found". */
+  const rereads = { finds: false };
   // Like a real engine's, the same plan made again has the same hash.
   const plans = undo.plan.bind(undo);
   undo.plan = async (dir, file, how?: Parameters<IacEngine["plan"]>[2]) => {
-    const made = await plans(dir, file, how);
+    // A destroy plan refreshes too: a server that somebody deleted isn't in it.
+    const { resources } = undo.script;
+    const deleted = h.engine.gone.has(server.id) && !rereads.finds;
+    if (how?.destroy === true && deleted) {
+      undo.script.resources = resources?.filter(({ type }) => type !== "hcloud_server");
+    }
+    const made = await plans(dir, file, how).finally(() => {
+      undo.script.resources = resources;
+    });
     const text = JSON.stringify([how?.destroy === true, made.changes]);
     await writeFile(file, text);
     const lost = made.changes.filter(({ type }) => type === "hcloud_server");
@@ -284,8 +294,9 @@ export async function backHarness(options: BackHarnessOptions = {}) {
     otherApps: {
       ...look,
       inspect: async (...args: Parameters<NonNullable<NonNullable<typeof look>["inspect"]>>) => {
+        if (others.facts !== undefined) return others.facts;
         if (dead.on) throw new OpsCrewError("COMMAND_FAILED", "The server didn't answer.");
-        return others.facts ?? look?.inspect?.(...args);
+        return look?.inspect?.(...args);
       },
     },
     // A machine that is on refuses at least; one that is gone says nothing.
@@ -347,6 +358,7 @@ export async function backHarness(options: BackHarnessOptions = {}) {
     revive,
     ports,
     others,
+    rereads,
     merge: async () => {
       // The clone stands on the branch that the command pushed.
       const head = (await readFile(join(h.root, ".git", "HEAD"), "utf8")).trim();

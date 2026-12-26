@@ -294,6 +294,25 @@ describe.skipIf(!findExecutable("git"))("which side runs on the way back from a 
     expect(h.reporter.text()).not.toContain("OpsCrew couldn't look at this server");
   });
 
+  it("21: one that the destroy plan finds after all goes only after a look for other apps", async () => {
+    const h = await switched();
+    h.die();
+    h.engine.gone.add(h.server.id);
+    h.rereads.finds = true;
+    h.others.facts = createdServerFacts([secondAppRecord()]);
+    const { message } = await caught(abort(h));
+    expect(message).toContain("destroying the server would break it");
+    expect(h.undo.applied).toEqual([]);
+    // Nobody can look: the approval says so.
+    h.others.facts = undefined;
+    h.handler.requests.length = 0;
+    expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+    const unseen = "OpsCrew couldn't look at this server. Everything on it is deleted";
+    const removals = h.handler.requests.filter(({ kind }) => kind === "iac-apply");
+    expect(removals.at(-1)?.details).toContain(unseen);
+    expect(h.reporter.text()).toContain(unseen);
+  });
+
   it("20: a silent server that still serves behind an edge isn't given up", async () => {
     const h = await switched();
     const plan = await planOf(h);
