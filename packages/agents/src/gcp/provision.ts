@@ -23,7 +23,7 @@ import { type DeployPlan, readArtifact, requireWebProcess } from "@opscrew/plan-
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { databaseTlsText } from "../design/database-tls";
-import { computeRuns } from "../design/idle-processes";
+import { computeRuns, runsOnServer } from "../design/idle-processes";
 import { managedRenderInputs } from "../design/managed-php";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
 import {
@@ -39,9 +39,10 @@ import {
 import { managedCloudVariableInputs } from "../provision/publish";
 import { type RunningCompute, runningVariables } from "../provision/running-variables";
 import type { ProvisionServices } from "../provision/types";
-import { addedProcesses, keepProcesses } from "../shared/added-processes";
+import { addedProcesses, keepProcesses, mergeFirstText } from "../shared/added-processes";
 import { changeGenerated, GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { deletedDataTexts, resizedServerTexts } from "../shared/cloud-data";
+import { cloudWorkerAndJobNames, cloudWorkersAndJobs } from "../shared/cloud-jobs";
 import { dataTaskInput, dataTaskText } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
 import { approveAndWriteRenderedFiles, readValidJson } from "../shared/files";
@@ -91,6 +92,9 @@ const CLOUD_RUN: RunningCompute = {
 /** The role OpsCrew makes before each server, since 0.2.18, and so before it updates an older one. */
 const SERVER_MARK = "google_project_iam_member.deploy_reads_project";
 
+/** The deploys' role on the project, which older versions made; the plan can't put its end after the new ones. */
+const EARLIER_DEPLOY_ROLE = "google_project_iam_member.deploy_role";
+
 /** Where the settings of an app on an earlier OpsCrew's server are. */
 const SERVER_SETTINGS = "/opt/opscrew/compose.yml on the app's server";
 
@@ -126,6 +130,8 @@ export interface GcpProvisionResult {
   readonly dnsRecords: readonly ManagedDnsRecord[];
   /** The Cloudflare records plan's hash while it waits for approval (`planOnly`). */
   readonly dnsPlanHash?: string;
+  /** What to do before the next push, when the workflow on the branch no longer fits. */
+  readonly mergeFirst?: string;
 }
 
 /** Keeps whether the server's settings are still those of an earlier OpsCrew. */
@@ -266,6 +272,8 @@ export async function runGcpProvision(
   const runs = held.some((address) => address.startsWith("google_cloud_run_v2_service."))
     ? CLOUD_RUN
     : undefined;
+  // Those that the last design had are gone with their settings.
+  const { workers } = runs === undefined ? {} : cloudWorkerAndJobNames(plan);
   const running = await beforeChanges(deps, () =>
     runningVariables(deps, {
       plan,
@@ -273,6 +281,7 @@ export async function runGcpProvision(
       engine: options.engine,
       region,
       runs,
+      ...(workers === undefined ? {} : { workers }),
       stored: connector,
       again,
     }),
@@ -295,7 +304,11 @@ export async function runGcpProvision(
       outputs,
       held,
       unread: async () => earlierServer,
-      ...(runs === undefined ? {} : { runs: { computeKind: runs.computeKind } }),
+      ...(runs === undefined
+        ? {}
+        : {
+            runs: { computeKind: runs.computeKind, ...(workers === undefined ? {} : { workers }) },
+          }),
       running,
       server: held.some((address) => address.startsWith("google_compute_instance.")),
       ...(earlierServer ? { replaced: SERVER_SETTINGS } : {}),
@@ -323,6 +336,8 @@ export async function runGcpProvision(
   if (address.unknown !== undefined) deps.reporter.warn(address.unknown);
 
   const settings = managedRenderInputs(plan);
+  // On Cloud Run, a worker pool or a job each.
+  const beside = cloudWorkersAndJobs(plan);
   const web = requireWebProcess(plan, "the Google Cloud render");
   const hclFiles = plugin.renderHcl({
     appName: plan.app.name,
@@ -336,6 +351,7 @@ export async function runGcpProvision(
     ...dataTaskInput(plugin, target),
     ...(values.names.length > 0 ? { secretNames: values.names } : {}),
     ...settings,
+    ...beside,
     ...(held.length > 0 ? { stateResources: held } : {}),
     ...(address.unknown === undefined ? {} : { serverAddressUnknown: true }),
     ...(address.reservedAs === undefined ? {} : { serverAddressReservedAs: address.reservedAs }),
@@ -349,11 +365,16 @@ export async function runGcpProvision(
     })),
   });
 
-  const processes = computeRuns(target.compute).cron ? cloudProcesses(plan) : undefined;
+  const processes = runsOnServer(target.compute) ? cloudProcesses(plan) : undefined;
   const added =
-    processes === undefined || held.length === 0
+    !computeRuns(target.compute).cron || held.length === 0
       ? undefined
-      : await addedProcesses(deps, plan, { workflow: plan.cicd.workflowPath });
+      : await addedProcesses(
+          deps,
+          plan,
+          { workflow: plan.cicd.workflowPath },
+          runsOnServer(target.compute) ? "the app's server" : "the app",
+        );
   const workflowFile = plugin.renderWorkflow({
     appName: plan.app.name,
     environment: deps.paths.environment,
@@ -366,6 +387,8 @@ export async function runGcpProvision(
     ...(settings.release === undefined ? {} : { release: settings.release }),
     ...managedCloudVariableInputs(plan),
     ...(processes === undefined ? {} : { processes }),
+    ...beside,
+    ...(plan.dns.domain === undefined ? {} : { domain: plan.dns.domain }),
     imageRegistry: plan.cicd.registry === "ghcr" ? "ghcr" : "artifact-registry",
   });
 
@@ -454,9 +477,19 @@ export async function runGcpProvision(
 
   // Saved like a server target's plan, so the hash shown can be approved by a later run.
   await saveManagedPlan(deps, planned, policyResults);
+  const mergeFirst = mergeFirstText(planSummary, plan.cicd.workflowPath);
   const effects = [
+    ...(mergeFirst === undefined ? [] : [mergeFirst]),
     ...deletedDataTexts(plan, planSummary.changes),
     ...resizedServerTexts(planSummary, { keepsAddress: address.unknown === undefined }),
+    ...(target.compute === "cloud-run" &&
+    planSummary.changes.some(
+      ({ address, action }) => address === EARLIER_DEPLOY_ROLE && action === "delete",
+    )
+      ? [
+          "The deploys get rights on this app's own service, workers and jobs, in place of their role on the project. A deploy that runs during this change can be refused, so start none until some minutes after it. One that was refused only has to run again then; a `single` worker that it stopped stays stopped until then.",
+        ]
+      : []),
     ...(address.present === undefined
       ? []
       : [
@@ -496,7 +529,7 @@ export async function runGcpProvision(
   const earlier = await options.engine.output(infraDir, { env: deps.env });
   if (planChangesNothing(planSummary) && !(await hasManagedValues(values, earlier))) {
     await keepEarlierServer(deps, false);
-    await keepProcesses(deps, plan, processes !== undefined);
+    await keepProcesses(deps, plan, computeRuns(target.compute).cron);
     deps.reporter.success(`The Google Cloud infrastructure of ${plan.app.name} is up to date.`);
     const dns = await syncGcpDns(deps, {
       ...dnsInput,
@@ -573,7 +606,7 @@ export async function runGcpProvision(
   });
 
   await keepEarlierServer(deps, false);
-  await keepProcesses(deps, plan, processes !== undefined);
+  await keepProcesses(deps, plan, computeRuns(target.compute).cron);
   deps.reporter.success(
     `Applied GCP plan for ${plan.app.name} in ${target.region} (plan hash ${planSummary.planHash.slice(0, 12)}).`,
   );
@@ -593,5 +626,6 @@ export async function runGcpProvision(
     applyResult,
     writtenSecretNames,
     dnsRecords: dns.records,
+    ...(mergeFirst === undefined ? {} : { mergeFirst }),
   };
 }
