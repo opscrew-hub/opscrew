@@ -62,7 +62,7 @@ exports[`JavaScript apps without a jsRuntime render as before feature 086 (SC-86
   "Dockerfile": "5f609e65f29c53327491b4fca4750a57afcceb21bbba42d19cb95c3a0c71ac93",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "a0b3223e0bf23ba93228e7b12201184137b3a4cef999efca62fb56032bf29185 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "efa643be6b5870f2d173b7a304177b09fb74ddf1b0d0c77ef2235cccac63f2f0 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "f2c427ba85466e3888c4516c2aa16cc9dc619ab46c153e3aa470786bf78370bc 644",
   "opscrew/runtime/compose.yaml": "a2a4318153190a51f7affdf23389ca1cb4edfdb65607f18480fa869cb2f60d69",
   "opscrew/runtime/edge/sites/shop.caddy": "20e8a255de61411f5c2d989216e61a87131411d83ec2fe81f273ca5c11bb1cd9",
 }
@@ -75,7 +75,7 @@ exports[`JavaScript apps without a jsRuntime render as before feature 086 (SC-86
   "Dockerfile": "421433b99b6736bbe513506c52bc55c8d28485e5592c4347654a8b401d9cc72a",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "b407608dda8c731095c721d2d6992027ec30270b10812e8f7dfca2f0fad06bf0 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "ee9122d1a15403c62f4d7dcc0b9dff54b23f63fbb6e95c47e3fa5a3562b56763 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "1deff4c0711d53c65b8f16f1600442a6f2c9258e019d475ca04dd9784f96a1f1 644",
   "opscrew/runtime/compose.yaml": "ffba431a324f0706206b6260fb8e232a75e2899f5782ee314486ba6d5a6e0940",
   "opscrew/runtime/crontab": "45f9c6111937674b72effa85ed6a6dbe061ed0df4a418f393c2a2345fd6eded9",
   "opscrew/runtime/edge/sites/shop.caddy": "20e8a255de61411f5c2d989216e61a87131411d83ec2fe81f273ca5c11bb1cd9",
