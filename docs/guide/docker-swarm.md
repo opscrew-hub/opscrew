@@ -80,12 +80,27 @@ that names every feature it can't carry and what to change. For each one:
 | HTTP Basic Auth (`security.basicAuth`) | Protect the app another way, then remove `security.basicAuth` from the plan. |
 | Cloudflare origin TLS between Cloudflare and the stack's Caddy | Serve the app through the Cloudflare Tunnel instead (`npx opscrew interview`). |
 | Snapshots (`deploy.snapshots`, `snapshots`) | Back the data up yourself (see [Backups](#backups)), set `deploy.snapshots: false` and remove `snapshots` from the plan. `npx opscrew design` already does this for a Swarm. |
-| App variables whose names start with `OPSCREW_` or `COMPOSE_`, which a Swarm stack can't keep apart from OpsCrew's and Docker Compose's own, since it has one environment for all its services | Rename them in the app and in the plan's `app.env`. |
+| An app variable named as one that OpsCrew sets itself in the same container: `OPSCREW_RUN`, `OPSCREW_RELEASE`, or one the app's image works with (such as `OPSCREW_PHP_WORKERS`) | Rename it in the app and in the plan's `app.env`. Any other name works, also one that starts with `OPSCREW_` or `COMPOSE_` ([how it is kept](#variables-named-like-opscrews-own)). |
 | An image that isn't a GitHub Container Registry image pinned by its digest (`ghcr.io/<owner>/<repo>@sha256:…`) | Use the digest the deploy workflow pushed; its build job reports it. |
 | `app.single: true` with a stop time above 55 seconds (`deploy.drainSeconds` above 50 for most runtimes, above 45 for Elixir) | Docker Swarm waits at most a minute for the old task to stop, and starts that timer before the node begins stopping the container; lower `deploy.drainSeconds` in `opscrew/plan.yaml` so the stop time stays at 55 seconds or less, or remove `app.single`. Note that the first deploy after lowering `deploy.drainSeconds` still stops the running container with its previous stop time. |
+| Public ports, the app's (`app.publicPorts`) or a companion's (`publicPorts`), such as a game's | Remove them if the app works without them. OpsCrew doesn't open ports on a Swarm yet; an app that needs them goes on a server without Swarm. |
+| A companion's folders in memory (`tmpfs`), which `docker stack deploy` ignores | Remove `tmpfs`, and `readOnlyRoot` with it when the companion writes there. |
+| A Cloudflare Access login in front of the app (`security.cloudflareAccess`) | Protect the app another way, then remove `security.cloudflareAccess` from the plan. |
+| SSH from some addresses only (`security.sshAllowedCidrs`) | Limit SSH in the nodes' own firewall, then remove the setting: OpsCrew changes no firewall of a Swarm's nodes. |
+| Portainer, Gitea, Headscale, Beszel, Grafana Cloud or self-hosted monitoring as an add-on | Turn it off in the plan (`enabled: false`). |
+| A private network (`network`), automatic scaling, a canary or another part of `scaling`, or a game server's settings (`gameServer`) | Remove it from the plan. |
+| Previews of pull requests (`environment.previews`) | Add the preview environment on a server outside the Swarm. |
+| Another web server than Caddy in front of the app (`target.edge`) | Set `target.edge: caddy`. |
+| On your own Swarm over SSH: a storage bucket that OpsCrew creates (`storage.objectStorage`) | Create the bucket yourself, list its settings in `app.env`, and remove `storage.objectStorage`. |
+| On your own Swarm over SSH: a tag for each deploy (`cicd.deployTags`) | Set `cicd.deployTags.enabled: false`. |
 
 Then run the command again. If the app needs one of these as it is, deploy it to a server or a
 Docker host without Swarm.
+
+**On your own Swarm over SSH, OpsCrew sets up nothing at Cloudflare and no firewall.** Point the
+domain at the Swarm yourself; the plan's DNS records and Cloudflare firewall rules
+(`security.wafCustomRules`, `security.probeRule`, `security.wordpressXmlrpc`) aren't made there, and
+`security.httpAllowedFrom` limits nobody.
 
 **A service's password can't be changed through OpsCrew on a Swarm yet,** in your Portainer or on your
 own, not even after it leaked: `npx opscrew rotate <service>` refuses there. If you need that, choose a
@@ -93,6 +108,14 @@ server without Swarm.
 
 Each refusal above comes before anything changes: `npx opscrew design` checks the plan before it
 writes it, and `npx opscrew provision` before its first call to Cloudflare or Portainer.
+
+## Variables named like OpsCrew's own
+
+A Swarm stack has one environment for all its services, and OpsCrew's and Docker Compose's own
+variables are in it. An app variable whose name starts like theirs is kept there under another name,
+with `OPSCREW_APPENV_` in front: `OPSCREW_TOKEN` is `OPSCREW_APPENV_OPSCREW_TOKEN` among the stack's
+variables in Portainer. The app, its workers, scheduled jobs, release command and companions still
+get it as `OPSCREW_TOKEN`, and you set it under that name (`npx opscrew values`, your values file).
 
 ## Migrations and one-time setups
 
