@@ -163,7 +163,7 @@ describe.skipIf(!shWorks())("the wait for a game in LinuxGSM's image", () => {
     expect(result.output).toMatch(/Restarts of the container while OpsCrew waited: [23]\./);
   });
 
-  /** Tries of `tries` seconds each: LinuxGSM works for `work` seconds, then the game is down. */
+  /** `tries` tries of `seconds` each: LinuxGSM works for `work` seconds, then the game is down. */
   const failing = (tries: number, seconds: number, work: number): Moment[] =>
     Array.from({ length: tries }, (_, restarts) => {
       const started = restarts * seconds;
@@ -189,11 +189,11 @@ describe.skipIf(!shWorks())("the wait for a game in LinuxGSM's image", () => {
   });
 
   it("never calls it an install when the last of many failed tries is at work at the limit", () => {
-    const result = run(failing(40, 100, 98), { plan: linuxgsm(300) });
-    expect(result).toMatchObject({ status: 1, removed: true, seconds: 300 });
-    expect(result.output).toMatch(/::error::The game failed to start [34] times/);
-    expect(result.output).not.toContain("still installing");
-    expect(result.output).toContain("LinuxGSM works on the game again");
+    const result = run(failing(40, 100, 98), { plan: linuxgsm(350) });
+    expect(result).toMatchObject({ status: 1, removed: true, seconds: 350 });
+    expect(result.output).toContain("::error::The game failed to start 3 times");
+    expect(result.output).not.toContain("still installing or updating the game after");
+    expect(result.output).toContain("LinuxGSM works on the game again after 2 failed starts");
   });
 
   it("counts an install's time on across a restart in the middle of it", () => {

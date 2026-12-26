@@ -55,9 +55,10 @@ A deploy succeeds once the game has run for 30 seconds without a break. Until th
   is down and LinuxGSM does nothing about it. A start that hangs counts as nothing after 5 minutes.
 
 Both count on when the container restarts in between, so a first try that fails may work the second
-time, but a game that fails for ever still ends the deploy. After two failed starts or more, the message
-says how often the game failed to start, not that it still installs. A rollback waits for at most 5 minutes
-longer than `app.healthTimeoutSeconds`, because the earlier version is already installed.
+time, but a game that fails for ever still ends the deploy. After two failed starts or
+more, the message says how often the game failed to start, not that it still installs. A rollback
+waits for at most 5 minutes longer than `app.healthTimeoutSeconds`, because the earlier version is
+already installed.
 
 What else to know:
 
