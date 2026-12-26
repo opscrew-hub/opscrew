@@ -592,11 +592,11 @@ describe("the servers of an app with no state on this computer (#663)", () => {
   }
 
   /** `testPlan` with an extra server `data`, at Hetzner too. */
-  const withData = (provider: "hetzner" | "digitalocean" = "hetzner") => {
-    const { edge: _edge, ...target } = testPlan({ provider }).target;
+  const withData = (provider?: DeployPlan["target"]["provider"]): DeployPlan => {
     const plan = testPlan({ userSecret: false });
     // Only the names and providers count here, so no service has to run on it.
-    return { ...plan, servers: [{ name: "data", target }] } as DeployPlan;
+    const target = { ...plan.target, provider: provider ?? plan.target.provider };
+    return { ...plan, servers: [{ name: "data", target }] } as unknown as DeployPlan;
   };
 
   it("stops at a tagged server, naming it and every way on", async () => {
