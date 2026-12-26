@@ -186,8 +186,9 @@ opscrew values set OPSCREW_GAME_STEAM_PASSWORD
 opscrew provision
 ```
 
-`opscrew provision` and `opscrew game migrate` to native LinuxGSM stop before they show a plan while
-either value is missing. A script can give both in the file `OPSCREW_APP_ENV_FILE` names.
+`opscrew provision`, `opscrew dns`, `opscrew secure --close-public-ssh` and `--open-public-ssh`, and
+`opscrew game migrate` to native LinuxGSM stop before they change anything while either value is
+missing. A script can give both in the file `OPSCREW_APP_ENV_FILE` names.
 
 - **Where the login is kept:** in OpsCrew's folder on your computer, readable only by you, in the
   [recovery copy](secrets-recovery.md), and on the server in LinuxGSM's own
@@ -199,9 +200,12 @@ either value is missing. A script can give both in the file `OPSCREW_APP_ENV_FIL
 - **Changing it:** set the new value and run `opscrew provision` again. It compares the login on the
   server with yours, and its plan writes the new one. The game isn't installed again. `opscrew drift`
   says when the two differ.
-- **Removing it:** `opscrew values unset` removes a value from your computer only. The login leaves
-  the server when the game does: with `opscrew destroy`, or when `opscrew provision` removes the
-  native service, also when the game's files stay. A move with `opscrew game migrate` to Docker copies it with
+- **Removing it:** `opscrew values unset` removes a value from your computer only. OpsCrew
+  takes the login it wrote off the server when the game goes: with `opscrew destroy`, or when
+  `opscrew provision` removes the native service, also when the game's files stay. In files that
+  stay, SteamCMD still remembers its own login, and LinuxGSM's logs may hold the user name. Sign the
+  account out of all devices at Steam to end that login, or delete `/srv/gamesrv/<app>` once you no
+  longer need the files. A move with `opscrew game migrate` to Docker copies it with
   LinuxGSM's other settings, and `--finish` deletes the old files. Whoever had root on the server
   may have seen it, so change the account's password at Steam when you stop using the server.
 
@@ -218,6 +222,10 @@ It shows a host plan of its own. After you approve it, it asks for the code, sen
 standard input and logs the game's user in once. OpsCrew keeps the code nowhere, and SteamCMD remembers
 the login in the game's folder. Then run `opscrew provision` again, which goes on with the install.
 
+One failed update can log in up to three times, twice by LinuxGSM and once by OpsCrew to find the
+reason, so Steam may send more than one email. Use the code from the newest one, and don't update
+again before `opscrew game steam-guard` has worked.
+
 Codes by email suit a server best. With Steam's mobile authenticator, Steam may ask for a new code
 at later logins too, and then an update stops until you run the command again.
 
@@ -232,6 +240,9 @@ The install, the agent's `game-update` and `opscrew game steam-guard` say which 
 | Steam asks for a Steam Guard code | Run `opscrew game steam-guard`, then `opscrew provision` or the update again. |
 | Too many attempts | Wait an hour, then try again. OpsCrew stops at the first refusal, because LinuxGSM would try ten more times. |
 | The account doesn't own the game | Buy the game for that account, or set the login of one that owns it. |
+
+An update that Steam refused counts for `updateLimits.minIntervalSeconds` too (5 minutes by default),
+which also limits the logins. The message of a `game-update` says when the next one can start.
 
 ## Running a script before each start (`linuxgsm.startScript`)
 
