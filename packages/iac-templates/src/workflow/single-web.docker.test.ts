@@ -150,7 +150,9 @@ function buildLockAppImage(
   const dockerfile = [
     `FROM ${IMAGES.busybox.ref}`,
     `RUN mkdir -p ${stateDir} && ${write(entrypoint, "/start.sh")} && ${write(worker, "/worker.sh")}`,
-    'CMD ["/start.sh"]',
+    // As a Railpack image: a shell, which gets the worker's command as one word.
+    'ENTRYPOINT ["/bin/sh", "-c"]',
+    'CMD ["exec /start.sh"]',
   ].join("\n");
   docker(["build", "-q", "-t", tag, "-"], { input: `${dockerfile}\n` });
   madeImages.push(tag);
