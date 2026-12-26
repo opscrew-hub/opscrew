@@ -752,11 +752,13 @@ describe.each(MANAGED_CLOUDS)("109 a new provision on %s beside a kept bucket", 
     const file = `${id}-kept-bucket-prod.json`;
     const kept = await readFile(join(first.deps.paths.stateDir, file), "utf8");
     const made = await again(bucket);
+    await mkdir(made.deps.paths.stateDir, { recursive: true });
     await writeFile(join(made.deps.paths.stateDir, file), kept);
     await made.provision();
     expect(await made.files()).toContain("import {");
 
     const other = await again(bucketAt({ whose: "other" }));
+    await mkdir(other.deps.paths.stateDir, { recursive: true });
     await writeFile(join(other.deps.paths.stateDir, file), kept);
     await expect(other.provision()).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
   });
@@ -930,15 +932,17 @@ describe("109 the copy that a destroy is planned on", () => {
       { kind: "s3", evidence: ["dependency:@aws-sdk/client-s3"] },
       { kind: "postgres", evidence: ["DATABASE_URL"], variable: "DATABASE_URL" },
     ],
-    envVars: [variable("S3_BUCKET"), { ...variable("DATABASE_URL"), secretLikely: true }],
   };
+  const database = { ...variable("DATABASE_URL"), secretLikely: true };
   it.each([
     ["aws", [], ["data-task.sh"]],
     ["aws", ["compute=ec2-compose"], ["cloud-init.yaml"]],
     ["azure", [], ["data-task.sh", "files-task.mjs"]],
     ["gcp", [], ["data-task.sh"]],
   ] as const)("has every file that the module of %s reads (%s)", async (id, setFlags, atLeast) => {
-    const facts = id === "gcp" ? { ...GOOGLE, ...POSTGRES } : { ...S3, ...POSTGRES };
+    const own = id === "gcp" ? GOOGLE : S3;
+    const envVars = [database, ...(own.envVars ?? [])];
+    const facts = { ...own, ...POSTGRES, envVars };
     const made = await app(id, { facts, setFlags });
     const reads = [...(await made.files()).matchAll(/\$\{path\.module\}\/([\w./-]+)/g)].map(
       ([, file]) => file,
@@ -1011,7 +1015,9 @@ describe("109 a kept storage account on Azure in another region", () => {
   });
 
   it("goes on in its own region, however Azure writes that", async () => {
-    const { provision, bucket } = await elsewhere("West Europe");
+    const { provision, bucket, engine } = await elsewhere("West Europe");
+    const { type, name } = BUCKET.azure;
+    engine.pending = [{ address: addressOf("azure"), type, name, provider: "x", action: "update" }];
     await provision();
     expect(bucket.done).toEqual(["applies"]);
   });

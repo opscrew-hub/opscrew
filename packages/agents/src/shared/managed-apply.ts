@@ -71,7 +71,7 @@ export async function requireManagedApplySucceeded(
   }
   const advice = outcome.advice?.(result.log);
   const bucket = BUCKET_NAME_TAKEN.test(result.log)
-    ? " Another customer of the cloud has a bucket with the name the plan gives the app's. Remove `components.storage` from `target` in opscrew/plan.yaml and run `opscrew design`, which gives the bucket a name of the app's own."
+    ? " Another customer of the cloud has a bucket with the name the plan gives the app's. To give it a name of the app's own, remove `components.storage` from `target` in opscrew/plan.yaml and run `opscrew design`."
     : "";
   const head = `Applying the approved ${provider} plan for ${appName} failed part-way. ${provider} may already have created, changed or deleted some of its resources, and what it created is billed.`;
   throw new OpsCrewError("ENGINE_FAILED", log === "" ? head : `${head}\n${log}`, {

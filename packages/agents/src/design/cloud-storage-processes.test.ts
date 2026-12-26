@@ -126,9 +126,11 @@ describe("109 the app's workers and jobs reach its bucket as the web process doe
     expect(plan.app.env.map(({ name }) => name)).toEqual(expect.arrayContaining(names));
     for (const name of ["app", "worker", "cron"]) {
       expect(services[name]?.env_file, name).toContain("app.env");
-      expect(Object.keys(services[name]?.environment ?? {}), name).toEqual(
-        expect.not.arrayContaining(names),
-      );
+      const over = Object.keys(services[name]?.environment ?? {});
+      expect(
+        names.filter((one) => over.includes(one)),
+        name,
+      ).toEqual([]);
     }
   });
 

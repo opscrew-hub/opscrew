@@ -363,6 +363,8 @@ async function erase(
     decision: "allow",
     detail: `Deletes ${remove ? `the bucket ${name} with every file in it` : `every file in the bucket ${name}`}`,
   });
+  // Azure deletes the files with their account.
+  if (!remove && at.plan.target.provider === "azure") return;
   await at.connector.emptyBucket?.({ ...app, name, remove });
 }
 
