@@ -50,6 +50,7 @@ import {
   previewWorkflowPathFor,
   workflowPathFor,
 } from "@opscrew/plan-schema";
+import { RECOVERY_KEY_SECRET } from "../apps/secret-names";
 import type { PhaseDeps } from "../context";
 import { workflowBranch } from "../environments/branches";
 import { type RefreshRecoveryOptions, refreshRecoveryCopy } from "../secrets/copy";
@@ -64,10 +65,10 @@ import {
   type PublishResult,
   type RecoveryCopy,
 } from "./publish";
+import { requireOwnSecretPlaces } from "./secrets";
 import type { ProvisionPhase } from "./steps";
 
-/** Secret name holding the recovery copy's age private key for ephemeral CI/Actions runs (041, #126 C2). */
-export const RECOVERY_KEY_SECRET = "OPSCREW_RECOVERY_KEY";
+export { RECOVERY_KEY_SECRET };
 
 /** Non-GitHub CI/CD providers that write Actions-run secrets and app values directly via API (#126 C2). */
 const DIRECT_SECRET_PLATFORMS = new Set(["gitlab-ci", "forgejo-actions", "gitea-actions"]);
@@ -280,6 +281,16 @@ export async function setPlatformDeploySecrets(
     ...(input.branch !== undefined ? { branch: input.branch } : {}),
   });
   const envScope = capability.available ? input.environment : undefined;
+  await requireOwnSecretPlaces(
+    deps,
+    setup.remote.fullPath,
+    [...placed].map(([name, value]) => ({
+      name,
+      value,
+      ...(envScope === undefined ? {} : { environment: envScope }),
+    })),
+    (other) => (envScope === undefined ? undefined : platformEnvironmentName(other)),
+  );
   // Where pushing the file runs nothing (Azure DevOps): the pipeline and what only it may use.
   const pipeline =
     setup.client.ensurePipeline === undefined

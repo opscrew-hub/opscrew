@@ -103,6 +103,18 @@ export function deploySecretPrefix(app?: string, env?: string): string {
 }
 
 /**
+ * The deploy secret `name` (`OPSCREW_…`, as the first app's prod has it) under the name an app's
+ * environment has it: after its own prefix ({@link deploySecretPrefix}) in place of `OPSCREW_`.
+ */
+export function deploySecretNameOf(
+  app: string | undefined,
+  env: string | undefined,
+  name: string,
+): string {
+  return `${deploySecretPrefix(app, env)}${name.replace(/^OPSCREW_/, "")}`;
+}
+
+/**
  * GitHub Pages' own GitHub environment, which its deploy job runs in and `opscrew destroy` deletes
  * with the site: never an app's environment's.
  */

@@ -276,6 +276,7 @@ export {
   restoreCreatedSet,
 } from "./workflow/created";
 export {
+  GAME_AGENT_CONNECTION_VARIABLE,
   GAME_AGENT_TOKEN_SECRET,
   GAME_AGENT_URL_VARIABLE,
   GAME_RCON_PASSWORD_SECRET,

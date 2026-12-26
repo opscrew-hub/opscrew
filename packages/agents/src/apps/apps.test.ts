@@ -14,6 +14,7 @@ import {
   resolveEnvironment,
 } from "../environments";
 import { requireOwnHostnames } from "../environments/hostnames";
+import { nativeServersPlan } from "../provision/__fixtures__/native-servers";
 import { pagesVerificationStateFile, stateCopyPaths } from "../shared";
 import { appBranchNames } from "../shared/app-branches";
 import { writePoolRecord } from "../shared/pool-record";
@@ -31,6 +32,7 @@ import { POOL_RECORD } from "../testing/created-servers";
 import { appPlan, twoSites } from "./__fixtures__/sites";
 import { addApp, appFlag, listApps, removeApp, resolveApp } from "./index";
 import { requireOnePagesSite, requireUniqueNames } from "./names";
+import { storedNames } from "./secret-names";
 
 /** The error `promise` rejects with. */
 async function failure(promise: Promise<unknown>): Promise<OpsCrewError> {
@@ -225,6 +227,137 @@ describe("addApp", () => {
       "Give the environment another name, then run `opscrew env add <name> --app .` again.",
     );
     expect(await filesIn(root, "opscrew/environments")).toEqual([]);
+  });
+});
+
+describe("the secrets' whole names (#642)", () => {
+  /** The first app's prod with a game server and its agent, on `host`. */
+  function gamePlan(host: "forgejo" | "github", options: { deployed?: boolean } = {}): DeployPlan {
+    const base = testPlan(options);
+    const { workflowPath: _path, ...cicd } = base.cicd;
+    return DeployPlanSchema.parse({
+      ...base,
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: { agent: { enabled: true, allowedActions: ["status"] } },
+      cicd:
+        host === "github"
+          ? cicd
+          : { ...cicd, provider: "forgejo-actions", registry: "forgejo-registry" },
+    });
+  }
+  const FIRST = { environment: "prod" };
+
+  it.each(["forgejo", "github"] as const)(
+    "refuses the app game beside a first app with a game server on %s, in either order",
+    async (host) => {
+      const root = await twoSites();
+      await writePlan(root, gamePlan(host));
+      const clash = await failure(addApp(root, "game", "sites/docs"));
+      expect(clash.code).toBe("INVALID_INPUT");
+      expect(clash.message).toBe(
+        "The app game's prod could have the secret OPSCREW_GAME_AGENT_TOKEN, which the first app's prod can have too, so one could get the other's value: no two apps or environments of a repository may share it. Nothing was changed.",
+      );
+      expect(clash.hint).toBe(
+        "Choose another key, then run `opscrew app add <key> --dir sites/docs` again.",
+      );
+      expect(await filesIn(root, "opscrew/apps")).toEqual([]);
+      expect(await addApp(root, "arena", "sites/docs")).toEqual({
+        key: "arena",
+        dir: "sites/docs",
+      });
+
+      // The app game is there first (added by an earlier OpsCrew): the first app's design.
+      const other = await twoSites();
+      await writeArtifact("app", join(other, "opscrew", "apps", "game", "app.yaml"), {
+        schemaVersion: 1,
+        dir: "sites/docs",
+      });
+      const paths = resolveProjectPaths(other, { env: {} });
+      const design = await failure(
+        requireUniqueNames(paths, { ...FIRST, plan: gamePlan(host) }, "Another key."),
+      );
+      expect(design.message).toContain(
+        "The first app's prod could have the secret OPSCREW_GAME_AGENT_TOKEN, which the app game's prod can have too",
+      );
+      expect(design.hint).toBe("Another key.");
+      // Once the first app is deployed, a refusal would block it: its design goes on.
+      await writePlan(other, gamePlan(host, { deployed: true }));
+      await requireUniqueNames(paths, { ...FIRST, plan: gamePlan(host) }, "unused");
+    },
+  );
+
+  it("refuses it before the first app has a game server, and an environment named so", async () => {
+    const root = await twoSites();
+    await writePlan(root, testPlan());
+    expect((await failure(addApp(root, "game", "sites/docs"))).message).toContain(
+      "the secret OPSCREW_GAME_AGENT_TOKEN",
+    );
+    const deps = await createTestPhaseDeps({ root, environment: "game" });
+    const clash = await failure(addEnvironment(deps, { answers: {} }));
+    expect(clash.message).toContain(
+      "The first app's environment game could have the secret OPSCREW_GAME_AGENT_TOKEN, which the first app's prod can have too",
+    );
+    expect(clash.hint).toContain("opscrew env add <name>");
+    expect(await filesIn(root, "opscrew/environments")).toEqual([]);
+  });
+
+  it("lets a key pass that only starts like a fixed name, and refuses one prefix twice", async () => {
+    const root = await twoSites();
+    await writePlan(root, testPlan());
+    for (const key of ["games", "gamer", "server", "check", "build", "app", "portainer"]) {
+      const paths = resolveProjectPaths(root, { env: {}, app: key });
+      await requireUniqueNames(paths, { app: key, environment: "prod" }, "unused");
+    }
+    // `docs`'s staging and the app docs-staging: one prefix, refused as before.
+    await writePlan(root, appPlan("docs", "staging"), "docs", "staging");
+    const paths = resolveProjectPaths(root, { env: {}, app: "docs-staging" });
+    const clash = await failure(
+      requireUniqueNames(paths, { app: "docs-staging", environment: "prod" }, "unused"),
+    );
+    expect(clash.message).toContain("opscrew-deploy-docs-staging.yml");
+  });
+
+  it("compares the names a plan gives: a server added later, and a service", async () => {
+    const root = await twoSites();
+    const { plan: designed } = nativeServersPlan({ host: "hetzner", game: "mcserver" });
+    const deployed = {
+      ...designed,
+      deployment: { ...designed.deployment, lastApplyAt: "2026-10-11T11:00:00.000Z" },
+    };
+    const paths = resolveProjectPaths(root, { env: { OPSCREW_HOME: join(root, ".home") } });
+    await writePlan(root, appPlan("server-data"), "server-data");
+    // `data` was just written into plan.yaml: none of the secrets stored so far names it.
+    await writePlan(root, deployed);
+    await mkdir(dirname(paths.files.deploySecrets), { recursive: true });
+    const stored = (names: string[]) =>
+      writeFile(paths.files.deploySecrets, JSON.stringify({ repo: "acme/shop", names }));
+    await stored(["OPSCREW_HOST"]);
+    const clash = await failure(requireUniqueNames(paths, { ...FIRST, plan: deployed }, "x"));
+    expect(clash.message).toContain(
+      "The first app's prod could have the secret OPSCREW_SERVER_DATA_HOST, which the app server-data's prod can have too",
+    );
+    // It had the server already.
+    await stored(["OPSCREW_HOST", "OPSCREW_SERVER_DATA_HOST"]);
+    await requireUniqueNames(paths, { ...FIRST, plan: deployed }, "unused");
+
+    // A service's: `worker-db` of the app `server`, against a server named `service`.
+    const base = testPlan();
+    const [service] = base.services;
+    const further = appPlan("server", undefined, {
+      ...base,
+      services: [{ ...service, name: "worker-db" }],
+    } as DeployPlan);
+    const [server] = designed.servers ?? [];
+    const first = {
+      ...base,
+      servers: [{ ...server, name: "service" }],
+    } as DeployPlan;
+    const names = storedNames({ ...FIRST, plan: first });
+    expect(
+      storedNames({ app: "server", environment: "prod", plan: further }).filter((name) =>
+        names.includes(name),
+      ),
+    ).toEqual(["the secret OPSCREW_SERVER_SERVICE_WORKER_DB_ENV"]);
   });
 });
 

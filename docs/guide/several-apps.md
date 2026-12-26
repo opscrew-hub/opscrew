@@ -45,6 +45,12 @@ reserved: `prod`, `production`, `github-pages`, `modules`, `storage` and keys st
 `storage-`, keys with `service` or `env` as one of their hyphen-separated parts, and the names
 Windows reserves for devices (`con`, `nul`, `com1` and the like).
 
+OpsCrew also refuses a key when a deploy secret's or variable's name it gives could be another app's
+or environment's. For example, the live logs' token of an app `game` would be
+`OPSCREW_GAME_AGENT_TOKEN`, which is the first app's token for its game server. Choose another key
+then, such as `arena`. An environment's name and the name of an extra server or a service are checked
+the same way.
+
 ## Choosing the app
 
 Every command that acts on an app takes `--app <key>`: `analyze`, `interview`, `design`, `adapt`,

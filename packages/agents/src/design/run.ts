@@ -120,7 +120,7 @@ import { elixirBuiltApp, elixirRuntimeSignals } from "../analyze/elixir";
 import { phpRuntimeSignals } from "../analyze/php";
 import { appCandidatesText } from "../analyze/summary";
 import { appFlag } from "../apps/choice";
-import { requireOnePagesSite, requireUniqueNames } from "../apps/names";
+import { requireOnePagesSite, requireUniqueNames, uniqueNamesHint } from "../apps/names";
 import { runAwsDesign } from "../aws";
 import { runAzureDesign } from "../azure";
 import { readBenchmarkStore } from "../benchmark/store";
@@ -3125,11 +3125,7 @@ async function design(
   await requireUptimeSettings(paths, plan);
   // No other app or environment of the repository may share its names or its Pages site.
   const self = { ...(paths.app === undefined ? {} : { app: paths.app }), environment: name };
-  await requireUniqueNames(
-    paths,
-    { ...self, plan },
-    `Give the apps names of their own: a further app takes another key (\`opscrew app remove <key>\`, then \`opscrew app add <new key> --dir <folder>\`), and a name set by hand in a plan.yaml another value; then run \`opscrew design${await appFlag(paths.root, paths.app)}\` again.`,
-  );
+  await requireUniqueNames(paths, { ...self, plan }, await uniqueNamesHint(paths));
   if (plan.target.provider === "github-pages") await requireOnePagesSite(paths, self);
   // A name or hostname another app on the shared server holds stops here, not first in provision.
   if (shares !== undefined && !sharedGame) await requireSecondAppFits(deps, shares, plan);

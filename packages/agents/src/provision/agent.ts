@@ -11,15 +11,19 @@ import {
   AGENT_URL_VARIABLE,
   agentUnavailable,
   deploySecretName,
+  GAME_AGENT_TOKEN_SECRET,
   githubEnvironment,
   type RenderContext,
   runtimeDir,
 } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, gameServerAgentOf } from "@opscrew/plan-schema";
 import { parse } from "yaml";
+import { othersOf } from "../apps/names";
 import type { PhaseDeps } from "../context";
+import { hasDeployment } from "../shared";
 import { trackedFiles } from "../shared/github";
 import { readWorkflowScripts } from "../shared/workflow-scripts";
+import { sharedSecretError } from "./secrets";
 
 /** The memory OpsCrew's agent and its proxy take on the app's server, in MB (FR-4020). */
 export const AGENT_TOTAL_MEMORY_MB = AGENT_MEMORY_MB + AGENT_PROXY_MEMORY_MB;
@@ -58,9 +62,11 @@ export async function agentTokenPlaces(
     api: Pick<AgentGitHub["api"], "actionsSecretExists" | "environmentSecretExists">;
   },
   plan: DeployPlan,
+  /** Another token the deploy job reads the same way: the game agent's. */
+  secret: string = AGENT_TOKEN_SECRET,
 ): Promise<{ name: string; environment?: string }[]> {
   const { api, owner, repo } = github;
-  const name = deploySecretName(plan, AGENT_TOKEN_SECRET);
+  const name = deploySecretName(plan, secret);
   const environment = githubEnvironment(plan);
   const places: { name: string; environment?: string }[] = [];
   if (
@@ -88,6 +94,50 @@ function badUrl(url: string): string | undefined {
     // Not a URL at all: refused below.
   }
   return `The repository variable ${AGENT_URL_VARIABLE} is not a wss:// address with a host and no user name or password, so OpsCrew installs no agent for the dashboard and changes nothing else for it. Set ${AGENT_URL_VARIABLE} to the dashboard's address, such as wss://app.opscrew.dev/agent, then run \`opscrew provision\` again.`;
+}
+
+/**
+ * Stops while OpsCrew's agent for the dashboard and another environment's game agent would get the
+ * same secret of GitHub's as their token (#642): the app `game`'s `OPSCREW_GAME_AGENT_TOKEN` is
+ * also the name of the game agent's of the first app's prod. The dashboard or the owner stores
+ * both, so OpsCrew looks by name where each deploy job finds its own: only the same place is a
+ * clash. `on`: the dashboard's agent runs for `plan`; another app's counts once it is deployed with
+ * the agent in its committed files. A place GitHub doesn't let this token read stops nothing.
+ * @throws OpsCrewError `PHASE_PRECONDITION` naming the secret and both; nothing was changed.
+ */
+export async function requireOwnAgentToken(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+  github: Parameters<typeof agentTokenPlaces>[0],
+  on: boolean,
+): Promise<void> {
+  const game = gameServerAgentOf(plan) !== undefined;
+  if (!on && !game) return;
+  const { app, environment, root } = deps.paths;
+  const self = { ...(app === undefined ? {} : { app }), environment };
+  /** The dashboard's agent of `live` and the game agent of `played` read one secret. */
+  const shared = async (live: DeployPlan, played: DeployPlan): Promise<boolean> => {
+    const name = deploySecretName(live, AGENT_TOKEN_SECRET);
+    if (name !== deploySecretName(played, GAME_AGENT_TOKEN_SECRET)) return false;
+    try {
+      // A job reads its GitHub environment's secret before the repository's.
+      const [one] = await agentTokenPlaces(github, live);
+      const [two] = await agentTokenPlaces(github, played, GAME_AGENT_TOKEN_SECRET);
+      return one !== undefined && two !== undefined && one.environment === two.environment;
+    } catch (error) {
+      if (!isUserFacingError(error)) throw error;
+      return false;
+    }
+  };
+  for (const other of await othersOf(deps.paths, self, { deployed: true })) {
+    if (other.plan === undefined || !hasDeployment(other.plan)) continue;
+    if (on && gameServerAgentOf(other.plan) !== undefined && (await shared(plan, other.plan))) {
+      throw sharedSecretError(self, other, deploySecretName(plan, AGENT_TOKEN_SECRET));
+    }
+    if (game && (await composeHasAgent(root, other.plan)) && (await shared(other.plan, plan))) {
+      throw sharedSecretError(self, other, deploySecretName(other.plan, AGENT_TOKEN_SECRET));
+    }
+  }
 }
 
 /** The Compose project of the committed `compose.yaml` runs the agent's service. */

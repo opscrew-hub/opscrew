@@ -294,6 +294,7 @@ import {
   agentPullRequestParagraph,
   removeAgentFiles,
   reportServerAgent,
+  requireOwnAgentToken,
   serverAgentOf,
 } from "./agent";
 import { applyAutoscaleController, hadAutoscaleController } from "./autoscale";
@@ -1206,6 +1207,9 @@ async function provisionFlow(
   // its 96 MB count in the memory check, on the user's server and on one OpsCrew creates alone.
   const agent = await serverAgentOf(deps, plan, github);
   reportServerAgent(deps, agent);
+  if (github !== undefined) {
+    await requireOwnAgentToken(deps, plan, github, agent.serverAgent === "on");
+  }
   if (early !== undefined) requireServerFit(deps, plan, early, rerun, agent.serverAgent === "on");
   else if (agent.serverAgent === "on" && sharedHost === undefined) {
     await requireCloudServerFit(deps, plan, rerun);
