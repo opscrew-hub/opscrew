@@ -139,7 +139,7 @@ export interface HealthCheckPlanFields {
     readonly home?: unknown;
     readonly swarm?: unknown;
   };
-  readonly gameServer?: { readonly runtime: string } | undefined;
+  readonly gameServer?: { readonly runtime?: string | undefined } | undefined;
   readonly dns: {
     readonly provider: string;
     readonly domain?: string | undefined;
