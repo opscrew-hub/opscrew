@@ -562,7 +562,11 @@ reuse them.
     - string and integer ids, checked by the dialect's own pattern in the plan, the manifest and the agent,
       with the parity test over every dialect;
     - `nativeServerScripts` is a list everywhere `nativeServerScript` was read;
-    - a plan with `arma-reforger`, and every plan without a dialect, keep their bytes and hashes.
+    - every plan without a dialect keeps its bytes and hashes;
+    - names are cleaned of control, line-separator and direction characters, cut to 64 characters and compared
+      in that form, so that a player with an empty or a long name can be chosen;
+    - `config-edit` can't be granted a setting that OpsCrew writes for RCON, with a dialect as with
+      `console: rcon`, nor a parent of one; the plan and SecOps refuse it.
   - **Verify:** `pnpm check`.
   - **Effort:** high.
 - [ ] T9120 Minecraft Java
