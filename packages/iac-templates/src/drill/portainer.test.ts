@@ -4,6 +4,8 @@ import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
+import { COMPANION_FOLDERS_SERVICE } from "../runtime/companion-folders";
+import { withOwnDatabase } from "../workflow/__fixtures__/own-database";
 import { withSqlite } from "../workflow/__fixtures__/plans";
 import { renderPortainerDrill } from "./index";
 
@@ -124,5 +126,38 @@ describe("renderPortainerDrill", () => {
     expect(() =>
       renderPortainerDrill(shop, { id: ID, parts: ["nope"] }, { image: DIGEST }),
     ).toThrow(OpsCrewError);
+  });
+
+  it("starts the companions with the app, once the data is back, and the app after them (#617)", () => {
+    const { sqlite: _, ...storage } = shop.storage ?? {};
+    const plan = withOwnDatabase(
+      { ...shop, storage },
+      {
+        volumes: [
+          { name: "pgdata", dir: "pgdata" },
+          { name: "scratch", dir: "scratch", snapshot: "none" },
+        ],
+      },
+    );
+    const drill = renderPortainerDrill(plan, { id: ID, parts: ["vol_pgdata"] }, { image: DIGEST });
+    const withApp = parse(drill.withApp) as Stack;
+    const services = parse(drill.services) as Stack;
+    const companions = [COMPANION_FOLDERS_SERVICE, "pg", "indexer", "idle"];
+    expect(Object.keys(withApp.services).sort()).toEqual(["app", ...companions].sort());
+    expect(drill.withApp).not.toMatch(/^\s*ports:/m);
+    for (const name of companions) {
+      expect(withApp.services[name]?.restart).toBe("no");
+      expect(withApp.services[name]?.profiles).toBeUndefined();
+      expect(services.services[name]?.profiles).toEqual(["app"]);
+    }
+    expect(withApp.services.app?.depends_on).toEqual({
+      pg: { condition: "service_healthy" },
+      indexer: { condition: "service_started" },
+      idle: { condition: "service_started" },
+    });
+    expect(withApp.services.pg?.depends_on).toEqual({
+      [COMPANION_FOLDERS_SERVICE]: { condition: "service_completed_successfully" },
+    });
+    expect(drill.volumes).toContain(`${drill.name}_vol_scratch`);
   });
 });

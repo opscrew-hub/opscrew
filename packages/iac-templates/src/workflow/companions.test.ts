@@ -88,7 +88,7 @@ describe("multi-container companion workflow lifecycle (Feature 070 Wave 3)", ()
     const workflow = renderWorkflowFiles(plan, testContext())
       .map((file) => file.content)
       .join("\n");
-    expect(workflow).toContain("docker compose up -d --wait rspamd postfix dovecot");
+    expect(workflow).toContain("for _companion in rspamd postfix dovecot; do");
     expect(workflow).not.toContain("disabled-watchdog");
 
     // stopApp and startApp quiesce and restart enabled companions around restore/retarget/rollback.
@@ -106,7 +106,7 @@ describe("multi-container companion workflow lifecycle (Feature 070 Wave 3)", ()
     // Both the forward switch and the undo path recreate postfix (which reads app.env via envFrom).
     expect(recreateMatches.length).toBeGreaterThanOrEqual(2);
     expect(rotate).not.toContain("--force-recreate --no-deps --wait rspamd");
-    expect(rotate).not.toContain("dovecot");
+    expect(rotate).not.toMatch(/docker compose[^\n]*dovecot/);
   });
 
   it("includes all companion-mounted storage.volumes in snapshotParts and works with 068 worker-only apps", () => {
@@ -114,7 +114,7 @@ describe("multi-container companion workflow lifecycle (Feature 070 Wave 3)", ()
     const workflow = renderWorkflowFiles(workerOnly, testContext())
       .map((file) => file.content)
       .join("\n");
-    expect(workflow).toContain("docker compose up -d --wait rspamd postfix dovecot");
+    expect(workflow).toContain("for _companion in rspamd postfix dovecot; do");
 
     const parts = snapshotParts(workerOnly);
     expect(parts.filter((p) => p.kind === "volume").map((p) => p.file)).toEqual([

@@ -44,7 +44,12 @@ import { pythonSettingsOf } from "../design/python-runtime";
 import { rubySettingsOf } from "../design/ruby-runtime";
 import { withoutServerCost } from "../design/servers";
 import { ownServerFreeDiskGb } from "../design/sizing";
-import { deployStrategyFor, ROLLING_NOTE, snapshotSettings } from "../design/strategy";
+import {
+  deployStrategyFor,
+  keptHealthTimeout,
+  ROLLING_NOTE,
+  snapshotSettings,
+} from "../design/strategy";
 import { forgetHostKeys } from "../destroy/deletion";
 import { followsBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
@@ -119,6 +124,7 @@ import {
 } from "./lost-source";
 import type { StateEngine } from "./lost-state";
 import { recordMoveKey, startNetwork } from "./network";
+import { requireNoOldCompanion } from "./old-companions";
 import {
   type OldPrimary,
   oldPrimariesOn,
@@ -634,6 +640,7 @@ async function cloudSide(
       ),
       drainSeconds: plan.deploy.drainSeconds,
       ...snapshotSettings(plan.deploy),
+      ...keptHealthTimeout(chosen.target, plan.deploy),
     },
   };
 }
@@ -1528,7 +1535,10 @@ export async function startMove(
     const old = moveSide(session, "old");
     const fresh = moveSide(session, "new");
     // Data a restore left partly changed is not copied. A lost side is never read.
-    if (lost === undefined) await requireWholeData(session, old, "start");
+    if (lost === undefined) {
+      await requireWholeData(session, old, "start");
+      await requireNoOldCompanion(session, old, "start");
+    }
     // The new Portainer's record and token, before any change.
     if (fresh.kind === "portainer") await (await fresh.docker(session)).close();
     // The version the new side starts with, when it is the one that runs now.

@@ -27,6 +27,8 @@ export interface ContainerMount {
   source: string;
   /** Where the container sees it. */
   destination: string;
+  /** The container can't write to it. */
+  readOnly?: true;
 }
 
 const mountOf = (mount: MountSpec) => ({
@@ -169,6 +171,7 @@ const ContainerList = z.array(
           Name: z.string().optional(),
           Source: z.string().default(""),
           Destination: z.string(),
+          RW: z.boolean().optional(),
         }),
       )
       .nullish(),
@@ -313,6 +316,7 @@ export function dockerClient(transport: DockerTransport): DockerClient {
           ...(mount.Name === undefined ? {} : { name: mount.Name }),
           source: mount.Source,
           destination: mount.Destination,
+          ...(mount.RW === false ? { readOnly: true as const } : {}),
         })),
       }));
     },
