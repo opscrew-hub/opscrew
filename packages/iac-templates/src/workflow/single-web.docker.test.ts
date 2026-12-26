@@ -437,10 +437,10 @@ describe.skipIf(Boolean(reason))("app.single recreate and rollback on Docker (#6
     expect(healthAnswer()).toBe("v2");
     expect(runningImage("worker")).toBe(IMAGE_V2);
 
-    // GitHub's rollback after a failed deploy, lost at its first look at the containers: it goes on.
+    // GitHub's rollback after a failed deploy, lost before it brings the old web back: it goes on.
     writeFileSync(join(appDir, ".env.previous"), readFileSync(join(appDir, ".env"), "utf8"));
     expect(runSh(switchCommands(plan, []), [IMAGE_BROKEN], env).status).not.toBe(0);
-    lose("compose ps -aq app", rollbackCommands(plan), IMAGE_BROKEN);
+    lose("compose stop worker", rollbackCommands(plan), IMAGE_BROKEN);
     expect(runningImage()).toBe(IMAGE_V2);
     expect(healthAnswer()).toBe("v2");
     expect(runningImage("worker")).toBe(IMAGE_V2);
