@@ -135,6 +135,11 @@ describe.skipIf(reason !== undefined)("a cloud's dump on the new server, against
       "cloud",
       "CREATE ROLE cloud_admin; CREATE ROLE cloud_reader; CREATE TABLE orders (id serial PRIMARY KEY, item text); INSERT INTO orders (item) VALUES ('tea'), ('cake'); ALTER TABLE orders OWNER TO cloud_admin; GRANT SELECT ON orders TO cloud_reader; ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO cloud_reader; GRANT USAGE ON SCHEMA public TO cloud_reader;",
     );
+    // What the two logins get back: an own table, the database's setting and its limit.
+    query(
+      "cloud",
+      "CREATE ROLE app_runtime; CREATE TABLE carts (id int); ALTER TABLE carts OWNER TO app_runtime; ALTER DATABASE app SET work_mem TO '9MB'; ALTER DATABASE app CONNECTION LIMIT 40; REVOKE CONNECT ON DATABASE app FROM PUBLIC; GRANT CONNECT ON DATABASE app TO cloud_reader;",
+    );
     const digest = await dumpPostgres(side, login("cloud"));
     await checkCopiedDump(side, login("db"), digest);
     // As it is, the dump doesn't load: these logins aren't there.
@@ -149,6 +154,9 @@ describe.skipIf(reason !== undefined)("a cloud's dump on the new server, against
     await restoreCheckedDump(side, { ...login("two"), ownerPassword, foreign: true });
     expect(query("two", items)).toBe("tea,cake");
     expect(query("two", owner)).toBe("app_owner");
+    const now =
+      "SELECT concat_ws(' ', (SELECT pg_get_userbyid(relowner) FROM pg_class WHERE relname = 'carts'), current_setting('work_mem'), datconnlimit, has_database_privilege('app_runtime', 'app', 'CONNECT')) FROM pg_database WHERE datname = 'app'";
+    expect(query("two", now)).toBe("app_runtime 9MB 40 t");
     docker("exec", `${app}-two`, "sh", "-c", loginsCheck());
   }, 300_000);
 

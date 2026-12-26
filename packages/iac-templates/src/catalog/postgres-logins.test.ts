@@ -7,10 +7,12 @@ import type { PostgresExtension } from "@opscrew/plan-schema";
 import { afterAll, describe, expect, it } from "vitest";
 import { fakeBin, shWorks } from "../workflow/__fixtures__/sh";
 import {
+  LOGINS_LOAD_NOTE,
   loginPassword,
   loginsCheck,
   loginsGrants,
   loginsLoad,
+  loginsLoadNotes,
   loginsSetup,
   OWNER_PASSWORD_ENV,
   POSTGRES_OWNER,
@@ -32,7 +34,8 @@ const PASSWORDS = {
 
 /**
  * A fake program that records its arguments (one per `[…]`), its stdin and the list file after
- * `-L`, prints `$<NAME>_PRINTS` and exits with `$<NAME>_EXIT` (`PSQL_…`, `PG_RESTORE_…`).
+ * `-L`, prints `$<NAME>_PRINTS` and exits with `$<NAME>_EXIT` (`PSQL_…`, `PG_RESTORE_…`), or with 1
+ * after all that when its arguments match the pattern `$<NAME>_FAILS`.
  */
 function recorder(name: string): string {
   const prefix = name.toUpperCase();
@@ -42,9 +45,23 @@ function recorder(name: string): string {
     'for a in "$@"; do printf \' [%s]\' "$a" >> "$WORK/calls"; done',
     'echo >> "$WORK/calls"',
     'prev=; for a in "$@"; do [ "$prev" != -L ] || { cat "$a"; echo ==; } >> "$WORK/lists"; prev="$a"; done',
+    // `-f <file>`: the file `$<NAME>_WRITES` goes to.
+    `prev=; for a in "$@"; do [ "$prev" != -f ] || printf '%s\\n' "\${${prefix}_WRITES:-}" > "$a"; prev="$a"; done`,
     `cat >> "$WORK/stdin-${name}"`,
     `[ -z "\${${prefix}_PRINTS:-}" ] || echo "$${prefix}_PRINTS"`,
+    `[ -z "\${${prefix}_FAILS:-}" ] || case "$*" in $${prefix}_FAILS) exit 1 ;; esac`,
     `exit "\${${prefix}_EXIT:-0}"`,
+  ].join("\n");
+}
+
+/** `awk` or `cp` as it is, but failing after its work when its arguments match `$<NAME>_FAILS`. */
+function failing(name: string): string {
+  const fails = `$${name.toUpperCase()}_FAILS`;
+  return [
+    "#!/bin/sh",
+    `PATH="\${PATH#*:}"`,
+    `${name} "$@" || exit`,
+    `case "$*" in ${fails}) exit 2 ;; esac`,
   ].join("\n");
 }
 
@@ -61,7 +78,12 @@ function scriptFile(script: string): string {
 /** Runs `script` with sh, fake `psql` and `pg_restore` first on PATH and the passwords in its env. */
 function run(script: string, env: Record<string, string> = {}) {
   const work = mkdtempSync(join(root, "run-")).replaceAll("\\", "/");
-  fakeBin(work, { psql: recorder("psql"), pg_restore: recorder("pg_restore") });
+  fakeBin(work, {
+    psql: recorder("psql"),
+    pg_restore: recorder("pg_restore"),
+    ...("AWK_FAILS" in env ? { awk: failing("awk") } : {}),
+    ...("CP_FAILS" in env ? { cp: failing("cp") } : {}),
+  });
   const file = scriptFile(`PATH="$(cd "$WORK/bin" && pwd):$PATH"; export PATH; ${script}`);
   const result = spawnSync("sh", [file], {
     input: "",
@@ -132,8 +154,14 @@ describe.skipIf(!shWorks())("the logins' scripts", () => {
     const differ = lines(db).filter((line, i) => line !== lines(other)[i]);
     expect(differ).toEqual([
       expect.stringContaining("PostgreSQL db has event triggers"),
+      // By the connection limit, then by the loan.
+      expect.stringContaining("A restore of PostgreSQL db was cut off before it ended"),
+      // Which of the two depends on the rights the login has.
       expect.stringContaining(
         "already exists in db with other rights than OpsCrew gives it. Drop or rename it, then deploy again.",
+      ),
+      expect.stringContaining(
+        "A restore of PostgreSQL db was cut off before it ended, so its data may be incomplete. Run the restore again, then deploy again.",
       ),
     ]);
   });
@@ -149,7 +177,9 @@ describe.skipIf(!shWorks())("the setup", () => {
     expect(ran.calls[0]).toMatch(/^psql .*\[-v\] \[ON_ERROR_STOP=1\]/);
     expect(ran.calls[0]).toContain("[-U] [app] [-d] [app]");
     expect(ran.calls[0]).not.toContain("[-h]");
-    expect(sql[0]).toBe("BEGIN;");
+    // PostgreSQL 16 doesn't know this one, so no startup option can name it.
+    expect(sql[0]).toMatch(/^DO .*170000 .*set_config\('transaction_timeout', '0', false\)/);
+    expect(sql[1]).toBe("BEGIN;");
     expect(sql.at(-1)).toBe("COMMIT;");
     expect(sql.filter((line) => /^(BEGIN|COMMIT|ROLLBACK);$/.test(line))).toHaveLength(2);
   });
@@ -284,6 +314,17 @@ describe.skipIf(!shWorks())("the check", () => {
     expect(sql).toContain("to_regclass('topology.topology_id_seq')");
   });
 
+  it("and the setup take a connection limit a load leaves until its end for a cut-off", () => {
+    const limits = /d\.datconnlimit IN \(0, 2147483646\)/;
+    expect(run(loginsCheck(), { PSQL_PRINTS: "t" }).psqlStdin).toMatch(limits);
+    const setup = run(loginsSetup("db")).psqlStdin;
+    expect(setup).toMatch(limits);
+    expect(setup.search(limits)).toBeLessThan(setup.indexOf("\\getenv"));
+    // Not in the part a load runs before it drops the database.
+    const load = run(loginsLoad({ host: "db", file: "/backup/app.dump", setup: true }));
+    expect(load.psqlStdin).not.toMatch(limits);
+  });
+
   it("logs in over TCP to the host it is given", () => {
     expect(run(loginsCheck("db"), { PSQL_PRINTS: "t" }).calls[0]).toContain("[-h] [db]");
   });
@@ -301,6 +342,7 @@ describe.skipIf(!shWorks())("a password's rotation", () => {
       expect(changed.calls).toHaveLength(2);
       expect(changed.calls[1]).toContain("[-U] [app]");
       expect(changed.psqlStdin.trim().split("\n")).toEqual([
+        expect.stringContaining("set_config('transaction_timeout', '0', false)"),
         "BEGIN;",
         "SET LOCAL log_statement = 'none';",
         "SET LOCAL log_min_error_statement = 'panic';",
@@ -346,12 +388,13 @@ describe.skipIf(!shWorks())("the load of a dump", () => {
   it("restores as the owner login, with only the extensions and ACLs as the superuser", () => {
     const ran = run(loginsLoad({ host: "db", file, setup: true }), DUMP);
     expect(ran.status).toBe(0);
-    const [toc, roles, database, superuser, moves, config, owner, later, grants] = ran.calls;
-    expect(ran.calls).toHaveLength(9);
+    const [toc, roles, database, superuser, moves, config, owner, later, grants, rights] =
+      ran.calls;
+    expect(ran.calls).toHaveLength(14);
     expect(toc).toBe(`pg_restore [-l] [${file}]`);
     expect(roles).toContain("[-h] [db] [-U] [app] [-d] [postgres]");
     expect(database).toContain(
-      "[-c] [DROP DATABASE IF EXISTS app WITH (FORCE)] [-c] [CREATE DATABASE app]",
+      "[-c] [DROP DATABASE IF EXISTS app WITH (FORCE)] [-c] [CREATE DATABASE app CONNECTION LIMIT 0]",
     );
     expect(superuser).toMatch(/^pg_restore \[-h\] \[db\] \[-U\] \[app\] .*\[--no-owner\] .*\[-L\]/);
     expect(moves).toContain("[-U] [app] [-d] [app]");
@@ -364,10 +407,13 @@ describe.skipIf(!shWorks())("the load of a dump", () => {
     expect(later).toMatch(/^pg_restore \[-h\] \[db\] \[-U\] \[app\] .*\[-L\]/);
     expect(later).not.toContain("--no-owner");
     expect(grants).toContain("[-h] [db] [-U] [app] [-d] [app]");
+    // This dump has no entry for the database's own rights.
+    expect(rights).toBe(`pg_restore [-C] [-l] [${file}]`);
     expect(ran.lists.map(entries)).toEqual([
       [TOC[3], TOC[5], TOC[6], TOC[7]],
       [TOC[8], TOC[9], TOC[11], TOC[13], TOC[15]],
       [TOC[4], TOC[10], TOC[16], TOC[12], TOC[14]],
+      [],
     ]);
     expect(ran.psqlStdin).toContain(`getenv owner_password ${OWNER_PASSWORD_ENV}`);
     // Topology grants also run right after OWNERS (before app_owner restores tables referencing
@@ -375,12 +421,273 @@ describe.skipIf(!shWorks())("the load of a dump", () => {
     expect(ran.psqlStdin.match(/GRANT USAGE ON SCHEMA topology TO app_owner;/g)).toHaveLength(2);
   });
 
-  it("leaves out the rights and owners of a cloud's dump, and nothing else (104)", () => {
+  it("leaves out the rights in a cloud's dump, and nothing else (104)", () => {
     const load = loginsLoad({ host: "db", file, setup: true, foreign: true });
-    const [, , , , , , , later] = run(load, DUMP).calls;
-    expect(later).toContain("[--no-owner] [--no-privileges]");
-    const usual = loginsLoad({ host: "db", file, setup: true });
-    expect(load.replace(" -d app --no-owner --no-privileges", " -d app")).toBe(usual);
+    const ran = run(load, {
+      PG_RESTORE_PRINTS: [...TOC, "219; 1259 16471 TABLE public a app_runtime"].join("\n"),
+      PG_RESTORE_WRITES: [
+        "REVOKE CONNECT,TEMPORARY ON DATABASE app FROM PUBLIC;",
+        "GRANT CONNECT ON DATABASE app TO cloud_app;",
+        "ALTER DATABASE app CONNECTION LIMIT = 40;",
+        "ALTER DATABASE app SET \"TimeZone\" TO 'Europe/Belgrade';",
+      ].join("\n"),
+    });
+    expect(ran.status, ran.output).toBe(0);
+    const restores = ran.calls.filter((call) => /^pg_restore \[-h\]/.test(call));
+    expect(restores.filter((call) => call.includes("[--no-privileges]"))).toHaveLength(1);
+    // The runtime login's object stays its own.
+    expect(
+      restores.some((call) => call.includes("[app_owner]") && !call.includes("[--no-owner]")),
+    ).toBe(true);
+    expect(ran.psqlStdin).not.toContain("REVOKE CONNECT,TEMPORARY");
+    expect(ran.psqlStdin).not.toContain("cloud_app");
+    expect(ran.psqlStdin).toContain("SET \"TimeZone\" TO 'Europe/Belgrade';");
+    expect(ran.calls.at(-1)).toContain("[limit=40]");
+    expect(loginsLoadNotes(ran.output)).toEqual([]);
+  });
+
+  it("without objects of the runtime login's, lends no rights", () => {
+    const sql = run(loginsLoad({ host: "db", file, setup: true }), DUMP).psqlStdin;
+    expect(sql).not.toContain("ALTER ROLE app_owner INHERIT;");
+    expect(sql).not.toContain("REVOKE CONNECT ON DATABASE");
+    // The app's logins connect once the owners moved.
+    expect(sql.indexOf("CONNECTION LIMIT 2147483646;")).toBeGreaterThan(
+      sql.indexOf("ALTER DATABASE app OWNER TO app_owner;"),
+    );
+  });
+
+  it("keeps the owner of what the runtime login made, in the dump's order", () => {
+    const own = [
+      "8; 2615 16470 SCHEMA - own app_runtime",
+      "3470; 0 0 COMMENT - SCHEMA own app_runtime",
+      "219; 1259 16471 TABLE own a app_runtime",
+      // Another login's, and names that end like an owner.
+      "220; 1259 16472 TABLE public by hand app",
+      "221; 1259 16473 TABLE public fake app_runtime app_owner",
+      "222; 1259 16474 TABLE public fake app_owner app_runtime",
+      "223; 1259 16475 MATERIALIZED VIEW own m app_runtime",
+      "3471; 0 16475 MATERIALIZED VIEW DATA own m app_runtime",
+      "3472; 0 0 ACL own TABLE a app_runtime",
+    ];
+    const ran = run(loginsLoad({ host: "db", file, setup: true }), {
+      ...DUMP,
+      PG_RESTORE_PRINTS: [...TOC, ...own].join("\n"),
+    });
+    expect(ran.status, ran.output).toBe(0);
+    const [schemas, first, one, two, three, last, refresh, ...rest] = ran.lists.map(entries);
+    // The last list is the database's own rights, of which this dump has none.
+    expect(rest).toEqual([[]]);
+    expect(schemas).toEqual([own[0]]);
+    expect(first).toEqual([TOC[3], TOC[5], TOC[6], TOC[7], own[1]]);
+    expect(one).toEqual([TOC[8], TOC[9], TOC[11], TOC[13], TOC[15], own[2]]);
+    // The next run starts with the first object of the other kind; the owner login's fit in both.
+    expect(two).toEqual([own[3], own[4]]);
+    expect(three).toEqual([own[5], own[6]]);
+    expect(last).toEqual([TOC[4], TOC[10], TOC[16], own[8], TOC[12], TOC[14]]);
+    expect(refresh).toEqual([own[7]]);
+    const restores = ran.calls.filter((call) => /^pg_restore \[-h\]/.test(call));
+    expect(
+      restores.map((call) => [
+        /\[-U\] \[(\w+)\]/.exec(call)?.[1],
+        call.includes("[--no-owner]") ? "drop" : "keep",
+        call.includes("[--single-transaction]"),
+      ]),
+    ).toEqual([
+      ["app", "keep", true],
+      ["app", "drop", true],
+      ["app_owner", "keep", true],
+      ["app_owner", "drop", true],
+      ["app_owner", "keep", true],
+      ["app", "keep", true],
+      ["app_owner", "drop", true],
+    ]);
+    // The database is closed to the other logins before anything is lent, and opened at the end.
+    const sql = ran.psqlStdin;
+    const order = [
+      "REVOKE CONNECT ON DATABASE app FROM PUBLIC;",
+      "ALTER ROLE app_owner INHERIT;",
+      "GRANT app_runtime TO app_owner;",
+      "GRANT CREATE ON DATABASE app TO app_runtime;",
+      "ALTER DATABASE app OWNER TO app_owner;",
+      "REVOKE CREATE ON DATABASE app FROM app_runtime;",
+      "ALTER DEFAULT PRIVILEGES FOR ROLE app_owner",
+      "ALTER DATABASE app CONNECTION LIMIT 0;",
+      "GRANT CONNECT, TEMPORARY ON DATABASE app TO PUBLIC;",
+      "ALTER DATABASE app CONNECTION LIMIT :limit;",
+    ].map((line) => sql.indexOf(line));
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(sql.match(/GRANT CONNECT[A-Z, ]* ON DATABASE/g)).toHaveLength(1);
+    expect(sql.trim().endsWith("CONNECTION LIMIT :limit;\nCOMMIT;")).toBe(true);
+    // The membership is taken back after the dump's rights, before the database opens.
+    const back = sql.lastIndexOf("REVOKE app_runtime FROM app_owner;");
+    expect(back).toBeGreaterThan(sql.indexOf("CONNECTION LIMIT 0;"));
+    expect(back).toBeLessThan(sql.indexOf("CONNECTION LIMIT :limit;"));
+  });
+
+  it("lends CREATE only where the runtime login has objects", () => {
+    const own = [
+      "219; 1259 16471 TABLE my schema a app_runtime",
+      "220; 1259 16472 TABLE other b app_owner",
+      "3474; 2613 4711 BLOB METADATA - 4711 app_runtime",
+    ];
+    // The fake psql prints the schemas' list for every call.
+    const ran = run(loginsLoad({ host: "db", file, setup: true }), {
+      PG_RESTORE_PRINTS: [...TOC, ...own].join("\n"),
+      PSQL_PRINTS: "2200 public\n16439 shop\n16440 my schema\n16441 other\n16442 my",
+    });
+    expect(ran.status, ran.output).toBe(0);
+    // `my` counts too: the list doesn't say where a schema's name ends.
+    expect(ran.calls.find((call) => call.includes("create_in"))).toMatch(
+      /\[-v\] \[create_in=(16440,16442|16442,16440)\]/,
+    );
+    expect(ran.psqlStdin).toContain("n.oid IN (:create_in)");
+    const none = run(loginsLoad({ host: "db", file, setup: true }), {
+      PG_RESTORE_PRINTS: [...TOC, ...own.slice(1)].join("\n"),
+      PSQL_PRINTS: "2200 public",
+    });
+    expect(none.calls.find((call) => call.includes("create_in"))).toContain("[-v] [create_in=0]");
+  });
+
+  it("gives back the rights on the database itself, while nobody can connect", () => {
+    const entry = "3473; 0 0 ACL - DATABASE app app_owner";
+    // What `pg_restore --create -f` writes: the creation and the settings beside the rights.
+    const text = [
+      "--",
+      "-- Name: DATABASE app; Type: ACL; Schema: -; Owner: it's",
+      "--",
+      "SET client_encoding = 'UTF8';",
+      "CREATE DATABASE app WITH TEMPLATE = template0;",
+      "ALTER ROLE app_runtime IN DATABASE app SET application_name TO 'x''",
+      "GRANT ALL ON DATABASE app TO PUBLIC;",
+      "';",
+      "REVOKE CONNECT,TEMPORARY ON DATABASE app FROM PUBLIC;",
+      "GRANT TEMPORARY ON DATABASE app TO app_runtime;",
+      "GRANT CONNECT ON DATABASE app TO app_runtime WITH GRANT OPTION;",
+      'GRANT CONNECT ON DATABASE app TO "a reader";',
+      'GRANT CONNECT ON DATABASE app TO "a',
+      'GRANT ALL ON DATABASE app TO PUBLIC;";',
+    ];
+    const ran = run(loginsLoad({ host: "db", file, setup: true }), {
+      ...DUMP,
+      PG_RESTORE_PRINTS: [...TOC, entry].join("\n"),
+      PG_RESTORE_WRITES: text.join("\n"),
+    });
+    expect(ran.status, ran.output).toBe(0);
+    expect(entries(ran.lists.at(-1))).toEqual([entry]);
+    const end = ran.psqlStdin.slice(ran.psqlStdin.lastIndexOf("CONNECTION LIMIT 0;"));
+    expect(end.split("\n").filter((line) => line !== "")).toEqual([
+      "CONNECTION LIMIT 0;",
+      "REVOKE ALL ON DATABASE app FROM PUBLIC, app_runtime;",
+      "GRANT CONNECT, TEMPORARY ON DATABASE app TO PUBLIC;",
+      "COMMIT;",
+      "SET client_encoding = 'UTF8';",
+      ...text.slice(8, 11),
+      "SET client_encoding = 'UTF8';",
+      ...text.slice(11),
+      "BEGIN;",
+      "SET LOCAL search_path = pg_catalog;",
+      "SET LOCAL client_min_messages = warning;",
+      "GRANT app_runtime TO app_owner;",
+      "COMMIT;",
+      "SET client_encoding = 'UTF8';",
+      "SET ROLE app_runtime;",
+      ...text.slice(5, 8),
+      "BEGIN;",
+      "SET LOCAL search_path = pg_catalog;",
+      "REVOKE app_runtime FROM app_owner;",
+      "ALTER ROLE app_owner NOINHERIT;",
+      "COMMIT;",
+      "BEGIN;",
+      "SET LOCAL search_path = pg_catalog;",
+      "REVOKE TEMPORARY ON DATABASE app FROM PUBLIC;",
+      "ALTER DATABASE app CONNECTION LIMIT :limit;",
+      "COMMIT;",
+    ]);
+    // Only the other logins' rights go on after one that fails.
+    const connects = ran.calls.slice(-6, -4);
+    expect(connects[0]).toMatch(/\[ON_ERROR_STOP=1\] \[-1\]/);
+    expect(connects[1]).not.toMatch(/ON_ERROR_STOP|\[-1\]/);
+    expect(ran.calls.at(-1)).toContain("[limit=-1]");
+  });
+
+  it("gives the settings back last, each by a login that may make it, outside the app's database", () => {
+    const tenant = "ALTER ROLE app_owner IN DATABASE app SET lock_timeout TO '7s';";
+    const odd = [
+      `ALTER ROLE app_runtime IN DATABASE app SET application_name TO E'x''\\\\! id`,
+      "ALTER DATABASE app CONNECTION LIMIT = 3;",
+      "ALTER DATABASE app SET work_mem TO ''1GB'';",
+      "';",
+    ].join("\n");
+    const zone = "ALTER DATABASE app SET \"TimeZone\" TO 'Europe/Belgrade';";
+    // How the dump writes text: psql reads a backslash and a letter as the dump's server wrote them.
+    const session = ["SET client_encoding = 'LATIN1';", "SET standard_conforming_strings = off;"];
+    const text = [
+      ...session,
+      "SELECT pg_catalog.set_config('search_path', '', false);",
+      "CREATE DATABASE app WITH TEMPLATE = template0;",
+      "GRANT TEMPORARY ON DATABASE app TO app_runtime;",
+      "ALTER DATABASE app CONNECTION LIMIT = 40;",
+      zone,
+      tenant,
+      odd,
+      `ALTER ROLE "a ""b"" IN" IN DATABASE app SET work_mem TO 'its value';`,
+    ];
+    const env = { ...DUMP, PG_RESTORE_WRITES: text.join("\n") };
+    const ran = run(loginsLoad({ host: "db", file, setup: true }), env);
+    expect(ran.status, ran.output).toBe(0);
+    const from = ran.psqlStdin.indexOf("GRANT app_runtime TO app_owner;");
+    expect(
+      ran.psqlStdin
+        .slice(from)
+        .split("\n")
+        .filter((line) => line !== ""),
+    ).toEqual([
+      "GRANT app_runtime TO app_owner;",
+      "COMMIT;",
+      ...session,
+      zone,
+      ...session,
+      tenant,
+      ...session,
+      "SET ROLE app_runtime;",
+      ...odd.split("\n"),
+      "BEGIN;",
+      "SET LOCAL search_path = pg_catalog;",
+      "REVOKE app_runtime FROM app_owner;",
+      "ALTER ROLE app_owner NOINHERIT;",
+      "COMMIT;",
+      "BEGIN;",
+      "SET LOCAL search_path = pg_catalog;",
+      "REVOKE TEMPORARY ON DATABASE app FROM PUBLIC;",
+      "ALTER DATABASE app CONNECTION LIMIT :limit;",
+      "COMMIT;",
+    ]);
+    expect(ran.calls.slice(-6)).toEqual([
+      expect.stringContaining("[-U] [app] [-d] [postgres]"),
+      ...Array(3).fill(expect.stringContaining("[-U] [app_owner] [-d] [postgres]")),
+      expect.stringContaining("[-U] [app] [-d] [postgres]"),
+      expect.stringMatching(/\[-v\] \[limit=40\] .*\[-U\] \[app\] \[-d\] \[postgres\]/),
+    ]);
+    // Another login's is only named.
+    expect(ran.psqlStdin).not.toContain("its value");
+    expect(loginsLoadNotes(ran.output)).toEqual([
+      expect.stringContaining("PostgreSQL db: the settings work_mem (another login)."),
+    ]);
+    expect(ran.output).not.toContain("its value");
+  });
+
+  it("gives back no connection limit of 0, and says so", () => {
+    const text = "ALTER DATABASE app CONNECTION LIMIT = 0;";
+    const ran = run(loginsLoad({ host: "db", file, setup: true }), {
+      ...DUMP,
+      PG_RESTORE_WRITES: text,
+    });
+    expect(ran.status, ran.output).toBe(0);
+    expect(ran.calls.at(-1)).toContain("[limit=-1]");
+    expect(loginsLoadNotes(ran.output)).toEqual([
+      expect.stringContaining("the connection limit of 0"),
+    ]);
   });
 
   it("refuses a dump with event triggers before anything changes", () => {
@@ -396,7 +703,7 @@ describe.skipIf(!shWorks())("the load of a dump", () => {
   it("without the setup, checks that both logins exist first", () => {
     const ran = run(loginsLoad({ host: "db", file, setup: false }), { ...DUMP, PSQL_PRINTS: "2" });
     expect(ran.status).toBe(0);
-    expect(ran.calls).toHaveLength(9);
+    expect(ran.calls).toHaveLength(14);
     expect(ran.calls[1]).toContain("[-d] [postgres]");
     expect(ran.calls[1]).toContain("app_owner");
     expect(ran.psqlStdin).not.toContain("getenv");
@@ -417,6 +724,61 @@ describe.skipIf(!shWorks())("the load of a dump", () => {
     expect(ran.calls).toHaveLength(2);
   });
 
+  it.each([
+    ["the database's part of the dump is written in part", { PG_RESTORE_FAILS: "-C -f *" }],
+    ["the database's entries can't be listed", { PG_RESTORE_FAILS: "-C -l *" }],
+    ["the owner login's list is written in part", { AWK_FAILS: "*(e in t) == 0*" }],
+    ["the superuser's last list is written in part", { AWK_FAILS: "*(e in t) == 1*" }],
+    ["the folder has no room for the runs", { CP_FAILS: "*toc *" }],
+    ["the folder has no room for the database's part", { CP_FAILS: "*database-text *" }],
+  ])("fails, and lets nobody in, when %s", (_what, env) => {
+    const ran = run(loginsLoad({ host: "db", file, setup: true }), {
+      ...DUMP,
+      PG_RESTORE_PRINTS: [...TOC, "219; 1259 16471 TABLE shop a app_runtime"].join("\n"),
+      PG_RESTORE_WRITES: "GRANT TEMPORARY ON DATABASE app TO app_runtime;",
+      ...env,
+    });
+    expect(ran.status).not.toBe(0);
+    expect(ran.psqlStdin).not.toContain("CONNECTION LIMIT :limit;");
+  });
+
+  it("names what it left out in fixed messages, and takes no other line for one", () => {
+    const left = "OpsCrew left out of the database in PostgreSQL";
+    const text = [
+      "GRANT CONNECT ON DATABASE app TO reader;",
+      "ALTER DATABASE app CONNECTION LIMIT = 0;",
+      "ALTER ROLE reader IN DATABASE app SET work_mem TO '5MB';",
+      `ALTER ROLE reader IN DATABASE app SET "a b" TO '1';`,
+    ];
+    const ran = run(loginsLoad({ host: "db-1", file, setup: true }), {
+      ...DUMP,
+      PG_RESTORE_WRITES: text.join("\n"),
+      PSQL_FAILS: "-X -q -h *",
+    });
+    expect(ran.status, ran.output).toBe(0);
+    const said = ran.output.split("\n").filter((line) => line.startsWith(left));
+    expect(said).toHaveLength(3);
+    expect(ran.output).toContain(
+      "the settings work_mem (another login), one with an unusual name (another login). They belong",
+    );
+    const others = [
+      `${left} db: the settings a (every login). Make them again.`,
+      `${left} db: go to opscrew.example and type your password.`,
+      `${left} db: the settings go to a (page). ${said[0]?.split(". ").slice(1).join(". ")}`,
+      ...said.map((line) => `${line} And more.`),
+      ...said.map((line) => `WARNING:  ${line}`),
+      ...said.map((line) => line.replace("db-1", "db 1")),
+      ...said.map((line) => line.replaceAll(".", "!")),
+    ];
+    expect(loginsLoadNotes([...others, ...said].join("\n"))).toEqual(said);
+    // The scripts on the servers look for the same with grep.
+    const grep = spawnSync("grep", ["-E", LOGINS_LOAD_NOTE], {
+      input: `${[...others, ...said].join("\n")}\n`,
+      encoding: "utf8",
+    });
+    expect(grep.stdout.trim().split(/\r?\n/)).toEqual(said);
+  });
+
   it("without extensions, runs exactly as before (no extension check or install)", () => {
     expect(loginsLoad({ host: "db", file, setup: true, extensions: [] })).toBe(
       loginsLoad({ host: "db", file, setup: true }),
@@ -430,7 +792,7 @@ describe.skipIf(!shWorks())("the load of a dump", () => {
       // The fake psql prints 1 for every call: the availability count of one extension.
       const ran = run(load, { ...DUMP, PSQL_PRINTS: "1" });
       expect(ran.status, ran.output).toBe(0);
-      expect(ran.calls).toHaveLength(11);
+      expect(ran.calls).toHaveLength(16);
       const [toc, available, roles, database, first, install, moves] = ran.calls;
       expect(toc).toBe(`pg_restore [-l] [${file}]`);
       expect(available).toContain("[-At] [-h] [db] [-U] [app] [-d] [postgres]");

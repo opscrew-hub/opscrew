@@ -4,8 +4,10 @@ import {
   appDir,
   extensionsCheck,
   IMAGES,
+  LOGINS_LOAD_NOTE,
   loginsCheck,
   loginsLoad,
+  loginsLoadNotes,
   shellQuote,
 } from "@opscrew/iac-templates";
 import { AppNameSchema, postgresExtensions } from "@opscrew/plan-schema";
@@ -93,7 +95,7 @@ export function prepareScript(input: RebuildInput, hash: string): string {
     'printf "%s\\n" preparing > "$journal"',
     // noclobber keeps paths another program placed here, including a dangling symlink.
     "step=dump",
-    '(set -C; docker exec "$source_id" pg_dump -U app -d app -Fc > "$archive")',
+    '(set -C; docker exec "$source_id" pg_dump -U app --role=app -d app -Fc > "$archive")',
     "step=archive-check",
     'test -s "$archive"',
     'sync -f "$archive"',
@@ -108,7 +110,9 @@ export function prepareScript(input: RebuildInput, hash: string): string {
     'docker start "$cid" >/dev/null',
     'tries=0; until docker exec "$cid" pg_isready -q -h 127.0.0.1 -U app -d app; do tries=$((tries + 1)); [ "$tries" -lt 120 ] || { echo "The candidate did not start." >&2; exit 1; }; sleep 1; done',
     "step=restore",
-    `docker exec "$cid" sh -c ${shellQuote(`export PGPASSWORD="$POSTGRES_PASSWORD" && ${load}`)} >/dev/null 2>&1 || { echo 'The isolated candidate could not restore the archive.' >&2; exit 1; }`,
+    // Its output can quote data: only what the load left out of the database is shown.
+    `notes="$(docker exec "$cid" sh -c ${shellQuote(`export PGPASSWORD="$POSTGRES_PASSWORD" && ${load}`)} 2>&1 >/dev/null)" || { echo 'The isolated candidate could not restore the archive.' >&2; exit 1; }`,
+    `printf '%s\\n' "$notes" | grep -E ${shellQuote(LOGINS_LOAD_NOTE)} >&2 || true`,
     "step=verify",
     `docker exec "$cid" sh -c ${shellQuote(verify)} >/dev/null 2>&1 || { echo 'The restored extension or login checks failed.' >&2; exit 1; }`,
     "step=receipt",
@@ -147,10 +151,12 @@ export function rehearsalFailure(stderr: string, timedOut?: boolean): string {
     : "The isolated PostgreSQL rehearsal did not report a verified archive.";
 }
 
+/** Rehearses the restore, with each thing it left out of the database given to `leftOut`. */
 export async function prepareRebuild(
   remote: RemoteExec,
   input: RebuildInput,
   hash: string,
+  leftOut?: (note: string) => void,
 ): Promise<string> {
   const result = await remote.run("sh -s", {
     input: prepareScript(input, hash) + "\n",
@@ -166,6 +172,7 @@ export async function prepareRebuild(
       },
     );
   }
+  if (leftOut) loginsLoadNotes(result.stderr).forEach(leftOut);
   return match[2];
 }
 

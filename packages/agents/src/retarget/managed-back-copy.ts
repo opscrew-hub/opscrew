@@ -74,7 +74,10 @@ export async function serverSide(side: BackSide) {
       file: "app.dump",
       make: ({ client }: SideDocker) => ensureDumpVolume(client, plan.app.name),
       check: (docker: SideDocker, sha256: string) => checkCopiedDump(docker, login, sha256),
-      load: (docker: SideDocker) => restoreCheckedDump(docker, login, waits),
+      load: async (docker: SideDocker) => {
+        const notes = await restoreCheckedDump(docker, login, waits);
+        for (const note of notes) base.deps.reporter.warn(note);
+      },
       empty: (docker: SideDocker) => emptyPostgres(docker, login),
       remove: ({ client }: SideDocker) => removeDumpVolume(client, plan.app.name),
     };
