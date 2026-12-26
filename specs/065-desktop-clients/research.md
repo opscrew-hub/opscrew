@@ -49,7 +49,7 @@ binaries on the founder's machine are explicitly flagged below and tracked in
   - **Design choice for OpsCrew:** Mark all optional token fields in `user_config` as `required: false` and `sensitive: true` (or allow zero configuration) so free read-only tools (`opscrew_scan`, `opscrew_detect`, `opscrew_design_options`) work immediately on install without requiring any credential, while users who want to run cloud calls from Claude Desktop can store tokens in OS Keychain / DPAPI instead of plain-text `HKCU\Environment`.
   - **Reproducible build & code signing (founder decision, 2026-12-06):** Build `.mcpb` from OpsCrew's single-file `packages/cli/dist/opscrew.js` bundle (`tsup`) + `plugin/mcpb/manifest.json` + `plugin/assets/logo.png` + `plugin/skills/**` using a deterministic Node.js ZIP writer (`scripts/pack-mcpb.mjs`, fixed DOS timestamp, sorted paths, built-in `node:zlib` DEFLATE, zero new npm dependencies) so two consecutive builds produce an identical SHA-256 checksum. Per `modelcontextprotocol/mcpb`, published `.mcpb` releases MUST be properly code-signed with an X.509 Code Signing certificate using the official PKCS#7 detached signature trailer appended after the ZIP end-of-central-directory record:
     `[ZIP bytes]MCPB_SIG_V1[4-byte LE uint32 DER length][DER-encoded PKCS#7 signature]MCPB_SIG_END`
-    (verified with `mcpb verify <file>.mcpb` or `node scripts/pack-mcpb.mjs --verify <file>.mcpb`). OpsCrew does not ship unsigned `.mcpb` releases; unsigned archives are for local builds from source only.
+    (verified with `mcpb verify <file>.mcpb` or `node scripts/pack-mcpb.mjs --verify <file>.mcpb`). Since 2026-12-26 releases have it attached unsigned (`plan.md`, item 2).
 
 ### R2. Claude Desktop MCP elicitation (approval dialogs)
 
