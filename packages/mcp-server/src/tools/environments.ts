@@ -7,6 +7,7 @@ import {
   listEnvironments,
   orderPageBackupsText,
   type PromoteServices,
+  pipelineBuilds,
   promote,
   promotedText,
   removeEnvironment,
@@ -68,7 +69,7 @@ export function registerEnvironmentTools(
         const environments = await listEnvironments((await call.phaseDeps({ app: appKey })).paths);
         const lines = environments.map(
           (env) =>
-            `- ${env.name}: runs on ${env.target}, ${env.from === "main" ? `deployed on each push to ${env.branch}` : `promoted from ${env.from}`}, deploy job on ${deployJobPlace(env.runner, env.runnerHost)}, ${env.deployed ? "deployed" : "not deployed"}`,
+            `- ${env.name}: runs on ${env.target}, ${env.from === "main" ? `deployed on each push to ${env.branch}` : `promoted from ${env.from}`}, deploy job on ${deployJobPlace(env.runner, env.runnerHost, env.cicd)}, ${env.deployed ? "deployed" : "not deployed"}`,
         );
         return {
           text:
@@ -203,7 +204,7 @@ export function registerEnvironmentTools(
         const source = environment?.deploySource ?? { from: "main" as const };
         if (runner !== undefined) {
           lines.push(
-            `The ${name} environment's deploy job runs on ${deployJobPlace(environment?.runner ?? "github", environment?.runnerHost?.name)}${environment?.build === "runner" ? ", which also builds its image" : "; GitHub's machines build its image"}.`,
+            `The ${name} environment's deploy job runs on ${deployJobPlace(environment?.runner ?? "github", environment?.runnerHost?.name, plan.cicd)}${environment?.build === "runner" ? ", which also builds its image" : `; ${pipelineBuilds(plan.cicd)}`}.`,
           );
         }
         if (branch !== undefined && from === undefined) {

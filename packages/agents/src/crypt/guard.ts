@@ -1,38 +1,11 @@
-import {
-  appDirs,
-  CRYPT_MOVE_FILE,
-  cryptMountPoint,
-  cryptUnlockedMarker,
-} from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { READ_TIMEOUT_MS } from "../snapshot/hosts";
+import { isDataEncrypted, movingTest, readUnlockedState, stateCommand, stateOf } from "./state";
 
-/** True when `plan` has encryption at rest enabled (`dataEncryption`). */
-export function isDataEncrypted(plan: Pick<DeployPlan, "dataEncryption">): boolean {
-  return plan.dataEncryption !== undefined;
-}
-
-/** What the server says of the app's encrypted data. */
-type CryptState = "unlocked" | "locked" | "moving";
-
-/**
- * Prints `moving` while a move of the app's data into or out of the volume is unfinished. A damaged
- * record is none: no command could finish it.
- */
-const movingTest = (app: string) =>
-  `if grep -qE '^opscrew-crypt-move ([2-9]|1 (in|out) (copying|switching|switched)$)' '${appDirs(app).app}/${CRYPT_MOVE_FILE}' 2>/dev/null; then printf 'moving\\n'`;
-
-function stateCommand(app: string): string {
-  return `${movingTest(app)}; elif [ -f '${cryptUnlockedMarker(app)}' ] && mountpoint -q '${cryptMountPoint(app)}'; then printf 'unlocked\\n'; else printf 'locked\\n'; fi`;
-}
-
-function stateOf(res: { exitCode: number; stdout: string }): CryptState {
-  const said = res.exitCode === 0 ? res.stdout.trim() : "";
-  return said === "unlocked" || said === "moving" ? said : "locked";
-}
+export { isDataEncrypted, readUnlockedState } from "./state";
 
 /** What a guard says it stopped, and for which environment. */
 export interface CryptGuardOptions {
@@ -55,14 +28,6 @@ function refuseLocked(options: CryptGuardOptions): never {
     `The encrypted data for ${options.environment ?? "this environment"} is locked after a restart, so OpsCrew cannot ${options.what}. ${NOTHING_CHANGED}`,
     { hint: `Run \`opscrew unlock${options.flags ?? ""}\` first, then try again.` },
   );
-}
-
-/**
- * Checks read-only over SSH whether the encrypted data of `app` is open, locked, or in the middle
- * of a move into or out of its volume.
- */
-export async function readUnlockedState(remote: RemoteExec, app: string): Promise<CryptState> {
-  return stateOf(await remote.run(stateCommand(app), { timeoutMs: READ_TIMEOUT_MS }));
 }
 
 /**

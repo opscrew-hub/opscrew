@@ -3,6 +3,7 @@ import {
   type DesignOption,
   isCloudTarget,
   isServerlessProvider,
+  LINUXGSM_INSTALL_SECONDS_DEFAULT,
   onOneServer,
 } from "@opscrew/plan-schema";
 
@@ -110,12 +111,21 @@ export function keptHealthTimeout(
 
 /**
  * What design says of `deploy.healthTimeoutSeconds`: how long a new version may take, and on a
- * recreate that visitors wait as long, longer than an edge does. Undefined without it.
+ * recreate that visitors wait as long, longer than an edge does. An app without a web process
+ * (`healthCheck`) has no visitors, and LinuxGSM's game has two limits (#650). Undefined without it.
  */
-export function healthTimeoutSentence(deploy: DeployPlan["deploy"]): string | undefined {
+export function healthTimeoutSentence(
+  deploy: DeployPlan["deploy"],
+  healthCheck?: DeployPlan["app"]["healthCheck"],
+): string | undefined {
   const { healthTimeoutSeconds: seconds, strategy } = deploy;
   if (seconds === undefined) return undefined;
+  if (healthCheck?.kind === "linuxgsm") {
+    const longest = healthCheck.installSeconds ?? LINUXGSM_INSTALL_SECONDS_DEFAULT;
+    return `A new version's game may be down for up to ${seconds} seconds in all while LinuxGSM does nothing about it (deploy.healthTimeoutSeconds). With LinuxGSM's installs and updates, a deploy waits at most ${longest} seconds in all (app.healthCheck.installSeconds).`;
+  }
   const wait = `A new version has up to ${seconds} seconds to pass its health check (deploy.healthTimeoutSeconds)`;
+  if (healthCheck !== undefined) return `${wait}.`;
   return strategy === "recreate"
     ? `${wait}. Each deploy stops the old version first, so visitors may wait that long, and an edge in front of the app gives up sooner: Cloudflare shows an error after 100 seconds.`
     : `${wait}; the running version serves visitors until then.`;

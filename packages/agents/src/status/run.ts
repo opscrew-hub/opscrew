@@ -10,6 +10,7 @@ import {
 import {
   APP_SERVER,
   type DeployPlan,
+  dockerChecksApp,
   isCloudTarget,
   isManagedCloudTarget,
   isServerlessProvider,
@@ -165,7 +166,7 @@ export async function readServerContainers(
   if (isServerlessProvider(plan.target.provider)) {
     throw serverlessNotSupported("Reading the app's containers", plan.target.provider);
   }
-  const includeHealth = plan.app.healthCheck?.kind === "command";
+  const includeHealth = dockerChecksApp(plan);
   if (plan.target.provider === "own") {
     const facts =
       options.inspected ??

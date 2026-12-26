@@ -1112,7 +1112,7 @@ offers a snapshot first), so back up your data first and restore it on the new t
   in [OpsCrew Managed DNS](managed-dns.md#moving-to-another-server) or with a provider of your own, take
   the edge off first, move, then put it back. Otherwise keep the app where it is for now.
 - **Bunny.net in front, with `dns.provider: none`:** the new server could never get the certificate
-  Bunny.net checks. Move the domain's DNS to Bunny.net, Gcore or OpsCrew Managed DNS first.
+  Bunny.net checks. Move the domain's DNS to Bunny.net or Gcore first (or to OpsCrew Managed DNS once it is available).
 - **Fastly in front, with `security.httpAllowedFrom: any`:** OpsCrew then doesn't set Fastly's origin
   server. Set it to `edge`, run `npx opscrew provision` and the deploy, then move.
 - **An Edge Agent environment in Portainer:** use an environment Portainer reaches through its

@@ -12,6 +12,7 @@ import {
   APP_SERVER,
   companionsOf,
   type DeployPlan,
+  dockerChecksApp,
   linuxGsmOf,
   poolerName,
   postgresPooler,
@@ -154,7 +155,7 @@ export function oneShotServices(plan: DeployPlan): Set<string> {
 export interface ComponentState extends PlannedComponent {
   containers: number;
   running: number;
-  /** Docker health status shown for `app` when `app.healthCheck.kind === "command"` (FR-6811). */
+  /** Docker health status shown for `app` when Docker checks it (`dockerChecksApp`, FR-6811). */
   health?: ContainerHealth;
 }
 
@@ -239,7 +240,7 @@ export function componentStatus(
       }
     }
   }
-  const showAppHealth = plan.app.healthCheck?.kind === "command";
+  const showAppHealth = dockerChecksApp(plan);
   const companionsWithHealth = new Set(
     companionsOf(plan)
       .filter((companion) => companion.healthCheck !== undefined)

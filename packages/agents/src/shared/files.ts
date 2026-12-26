@@ -12,11 +12,16 @@ import {
   type CopyState,
   classifyCopy,
   contentDigest,
+  type DashboardBlock,
+  joinDashboardBlock,
   keepNewerPins,
   parseMarker,
   type RenderedFile,
+  splitDashboardBlock,
   stampMarker,
+  TEMPLATE_REVISIONS,
 } from "@opscrew/iac-templates";
+import type { DeployPlan } from "@opscrew/plan-schema";
 import type { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { unifiedDiff } from "./line-diff";
@@ -155,19 +160,79 @@ function bodyWithoutMarker(text: string): string {
 /**
  * What OpsCrew writes for `file` over `current`, the copy on disk: the rendered content with the
  * copy's newer image and action pins kept (FR-1222), so a pin the user or Dependabot updated is
- * never reverted, and stamped with its marker when `file` names a template.
+ * never reverted, and stamped with its marker when `file` names a template. The dashboard's own
+ * pipelines at the end of a Bitbucket file stay as they are ({@link dashboardPart}).
+ * @throws OpsCrewError `PHASE_PRECONDITION` when those were changed by hand.
  */
 export function prepareRenderedFile(
   file: RenderedFile,
   current: string | undefined,
   version: string,
 ): RenderedFile {
-  const pinned =
-    current === undefined ? file : { ...file, content: keepNewerPins(current, file.content) };
-  if (pinned.template !== undefined) {
-    return stampMarker({ ...pinned, template: pinned.template }, version);
+  const kept = current === undefined ? undefined : dashboardPart(file, current);
+  const own = kept === undefined ? current : kept.own;
+  const pinned = own === undefined ? file : { ...file, content: keepNewerPins(own, file.content) };
+  const stamped =
+    pinned.template === undefined
+      ? pinned
+      : stampMarker({ ...pinned, template: pinned.template }, version);
+  return kept === undefined
+    ? stamped
+    : { ...stamped, content: joinDashboardBlock(stamped.content, kept.block) };
+}
+
+/**
+ * The parts of `current`, the copy of `file` on disk, when it is a Bitbucket pipeline file with the
+ * dashboard's pipelines at its end; undefined without them.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when they aren't as the dashboard wrote them: OpsCrew
+ * neither repairs nor drops them.
+ */
+function dashboardPart(
+  file: Pick<RenderedFile, "path" | "template">,
+  current: string,
+): { own: string; block: DashboardBlock } | undefined {
+  if (file.template?.id !== "bitbucket-deploy") return undefined;
+  const split = splitDashboardBlock(current);
+  if (split.problem === undefined) {
+    return split.block === undefined ? undefined : { own: split.own, block: split.block };
   }
-  return pinned;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The part of ${file.path} that the OpsCrew dashboard wrote can't be kept as it is: ${split.problem} (line ${split.line}). Nothing was changed.`,
+    {
+      hint: "Let the dashboard write its part again, or delete everything from its first `# opscrew-dashboard` mark to the last, then run the command again.",
+    },
+  );
+}
+
+/**
+ * Stops before any change when the dashboard's part of the repository's Bitbucket pipeline file
+ * isn't as the dashboard wrote it, so no run finds out after it changed something.
+ */
+export async function requireDashboardPart(
+  root: string,
+  { cicd }: Pick<DeployPlan, "cicd">,
+): Promise<void> {
+  if (cicd.provider !== "bitbucket-pipelines") return;
+  const current = await readTextIfExists(join(root, cicd.workflowPath));
+  if (current === undefined) return;
+  dashboardPart(
+    {
+      path: cicd.workflowPath,
+      template: { id: "bitbucket-deploy", revision: TEMPLATE_REVISIONS["bitbucket-deploy"] },
+    },
+    current,
+  );
+}
+
+/** What an approval adds beside a file that keeps the dashboard's pipelines: which ones. */
+function keptPipelines(file: RenderedFile): string {
+  if (file.template?.id !== "bitbucket-deploy") return "";
+  const split = splitDashboardBlock(file.content);
+  const names = split.problem === undefined ? split.block?.pipelines : undefined;
+  return names === undefined
+    ? ""
+    : ` (keeps the dashboard's ${plural(names.length, "pipeline")} as ${names.length === 1 ? "it is" : "they are"}: ${names.join(", ")})`;
 }
 
 /**
@@ -336,7 +401,7 @@ export async function approveAndWriteRenderedFiles(
       title: `Write ${wording.what ?? "the deployment files"} to the repository (${describeDiff(normalDiff)})`,
       details: [
         ...diff.created.map((f) => `  new      ${f.path}`),
-        ...recognizedChanged.map((f) => `  changed  ${f.path}`),
+        ...recognizedChanged.map((f) => `  changed  ${f.path}${keptPipelines(f)}`),
         ...(wording.note === undefined ? [] : ["", wording.note]),
       ].join("\n"),
       artifacts,
@@ -363,7 +428,7 @@ export async function approveAndWriteRenderedFiles(
       kind: "repo-write",
       title: `Replace ${file.path} (${stateText})`,
       details: [
-        `State: ${stateText}`,
+        `State: ${stateText}${keptPipelines(file)}`,
         ...(wording.note === undefined ? [] : [wording.note]),
         "",
         patch,

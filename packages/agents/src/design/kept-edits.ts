@@ -383,6 +383,9 @@ export function keptEdits(
 function sameHealthCheck(a: HealthCheck | undefined, b: HealthCheck | undefined): boolean {
   if (a === undefined || b === undefined) return a === b;
   if (a.kind !== b.kind) return false;
+  if (a.kind === "linuxgsm") {
+    return b.kind === "linuxgsm" && a.installSeconds === b.installSeconds;
+  }
   return (
     a.kind === "process" ||
     (b.kind === "command" &&
@@ -391,9 +394,14 @@ function sameHealthCheck(a: HealthCheck | undefined, b: HealthCheck | undefined)
   );
 }
 
-/** `app.healthCheck` in a line: `process`, or `command (\`...\`)` (with start period when set). */
+/** `app.healthCheck` in a line: its kind, with the command and the times it sets. */
 function showHealthCheck(check: HealthCheck): string {
   if (check.kind === "process") return "process";
+  if (check.kind === "linuxgsm") {
+    return check.installSeconds === undefined
+      ? "linuxgsm"
+      : `linuxgsm (install ${check.installSeconds}s)`;
+  }
   const start =
     check.startPeriodSeconds === undefined ? "" : `, start period ${check.startPeriodSeconds}s`;
   return `command (\`${check.command}\`${start})`;

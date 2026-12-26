@@ -1,5 +1,9 @@
 # OpsCrew Managed DNS
 
+> **Not available yet.** OpsCrew's name servers don't run yet, so no domain can be moved to them, and
+> the dashboard doesn't offer it. OpsCrew's side is built, and this page describes how it will work. Until
+> then use Cloudflare, Bunny.net, Gcore, or DNS records that you set yourself.
+
 OpsCrew Managed DNS (`dns.provider: dnssrv`) hosts your domain's authoritative DNS at OpsCrew, so
 you can point a domain at your app without a Cloudflare account. It is authoritative DNS only:
 visitors connect directly to your server and Caddy obtains TLS certificates from Let's Encrypt,
