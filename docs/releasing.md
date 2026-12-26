@@ -21,8 +21,6 @@ which pin the same version. Follow these steps in order for every release.
   node scripts/pack-mcpb.mjs --check dist/rehearsal.mcpb
   ```
 
-  The build off a tag calls itself `<version>-dev.<commit>`, so `--check` then stops at the version,
-  after the extension has started: that message is fine here, any other isn't.
 - `node scripts/provider-fixture-smoke.mjs` passes: a provider package alone still adds a provider.
 - Every `docs/guide/*.md` page syncs cleanly into `opscrew-hub/opscrew-website`: run
   `OPSCREW_GUIDE_DIR=<opscrew>/docs/guide node scripts/sync-docs.mjs` from the root of a clean

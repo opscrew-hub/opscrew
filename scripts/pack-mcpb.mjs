@@ -597,7 +597,9 @@ export function checkMcpb(mcpbPath) {
       return done.stdout;
     };
     const reported = run(["--version"], "").trim();
-    if (reported !== version) {
+    // A build off the release's tag adds `-dev.<commit>`: fine for a rehearsal, and the Release
+    // workflow checks its own build's version exactly.
+    if (reported.replace(/-dev\..*$/, "") !== version) {
       throw new Error(`The extension's command reports ${reported}, its manifest ${version}.`);
     }
     const hello = {
