@@ -307,6 +307,23 @@ describe("GitLabClient REST API v4", () => {
     }
   });
 
+  it("names the smaller token a plan needs only where GitLab refused a read", async () => {
+    const { fetch } = fakeFetch(
+      {
+        "GET /user": { status: 401, body: { message: "401 Unauthorized" } },
+        "PUT /projects/acme%2Fsub%2Fshop/variables/DB_PASSWORD": { status: 403, body: {} },
+      },
+      { base: "https://gitlab.com/api/v4" },
+    );
+    const client = new GitLabClient({ token, fetch });
+    await expect(client.whoAmI()).rejects.toMatchObject({
+      hint: expect.stringMatching(/--plan-only.+read_api.+Reporter.+Everything else.+api scope/),
+    });
+    await expect(
+      client.setSecret(remote, "DB_PASSWORD", fakeSecret("generic-password", "gitlab-db")),
+    ).rejects.toMatchObject({ hint: expect.not.stringContaining("read_api") });
+  });
+
   it("handles Free-tier protected environments gracefully and sets masked vs file variables", async () => {
     const { fetch, calls } = fakeFetch(
       {
