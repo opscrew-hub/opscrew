@@ -34,7 +34,7 @@ const render = (compute: string, more: object = {}) =>
   );
 
 describe("the release command on Google Cloud (feature 104)", () => {
-  it("is one job as the app itself on Cloud Run, whose logs alone the deploy may read", () => {
+  it("is one job as the app itself on Cloud Run, which alone the deploy may start and read", () => {
     const [without, files] = [render("cloud-run"), render("cloud-run", { release: RELEASE })];
     const added = [...files].filter(([name, content]) => without.get(name) !== content);
     expect(added.map(([name]) => name)).toEqual(["release.tf"]);
@@ -43,6 +43,7 @@ describe("the release command on Google Cloud (feature 104)", () => {
     expect(hcl).toMatch(/max_retries\s+= 0/);
     expect(hcl).toMatch(/timeout\s+= "1800s"/);
     expect(hcl.match(/role\s+= .*/g)).toEqual([
+      expect.stringContaining("roles/run.developer"),
       expect.stringContaining("roles/logging.viewAccessor"),
     ]);
     const job = /resource "google_cloud_run_v2_job" "release" \{\n\s+name\s+= "([^"]+)"/.exec(

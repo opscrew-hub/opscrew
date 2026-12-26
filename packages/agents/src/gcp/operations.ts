@@ -29,6 +29,7 @@ import { managedRenderInputs } from "../design/managed-php";
 import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
 import { forgetDatabaseLogin, managedStoreNames } from "../provision/managed-values";
+import { cloudWorkerAndJobNames, cloudWorkersAndJobs } from "../shared/cloud-jobs";
 import { dataTaskInput } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
@@ -106,6 +107,7 @@ export async function runGcpStatus(
     environment: deps.paths.environment,
     region: target.region,
     computeKind: target.compute,
+    ...cloudWorkerAndJobNames(plan),
   });
   const address = await readManagedAddress(deps, plan, ADDRESS_OUTPUTS, options.engine);
   const lines = [
@@ -134,7 +136,9 @@ export async function runGcpLogs(
   const plugin = await loadGcpPlugin(deps, options);
   const own = await withOwnProject(deps, plan, options.engine);
   const connector = resolveGcpConnector(plugin, own, options);
-  const serviceName = options.serviceName ?? gcpServiceName(plan.app.name, deps.paths.environment);
+  const { environment } = deps.paths;
+  const serviceName = options.serviceName ?? gcpServiceName(plan.app.name, environment);
+  const beside = cloudWorkerAndJobNames(plan);
   const lines = await connector.readLogs({
     logGroup: serviceName,
     region: target.region,
@@ -142,6 +146,9 @@ export async function runGcpLogs(
     ...(options.since === undefined ? {} : { since: options.since }),
     ...(options.limit === undefined ? {} : { limit: options.limit }),
     ...(options.filterPattern === undefined ? {} : { filterPattern: options.filterPattern }),
+    ...(beside.workers === undefined && beside.jobs === undefined
+      ? {}
+      : { beside: { appName: plan.app.name, environment, ...beside } }),
   });
   return { serviceName, lines };
 }
@@ -182,6 +189,7 @@ export async function runGcpVerify(
     environment: deps.paths.environment,
     region: target.region,
     computeKind: target.compute,
+    ...cloudWorkerAndJobNames(plan),
   });
   checks.push({
     id: "gcp-compute",
@@ -251,6 +259,7 @@ export async function runGcpDrift(
     ...dataTaskInput(plugin, target),
     ...(secretNames.length > 0 ? { secretNames } : {}),
     ...managedRenderInputs(plan),
+    ...cloudWorkersAndJobs(plan),
   };
 
   const infraDir = path.resolve(deps.paths.root, plan.infra.dir);

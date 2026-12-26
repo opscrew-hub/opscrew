@@ -142,10 +142,10 @@ export type ProviderRemoval =
 export type ProviderBilling =
   /**
    * At the offer's `ComputeOffer.hourly` price up to its `monthly` cap, counted by each started
-   * hour (Hetzner) or by the second (DigitalOcean). The automated backups and the primary IPv4 are
+   * hour (Hetzner), by the minute (Kamatera) or by the second (DigitalOcean). The automated backups and the primary IPv4 are
    * billed the same way.
    */
-  | { model: "hourly"; counts: "started-hour" | "second"; setupFee: boolean }
+  | { model: "hourly"; counts: "started-hour" | "minute" | "second"; setupFee: boolean }
   /** The offer's full `monthly` price at the start of each term, prepaid (Contabo). */
   | { model: "monthly"; setupFee: boolean };
 
@@ -487,8 +487,13 @@ export interface ProviderTexts {
     summaryNoun: string;
     /** Appended to option titles, for example ` on DigitalOcean`. */
     titleSuffix: string;
-    /** The variable that turns on live prices; absent when the provider has no price API. */
+    /** The variable that turns on live prices; absent when no credentials do. */
     livePricesVar?: string;
+    /**
+     * True when the provider publishes its price list, so OpsCrew reads live prices without any
+     * credentials (Kamatera). Never together with `livePricesVar`.
+     */
+    livePricesPublic?: boolean;
   };
   /** `opscrew init`'s help when the credentials are missing or wrong. */
   init: {
