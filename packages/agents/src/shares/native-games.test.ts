@@ -692,12 +692,6 @@ describe.skipIf(!findExecutable("git"))(
       const ownServer = await inspectOwnServerForDesign(deps, {
         services: { host: server, remote: (connection) => gameRemote(connection.host) },
       });
-      // The game's agent needs GitHub Actions, so a game on another platform runs without it.
-      await expect(runDesign(deps, { ownServer })).rejects.toMatchObject({
-        code: "INVALID_INPUT",
-        hint: expect.stringContaining("remove game.agent"),
-      });
-      await writeFile(paths.files.declared, VALHEIM.slice(0, VALHEIM.indexOf("  agent:")));
       const { plan } = await runDesign(deps, { ownServer });
       expect(plan.cicd).toMatchObject({ provider: "gitlab-ci", registry: "gitlab-registry" });
       const gitPlatform = Object.assign(new FakeGitPlatform(), {
@@ -709,7 +703,12 @@ describe.skipIf(!findExecutable("git"))(
       expect(server.parts(SECOND)).toMatchObject({
         record: { repository, shares: { app: FIRST }, web: false },
         game: { unit: true, home: true },
+        agent: true,
       });
+      // Its agent too (#637), and provision says where its address and token go.
+      expect(second.handler.requests.map((request) => request.details).join()).toContain(
+        "CI/CD variables OPSCREW_GAME_AGENT_URL and OPSCREW_GAME_AGENT_TOKEN (masked) on GitLab",
+      );
 
       // Joined again after its own provision: the same repository, so the plan has no finding.
       const planned = await joinPhase(first.deps, request, {
