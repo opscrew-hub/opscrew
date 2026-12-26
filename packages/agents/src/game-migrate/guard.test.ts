@@ -1070,8 +1070,21 @@ describe("unmigrated Docker -> native LinuxGSM switch guard (issue #632 item 1)"
     );
 
     // 4. Native -> Docker WITHOUT deployment.gameRuntime (0.2.17):
-    //    (a) Unmerged: HEAD is native -> refuses!
-    const legacyNativeHeadRunner = makeHeadRunner(serializeArtifact("plan", nativePlan()));
+    //    (a) Unmerged: HEAD is a provisioned native plan (`asLastProvisioned` holds) -> refuses!
+    const provisionedNativeLegacy = (() => {
+      const p = nativePlan();
+      return DeployPlanSchema.parse({
+        ...p,
+        deployment: {
+          ...p.deployment,
+          provisionedPlanSha256: provisionedPlanSha256(p, "0.2.17"),
+          provisionedBy: "0.2.17",
+        },
+      });
+    })();
+    const legacyNativeHeadRunner = makeHeadRunner(
+      serializeArtifact("plan", provisionedNativeLegacy),
+    );
     expect(
       await detectDeployedGameRuntime(deps.paths.root, alwaysDockerLegacy, legacyNativeHeadRunner),
     ).toBe("linuxgsm");
@@ -1083,7 +1096,29 @@ describe("unmigrated Docker -> native LinuxGSM switch guard (issue #632 item 1)"
       ),
     );
 
-    //    (b) Merged: HEAD is Docker (not asLastProvisioned), committed native workflow/compose -> refuses with way-out!
+    //    (b) Reverting a 0.2.17 Docker game whose merged switch to native was never provisioned
+    //        (unprovisioned native HEAD + Docker Compose/workflow files) -> passes!
+    const unprovisionedNativeHeadWithDockerFiles = makeHeadRunner(
+      serializeArtifact("plan", nativePlan()),
+      dockerWorkflowText,
+      dockerComposeText,
+    );
+    expect(
+      await detectDeployedGameRuntime(
+        deps.paths.root,
+        alwaysDockerLegacy,
+        unprovisionedNativeHeadWithDockerFiles,
+      ),
+    ).toBe("docker");
+    await expect(
+      requireNoUnmigratedRuntimeSwitch(
+        { paths: deps.paths, runner: unprovisionedNativeHeadWithDockerFiles },
+        alwaysDockerLegacy,
+        "opscrew provision",
+      ),
+    ).resolves.toBeUndefined();
+
+    //    (c) Merged: HEAD is Docker (not asLastProvisioned), committed native workflow/compose -> refuses with way-out!
     const legacyMergedToDockerRunner = makeHeadRunner(
       serializeArtifact("plan", alwaysDockerLegacy),
       nativeWorkflowText,
@@ -1148,14 +1183,21 @@ describe("unmigrated Docker -> native LinuxGSM switch guard (issue #632 item 1)"
       /already committed.*game\.runtime:\s*docker.*opscrew design.*merge.*linuxgsm.*opscrew game migrate.*before merging/i,
     );
 
-    // 6. Deployed native game whose `gameServer` block was deleted entirely (`deployment.gameRuntime: "linuxgsm"`) -> refuses!
-    const strippedNativePlan = DeployPlanSchema.parse({
-      ...base,
-      gameServer: undefined,
-      deployment: { ...base.deployment, gameRuntime: "linuxgsm" },
-    });
-    await expectUnmigratedRefusal(() =>
-      requireNoUnmigratedRuntimeSwitch(deps, strippedNativePlan, "opscrew provision"),
-    );
+    // 6. Removing the entire `gameServer` block from a native game's plan passes (both WITH
+    //    `deployment.gameRuntime: "linuxgsm"` and WITHOUT it) so `provision` can remove the game.
+    for (const runtimeField of [{ gameRuntime: "linuxgsm" as const }, { gameRuntime: undefined }]) {
+      const removedGameServerPlan = DeployPlanSchema.parse({
+        ...base,
+        gameServer: undefined,
+        deployment: { ...base.deployment, ...runtimeField },
+      });
+      await expect(
+        requireNoUnmigratedRuntimeSwitch(
+          { paths: deps.paths, runner: nativeHeadRunner },
+          removedGameServerPlan,
+          "opscrew provision",
+        ),
+      ).resolves.toBeUndefined();
+    }
   });
 });

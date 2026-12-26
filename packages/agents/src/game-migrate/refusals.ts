@@ -364,7 +364,10 @@ export function evaluatePlanRefusals(ctx: GameMigrationRefusalContext): GameMigr
   const fromRuntime: GameMigrationRuntime = gameServerRuntimeOf(source);
   const toRuntime: GameMigrationRuntime = gameServerRuntimeOf(destination);
   const deployedRuntime = source.deployment.gameRuntime;
-  const switchMerged = deployedRuntime !== undefined && deployedRuntime !== fromRuntime;
+  const switchMerged =
+    gameServerMigrationOf(source) === undefined &&
+    deployedRuntime !== undefined &&
+    deployedRuntime !== fromRuntime;
 
   // 4. Runtime must actually change, and the switch must not already be merged on the deploy branch.
   if (switchMerged) {

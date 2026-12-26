@@ -734,11 +734,15 @@ This command runs in your terminal only; no MCP tool runs it.
    commands (`app.releaseCommand`), and preview seeds (`environment.previews.seed`) are not
    supported on native LinuxGSM and must be removed while on Docker with `opscrew provision` before
    switching. Do not change memory, ports, query settings, backup limits or actions in the same
-   move; apply those with `opscrew provision` after `--finish`. Once switched to native,
+   move; apply those with `opscrew provision` after `--finish`. Once switched in either direction,
    `opscrew game migrate` is the only command that applies it — `provision`, `rollback`, `snapshot`,
    `restore`, `rotate`, `retarget`, `promote`, `start`/`stop`/`restart`, `maintenance`, `render`,
    and `cloudflare move` all refuse until the move is finished (`opscrew destroy` still works once
-   any recorded migration is cleared).
+   any recorded migration is cleared). Do not merge the runtime switch to your deploy branch before
+   running `opscrew game migrate`, because OpsCrew reads the old runtime's settings from that
+   branch. If you already merged it, set `game.runtime` back to the deployed runtime in
+   `opscrew/declared.yaml`, run `opscrew design`, merge that change first, then switch again and
+   run `opscrew game migrate` before merging.
 2. **Keep A2S query enabled.** Both plans must set `gameServer.agent.query` (`protocol: a2s`,
    `port`), and the query port (and any game port A2S advertises) must be in `app.publicPorts`
    with `containerPort` equal to `port`.

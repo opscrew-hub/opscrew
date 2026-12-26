@@ -1342,7 +1342,33 @@ describe("game-migrate refusals (T9209, FR-9212, SC-9205)", () => {
       );
     }
 
-    // 5. Normal unmerged switch WITH `deployment.gameRuntime` matching `source` passes in both directions.
+    // 5. Source plan with an active `gameServer.migration` AND differing `deployment.gameRuntime`
+    //    (e.g. deploy branch holding the cutover plan before `--finish`'s PR merges) emits
+    //    `another-move-in-progress`, NOT `switch-merged`.
+    const cutoverSource = DeployPlanSchema.parse({
+      ...pair.native,
+      deployment: { ...pair.native.deployment, gameRuntime: "docker" },
+      gameServer: {
+        ...pair.native.gameServer,
+        migration: {
+          id: "m-20261226-ab12cd",
+          step: "cut-over",
+          startedAt: "2026-12-26T12:00:00Z",
+          from: {
+            runtime: "docker",
+            agent: pair.docker.gameServer?.agent,
+          },
+        },
+      },
+    });
+    const cutoverRefusals = evaluatePlanRefusals({
+      source: cutoverSource,
+      destination: pair.native,
+    });
+    expect(cutoverRefusals.map((r) => r.code)).toContain("another-move-in-progress");
+    expect(cutoverRefusals.map((r) => r.code)).not.toContain("switch-merged");
+
+    // 6. Normal unmerged switch WITH `deployment.gameRuntime` matching `source` passes in both directions.
     const deployedDocker = DeployPlanSchema.parse({
       ...pair.docker,
       deployment: { ...pair.docker.deployment, gameRuntime: "docker" },

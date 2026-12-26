@@ -213,11 +213,17 @@ export async function detectDeployedGameRuntime(
         if (rawHead !== null && typeof rawHead === "object") {
           const headRuntime: GameServerRuntime =
             rawHead.gameServer?.runtime === "linuxgsm" ? "linuxgsm" : "docker";
-          if (headRuntime === otherRuntime) {
-            return otherRuntime;
-          }
           const parsedHead = DeployPlanSchema.safeParse(rawHead);
-          if (parsedHead.success && asLastProvisioned(parsedHead.data)) {
+          const headIsProvisioned = parsedHead.success && asLastProvisioned(parsedHead.data);
+          if (headRuntime === otherRuntime) {
+            // Towards Docker, a 0.2.17 game whose merged switch is being set back still has an
+            // unprovisioned native `HEAD` until that revert is merged: only count a native `HEAD`
+            // when `asLastProvisioned(headPlan)` proves it was provisioned; otherwise check the
+            // committed Compose/workflow files. Towards native, keep failing closed on Docker `HEAD`.
+            if (targetRuntime === "linuxgsm" || headIsProvisioned) {
+              return otherRuntime;
+            }
+          } else if (headIsProvisioned) {
             headProvisionedTarget = true;
           }
         }
@@ -303,7 +309,7 @@ export async function requireNoUnmigratedRuntimeSwitch(
     return;
   }
   if (!hasDeployment(plan)) return;
-  if (plan.gameServer === undefined && plan.deployment.gameRuntime === undefined) return;
+  if (plan.gameServer === undefined) return;
 
   const targetRuntime: GameServerRuntime = gameServerRuntimeOf(plan);
   const deployed = await detectDeployedGameRuntime(deps.paths.root, plan, deps.runner);
