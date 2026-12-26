@@ -49,6 +49,7 @@ describe("the workflow of an app on the user's own Docker Swarm", () => {
     expect(file.template).toEqual({ id: "gha-own-swarm", revision: 1 });
     expect(doc.jobs.build).toEqual(server.jobs.build);
     expect(Object.keys(doc.jobs)).toEqual([
+      "branch",
       "changes",
       "paused",
       "build",
@@ -78,7 +79,7 @@ describe("the workflow of an app on the user's own Docker Swarm", () => {
     expect(deploy?.environment).toBeUndefined();
     const script = deploy?.steps.at(-1)?.run ?? "";
     expect(script).toContain(
-      'docker buildx imagetools create --tag "$name:opscrew-prod.next" "$IMAGE"',
+      'docker buildx imagetools create --tag "${IMAGE%@*}:opscrew-prod.next" "$IMAGE"',
     );
     expect(script).toContain("not live yet");
     expect(script).toContain("::notice::");

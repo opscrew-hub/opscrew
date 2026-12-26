@@ -391,7 +391,7 @@ if out="$(docker manifest inspect "$IMAGE" 2>&1 >/dev/null)"; then
   echo ok
 else
   case "$out" in
-    *denied* | *unauthorized* | *"authentication required"* | *orbidden*) echo denied ;;
+    *denied* | *unauthorized* | *"authentication required"* | *"no basic auth credentials"* | *orbidden*) echo denied ;;
     *"no such manifest"* | *"manifest unknown"* | *"not found"*) echo missing ;;
     *) echo unknown ;;
   esac

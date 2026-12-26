@@ -103,7 +103,10 @@ describe.skipIf(SKIP !== undefined)("an app on the user's own Swarm", () => {
     await recordOwnSwarmPin(deps.paths, pin);
 
     const image = nodes.build("v1");
-    const refused = (await provision(image).catch((e: unknown) => e)) as OpsCrewError;
+    const refused = (await provision(image).then(
+      () => new Error(`it went on: ${deps.reporter.text()}`),
+      (e: unknown) => e,
+    )) as OpsCrewError;
     expect(refused.message).toContain("can't pull ghcr.io/acme/shop");
     expect(nodes.onManager("stack", "ls", "--format", "{{.Name}}")).not.toContain(STACK);
 
