@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { FetchLike } from "@opscrew/contracts";
 import { renderRunbook, tunnelMode } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
@@ -176,16 +176,23 @@ describe("runVerify on a server the user owns", () => {
   it("public mode keeps the login port in the runbook when a router forwards it to sshd", async () => {
     // A router forwards 2222 to sshd's 22: provision used the login port, so the runbook must too.
     const deps = await setup(ownPlan(), { host: OWN_IPV4, port: 2222, sshPort: 22 });
-    await runVerify(deps, {
-      resolver,
-      fetch: fakeSite().fetch,
-      tlsConnect: cert,
-      tcpConnect: async () => false,
-      cloudflareRanges: CLOUDFLARE_RANGES,
-    });
+    // The project's folder had another name when its id was recorded (#641).
+    const paths = { ...deps.paths, projectId: "shop-before-0123456789ab" };
+    await runVerify(
+      { ...deps, paths },
+      {
+        resolver,
+        fetch: fakeSite().fetch,
+        tlsConnect: cert,
+        tcpConnect: async () => false,
+        cloudflareRanges: CLOUDFLARE_RANGES,
+      },
+    );
     const runbook = await readFile(deps.paths.files.runbook, "utf8");
     expect(runbook).toContain("-p 2222");
     expect(runbook).not.toContain(OWN_IPV4);
+    expect(runbook).toContain(`~/.opscrew/projects/${basename(deps.paths.projectHomeDir)}`);
+    expect(runbook).not.toContain(paths.projectId);
   });
 
   it("tunnel mode keeps sshd's own port from the committed configuration, not the login port", async () => {

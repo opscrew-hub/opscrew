@@ -763,11 +763,23 @@ describe("evaluateGameServerPolicies with RCON protocols, dialects and controls 
     expect(rule(cs, "game-server-linuxgsm-console")?.message).toContain(
       "answers on the game's public port",
     );
+    // CoD4x takes the same password on the public UDP port too (#637); its TCP port stays private.
+    const cod4 = nativeRcon("cod4server", 28960, "source", {}, at(28960, "udp"));
+    expect(blockingPolicyFailures(evaluateGameServerPolicies(cod4))).toEqual([]);
+    expect(rule(cod4, port)?.message).toContain(
+      "takes the same password on its own public port 28960/udp, which players reach from the internet",
+    );
+    expect(rule(cod4, "game-server-linuxgsm-console")?.message).toContain(
+      "answers on the game's public port",
+    );
+    const css = nativeRcon("cssserver", 27015, "source", {}, at(27015, "udp"));
+    expect(rule(css, port)?.message).not.toContain("internet");
     // Every other game keeps the rule, whatever protocol the plan names.
     for (const plan of [
       nativeRcon("rustserver", 28016, "webrcon", {}, at(28016, "tcp")),
       nativeRcon("sdtdserver", 8081, "telnet", {}, at(8081, "tcp")),
       nativeRcon("cssserver", 27015, "goldsrc", {}, at(27015, "tcp")),
+      nativeRcon("cod4server", 28960, "source", {}, at(28960, "tcp")),
       nativeRcon("armarserver", 19999, "bercon", {}, at(19999, "udp")),
       dockerPlan(at(19999, "udp"), {}),
     ]) {
