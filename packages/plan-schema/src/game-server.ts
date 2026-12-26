@@ -9,6 +9,7 @@
 import { orText } from "@opscrew/core";
 import { z } from "zod";
 import { AbsContainerPathSchema, normalizeContainerPath } from "./companions";
+import { WorkerSchema } from "./components";
 import { EnvVarNameSchema, PortSchema } from "./enums";
 import {
   LINUXGSM_RCON_PROTOCOLS,
@@ -3520,6 +3521,12 @@ export const GameMigrationFromSchema = z
        * (`requireNoGameMigration`), `status` and `drift`.
        */
       agent: GameServerAgentSchema.optional(),
+      /**
+       * Source `processes.workers` as the plan on GitHub's deploy branch had them (issue #632).
+       * Optional so plans written before this field keep their exact bytes and hashes; new
+       * migrations always record it so `--abort` and automatic rollback restore the exact workers.
+       */
+      workers: z.array(WorkerSchema).optional(),
     },
     {
       error: (issue) => {
@@ -3527,10 +3534,10 @@ export const GameMigrationFromSchema = z
           if (issue.keys.includes("migration")) {
             return `migration.from cannot contain a nested migration (found ${issue.keys.join(", ")}); remove migration from gameServer.migration.from or restore opscrew/plan.yaml`;
           }
-          return `migration.from takes only runtime, linuxgsm and agent; remove ${issue.keys.join(", ")}`;
+          return `migration.from takes only runtime, linuxgsm, agent and workers; remove ${issue.keys.join(", ")}`;
         }
         if (issue.code === "invalid_type") {
-          return "migration.from must be an object with runtime (and optionally linuxgsm and agent); restore opscrew/plan.yaml";
+          return "migration.from must be an object with runtime (and optionally linuxgsm, agent and workers); restore opscrew/plan.yaml";
         }
         return undefined;
       },

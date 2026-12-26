@@ -33,6 +33,7 @@ import { FakeCloudRunnerHost } from "../runners/__fixtures__/cloud-host";
 import { openPublicSsh } from "../secure/public-ssh";
 import { generatedValuesFile, recordGeneratedEntries } from "../shared/app-secrets";
 import { lastServerSetup } from "../shared/host-plan";
+import { provisionedPlanSha256 } from "../shared/provisioned-plan";
 import { ensureStatePassphrase } from "../shared/secret-files";
 import { hasDeployment, reopenedPlan } from "../shared/server-address";
 import {
@@ -995,11 +996,22 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
   async function removalSetup(engine = new RemovalEngine(), networked = networkedPlan()) {
     const { plan: split, privateKeys } = networked;
     const { servers: _servers, network: _network, ...rest } = split;
-    const plan = DeployPlanSchema.parse({
+    const basePlan = DeployPlanSchema.parse({
       ...rest,
       services: split.services.map(({ server: _server, ...service }) => service),
       deployment: { lastApplyAt: "2026-10-12T08:00:00.000Z" },
     });
+    const plan =
+      basePlan.gameServer?.runtime === "linuxgsm"
+        ? DeployPlanSchema.parse({
+            ...basePlan,
+            deployment: {
+              ...basePlan.deployment,
+              provisionedPlanSha256: provisionedPlanSha256(basePlan, "0.2.18"),
+              provisionedBy: "0.2.18",
+            },
+          })
+        : basePlan;
     const s = await setup({ plan, privateKeys, engine });
     await writeFakeState(s.deps.paths);
     await updateServerAddresses(s.deps.paths, (current) => ({
@@ -1177,7 +1189,15 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
         const { plan } = nativeServersPlan({ host: "hetzner", game: "armarserver" });
         const { servers: _servers, network: _network, ...rest } = plan;
         const deployment = testPlan({ deployed: true }).deployment;
-        return DeployPlanSchema.parse({ ...rest, services: [], deployment });
+        const base = DeployPlanSchema.parse({ ...rest, services: [], deployment });
+        return DeployPlanSchema.parse({
+          ...base,
+          deployment: {
+            ...base.deployment,
+            provisionedPlanSha256: provisionedPlanSha256(base, "0.2.18"),
+            provisionedBy: "0.2.18",
+          },
+        });
       },
     ],
   ])(

@@ -14,7 +14,11 @@ import { refuseBesideBenchmark } from "../benchmark/refusal";
 import type { PhaseDeps } from "../context";
 import { refuseEncryptedMove } from "../crypt";
 import { commandFlags } from "../environments/choice";
-import { hasGameMigration, requireNoGameMigration } from "../game-migrate";
+import {
+  hasGameMigration,
+  requireNoGameMigration,
+  requireNoUnmigratedRuntimeSwitch,
+} from "../game-migrate";
 import { lostWritesNote, requireNoCopiesElsewhere, requireNoRemovedServers } from "../move/copies";
 import { requireNoSharedPreviews } from "../previews/host";
 import { requireNoCloudflareMove } from "../provision/guard";
@@ -300,10 +304,13 @@ export async function runRetarget(
       await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app),
     );
   }
+  const retargetFlags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   if (hasGameMigration(plan)) {
-    const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
-    requireNoGameMigration(plan, `opscrew retarget${flags}`, { flags });
+    requireNoGameMigration(plan, `opscrew retarget${retargetFlags}`, { flags: retargetFlags });
   }
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew retarget${retargetFlags}`, {
+    flags: retargetFlags,
+  });
   refuseMailServer(
     plan,
     "opscrew retarget",

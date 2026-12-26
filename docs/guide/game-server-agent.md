@@ -583,9 +583,20 @@ This command runs in your terminal only; no MCP tool runs it.
 ### Before you start
 
 1. **Switch the runtime in your plan.** Set `game.runtime` in `opscrew/declared.yaml` and run
-   `opscrew design`, or edit `gameServer.runtime` in `opscrew/plan.yaml`. Do not change memory,
-   ports, query settings, backup limits or actions in the same move; apply those with
-   `opscrew provision` after `--finish`.
+   `opscrew design`, or edit `gameServer.runtime` in `opscrew/plan.yaml`. When switching a deployed
+   Docker game to native LinuxGSM, `opscrew design` automatically drops the Docker catalog's
+   enabled `agent` worker (native LinuxGSM runs its agent under systemd instead) and rebases the
+   agent's paths (`worldDir`, `writableConfigs`, `buildMarkerPath`, `appDataPath`, and `console`)
+   for the target runtime. Workers (`processes.workers`) may differ between Docker and native (a
+   native destination cannot keep enabled workers, and a Docker destination may add them). Cron
+   jobs (`processes.cron`), release commands (`app.releaseCommand`), and preview seeds
+   (`environment.previews.seed`) are not supported on native LinuxGSM and must be removed while on
+   Docker with `opscrew provision` before switching. Do not change memory, ports, query settings,
+   backup limits or actions in the same move; apply those with `opscrew provision` after
+   `--finish`. Once switched to native, `opscrew game migrate` is the only command that applies it
+   — `provision`, `destroy`, `rollback`, `snapshot`, `restore`, `rotate`, `retarget`, `promote`,
+   `start`/`stop`/`restart`, `maintenance`, `render`, and `cloudflare move` all refuse until the
+   move is finished.
 2. **Keep A2S query enabled.** Both plans must set `gameServer.agent.query` (`protocol: a2s`,
    `port`), and the query port (and any game port A2S advertises) must be in `app.publicPorts`
    with `containerPort` equal to `port`.
@@ -738,7 +749,8 @@ copy:
 | Another move in progress (`retarget`, `cloudflareMove`, or recorded `gameServer.migration`) | Finish or abort the other move first, or continue/finish/abort the recorded migration. |
 | Encryption at rest (`dataEncryption`) enabled | Turn off `dataEncryption` and run `opscrew provision` first, or keep the current runtime. |
 | Source and destination use the same runtime | Set the other `game.runtime` in `opscrew/declared.yaml` and run `opscrew design` (or update `gameServer.runtime` in `opscrew/plan.yaml`). |
-| Plan changes more than the runtime (memory, ports, query, backup limits, actions, etc.) | Revert the extra changes so only the runtime switches, finish the migration, then apply them with `opscrew provision`. |
+| Plan changes more than the runtime (memory, ports, query, backup limits, actions, etc.) | Revert the extra changes so only the runtime (and, if needed, `processes.workers`) switches, finish the migration, then apply them with `opscrew provision`. |
+| Native destination keeps enabled workers, cron jobs, `app.releaseCommand`, or `environment.previews.seed` | For non-catalog workers, remove them from `processes.workers` (or set `enabled: false`) in `opscrew/declared.yaml` and `opscrew/plan.yaml` (the Docker catalog's `agent` worker is dropped automatically by `opscrew design`). For cron jobs, `app.releaseCommand`, or `environment.previews.seed`, set `game.runtime` back to `docker`, remove them, run `opscrew design` and `opscrew provision`, then switch to `linuxgsm` and run `opscrew game migrate`. |
 | Docker side has agent off, `appDataPath` other than `/data`, or `console` other than `linuxgsm` | Enable `gameServer.agent` with `appDataPath: /data` and `console: linuxgsm` (and run `opscrew provision` if changing the running Docker source). |
 | Docker image missing `GAMESERVER` or standard `/data` `LGSM_*` paths | Use a standard `gameservermanagers/gameserver` (`docker-linuxgsm`) image. |
 | Missing `serverScript` or mismatch with Docker image's `GAMESERVER` | Set the same LinuxGSM script name on both sides. |

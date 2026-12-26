@@ -24,6 +24,7 @@ import { previewGameMigration } from "./preview";
 import {
   type A2SBaselineProbeOutcome,
   evaluateGameMigrationRefusals,
+  evaluatePlanRefusals,
   type GameMigrationRefusalCode,
 } from "./refusals";
 
@@ -1057,5 +1058,156 @@ describe("game-migrate refusals (T9209, FR-9212, SC-9205)", () => {
       /collide.*lgsm/i,
       /move or remove/i,
     );
+  });
+
+  it("refuses enabled workers, cron jobs, releaseCommand, or preview seed on a native destination by name before any change (issue #632 item 2)", async () => {
+    await expectRefusedWithNoChanges(
+      {
+        direction: "docker-to-native",
+        mutateDest: (dest) =>
+          DeployPlanSchema.parse({
+            ...dest,
+            processes: {
+              ...dest.processes,
+              workers: [
+                {
+                  name: "discord-bot",
+                  command: "node bot.mjs",
+                  source: "user",
+                  count: 1,
+                  single: false,
+                  stopGraceSeconds: 30,
+                  memoryMb: 128,
+                  enabled: true,
+                },
+              ],
+            },
+          }),
+      },
+      "native-image-processes",
+      /worker "discord-bot"/i,
+      /processes\.workers/i,
+    );
+
+    await expectRefusedWithNoChanges(
+      {
+        direction: "docker-to-native",
+        mutateDest: (dest) =>
+          DeployPlanSchema.parse({
+            ...dest,
+            processes: {
+              ...dest.processes,
+              cron: [
+                {
+                  name: "nightly-sync",
+                  schedule: "0 3 * * *",
+                  command: "node sync.mjs",
+                  enabled: true,
+                },
+              ],
+            },
+          }),
+      },
+      "native-image-processes",
+      /cron job "nightly-sync"/i,
+      /processes\.cron/i,
+    );
+
+    await expectRefusedWithNoChanges(
+      {
+        direction: "docker-to-native",
+        mutateDest: (dest) =>
+          DeployPlanSchema.parse({
+            ...dest,
+            app: {
+              ...dest.app,
+              releaseCommand: "npm run db:migrate",
+            },
+          }),
+      },
+      "native-image-processes",
+      /release command/i,
+      /app\.releaseCommand/i,
+    );
+
+    // Defense-in-depth: `DeployPlanSchema` already forbids `environment.previews` on plans with
+    // `app.healthCheck: { kind: "process" }` or `app.publicPorts`, so test `environment.previews.seed`
+    // directly through `evaluatePlanRefusals` (matching `iac-templates/src/runtime/index.ts`).
+    const pair = await designGamePlanPair("armarserver", { direction: "docker-to-native" });
+    const withPreviewSeed: DeployPlan = {
+      ...pair.native,
+      environment: {
+        name: "preview",
+        deploySource: { from: "main" },
+        runner: "github",
+        previews: {
+          domain: "preview.example.com",
+          cap: 3,
+          lifetimeDays: 7,
+          seed: "npm run seed",
+        },
+      } as DeployPlan["environment"],
+    };
+    const previewRefusals = evaluatePlanRefusals({
+      source: pair.docker,
+      destination: withPreviewSeed,
+    });
+    expect(previewRefusals).toContainEqual(
+      expect.objectContaining({
+        code: "native-image-processes",
+        message: expect.stringMatching(/preview seed/i),
+        hint: expect.stringMatching(
+          /Set `game\.runtime` back to `docker`.*environment\.previews\.seed.*opscrew provision.*linuxgsm/i,
+        ),
+      }),
+    );
+
+    // Review finding 4: cron / releaseCommand / preview seed hint does NOT go in a circle —
+    // following it (removing them while on Docker, provisioning so source no longer has them, then
+    // switching to native) passes `evaluatePlanRefusals` cleanly!
+    const dockerWithCronAndRelease = DeployPlanSchema.parse({
+      ...pair.docker,
+      app: { ...pair.docker.app, releaseCommand: "npm run db:migrate" },
+      processes: {
+        ...pair.docker.processes,
+        cron: [
+          {
+            name: "nightly-sync",
+            schedule: "0 3 * * *",
+            command: "node sync.mjs",
+            enabled: true,
+          },
+        ],
+      },
+    });
+    const nativeWithCronAndRelease = DeployPlanSchema.parse({
+      ...pair.native,
+      app: { ...pair.native.app, releaseCommand: "npm run db:migrate" },
+      processes: {
+        ...pair.native.processes,
+        cron: dockerWithCronAndRelease.processes.cron,
+      },
+    });
+    const initialRefusals = evaluatePlanRefusals({
+      source: dockerWithCronAndRelease,
+      destination: nativeWithCronAndRelease,
+    });
+    expect(initialRefusals).toEqual([
+      expect.objectContaining({
+        code: "native-image-processes",
+        hint: expect.stringMatching(
+          /Set `game\.runtime` back to `docker`.*processes\.cron.*app\.releaseCommand.*opscrew design.*opscrew provision.*linuxgsm/i,
+        ),
+      }),
+    ]);
+
+    // Step 1 of the hint: remove cron and releaseCommand on Docker and provision -> source is now `pair.docker`
+    // Step 2 of the hint: switch to native -> destination is now `pair.native`
+    expect(
+      evaluatePlanRefusals({
+        source: pair.docker,
+        destination: pair.native,
+      }),
+    ).toEqual([]);
   });
 });

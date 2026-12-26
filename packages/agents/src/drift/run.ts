@@ -168,6 +168,7 @@ async function driftOf(
     services,
     foreignRecords: "report",
     createDeployKey: false,
+    allowGameRuntimeSwitch: true,
   });
 
   // 3. Engine, state encryption, and 4. the refresh-only plan (drift) and normal plan (pending)

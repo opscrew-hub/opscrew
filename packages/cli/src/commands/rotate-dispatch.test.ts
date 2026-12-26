@@ -226,6 +226,11 @@ describe.skipIf(GIT === undefined)("opscrew rotate's dispatch", () => {
       },
     });
     const { p, paths } = await setup(plan);
+    await mkdir(path.join(p.root, ".github", "workflows"), { recursive: true });
+    await writeFile(
+      path.join(p.root, plan.cicd.workflowPath),
+      `name: Deploy\njobs:\n  deploy:\n    steps:\n      - run: systemctl is-active opscrew-gamesrv-${plan.app.name}.service\n`,
+    );
     const password = fakeSecret("generic-password", "cli-dispatch-rcon");
     await writeFile(
       path.join(paths.projectHomeDir, "generated_values.json"),

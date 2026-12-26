@@ -131,7 +131,11 @@ import { builderBranch, followsBranch, workflowBranch } from "../environments/br
 import { commandFlags } from "../environments/choice";
 import { requireOwnHostnames } from "../environments/hostnames";
 import { requireSharedParts, sharedPartsSource } from "../environments/shared-parts";
-import { hasGameMigration, requireNoGameMigration } from "../game-migrate";
+import {
+  hasGameMigration,
+  requireNoGameMigration,
+  requireNoUnmigratedRuntimeSwitch,
+} from "../game-migrate";
 import { runGcpProvision } from "../gcp";
 import { deleteLeftNames, previewLeftNames } from "../home/left";
 import { removeUnusedOutsideCheck } from "../home/outside-check";
@@ -830,6 +834,10 @@ async function provisionFlow(
     ...(initialRecovery === undefined ? {} : { recovery: initialRecovery }),
   };
   const services = options.services ?? {};
+  const flagsEarly = await commandFlags(root, deps.paths.environment, deps.paths.app);
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew ${phase}${flagsEarly}`, {
+    flags: flagsEarly,
+  });
   if (linuxGsmOf(plan) !== undefined) checkGameServerAgent(plan);
   // A live service's move stops the app's containers during its window; a native game has none,
   // so it would go on writing to the old copy (093, D7): neither a placement edited by hand nor a
@@ -4609,10 +4617,11 @@ export async function runProvision(
     const promotion = await publishPromotionDuringMove(deps, plan, options);
     if (promotion !== undefined) return promotion;
     requireNoMoveInProgress(plan);
+    const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
     if (hasGameMigration(plan)) {
-      const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
       requireNoGameMigration(plan, `opscrew provision${flags}`, { flags });
     }
+    await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew provision${flags}`, { flags });
   }
   const pendingStorageRotation = await readPendingStorageRotation(deps);
   if (pendingStorageRotation !== undefined) {

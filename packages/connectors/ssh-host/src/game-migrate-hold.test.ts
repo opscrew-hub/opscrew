@@ -16,6 +16,7 @@ import {
   type GameMigrateHoldPhase,
   gameMigrateHoldScripts,
   gameMigrateMarkerPath,
+  gameMigrateSavedComposePath,
   planGameMigrateRollback,
 } from "./game-migrate-hold";
 import { linuxGsmHomeDir, linuxGsmStepScripts, linuxGsmUnitName, planLinuxGsm } from "./linuxgsm";
@@ -1217,6 +1218,90 @@ volumes:
       expect(h.read("/state/docker.containers")).toContain("app|running|");
       expect(h.read("/state/docker.containers")).toContain("opscrew-game-agent|running|");
       assertNeverTwoAtOnce(h);
+    }, 120_000);
+
+    it("saves Docker compose.yaml at hold and restores it on release after native deploy overwrites compose.yaml with supporting services only (issue #632)", () => {
+      h.write("/srv/apps/armar/compose.yaml", SAMPLE_COMPOSE);
+      setupStatefulStubs(h, {
+        dockerContainers: {
+          app: { state: "running", ports: "0.0.0.0:2001->2001/udp, 0.0.0.0:17777->17777/udp" },
+          "opscrew-game-agent": { state: "running", ports: "" },
+          db: { state: "running", ports: "" },
+        },
+      });
+
+      const holdScripts = gameMigrateHoldScripts({ ...DOCKER_TO_NATIVE, phase: "hold" }, "hold");
+      const holdRes = h.run(holdScripts.apply);
+      expect(holdRes.status, holdRes.stderr).toBe(0);
+      expect(h.read(gameMigrateSavedComposePath("armar", MIGRATION_ID))).toBe(SAMPLE_COMPOSE);
+      expect(h.run(holdScripts.verify).status).toBe(0);
+
+      // Native deploy overwrites /srv/apps/armar/compose.yaml with only the supporting db service.
+      const nativeSupportingOnlyCompose = `services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    volumes:
+      - db_data:/var/lib/postgresql/data
+volumes:
+  db_data:
+`;
+      h.write("/srv/apps/armar/compose.yaml", nativeSupportingOnlyCompose);
+      h.write("/state/docker.app.ports", "0.0.0.0:2001->2001/udp, 0.0.0.0:17777->17777/udp");
+      h.clearCalls();
+
+      // Release restores the saved source compose.yaml and starts the Docker game services cleanly.
+      const relScripts = gameMigrateHoldScripts(
+        { ...DOCKER_TO_NATIVE, phase: "release" },
+        "release",
+      );
+      const relRes = h.run(relScripts.apply);
+      expect(relRes.status, relRes.stderr).toBe(0);
+      expect(h.read("/srv/apps/armar/compose.yaml")).toBe(SAMPLE_COMPOSE);
+      expect(h.exists(gameMigrateMarkerPath("armar"))).toBe(false);
+      expect(h.calls().filter((c) => c.startsWith("docker compose "))).toEqual([
+        `docker compose -p armar -f ${h.posix("/srv/apps/armar/compose.yaml")} up -d app opscrew-game-agent`,
+      ]);
+      expect(h.read("/state/docker.containers")).toContain("app|running|");
+      expect(h.read("/state/docker.containers")).toContain("opscrew-game-agent|running|");
+      expect(h.read("/state/docker.containers")).toContain("db|running|");
+      expect(h.run(relScripts.verify).status).toBe(0);
+    }, 120_000);
+
+    it("refuses Docker release with clear instructions when compose.yaml lost game services and no saved copy exists (older attempt, issue #632)", () => {
+      h.write("/srv/apps/armar/compose.yaml", "services:\n  db:\n    image: postgres:16\n");
+      h.write(gameMigrateMarkerPath("armar"), "");
+      h.write(
+        gameMigrateStatePath("armar", MIGRATION_ID),
+        JSON.stringify({
+          schemaVersion: 1,
+          id: MIGRATION_ID,
+          app: "armar",
+          environment: "prod",
+          fromRuntime: "docker",
+          toRuntime: "linuxgsm",
+          fromRoot: h.posix("/srv/apps/armar/game-data/data"),
+          toRoot: h.posix("/srv/gamesrv/armar"),
+          status: "in-progress",
+          events: [{ phase: "hold", at: "2026-12-17T12:00:00Z", outcome: "ok" }],
+        }),
+      );
+      setupStatefulStubs(h, {
+        nativeRunning: false,
+        dockerContainers: {
+          db: { state: "running", ports: "" },
+        },
+      });
+      const relScripts = gameMigrateHoldScripts(
+        { ...DOCKER_TO_NATIVE, phase: "release" },
+        "release",
+      );
+      const res = h.run(relScripts.apply);
+      expect(res.status).not.toBe(0);
+      expect(res.stderr).toMatch(/no longer defines Docker source services.*saved copy/i);
+      // Marker was kept and docker compose was never called.
+      expect(h.exists(gameMigrateMarkerPath("armar"))).toBe(true);
+      expect(h.calls().filter((c) => c.startsWith("docker compose"))).toEqual([]);
     }, 120_000);
 
     it("Docker -> native release still checks public ports when opscrew-game-agent runs but app is stopped", () => {

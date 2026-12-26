@@ -1869,4 +1869,52 @@ describe.skipIf(!findExecutable("git"))("every plan a run leaves to approve (536
     expect(h.elicited).toHaveLength(1);
     expect(JSON.stringify(declined)).not.toContain("--approve");
   });
+
+  it("opscrew_render, opscrew_plan, and opscrew_apply refuse an unmigrated Docker -> native LinuxGSM switch before any dialog or change (issue #632 item 1)", async () => {
+    const dockerBase = DeployPlanSchema.parse({
+      ...testPlan({ deployed: true }),
+      deploy: { ...testPlan().deploy, strategy: "recreate" },
+      gameServer: {
+        runtime: "docker",
+        agent: {
+          enabled: true,
+          console: "linuxgsm",
+          appDataPath: "/data",
+          allowedActions: ["status", "restart"],
+        },
+      },
+    });
+    const h = await connect({
+      elicit: approveAll,
+      plan: dockerBase,
+    });
+    // Switch working-copy plan.yaml to linuxgsm without migrating (simulating `opscrew design`).
+    const switched = DeployPlanSchema.parse({
+      ...dockerBase,
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "armarserver" },
+        agent: {
+          enabled: true,
+          console: "linuxgsm",
+          allowedActions: ["status", "restart"],
+        },
+      },
+    });
+    await writeArtifact("plan", path.join(h.root, "opscrew", "plan.yaml"), switched);
+
+    const rendered = await h.call("opscrew_render");
+    expect(rendered.isError).toBe(true);
+    expect(textOf(rendered)).toContain("opscrew game migrate");
+
+    const planned = await h.call("opscrew_plan");
+    expect(planned.isError).toBe(true);
+    expect(textOf(planned)).toContain("opscrew game migrate");
+
+    const applied = await h.call("opscrew_apply", { planHash: "a".repeat(64) });
+    expect(applied.isError).toBe(true);
+    expect(textOf(applied)).toContain("opscrew game migrate");
+    expect(h.elicited).toEqual([]);
+    expect(h.engine.calls).toEqual([]);
+  });
 });

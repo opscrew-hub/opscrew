@@ -14,6 +14,7 @@ import { newBeszelHubSecrets, readBeszelSecrets, writeBeszelSecrets } from "../a
 import { ADDON_PHASE } from "../addons/settings";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { requireNoCloudflareMove } from "../provision/guard";
 import { serverForNetwork } from "../provision/servers";
 import { approveAndApplyHostPlan } from "../shared";
@@ -48,6 +49,7 @@ export async function rotateBeszel(
   const { root, environment, app } = deps.paths;
   const flags = await commandFlags(root, environment, app);
   const command = `opscrew rotate beszel${flags}`;
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, command, { flags });
   const beszel = plan.observability?.beszel;
   if (beszel?.enabled !== true || beszel.mode !== "hub") {
     throw new OpsCrewError(

@@ -15,7 +15,8 @@ import {
 import { listText, type ProjectPaths } from "@opscrew/core";
 import { isMoveReady, opscrewRecordNames, tunnelMode, usesTunnel } from "@opscrew/iac-templates";
 import { type DeployPlan, previewEnvironmentOf, snapshotOffsiteOf } from "@opscrew/plan-schema";
-import { hasGameMigration, requireNoGameMigration } from "../game-migrate";
+import type { PhaseDeps } from "../context";
+import { hasGameMigration, requireNoUnmigratedRuntimeSwitch } from "../game-migrate";
 import { UPDATER_RECORD_COMMENT } from "../home/records";
 import { portainerCloudflare } from "../provision/credentials";
 import {
@@ -67,15 +68,19 @@ export async function requireNoRetarget(
   );
 }
 
-/** Stops while an environment of the app has a game-server runtime migration in progress (FR-9270). */
+/**
+ * Stops while any environment of the app has a game-server runtime migration in progress (FR-9270)
+ * or an unmigrated Docker-to-native game runtime switch (issue #632).
+ */
 export async function requireNoGameMigrationInEnvs(
-  paths: ProjectPaths,
+  deps: Pick<PhaseDeps, "paths"> & { runner?: Pick<PhaseDeps["runner"], "run"> | undefined },
   environments: readonly MoveEnvironment[],
 ): Promise<void> {
-  const moving = environments.find((env) => hasGameMigration(env.plan));
-  if (moving === undefined) return;
-  const { flag } = await planWhere(paths.root, moving.plan);
-  requireNoGameMigration(moving.plan, MOVE_COMMAND, { flags: flag });
+  for (const env of environments) {
+    if (!hasGameMigration(env.plan) && env.plan.gameServer?.runtime !== "linuxgsm") continue;
+    const { flag } = await planWhere(deps.paths.root, env.plan);
+    await requireNoUnmigratedRuntimeSwitch(deps, env.plan, MOVE_COMMAND, { flags: flag });
+  }
 }
 
 /**

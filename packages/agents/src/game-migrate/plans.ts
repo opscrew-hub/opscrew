@@ -39,6 +39,7 @@ export const RUNTIME_FIELDS = [
   "gameServer.agent.worldDir",
   "gameServer.agent.writableConfigs",
   "gameServer.agent.updateLimits.buildMarkerPath",
+  "processes.workers",
   "deploy.strategy",
   "deploy.reason",
   "app.build",
@@ -205,13 +206,81 @@ export function diffObjectPaths(a: unknown, b: unknown, prefix = ""): string[] {
 }
 
 /** Normalizes an agent-relative path to its home-relative path (`serverfiles/<p>` natively, `<p>` in Docker). */
-function canonicalAgentHomePath(
+export function canonicalAgentHomePath(
   rawPath: string | undefined,
   runtime: "docker" | "linuxgsm",
 ): string | undefined {
   if (rawPath === undefined) return undefined;
   const norm = normalizeGameRelativePath(rawPath);
   return runtime === "linuxgsm" ? `serverfiles/${norm}` : norm;
+}
+
+/**
+ * Converts a canonical home-relative path (`serverfiles/<p>` or `<p>`) into a runtime-relative
+ * path for `targetRuntime`, or returns `undefined` when the target runtime has no counterpart
+ * (for example, a Docker path outside `serverfiles/` when moving to native LinuxGSM's data root).
+ */
+export function agentPathFromCanonicalHome(
+  homePath: string,
+  targetRuntime: "docker" | "linuxgsm",
+): string | undefined {
+  const norm = normalizeGameRelativePath(homePath);
+  if (targetRuntime === "docker") return norm;
+  if (!norm.startsWith("serverfiles/")) return undefined;
+  const sub = norm.slice("serverfiles/".length);
+  return sub.length > 0 ? sub : undefined;
+}
+
+/**
+ * Rebases an agent data-root relative path (`worldDir`, `buildMarkerPath`) between `"docker"` and
+ * `"linuxgsm"` via {@link canonicalAgentHomePath}, returning `undefined` when no counterpart
+ * exists on `toRuntime`.
+ */
+export function rebaseAgentDataPath(
+  rawPath: string,
+  fromRuntime: "docker" | "linuxgsm",
+  toRuntime: "docker" | "linuxgsm",
+): string | undefined {
+  if (fromRuntime === toRuntime) return rawPath;
+  const homePath = canonicalAgentHomePath(rawPath, fromRuntime);
+  return homePath === undefined ? undefined : agentPathFromCanonicalHome(homePath, toRuntime);
+}
+
+/**
+ * Rebases one `writableConfigs` entry between `"docker"` and `"linuxgsm"` via
+ * {@link canonicalAgentHomePath}, returning `undefined` when no counterpart exists on `toRuntime`
+ * (such as a legacy `allowedKeys` Docker entry outside `serverfiles/`, which native legacy mode
+ * cannot address under `serverfiles/`).
+ */
+export function rebaseWritableConfigEntry(
+  entry: GameServerWritableConfig,
+  fromRuntime: "docker" | "linuxgsm",
+  toRuntime: "docker" | "linuxgsm",
+): GameServerWritableConfig | undefined {
+  if (fromRuntime === toRuntime) return entry;
+  const homePath =
+    gameConfigRoot(entry) === "home"
+      ? normalizeGameRelativePath(entry.path)
+      : (canonicalAgentHomePath(entry.path, fromRuntime) ?? entry.path);
+  if (toRuntime === "docker") {
+    if ("allowedKeys" in entry) {
+      return { ...entry, path: homePath };
+    }
+    const { root: _root, ...rest } = entry;
+    return { ...rest, path: homePath };
+  }
+  const dataPath = agentPathFromCanonicalHome(homePath, "linuxgsm");
+  if (dataPath !== undefined) {
+    if ("allowedKeys" in entry) {
+      return { ...entry, path: dataPath };
+    }
+    const { root: _root, ...rest } = entry;
+    return { ...rest, path: dataPath };
+  }
+  if ("allowedKeys" in entry) {
+    return undefined;
+  }
+  return { ...entry, path: homePath, root: "home" };
 }
 
 /**

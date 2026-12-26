@@ -8,6 +8,7 @@ import {
   CREATED_ENV_SECRETS,
   DEPLOY_PAUSED_VARIABLE,
   RELEASE_DB_ENV,
+  runtimeDir,
   serviceSecrets,
   serviceSpec,
 } from "@opscrew/iac-templates";
@@ -30,6 +31,7 @@ import { updateServerAddresses } from "../shared";
 import { appEnvText, assembleAppEnv } from "../shared/app-env";
 import { generatedValuesFile, recordGeneratedEntries } from "../shared/app-secrets";
 import { writePoolRecord } from "../shared/pool-record";
+import { provisionedPlanSha256 } from "../shared/provisioned-plan";
 import { readSecretDates } from "../shared/secret-dates";
 import {
   DATA_IPV4,
@@ -1214,15 +1216,27 @@ describe("rotateServices of a native LinuxGSM game (093)", () => {
   /** Arma Reforger in staging with PostgreSQL `db` on server data, or on the game host. */
   function nativeGame(where: "data" | "game host"): DeployPlan {
     const { plan } = nativeServersPlan({ host: "hetzner", game: "armarserver" });
-    if (where === "data") return inEnvironment(plan, "staging");
-    const { servers: _servers, network: _network, ...rest } = plan;
-    return inEnvironment(
-      DeployPlanSchema.parse({
-        ...rest,
-        services: plan.services.map(({ server: _server, ...service }) => service),
-      }),
-      "staging",
-    );
+    const raw =
+      where === "data"
+        ? inEnvironment(plan, "staging")
+        : inEnvironment(
+            DeployPlanSchema.parse({
+              ...(() => {
+                const { servers: _servers, network: _network, ...rest } = plan;
+                return rest;
+              })(),
+              services: plan.services.map(({ server: _server, ...service }) => service),
+            }),
+            "staging",
+          );
+    return DeployPlanSchema.parse({
+      ...raw,
+      deployment: {
+        ...raw.deployment,
+        provisionedPlanSha256: provisionedPlanSha256(raw, "0.2.18"),
+        provisionedBy: "0.2.18",
+      },
+    });
   }
 
   it.each([
@@ -1304,6 +1318,9 @@ describe("rotateServices of a native LinuxGSM game (093)", () => {
       },
     } as unknown as DeployPlan;
     const w = await world(grantedPlan());
+    const compose = join(w.deps.paths.root, runtimeDir(plan), "compose.yaml");
+    await mkdir(dirname(compose), { recursive: true });
+    await writeFile(compose, "# LinuxGSM runs under systemd.\nservices: {}\n");
     expect(rotatesNativeRcon(plan, ["app:RCON_PASSWORD"])).toBe(false);
     const error = await failure(rotateServices(w.deps, plan, ["app:RCON_PASSWORD"], serversOf(w)));
     expect(error.message).toContain("OpsCrew can't make a new one. Nothing was changed.");

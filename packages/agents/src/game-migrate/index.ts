@@ -43,12 +43,26 @@ export {
   type OpenPullRequestInfo,
 } from "./end";
 export {
+  detectDeployedGameRuntime,
   type GameMigrationInProgress,
   gameMigrationInProgress,
   hasGameMigration,
   requireNoGameMigration,
+  requireNoUnmigratedRuntimeSwitch,
 } from "./guard";
 export {
+  type DeriveMigrationIdInput,
+  deriveMigrationId,
+  readUsedMigrationIds,
+  recordUsedMigrationId,
+} from "./id";
+export {
+  type ReadOtherAppsForMigrationOptions,
+  readOtherAppsForMigration,
+} from "./other-apps";
+export {
+  agentPathFromCanonicalHome,
+  canonicalAgentHomePath,
   dockerServicesMountingGameData,
   type GameMigrateGitHubReader,
   type LoadedMigrationPlans,
@@ -57,6 +71,8 @@ export {
   RUNTIME_FIELDS as GAME_MIGRATE_RUNTIME_FIELDS,
   readDestinationPlan,
   readSourcePlanFromBranch,
+  rebaseAgentDataPath,
+  rebaseWritableConfigEntry,
   stripRuntimeFields as stripGameMigrateRuntimeFields,
 } from "./plans";
 export {

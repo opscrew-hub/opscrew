@@ -11,6 +11,7 @@ import {
   headscaleOf,
   isCloudProvider,
   isManagedCloudTarget,
+  linuxGsmOf,
   readDeployedPlan,
 } from "@opscrew/plan-schema";
 import { runAwsDestroy } from "../aws";
@@ -19,7 +20,7 @@ import { planUptimeTeardown, type UptimeStep } from "../check/uptime";
 import type { PhaseDeps } from "../context";
 import { recordCertificate } from "../dnssrv/edge";
 import { commandFlags } from "../environments/choice";
-import { hasGameMigration, requireNoGameMigration } from "../game-migrate";
+import { hasGameMigration, requireNoUnmigratedRuntimeSwitch } from "../game-migrate";
 import { runGcpDestroy } from "../gcp";
 import { destroyHosting } from "../hosting/destroy";
 import { destroyLocalhost } from "../localhost/destroy";
@@ -671,9 +672,9 @@ export async function runDestroy(
 ): Promise<DestroyResult> {
   const { plan, notice } = await readDeployedPlan(deps.paths.files.plan);
   if (notice !== undefined) deps.reporter.warn(notice);
-  if (hasGameMigration(plan)) {
+  if (hasGameMigration(plan) || linuxGsmOf(plan) !== undefined) {
     const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
-    requireNoGameMigration(plan, `opscrew destroy${flags}`, { flags });
+    await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew destroy${flags}`, { flags });
   }
   const result = await destroyDeployment(deps, plan, options);
   if (appZoneDomain(plan) === undefined) return result;

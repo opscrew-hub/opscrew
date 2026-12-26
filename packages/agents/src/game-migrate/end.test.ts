@@ -36,6 +36,7 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import type { DeployFilesProposal } from "../retarget/steps";
+import { asLastProvisioned, provisionedPlanSha256 } from "../shared/provisioned-plan";
 import { createTestPhaseDeps, ScriptedApprovalHandler } from "../testing";
 import {
   createFakeA2sSockets,
@@ -99,6 +100,7 @@ function withRecordedMigration(
             ? { linuxgsm: source.gameServer.linuxgsm }
             : {}),
           ...(source.gameServer?.agent !== undefined ? { agent: source.gameServer.agent } : {}),
+          workers: source.processes.workers,
         },
         ...(archive !== undefined ? { archive } : {}),
       },
@@ -131,7 +133,7 @@ function makeBranchSnapshot(
   };
 }
 
-interface FakeEndServerConfig {
+interface FakeEndGameServerConfig {
   readonly gameId: FixtureGameId;
   readonly direction: "docker-to-native" | "native-to-docker";
   readonly sourcePlan: DeployPlan;
@@ -186,7 +188,7 @@ class FakeEndGameServer {
   readonly appliedPlans: { hash: string; deleteData?: boolean; steps: string[] }[] = [];
   readonly readLinuxGsmCalls: number[] = [];
 
-  constructor(cfg: FakeEndServerConfig) {
+  constructor(cfg: FakeEndGameServerConfig) {
     this.gameId = cfg.gameId;
     this.fromRuntime = cfg.direction === "docker-to-native" ? "docker" : "linuxgsm";
     this.toRuntime = cfg.direction === "docker-to-native" ? "linuxgsm" : "docker";
@@ -2375,5 +2377,280 @@ describe("PR #479 review hardening", () => {
       run: async () => ({ exitCode: 0, stdout: "free\n", stderr: "" }),
     };
     expect(await defaultHost.isLockHeld?.(freeRemote, "reforger", MIGRATION_ID)).toBe(false);
+  });
+
+  it("refuses --abort before touching the server on an older-version migration without gameServer.migration.from.workers (issue #632)", async () => {
+    const pair = await designGamePlanPair("armarserver", { direction: "docker-to-native" });
+    const deps = await createTestPhaseDeps({
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    // Simulate a migration recorded by an older OpsCrew version (no `from.workers` field).
+    const olderPlan = DeployPlanSchema.parse({
+      ...pair.native,
+      gameServer: {
+        ...pair.native.gameServer,
+        runtime: "linuxgsm",
+        migration: {
+          id: MIGRATION_ID,
+          startedAt: STARTED_AT,
+          step: "cut-over",
+          from: {
+            runtime: "docker",
+            ...(pair.docker.gameServer?.agent !== undefined
+              ? { agent: pair.docker.gameServer.agent }
+              : {}),
+          },
+          archive: { sha256: ARCHIVE_SHA, bytes: 2048, files: 12 },
+        },
+      },
+    });
+    await writeArtifact("plan", deps.paths.files.plan, olderPlan);
+
+    const server = new FakeEndGameServer({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+      sourcePlan: pair.docker,
+      destRunning: true,
+    });
+    server.states.set(MIGRATION_ID, makeState(server));
+
+    await expect(
+      abortGameMigration(deps, {
+        owner: "acme",
+        repo: "reforger",
+        remote: dummyRemote,
+        hostAddress: SERVER_IPV4,
+        services: { host: server.hostApi() },
+      }),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(
+        /earlier version.*from\.workers.*Nothing on the server was changed/i,
+      ),
+      hint: expect.stringMatching(/processes\.workers.*gameServer\.migration\.from\.workers/i),
+    });
+    expect(server.appliedPlans).toEqual([]);
+  });
+
+  it("--abort restores exact source processes.workers in BOTH directions from migration.from.workers (issue #632)", async () => {
+    const agentWorker = {
+      name: "agent",
+      command: "node /game-agent/agent.mjs",
+      source: "user" as const,
+      count: 1,
+      single: false,
+      stopGraceSeconds: 30,
+      memoryMb: 128,
+      enabled: true,
+    };
+
+    // 1. Docker -> native abort restores Docker's `agent` worker!
+    const pair1 = await designGamePlanPair("armarserver", { direction: "docker-to-native" });
+    const dockerWithAgent = DeployPlanSchema.parse({
+      ...pair1.docker,
+      processes: { ...pair1.docker.processes, workers: [agentWorker] },
+    });
+    const deps1 = await createTestPhaseDeps({
+      interactive: true,
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    await writeArtifact(
+      "plan",
+      deps1.paths.files.plan,
+      withRecordedMigration(pair1.native, dockerWithAgent, "cut-over", {
+        sha256: ARCHIVE_SHA,
+        bytes: 2048,
+        files: 12,
+      }),
+    );
+    const server1 = new FakeEndGameServer({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+      sourcePlan: dockerWithAgent,
+      destRunning: true,
+    });
+    server1.states.set(MIGRATION_ID, makeState(server1));
+    const a2s1 = createFakeA2sSockets({
+      answers: [{ reply: gameFixtureA2sReply("armarserver") }],
+    });
+    const aborted1 = await abortGameMigration(deps1, {
+      owner: "acme",
+      repo: "reforger",
+      remote: dummyRemote,
+      hostAddress: SERVER_IPV4,
+      services: {
+        host: server1.hostApi(),
+        readBranchSnapshot: async () =>
+          makeBranchSnapshot(
+            Object.fromEntries(
+              makeDeployFiles("docker", "reforger").map((f) => [f.path, f.content]),
+            ),
+          ),
+        renderDeployFiles: async (p) => makeDeployFiles(gameServerRuntimeOf(p), p.app.name),
+        createSocket: a2s1.createSocket,
+        sleep: async () => {},
+      },
+    });
+    expect(aborted1.outcome).toBe("aborted");
+    const restored1 = await readArtifact("plan", deps1.paths.files.plan);
+    expect(gameServerRuntimeOf(restored1)).toBe("docker");
+    expect(restored1.processes.workers.map((w) => w.name)).toEqual(["agent"]);
+
+    // 2. Native -> Docker abort (where Docker destination added `agent` worker) restores native `workers: []`!
+    const pair2 = await designGamePlanPair("armarserver", { direction: "native-to-docker" });
+    const dockerDestWithAgent = DeployPlanSchema.parse({
+      ...pair2.docker,
+      processes: { ...pair2.docker.processes, workers: [agentWorker] },
+    });
+    const deps2 = await createTestPhaseDeps({
+      interactive: true,
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    await writeArtifact(
+      "plan",
+      deps2.paths.files.plan,
+      withRecordedMigration(dockerDestWithAgent, pair2.native, "cut-over", {
+        sha256: ARCHIVE_SHA,
+        bytes: 2048,
+        files: 12,
+      }),
+    );
+    const server2 = new FakeEndGameServer({
+      gameId: "armarserver",
+      direction: "native-to-docker",
+      sourcePlan: pair2.native,
+      destRunning: true,
+      nativeUnitMasked: true,
+    });
+    server2.states.set(MIGRATION_ID, makeState(server2));
+    const a2s2 = createFakeA2sSockets({
+      answers: [{ reply: gameFixtureA2sReply("armarserver") }],
+    });
+    const aborted2 = await abortGameMigration(deps2, {
+      owner: "acme",
+      repo: "reforger",
+      remote: dummyRemote,
+      hostAddress: SERVER_IPV4,
+      services: {
+        host: server2.hostApi(),
+        readBranchSnapshot: async () =>
+          makeBranchSnapshot(
+            Object.fromEntries(
+              makeDeployFiles("linuxgsm", "reforger").map((f) => [f.path, f.content]),
+            ),
+          ),
+        renderDeployFiles: async (p) => makeDeployFiles(gameServerRuntimeOf(p), p.app.name),
+        createSocket: a2s2.createSocket,
+        sleep: async () => {},
+      },
+    });
+    expect(aborted2.outcome).toBe("aborted");
+    const restored2 = await readArtifact("plan", deps2.paths.files.plan);
+    expect(gameServerRuntimeOf(restored2)).toBe("linuxgsm");
+    expect(restored2.processes.workers).toEqual([]);
+  });
+
+  it("--finish records provisionedPlanSha256 only when the source plan was recorded as provisioned (issue #632)", async () => {
+    const pair = await designGamePlanPair("armarserver", { direction: "docker-to-native" });
+
+    // Case A: Source was NOT recorded as provisioned -> --finish omits provisionedPlanSha256 / provisionedBy.
+    const depsUnprov = await createTestPhaseDeps({
+      version: "0.2.18",
+      interactive: true,
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    const {
+      provisionedPlanSha256: _s1,
+      provisionedBy: _b1,
+      ...unprovDeployment
+    } = pair.docker.deployment;
+    const unprovSource = DeployPlanSchema.parse({ ...pair.docker, deployment: unprovDeployment });
+    const unprovDest = DeployPlanSchema.parse({ ...pair.native, deployment: unprovDeployment });
+    await writeArtifact(
+      "plan",
+      depsUnprov.paths.files.plan,
+      withRecordedMigration(unprovDest, unprovSource, "cut-over", {
+        sha256: ARCHIVE_SHA,
+        bytes: 2048,
+        files: 12,
+      }),
+    );
+    const serverA = new FakeEndGameServer({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+      sourcePlan: unprovSource,
+      destRunning: true,
+    });
+    serverA.states.set(MIGRATION_ID, makeState(serverA));
+    const nativeBranchFiles = Object.fromEntries(
+      makeDeployFiles("linuxgsm", "reforger").map((f) => [f.path, f.content]),
+    );
+    const resA = await finishGameMigration(depsUnprov, {
+      owner: "acme",
+      repo: "reforger",
+      remote: dummyRemote,
+      hostAddress: SERVER_IPV4,
+      confirm: "reforger",
+      services: {
+        host: serverA.hostApi(),
+        readBranchSnapshot: async () => makeBranchSnapshot(nativeBranchFiles),
+        renderDeployFiles: async (p) => makeDeployFiles(gameServerRuntimeOf(p), p.app.name),
+      },
+    });
+    expect(resA.outcome).toBe("finished");
+    const finishedA = await readArtifact("plan", depsUnprov.paths.files.plan);
+    expect(finishedA.deployment.provisionedPlanSha256).toBeUndefined();
+    expect(finishedA.deployment.provisionedBy).toBeUndefined();
+
+    // Case B: Source WAS recorded as provisioned (by 0.2.17) -> --finish updates provisionedPlanSha256 keeping provisionedBy.
+    const depsProv = await createTestPhaseDeps({
+      version: "0.2.18",
+      interactive: true,
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    const provSource = DeployPlanSchema.parse({
+      ...unprovSource,
+      deployment: {
+        ...unprovDeployment,
+        provisionedPlanSha256: provisionedPlanSha256(unprovSource, "0.2.17"),
+        provisionedBy: "0.2.17",
+      },
+    });
+    const provDest = DeployPlanSchema.parse({
+      ...unprovDest,
+      deployment: provSource.deployment,
+    });
+    await writeArtifact(
+      "plan",
+      depsProv.paths.files.plan,
+      withRecordedMigration(provDest, provSource, "cut-over", {
+        sha256: ARCHIVE_SHA,
+        bytes: 2048,
+        files: 12,
+      }),
+    );
+    const serverB = new FakeEndGameServer({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+      sourcePlan: provSource,
+      destRunning: true,
+    });
+    serverB.states.set(MIGRATION_ID, makeState(serverB));
+    const resB = await finishGameMigration(depsProv, {
+      owner: "acme",
+      repo: "reforger",
+      remote: dummyRemote,
+      hostAddress: SERVER_IPV4,
+      confirm: "reforger",
+      services: {
+        host: serverB.hostApi(),
+        readBranchSnapshot: async () => makeBranchSnapshot(nativeBranchFiles),
+        renderDeployFiles: async (p) => makeDeployFiles(gameServerRuntimeOf(p), p.app.name),
+      },
+    });
+    expect(resB.outcome).toBe("finished");
+    const finishedB = await readArtifact("plan", depsProv.paths.files.plan);
+    expect(finishedB.deployment.provisionedBy).toBe("0.2.17");
+    expect(asLastProvisioned(finishedB)).toBe(true);
   });
 });

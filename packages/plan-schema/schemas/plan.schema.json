@@ -2258,12 +2258,12 @@
                       },
                       "scaleOutAbove": {
                         "type": "number",
-                        "minimum": 1e-6,
+                        "minimum": 0.000001,
                         "maximum": 1000000000
                       },
                       "scaleInBelow": {
                         "type": "number",
-                        "minimum": 1e-6
+                        "minimum": 0.000001
                       },
                       "sustainedSeconds": {
                         "default": 60,
@@ -6507,6 +6507,62 @@
                   },
                   "required": ["enabled", "allowedActions"],
                   "additionalProperties": false
+                },
+                "workers": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "pattern": "^[a-z][a-z0-9-]*$"
+                      },
+                      "command": {
+                        "type": "string",
+                        "pattern": "^[^\\r\\n\\0]*\\S[^\\r\\n\\0]*$"
+                      },
+                      "source": {
+                        "type": "string",
+                        "enum": ["procfile", "library", "user"]
+                      },
+                      "count": {
+                        "default": 1,
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 10
+                      },
+                      "single": {
+                        "default": false,
+                        "type": "boolean"
+                      },
+                      "stopGraceSeconds": {
+                        "default": 30,
+                        "type": "integer",
+                        "minimum": 5,
+                        "maximum": 600
+                      },
+                      "memoryMb": {
+                        "default": 256,
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "enabled": {
+                        "default": true,
+                        "type": "boolean"
+                      },
+                      "servers": {
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9-]{0,14}$"
+                        }
+                      }
+                    },
+                    "required": ["name", "command", "source"],
+                    "additionalProperties": false
+                  }
                 }
               },
               "required": ["runtime"],
