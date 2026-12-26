@@ -448,6 +448,11 @@ with an earlier OpsCrew gets the new rule on its next `npx opscrew provision`. O
 edges the rule is on while `security.wafCustomRules` is `true` in `opscrew/plan.yaml`, which is
 the default; `false` turns the whole rule off.
 
+A site on the official WordPress image with a Dockerfile of your own counts too: analysis knows it
+by its `wp-config.php`. OpsCrew takes such a site's port from the Dockerfile's `EXPOSE` line or from
+`app.port` in [`opscrew/declared.yaml`](declared-app.md); with neither, design says which port it
+planned.
+
 ### `xmlrpc.php`
 
 nginx serves `xmlrpc.php`, because Jetpack and WordPress's mobile apps use it.
