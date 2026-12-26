@@ -23,8 +23,8 @@ import {
 import { previewGameMigration } from "./preview";
 import {
   type A2SBaselineProbeOutcome,
-  evaluateGameMigrationPlanRefusals,
   evaluateGameMigrationRefusals,
+  evaluatePlanRefusals,
   type GameMigrationRefusalCode,
 } from "./refusals";
 
@@ -1132,13 +1132,13 @@ describe("game-migrate refusals (T9209, FR-9212, SC-9205)", () => {
 
     // Defense-in-depth: `DeployPlanSchema` already forbids `environment.previews` on plans with
     // `app.healthCheck: { kind: "process" }` or `app.publicPorts`, so test `environment.previews.seed`
-    // directly through `evaluateGameMigrationPlanRefusals` (matching `iac-templates/src/runtime/index.ts`).
+    // directly through `evaluatePlanRefusals` (matching `iac-templates/src/runtime/index.ts`).
     const pair = await designGamePlanPair("armarserver", { direction: "docker-to-native" });
     const withPreviewSeed: DeployPlan = {
       ...pair.native,
       environment: {
         name: "preview",
-        deploySource: { kind: "branch", branch: "main" },
+        deploySource: { from: "main" },
         runner: "github",
         previews: {
           domain: "preview.example.com",
@@ -1148,7 +1148,7 @@ describe("game-migrate refusals (T9209, FR-9212, SC-9205)", () => {
         },
       } as DeployPlan["environment"],
     };
-    const previewRefusals = evaluateGameMigrationPlanRefusals({
+    const previewRefusals = evaluatePlanRefusals({
       source: pair.docker,
       destination: withPreviewSeed,
     });

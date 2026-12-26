@@ -640,11 +640,15 @@ export async function previewDeploymentFiles(
     foreignRecords?: "stop" | "report";
     /** Create the project's deploy key when it is missing (default true; drift passes false). */
     createDeployKey?: boolean;
+    /** Allow an active or unmigrated game runtime switch in read-only drift comparisons (default false). */
+    allowGameRuntimeSwitch?: boolean;
   } = {},
 ): Promise<DeploymentPreview> {
   let plan = await readArtifact("plan", deps.paths.files.plan);
-  const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
-  await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew render${flags}`, { flags });
+  if (options.allowGameRuntimeSwitch !== true) {
+    const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+    await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew render${flags}`, { flags });
+  }
   if (plan.target.provider === "localhost") return previewLocalStack(deps, plan);
   if (isServerlessProvider(plan.target.provider)) {
     const files = [plan.cicd.workflowPath];
