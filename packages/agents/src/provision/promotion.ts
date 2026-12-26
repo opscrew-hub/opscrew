@@ -35,7 +35,7 @@ import {
   renderWorkflowFiles,
   WORKER_DB_ENV,
 } from "@opscrew/iac-templates";
-import { APP_SERVER, type CloudflareMove, type DeployPlan } from "@opscrew/plan-schema";
+import { APP_SERVER, type CloudflareMove, type DeployPlan, onGitHub } from "@opscrew/plan-schema";
 import { moveFolder, recordedHash, recordHash } from "../cloudflare-move/paths";
 import type { PhaseDeps } from "../context";
 import { workflowBranch } from "../environments/branches";
@@ -619,7 +619,7 @@ export async function publishPromotionDuringMove(
   const move: CloudflareMove | undefined = plan.cloudflareMove;
   const replicas = plan.deployment.replicas ?? {};
   if (move === undefined || Object.keys(replicas).length === 0) return undefined;
-  if (plan.cicd.provider !== "github-actions") return undefined;
+  if (!onGitHub(plan.cicd)) return undefined;
   const services = options.services ?? {};
   // Without a promotion on record, a computer or a token that can't tell is no reason to stop
   // with another message than the move's.

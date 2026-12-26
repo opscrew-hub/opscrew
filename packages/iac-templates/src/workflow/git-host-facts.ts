@@ -20,6 +20,11 @@ export interface GitHostFacts {
    * its API, so that the plan has to name the right one.
    */
   namesInstance: boolean;
+  /**
+   * The environment an earlier OpsCrew stored every environment's prefixed secrets in, before each
+   * had its own ({@link PIPELINES}' `environmentName`, #126); undefined where it never did.
+   */
+  formerEnvironment?: string;
   /** Whether the platform runs one pipeline file for the whole repository, which others write too. */
   singleFile: boolean;
   /** Where the user stores the address (`variable`) and the token (`secret`) of a game's agent. */
@@ -58,6 +63,7 @@ export const PIPELINE_FACTS: Readonly<Record<CicdProvider, GitHostFacts>> = {
   "github-actions": { ...PLAIN, valuesPlace: actionsPlace, storeValue: setValue },
   "gitlab-ci": {
     ...PLAIN,
+    formerEnvironment: "production",
     valuesPlace: (variable, secret) =>
       `the project's CI/CD variables ${variable} and ${secret} (masked) on GitLab`,
     storeValue: setValue,

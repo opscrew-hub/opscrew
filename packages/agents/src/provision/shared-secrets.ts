@@ -19,12 +19,14 @@ import {
   deploySecretName,
   deploySecretNamesFor,
   GAME_AGENT_TOKEN_SECRET,
+  PIPELINES,
   runtimeDir,
   serverDeploySecrets,
 } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   gameServerAgentOf,
+  isCloudHostTarget,
   isCloudProvider,
   isManagedCloudTarget,
 } from "@opscrew/plan-schema";
@@ -65,8 +67,7 @@ function readPlaces(
   // A managed cloud's workflow signs in with variables alone, but for its server with Compose.
   if (
     plan.mailServer !== undefined ||
-    (isManagedCloudTarget(plan.target) &&
-      !(plan.target.provider === "aws" && plan.target.compute === "ec2-compose"))
+    (isManagedCloudTarget(plan.target) && !isCloudHostTarget(plan.target))
   ) {
     return [];
   }
@@ -221,10 +222,9 @@ function newServerSecrets(plan: DeployPlan): string[] {
 
 /** Where another Git host than GitHub keeps `plan`'s deploy secrets: Forgejo and Gitea per repository. */
 export function platformScope(plan: DeployPlan): string | undefined {
-  const { provider } = plan.cicd;
-  return provider === "forgejo-actions" || provider === "gitea-actions"
-    ? undefined
-    : platformEnvironmentName(plan);
+  return PIPELINES[plan.cicd.provider].secretsByEnvironment
+    ? platformEnvironmentName(plan)
+    : undefined;
 }
 
 async function stopSharedPlace<P extends SecretPlace>(

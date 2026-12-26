@@ -230,6 +230,9 @@ describe("PIPELINES", () => {
       "azure-pipelines",
       "bitbucket-pipelines",
     ]);
+    expect(CICD_PROVIDERS.filter((provider) => PIPELINES[provider].formerEnvironment)).toEqual([
+      "gitlab-ci",
+    ]);
     expect(CICD_PROVIDERS.filter((provider) => onForge(planOn(provider)))).toEqual(
       having("namesInstance"),
     );
