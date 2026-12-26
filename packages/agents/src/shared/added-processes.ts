@@ -58,7 +58,7 @@ const ProcessListSchema = z.array(
   z.looseObject({ kind: z.enum(["worker", "job"]), name: z.string() }),
 );
 
-/** What a workflow for Azure Container Apps deploys beside the app: its step has the list as JSON. */
+/** What a workflow for Azure Container Apps or Cloud Run deploys beside the app: its step has the list as JSON. */
 function processList(workflow: string): string[] {
   const [, json] = /^ +PROCESSES: (".*")$/m.exec(workflow) ?? [];
   if (json === undefined) return [];
@@ -101,7 +101,7 @@ const keptOf = async (deps: Pick<PhaseDeps, "paths">) =>
 
 /**
  * What the next deploy adds to an app that is deployed on a managed cloud (feature 110), on its
- * server or on Azure Container Apps: the plan's enabled workers and scheduled jobs that the last
+ * server, on Azure Container Apps or on Cloud Run: the plan's enabled workers and scheduled jobs that the last
  * whole `provision` didn't have ({@link keepProcesses}). An app that was provisioned before OpsCrew
  * kept them, or on another computer, has them in its deploy `files`, as they are before this run
  * writes them. Undefined when it adds none.
@@ -146,24 +146,40 @@ export async function keepProcesses(
   await changeGenerated(deps, (values) => ({ ...values, serverProcesses: now }));
 }
 
+const MadeSchema = z.looseObject({
+  /** Azure's: "Multiple" for a worker that may run only once. */
+  revision_mode: z.string().nullish(),
+  /** Google Cloud's have it as a label. */
+  labels: z.record(z.string(), z.string()).nullish(),
+});
 const ProcessChangesSchema = z.looseObject({
   resource_changes: z.array(
     z.looseObject({
       address: z.string(),
-      type: z.string(),
-      change: z.looseObject({
-        before: z.looseObject({ revision_mode: z.string().optional() }).nullish(),
-        after: z.looseObject({ revision_mode: z.string().optional() }).nullish(),
-      }),
+      change: z.looseObject({ before: MadeSchema.nullish(), after: MadeSchema.nullish() }),
     }),
   ),
 });
 
+/** Whether a worker in a plan may run only once at a time; undefined when it doesn't say. */
+function isSingle(worker: z.infer<typeof MadeSchema> | null | undefined): boolean | undefined {
+  const mode = worker?.revision_mode ?? worker?.labels?.["opscrew-single"];
+  return mode == null ? undefined : mode === "Multiple" || mode === "true";
+}
+
+/** Workers and jobs that are resources of their own, and the web process beside them. */
+const PROCESS =
+  /^(?:azurerm_container_app(?:_job)?|google_cloud_run_v2_(?:worker_pool|job))\.(worker|job)\["([^"]+)"\]$/;
+const WEB_PROCESSES = [
+  ["azurerm_container_app.app", "Container Apps"],
+  ["google_cloud_run_v2_service.app", "Cloud Run"],
+] as const;
+
 /**
- * What to do before the next push when a plan of Azure Container Apps takes a worker or a scheduled
- * job away, or changes whether a worker may run only once: the deploy workflow on the branch still
- * has them as they were, so its deploys fail until the new one is merged. Undefined for any other
- * plan.
+ * What to do before the next push when a plan of Azure Container Apps or Cloud Run takes a worker or
+ * a scheduled job away, or changes whether a worker may run only once: the deploy workflow on the
+ * branch still has them as they were, so its deploys fail until the new one is merged. Undefined for
+ * any other plan.
  */
 export function mergeFirstText(
   { changes, planJson }: Pick<PlanSummary, "changes" | "planJson">,
@@ -172,23 +188,22 @@ export function mergeFirstText(
   const goes = (address: string) =>
     changes.some((one) => one.address === address && one.action === "delete");
   // Without the web process there, the app moves to another compute, and they run on there.
-  const how = goes("azurerm_container_app.app") ? "leaves Container Apps" : "goes";
+  const left = WEB_PROCESSES.find(([address]) => goes(address))?.[1];
   const planned = ProcessChangesSchema.safeParse(planJson).data?.resource_changes ?? [];
-  const parts = planned.flatMap(({ address, type, change }) => {
-    const [, name] =
-      /^azurerm_container_app(?:_job)?\.(?:worker|job)\["([^"]+)"\]$/.exec(address) ?? [];
+  const parts = planned.flatMap(({ address, change }) => {
+    const [, kind, name] = PROCESS.exec(address) ?? [];
     if (name === undefined) return [];
     if (goes(address)) {
-      const kind = type === "azurerm_container_app" ? "worker" : "cron job";
-      return [`the ${kind} ${name} ${how}`];
+      const what = kind === "worker" ? "worker" : "cron job";
+      return [`the ${what} ${name} ${left === undefined ? "goes" : `leaves ${left}`}`];
     }
-    const [before, after] = [change.before?.revision_mode, change.after?.revision_mode];
-    if (before === "Single" && after === "Multiple") {
-      return [`the worker ${name} may run only once at a time from now on`];
-    }
-    return before === "Multiple" && after === "Single"
-      ? [`the worker ${name} may run twice for a moment from now on, during a deploy`]
-      : [];
+    const [before, after] = [isSingle(change.before), isSingle(change.after)];
+    if (before === undefined || after === undefined || before === after) return [];
+    return [
+      after
+        ? `the worker ${name} may run only once at a time from now on`
+        : `the worker ${name} may run twice for a moment from now on, during a deploy`,
+    ];
   });
   return parts.length === 0
     ? undefined
