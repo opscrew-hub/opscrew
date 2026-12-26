@@ -75,6 +75,21 @@ export const DEPLOY_SETUP_BRANCH = "opscrew/deploy-setup";
 /** The outside check's workflow: one per repository, which every app of it at home shares. */
 const OUTSIDE_CHECK_WORKFLOW_PATH = `.github/workflows/${OUTSIDE_CHECK_WORKFLOW_FILE}`;
 
+/**
+ * True when the pipeline file holds the server's address and SSH host key: Bitbucket's, so that
+ * nobody who starts a run can lead a deploy elsewhere with a variable.
+ */
+function pinsServerAddress(plan: Pick<DeployPlan, "cicd">): boolean {
+  return plan.cicd.provider === "bitbucket-pipelines";
+}
+
+/** What the approval to write `plan`'s files says when the pipeline file holds the address. */
+export function pinnedAddressNote(plan: DeployPlan): string | undefined {
+  if (!pinsServerAddress(plan)) return undefined;
+  const address = homeMode(plan) ? "address on your home network" : "address";
+  return `${plan.cicd.workflowPath} holds your server's ${address} and its SSH host key, once OpsCrew knows them: everyone who can read the repository sees them.`;
+}
+
 /** The pull request's line about the outside check's workflow (`flag`: ` --env <name>`, or ""). */
 function outsideCheckLine(flag: string): string {
   return `- \`${OUTSIDE_CHECK_WORKFLOW_PATH}\`: the outside check, which \`opscrew verify${flag}\` starts. From GitHub's network, outside your home, it requests the site on ports 80 and 443 and logs only each try's status code. It has no permissions, secrets or actions, changes nothing and never gets your home's address. Every app of this repository at home uses this one file.`;
@@ -83,7 +98,7 @@ function outsideCheckLine(flag: string): string {
 /**
  * What a server at home needs on the router before its pull request is merged, from the plan
  * alone: the server's address on the home network, which `opscrew provision` named, and SSH's
- * sources are never written into a pull request. With DNS only, the first deploy fetches the
+ * sources are never written into this text. With DNS only, the first deploy fetches the
  * site's certificate through the forwards; behind the proxy, Cloudflare reaches the server
  * through them.
  */
@@ -107,8 +122,11 @@ function homeRouterLines(plan: DeployPlan, flag: string): string[] {
   const when = proxied
     ? "so Cloudflare reaches your server"
     : "the first deploy fetches the site's certificate through them";
+  const written = pinsServerAddress(plan)
+    ? `which this pull request writes only in \`${plan.cicd.workflowPath}\``
+    : "which is never written here";
   return [
-    `**Before merging, set your router** (${when}). \`opscrew provision${flag}\` named the server's address on your home network, which is never written here:`,
+    `**Before merging, set your router** (${when}). \`opscrew provision${flag}\` named the server's address on your home network, ${written}:`,
     ...lines.map((line) => `- ${line}`),
   ];
 }
@@ -259,7 +277,9 @@ export function deploySetupPullRequestBody(
       ? `- \`${plan.cicd.workflowPath}\`: deploys ${arrives.text}, rolling back when the health check fails.`
       : `- \`${plan.cicd.workflowPath}\`: builds the image, pushes it to GitHub Container Registry and deploys it on ${arrives.text}, rolling back when the health check fails.`,
     ...(home && plan.cicd.provider === "github-actions" ? [outsideCheckLine(flag)] : []),
-    `- \`${file}\`: the deployment plan. The server's IP address is not in the repository; \`opscrew status${flag}\` shows it on the computer that ran \`opscrew provision${flag}\`.`,
+    pinsServerAddress(plan)
+      ? `- \`${file}\`: the deployment plan. The server's address${home ? " on your home network" : ""} and its SSH host key are in \`${plan.cicd.workflowPath}\`, so everyone who can read the repository sees them.`
+      : `- \`${file}\`: the deployment plan. The server's IP address is not in the repository; \`opscrew status${flag}\` shows it on the computer that ran \`opscrew provision${flag}\`.`,
     ...(options.recoveryCopy === undefined ? [] : [recoveryCopyLine(options.recoveryCopy)]),
     ...dependabotPullRequestLines(options.dependabot),
     "",
