@@ -1376,6 +1376,32 @@ const QUIETLY = [
   "}",
 ];
 
+/**
+ * `body` as a script that goes on to its end when the SSH connection it runs over is lost
+ * ({@link QUIETLY} says what a lost output does): it runs in a subshell whose messages go through a
+ * loop that reads them to the end, also when it can't print them any more. Its stdout stays the
+ * script's own, so `body` may only write its result there, as the last thing it does. The script
+ * exits with `body`'s exit code. For a rollback: nothing comes after it to finish what it left.
+ */
+function finishesAlone(body: readonly string[]): string[] {
+  return [
+    ...SCRIPT_ROOTS,
+    "roll_back() (",
+    ...body,
+    ")",
+    "exec 3>&1",
+    '_rc="$({ {',
+    '  roll_back "$@" < /dev/null 2>&1 >&3 3>&- 4>&-',
+    '  echo "$?" >&4',
+    "} | (",
+    "  trap '' PIPE",
+    `  while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done`,
+    "  cat > /dev/null",
+    ') >&2 3>&- 4>&-; } 4>&1)"',
+    'exit "${_rc:-1}"',
+  ];
+}
+
 /** Printed when the workers and cron of {@link STOPPED_PROCESSES} could not start; the file stays. */
 const PROCESSES_LEFT =
   "::warning::The workers and cron that OpsCrew stopped for the switch did not start again. Run the deploy again, which starts them.";
@@ -4414,7 +4440,8 @@ export function runningCommands(plan: DeployPlan, server?: string): string[] {
  * start script that finished, the progress says the switch failed ({@link rollbackProgress}).
  * Whenever it goes back, and when this run never switched, the values the app ran with before
  * this run's upload come back to `app.env` ({@link valuesChanged}); a rollout of new values with
- * the running image goes back as one of a new image does ({@link BEFORE_SWITCH_BACK}).
+ * the running image goes back as one of a new image does ({@link BEFORE_SWITCH_BACK}). It goes on to
+ * its end when the connection is lost ({@link finishesAlone}).
  */
 export function rollbackCommands(
   plan: DeployPlan,
@@ -4464,8 +4491,7 @@ export function rollbackCommands(
     ...(o.preview === true ? [] : stayClosed(plan, APP_SERVER)),
   ];
   const data = databaseRollback(plan, o);
-  return [
-    ...SCRIPT_ROOTS,
+  return finishesAlone([
     "set -eu",
     `cd ${appFolder(plan)}`,
     ...startLock(
@@ -4502,7 +4528,7 @@ export function rollbackCommands(
     ...restoreReleaseRecord(o),
     `rm -f .env.previous ${PREVIOUS_PROCESSES} ${START_SWITCHED}`,
     "echo restored",
-  ];
+  ]);
 }
 
 /** `plan` with the `recreate` strategy: a rollback that changes the database always recreates. */
@@ -4896,8 +4922,7 @@ export function copyServerRollbackCommands(plan: DeployPlan, server: string): st
     ...restoreProcesses(workers, scaledWorkers(plan, server).length > 0, canClose(plan)),
     ...stayClosed(plan, server),
   ];
-  return [
-    ...SCRIPT_ROOTS,
+  return finishesAlone([
     "set -eu",
     `cd ${appFolder(plan)}`,
     ...startLock(
@@ -4920,5 +4945,5 @@ export function copyServerRollbackCommands(plan: DeployPlan, server: string): st
     "} >&2",
     `rm -f .env.previous ${PREVIOUS_PROCESSES} ${START_SWITCHED}`,
     "echo restored",
-  ];
+  ]);
 }

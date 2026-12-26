@@ -1829,6 +1829,55 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
     });
   });
 
+  describe.each(SERVER_SHELLS)("a rollback whose connection is lost, on %s", (shell) => {
+    const strategy = (name: "rolling" | "recreate") =>
+      withPlan(components, { deploy: { strategy: name } });
+    const plans: Record<string, DeployPlan> = {
+      rolling: strategy("rolling"),
+      recreate: strategy("recreate"),
+      "app.single": DeployPlanSchema.parse({
+        ...strategy("recreate"),
+        app: { ...components.app, single: true },
+      }),
+    };
+    /** The rollback after a deploy whose outside check failed: the new version runs everywhere. */
+    const lose = (p: DeployPlan, env: Record<string, string>) => {
+      uploaded(p);
+      server({ ".env": NEW, ".env.previous": OLD }, [NEW]);
+      writeFileSync(appFile(".start.switched"), "");
+      writeFileSync(appFile(".start.outcome"), "finished\n");
+      writeFileSync(appFile(".processes.previous"), "worker\nbeat\ncron\n");
+      runningProcesses(NEW);
+      mkdirSync(join(work, "routes"), { recursive: true });
+      writeFileSync(join(work, "routes/shop"), "shop-app-90:3000\n");
+      runLost(shell, rollbackCommands(p).join("\n"), env);
+    };
+
+    describe.each(Object.keys(plans))("%s", (name) => {
+      it.each([
+        ["before the switch back", "compose ps -aq app"],
+        ["while the old web is checked", "kamal-proxy deploy shop"],
+        ["while the old workers start", "worker beat cron"],
+      ])("goes on to its end when it is lost %s", (_when, CLOSE_AT) => {
+        lose(plans[name] as DeployPlan, { CLOSE_AT });
+        expect(file("srv/apps/shop/.env")).toBe(`APP_IMAGE=${OLD}\n`);
+        expect(containers()).toEqual([OLD]);
+        expect(routed()).toBe(OLD);
+        expect(processImages()).toEqual({ worker: OLD, beat: OLD, cron: OLD });
+        expect(processStatus()).toEqual({ worker: "running", beat: "running", cron: "running" });
+        expect(existsSync(appFile(".env.previous"))).toBe(false);
+        expect(existsSync(join(work, "paused/shop"))).toBe(false);
+      });
+    });
+
+    it("removes the old web's copy when it fails its check too, and keeps the running one", () => {
+      lose(plans.rolling as DeployPlan, { CLOSE_AT: "kamal-proxy deploy shop", UNHEALTHY: OLD });
+      expect(containers()).toEqual([NEW]);
+      expect(routed()).toBe(NEW);
+      expect(file("srv/apps/shop/.env")).toBe(`APP_IMAGE=${NEW}\n`);
+    });
+  });
+
   describe("the services' one-time setup", () => {
     const STEPS: ServiceInitStep[] = [
       {

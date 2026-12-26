@@ -399,7 +399,7 @@ describe.skipIf(Boolean(reason))("app.single recreate and rollback on Docker (#6
     expect(existsSync(join(appDir, ".processes.stopped"))).toBe(false);
   }, 300_000);
 
-  it("starts the worker again when the connection is lost and no rollback step runs", () => {
+  it("starts the worker again when the connection is lost, and a rollback goes on to its end", () => {
     const plan = singleWebPlan(LOST_APP, [
       { name: "worker", command: "/worker.sh", source: "user", stopGraceSeconds: 20 },
     ]);
@@ -408,8 +408,8 @@ describe.skipIf(Boolean(reason))("app.single recreate and rollback on Docker (#6
     const first = runSh(script, [IMAGE_V1], env);
     expect(first.status, first.output).toBe(0);
 
-    writeFileSync(join(env.WORK, "sent.sh"), `${script.join("\n")}\n`);
-    const lose = (CLOSE_AT: string) => {
+    const lose = (CLOSE_AT: string, sent = script, IMAGE = IMAGE_V2) => {
+      writeFileSync(join(env.WORK, "sent.sh"), `${sent.join("\n")}\n`);
       const lines = [
         'export PATH="$WORK/bin:$PATH"',
         'rm -f "$WORK/said.pipe"; mkfifo "$WORK/said.pipe"',
@@ -418,7 +418,7 @@ describe.skipIf(Boolean(reason))("app.single recreate and rollback on Docker (#6
         'sh -s -- "$IMAGE" < "$WORK/sent.sh" > "$WORK/said.pipe" 2>&1',
       ];
       const lost = spawnSync("bash", ["-c", lines.join("\n")], {
-        env: { ...process.env, ...env, CLOSE_AT, IMAGE: IMAGE_V2 },
+        env: { ...process.env, ...env, CLOSE_AT, IMAGE },
         encoding: "utf8",
       });
       expect(lost.status).not.toBe(0);
@@ -436,5 +436,14 @@ describe.skipIf(Boolean(reason))("app.single recreate and rollback on Docker (#6
     expect(runningImage()).toBe(IMAGE_V2);
     expect(healthAnswer()).toBe("v2");
     expect(runningImage("worker")).toBe(IMAGE_V2);
+
+    // GitHub's rollback after a failed deploy, lost at its first look at the containers: it goes on.
+    writeFileSync(join(appDir, ".env.previous"), readFileSync(join(appDir, ".env"), "utf8"));
+    expect(runSh(switchCommands(plan, []), [IMAGE_BROKEN], env).status).not.toBe(0);
+    lose("compose ps -aq app", rollbackCommands(plan), IMAGE_BROKEN);
+    expect(runningImage()).toBe(IMAGE_V2);
+    expect(healthAnswer()).toBe("v2");
+    expect(runningImage("worker")).toBe(IMAGE_V2);
+    expect(existsSync(join(appDir, ".env.previous"))).toBe(false);
   }, 300_000);
 });
