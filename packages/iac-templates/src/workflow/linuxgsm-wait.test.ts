@@ -55,6 +55,8 @@ beforeEach(() => {
       '  "compose ps") echo c1 ;;',
       '  "image inspect") cat "$WORK/image-env" ;;',
       '  "inspect --format")',
+      // Before the switch: Docker's health of the container that is there, and what its check printed.
+      '    case "$3" in *.State.Health.Status*) cat "$WORK/run/before"; exit 0 ;; esac',
       '    now="$(cat "$WORK/clock")"; i=0; file=""',
       '    while [ -f "$WORK/run/at-$i" ]; do',
       '      if [ "$(head -n 1 "$WORK/run/at-$i")" -le "$now" ]; then file="$WORK/run/at-$i"; fi',
@@ -68,10 +70,11 @@ beforeEach(() => {
 afterEach(() => rmSync(work, { recursive: true, force: true }));
 
 /** Runs the switch over `moments`; `mode` is the start script's, none for a rollback or a rotation. */
-function run(moments: readonly Moment[], { plan = linuxgsm(), mode = "deploy" } = {}) {
+function run(moments: readonly Moment[], { plan = linuxgsm(), mode = "deploy", before = "" } = {}) {
   rmSync(join(work, "run"), { recursive: true, force: true });
   mkdirSync(join(work, "run"));
   writeFileSync(join(work, "clock"), "0");
+  writeFileSync(join(work, "run", "before"), before);
   moments.forEach(({ at, status = "running", restarts = 0, started = 0, error, log = [] }, i) => {
     const head = [status, restarts, iso(started), ...(error ? ["error"] : [])].join(" ");
     const lines = log.map(([second, word]) => `${digits(second)} ${word}`);
@@ -94,6 +97,7 @@ function run(moments: readonly Moment[], { plan = linuxgsm(), mode = "deploy" } 
     status,
     output,
     removed: calls.includes("rm -f c1"),
+    recreated: calls.includes("--force-recreate"),
     seconds: Number(readFileSync(join(work, "clock"), "utf8")),
   };
 }
@@ -163,6 +167,32 @@ describe.skipIf(!shWorks())("the wait for a game in LinuxGSM's image", () => {
     expect(result.output).toMatch(/Restarts of the container while OpsCrew waited: [23]\./);
   });
 
+  it("starts a new container in a deploy when the game in the one that is there is down", () => {
+    const up: Moment[] = [{ at: 0, log: [[5, "running"]] }];
+    for (const before of [
+      "unhealthy\nrunning\ndown\n",
+      "unhealthy\nstopped\n\n",
+      "starting\ndown\n",
+    ]) {
+      expect(run(up, { before })).toMatchObject({ status: 0, recreated: true });
+      for (const mode of ["rollback", ""]) {
+        expect(run(up, { before, mode })).toMatchObject({ status: 0, recreated: false });
+      }
+    }
+    // The game runs, LinuxGSM works on it, nothing is known yet, or there is no container or check.
+    for (const before of [
+      "healthy\nrunning\n",
+      "healthy\ndown\n",
+      "unhealthy\ndown\nworking\n",
+      "starting\nworking\n",
+      "starting\n",
+      "\n",
+      "",
+    ]) {
+      expect(run(up, { before })).toMatchObject({ status: 0, recreated: false });
+    }
+  });
+
   /** `tries` tries of `seconds` each: LinuxGSM works for `work` seconds, then the game is down. */
   const failing = (tries: number, seconds: number, work: number): Moment[] =>
     Array.from({ length: tries }, (_, restarts) => {
@@ -189,11 +219,31 @@ describe.skipIf(!shWorks())("the wait for a game in LinuxGSM's image", () => {
   });
 
   it("never calls it an install when the last of many failed tries is at work at the limit", () => {
-    const result = run(failing(40, 100, 98), { plan: linuxgsm(350) });
+    const result = run(failing(40, 100, 85), { plan: linuxgsm(350) });
     expect(result).toMatchObject({ status: 1, removed: true, seconds: 350 });
     expect(result.output).toContain("::error::The game failed to start 3 times");
     expect(result.output).not.toContain("still installing or updating the game after");
     expect(result.output).toContain("LinuxGSM works on the game again after 2 failed starts");
+    expect(result.output).toContain("installSeconds");
+  });
+
+  it("counts no try as failed that ended while LinuxGSM still worked on the game", () => {
+    // Downloads that break off, or restarts by hand: the container ends in the middle of the work.
+    const broken = failing(3, 100, 300).filter(({ log = [] }) => log[0]?.[1] !== "down");
+    const result = run(broken, { plan: linuxgsm(600) });
+    expect(result).toMatchObject({ status: 1, removed: false, seconds: 600 });
+    expect(result.output).toContain("still installing or updating the game after 10 minutes");
+    expect(result.output).toContain("Restarts of the container while OpsCrew waited: 2.");
+    expect(result.output).not.toContain("failed start");
+    // A wait before the work, such as a start script's own, is no failed try either.
+    const waits = broken.flatMap((moment) =>
+      moment.log?.length === 0
+        ? [moment, { ...moment, at: moment.at + 2, log: [[moment.at + 2, "down"]] as const }]
+        : [{ ...moment, at: moment.at + 10, log: [[moment.at + 10, "working"]] as const }],
+    );
+    const later = run(waits, { plan: linuxgsm(600) });
+    expect(later).toMatchObject({ status: 1, removed: false, seconds: 600 });
+    expect(later.output).not.toContain("failed start");
   });
 
   it("counts an install's time on across a restart in the middle of it", () => {
@@ -257,7 +307,16 @@ describe.skipIf(!shWorks())("the wait for a game in LinuxGSM's image", () => {
     for (const mode of ["rollback", ""]) {
       const result = run([{ at: 0, log: [[5, "working"]] }], { mode });
       expect(result).toMatchObject({ status: 1, removed: false, seconds: 420 });
+      expect(result.output).toContain("after 7 minutes");
+      expect(result.output).toContain("deploy.healthTimeoutSeconds");
+      expect(result.output).not.toContain("installSeconds");
+      expect(result.output).not.toMatch(/first deploy|previous version/);
       const down = run([{ at: 0, log: [[5, "down"]] }], { mode });
+      expect(down.output).not.toContain("previous version");
+      const again = run(failing(40, 100, 85), { mode });
+      expect(again).toMatchObject({ status: 1, removed: false });
+      expect(again.output).toMatch(/The game failed to start \d times/);
+      expect(again.output).not.toContain("installSeconds");
       expect(down).toMatchObject({ status: 1, removed: false, seconds: 120 });
     }
   });
@@ -297,8 +356,12 @@ describe("the scripts and jobs of a game in LinuxGSM's image", () => {
     const at = (text: string) => start.indexOf(text);
     expect(at("docker compose pull")).toBeLessThan(at("GAMESERVER="));
     expect(at("GAMESERVER=")).toBeLessThan(
-      at("docker compose up -d --no-deps --remove-orphans app"),
+      at("docker compose up -d --no-deps --remove-orphans $_recreate app"),
     );
+    // An app with another check starts as before.
+    const other = switchCommands(noWebPlan({ healthCheck: { kind: "process" } }), []).join("\n");
+    expect(other).toContain("docker compose up -d --no-deps --remove-orphans app");
+    expect(other).not.toContain("_recreate");
     expect(back).not.toContain("GAMESERVER=");
   });
 

@@ -252,6 +252,51 @@ describe("appProcessCheck", () => {
     }
   });
 
+  it("fails for a stopped app that OpsCrew holds or whose data is locked, with what goes on", async () => {
+    const plan = noWebPlan();
+    const seen = async (held: CommandResult | undefined, crypt = "unlocked", encrypted = false) => {
+      const shell = fakeShell((command) => {
+        if (command.includes("docker inspect"))
+          return { exitCode: 0, stdout: "exited false 0 \n", stderr: "" };
+        if (command.includes("mountpoint"))
+          return { exitCode: 0, stdout: `${crypt}\n`, stderr: "" };
+        return held ?? { exitCode: 0, stdout: "", stderr: "" };
+      });
+      const { status, message, remediation } = await appProcessCheck(
+        shell.remote,
+        encrypted ? { ...plan, dataEncryption: { mode: "luks2" } as never } : plan,
+        { flag: " --env staging" },
+      );
+      return { status, text: `${message} ${remediation}` };
+    };
+    const held = (text: string) => ({ exitCode: 0, stdout: `held ${text}\n`, stderr: "" });
+    for (const [hold, next] of [
+      ["restore", "opscrew restore <id> --env staging"],
+      ["rotation abc", "opscrew rotate --env staging"],
+      ["move abc", "opscrew status --env staging"],
+      ["promotion db:1", "opscrew db promote --env staging"],
+      ["encryption locked", "opscrew unlock --env staging"],
+      ["something new", "Update OpsCrew"],
+    ] as const) {
+      const { status, text } = await seen(held(hold));
+      expect(status).toBe("fail");
+      expect(text).toContain(next);
+      expect(text).not.toContain("opscrew start");
+      expect(text).not.toContain("someone stopped");
+    }
+    // `opscrew start` passes this hold, and data that is open.
+    expect((await seen(held("encryption abc"), "unlocked", true)).status).toBe("warn");
+    expect((await seen(undefined, "unlocked", true)).status).toBe("warn");
+    const locked = await seen(undefined, "locked", true);
+    expect(locked.status).toBe("fail");
+    expect(locked.text).toContain("opscrew unlock --env staging");
+    const moving = await seen(undefined, "moving", true);
+    expect(moving.status).toBe("fail");
+    expect(moving.text).toContain("opscrew provision --env staging");
+    // Not known is not fine.
+    expect((await seen({ exitCode: 255, stdout: "", stderr: "" })).status).toBe("fail");
+  });
+
   it("for kind=linuxgsm, tells a running game from one that installs, was stopped or is down", async () => {
     const seen = async (stdout: string) => {
       const shell = fakeShell(() => ({ exitCode: 0, stdout, stderr: "" }));

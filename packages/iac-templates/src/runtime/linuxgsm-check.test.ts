@@ -1,6 +1,14 @@
 // The health check of a game in LinuxGSM's image (#650), run in a real shell with fake programs.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
@@ -21,13 +29,13 @@ beforeEach(() => {
   work = mkdtempSync(join(tmpdir(), "opscrew-lgsm-check-")).replaceAll("\\", "/");
   mkdirSync(join(work, "lock"));
   fakeBin(work, {
-    // Only the game's own session on its own socket answers.
-    tmux: `#!/bin/sh\n[ "$*" = "-S $WORK/tmux-1000/armarserver-ab12 has-session -t =armarserver" ] && [ -e "$WORK/session" ]`,
-    id: '#!/bin/sh\n[ "$*" = "-u linuxgsm" ] && echo 1000',
+    // Only the game's own session on its own socket answers, and only to the game's user.
+    tmux: `#!/bin/sh\necho "\${AS:-root}" >> "$WORK/tmux-ran"; [ "\${AS:-}" = linuxgsm ] && [ "$*" = "-S $WORK/tmux-1000/armarserver-ab12 has-session -t =armarserver" ] && [ -e "$WORK/session" ]`,
+    id: '#!/bin/sh\ncase "$*" in "-u linuxgsm") echo 1000 ;; "-u root") echo 0 ;; *) exit 1 ;; esac',
     // procps' pgrep and ps on the processes in $WORK/ps: "<pid> <seconds> <state> <command line>".
     pgrep: `#!/bin/sh\nif [ "$1" = -u ]; then [ "$2" = 1000 ] || exit 2; shift 2; fi\n[ "$1" = -f ] || exit 2\nout="$(while read -r pid age stat args; do if echo "$args" | grep -Eq -- "$2"; then echo "$pid"; fi; done < "$WORK/ps")"\n[ -n "$out" ] && echo "$out"`,
     ps: `#!/bin/sh\nif [ "$1" = -eo ]; then cut -d " " -f 3- "$WORK/ps"; else while read -r pid age rest; do if [ "$pid" = "$4" ]; then echo "    $age"; fi; done < "$WORK/ps"; fi`,
-    gosu: "#!/bin/sh\necho 'the check must not switch to the game user'; exit 9",
+    gosu: '#!/bin/sh\nAS="$1"; export AS; shift; exec "$@"',
   });
   processes(UP, USER_SCRIPT, "tail -F /data/log/console/armarserver-console.log");
 });
@@ -46,7 +54,7 @@ const processes = (...lines: (string | [number, string])[]) =>
     `${lines.map((line, i) => (typeof line === "string" ? `${i + 1} 10 S ${line}` : `${i + 1} ${line[0]} S ${line[1]}`)).join("\n")}\n`,
   );
 const USER_SCRIPT = "/bin/bash /app/entrypoint-user.sh";
-const check = () => {
+const check = (user = "linuxgsm") => {
   const script = LINUXGSM_CHECK.replaceAll(LINUXGSM_LOCK_FOLDER, `${work}/lock`).replaceAll(
     "/tmp/tmux-",
     `${work}/tmux-`,
@@ -54,7 +62,7 @@ const check = () => {
   const { status, stdout } = runSh(["(", script, ")"], [], {
     WORK: work,
     GAMESERVER: "armarserver",
-    USER: "linuxgsm",
+    USER: user,
   });
   return [stdout, status];
 };
@@ -66,6 +74,30 @@ describe.skipIf(!shWorks())("the check inside LinuxGSM's image", () => {
     expect(check()).toEqual(["down", 1]);
     file("session");
     expect(check()).toEqual(["running", 0]);
+  });
+
+  it("asks tmux only as the game's user, and only once the image's own user script runs", () => {
+    file("tmux-1000/armarserver-ab12");
+    file("session");
+    expect(check()).toEqual(["running", 0]);
+    expect(readFileSync(join(work, "tmux-ran"), "utf8")).toBe("linuxgsm\n");
+    rmSync(join(work, "tmux-ran"));
+    // The image may still move that user's home, and no session of this start can exist.
+    processes(UP, "/usr/sbin/cron");
+    expect(check()).toEqual(["down", 1]);
+    expect(existsSync(join(work, "tmux-ran"))).toBe(false);
+  });
+
+  it("fails, and never asks tmux as root, without gosu or with another user's name", () => {
+    file("tmux-1000/armarserver-ab12");
+    file("tmux-0/armarserver-ab12");
+    file("tmux-/armarserver-ab12");
+    file("session");
+    expect(check("root")).toEqual(["down", 1]);
+    expect(check("gameuser")).toEqual(["down", 1]);
+    fakeBin(work, { gosu: "#!/bin/sh\nexit 127" });
+    expect(check()).toEqual(["down", 1]);
+    expect(existsSync(join(work, "tmux-ran"))).toBe(false);
   });
 
   it("says that LinuxGSM works on the game while one of its commands runs", () => {

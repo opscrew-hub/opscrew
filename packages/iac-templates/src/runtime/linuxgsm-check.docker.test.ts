@@ -18,7 +18,7 @@ import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { docker } from "../__fixtures__/docker";
 import { skipReason } from "../workflow/__fixtures__/sh";
-import { linuxgsmFailed, linuxgsmWait } from "../workflow/linuxgsm-wait";
+import { linuxgsmFailed, linuxgsmRecreate, linuxgsmWait } from "../workflow/linuxgsm-wait";
 import { buildGameAppPlan, MULTI_GAME_APP_SPECS } from "./__fixtures__/game-apps/plans";
 import { renderCompose } from "./index";
 import { LINUXGSM_CHECK } from "./linuxgsm-check";
@@ -74,6 +74,17 @@ const deployWait = () => {
   const script = ["set -eu", "MODE=deploy", ...linuxgsmWait(plan, failed), "echo waited"];
   const result = spawnSync("sh", ["-s"], { cwd: dir, input: script.join("\n"), encoding: "utf8" });
   return { status: result.status, output: `${result.stdout}${result.stderr}` };
+};
+/** A deploy of the image that already runs: the start script's own lines around `up`. */
+const deployAgain = () => {
+  const lines = [
+    "set -eu",
+    "MODE=deploy",
+    ...linuxgsmRecreate(),
+    "docker compose up -d --no-deps $_recreate app",
+  ];
+  spawnSync("sh", ["-s"], { cwd: dir, input: lines.join("\n"), encoding: "utf8" });
+  return compose("ps", "-aq", "app");
 };
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -163,6 +174,15 @@ describe.skipIf(Boolean(reason))("the check in LinuxGSM's image", () => {
     await until((word) => word === "stopped", 2);
     expect(inspect("{{.State.Status}}")).toBe("running");
 
+    // Once Docker says "unhealthy", the same image again gets a new container, and one that runs stays.
+    while (health().status === "healthy") await wait(1000);
+    const before = compose("ps", "-aq", "app");
+    const after = deployAgain();
+    expect(after).not.toBe(before);
+    expect(deployWait().status).toBe(0);
+    expect(home()).toBe("/data");
+    expect(deployAgain()).toBe(after);
+
     compose("restart", "app");
     await until((word) => word === "running", 10);
     expect(home()).toBe("/data");
@@ -190,6 +210,22 @@ describe.skipIf(Boolean(reason))("the check in LinuxGSM's image", () => {
     expect(inImage(move, asUser, ptrace)).toBe("/home/linuxgsm");
     expect(inImage(move, LINUXGSM_CHECK, ptrace)).toBe("/data");
   }, 300_000);
+
+  it("runs no command that the game user's tmux server hands to its client as root", () => {
+    const attack = [
+      'mkdir -p /opt/f && printf "#!/bin/bash\\nsleep 1000\\n:\\n" > /opt/f/entrypoint-user.sh && chmod -R 755 /opt/f',
+      '(cd /opt/f && exec gosu "$USER" bash entrypoint-user.sh) &',
+      'g="$GAMESERVER"; d="/tmp/tmux-$(id -u "$USER")"; s="$d/$g-x"; mkdir -m 700 "$d"; chown "$USER" "$d"',
+      'as() { TERM=screen gosu "$USER" tmux -S "$s" "$@"; }',
+      'as new-session -d -s "$g" "sleep 1000"; as set-buffer x',
+      `as set-option -s 'command-alias[100]' 'has-session=save-buffer /root/written ; has-session'`,
+      'sleep 1; sh -c "$CHECK"; [ -e /root/written ] && echo written || echo safe',
+      // The same question as root: that is what the check must not ask.
+      'TERM=screen tmux -S "$s" has-session -t "=$g"; [ -e /root/written ] && echo written || echo safe',
+      "exit 0",
+    ].join("\n");
+    expect(inImage(attack).split("\n")).toEqual(["running", "safe", "written"]);
+  }, 120_000);
 
   it("tells work before LinuxGSM's part from a wait, and gives a hung start five minutes", () => {
     const word = 'sh -c "$CHECK"';
