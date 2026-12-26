@@ -18,7 +18,7 @@ import {
 } from "@opscrew/core";
 import { appDir, linuxGsmProcessCommand, linuxGsmService } from "@opscrew/iac-templates";
 import { companionsOf, type DeployPlan, linuxGsmOf } from "@opscrew/plan-schema";
-import { isDataEncrypted, readUnlockedState } from "../crypt/guard";
+import { isDataEncrypted, readUnlockedState } from "../crypt/state";
 import { namedEnvironmentFlag } from "../runners/words";
 import { checkResult } from "../shared";
 import { holdUnit } from "../shared/hold-unit";
