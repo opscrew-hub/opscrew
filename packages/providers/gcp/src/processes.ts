@@ -373,7 +373,8 @@ def give(part, now, template, copies=0):
     if part["kind"] == "job":
         template.update(taskCount=1, parallelism=1)
         template["template"]["maxRetries"] = 0
-        ask(part["path"], {**now, "template": template})
+        # Without its etag: a run that starts right now may change that, and nothing else of the job.
+        ask(part["path"], {**{name: value for name, value in now.items() if name != "etag"}, "template": template})
     elif part["kind"] == "web":
         ask(part["path"], {"template": template}, "template")
     else:
