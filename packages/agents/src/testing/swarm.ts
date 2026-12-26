@@ -220,7 +220,7 @@ export class FakeSwarmManager {
         {
           image: string;
           environment?: Record<string, string | null>;
-          volumes?: string[];
+          volumes?: (string | object)[];
           deploy: {
             replicas: number;
             restart_policy: { condition: string };
@@ -246,9 +246,9 @@ export class FakeSwarmManager {
         image,
         env: Object.fromEntries(env),
         replicas: `${once ? 0 : replicas}/${replicas}`,
-        writes: volumes
-          .filter((mount) => mount.startsWith("vol_") && !mount.endsWith(":ro"))
-          .map((mount) => mount.split(":")[0] ?? ""),
+        writes: volumes.flatMap(
+          (mount) => /^(vol_[^:]+):(?!.*:ro$)/.exec(String(mount))?.[1] ?? [],
+        ),
         labels: Object.keys(labels),
         ...(once ? { ended: idle ? complete : (this.ends.get(name) ?? complete) } : {}),
       });

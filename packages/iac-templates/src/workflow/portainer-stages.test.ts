@@ -536,12 +536,12 @@ describe.skipIf(!bashWorks())("a Portainer Swarm's deploy in stages (bash + git)
 describe.skipIf(!bashWorks())("app.dependsOn on a Portainer Swarm (bash + git)", () => {
   const LABEL = "opscrew.companion.new";
   /** An app with its own database `pg`, or another name of it, that the release command needs. */
-  const dependent = (name = "pg", releaseCommand: string | undefined = "npm run migrate") => {
+  const dependent = (name = "pg", releaseCommand: string | null = "npm run migrate") => {
     const base = portainerTestPlan({
       postgres: false,
       web: { mode: "caddy" },
       redeploy: "cloudflare",
-      ...(releaseCommand === undefined ? {} : { releaseCommand }),
+      ...(releaseCommand === null ? {} : { releaseCommand }),
     });
     const own = withOwnDatabase(withBuild(base, "railpack"), {
       deploy: { snapshots: false },
@@ -553,7 +553,7 @@ describe.skipIf(!bashWorks())("app.dependsOn on a Portainer Swarm (bash + git)",
     return DeployPlanSchema.parse({
       ...own,
       target: { ...own.target, swarm: true },
-      app: { ...own.app, ...(releaseCommand === undefined ? {} : { dependsOn: [name] }) },
+      app: { ...own.app, ...(releaseCommand === null ? {} : { dependsOn: [name] }) },
       companions: own.companions?.flatMap((companion) =>
         companion.name === "indexer"
           ? []
@@ -649,7 +649,7 @@ describe.skipIf(!bashWorks())("app.dependsOn on a Portainer Swarm (bash + git)",
     () => {
       expect(deploy(plan, V1).failed).toBe(false);
       const commits = history().length;
-      const plain = dependent("store", undefined);
+      const plain = dependent("store", null);
       expect(deploySteps(plain).some(({ id }) => id === "before")).toBe(false);
       // In stages, and in the one step of a deploy without a release command.
       for (const renamed of [dependent("store"), plain]) {

@@ -461,7 +461,18 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
         };
         return DeployPlanSchema.parse({
           ...plan,
-          app: { ...plan.app, dependsOn: ["search"] },
+          app: {
+            ...plan.app,
+            dependsOn: ["search"],
+            build: {
+              builder: "own-dockerfile",
+              chosen: "auto",
+              reason: "test",
+              runtime: { language: "node", version: "22" },
+              probe: "none",
+              workdir: "/app",
+            },
+          },
           deploy: { ...plan.deploy, strategy: "recreate" },
           storage: { volumes: [{ name: "index", dir: "index" }] },
           companions: [
