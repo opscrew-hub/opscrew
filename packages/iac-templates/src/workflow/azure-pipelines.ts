@@ -342,6 +342,8 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
       labelStep("deploy.env", true),
     ],
     {
+      // A job's own limit is an hour by default, as the release command's.
+      ...(plan.app.releaseCommand === undefined ? {} : { timeoutInMinutes: 120 }),
       variables: {
         OPSCREW_BUILT_IMAGE: "$[ stageDependencies.build.build.outputs['image.APP_IMAGE'] ]",
       },
