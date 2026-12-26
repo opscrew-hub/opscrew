@@ -1073,15 +1073,15 @@ describe.skipIf(!findExecutable("git"))("the workers of an app that moves (featu
     expect(stopped).toBeGreaterThan(h.kill.seen.lastIndexOf("apply there"));
     expect(stopped).toBeLessThan(h.kill.seen.indexOf("runDataTask load"));
     expect(said).toContain("don't come along");
-    expect(h.runs).toEqual({ web: 1, workers: { mailer: 0, reports: 0 } });
+    expect(h.runs).toEqual({ web: 1, workers: { mailer: 0, reports: 0 }, jobs: {} });
     await h.merge();
     // A window that fails leaves them stopped, with the app.
     h.fail.job = (job, name) => (job === "load" && name === "move-window" ? "server" : undefined);
     await caught(run(h));
-    expect(h.runs).toEqual({ web: 0, workers: { mailer: 0, reports: 0 } });
+    expect(h.runs).toEqual({ web: 0, workers: { mailer: 0, reports: 0 }, jobs: {} });
     h.fail.job = undefined;
     expect(await run(h)).toMatchObject({ step: "switched", done: true });
-    expect(h.runs).toEqual({ web: 1, workers: { mailer: 2, reports: 2 } });
+    expect(h.runs).toEqual({ web: 1, workers: { mailer: 2, reports: 2 }, jobs: {} });
     expect(h.clashes).toEqual([]);
   });
 
@@ -1097,73 +1097,130 @@ describe.skipIf(!findExecutable("git"))("the workers of an app that moves (featu
     expect(await toSwitch(h)).toMatchObject({ step: "switched", done: true });
     h.hosts.fail = (_host, op) => (op === "start app" ? new Error("no such image") : undefined);
     await caught(abort(h));
-    expect(h.runs).toEqual({ web: 1, workers: { mailer: 2, reports: 2 } });
+    expect(h.runs).toEqual({ web: 1, workers: { mailer: 2, reports: 2 }, jobs: {} });
     h.hosts.fail = undefined;
     expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
     expect(h.clashes).toEqual([]);
   });
 
-  it.each([
-    [
-      "a worker",
-      {
-        workers: [
-          {
-            name: "mailer",
-            command: "node mailer.js",
-            evidence: ["Procfile"],
-            source: "procfile",
-            single: false,
-          },
-        ],
-      },
-      "mailer",
-    ],
-    [
-      "a job",
-      { cronJobs: [{ schedule: "0 5 * * *", command: "php cron.php", source: "cron.php" }] },
-      "cron",
-    ],
-    // Azure can't say this one: the move's own reason comes first.
-    [
-      "a job Azure can't time",
-      { cronJobs: [{ schedule: "0 0 1 * 1", command: "php cron.php", source: "cron.php" }] },
-      "cron",
-    ],
-  ])("stop a move that would add %s", async (_what, found, name) => {
-    for (const [cloud, title] of [
-      ["azure", "Azure"],
-      ["gcp", "Google Cloud"],
-    ] as const) {
+  const all = { workers, jobs: ["nightly"] };
+  const none = { workers: { mailer: 0, reports: 0 }, jobs: { nightly: 0 } };
+  const every = { workers: { mailer: 2, reports: 2 }, jobs: { nightly: 1 } };
+  const names = ["mailer", "nightly", "reports"];
+
+  it.each(["aws", "azure", "gcp"] as const)(
+    "and its scheduled commands stop and start on both sides: %s",
+    async (cloud) => {
+      const h = await cloudHarness({ cloud, ...all });
+      await run(h, { to: cloud });
+      expect(h.runs).toEqual({ web: 1, ...none });
+      await h.merge();
+      // The window that fails comes after the first deploy, which must start none of them.
+      h.fail.job = (job, name) => (job === "load" && name === "move-window" ? "server" : undefined);
+      await caught(run(h));
+      expect(h.runs).toEqual({ web: 0, ...none });
+      expect(old(h).app).toBe(true);
+      // Azure's deploys leave out what is stopped.
+      expect([...h.filled].sort()).toEqual(cloud === "azure" ? [] : names);
+      h.fail.job = undefined;
+      const deploys = h.app.saw.length;
+      expect(await run(h)).toMatchObject({ step: "switched", done: true });
+      expect(h.runs).toEqual({ web: 1, ...every });
+      expect([...h.filled].sort()).toEqual(names);
+      expect(h.app.saw.slice(deploys)).toEqual(cloud === "azure" ? [DATA, DATA] : [DATA]);
+      expect(old(h).app).toBe(false);
+      const stops = h.kill.seen.filter((one) => one.startsWith("docker compose stop"));
+      expect(stops.at(-1)).toMatch(/ app .*mailer.* cron|cron.* mailer/);
+
+      expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+      expect(old(h).app).toBe(true);
+      expect(h.runs).toEqual({ web: 0, workers: {}, jobs: {} });
+      expect(h.clashes).toEqual([]);
+    },
+  );
+
+  it.each(["aws", "azure", "gcp"] as const)(
+    "wait for the old app to stop where there is no data to copy: %s",
+    async (cloud) => {
+      const h = await cloudHarness({ cloud, ...all, postgres: false });
+      await run(h, { to: cloud });
+      await h.merge();
+      const seen: unknown[] = [];
+      const { waitForWorkflowRun } = h.github;
+      h.github.waitForWorkflowRun = async (...input) => {
+        const ended = await waitForWorkflowRun(...input);
+        seen.push([old(h).app, structuredClone(h.runs.jobs), structuredClone(h.runs.workers)]);
+        return ended;
+      };
+      expect(await run(h)).toMatchObject({ step: "switched", done: true });
+      const first = [true, none.jobs, none.workers];
+      expect(seen).toEqual(
+        cloud === "azure" ? [first, [false, every.jobs, every.workers]] : [first],
+      );
+      expect(h.runs).toEqual({ web: 1, ...every });
+      expect([...h.filled].sort()).toEqual(names);
+    },
+  );
+
+  it("get the app on Azure in the next run when the last deploy fails", async () => {
+    const h = await cloudHarness({ cloud: "azure", ...all, postgres: false });
+    await run(h, { to: "azure" });
+    await h.merge();
+    const { waitForWorkflowRun } = h.github;
+    h.github.waitForWorkflowRun = async (...input) => {
+      if (!old(h).app) h.deploys.conclusion = "failure";
+      return waitForWorkflowRun(...input);
+    };
+    const error = await caught(run(h));
+    expect(`${error.message} ${error.hint}`).toContain("mailer, reports and nightly may not yet");
+    expect(h.filled.size).toBe(0);
+    h.github.waitForWorkflowRun = waitForWorkflowRun;
+    h.deploys.conclusion = "success";
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect([...h.filled].sort()).toEqual(names);
+  });
+
+  it("are named with the last deploy they need on Azure", async () => {
+    const h = await cloudHarness({ cloud: "azure", ...all });
+    let said = "";
+    const confirmStart = async ({ changes }: { changes: readonly string[] }) => {
+      said = changes.join("\n");
+      return true;
+    };
+    await run(h, { to: "azure", confirmStart });
+    expect(said).toContain("mailer, reports and nightly stay stopped on Azure until the window");
+    expect(said).toContain("A last deploy gives them the app.");
+    await h.merge();
+    await run(h);
+    const window = h.handler.requests.find(({ title }) => title.startsWith("Maintenance"));
+    expect(window?.details).toContain("4. Start mailer, reports and nightly on Azure and deploy");
+  });
+
+  it.each(["azure", "gcp"] as const)(
+    "come along when only the code has them yet: %s",
+    async (cloud) => {
       const h = await cloudHarness({ cloud });
       const file = h.paths.files.architecture;
       const architecture = await readArtifact("architecture", file);
-      const facts = { ...architecture.facts, ...found } as typeof architecture.facts;
+      const cronJobs = [{ schedule: "0 5 * * *", command: "php cron.php", source: "cron.php" }];
+      const facts = { ...architecture.facts, cronJobs } as typeof architecture.facts;
       await writeArtifact("architecture", file, { ...architecture, facts });
-      const error = await caught(run(h, { to: cloud }));
-      expect(error.message).toContain(
-        `${name} would run there, and OpsCrew can't stop it on ${title}`,
-      );
-      expect(error.hint).not.toContain("--set");
-      expect(h.applied).toEqual([]);
-      expect((await planOf(h)).target).toEqual(h.plan.target);
-    }
-  });
-
-  it.each([
-    { cloud: "gcp", named: { found: "mailer" }, why: "can't stop it on Google Cloud yet" },
-    { cloud: "gcp", named: { own: "reports" }, why: "can't stop it on Google Cloud yet" },
-    { cloud: "azure", named: { own: "reports" }, why: "can't stop it on Azure yet" },
-  ] as const)(
-    "are refused where they don't run or can't be stopped: $cloud $named",
-    async ({ cloud, named, why }) => {
-      const h = await cloudHarness({ cloud, workers: named });
-      const error = await caught(run(h, { to: cloud }));
-      expect(error.message).toContain(String(Object.values(named)[0]));
-      expect(error.message).toContain(why);
-      expect(error.hint).toContain("enabled: false");
-      expect(h.applied).toEqual([]);
-      expect((await planOf(h)).target).toEqual(h.plan.target);
+      await run(h, { to: cloud });
+      expect((await planOf(h)).processes.cron.map(({ name }) => name)).toEqual(["cron"]);
+      expect(h.kill.seen).toContain("stopApp");
     },
   );
+
+  it("are refused before anything is made when the cloud can't time a job", async () => {
+    const h = await cloudHarness({ cloud: "azure" });
+    const file = h.paths.files.architecture;
+    const architecture = await readArtifact("architecture", file);
+    const cronJobs = [{ schedule: "0 0 1 * 1", command: "php cron.php", source: "cron.php" }];
+    const facts = { ...architecture.facts, cronJobs } as typeof architecture.facts;
+    await writeArtifact("architecture", file, { ...architecture, facts });
+    const error = await caught(run(h, { to: "azure" }));
+    expect(`${error.message} ${error.hint}`).toContain("0 0 1 * 1");
+    expect(h.applied).toEqual([]);
+    expect((await planOf(h)).target).toEqual(h.plan.target);
+  });
 });

@@ -1,7 +1,7 @@
 /**
  * The two sides of a move to a cloud as `managed-turn.ts` starts, stops and empties them (feature
- * 104, plan.md decision 10), and what is said when a way back ends elsewhere. The workers at the
- * cloud wait until the window has copied the data.
+ * 104, plan.md decision 10), and what is said when a way back ends elsewhere. The workers and the
+ * scheduled jobs at the cloud wait until the window has copied the data.
  */
 import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL } from "@opscrew/connector-portainer";
 import type { ManagedCloudConnector, ManagedRunningApp } from "@opscrew/contracts";
@@ -51,8 +51,18 @@ import {
 } from "./window";
 
 /** The app's workers that run, by name. */
-export const enabledWorkers = (plan: Pick<DeployPlan, "processes">): string[] =>
+const enabledWorkers = (plan: Pick<DeployPlan, "processes">): string[] =>
   plan.processes.workers.filter(({ enabled }) => enabled).map(({ name }) => name);
+
+/** The app's scheduled jobs whose times count, by name. */
+const enabledJobs = (plan: Pick<DeployPlan, "processes">): string[] =>
+  plan.processes.cron.filter(({ enabled }) => enabled).map(({ name }) => name);
+
+/** What the app runs beside its web process, by name. */
+export const enabledBeside = (plan: Pick<DeployPlan, "processes">): string[] => [
+  ...enabledWorkers(plan),
+  ...enabledJobs(plan),
+];
 
 /** The app at the cloud, and the connector that stops it. */
 async function runningApp(
@@ -67,11 +77,12 @@ async function runningApp(
     environment: fresh.paths.environment,
     computeKind: plan.target.compute,
     workers: enabledWorkers(plan),
+    jobs: enabledJobs(plan),
   };
   return { connector, app };
 }
 
-/** Stops the app there, or its workers alone, and keeps what ran for {@link startThere}. */
+/** Stops the app there, or what runs beside its web process alone, and keeps what ran for {@link startThere}. */
 async function stopThere(
   side: CloudSide,
   keepWeb: boolean,
@@ -94,40 +105,66 @@ async function stopThere(
       // What an earlier stop noted is how it was: a repeat may find it half stopped.
       const { stopped = {} } = await readMoveRecord(side);
       const workers = { ...ran.workers, ...stopped.workers };
+      const jobs = { ...ran.jobs, ...stopped.jobs };
       await noteMove(side, {
         stopped: {
           ...ran,
           ...stopped,
           ...(Object.keys(workers).length === 0 ? {} : { workers }),
+          ...(Object.keys(jobs).length === 0 ? {} : { jobs }),
         },
       });
     },
   });
 }
 
-/** Stops the workers there until the window: the first deploys have an empty database. */
-export async function stopWorkers(side: CloudSide): Promise<void> {
-  const workers = enabledWorkers(side.plan);
-  if (workers.length === 0) return;
+/**
+ * Whether a deploy to this cloud leaves a stopped worker or job without the app: Azure doesn't
+ * document what a change of one starts. On the others it gets the app and stays stopped.
+ */
+export const deploysLeaveStopped = ({ target }: Pick<DeployPlan, "target">): boolean =>
+  target.provider === "azure";
+
+/** Stops the workers and jobs there until the window: the first deploys have an empty database. */
+export async function stopBeside(side: CloudSide): Promise<void> {
+  const names = enabledBeside(side.plan);
+  if (names.length === 0) return;
   const { base, cloud } = side;
-  base.deps.reporter.step(`Keeping ${listText(workers)} stopped on ${cloud} for now`);
-  await audited(base, "stop workers", cloud, () => stopThere(side, true));
+  base.deps.reporter.step(`Keeping ${listText(names)} stopped on ${cloud} for now`);
+  if (deploysLeaveStopped(side.plan)) await noteMove(side, { undeployed: true });
+  await audited(base, "stop workers and jobs", cloud, () => stopThere(side, true));
 }
 
-/** Starts what OpsCrew stopped there, as it was: the web process or the workers. */
-export async function startThere(side: CloudSide, part: "web" | "workers"): Promise<void> {
+/** Starts what OpsCrew stopped there, as it was: the web process, or what runs beside it. */
+export async function startThere(side: CloudSide, part: "web" | "beside"): Promise<void> {
   const { stopped = {} } = await readMoveRecord(side);
-  if (stopped[part] === undefined) return;
+  const { web, ...beside } = stopped;
+  // One that had no copy yet when it was stopped has as many as the plan says.
+  const planned = new Map(side.plan.processes.workers.map(({ name, count }) => [name, count]));
+  const workers = Object.fromEntries(
+    Object.entries(beside.workers ?? {}).map(([name, had]) => {
+      const copies = planned.get(name);
+      return [name, copies === undefined ? had : { copies, ...had }];
+    }),
+  );
+  const starts =
+    part === "web"
+      ? web && { web }
+      : (beside.workers ?? beside.jobs) && {
+          ...(beside.workers === undefined ? {} : { workers }),
+          ...(beside.jobs === undefined ? {} : { jobs: beside.jobs }),
+        };
+  if (starts === undefined) return;
   const { base, cloud } = side;
   thisRun(side).stopped.delete("to");
   const { connector, app } = await runningApp(side);
-  const what = part === "web" ? "the app" : listText(Object.keys(stopped.workers ?? {}));
+  const names = [beside.workers, beside.jobs].flatMap((ones) => Object.keys(ones ?? {}));
+  const what = part === "web" ? "the app" : listText(names);
   base.deps.reporter.step(`Starting ${what} on ${cloud}`);
-  await audited(base, `start ${part}`, cloud, async () => {
-    await connector.startApp?.({ ...app, stopped: { [part]: stopped[part] } });
+  await audited(base, `start ${part === "web" ? part : "workers and jobs"}`, cloud, async () => {
+    await connector.startApp?.({ ...app, stopped: starts });
   });
-  const { [part]: _started, ...left } = stopped;
-  await noteMove(side, { stopped: left });
+  await noteMove(side, { stopped: part === "web" ? beside : web === undefined ? {} : { web } });
 }
 
 /** `error` for a sentence: no secret, no address and no full stop. */
@@ -293,7 +330,7 @@ export function cloudSides(side: CloudSide): TurnSides & { closed(): boolean } {
       const step = (await read()).visitors === "to" ? "switched" : "migrated";
       await saveMove(base, { ...rest, step });
       await startThere(side, "web");
-      await startThere(side, "workers");
+      await startThere(side, "beside");
     },
     answers: async () => closed || oldAnswers(base),
     loaded: async () => {

@@ -47,9 +47,8 @@ import {
   movedCache,
   movedDatabase,
   requireMovable,
-  requireStoppable,
 } from "./managed-check";
-import { enabledWorkers } from "./managed-rest";
+import { enabledBeside } from "./managed-rest";
 import {
   type CloudMove,
   type CloudRunOptions,
@@ -70,6 +69,7 @@ import {
   clearInterrupted,
   copyMinutes,
   deployStep,
+  deploysTwice,
   httpsGap,
   makeStep,
   requireNobodyThere,
@@ -103,6 +103,7 @@ import {
 } from "./start";
 import {
   ABORT_COMMAND,
+  DEPLOY_RUN_MINUTES,
   FINISH_ABORT_HINT,
   FINISH_COMMAND,
   managedDns,
@@ -270,9 +271,9 @@ function requireSamePlaces(old: DeployPlan, next: DeployPlan, cloud: string, opt
   const kind = theirs === undefined ? undefined : theirs.includes("mysql") ? "mysql" : "postgres";
   const components = isManagedCloudTarget(next.target) ? next.target.components : {};
   const cache = "cache" in components && components.cache !== undefined;
-  // A design plans the workers that its compute runs, and no others.
-  const runs = enabledWorkers(next);
-  const dropped = enabledWorkers(old).filter((name) => !runs.includes(name));
+  // A design plans the workers and jobs that its compute runs, and no others.
+  const runs = enabledBeside(next);
+  const dropped = enabledBeside(old).filter((name) => !runs.includes(name));
   const problem =
     mine !== kind
       ? mine === undefined
@@ -281,7 +282,7 @@ function requireSamePlaces(old: DeployPlan, next: DeployPlan, cloud: string, opt
       : movedCache(old) !== undefined && !cache
         ? `${option} has no cache, and the app uses one`
         : dropped.length > 0
-          ? `the app's ${dropped.length === 1 ? "worker" : "workers"} ${listText(dropped)} wouldn't run there`
+          ? `${listText(dropped)}, which the app has beside its web process, wouldn't run there`
           : undefined;
   if (problem === undefined) return;
   throw new OpsCrewError(
@@ -290,7 +291,7 @@ function requireSamePlaces(old: DeployPlan, next: DeployPlan, cloud: string, opt
     {
       hint:
         dropped.length > 0
-          ? "Move the app to a target that runs its workers, such as another server (`opscrew retarget --to <target>`). If the app no longer needs them, set enabled: false on them under processes.workers in opscrew/plan.yaml, run `opscrew provision` and then the same command again."
+          ? "Move the app to a target that runs its workers and scheduled commands, such as another server (`opscrew retarget --to <target>`). If the app no longer needs them, set enabled: false on them under processes in opscrew/plan.yaml, run `opscrew provision` and then the same command again."
           : "Run `opscrew analyze`, so that OpsCrew knows what the app uses now, or pick another option with --option. Then run the same command again.",
     },
   );
@@ -357,7 +358,7 @@ function summaryOf(
   const words = sideWords(old.target, "old");
   const database = movedDatabase(old);
   const bytes = data.find(({ copy }) => copy)?.bytes ?? 0;
-  const minutes = copyMinutes(bytes);
+  const minutes = copyMinutes(bytes) + (deploysTwice(next) ? DEPLOY_RUN_MINUTES : 0);
   const late = httpsGap(next, cloud);
   const steps = [
     `Create the app's infrastructure on ${cloud}, with a plan you approve by its hash. ${domain === undefined ? "The app" : domain} stays on ${words}.`,
@@ -385,7 +386,8 @@ function summaryOf(
   ];
   const cache = movedCache(old);
   const bucket = providerBucket(old);
-  const workers = enabledWorkers(next);
+  const beside = enabledBeside(next);
+  const one = beside.length === 1;
   const elsewhere = offsiteCopiesStay(old).trim();
   const notes = [
     ...(next.target.provider === "azure" && bytes > MOST_AZURE_BYTES
@@ -393,10 +395,10 @@ function summaryOf(
           `${database?.name} takes ${sizeText(bytes)} on disk, and Azure's data task takes a dump of at most ${sizeText(MOST_AZURE_BYTES)}. A dump is often much smaller than its database; the trial copy tells, before your app stops.`,
         ]
       : []),
-    ...(workers.length === 0
+    ...(beside.length === 0
       ? []
       : [
-          `${listText(workers)} ${workers.length === 1 ? "stays" : "stay"} stopped on ${cloud} until ${database === undefined ? "the old app is stopped after the switch" : "the window has copied the data"}. Until its infrastructure is complete, usually some minutes, ${workers.length === 1 ? "its service runs" : "their services run"} a placeholder that does nothing, never the app's code.`,
+          `${listText(beside)} ${one ? "stays" : "stay"} stopped on ${cloud} until ${database === undefined ? "the old app is stopped after the switch" : "the window has copied the data"}. Until its infrastructure is complete, usually some minutes, ${one ? "it runs" : "they run"} a placeholder that does nothing, never the app's code.${deploysTwice(next) ? ` A last deploy gives ${one ? "it" : "them"} the app.` : ""}`,
         ]),
     ...(cache === undefined ? [] : [`${cache.name} starts empty on ${cloud}.`]),
     ...(bucket === undefined
@@ -508,7 +510,6 @@ async function start(
   requireNoSharedFirewall(old, `${RUN_COMMAND} --to ${provider}`, flags);
   await requireOpenApp(deps, old, options);
   const requirements = await requireRequirements(deps);
-  await requireStoppable(deps, old, provider, cloud, requirements);
   const key =
     providerBucket(old) === undefined
       ? undefined
@@ -525,8 +526,8 @@ async function start(
   const lacks =
     movedDatabase(old) !== undefined && !movesData(connector)
       ? "copy a database"
-      : enabledWorkers(old).length > 0 && connector.stopApp === undefined
-        ? "keep the app's workers stopped until its data is there"
+      : enabledBeside(old).length > 0 && connector.stopApp === undefined
+        ? "keep the app's workers and scheduled commands stopped until its data is there"
         : undefined;
   if (lacks !== undefined) {
     throw new OpsCrewError(

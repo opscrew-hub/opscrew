@@ -78,9 +78,6 @@ export const computeRuns = (
 export const runsJob = (compute: CloudCompute, job: { readonly route?: string | undefined }) =>
   COMPUTES[compute].cron || (COMPUTES[compute].routes === true && job.route !== undefined);
 
-/** `compute` in words, as after "On". */
-export const placeOf = (compute: CloudCompute): string => COMPUTES[compute].place;
-
 /** Whether `compute` is a server that runs them in Docker Compose, as OpsCrew's own servers do. */
 export const runsOnServer = (compute: CloudCompute): boolean =>
   COMPUTES[compute].server === compute;
