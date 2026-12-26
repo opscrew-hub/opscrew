@@ -185,7 +185,7 @@ describe.skipIf(!findExecutable("git"))("provision --plan-only on a created serv
   it("treats a server its plan replaces as one that isn't there yet, and names what follows", async () => {
     const plan = DeployPlanSchema.parse({
       ...base,
-      snapshots: { drills: { schedule: "weekly" } },
+      snapshots: { schedule: { every: "daily", keep: 2 }, drills: { schedule: "weekly" } },
       tuning: [{ setting: "vm.swappiness", value: 10 }],
       scaling: {
         crashLoopRollback: {
@@ -212,7 +212,7 @@ describe.skipIf(!findExecutable("git"))("provision --plan-only on a created serv
     expect(followingPlans(planned)).toEqual([
       { plan: "the host plan for the restore drills", certain: true },
       { plan: "the crash-loop controller's host plan", certain: true },
-      { plan: "the host plan that tunes the app's server", certain: true },
+      { plan: "the host plan that tunes the server", certain: true },
     ]);
     // Nothing of the server that goes is planned.
     expect(planned.serverHostPlanHashes).toBeUndefined();

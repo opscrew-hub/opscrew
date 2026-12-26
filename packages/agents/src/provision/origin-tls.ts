@@ -1042,7 +1042,7 @@ export function originTlsToCome(
         : [],
   );
   const renewed = plan.changes.some(({ kind }) => kind === "create-origin-certificate");
-  const leaves = step.desired.proxied.length === 0;
+  const leaves = step.desired.proxied.every((hostname) => step.leaving.includes(hostname));
   const { origin } = tls;
   const old = [
     ...(origin?.superseded ?? []),

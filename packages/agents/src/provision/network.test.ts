@@ -8,11 +8,15 @@ import {
 import { describe, expect, it } from "vitest";
 import { allocateNetwork, networkPlanInputs, networkSteps, serverNetworkInputs } from "../network";
 import { splitPlan, withNetwork } from "../network/__fixtures__/plans";
+import { updateServerAddresses } from "../shared/server-record";
 import {
   createProject,
   createTestPhaseDeps,
+  DEPLOYED_AT,
   FakeHostServer,
   freshFacts,
+  OWN_IPV4,
+  SERVER_IPV4,
   testKeyMaker,
 } from "../testing";
 import { type NetworkServer, networkInPlace } from "./network";
@@ -23,8 +27,16 @@ describe("networkInPlace", () => {
   it("is true only when each server has its part of the network as planned", async () => {
     const base = splitPlan();
     const { network, privateKeys } = allocateNetwork(base, {}, testKeyMaker("place"));
-    const plan = withNetwork(base, network);
+    const plan = {
+      ...withNetwork(base, network),
+      deployment: { ...base.deployment, lastApplyAt: DEPLOYED_AT },
+    };
     const deps = await createTestPhaseDeps({ root: (await createProject(plan)).root });
+    await updateServerAddresses(deps.paths, (current) => ({
+      ...current,
+      deployment: { ipv4: SERVER_IPV4 },
+      servers: { data: { ipv4: OWN_IPV4 } },
+    }));
     const { endpoints } = await networkPlanInputs(deps, plan);
     const host = new FakeHostServer();
     const fresh = HostFactsSchema.parse(freshFacts());

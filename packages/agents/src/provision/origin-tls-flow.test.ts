@@ -147,7 +147,8 @@ async function again(s: Project) {
 /** The plans a `--plan-only` run says follow. */
 async function following(s: Project) {
   const planned = await runProvision(s.deps, { services: s.services, planOnly: true });
-  return followingPlans(planned);
+  // These servers never say whether they have servers on demand.
+  return followingPlans(planned).filter(({ plan }) => !plan.includes("servers on demand"));
 }
 
 /** The deploy of the committed files: the server serves what the deploy secret and site hold. */

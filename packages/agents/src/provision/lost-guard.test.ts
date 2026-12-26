@@ -380,7 +380,7 @@ describe.skipIf(!findExecutable("git"))("opscrew provision after the app's serve
         expect(seen.planHash).toBeDefined();
         expect(followingPlans(seen)).toEqual([
           { plan: "the host plan for the server's runner", certain: true },
-          { plan: "the host plan that tunes the app's server", certain: true },
+          { plan: "the host plan that tunes the server", certain: true },
         ]);
         expect(deps.reporter.text()).toContain("shown once the server exists");
       } else {

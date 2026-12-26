@@ -612,6 +612,11 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
     expect(followingPlans(planned)).toEqual([
       { plan: "the private network's host plans", certain: true },
       { plan: "the host plan that tunes server data", certain: true },
+      {
+        plan: "the deletion of the servers on demand",
+        certain: false,
+        when: "if there are any; it couldn't be checked",
+      },
     ]);
   });
 
