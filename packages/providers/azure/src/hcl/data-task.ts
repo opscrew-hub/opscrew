@@ -1,7 +1,7 @@
 /**
  * The data task on Azure (feature 104, plan.md decision 1): one Container Apps job that OpsCrew
  * starts to check, copy or load the app's database, and that ends by itself. It has no storage of its
- * own: the file of a load comes through the app's own container registry, and it can't dump yet.
+ * own: the file of a load or a dump goes through the app's own container registry.
  */
 import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
 import { azureAppResourceName } from "../connector";
@@ -61,7 +61,7 @@ export function renderDataTask(
   if (place === undefined || task === undefined) return [];
   const name = azureAppResourceName(ctx.appName, `${ctx.environment}-data`);
   // The app's registry is where a move's copy of the database comes from.
-  const registry = place === "app" && hasOwnRegistry(ctx.target) ? ctx.filesImage : undefined;
+  const registry = hasOwnRegistry(ctx.target) ? ctx.filesImage : undefined;
   const environment = `azurerm_container_app_environment.${place === "own" ? "data_task" : "app"}`;
   const tf = `# The data task: what checks a restored copy of the app's database, and puts one in its place. It
 # runs only when OpsCrew starts it, for a check or a restore you asked for, and ends by itself:
@@ -99,7 +99,8 @@ resource "azurerm_role_assignment" "data_task_operator" {
 }
 
 ${
-  registry === undefined
+  // Only apps on Container Apps are moved to. A dump is sent with the user's own sign-in.
+  registry === undefined || place !== "app"
     ? ""
     : `# A move brings the app's database here through the app's container registry, encrypted.
 resource "azurerm_role_assignment" "data_task_registry" {

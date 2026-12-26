@@ -781,7 +781,7 @@ describe("the scheduled drills in a stack", () => {
       'mysqld --user=mysql --datadir="$S"/data --skip-networking --skip-log-bin --performance-schema=OFF --mysqlx=OFF',
     );
     expect(script(drills.stack.services["drill-ledger"])).toContain(
-      'mariadb -h localhost -u root app < /snapshots/"$drill_id"/ledger.dump',
+      'mariadb -h localhost -u root --max-allowed-packet=1G app < /snapshots/"$drill_id"/ledger.dump',
     );
     const docs = script(drills.stack.services["drill-docs"]);
     expect(docs).toContain("S=/data/db/drill");

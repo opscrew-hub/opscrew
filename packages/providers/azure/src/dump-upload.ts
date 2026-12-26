@@ -3,12 +3,15 @@
  * through the app's own container registry, which takes images from the internet anyway, as the one
  * blob of a repository made for the move. The old server gets a sign-in for that repository alone.
  * The deploy and the app may read the whole registry, so the dump is encrypted, and its key goes only
- * to the old server and to the data task's Key Vault. Sources: research.md, section 8.
+ * to the old server and to the data task's Key Vault. A move away from Azure goes the same way round:
+ * the data task sends its dump there (`store-program.ts`) and the new server reads it. Sources:
+ * research.md, section 8.
  */
 import { createHash, randomBytes } from "node:crypto";
 import type {
   FetchLike,
   ManagedCloudDumpPlace,
+  ManagedCloudDumpRead,
   ManagedCloudDumpUpload,
   ProviderRedactor,
 } from "@opscrew/contracts";
@@ -53,8 +56,10 @@ export function dumpPlace(task: unknown): { host: string; vault: string } {
   }
   throw new AzureProviderError(
     "PHASE_PRECONDITION",
-    "The app's infrastructure on Azure has no container registry of its own that its data task reads, and a copy of the database goes there through it. Nothing was sent.",
-    { hint: "Run `opscrew provision`: its plan adds it. Then run this command again." },
+    "The app's infrastructure on Azure has no container registry of its own that its data task reads, through which a copy of the database travels. Nothing was sent.",
+    {
+      hint: "Run `opscrew provision`: its plan adds it (after `opscrew design`, for a design from before OpsCrew made a registry on Azure). Then run this command again.",
+    },
   );
 }
 
@@ -125,7 +130,7 @@ function requests(tools: DumpTools, host: string) {
   /** One call; `accepts` are the statuses that are no failure. */
   async function ask(
     what: string,
-    method: "POST" | "PUT" | "DELETE",
+    method: "GET" | "POST" | "PUT" | "DELETE",
     url: string,
     bearer: string,
     accepts: readonly number[],
@@ -135,16 +140,66 @@ function requests(tools: DumpTools, host: string) {
       method,
       headers: {
         authorization: `Bearer ${bearer}`,
+        ...(method === "GET" ? { accept: MANIFEST } : {}),
         ...(body === undefined ? {} : { "content-type": body.type }),
       },
       ...(body === undefined ? {} : { body: body.text }),
     });
     const text = await answer.text();
     if (!accepts.includes(answer.status)) throw refused(what, answer.status, text);
-    return answer;
+    return { status: answer.status, headers: answer.headers, text };
   }
 
   return { base, name, token, ask };
+}
+
+/** A sign-in that may write to the move's repository in the registry of `task`, for about an hour. */
+export const azureDumpToken = (tools: DumpTools, task: unknown): Promise<string> =>
+  requests(tools, dumpPlace(task).host).token("pull,push");
+
+/** The connector's `openDump`. */
+export async function openAzureDump(
+  tools: DumpTools,
+  input: ManagedCloudDumpPlace,
+): Promise<ManagedCloudDumpRead> {
+  const { host, vault } = dumpPlace(input.task);
+  const { base, name, token, ask } = requests(tools, host);
+  const at = `${base}/v2/${DUMP_REPOSITORY}`;
+  const key = await keyOf(tools, vault).value();
+  if (key !== undefined) tools.redactor.addLiteral(key, "dump-key");
+  const bearer = await token("pull");
+  const { status, text } = await ask(
+    `The app's container registry ${name} didn't show the database's copy`,
+    "GET",
+    `${at}/manifests/${encodeURIComponent(input.file)}`,
+    bearer,
+    [200, 404],
+  );
+  if (key === undefined || status === 404) {
+    throw new AzureProviderError(
+      "PHASE_PRECONDITION",
+      "The database's copy is no longer at Azure.",
+      { hint: "Run this command again: it makes a new copy." },
+    );
+  }
+  let digest: unknown;
+  try {
+    digest = (JSON.parse(text) as { layers?: { digest?: unknown }[] }).layers?.[0]?.digest;
+  } catch {
+    digest = undefined;
+  }
+  if (typeof digest !== "string" || !DIGEST.test(digest)) {
+    throw new AzureProviderError(
+      "PROVIDER_ERROR",
+      `The app's container registry ${name} didn't say where the database's copy is.`,
+      { hint: "Run this command again: it makes a new copy." },
+    );
+  }
+  return {
+    url: `${at}/blobs/${digest}`,
+    headers: { authorization: `Bearer ${bearer}` },
+    sealed: { name: input.file, key },
+  };
 }
 
 /** The connector's `deleteDump`. */

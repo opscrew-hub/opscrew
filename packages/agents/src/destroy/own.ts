@@ -758,7 +758,8 @@ function remainingOnOwnServer(input: {
   others: readonly string[];
   /** Portainer runs on the server (shared by the apps). */
   portainer: boolean;
-  files: DeploymentFiles;
+  /** Absent when the app goes on elsewhere. */
+  files: DeploymentFiles | undefined;
   /** A second app's first app, whose server OpsCrew created: its setup and the edge stay. */
   firstApp?: string;
   /** The own server OpsCrew created, which the teardown deleted with everything on it. */
@@ -774,12 +775,20 @@ function remainingOnOwnServer(input: {
             ...deploySecretsLeft(github, { plan, removed: input.secretsRemoved }),
             ...(plan.mailServer !== undefined
               ? [
-                  `The deployment files in the repository (${files.folder}/): \`${files.provision}\` creates a new ${vm.noun} from them.`,
+                  ...(files === undefined
+                    ? []
+                    : [
+                        `The deployment files in the repository (${files.folder}/): \`${files.provision}\` creates a new ${vm.noun} from them.`,
+                      ]),
                 ]
               : [
                   containerImagesLeft(github, plan),
                   ...zeroTrustLeft(plan),
-                  `The deployment files in the repository (${files.folder}/ and ${plan.cicd.workflowPath}). Pushes still build an image, but the deploy step fails until \`${files.provision}\` creates a new ${vm.noun} from these files.`,
+                  ...(files === undefined
+                    ? []
+                    : [
+                        `The deployment files in the repository (${files.folder}/ and ${plan.cicd.workflowPath}). Pushes still build an image, but the deploy step fails until \`${files.provision}\` creates a new ${vm.noun} from these files.`,
+                      ]),
                 ]),
             `The ${vm.noun}'s address and login in .opscrew/server.json are cleared with it, and the project's SSH deploy key on this computer stays: \`opscrew interview\` asks about a new ${vm.noun} again.`,
           ]
@@ -815,12 +824,20 @@ function remainingOnOwnServer(input: {
     ...deploySecretsLeft(github, { plan, removed: input.secretsRemoved }),
     ...(plan.mailServer !== undefined
       ? [
-          `The deployment files in the repository (${files.folder}/): \`${files.provision}\` sets the mail server up again from them.`,
+          ...(files === undefined
+            ? []
+            : [
+                `The deployment files in the repository (${files.folder}/): \`${files.provision}\` sets the mail server up again from them.`,
+              ]),
         ]
       : [
           containerImagesLeft(github, plan),
           ...zeroTrustLeft(plan),
-          `The deployment files in the repository (${files.folder}/ and ${plan.cicd.workflowPath}). Pushes still build an image, but the deploy step fails until \`${files.provision}\` prepares your server again from these files.`,
+          ...(files === undefined
+            ? []
+            : [
+                `The deployment files in the repository (${files.folder}/ and ${plan.cicd.workflowPath}). Pushes still build an image, but the deploy step fails until \`${files.provision}\` prepares your server again from these files.`,
+              ]),
         ]),
     "How OpsCrew reaches your server (.opscrew/server.json) with its confirmed host key, and the project's SSH deploy key on this computer, kept so a new deployment can reuse them.",
   );
@@ -942,6 +959,8 @@ export async function destroyOwnServer(
   const early =
     vm !== undefined && removeApp && stateHere ? await setupEngine(deps, plan, options) : undefined;
   const gone = early !== undefined && !(await stateHoldsServer(deps, early));
+  /** Nothing on it can be read or removed. */
+  const unread = gone || options.serverOff !== undefined;
   const cloudflareWhat = usesTunnel(given)
     ? "Cloudflare Tunnel, its DNS records and Access"
     : "DNS records on Cloudflare";
@@ -972,11 +991,11 @@ export async function destroyOwnServer(
     ...(onGitHub(plan) ? ["GitHub access"] : []),
   ];
   deps.reporter.step(
-    gone
+    unread
       ? `Checking ${access.length === 0 ? "what this computer recorded" : listText(access)}`
       : `Checking the login to your server${clouds.map((cloud) => `, your ${providerProfile(cloud).displayName} access`).join("")}${cloudflare ? ", your Cloudflare access" : ""}${removeApp && onGitHub(plan) ? " and GitHub access" : ""}`,
   );
-  if (!gone) await checkProvider(deps, "own", services);
+  if (!unread) await checkProvider(deps, "own", services);
   for (const cloud of clouds) await checkProvider(deps, cloud, services);
   if (cloudflare) await checkCloudflare(deps, plan, services);
   const github: GitHubTarget = removeApp ? await resolveGitHub(deps, plan, services) : {};
@@ -1004,7 +1023,7 @@ export async function destroyOwnServer(
   plan = await reopenPublicSsh(
     deps,
     plan,
-    [...(gone ? [] : [APP_SERVER]), ...extraOwnServers(plan)],
+    [...(unread ? [] : [APP_SERVER]), ...extraOwnServers(plan)],
     services,
   ).catch(lost);
 
@@ -1012,7 +1031,7 @@ export async function destroyOwnServer(
   // app logs in with its own deploy key and reads the records as root through Docker: the first
   // app's folder isn't needed.
   const adapter = shares === undefined ? undefined : secondAppAdapter(own.host);
-  const inspected = gone
+  const inspected = unread
     ? undefined
     : adapter === undefined
       ? await connectAndInspectOwnServer(deps, {
@@ -1642,7 +1661,10 @@ export async function destroyOwnServer(
     await pauseCheckForTeardown(deps, github, plan, teardownApproval ?? removal?.approval, uptime);
     secretsRemoved = await removeDeploySecrets(deps, github, {
       plan,
-      done: "The app is removed from your server and Cloudflare.",
+      done:
+        options.serverOff !== undefined
+          ? "What the app had outside your server is removed."
+          : "The app is removed from your server and Cloudflare.",
       reach: "your server",
     });
     // The address DNS pointed at goes; the login and the confirmed host key stay (the server stays).
@@ -1669,7 +1691,9 @@ export async function destroyOwnServer(
     current = await recordTeardown(deps, plan, approvals, {
       summary:
         vm === undefined
-          ? "app removed from your server"
+          ? options.serverOff !== undefined
+            ? "app given up on your server, which gave no answer"
+            : "app removed from your server"
           : vm.released
             ? `app removed and its ${vm.noun} released`
             : `app and its ${vm.noun} removed`,
@@ -1692,16 +1716,20 @@ export async function destroyOwnServer(
       phase: "provision",
       target: name,
       detail:
-        vm === undefined
-          ? `app removed: ${plural(destroyed.length, "Cloudflare resource")} deleted, ${plural(hostSteps.length, "change")} on the server, ${plural(secretsRemoved.length, "deploy secret")} removed${deleteData ? ", app data deleted" : ", app data kept"}; the server itself stays`
-          : `app removed: ${plural(hostSteps.length, "change")} on the ${vm.noun}, then ${plural(destroyed.length, "resource")} ${vm.released ? `removed and the ${vm.noun} released, never deleted` : `deleted with the ${vm.noun}`}, ${plural(secretsRemoved.length, "deploy secret")} removed`,
+        vm === undefined && options.serverOff !== undefined
+          ? `app given up: nothing on the server was read or changed, ${plural(destroyed.length, "Cloudflare resource")} deleted, ${plural(secretsRemoved.length, "deploy secret")} removed`
+          : vm === undefined
+            ? `app removed: ${plural(destroyed.length, "Cloudflare resource")} deleted, ${plural(hostSteps.length, "change")} on the server, ${plural(secretsRemoved.length, "deploy secret")} removed${deleteData ? ", app data deleted" : ", app data kept"}; the server itself stays`
+            : `app removed: ${plural(hostSteps.length, "change")} on the ${vm.noun}, then ${plural(destroyed.length, "resource")} ${vm.released ? `removed and the ${vm.noun} released, never deleted` : `deleted with the ${vm.noun}`}, ${plural(secretsRemoved.length, "deploy secret")} removed`,
     });
     deps.reporter.success(
-      vm === undefined
-        ? `${name} is removed. Your server stays as it is otherwise; opscrew/plan.yaml records when.`
-        : vm.released
-          ? `${name} is removed, and ${vm.it} is released; opscrew/plan.yaml records when. Cancel it at ${vm.on} to stop its billing.`
-          : `${name} is removed, with the ${vm.noun} OpsCrew created for it; opscrew/plan.yaml records when.`,
+      vm === undefined && options.serverOff !== undefined
+        ? `OpsCrew's records of ${name} on your server are removed; nothing on the server was changed.`
+        : vm === undefined
+          ? `${name} is removed. Your server stays as it is otherwise; opscrew/plan.yaml records when.`
+          : vm.released
+            ? `${name} is removed, and ${vm.it} is released; opscrew/plan.yaml records when. Cancel it at ${vm.on} to stop its billing.`
+            : `${name} is removed, with the ${vm.noun} OpsCrew created for it; opscrew/plan.yaml records when.`,
     );
     // With the repository's last app at home, a pull request removes the outside check.
     homeLeft = [
@@ -1793,10 +1821,15 @@ export async function destroyOwnServer(
     removedApp: removeApp,
     others,
     portainer: facts?.portainer.installed ?? false,
-    files: await deploymentFiles(deps, plan),
+    files: options.moved === true ? undefined : await deploymentFiles(deps, plan),
     ...(shares !== undefined ? { firstApp: shares.app } : {}),
     ...(vm !== undefined ? { vm } : {}),
   });
+  if (vm === undefined && options.serverOff !== undefined) {
+    remaining.unshift(
+      `${name} on your server, with its data: the server gave no answer, so OpsCrew removed nothing there. If it comes back, the app there may start by itself. Stop it at once with \`docker compose down\` in ${appDirs(name).app}, before it works beside the app that runs elsewhere now.`,
+    );
+  }
   // The extra servers OpsCrew deleted: their snapshots and kept backups, by their names.
   remaining.push(...extraServersRemaining(given, snapshotIds, earlier, snapshots));
   // The cancelled extra servers, billed until their contracts end.
