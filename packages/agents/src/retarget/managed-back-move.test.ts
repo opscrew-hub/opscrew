@@ -141,9 +141,11 @@ describe.skipIf(!findExecutable("git"))("a move from AWS to a server (feature 10
     // The same after a cut, when the user then declines the way back.
     const cut = await switched();
     Object.assign(cut.kill, { on: "startApp", after: true });
+    const { answer } = cut.handler;
+    // The user doesn't say that the app there is off: it runs.
+    cut.handler.answer = (request) => !request.title.startsWith("Run shop on ") && answer(request);
     await abort(cut).catch(() => undefined);
     revive(cut);
-    const { answer } = cut.handler;
     cut.handler.answer = (request) => !request.title.startsWith("Go back to") && answer(request);
     expect((await caught(abort(cut))).message).toContain("was not approved. The app runs");
     atServer(cut);

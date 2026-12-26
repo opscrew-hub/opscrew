@@ -139,7 +139,9 @@ describe.skipIf(!findExecutable("git"))("which side runs on the way back from a 
       const h = await ready();
       // The deploy that starts the app on the server is the first thing after the copy.
       const { dispatchWorkflow } = h.github;
-      h.github.dispatchWorkflow = async () => {
+      h.github.dispatchWorkflow = async (...input) => {
+        if ((await recordOf(h)).turn?.copy !== "whole")
+          return dispatchWorkflow.apply(h.github, input);
         h.kill.dead = true;
         throw new Error("killed");
       };
@@ -210,7 +212,9 @@ describe.skipIf(!findExecutable("git"))("which side runs on the way back from a 
   it("22: no text says that an app serves which a cut way back stopped", async () => {
     const h = await switched();
     Object.assign(h.kill, { on: "docker compose stop app", after: true });
-    await abort(h).catch(() => undefined);
+    const { message } = await caught(abort(h));
+    expect(message).toContain("Your app is offline");
+    expect(message).not.toMatch(/ runs on | still serves/);
     Object.assign(h.kill, {
       at: Number.POSITIVE_INFINITY,
       on: undefined,
@@ -218,9 +222,9 @@ describe.skipIf(!findExecutable("git"))("which side runs on the way back from a 
       dead: false,
     });
     expect(running(h)).toEqual({ server: false, cloud: false });
-    const { message } = await caught(run(h));
-    expect(message).toContain("is being aborted");
-    expect(message).not.toMatch(/ runs on | still serves/);
+    // The cut run had begun to start it again: the next one does.
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect(running(h)).toEqual({ server: true, cloud: false });
   });
 
   it("23: takes and deletes no snapshot while the app moves", async () => {

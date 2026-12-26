@@ -336,7 +336,7 @@ export async function sayNotBack(
     const back =
       code === "APPROVAL_REFUSED"
         ? `Run \`${ABORT_COMMAND}\` again to go back, or \`${FINISH_COMMAND}\` to keep the app there.`
-        : `Look at ${from}, then run \`${ABORT_COMMAND}\` again. If it is gone for good, \`${FINISH_COMMAND}\` keeps the app on ${cloud}.`;
+        : `${gone ? reach.from : `Look at ${from}`}, then run \`${ABORT_COMMAND}\` again. If it is gone for good, \`${FINISH_COMMAND}\` keeps the app on ${cloud}.`;
     const next = silent ?? (visitors === "to" ? back : goneHint(texts));
     if (!gone || halted) {
       return fail(`The app runs on ${cloud} again, with its data. Nothing was deleted.`, next);

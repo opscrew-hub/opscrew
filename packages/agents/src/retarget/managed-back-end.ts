@@ -419,9 +419,10 @@ async function goBack(move: BackMove): Promise<RetargetResult | undefined> {
     approved = hash;
     await saveMove(base, { ...moveOf(base), step: "switched", abort: { step: "started" } });
   }
+  const asked = isWhole(await sides.read());
   let brought = await bringBack(sides, { loses: true });
-  // Before a visitor is sent there: without a copy of its data nothing has asked the app yet.
-  if (brought.at === "from" && !sides.data && !(await sides.answers("from"))) {
+  // Before a visitor is sent there: without a whole copy nothing has asked the app yet.
+  if (brought.at === "from" && !asked && !(await sides.answers("from"))) {
     brought = await orRunTo(sides, new TurnRefused("no-answer"));
   }
   if (brought.at !== "from") throw await notBack(move, brought, { halted });
