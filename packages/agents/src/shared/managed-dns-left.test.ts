@@ -41,7 +41,7 @@ async function setup(answers?: boolean[], env: Record<string, string> | undefine
   deps.fetch = cf.fake.fetch;
   const run = (
     outputs: Record<string, unknown> = AWS,
-    options: { plan?: DeployPlan; planOnly?: boolean } = {},
+    options: { plan?: DeployPlan; planOnly?: boolean; moving?: boolean } = {},
   ) =>
     removeEarlierDns(deps, {
       plan: options.plan ?? plan(),
@@ -49,6 +49,7 @@ async function setup(answers?: boolean[], env: Record<string, string> | undefine
       outputs,
       records: [appRecord(NEW, String(outputs.app_endpoint), "Points at the app.")],
       planOnly: options.planOnly === true,
+      moving: options.moving === true,
       command: "opscrew provision",
     });
   return { ...cf, add, handler, deps, run };
@@ -115,6 +116,22 @@ describe("the names an app on a managed cloud leaves (#607)", () => {
     // The next run finds none and asks nothing.
     await s.run();
     expect(s.handler.requests).toHaveLength(1);
+  });
+
+  it("stay during a move, which names them once, and go in a run after it", async () => {
+    const s = await setup();
+    const before = s.records();
+    expect(await s.run(AWS, { moving: true, planOnly: true })).toEqual({ applied: false });
+    expect(s.deps.reporter.text()).toBe("");
+    expect(await s.run(AWS, { moving: true })).toEqual({ applied: false });
+    expect(s.handler.requests).toEqual([]);
+    expect(s.records()).toEqual(before);
+    const said = s.deps.reporter.text();
+    expect(said).toContain(`shop leaves ${OLD} during its move`);
+    expect(said).toContain(`CNAME ${OLD} → ${LB}`);
+
+    expect(await s.run()).toEqual({ applied: true });
+    expect(s.records()).toEqual([]);
   });
 
   it("stay where they lead elsewhere, or where OpsCrew didn't write them", async () => {
