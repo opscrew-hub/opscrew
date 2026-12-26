@@ -115,7 +115,7 @@ A question that several files ask becomes one member. A cloud that needs neither
 - `iac-templates` gets `@opscrew/git-platforms` as a dependency, for `defaultHost` (today `codeberg.org`
   and `gitea.com` are written in two more files). `secops`, which it imports, has it already, and no Git
   package imports `iac-templates`, so there is no cycle. The lockfile changes by that link only. **The
-  lead approves this with the plan.**
+  lead approved this.**
 - The registry's own tables by id (`WORDING`, `PLANNING`, `bitbucketWording`) move into the packages.
   `gitPlatformWording()` and `gitPlatformPlanning()` stay as they are called.
 - **GitHub** is a registered platform like the others (`git-platforms/github`). What it has more of
@@ -206,7 +206,7 @@ way.
   engines (dump commands, users, replication), which a table wouldn't fix cheaply. One duplicate, which engines count as databases
   (`advise/rules/benchmark.ts:15`, `plan.ts:2709`), goes into T11912.
 
-### 6. Three differences, for the lead to accept
+### 6. Three differences, accepted by the lead (2026-12-26)
 
 1. **One enum in `plan.schema.json`:** the bucket providers' order becomes `r2, hetzner,
    digitalocean, contabo, garage` (today `digitalocean` comes before `hetzner` there, and after it in the list for copies, so
@@ -219,8 +219,7 @@ way.
    this file, so no installed plan has its hash. **T11910 therefore has to be in 0.2.18:** after that release, the same change
    would show in the host plan of every app with such a pool. `bundle.ts` stays byte-identical.
 
-Without a yes to the first two: the enum keeps a written order that a test compares with the generated ids, and
-`offsite.ts` keeps its own two texts.
+All three are accepted, and so are the departure in decision 3 and the workspace link in decision 2.
 
 ## What each takes afterwards
 
