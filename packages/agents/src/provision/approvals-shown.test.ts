@@ -66,6 +66,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "domain/project.ts": { elsewhere: 1 },
   "game-migrate/end.ts": { elsewhere: 1 },
   "game-migrate/run.ts": { elsewhere: 1 },
+  "game-steam/guard.ts": { elsewhere: 1 },
   "gcp/operations.ts": { elsewhere: 1 },
   "gcp/provision.ts": { planned: 1 },
   "gitea/run.ts": { elsewhere: 2 },
