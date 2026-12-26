@@ -323,8 +323,9 @@ describe("deploy_telemetry", () => {
     const atCap = `${appSecret.slice(6)}\n${"z".repeat(LIMITS.outputBytes - appSecret.length + 4)}\n`;
     expect(Buffer.byteLength(atCap)).toBe(LIMITS.outputBytes);
     await writeFile(join(h.root, "deploy-output"), atCap);
+    // No poll between the emptied file and the new lines: a poll still reading the empty file makes
+    // the next one skip, and the test's clock brings no other (the agent's does, each second).
     await writeFile(join(h.root, "deploy-progress"), "");
-    h.clock.advance(1000);
     await h.progress(["951", "start", "running", s(0)], ["951", "start", "failed", s(1)]);
     await until(() => h.of("deploy_output").some((part) => part.deploy === "951"));
     await settle();

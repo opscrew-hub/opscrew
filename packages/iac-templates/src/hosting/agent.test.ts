@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { agentSkipReason } from "./__fixtures__/account";
-import { AGENT_SH, type AgentSettings, renderAgentSettings } from "./agent";
+import { AGENT_SH, type AgentSettings, agentScript, renderAgentSettings } from "./agent";
 
 const LARAVEL: AgentSettings = {
   app: "notes",
@@ -34,6 +34,21 @@ const STATIC_SITE: AgentSettings = {
 };
 
 const bash = agentSkipReason() === undefined;
+
+describe("agentScript", () => {
+  it("gives the release command a limit, and leaves the agent of an app without one alone (#622)", () => {
+    expect(agentScript(renderAgentSettings(STATIC_SITE))).toBe(AGENT_SH);
+    const command = { ...STATIC_SITE, releaseCommand: "npm run migrate" };
+    const limited = agentScript(renderAgentSettings(command));
+    expect(limited).toContain('timeout -s KILL 3600 bash -c "$RELEASE_COMMAND" 9>&-');
+    const [before, after] = limited.split(/^ {4}local began=\$SECONDS\n[\s\S]*?^ {4}\}\n/m);
+    expect(AGENT_SH.startsWith(before ?? "none")).toBe(true);
+    expect(AGENT_SH.endsWith(after ?? "none")).toBe(true);
+    if (!bash) return;
+    const result = spawnSync("bash", ["-n"], { input: limited, encoding: "utf8" });
+    expect(result.stderr).toBe("");
+  });
+});
 
 describe("AGENT_SH", () => {
   it("is one bash function run on its last line", () => {

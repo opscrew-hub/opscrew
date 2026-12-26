@@ -13,6 +13,8 @@ const RUN_URL = "https://github.com/acme/shop/actions/runs/42";
 /** GitHub's dispatch and wait, finishing the run with `conclusion` (or throwing `fails`). */
 function workflowApi(o: { conclusion?: string | null; fails?: Error; waits?: boolean } = {}) {
   const calls: string[] = [];
+  /** How long each wait may take. */
+  const waits: (number | undefined)[] = [];
   /** `OPSCREW_DEPLOY_PAUSED`, and what it becomes once the run was dispatched. */
   const pause: { now?: string; later?: string } = {};
   const api: Pick<
@@ -30,6 +32,7 @@ function workflowApi(o: { conclusion?: string | null; fails?: Error; waits?: boo
     },
     async waitForWorkflowRun(_owner, _repo, options) {
       calls.push(`wait ${options.runId}`);
+      waits.push(options.timeoutMs);
       if (o.waits) await options.onWaiting?.(RUN_URL);
       if (o.fails !== undefined) throw o.fails;
       return {
@@ -39,7 +42,7 @@ function workflowApi(o: { conclusion?: string | null; fails?: Error; waits?: boo
       };
     },
   };
-  return { api, calls, pause };
+  return { api, calls, pause, waits };
 }
 
 const TEXTS = {
@@ -215,5 +218,22 @@ describe("a deploy the pause skips", () => {
     // Its files are on the default branch, never on the branch its plan only keeps.
     expect((refused as OpsCrewError).hint).toContain("once trunk holds this computer's");
     expect(promoted.calls).toEqual([]);
+  });
+});
+
+describe("dispatchAndWaitDeployWorkflow", () => {
+  it("waits a release command's whole time longer for the run", async () => {
+    const plan = testPlan();
+    const { api, waits } = workflowApi();
+    const how = { inputs: {}, purpose: "for the new host", still: "", hint: "Fix it." };
+    for (const app of [plan.app, { ...plan.app, releaseCommand: "npm run migrate" }]) {
+      await dispatchAndWaitDeployWorkflow({
+        deps: await createTestPhaseDeps(),
+        github: { api, owner: "acme", repo: "shop" },
+        plan: { ...plan, app },
+        how,
+      });
+    }
+    expect(waits).toEqual([30 * 60_000, 90 * 60_000]);
   });
 });

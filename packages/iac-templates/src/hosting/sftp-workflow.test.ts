@@ -114,7 +114,7 @@ describe("renderSftpWorkflow", () => {
   it("uploads to its own folder, switches with ln -s and rename, checks, keeps 3 and writes the status", () => {
     const script = deployStep(doc(PHP)).run ?? "";
     expect(script).toContain(
-      'sftp -b - -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=\\"$work/known_hosts\\"" -o IdentitiesOnly=yes -i "$work/key" "$login"',
+      'sftp -b - -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=\\"$work/known_hosts\\"" -o IdentitiesOnly=yes -i "$work/key" "$login"',
     );
     expect(script).toContain(
       '@put -r %s %s\\n\' "$(q "$work/release")" "$(q "$FOLDER/releases/$release")"',

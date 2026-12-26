@@ -4,7 +4,7 @@
  */
 import type { GitHubClient } from "@opscrew/connector-github";
 import { type ErrorCode, OpsCrewError, realSleep } from "@opscrew/core";
-import { deployJobName } from "@opscrew/iac-templates";
+import { deployJobName, RELEASE_LIMIT_MINUTES } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
@@ -13,6 +13,15 @@ import { codeOf, hintOf, reasonOf } from "./errors";
 /** What a run that may have deployed, or did not, says of OpsCrew's record. */
 export const NOT_RECORDED = "OpsCrew did not record the image as running.";
 const NOTHING = "Nothing was deployed.";
+
+/**
+ * How long OpsCrew waits for a run of `plan`'s deploy workflow: 30 minutes, and with a release
+ * command the whole time that one may take besides (#622). The run itself goes on after it.
+ */
+export function deployWaitMs(plan: Pick<DeployPlan, "app">): number {
+  const release = plan.app.releaseCommand === undefined ? 0 : RELEASE_LIMIT_MINUTES;
+  return (30 + release) * 60_000;
+}
 
 /** The repository the workflow runs in, with the GitHub calls a dispatch needs. */
 export interface DispatchRepository {
@@ -34,6 +43,8 @@ export interface DispatchInput {
   command: string;
   /** The audit entry's detail once GitHub accepted the dispatch. */
   detail: string;
+  /** How long to wait for the run ({@link deployWaitMs}). */
+  timeoutMs: number;
   /** What the workflow's verify job checks before its deploy job, named when the run fails. */
   verifies?: string;
 }
@@ -167,6 +178,7 @@ export async function dispatchAndFollow(
       workflowFile,
       ref,
       runId: dispatched.runId,
+      timeoutMs: input.timeoutMs,
       onWaiting: (url) =>
         deps.reporter.info(
           `${target}'s deploy run waits in GitHub for a required reviewer: approve it at ${url}. OpsCrew follows the run and records the image once it succeeded.`,
@@ -409,9 +421,12 @@ export async function followDeploy(
   deps: PhaseDeps,
   plan: DeployPlan,
   github: DispatchRepository & JobsRepository,
-  input: DispatchInput & DeployedTexts,
+  input: Omit<DispatchInput, "timeoutMs"> & DeployedTexts,
 ): ReturnType<typeof dispatchAndFollow> {
-  const run = await dispatchAndFollow(deps, github, input);
+  const run = await dispatchAndFollow(deps, github, {
+    ...input,
+    timeoutMs: deployWaitMs(plan),
+  });
   if (run.status === "deployed") await requireDeployed(deps, plan, github, run, input);
   return run;
 }

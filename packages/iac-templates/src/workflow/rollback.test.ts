@@ -2494,7 +2494,9 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       "A rollback runs no release command: the data and the schema stay as they are.";
     /** The calls only the release command makes: the one-off container and its image. */
     const releaseCall = (call: string) =>
-      call === "docker compose run --rm --no-deps -T release" || call.startsWith("run image=");
+      call === "docker compose run --rm --no-deps -T release" ||
+      call.startsWith("run image=") ||
+      (call.startsWith("docker ps ") && call.includes("compose.service=release "));
     /** The fake's calls with the test's folder, which each setUp makes anew, as `WORK`. */
     const calls = () => dockerCalls().replaceAll(work, "WORK").split("\n");
     /** OLD running with its workers and cron, and an earlier release's output on the server. */
