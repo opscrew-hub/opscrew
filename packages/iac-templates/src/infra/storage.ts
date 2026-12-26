@@ -1,8 +1,15 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are HCL interpolation, not JavaScript templates.
-import type { ProviderRequirement } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import type {
+  BackupStorageProviderId,
+  ObjectStorageProviderId,
+  ProviderObjectStorageSpec,
+  ProviderRequirement,
+} from "@opscrew/contracts";
+import { listText, OpsCrewError } from "@opscrew/core";
 import { backupsBucketOf, type DeployPlan, type SnapshotOffsite } from "@opscrew/plan-schema";
+import { cloudProvider } from "@opscrew/providers";
 import { OFFSITE_PREFIX } from "../offsite";
+import { byStorageProvider, providerStorage } from "../prices";
 import { wrongTarget } from "../providers";
 import type { RenderContext, RenderedFile } from "../types";
 import { planFilePath } from "../workflow/shared";
@@ -19,7 +26,7 @@ import {
 import type { MoveLayoutName } from "./layouts";
 
 /** The object storage OpsCrew creates a bucket for through the `storage` root. */
-export type BucketProvider = "r2" | "digitalocean" | "hetzner" | "contabo";
+export type BucketProvider = "r2" | ObjectStorageProviderId;
 
 /** A bucket of the plan (`storage.objectStorage`, `retarget.from.objectStorage`). */
 type ObjectStorage = NonNullable<NonNullable<DeployPlan["storage"]>["objectStorage"]>;
@@ -37,15 +44,32 @@ export function providerBucket(plan: Pick<DeployPlan, "storage">): ProviderBucke
 /** A bucket at a cloud provider's S3-compatible storage, reached through the `aws` provider. */
 type S3Bucket = ProviderBucket & { provider: Exclude<BucketProvider, "r2"> };
 
+/** The object storage of the cloud provider `id`, which must sell one. */
+function s3Service(id: string): ProviderObjectStorageSpec {
+  const service = providerStorage(id);
+  if (service === undefined) throw wrongTarget(`OpsCrew creates no bucket at ${id}.`);
+  return service;
+}
+
+/** Whether a move can take a bucket along: only one whose key the user makes, not an order's. */
+const movable = ({ key }: ProviderObjectStorageSpec) => key.made === "console";
+
 /**
- * `bucket` at an S3-compatible provider. A move (`moving`) takes a bucket only between Hetzner and
- * DigitalOcean: anything else throws {@link wrongTarget}.
+ * `bucket` at an S3-compatible provider. A move (`moving`) takes a bucket only between providers
+ * where it is {@link movable}: anything else throws {@link wrongTarget}.
  */
 function s3Bucket(bucket: ObjectStorage | undefined, moving: boolean): S3Bucket {
-  const movable = bucket?.provider === "hetzner" || bucket?.provider === "digitalocean";
-  if (bucket === undefined || bucket.provider === "garage" || (moving && !movable)) {
+  const service = bucket === undefined ? undefined : providerStorage(bucket.provider);
+  if (
+    bucket === undefined ||
+    bucket.provider === "garage" ||
+    (moving && !(service && movable(service)))
+  ) {
+    const names = Object.values(
+      byStorageProvider((one) => (movable(one) ? [one.name] : [])),
+    ).flat();
     throw wrongTarget(
-      "A bucket moves only between Hetzner Object Storage and DigitalOcean Spaces, and both the bucket being left and the new one must be there.",
+      `A bucket moves only between ${listText(names)}, and both the bucket being left and the new one must be there.`,
     );
   }
   return bucket as S3Bucket;
@@ -63,41 +87,6 @@ const AWS_PROVIDER: ProviderRequirement = {
   source: "hashicorp/aws",
   version: "~> 6.69",
 };
-
-/** The S3-compatible services OpsCrew reaches through the `aws` provider. */
-const S3_SERVICES = {
-  digitalocean: {
-    name: "DigitalOcean Spaces",
-    endpoint: (region: string) => `https://\${var.${region}}.digitaloceanspaces.com`,
-    regionDescription: (what: string) => `Spaces region of ${what}, for example fra1.`,
-    providerRegion: (_region: string) => [
-      "  # Spaces creates buckets only with us-east-1 here; the endpoint picks the real region.",
-      '  region = "us-east-1"',
-    ],
-  },
-  hetzner: {
-    name: "Hetzner Object Storage",
-    endpoint: (region: string) => `https://\${var.${region}}.your-objectstorage.com`,
-    regionDescription: (what: string) =>
-      `Hetzner Object Storage location of ${what}, for example fsn1.`,
-    providerRegion: (region: string) => [`  region = var.${region}`],
-  },
-  contabo: {
-    name: "Contabo Object Storage",
-    // The storage's own s3Url, which Contabo answers when it is ordered (never built here).
-    endpoint: (_region: string) => "${var.endpoint}",
-    regionDescription: (what: string) =>
-      `Contabo Object Storage's S3 endpoint of ${what} (its s3Url, for example https://eu2.contabostorage.com), which OpsCrew reads from Contabo's API and sets as TF_VAR_endpoint when it runs the engine.`,
-    providerRegion: (_region: string) => [
-      "  # The endpoint picks Contabo's storage; requests are signed for us-east-1 (unverified live).",
-      '  region = "us-east-1"',
-    ],
-  },
-} as const;
-
-/** The variable a provider's S3 endpoint is built from: Contabo's whole endpoint, else the region. */
-const endpointVariable = (provider: S3Bucket["provider"]) =>
-  provider === "contabo" ? "endpoint" : "region";
 
 const NEVER_DESTROYED = [
   "# Never destroyed by a plan: OpsCrew deletes the bucket and its files only when you ask it to",
@@ -209,7 +198,8 @@ function moveShape(name: MoveLayoutName, next: S3Bucket, old: S3Bucket): S3Shape
 
 /** The `provider "aws"` block reaching `bucket`'s service; `previous` makes it the alias. */
 function s3Provider(bucket: Pick<S3Bucket, "provider">, previous: boolean): string[] {
-  const service = S3_SERVICES[bucket.provider];
+  const service = s3Service(bucket.provider);
+  const { name } = cloudProvider(bucket.provider);
   const region = previous ? "previous_region" : "region";
   return [
     ...(previous
@@ -218,9 +208,9 @@ function s3Provider(bucket: Pick<S3Bucket, "provider">, previous: boolean): stri
           `# service's key from the ${PREVIOUS_BUCKET_PROFILE} profile of the shared credentials file`,
           "# (AWS_SHARED_CREDENTIALS_FILE), so it is never stored in files, plans or state either.",
         ]
-      : bucket.provider === "contabo"
+      : service.key.made === "ordered"
         ? [
-            "# Contabo made the storage's key with it, and OpsCrew reads it through Contabo's API: the",
+            `# ${name} made the storage's key with it, and OpsCrew reads it through ${name}'s API: the`,
             "# provider reads it from the AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY environment",
             "# variables, so it is never stored in files, plans or state.",
           ]
@@ -230,10 +220,12 @@ function s3Provider(bucket: Pick<S3Bucket, "provider">, previous: boolean): stri
           ]),
     'provider "aws" {',
     ...(previous ? ['  alias   = "previous"', `  profile = "${PREVIOUS_BUCKET_PROFILE}"`, ""] : []),
-    ...service.providerRegion(region),
+    ...(service.signing === undefined
+      ? [`  region = var.${region}`]
+      : [`  # ${service.signing.note}`, `  region = "${service.signing.region}"`]),
     "",
     "  endpoints {",
-    `    s3 = "${service.endpoint(region)}"`,
+    `    s3 = "${service.endpoint?.(`\${var.${region}}`) ?? "${var.endpoint}"}"`,
     "  }",
     "",
     `  # ${service.name} speaks S3 but is not AWS: no AWS account, region or key checks.`,
@@ -336,9 +328,10 @@ function s3Variables(shape: S3Shape): { specs: VariableSpec[]; values: Record<st
   }
   if (shape.provider) {
     const { provider } = shape.provider;
-    const description = S3_SERVICES[provider].regionDescription("the bucket");
-    if (endpointVariable(provider) === "endpoint") {
-      // Known only from Contabo's answer, never from the plan: the engine gets it as TF_VAR_endpoint.
+    const service = s3Service(provider);
+    const description = service.regionDescription("the bucket");
+    if (service.endpoint === undefined) {
+      // Known only from the order's answer, never from the plan: the engine gets it as TF_VAR_endpoint.
       specs.push({ name: "endpoint", type: "string", description });
     } else {
       add({ name: "region", type: "string", description }, shape.provider.region);
@@ -351,7 +344,7 @@ function s3Variables(shape: S3Shape): { specs: VariableSpec[]; values: Record<st
     );
   }
   if (shape.alias) {
-    const service = S3_SERVICES[shape.alias.provider];
+    const service = s3Service(shape.alias.provider);
     add(
       {
         name: "previous_region",
@@ -396,21 +389,20 @@ function bucketRootDir(
  * POST:
  * - R2: `cloudflare_r2_bucket` through the Cloudflare provider (`CLOUDFLARE_API_TOKEN`, as in the
  *   other roots); needs `ctx.cloudflare.accountId`.
- * - Spaces and Hetzner: `aws_s3_bucket` through `hashicorp/aws` at the provider's S3 endpoint,
+ * - a cloud provider's storage: `aws_s3_bucket` through `hashicorp/aws` at the provider's S3 endpoint,
  *   path-style, with AWS's account, region and key checks off. The user's key reaches the provider
  *   only as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the engine's environment, so no key
  *   is in a rendered file, a saved plan or the state.
- * - Contabo: the same, at the variable `endpoint` (the storage's s3Url, which only Contabo's
- *   answer gives, so OpsCrew sets it as `TF_VAR_endpoint` with the key Contabo made with the
- *   storage when it runs the engine; it is not in the values file).
+ * - one OpsCrew orders (its definition has no `endpoint`): the same, at the variable `endpoint`
+ *   (which only the provider's answer gives, so OpsCrew sets it as `TF_VAR_endpoint` with the key
+ *   the provider made with the storage when it runs the engine; it is not in the values file).
  *
  * The bucket has `prevent_destroy`: no plan, a destroy included, deletes it or its files. With
  * `deleteData` (`opscrew destroy --delete-data`) it is rendered without it, for the destroy plan
  * the user approves. The aws provider's bucket always has `force_destroy`, which the provider reads
  * from the state when the bucket is destroyed; R2 deletes only an empty bucket.
  *
- * While the bucket moves (`plan.retarget.from.objectStorage`, the bucket being left, between
- * Hetzner and DigitalOcean), the root holds both buckets: the new one (`storage.objectStorage`) as
+ * While the bucket moves (`plan.retarget.from.objectStorage`, the bucket being left), the root holds both buckets: the new one (`storage.objectStorage`) as
  * `aws_s3_bucket.this` through the default `aws` provider, and the one being left as
  * `aws_s3_bucket.previous` (variables `previous_bucket`, `previous_region`) with `prevent_destroy`,
  * through the `aws.previous` provider at its own service's endpoint, which reads that service's key
@@ -499,13 +491,13 @@ function rootFiles(
 
 /**
  * Whether the off-server copy's storage at `provider` expires old copies itself, through the
- * `backups` root's lifecycle rule (Hetzner, with versioning; R2, which has none). Where it does
- * not (DigitalOcean Spaces, untested live: neither; the user's own bucket or SFTP machine, which
- * OpsCrew never configures), `snapshot.sh` deletes the copies older than the retention after each
+ * `backups` root's lifecycle rule (R2; a cloud provider's as its definition says, with versioning).
+ * Where it does not (also the user's own bucket or SFTP machine, which OpsCrew never configures),
+ * `snapshot.sh` deletes the copies older than the retention after each
  * upload (024 plan.md 7.).
  */
 export function offsiteExpires(provider: SnapshotOffsite["provider"]): boolean {
-  return provider === "r2" || provider === "hetzner";
+  return provider === "r2" || providerStorage(provider)?.backups?.expires === true;
 }
 
 /**
@@ -561,10 +553,10 @@ function r2Backups(): string[] {
 }
 
 /**
- * The bucket at Hetzner or Spaces (the root's own provider, with the bucket's key) and, where the
+ * The bucket at a cloud provider (the root's own provider, with the bucket's key) and, where the
  * provider expires copies ({@link offsiteExpires}), versioning and the lifecycle rule.
  */
-function s3Backups(provider: "hetzner" | "digitalocean"): string[] {
+function s3Backups(provider: BackupStorageProviderId): string[] {
   const bucket = [
     ...BACKUPS_COMMENT,
     'resource "aws_s3_bucket" "this" {',
@@ -591,7 +583,7 @@ function s3Backups(provider: "hetzner" | "digitalocean"): string[] {
         "  bucket     = aws_s3_bucket.this.id",
         "  depends_on = [aws_s3_bucket_versioning.this]",
         "",
-        "  # Empty: the provider sends no transition-size header, which Hetzner never reads back, so",
+        `  # Empty: the provider sends no transition-size header, which ${cloudProvider(provider).name} never reads back, so`,
         "  # the provider's check that the rule is in place would wait until it times out.",
         '  transition_default_minimum_object_size = ""',
         "",
@@ -629,10 +621,10 @@ function s3Backups(provider: "hetzner" | "digitalocean"): string[] {
  * `prevent_destroy` always: OpsCrew never deletes the copies.
  * - R2: `cloudflare_r2_bucket` through the Cloudflare provider (`CLOUDFLARE_API_TOKEN`), with a
  *   lifecycle rule deleting copies `days` after their upload; needs `ctx.cloudflare.accountId`.
- * - Hetzner: `aws_s3_bucket` through `hashicorp/aws` at its endpoint, as the `storage` root's
+ * - a cloud provider's storage: `aws_s3_bucket` through `hashicorp/aws` at its endpoint, as the `storage` root's
  *   (the bucket's own key in `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`), with versioning and
- *   a lifecycle rule expiring copies and their older versions after `days`.
- * - Spaces: the bucket alone; `snapshot.sh` deletes old copies ({@link offsiteExpires}).
+ *   a lifecycle rule expiring copies and their older versions after `days` where the storage does
+ *   that ({@link offsiteExpires}); elsewhere the bucket alone, and `snapshot.sh` deletes old copies.
  * Deterministic; contains no secrets.
  */
 export function renderBackups(plan: DeployPlan, ctx: RenderContext): RenderedFile[] {
@@ -651,7 +643,7 @@ export function renderBackups(plan: DeployPlan, ctx: RenderContext): RenderedFil
     });
     values.cloudflare_account_id = accountId(ctx);
   } else {
-    const service = S3_SERVICES[provider];
+    const service = s3Service(provider);
     variables.push({
       name: "region",
       type: "string",

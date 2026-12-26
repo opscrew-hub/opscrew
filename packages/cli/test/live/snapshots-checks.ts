@@ -19,7 +19,7 @@ import {
   type ProviderBucket,
   RCLONE_NOT_FOUND,
   r2Endpoint,
-  STORAGE_ENDPOINTS,
+  storageEndpoint,
 } from "@opscrew/agents";
 import {
   appDir,
@@ -572,7 +572,7 @@ export class BackupsBucket implements CopyStore {
     private readonly root = `${name}/${OFFSITE_PREFIX}`,
   ) {
     const endpoint =
-      provider === "r2" ? r2Endpoint(accountId) : STORAGE_ENDPOINTS.hetzner?.(region);
+      provider === "r2" ? r2Endpoint(accountId) : storageEndpoint({ provider, region }, undefined);
     if (endpoint === undefined) throw new Error("OpsCrew knows no endpoint for Hetzner's buckets.");
     this.endpoint = endpoint;
     this.rclone = offsiteRclone({ provider, region }, endpoint, key);
