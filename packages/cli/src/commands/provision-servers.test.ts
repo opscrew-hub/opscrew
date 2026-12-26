@@ -167,7 +167,7 @@ describe("opscrew provision --server-lost in a script", () => {
     const terminal = projectContext(project, { interactive: true });
     const paths = resolveProjectPaths(root, { env: terminal.env });
     const before = await record();
-    expect(await run(terminal, "provision", "--server-lost", "old")).toBe(1);
+    expect(await run(terminal, "provision", "--server-lost", "old")).toBe(2);
     expect(terminal.errors).toContain("arma3server needs a Steam login");
     expect(terminal.errors).toContain("Nothing was changed.");
     expect(terminal.output).not.toContain("Server old is given up");
