@@ -149,7 +149,7 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
   const reachesServer =
     runnerLabels === undefined
       ? []
-      : pinnedTarget === undefined || pinnedTarget === "unpinned"
+      : pinnedTarget === undefined
         ? sshPreamble(plan, 22, { pinnedTarget: "unpinned" }).slice(1)
         : [
             `DEPLOY_HOST=${shellQuote(pinnedTarget.host.trim())}`,

@@ -986,7 +986,7 @@ describe("Azure Pipelines at home, from the user's own pool (#638)", () => {
     const reach = build[1] as Step;
     expect(reach.env).toEqual({
       OPSCREW_HOST: "$(OPSCREW_HOST)",
-      OPSCREW_KNOWN_HOSTS: "$(OPSCREW_KNOWN_HOSTS)",
+      OPSCREW_SSH_KNOWN_HOSTS: "$(OPSCREW_SSH_KNOWN_HOSTS)",
     });
     expect(reach.script).not.toMatch(MACRO);
     // Away from home the file is as it was, on the user's pool too.
@@ -1007,7 +1007,7 @@ describe("Azure Pipelines at home, from the user's own pool (#638)", () => {
             ...process.env,
             AGENT_TEMPDIRECTORY: dir.replaceAll("\\", "/"),
             OPSCREW_HOST: "192.168.1.20",
-            OPSCREW_KNOWN_HOSTS: "192.168.1.20 ssh-ed25519 AAAA",
+            OPSCREW_SSH_KNOWN_HOSTS: "192.168.1.20 ssh-ed25519 AAAA",
             SSH_ANSWER: answer,
           },
         });

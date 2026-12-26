@@ -453,7 +453,7 @@ describe("design for a server at home", () => {
         "--set cicd.runnerLabels=<label>,<label>",
       ],
       [
-        { provider: "azure-pipelines", registry: "acr", registryHost: "acme.azurecr.io" },
+        { provider: "azure-pipelines", registry: "acr", registryHost: "acmeshop.azurecr.io" },
         { pool: "Home" },
         "--set cicd.pool=<pool>",
       ],
