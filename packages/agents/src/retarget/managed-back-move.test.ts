@@ -190,8 +190,11 @@ describe.skipIf(!findExecutable("git"))("a move from AWS to a server (feature 10
     const name = `opscrew-move-dump-${APP}`;
     volumes.set(name, { labels: {}, files: new Map() });
     const plan = await planOf(h);
-    const own = { ...plan.target, provider: "own" } as typeof plan.target;
-    await writeArtifact("plan", h.paths.files.plan, { ...plan, target: own });
+    const own = { mode: "vps-compose", arch: "amd64", access: "public", edge: "caddy" } as const;
+    await writeArtifact("plan", h.paths.files.plan, {
+      ...plan,
+      target: { provider: "own", ...own },
+    });
     await abort(h).catch(() => undefined);
     expect([...volumes.keys()]).not.toContain(name);
   });
