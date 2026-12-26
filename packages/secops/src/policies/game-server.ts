@@ -39,6 +39,7 @@ import {
   LinuxGsmPortSchema,
   type LinuxGsmRconGame,
   linuxGsmRconGame,
+  linuxGsmRconGrantIssues,
   linuxGsmRconRefusal,
   linuxGsmRconTransport,
   normalizeGameRelativePath,
@@ -93,7 +94,14 @@ function rconPolicies(
 ): PolicyResult[] {
   const rcon = rawRcon(agent) ?? {};
   const transport =
-    own !== undefined ? linuxGsmRconTransport(own) : rcon.protocol === "bercon" ? "udp" : "tcp";
+    own !== undefined
+      ? linuxGsmRconTransport(own)
+      : typeof rcon.protocol === "string" &&
+          ([...GAME_RCON_PROTOCOLS, ...LINUXGSM_RCON_PROTOCOLS] as readonly string[]).includes(
+            rcon.protocol,
+          )
+        ? linuxGsmRconTransport({ protocol: rcon.protocol as LinuxGsmRconGame["protocol"] })
+        : "tcp";
   const onPublicPort = own?.port === "public";
   const port = Number.isInteger(rcon.port) && Number(rcon.port) >= 1 ? Number(rcon.port) : 0;
   const variable = typeof rcon.passwordVar === "string" ? rcon.passwordVar : undefined;
@@ -156,18 +164,20 @@ function rconCombinationPolicy(
 ): PolicyResult {
   const issues: string[] = [];
   const dialects: Readonly<Record<string, GameRconDialect>> = GAME_RCON_DIALECTS;
-  const nativeConsole = gameServer?.runtime === "linuxgsm" && agent.console === "rcon";
-  // Some protocols only games on bare metal speak (#601).
-  const protocols: readonly unknown[] = nativeConsole
-    ? [...GAME_RCON_PROTOCOLS, ...LINUXGSM_RCON_PROTOCOLS]
-    : GAME_RCON_PROTOCOLS;
-  const dialectList = GAME_RCON_DIALECT_IDS.join(", ");
-  const protocol = rcon.protocol ?? "source";
+  const native = gameServer?.runtime === "linuxgsm";
+  const nativeConsole = native && agent.console === "rcon";
   const dialectId = rcon.dialect;
   const dialect =
     typeof dialectId === "string" && Object.hasOwn(dialects, dialectId)
       ? dialects[dialectId]
       : undefined;
+  // Some protocols only games on bare metal speak (#601, #634).
+  const protocols: readonly unknown[] =
+    native && (nativeConsole || dialect !== undefined)
+      ? [...GAME_RCON_PROTOCOLS, ...LINUXGSM_RCON_PROTOCOLS]
+      : GAME_RCON_PROTOCOLS;
+  const dialectList = GAME_RCON_DIALECT_IDS.join(", ");
+  const protocol = rcon.protocol ?? "source";
   if (!protocols.includes(protocol)) {
     issues.push(
       `gameServer.agent.rcon.protocol is ${JSON.stringify(String(protocol).slice(0, 64))}; set one of ${protocols.join(", ")}, or leave it out for source`,
@@ -183,19 +193,24 @@ function rconCombinationPolicy(
       `gameServer.agent.rcon.protocol is ${rcon.protocol === undefined ? "left out, which means source" : String(protocol)}, but dialect ${dialectId} speaks ${dialect.protocol}; set protocol: ${dialect.protocol}`,
     );
   }
-  if (gameServer?.runtime === "linuxgsm") {
+  if (native) {
     const lgsm =
       gameServer.linuxgsm !== null && typeof gameServer.linuxgsm === "object"
         ? (gameServer.linuxgsm as Record<string, unknown>)
         : {};
-    const own = linuxGsmRconGame(
-      typeof lgsm.serverScript === "string" ? lgsm.serverScript : undefined,
-    );
+    const serverScript = typeof lgsm.serverScript === "string" ? lgsm.serverScript : undefined;
+    const own = linuxGsmRconGame(serverScript);
     if (agent.console === "rcon" && own !== undefined) {
-      // #600: the game's own entry says its protocol, and it needs no dialect.
-      if (dialectId !== undefined) {
+      // #600, #634: the game's own entry says its protocol; a dialect is allowed when it matches.
+      if (
+        dialectId !== undefined &&
+        dialect !== undefined &&
+        (dialect.nativeServerScripts === undefined ||
+          serverScript === undefined ||
+          !dialect.nativeServerScripts.includes(serverScript))
+      ) {
         issues.push(
-          "gameServer.agent.rcon.dialect goes with no console: rcon on bare metal; remove it",
+          `gameServer.agent.rcon.dialect ${dialectId} isn't ${String(lgsm.serverScript)}'s; remove it`,
         );
       } else if (protocols.includes(protocol) && protocol !== own.protocol) {
         issues.push(
@@ -206,15 +221,23 @@ function rconCombinationPolicy(
       issues.push(
         `natively, gameServer.agent.rcon serves only controls, which need its dialect; set gameServer.agent.rcon.dialect (${dialectList}) with its protocol, or remove rcon`,
       );
-    } else if (dialect !== undefined && dialect.nativeServerScript === undefined) {
-      issues.push(
-        `gameServer.agent.rcon.dialect is ${dialectId}, which OpsCrew reaches only in Docker; remove rcon, or set runtime: "docker"`,
-      );
-    } else if (dialect !== undefined && lgsm.serverScript !== dialect.nativeServerScript) {
-      issues.push(
-        `gameServer.agent.rcon with dialect ${dialectId} is only for linuxgsm.serverScript: ${dialect.nativeServerScript}, not ${JSON.stringify(String(lgsm.serverScript).slice(0, 64))}; remove rcon, or set runtime: "docker"`,
-      );
+    } else if (dialect !== undefined) {
+      const scripts = dialect.nativeServerScripts;
+      if (scripts === undefined || scripts.length === 0) {
+        issues.push(
+          `gameServer.agent.rcon.dialect is ${dialectId}, which OpsCrew reaches only in Docker; remove rcon, or set runtime: "docker"`,
+        );
+      } else if (serverScript === undefined || !scripts.includes(serverScript)) {
+        const listed = scripts.length === 1 ? scripts[0] : scripts.join(", ");
+        issues.push(
+          `gameServer.agent.rcon with dialect ${dialectId} is only for linuxgsm.serverScript: ${listed}, not ${JSON.stringify(String(lgsm.serverScript).slice(0, 64))}; remove rcon, or set runtime: "docker"`,
+        );
+      }
     }
+  } else if (dialect !== undefined && !dialect.docker) {
+    issues.push(
+      `gameServer.agent.rcon.dialect is ${dialectId}, which OpsCrew reaches only on bare metal (runtime: "linuxgsm"); remove rcon, or set runtime: "linuxgsm"`,
+    );
   } else if (agent.console !== "rcon" && dialectId === undefined) {
     issues.push(
       `gameServer.agent.rcon with console: ${String(agent.console ?? "attach").slice(0, 64)} serves only controls, which need its dialect; set gameServer.agent.rcon.dialect (${dialectList}) with its protocol, set console: rcon, or remove rcon`,
@@ -1022,7 +1045,9 @@ export function evaluateGameServerPolicies(
     const native = rawRuntime === "linuxgsm";
     const lgsm = rawGameServer?.linuxgsm as { serverScript?: unknown } | null | undefined;
     const own =
-      native && agent.console === "rcon" && typeof lgsm?.serverScript === "string"
+      native &&
+      (agent.console === "rcon" || rcon?.dialect !== undefined) &&
+      typeof lgsm?.serverScript === "string"
         ? linuxGsmRconGame(lgsm.serverScript)
         : undefined;
     results.push(...rconPolicies(agent, deployPlan.app, native, own));
@@ -1032,6 +1057,31 @@ export function evaluateGameServerPolicies(
     (rcon.protocol !== undefined || rcon.dialect !== undefined || agent.console !== "rcon")
   ) {
     results.push(rconCombinationPolicy(agent, rcon, rawGameServer));
+  }
+  if (
+    rawRuntime === "linuxgsm" &&
+    rcon !== undefined &&
+    Array.isArray(agent.writableConfigs) &&
+    agent.writableConfigs.length > 0
+  ) {
+    const lgsm = rawGameServer?.linuxgsm as { serverScript?: unknown } | null | undefined;
+    const serverScript = typeof lgsm?.serverScript === "string" ? lgsm.serverScript : undefined;
+    const issues = linuxGsmRconGrantIssues(serverScript, {
+      console: agent.console,
+      rcon,
+      writableConfigs: agent.writableConfigs,
+    }).map((issue) => `${issue.path.join(".")}: ${issue.message}`);
+    results.push(
+      policy(
+        "game-server-agent-grants-skip-rcon",
+        "Game-server writable configs never name a setting OpsCrew writes for RCON",
+        "critical",
+        issues.length === 0,
+        issues.length === 0
+          ? "No writable config grant names a setting OpsCrew writes for RCON."
+          : `Blocked writable config grant(s) on RCON settings (${issues.join("; ")}); nobody reads or changes RCON settings through config-edit.`,
+      ),
+    );
   }
 
   // 6b. Controls (spec FR-9170), only when the agent lists them.

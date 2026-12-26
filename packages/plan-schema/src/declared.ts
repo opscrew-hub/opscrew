@@ -609,9 +609,6 @@ export const DeclaredAppSchema = z
                   "can't be set beside game.agent with console: rcon, which holds RCON's settings itself; remove it, and keep console and rcon in game.agent",
               });
             }
-            if ("allowedActions" in game.agent) {
-              checkLinuxGsmRconGrants({ linuxgsm: game.linuxgsm, agent: game.agent }, ctx);
-            }
           } else if (
             (agentConsole !== undefined && agentConsole !== "linuxgsm") ||
             (game.console !== undefined && game.console !== "linuxgsm")
@@ -625,6 +622,9 @@ export const DeclaredAppSchema = z
             });
           }
           if ("allowedActions" in game.agent) {
+            if (game.runtime === "linuxgsm") {
+              checkLinuxGsmRconGrants({ linuxgsm: game.linuxgsm, agent: game.agent }, ctx);
+            }
             // Design gives a declared native agent the linuxgsm console.
             const effective =
               agentConsole ??

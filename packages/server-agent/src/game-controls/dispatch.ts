@@ -27,6 +27,7 @@ export interface BoundControl {
 export interface ControlBounds {
   readonly allowedActions: readonly string[];
   readonly controls?: readonly BoundControl[];
+  readonly rcon?: { readonly dialect?: string };
 }
 
 /** A control request: `{ action: "control", requestId, controlId, controlVersion, args }`. */
@@ -152,8 +153,33 @@ export function createControlDispatcher(
   bounds: ControlBounds,
   ports: ControlPorts,
   handlers: Readonly<Record<string, ControlHandler>> = GAME_CONTROL_HANDLERS,
+  dialects?: Readonly<
+    Record<
+      string,
+      {
+        readonly handlers: Readonly<
+          Record<string, { readonly params: Readonly<Record<string, ControlParam>> }>
+        >;
+      }
+    >
+  >,
 ): (request: ControlRequest) => Promise<ControlReply> {
   let running = false;
+
+  const resolveHandler = (id: string): ControlHandler | undefined => {
+    const base = controlHandler(handlers, id);
+    if (base === undefined) return undefined;
+    if (handlerKind(id, base) !== "rcon") return base;
+    const dialectId = bounds.rcon?.dialect;
+    if (dialectId !== undefined && dialects !== undefined && Object.hasOwn(dialects, dialectId)) {
+      const entry = dialects[dialectId]?.handlers;
+      if (entry !== undefined && Object.hasOwn(entry, id)) {
+        const params = entry[id]?.params;
+        if (params !== undefined) return { params };
+      }
+    }
+    return base;
+  };
 
   return async (request) => {
     const { requestId } = request;
@@ -216,7 +242,7 @@ export function createControlDispatcher(
         );
       }
       // 4. The handler, built in, for these actions and this dialect.
-      const handler = controlHandler(handlers, control.handler);
+      const handler = resolveHandler(control.handler);
       const kind = handler === undefined ? undefined : handlerKind(control.handler, handler);
       if (
         handler === undefined ||

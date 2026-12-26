@@ -146,8 +146,8 @@ export type LinuxGsmAptPackage = z.output<typeof LinuxGsmAptPackageSchema>;
 /**
  * Checks `rcon` against the runtime (feature 091, spec FR-9102), for the plan's agent and the
  * declared app's `game` and `game.agent`: natively, `rcon` takes only a dialect that runs on bare
- * metal, with that dialect's `linuxgsm.serverScript`, or with `console: rcon` the protocol of the
- * game's entry in `LINUXGSM_RCON_GAMES` and no dialect (#600). `rconPath` is where `rcon` sits.
+ * metal, with one of that dialect's `nativeServerScripts`, or with `console: rcon` the protocol of
+ * the game's entry in `LINUXGSM_RCON_GAMES` (#600, #634). `rconPath` is where `rcon` sits.
  * Without a dialect, {@link checkGameRcon} refuses `rcon` beside another console; a game without
  * an entry is {@link checkGameRuntime}'s.
  */
@@ -162,9 +162,14 @@ export function checkGameRconRuntime(
   rconPath: readonly (string | number)[],
 ): void {
   const dialect = game.rcon?.dialect;
-  const native = game.runtime === "linuxgsm" && game.console === "rcon";
+  const native = game.runtime === "linuxgsm";
+  const nativeConsole = native && game.console === "rcon";
   const named = game.rcon?.protocol;
-  if (!native && LINUXGSM_RCON_PROTOCOLS.some((protocol) => protocol === named)) {
+  const serverScript = game.linuxgsm?.serverScript;
+  if (
+    !(native && (nativeConsole || dialect !== undefined)) &&
+    LINUXGSM_RCON_PROTOCOLS.some((protocol) => protocol === named)
+  ) {
     ctx.addIssue({
       code: "custom",
       path: [...rconPath, "protocol"],
@@ -172,42 +177,65 @@ export function checkGameRconRuntime(
     });
     return;
   }
-  if (native && game.rcon !== undefined) {
-    const own = linuxGsmRconGame(game.linuxgsm?.serverScript);
-    if (own === undefined) return;
-    const script = game.linuxgsm?.serverScript;
-    const protocol = game.rcon.protocol ?? "source";
-    if (dialect !== undefined) {
+  if (!native && dialect !== undefined) {
+    const own: GameRconDialect = GAME_RCON_DIALECTS[dialect];
+    if (!own.docker) {
       ctx.addIssue({
         code: "custom",
         path: [...rconPath, "dialect"],
-        message: `is ${dialect}, which isn't ${script}'s; remove dialect: console: rcon needs none`,
+        message: `is ${dialect}, which OpsCrew reaches only on bare metal (runtime: "linuxgsm"); remove rcon, or set runtime: "linuxgsm"`,
       });
+    }
+    return;
+  }
+  if (nativeConsole && game.rcon !== undefined) {
+    const own = linuxGsmRconGame(serverScript);
+    if (own === undefined) return;
+    const protocol = game.rcon.protocol ?? "source";
+    if (dialect !== undefined) {
+      const dialectSpec: GameRconDialect = GAME_RCON_DIALECTS[dialect];
+      const scripts = dialectSpec.nativeServerScripts;
+      if (
+        scripts === undefined ||
+        (serverScript !== undefined && !scripts.includes(serverScript))
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          path: [...rconPath, "dialect"],
+          message: `is ${dialect}, which isn't ${serverScript}'s; remove dialect: console: rcon needs none`,
+        });
+      } else if (protocol !== own.protocol) {
+        ctx.addIssue({
+          code: "custom",
+          path: [...rconPath, "protocol"],
+          message: `is ${game.rcon.protocol ?? "left out, which means source"}, but ${serverScript} speaks ${own.protocol}; set protocol: ${own.protocol}`,
+        });
+      }
     } else if (protocol !== own.protocol) {
       ctx.addIssue({
         code: "custom",
         path: [...rconPath, "protocol"],
-        message: `is ${game.rcon.protocol ?? "left out, which means source"}, but ${script} speaks ${own.protocol}; set protocol: ${own.protocol}`,
+        message: `is ${game.rcon.protocol ?? "left out, which means source"}, but ${serverScript} speaks ${own.protocol}; set protocol: ${own.protocol}`,
       });
     }
     return;
   }
   // `console: rcon` natively keeps checkGameRuntime's message alone.
-  if (game.runtime === "linuxgsm" && dialect !== undefined && game.console !== "rcon") {
+  if (native && dialect !== undefined && game.console !== "rcon") {
     const own: GameRconDialect = GAME_RCON_DIALECTS[dialect];
-    const script = own.nativeServerScript;
-    const serverScript = game.linuxgsm?.serverScript;
-    if (script === undefined) {
+    const scripts = own.nativeServerScripts;
+    if (scripts === undefined || scripts.length === 0) {
       ctx.addIssue({
         code: "custom",
         path: [...rconPath, "dialect"],
         message: `is ${dialect}, which OpsCrew reaches only in Docker; remove rcon, or set runtime: "docker"`,
       });
-    } else if (serverScript !== undefined && serverScript !== script) {
+    } else if (serverScript !== undefined && !scripts.includes(serverScript)) {
+      const listed = scripts.length === 1 ? scripts[0] : scripts.join(", ");
       ctx.addIssue({
         code: "custom",
         path: [...rconPath],
-        message: `with dialect ${dialect} is only for linuxgsm.serverScript: ${script} on runtime: "linuxgsm", not ${serverScript}; remove rcon, or set runtime: "docker" to reach this game over RCON`,
+        message: `with dialect ${dialect} is only for linuxgsm.serverScript: ${listed} on runtime: "linuxgsm", not ${serverScript}; remove rcon, or set runtime: "docker" to reach this game over RCON`,
       });
     }
   }
@@ -302,46 +330,249 @@ export type GameModerationHandlerId = {
     : never;
 }[GameControlHandlerId];
 
+/** Maximum length of a string `playerId` or `bans.remove` id in any dialect (plan.md D11). */
+export const GAME_RCON_ID_MAX_LENGTH = 64;
+
 /**
- * A game's RCON command set (plan.md D1, D5): the protocol it speaks, the LinuxGSM script whose game
- * may use it on bare metal, each moderation handler it runs with the game permission that handler
- * needs, and the capabilities it opts out of.
+ * The shape of a dialect's `playerId` or `bans.remove` id (plan.md D11, #634): an integer, or a
+ * string bounded by an anchored pattern and at most {@link GAME_RCON_ID_MAX_LENGTH} characters.
+ */
+export type GameRconIdParam =
+  | { readonly type: "integer"; readonly min: number; readonly max: number }
+  | { readonly type: "string"; readonly pattern: string; readonly maxLength: number };
+
+/**
+ * A game's RCON command set (plan.md D1, D5, D11): the protocol and transport it speaks, whether it
+ * runs in Docker, the LinuxGSM scripts whose games may use it on bare metal, the shape of its
+ * player and ban ids, each moderation handler it runs with its game permission and parameters, and
+ * the capabilities it opts out of.
  */
 export interface GameRconDialect {
   /** The protocol the game speaks; `rcon.protocol` must name it. */
   readonly protocol: GameRconProtocol;
+  /** The transport the protocol runs over (`"tcp"` or `"udp"`). */
+  readonly transport: "tcp" | "udp";
+  /** True when the dialect can run in Docker (`runtime: "docker"`). */
+  readonly docker: boolean;
   /**
-   * The only `linuxgsm.serverScript` with which a native plan may name this dialect; absent, the
+   * The `linuxgsm.serverScript` values with which a native plan may name this dialect; absent, the
    * dialect is for Docker only.
    */
-  readonly nativeServerScript?: string;
-  /** The moderation handlers the dialect runs, each with the game permission it needs. */
+  readonly nativeServerScripts?: readonly string[];
+  /** The `playerId` parameter shape for this dialect (integer, or anchored string <= 64 chars). */
+  readonly playerId: GameRconIdParam;
+  /** The `bans.remove` `identityId` parameter shape, when the dialect supports `bans.remove`. */
+  readonly banId?: GameRconIdParam;
+  /** Relative file inside the game's data folder read for `bans.list`, when file-backed. */
+  readonly banListFile?: string;
+  /** The moderation handlers the dialect runs, each with its game permission and parameters. */
   readonly handlers: Readonly<
-    Partial<Record<GameModerationHandlerId, { readonly permission: GameRconPermission }>>
+    Partial<
+      Record<
+        GameModerationHandlerId,
+        {
+          readonly permission: GameRconPermission;
+          readonly params: Readonly<Record<string, GameControlParam>>;
+        }
+      >
+    >
   >;
   /** Capabilities the dialect declares unsupported, so no handler is built for them. */
   readonly unsupported: readonly string[];
 }
 
+const ARMA_PLAYER_ID = { type: "integer", min: 0, max: 2_147_483_647 } as const;
+const SLOT_PLAYER_ID = { type: "integer", min: 0, max: 1023 } as const;
+const UUID_ID_PARAM = {
+  type: "string",
+  pattern: "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
+  maxLength: 36,
+} as const;
+const COD4X_ID_PARAM = {
+  type: "string",
+  pattern: "^[0-9]{1,20}$",
+  maxLength: 20,
+} as const;
+const RUST_STEAM_ID_PARAM = {
+  type: "string",
+  pattern: "^[0-9]{17}$",
+  maxLength: 17,
+} as const;
+const PLAYER_NAME_PARAM = {
+  type: "string",
+  pattern: "^[^\\p{Cc}\\u2028\\u2029\\u202A-\\u202E\\u2066-\\u2069]*$",
+  maxLength: 64,
+} as const;
+const BAN_PAGE_PARAM = { type: "integer", min: 1, max: 40 } as const;
+const ARMA_PLAYER_PARAMS = { playerId: ARMA_PLAYER_ID, playerName: PLAYER_NAME_PARAM } as const;
+const UUID_PLAYER_PARAMS = { playerId: UUID_ID_PARAM, playerName: PLAYER_NAME_PARAM } as const;
+const SLOT_PLAYER_PARAMS = { playerId: SLOT_PLAYER_ID, playerName: PLAYER_NAME_PARAM } as const;
+const COD4X_PLAYER_PARAMS = { playerId: COD4X_ID_PARAM, playerName: PLAYER_NAME_PARAM } as const;
+const ID_NO_BANS = [
+  "announce",
+  "players.ban",
+  "players.ban-permanent",
+  "bans.list",
+  "bans.remove",
+] as const;
+
 /**
- * The RCON dialects (spec FR-9101, FR-9150; ADR 0043, the 2026-12-17 amendment for #383 and #391):
- * `arma-reforger` speaks `bercon`, runs natively only with the `armarserver` script, and runs every
- * moderation handler; it has no announce command. Read by the plan's schema here, by
- * {@link gameRconPermission}, and by the agents' dialects, whose own copy a parity test compares.
+ * The RCON dialects (spec FR-9101, FR-9150; ADR 0043, the 2026-12-17 and 2026-12-26 amendments):
+ * each dialect names its protocol, transport, Docker availability, LinuxGSM scripts, id shapes,
+ * moderation handlers (with their game permissions and parameter bounds), and unsupported
+ * capabilities. Read by the plan's schema here, by {@link gameRconPermission}, by
+ * {@link gameControlHandlerParams}, and by the agents' dialects, whose own copy a parity test
+ * compares.
  */
 export const GAME_RCON_DIALECTS = {
   "arma-reforger": {
     protocol: "bercon",
-    nativeServerScript: "armarserver",
+    transport: "udp",
+    docker: true,
+    nativeServerScripts: ["armarserver"],
+    playerId: ARMA_PLAYER_ID,
+    banId: UUID_ID_PARAM,
     handlers: {
-      "players.list": { permission: "monitor" },
-      "players.kick": { permission: "admin" },
-      "players.ban": { permission: "admin" },
-      "players.ban-permanent": { permission: "admin" },
-      "bans.list": { permission: "admin" },
-      "bans.remove": { permission: "admin" },
+      "players.list": { permission: "monitor", params: {} },
+      "players.kick": { permission: "admin", params: ARMA_PLAYER_PARAMS },
+      "players.ban": {
+        permission: "admin",
+        params: {
+          ...ARMA_PLAYER_PARAMS,
+          durationSeconds: { type: "integer", min: 60, max: 31_536_000 },
+        },
+      },
+      "players.ban-permanent": { permission: "admin", params: ARMA_PLAYER_PARAMS },
+      "bans.list": { permission: "admin", params: { page: BAN_PAGE_PARAM } },
+      "bans.remove": {
+        permission: "admin",
+        params: { identityId: UUID_ID_PARAM, page: BAN_PAGE_PARAM },
+      },
     },
     unsupported: ["announce"],
+  },
+  "minecraft-java": {
+    protocol: "source",
+    transport: "tcp",
+    docker: true,
+    nativeServerScripts: ["mcserver", "pmcserver"],
+    playerId: UUID_ID_PARAM,
+    banId: UUID_ID_PARAM,
+    banListFile: "banned-players.json",
+    handlers: {
+      "players.list": { permission: "monitor", params: {} },
+      "players.kick": { permission: "admin", params: UUID_PLAYER_PARAMS },
+      "players.ban-permanent": { permission: "admin", params: UUID_PLAYER_PARAMS },
+      "bans.list": { permission: "admin", params: {} },
+      "bans.remove": { permission: "admin", params: { identityId: UUID_ID_PARAM } },
+    },
+    unsupported: ["announce", "players.ban"],
+  },
+  quake3: {
+    protocol: "quake",
+    transport: "udp",
+    docker: false,
+    nativeServerScripts: ["q3server"],
+    playerId: SLOT_PLAYER_ID,
+    handlers: {
+      "players.list": { permission: "monitor", params: {} },
+      "players.kick": { permission: "admin", params: SLOT_PLAYER_PARAMS },
+    },
+    unsupported: [...ID_NO_BANS],
+  },
+  rtcw: {
+    protocol: "quake",
+    transport: "udp",
+    docker: false,
+    nativeServerScripts: ["rtcwserver"],
+    playerId: SLOT_PLAYER_ID,
+    handlers: {
+      "players.list": { permission: "monitor", params: {} },
+      "players.kick": { permission: "admin", params: SLOT_PLAYER_PARAMS },
+    },
+    unsupported: [...ID_NO_BANS],
+  },
+  "enemy-territory": {
+    protocol: "quake",
+    transport: "udp",
+    docker: false,
+    nativeServerScripts: ["etlserver", "wetserver"],
+    playerId: SLOT_PLAYER_ID,
+    handlers: {
+      "players.list": { permission: "monitor", params: {} },
+    },
+    unsupported: [
+      "announce",
+      "players.kick",
+      "players.ban",
+      "players.ban-permanent",
+      "bans.list",
+      "bans.remove",
+    ],
+  },
+  quake2: {
+    protocol: "quake",
+    transport: "udp",
+    docker: false,
+    nativeServerScripts: ["q2server"],
+    playerId: SLOT_PLAYER_ID,
+    handlers: {
+      "players.list": { permission: "monitor", params: {} },
+      "players.kick": { permission: "admin", params: SLOT_PLAYER_PARAMS },
+    },
+    unsupported: [...ID_NO_BANS],
+  },
+  quakeworld: {
+    protocol: "quakeworld",
+    transport: "udp",
+    docker: false,
+    nativeServerScripts: ["qwserver"],
+    playerId: ARMA_PLAYER_ID,
+    handlers: {
+      "players.list": { permission: "monitor", params: {} },
+      "players.kick": { permission: "admin", params: ARMA_PLAYER_PARAMS },
+    },
+    unsupported: [...ID_NO_BANS],
+  },
+  cod4x: {
+    protocol: "source",
+    transport: "tcp",
+    docker: true,
+    nativeServerScripts: ["cod4server"],
+    playerId: COD4X_ID_PARAM,
+    banId: COD4X_ID_PARAM,
+    handlers: {
+      "players.list": { permission: "monitor", params: {} },
+      "players.kick": { permission: "admin", params: COD4X_PLAYER_PARAMS },
+      "players.ban": {
+        permission: "admin",
+        params: {
+          ...COD4X_PLAYER_PARAMS,
+          durationSeconds: { type: "integer", min: 60, max: 2_592_000 },
+        },
+      },
+      "players.ban-permanent": { permission: "admin", params: COD4X_PLAYER_PARAMS },
+      "bans.remove": { permission: "admin", params: { identityId: COD4X_ID_PARAM } },
+    },
+    unsupported: ["announce", "bans.list"],
+  },
+  rust: {
+    protocol: "webrcon",
+    transport: "tcp",
+    docker: false,
+    nativeServerScripts: ["rustserver"],
+    playerId: RUST_STEAM_ID_PARAM,
+    handlers: {
+      "players.list": { permission: "monitor", params: {} },
+    },
+    unsupported: [
+      "announce",
+      "players.kick",
+      "players.ban",
+      "players.ban-permanent",
+      "bans.list",
+      "bans.remove",
+    ],
   },
 } as const satisfies Readonly<Record<string, GameRconDialect>>;
 
@@ -2468,10 +2699,15 @@ export const LinuxGsmConfigSchema = z
   });
 export type LinuxGsmConfig = z.output<typeof LinuxGsmConfigSchema>;
 
-/** True when two pointers are equal or one names a member of the other. */
+/** True when two pointers are equal or one names a member of the other (including root `/`). */
 function pointersOverlap(a: string, b: string, ignoreCase: boolean): boolean {
-  const x = ignoreCase ? a.toLowerCase() : a;
-  const y = ignoreCase ? b.toLowerCase() : b;
+  const norm = (value: string) => {
+    const folded = ignoreCase ? value.toLowerCase() : value;
+    return folded.length > 1 && folded.endsWith("/") ? folded.slice(0, -1) : folded;
+  };
+  const x = norm(a);
+  const y = norm(b);
+  if (x === "/" || x === "" || y === "/" || y === "") return true;
   return x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`);
 }
 
@@ -2529,10 +2765,153 @@ export function checkLinuxGsmPortGrants(
   }
 }
 
+/** One config file and the RCON pointers OpsCrew writes in it (feature 091, #600, #634). */
+export interface RconWrittenSetting {
+  readonly root: GameConfigRoot;
+  readonly file: string;
+  readonly format: string;
+  readonly pointers: readonly string[];
+}
+
 /**
- * With `console: rcon` natively (#600), refuses a `writableConfigs` grant, read or write, on a
- * setting OpsCrew writes for RCON: nobody reads its password or turns it on, off or elsewhere
- * through config-edit. Settings are compared by name in the same file, whatever the grant's format.
+ * RCON settings written by dialects outside `LINUXGSM_RCON_GAMES` (currently `arma-reforger`,
+ * whose native helper writes `armarserver_config.json` directly).
+ */
+const DIALECT_RCON_WRITTEN_SETTINGS: Readonly<
+  Partial<Record<GameRconDialectId, readonly RconWrittenSetting[]>>
+> = {
+  "arma-reforger": [
+    {
+      root: "data",
+      file: "armarserver_config.json",
+      format: "json",
+      pointers: ["/rcon/address", "/rcon/port", "/rcon/password", "/rcon/permission"],
+    },
+  ],
+};
+
+/**
+ * The settings OpsCrew writes for RCON in a bare-metal game's files (feature 091, #600, #634): one
+ * table covering both `LINUXGSM_RCON_GAMES` (`console: rcon` or a dialect) and dialects with their
+ * own config file (`arma-reforger`). Read by {@link checkLinuxGsmRconGrants} and SecOps.
+ */
+export function linuxGsmRconWrittenSettings(
+  serverScript: string | undefined,
+  dialect?: GameRconDialectId | string,
+): readonly RconWrittenSetting[] {
+  const fromGame: RconWrittenSetting[] = (linuxGsmRconGame(serverScript)?.writes ?? [])
+    .map((write) => ({
+      root: write.root,
+      file: write.file,
+      format: write.format,
+      pointers: [write.password, write.port, write.enabled?.pointer, write.address].filter(
+        (pointer): pointer is string => pointer !== undefined,
+      ),
+    }))
+    .filter((entry) => entry.pointers.length > 0);
+  const fromDialect =
+    dialect !== undefined && Object.hasOwn(DIALECT_RCON_WRITTEN_SETTINGS, dialect)
+      ? (DIALECT_RCON_WRITTEN_SETTINGS[dialect as GameRconDialectId] ?? [])
+      : [];
+  return [...fromGame, ...fromDialect];
+}
+
+/** One `writableConfigs` grant violation on a setting OpsCrew writes for RCON. */
+export interface LinuxGsmRconGrantIssue {
+  readonly path: readonly (string | number)[];
+  readonly message: string;
+}
+
+/**
+ * Inspects `writableConfigs` (parsed or raw, for both plan-schema and SecOps) against every
+ * setting OpsCrew writes for RCON ({@link linuxGsmRconWrittenSettings}): refuses read or write
+ * grants on any written pointer or its parent (such as `/rcon`), matching normalized paths
+ * case-insensitively (including `./` prefixes).
+ */
+export function linuxGsmRconGrantIssues(
+  serverScript: string | undefined,
+  agent: {
+    readonly console?: unknown;
+    readonly rcon?: { readonly dialect?: unknown } | null | undefined;
+    readonly writableConfigs?: readonly unknown[] | undefined;
+  },
+  at: readonly string[] = ["agent", "writableConfigs"],
+): readonly LinuxGsmRconGrantIssue[] {
+  const rcon = agent.rcon;
+  const dialect = typeof rcon?.dialect === "string" ? rcon.dialect : undefined;
+  if (rcon === undefined || rcon === null || (agent.console !== "rcon" && dialect === undefined)) {
+    return [];
+  }
+  const written = linuxGsmRconWrittenSettings(serverScript, dialect);
+  if (written.length === 0) return [];
+  const how = agent.console === "rcon" ? "console: rcon" : "rcon.dialect";
+  const issues: LinuxGsmRconGrantIssue[] = [];
+
+  for (const [index, rawGrant] of (agent.writableConfigs ?? []).entries()) {
+    if (rawGrant === null || typeof rawGrant !== "object" || Array.isArray(rawGrant)) continue;
+    const grant = rawGrant as {
+      path?: unknown;
+      root?: unknown;
+      fields?: unknown;
+      allowedKeys?: unknown;
+    };
+    if (typeof grant.path !== "string") continue;
+    const grantRoot: GameConfigRoot = grant.root === "home" ? "home" : "data";
+    const file = normalizeGameRelativePath(grant.path).toLowerCase();
+    const matching = written.filter(
+      (entry) =>
+        entry.root === grantRoot && normalizeGameRelativePath(entry.file).toLowerCase() === file,
+    );
+    if (matching.length === 0) continue;
+    const pointers = matching.flatMap((entry) => entry.pointers);
+    // Flat-key leaf name fallback for non-JSON/non-XML formats (e.g. INI sections, properties, cvars).
+    const flatNames = new Set(
+      matching
+        .filter((entry) => entry.format !== "json" && entry.format !== "xml")
+        .flatMap((entry) => entry.pointers)
+        .map((pointer) => pointerKey(pointer).toLowerCase())
+        .filter((name) => !name.startsWith("@")),
+    );
+    const refuse = (path: (string | number)[], name: string, what: string) =>
+      issues.push({
+        path: [...at, index, ...path],
+        message: `names ${name} of ${grant.path}, a setting of the game's RCON, which only OpsCrew writes with ${how} and nobody reads or changes through config-edit; remove this ${what}`,
+      });
+
+    if (Array.isArray(grant.fields)) {
+      for (const [fieldIdx, rawField] of grant.fields.entries()) {
+        if (rawField === null || typeof rawField !== "object" || Array.isArray(rawField)) continue;
+        const pointer = (rawField as { pointer?: unknown }).pointer;
+        if (typeof pointer !== "string") continue;
+        if (
+          flatNames.has(pointerKey(pointer).toLowerCase()) ||
+          pointers.some((one) => pointersOverlap(one, pointer, true))
+        ) {
+          refuse(["fields", fieldIdx, "pointer"], pointer, "field");
+        }
+      }
+    }
+    if (Array.isArray(grant.allowedKeys)) {
+      for (const [keyIdx, key] of grant.allowedKeys.entries()) {
+        if (typeof key !== "string") continue;
+        const lower = key.toLowerCase();
+        const same = pointers.some((one) =>
+          one
+            .toLowerCase()
+            .split("/")
+            .some((segment) => segment !== "" && segment === lower),
+        );
+        if (same || flatNames.has(lower)) refuse(["allowedKeys", keyIdx], key, "key");
+      }
+    }
+  }
+  return issues;
+}
+
+/**
+ * With `console: rcon` or `rcon.dialect` natively (#600, #634), refuses a `writableConfigs` grant,
+ * read or write, on any setting OpsCrew writes for RCON (including parent pointers such as `/rcon`,
+ * and files named with another case or `./`).
  */
 export function checkLinuxGsmRconGrants(
   game: {
@@ -2547,52 +2926,21 @@ export function checkLinuxGsmRconGrants(
   },
   ctx: z.core.$RefinementCtx,
 ): void {
-  const { agent } = game;
-  if (agent?.console !== "rcon" || agent.rcon === undefined) return;
-  const own = linuxGsmRconGame(game.linuxgsm?.serverScript);
-  for (const [index, grant] of (agent.writableConfigs ?? []).entries()) {
-    const file = normalizeGameRelativePath(grant.path);
-    const pointers = (own?.writes ?? [])
-      .filter((write) => write.root === gameConfigRoot(grant) && write.file === file)
-      .flatMap((write) => [write.password, write.port, write.enabled?.pointer, write.address])
-      .filter((pointer) => pointer !== undefined);
-    if (pointers.length === 0) continue;
-    // An XML attribute's own name says nothing about its setting.
-    const names = new Set(
-      pointers
-        .map((pointer) => pointerKey(pointer).toLowerCase())
-        .filter((name) => !name.startsWith("@")),
-    );
-    const refuse = (path: (string | number)[], name: string, what: string) =>
-      ctx.addIssue({
-        code: "custom",
-        path: ["agent", "writableConfigs", index, ...path],
-        message: `names ${name} of ${grant.path}, a setting of the game's RCON, which only OpsCrew writes with console: rcon and nobody reads or changes through config-edit; remove this ${what}`,
-      });
-    if ("fields" in grant) {
-      for (const [at, { pointer }] of grant.fields.entries()) {
-        if (
-          names.has(pointerKey(pointer).toLowerCase()) ||
-          pointers.some((one) => pointersOverlap(one, pointer, true))
-        ) {
-          refuse(["fields", at, "pointer"], pointer, "field");
-        }
-      }
-    } else {
-      for (const [at, key] of grant.allowedKeys.entries()) {
-        const same = pointers.some((one) =>
-          one.toLowerCase().split("/").includes(key.toLowerCase()),
-        );
-        if (same || names.has(key.toLowerCase())) refuse(["allowedKeys", at], key, "key");
-      }
-    }
+  if (game.agent === undefined) return;
+  for (const issue of linuxGsmRconGrantIssues(game.linuxgsm?.serverScript, game.agent)) {
+    ctx.addIssue({
+      code: "custom",
+      path: [...issue.path],
+      message: issue.message,
+    });
   }
 }
 
 /**
- * With `console: rcon` natively (#600), RCON's port against the public ports. OpsCrew opens no port
- * for RCON, so its number is not among the public ports of RCON's own transport; a game whose RCON
- * answers at the game's own number needs that number to be the game's.
+ * With `console: rcon` or a `LINUXGSM_RCON_GAMES` dialect natively (#600, #634), RCON's port
+ * against the public ports. OpsCrew opens no port for RCON, so its number is not among the public
+ * ports of RCON's own transport; a game whose RCON answers at the game's own number needs that
+ * number to be the game's.
  */
 export function checkLinuxGsmRconPort(
   plan: {
@@ -2604,7 +2952,13 @@ export function checkLinuxGsmRconPort(
   const agent = plan.gameServer?.agent;
   const script = linuxGsmOf(plan)?.serverScript;
   const own = linuxGsmRconGame(script);
-  if (agent?.console !== "rcon" || agent.rcon === undefined || own === undefined) return;
+  if (
+    agent?.rcon === undefined ||
+    (agent.console !== "rcon" && agent.rcon.dialect === undefined) ||
+    own === undefined
+  ) {
+    return;
+  }
   const transport = linuxGsmRconTransport(own);
   const { port } = agent.rcon;
   const published = plan.app.publicPorts ?? [];
@@ -2950,8 +3304,8 @@ const GAME_BAN_SECONDS_MAX = 31_536_000;
 /** `playerId` and `playerName`, which the kick and ban handlers take (spec FR-9151). */
 const GAME_PLAYER_PARAMS = {
   playerId: { type: "integer", min: 0, max: GAME_PLAYER_ID_MAX },
-  // Printable: no control characters. Only compared with the roster, never sent.
-  playerName: { type: "string", pattern: "^\\P{Cc}+$", maxLength: 64 },
+  // Printable: no control, line-separator or bidi-override characters; empty allowed. Only compared with the roster, never sent.
+  playerName: PLAYER_NAME_PARAM,
 } as const;
 
 /** A ban list page: 25 bans a page, at most 40 pages (spec FR-9151). */
@@ -3018,6 +3372,62 @@ const GAME_CONTROL_HANDLER_LIST = GAME_CONTROL_HANDLER_IDS.join(", ");
 
 /** The actions no control may name as its handler (spec FR-9141). */
 const NEVER_HANDLERS = new Set<unknown>(["console-command", "config-edit"]);
+
+/**
+ * The parameters a control handler takes, resolved for `dialect` when the handler is a moderation
+ * handler and `dialect` supports it (plan.md D11, #634); otherwise {@link GAME_CONTROL_HANDLERS}'
+ * own parameters. Read by the plan's schema, the approval note and the design summary.
+ */
+export function gameControlHandlerParams(
+  handlerId: GameControlHandlerId,
+  dialect?: GameRconDialectId,
+): Readonly<Record<string, GameControlParam>> | "any" {
+  if (dialect !== undefined) {
+    const handlers: GameRconDialect["handlers"] = GAME_RCON_DIALECTS[dialect].handlers;
+    const entry = handlers[handlerId as GameModerationHandlerId];
+    if (entry !== undefined) return entry.params;
+  }
+  return GAME_CONTROL_HANDLERS[handlerId].params;
+}
+
+/**
+ * Checks a control's `params` against `handlerParams`, reporting issues at `basePath`
+ * (either `["params"]` in `GameControlSchema` or `["controls", index, "params"]` in
+ * `GameServerAgentSchema`).
+ */
+function checkControlParams(
+  handlerId: GameControlHandlerId,
+  params: Readonly<Record<string, GameControlParam>> | undefined,
+  handlerParams: Readonly<Record<string, GameControlParam>> | "any",
+  ctx: z.core.$RefinementCtx,
+  basePath: readonly (string | number)[],
+): void {
+  if (params === undefined || handlerParams === "any") return;
+  const takes = Object.keys(handlerParams);
+  for (const [name, param] of Object.entries(params)) {
+    const own = handlerParams[name];
+    let message: string | undefined;
+    if (own === undefined) {
+      message =
+        takes.length === 0
+          ? `${handlerId} takes no parameters; remove ${name}`
+          : `${handlerId} takes only ${takes.join(", ")}; remove ${name}`;
+    } else if (param.type !== own.type) {
+      message = `must be ${own.type === "integer" || own.type === "enum" ? "an" : "a"} ${own.type}, as ${handlerId}'s ${name} is`;
+    } else if (own.type === "integer" && param.type === "integer") {
+      if (handlerId === "players.ban" && name === "durationSeconds" && param.min === 0) {
+        message = `must not take 0, which bans permanently; grant players.ban-permanent for that, and keep min within ${own.min} to ${own.max}`;
+      } else if (param.min < own.min || param.max > own.max) {
+        message = `must stay within ${own.min} to ${own.max}, ${handlerId}'s own limits for ${name}; narrow min and max`;
+      }
+    } else if (JSON.stringify(param) !== JSON.stringify(own)) {
+      message = `must be ${handlerId}'s own ${name}, ${JSON.stringify(own)}; remove it, or copy it as it is`;
+    }
+    if (message !== undefined) {
+      ctx.addIssue({ code: "custom", path: [...basePath, name], message });
+    }
+  }
+}
 
 /**
  * One control (spec FR-9140): a stable id at a version, run by a built-in handler, with optional
@@ -3096,31 +3506,10 @@ export const GameControlSchema = z
   })
   .superRefine((control, ctx) => {
     const handler: GameControlHandler = GAME_CONTROL_HANDLERS[control.handler];
-    if (control.params === undefined || handler.params === "any") return;
-    const takes = Object.keys(handler.params);
-    for (const [name, param] of Object.entries(control.params)) {
-      const own = handler.params[name];
-      let message: string | undefined;
-      if (own === undefined) {
-        message =
-          takes.length === 0
-            ? `${control.handler} takes no parameters; remove ${name}`
-            : `${control.handler} takes only ${takes.join(", ")}; remove ${name}`;
-      } else if (param.type !== own.type) {
-        message = `must be ${own.type === "integer" || own.type === "enum" ? "an" : "a"} ${own.type}, as ${control.handler}'s ${name} is`;
-      } else if (own.type === "integer" && param.type === "integer") {
-        if (control.handler === "players.ban" && name === "durationSeconds" && param.min === 0) {
-          message = `must not take 0, which bans permanently; grant players.ban-permanent for that, and keep min within ${own.min} to ${own.max}`;
-        } else if (param.min < own.min || param.max > own.max) {
-          message = `must stay within ${own.min} to ${own.max}, ${control.handler}'s own limits for ${name}; narrow min and max`;
-        }
-      } else if (JSON.stringify(param) !== JSON.stringify(own)) {
-        message = `must be ${control.handler}'s own ${name}, ${JSON.stringify(own)}; remove it, or copy it as it is`;
-      }
-      if (message !== undefined) {
-        ctx.addIssue({ code: "custom", path: ["params", name], message });
-      }
-    }
+    // Moderation handlers' params depend on rcon.dialect (plan.md D11) and are checked in
+    // GameServerAgentSchema where rcon.dialect is known.
+    if (handler.moderation === true) return;
+    checkControlParams(control.handler, control.params, handler.params, ctx, ["params"]);
   });
 export type GameControl = z.output<typeof GameControlSchema>;
 
@@ -3369,6 +3758,14 @@ export const GameServerAgentSchema = z
           path: ["controls", index, "handler"],
           message: dialectIssue,
         });
+      } else if (handler.moderation === true) {
+        checkControlParams(
+          control.handler,
+          control.params,
+          gameControlHandlerParams(control.handler, agent.rcon?.dialect),
+          ctx,
+          ["controls", index, "params"],
+        );
       }
     }
     if (agent.query !== undefined && !actions.has("status")) {
@@ -3888,12 +4285,17 @@ export const GameServerSchema = z
       }
     }
     if (ports !== undefined) {
+      const serverScript = gameServer.linuxgsm?.serverScript;
+      const usesOwnRcon =
+        gameServer.agent?.rcon !== undefined &&
+        (gameServer.agent.console === "rcon" || gameServer.agent.rcon.dialect !== undefined) &&
+        linuxGsmRconGame(serverScript) !== undefined;
       checkRconPort(
         ports,
         gameServer.linuxgsm?.portOffset ?? 0,
         gameServer.agent?.rcon,
         ctx,
-        gameServer.agent?.console === "rcon" ? gameServer.linuxgsm?.serverScript : undefined,
+        usesOwnRcon ? serverScript : undefined,
       );
     }
     if (gameServer.migration !== undefined && gameServer.migration.from.runtime === runtime) {
@@ -3945,15 +4347,22 @@ export function linuxGsmPortSpecs(plan: {
 }
 
 /**
- * Where RCON of a native game with `console: rcon` answers, `<port>/<tcp|udp>` (#600), when OpsCrew
- * keeps that port off the public ones; none for a console on the game's own public port (#601).
+ * Where RCON of a native game in `LINUXGSM_RCON_GAMES` answers, `<port>/<tcp|udp>` (#600, #634),
+ * when OpsCrew keeps that port off the public ones; none for a console on the game's own public
+ * port (#601).
  */
 export function linuxGsmRconPort(plan: {
   readonly gameServer?: GameServerSettings | undefined;
 }): string | undefined {
   const agent = gameServerAgentOf(plan);
   const game = linuxGsmRconGame(linuxGsmOf(plan)?.serverScript);
-  if (agent?.console !== "rcon" || agent.rcon === undefined || game === undefined) return undefined;
+  if (
+    agent?.rcon === undefined ||
+    (agent.console !== "rcon" && agent.rcon.dialect === undefined) ||
+    game === undefined
+  ) {
+    return undefined;
+  }
   if (game.port === "public") return undefined;
   return `${agent.rcon.port}/${linuxGsmRconTransport(game)}`;
 }

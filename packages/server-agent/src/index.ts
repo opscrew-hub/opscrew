@@ -30,6 +30,16 @@ export {
   ARMA_REFORGER_DIALECT,
   ARMA_REFORGER_HANDLERS,
 } from "./game-rcon/dialects/arma-reforger";
+export { COD4X_DIALECT } from "./game-rcon/dialects/cod4x";
+export {
+  ENEMY_TERRITORY_DIALECT,
+  QUAKE2_DIALECT,
+  QUAKE3_DIALECT,
+  QUAKEWORLD_DIALECT,
+  RTCW_DIALECT,
+} from "./game-rcon/dialects/id-games";
+export { MINECRAFT_JAVA_DIALECT } from "./game-rcon/dialects/minecraft-java";
+export { RUST_DIALECT } from "./game-rcon/dialects/rust";
 export { AGENT_SCRIPT } from "./generated/bundle";
 export { GAME_CONFIG_SCRIPT } from "./generated/game-config";
 export { GAME_CONTROLS_SCRIPT } from "./generated/game-controls";

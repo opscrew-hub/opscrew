@@ -19,9 +19,11 @@ import { renderNativeGameData } from "./native-game-data";
 import {
   KEEP_FILE,
   LINUXGSM_RCON_AGENT,
+  LINUXGSM_RCON_DIALECT,
   linuxGsmRconConsole,
   linuxGsmRconHeader,
   linuxGsmRconSync,
+  RCON_ADDRESS_LOOKUP,
   RCON_REFUSAL,
 } from "./native-game-rcon";
 import {
@@ -279,9 +281,14 @@ function validateControlBounds(b) {
  * own actions and RCON. `console-command` stays on the game's tmux; no command goes from one to the
  * other.
  */
-const CONTROLS_AGENT = (linuxGsmRcon: boolean, start: boolean, rconScript?: string): string =>
+const CONTROLS_AGENT = (
+  linuxGsmRcon: boolean,
+  start: boolean,
+  rconScript?: string,
+  hasDialect = false,
+): string =>
   linuxGsmRcon
-    ? `${RECORD_LAST}${LINUXGSM_RCON_AGENT}${readGameStart(start)}${linuxGsmRconSync(serviceWait(start), start ? START_SCRIPT_WAIT : "")}${rconScript === undefined ? "" : linuxGsmRconConsole(rconScript)}${NO_DIALECT}${CONTROL_CORE}`
+    ? `${RECORD_LAST}${LINUXGSM_RCON_AGENT}${readGameStart(start)}${linuxGsmRconSync(serviceWait(start), start ? START_SCRIPT_WAIT : "")}${rconScript === undefined ? (hasDialect ? RCON_ADDRESS_LOOKUP : "") : linuxGsmRconConsole(rconScript)}${hasDialect ? LINUXGSM_RCON_DIALECT : NO_DIALECT}${CONTROL_CORE}`
     : `${RECORD_LAST}${ARMA_RCON_STATE}${readGameStart(start)}${ARMA_RCON_AGENT}${CONTROL_CORE}`;
 
 /** The moderation handlers come only with a dialect. */
@@ -605,6 +612,7 @@ export function renderNativeGameAgentScript(plan?: DeployPlan): string {
   // whose console needs only a token has nothing to take back without RCON.
   const rconGame = controls ? linuxGsmRconGame(native?.serverScript) : undefined;
   const rconConsole = rconGame !== undefined && agent?.console === "rcon";
+  const hasDialect = rconGame !== undefined && agent?.rcon?.dialect !== undefined;
   const linuxGsmRcon = rconConsole || (rconGame !== undefined && rconGame.writes.length > 0);
   const rconSecret =
     rconConsole && rconGame.token === true ? GAME_CONSOLE_TOKEN_FORM : "[A-Za-z0-9]{24,128}";
@@ -812,7 +820,7 @@ function createAgent({ env, read, execute, audit, WebSocket, now = Date.now, rea
   let mutating = false;
   let windowStart = now();
   let count = 0;
-${start ? START_SCRIPT_AGENT : ""}${typed ? typedAgent(start) : ""}${controls && !typed ? GAME_RUNNING : ""}${controls ? CONTROLS_AGENT(linuxGsmRcon, start, rconConsole ? native?.serverScript : undefined) : ""}  async function dispatch(request, token) {
+${start ? START_SCRIPT_AGENT : ""}${typed ? typedAgent(start) : ""}${controls && !typed ? GAME_RUNNING : ""}${controls ? CONTROLS_AGENT(linuxGsmRcon, start, rconConsole ? native?.serverScript : undefined, hasDialect) : ""}  async function dispatch(request, token) {
     const { requestId, action } = request;
 ${controls ? '    // A control is no action: the controls in the bounds are its grant (spec FR-9143).\n    if (action === "control") return handleControl(request);\n' : ""}    const allowed = bounds.allowedActions.includes(action);
     const entry = { requestId, action: ACTIONS.has(action) ? action : "unknown" };

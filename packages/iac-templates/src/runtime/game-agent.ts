@@ -4,9 +4,12 @@ import {
   type DeployPlan,
   GAME_APP_TMUX_ROOT,
   GAME_CONTROL_HANDLERS,
+  GAME_RCON_DIALECTS,
   type GameControl,
   type GameControlHandler,
   type GameControlParam,
+  type GameRconDialect,
+  type GameRconDialectId,
   type GameRconPermission,
   type GameServerAction,
   type GameServerAgent,
@@ -19,6 +22,7 @@ import {
   GameServerTypedConfigSchema,
   type GameServerUpdateLimits,
   type GameServerWritableConfig,
+  gameControlHandlerParams,
   gameRconPermission,
   gameServerAgentOf,
   gameServerDataDirIssue,
@@ -638,13 +642,16 @@ export function gameAgentTypedConfigLine(
 }
 
 /**
- * The parameters a control takes, as the agents check them: the handler's own with the plan's
- * narrowed limits in their place, or with `test.ping` the control's own.
+ * The parameters a control takes, as the agents check them: the dialect's or handler's own with
+ * the plan's narrowed limits in their place, or with `test.ping` the control's own.
  */
-function controlParamsOf(control: GameControl): Readonly<Record<string, GameControlParam>> {
-  const handler: GameControlHandler = GAME_CONTROL_HANDLERS[control.handler];
-  if (handler.params === "any") return control.params ?? {};
-  return { ...handler.params, ...control.params };
+function controlParamsOf(
+  control: GameControl,
+  dialect?: GameRconDialectId,
+): Readonly<Record<string, GameControlParam>> {
+  const params = gameControlHandlerParams(control.handler, dialect);
+  if (params === "any") return control.params ?? {};
+  return { ...params, ...control.params };
 }
 
 /** A control parameter and its limits in words. */
@@ -675,8 +682,8 @@ export function gameAgentControlsLine(plan: Pick<DeployPlan, "gameServer">): str
   const lines: string[] = [];
   if (agent.controls !== undefined) {
     const listed = agent.controls.map((control) => {
-      const params = Object.entries(controlParamsOf(control)).map(([name, param]) =>
-        paramWords(name, param),
+      const params = Object.entries(controlParamsOf(control, agent.rcon?.dialect)).map(
+        ([name, param]) => paramWords(name, param),
       );
       return `${control.id} version ${control.version} (${control.handler}${params.length === 0 ? "" : `: ${params.join(", ")}`})`;
     });
@@ -687,14 +694,40 @@ export function gameAgentControlsLine(plan: Pick<DeployPlan, "gameServer">): str
     );
   }
   const own =
-    agent.console === "rcon" ? linuxGsmRconGame(linuxGsmOf(plan)?.serverScript) : undefined;
+    agent.rcon !== undefined && (agent.console === "rcon" || agent.rcon.dialect !== undefined)
+      ? linuxGsmRconGame(linuxGsmOf(plan)?.serverScript)
+      : undefined;
   if (own !== undefined && agent.rcon !== undefined) {
     lines.push(linuxGsmRconLine(own, agent.rcon, agent.allowedActions));
+    if (agent.rcon.dialect === undefined) return lines.join(" ");
+    const handlers = [...new Set(rconControls(agent).map((control) => control.handler))];
+    const reads = handlers.includes("players.list") || handlers.includes("bans.list");
+    const acting = handlers.filter(
+      (handler) => handler !== "players.list" && handler !== "bans.list",
+    );
+    const token = [
+      ...(acting.length > 0
+        ? [`run ${acting.join(", ")} within the granted controls and their limits`]
+        : []),
+      ...(reads ? ["read players' names and game ids"] : []),
+    ];
+    lines.push(
+      `Moderation dialect (ADR 0043, 2026-12-26 amendment, #634): ${agent.rcon.dialect} (${GAME_RCON_DIALECTS[agent.rcon.dialect].protocol} over ${GAME_RCON_DIALECTS[agent.rcon.dialect].transport.toUpperCase()}). None of the dialects has been tried on a live server.` +
+        (token.length > 0
+          ? ` A leaked agent token can ${token.join(", and ")}; players' addresses never leave the server.`
+          : ""),
+    );
     return lines.join(" ");
   }
   const rcon = agent.rcon;
   if (rcon !== undefined) {
     const protocol = rcon.protocol ?? "source";
+    const transport =
+      rcon.dialect !== undefined
+        ? GAME_RCON_DIALECTS[rcon.dialect].transport.toUpperCase()
+        : protocol === "bercon"
+          ? "UDP"
+          : "TCP";
     const permission = gameRconPermission(agent);
     const where = native
       ? "only on the server's loopback address; the firewall never opens its port"
@@ -707,7 +740,7 @@ export function gameAgentControlsLine(plan: Pick<DeployPlan, "gameServer">): str
           ? " OpsCrew sets the game's RCON permission to monitor: the game itself refuses RCON commands that change its state."
           : "";
     lines.push(
-      `RCON (ADR 0043, 2026-12-17 amendment, #383 and #391): ${protocol} over ${protocol === "bercon" ? "UDP" : "TCP"} on port ${rcon.port}` +
+      `RCON (ADR 0043, 2026-12-17 amendment, #383 and #391): ${protocol} over ${transport} on port ${rcon.port}` +
         `${rcon.dialect === undefined ? "" : ` with the ${rcon.dialect} dialect`}, reached ${where}. ` +
         `Each reply that uses it says whether the command reached the game, and the agent never sends a command twice.${native ? ` ${refusedLine("password")}` : ""}${setting}`,
     );
@@ -882,7 +915,10 @@ function rconBounds(
 ): GameAgentRconBounds {
   const linuxGsm = linuxGsmOf(plan);
   if (linuxGsm === undefined || !usesControls(agent, true)) return { ...rcon };
-  const own = agent.console === "rcon" ? linuxGsmRconGame(linuxGsm.serverScript) : undefined;
+  const own =
+    agent.console === "rcon" || rcon.dialect !== undefined
+      ? linuxGsmRconGame(linuxGsm.serverScript)
+      : undefined;
   if (own !== undefined) {
     // The protocol always spelled out, as the agent's check wants it.
     return { ...rcon, protocol: own.protocol, game: rconFilesOf(own) };
@@ -1182,8 +1218,15 @@ export function gameAgentServices(
   const needsConfigWrite = agent.allowedActions.includes("config-edit");
   const needsBackup =
     agent.allowedActions.includes("world-backup") || agent.allowedActions.includes("game-update");
+  const dialectSpec: GameRconDialect | undefined =
+    agent.rcon?.dialect !== undefined ? GAME_RCON_DIALECTS[agent.rcon.dialect] : undefined;
+  const needsBanListFile =
+    dialectSpec?.banListFile !== undefined &&
+    rconControls(agent).some(
+      (control) => control.handler === "bans.list" || control.handler === "bans.remove",
+    );
 
-  if (needsConfigWrite || needsBackup) {
+  if (needsConfigWrite || needsBackup || needsBanListFile) {
     const dataDir = safeDataMountSubpath(agent.dataDir);
     volumes.push(
       needsConfigWrite

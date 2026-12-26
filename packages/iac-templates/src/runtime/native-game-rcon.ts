@@ -83,8 +83,13 @@ function validateControlBounds(b) {
     requireSafe(b.console === "linuxgsm" && validRconGame(b.rconOff));
     return;
   }
-  requireSafe(b.console === "rcon" && b.rconOff === undefined && rcon !== null && typeof rcon === "object" &&
-    RCON_PROTOCOLS.includes(rcon.protocol) && rcon.dialect === undefined &&
+  const dialectOk = rcon.dialect === undefined
+    ? b.console === "rcon"
+    : (b.console === "rcon" || b.console === "linuxgsm") &&
+      Object.hasOwn(GAME_CONTROLS.dialects, rcon.dialect) &&
+      GAME_CONTROLS.dialects[rcon.dialect].protocol === rcon.protocol;
+  requireSafe(b.rconOff === undefined && rcon !== null && typeof rcon === "object" &&
+    RCON_PROTOCOLS.includes(rcon.protocol) && dialectOk &&
     Number.isInteger(rcon.port) && rcon.port >= 1 && rcon.port <= 65535 && validRconGame(rcon.game));
 }
 `;
@@ -229,6 +234,20 @@ function syncRcon(data, b, input) {
   const stale = input.running && input.startedAt > 0 && fs.lstatSync(marker).mtimeMs >= input.startedAt;
   return { state: !stale ? "ready" : game.whenStopped ? "stop" : "restart", changed: due.length > 0 };
 }
+
+// Reads a dialect's file-backed ban list (at most 1 MiB, regular file, no links), as the game user.
+function readBanList(data, b, input) {
+  requireSafe(Object.keys(input).join() === "action" && b.rcon?.dialect !== undefined &&
+    Array.isArray(b.controls) && b.controls.some((c) => c.handler === "bans.list"));
+  const file = GAME_CONTROLS.dialects[b.rcon.dialect]?.banListFile;
+  requireSafe(typeof file === "string" && relative(file));
+  try {
+    return { ok: true, text: readData(data, file).bytes.toString("utf8") };
+  } catch (error) {
+    if (error?.code === "ENOENT") return { ok: false, code: "missing-file" };
+    return { ok: false, code: "read-failed" };
+  }
+}
 `;
 
 /**
@@ -358,7 +377,12 @@ export const linuxGsmRconSync = (
     const state = rconState();
     const reason = state === "ready" || state === "refused" ? undefined
       : rconGame.token ? "no-token" : RCON_REASONS[rconFact];
-    return { protocol: bounds.rcon.protocol, state, ...(reason === undefined ? {} : { reason }) };
+    return {
+      protocol: bounds.rcon.protocol,
+      ...(bounds.rcon.dialect === undefined ? {} : { dialect: bounds.rcon.dialect }),
+      state,
+      ...(reason === undefined ? {} : { reason }),
+    };
   }
   // start, stop and restart as an owner asked for them. RCON's settings go in right before a start.
   // A game that writes its files itself may have changed them since the last look, so each restart
@@ -400,6 +424,93 @@ const notListening = (serverScript: string): string =>
     ? PUBLIC_NOT_LISTENING
     : "If this stays, RCON is off in the game's own settings or start parameters.");
 
+/** Listener owner lookup for a bare-metal game's RCON port (#600, #634). */
+export const RCON_ADDRESS_LOOKUP = String.raw`  function rconAddress() {
+    try {
+      const uid = readKernel("/etc/passwd").split("\n").map((line) => line.split(":")).find(([name]) => name === user)?.[2];
+      if (!/^\d+$/.test(uid)) return { code: "rcon-port-unknown" };
+      const { protocol, port } = bounds.rcon;
+      const transport = RCON_UDP.includes(protocol) ? "udp" : "tcp";
+      const table = "/proc/net/" + transport;
+      const tables = [table, table + "6"].map((file) => {
+        try {
+          return readKernel(file);
+        } catch (error) {
+          // A server without IPv6 has no second table.
+          if (file !== table && error?.code === "ENOENT") return "";
+          throw error;
+        }
+      });
+      return GAME_RCON.rconEndpoint(transport, port, Number(uid), tables);
+    } catch {
+      return { code: "rcon-port-unknown" };
+    }
+  }
+`;
+
+/** Dialect port for a bare-metal game of `LINUXGSM_RCON_GAMES` with `rcon.dialect` (#634). */
+export const LINUXGSM_RCON_DIALECT = String.raw`  function dialectAdapter() {
+    const { protocol, port } = bounds.rcon;
+    const mask = (text) => redact(text, current?.token);
+    if (protocol === "source" || protocol === "bercon") {
+      return {
+        protocol,
+        version: 1,
+        runSession: async (steps, options) => {
+          const { address, code } = rconAddress();
+          if (code !== undefined) return steps.map(() => ({ receipt: "none", code }));
+          return GAME_CONTROLS.createRconAdapter({ protocol, host: address, port }).runSession(steps, options);
+        },
+      };
+    }
+    return GAME_CONTROLS.createCommandSessionAdapter(protocol, async (command, password) => {
+      const { address, code } = rconAddress();
+      if (code !== undefined) return { receipt: "none", code };
+      return GAME_RCON.runCommand({ protocol, host: address, port, zeroId: rconGame.zeroId === true, mask, WebSocket }, command, password);
+    });
+  }
+  const rconDialectSpec = bounds.rcon?.dialect === undefined ? undefined : GAME_CONTROLS.dialects[bounds.rcon.dialect];
+  const rconDialect = bounds.rcon?.dialect === undefined ? undefined : GAME_CONTROLS.createRconDialect(bounds.rcon.dialect, {
+    adapter: dialectAdapter(),
+    redact: (text) => redact(text, current?.token),
+    ...(rconDialectSpec?.banListFile !== undefined ? {
+      readBanListFile: async () => {
+        const res = await dataHelper({ action: "rcon-banlist" }, 5000);
+        try {
+          const parsed = res.code === 0 ? JSON.parse(res.stdout) : undefined;
+          if (parsed?.ok === true && typeof parsed.text === "string") return { ok: true, text: parsed.text };
+          if (parsed?.ok === false && typeof parsed.code === "string") return { ok: false, code: parsed.code };
+        } catch {}
+        return { ok: false, code: "read-failed" };
+      },
+    } : {}),
+  });
+  const RCON_READS = new Set(["players.list", "bans.list"]);
+  const rconPort = rconDialect === undefined ? undefined : {
+    state: rconState,
+    supports: (handler) => rconDialect.supports(handler),
+    gameRunning,
+    run: async (handler, args) => {
+      const password = rconPassword;
+      const start = gameStart;
+      const changes = !RCON_READS.has(handler);
+      pending++;
+      if (changes) mutating = true;
+      try {
+        const reply = await rconDialect.run(handler, args, { password });
+        if ((reply.code === "login-refused" || (bounds.rcon.protocol === "webrcon" && reply.code === "closed-after-send")) && password === rconPassword) {
+          setRefusal(start ?? "", password);
+          rconSyncAt = 0;
+        }
+        return reply;
+      } finally {
+        pending--;
+        if (changes) mutating = false;
+      }
+    },
+  };
+`;
+
 /** With `console: rcon`: the command over RCON, its receipt and what to do next. */
 export const linuxGsmRconConsole = (
   serverScript: string,
@@ -440,28 +551,7 @@ export const linuxGsmRconConsole = (
       (bounds.rcon.protocol === "goldsrc" ? "After five wrong passwords it ignores an address until it starts again. " : "") + "Check the game's console log.",
     unreachable: () => "The agent couldn't reach the game's RCON on port " + bounds.rcon.port + ". The game may still be starting.",
   };
-  function rconAddress() {
-    try {
-      const uid = readKernel("/etc/passwd").split("\n").map((line) => line.split(":")).find(([name]) => name === user)?.[2];
-      if (!/^\d+$/.test(uid)) return { code: "rcon-port-unknown" };
-      const { protocol, port } = bounds.rcon;
-      const transport = RCON_UDP.includes(protocol) ? "udp" : "tcp";
-      const table = "/proc/net/" + transport;
-      const tables = [table, table + "6"].map((file) => {
-        try {
-          return readKernel(file);
-        } catch (error) {
-          // A server without IPv6 has no second table.
-          if (file !== table && error?.code === "ENOENT") return "";
-          throw error;
-        }
-      });
-      return GAME_RCON.rconEndpoint(transport, port, Number(uid), tables);
-    } catch {
-      return { code: "rcon-port-unknown" };
-    }
-  }
-  // One login and the command once. ok only when the game answered it; never the tmux session in
+${RCON_ADDRESS_LOOKUP}  // One login and the command once. ok only when the game answered it; never the tmux session in
   // its place. Its receipt goes to the reply and the audit, the answer only to the reply.
   async function rconCommand(command, token, entry) {
     const password = rconPassword;

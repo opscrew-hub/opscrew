@@ -2258,12 +2258,12 @@
                       },
                       "scaleOutAbove": {
                         "type": "number",
-                        "minimum": 1e-6,
+                        "minimum": 0.000001,
                         "maximum": 1000000000
                       },
                       "scaleInBelow": {
                         "type": "number",
-                        "minimum": 1e-6
+                        "minimum": 0.000001
                       },
                       "sustainedSeconds": {
                         "default": 60,
@@ -5363,7 +5363,17 @@
                 },
                 "dialect": {
                   "type": "string",
-                  "enum": ["arma-reforger"]
+                  "enum": [
+                    "arma-reforger",
+                    "minecraft-java",
+                    "quake3",
+                    "rtcw",
+                    "enemy-territory",
+                    "quake2",
+                    "quakeworld",
+                    "cod4x",
+                    "rust"
+                  ]
                 }
               },
               "required": ["port", "passwordVar"],
@@ -5657,7 +5667,17 @@
                       },
                       "dialect": {
                         "type": "string",
-                        "enum": ["arma-reforger"]
+                        "enum": [
+                          "arma-reforger",
+                          "minecraft-java",
+                          "quake3",
+                          "rtcw",
+                          "enemy-territory",
+                          "quake2",
+                          "quakeworld",
+                          "cod4x",
+                          "rust"
+                        ]
                       }
                     },
                     "additionalProperties": false
@@ -6066,7 +6086,17 @@
                         },
                         "dialect": {
                           "type": "string",
-                          "enum": ["arma-reforger"]
+                          "enum": [
+                            "arma-reforger",
+                            "minecraft-java",
+                            "quake3",
+                            "rtcw",
+                            "enemy-territory",
+                            "quake2",
+                            "quakeworld",
+                            "cod4x",
+                            "rust"
+                          ]
                         }
                       },
                       "required": ["port", "passwordVar"],
@@ -6360,7 +6390,17 @@
                               },
                               "dialect": {
                                 "type": "string",
-                                "enum": ["arma-reforger"]
+                                "enum": [
+                                  "arma-reforger",
+                                  "minecraft-java",
+                                  "quake3",
+                                  "rtcw",
+                                  "enemy-territory",
+                                  "quake2",
+                                  "quakeworld",
+                                  "cod4x",
+                                  "rust"
+                                ]
                               }
                             },
                             "additionalProperties": false

@@ -7,16 +7,34 @@
  */
 import { createSocket } from "node:dgram";
 import { connect } from "node:net";
-import { RCON_LIMITS, type RconAdapter } from "../game-rcon/adapter";
+import { createCommandSessionAdapter, RCON_LIMITS, type RconAdapter } from "../game-rcon/adapter";
 import { setArmaReforgerRcon } from "../game-rcon/arma-config";
 import { berconAdapter as makeBerconAdapter } from "../game-rcon/bercon";
 import {
   ARMA_REFORGER_DIALECT,
   ARMA_REFORGER_HANDLERS,
-  type ArmaReforgerDialectOptions,
   createArmaReforgerDialect,
   type RconDialect,
 } from "../game-rcon/dialects/arma-reforger";
+import { COD4X_DIALECT, createCod4xDialect } from "../game-rcon/dialects/cod4x";
+import type { RconDialectOptions, RconDialectSpec } from "../game-rcon/dialects/common";
+import {
+  createEnemyTerritoryDialect,
+  createQuake2Dialect,
+  createQuake3Dialect,
+  createQuakeWorldDialect,
+  createRtcwDialect,
+  ENEMY_TERRITORY_DIALECT,
+  QUAKE2_DIALECT,
+  QUAKE3_DIALECT,
+  QUAKEWORLD_DIALECT,
+  RTCW_DIALECT,
+} from "../game-rcon/dialects/id-games";
+import {
+  createMinecraftJavaDialect,
+  MINECRAFT_JAVA_DIALECT,
+} from "../game-rcon/dialects/minecraft-java";
+import { createRustDialect, RUST_DIALECT } from "../game-rcon/dialects/rust";
 import { sourceAdapter as makeSourceAdapter } from "../game-rcon/source";
 import type { ConnectTcp, CreateUdpSocket } from "../game-rcon/transport";
 import { checkControlArgs, controlParams } from "./args";
@@ -51,8 +69,16 @@ const ALL_HANDLERS: Readonly<Record<string, ControlHandler>> = deepFreeze({
   ...ARMA_REFORGER_HANDLERS,
 });
 
-const DIALECTS = deepFreeze({
+const DIALECTS: Readonly<Record<string, RconDialectSpec>> = deepFreeze({
   "arma-reforger": ARMA_REFORGER_DIALECT,
+  "minecraft-java": MINECRAFT_JAVA_DIALECT,
+  quake3: QUAKE3_DIALECT,
+  rtcw: RTCW_DIALECT,
+  "enemy-territory": ENEMY_TERRITORY_DIALECT,
+  quake2: QUAKE2_DIALECT,
+  quakeworld: QUAKEWORLD_DIALECT,
+  cod4x: COD4X_DIALECT,
+  rust: RUST_DIALECT,
 });
 
 const FROZEN_RCON_LIMITS = deepFreeze({ ...RCON_LIMITS });
@@ -100,20 +126,38 @@ function createRconAdapter(options: FragmentRconAdapterOptions): RconAdapter {
   );
 }
 
-function createRconDialect(
-  dialect: string,
-  options: ArmaReforgerDialectOptions,
-): RconDialect | undefined {
-  if (dialect === "arma-reforger") return createArmaReforgerDialect(options);
-  return undefined;
+function createRconDialect(dialect: string, options: RconDialectOptions): RconDialect | undefined {
+  switch (dialect) {
+    case "arma-reforger":
+      return createArmaReforgerDialect(options);
+    case "minecraft-java":
+      return createMinecraftJavaDialect(options);
+    case "quake3":
+      return createQuake3Dialect(options);
+    case "rtcw":
+      return createRtcwDialect(options);
+    case "enemy-territory":
+      return createEnemyTerritoryDialect(options);
+    case "quake2":
+      return createQuake2Dialect(options);
+    case "quakeworld":
+      return createQuakeWorldDialect(options);
+    case "cod4x":
+      return createCod4xDialect(options);
+    case "rust":
+      return createRustDialect(options);
+    default:
+      return undefined;
+  }
 }
 
 function createControlDispatcher(
   bounds: ControlBounds,
   ports: ControlPorts,
   handlers: Readonly<Record<string, ControlHandler>> = ALL_HANDLERS,
+  dialects: Readonly<Record<string, RconDialectSpec>> = DIALECTS,
 ): (request: ControlRequest) => Promise<ControlReply> {
-  return makeControlDispatcher(bounds, ports, handlers);
+  return makeControlDispatcher(bounds, ports, handlers, dialects);
 }
 
 /** What the fragment gives its host. */
@@ -125,6 +169,7 @@ interface OpsCrewGameControls {
   readonly sourceAdapter: typeof sourceAdapter;
   readonly berconAdapter: typeof berconAdapter;
   readonly createRconAdapter: typeof createRconAdapter;
+  readonly createCommandSessionAdapter: typeof createCommandSessionAdapter;
   readonly createArmaReforgerDialect: typeof createArmaReforgerDialect;
   readonly createRconDialect: typeof createRconDialect;
   readonly setArmaReforgerRcon: typeof setArmaReforgerRcon;
@@ -142,6 +187,7 @@ const api: OpsCrewGameControls = Object.freeze({
   sourceAdapter,
   berconAdapter,
   createRconAdapter,
+  createCommandSessionAdapter,
   createArmaReforgerDialect,
   createRconDialect,
   setArmaReforgerRcon,

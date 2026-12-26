@@ -135,7 +135,7 @@ const RCON_PASSWORD = /^[A-Za-z0-9]{24,128}$/;
 const RCON_MARKER = ".opscrew-rcon";
 
 function rconConfigFile(dialect) {
-  return GAME_CONTROLS.dialects[dialect].nativeServerScript + "_config.json";
+  return GAME_CONTROLS.dialects[dialect].nativeServerScripts[0] + "_config.json";
 }
 
 ${REPLACE_DATA}
@@ -441,7 +441,7 @@ function runData(env, b, mode, input) {
   const data = directory(env.OPSCREW_GAME_DATA_ROOT);
   const backups = env.OPSCREW_GAME_BACKUPS_ROOT;
   if (mode === "--data") {
-${controls ? '    if (input.action === "rcon-config") return syncRcon(data, b, input);\n' : ""}    requireSafe(b.allowedActions.includes(input.action));
+${controls ? '    if (input.action === "rcon-config") return syncRcon(data, b, input);\n' : ""}${controls && linuxGsmRcon ? '    if (input.action === "rcon-banlist") return readBanList(data, b, input);\n' : ""}    requireSafe(b.allowedActions.includes(input.action));
 ${typed ? '    if (input.action === "config-edit" && Object.hasOwn(input, "request")) return editTyped(data, b, input);\n' : ""}    if (input.action === "config-edit") return editConfig(data, b, input);
     return backupRequest(data, backups, b, input);
   }

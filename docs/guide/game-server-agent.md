@@ -2009,35 +2009,48 @@ Some controls run an action the plan already allows. Others moderate players thr
 RCON, and for those the agent must know the game's RCON **protocol** (how messages travel) and its
 **dialect** (which commands the game has and how it answers).
 
-> **Arma Reforger is not yet checked against a live server.** Its RCON is built from the game's
-> documentation and from test data written from it. The agent refuses any answer it doesn't
-> recognize and then changes nothing, so on a real server a control may answer `ambiguous` until
-> the formats are confirmed. Try `players.list` first, on a server where that does no harm.
+> **None of the moderation dialects has been tried on a live server.** Each dialect is built from
+> the game's source code or official documentation and from fixtures written from them (Minecraft
+> Java's protocol and empty-server commands are also checked against Mojang's `server.jar` in a
+> container test). The agent refuses any answer it doesn't recognize and then changes nothing, so
+> on a real server a control may answer `ambiguous` until live transcripts confirm the formats.
+> Try `players.list` first, on a server where that does no harm.
 
 ### What works where
 
 | | In Docker | On bare metal (`runtime: linuxgsm`) |
 |---|---|---|
-| **`source`**: Source RCON over TCP | Supported for `console-command` with `console: rcon`. No dialect uses it, so it has no moderation controls | `console-command` with `console: rcon`, for the games in [RCON on bare metal](#rcon-on-bare-metal), not yet checked against a live server |
+| **`source`**: Source RCON over TCP | Supported for `console-command` with `console: rcon`, and moderation controls with `minecraft-java` or `cod4x` | `console-command` with `console: rcon` for the games in [RCON on bare metal](#rcon-on-bare-metal), and controls with `minecraft-java` (`mcserver`, `pmcserver`) or `cod4x` (`cod4server`) |
 | **`bercon`**: BERCon over UDP | Built from documentation, not yet checked against a live server: `console-command` with `console: rcon`, and controls with the `arma-reforger` dialect | Built from documentation, not yet checked against a live server: Arma Reforger (`serverScript: armarserver`) for controls, while `console-command` keeps using its tmux session; Arma 3 and DayZ for `console-command` with `console: rcon` |
-| **`goldsrc`**, **`quake`**, **`quakeworld`**, **`darkplaces`**, **`webrcon`** (Rust), **`telnet`** (7 Days to Die), **`satisfactory`** | Unsupported | `console-command` with `console: rcon`, for the games in [RCON on bare metal](#rcon-on-bare-metal), not yet checked against a live server |
+| **`quake`**: Quake RCON over UDP | Unsupported | `console-command` with `console: rcon` for the games in [RCON on bare metal](#rcon-on-bare-metal), and controls with `quake3` (`q3server`), `rtcw` (`rtcwserver`), `enemy-territory` (`etlserver`, `wetserver`), or `quake2` (`q2server`) |
+| **`quakeworld`**: QuakeWorld RCON over UDP | Unsupported | `console-command` with `console: rcon`, and controls with `quakeworld` (`qwserver`) |
+| **`webrcon`**: Rust WebSocket RCON over TCP | Unsupported | `console-command` with `console: rcon`, and `players.list` alone with `rust` (`rustserver`) |
+| **`goldsrc`**, **`darkplaces`**, **`telnet`** (7 Days to Die), **`satisfactory`** | Unsupported | `console-command` with `console: rcon`, for the games in [RCON on bare metal](#rcon-on-bare-metal), not yet checked against a live server |
 | **econ** (Teeworlds) and others | Unsupported: OpsCrew has no adapter for them | Unsupported, for the same reason |
 
 OpsCrew never guesses a protocol from the game, and never turns RCON on by itself: the plan or your
 `opscrew/declared.yaml` names it. A combination that isn't in this table is refused when you plan,
 by the security check, and again by the agent.
 
-**The `arma-reforger` dialect** (protocol `bercon`):
+### Moderation dialects and which game has which control
 
-| Handler | What it does | RCON permission it needs in the game |
-|---|---|---|
-| `players.list` | Reads who is playing: each player's number and name | `monitor` |
-| `players.kick` | Kicks one player, who can join again | `admin` |
-| `players.ban` | Bans one player for a time, 60 seconds to 365 days | `admin` |
-| `players.ban-permanent` | Bans one player for good | `admin` |
-| `bans.list` | Reads one page of the ban list | `admin` |
-| `bans.remove` | Removes one ban | `admin` |
-| announce | **Unsupported:** the game's documentation lists no RCON command for it | |
+No dialect ever places a player's name or free text on a console line, with one founder-approved
+exception for Minecraft Java's `bans.remove` (ADR 0043, 2026-12-26 amendment): commands carry only
+fixed words, checked numbers and checked ids. Player IP addresses are dropped on the server and
+never returned, logged, audited or quoted in an error. **None of these dialects has been tried on a
+live server yet.**
+
+| Dialect | Protocol & where it runs | `playerId` | Supported controls | Notes and what is left out |
+|---|---|---|---|---|
+| `arma-reforger` | `bercon` (UDP); Docker and `armarserver` | Integer (`0..2147483647`) | `players.list`, `players.kick`, `players.ban` (60s–365d), `players.ban-permanent`, `bans.list` (paged), `bans.remove` (UUID + page) | `announce` unsupported. |
+| `minecraft-java` | `source` (TCP); Docker, `mcserver`, `pmcserver` | UUID (36-char string) | `players.list` (`list uuids`), `players.kick`, `players.ban-permanent`, `bans.list` (reads `banned-players.json`, ≤ 1 MiB), `bans.remove` (by UUID via `banned-players.json`) | Kick and ban run `execute as <uuid> run kick/ban @s[type=player]` (no name on the line; works from **Minecraft Java 1.13+** with Brigadier's `execute as ... run`; older versions where the command is not known answer `ambiguous`, never success). No temporary `players.ban` (Minecraft has none). Under ADR 0043's one exception, `bans.remove` takes a UUID from the caller, reads the name itself from `banned-players.json` (requiring one unique UUID, one unique name matching `^[A-Za-z0-9_]{1,16}$` in full, never cleaned or cut), runs `pardon <name>` once, and re-reads the file (success only if the UUID is gone, otherwise `ambiguous`). Without `banned-players.json`, `bans.list` and `bans.remove` are not offered. Changed language or plugin text answers `ambiguous`. |
+| `quake3` | `quake` (UDP); `q3server` (bare metal only) | Slot integer (`0..1023`) | `players.list`, `players.kick` (`clientkick <num>` + confirmation `status`) | No bans in id's games. Answers on the game's public UDP port. |
+| `rtcw` | `quake` (UDP); `rtcwserver` (bare metal only) | Slot integer (`0..1023`) | `players.list`, `players.kick` (`clientkick <num>` + confirmation `status`) | No bans in id's games. Answers on the game's public UDP port. |
+| `enemy-territory` | `quake` (UDP); `etlserver`, `wetserver` (bare metal only) | Slot integer (`0..1023`) | `players.list` | No kick (moved to qagame) and no bans. Answers on the game's public UDP port. |
+| `quake2` | `quake` (UDP); `q2server` (bare metal only) | Slot integer (`0..1023`) | `players.list`, `players.kick` (`kick <num>`) | No bans in id's games. Answers on the game's public UDP port. |
+| `quakeworld` | `quakeworld` (UDP); `qwserver` (bare metal only) | Userid integer (`0..2147483647`) | `players.list`, `players.kick` (`kick <userid>`) | No bans in id's games. Answers on the game's public UDP port. |
+| `cod4x` | `source` (TCP); Docker and `cod4server` | CoD4x `playerid` (1–20 digit string) | `players.list`, `players.kick` (`kick <slot>`), `players.ban` (60s–30d), `players.ban-permanent`, `bans.remove` (`unban <playerid>`) | No `bans.list` command in CoD4x. Refuses `sv_legacymode` as `ambiguous`. Tempban and permban pass the fixed word `Banned` as reason. |
+| `rust` | `webrcon` (TCP); `rustserver` (bare metal only) | SteamID64 (17-digit string) | `players.list` (`playerlist`) | Roster alone; other handlers await live transcripts. Drops `Address` and all other fields. |
 
 ### LinuxGSM's parsers that read RCON settings
 
@@ -2116,14 +2129,15 @@ gameServer:
   (a `pattern` and a `maxLength` up to 128), `integer` (`min` and `max`), `boolean` or `enum`
   (`values`, at most 32). A name that looks like a password is refused.
 
-The moderation handlers take these, always all of them:
+The moderation handlers take these, always all of them (the exact `playerId`, `identityId` and
+duration bounds come from the dialect in the table above):
 
 | Handler | Arguments |
 |---|---|
-| `players.kick`, `players.ban-permanent` | `playerId` (whole number), `playerName` (at most 64 characters) |
-| `players.ban` | the same, and `durationSeconds` (60 to 31536000) |
-| `bans.list` | `page` (1 to 40) |
-| `bans.remove` | `identityId` (the ban's id), `page` (1 to 40) |
+| `players.kick`, `players.ban-permanent` | `playerId` (integer or anchored string up to 64 characters), `playerName` (at most 64 characters) |
+| `players.ban` | the same, and `durationSeconds` (up to the dialect's maximum: 365 days for `arma-reforger`, 30 days for `cod4x`) |
+| `bans.list` | `page` (1 to 40) when paged (`arma-reforger`), or no arguments (`minecraft-java`) |
+| `bans.remove` | `identityId` (the ban's id), and `page` (1 to 40) when paged (`arma-reforger`) |
 
 **On bare metal, RCON needs `world-backup` or `config-edit` in `allowedActions`.** The helper that
 writes RCON's settings into the game's config is the one those two actions install, and RCON adds
