@@ -748,6 +748,7 @@ export {
   LINUXGSM_SERVER_SCRIPT_RE,
   LINUXGSM_SUDOERS_DIR,
   LINUXGSM_SYSTEMD_DIR,
+  LINUXGSM_WITHOUT_STEAM,
   type LinuxGsmFacts,
   LinuxGsmFactsSchema,
   type LinuxGsmUnitInput,
