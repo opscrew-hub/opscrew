@@ -96,6 +96,12 @@ host's API and leaves `report.json`'s `secrets[]` empty:
   `--confirm <workspace>/<repository>`, since everyone who can push can read it
   ([details](bitbucket.md#the-recovery-copy-of-the-apps-secrets)).
 
+On all five, a run that has to make the first `OPSCREW_RECOVERY_KEY` settles that before its first
+change, and stops there otherwise: when the approval is declined, the repository isn't private, an
+earlier run's pull or merge request is still open, a key is already stored (OpsCrew never replaces
+one) or the host can't say whether one is. A `--plan-only` run says what the real one will need. With
+`--recipient <age1…>`, the copy is encrypted to your own key and none is stored.
+
 Every secret write remains gated behind a `github-secrets` approval listing only secret names,
 and zero plaintext secret values appear in `report.json`, logs, or audit entries.
 

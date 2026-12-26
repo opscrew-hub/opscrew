@@ -1524,7 +1524,7 @@ async function providerLockFiles(root: string, paths: readonly string[]): Promis
  * there. Only `paths` are compared, since `base` may have moved on with other commits. A commit
  * this clone does not have counts as different.
  */
-async function hasUnpublishedFiles(
+export async function hasUnpublishedFiles(
   deps: Pick<PhaseDeps, "paths" | "runner">,
   git: GitClient,
   input: { branch: string; base: string; paths: readonly string[] },

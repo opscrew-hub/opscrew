@@ -360,6 +360,7 @@ import { dataEncryptionStep, refuseDataVolumeDeletion } from "./encryption-step"
 import { applyCloudGameAgent, committedHasGameAgent } from "./game-agent";
 import {
   platformEnvironmentName,
+  prepareFirstRecoveryKey,
   publishPlatformDeployment,
   registryLoginSecrets,
   removeGitHubWorkflow,
@@ -1286,6 +1287,20 @@ async function provisionFlow(
     recovery: options.recovery,
     ...(options.rotateStorageKey === true ? { rotate: true } : {}),
   });
+  // Off GitHub, a run that has to make the recovery copy's first key can keep it and the copy, or
+  // stops here: what it creates would be lost with its runner.
+  const firstKey =
+    gitPlatform === undefined
+      ? undefined
+      : await prepareFirstRecoveryKey(deps, {
+          git,
+          setup: gitPlatform,
+          plan,
+          push: options.push !== false,
+          recovery,
+          planOnly: options.planOnly === true && (options.approveHashes ?? []).length === 0,
+          phase,
+        });
   // The app's own additions to its site, checked before any change (FR-1443) against the site
   // this run means to deploy.
   const cloudflareIntended = originTlsHostnames(plan);
@@ -2490,6 +2505,7 @@ async function provisionFlow(
     /** Why something may be left although no plan of this run waits. */
     const unplanned: Unplanned = { later: [], notChecked: [] };
     const { later, notChecked } = unplanned;
+    if (firstKey?.waits !== undefined) follows(deps, later, firstKey.waits);
     /** The host plan of the app's server, when it has one. */
     let appHost: HostPlanOutcome | undefined;
     /** The controllers' host plans on a server OpsCrew created. */
@@ -2832,6 +2848,7 @@ async function provisionFlow(
       ...serverHashes(serverPlans),
       ...(poolApproval === undefined ? {} : { poolPlanHash: poolApproval.hash }),
       ...(Object.keys(typedNames).length > 0 ? { typedNames } : {}),
+      ...(firstKey?.confirm === undefined ? {} : { confirmRepository: firstKey.confirm }),
       ...(later.length > 0 ? { later } : {}),
       ...(notChecked.length > 0 ? { notChecked } : {}),
       applied: false,
@@ -3695,6 +3712,7 @@ async function provisionFlow(
           phase,
           ...(recovery !== undefined ? { recovery } : {}),
           ...(recoveryCopy !== undefined ? { recoveryCopy } : {}),
+          ...(firstKey?.store !== undefined ? { firstKey: firstKey.store } : {}),
         })
       : await publishDeployment(deps, {
           git,

@@ -23,12 +23,14 @@ import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { FAKE_SOPS, FakeSops } from "../secrets/__fixtures__/fake-sops";
 import { provisionedFiles, writeLocal } from "../secrets/__fixtures__/world";
-import { repositoryPrivate } from "../shared/github";
+import { sopsConfigFile } from "../secrets/store";
+import { gitClient, repositoryPrivate } from "../shared/github";
 import {
   createProject,
   createTestPhaseDeps,
   DEPLOYED_AT,
   FakeEngine,
+  FakeGitPlatform,
   fakeSharedCloudflare,
   projectRunner,
   readyRemote,
@@ -39,6 +41,7 @@ import { noOtherApps } from "../testing/other-apps";
 import { changePlatformAppValues, checkValueChange } from "../values";
 import { writeAppValues } from "../values/record";
 import {
+  prepareFirstRecoveryKey,
   publishPlatformChangeRequest,
   publishPlatformDeployment,
   RECOVERY_KEY_SECRET,
@@ -1412,6 +1415,7 @@ describe("Actions-style secret delivery on GitLab and Forgejo/Gitea (#126 C2)", 
         protectedAvailable: false,
         branchProtected: true,
       }),
+      secretExists: async () => false,
       restrictPipelineVariables: async () => {
         calls.push("restrict");
       },
@@ -2186,12 +2190,21 @@ describe.skipIf(!findExecutable("git"))("the recovery copy on Azure DevOps and B
   const CONSENT =
     "Everyone who can push to acme/shop will be able to read these secrets and, with them, this app's servers and data. Bitbucket can only limit this on Premium.";
 
-  /** Publishes the deployment of an app on `id`; `run` as a pipeline does, else in a terminal. */
+  /**
+   * Publishes the deployment of an app on `id`; `run` as a pipeline does, preparing the first key
+   * before its first change, else in a terminal.
+   */
   async function publish(
     id: HostId,
     options: {
       run?: boolean;
       approve?: boolean;
+      planOnly?: boolean;
+      /** The setup's branch an earlier run left on the host, at a commit this checkout lacks. */
+      leftBranch?: boolean;
+      /** `opscrew/.sops.yaml` in the checkout: a further app's rule, sealed to its key. */
+      sopsYaml?: string;
+      recovery?: Parameters<typeof prepareFirstRecoveryKey>[1]["recovery"];
       client?: Record<string, unknown>;
     } = {},
   ) {
@@ -2217,29 +2230,46 @@ describe.skipIf(!findExecutable("git"))("the recovery copy on Azure DevOps and B
         added.push(...paths);
       },
       hasStagedChanges: async () => false,
+      remoteBranchSha: async () => (options.leftBranch === true ? "a".repeat(40) : undefined),
+      isAncestor: async () => false,
     } as unknown as Parameters<typeof publishPlatformDeployment>[1]["git"];
+    if (options.sopsYaml !== undefined) {
+      await writeFile(join(project.root, "opscrew/.sops.yaml"), options.sopsYaml);
+    }
     const keyFile = join(await mkdtemp(join(tmpdir(), "opscrew-key-")), "recovery-key.txt");
-    const error = await publishPlatformDeployment(deps, {
-      git,
-      setup: platformSetup(id, calls, {
-        setSecret: async (
-          _r: unknown,
-          name: string,
-          value: string,
-          o?: Record<string, unknown>,
-        ) => {
-          calls.push(`setSecret ${name}@${o?.environment}`);
-          stored.push(value);
-        },
-        ...options.client,
-      }),
-      plan: platformPlan(id),
-      files: [],
-      push: false,
-      secretsStored: true,
-      phase: "provision",
-      ...(options.run === true ? {} : { recovery: { keyOut: async () => keyFile } }),
-    }).then(
+    const setup = platformSetup(id, calls, {
+      setSecret: async (_r: unknown, name: string, value: string, o?: Record<string, unknown>) => {
+        calls.push(`setSecret ${name}@${o?.environment}`);
+        stored.push(value);
+      },
+      ...options.client,
+    });
+    const recovery =
+      options.recovery ?? (options.run === true ? undefined : { keyOut: async () => keyFile });
+    let prepared: Awaited<ReturnType<typeof prepareFirstRecoveryKey>> | undefined;
+    const error = await (async () => {
+      prepared = await prepareFirstRecoveryKey(deps, {
+        git,
+        setup,
+        plan: platformPlan(id),
+        push: true,
+        recovery,
+        planOnly: options.planOnly === true,
+        phase: "provision",
+      });
+      if (options.planOnly === true) return;
+      await publishPlatformDeployment(deps, {
+        git,
+        setup,
+        plan: platformPlan(id),
+        files: [],
+        push: false,
+        secretsStored: true,
+        phase: "provision",
+        ...(recovery === undefined ? {} : { recovery }),
+        ...(prepared.store === undefined ? {} : { firstKey: prepared.store }),
+      });
+    })().then(
       () => undefined,
       (e: unknown) => e,
     );
@@ -2248,6 +2278,8 @@ describe.skipIf(!findExecutable("git"))("the recovery copy on Azure DevOps and B
     for (const value of stored) expect(visible).not.toContain(value);
     return {
       error,
+      /** What the run prepared before its first change; `undefined` when it stopped there. */
+      prepared,
       calls,
       stored,
       added,
@@ -2300,39 +2332,250 @@ describe.skipIf(!findExecutable("git"))("the recovery copy on Azure DevOps and B
     expect(r.added).toContain(COPY);
   });
 
-  it("stores and writes nothing on Azure DevOps when it is declined", async () => {
-    const r = await publish("azure-devops", { run: true, approve: false });
-    expect(r.error).toMatchObject({ code: "APPROVAL_REFUSED" });
+  /** A run that stopped before its first change: nothing asked for, stored or written. */
+  function expectStoppedFirst(r: Awaited<ReturnType<typeof publish>>, message: string) {
+    expect(r.error).toMatchObject({
+      message: expect.stringMatching(/Nothing was changed\./),
+    });
+    expect(String((r.error as Error).message)).toContain(message);
+    expect(r.prepared).toBeUndefined();
     expect(r.calls).toEqual([]);
     expect(r.copyWritten).toBe(false);
     expect(r.added).toEqual([]);
-  });
+  }
+  const hintOf = (r: { error: unknown }) => (r.error as OpsCrewError).hint;
 
-  it("goes on without key and copy on Bitbucket when nobody agrees, and says how to", async () => {
-    const r = await publish("bitbucket", { run: true, approve: false });
-    expect(r.error).toBeUndefined();
-    expect(r.calls).toEqual([]);
-    expect(r.copyWritten).toBe(false);
-    expect(r.added).not.toContain(COPY);
-    expect(r.said).toContain("wrote no recovery copy");
-    expect(r.said).toContain("`--confirm acme/shop` in a script");
-    expect(r.said).toContain("opscrew provision --key-out <path>");
-  });
+  it.each(Object.keys(REMOTES) as HostId[])(
+    "stops a run on %s before its first change when nobody agrees to store the key",
+    async (id) => {
+      const r = await publish(id, { run: true, approve: false });
+      expect(r.error).toMatchObject({ code: "APPROVAL_REFUSED" });
+      expectStoppedFirst(r, "");
+      expect(hintOf(r)).toContain("--recipient <age1…>");
+      if (id === "bitbucket") expect(hintOf(r)).toContain("`--confirm acme/shop` in a script");
+    },
+  );
 
-  it.each(["azure-devops", "bitbucket"] as const)(
-    "is made in no run for a public repository on %s, and no key is stored",
+  it.each(Object.keys(REMOTES) as HostId[])(
+    "stops a run on %s before its first change for a public repository",
     async (id) => {
       const r = await publish(id, {
         run: true,
         client: { getRepo: async () => ({ defaultBranch: "main", private: false }) },
       });
-      expect(r.error).toBeUndefined();
-      expect(r.said).toContain("The repository is public");
-      expect(r.calls).toEqual([]);
-      expect(r.copyWritten).toBe(false);
-      expect(r.added).not.toContain(COPY);
+      expect(r.error).toMatchObject({ code: "PHASE_PRECONDITION" });
+      expectStoppedFirst(r, "isn't private");
+      expect(r.asked).toEqual([]);
     },
   );
+
+  // Pushed, but its request was declined or closed: the key is stored and nothing is open.
+  it.each(Object.keys(REMOTES) as HostId[])(
+    "never replaces the key stored on %s, although no request is open",
+    async (id) => {
+      const looked: unknown[] = [];
+      const r = await publish(id, {
+        run: true,
+        leftBranch: true,
+        client: {
+          secretExists: async (_r: unknown, name: string, o?: { environment?: string }) => {
+            looked.push([name, o?.environment]);
+            return true;
+          },
+        },
+      });
+      expect(r.error).toMatchObject({ code: "PHASE_PRECONDITION" });
+      expectStoppedFirst(r, `already has the key of a recovery copy: ${RECOVERY_KEY_SECRET}`);
+      expect(looked).toEqual([
+        [RECOVERY_KEY_SECRET, id === "bitbucket" ? "opscrew-cloud" : undefined],
+      ]);
+      expect(r.asked).toEqual([]);
+      expect(hintOf(r)).toContain("Only if no copy was merged or is waiting, delete");
+      if (id === "bitbucket") expect(String(r.error)).toContain("opscrew-cloud");
+    },
+  );
+
+  it("never replaces it for the first app when only a further app's copy is merged", async () => {
+    const { recipient } = generateAgeIdentity(undefined, { postQuantum: false });
+    const sopsYaml = sopsConfigFile([recipient], "api").content;
+    const client = { secretExists: async () => true };
+    const r = await publish("gitlab", { run: true, sopsYaml, client });
+    expectStoppedFirst(r, "already has the key of a recovery copy");
+    // The way on that works in a run: that copy's public key, whose private half is stored.
+    expect(hintOf(r)).toContain("give the public key named there with `--recipient <age1…>`");
+    const again = await publish("gitlab", {
+      run: true,
+      sopsYaml,
+      client,
+      recovery: { recipient: async () => recipient },
+    });
+    expect(again.error).toBeUndefined();
+    expect(again.stored).toEqual([]);
+    expect(again.added).toContain(COPY);
+  });
+
+  it.each(Object.keys(REMOTES) as HostId[])(
+    "makes no second key in a run on %s while an earlier run's request is open, into any branch",
+    async (id) => {
+      const url = "https://git.example.com/acme/shop/7";
+      const r = await publish(id, {
+        run: true,
+        client: {
+          // Prod's request, seen from another environment: the same head, another base.
+          findOpenChangeRequest: async (_r: unknown, _head: string, base?: string) =>
+            base === undefined ? { number: 7, url } : undefined,
+        },
+      });
+      expect(r.error).toMatchObject({ code: "PHASE_PRECONDITION" });
+      expectStoppedFirst(r, url);
+    },
+  );
+
+  it.each(Object.keys(REMOTES) as HostId[])(
+    "stops a run on %s that can't see whether a key is stored",
+    async (id) => {
+      const r = await publish(id, {
+        run: true,
+        client: {
+          secretExists: async () => {
+            throw new OpsCrewError("PROVIDER_ERROR", "The host refused it.", {
+              hint: "Give the token that scope.",
+            });
+          },
+        },
+      });
+      expect(r.error).toMatchObject({ code: "PROVIDER_ERROR", hint: "Give the token that scope." });
+      expectStoppedFirst(r, "couldn't check whether");
+    },
+  );
+
+  it("stops a run whose copy an earlier run's branch would keep from being pushed", async () => {
+    const r = await publish("gitlab", { run: true, leftBranch: true });
+    expectStoppedFirst(r, `The branch ${DEPLOY_SETUP_BRANCH} from an earlier OpsCrew run`);
+  });
+
+  it("doesn't replace a key that got stored after the run began", async () => {
+    let asked = 0;
+    const r = await publish("bitbucket", {
+      run: true,
+      // Three looks: the checks', the approval's, then the one right before storing.
+      client: { secretExists: async () => ++asked > 2 },
+    });
+    expect(r.error).toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(r.stored).toEqual([]);
+    expect(r.copyWritten).toBe(false);
+  });
+
+  it("needs none of this with the user's own key, a key file, or outside a run", async () => {
+    const client = { secretExists: async () => true };
+    const { recipient } = generateAgeIdentity(undefined, { postQuantum: false });
+    for (const recovery of [
+      { recipient: async () => recipient },
+      { keyOut: async () => join(await mkdtemp(join(tmpdir(), "opscrew-key-")), "key.txt") },
+    ]) {
+      const r = await publish("bitbucket", { run: true, client, recovery });
+      expect(r.error).toBeUndefined();
+      expect(r.prepared).toEqual({});
+      expect(r.calls).toEqual([]);
+      expect(r.added).toContain(COPY);
+    }
+    expect((await publish("bitbucket", { client })).prepared).toEqual({});
+  });
+
+  it("says in a plan-only run what the real one needs, and asks for nothing", async () => {
+    const bitbucket = await publish("bitbucket", { run: true, planOnly: true });
+    expect(bitbucket.prepared).toEqual({
+      waits: expect.stringContaining("`--confirm acme/shop` in a script"),
+      confirm: "acme/shop",
+    });
+    expect(bitbucket.prepared?.waits).toContain(CONSENT);
+    const gitlab = await publish("gitlab", { run: true, planOnly: true });
+    expect(gitlab.prepared).toEqual({ waits: expect.stringContaining("`--yes` in a script") });
+    const stored = await publish("gitlab", {
+      run: true,
+      planOnly: true,
+      client: { secretExists: async () => true },
+    });
+    expect(stored.prepared).toEqual({
+      waits: expect.stringMatching(/stops before its first change.*already has the key/s),
+    });
+    for (const r of [bitbucket, gitlab, stored]) {
+      expect(r.error).toBeUndefined();
+      expect(r.asked).toEqual([]);
+      expect(r.calls).toEqual([]);
+    }
+  });
+
+  it("stops provision itself before the engine plans anything", async () => {
+    const project = await createProject(platformPlan("gitlab"));
+    execFileSync("git", [
+      ...["-C", project.root, "remote", "set-url", "origin"],
+      "https://gitlab.com/acme/shop.git",
+    ]);
+    execFileSync("git", [
+      ...["-C", project.root, "remote", "set-url", "--push", "origin", project.bare],
+    ]);
+    await writeFile(
+      join(project.root, "production.env"),
+      `STRIPE_SECRET_KEY=${fakeSecret("stripe-live-key", "first-key")}\n`,
+    );
+    const provision = async (
+      options: { stored?: boolean; planOnly?: boolean; approve?: boolean } = {},
+    ) => {
+      const engine = new FakeEngine();
+      const platform = new FakeGitPlatform();
+      const handler = new ScriptedApprovalHandler(() => options.approve ?? true);
+      const deps = await createTestPhaseDeps({
+        root: project.root,
+        env: {
+          ...process.env,
+          OPSCREW_ACTIONS_RUN: "1",
+          OPSCREW_SOPS_BIN: FAKE_SOPS,
+          OPSCREW_HOME: join(project.root, ".home-opscrew"),
+          HCLOUD_TOKEN: fakeSecret("hcloud-token", "first-key"),
+          OPSCREW_APP_ENV_FILE: "production.env",
+        },
+        runner: new FakeSops().runner(projectRunner()),
+        approvalHandler: handler,
+      });
+      const client = Object.assign(platform, {
+        // Only the recovery key: the deploy secrets aren't there yet.
+        secretExists: async (_r?: unknown, name?: string) =>
+          options.stored === true && name === RECOVERY_KEY_SECRET,
+      }).client;
+      const outcome = await runProvision(deps, {
+        ...(options.planOnly === true ? { planOnly: true } : {}),
+        services: {
+          otherApps: { inspect: noOtherApps },
+          engine: async () => engine,
+          provider: { configured: true, verify: async () => ({ ok: true, message: "ok" }) },
+          tcpConnect: async () => true,
+          remote: readyRemote,
+          sleep: async () => undefined,
+          sharedCloudflare: fakeSharedCloudflare(new FakeZone()),
+          gitPlatform: client,
+        },
+      }).then(
+        (result) => ({ result }),
+        (error: unknown) => ({ error }),
+      );
+      return { ...outcome, engine, platform, requests: handler.requests };
+    };
+    const planned = await provision({ planOnly: true });
+    expect("result" in planned ? planned.result.later : planned.error).toEqual(
+      expect.arrayContaining([expect.stringContaining(RECOVERY_KEY_SECRET)]),
+    );
+    expect(planned.requests.map((request) => request.kind)).not.toContain("github-secrets");
+    for (const options of [{ stored: true }, { approve: false }]) {
+      const r = await provision(options);
+      expect(r).toMatchObject({
+        error: { message: expect.stringContaining("Nothing was changed.") },
+      });
+      expect(r.engine.applied).toEqual([]);
+      expect(r.engine.calls).not.toContain("plan");
+      expect(r.platform.calls).toEqual([]);
+    }
+  });
 
   it("isn't written when the platform refuses the key", async () => {
     const refusal = new OpsCrewError("PROVIDER_ERROR", "Bitbucket did not store it.");
@@ -2348,23 +2591,39 @@ describe.skipIf(!findExecutable("git"))("the recovery copy on Azure DevOps and B
     expect(r.copyWritten).toBe(false);
     expect(r.added).toEqual([]);
   });
+});
 
-  it.each(Object.keys(REMOTES) as HostId[])(
-    "makes no second key in a run on %s while the setup's change request is open",
-    async (id) => {
-      const url = "https://git.example.com/acme/shop/7";
-      const r = await publish(id, {
-        run: true,
-        client: { findOpenChangeRequest: async () => ({ number: 7, url }) },
-      });
-      expect(r.error).toMatchObject({
-        code: "PHASE_PRECONDITION",
-        message: expect.stringContaining(url),
-      });
-      expect(r.calls).toEqual([]);
-      expect(r.copyWritten).toBe(false);
-    },
-  );
+describe.skipIf(!findExecutable("git"))("a commit an earlier run left unpushed off GitHub", () => {
+  it("is pushed and proposed by the next run, although nothing else changed", async () => {
+    const project = await createProject(platformPlan("gitlab"));
+    let push = false;
+    const deps = await createTestPhaseDeps({
+      root: project.root,
+      env: { ...process.env, OPSCREW_HOME: join(project.root, ".home-opscrew") },
+      runner: projectRunner(),
+      approvalHandler: new ScriptedApprovalHandler((r) => r.kind !== "git-push" || push),
+    });
+    const publish = async () =>
+      (
+        await publishPlatformDeployment(deps, {
+          git: gitClient(deps),
+          setup: platformSetup("gitlab", []),
+          plan: platformPlan("gitlab"),
+          files: [],
+          push: true,
+          secretsStored: true,
+          phase: "provision",
+        })
+      ).published;
+    expect(await publish()).toMatchObject({ published: true, pushed: false });
+    const head = await project.git(project.root, "rev-parse", DEPLOY_SETUP_BRANCH);
+    push = true;
+    const pushed = await publish();
+    expect(pushed).toMatchObject({ published: true, pushed: true, prUrl: expect.any(String) });
+    expect(pushed.commit).toBeUndefined();
+    expect(await project.git(project.bare, "rev-parse", DEPLOY_SETUP_BRANCH)).toBe(head);
+    expect(await publish()).toMatchObject({ published: false, pushed: false });
+  });
 });
 
 describe("the consent to store secrets everyone who can push can read", () => {
