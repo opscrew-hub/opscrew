@@ -20,7 +20,7 @@ export function isPostgresRehearsalRequest(request: ApprovalRequest): boolean {
 
 /** The approved rehearsal writes only its candidate and backup. The active database is unaffected. */
 export async function executePreparation(
-  deps: Pick<PhaseDeps, "approvals" | "reporter">,
+  deps: Pick<PhaseDeps, "approvals"> & { reporter: Pick<PhaseDeps["reporter"], "warn"> },
   plan: PostgresRebuild,
   command: string,
   recheck: () => Promise<{ remote: RemoteExec; input: RebuildInput; plan: PostgresRebuild }>,
