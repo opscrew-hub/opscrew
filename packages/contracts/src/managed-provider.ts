@@ -280,6 +280,17 @@ export interface ManagedRunningApp {
   readonly workers?: readonly string[];
 }
 
+/**
+ * An app's workers and scheduled jobs whose lines a log query also reads, by their names in the plan.
+ * Each such line has that name as its `stream`.
+ */
+export interface ManagedCloudLogsBeside {
+  readonly appName: string;
+  readonly environment: string;
+  readonly workers?: readonly string[];
+  readonly jobs?: readonly string[];
+}
+
 /** One variable the running app has on its compute, compared with what OpsCrew has for it. */
 export interface ManagedRunningVariable {
   readonly name: string;
@@ -342,6 +353,8 @@ export interface ManagedCloudConnector {
     readonly since?: Date;
     readonly limit?: number;
     readonly filterPattern?: string;
+    /** What runs beside the web process, for a compute whose log service keeps each one's apart. */
+    readonly beside?: ManagedCloudLogsBeside;
   }): Promise<readonly ManagedCloudLogLine[]>;
   /**
    * Writes the secrets one after another, in their order. A failure's error carries `written`: the
@@ -464,6 +477,42 @@ export interface ManagedCloudConnector {
     readonly target: unknown;
     readonly outputs: Readonly<Record<string, unknown>>;
   }): Promise<ManagedCloudFileRules>;
+  /**
+   * The keys of the identity `account` (the output `files_key_account`), for an app whose S3 client
+   * reads one. `idVariable` is the app's variable with the key's id. Optional.
+   */
+  fileKeys?(input: {
+    readonly appName: string;
+    readonly environment: string;
+    readonly account: string;
+    readonly idVariable: string;
+  }): ManagedCloudFileKeys;
+  /**
+   * The app's file bucket as the cloud shows it, from calls that only read and cost nothing;
+   * `undefined` when there is none (feature 109). Without `name` it is the one that `target`'s
+   * infrastructure would make, for a bucket that outlived the infrastructure: `undefined` too where
+   * only the cloud knows that name. Optional.
+   */
+  bucket?(input: {
+    readonly region: string;
+    readonly appName: string;
+    readonly environment: string;
+    readonly target: unknown;
+    readonly name?: string;
+    /** Who the app signs in to it as, and the right it has there, as the infrastructure's state says. */
+    readonly access?: { readonly identity: string; readonly right?: string };
+  }): Promise<ManagedCloudBucket | undefined>;
+  /**
+   * Deletes every version of every file in the bucket, for good, and with `remove` the bucket too. Run
+   * again, it goes on with what is left. Called only after an approval that names the bucket. Optional.
+   */
+  emptyBucket?(input: {
+    readonly region: string;
+    readonly appName: string;
+    readonly environment: string;
+    readonly name: string;
+    readonly remove: boolean;
+  }): Promise<void>;
   listSnapshots(input: {
     readonly region: string;
     readonly identifierPrefix: string;
@@ -532,6 +581,28 @@ export interface ManagedCloudConnector {
   deleteDatabaseCopy?(
     input: ManagedCloudDatabase & { readonly copyId: string; readonly marks: ManagedCloudMarks },
   ): Promise<void>;
+}
+
+/** An app's file bucket as its cloud shows it. What the cloud didn't say is absent. */
+export interface ManagedCloudBucket {
+  readonly name: string;
+  /**
+   * `app`: in the app's account, with the marks OpsCrew gives this app's bucket. `unmarked`: in that
+   * account, with some or all of them missing. `other`: in that account, with the marks of another
+   * app or environment. `closed`: of another account, or not for these credentials to read.
+   */
+  readonly whose: "app" | "unmarked" | "other" | "closed";
+  /** Where it is, on a cloud where an app in another region would need another one. */
+  readonly region?: string;
+  /** Nobody on the internet can be let into it. */
+  readonly private?: boolean;
+  /** Whether the app has its right to the files. */
+  readonly reachable?: boolean;
+  /** What it holds by the cloud's own count, old versions included, which can be a day old. */
+  readonly bytes?: number;
+  readonly files?: number;
+  /** What holding that costs a month. */
+  readonly monthlyUsd?: number;
 }
 
 /** What the data task runs, from core: the images by digest, and the programs `sh -c` runs in them. */
@@ -638,6 +709,11 @@ export interface ManagedCloudFileStore {
   ): Promise<ManagedCloudFileWrite>;
   /** Deletes the file while it is `current`, which stays as an old version. */
   remove(current: ManagedCloudFileVersion): Promise<ManagedCloudFileWrite>;
+  /**
+   * How many uploads in parts nobody finished: the cloud keeps and bills their parts, and no version
+   * shows them (feature 109). Optional.
+   */
+  unfinished?(): Promise<number>;
 }
 
 /** The moment files go back to, and what is known of it. */
@@ -705,6 +781,50 @@ export interface ManagedCloudFilesResult {
   readonly stopped?: string;
 }
 
+/** A bucket for an app's files, as the design asks a provider for it. */
+export interface ManagedCloudAppBucket {
+  /** Browsers upload to it with addresses the app signs: it then takes them from the app's pages. */
+  readonly browserUploads: boolean;
+  /** What it is priced for, in GB: the files, and what is sent to the internet a month. */
+  readonly storageGb: number;
+  readonly egressGbPerMonth: number;
+  /** The app's infrastructure has one already whose name the cloud completed: it keeps its name. */
+  readonly existing?: true;
+  /** The app no longer uses it: it stays with its files, without the app's way in. */
+  readonly connected?: false;
+  /** The app signs links to its files, for a cloud where that takes a right of its own. */
+  readonly signsLinks?: boolean;
+  /** The app's client is one for S3, for a cloud whose own sign-in only its own client knows. */
+  readonly s3Key?: boolean;
+}
+
+/** One key of an app's bucket at a cloud where an S3 client needs one. */
+export interface ManagedCloudFileKey {
+  /** Its public half. */
+  readonly id: string;
+  /** ISO 8601. */
+  readonly createdAt: string;
+  readonly active: boolean;
+}
+
+/** The keys of the identity that only an app's bucket knows. */
+export interface ManagedCloudFileKeys {
+  /** The id of the key among the app's values in the cloud's store; undefined without one. */
+  stored(): Promise<string | undefined>;
+  list(): Promise<readonly ManagedCloudFileKey[]>;
+  /** Makes one. The cloud shows its secret this once, so no error may hold the answer. */
+  make(): Promise<{ readonly id: string; readonly secret: string }>;
+  /** Deletes one; one that is gone already is fine. */
+  remove(id: string): Promise<void>;
+  /** Until when at most another run changes them (ISO 8601), whichever computer it is on. */
+  busyUntil(): Promise<string | undefined>;
+  /**
+   * Has them for this run alone, on every computer, until `release` or for some minutes at most.
+   * With `busyUntil`, another run has them.
+   */
+  lock(): Promise<{ release(): Promise<void> } | { readonly busyUntil: string }>;
+}
+
 /** Plain-data definition exported as default / named export by `@opscrew/provider-<id>`. */
 export interface ManagedCloudProviderDefinition {
   readonly contractVersion: typeof MANAGED_CLOUD_CONTRACT_VERSION;
@@ -732,6 +852,11 @@ export interface ManagedCloudProviderDefinition {
      * without such a rule. Absent: true.
      */
     readonly wafCustomRules?: boolean;
+    /**
+     * The bucket to make for the app's files, and let the app into with the identity it runs as.
+     * Absent: the design has none. A provider that makes none ignores it.
+     */
+    readonly appBucket?: ManagedCloudAppBucket;
   }) => {
     readonly target: unknown;
     readonly estimatedMonthlyUsd: number;
@@ -886,6 +1011,11 @@ export interface ManagedCloudProviderDefinition {
      * `stateResources` holds. Absent: OpsCrew's own rule ends the old versions.
      */
     readonly fileRules?: ManagedCloudFileRules;
+    /**
+     * The name of the app's file bucket that is there and that the state doesn't hold, which the
+     * files take over with what is in it (feature 109). Absent: they make a new one.
+     */
+    readonly keptBucket?: string;
     /**
      * The database that the app has already: the files keep its version. Absent: it has none, and a
      * new one gets the version that OpsCrew runs on a server.

@@ -199,7 +199,7 @@ describe("the database and cache OpsCrew makes on Google Cloud (#540)", () => {
     expect(Object.keys(target.components)).not.toEqual(
       expect.arrayContaining([expect.stringMatching(/storage|queues/)]),
     );
-    expect(warnings.join("\n")).toMatch(/creates no bucket[\s\S]*message broker/);
+    expect(warnings.join("\n")).toMatch(/message broker/);
     // A load balancer serves a domain; without one there would be none to pay for.
     expect(design([], "production-ha").target.components.edge?.monthlyCostUsd).toBe(0);
     const withDomain = design([], "production-ha", "shop.example.com").target;
@@ -523,7 +523,8 @@ def run(command, **options):
         if "inspect" in command and "Config.Image" in " ".join(command): text = ${JSON.stringify(running ?? "")}
         elif "inspect" in command and "StartedAt" in " ".join(command):
             looks[0] += 1
-            text = f"true {looks[0] if command[-1] == ${JSON.stringify(stops)} else 0}"
+            count = looks[0] if command[-1] == ${JSON.stringify(stops)} else 0
+            text = f"true {count}"
         elif "inspect" in command:
             looks[0] += 1
             text = f"{looks[0] if ${restarts ? "True" : "False"} else 0} 172.18.0.2 "

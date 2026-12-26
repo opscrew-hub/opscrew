@@ -119,3 +119,8 @@ jobs:
       - env:
           OPSCREW_IT: "1"
         run: pnpm --filter @opscrew/iac-templates exec vitest run src/infra/shared-moves.it.test.ts
+      # `opscrew destroy` beside an app's files: planned on a copy of the module, applied in its folder.
+      - if: ${{ !cancelled() }}
+        env:
+          OPSCREW_IT: "1"
+        run: pnpm --filter @opscrew/agents exec vitest run src/shared/cloud-bucket-engine.test.ts

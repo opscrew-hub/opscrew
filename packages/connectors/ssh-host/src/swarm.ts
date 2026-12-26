@@ -15,7 +15,7 @@
  *   `docker stack deploy -c <path> --with-registry-auth --prune --resolve-image always <stack>`.
  * - Teardown (`action: "remove"`) requires `allowDestroy: true` and typed `confirmStackName`.
  */
-import type { RemoteExec } from "@opscrew/contracts";
+import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { canonicalJson, isPlanHash, OpsCrewError, sha256Hex, zodIssues } from "@opscrew/core";
 import { z } from "zod";
 import { APPS_DIR } from "./constants";
@@ -29,10 +29,14 @@ const SwarmAppNameSchema = z
   .regex(/^[a-z0-9][a-z0-9-]{0,62}$/, { message: "must be a lowercase app name" });
 
 const SWARM_STACK_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+const SWARM_SERVICE_PART_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/;
+const SWARM_SERVICE_FULL_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
+const SWARM_LOG_SINCE_RE = /^\d{1,12}(\.\d{9})?$/;
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const MAX_STACK_BYTES = 64 * 1024;
 const MAX_ENV_VALUE_BYTES = 64 * 1024;
 const INSPECT_TIMEOUT_MS = 30_000;
+const LOGS_TIMEOUT_MS = 60_000;
 const DEPLOY_TIMEOUT_MS = 5 * 60_000;
 
 const SECTION_SWARM = "---OPSCREW_SWARM_INFO---";
@@ -428,6 +432,107 @@ export function swarmStackName(app: string): string {
     throw new OpsCrewError("INVALID_INPUT", `Invalid app name "${app}" for a Swarm stack.`);
   }
   return `opscrew-${parsed.data}`;
+}
+
+/**
+ * Full Swarm service name `<stack>_<service>` for a validated stack and service name, so no
+ * unchecked text or other stack's service can reach a Docker command.
+ */
+export function swarmServiceName(stack: string, service: string): string {
+  if (!SWARM_STACK_NAME_RE.test(stack)) {
+    throw new OpsCrewError("INTERNAL", "A Swarm stack name OpsCrew does not read logs of.");
+  }
+  if (!SWARM_SERVICE_PART_RE.test(service)) {
+    throw new OpsCrewError("INTERNAL", "A Swarm service name OpsCrew does not read logs of.");
+  }
+  return `${stack}_${service}`;
+}
+
+/** What `docker service logs` reads: the latest `tail` lines, after `since`, and whether it follows. */
+export interface SwarmServiceLogsQuery {
+  tail: number;
+  /** Whole Unix seconds, or `<seconds>.<nanoseconds>`. */
+  since?: string;
+  follow?: boolean;
+}
+
+/**
+ * `docker service logs --raw --timestamps --tail <n> [--since <unix>] [--follow] <service>` as
+ * fixed, checked arguments. `--raw` omits Swarm's `service.slot.id@node | ` prefix so each line
+ * carries Docker's RFC3339Nano timestamp directly across all tasks (all nodes, the finished ones
+ * Swarm still keeps included).
+ * @throws OpsCrewError `INTERNAL` for an unchecked service name, tail or `since`.
+ */
+export function swarmServiceLogsArgs(serviceName: string, query: SwarmServiceLogsQuery): string[] {
+  if (!SWARM_SERVICE_FULL_RE.test(serviceName)) {
+    throw new OpsCrewError("INTERNAL", "A Swarm service name OpsCrew does not read logs of.");
+  }
+  const { tail, since } = query;
+  if (!Number.isSafeInteger(tail) || tail <= 0) {
+    throw new OpsCrewError("INTERNAL", "The log tail is a positive whole number of lines.");
+  }
+  if (since !== undefined && !SWARM_LOG_SINCE_RE.test(since)) {
+    throw new OpsCrewError("INTERNAL", "The log since is whole Unix seconds or <s>.<ns>.");
+  }
+  return [
+    "service",
+    "logs",
+    "--raw",
+    "--timestamps",
+    "--tail",
+    String(tail),
+    ...(since === undefined ? [] : ["--since", since]),
+    ...(query.follow === true ? ["--follow"] : []),
+    serviceName,
+  ];
+}
+
+/**
+ * The fixed, read-only shell command line for `docker service logs` over SSH. When following,
+ * wraps the follower in a background loop watching `$PPID` so a quiet follow exits within a
+ * second of SSH disconnecting.
+ */
+export function swarmServiceLogsCommand(serviceName: string, query: SwarmServiceLogsQuery): string {
+  const command = ["docker", ...swarmServiceLogsArgs(serviceName, query)].join(" ");
+  if (query.follow !== true) return command;
+  return `${command} & p=$!; while kill -0 $PPID 2>/dev/null && kill -0 $p 2>/dev/null; do sleep 1; done; kill $p 2>/dev/null; wait $p`;
+}
+
+/**
+ * Reads the latest logs of one Swarm service (`<stack>_<service>`) on the manager over SSH
+ * (strictly read-only; covers tasks across all nodes, the finished ones Swarm still keeps
+ * included).
+ */
+export async function readSwarmServiceLogs(
+  remote: RemoteExec,
+  stack: string,
+  service: string,
+  query: Omit<SwarmServiceLogsQuery, "follow">,
+): Promise<CommandResult> {
+  const serviceName = swarmServiceName(stack, service);
+  return remote.run(swarmServiceLogsCommand(serviceName, query), { timeoutMs: LOGS_TIMEOUT_MS });
+}
+
+/**
+ * Follows new log lines of one Swarm service (`<stack>_<service>`) on the manager over SSH
+ * (strictly read-only) until `signal` aborts.
+ */
+export async function followSwarmServiceLogs(
+  remote: RemoteExec,
+  stack: string,
+  service: string,
+  query: Omit<SwarmServiceLogsQuery, "follow">,
+  options: {
+    onLine: (stream: "stdout" | "stderr", line: string) => void;
+    signal: AbortSignal;
+  },
+): Promise<CommandResult> {
+  const serviceName = swarmServiceName(stack, service);
+  return remote.run(swarmServiceLogsCommand(serviceName, { ...query, follow: true }), {
+    timeoutMs: Number.POSITIVE_INFINITY,
+    onLine: options.onLine,
+    signal: options.signal,
+  });
 }
 
 /** Canonical stack YAML path on the Swarm manager (`/srv/apps/<app>/swarm-stack.yaml`). */

@@ -162,14 +162,93 @@ variables.
 - **Migrations:** each deploy runs them with [the release command](#the-release-command).
 
 Design doesn't offer what OpsCrew can't set up and connect: Aurora, DocumentDB, Keyspaces, a
-database on the instance's own disk, S3 buckets, SES, EventBridge schedules, and a database or cache
+database on the instance's own disk, SES, EventBridge schedules, and a database or cache
 beside Lambda or Lightsail, which don't reach the private network. A plan that names one is refused
-before the apply, and the message says what to do. For files and mail, use a service of your own and
-give the app its settings. OpsCrew runs the app's [cron jobs](workers-and-cron.md#cron-jobs) (from
+before the apply, and the message says what to do. For mail, use a service of your own and give the
+app its settings. OpsCrew runs the app's [cron jobs](workers-and-cron.md#cron-jobs) (from
 `vercel.json`, `cron.php` or `opscrew/declared.yaml`) on EC2 + Compose only: elsewhere `design` names
-the ones that won't run. Jobs that the app's own code starts, with node-cron or APScheduler for example, run where the app runs all the time, once in each
-copy of it; on Lambda they don't run on time, and `design` says so. **An app that already has a
-bucket of OpsCrew's keeps it**, also when you run `design` again.
+the ones that won't run. Jobs that the app's own code starts, with node-cron or APScheduler for
+example, run where the app runs all the time, once in each copy of it; on Lambda they don't run on
+time, and `design` says so.
+
+### The app's files
+
+An app whose code uses S3 gets a private bucket, and signs in to it as itself: **there is no access key
+anywhere**, so there is none to leak or renew. `design` shows the price with the rest: what the bucket
+holds, the requests and the traffic out, for your users per month.
+`npx opscrew design --set storage.storageGb=<GB> --set storage.egressGbPerMonth=<GB>` changes the
+figures it counts with; the bucket itself has no limit.
+
+| Where the app runs | How it signs in |
+| --- | --- |
+| ECS (Fargate or EC2) | A role of its own for its web and worker tasks and its release command |
+| EC2 + Compose | The server's role: **every container on that server can read and write the files** |
+| Lambda | The function's role |
+| Lightsail Containers | It can't: AWS gives those containers no role. OpsCrew refuses a bucket there before it makes anything. Use EC2 + Compose or ECS, or keep your own storage |
+
+The role can list, read, write and delete the files of this one bucket. It can't change the bucket's
+settings or delete a file's old versions. The bucket is private, and answers over TLS only.
+
+- **What the app gets:** the bucket's name in the variable its code reads (`S3_BUCKET` when OpsCrew finds
+  none, and `design` says so), `AWS_REGION` and `AWS_DEFAULT_REGION`. On Lambda, AWS sets those two, and
+  the app reads the bucket's name from its secret store at start, like its other settings.
+- **The app gets no key and no endpoint.** Create the client without them, `new S3Client({})` or
+  `boto3.client("s3")`, and it finds the sign-in by itself. `design` names the files that pass keys, and
+  `npx opscrew adapt` changes them. MinIO's own client can't sign in this way: with it, OpsCrew keeps your
+  storage unless you answer `false`, and `adapt` then changes the code to AWS's client.
+- **On your own computer** the app can go on using MinIO, or another storage with keys. Put the keys in
+  `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, which the client reads by itself, and pass the endpoint
+  only when the environment has one:
+
+  ```ts
+  const endpoint = process.env.S3_ENDPOINT;
+  const s3 = new S3Client(endpoint ? { endpoint, forcePathStyle: true } : {});
+  ```
+
+- **AWS keys the app uses for something else** (SES, SQS, Bedrock) go too when they are in
+  `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. Before the deploy, give that client keys under names of
+  its own, such as `SES_ACCESS_KEY_ID`.
+- **The keys of your former storage** stay in AWS's store, where the app no longer reads them. `provision`
+  names them: once the app runs with its bucket, delete them there and revoke the key.
+- **No file can be public.** An upload that asks for it (`ACL: "public-read"`) fails. Show files through
+  the app, or with a link it signs.
+- **A signed link works for a few hours at most,** even when the app asks for days, because it ends with
+  the sign-in that made it. Sign a link when the page is opened, and don't store it or send it in an email:
+
+  ```ts
+  app.get("/files/:id", async (req, res) => {
+    const file = await fileOfThisUser(req);
+    const command = new GetObjectCommand({ Bucket: process.env.S3_BUCKET, Key: file.key });
+    res.redirect(await getSignedUrl(s3, command, { expiresIn: 300 }));
+  });
+  ```
+
+- **Uploads from the browser:** when the app signs them, the bucket takes them from the app's own
+  addresses only: its domain and `www`, or the address AWS gives an app without a domain.
+- **Your own storage stays** when the app's values name a bucket or an endpoint already, in `.env` or in
+  what OpsCrew has of the app, and `design` says so. The answer `keepExternalServices.s3` in
+  `npx opscrew interview` decides it: `true` keeps your storage, with its name and keys as the app's
+  variables, and `false` makes the bucket. OpsCrew doesn't copy files between the two.
+- **An app that is deployed already** keeps its storage until you answer `false`, on any computer, also one
+  without the infrastructure's state. The app may look for
+  its files in the bucket before the next deploy: new copies of the version that runs now can use it right
+  after `opscrew provision`. If the bucket is there already, copy the files to it, run `provision`, and then
+  deploy. If `provision` makes it, it is empty: run that when nobody uploads files, copy the files as soon as
+  the bucket is there, and then deploy. Either way, after the deploy copy once more what is missing in the
+  bucket, without overwriting what is there: files uploaded until then may be in the old storage only. A bucket that an earlier OpsCrew made is then connected, and a bucket
+  policy or a CORS rule that you set on it by hand is replaced.
+- **Going back to your own storage** (`true`) leaves the bucket and its files where they are, and you pay
+  for what it holds.
+- **`provision` deletes the bucket only when you type its name.** Once the app keeps its files elsewhere
+  (`true`), take `target.components.storage` out of `opscrew/plan.yaml` to drop the bucket. The next
+  `provision` names the bucket, counts the files, old versions and unfinished uploads in it, says that
+  they are gone afterwards, and asks for its name. In a script that is
+  `--approve <hash> --confirm <bucket's name>`. Without it nothing changes. Stop uploads
+  first: a file that the app stores after OpsCrew deleted the others makes the cloud keep the bucket and the
+  apply fail, and another `provision` then finishes it. When `opscrew/plan.yaml` only lost the bucket,
+  `opscrew design` puts it back. A plan that would replace the bucket always stops: a setting changed that AWS
+  can't change in place, such as the region. Put it back in `opscrew/plan.yaml`.
+- **Each environment** has a bucket and a role of its own.
 
 ### The release command
 
@@ -243,6 +322,8 @@ command does what is left.
 `npx opscrew restore <snapshot id or moment> --only files` does it, and `npx opscrew restore <id> --files`
 puts the database back first, then the files: see
 [A restore on AWS, Azure or Google Cloud](snapshots.md#a-restore-on-aws-azure-or-google-cloud).
+Until a restore of files that you began on this computer has ended, `npx opscrew provision` doesn't take the app's bucket from
+it or delete it, and `npx opscrew destroy` doesn't start. OpsCrew doesn't know of one that began on another computer.
 
 What can't come back:
 
@@ -266,7 +347,38 @@ S3 dates a file that is uploaded in parts from the start of its upload. So a fil
 before the moment counts as there then, and one whose upload was running while OpsCrew looked can be
 replaced although it was finished later; it stays in the bucket as an old version.
 
-`opscrew destroy` can delete the bucket only once it is empty, old versions included.
+#### When you no longer need the files, or the app
+
+`opscrew destroy` deletes the app and **keeps its bucket**: the destroy's approval and the end of the
+run name it, what it holds, and what that costs a month. To delete it as well, with every file, old
+version and unfinished upload in it, run:
+
+```bash
+npx opscrew destroy --delete-data
+```
+
+It asks for the app's name a second time for that (in a script, `--confirm <app>` covers both), and says
+how many files go. The bucket goes last, when no app is left that writes to it, so nothing stops halfway
+because of the files. When the cloud stops answering during it, run the same command again: it goes on
+with the rest. It also works later, for a bucket that an earlier destroy kept. AWS can't bring the files
+back afterwards.
+
+When somebody deleted the bucket at AWS by hand, the destroy says that it is gone and deletes the rest. When a
+destroy stops halfway, it says where the files are and which command goes on. `--delete-data` works only on
+a computer that has the app's state, or that ran the destroy which kept the files: on any other one OpsCrew
+can't tell whether the app still runs, so it stops and names the bucket.
+
+A bucket from OpsCrew 0.2.17 or before has a name that AWS completed, so a new deployment gets another
+one: copy the files you need there.
+
+**Reconnecting.** When you deploy the app again, `opscrew provision` finds a bucket that a destroy kept,
+says what is in it, and connects the app to it again with every file. It only takes one in your own AWS
+account with the marks OpsCrew gives this app's bucket (the tags `ManagedBy`, `App` and `Environment`),
+or, when marks are missing, the one that a destroy on this computer kept. At any other of that name it stops, before anything is made, and says what it found. It never empties
+one.
+
+**`opscrew status`** shows whether the app can reach its bucket, whether it is private, and what it
+holds by CloudWatch's daily count, which AWS gives for free. A new bucket has no count for a day or two.
 
 ### The data task
 

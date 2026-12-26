@@ -132,13 +132,16 @@ export interface FakeContainer {
   exec?: (command: readonly string[], env: Record<string, string>) => FakeExecResult;
 }
 
-/** A Swarm service Portainer did not create. */
+/** A Swarm service Portainer did not create (or a named service with logs in tests). */
 export interface FakeSwarmService {
   EndpointId: number;
+  id?: string;
   name: string;
   /** Its stack (`com.docker.stack.namespace`), for a `docker stack deploy` stack's service. */
   stack?: string;
   ports: number[];
+  /** What `…/services/{id}/logs` answers: Docker's framing ({@link dockerFrames}) or raw TTY. */
+  logs?: Uint8Array;
 }
 
 /** A Swarm config, its data as given. */
@@ -626,7 +629,7 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
     const outside = (state.swarmServices ?? [])
       .filter((service) => service.EndpointId === env.Id)
       .map((service, i) => ({
-        ID: `svc-ext-${i}`,
+        ID: service.id ?? `svc-ext-${i}`,
         Spec: {
           Name: service.name,
           Labels:
@@ -638,6 +641,22 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
         },
       }));
     return reply(200, [...fromStacks, ...outside]);
+  });
+  route("GET", /^\/api\/endpoints\/(\d+)\/docker\/services\/([^/]+)\/logs$/, ({ match, user }) => {
+    const env = envFor(user, match[1]);
+    if (isReply(env)) return env;
+    if (!env.swarm || env.swarmManager === false) {
+      return reply(503, { message: "This node is not a swarm manager" });
+    }
+    const wanted = decodeURIComponent(match[2] ?? "");
+    const found = (state.swarmServices ?? []).find(
+      (service, i) =>
+        service.EndpointId === env.Id &&
+        ((service.id ?? `svc-ext-${i}`) === wanted || service.name === wanted),
+    );
+    if (found === undefined) return reply(404, { message: `No such service: ${wanted}` });
+    if (!ownsProject(user, env.Id, found.stack)) return denied();
+    return { status: 200, bytes: found.logs ?? new Uint8Array() };
   });
   route("GET", /^\/api\/endpoints\/(\d+)\/docker\/configs$/, ({ match, user }) => {
     const env = envFor(user, match[1]);

@@ -11,15 +11,20 @@ import type {
   ManagedCloudConnector,
   ManagedCloudConnectorDeps,
   ManagedCloudLogLine,
+  ManagedCloudLogsBeside,
   ManagedCloudScalingSummary,
   ManagedCloudSnapshotEntry,
   ManagedCloudStatusSummary,
   ManagedRunningVariable,
 } from "@opscrew/contracts";
+import type { GcpTarget } from "@opscrew/plan-schema";
 import { z } from "zod";
+import { emptyGcpBucket, gcpBucketName, readGcpBucket } from "./bucket";
 import { runGcpDataTask } from "./data-task";
 import { gcpDatabaseCopies } from "./database-copy";
+import { gcpFileKeys } from "./file-keys";
 import { gcpFileRules, gcpFileStore } from "./file-store";
+import { gcpJobName, gcpWorkerPoolName } from "./processes";
 
 export class GcpProviderError extends Error {
   readonly code: string;
@@ -147,6 +152,29 @@ function atMostSince(
   return since === undefined ? undefined : new Date(since).toISOString();
 }
 
+/** What a deploy gives a worker by itself. */
+const DEPLOYS_OWN: readonly string[] = ["OPSCREW_DEPLOY"];
+
+/**
+ * Cloud Logging's filter for the app's service on Cloud Run, its workers and its jobs. Google's
+ * documentation has two names for a worker pool there, and for the label with its name.
+ */
+function cloudRunLogs(service: string, beside: ReadonlyMap<string, string>): string {
+  const main = `resource.type="cloud_run_revision" AND resource.labels.service_name=${JSON.stringify(service)}`;
+  if (beside.size === 0) return main;
+  const names = [...beside.keys()].map((name) => JSON.stringify(name)).join(" OR ");
+  return `((${main}) OR (resource.type=("cloud_run_worker_pool" OR "cloud_run_workerpool") AND (resource.labels.worker_pool_name=(${names}) OR resource.labels.workerpool_name=(${names}))) OR (resource.type="cloud_run_job" AND resource.labels.job_name=(${names})))`;
+}
+
+/** The names in the plan of the app's workers and jobs, by those they have at Google Cloud. */
+function namesBeside(beside: ManagedCloudLogsBeside | undefined): Map<string, string> {
+  if (beside === undefined) return new Map();
+  return new Map([
+    ...(beside.workers ?? []).map((name) => [gcpWorkerPoolName(beside, name), name] as const),
+    ...(beside.jobs ?? []).map((name) => [gcpJobName(beside, name), name] as const),
+  ]);
+}
+
 export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedCloudConnector {
   const now = deps.now ?? (() => new Date());
   const sleep = deps.sleep ?? DEFAULT_SLEEP;
@@ -209,20 +237,98 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
   const succeeded = (res: { status: number }) => res.status >= 200 && res.status < 300;
   const secretUrl = (id: string) =>
     `https://secretmanager.googleapis.com/v1/projects/{projectId}/secrets/${encodeURIComponent(id)}`;
-  const serviceUrl = (input: { appName: string; environment: string; region: string }) =>
-    `https://run.googleapis.com/v2/projects/{projectId}/locations/${encodeURIComponent(input.region)}/services/${encodeURIComponent(gcpServiceName(input.appName, input.environment))}`;
+  type AppPlace = { appName: string; environment: string; region: string };
+  const runUrl = ({ region }: AppPlace, kind: string, name: string) =>
+    `https://run.googleapis.com/v2/projects/{projectId}/locations/${encodeURIComponent(region)}/${kind}/${encodeURIComponent(name)}`;
+  const serviceUrl = (input: AppPlace) =>
+    runUrl(input, "services", gcpServiceName(input.appName, input.environment));
 
-  /** A variable of the Cloud Run service: its own value, or the secret it reads. */
+  /** What Cloud Scheduler says of a schedule that may not start its job. */
+  const SCHEDULE_STATES: Readonly<Record<string, string>> = {
+    PAUSED: "paused",
+    DISABLED: "Google Cloud turned its schedule off after an error",
+    UPDATE_FAILED: "the last change of its schedule failed: run opscrew provision again",
+  };
+
+  /**
+   * The app's workers and scheduled jobs on Cloud Run, by their names in the plan, and whether every
+   * worker has copies of a version that Google Cloud calls ready. A failed run of a job is said, and doesn't make the app unhealthy.
+   */
+  async function readBeside(input: Parameters<ManagedCloudConnector["readStatus"]>[0]) {
+    const objectOf = (value: unknown) => (isObject(value) ? value : {});
+    const services: ManagedCloudStatusSummary["services"][number][] = [];
+    let runs = true;
+    const missing = ({ status }: { status: number }) =>
+      status === 404 ? "MISSING" : `HTTP ${status}`;
+    for (const name of input.workers ?? []) {
+      const res = await gcpFetch(
+        "GET",
+        runUrl(input, "workerPools", gcpWorkerPoolName(input, name)),
+      );
+      const pool = objectOf(res.json);
+      const copies = objectOf(pool.scaling).manualInstanceCount ?? 0;
+      const state = String(objectOf(pool.terminalCondition).state ?? "UNKNOWN");
+      // Until the first deploy, and after one that stopped halfway, it has none.
+      const works = succeeded(res) && state === "CONDITION_SUCCEEDED" && copies !== 0;
+      if (!works) runs = false;
+      services.push({
+        name,
+        service: "cloud-run-worker-pool",
+        status: !succeeded(res) ? missing(res) : works ? "Ready" : copies === 0 ? "Stopped" : state,
+        // Google Cloud says that the version is ready, not whether a copy of it ends again and again.
+        ...(succeeded(res)
+          ? {
+              detail: `${copies} ${copies === 1 ? "copy" : "copies"}${works ? `; opscrew logs shows whether ${copies === 1 ? "it keeps" : "they keep"} running` : ""}`,
+            }
+          : {}),
+      });
+    }
+    for (const name of input.jobs ?? []) {
+      const id = gcpJobName(input, name);
+      const job = await gcpFetch("GET", runUrl(input, "jobs", id));
+      const timer = await gcpFetch(
+        "GET",
+        `https://cloudscheduler.googleapis.com/v1/projects/{projectId}/locations/${encodeURIComponent(input.region)}/jobs/${encodeURIComponent(id)}`,
+      );
+      if (!succeeded(job) || timer.status === 404) {
+        const status = succeeded(job) ? "has no schedule" : missing(job);
+        services.push({ name, service: "cloud-run-job", status });
+        continue;
+      }
+      const { schedule, state } = objectOf(timer.json);
+      const last = objectOf(objectOf(job.json).latestCreatedExecution);
+      const ended = String(last.completionStatus ?? "EXECUTION_RUNNING").replace("EXECUTION_", "");
+      const detail = [
+        ...(typeof schedule === "string" ? [`${schedule} UTC`] : []),
+        ...(succeeded(timer)
+          ? [SCHEDULE_STATES[String(state)] ?? []].flat()
+          : [`its schedule couldn't be read (HTTP ${timer.status})`]),
+        ...(typeof last.createTime === "string" ? [`started ${last.createTime}`] : []),
+      ].join(", ");
+      services.push({
+        name,
+        service: "cloud-run-job",
+        status:
+          last.createTime === undefined
+            ? "not run yet"
+            : `last run ${ended.charAt(0)}${ended.slice(1).toLowerCase()}`,
+        ...(detail === "" ? {} : { detail }),
+      });
+    }
+    return { runs, services };
+  }
+
+  /** A variable of the Cloud Run service or a worker: its own value, or the secret it reads. */
   type ServiceVariable = { name: string; value?: string; secret?: string };
-  const serviceVariables = async (input: {
-    appName: string;
-    environment: string;
-    region: string;
-  }): Promise<ServiceVariable[] | undefined> => {
-    const service = await gcpFetch("GET", serviceUrl(input));
+  const serviceVariables = async (
+    input: AppPlace,
+    url = serviceUrl(input),
+    permission = "run.services.get",
+  ): Promise<ServiceVariable[] | undefined> => {
+    const service = await gcpFetch("GET", url);
     if (service.status === 404) return undefined;
     if (!succeeded(service)) {
-      throw refused("Cloud Run didn't show the app's settings", service, "run.services.get");
+      throw refused("Cloud Run didn't show the app's settings", service, permission);
     }
     const template = isObject(service.json) ? service.json.template : undefined;
     const [container] =
@@ -255,7 +361,11 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     return isObject(res.json) && res.json.state === "ENABLED";
   };
   /** The value of the secret `id`, which the variable `name` is for; `undefined` without one. */
-  const secretValue = async (id: string, name: string): Promise<string | undefined> => {
+  const secretValue = async (
+    id: string,
+    name: string,
+    secret = true,
+  ): Promise<string | undefined> => {
     const res = await gcpFetch("GET", `${secretUrl(id)}/versions/latest:access`);
     if (res.status === 404) return undefined;
     const payload = isObject(res.json) ? res.json.payload : undefined;
@@ -272,7 +382,7 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       );
     }
     const value = Buffer.from(payload.data, "base64").toString("utf8");
-    if (value !== "") deps.redactor.addLiteral(value, name);
+    if (secret && value !== "") deps.redactor.addLiteral(value, name);
     return value;
   };
 
@@ -393,8 +503,9 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
           : res.status >= 200 && res.status < 300
             ? "UNKNOWN"
             : `HTTP ${res.status}`;
+      const beside = await readBeside(input);
       return {
-        healthy: res.status >= 200 && res.status < 300 && status === "CONDITION_SUCCEEDED",
+        healthy: succeeded(res) && status === "CONDITION_SUCCEEDED" && beside.runs,
         region: input.region,
         accountId: res.projectId,
         compute: {
@@ -402,7 +513,7 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
           status,
           ...(uri ? { endpoint: uri } : {}),
         },
-        services: [],
+        services: beside.services,
         alarms: [],
       };
     },
@@ -459,10 +570,11 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     async readLogs(input): Promise<readonly ManagedCloudLogLine[]> {
       const creds = readCredentials(deps.env);
       const limit = Math.max(1, Math.min(input.limit ?? 100, 1000));
+      const beside = namesBeside(input.beside);
       const resourceFilter =
         input.computeKind === "compute-engine"
           ? `resource.type="gce_instance" AND labels."compute.googleapis.com/resource_name"=${JSON.stringify(input.logGroup)}`
-          : `resource.type="cloud_run_revision" AND resource.labels.service_name=${JSON.stringify(input.logGroup)}`;
+          : cloudRunLogs(input.logGroup, beside);
       const parts = [
         resourceFilter,
         ...(input.since ? [`timestamp>=${JSON.stringify(input.since.toISOString())}`] : []),
@@ -490,9 +602,19 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
             : isObject(entry.jsonPayload)
               ? JSON.stringify(entry.jsonPayload)
               : "";
+        const labels =
+          isObject(entry.resource) && isObject(entry.resource.labels) ? entry.resource.labels : {};
+        const own = beside.get(
+          String(labels.worker_pool_name ?? labels.workerpool_name ?? labels.job_name),
+        );
         return {
           timestamp: typeof entry.timestamp === "string" ? entry.timestamp : now().toISOString(),
-          stream: typeof entry.logName === "string" ? entry.logName : input.logGroup,
+          stream:
+            own !== undefined
+              ? own
+              : typeof entry.logName === "string"
+                ? entry.logName
+                : input.logGroup,
           message: deps.redactor.redact(textPayload),
         };
       });
@@ -557,6 +679,15 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       const { appName, environment, settings, former } = input;
       const variables = await serviceVariables(input);
       if (variables === undefined) return undefined;
+      // Then those that only one of its workers has.
+      for (const worker of input.workers ?? []) {
+        const url = runUrl(input, "workerPools", gcpWorkerPoolName(input, worker));
+        for (const one of (await serviceVariables(input, url, "run.workerpools.get")) ?? []) {
+          if (!DEPLOYS_OWN.includes(one.name) && !variables.some(({ name }) => name === one.name)) {
+            variables.push(one);
+          }
+        }
+      }
       const found: ManagedRunningVariable[] = [];
       for (const { name, value, secret } of variables) {
         const id = gcpSecretId(appName, environment, name);
@@ -643,6 +774,37 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       runGcpDataTask({ fetch: gcpFetch, refused, secretUrl, deps, sleep }, input),
 
     fileStore: ({ files }) => gcpFileStore({ fetch: gcpFetch, refused, deps, sleep }, files),
+
+    fileKeys: ({ appName, environment, account, idVariable }) =>
+      gcpFileKeys(
+        { fetch: gcpFetch, refused, deps, sleep },
+        {
+          account,
+          secret: secretUrl(gcpSecretId(appName, environment, idVariable)),
+          now,
+          // The key's public half, which the approval and the audit log name.
+          stored: () =>
+            secretValue(gcpSecretId(appName, environment, idVariable), idVariable, false),
+        },
+      ),
+
+    bucket: async ({ target, name, ...input }) =>
+      readGcpBucket(
+        { fetch: gcpFetch, refused, deps, sleep, now },
+        {
+          ...input,
+          name:
+            name ??
+            gcpBucketName(
+              target as GcpTarget,
+              readCredentials(deps.env).projectId,
+              input.region,
+              input,
+            ),
+        },
+      ),
+
+    emptyBucket: (input) => emptyGcpBucket({ fetch: gcpFetch, refused, deps, sleep }, input),
 
     fileRules: (input) => gcpFileRules({ fetch: gcpFetch, refused, deps, sleep }, input),
     ...gcpDatabaseCopies({ fetch: gcpFetch, refused, deps, sleep }),

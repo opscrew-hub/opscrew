@@ -112,7 +112,7 @@
                       },
                       "counts": {
                         "type": "string",
-                        "enum": ["started-hour", "second"]
+                        "enum": ["started-hour", "minute", "second"]
                       },
                       "setupFee": {
                         "type": "boolean"
@@ -272,7 +272,7 @@
                   },
                   "livePrices": {
                     "type": "boolean",
-                    "description": "True when design reads the provider's live prices and availability once its credentials are set; false when it uses only the built-in price list. The catalogue's own prices are always the built-in list's (`priceSource`)."
+                    "description": "True when design reads the provider's live prices, once its credentials are set or, when the provider publishes its price list, without any; false when it uses only the built-in price list. The catalogue's own prices are always the built-in list's (`priceSource`)."
                   }
                 },
                 "required": [
