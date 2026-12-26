@@ -495,10 +495,10 @@ describe("createMinecraftJavaDialect", () => {
       expect(Buffer.byteLength(full, "utf8")).toBeGreaterThan(4_096);
 
       // Case 1: cut inside a row (at byte 4096, mid-UUID)
-      const splitInside = [full.slice(0, 4_096), full.slice(4_096)];
+      const splitInside = [full.slice(0, 4_096), full.slice(4_096)] as const;
       // Case 2: cut cleanly at a row boundary (right after `, `)
       const commaIdx = full.indexOf(", ", 3_900) + 2;
-      const splitBoundary = [full.slice(0, commaIdx), full.slice(commaIdx)];
+      const splitBoundary = [full.slice(0, commaIdx), full.slice(commaIdx)] as const;
 
       for (const [p1, p2] of [splitInside, splitBoundary] as const) {
         const fake = new FakeSourceServer({
