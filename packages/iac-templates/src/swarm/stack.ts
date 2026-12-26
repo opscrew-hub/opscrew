@@ -142,8 +142,6 @@ export interface SwarmStackOptions {
    * (`OPSCREW_RUN`); the image's version when absent.
    */
   run?: string;
-  /** The services the stack runs now: a companion the release waits for is left alone then. */
-  running?: ReadonlySet<string>;
 }
 
 /**
@@ -567,6 +565,17 @@ function swarmAppHealthcheck(
   };
 }
 
+/**
+ * The check of an app without a web process that has a command for it (`app.healthCheck`): Compose's
+ * own, start period included. Without `start_interval`, which `docker stack deploy` refuses in a
+ * file of version 3.8, so the first look comes after one interval.
+ */
+function swarmCommandHealthcheck(plan: DeployPlan): Record<string, unknown> | undefined {
+  if (plan.app.healthCheck?.kind !== "command") return undefined;
+  const { start_interval: _, ...check } = appHealthcheck(plan) as Record<string, unknown>;
+  return check;
+}
+
 /** The health check command Compose gives the image of `plan`'s web app, if any. */
 function imageProbe(plan: DeployPlan): string[] | undefined {
   return (appHealthcheck(plan) as { test: string[] } | undefined)?.test;
@@ -897,6 +906,7 @@ export function renderSwarmStack(
   });
 
   const services: Record<string, Record<string, unknown>> = {};
+  const commandCheck = swarmCommandHealthcheck(plan);
 
   // 1. App service (zero-downtime start-first rolling updates when stateless)
   const appBase: Record<string, unknown> = {
@@ -906,6 +916,7 @@ export function renderSwarmStack(
     cap_drop: ["ALL"],
     ...appCapAdd(plan),
     logging: serviceLogging(),
+    ...(commandCheck === undefined ? {} : { healthcheck: commandCheck }),
     ...(appWeb === undefined || (probe === undefined && isBuiltImage(plan))
       ? {}
       : {

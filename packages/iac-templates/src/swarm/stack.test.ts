@@ -54,14 +54,14 @@ function render(plan: DeployPlan, options: Partial<SwarmStackOptions> = {}) {
   return { ...rendered, doc: parse(rendered.stack.content) as SwarmDoc };
 }
 
-/** A non-web `shop` (process health check, recreate) on a Hetzner plan with Postgres. */
-function nonWebPlan(): DeployPlan {
+/** A non-web `shop` (process health check by default, recreate) on a Hetzner plan with Postgres. */
+function nonWebPlan(healthCheck: DeployPlan["app"]["healthCheck"] = { kind: "process" }) {
   const base = testPlan();
   const { port: _port, healthPath: _hp, ...restApp } = base.app;
   return noSnapshots(
     DeployPlanSchema.parse({
       ...base,
-      app: { ...restApp, healthCheck: { kind: "process" } },
+      app: { ...restApp, healthCheck },
       deploy: { ...base.deploy, strategy: "recreate" },
       dns: { provider: "none", proxied: false },
     }),
@@ -871,6 +871,27 @@ describe("the app's health check on a Swarm", () => {
       expect(healthcheckOf(builtPlan("generated-dockerfile", language, "none"))).toBeUndefined();
     },
   );
+
+  it("checks an app without a web process by its command, as Compose does", () => {
+    const check = (healthCheck: DeployPlan["app"]["healthCheck"]) => {
+      const { doc } = render(nonWebPlan(healthCheck), { web: { mode: "none" } });
+      return doc.services.app?.healthcheck;
+    };
+    expect(check({ kind: "command", command: "node check.js" })).toEqual({
+      test: ["CMD", "node", "check.js"],
+      interval: "30s",
+      timeout: "10s",
+      retries: 3,
+      start_period: "60s",
+    });
+    expect(
+      check({ kind: "command", command: 'test "$READY" = 1', startPeriodSeconds: 300 }),
+    ).toMatchObject({
+      test: ["CMD", "sh", "-c", 'test "$$READY" = 1'],
+      start_period: "300s",
+    });
+    expect(check({ kind: "process" })).toBeUndefined();
+  });
 
   it("asks the user's own image with wget or curl, unless the plan names a probe", () => {
     const today = {
