@@ -98,7 +98,13 @@ describe("Bedrock public-IP helper in LinuxGSM host plans (#651)", () => {
       scripts.apply.indexOf('mv -f "$tmp_unit" "$UNIT_PATH"'),
     );
     if (process.platform !== "win32") {
-      for (const text of [expectedHelper, scripts.check, scripts.apply, scripts.verify]) {
+      for (const text of [
+        expectedHelper,
+        INSPECT_BEDROCK_PUBLIC_IP,
+        scripts.check,
+        scripts.apply,
+        scripts.verify,
+      ]) {
         expect(shCheck(text)).toBe("");
       }
     }

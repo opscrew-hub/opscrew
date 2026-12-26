@@ -464,21 +464,21 @@ if [ "$SCRIPT_PATH" = "$HOME_DIR/mcbserver" ] && id -u "$GAME_USER" >/dev/null 2
     for f in common.cfg mcbserver.cfg secrets-mcbserver.cfg; do
       p="$1/$f"
       [ -f "$p" ] && [ ! -L "$p" ] || continue
-      if awk '''
-        /^[[:space:]]*(export[[:space:]]+)?preexecutable[[:space:]]*=/ {
-          v = $0
-          sub(/^[^=]*=/, "", v)
-          sub(/[[:space:]]*#.*/, "", v)
-          gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
-          if (v == "\\"\\"" || v == "\\047\\047") v = ""
-          val = v
-        }
-        END { exit(val != "" ? 0 : 1) }
-      ''' "$p" 2>/dev/null; then
+      if awk "$2" "$p" 2>/dev/null; then
         printf "%s\\n" "$f"
         exit 0
       fi
-    done' opscrew "$HOME_DIR/lgsm/config-lgsm/mcbserver" </dev/null 2>/dev/null) || bedrock_preexec=""
+    done' opscrew "$HOME_DIR/lgsm/config-lgsm/mcbserver" '
+      /^[[:space:]]*(export[[:space:]]+)?preexecutable[[:space:]]*=/ {
+        v = $0
+        sub(/^[^=]*=/, "", v)
+        sub(/[[:space:]]*#.*/, "", v)
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+        if (v == "\\"\\"" || v == "\\047\\047") v = ""
+        val = v
+      }
+      END { exit(val != "" ? 0 : 1) }
+    ' </dev/null 2>/dev/null) || bedrock_preexec=""
   [ -z "$bedrock_preexec" ] || printf 'bedrock_preexecutable=%s\\n' "$bedrock_preexec"
 fi`;
 
