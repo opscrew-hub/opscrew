@@ -66,6 +66,8 @@ setup that stops on the way goes on from there when you run `npx opscrew provisi
 
 The server's name can't be changed once mailcow is installed: `provision` and `destroy` stop when
 `hostname` in `opscrew/plan.yaml` differs from the installed one, and the DNS records stay as they are.
+The mail domain can't be changed by editing `opscrew/plan.yaml` either: OpsCrew doesn't notice such an edit,
+and would look for the mail records at the wrong domain. Add further domains on mailcow's web page.
 
 ### The DNS records
 

@@ -193,7 +193,11 @@ host plan, then deletes the A and AAAA records the updater kept at the name befo
 own that you approve by its hash with the app's name typed. From then on nobody reaches the app at the old
 name, and the new one works once the deploy has run. If you refuse, or Cloudflare can't be reached, the
 rest goes on and the next run asks again. OpsCrew deletes only records that are as the updater left them;
-it names any other and leaves it.
+it names any other and leaves it. What is still to delete is noted only on the computer you ran it on, so
+run it again there.
+
+To go from `www.<domain>` to `<domain>` and serve both, do it in two runs: first with `dns.www: false` in
+`opscrew/plan.yaml`, then with `dns.www: true`.
 
 ### The updater's token
 

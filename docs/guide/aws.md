@@ -326,8 +326,10 @@ token can't see the zone, it stops before it changes anything.
 **When the app gets another domain,** `npx opscrew provision` first deletes the records it wrote at the
 domain before, right before it applies the infrastructure plan: a Cloudflare plan of its own that you
 approve by its hash with the app's name typed (`--confirm <app>` in a script). Only records with OpsCrew's
-comment that lead to this app go. If you refuse, nothing is changed. When OpsCrew can't reach that domain's
-zone, it lists the records for you to delete and goes on.
+comment that lead to this app go. If you refuse, or a record that isn't OpsCrew's is already at the new
+domain, nothing is changed. The records for the certificate check stay while anything else is at the domain
+before. When OpsCrew can't reach that domain's zone, it lists the records for you to delete and goes on.
+For an app on a server, it knows the domain before from the last run on the same computer.
 
 After the infrastructure apply, OpsCrew shows a **Cloudflare records plan** with the records your
 domain needs, all DNS only (not proxied):
