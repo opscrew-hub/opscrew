@@ -792,6 +792,7 @@ export async function runAwsDestroy(
       destroy: true,
       env: bucket.env,
     });
+    bucket.check(planSummary);
 
     if (planSummary.changes.length === 0) {
       // Only the bucket may be left of the app.

@@ -9,6 +9,7 @@ import type {
   IacEngine,
   ManagedCloudBucket,
   ManagedCloudConnector,
+  PlanSummary,
   ResourceChange,
 } from "@opscrew/contracts";
 import {
@@ -455,6 +456,8 @@ export interface BucketAtDestroy {
   readonly text: string;
   /** The bucket is to be deleted. */
   readonly deletes: boolean;
+  /** @throws OpsCrewError when the destroy's plan has the bucket in it; nothing was deleted. */
+  check(planned: Pick<PlanSummary, "changes">): void;
   /** Asks for the bucket's own deletion, where it goes too, before anything changes. */
   approve(): Promise<void>;
   /** Takes the bucket out of the state: right before the approved destroy's apply. */
@@ -484,17 +487,31 @@ export async function bucketAtDestroy(
 ): Promise<BucketAtDestroy> {
   const { plan, region, engine, infraDir, deleteData } = input;
   const its = cloudOf(plan);
-  const nothing: BucketAtDestroy = {
+  const nothing: { -readonly [key in keyof BucketAtDestroy]: BucketAtDestroy[key] } = {
     dir: infraDir,
     env: deps.env,
     text: "",
     deletes: false,
+    check: () => undefined,
     approve: async () => undefined,
     letGo: async () => undefined,
     finish: async () => [],
     close: async () => undefined,
   };
   if (its === undefined) return nothing;
+  /** The bucket never goes with a destroy's plan, whatever the engine made of the state. */
+  const check = (parts: readonly string[]) => (planned: Pick<PlanSummary, "changes">) => {
+    const one = planned.changes.find(({ type, name }) => parts.includes(`${type}.${name}`));
+    if (one === undefined) return;
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `This destroy's plan has ${one.address} in it, which belongs to the app's files, and OpsCrew deletes those only on their own. Nothing was deleted.`,
+      {
+        hint: `Look in ${plan.infra.dir} for something you changed or added there that names it, and undo that. Then run the command again.`,
+      },
+    );
+  };
+  nothing.check = check([`${its.type}.${its.name}`]);
   await removeLeftCopies(deps.paths.stateDir);
   const inState = await appBucketName(deps.paths, plan);
   const file = leftFile(deps, plan);
@@ -605,6 +622,7 @@ export async function bucketAtDestroy(
       ? ` The app's ${word} ${name} and its files go last, with an approval of their own.`
       : ` ${stays} To delete it with every file as well, stop here and run \`${again}\`.`,
     deletes: deleteData,
+    check: check([`${its.type}.${its.name}`, ...addresses]),
     approve: async () => {
       if (!deleteData) return;
       await requestApproval(deps, {
