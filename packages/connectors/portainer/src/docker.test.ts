@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { dockerFrames } from "./__fixtures__/fake-portainer";
-import { containerFigures, logLines, sinceAfter } from "./docker";
+import { containerFigures, logLines, serviceLogLines, sinceAfter } from "./docker";
 
 const T1 = "2026-10-28T09:00:01.000000001Z";
 const T2 = "2026-10-28T09:00:02.500000000Z";
@@ -73,6 +73,25 @@ describe("logLines", () => {
       /error from daemon in stream/,
     );
     expect(() => lines(dockerFrames([1, "no timestamp\n"]))).toThrow(/timestamp/);
+  });
+
+  it("for services only, keeps parsed lines on an incomplete log stream frame and returns a redacted warning", () => {
+    const warning =
+      "warning: incomplete log stream. some logs could not be retrieved for the following reasons: node n2 is not available";
+    const body = dockerFrames([1, `${T1} from node 1\n`], [3, warning]);
+    // Container reads still throw on stream-3 frames.
+    expect(() => lines(body)).toThrow(/Docker could not read the container's logs/);
+    // Service reads keep the lines and surface the warning.
+    expect(serviceLogLines(body, (text) => text)).toEqual({
+      lines: [{ stream: "stdout", time: T1, line: "from node 1" }],
+      warning: "Some lines are missing: node n2 is not available.",
+    });
+    // Non-incomplete error frames on services still throw, naming the Swarm service.
+    expect(() =>
+      serviceLogLines(dockerFrames([3, "log driver does not support reading"]), (text) => text),
+    ).toThrow(
+      /Docker could not read the Swarm service's logs: log driver does not support reading/,
+    );
   });
 });
 

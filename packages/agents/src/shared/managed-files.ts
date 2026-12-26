@@ -65,6 +65,7 @@ export const GCP_RENDERED_FILES = [
   "iam.tf",
   "network.tf",
   "outputs.tf",
+  "processes.tf",
   "release.tf",
   "secrets.tf",
   "storage.tf",

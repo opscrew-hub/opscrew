@@ -7,6 +7,8 @@ import {
   containerFigures,
   dockerStatsSchema,
   logLines,
+  type ServiceLogResult,
+  serviceLogLines,
 } from "./docker";
 import {
   COMPOSE_ONEOFF_LABEL,
@@ -259,6 +261,17 @@ export interface PortainerClient {
   swarmInfo(environmentId: number): Promise<{ id: string }>;
   /** `GET /api/endpoints/{id}/docker/services` (Swarm manager only). */
   listSwarmServices(environmentId: number): Promise<SwarmServiceSummary[]>;
+  /**
+   * `GET …/docker/services/{id}/logs?stdout=1&stderr=1&timestamps=1&tail=N[&since=S]` (Swarm
+   * manager only): the last `tail` lines across all tasks of the service (all nodes, the finished
+   * ones Swarm still keeps included), sorted by time, plus any partial-stream warning when a node
+   * is unavailable. `since` is whole Unix seconds or `<seconds>.<nanoseconds>`.
+   */
+  serviceLogs(
+    environmentId: number,
+    serviceId: string,
+    options: { tail: number; since?: number | string },
+  ): Promise<ServiceLogResult>;
   /** `GET /api/endpoints/{id}/docker/configs` (Swarm manager only): those named `opscrew-…`. */
   listSwarmConfigs(environmentId: number): Promise<SwarmConfigSummary[]>;
   /**
@@ -689,6 +702,28 @@ export function portainerClient(
           configs: [...new Set(configs)].sort(),
         };
       });
+    },
+    async serviceLogs(environmentId, serviceId, options) {
+      if (!Number.isSafeInteger(options.tail) || options.tail <= 0) {
+        throw new OpsCrewError("INTERNAL", "The log tail is a positive whole number of lines.");
+      }
+      const since = options.since === undefined ? "" : `&since=${sinceValue(options.since)}`;
+      const response = (await send({
+        method: "GET",
+        path: `${servicePath(environmentId, serviceId)}/logs?stdout=1&stderr=1&timestamps=1&tail=${options.tail}${since}`,
+        action: "read the Swarm service's logs",
+        raw: true,
+        ...SERVICE_ACCESS,
+      })) as PinnedResponse;
+      if (response.bytes === undefined) {
+        throw new OpsCrewError("INTERNAL", "The request function returned no body bytes.");
+      }
+      try {
+        return serviceLogLines(response.bytes, redactor.redact);
+      } catch (error) {
+        // Docker's error frame may echo what the service printed.
+        throw redactError(error, redactor);
+      }
     },
     async listSwarmConfigs(environmentId) {
       const list = await get(
@@ -1213,6 +1248,13 @@ const CONTAINER_ACCESS = {
     "Use an administrator's access token, or the token of the user who deployed the app's stack, as PORTAINER_API_KEY, then try again.",
 };
 
+/** A 403 on a Swarm service log read: the same stack ownership rule as {@link CONTAINER_ACCESS}. */
+const SERVICE_ACCESS = {
+  access:
+    "read this Swarm service; a standard user's token sees only the services of that user's own stacks",
+  forbiddenHint: CONTAINER_ACCESS.forbiddenHint,
+};
+
 /** A 403 on an exec: the same rule as {@link CONTAINER_ACCESS}. */
 const EXEC_ACCESS = {
   access:
@@ -1246,6 +1288,14 @@ function containerPath(environmentId: number, containerId: string): string {
     throw new OpsCrewError("INTERNAL", "A container id is letters, digits, '_', '.' and '-'.");
   }
   return `/api/endpoints/${id(environmentId)}/docker/containers/${containerId}`;
+}
+
+/** `/api/endpoints/{id}/docker/services/{service}` for a checked Swarm service id or name. */
+function servicePath(environmentId: number, serviceId: string): string {
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(serviceId)) {
+    throw new OpsCrewError("INTERNAL", "A Swarm service id is letters, digits, '_', '.' and '-'.");
+  }
+  return `/api/endpoints/${id(environmentId)}/docker/services/${serviceId}`;
 }
 
 /** Docker's `since`: whole Unix seconds, or `<seconds>.<nanoseconds>` (see `sinceAfter`). */
