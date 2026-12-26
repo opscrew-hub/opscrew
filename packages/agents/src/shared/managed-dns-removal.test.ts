@@ -132,6 +132,16 @@ describe("writtenRecords", () => {
     ]);
   });
 
+  it("has the www name's record too, where the deployment wrote one", () => {
+    const input = { validation: "acm_validation_records", type: "CNAME" as const, address: TARGET };
+    expect(
+      writtenRecords(plan(), {}, { ...input, www: true }).records.map((r) => [r.type, r.name]),
+    ).toEqual([
+      ["CNAME", DOMAIN],
+      ["CNAME", `www.${DOMAIN}`],
+    ]);
+  });
+
   it("has no domain record without an address", () => {
     expect(
       writtenRecords(
@@ -455,6 +465,17 @@ describe("removeManagedDns", () => {
     expect(left).toContain(`A ${DOMAIN} → 20.1.2.3, instead of the record at ${DOMAIN} above`);
     const warning = deps.reporter.lines.find((line) => line.level === "warn")?.message ?? "";
     expect(warning).toContain("not on Cloudflare");
+  });
+
+  it("deletes the www name's record while the domain leads to another server already", async () => {
+    const cf = withRecords();
+    Object.assign(cf.app, { content: "203.0.113.200" });
+    const www = { type: "CNAME" as const, name: `www.${DOMAIN}`, content: TARGET };
+    cf.fake.addRecord(cf.zone, { ...www, comment: OPSCREW_MANAGED_COMMENT });
+    const { deps } = await depsFor(cf);
+    await remove(deps, [...RECORDS, { ...www, purpose: "x" }]);
+    expect(remaining(cf).join("\n")).not.toContain("www.");
+    expect(deletes(cf)).toHaveLength(1);
   });
 
   it("keeps the validation records while another deployment's address record sits at the domain", async () => {

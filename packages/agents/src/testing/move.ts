@@ -1024,6 +1024,10 @@ export interface FakeHost {
    * services; `copied`, they deploy the app and skip the check from outside.
    */
   marker?: "waiting" | "copied";
+  /** The app's workers and cron run ({@link FakeHosts.processes}). */
+  beside?: boolean;
+  /** A move from a cloud keeps them stopped: a deploy only makes their containers. */
+  besideHeld?: boolean;
   /** `opscrew maintenance on` closed the app there (feature 107). */
   closed?: boolean;
   /** The image the last deploy wrote to `.env`. */
@@ -1066,9 +1070,8 @@ function opOf(command: string): string {
   if (/docker compose exec -T (caddy|nginx|openlitespeed) /.test(command)) return "reload edge";
   // The app's stateful services, which a move's window stops (with time to stop cleanly) and starts.
   // The services start waiting until they run; the workers and cron start with the app.
-  const services = /docker compose (stop -t \d+|up -d(?: --wait| --no-deps)?) ([a-z0-9 -]+)$/.exec(
-    command,
-  );
+  const services =
+    /docker compose (stop(?: -t \d+)?|up -d(?: --wait| --no-deps)?) ([a-z0-9 -]+)$/.exec(command);
   if (services) return `${services[1]?.startsWith("up") ? "start" : "stop"} ${services[2]}`;
   // The app's web container by its name on its isolated `<app>_internal` network.
   if (
@@ -1093,6 +1096,8 @@ function opOf(command: string): string {
   if (command.endsWith(`: > /srv/apps/${APP}/.move.waiting`)) return "mark waiting";
   if (command.endsWith(`copied > /srv/apps/${APP}/.move.waiting`)) return "mark copied";
   if (command === `rm -f /srv/apps/${APP}/.move.waiting`) return "remove marker";
+  if (command.endsWith(`: > /srv/apps/${APP}/.move.beside`)) return "hold beside";
+  if (command === `rm -f /srv/apps/${APP}/.move.beside`) return "release beside";
   if (command.includes("printf 'image=%s")) return "deployed?";
   if (command.endsWith(`cat ${MOVE_WAITING} 2> /dev/null || echo none`)) return "marker?";
   if (command.includes(CLOSED_READ_PRESENT)) return "closed?";
@@ -1128,6 +1133,8 @@ export class FakeHosts {
   fail: ((host: string, op: string) => CommandResult | Error | undefined) | undefined;
   /** The stateful services on the app's server, each with a data folder (`db`: Postgres). */
   services: string[] = ["db"];
+  /** The app's workers and cron, by their services' names. */
+  processes: string[] = [];
   /**
    * What the compose file last deployed on a server has the app depend on, by address: Compose
    * starts these with the app too, unless it is told `--no-deps`.
@@ -1148,6 +1155,11 @@ export class FakeHosts {
     this.#broken.set(host, stderr);
     this.#dialers.get(host)?.close();
     this.#dialers.delete(host);
+  }
+
+  /** Undoes {@link breakDocker}. */
+  mendDocker(host: string): void {
+    this.#broken.delete(host);
   }
 
   /** `ssh … deploy@<host> … docker system dial-stdio`: a byte pipe to that server's Docker. */
@@ -1585,6 +1597,10 @@ export class FakeHosts {
       case "remove marker":
         h.marker = undefined;
         return ok();
+      case "hold beside":
+      case "release beside":
+        h.besideHeld = op === "hold beside";
+        return ok();
       case "marker?":
         return ok(h.marker === undefined ? "none\n" : h.marker === "copied" ? "copied\n" : "");
       case "closed?":
@@ -1605,8 +1621,12 @@ export class FakeHosts {
         );
       default: {
         const services = /^(stop|start) ([a-z0-9 -]+)$/.exec(op);
-        if (services)
-          this.#compose(ip, services[1] as "stop" | "start", services[2]?.split(" ") ?? []);
+        if (services) {
+          const names = services[2]?.split(" ") ?? [];
+          this.#compose(ip, services[1] as "stop" | "start", names);
+          if (names.some((name) => this.processes.includes(name)))
+            h.beside = services[1] === "start";
+        }
         return ok();
       }
     }
@@ -1656,6 +1676,7 @@ export class FakeHosts {
       h.db = h.db === "empty" ? "schema of HEAD" : `${h.db} (migrated)`;
     }
     Object.assign(h, { app: true, image, outcome: "finished" });
+    if (this.processes.length > 0 && h.besideHeld !== true) h.beside = true;
     this.seed(ip);
     app("running");
     return h.marker === "copied" ? "moved" : "deployed";

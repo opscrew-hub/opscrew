@@ -290,6 +290,15 @@ describe("what a run says", () => {
       message: "The data task stopped on an error. It said: ERROR 1644 at a=b: x",
       hint: "Run the same command again: it goes on where this one stopped.",
     });
+    const registry = (job: string) =>
+      result(job as "dump", `failed job=${job} step=store reason=registry app=in answer=401`);
+    expect(registry("dump")).toMatchObject({
+      message: expect.stringContaining("couldn't put the database's copy into"),
+      hint: expect.stringContaining("lasts about an hour"),
+    });
+    expect(registry("load")).toMatchObject({
+      message: expect.stringContaining("couldn't get the database's copy from"),
+    });
     // A dump that was made and never reached the bucket is no dump.
     expect(
       result(
@@ -321,9 +330,15 @@ describe("what a run says", () => {
     expect(
       result(
         "look",
-        "done job=look run=- at=- app=in back=yes free=yes bytes=9 others=7 replicates=yes",
+        "done job=look run=- at=- app=in back=yes free=yes bytes=9 others=7 replicates=yes extensions=hstore,uuid-ossp",
       ),
-    ).toMatchObject({ ok: true, found: { others: 7, replicates: true } });
+    ).toMatchObject({
+      ok: true,
+      found: { others: 7, replicates: true, extensions: ["hstore", "uuid-ossp"] },
+    });
+    expect(
+      result("look", "done job=look run=- at=- app=in back=yes free=yes extensions=-"),
+    ).toMatchObject({ found: { extensions: [] } });
     const older = result("look", "failed job=look step=start reason=bad-job app=unknown");
     expect(older).toMatchObject({ ok: false, hint: expect.stringContaining("opscrew provision") });
   });

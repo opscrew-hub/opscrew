@@ -125,25 +125,29 @@ export function s3Client(
 }
 
 /**
- * The {@link s3Client} of a plan's bucket at Hetzner, Spaces or Contabo (its
- * `storage.objectStorage`), at the provider's endpoint for the bucket's region, or at the
- * endpoint that comes with a Contabo storage's key (its s3Url). Spaces and Contabo sign with
- * `us-east-1`, as the `storage` root's provider does; the endpoint picks the region.
+ * Where a plan's bucket (its `storage.objectStorage`) is reached: at the provider's endpoint for the
+ * bucket's region, or at the endpoint that comes with a Contabo storage's or R2's key. All but
+ * Hetzner's sign with `us-east-1`, as the `storage` root's provider does for Spaces and Contabo; the
+ * endpoint picks the region.
  */
+export function storageBucket(
+  bucket: Pick<ObjectStorage, "provider" | "region" | "bucket">,
+  key: StorageLogin,
+): S3Bucket {
+  const at = storageEndpoint(bucket, key);
+  if (at === undefined) throw new Error(`No S3 endpoint is known for ${bucket.provider}.`);
+  return {
+    endpoint: at,
+    region: bucket.provider === "hetzner" ? bucket.region : "us-east-1",
+    bucket: bucket.bucket,
+  };
+}
+
+/** The {@link s3Client} of a plan's bucket at Hetzner, Spaces or Contabo. */
 export function storageS3Client(
   bucket: Pick<ObjectStorage, "provider" | "region" | "bucket">,
   key: StorageLogin,
   io: { fetch: FetchLike; now: () => Date },
 ): S3Client {
-  const at = storageEndpoint(bucket, key);
-  if (at === undefined) throw new Error(`No S3 endpoint is known for ${bucket.provider}.`);
-  return s3Client(
-    {
-      endpoint: at,
-      region: bucket.provider === "hetzner" ? bucket.region : "us-east-1",
-      bucket: bucket.bucket,
-    },
-    key,
-    io,
-  );
+  return s3Client(storageBucket(bucket, key), key, io);
 }

@@ -261,6 +261,41 @@ was tried on a real registry; what the documents leave open says so.
   leads elsewhere, nor under which name the record goes. So HTTPS is away for some minutes after the
   switch, and the domain is bound by a second approved plan.
 
+## 9. Stopping an app at its cloud and starting it again
+
+For a move away from a cloud (T10406) and `opscrew stop` / `start` there (#575, T11005). Read
+2026-12-25. "Keeps" is what has to be noted before the stop to put the app back exactly.
+
+| Compute | Stop | Start | Keeps | What the docs say |
+| --- | --- | --- | --- | --- |
+| ECS (Fargate, EC2) | Suspend the service's scaling (`RegisterScalableTarget`, `SuspendedState`, all three), then `UpdateService` with `desiredCount: 0` | `UpdateService` with the count, then the suspended state as it was | desired count, suspended state | A stopped task gets SIGTERM, and SIGKILL after 30 seconds [C1]. A suspended policy neither adds nor removes capacity, and policies and schedules stay [C2]. A worker is one more service, stopped the same way. |
+| App Runner | `PauseService` | `ResumeService` | nothing | Capacity goes to zero; resuming runs the version from before, without a build, at the same address. No deployment or update while paused [C3]. Closed to new customers, and OpsCrew designs none. |
+| Lambda | `PutFunctionConcurrency` with 0 | The number before, or `DeleteFunctionConcurrency` without one | the reserved concurrency, if any | "This stops your Event Function from processing any events until you remove the limit" [C4]. Queued asynchronous events are tried again for up to 6 hours [C5]. |
+| Lightsail containers | `UpdateContainerService` with `isDisabled: true` | the same with `false` | nothing | `DISABLED`: "its active deployment and containers, if any, are shut down" [C6]. It is still billed [C7]. |
+| Container Apps | `POST .../containerApps/{name}/stop` | `POST .../start` | nothing | A 202 is still going on; `runningStatus` says `Stopped` [C8]. Jobs have calls of their own. |
+| App Service | `POST .../sites/{name}/stop` | `POST .../start` | nothing | The plan's machines are still billed [C9, C10]. |
+| Cloud Run | `scaling.scalingMode: MANUAL`, `manualInstanceCount: 0` | the scaling before | the service's `scaling` | "Specify a value of 0 to disable the service"; requests in flight end, new ones fail. No new revision. Revisions with a traffic tag of their own aren't affected [C11]. |
+
+Open, to check before each is built:
+- Lambda: the page doesn't say what becomes of invocations that run while the limit goes to 0, so
+  the stop waits for the function's timeout, which none outlasts (built).
+- App Service: the page of the call doesn't say whether a WebJob goes on. OpsCrew makes none.
+- Cloud Run: a revision with a tag would go on serving at the tag's own address.
+
+**Reading one object of a bucket on Google Cloud.** A Credential Access Boundary takes an OAuth
+access token down to a role on one bucket, with a condition on the object's name
+(`resource.name == 'projects/_/buckets/<bucket>/objects/<object>'` [C14]); it is for Cloud Storage
+only [C12]. `POST https://sts.googleapis.com/v1/token` makes it from a token with the scope
+`cloud-platform`, with the role as `inRole:roles/storage.objectViewer` [C13]. It ends when the token
+it came from does, and for a user's own sign-in the answer has no `expires_in` [C13]. The bucket
+needs uniform bucket-level access, since conditions don't work without it [C15]; OpsCrew's has it.
+
+**Reading a dump on Azure (built).** The way of section 8 turned round: the task's last container
+pushes the encrypted file with a `pull,push` token of the user's for the move's repository alone, so
+the task's identity gets no right to write there. The new server reads the blob with a `pull` token,
+follows its redirect without that token, and decrypts as it reads. The tag at the end of the file
+decides whether it is whole.
+
 ## What I could not find
 - Price per GiB-month for RDS and Azure backup storage; Azure per-hour wording on a current page.
 - Cloud SQL PITR freshness and log-retention range.
@@ -341,5 +376,20 @@ was tried on a real registry; what the documents leave open says so.
 - R16 https://learn.microsoft.com/en-us/azure/container-apps/storage-mounts
 - R17 https://learn.microsoft.com/en-us/azure/container-apps/managed-identity
 - R18 https://learn.microsoft.com/en-us/azure/container-apps/custom-domains-managed-certificates
+- C1 https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_UpdateService.html
+- C2 https://docs.aws.amazon.com/autoscaling/application/userguide/application-auto-scaling-suspend-resume-scaling.html
+- C3 https://docs.aws.amazon.com/apprunner/latest/dg/manage-pause.html
+- C4 https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html
+- C5 https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-error-handling.html
+- C6 https://docs.aws.amazon.com/lightsail/2016-11-28/api-reference/API_ContainerService.html
+- C7 https://docs.aws.amazon.com/lightsail/latest/userguide/amazon-lightsail-container-services.html
+- C8 https://learn.microsoft.com/en-us/rest/api/resource-manager/containerapps/container-apps/stop
+- C9 https://learn.microsoft.com/en-us/rest/api/appservice/web-apps/stop
+- C10 https://learn.microsoft.com/en-us/azure/app-service/overview-hosting-plans
+- C11 https://docs.cloud.google.com/run/docs/configuring/services/manual-scaling
+- C12 https://docs.cloud.google.com/iam/docs/downscoping-short-lived-credentials
+- C13 https://docs.cloud.google.com/iam/docs/create-downscoped-short-lived-credentials
+- C14 https://docs.cloud.google.com/iam/docs/conditions-resource-attributes
+- C15 https://docs.cloud.google.com/storage/docs/uniform-bucket-level-access
 
-H1, H2, Z8, M1-M3 come from search-result summaries or a page only partly read; recheck before quoting.
+C7, C9, H1, H2, Z8, M1-M3 come from search-result summaries or a page only partly read; recheck before quoting.

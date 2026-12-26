@@ -549,8 +549,11 @@ CREATE ROLE reader LOGIN;`,
     const before = look();
     const { last } = run("look");
     expect(last).toMatch(
-      /^done job=look run=- at=- app=in back=yes free=yes bytes=\d{7,} others=\d{7,}$/,
+      /^done job=look run=- at=- app=in back=yes free=yes bytes=\d{7,} others=\d{7,} extensions=citext$/,
     );
+    sql(live, `CREATE EXTENSION "uuid-ossp"`);
+    expect(run("look").last).toMatch(/ extensions=citext,uuid-ossp$/);
+    sql(live, `DROP EXTENSION "uuid-ossp"`);
     expect(look()).toBe(before);
     expect(run("look", { DATA_NAME: "missing" }).last).toContain("reason=no-database");
     expect(run("look", { DATA_HOST: "nowhere" }).last).toContain("reason=unreachable app=unknown");
@@ -597,7 +600,7 @@ CREATE ROLE reader LOGIN;`,
           "failed job=copy step=replication reason=logical-replication app=in",
         );
       }
-      expect(run("look").last).toMatch(/ others=\d+ replicates=yes$/);
+      expect(run("look").last).toMatch(/ others=\d+ replicates=yes extensions=\S+$/);
       expect(look()).toBe(before);
     } finally {
       sql(live, gone);

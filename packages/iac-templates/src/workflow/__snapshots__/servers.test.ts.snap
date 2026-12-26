@@ -766,7 +766,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           part_take() {
             case "$1" in
               orders)
-                snapshot_run "$2" rw orders 'umask 077 && export MYSQL_PWD="$MYSQL_ROOT_PASSWORD" && mysqldump -h orders -u root --single-transaction --routines --events --triggers --no-tablespaces app > /snapshot/orders.dump' || return 1
+                snapshot_run "$2" rw orders 'umask 077 && export MYSQL_PWD="$MYSQL_ROOT_PASSWORD" && { mysql -h orders -u root -N -B -e "SELECT CONCAT('\\''ALTER DATABASE CHARACTER SET '\\'', DEFAULT_CHARACTER_SET_NAME, '\\'' COLLATE '\\'', DEFAULT_COLLATION_NAME, '\\'';'\\'') FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = '\\''app'\\''" && mysqldump -h orders -u root --max-allowed-packet=1G --single-transaction --routines --events --triggers --no-tablespaces app; } > /snapshot/orders.dump' || return 1
                 ;;
               *) return 1 ;;
             esac
@@ -778,7 +778,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
             fi
             case "$1" in
               orders)
-                snapshot_run "$2" ro orders 'umask 077 && export MYSQL_PWD="$MYSQL_ROOT_PASSWORD" && mysql -h orders -u root -e "DROP DATABASE IF EXISTS app; CREATE DATABASE app" && mysql -h orders -u root app < /snapshot/orders.dump'
+                snapshot_run "$2" ro orders 'umask 077 && export MYSQL_PWD="$MYSQL_ROOT_PASSWORD" && { tries=0; until mysql -h orders -u root -e "SELECT 1" > /dev/null 2>&1; do tries=$((tries + 1)); [ "$tries" -lt 60 ] || break; sleep 1; done; } && most="$(mysql -h orders -u root -N -B -e "SELECT @@GLOBAL.max_allowed_packet")" && mysql -h orders -u root -e "SET GLOBAL max_allowed_packet = 1073741824; DROP DATABASE IF EXISTS app; CREATE DATABASE app" && { loaded=yes; mysql -h orders -u root --max-allowed-packet=1G app < /snapshot/orders.dump || loaded=no; mysql -h orders -u root -e "SET GLOBAL max_allowed_packet = $most" && [ "$loaded" = yes ]; }'
                 ;;
               *) return 1 ;;
             esac

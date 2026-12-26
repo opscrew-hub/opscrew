@@ -19,6 +19,7 @@ import {
   type AwsPreset,
   type AwsTarget,
   AwsTargetSchema,
+  awsCloudFrontLiveNames,
   type DeployPlan,
   type ProjectFacts,
   readArtifact,
@@ -35,6 +36,7 @@ import {
   bucketAtDestroy,
   bucketStatusLines,
   endDestroy,
+  type MovedAway,
 } from "../shared/cloud-bucket-life";
 import { cloudWorkerAndJobNames } from "../shared/cloud-jobs";
 import { dataTaskInput } from "../shared/data-task";
@@ -783,6 +785,8 @@ type AwsDestroyOptions = AwsPlanInput & {
   readonly deleteData?: boolean;
   /** The place, in words, that the domain leads to again: a move there was undone. */
   readonly backAt?: string;
+  /** The app runs elsewhere: what becomes of its bucket then. */
+  readonly moved?: MovedAway;
 };
 
 interface AwsDestroyResult {
@@ -834,6 +838,7 @@ async function destroy(
     engine: options.engine,
     infraDir,
     deleteData: options.deleteData === true,
+    moved: options.moved,
     end,
   });
   try {
@@ -891,6 +896,8 @@ async function destroy(
     if (clearRecordAfterDestroy) await clearOidcRecord(deps, plan, target);
     // Only now that the resources are gone: the records OpsCrew wrote for them.
     // As `runAwsProvision` wrote them: ACM's validation CNAMEs and the record to `app_endpoint`.
+    const noted = await notedDomain(deps.paths);
+    const live = awsCloudFrontLiveNames(target) ?? [];
     const written = writtenRecords(
       plan,
       outputs,
@@ -898,8 +905,9 @@ async function destroy(
         validation: "acm_validation_records",
         type: "CNAME",
         address: outputs.app_endpoint,
+        www: [plan.dns.domain, noted].some((name) => live.includes(`www.${name}`)),
       },
-      await notedDomain(deps.paths),
+      noted,
     );
     const records = () =>
       removeManagedDns(deps, {

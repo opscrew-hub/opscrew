@@ -22,7 +22,12 @@ import type {
 import { azureAppParts, startAzureApp, stopAzureApp } from "./app-stop";
 import { runAzureDataTask } from "./data-task";
 import { azureDatabaseCopies } from "./database-copy";
-import { deleteAzureDump, startAzureDumpUpload } from "./dump-upload";
+import {
+  azureDumpToken,
+  deleteAzureDump,
+  openAzureDump,
+  startAzureDumpUpload,
+} from "./dump-upload";
 import { runAzureFilesTask } from "./files-task";
 import { type ServerQuestion, type ServerSaid, serverReadRequest, serverSaid } from "./server-read";
 
@@ -1419,6 +1424,7 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
           refused,
           vaultRoleHint,
           apiVersions: { containerApps: CONTAINER_APPS_API_VERSION, vault: VAULT_API_VERSION },
+          dumpToken: (task) => azureDumpToken(dumpTools, task),
           deps,
           sleep,
         },
@@ -1430,6 +1436,7 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
     appParts: (input) => azureAppParts(stopTools, input),
 
     startDumpUpload: (input) => startAzureDumpUpload(dumpTools, input),
+    openDump: (input) => openAzureDump(dumpTools, input),
     deleteDump: (input) => deleteAzureDump(dumpTools, input),
 
     putFilesBack: (input) =>

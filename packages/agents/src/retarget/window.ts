@@ -28,6 +28,7 @@ import {
   companionsOf,
   type DeployPlan,
   hasLocalStorage,
+  isManagedCloudTarget,
   monitoringServerName,
   postgresExtensions,
   postgresLogins,
@@ -147,9 +148,22 @@ export function copiesData(plan: DeployPlan): boolean {
   const empty = new Set(plan.retarget?.empty ?? []);
   return (
     movingBucket(plan) !== undefined ||
+    arrivingFiles(plan) ||
     statefulServices(plan).some((name) => !empty.has(name)) ||
     (hasLocalStorage(plan) && !empty.has("app")) ||
     (monitoringServerName(plan) === APP_SERVER && !empty.has("monitoring"))
+  );
+}
+
+/** True when the app comes from a managed cloud with a bucket, whose files go to the design's own. */
+function arrivingFiles({ retarget, storage }: DeployPlan): boolean {
+  const from = retarget?.from.target;
+  return (
+    storage?.objectStorage !== undefined &&
+    from !== undefined &&
+    isManagedCloudTarget(from) &&
+    "storage" in from.components &&
+    from.components.storage !== undefined
   );
 }
 
@@ -609,7 +623,7 @@ function windowCommands(
  * the window puts on the data copied while the old side serves; none for Portainer's side. Stops
  * before any change when `.env` names none.
  */
-function imageForWindow(
+export function imageForWindow(
   session: MoveBase,
   deployed: DeployedState | undefined,
 ): string | undefined {
@@ -1341,7 +1355,7 @@ async function requireCleanStop(
 }
 
 /** Waits ({@link webReadyTimeoutMs}) for the app to answer its health route on the new side. */
-async function waitHealthy(session: MoveBase, fresh: MoveSide): Promise<void> {
+export async function waitHealthy(session: MoveBase, fresh: MoveSide): Promise<void> {
   const healthy = await pollUntil(async () => ((await fresh.healthy(session)) ? true : undefined), {
     timeoutMs: webReadyTimeoutMs(session.plan),
     intervalMs: 5000,
@@ -1735,7 +1749,7 @@ export async function startOnWholeCopy(session: MoveSession): Promise<void> {
  * Stops the new side's app (its workers and cron too) and holds it there for its data again, with
  * the move's marker; each a warning only when it fails, so it never keeps the old app offline.
  */
-async function holdNewApp(session: MoveBase): Promise<void> {
+export async function holdNewApp(session: MoveBase): Promise<void> {
   const fresh = moveSide(session, "new");
   const words = sideWords(session.plan.target, "new");
   const clean = await withoutAddresses(session);

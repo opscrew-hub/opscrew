@@ -7,6 +7,7 @@ import { type CloudSide, cloudOutputs, cloudZone, phasesOf, readMoveRecord } fro
 import { withoutNewer } from "./managed-turn";
 import type { MoveBase } from "./session";
 import { systemResolve } from "./switch";
+import type { RetargetServices } from "./types";
 
 /** The old side's addresses, as far as OpsCrew knows them. */
 export const oldAddresses = ({ servers }: Pick<MoveBase, "servers">): string[] =>
@@ -25,26 +26,34 @@ export async function sentAlready(side: CloudSide): Promise<boolean> {
   return (await Promise.all(visits.map((record) => zoneHolds(zone, record)))).every(Boolean);
 }
 
+/** Whether `domain`, whose addresses are `now`, leads to a cloud's `endpoint` or `staticIp`. */
+export async function leadsToCloud(
+  { resolve = systemResolve, resolveCname: cname = resolveCname }: RetargetServices,
+  { endpoint, staticIp }: { endpoint: string; staticIp: unknown },
+  domain: string,
+  now: readonly string[],
+): Promise<boolean> {
+  const host = new URL(endpoint.includes("://") ? endpoint : `http://${endpoint}`).hostname;
+  const names = (await cname(domain).catch((): string[] => [])).map(normalizeHostName);
+  const theirs = [host, String(staticIp), ...(await resolve(host).catch((): string[] => []))];
+  return names.includes(normalizeHostName(host)) || now.some((ip) => theirs.includes(ip));
+}
+
 /** Where `domain` leads from this computer: `hidden` when its addresses are neither side's. */
 export async function whereLeads(
   side: CloudSide,
   domain: string,
 ): Promise<"old" | "cloud" | "hidden" | "nowhere"> {
-  const { resolve = systemResolve, resolveCname: cname = resolveCname } = side.base.services;
-  const addresses = (name: string) => resolve(name).catch((): string[] => []);
-  const now = await addresses(domain);
+  const { resolve = systemResolve } = side.base.services;
+  const now = await resolve(domain).catch((): string[] => []);
   const old = oldAddresses(side.base);
   if (now.some((ip) => old.includes(ip))) return "old";
   if (now.length === 0) return "nowhere";
   const outputs = await cloudOutputs(side);
   const endpoint = phasesOf(side).endpoint(outputs);
   if (endpoint === undefined) return "hidden";
-  const host = new URL(endpoint.includes("://") ? endpoint : `http://${endpoint}`).hostname;
-  const names = (await cname(domain).catch((): string[] => [])).map(normalizeHostName);
-  const theirs = [host, String(outputs.static_ip), ...(await addresses(host))];
-  return names.includes(normalizeHostName(host)) || now.some((ip) => theirs.includes(ip))
-    ? "cloud"
-    : "hidden";
+  const at = { endpoint, staticIp: outputs.static_ip };
+  return (await leadsToCloud(side.base.services, at, domain, now)) ? "cloud" : "hidden";
 }
 
 /**

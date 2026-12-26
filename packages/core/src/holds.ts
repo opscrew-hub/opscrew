@@ -64,6 +64,12 @@ export const APP_MARKERS = {
     means: "a move has not copied the app's data to this server yet",
     stops: ["controllers", "deploys"],
   },
+  beside: {
+    file: ".move.beside",
+    means: "a move from a cloud keeps the app's workers and cron stopped until its switch",
+    // A deploy goes on: it makes their containers and starts none.
+    stops: ["controllers"],
+  },
   stopped: {
     file: ".stopped",
     means: "`opscrew stop` stopped the app on purpose",
@@ -140,10 +146,16 @@ export function moveWaitingTest(dir?: string): string {
   return `[ -f ${file} ] && [ "$(cat ${file})" != ${MOVE_COPIED} ]`;
 }
 
+/** The sh test that a move keeps the app's workers and cron stopped, relative or below `dir`. */
+export function besideHeldTest(dir?: string): string {
+  return `[ -f ${markerPath(APP_MARKERS.beside.file, dir)} ]`;
+}
+
 /** The sh test of each marker the controllers wait for; the canary has its own function. */
 const controllerTests = (): Record<Exclude<AppMarkerName, "canary">, string> => ({
   hold: holdTest("$1"),
   move: moveWaitingTest("$1"),
+  beside: besideHeldTest("$1"),
   stopped: `[ -f ${markerPath(APP_MARKERS.stopped.file, "$1")} ]`,
   closed: closedTest("$1"),
   locked: `[ -d ${markerPath(APP_MARKERS.locked.file, "$1")} ] && [ ! -f "${UNLOCKED_DIR_SH}/$2" ]`,
@@ -152,7 +164,7 @@ const controllerTests = (): Record<Exclude<AppMarkerName, "canary">, string> => 
 
 /**
  * Shell functions for the controllers, on `$1` (the app's folder) and `$2` (its name):
- * - `app_held`: a hold or a move's marker is there, so the app's data is changing;
+ * - `app_held`: a hold or a move's marker is there, so the app's data is changing, or its workers wait;
  * - `data_locked`: its encrypted data is not open;
  * - `app_closed`: `opscrew maintenance on` closed it;
  * - `app_stopped`: `opscrew stop` stopped it, or it is closed: nothing may start its copies;
@@ -169,7 +181,7 @@ function appWaitsFns(): string {
   const tests = controllerTests();
   return `# Who may not touch the app's containers now (OpsCrew's one table of markers, ADR 0042).
 app_held() {
-  ${tests.hold} || { ${tests.move}; }
+  ${tests.hold} || ${tests.beside} || { ${tests.move}; }
 }
 data_locked() {
   ${tests.locked}

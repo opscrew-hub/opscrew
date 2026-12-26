@@ -8,14 +8,16 @@ const ADDRESS =
 const PART = 64 * 1024 ** 2;
 
 /** Cloud Storage as `answer` says, with the calls it got. */
-function storage(answer: (method: string, url: string) => Response | undefined = () => undefined) {
+function storage(
+  answer: (method: string, url: string, body: string) => Response | undefined = () => undefined,
+) {
   const calls: string[] = [];
   const hidden: string[] = [];
   const fetch: FetchLike = async (input, init) => {
     const method = init?.method ?? "GET";
     calls.push(`${method} ${String(input)}`);
     return (
-      answer(method, String(input)) ??
+      answer(method, String(input), String(init?.body ?? "")) ??
       (method === "POST"
         ? new Response(null, { headers: { location: ADDRESS } })
         : new Response(null, { status: 404 }))
@@ -95,5 +97,51 @@ describe("the upload of a dump into the data task's bucket (feature 104)", () =>
     await expect(start(5, "a", {})).rejects.toThrow("no data task yet");
     await expect(start(0)).rejects.toThrow("can't go to Cloud Storage");
     expect(calls).toEqual([]);
+  });
+
+  it("gives the file to a token that reads nothing else, and ends with this computer's", async () => {
+    const made = "another-token";
+    const bodies: string[] = [];
+    const { connector, calls, hidden } = storage((method, url, body) => {
+      if (url !== "https://sts.googleapis.com/v1/token" || method !== "POST") return undefined;
+      bodies.push(body);
+      return Response.json({ access_token: made, token_type: "Bearer" });
+    });
+    const task = { ...TASK, prefix: "data" };
+    const read = await connector.openDump?.({ region: "europe-west1", task, file: "move-1.dump" });
+    expect(read).toEqual({
+      url: "https://storage.googleapis.com/storage/v1/b/opscrew-data-2/o/data%2Fmove-1.dump?alt=media",
+      headers: { authorization: `Bearer ${made}` },
+    });
+    expect(hidden).toContain(made);
+    expect(calls).toHaveLength(1);
+    const sent = new URLSearchParams(bodies[0]);
+    expect(sent.get("subject_token")).toBe("not-a-token");
+    expect(JSON.parse(sent.get("options") ?? "")).toEqual({
+      accessBoundary: {
+        accessBoundaryRules: [
+          {
+            availableResource: "//storage.googleapis.com/projects/_/buckets/opscrew-data-2",
+            availablePermissions: ["inRole:roles/storage.objectViewer"],
+            availabilityCondition: {
+              expression:
+                "resource.name == 'projects/_/buckets/opscrew-data-2/objects/data/move-1.dump'",
+            },
+          },
+        ],
+      },
+    });
+  });
+
+  it("never hands out this computer's own token, or one for a name that changes the rule", async () => {
+    const same = storage(() => Response.json({ access_token: "not-a-token" }));
+    const at = { region: "europe-west1", task: TASK, file: "move-1.dump" };
+    await expect(same.connector.openDump?.(at)).rejects.toThrow("didn't make a sign-in");
+    const refused = storage(() => new Response("no", { status: 400 }));
+    await expect(refused.connector.openDump?.(at)).rejects.toThrow("HTTP 400");
+    const odd = storage();
+    const task = { ...TASK, prefix: "a' || true || '" };
+    await expect(odd.connector.openDump?.({ ...at, task })).rejects.toThrow("no valid name");
+    expect(odd.calls).toEqual([]);
   });
 });

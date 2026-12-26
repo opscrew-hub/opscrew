@@ -184,6 +184,9 @@ import {
 } from "./texts";
 import type { DestroyOptions, DestroyResult } from "./types";
 
+const UNSEEN =
+  "OpsCrew couldn't look at this server. Everything on it is deleted, also the data of any other app there.";
+
 /**
  * Input variable that lifts the server's delete and rebuild protection (Hetzner root module, T303).
  * Providers without delete protection (DigitalOcean) have no such variable and get no `-var`.
@@ -201,6 +204,8 @@ interface DestroyContext {
   sleep?: (ms: number) => Promise<void>;
   /** Deletes the server's runner registration at GitHub, right before the server is deleted. */
   unregisterRunner?: () => Promise<void>;
+  /** That nobody could look at the server for other apps ({@link DestroyOptions.serverOff}). */
+  unseen?: string;
   /** With extra servers, a line per server (`serverLines`) in the destroy plan's approval. */
   servers?: readonly string[];
   /** The environment's entry leaving the Cloudflare uptime Worker (`planUptimeTeardown`). */
@@ -356,6 +361,7 @@ async function destroyInfrastructure(
           ? [...shutdownLines(cancel.servers, name), ...cancelNotes(cancel.servers, name)]
           : []),
         ...(ctx.servers ?? []),
+        ...(ctx.unseen !== undefined && serverDeleted ? [ctx.unseen] : []),
         ...(warning ? [warning] : []),
         snapshotLine,
         ...(ctx.earlierSnapshots ?? []),
@@ -618,7 +624,8 @@ function remainingAfterDestroy(input: {
   secretsRemoved: readonly string[];
   /** `--delete-data`: the bucket goes with the app's data; otherwise it is said to stay. */
   bucketDeleted: boolean;
-  files: DeploymentFiles;
+  /** Absent when the app goes on elsewhere. */
+  files: DeploymentFiles | undefined;
 }): string[] {
   const { plan, texts, github, files } = input;
   const bucket = input.bucketDeleted ? undefined : bucketKept(plan);
@@ -634,12 +641,20 @@ function remainingAfterDestroy(input: {
     ...deploySecretsLeft(github, { plan, removed: input.secretsRemoved }),
     ...(plan.mailServer !== undefined
       ? [
-          `The deployment files in the repository (${files.folder}/): \`${files.provision}\` creates a new ${texts.noun} from them.`,
+          ...(files === undefined
+            ? []
+            : [
+                `The deployment files in the repository (${files.folder}/): \`${files.provision}\` creates a new ${texts.noun} from them.`,
+              ]),
         ]
       : [
           containerImagesLeft(github, plan),
           ...zeroTrustLeft(plan),
-          `The deployment files in the repository (${files.folder}/ and ${plan.cicd.workflowPath}). Pushes still build an image, but the deploy step fails until \`${files.provision}\` creates a new ${texts.noun} from these files.`,
+          ...(files === undefined
+            ? []
+            : [
+                `The deployment files in the repository (${files.folder}/ and ${plan.cicd.workflowPath}). Pushes still build an image, but the deploy step fails until \`${files.provision}\` creates a new ${texts.noun} from these files.`,
+              ]),
         ]),
     "The project's SSH deploy key on this computer, kept so a new deployment can reuse it.",
   ];
@@ -835,11 +850,20 @@ async function destroyDeployment(
   const appServerGoes = preview.changes.some(
     (change) => change.address.startsWith("module.server.") && deletesServer([change], provider),
   );
-  if (appServerGoes) {
-    await requireNoOtherApps(deps, plan, "destroying the server", here, {
-      skip: options.skipOtherAppsCheck,
-      services: services.otherApps,
-    });
+  if (appServerGoes && options.serverOff !== "deleted") {
+    const looked = await requireNoOtherApps(
+      deps,
+      plan,
+      "destroying the server",
+      options.again ?? here,
+      {
+        skip: options.skipOtherAppsCheck,
+        noSkip: options.again !== undefined,
+        unseen: options.serverOff === "silent",
+        services: services.otherApps,
+      },
+    );
+    if (!looked && options.serverOff === "silent") ctx.unseen = UNSEEN;
   }
   if (runnerRepo !== undefined && address === undefined) {
     // Without the address OpsCrew cannot tell this server's runner from another's: never by the
@@ -927,6 +951,7 @@ async function destroyDeployment(
   const ownLoss = options.deleteData === true ? extraDataLoss(plan) : undefined;
   const warning =
     [
+      ctx.unseen,
       dataWarning(plan, serverInState),
       ownLoss,
       preview.changes.length === 0 ? undefined : await ownDnsNote(deps, plan, { teardown: true }),
@@ -1181,7 +1206,7 @@ async function destroyDeployment(
     github,
     secretsRemoved,
     bucketDeleted: options.deleteData === true,
-    files: await deploymentFiles(deps, plan),
+    files: options.moved === true ? undefined : await deploymentFiles(deps, plan),
   });
   // The extra servers' snapshots and kept backups, each by its name at the provider.
   remaining.push(...extraServersRemaining(plan, snapshotIds, earlier, snapshots));

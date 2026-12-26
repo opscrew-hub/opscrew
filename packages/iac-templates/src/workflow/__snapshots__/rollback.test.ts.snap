@@ -4598,7 +4598,7 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
             if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null; fi
             edge exec -T kamal-proxy kamal-proxy remove shop < /dev/null > /dev/null 2>&1 || true
           fi
-          if [ -f .maintenance ]; then
+          if [ -f .maintenance ] || [ -f .move.beside ]; then
             docker compose up --no-start --no-deps worker beat cron
           else
             docker compose up -d --no-deps worker beat cron

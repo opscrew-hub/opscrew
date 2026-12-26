@@ -26,6 +26,7 @@ import {
   type DeployPlan,
   isCloudProvider,
   isCloudTarget,
+  isManagedCloudProvider,
   monitoringServerName,
   targetArch,
 } from "@opscrew/plan-schema";
@@ -888,6 +889,7 @@ export async function proposeDeployFiles(
 export async function deployFilesChanged(session: MoveSession): Promise<boolean> {
   const { plan } = session;
   const move = moveOf(session);
+  if (isManagedCloudProvider(move.from.target.provider)) return true;
   const oldPlan: DeployPlan = {
     ...plan,
     target: oldSideTarget(move),

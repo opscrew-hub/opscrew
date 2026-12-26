@@ -2,6 +2,7 @@
 
 import {
   APP_MARKERS,
+  besideHeldTest,
   CANARY_PROMOTED_FILE,
   CLOSED_FILE,
   closedTest,
@@ -1213,10 +1214,14 @@ export function recordProcesses(services: readonly string[], scaled = false): st
   ];
 }
 
-/** `closed` while `opscrew maintenance on` keeps the app closed, `open` otherwise. */
-function whileClosed(closed: readonly string[], open: readonly string[]): string[] {
+/** `closed` while `opscrew maintenance on` keeps the app closed (`test`), `open` otherwise. */
+function whileClosed(
+  closed: readonly string[],
+  open: readonly string[],
+  test = closedTest(),
+): string[] {
   return [
-    `if ${closedTest()}; then`,
+    `if ${test}; then`,
     ...closed.map((line) => `  ${line}`),
     "else",
     ...open.map((line) => `  ${line}`),
@@ -1266,19 +1271,22 @@ function restoreProcesses(services: readonly string[], scaled = false, closes = 
  * that did not (`$service`, its container `$id`: they say why) and the script exits 1. With
  * `scaled` ({@link idleWorkerFunctions}), a worker the controller stopped gets its container
  * created on `$APP_IMAGE` and not started. With `closes` ({@link canClose}), so do all of them while
- * `opscrew maintenance on` keeps the app closed.
+ * `opscrew maintenance on` keeps the app closed; with `moves` also while a move from a cloud keeps
+ * them stopped until its switch ({@link besideHeldTest}).
  */
 export function startProcesses(
   services: readonly string[],
   failed: readonly string[],
   scaled = false,
   closes = false,
+  moves = false,
 ): string[] {
   if (services.length === 0) return [];
   if (closes) {
     return whileClosed(
       [`docker compose up --no-start --no-deps ${services.join(" ")}`],
       startProcesses(services, failed, scaled),
+      moves ? `${closedTest()} || ${besideHeldTest()}` : closedTest(),
     );
   }
   if (scaled) {
@@ -3723,6 +3731,7 @@ export function switchCommands(
       ],
       scaled,
       o.preview !== true && canClose(plan),
+      true,
     ),
     ...activateCreatedSet(plan),
     ...writeReleaseRecord(o),

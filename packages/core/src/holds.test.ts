@@ -101,6 +101,7 @@ describe("the rendered checks", () => {
     ["a promotion", HOLD_FILE, "promotion 1\n"],
     ["a hold it does not know", HOLD_FILE, "somebody else\n"],
     ["a move whose data is not here yet", ".move.waiting", ""],
+    ["a move whose workers wait for the switch", ".move.beside", ""],
     ["opscrew stop", ".stopped", "{}"],
     ["opscrew maintenance on", CLOSED_FILE, "{}"],
     ["paused deploys", ".controllers/paused", "{}"],

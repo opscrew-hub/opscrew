@@ -463,6 +463,12 @@ export interface LoginsLoad {
    * its owners move. None by default: the load restores only the dump's own extensions.
    */
   extensions?: readonly PostgresExtension[];
+  /**
+   * The dump is of a managed cloud's database (104), whose rights name logins of that cloud: they
+   * are left out, those on the database itself too, and the logins get theirs as from a dump without
+   * any. The owners, the settings and the connection limit come as from any dump.
+   */
+  foreign?: boolean;
 }
 
 /** Shown when a load finds no logins and may not make them; names the service only. */
@@ -861,7 +867,7 @@ export function loginsLoad(o: LoginsLoad): string {
     ].join(" "),
     picked(`-E ${entries(LAST)}`, "toc", "last"),
     `${extensionRows(true)} >> "$d/last"`,
-    restore(SUPERUSER, "last"),
+    restore(SUPERUSER, "last", o.foreign === true ? " --no-owner --no-privileges" : ""),
     loginsGrants(host),
     `{ [ ! -e "$d/refresh" ] || ${asOwner("refresh", " --no-owner")}; }`,
     `pg_restore -C -l ${file} > "$d/whole-toc"`,
@@ -869,6 +875,8 @@ export function loginsLoad(o: LoginsLoad): string {
     `pg_restore -C -f "$d/database-text" -L "$d/rights-list" ${file}`,
     ': > "$d/session" && : > "$d/rights" && : > "$d/other-rights"',
     DATABASE_PARTS,
+    // `CONNECT` taken from `PUBLIC` and given to the cloud's login would keep the app out here.
+    ...(o.foreign === true ? [': > "$d/rights" && : > "$d/other-rights"'] : []),
     room("database-text"),
     piped(transaction(NEW_RIGHTS), DATABASE, host),
     `cat "$d/session" "$d/rights" | ${psql(DATABASE, host, " -1")}`,

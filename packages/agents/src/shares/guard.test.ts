@@ -49,7 +49,7 @@ async function firstAppOnServer(o: { facts?: HostFacts; fails?: Error } = {}) {
 }
 
 /** What `requireNoOtherApps` threw, or `undefined`. */
-async function refusal(promise: Promise<void>) {
+async function refusal(promise: Promise<unknown>) {
   return promise.then(
     () => undefined,
     (error: unknown) => error as { code: string; message: string; hint?: string },
@@ -234,6 +234,38 @@ describe("requireNoOtherApps", () => {
         "OpsCrew couldn't look at the server for other apps (it could not be reached over SSH), and destroying the server would break any that run there. Nothing was changed.",
     });
     expect(error?.hint).toContain("`opscrew destroy --skip-other-apps-check`");
+  });
+});
+
+describe("requireNoOtherApps of a move, which has no --skip-other-apps-check", () => {
+  const ask = (t: Awaited<ReturnType<typeof firstAppOnServer>>, unseen = false) =>
+    requireNoOtherApps(t.deps, t.plan, "destroying the server", "opscrew retarget --abort", {
+      noSkip: true,
+      ...(unseen ? { unseen } : {}),
+      services: t.services,
+    });
+
+  it("never offers the flag", async () => {
+    const kept = await firstAppOnServer({
+      facts: createdServerFacts([secondAppRecord({ state: "data-kept" })]),
+    });
+    const silent = await firstAppOnServer({ fails: new Error("unreachable") });
+    for (const t of [kept, silent]) {
+      const error = await refusal(ask(t));
+      expect(error?.hint).toContain("`opscrew retarget --abort` again");
+      expect(error?.hint).not.toContain("--skip-other-apps-check");
+    }
+  });
+
+  it("goes on past a server that can't be looked at when told to, and past nothing it finds", async () => {
+    const silent = await firstAppOnServer({ fails: new Error("unreachable") });
+    expect(await ask(silent, true)).toBe(false);
+    const empty = await firstAppOnServer();
+    expect(await ask(empty, true)).toBe(true);
+    for (const state of ["active", "data-kept"] as const) {
+      const t = await firstAppOnServer({ facts: createdServerFacts([secondAppRecord({ state })]) });
+      expect((await refusal(ask(t, true)))?.code).toBe("PHASE_PRECONDITION");
+    }
   });
 });
 

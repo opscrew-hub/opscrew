@@ -143,8 +143,12 @@ describe("the data task's infrastructure on Azure (feature 104)", () => {
     const output = block(own, 'output "data_task"');
     expect(output).toContain("azurerm_container_registry.app.login_server");
     expect(output).toContain(IMAGE);
-    // No move goes to the others.
-    expect(hcl("app-service")).not.toContain("registry");
+    // No move goes to the others, and one from there needs no right of the task's.
+    const other = hcl("app-service");
+    expect(other).not.toContain("AcrPull");
+    expect(block(other, 'output "data_task"')).toContain(
+      "azurerm_container_registry.app.login_server",
+    );
   });
 });
 
@@ -250,7 +254,7 @@ function cloud(input: {
       method: String(init?.method),
       url: new URL(String(url)),
       token: String(new Headers(init?.headers).get("authorization")),
-      body: init?.body === undefined ? {} : JSON.parse(String(init.body)),
+      body: String(init?.body ?? "").startsWith("{") ? JSON.parse(String(init?.body)) : {},
     };
     calls.push(call);
     return input.answers?.(call) ?? answer(call) ?? new Response("{}", { status: 404 });
@@ -576,7 +580,138 @@ describe("a run of the data task on Azure (feature 104)", () => {
     expect(azure.did("POST", "/start")).toEqual([]);
   });
 
-  it("starts nothing without its infrastructure, and writes no file", async () => {
+  /** A dump for a move away from Azure, with a registry and a Key Vault that keep what they get. */
+  function dumping(input: Partial<Parameters<typeof cloud>[0]> = {}) {
+    const kept = new Map<string, string>();
+    const off: string[] = [];
+    const azure = cloud({
+      states: ["Succeeded"],
+      job: "dump",
+      logs: [["opscrew-data start job=dump", "opscrew-data done job=dump"]],
+      ...input,
+      answers: (call) => {
+        const { method, url, body } = call;
+        const own = input.answers?.(call);
+        if (own !== undefined) return own;
+        const json = (value: unknown) => new Response(JSON.stringify(value));
+        if (url.pathname === "/oauth2/exchange") return json({ refresh_token: "refresh" });
+        if (url.pathname === "/oauth2/token") return json({ access_token: "may push" });
+        const [, , name = "", version] = url.pathname.split("/");
+        if (!["dump-key", "dump-sign-in"].includes(name)) return undefined;
+        if (method === "PUT") {
+          kept.set(name, String(body.value));
+          return json({ id: `${VAULT}/secrets/${name}/v1` });
+        }
+        if (method === "PATCH") off.push(name);
+        return version === "versions"
+          ? json({
+              value: kept.has(name)
+                ? [{ id: `${VAULT}/secrets/${name}/v1`, attributes: { enabled: true } }]
+                : [],
+            })
+          : json({});
+      },
+    });
+    const run = () =>
+      azure.run({
+        task: LOAD.task,
+        run: "snap-1",
+        variables: { DATA_JOB: "dump", DATA_FILE: "move-trial.dump" },
+      });
+    return { ...azure, run, kept, off };
+  }
+
+  it("sends a dump's file in a container after the database's, sealed, for that run alone", async () => {
+    const azure = dumping();
+    await azure.run();
+    const key = azure.kept.get("dump-key") ?? "";
+    expect(Buffer.from(key, "base64")).toHaveLength(32);
+    expect(azure.kept.get("dump-sign-in")).toBe("may push");
+    const [during, after] = azure.seen as {
+      configuration: { secrets: unknown[] };
+      template: Record<string, Record<string, unknown>[]>;
+    }[];
+    expect(during?.configuration.secrets).toEqual([
+      expect.objectContaining({ name: "database-password" }),
+      expect.objectContaining({ name: "dump-key", keyVaultUrl: `${VAULT}/secrets/dump-key/v1` }),
+      expect.objectContaining({ name: "dump-sign-in" }),
+    ]);
+    const [data] = during?.template.initContainers ?? [];
+    const sends = during?.template.containers ?? [];
+    expect(data).toMatchObject({ name: "data", image: "x", args: ["-c", "script"] });
+    expect(sends).toHaveLength(1);
+    expect(sends[0]).toMatchObject({ image: "node@sha256:0", resources: { cpu: 2 } });
+    for (const one of [data, sends[0]]) {
+      expect(one?.volumeMounts).toEqual([{ volumeName: "dump", mountPath: "/data" }]);
+    }
+    // What talks to the internet doesn't have the database's login, and the other not the key.
+    expect(JSON.stringify(sends)).not.toContain("database-password");
+    expect(JSON.stringify(data)).not.toMatch(/dump-key|dump-sign-in/);
+    // Neither is anywhere but in the Key Vault.
+    const holds = azure.calls.filter(({ body }) =>
+      [key, "may push"].some((secret) => JSON.stringify(body).includes(secret)),
+    );
+    expect(holds.map(({ method, url }) => `${method} ${url.hostname}`)).toEqual([
+      `PUT ${new URL(VAULT).hostname}`,
+      `PUT ${new URL(VAULT).hostname}`,
+    ]);
+    // The new server still needs the key, and nobody the sign-in.
+    expect(azure.off).toEqual(["dump-sign-in"]);
+    expect(after).toEqual({
+      configuration: { triggerType: "Manual", replicaTimeout: 86400, secrets: [] },
+      template: {
+        initContainers: [],
+        volumes: [],
+        containers: [
+          {
+            name: "data",
+            image: "x",
+            args: ["-c", "script"],
+            env: [],
+            volumeMounts: [],
+            resources: { cpu: 1, memory: "2Gi" },
+          },
+        ],
+      },
+    });
+  });
+
+  it("follows a dump that still runs, and puts the job right after one that was cut", async () => {
+    // The settings of a run whose command was killed: they can't be taken out while it is.
+    let cut = true;
+    const azure: ReturnType<typeof dumping> = dumping({
+      answers: ({ method, url }) =>
+        cut && method === "PATCH" && url.pathname === JOB && azure.seen.length > 0
+          ? new Response("{}", { status: 500 })
+          : undefined,
+    });
+    await azure.run();
+    cut = false;
+    expect(azure.seen).toHaveLength(1);
+    await azure.run();
+    const [, during, after] = azure.seen as { template: Record<string, { name: string }[]> }[];
+    const names = (list?: { name: string }[]) => list?.map(({ name }) => name);
+    expect(names(during?.template.initContainers)).toEqual(["data"]);
+    expect(names(during?.template.containers)).toEqual(["store"]);
+    expect(names(after?.template.containers)).toEqual(["data"]);
+    const execution = {
+      name: RUN,
+      properties: { status: "Running", template: during?.template },
+    };
+    const answers = [execution, { ...execution, properties: { status: "Succeeded" } }];
+    const again = dumping({
+      answers: ({ url }) =>
+        url.pathname.endsWith("/executions")
+          ? new Response(JSON.stringify({ value: [answers.shift()] }))
+          : undefined,
+    });
+    await again.run();
+    expect(again.did("POST", "/start")).toEqual([]);
+    // Its file has the key that is there already.
+    expect(again.kept.size).toBe(0);
+  });
+
+  it("starts nothing without its infrastructure, or with a file for another job", async () => {
     const azure = cloud({ states: [] });
     await expect(azure.run({ task: undefined })).rejects.toMatchObject({
       message: expect.stringContaining("has no data task yet"),
@@ -584,8 +719,11 @@ describe("a run of the data task on Azure (feature 104)", () => {
     });
     await expect(azure.run({ run: "a b" })).rejects.toThrow("no valid name");
     await expect(
+      azure.run({ variables: { DATA_JOB: "copy", DATA_FILE: "a.dump" } }),
+    ).rejects.toThrow("Only a load and a dump have a file");
+    await expect(
       azure.run({ variables: { DATA_JOB: "dump", DATA_FILE: "a.dump" } }),
-    ).rejects.toThrow("can't write the database of an app on Azure to a file yet");
+    ).rejects.toThrow("no container registry");
     await expect(azure.run({ task: { ...PLACE, vault: "https://other.example" } })).rejects.toThrow(
       "has no data task yet",
     );

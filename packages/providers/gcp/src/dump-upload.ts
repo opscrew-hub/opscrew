@@ -4,8 +4,16 @@
  * sign-in to Google Cloud, sends the parts to its address. The address takes that one file for a week
  * at most, and nothing else.
  * https://docs.cloud.google.com/storage/docs/performing-resumable-uploads
+ * On the way back to a server, the new server reads the file with a token that Google makes from this
+ * computer's: it reads that one file, and ends when this computer's does.
+ * https://docs.cloud.google.com/iam/docs/create-downscoped-short-lived-credentials
  */
-import type { ManagedCloudDumpPlace, ManagedCloudDumpUpload } from "@opscrew/contracts";
+import type {
+  FetchLike,
+  ManagedCloudDumpPlace,
+  ManagedCloudDumpRead,
+  ManagedCloudDumpUpload,
+} from "@opscrew/contracts";
 import { GcpProviderError } from "./connector";
 
 const API = "https://storage.googleapis.com";
@@ -115,6 +123,69 @@ export async function startGcpDumpUpload(
       }
       await deleteGcpDump(tools, input);
     },
+  };
+}
+
+/** The connector's `openDump`. `accessToken` is this computer's own. */
+export async function openGcpDump(
+  tools: Pick<Tools, "refused" | "deps"> & {
+    readonly fetch: FetchLike;
+    readonly accessToken: string;
+  },
+  input: ManagedCloudDumpPlace,
+): Promise<ManagedCloudDumpRead> {
+  const { bucket, name } = placeOf(input);
+  const place = `projects/_/buckets/${bucket}`;
+  const object = `${place}/objects/${name}`;
+  // They stand in a condition's text.
+  if (!/^[A-Za-z0-9._/-]+$/.test(object)) {
+    throw new GcpProviderError("INVALID_INPUT", "The data task's bucket has no valid name.");
+  }
+  const token = "urn:ietf:params:oauth:token-type:access_token";
+  const boundary = {
+    accessBoundary: {
+      accessBoundaryRules: [
+        {
+          availableResource: `//storage.googleapis.com/${place}`,
+          availablePermissions: ["inRole:roles/storage.objectViewer"],
+          availabilityCondition: { expression: `resource.name == '${object}'` },
+        },
+      ],
+    },
+  };
+  const answer = await tools.fetch("https://sts.googleapis.com/v1/token", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
+      subject_token_type: token,
+      requested_token_type: token,
+      subject_token: tools.accessToken,
+      options: JSON.stringify(boundary),
+    }).toString(),
+    signal: AbortSignal.timeout(30_000),
+  });
+  const text = await answer.text();
+  let made: unknown;
+  try {
+    made = (JSON.parse(text) as Record<string, unknown>).access_token;
+  } catch {
+    made = undefined;
+  }
+  if (!answer.ok || typeof made !== "string" || made === "" || made === tools.accessToken) {
+    throw tools.refused(
+      "Google Cloud didn't make a sign-in that reads the copy of the database alone",
+      {
+        status: answer.status,
+        text: answer.ok ? "its answer has no token" : text,
+        headers: answer.headers,
+      },
+    );
+  }
+  tools.deps.redactor.addLiteral(made, "read-token");
+  return {
+    url: `${API}/storage/v1/b/${bucket}/o/${encodeURIComponent(name)}?alt=media`,
+    headers: { authorization: `Bearer ${made}` },
   };
 }
 

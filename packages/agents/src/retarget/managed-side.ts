@@ -18,6 +18,7 @@ import {
   OpsCrewError,
   type ProjectFiles,
   type ProjectPaths,
+  tfstateFile,
   toPosixRelative,
   writeFileAtomic,
 } from "@opscrew/core";
@@ -42,6 +43,8 @@ import { managedCloudflareZone } from "../provision/managed-dns";
 import { databasePassword } from "../provision/managed-values";
 import type { ManagedCloudVariable } from "../provision/publish";
 import { chooseEngine, readValidJson, writePlan } from "../shared";
+import type { MovedAway } from "../shared/cloud-bucket-life";
+import { stateHoldsNothing } from "../shared/infra-state";
 import { managedCloudName, managedDatabase, previousOutputs } from "../shared/managed-cloud";
 import type { ManagedDnsRecord, ManagedDnsZone } from "../shared/managed-dns";
 import { placedEngine } from "../shared/managed-place";
@@ -160,8 +163,10 @@ const RecordSchema = z.strictObject({
   seconds: z.number().nonnegative().optional(),
   /** Which side may run the app, and what the copy is. */
   turn: TurnSchema.optional(),
-  /** When each container of the app on the old server had started, at the last stop: its own words. */
-  oldStarts: z.record(z.string(), z.string()).optional(),
+  /** When each container of the app on the server had started, at the last stop: its own words. */
+  serverStarts: z.record(z.string(), z.string()).optional(),
+  /** The same of the containers on a server at the cloud, in a move from there. */
+  cloudStarts: z.record(z.string(), z.string()).optional(),
   /** The deploy workflow the branch had before, `null` without one. */
   workflow: z.string().nullable().optional(),
   /** The files that the last provision there wrote, as paths in the repository. */
@@ -178,12 +183,26 @@ const RecordSchema = z.strictObject({
       jobs: z.record(z.string(), StoppedPart).optional(),
     })
     .optional(),
+  /** In a move from a cloud: OpsCrew stopped the app on the new server and hasn't started it since. */
+  halted: z.boolean().optional(),
+  /** In a move from a cloud: the user typed that the app on the new server, which is silent, is off. */
+  serverOff: z.boolean().optional(),
+  /** In a move from a cloud: `--abort` may remove the new server: it stops and starts nothing there. */
+  removing: z.boolean().optional(),
+  /** In a move from a cloud: the workers and cron on the new server wait for the switch. */
+  waiting: z.boolean().optional(),
+  /** In a move from a cloud: the branch's deploy files that the server's replaced, `null` for none. */
+  replaced: z.record(z.string(), z.string().nullable()).optional(),
   /** A deploy left the workers and jobs out while they were stopped: they need one of their own. */
   undeployed: z.boolean().optional(),
   /** On the way back: the domain's records that the old side's infrastructure state had. */
   inState: z.array(z.string()).optional(),
   /** `--finish` may remove the old side: from here on there is no way back. */
   finishing: z.boolean().optional(),
+  /** It did, all of it. */
+  removed: z.boolean().optional(),
+  /** What stays at the cloud then, in sentences for the user. */
+  left: z.array(z.string()).optional(),
 });
 export type CloudMoveRecord = z.infer<typeof RecordSchema>;
 export type SavedDnsRecord = z.infer<typeof SavedRecord>;
@@ -230,6 +249,19 @@ export async function requireNoMoveLeft(deps: PhaseDeps, dir: string): Promise<v
     `${left} still has the infrastructure of an earlier move to a cloud, which opscrew/plan.yaml doesn't name any more. Nothing was changed.`,
     {
       hint: `Put opscrew/plan.yaml back as it was during that move (from Git), then run \`${ABORT_COMMAND}\` to undo it or \`${RUN_COMMAND}\` to go on. If nothing of it is left at that cloud, delete the folder ${left} instead.`,
+    },
+  );
+}
+
+/** Stops a new move back to a server while this computer has the server of another one's. */
+export async function requireNoServerLeft(deps: PhaseDeps): Promise<void> {
+  const state = tfstateFile(movingPaths(deps.paths));
+  if (await stateHoldsNothing(state)) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `This computer still has the new server of an earlier move, which opscrew/plan.yaml doesn't name any more (its state is ${toPosixRelative(deps.paths.root, state)}). Nothing was changed.`,
+    {
+      hint: `Put opscrew/plan.yaml back as it was during that move (from Git), then run \`${ABORT_COMMAND}\` to undo it or \`${RUN_COMMAND}\` to go on. If nothing of that server is left at its provider, delete that file instead.`,
     },
   );
 }
@@ -322,7 +354,10 @@ interface CloudPhases {
   }>;
   destroy(
     deps: PhaseDeps,
-    input: Pick<ProvisionInput, "plan" | "engine"> & { readonly backAt: string },
+    input: Pick<ProvisionInput, "plan" | "engine"> & {
+      readonly backAt: string;
+      readonly moved: MovedAway;
+    },
   ): Promise<{ recordsLeft: readonly string[] }>;
   plugin(
     deps: PhaseDeps,
@@ -508,7 +543,12 @@ export async function destroyCloud(
   const plan = await writeMovingPlan(move);
   const engine = await engineOf(move);
   const gone = await orStop(base, fresh, (deps) =>
-    phasesOf(move).destroy(deps, { plan, engine, backAt }),
+    phasesOf(move).destroy(deps, {
+      plan,
+      engine,
+      backAt,
+      moved: { command: ABORT_COMMAND, keepsBucket: false },
+    }),
   );
   return "stop" in gone ? gone : { value: gone.value.recordsLeft };
 }

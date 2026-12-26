@@ -55,6 +55,9 @@ export function mysqlDumpVolume(db: Pick<MoveMysql, "app" | "service">): string 
   return `opscrew-move-dump-${db.app}-${db.service}`;
 }
 
+/** For a row larger than the tools take by default; the server has a limit of its own. */
+const LARGE_ROWS = "--max-allowed-packet=1G";
+
 /** An option file's value in double quotes, `\` and `"` escaped, as the clients read it. */
 function quoted(value: string): string {
   return `"${value.replace(/[\\"]/g, (char) => `\\${char}`)}"`;
@@ -143,16 +146,21 @@ export async function dumpMysql(
   const result = await mysqlOneOff(
     client,
     db,
-    `umask 077 && exec ${TOOLS[db.kind].dump} --defaults-extra-file=${LOGIN} -h "$1" --single-transaction --routines --triggers --events --all-databases --result-file=${DUMP}`,
+    `umask 077 && exec ${TOOLS[db.kind].dump} --defaults-extra-file=${LOGIN} -h "$1" ${LARGE_ROWS} --single-transaction --routines --triggers --events --all-databases --result-file=${DUMP}`,
   );
   if (result.exitCode !== 0) throw failed(db, "dump the databases", result, DATABASE_HINT);
   return dumpDigest(client, db);
 }
 
+const SETTINGS =
+  "SELECT CONCAT('ALTER DATABASE CHARACTER SET ', DEFAULT_CHARACTER_SET_NAME, ' COLLATE ', DEFAULT_COLLATION_NAME, ';') FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'app'";
+
 /**
  * The old side: dumps the app's one database, as a managed cloud's data task loads it (feature 104).
  * The same as {@link dumpMysql} otherwise, but without a word on its server: no other database, no
- * login and no `USE`. MySQL alone, since no cloud runs a MariaDB for an app.
+ * login and no `USE`. Its first line gives the database it is loaded into this one's character set
+ * and collation, as the data task's own dump does. MySQL alone, since no cloud runs a MariaDB for an
+ * app.
  */
 export async function dumpMysqlDatabase(
   docker: Pick<SideDocker, "client">,
@@ -164,7 +172,7 @@ export async function dumpMysqlDatabase(
   const result = await mysqlOneOff(
     client,
     db,
-    `umask 077 && exec ${TOOLS.mysql.dump} --defaults-extra-file=${LOGIN} -h "$1" --single-transaction --quick --routines --triggers --events --hex-blob --no-tablespaces --set-gtid-purged=OFF --result-file=${DUMP} app`,
+    `umask 077 && { ${TOOLS.mysql.client} --defaults-extra-file=${LOGIN} -h "$1" -N -B -e "${SETTINGS}" && ${TOOLS.mysql.dump} --defaults-extra-file=${LOGIN} -h "$1" ${LARGE_ROWS} --single-transaction --quick --routines --triggers --events --hex-blob --no-tablespaces --set-gtid-purged=OFF app; } > ${DUMP}`,
   );
   if (result.exitCode !== 0) throw failed(db, "dump the database", result, DATABASE_HINT);
   return dumpDigest(client, db);
@@ -190,9 +198,26 @@ export async function checkCopiedMysqlDump(
 /** How long the new side's service has to take connections before a restore: about 2 minutes. */
 const READY_MS = 2 * 60_000;
 
+/** Waits until the new side's service answers, for at most {@link READY_MS}. */
+async function waitReady(client: DockerClient, db: MoveMysql, waits: Waits): Promise<void> {
+  let last: OneOffResult = { exitCode: 1, stdout: "", stderr: "" };
+  const ready = await pollUntil(
+    async () => {
+      last = await mysqlOneOff(
+        client,
+        db,
+        `exec ${TOOLS[db.kind].admin} --defaults-extra-file=${LOGIN} -h "$1" ping`,
+      );
+      return last.exitCode === 0 ? true : undefined;
+    },
+    { timeoutMs: READY_MS, intervalMs: 2000, ...waits },
+  );
+  if (!ready) throw failed(db, "reach the database within 2 minutes", last, DATABASE_HINT);
+}
+
 /**
- * The restore of a dump {@link checkCopiedMysqlDump} passed, once the new side's service answers
- * (polled for at most {@link READY_MS}): the dump replaces its databases, as root.
+ * The restore of a dump {@link checkCopiedMysqlDump} passed, once the new side's service answers:
+ * the dump replaces its databases, as root.
  */
 export async function restoreMysqlDump(
   docker: Pick<SideDocker, "client">,
@@ -200,28 +225,59 @@ export async function restoreMysqlDump(
   waits: Waits = {},
 ): Promise<void> {
   const { client } = docker;
-  const tools = TOOLS[db.kind];
-  let last: OneOffResult = { exitCode: 1, stdout: "", stderr: "" };
-  const ready = await pollUntil(
-    async () => {
-      last = await mysqlOneOff(
-        client,
-        db,
-        `exec ${tools.admin} --defaults-extra-file=${LOGIN} -h "$1" ping`,
-      );
-      return last.exitCode === 0 ? true : undefined;
-    },
-    { timeoutMs: READY_MS, intervalMs: 2000, ...waits },
-  );
-  if (!ready) throw failed(db, "reach the database within 2 minutes", last, DATABASE_HINT);
+  await waitReady(client, db, waits);
   const restored = await mysqlOneOff(
     client,
     db,
-    `exec ${tools.client} --defaults-extra-file=${LOGIN} -h "$1" < ${DUMP}`,
+    `exec ${TOOLS[db.kind].client} --defaults-extra-file=${LOGIN} -h "$1" ${LARGE_ROWS} < ${DUMP}`,
   );
   if (restored.exitCode !== 0) {
     throw failed(db, "restore the dump", restored, DATABASE_HINT);
   }
+}
+
+const EMPTY = "DROP DATABASE IF EXISTS app; CREATE DATABASE app";
+
+/**
+ * The dump as this server takes it. What the cloud's login made there (a routine, a trigger, a view)
+ * is the app's own login's here, never root's, and a dump can name the database it came from.
+ * mysqldump writes a row's line breaks as \n, so no line of data looks like a statement.
+ */
+const SUITED = `sed -e '/^INSERT INTO /!s/DEFINER=\`[^\`]*\`@\`[^\`]*\`/DEFINER=\`app\`@\`%\`/g' -e 's/^ALTER DATABASE \`[^\`]*\` /ALTER DATABASE \`app\` /' ${DUMP}`;
+
+/**
+ * The restore of a managed cloud's dump of the app's one database (104), which
+ * {@link checkCopiedMysqlDump} passed: that database is made anew, and the app's login keeps its
+ * rights on it. A row's bytes are twice as long in the dump, so the server takes longer statements
+ * than usual until the load ends.
+ */
+export async function restoreMysqlDatabase(
+  docker: Pick<SideDocker, "client">,
+  db: MoveMysql & { kind: "mysql" },
+  waits: Waits = {},
+): Promise<void> {
+  const { client } = docker;
+  await waitReady(client, db, waits);
+  const run = `${TOOLS.mysql.client} --defaults-extra-file=${LOGIN} -h "$1"`;
+  const restored = await mysqlOneOff(
+    client,
+    db,
+    `set -o pipefail && most=$(${run} -N -B -e "SELECT @@GLOBAL.max_allowed_packet") && ${run} -e "SET GLOBAL max_allowed_packet = 1073741824; ${EMPTY}" && { ${SUITED} | ${run} ${LARGE_ROWS} app; ended=$?; ${run} -e "SET GLOBAL max_allowed_packet = $most" && exit $ended; }`,
+  );
+  if (restored.exitCode !== 0) throw failed(db, "restore the dump", restored, DATABASE_HINT);
+}
+
+/** Makes the app's one database anew, empty. */
+export async function emptyMysqlDatabase(
+  docker: Pick<SideDocker, "client">,
+  db: MoveMysql & { kind: "mysql" },
+): Promise<void> {
+  const emptied = await mysqlOneOff(
+    docker.client,
+    db,
+    `exec ${TOOLS.mysql.client} --defaults-extra-file=${LOGIN} -h "$1" -e "${EMPTY}"`,
+  );
+  if (emptied.exitCode !== 0) throw failed(db, "empty the database", emptied, DATABASE_HINT);
 }
 
 /**

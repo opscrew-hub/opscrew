@@ -57,6 +57,11 @@ export interface MovePostgres {
    * image offers them before anything is dropped, and installs any the dump lacks (T4508).
    */
   extensions?: readonly PostgresExtension[];
+  /**
+   * The dump comes from a managed cloud's database (104): the rights in it name logins of that
+   * cloud, so the restore leaves them out.
+   */
+  foreign?: boolean;
   /** Applied to what a failed one-off container said, before it is cut. */
   redact: (text: string) => string;
 }
@@ -325,6 +330,7 @@ export async function restoreCheckedDump(
       file: DUMP,
       setup: false,
       ...(extensions.length > 0 ? { extensions } : {}),
+      ...(db.foreign === true ? { foreign: true } : {}),
     });
     const script = `. ${OWNER_ENV} && ${load}`;
     const loaded = await postgresOneOff(client, db, ["sh", "-c", script], true, db.ownerPassword);
@@ -357,6 +363,7 @@ export async function restoreCheckedDump(
       "-d",
       "app",
       "--no-owner",
+      ...(db.foreign === true ? ["--no-privileges"] : []),
       "--single-transaction",
       DUMP,
     ],

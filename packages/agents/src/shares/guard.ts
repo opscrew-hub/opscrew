@@ -128,7 +128,9 @@ export function unreachableHint(reason: string, again: string): string {
  * that runs there. When the server can't be looked at, it
  * refuses too. With `skip` (`--skip-other-apps-check`) it still looks: an app that runs there is
  * refused all the same, while only data kept there, or a server it couldn't look at, gets a
- * warning and the command goes on. It never approves anything.
+ * warning and the command goes on. It never approves anything. `noSkip`: `again` has no such flag, so
+ * none is offered. `unseen`: only a server it couldn't look at goes on, and the caller says so.
+ * @returns whether it could look at the server.
  * @throws OpsCrewError `PHASE_PRECONDITION`, before any change.
  */
 export async function requireNoOtherApps(
@@ -136,21 +138,29 @@ export async function requireNoOtherApps(
   plan: DeployPlan,
   what: string,
   again: string,
-  options: { skip?: boolean; services?: OtherAppsServices } = {},
-): Promise<void> {
+  options: {
+    skip?: boolean;
+    noSkip?: boolean;
+    unseen?: boolean;
+    services?: OtherAppsServices;
+  } = {},
+): Promise<boolean> {
   const skip = options.skip === true;
   const found = await otherAppsOnServer(deps, plan, options);
   if (!found.reached) {
+    if (options.unseen === true) return false;
     if (skip) {
       deps.reporter.warn(
         `OpsCrew couldn't look at the server for other apps (${found.reason}), and is going on as you asked (--skip-other-apps-check): ${what} breaks any that run there.`,
       );
-      return;
+      return false;
     }
     throw refusedBeforeChange(
       "PHASE_PRECONDITION",
       `OpsCrew couldn't look at the server for other apps (${found.reason}), and ${what} would break any that run there.`,
-      unreachableHint(found.reason, again),
+      options.noSkip === true
+        ? `Check that the server is on and that this computer reaches it over SSH, then run \`${again}\` again.`
+        : unreachableHint(found.reason, again),
     );
   }
   const flag = skip ? " --skip-other-apps-check doesn't cover an app that runs there." : "";
@@ -164,14 +174,14 @@ export async function requireNoOtherApps(
       `Provision ${them} again with a current OpsCrew in its repository, or remove ${them} with \`opscrew destroy\` there first; then run \`${again}\` again.`,
     );
   }
-  if (found.apps.length === 0) return;
+  if (found.apps.length === 0) return true;
   const active = found.apps.filter((record) => record.state === "active");
   const kept = found.apps.filter((record) => record.state !== "active");
   if (skip && active.length === 0) {
     deps.reporter.warn(
       `The data ${listText(kept.map(appWords))} kept on the server will be lost: ${what} goes on as you asked (--skip-other-apps-check).`,
     );
-    return;
+    return true;
   }
   const holds = [
     ...(active.length > 0 ? [`runs ${listText(active.map(appWords))}`] : []),
@@ -191,7 +201,7 @@ export async function requireNoOtherApps(
   ];
   // Only data kept is left to lose: never offered while another app runs there.
   const lose =
-    active.length === 0
+    active.length === 0 && options.noSkip !== true
       ? ` To lose that data instead, run \`${again} --skip-other-apps-check\`.`
       : "";
   throw refusedBeforeChange(

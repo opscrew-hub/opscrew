@@ -783,10 +783,13 @@ function unique(name: string, taken: ReadonlySet<string>): string {
   return `${name}-${i}`;
 }
 
+/** The workers and cron jobs of a plan, whose edits a design keeps, and when it was written. */
+export type PlannedProcesses = Pick<DeployPlan, "processes" | "updatedAt">;
+
 interface WorkersInput {
   facts: ProjectFacts;
   requirements: Requirements;
-  previous: DeployPlan | undefined;
+  previous: PlannedProcesses | undefined;
   /** True when the interview was answered after the previous plan was written. */
   answeredLater: boolean;
   /** Service names, which a worker's name must not take. */
@@ -919,7 +922,11 @@ export function cronName(route: string): string {
  * job among them once planned (a previous job that runs the same file, whatever its arguments). A
  * new job takes a name no previous command job has.
  */
-function cronFor(facts: ProjectFacts, previous: DeployPlan | undefined, notes: Notes): CronJob[] {
+function cronFor(
+  facts: ProjectFacts,
+  previous: PlannedProcesses | undefined,
+  notes: Notes,
+): CronJob[] {
   const before = previous?.processes.cron ?? [];
   const taken = new Set(before.flatMap((job) => (job.command === undefined ? [] : [job.name])));
   const jobs: CronJob[] = [];
@@ -1259,6 +1266,8 @@ export function designComponents(input: {
   requirements: Requirements;
   /** The plan being replaced, whose component edits are kept. */
   previous?: DeployPlan | undefined;
+  /** Without a `previous`: the workers and cron jobs that the app runs elsewhere. */
+  running?: PlannedProcesses | undefined;
   /** The inspected vCPUs of the user's own server, which decide whether Dragonfly is offered. */
   vcpus?: number | undefined;
   /** Optional merge applied to the designed components before component lines are generated. */
@@ -1274,8 +1283,10 @@ export function designComponents(input: {
   const lines: string[] = [];
   const warnings: string[] = [];
   const notes: Notes = { kept: [], changed: [] };
-  const answeredLater =
-    previous !== undefined && Date.parse(requirements.answeredAt) > Date.parse(previous.updatedAt);
+  const answeredAfter = (plan: PlannedProcesses | undefined) =>
+    plan !== undefined && Date.parse(requirements.answeredAt) > Date.parse(plan.updatedAt);
+  const answeredLater = answeredAfter(previous);
+  const running = previous ?? input.running;
   const keeps = keepsExternal(facts, requirements.keepExternalServices);
   // A Portainer target and this computer cannot run the engines that need a setting of the Docker
   // host: they stay where the app reaches them, with the line that says why.
@@ -1343,14 +1354,14 @@ export function designComponents(input: {
     {
       facts,
       requirements,
-      previous,
-      answeredLater,
+      previous: running,
+      answeredLater: answeredAfter(running),
       serviceNames: new Set(services.map((s) => s.name)),
     },
     notes,
     warnings,
   );
-  const cron = cronFor(facts, previous, notes);
+  const cron = cronFor(facts, running, notes);
   const memoryMb = previous?.app.memoryMb ?? APP_MEMORY_MB;
   if (memoryMb !== APP_MEMORY_MB) notes.kept.unshift(`the app's memory (${memoryMb} MB)`);
 
