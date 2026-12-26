@@ -85,6 +85,7 @@ import {
 import { checkLeftOut, requireCheckSettingsPlace, requireUptimeSettings } from "../check/settings";
 import { planProvisionUptime, provisionUptime } from "../check/uptime";
 import type { PhaseDeps } from "../context";
+import { requireCronInImage } from "../design/cloud-processes";
 import { setupFeeOf } from "../design/cost";
 import { requireNoNativeMove, withRanPlacement } from "../design/moves";
 import { resolveCatalog } from "../design/run";
@@ -220,6 +221,7 @@ import {
   requireBasicAuthSecret,
 } from "../shared/app-secrets";
 import { PlanRefusedError } from "../shared/approvals";
+import { partsFromBucket } from "../shared/cloud-bucket";
 import { deployedComputes } from "../shared/cloud-data";
 import {
   type DeployPause,
@@ -271,7 +273,10 @@ import { sharedWebProblem, webSourcesMisfit } from "../shares/web";
 import { letsIn } from "../shares/web-ports";
 import { restoredDatabase } from "../snapshot/cloud";
 import { deletesOldVersions } from "../snapshot/cloud-files-text";
-import { requireNoUnfinishedRestore } from "../snapshot/cloud-restore-record";
+import {
+  requireNoUnfinishedFiles,
+  requireNoUnfinishedRestore,
+} from "../snapshot/cloud-restore-record";
 import { neverRan } from "../snapshot/never-ran";
 import { takeSnapshot } from "../snapshot/take";
 import { deployShell } from "../status/certificates";
@@ -512,6 +517,7 @@ import {
   readCloudflareRecord,
   sharedCloudflareClient,
 } from "./shared-cloudflare";
+import { readStartScript } from "./start-script";
 import {
   currentOutputs,
   deployBranchFor,
@@ -589,6 +595,7 @@ async function requireDockerfile(deps: PhaseDeps, git: GitClient, plan: DeployPl
       },
     );
   }
+  await requireCronInImage(deps.paths.root, plan);
 }
 
 /**
@@ -905,6 +912,8 @@ async function provisionFlow(
   // A plan for another Git host than origin's (#594); a mail server is deployed from none.
   if (plan.mailServer === undefined) {
     await requireOriginsPlatform(deps, plan);
+    // A native game's start script that the server couldn't run stops the run before any change.
+    await readStartScript(deps, plan);
     for (const warning of [
       await requirePromotes(deps.paths, plan, "Nothing was changed."),
       await requireRootPipeline(
@@ -4731,6 +4740,9 @@ async function provisionManagedCloud(
       // `rotate database` leaves that to it, for a host and after a stop.
       { setsPassword: true },
     );
+    if (partsFromBucket(plan)) {
+      await requireNoUnfinishedFiles(deps, plan, "take the app's bucket from it");
+    }
   }
   // OpsCrew 0.2.17 and older designed a further app here without its key, which the names of its
   // GitHub variables and secrets need: without it they are the first app's.
@@ -4878,6 +4890,9 @@ async function provisionManagedCloud(
           appNote: await managedCacheNote(deps, plan, arch?.facts),
         })
       : {};
+  if ("mergeFirst" in result && typeof result.mergeFirst === "string") {
+    deps.reporter.warn(result.mergeFirst);
+  }
   // The plan's own counts don't say that it takes a name when it is a rule that deletes.
   const typedName =
     options.planOnly !== true

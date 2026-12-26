@@ -12,6 +12,7 @@ import type {
 } from "@opscrew/contracts";
 import type { GcpTarget } from "@opscrew/plan-schema";
 import { GcpProviderError } from "./connector";
+import { gcpBucketUsed, UNFINISHED_UPLOAD_DAYS } from "./file-access";
 import { gcpFilesBucket, gcpFilesKeptDays } from "./hcl/index";
 
 const API = "https://storage.googleapis.com/storage/v1/b";
@@ -28,12 +29,12 @@ interface Answer {
 /** `again`: an earlier try of the same call may have done it, and its answer got lost. */
 type Told = Answer & { readonly again: boolean };
 
-const recordOf = (value: unknown): Record<string, unknown> =>
+export const recordOf = (value: unknown): Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {};
 
-interface Tools {
+export interface Tools {
   readonly fetch: (method: "GET" | "POST" | "DELETE", url: string) => Promise<Answer>;
   readonly refused: (what: string, answer: Answer, permission?: string) => Error;
   readonly deps: Pick<ManagedCloudConnectorDeps, "redactor">;
@@ -41,6 +42,18 @@ interface Tools {
 }
 
 const succeeded = ({ status }: Answer) => status >= 200 && status < 300;
+
+const BUCKET_NAME = /^[a-z0-9][a-z0-9._-]{1,221}$/;
+
+/** Whether `rule` is OpsCrew's own for uploads that nobody finished, and no other. */
+function endsUnfinishedUploads(rule: unknown): boolean {
+  const { age, ...more } = recordOf(recordOf(rule).condition);
+  return (
+    recordOf(recordOf(rule).action).type === "AbortIncompleteMultipartUpload" &&
+    age === UNFINISHED_UPLOAD_DAYS &&
+    Object.keys(more).length === 0
+  );
+}
 
 /**
  * The connector's `fileRules`. Google's rules have
@@ -58,7 +71,11 @@ export async function gcpFileRules(
   },
 ): Promise<ManagedCloudFileRules> {
   const { appName, environment, target, outputs } = input;
-  const bucket = gcpFilesBucket(appName, environment);
+  const named = recordOf(outputs.files).bucket;
+  const bucket =
+    typeof named === "string" && BUCKET_NAME.test(named)
+      ? named
+      : gcpFilesBucket(appName, environment);
   const answer = await tools.fetch("GET", `${API}/${bucket}?fields=lifecycle`);
   // No such bucket any more.
   if (answer.status === 404) return { yours: false };
@@ -75,6 +92,7 @@ export async function gcpFileRules(
     gcpFilesKeptDays(target as GcpTarget),
   ];
   const { rule: rules } = recordOf(recordOf(answer.json).lifecycle);
+  const used = gcpBucketUsed(target as GcpTarget);
   let yours = false;
   let days: number | undefined;
   for (const rule of Array.isArray(rules) ? rules : []) {
@@ -85,29 +103,16 @@ export async function gcpFileRules(
       known.includes(daysSinceNoncurrentTime) &&
       isLive === false &&
       Object.keys(more).length === 0;
+    if (used && endsUnfinishedUploads(rule)) continue;
     if (own) days = daysSinceNoncurrentTime;
     else yours = true;
   }
   return { yours, ...(days === undefined ? {} : { days }) };
 }
 
-/** The connector's `fileStore`. */
-export function gcpFileStore(tools: Tools, files: unknown): ManagedCloudFileStore {
-  const { bucket } = recordOf(files);
-  if (typeof bucket !== "string" || !/^[a-z0-9][a-z0-9._-]{1,221}$/.test(bucket)) {
-    throw new GcpProviderError(
-      "PHASE_PRECONDITION",
-      "The app's bucket doesn't keep old versions of its files yet. Nothing was changed.",
-      {
-        hint: "Run `opscrew provision`: its plan turns that on. Files can go back to a moment after it.",
-      },
-    );
-  }
-  const objects = `${API}/${bucket}/o`;
-  // One part of the address, slashes too, so any name is only that file.
-  const object = (name: string) => `${objects}/${encodeURIComponent(name)}`;
-
-  async function ask(...call: Parameters<typeof tools.fetch>): Promise<Told> {
+/** One call, tried again while Google Cloud is busy. */
+export function asking(tools: Tools) {
+  return async (...call: Parameters<typeof tools.fetch>): Promise<Told> => {
     for (let tries = 1; ; tries++) {
       try {
         const answer = await tools.fetch(...call);
@@ -124,7 +129,65 @@ export function gcpFileStore(tools: Tools, files: unknown): ManagedCloudFileStor
       }
       await tools.sleep(1000 * 2 ** (tries - 1));
     }
+  };
+}
+
+/** The bucket in the older API, the only one that shows an upload in parts. */
+const XML_API = "https://storage.googleapis.com";
+const xmlTag = (xml: string, name: string) =>
+  new RegExp(`<${name}>([^<]*)</${name}>`).exec(xml)?.[1]?.replaceAll("&amp;", "&");
+/** A name as `encoding-type=url` gives it. */
+const decoded = (name: string) => decodeURIComponent(name.replaceAll("+", " "));
+
+/** Every upload in parts that nobody finished: Google keeps and bills its parts, and lists no version. */
+export async function* unfinishedUploads(
+  tools: Tools,
+  bucket: string,
+): AsyncGenerator<{ name: string; id: string }> {
+  const ask = asking(tools);
+  let from: Record<string, string> = {};
+  for (;;) {
+    const query = new URLSearchParams({ uploads: "", "encoding-type": "url", ...from });
+    const answer = await ask("GET", `${XML_API}/${bucket}?${query}`);
+    if (!succeeded(answer)) {
+      throw tools.refused(
+        "Cloud Storage didn't list the unfinished uploads",
+        answer,
+        "storage.multipartUploads.list",
+      );
+    }
+    for (const [, one = ""] of answer.text.matchAll(/<Upload>([\s\S]*?)<\/Upload>/g)) {
+      yield { name: decoded(xmlTag(one, "Key") ?? ""), id: xmlTag(one, "UploadId") ?? "" };
+    }
+    const key = xmlTag(answer.text, "NextKeyMarker");
+    const id = xmlTag(answer.text, "NextUploadIdMarker");
+    const more = xmlTag(answer.text, "IsTruncated") === "true";
+    if (!more || key === undefined || id === undefined) return;
+    from = { "key-marker": decoded(key), "upload-id-marker": id };
   }
+}
+
+/** Ends an upload that nobody finished; its name is one part of the address, slashes too. */
+export const unfinishedUploadUrl = (bucket: string, { name, id }: { name: string; id: string }) =>
+  `${XML_API}/${bucket}/${encodeURIComponent(name)}?uploadId=${encodeURIComponent(id)}`;
+
+/** The connector's `fileStore`. */
+export function gcpFileStore(tools: Tools, files: unknown): ManagedCloudFileStore {
+  const { bucket } = recordOf(files);
+  if (typeof bucket !== "string" || !BUCKET_NAME.test(bucket)) {
+    throw new GcpProviderError(
+      "PHASE_PRECONDITION",
+      "The app's bucket doesn't keep old versions of its files yet. Nothing was changed.",
+      {
+        hint: "Run `opscrew provision`: its plan turns that on. Files can go back to a moment after it.",
+      },
+    );
+  }
+  const objects = `${API}/${bucket}/o`;
+  // One part of the address, slashes too, so any name is only that file.
+  const object = (name: string) => `${objects}/${encodeURIComponent(name)}`;
+
+  const ask = asking(tools);
   /** The file as it is now, after a write whose answer got lost. */
   const live = async (name: string) => {
     const { status, json } = await ask("GET", `${object(name)}?fields=size,crc32c`);
@@ -132,6 +195,12 @@ export function gcpFileStore(tools: Tools, files: unknown): ManagedCloudFileStor
   };
 
   return {
+    async unfinished() {
+      let count = 0;
+      for await (const _ of unfinishedUploads(tools, bucket)) count += 1;
+      return count;
+    },
+
     async time() {
       const answer = await ask("GET", `${objects}?maxResults=1&fields=nextPageToken`);
       if (!succeeded(answer)) {

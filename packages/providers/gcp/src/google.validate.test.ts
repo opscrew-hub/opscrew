@@ -101,6 +101,7 @@ interface Change {
     before: Attributes | null;
     after: Attributes | null;
     after_unknown: Attributes;
+    after_sensitive?: unknown;
     replace_paths?: unknown[];
   };
 }
@@ -113,6 +114,26 @@ interface Held {
   name: string;
   key?: string | number;
   attributes: Attributes;
+  /** Where the attributes hold what a state marks as sensitive. */
+  sensitive?: Step[][];
+}
+/** One step of the way to a value, as a state writes it. */
+type Step =
+  | { type: "get_attr"; value: string }
+  | { type: "index"; value: { value: number; type: "number" } };
+
+/** The ways to each value that the engine shows as sensitive. */
+function sensitiveIn(shown: unknown, at: Step[] = []): Step[][] {
+  if (shown === true) return [at];
+  if (Array.isArray(shown)) {
+    return shown.flatMap((one, value) =>
+      sensitiveIn(one, [...at, { type: "index", value: { value, type: "number" } }]),
+    );
+  }
+  if (typeof shown !== "object" || shown === null) return [];
+  return Object.entries(shown).flatMap(([value, one]) =>
+    sensitiveIn(one, [...at, { type: "get_attr", value }]),
+  );
 }
 
 /** The provider's versions of the resources that aren't on their first. */
@@ -136,26 +157,43 @@ function applied(plan: PlanJson): Held[] {
       const own = address.replace(/[^a-z]+/g, "-").slice(-40);
       const collection = COLLECTIONS[type] ?? "global/networks";
       for (const [field, unknown] of Object.entries(change.after_unknown)) {
-        if (unknown === true && /^(id|name|email|self_link|private_ip_address)$/.test(field)) {
+        if (unknown === true && /^(id|name|email|self_link|private_ip_address|uri)$/.test(field)) {
           made[field] = `projects/acme-dev-1234/${collection}/${own}`;
           if (field === "email") made[field] = `${own}@acme-dev-1234.iam.gserviceaccount.com`;
+          if (field === "uri") made[field] = "https://shop-prod-abc.run.app";
         }
+      }
+      if (type === "google_compute_address") {
+        if (change.after_unknown.address === true) made.address = "203.0.113.5";
+        made.users = ["projects/acme-dev-1234/zones/us-central1-a/instances/opscrew-shop-prod"];
       }
       return {
         type,
         name,
         ...(index === undefined ? {} : { key: index }),
         attributes: { ...change.after, ...made },
+        // Without them the engine sees a change in each: the state had them as no secret.
+        sensitive: sensitiveIn(change.after_sensitive),
       };
     });
 }
 
 const block = (value: unknown) => (value as Attributes[] | undefined)?.[0] ?? {};
 
+/** `terraform_data` takes any type, so a state names each value's own. */
+const withTypes = (attributes: Attributes): Attributes =>
+  Object.fromEntries(
+    Object.entries(attributes).map(([field, value]) => [
+      field,
+      field === "id" || typeof value !== "string" ? value : { value, type: "string" },
+    ]),
+  );
+
 /** The plan of `files` as JSON, on a state that holds `held`; nothing reaches Google Cloud. */
 async function tofuPlan(
   files: readonly { path: string; content: string }[],
   held: readonly Held[],
+  variables: Readonly<Record<string, string>> = {},
 ): Promise<PlanJson> {
   const dir = await mkdtemp(path.join(process.env.OPSCREW_TEST_TMP || os.tmpdir(), "opscrew-gp-"));
   tempDirs.push(dir);
@@ -175,11 +213,15 @@ async function tofuPlan(
       mode: "managed",
       type: all[0]?.type,
       name: all[0]?.name,
-      provider: 'provider["registry.opentofu.org/hashicorp/google"]',
-      instances: all.map(({ key, attributes }) => ({
+      provider:
+        all[0]?.type === "terraform_data"
+          ? 'provider["terraform.io/builtin/terraform"]'
+          : 'provider["registry.opentofu.org/hashicorp/google"]',
+      instances: all.map(({ key, attributes, sensitive = [] }) => ({
         ...(key === undefined ? {} : { index_key: key }),
         schema_version: SCHEMA_VERSIONS[all[0]?.type ?? ""] ?? 0,
-        attributes,
+        attributes: all[0]?.type === "terraform_data" ? withTypes(attributes) : attributes,
+        sensitive_attributes: sensitive,
       })),
     })),
   };
@@ -188,6 +230,7 @@ async function tofuPlan(
     ...process.env,
     GOOGLE_OAUTH_ACCESS_TOKEN: "synthetic",
     TF_VAR_project_id: "acme-dev-1234",
+    ...variables,
   };
   const tofu = (...args: string[]) =>
     execFileAsync(TOFU_BIN, args, { cwd: dir, timeout: 480_000, env, maxBuffer: 64 * 1024 * 1024 });
@@ -249,6 +292,79 @@ describe.skipIf(!IT_ENABLED)("what a plan on Google Cloud does (#540)", () => {
       return value;
     });
     expect(passwords).toEqual([]);
+  }, 600_000);
+
+  it("is valid with an address that the user reserved (#575)", async () => {
+    const { target } = designGcpTarget({
+      facts: sampleFacts("postgres"),
+      requirements: sampleRequirements(),
+      preset: "lean",
+    });
+    const files = renderGcpHcl({
+      appName: "shop",
+      environment: "prod",
+      target: applyGcpOverrides(target, ["compute=compute-engine"]).target,
+      github: { owner: "acme", repo: "web", environmentName: "prod" },
+      serverAddressReservedAs: "shop-ip",
+    });
+    expect(await runTofuValidate(files)).toMatchObject({ valid: true, diagnostics: [] });
+  }, 600_000);
+
+  it("reserves the address a server has, and changes nothing of the server (#575)", async () => {
+    const { target } = designGcpTarget({
+      facts: sampleFacts("postgres"),
+      requirements: sampleRequirements(),
+      preset: "lean",
+    });
+    const files = (size: string, serverAddressUnknown: boolean) =>
+      renderGcpHcl({
+        appName: "shop",
+        environment: "prod",
+        target: applyGcpOverrides(target, ["compute=compute-engine", `compute.machineType=${size}`])
+          .target,
+        github: { owner: "acme", repo: "web", environmentName: "prod" },
+        ...(serverAddressUnknown ? { serverAddressUnknown } : {}),
+      });
+    const lent = "203.0.113.7";
+    let state: Held[] = [];
+    for (let round = 0; round < 4; round += 1) {
+      state = applied(await tofuPlan(files("e2-small", true), state));
+      const server = state.find(({ type }) => type === "google_compute_instance");
+      const network = block(server?.attributes.network_interface);
+      Object.assign(network, { subnetwork_project: "acme-dev-1234" });
+      Object.assign(block(network.access_config), { nat_ip: lent });
+    }
+    const does = (plan: PlanJson, name: string) => {
+      const found = plan.resource_changes.find(({ address }) => address === name)?.change;
+      const { before, after, after_unknown: unknown = {} } = found ?? {};
+      // Also one that the plan drops, or that only the apply will know.
+      const fields = Object.keys({ ...before, ...after, ...unknown }).filter(
+        (field) =>
+          JSON.stringify(after?.[field]) !== JSON.stringify(before?.[field]) ||
+          /true/.test(JSON.stringify(unknown[field] ?? {})),
+      );
+      return { actions: found?.actions, fields, after, before };
+    };
+    // Google's provider can name an update in which nothing differs, on a state that Google didn't write.
+    const stays = ({ actions }: ReturnType<typeof does>) =>
+      ["no-op", "update"].includes(actions?.join() ?? "");
+    for (const [size, differs] of [
+      ["e2-small", []],
+      ["e2-medium", ["machine_type"]],
+    ] as const) {
+      const plan = await tofuPlan(files(size, false), state, { TF_VAR_server_address: lent });
+      const server = does(plan, "google_compute_instance.app");
+      expect(server.fields).toEqual(differs);
+      expect(stays(server)).toBe(true);
+      const address = does(plan, "google_compute_address.app");
+      expect([address.actions, address.after?.address]).toEqual([["create"], lent]);
+      // The next plan doesn't name the address again, and keeps it.
+      const next = await tofuPlan(files(size, false), applied(plan));
+      for (const name of ["google_compute_instance.app", "google_compute_address.app"]) {
+        const one = does(next, name);
+        expect([name, one.fields, stays(one)]).toEqual([name, [], true]);
+      }
+    }
   }, 600_000);
 
   it.each(["cloud-run", "compute-engine"])(
@@ -315,6 +431,49 @@ describe.skipIf(!IT_ENABLED)("what a plan on Google Cloud does (#540)", () => {
   );
 });
 
+describe.skipIf(!IT_ENABLED)("connecting the bucket of an earlier OpsCrew (109)", () => {
+  it.each([{ signsLinks: true }, { s3Key: true }])(
+    "changes it in place and replaces nothing (%o)",
+    async (bucket) => {
+      const { target } = designGcpTarget({
+        facts: sampleFacts(),
+        requirements: sampleRequirements(),
+        preset: "lean",
+        appBucket: {
+          browserUploads: true,
+          storageGb: 50,
+          egressGbPerMonth: 250,
+          existing: true,
+          ...bucket,
+        },
+      });
+      const storage = target.components.storage;
+      if (storage === undefined) throw new Error("no bucket");
+      const before = { ...target.components, storage: { ...storage, config: {} } };
+      const files = (components: typeof target.components) =>
+        renderGcpHcl({
+          appName: "shop",
+          environment: "prod",
+          target: { ...target, components },
+          github: { owner: "acme", repo: "web", environmentName: "prod" },
+        });
+      let state: Held[] = [];
+      for (let round = 0; round < 3; round += 1) {
+        state = applied(await tofuPlan(files(before), state));
+      }
+      const plan = await tofuPlan(files(target.components), state);
+      const of = (address: string) =>
+        plan.resource_changes.find((one) => one.address === address)?.change.actions;
+      expect(of("google_storage_bucket.app")).toEqual(["update"]);
+      expect(of("google_storage_bucket_iam_member.runtime_object_user")).toEqual(["no-op"]);
+      expect(
+        plan.resource_changes.filter(({ change }) => change.actions.includes("delete")),
+      ).toEqual([]);
+    },
+    600_000,
+  );
+});
+
 describe.skipIf(!IT_ENABLED)("GCP HCL OpenTofu validation against hashicorp/google (T3908)", () => {
   it("validates full Cloud Run v2 + Artifact Registry + Secrets + Cloud SQL Postgres + Memorystore Valkey + PSC + Global ALB HCL, and what an earlier OpsCrew made", async () => {
     const { target } = designGcpTarget({
@@ -345,15 +504,52 @@ describe.skipIf(!IT_ENABLED)("GCP HCL OpenTofu validation against hashicorp/goog
           "google_memorystore_instance.app",
           "terraform_data.files_since",
         ],
-        ...(fileRules === undefined ? {} : { fileRules }),
+        ...(fileRules === undefined ? { keptBucket: "opscrew-files-0a1b" } : { fileRules }),
         dataTask: DATA_TASK,
         release: RELEASE,
+        workers: [
+          { name: "mailer", command: "node m.js", count: 2, single: false },
+          { name: "beat", command: "node b.js", count: 1, single: true },
+        ],
+        jobs: [
+          {
+            ...{ name: "tick", schedule: "*/5 * * * *", start: ["node", "t.js"] },
+            ...{ memoryMb: 512, timeoutSeconds: 300, callsApp: true },
+          },
+        ],
         github: { owner: "acme", repo: "web", environmentName: "prod" },
       });
       const result = await runTofuValidate(files);
       expect(result.valid, JSON.stringify(result.diagnostics, null, 2)).toBe(true);
     }
   }, 600_000);
+
+  it.each([
+    ["Google's client on Cloud Run", { signsLinks: true }, "cloud-run"],
+    ["an S3 client on Cloud Run", { s3Key: true }, "cloud-run"],
+    ["an S3 client on a server", { s3Key: true }, "compute-engine"],
+  ])(
+    "validates the app's bucket for %s (109)",
+    async (_what, bucket, compute) => {
+      const { target } = designGcpTarget({
+        facts: sampleFacts(),
+        requirements: sampleRequirements(),
+        preset: "lean",
+        appBucket: { browserUploads: true, storageGb: 50, egressGbPerMonth: 250, ...bucket },
+      });
+      const result = await runTofuValidate(
+        renderGcpHcl({
+          appName: "acme-gcp",
+          environment: "prod",
+          target: applyGcpOverrides(target, [`compute=${compute}`]).target,
+          secretNames: ["S3_BUCKET"],
+          github: { owner: "acme", repo: "web", environmentName: "prod" },
+        }),
+      );
+      expect(result.valid, JSON.stringify(result.diagnostics, null, 2)).toBe(true);
+    },
+    600_000,
+  );
 
   it("validates Compute Engine + Compose + Caddy + IAP + instance-scoped IAM + existingVpcId + MySQL + branch-mode WIF HCL", async () => {
     const base = designGcpTarget({

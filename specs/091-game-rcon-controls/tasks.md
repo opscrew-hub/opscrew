@@ -486,6 +486,37 @@ reuse them.
   - **Verify:** `OPSCREW_DOCKER_TESTS=1 pnpm --filter @opscrew/iac-templates exec vitest run src/runtime/game-rcon.docker.test.ts --maxWorkers=2`.
   - **Effort:** high.
 
+- [x] T9120 A script of the repository before each start of a native game (#609)
+  - **Owns:** `packages/plan-schema/src/game-server.ts` (`startScript` only) with its generated schemas;
+    `packages/connectors/ssh-host/src/start-script.ts` and where the LinuxGSM step and the update helper
+    use it; `packages/iac-templates/src/workflow/game-release.ts` and
+    `runtime/native-game-start-script.ts` and where the native deploy and agent use them;
+    `packages/agents/src/provision/start-script.ts` and `status/start-script.ts` and their callers;
+    ADR 0043's amendment of 2026-12-25; the guide's section; the coverage row.
+  - **Reads:** ADR 0043; `linuxgsm.ts`; `native-game-agent-script.ts`; `workflow/index.ts`.
+  - **Depends:** nothing. #600 (T9117) and #601 change the same agent and step.
+  - **Accept:**
+    - **the plan** may name one script and up to 16 files it reads, as paths in the repository
+      without links or `..`; a game without it keeps its host plan, hash, unit and agent;
+    - **the check:** the root-owned helper runs its own copy of the script, and only when that copy
+      has the SHA-256 the approved host plan holds;
+    - **every start** of the unit goes through it, never beside a running game;
+    - **as the game's user,** in the unit's sandbox, with no secret in its environment, for up to
+      30 minutes, and with no process left behind;
+    - **a failure** keeps the game stopped, with no retry; the agent, `status` and `logs` name the
+      script, its exit code and its last lines, masked;
+    - **the deploy** replaces the script and its files in one step, on every Git host, and an
+      earlier commit brings its own files back;
+    - **a script or list of files that isn't approved** changes nothing at the deploy: the last approved
+      script and its files stay in use together, and the deploy, `status` and the agent
+      (`startScriptWaiting`) say that another waits;
+    - **the agent's `stop`** ends a running script, and the game stays stopped;
+    - **after a boot** the agent answers while the script runs, and changes nothing but by a `stop`;
+    - **checked** under a real systemd in a container; a live check stays open
+      (`docs/e2e-coverage.md`).
+  - **Verify:** `pnpm check`, and `gh workflow run docker-tests.yml --ref <branch> -f package=@opscrew/connector-ssh-host -f files="src/start-script.docker.test.ts"`.
+  - **Effort:** high.
+
 ## Wave 5: the LinuxGSM games' own RCON (#600)
 
 - [x] T9117 `console: rcon` on bare metal for the games in `LINUXGSM_RCON_GAMES`
@@ -519,3 +550,38 @@ reuse them.
     - Satisfactory's token is the owner's, and the agent runs without it.
   - **Verify:** `pnpm check`.
   - **Effort:** max.
+
+## Wave 6: more dialects (#634)
+
+- [ ] T9119 Each dialect sets its ids, its scripts and its transport
+  - **Owns:** `packages/plan-schema/src/game-server.ts` and its schema; `packages/server-agent/src/game-controls/**`
+    and `src/game-rcon/dialects/**`; `packages/iac-templates/src/runtime/native-game-*.ts`, `game-agent*.ts`;
+    `packages/secops/src/policies/game-server.ts`; the approval note and design's summary in `packages/agents`.
+  - **Reads:** plan.md D5, D9, D10, D11; ADR 0043; #634 section 1.
+  - **Accept:**
+    - string and integer ids, checked by the dialect's own pattern in the plan, the manifest and the agent,
+      with the parity test over every dialect;
+    - `nativeServerScripts` is a list everywhere `nativeServerScript` was read;
+    - a plan with `arma-reforger`, and every plan without a dialect, keep their bytes and hashes.
+  - **Verify:** `pnpm check`.
+  - **Effort:** high.
+- [ ] T9120 Minecraft Java
+  - **Owns:** T9119's files; the guide.
+  - **Depends:** T9119.
+  - **Accept:**
+    - the roster, kick, permanent ban, ban list and unban, each by UUID and with no name on a line; a handler
+      that needs a name is left out and reported on #634;
+    - Docker and `mcserver`, `pmcserver`; a changed language, a plugin's text or a forged name is `ambiguous`;
+    - a container test against a real server started with no player: an empty roster, a kick of someone gone.
+  - **Verify:** `pnpm check`, and `docker-tests.yml` for the container test.
+  - **Effort:** high.
+- [ ] T9121 Quake III, RTCW, Enemy Territory, Quake 2, QuakeWorld, CoD4x, and Rust's roster
+  - **Owns:** T9119's files; the guide.
+  - **Depends:** T9119.
+  - **Accept:**
+    - only the handlers #634 confirms for each; fixtures written from the quoted source, with its address;
+    - no address of a player in a reply, a log, an audit entry or an error;
+    - names that imitate a row, a slot that changed hands and CoD4x's `sv_legacymode` fail closed;
+    - the guide lists which game has which control, and that none was tried on a live server.
+  - **Verify:** `pnpm check`.
+  - **Effort:** high.

@@ -1,0 +1,47 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`109 the app's bucket on Google Cloud > changes no byte of a bucket the app isn't connected to 1`] = `
+"# Single-region GCS bucket co-located with Cloud Run (uniform access + public prevention)
+resource "google_storage_bucket" "app" {
+  name                        = "opscrew-shop-prod-assets-013cb7"
+  location                    = var.region
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+  force_destroy               = false
+
+  # A replaced or deleted file can be put back for as long as the database's backups are kept.
+  versioning {
+    enabled = true
+  }
+
+  lifecycle_rule {
+    condition {
+      days_since_noncurrent_time = 7
+      with_state                 = "ARCHIVED"
+    }
+    action {
+      type = "Delete"
+    }
+  }
+}
+
+# Since when the bucket keeps old versions: OpsCrew can't tell what it had before that. Another
+# bucket in its place starts anew.
+resource "terraform_data" "files_since" {
+  input            = timestamp()
+  triggers_replace = google_storage_bucket.app.id
+
+  lifecycle {
+    ignore_changes = [input]
+  }
+
+  depends_on = [google_storage_bucket.app]
+}
+
+resource "google_storage_bucket_iam_member" "runtime_object_user" {
+  bucket = google_storage_bucket.app.name
+  role   = "roles/storage.objectUser"
+  member = "serviceAccount:\${google_service_account.runtime.email}"
+}
+"
+`;

@@ -258,7 +258,15 @@ export const LINUXGSM_RCON_AGENT = String.raw`  // RCON's settings reach the gam
 ${RCON_REFUSAL}
 `;
 
-export const LINUXGSM_RCON_SYNC = String.raw`  // The game's start, "" while it doesn't run, undefined while systemd can't tell. A unit that is up
+/**
+ * Sets RCON up and runs `start`, `stop` and `restart` around it. `wait` is how long the agent waits
+ * for systemd's `action`, and `startWait` how much longer a start takes with a start script (#609):
+ * the settings are written before that script runs, never beside it.
+ */
+export const linuxGsmRconSync = (
+  wait: string,
+  startWait: string,
+): string => String.raw`  // The game's start, "" while it doesn't run, undefined while systemd can't tell. A unit that is up
   // with no task left has no game.
   async function lookAtGame() {
     if (!(await readGameStart())) return undefined;
@@ -366,10 +374,10 @@ export const LINUXGSM_RCON_SYNC = String.raw`  // The game's start, "" while it 
       const stopped = await service("stop", 60000);
       if (stopped.code !== 0) return stopped;
       await sync();
-      return service("start", 60000);
+      return service("start", 60000${startWait});
     }
     if (action === "start") await sync();
-    return service(action, action === "restart" ? 125000 : 60000);
+    return service(action, ${wait});
   }
 `;
 

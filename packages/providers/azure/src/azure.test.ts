@@ -85,6 +85,65 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
     expect(ha.totalMonthlyUsd).toBeGreaterThan(lean.totalMonthlyUsd);
   });
 
+  it("picks a server for a lean app with workers or jobs, which App Service doesn't run (110)", () => {
+    const lean = (runsWorkers: boolean) =>
+      designAzureTarget({
+        facts: sampleFacts(),
+        requirements: sampleRequirements(),
+        preset: "lean",
+        runsWorkers,
+      }).target;
+    expect(lean(false).compute).toBe("app-service");
+    expect(lean(true).compute).toBe("vm-compose");
+  });
+
+  it("starts the workers and jobs of an app on its server once the app answers (110)", () => {
+    const target = applyAzureOverrides(
+      designAzureTarget({ facts: sampleFacts(), requirements: sampleRequirements() }).target,
+      ["compute=vm-compose"],
+    ).target;
+    const input = {
+      appName: "shop",
+      environment: "prod",
+      target,
+      workflowPath: ".github/workflows/deploy.yml",
+      branch: "main",
+      containerPort: 3000,
+      secretNames: ["KEY"],
+    };
+    const processes = {
+      services: {
+        mailer: { command: ["node", "m.js"], deploy: { replicas: 2 } },
+        cron: { command: ["supercronic", "/crontab"], configs: ["crontab"] },
+      },
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub's syntax, not JavaScript's.
+      configs: { crontab: { content: "# report\n0 3 * * * node r.js $$HOME ${{ x }}\n" } },
+      imageLines: ["ADD supercronic"],
+    };
+    const { content } = renderAzureDeployWorkflow({ ...input, processes });
+    // Each gets the app's image and, by YAML's own reference, its settings.
+    expect(content).toContain("environment: &settings\n");
+    expect(content.match(/ {4}environment: \*settings\n/g)).toHaveLength(2);
+    expect(content).toContain('    command: ["node","m.js"]\n');
+    expect(content).toContain('    configs: ["crontab"]\n');
+    // Nothing of a job is an expression of GitHub's.
+    expect(content).toContain("node r.js $$HOME $\\u007b{ x }}\\n");
+    expect(content).toContain('PROCESSES = {"mailer":2,"cron":1}');
+    expect(content).toContain("- <<EOF\n          FROM $IMAGE_TAG\n          ADD supercronic\n");
+
+    // An app without them, and one on another compute, has the same workflow as before.
+    expect(renderAzureDeployWorkflow(input).content).not.toMatch(
+      /PROCESSES|: [&*]settings|<<EOF\n/,
+    );
+    const web = {
+      ...input,
+      target: applyAzureOverrides(target, ["compute=container-apps"]).target,
+    };
+    expect(renderAzureDeployWorkflow({ ...web, processes })).toEqual(
+      renderAzureDeployWorkflow(web),
+    );
+  });
+
   it("applies --set overrides, syncs compute, reprices, and enforces guardrails", () => {
     const { target } = designAzureTarget({
       facts: sampleFacts(),

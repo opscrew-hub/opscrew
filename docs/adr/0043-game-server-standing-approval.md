@@ -859,6 +859,67 @@ No entry has been checked on a live server yet. Each one names its evidence, and
 say so. This is the same bounded permission the 2026-12-17 amendment gave Arma Reforger, for more games. It
 loosens no other bound.
 
+## Amendment (2026-12-25, #609): a script of the repository before each native start
+
+**Context.** Some games need files of their own fetched before they start: their mods, for the most
+part. In Docker, the image's entrypoint does that at each start. On bare-metal LinuxGSM nothing of a
+release reached the server, so nothing there could.
+
+**Decision (the core's lead, 2026-12-25, #609; approved by the founder the same day).** A native game's plan may name one script of its
+repository and up to 16 files the script reads (`gameServer.linuxgsm.startScript`), and the server runs that
+script before each start of the game. Without the setting, a game's host plan, its hash, its unit and its
+agent stay as they were.
+
+- **What may run: exactly the approved bytes.** `opscrew provision` puts the SHA-256 of the script, as the
+  commit has it, in the host plan. The hash-approved step writes it, with the script's path and the names of
+  its files, into a root-owned helper. The game's unit runs that helper first (`ExecStartPre`), so
+  every start goes through it: the agent's `start` and `restart`, the one after an update, `systemctl`'s and
+  the one at boot. The helper has the deployed files unpacked into a scratch file, copies that into a folder only root can write,
+  compares the copied script with the approved SHA-256 and runs that copy. No process of the game's user or the
+  deploy user ever has the copy open for writing.
+- **What remains.** Where the kernel lets a user trace its own processes (Yama's `ptrace_scope` 0), another
+  process of the game's user can take over the running script, as it can any process of that user. It then has the game user's
+  rights and no more: it gets nothing it didn't have before, but what the script does is then its choice, and the
+  record can still say `ok`.
+- **As what.** As the game's user, in the game's own unit and so in its sandbox and its memory, CPU and task
+  limits, with no capability and no way to get one, with an environment of its own that holds no token, password or
+  key, and nothing on its standard input. Root runs only the helper around it.
+- **When not.** The game doesn't start when the script or a file is missing, when the script differs, when
+  it fails or runs longer than 30 minutes, or while the game already runs outside its unit. The helper
+  ends what the script left running. Nothing starts the game again by itself, so a failure doesn't come back to a download
+  site in a loop.
+- **What the server records:** the script's name, times, exit code and, after a failure, its last 20 lines,
+  in a file the deploy user may read. The agent and `opscrew status` mask secrets in them.
+
+**How the files get there.** The deploy workflow uploads the script and its files as one archive into the
+app's folder and replaces the last one in one step. It runs nothing. It does so only when the script and the
+names of its files are the approved ones. Otherwise the last approved script and its files stay as they are,
+all of them together, and the deploy leaves a note that a release waits for an approval, and warns. So a crash, a
+reboot or a restart meanwhile goes on with the last approved set. The approved host plan then carries the
+new archive, and has it there whole before it changes the helper. Cut off in the moment between the helper and
+the archive's last step, the server refuses starts until the next `provision`. Deploying an earlier commit with the approved script
+brings that commit's files back.
+
+**After a boot.** The game's service then starts by itself, with its script. The agent doesn't wait for it, so that
+`status` and `stop` work. Until the game has started, the agent refuses every other change and writes no RCON settings.
+
+**Stopping it.** The agent's `stop` ends a script that runs, though it refuses every other change during a
+start: systemd cancels the start, the helper ends the script and all it started, and the game stays stopped.
+
+**With RCON's settings (#600, #601).** The agent writes them before it asks for a start. While one runs it writes
+nothing of its own and doesn't look at a GoldSrc game's configs either, so they and the script don't work on the game's files at once. A `restart` that stops, writes
+and starts runs the script once, at that start.
+
+**What this widens (D7's disclosure).**
+- **A stolen agent token** can make the approved script run, by a `start`, `restart` or `game-update` the
+  plan grants. It can't choose the script, its arguments, its environment or its files.
+- **A pushed commit** that is deployed can change the files the script reads without a new approval, and so what the approved
+  script does with them: which mods it installs, for example. A changed script never runs until someone approves it with
+  `opscrew provision`: the last approved one goes on running, with the files deployed with it.
+- **The script itself** can do what the game can: read and change all of the game's files, its world and
+  settings included, and use the network. What it downloads runs with the game. The approval says so.
+- **Root, and the deploy user through the `docker` group,** can still exceed these bounds, as D7 says.
+
 ## Amendment (2026-12-25, #601): consoles on the players' port, and three more protocols
 
 **Context.** The #600 amendment left out every game whose remote console isn't Source RCON or BattlEye's.
@@ -935,3 +996,19 @@ name, where it is usual for the game and secure enough. `LINUXGSM_RCON_GAMES` ma
 - The plan, the design summary, SecOps and the guide say plainly that the console is on the public port.
 
 No entry has been checked on a live server yet. This amendment loosens no other bound.
+
+## Amendment (2026-12-26, #634): moderation for more games
+
+Decided by the core's lead, within what the founder approved on 2026-12-17: the same handlers, each granted
+through its own control, for more games than Arma Reforger.
+
+- **New dialects** for Minecraft Java, Quake III and its relatives, Quake 2, QuakeWorld and CoD4x, and Rust's
+  roster. Each names its transport, its LinuxGSM scripts, its handlers and the form of its ids.
+- **Ids may be strings,** such as a UUID or a SteamID64, checked by the dialect's own anchored pattern.
+- **Unchanged:** the console line holds only fixed words, integers and checked ids, never a name or free
+  text; the roster is read right before a kick or a ban; one attempt; an unknown answer is `ambiguous`.
+- **Players' addresses,** which some of these games print beside each player, never leave the server.
+- **What this widens:** a leaked agent token can do in these games what it already could in Arma Reforger,
+  within the controls the plan grants. Where the plan grants `console-command`, it could already.
+
+None of the dialects has been tried on a live server.

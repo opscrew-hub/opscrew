@@ -7,6 +7,7 @@ import { BASH_AVAILABLE, ShellHarness } from "./__fixtures__/shell-harness";
 import { hostPlanHash } from "./hash";
 import { inspectHost } from "./inspect";
 import { inspectLinuxGsm, planLinuxGsm } from "./linuxgsm";
+import { nativeAgentFiles } from "./native-game-agent";
 import { planHost, planTeardown } from "./plan";
 import { runAsOf, stepScripts } from "./steps";
 
@@ -38,6 +39,21 @@ const sudoers = "/etc/sudoers.d/opscrew-game-agent-arma";
 const helpers = "/usr/local/libexec/opscrew-linuxgsm-";
 const credentials = "/srv/apps/arma/game-agent.env";
 const runtime = "/run/opscrew-game-agent-arma";
+
+it("doesn't wait for the game at boot when a start script may hold it up (#609)", () => {
+  const unitOf = (startScript?: true) =>
+    nativeAgentFiles(base.app, base.serverScript, {
+      ...nativeAgent(),
+      ...(startScript ? { startScript } : {}),
+    }).unit;
+  expect(unitOf()).toContain("After=network-online.target opscrew-gamesrv-arma.service\n");
+  expect(unitOf(true)).toBe(
+    unitOf().replace(
+      "After=network-online.target opscrew-gamesrv-arma.service\n",
+      "After=network-online.target\n",
+    ),
+  );
+});
 
 function dataPayload(actions: string[]) {
   const agent = nativeAgent(actions);

@@ -58,6 +58,16 @@ OpsCrew renders the containers itself.
   (`forcePathStyle: true` in the JavaScript SDK; Laravel gets `AWS_USE_PATH_STYLE_ENDPOINT`). The key itself is the user's: they create it in
   the provider's console and give it to `npx opscrew provision` in their terminal; never ask for it
   or write it into a file.
+- **The app's bucket on AWS** (`target.components.storage` with `appAccess: true`): the app signs in
+  as itself, so it gets the bucket's name and the region, and **no key and no endpoint**. Leave out
+  `credentials` that come from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (the client reads
+  those itself), and pass keys of other names and an endpoint only when the environment has them, so
+  the app still runs against MinIO on the user's computer. Take out `ACL: "public-read"` and the like: no
+  file there can be public. Replace MinIO's own client with AWS's.
+- **The app's bucket on Google Cloud** (the same component there): Google's own client gets the bucket's
+  name and **no key**, so pass it a key file only when the environment has one, and take out
+  `makePublic()` and `predefinedAcl`. An S3 client (`s3Key: true`) gets a key and
+  `AWS_ENDPOINT_URL_S3`, as with object storage above.
 - **SQLite** (`storage.sqlite.dir`): the database file must live in that folder, which is a
   persistent volume. With the user's own Dockerfile, the folder must belong to the user the image
   runs as (`COPY --chown=…`, or `mkdir` and `chown` before `USER`): a folder copied as root stays

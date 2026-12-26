@@ -22,6 +22,7 @@ export * from "./logs";
 export * from "./mail-server";
 export * from "./managed-cloud";
 export * from "./move";
+export * from "./move-edge";
 export * from "./network";
 export * from "./other-apps";
 export * from "./own";

@@ -4,6 +4,8 @@
  * among them, its port and health route, the Dockerfile the deploy workflow builds, and the code
  * changes it needs first.
  */
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import type { ManagedCloudAppServices } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { releaseCommandInImage } from "@opscrew/iac-templates";
@@ -16,6 +18,7 @@ import { serviceAppVariables } from "../shared/app-env";
 import { managedCloudName, managedDeployed } from "../shared/managed-cloud";
 import { cacheTlsNote, managedPlanServices, withManagedServices } from "../shared/managed-services";
 import { chooseBuilder } from "./builder";
+import { storageCodeNotes, withBucketVariables } from "./cloud-storage";
 import {
   appDirOf,
   appDockerfile,
@@ -160,7 +163,13 @@ export async function withManagedApp(
   const running =
     earlier !== undefined && (await managedDeployed(deps.paths, earlier)) ? earlier : undefined;
 
-  const env = managedAppVariables(input);
+  const detected = managedAppVariables(input);
+  const bucket = withBucketVariables(
+    earlier === undefined ? detected : keptAppEnv(detected, earlier, input.analyzedAt),
+    { plan, earlier, facts, detected },
+  );
+  const code = storageCodeNotes(signals.storage, facts, plan);
+  warnings.push(...bucket.warnings, ...code.warnings);
   return {
     plan: {
       ...plan,
@@ -173,19 +182,29 @@ export async function withManagedApp(
         ...(release.command === undefined ? {} : { releaseCommand: release.command }),
         env: managedSymfonyEnv({
           facts,
-          env: earlier === undefined ? env : keptAppEnv(env, earlier, input.analyzedAt),
+          env: bucket.env,
         }),
       },
-      codeChanges: running?.codeChanges.length === 0 ? [] : withStatuses(derived, earlier),
+      codeChanges: withStatuses(
+        // Those of a new bucket count for an app that runs, too.
+        [...(running?.codeChanges.length === 0 ? [] : derived), ...code.changes],
+        earlier,
+        deps.paths.root,
+      ),
     },
     warnings,
     lines: release.lines,
   };
 }
 
-/** `changes` as far as an earlier plan has them done. */
-function withStatuses(changes: CodeChange[], earlier: DeployPlan | undefined): CodeChange[] {
+/** `changes` as far as an earlier plan has them done; a Dockerfile that is gone is to write again. */
+function withStatuses(
+  changes: CodeChange[],
+  earlier: DeployPlan | undefined,
+  root: string,
+): CodeChange[] {
   return changes.map((change) => {
+    if (change.kind === "dockerfile" && !existsSync(join(root, change.path))) return change;
     const before = earlier?.codeChanges.find(
       ({ id, path }) => id === change.id && path === change.path,
     );

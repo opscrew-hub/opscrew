@@ -220,9 +220,8 @@ export const definition: BuiltInCloudProviderDefinition = {
   },
   offering: {
     currency: "EUR",
-    // IONOS bills by the minute, until the server is deleted; "second" is the closer of the
-    // contract's two counts, and differs by under a cent.
-    billing: { model: "hourly", counts: "second", setupFee: false },
+    // IONOS bills by the minute, until the server is deleted.
+    billing: { model: "hourly", counts: "minute", setupFee: false },
     defaultImage: declaration.defaultImage,
     backupPercent: 0,
     // IONOS's backups need an agent on the server and a backup unit; OpsCrew's own data

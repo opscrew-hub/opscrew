@@ -19,7 +19,8 @@ The project needs these APIs switched on (Google Cloud console, APIs & Services)
 Registry, Compute Engine, IAM, IAM Service Account Credentials, Security Token Service, Cloud Resource
 Manager and Secret Manager; for a database also Cloud SQL Admin and Service Networking; for a cache
 also Memorystore for Valkey and Network Connectivity; for a domain on Cloud Run also Certificate
-Manager; for a Compute Engine server also Cloud Identity-Aware Proxy.
+Manager; for a Compute Engine server also Cloud Identity-Aware Proxy; for cron jobs on Cloud Run also
+Cloud Scheduler.
 
 Deployments from GitHub Actions never use static service account JSON keys — OpsCrew configures **keyless Workload Identity Federation** (`google-github-actions/auth@v2`) with `attribute_condition` pinned strictly to `assertion.repository == '<owner>/<repo>'` and `assertion.environment == '<env>'`.
 
@@ -36,7 +37,7 @@ names, and check that the usual ones still have the values of the first app's pr
 
 | Preset | Compute | Database | Cache | With your domain |
 | --- | --- | --- | --- | --- |
-| `gcp-lean` | Cloud Run, down to no instance without visitors (1 vCPU, 512 MiB) | Cloud SQL `db-f1-micro` | Memorystore for Valkey, one `SHARED_CORE_NANO` node | Not served: only the `run.app` address |
+| `gcp-lean` | Cloud Run, down to no instance without visitors (1 vCPU, 512 MiB); for an app with workers or cron jobs, a server or Cloud Run, whichever costs less | Cloud SQL `db-f1-micro` | Memorystore for Valkey, one `SHARED_CORE_NANO` node | Not served: only the `run.app` address |
 | `gcp-balanced` | Cloud Run, at least 1 instance (1 vCPU, 512 MiB) | Cloud SQL `db-custom-1-3840` | Memorystore for Valkey, one `SHARED_CORE_NANO` node | Global load balancer |
 | `gcp-production-ha` | Cloud Run, at least 2 instances (1 vCPU, 1 GiB) | Cloud SQL `db-custom-1-3840` with a standby in another zone | Memorystore for Valkey, one `STANDARD_SMALL` node and a replica | Global load balancer |
 
@@ -94,8 +95,11 @@ put back doesn't have a variable you added by hand to the server's `compose.yml`
 **On Compute Engine**, the deploy workflow reaches the server through Google's own tunnel
 (Identity-Aware Proxy), so its SSH port isn't open to the internet. The server reads the app's values
 from Secret Manager itself. Caddy gets your domain's certificate; without a domain, the app is on
-plain HTTP. The server's address changes when Google Cloud stops and starts it: run `npx opscrew
-provision` then, which corrects the domain's record.
+plain HTTP. The server's public address is reserved for it, at the same price, so it stays when the
+server stops and starts. A server from OpsCrew 0.2.17 or older has an address Google Cloud can
+change: your next `npx opscrew provision` reserves the one it has, and the server keeps running. If you
+reserved that address yourself, OpsCrew uses your reservation as it is: it never changes or deletes it,
+and `opscrew destroy` leaves it, says so, and Google Cloud charges for it until you delete it.
 
 ### The app's database and cache
 
@@ -146,11 +150,122 @@ OpsCrew connects the app to the Cloud SQL database and the Memorystore cache of 
   anything and asks you to name it.
 - **Migrations:** each deploy runs them with [the release command](#the-release-command).
 
-Design doesn't offer what OpsCrew can't set up and connect: Cloud Storage buckets, Pub/Sub and other
-sizes of the database, the cache and the server. A plan that names one is refused before the apply,
-and the message says what to do. For files and a message broker, use a service of your own and give
-the app its settings. **An app that already has a bucket of OpsCrew's keeps it**, also when you run
-`design` again.
+Design doesn't offer what OpsCrew can't set up and connect: Pub/Sub and other sizes of the database,
+the cache and the server. A plan that names one is refused before the apply, and the message says what
+to do. For a message broker, use a service of your own and give the app its settings.
+
+### The app's files
+
+An app that stores files gets a private Cloud Storage bucket. `design` shows the price with the rest:
+what the bucket holds, the requests and the traffic out, for your users per month.
+`npx opscrew design --set storage.storageGb=<GB> --set storage.egressGbPerMonth=<GB>` changes the
+figures it counts with; the bucket itself has no limit.
+
+How the app signs in depends on the storage client in its code:
+
+| The app's client | How it signs in | What it gets |
+| --- | --- | --- |
+| Google's own (`@google-cloud/storage`, `google-cloud-storage`, `django-storages[google]`) | As the service account it runs as: **there is no key** | The bucket's name, in the variable its code reads (`GCS_BUCKET` when OpsCrew finds none) |
+| One for S3 (the AWS SDK, `boto3`, Laravel's `s3` disk) | With a key of an account that reaches this bucket alone | The bucket's name (`S3_BUCKET`), the key (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`), `AWS_ENDPOINT_URL_S3`, the region `auto` and the two checksum settings that Google's address needs |
+
+An app with both gets the first way, which has no key. If it keeps its files with the S3 client, run
+`npx opscrew design --set storage.s3Key=true`; later designs keep that, until you set it to `false`. In
+both cases the app can list, read, write and delete
+the files of this one bucket, and can't change the bucket's settings. On a Compute Engine server,
+every container on the server can do the same: with Google's client through the server's own sign-in, and
+with an S3 client by reading the key from Secret Manager, which the server may do.
+
+- **The key of an S3 client** is made after the apply you approved, and the approval says so. Its secret
+  goes from Google's answer straight into Secret Manager: it is in no file, state, record or log, on this
+  computer or elsewhere. If `provision` stops before it stored the key, run it again: it makes another and
+  deletes the key it can't use.
+- **New key:** `npx opscrew rotate storage`. Once you approve it, OpsCrew makes a key, waits a minute
+  until Google knows it, writes it to Secret Manager, starts your deploy workflow, checks that the app is
+  healthy, and only then deletes the old key. The deploy takes your branch as it is at that moment. The
+  old key works until the end, and if the command stops, run it again: it goes on from there.
+- **If it stops while it writes the key,** Secret Manager can have halves of two keys. Copies of the app that
+  run go on, but new ones can't reach their files. OpsCrew tries that write again by itself. When that fails
+  too, or your computer goes off right then, run `rotate storage` or `provision` again: both see it, say so
+  and make a whole new key.
+- **One command at a time changes the key,** on whichever computer. It puts the label `opscrew_key_run` on the
+  secret with the key's ID and takes it away at the end. Another `provision` or `rotate storage` stops
+  meanwhile and leaves the key as it is, as does one whose approval waited while the key changed. The label of
+  a command that was cut off counts for 10 minutes at most.
+- **What the key needs:** your own Google Cloud login needs the rights `storage.hmacKeys.create`, `get`,
+  `list`, `update` and `delete` (the role Storage HMAC Key Admin has them), and `secretmanager.secrets.get` and `update`. An organisation can forbid
+  such keys (`constraints/storage.restrictAuthTypes`). `provision` then says so: ask an administrator to
+  allow them, or change the app to Google's own client.
+- **Google's address for S3 clients doesn't have every feature of S3.** Try to upload, read and delete a
+  file after the first deploy.
+- **Google's client gets no key.** Create it without one, `new Storage()` or `storage.Client()`, and it
+  finds the sign-in by itself. `design` names the files that pass a key file, and `npx opscrew adapt`
+  changes them. On your own computer, set `GOOGLE_APPLICATION_CREDENTIALS` to a key file, or sign in with
+  `gcloud auth application-default login`: the client reads either by itself.
+- **An S3 client on your own computer** can go on using MinIO: put its keys in `AWS_ACCESS_KEY_ID` and
+  `AWS_SECRET_ACCESS_KEY`, which the client reads by itself, and pass an endpoint only when the
+  environment has one. MinIO's own client doesn't work with the bucket: with it, OpsCrew keeps your
+  storage unless you answer `false`, and `adapt` then changes the code to AWS's client.
+- **AWS keys the app uses for something else** (SES, SQS, Bedrock) stop working when they are in
+  `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, which then hold the bucket's key. Before the deploy,
+  give that client keys under names of its own, such as `SES_ACCESS_KEY_ID`.
+- **The key of your former storage** leaves Secret Manager with the apply, or the bucket's key takes its
+  place there. `provision` names it: once the app runs with its bucket, revoke it where you made it,
+  if nothing else uses it. A key in `GOOGLE_CREDENTIALS` or `GOOGLE_APPLICATION_CREDENTIALS` may be for another service too, such as Sheets, so it stays in Secret
+  Manager, and only the app no longer gets it. If the app needs it, give the app's own service account the
+  right to that service, or read the key from a variable of another name, such as `SHEETS_CREDENTIALS`.
+  Once nothing uses it, delete it there yourself.
+- **No file can be public.** An upload that asks for it (`makePublic()`, `predefinedAcl`, or
+  `ACL: "public-read"` with an S3 client) fails. Show files through the app, or with a link it signs.
+- **Signed links.** With Google's client, a link is only sure to work for 12 hours, even when the app asks
+  for days. With an S3 client it works for 7 days at most, and no longer once the key is replaced. Sign a
+  link when the page is opened, and don't store it or send it in an email. Google's clients for Node.js
+  and Go sign without a key by themselves. The one for Python has to be told:
+
+  ```python
+  credentials, _ = google.auth.default()
+  credentials.refresh(google.auth.transport.requests.Request())
+  url = blob.generate_signed_url(
+      version="v4",
+      expiration=timedelta(minutes=5),
+      service_account_email=credentials.service_account_email,
+      access_token=credentials.token,
+  )
+  ```
+
+  With `django-storages`, set `GS_IAM_SIGN_BLOB = True` and `GS_SA_EMAIL` instead. In Rails, put `iam: true`
+  in the bucket's service in `config/storage.yml`. Laravel's `temporaryUrl()` needs nothing more.
+
+  The app gets the right to sign links when OpsCrew sees in the code that it does. If it signs them in
+  another way, run `npx opscrew design --set storage.signsLinks=true`: that stays until you set it to
+  `false`. Without it, the right goes with the next `provision` once the code signs no link any more, and
+  the approval says so.
+- **Uploads from the browser:** when the app signs them, the bucket takes them from the app's own
+  addresses only: its domain, or the address Google Cloud gives an app without one.
+- **An upload in parts that nobody finished** is deleted after 7 days.
+- **Your own storage stays** when the app's values name a bucket or an endpoint already, in `.env` or in
+  what OpsCrew has of the app, and `design` says so. An example's value, such as `my-bucket` or
+  `https://s3.example.com`, doesn't count, and `design` names each one it left out. The answer `keepExternalServices.s3` in
+  `npx opscrew interview` decides it: `true` keeps your storage, with its name and keys as the app's
+  variables, and `false` makes the bucket. OpsCrew doesn't copy files between the two.
+- **An app that is deployed already** keeps its storage until you answer `false`, on any computer, also one
+  without the infrastructure's state. The app may look for
+  its files in the bucket before the next deploy: new copies of the version that runs now can use it right
+  after `opscrew provision`. If the bucket is there already, copy the files to it, run `provision`, and then
+  deploy. If `provision` makes it, it is empty: run that when nobody uploads files, copy the files as soon as
+  the bucket is there, and then deploy. Either way, after the deploy copy once more what is missing in the
+  bucket, without overwriting what is there: files uploaded until then may be in the old storage only. A bucket that an earlier OpsCrew made is then connected.
+- **Going back to your own storage** (`true`) leaves the bucket and its files where they are, and you pay
+  for what it holds. The app can't reach it any more from the next `provision` on, and the key goes.
+- **`provision` deletes the bucket only when you type its name.** Once the app keeps its files elsewhere
+  (`true`), take `target.components.storage` out of `opscrew/plan.yaml` to drop the bucket. The next
+  `provision` names the bucket, counts the files, old versions and unfinished uploads in it, says that
+  they are gone afterwards, and asks for its name. In a script that is
+  `--approve <hash> --confirm <bucket's name>`. Without it nothing changes. Stop uploads
+  first: a file that the app stores after OpsCrew deleted the others makes the cloud keep the bucket and the
+  apply fail, and another `provision` then finishes it. When `opscrew/plan.yaml` only lost the bucket,
+  `opscrew design` puts it back. A plan that would replace the bucket always stops: a setting changed that Google
+  can't change in place, such as the region. Put it back in `opscrew/plan.yaml`.
+- **Each environment** has a bucket and an account of its own.
 
 ### The release command
 
@@ -220,6 +335,8 @@ command does what is left.
 `npx opscrew restore <snapshot id or moment> --only files` does it, and `npx opscrew restore <id> --files`
 puts the database back first, then the files: see
 [A restore on AWS, Azure or Google Cloud](snapshots.md#a-restore-on-aws-azure-or-google-cloud).
+Until a restore of files that you began on this computer has ended, `npx opscrew provision` doesn't take the app's bucket from
+it or delete it, and `npx opscrew destroy` doesn't start. OpsCrew doesn't know of one that began on another computer.
 
 What can't come back:
 
@@ -230,8 +347,41 @@ What can't come back:
   and says how many. It does the same with what is left of a run after two hours.
 
 Google Cloud also keeps what is deleted from the bucket for another 7 days (soft delete), unless you
-turned that off, and counts its storage. `opscrew destroy` can delete the bucket only once it is empty,
-old versions included.
+turned that off, and counts its storage.
+
+#### When you no longer need the files, or the app
+
+`opscrew destroy` deletes the app and **keeps its bucket**: the destroy's approval and the end of the
+run name it, what it holds, and what that costs a month. To delete it as well, with every file, old
+version and unfinished upload in it, run:
+
+```bash
+npx opscrew destroy --delete-data
+```
+
+It asks for the app's name a second time for that (in a script, `--confirm <app>` covers both), and says
+how many files go. The bucket goes last, when no app is left that writes to it, so nothing stops halfway
+because of the files. When the cloud stops answering during it, run the same command again: it goes on
+with the rest. It also works later, for a bucket that an earlier destroy kept. OpsCrew can't bring the
+files back afterwards; Google's soft delete, above, keeps them for a week.
+
+When somebody deleted the bucket at Google Cloud by hand, the destroy says that it is gone and deletes the rest. When a
+destroy stops halfway, it says where the files are and which command goes on. `--delete-data` works only on
+a computer that has the app's state, or that ran the destroy which kept the files: on any other one OpsCrew
+can't tell whether the app still runs, so it stops and names the bucket.
+
+While another run, on any computer, replaces the key of the app's bucket (`opscrew rotate storage`, or a
+first `opscrew provision`), a destroy stops before anything is deleted and says until when to wait.
+
+**Reconnecting.** When you deploy the app again, `opscrew provision` finds a bucket that a destroy kept,
+says what is in it, and connects the app to it again with every file. It only takes one in your own
+Google Cloud project with the marks OpsCrew gives this app's bucket (the labels `managed-by`, `app` and
+`environment`), or, when marks are missing, the one that a destroy on this computer kept. At any other of that name it stops, before anything is made, and says what it found. It
+never empties one.
+
+**`opscrew status`** shows whether the app can reach its bucket, whether it is private, and what it
+holds by Cloud Monitoring's daily count, which is free. It also names keys of the bucket's account that
+the app doesn't use, which a run that stopped left there: `opscrew rotate storage` deletes them.
 
 ### The data task
 
@@ -264,9 +414,80 @@ an app whose database is OpsCrew's, and its approval says so; an app from before
 
 ### Workers and cron jobs
 
-On Google Cloud, OpsCrew runs only the app's web process. It doesn't run workers (a `Procfile`'s, or a
-job library's) or cron jobs (from `vercel.json`, `cron.php` or `opscrew/declared.yaml`): `design` names
-the ones it found. Run them somewhere else, or choose a server for the app, where OpsCrew runs them too.
+Cloud Run and a server run the app's [workers and cron jobs](workers-and-cron.md) beside its web process.
+For an app that has any, `gcp-lean` picks a server large enough for all of them, or Cloud Run when that
+costs less, and names the other's price. The other two presets stay on Cloud Run, and an app that is
+deployed stays where it is.
+
+An app that is deployed already gets them with the next `design`, `provision` and deploy. `provision`
+names what it adds.
+
+#### On Cloud Run
+
+Each worker is a [worker pool](https://cloud.google.com/run/docs/deploy-worker-pools) of its own that
+nothing can connect to, and each cron job a Cloud Run job that Cloud Scheduler starts. They get the app's
+image, all of its settings and its private network.
+
+- **Size:** a worker or a job gets at least 512 MB and one CPU, and at most 32 GB. A worker's copies run
+  all month, at about $31 for the smallest in `us-central1`. A job costs what its runs take, and $0.10 a
+  month for its schedule. The price leaves out what Google gives each account for free.
+- **Time to finish:** Cloud Run gives a worker 10 seconds when it stops, whatever `stopGraceSeconds` says.
+  `design` names each worker that asks for more. A job that takes longer is cut off, so make it safe to
+  repeat, or choose a server.
+- **A deploy** gives them the new version once the web process runs. When Google can't start one of them,
+  the deploy fails and puts the version before back for the web process and for all of them.
+- **What a deploy can't see:** Google says that a worker's new version is ready, and not whether the worker
+  keeps running. A worker that starts and then fails doesn't fail the deploy: look at `npx opscrew logs`
+  after a change of one.
+- **A `single` worker:** a deploy stops the old one, waits until Google has done that and 30 seconds more,
+  and then starts the new one. Nothing does its work in between. OpsCrew can't promise that it never runs
+  twice when Google itself replaces a copy, so make its work safe to repeat.
+- **When you take a worker or a job away, or change whether a worker is `single`,** merge the deploy
+  workflow that `npx opscrew provision` writes before you push anything else. Until then every deploy fails
+  before it changes anything, and the app keeps the version it has; the approval and the end of `provision`
+  say so.
+- **When you cancel a deploy,** GitHub ends the run about five minutes later, also while it puts things
+  back. The run therefore starts with a `single` worker that it had stopped, and says of each what it does.
+  What it didn't reach keeps the new version, and a `single` worker may stay stopped. Run the workflow
+  again: it repairs whatever is left.
+- **Cron jobs** start at their times in UTC. **When the next run is due, Google stops the one that still
+  runs**, at the latest after 24 hours; a server lets it finish and skips the next one instead. `design`
+  names each job's limit. A failed run isn't repeated. Cloud Scheduler can start a job twice in rare
+  cases, so make it safe to repeat.
+- **A job that calls a route** calls it at the app's own address, so Cloud Run's limit of five minutes for
+  a request counts. An image whose only tool is bash can't do that: `design` turns the job off and says
+  so. Give it a `command`.
+- **Changes** of a command, a size or the copies come with the next deploy, and need no approval of the
+  infrastructure. A new worker or job, another schedule, and taking one away do.
+- **Cron jobs need Google's scheduler,** which some regions of Cloud Run don't have, Finland
+  (`europe-north1`) among them. `design` then names the jobs and stops: choose another region, or a server,
+  which starts its jobs itself.
+- **`npx opscrew status`** shows each worker with its copies, `Ready` when Google calls its version so, and
+  each job with its last run and whether its schedule is on.
+  `npx opscrew logs` shows their lines too, with the worker's or job's name.
+
+#### On a server
+
+On a server (`--set compute=compute-engine`), they run in the same Docker Compose project as the app.
+
+- **What they get:** the app's image and all of its settings, each in a container of its own with the
+  memory, copies and time to finish of `opscrew/plan.yaml`. The jobs run in UTC, as
+  [on any server](workers-and-cron.md#cron-jobs).
+- **The server's size:** they have no price of their own, but they need memory. For a new server,
+  `design` picks the cheapest size that holds the app with them. A size you chose and a server that
+  runs already stay as they are: `design` warns when they are too small and names the size to choose.
+  Another size stops and starts the server, and the approval says so.
+  Without its last worker or job, the server stays as large as it is: `design` names the size it
+  would choose now.
+- **A deploy** starts the new version of the app first. Once it answers, each worker and the program
+  that starts the jobs finish and stop before their new ones start, so none runs twice. When one of
+  them doesn't keep running for 30 seconds, the earlier version of everything comes back and the
+  deploy fails.
+- **A job that still runs** when a deploy or a restart stops the jobs' program is cut off after
+  10 seconds. See [Workers and cron jobs](workers-and-cron.md#cron-jobs).
+- **Their logs** are on the server: `sudo docker logs opscrew-<worker>-1`, and `opscrew-cron-1` for the
+  jobs, after `gcloud compute ssh <server> --tunnel-through-iap`. `npx opscrew logs` and `status`
+  don't show them.
 
 ### The app's settings
 
@@ -387,9 +608,9 @@ when there's no domain.
 - `opscrew advise`: advice on cost and safety, and to raise the most copies once autoscaling has run all of them for 24 hours. It changes nothing.
 - `opscrew secure`: scans the repository and your domain's settings. Google Cloud runs the servers, so there is no server check.
 - `opscrew snapshot list` and `opscrew snapshot`: list the backups Google Cloud keeps of the app's Cloud SQL database, and take one once you approve its hash. The approval names your Google Cloud project, the database and the backup, and OpsCrew checks the project again right before it takes it. `opscrew restore --drill` proves that one restores, in a throwaway database server that costs money while it runs, `opscrew snapshot delete <id>` deletes one you took, and `opscrew snapshot schedule on --keep <days>` sets how long Google Cloud keeps its daily ones: see [Snapshots and restores](snapshots.md#on-aws-azure-and-google-cloud). `opscrew restore <id>` puts one back in the app's own database, which keeps its address and login: see [A restore on AWS, Azure or Google Cloud](snapshots.md#a-restore-on-aws-azure-or-google-cloud).
-- `opscrew rotate app:<NAME>`: writes a secret's new value to Secret Manager once you approve its hash, which also names your Google Cloud project. Set the variable to the new value in your terminal first, and start a deploy afterwards; for a value OpsCrew generates, set nothing: it makes a new one. OpsCrew keeps no old value, so there is no undo. It writes only to a secret that this environment's own infrastructure state holds, and stops before any change otherwise. `opscrew rotate database` gives the app's Cloud SQL database a new password (section 3). If Google Cloud stops answering halfway, OpsCrew says which secrets were written and which aren't confirmed; run the same command again, which is safe. Provision also writes the values set in its terminal, so don't leave an old one there.
+- `opscrew rotate app:<NAME>`: writes a secret's new value to Secret Manager once you approve its hash, which also names your Google Cloud project. Set the variable to the new value in your terminal first, and start a deploy afterwards; for a value OpsCrew generates, set nothing: it makes a new one. OpsCrew keeps no old value, so there is no undo. It writes only to a secret that this environment's own infrastructure state holds, and stops before any change otherwise. `opscrew rotate database` gives the app's Cloud SQL database a new password, and `opscrew rotate storage` replaces the key of an app whose S3 client uses OpsCrew's bucket (section 3). If Google Cloud stops answering halfway, OpsCrew says which secrets were written and which aren't confirmed; run the same command again, which is safe. Provision also writes the values set in its terminal, so don't leave an old one there.
 - The infrastructure's state (`terraform.tfstate`, beside the files in the app's infrastructure folder) stays on the computer that ran `opscrew provision`, and the [recovery copy](secrets-recovery.md) doesn't hold it: keep a copy of it yourself. It has no password or value of the app in it. On a computer without it, `status`, `drift`, `advise`, `snapshot` and `rotate` say so and read nothing. OpsCrew uses the project of the environment's own infrastructure, also when `GOOGLE_CLOUD_PROJECT` names another one, and says so. When it can't read that project (without OpenTofu or Terraform on the computer, or after a first provision that stopped partway), `rotate` and `snapshot` stop before any change, and a command that only reads uses the project in the plan, else `GOOGLE_CLOUD_PROJECT`, and says so.
-- Environments and apps can share a Google Cloud project: everything OpsCrew makes has the app and environment in its name. To keep them apart, give one its own project before its first `opscrew provision`: `opscrew design --env staging --set pins.projectId=<project id>`. The approval of `opscrew provision` names the project, and the app's values go to that project whatever `GOOGLE_CLOUD_PROJECT` says.
+- Environments and apps can share a Google Cloud project: everything OpsCrew makes has the app and environment in its name. On Cloud Run, each app's deploys have a login of their own, which can change that app's service, workers and jobs and no other app's. For an app that OpsCrew 0.2.17 or an earlier version provisioned, run `npx opscrew provision` once: its deploys then get rights on its own service, workers and jobs only. Let some minutes pass before you deploy again, because Google Cloud takes a while to apply new rights. When a deploy says that its login has no rights, run `opscrew provision` and merge the deploy workflow that it writes. To keep them further apart, give one its own project before its first `opscrew provision`: `opscrew design --env staging --set pins.projectId=<project id>`. The approval of `opscrew provision` names the project, and the app's values go to that project whatever `GOOGLE_CLOUD_PROJECT` says.
 - Not on Google Cloud: `opscrew rollback` (revert the commit and push instead), `opscrew start`, `stop` and `restart`, and `opscrew retarget`. To move the app away, copy its data out yourself, run `opscrew destroy`, then `opscrew interview`, `opscrew design` and `opscrew provision` for the new place.
 - OpsCrew also refuses these on Google Cloud, changing nothing, and says what to do instead: `opscrew dns` (set `dns.domain` in `opscrew/plan.yaml` and run `opscrew provision`), `opscrew values set` and `unset` (use `rotate`, or `app.env` and `opscrew provision`), `opscrew promote` and `env set --from <environment>` (each environment deploys its own branch), `opscrew db promote`, `db replica rebuild` and `db retire-source` (Google Cloud runs the database), `opscrew portainer`, `addon` and `unlock` (OpsCrew puts none of those beside the app), and `opscrew cloudflare move` (move the zone with its records in the Cloudflare dashboard).
 - `opscrew destroy` — requires SHA-256 plan-hash approval plus typing your app's name (`allowDestroy: true`). Once the Google Cloud resources are gone, it shows a Cloudflare plan that deletes the records OpsCrew wrote for your domain (the Certificate Manager validation record and the domain's record), approved with the same typed name (`--confirm <app>` in a script). It deletes only the records this deployment wrote, those with OpsCrew's comment (Managed by OpsCrew) and the exact name, type and content the deployment's outputs gave them. Every other record in the zone stays, including another deployment's record at the same name. It keeps the validation records while another deployment's address record sits at the domain (they can be the same for both), and when the outputs list validation records, it removes the records of the domain the deployment was provisioned for, even when the plan now names another domain or none. Without validation records it uses the plan's domain and says which domain it looked at. Without a Cloudflare token, when the token can't see the zone, or when your DNS isn't on Cloudflare, the destroy still finishes and lists the records for you to delete yourself. Delete them: the A record points at the load balancer's IP, which goes back to Google Cloud and can be given to another customer, who could then serve their own site at your domain. If you refuse the records plan or a Cloudflare call fails, OpsCrew names the records left, and a later destroy has nothing left to delete, so it won't ask again: delete them in the Cloudflare dashboard (DNS → Records). Note: Google Cloud soft-deletes Workload Identity Pools for 30 days; if you re-provision the exact same app/environment within 30 days, undelete the pool with `gcloud iam workload-identity-pools undelete <pool-id> --location=global`.

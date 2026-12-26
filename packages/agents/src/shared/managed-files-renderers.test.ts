@@ -143,6 +143,10 @@ describe("the lists of files OpsCrew renders into a managed-cloud root", () => {
               dnsProvider,
               githubRepo: "acme/shop",
               containerPort: 3000,
+              // An app without a worker has no processes.tf, so it must go with the last one.
+              ...(compute === "container-apps"
+                ? { workers: [{ name: "mailer", command: "node m.js", count: 1, single: false }] }
+                : {}),
               ...dataTaskInput(azure, target),
               ...release(azure, target),
             }) ?? []),
@@ -184,6 +188,9 @@ describe("the lists of files OpsCrew renders into a managed-cloud root", () => {
             githubRepo: "acme/shop",
             containerPort: 3000,
             secretNames: ["APP_SECRET"],
+            ...(compute === "cloud-run"
+              ? { workers: [{ name: "mailer", command: "node m.js", count: 1, single: false }] }
+              : {}),
             ...dataTaskInput(gcp, target),
             ...release(gcp, target),
             stateResources: ['google_secret_manager_secret.app["APP_SECRET"]'],

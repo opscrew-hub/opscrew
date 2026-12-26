@@ -36,7 +36,6 @@ const SERVICE = {
   azure: "azurerm_container_app.app",
   gcp: "google_cloud_run_v2_service.app",
 } as const;
-const NAMES = { aws: "AWS", gcp: "Google Cloud" } as const;
 
 const change = (address: string, action: Action): ResourceChange => {
   const [type = "", name = ""] = address.split(".");
@@ -242,14 +241,31 @@ describe.each(["aws", "gcp"] as const)("what a plan on %s deletes (#540)", (id) 
     }
   });
 
-  it("names the bucket, which the cloud keeps while it has files", async () => {
-    const { approval, alone } = await said([change(BUCKET[id], "delete")]);
-    for (const text of [approval, alone]) {
-      expect(text).toContain(
-        `the app's bucket. ${NAMES[id]} refuses that while it has files in it`,
-      );
-    }
-  });
+  it.each(["delete", "replace"] as const)(
+    "never plans to %s the bucket of a design that has it: it stops, and names it",
+    async (action) => {
+      const { deps, engine, plan, provision } = await deployed(id);
+      const [type = "", name = ""] = BUCKET[id].split(".");
+      const instances = [
+        { schema_version: 0, attributes: { bucket: "the-apps-files", name: "the-apps-files" } },
+      ];
+      await writeManagedState(deps, plan, {
+        resources: [{ mode: "managed", type, name, provider: "", instances }],
+      });
+      engine.pending = [change(BUCKET[id], action)];
+      engine.applied = 0;
+      const asked = () => (deps.approvalHandler as ScriptedApprovalHandler).requests.length;
+      const before = asked();
+      await expect(provision()).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringMatching(/the-apps-files.*Nothing was changed/s),
+        hint: expect.stringMatching(action === "delete" ? /components\.storage/ : /region/),
+      });
+      expect([asked(), engine.applied]).toEqual([before, 0]);
+      await provision({ planOnly: true });
+      expect(deps.reporter.text()).toContain("the-apps-files");
+    },
+  );
 
   it("names each once, and one made under another name in the same plan", async () => {
     const { approval } = await said([
@@ -271,11 +287,79 @@ describe.each(["aws", "gcp"] as const)("what a plan on %s deletes (#540)", (id) 
   });
 });
 
+describe("a plan that changes the size of an app's server (#575)", () => {
+  const RESIZES = {
+    aws: ["aws_instance.app", "instance_type", "t4g.small", "t4g.medium"],
+    azure: ["azurerm_linux_virtual_machine.app", "size", "Standard_B2s", "Standard_B2ms"],
+    gcp: ["google_compute_instance.app", "machine_type", "e2-small", "e2-medium"],
+  } as const;
+
+  it.each(["aws", "azure", "gcp"] as const)("says that %s stops and starts it", async (id) => {
+    const { deps, engine, provision, approval } = await deployed(id);
+    const [address, field, small, large] = RESIZES[id];
+    const said = async (action: Action, before: string, after: string) => {
+      engine.pending = [change(address, action)];
+      const type = address.split(".")[0] ?? "";
+      const values = { before: { [field]: before }, after: { [field]: after } };
+      engine.pendingJson = [{ address, type, change: values }];
+      const start = deps.reporter.text().length;
+      await provision({ planOnly: true });
+      const alone = deps.reporter.text().slice(start);
+      await provision();
+      return [alone, approval()];
+    };
+    for (const text of await said("update", small, large)) {
+      expect(text).toContain(`the size of the app's server from ${small} to ${large}`);
+      expect(text).toContain("stops and starts it, and the app is down for that time");
+      expect(text).not.toContain("another address");
+    }
+    // Another change of the server leaves it running, and one made anew is another text.
+    for (const text of await said("update", small, small)) expect(text).not.toContain("stops and");
+    for (const text of await said("replace", small, large)) expect(text).not.toContain("stops and");
+  });
+
+  it("says it of the other changes that Google Cloud stops a server for", async () => {
+    const { deps, engine, provision, approval } = await deployed("gcp");
+    const [address, , small, large] = RESIZES.gcp;
+    const server = (email: string, subnetwork: string, nat: string, size: string = small) => ({
+      machine_type: size,
+      service_account: [{ email, scopes: ["cloud-platform"] }],
+      network_interface: [{ subnetwork, access_config: [{ nat_ip: nat }] }],
+    });
+    const before = server("a@x", "net-1", "203.0.113.7");
+    const said = async (after: object) => {
+      engine.pending = [change(address, "update")];
+      engine.pendingJson = [
+        { address, type: "google_compute_instance", change: { before, after } },
+      ];
+      const start = deps.reporter.text().length;
+      await provision({ planOnly: true });
+      const alone = deps.reporter.text().slice(start);
+      await provision();
+      expect(/This plan changes the .*?down for that time\./.exec(approval())?.[0]).toBe(
+        /This plan changes the .*?down for that time\./.exec(alone)?.[0],
+      );
+      return alone;
+    };
+    const stops = "which stops and starts it, and the app is down for that time.";
+    expect(await said(server("b@x", "net-1", "203.0.113.7"))).toContain(
+      `This plan changes the service account of the app's server, ${stops}`,
+    );
+    expect(await said(server("a@x", "net-2", "203.0.113.7"))).toContain(
+      `This plan changes the network interface of the app's server, ${stops}`,
+    );
+    expect(await said(server("b@x", "net-1", "203.0.113.7", large))).toContain(
+      `the size of the app's server from ${small} to ${large} and its service account, ${stops}`,
+    );
+    // An address or a label changes while it runs.
+    expect(await said(server("a@x", "net-1", "203.0.113.8"))).not.toContain("stops and starts");
+  });
+});
+
 describe("what a plan on azure deletes (#540)", () => {
   const PARTS = [
     [DATABASE.azure, "Its database is deleted"],
     ["azapi_resource.cache", "Its cache is deleted"],
-    ["azurerm_storage_account.app", "Its storage account is deleted"],
     [SERVICE.azure, "Its Container App is deleted"],
   ] as const;
 
@@ -366,7 +450,8 @@ describe("a design that changes what is deployed (#540)", () => {
       );
       for (const { shown } of [first, second]) {
         expect(shown).toContain("deletes the app's cache with everything in it");
-        expect(shown).toContain("deletes the app's bucket");
+        // The design keeps the bucket.
+        expect(shown).not.toMatch(/no bucket/);
         expect(shown).not.toContain("the app's database with all its data");
       }
     },

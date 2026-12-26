@@ -11,7 +11,8 @@
  *    org (`roles/owner`, `roles/editor`, `roles/viewer`, `roles/iam.securityAdmin`,
  *    `roles/resourcemanager.projectIamAdmin`, `roles/iam.serviceAccountTokenCreator`,
  *    `roles/iam.serviceAccountKeyAdmin`, `roles/iam.serviceAccountAdmin`,
- *    `roles/iam.workloadIdentityPoolAdmin`, project-level `roles/iam.serviceAccountUser`), plus
+ *    `roles/iam.workloadIdentityPoolAdmin`, project-level `roles/iam.serviceAccountUser`), Cloud
+ *    Run's roles that change every app of the project (`roles/run.admin`, `roles/run.developer`), plus
  *    `google_project_iam_policy`, and `allUsers`/`allAuthenticatedUsers` on GCS buckets and Secret
  *    Manager secrets.
  * 4. `gcp-cloudsql-private`: `google_sql_database_instance` requires `ipv4_enabled = false` unless
@@ -20,7 +21,8 @@
  * 6. `gcp-no-legacy-redis`: blocks legacy `google_redis_instance` in favor of `google_memorystore_instance`.
  * 7. `gcp-gcs-private-uniform`: `google_storage_bucket` requires `uniform_bucket_level_access = true`
  *    and `public_access_prevention = "enforced"` (fail-closed on unknown).
- * 8. `gcp-no-secret-in-state`: blocks `google_secret_manager_secret_version`.
+ * 8. `gcp-no-secret-in-state`: blocks `google_secret_manager_secret_version` and
+ *    `google_storage_hmac_key`.
  * 9. `gcp-firewall-no-open-sensitive-ports`: blocks `google_compute_firewall` exposing ports
  *    22/3306/5432/6379/27017 to `0.0.0.0/0` or `::/0`, AND fails closed when `source_ranges` is
  *    unknown or omitted without `source_tags`/`source_service_accounts`, or when `allow` is unknown.
@@ -45,6 +47,9 @@ const DANGEROUS_GCP_ROLES = new Set([
   "roles/iam.workloadidentitypooladmin",
   "roles/iam.serviceaccountuser",
 ]);
+
+/** Roles that Google can also give on one service, worker pool or job. */
+const CLOUD_RUN_CHANGE_ROLES = new Set(["roles/run.admin", "roles/run.developer"]);
 
 const PROJECT_WIDE_IAM_TYPES = new Set([
   "google_project_iam_member",
@@ -169,21 +174,42 @@ function checkWifAndIam(resources: readonly PlannedResourceJson[]): PolicyResult
     if (PROJECT_WIDE_IAM_TYPES.has(r.type)) {
       const unknownRole = r.unknown?.role === true;
       const role = typeof r.values.role === "string" ? r.values.role.trim() : "";
-      const dangerous = DANGEROUS_GCP_ROLES.has(role.toLowerCase());
+      // A right to one bucket is given on the bucket: across the project it opens every other.
+      const dangerous =
+        DANGEROUS_GCP_ROLES.has(role.toLowerCase()) || /^roles\/storage\./i.test(role);
+      const everyApp = CLOUD_RUN_CHANGE_ROLES.has(role.toLowerCase());
       out.push(
         policy(
           "gcp-iam-least-privilege",
           "GCP project IAM follows least privilege",
           "critical",
-          !unknownRole && !dangerous,
+          !unknownRole && !dangerous && !everyApp,
           unknownRole
             ? `${r.address} has unknown IAM role at plan time (fail-closed).`
-            : dangerous
-              ? `${r.address} grants overly broad or privilege-escalation role "${role}"; use a least-privilege resource-scoped role.`
-              : `${r.address} grants scoped role "${role}".`,
+            : everyApp
+              ? `${r.address} grants "${role}" on every app on Cloud Run in the project; grant it on the app's own service, worker pools and jobs.`
+              : dangerous
+                ? `${r.address} grants overly broad or privilege-escalation role "${role}"; use a least-privilege resource-scoped role.`
+                : `${r.address} grants scoped role "${role}".`,
           r.address,
         ),
       );
+    }
+
+    if (r.type.startsWith("google_storage_bucket_iam_")) {
+      const role = typeof r.values.role === "string" ? r.values.role.trim() : "";
+      if (/^roles\/(?:storage\.(?:admin|legacyBucketOwner)|owner|editor)$/i.test(role)) {
+        out.push(
+          policy(
+            "gcp-iam-least-privilege",
+            "GCP storage IAM lets the app at its files, not at the bucket's settings",
+            "critical",
+            false,
+            `${r.address} grants "${role}", which can open the bucket to others or delete it; use roles/storage.objectUser.`,
+            r.address,
+          ),
+        );
+      }
     }
 
     if (SENSITIVE_PUBLIC_IAM_TYPES.has(r.type)) {
@@ -313,6 +339,19 @@ function checkDataAndNetwork(
           "critical",
           false,
           `${r.address} writes a Secret Manager version via Terraform, persisting plaintext in .tfstate; populate secret values out-of-band via OpsCrew's GCP connector.`,
+          r.address,
+        ),
+      );
+    }
+
+    if (r.type === "google_storage_hmac_key") {
+      out.push(
+        policy(
+          "gcp-no-secret-in-state",
+          "No storage key's secret stored in Terraform state",
+          "critical",
+          false,
+          `${r.address} makes a storage key via Terraform, which keeps its secret in plain text in .tfstate; OpsCrew makes it after the apply and writes it to Secret Manager.`,
           r.address,
         ),
       );

@@ -116,7 +116,7 @@ const CapabilitiesSchema = z
     livePrices: z
       .boolean()
       .describe(
-        "True when design reads the provider's live prices and availability once its credentials are set; false when it uses only the built-in price list. The catalogue's own prices are always the built-in list's (`priceSource`).",
+        "True when design reads the provider's live prices, once its credentials are set or, when the provider publishes its price list, without any; false when it uses only the built-in price list. The catalogue's own prices are always the built-in list's (`priceSource`).",
       ),
   })
   .describe(
@@ -130,14 +130,14 @@ const CloudServerEntrySchema = z.strictObject({
   /** The currency of its prices, which exclude VAT or sales tax. */
   currency: CurrencySchema,
   /**
-   * How it bills a server: by the hour up to the monthly price, counted by each started hour or
-   * by the second, or the full monthly price at the start of each term; `setupFee` when creating
+   * How it bills a server: by the hour up to the monthly price, counted by each started hour, by
+   * the minute or by the second, or the full monthly price at the start of each term; `setupFee` when creating
    * a server can charge a one-time fee.
    */
   billing: z.discriminatedUnion("model", [
     z.strictObject({
       model: z.literal("hourly"),
-      counts: z.enum(["started-hour", "second"]),
+      counts: z.enum(["started-hour", "minute", "second"]),
       setupFee: z.boolean(),
     }),
     z.strictObject({ model: z.literal("monthly"), setupFee: z.boolean() }),

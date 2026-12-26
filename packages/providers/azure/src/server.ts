@@ -5,6 +5,7 @@
  * reads the app's values from the Key Vault and its image from the registry with its own managed
  * identity, so the workflow holds no value and no password.
  */
+import type { ManagedCloudProcesses } from "@opscrew/contracts";
 import type { AzureSecretReference } from "./services";
 
 /** Caddy, as OpsCrew's own servers run it (`@opscrew/iac-templates`' `pins.ts`). */
@@ -17,8 +18,25 @@ const LOGGING = `    logging:
         max-size: 10m
         max-file: "3"`;
 
-/** The app behind Caddy, the only one with open ports. Each value comes from the deploy's own run. */
-function composeFile(port: number, secrets: readonly AzureSecretReference[]): string {
+/** `value` in the Compose file on one line, where `${{` would be an expression of GitHub's. */
+const flow = (value: unknown) => JSON.stringify(value).replaceAll("${{", "$\\u007b{");
+
+/** A top-level or nested Compose block: `name`, and each of its keys on a line of its own. */
+const block = (name: string, keys: Readonly<Record<string, unknown>>, own = "") =>
+  `\n  ${name}:${own}${Object.entries(keys)
+    .map(([key, value]) => `\n    ${key}: ${flow(value)}`)
+    .join("")}`;
+
+/**
+ * The app behind Caddy, the only one with open ports, and with `processes` its workers and
+ * scheduled jobs, which get the app's image and settings. Each value comes from the deploy's own
+ * run.
+ */
+function composeFile(
+  port: number,
+  secrets: readonly AzureSecretReference[],
+  processes: ManagedCloudProcesses | undefined,
+): string {
   const given = (name: string) => `"\${${name}?only the deploy workflow sets it}"`;
   const settings = [
     `      "PORT": "${port}"`,
@@ -27,13 +45,19 @@ function composeFile(port: number, secrets: readonly AzureSecretReference[]): st
         `      ${JSON.stringify(variable)}: ${given(`OPSCREW_SECRET_${index + 1}`)}`,
     ),
   ];
+  const workers = Object.entries(processes?.services ?? {}).map(([name, service]) =>
+    block(name, service, `\n    image: ${given("OPSCREW_IMAGE")}\n    environment: *settings`),
+  );
+  const configs = Object.entries(processes?.configs ?? {}).map(([name, config]) =>
+    block(name, config),
+  );
   return `# Written by OpsCrew's deploy workflow, which gives the values: don't start it by hand.
 name: opscrew
 services:
   app:
     image: ${given("OPSCREW_IMAGE")}
     restart: unless-stopped
-    environment:
+    environment:${processes === undefined ? "" : " &settings"}
 ${settings.join("\n")}
 ${LOGGING}
   caddy:
@@ -59,7 +83,7 @@ ${LOGGING}
       - printf '%s' "$$CADDYFILE" >/etc/caddy/Caddyfile && exec caddy run --config /etc/caddy/Caddyfile
     volumes:
       - caddy_data:/data
-${LOGGING}
+${LOGGING}${workers.join("")}${configs.length === 0 ? "" : `\nconfigs:${configs.join("")}`}
 volumes:
   caddy_data:`;
 }
@@ -67,10 +91,65 @@ volumes:
 /** `text` for the program in the workflow, where `${{` would be an expression of GitHub's. */
 const quoted = (text: string) => JSON.stringify(text).replaceAll("${{", "$\\u007b{");
 
+/** How many containers each of `processes` runs. */
+const copiesOf = ({ services }: ManagedCloudProcesses): Record<string, number> =>
+  Object.fromEntries(
+    Object.entries(services).map(([name, { deploy }]) => [
+      name,
+      (deploy as { replicas?: number } | undefined)?.replicas ?? 1,
+    ]),
+  );
+
+/** Whether every worker and cron runs on: Docker starts one that ends again, at a later time. */
+const PROCESSES_STAY_UP = `
+
+    def beside():
+        """Starts what runs beside the app, without --wait: Compose refuses to wait for a container
+        whose image's health check is turned off, as each of these has it."""
+        return docker(*compose, "up", "--detach", "--remove-orphans")
+
+    def starts(name):
+        """Each container of the worker, or of cron, with whether it runs and since when."""
+        listed = ["docker", *compose, "ps", "--all", "--quiet", name]
+        found = subprocess.run(listed, env=env, text=True, stdout=subprocess.PIPE).stdout.split()
+        form = "{{.State.Running}} {{.State.StartedAt}}"
+        return {
+            one: subprocess.run(
+                ["docker", "inspect", "--format", form, one], text=True, stdout=subprocess.PIPE
+            ).stdout.strip()
+            for one in found
+        }
+
+    def stopped_process():
+        """The first of them that didn't run on for 30 seconds, and its container if it has one."""
+        before = {name: starts(name) for name in PROCESSES}
+        time.sleep(30)
+        for name, copies in PROCESSES.items():
+            now = starts(name)
+            for one, state in now.items():
+                if not state.startswith("true ") or state != before[name].get(one):
+                    return name, one
+            if len(now) < copies:
+                return name, None
+        return None`;
+
+/** The workers and cron, once the app of the new version answers. */
+const START_PROCESSES = `
+    # Each one's old copy gets its time to finish and is gone before the new one starts.
+    up = beside()
+    stopped = stopped_process()
+    if stopped:
+        name, container = stopped
+        what = "The program that starts the scheduled jobs (cron)" if name == "cron" else f"The worker {name}"
+        give_up(what + " didn't run for 30 seconds with the new version.", container or "opscrew-app-1")
+    if not up:
+        give_up("Docker couldn't start its workers and scheduled jobs.")`;
+
 const deployProgram = (
   port: number,
   healthPath: string,
   secrets: readonly AzureSecretReference[],
+  processes: ManagedCloudProcesses | undefined,
 ) => `import json
 import os
 import subprocess
@@ -90,7 +169,13 @@ GOOD = FOLDER + "/good.json"
 GOOD_IMAGE = "opscrew-app:good"
 FAILED = FOLDER + "/failed.log"
 SECRETS = ${JSON.stringify(secrets.map(({ variable, vaultName }) => [variable, vaultName]))}
-given = os.environ
+${
+  processes === undefined
+    ? ""
+    : `# What runs beside the app, with how many copies of each.
+PROCESSES = ${JSON.stringify(copiesOf(processes))}
+`
+}given = os.environ
 web = request.build_opener(request.ProxyHandler({}))
 
 
@@ -232,14 +317,18 @@ with tempfile.TemporaryDirectory(dir="/run") as config:
         for index, name in enumerate(names, 1):
             env[f"OPSCREW_SECRET_{index}"] = values.get(name, "")
         return docker(
-            *compose, "up", "--detach", "--remove-orphans", "--wait", "--wait-timeout", "180"
-        )
+            ${
+              processes === undefined
+                ? '*compose, "up", "--detach", "--remove-orphans", "--wait", "--wait-timeout", "180"'
+                : '*compose, "up", "--detach", "--wait", "--wait-timeout", "180", "app", "caddy"'
+            }
+        )${processes === undefined ? "" : PROCESSES_STAY_UP}
 
-    def give_up(problem):
+    def give_up(problem${processes === undefined ? "" : ', container="opscrew-app-1"'}):
         """Starts the version before this one again, and says whether it runs."""
         with open(FAILED, "w") as log:
             subprocess.run(
-                ["docker", "logs", "--tail", "200", "opscrew-app-1"], stdout=log, stderr=log
+                ["docker", "logs", "--tail", "200", ${processes === undefined ? '"opscrew-app-1"' : "container"}], stdout=log, stderr=log
             )
         said = (
             "The new version didn't start. "
@@ -251,7 +340,7 @@ with tempfile.TemporaryDirectory(dir="/run") as config:
         write(COMPOSE, good["compose"])
         env["OPSCREW_IMAGE"] = good["image"]
         # The vault's values are the newest; what only the version before it had is in its container.
-        if start(good["secrets"], {**settings, **values}) and keeps_answering(
+        if start(good["secrets"], {**settings, **values}) and ${processes === undefined ? "" : "beside() and "}keeps_answering(
             good["port"], good["path"]
         ):
             stop(said + "\\nThe version before it runs again. What the new version changed in the database stays.")
@@ -270,7 +359,7 @@ with tempfile.TemporaryDirectory(dir="/run") as config:
     if not keeps_answering(PORT, HEALTH_PATH):
         give_up(
             f"It didn't keep answering on port {PORT} at {HEALTH_PATH} for ten seconds, over three minutes: it stops by itself, listens elsewhere or answers with an error."
-        )
+        )${processes === undefined ? "" : START_PROCESSES}
     # For the deploy after this one: its image under a name that no cleanup takes, then the rest.
     if docker("tag", given["OPSCREW_IMAGE"], GOOD_IMAGE):
         with open(COMPOSE) as file:
@@ -292,12 +381,14 @@ print("opscrew-ready " + given["OPSCREW_DEPLOY"])`;
  * \`OPSCREW_VAULT\`, \`OPSCREW_DEPLOY\` and, for the app's own registry, \`OPSCREW_REGISTRY\` and
  * \`OPSCREW_TENANT\`. It prints \`opscrew-ready <OPSCREW_DEPLOY>\` once the app runs: Azure reports a
  * script that failed as a success. The app runs once it answers on \`port\` at \`healthPath\` and
- * goes on doing so. When it doesn't, the last version that did is started again.
+ * goes on doing so, and its workers and scheduled jobs (`processes`) start after that and must run
+ * on too. When one of them doesn't, the last version that did is started again.
  */
 export function serverDeployScript(
   port: number,
   healthPath: string,
   secrets: readonly AzureSecretReference[],
+  processes?: ManagedCloudProcesses,
 ): string {
   return `set -eu
 # The first deploy can come while the server is still starting for the first time.
@@ -310,9 +401,9 @@ fi
 umask 077
 mkdir -p /opt/opscrew
 cat >/opt/opscrew/compose.yml <<'OPSCREW_COMPOSE'
-${composeFile(port, secrets)}
+${composeFile(port, secrets, processes)}
 OPSCREW_COMPOSE
 exec python3 - <<'OPSCREW_PROGRAM'
-${deployProgram(port, healthPath, secrets)}
+${deployProgram(port, healthPath, secrets, processes)}
 OPSCREW_PROGRAM`;
 }

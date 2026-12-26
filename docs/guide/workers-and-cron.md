@@ -6,6 +6,12 @@ on a schedule. Both run from your app's own image, next to the web process, each
 container with a memory limit. They cost no more than the server memory they take, which design
 shows with its share of the server's price (see [Components](components.md)).
 
+They run on every server OpsCrew deploys to, also one at [AWS](aws.md) (EC2 + Compose), [Azure](azure.md#workers-and-cron-jobs)
+(`vm-compose`) or [Google Cloud](gcp.md#workers-and-cron-jobs) (`compute-engine`).
+[Azure Container Apps](azure.md#on-container-apps) and [Google Cloud Run](gcp.md#on-cloud-run) run both
+too, in their own way: each has a price there, and a job's run is stopped when the next one is due. Amazon ECS runs the workers. On the clouds' other
+computes only the web process runs, and design names what won't. The rest of this page is about servers.
+
 ## Where workers come from
 
 - **A `Procfile`:** every process type except `web` and `release` becomes a worker with that
@@ -99,6 +105,18 @@ processes:
   [Ruby](https://www.ruby-lang.org/), [PHP](https://www.php.net/) or [bash](https://www.gnu.org/software/bash/)). When the image has none of these, design plans the job turned off and says
   why: give it a `command` that runs the job's code instead.
 - **A run that is still going** when the next one is due is skipped, so jobs never pile up.
+- **A deploy cuts off a running job after 10 seconds:** the cron container stops and starts with
+  the new version. The job doesn't run again before its next time, so make it safe to repeat, or give
+  work that takes longer to a worker, which gets its `stopGraceSeconds` to finish.
+
+**When the app gets its first job:** a Dockerfile that OpsCrew wrote before that lacks supercronic, so
+`npx opscrew provision` stops and says so. Delete the Dockerfile and run `npx opscrew analyze`,
+`npx opscrew design` and `npx opscrew adapt`, which writes it again for the plan, or add the line that
+`provision` shows to the end of yours. When the image has supercronic already, from its base image or an
+install script, add `RUN supercronic -version` instead. Merge the change, then run `provision` again. To
+go on without the jobs, turn them off (`enabled: false`); without `wp-cron`, WordPress's scheduled posts
+and updates don't run either. An image from your own Dockerfile, Buildpacks or Railpack gets supercronic
+from the deploy.
 
 ### A plain PHP app's `cron.php`
 

@@ -7,11 +7,18 @@
  * Engine can pull directly via IAM, and pins `environment: <env>` to match
  * `google_iam_workload_identity_pool_provider`'s strict CEL `attribute_condition`.
  */
-import type { ManagedCloudRelease, ManagedCloudRenderedFile } from "@opscrew/contracts";
+import type {
+  ManagedCloudJob,
+  ManagedCloudProcesses,
+  ManagedCloudRelease,
+  ManagedCloudRenderedFile,
+  ManagedCloudWorker,
+} from "@opscrew/contracts";
 import type { GcpTarget } from "@opscrew/plan-schema";
-import { DEPLOY_PROGRAM } from "./compute-engine";
+import { deployProgram } from "./compute-engine";
 import { GcpProviderError, gcpSecretId, gcpServiceName } from "./connector";
 import { gcpReleaseJobName } from "./hcl/release";
+import { processSteps } from "./processes";
 import { aloneOnServer, cloudRunReleaseStep, serverReleaseProgram } from "./release";
 
 /** Commit-pinned official GitHub Actions (avoiding mutable tags; `# vX.Y.Z` for Dependabot & pin carry). */
@@ -36,6 +43,13 @@ export interface RenderGcpWorkflowInput {
   readonly healthPath?: string;
   /** The app's variables whose values Secret Manager holds, by name. */
   readonly secretNames?: readonly string[];
+  /** What a Compute Engine server runs beside the app's web process. */
+  readonly processes?: ManagedCloudProcesses;
+  /** The app's enabled workers and scheduled jobs, on Cloud Run. */
+  readonly workers?: readonly ManagedCloudWorker[];
+  readonly jobs?: readonly ManagedCloudJob[];
+  /** The app's domain. */
+  readonly domain?: string;
   /** The app's plain settings, on Cloud Run. */
   readonly appEnv?: Readonly<Record<string, string>>;
   /** The GitHub variables the deploy signs in with, where they aren't the first app's prod's. */
@@ -129,6 +143,8 @@ export function renderGcpDeployWorkflow(input: RenderGcpWorkflowInput): ManagedC
   );
   const projectIdVar = variableName(input.projectIdVar ?? "GCP_PROJECT_ID");
   const build = buildInputs(input);
+  const processes = input.target.compute === "compute-engine" ? input.processes : undefined;
+  const imageLines = processes?.imageLines ?? [];
   const secrets = secretIds(input);
   const settings = Object.entries(input.appEnv ?? {}).sort(([a], [b]) => (a < b ? -1 : 1));
   // All of the app's settings each time, so one the plan no longer has goes.
@@ -146,6 +162,7 @@ export function renderGcpDeployWorkflow(input: RenderGcpWorkflowInput): ManagedC
       : envLine("APP_SECRETS", secrets.map(([name, id]) => `${name}=${id}:latest`).join(",")),
   ].join("");
   const { release } = input;
+  const program = deployProgram(processes);
   // It needs no second sign-in: what google-github-actions/auth writes names GitHub's own address for
   // tokens, and gcloud asks there for a new one whenever Google's has ended.
   const releaseStep =
@@ -155,11 +172,25 @@ export function renderGcpDeployWorkflow(input: RenderGcpWorkflowInput): ManagedC
           release,
           job: gcpReleaseJobName(input.appName, input.environment),
           region: input.target.region,
+          projectIdVar,
           secretNames: secrets.map(([name]) => name),
           variableLines,
         });
-  /** A step that runs `program` on the server. */
-  const serverStep = (name: string, program: string, flag = "") => `      - name: ${name}
+  const beside = processSteps(input, {
+    appName: input.appName,
+    environment: input.environment,
+    env: `${envLine("SERVICE_NAME", serviceName)}${envLine("REGION", input.target.region)}
+          PROJECT_ID: \${{ vars.${projectIdVar} }}`,
+    plain: settings,
+    secrets,
+    // Behind the load balancer, the service's own address answers nobody.
+    ...(input.target.components.edge?.service === "global-alb-cloud-cdn" && input.domain?.trim()
+      ? { appUrl: `https://${input.domain.trim()}` }
+      : {}),
+    line: envLine,
+  });
+  /** A step that runs a program on the server. */
+  const serverStep = (name: string, runs: string, flag = "") => `      - name: ${name}
         env:
           INSTANCE_NAME: ${yamlString(serviceName)}
           REGION: ${yamlString(input.target.region)}
@@ -169,7 +200,7 @@ export function renderGcpDeployWorkflow(input: RenderGcpWorkflowInput): ManagedC
           # Names only: the server reads the values itself, with its own identity.
           APP_SECRETS: '${JSON.stringify(Object.fromEntries(secrets))}'
           PROGRAM: |
-${program
+${runs
   .trimEnd()
   .split("\n")
   .map((line) => (line === "" ? "" : `            ${line}`))
@@ -184,7 +215,7 @@ ${program
             : [
                 serverStep(
                   "Run the release command (app.releaseCommand) on the server",
-                  serverReleaseProgram(DEPLOY_PROGRAM, release),
+                  serverReleaseProgram(program, release),
                   // Google's tunnel ends after an hour in which nothing is sent, and what runs there
                   // can be silent for longer.
                   ' --ssh-flag="-o ServerAliveInterval=30"',
@@ -192,19 +223,25 @@ ${program
               ]),
           serverStep(
             "Deploy container revision to Compute Engine via IAP SSH",
-            release === undefined ? DEPLOY_PROGRAM : aloneOnServer(DEPLOY_PROGRAM),
+            release === undefined ? program : aloneOnServer(program),
           ),
         ].join("\n\n")
-      : `${releaseStep}      - name: Deploy container revision to Google Cloud Run
+      : `${beside.check}${releaseStep}      - name: Deploy container revision to Google Cloud Run
         env:
           SERVICE_NAME: ${yamlString(serviceName)}
           REGION: ${yamlString(input.target.region)}
           IMAGE_REF: \${{ steps.build.outputs.image }}${variableLines}
         run: |
+          set -o pipefail
           gcloud run deploy "$SERVICE_NAME" \\
             --region "$REGION" \\
             --image "$IMAGE_REF" \\
-${variables.map((flag) => `            ${flag} \\\n`).join("")}            --quiet`;
+${variables.map((flag) => `            ${flag} \\\n`).join("")}            --quiet 2>&1 | tee "$RUNNER_TEMP/opscrew-deploy" || {
+            if grep -qE "PERMISSION_DENIED|does not have permission" "$RUNNER_TEMP/opscrew-deploy"; then
+              echo "::error title=The deploy has no rights::The deploy's login may not do what Google Cloud names above, on the Cloud Run service $SERVICE_NAME or the login that the app runs as. Was a run of opscrew provision approved minutes ago? Then only run this workflow again some minutes later. Otherwise run opscrew provision, and merge the deploy workflow that it writes."
+            fi
+            exit 1
+          }${beside.deploy}`;
 
   const content = `# Generated by OpsCrew (@opscrew/provider-gcp, Feature 039)
 # Keyless Workload Identity Federation: zero static Service Account JSON keys stored in GitHub.
@@ -256,7 +293,16 @@ jobs:
           SERVICE_NAME: ${yamlString(serviceName)}${build.env}
         run: |
           IMAGE_TAG="\${REGION}-docker.pkg.dev/\${PROJECT_ID}/\${REPO_NAME}/\${SERVICE_NAME}:\${{ github.sha }}"
-          docker build${build.flags} -t "$IMAGE_TAG" .
+          docker build${build.flags} -t "$IMAGE_TAG" .${
+            imageLines.length === 0
+              ? ""
+              : `
+          # What starts the app's scheduled jobs goes on top of its image.
+          docker build -t "$IMAGE_TAG" - <<EOF
+          FROM $IMAGE_TAG
+${imageLines.map((line) => `          ${line}`).join("\n")}
+          EOF`
+          }
           docker push "$IMAGE_TAG"
           echo "image=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
 

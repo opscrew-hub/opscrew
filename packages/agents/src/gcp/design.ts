@@ -22,10 +22,25 @@ import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
 import { applyCloudChoices, withKeptGuardrails } from "../design/cloud-choices";
+import { CLOUD_RUN, cheaperOf, processLoad, withProcessPrice } from "../design/cloud-process-load";
+import {
+  designCloudProcesses,
+  keptWorkersLines,
+  processesOn,
+  processWarnings,
+  withCronNeeds,
+  withServerFor,
+} from "../design/cloud-processes";
+import { chooseCloudBucket } from "../design/cloud-storage";
 import { withDatabaseTls } from "../design/database-tls";
-import { idleProcesses } from "../design/idle-processes";
+import { computeRuns } from "../design/idle-processes";
 import { withManagedApp } from "../design/managed-app";
-import { managedPhpBuild, managedPhpNotes, planPhpFieldsNotUsed } from "../design/managed-php";
+import {
+  managedPhpBuild,
+  managedPhpNotes,
+  planPhpFieldsNotUsed,
+  setsPhp,
+} from "../design/managed-php";
 import { phpSetFlags } from "../design/php-runtime";
 import { appPortFor, noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
@@ -117,10 +132,14 @@ function buildGcpCostEstimate(target: GcpTarget, asOf: string): CostEstimate {
   };
 }
 
-/** `target` with the bucket an earlier OpsCrew made for the app, so no design deletes its files. */
-function withKeptBucket(target: GcpTarget, previous: DeployPlan | undefined): GcpTarget {
-  const storage =
-    previous?.target.provider === "gcp" ? previous.target.components.storage : undefined;
+/**
+ * `target` with the bucket its earlier plan has, for one the app isn't connected to: a plan without
+ * it would have the next provision delete the bucket and its files.
+ */
+function withKeptBucket(
+  target: GcpTarget,
+  storage: GcpTarget["components"][string] | undefined,
+): GcpTarget {
   return storage === undefined
     ? target
     : { ...target, components: { ...target.components, storage } };
@@ -142,17 +161,43 @@ export async function runGcpDesign(
       rawDeclared?.app?.healthCheck === undefined ? undefined : declaredPath,
     );
   }
-  const { declared, notUsed } = declaredForTarget(
-    rawDeclared,
-    "managed-cloud",
-    "Google Cloud",
-    declaredPath,
-  );
-  const facts = withDeclaredFacts(rawFacts, declared);
+  const declaredFor = (runs: { workers?: boolean; cron?: boolean }) =>
+    declaredForTarget(rawDeclared, "managed-cloud", "Google Cloud", declaredPath, runs);
+  const facts = withDeclaredFacts(rawFacts, declaredFor({ workers: true }).declared);
   const requirements = options.requirements ?? (await readEnvironmentRequirements(deps.paths));
   const plugin = await loadGcpPlugin(deps, options);
   const nowIso = deps.clock.now().toISOString();
 
+  // The app's workers and scheduled jobs (110), by the same rules as on a server.
+  const processes = designCloudProcesses({
+    facts,
+    requirements,
+    declared: rawDeclared,
+    previous,
+    app: deps.paths.app,
+    cloud: "gcp",
+    php: setsPhp({ ...rawDeclared?.app?.build, ...phpSetFlags(options.setFlags).settings }),
+  });
+  const loadIn = (region: string) =>
+    processLoad(processes, previous?.app.memoryMb ?? 512, CLOUD_RUN, region);
+  const pricing = {
+    applyOverrides: plugin.applyOverrides,
+    parse: (target: unknown) => GcpTargetSchema.parse(target),
+  };
+  /** The lean design of an app with workers or jobs: whichever of the two costs less. */
+  const cheaper = (designed: GcpTarget): GcpTarget => {
+    const moved = plugin.applyOverrides({ target: designed, setFlags: ["compute=compute-engine"] });
+    const server = withServerFor(plugin, {
+      target: GcpTargetSchema.parse(moved.target),
+      processes,
+      previous,
+    });
+    return cheaperOf(pricing, {
+      designed,
+      server: GcpTargetSchema.parse(server.target),
+      load: loadIn(designed.region),
+    });
+  };
   const recommendedPreset = defaultPresetFor(requirements);
   const designedByPreset = new Map<
     GcpPreset,
@@ -165,13 +210,37 @@ export async function runGcpDesign(
     }
   >();
 
+  const files = await chooseCloudBucket(deps, {
+    cloud: "Google Cloud",
+    provider: "gcp",
+    resource: { type: "google_storage_bucket", name: "app", attribute: "name" },
+    facts,
+    requirements,
+    previous,
+  });
+
   for (const preset of PRESETS) {
-    const raw = plugin.designTarget({ facts, requirements, preset });
-    const validatedTarget = withKeptBucket(GcpTargetSchema.parse(raw.target), previous);
+    const raw = plugin.designTarget({
+      facts,
+      requirements,
+      preset,
+      ...(files.make === undefined ? {} : { appBucket: files.make }),
+    });
+    const designed = withKeptBucket(GcpTargetSchema.parse(raw.target), files.keep);
+    const validatedTarget =
+      processes.any && preset === "lean"
+        ? cheaper(designed)
+        : withProcessPrice(pricing, designed, loadIn(designed.region));
     designedByPreset.set(preset, {
       target: validatedTarget,
       estimatedMonthlyUsd: raw.estimatedMonthlyUsd,
-      costLines: raw.costLines,
+      costLines: processes.any
+        ? Object.entries(validatedTarget.components).map(([component, c]) => ({
+            component,
+            label: c.service,
+            monthlyUsd: c.monthlyCostUsd,
+          }))
+        : raw.costLines,
       costTrapWarnings: raw.costTrapWarnings,
       notes: raw.notes,
     });
@@ -234,7 +303,7 @@ export async function runGcpDesign(
     throw new OpsCrewError("INTERNAL", `Missing designed preset "${chosenPreset}".`);
   }
   let finalTarget = withKeptGuardrails(baseDesign.target, previous);
-  const warnings: string[] = [...baseDesign.costTrapWarnings];
+  const warnings: string[] = [...baseDesign.costTrapWarnings, ...files.warnings];
   const lines: string[] = [...baseDesign.notes];
   let appliedOverrides: readonly { component: string; field: string; value: string }[] = [];
 
@@ -264,6 +333,22 @@ export async function runGcpDesign(
     );
   }
   finalTarget = { ...finalTarget, ...choices };
+  const server = withServerFor(plugin, {
+    target: finalTarget,
+    processes,
+    previous,
+    choices: choices.choices,
+    deployed,
+  });
+  finalTarget = GcpTargetSchema.parse(server.target);
+  const load = loadIn(finalTarget.region);
+  finalTarget = withProcessPrice(pricing, finalTarget, load);
+  if (finalTarget.compute === "cloud-run") {
+    if (load.refused !== undefined) throw load.refused;
+    lines.push(...load.lines);
+  }
+  lines.push(...server.lines);
+  warnings.push(...server.warnings);
   const oldMysql =
     deployed === undefined || previous === undefined
       ? undefined
@@ -295,8 +380,10 @@ export async function runGcpDesign(
       );
     }
   }
-  const idle = idleProcesses("gcp", rawFacts, rawDeclared);
-  if (idle !== undefined) warnings.push(idle);
+  const runs = computeRuns(finalTarget.compute);
+  const { declared, notUsed } = declaredFor(runs);
+  warnings.push(...processWarnings(finalTarget.compute, facts, processes));
+  if (runs.workers) warnings.push(...processes.warnings);
   const php = managedPhpNotes({
     cloud: "gcp",
     compute: finalTarget.compute,
@@ -357,7 +444,7 @@ export async function runGcpDesign(
     ...planEnvironment(envName, options.environment ?? previous?.environment),
     target: finalTarget,
     designOption: `gcp-${chosenPreset}`,
-    processes: { workers: [], cron: [] },
+    processes: processesOn(finalTarget.compute, processes),
     services: [],
     externalServices: [],
     cost: finalCost,
@@ -406,13 +493,23 @@ export async function runGcpDesign(
   }
 
   const applied = applyDeclared(basePlan, declared, rawFacts);
-  const plan = applied.plan;
+  const needs = withCronNeeds(applied.plan, facts, previous);
+  const { plan } = needs;
+  for (const warning of needs.warnings) {
+    warnings.push(warning);
+    deps.reporter.warn(warning);
+  }
   // PHP fields edited in plan.yaml, which a managed design doesn't read (T8311 review L1).
   const planNotUsed =
     previous?.target.provider === "gcp"
       ? planPhpFieldsNotUsed("Google Cloud", previous.app.build, plan.app.build)
       : [];
-  for (const line of [...applied.lines, ...notUsed, ...planNotUsed]) {
+  for (const line of [
+    ...applied.lines,
+    ...(runs.workers ? keptWorkersLines(processes) : []),
+    ...notUsed,
+    ...planNotUsed,
+  ]) {
     const redacted = deps.redactor.redact(line);
     lines.push(redacted);
     deps.reporter.info(redacted);

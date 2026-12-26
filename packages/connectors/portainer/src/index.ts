@@ -31,7 +31,13 @@ export {
   type SwarmConfigSummary,
   type SwarmServiceSummary,
 } from "./client";
-export { type ContainerFigures, type ContainerLogLine, sinceAfter } from "./docker";
+export {
+  type ContainerFigures,
+  type ContainerLogLine,
+  incompleteLogWarning,
+  type ServiceLogResult,
+  sinceAfter,
+} from "./docker";
 export {
   createDrillStack,
   type DesiredDrillStack,

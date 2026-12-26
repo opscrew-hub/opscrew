@@ -64,6 +64,20 @@ jobs:
             require("node:fs").appendFileSync(process.env.GITHUB_OUTPUT, `file=${packed.filename}\n`);
             require("node:fs").appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${packed.filename}: \`${packed.integrity}\`\n`);
           '
+      # Claude Desktop's extension, for the GitHub release (docs/releasing.md, step 5). It is packed
+      # and started before the version goes to npm, so a broken one stops the release.
+      - name: Pack the Claude Desktop extension
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p dist
+          node scripts/pack-mcpb.mjs --release-version "$version" --out "dist/opscrew-$version.mcpb"
+          node scripts/pack-mcpb.mjs --check "dist/opscrew-$version.mcpb"
+          (cd dist && sha256sum "opscrew-$version.mcpb" | tee "opscrew-$version.mcpb.sha256" >> "$GITHUB_STEP_SUMMARY")
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: opscrew-mcpb
+          path: dist/opscrew-*.mcpb*
+          if-no-files-found: error
       - name: Stage it on npm
         working-directory: packages/cli
         env:

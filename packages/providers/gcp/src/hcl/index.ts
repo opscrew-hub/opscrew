@@ -30,7 +30,16 @@ import type { GcpTarget } from "@opscrew/plan-schema";
 import { gcpAppServiceOutputs, gcpDatabaseDiskGb, requireGcpAppServices } from "../app-services";
 import { serverMetadata } from "../compute-engine";
 import { GcpProviderError, gcpDbInstanceName, gcpSecretId, gcpServiceName } from "../connector";
+import { gcpBucketUsed } from "../file-access";
+import { type GcpProcesses, renderProcesses } from "../processes";
 import { renderDataTask } from "./data-task";
+import {
+  browserRules,
+  bucketName,
+  fileAccess,
+  fileKeyOutputs,
+  unfinishedUploadsRule,
+} from "./files";
 import { renderRelease } from "./release";
 
 export const GCP_PROVIDER_VERSION = "~> 8.0";
@@ -39,7 +48,7 @@ const GITHUB_SLUG_RE = /^[A-Za-z0-9_.-]+$/;
 const GITHUB_ENV_RE = /^[A-Za-z0-9_. -]+$/;
 const GITHUB_BRANCH_RE = /^[A-Za-z0-9_./-]+$/;
 
-export interface RenderGcpHclContext {
+export interface RenderGcpHclContext extends GcpProcesses {
   readonly appName: string;
   readonly environment: string;
   readonly target: GcpTarget;
@@ -59,8 +68,14 @@ export interface RenderGcpHclContext {
   readonly release?: ManagedCloudRelease;
   /** The rules already on the bucket (the contract's `fileRules`). */
   readonly fileRules?: ManagedCloudFileRules;
+  /** The app's bucket that is there already (the contract's `keptBucket`). */
+  readonly keptBucket?: string;
   /** What the state holds (the contract's `stateResources`). */
   readonly stateResources?: readonly string[];
+  /** The contract's: the server keeps the address Google Cloud lent it. */
+  readonly serverAddressUnknown?: boolean;
+  /** The contract's: the user's own reservation, which these files only read. */
+  readonly serverAddressReservedAs?: string;
   /** The database the app has already (the contract's `deployedDatabase`). */
   readonly deployedDatabase?: ManagedCloudDeployedDatabase;
   readonly github: {
@@ -199,6 +214,18 @@ provider "google" {
 function renderVariablesTf(ctx: RenderGcpHclContext): string {
   const port = ctx.containerPort ?? 3000;
   const projectDefault = ctx.target.pins.projectId ?? "replace-with-gcp-project-id";
+  const serverAddress =
+    ctx.target.compute === "compute-engine" &&
+    ctx.serverAddressUnknown !== true &&
+    ctx.serverAddressReservedAs === undefined
+      ? `
+variable "server_address" {
+  type        = string
+  description = "The address the server has already, set once to reserve it. Unset: the reserved one."
+  default     = null
+}
+`
+      : "";
   return `variable "project_id" {
   type        = string
   description = "Google Cloud project ID."
@@ -222,7 +249,7 @@ variable "region" {
   description = "Google Cloud region."
   default     = ${hclString(ctx.target.region)}
 }
-
+${serverAddress}
 variable "container_image" {
   type        = string
   description = "Initial bootstrap image; live revisions are deployed from Artifact Registry via keyless GitHub WIF."
@@ -423,10 +450,14 @@ resource "google_project_iam_member" "deploy_reads_project" {
 
 # Needed to sign in to a server that has a service account of its own.
 ${actAsRuntime}`
-      : `resource "google_project_iam_member" "deploy_role" {
-  project = var.project_id
-  role    = "roles/run.developer"
-  member  = "serviceAccount:\${google_service_account.deploy.email}"
+      : `# The deploy may change the app's own service, and no other app's in the project. Each worker and
+# job has the same beside it.
+resource "google_cloud_run_v2_service_iam_member" "deploy" {
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_run_v2_service.app.name
+  role     = "roles/run.developer"
+  member   = "serviceAccount:\${google_service_account.deploy.email}"
 }
 
 ${actAsRuntime}`;
@@ -548,11 +579,35 @@ volumes:
 EOF
 docker compose -f /opt/opscrew/compose.yml up -d
 `;
-    return `resource "google_compute_instance" "app" {
+    // Reserving the address a server has now keeps it, and the server itself doesn't change:
+    // https://docs.cloud.google.com/vpc/docs/reserve-static-external-ip-address#promote_ephemeral_ip
+    const lent = ctx.serverAddressUnknown === true;
+    const users = ctx.serverAddressReservedAs;
+    const reserved =
+      users === undefined
+        ? `# The server's own address: it stays when Google Cloud stops and starts the server.
+resource "google_compute_address" "app" {
+  name    = ${hclString(name)}
+  region  = var.region
+  address = var.server_address
+}
+
+`
+        : `# The server's address, which you reserved yourself: OpsCrew uses it and never deletes it.
+data "google_compute_address" "app" {
+  name   = ${hclString(users)}
+  region = var.region
+}
+
+`;
+    return `${lent ? "" : reserved}resource "google_compute_instance" "app" {
   name         = ${hclString(name)}
   machine_type = ${hclString(machineType)}
   zone         = "\${var.region}-a"
   tags         = ["opscrew-web"]
+
+  # Google Cloud changes a server's size only while it is stopped; the plan's approval says so.
+  allow_stopping_for_update = true
 
   metadata = {
     enable-oslogin = "TRUE"
@@ -568,7 +623,7 @@ docker compose -f /opt/opscrew/compose.yml up -d
 
   network_interface {
     subnetwork = google_compute_subnetwork.app.id
-    access_config {}
+    access_config {${lent ? "" : `\n      nat_ip = ${users === undefined ? "" : "data."}google_compute_address.app.address\n    `}}
   }
 
   metadata_startup_script = ${hclString(startupScript)}
@@ -854,7 +909,27 @@ export function gcpFilesKeptDays(target: Pick<GcpTarget, "components">): number 
   return typeof days === "number" ? Math.max(days, 7) : 7;
 }
 
-/** The name of the app's bucket. */
+/** `text` as a label's value, which Google takes in few characters. */
+export const gcpLabel = (text: string): string =>
+  text
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, "-")
+    .slice(0, 63);
+
+/** The marks of a bucket the app is, or was, let into; one from before that keeps its bytes. */
+const bucketLabels = (ctx: RenderGcpHclContext): string =>
+  !gcpBucketUsed(ctx.target)
+    ? ""
+    : `  # By these OpsCrew knows the bucket as this app's once nothing else of the app is left.
+  labels = {
+    managed-by  = "opscrew"
+    app         = ${hclString(gcpLabel(ctx.appName))}
+    environment = ${hclString(gcpLabel(ctx.environment))}
+  }
+
+`;
+
+/** The name of a bucket that OpsCrew 0.2.17 or before made. */
 export const gcpFilesBucket = (appName: string, environment: string) =>
   hashedGcpId("opscrew", `${appName}-${environment}-assets`, 63);
 
@@ -885,7 +960,7 @@ removed {
     : ""
 }`;
   }
-  return `  lifecycle_rule {
+  return `${unfinishedUploadsRule(ctx.target)}  lifecycle_rule {
     condition {
       days_since_noncurrent_time = ${gcpFilesKeptDays(ctx.target)}
       with_state                 = "ARCHIVED"
@@ -914,29 +989,32 @@ resource "terraform_data" "files_since" {
 function renderStorageTf(ctx: RenderGcpHclContext): string | undefined {
   const storage = ctx.target.components.storage;
   if (storage === undefined) return undefined;
-  const bucketName = gcpFilesBucket(ctx.appName, ctx.environment);
   const publicAccess = ctx.target.guardrails.privateStorage === false;
 
-  return `# Single-region GCS bucket co-located with Cloud Run (uniform access + public prevention)
+  const kept =
+    ctx.keptBucket === undefined
+      ? ""
+      : `# The app's bucket from before is still there, with its files.
+import {
+  to = google_storage_bucket.app
+  id = ${hclString(ctx.keptBucket)}
+}
+
+`;
+  return `${kept}# Single-region GCS bucket co-located with Cloud Run (uniform access + public prevention)
 resource "google_storage_bucket" "app" {
-  name                        = ${hclString(bucketName)}
+  name                        = ${bucketName(ctx)}
   location                    = var.region
   uniform_bucket_level_access = true
   public_access_prevention    = ${hclString(publicAccess ? "inherited" : "enforced")}
   force_destroy               = false
 
-  # A replaced or deleted file can be put back for as long as the database's backups are kept.
+${bucketLabels(ctx)}  # A replaced or deleted file can be put back for as long as the database's backups are kept.
   versioning {
     enabled = true
   }
 
-${oldVersionsRule(ctx)}
-resource "google_storage_bucket_iam_member" "runtime_object_user" {
-  bucket = google_storage_bucket.app.name
-  role   = "roles/storage.objectUser"
-  member = "serviceAccount:\${google_service_account.runtime.email}"
-}
-`;
+${browserRules(ctx)}${oldVersionsRule(ctx)}${fileAccess(ctx)}`;
 }
 
 function renderSecretsTf(ctx: RenderGcpHclContext): string | undefined {
@@ -1151,7 +1229,7 @@ output "artifact_registry_repository" {
 output "app_endpoint" {
   value = local.app_endpoint
 }
-${acmeOutput}${gcpAppServiceOutputs(ctx.target)}${filesOutput}`;
+${acmeOutput}${gcpAppServiceOutputs(ctx.target)}${filesOutput}${fileKeyOutputs(ctx.target)}`;
 }
 
 /** A name a shell and Cloud Run take for an environment variable. */
@@ -1216,6 +1294,7 @@ export function renderGcpHcl(ctx: RenderGcpHclContext): readonly ManagedCloudRen
   const db = renderDatabaseTf(ctx);
   if (db !== undefined) files.push({ path: "database.tf", content: db, kind: "iac" });
   files.push(...renderDataTask(ctx), ...renderRelease(ctx));
+  if (ctx.target.compute === "cloud-run") files.push(...renderProcesses(ctx, ctx));
 
   const cache = renderCacheTf(ctx);
   if (cache !== undefined) files.push({ path: "cache.tf", content: cache, kind: "iac" });

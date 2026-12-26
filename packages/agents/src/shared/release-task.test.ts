@@ -11,11 +11,13 @@ import type { ManagedCloudProviderId } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { runGcpDesign } from "../gcp/design";
+import { deployRights } from "../testing/cloud-run-rights";
 import type { ScriptedApprovalHandler } from "../testing/deps";
 import {
   MANAGED_CLOUDS,
   type ManagedCloudProjectOptions,
   managedCloudProject,
+  provisionWithValues,
 } from "../testing/managed-cloud";
 import { releaseTaskText } from "./release-task";
 
@@ -79,6 +81,11 @@ interface World {
   conflicts?: number;
   /** Words of a call that the cloud refuses. */
   refuses?: string;
+  /** Google Cloud: what the login of the deploys may change ({@link deployRights}). */
+  rights?: readonly string[];
+  /** Google Cloud: words of a call for which that login has no rights, and that has no answer. */
+  denied?: string;
+  quiet?: string;
   /** The cloud takes the order to stop the command, which goes on all the same. */
   stays?: boolean;
   /** For how many seconds another deploy is at work on the server. */
@@ -161,22 +168,42 @@ def fake_cloud(command, words):
     return answer(command, {"events": [{"message": line} for line in LINES]})
 `,
   gcp: `
+import urllib.error, urllib.parse
+def has_rights(job, form):
+    """Whether the deploy's login may do it: the infrastructure gives it rights on single jobs."""
+    return f"jobs/{job}" in WORLD["rights"] and not (WORLD.get("denied") and WORLD["denied"] in form)
 def fake_cloud(command, words):
-    what = " ".join(words[:4])
-    if what == "run jobs executions list": return answer(command, [{"status": {}}] if busy() else [])
-    if what.startswith("run jobs update"): return answer(command, {})
-    if what.startswith("run jobs execute "):
-        begins()
-        return answer(command, {"metadata": {"name": "release-1"}})
-    if what == "run jobs executions cancel":
+    if words == ["auth", "print-access-token"]: return subprocess.CompletedProcess(command, 0, "synthetic\\n", "")
+    if words[:2] == ["logging", "read"]: return answer(command, [{"textPayload": line} for line in reversed(LINES)])
+    # Of runs, gcloud asks the project: nobody has rights on all of it.
+    if words[2] not in ("update", "execute") or not has_rights(words[3], " ".join(words)):
+        return subprocess.CompletedProcess(command, 1, "", f"ERROR: (gcloud) PERMISSION_DENIED: Permission 'run.jobs.{words[2]}' denied on resource.\\n")
+    if words[2] == "update": return answer(command, {})
+    begins()
+    return answer(command, {"metadata": {"name": "release-1"}})
+def fake_run_api(request, timeout):
+    address, _, query = request.full_url.partition("?")
+    start = "https://run.googleapis.com/v2/projects/acme-1/locations/europe-west1/jobs/"
+    assert address.startswith(start) and request.get_header("Authorization") == "Bearer synthetic", address
+    job, _, rest = address[len(start):].partition("/executions")
+    form = f"{request.get_method()} executions{rest}"
+    calls.append(["api", form])
+    if WORLD.get("quiet") and WORLD["quiet"] in form: raise TimeoutError()
+    if not has_rights(job, form): raise urllib.error.HTTPError(address, 403, "", {}, io.BytesIO(b"{}"))
+    if form == "GET executions":
+        # What ended long ago comes first, on a page of its own.
+        if "pageToken=" not in query: out = {"executions": [{"completionTime": "2026-12-24T00:00:00Z"}], "nextPageToken": "a/b"}
+        else: out = {"executions": [{}]} if busy() else {}
+        assert "pageToken=" not in query or query.endswith("a%2Fb"), query
+    elif form == "POST executions/release-1:cancel":
         if not WORLD.get("stays"): stopped.append(1)
-        return answer(command, {})
-    if what == "run jobs executions describe":
-        if its_state() == "runs": return answer(command, {"status": {}})
-        well = {"type": "Completed", "status": "True" if END == 0 else "False", "message": "The container exited with an error."}
-        return answer(command, {"status": {"completionTime": "2026-12-25T00:00:00Z", "conditions": [well]}})
-    assert words[:2] == ["logging", "read"], words
-    return answer(command, [{"textPayload": line} for line in reversed(LINES)])
+        out = {}
+    else:
+        assert form == "GET executions/release-1", form
+        well = {"type": "Completed", "state": "CONDITION_SUCCEEDED" if END == 0 else "CONDITION_FAILED", "message": "The container exited with an error."}
+        out = {} if its_state() == "runs" else {"completionTime": "2026-12-25T00:00:00Z", "conditions": [{"type": "Started", "state": "CONDITION_SUCCEEDED"}, well]}
+    return io.BytesIO(json.dumps(out).encode())
+urllib.request.urlopen = fake_run_api
 `,
   azure: `
 def fake_cloud(command, words):
@@ -266,6 +293,7 @@ function ranStep(cloud: ManagedCloudProviderId, step: Step, world: World, known 
     "steps.build.outputs.image": IMAGE,
     "steps.names.outputs.unique": "0a1b2c3d",
     "vars.AZURE_SUBSCRIPTION_ID": "sub-1",
+    "vars.GCP_PROJECT_ID": "acme-1",
     ...known,
   };
   const env = Object.entries(step.env ?? {}).map(([name, value]) => [
@@ -289,13 +317,64 @@ const inContainer = (given: readonly string[]) => given.slice(given.indexOf("ops
 const OWN = 2;
 const RUNS = ["docker-entrypoint.sh", "npx", "prisma", "migrate", "deploy"];
 
+it.skipIf(python === undefined)(
+  "the release command on AWS signs in to the app's bucket as the app does",
+  async () => {
+    const variable = { name: "S3_BUCKET", files: ["src/files.ts"], clientExposed: false };
+    const facts: ManagedCloudProjectOptions["facts"] = {
+      build: { releaseCommand: COMMAND },
+      services: [{ kind: "s3", evidence: ["dependency:@aws-sdk/client-s3"] }],
+      objectStorage: {
+        client: "@aws-sdk/client-s3",
+        presignedUploads: false,
+        variables: ["S3_BUCKET"],
+      },
+      envVars: [{ ...variable, secretLikely: false }],
+    };
+    const task = async (steps: Step[]) => {
+      const step = steps.find(({ name }) => name === NAME);
+      const [given = []] = words(
+        await ranStep("aws", step as Step, {}),
+        "ecs",
+        "register-task-definition",
+      );
+      return JSON.parse(given[given.indexOf("--cli-input-json") + 1] ?? "");
+    };
+    const { plan } = await managedCloudProject("aws", { facts, deployed: false });
+    const outputs = {
+      app_endpoint: "https://shop.example",
+      files: { bucket: "opscrew-files-shop", since: "2026-12-25T00:00:00Z" },
+    };
+    const made = await managedCloudProject("aws", {
+      facts,
+      outputs,
+      deployed: false,
+      edit: () => plan,
+    });
+    await provisionWithValues("aws", made.deps, { plan, engine: made.engine });
+    const text = await readFile(join(made.deps.paths.root, plan.cicd.workflowPath), "utf8");
+    const its = await task(
+      (parse(text) as { jobs: { deploy: { steps: Step[] } } }).jobs.deploy.steps,
+    );
+    const [container] = its.containerDefinitions;
+    const { secrets = [], environment = [] } = container;
+    const names = [...secrets, ...environment].map(({ name }: { name: string }) => name);
+    expect(names).toEqual(expect.arrayContaining(["S3_BUCKET", "AWS_REGION"]));
+    expect(its.taskRoleArn).toBe("arn:aws:iam::1:role/opscrew-shop-api-prod-ecs-app");
+    // Without a bucket there is no such role.
+    expect(await task((await app("aws")).steps)).not.toHaveProperty("taskRoleArn");
+  },
+);
+
 describe.each(MANAGED_CLOUDS)("the release command on %s", (id) => {
   const skip = python === undefined;
   const run = async (world: World = {}, called = NAME) => {
-    const { steps } = await app(id);
+    const { steps, file } = await app(id);
     const step = steps.find(({ name }) => name === called);
     expect(step).toBeDefined();
-    return { steps, ran: await ranStep(id, step as Step, world) };
+    const files = [await file("iam.tf"), await file("compute.tf"), await file("release.tf")];
+    const rights = id === "gcp" ? deployRights(files.join("\n")) : [];
+    return { steps, rights, ran: await ranStep(id, step as Step, { rights, ...world }) };
   };
 
   it("is planned, and each deploy runs it between the image's push and the new version", async () => {
@@ -447,7 +526,7 @@ describe.each(MANAGED_CLOUDS)("the release command on %s", (id) => {
     const { ran } = await run({ end: "hangs" });
     expect(ran.status).toBe(1);
     expect(ran.out).toMatch(/took longer than 30 minutes, so it was stopped/);
-    const stop = { aws: ["ecs", "stop-task"], gcp: ["run", "jobs", "executions", "cancel"] };
+    const stop = { aws: ["ecs", "stop-task"], gcp: ["POST executions/release-1:cancel"] };
     const asked =
       id === "azure"
         ? ran.calls.filter((call) => call.join(" ").includes("/executions/release-1/stop?"))
@@ -507,6 +586,48 @@ describe.each(MANAGED_CLOUDS)("the release command on %s", (id) => {
     expect(never.out).toMatch(/title=The release command did not run::.*earlier deploy still runs/);
     expect(never.out).not.toMatch(/migration that stopped halfway/);
   });
+
+  it.skipIf(skip || id !== "gcp")("runs with rights on its own job alone", async () => {
+    const { ran, rights } = await run();
+    expect(ran.status).toBe(0);
+    expect(rights.map((one) => one.replace(/\/.*/, "")).sort()).toEqual(["jobs", "services"]);
+    // The one of another app in the same project.
+    const other = (await run({ rights: ["jobs/opscrew-release-other-prod-0a1b2c"] })).ran;
+    expect(other.status).toBe(1);
+    expect(other.out).toMatch(
+      /title=The release command did not run::.* no rights on the Cloud Run job/,
+    );
+    expect(words(other, "run")).toEqual([]);
+  });
+
+  it.skipIf(skip || id !== "gcp").each([
+    ["GET executions", "did not run"],
+    ["run jobs update", "did not run"],
+    ["run jobs execute", "did not run"],
+    ["GET executions/release-1", "failed::It was started and may still run"],
+  ])("stops at once without rights for %s", async (denied, how) => {
+    // The first question has nothing after it.
+    const only = denied === "GET executions" ? { rights: [] } : { denied };
+    const { ran } = await run({ end: "hangs", ...only });
+    expect(ran.status).toBe(1);
+    expect(ran.out).toContain(`::error title=The release command ${how}`);
+    expect(ran.out).toMatch(
+      /no rights on .* some minutes later\. Otherwise run opscrew provision, and merge the deploy workflow/,
+    );
+    expect(ran.seconds).toBeLessThan(60);
+  });
+
+  it.skipIf(skip || id !== "gcp")(
+    "never takes no answer for the end of an earlier one",
+    async () => {
+      const { ran } = await run({ quiet: "GET executions" });
+      expect(ran.status).toBe(1);
+      expect(ran.out).toContain("Google Cloud didn't say whether it does");
+      expect(ran.out).not.toContain("no rights");
+      expect(words(ran, "run")).toEqual([]);
+      expect(ran.seconds).toBeGreaterThan(30 * 60);
+    },
+  );
 
   it.skipIf(skip)("doesn't run when the cloud refuses the start", async () => {
     const refuses = { aws: "run-task", gcp: "jobs execute", azure: "/start?" }[id];
@@ -590,10 +711,8 @@ describe.each(SERVERS)("the release command on a server of $id", ({ id, compute 
       .map((step) => {
         if (id === "gcp") return { step, program: String(step.env?.PROGRAM) };
         // The step puts the release command's own part between two of the script's.
-        const script = (step.run ?? "").replace(
-          /^OPSCREW_SERVER\n {2}printf .*"\$RELEASE_PROGRAM"\n {2}cat <<'OPSCREW_SERVER'\n/m,
-          () => String(step.env?.RELEASE_PROGRAM),
-        );
+        const parts = ["SERVER_SCRIPT", "RELEASE_PROGRAM", "SERVER_SCRIPT_END"];
+        const script = parts.map((name) => step.env?.[name] ?? "").join("");
         const found = /<<'OPSCREW_PROGRAM'\n([\s\S]*?)\nOPSCREW_PROGRAM/.exec(script);
         return { step, program: found?.[1] ?? "" };
       });

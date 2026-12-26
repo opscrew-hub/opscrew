@@ -26,10 +26,29 @@ import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
 import { applyCloudChoices, withKeptGuardrails } from "../design/cloud-choices";
+import {
+  CONTAINER_APPS,
+  cheaperOf,
+  processLoad,
+  withProcessPrice,
+} from "../design/cloud-process-load";
+import {
+  designCloudProcesses,
+  keptWorkersLines,
+  processesOn,
+  processWarnings,
+  withCronNeeds,
+  withServerFor,
+} from "../design/cloud-processes";
 import { withDatabaseTls } from "../design/database-tls";
-import { idleProcesses } from "../design/idle-processes";
+import { computeRuns } from "../design/idle-processes";
 import { withManagedApp } from "../design/managed-app";
-import { managedPhpBuild, managedPhpNotes, planPhpFieldsNotUsed } from "../design/managed-php";
+import {
+  managedPhpBuild,
+  managedPhpNotes,
+  planPhpFieldsNotUsed,
+  setsPhp,
+} from "../design/managed-php";
 import { phpSetFlags } from "../design/php-runtime";
 import { appPortFor, noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
@@ -339,23 +358,33 @@ export async function runAzureDesign(
       rawDeclared?.app?.healthCheck === undefined ? undefined : declaredPath,
     );
   }
-  const { declared, notUsed } = declaredForTarget(
-    rawDeclared,
-    "managed-cloud",
-    "Azure",
-    declaredPath,
-  );
-  const facts = withDeclaredFacts(rawFacts, declared);
+  const declaredFor = (runs: { workers?: boolean; cron?: boolean }) =>
+    declaredForTarget(rawDeclared, "managed-cloud", "Azure", declaredPath, runs);
+  const facts = withDeclaredFacts(rawFacts, declaredFor({ workers: true }).declared);
   const requirements = options.requirements ?? (await readEnvironmentRequirements(deps.paths));
   const plugin = await loadAzurePlugin(deps, options);
   const nowIso = deps.clock.now().toISOString();
 
+  // The app's workers and scheduled jobs (110), by the same rules as on a server.
+  const processes = designCloudProcesses({
+    facts,
+    requirements,
+    declared: rawDeclared,
+    previous,
+    app: deps.paths.app,
+    cloud: "azure",
+    php: setsPhp({ ...rawDeclared?.app?.build, ...phpSetFlags(options.setFlags).settings }),
+  });
+  const load = processLoad(processes, previous?.app.memoryMb ?? 512, CONTAINER_APPS);
+  const pricing = {
+    applyOverrides: plugin.applyOverrides,
+    parse: (target: unknown) => AzureTargetSchema.parse(target),
+  };
   const recommendedPreset = defaultPresetFor(requirements);
   const designedByPreset = new Map<
     AzurePreset,
     {
       target: AzureTarget;
-      estimatedMonthlyUsd: number;
       costLines: readonly ManagedCloudCostLine[];
       costTrapWarnings: readonly string[];
       notes: readonly string[];
@@ -363,12 +392,33 @@ export async function runAzureDesign(
   >();
 
   for (const preset of PRESETS) {
-    const raw = plugin.designTarget({ facts, requirements, preset });
-    const validatedTarget = AzureTargetSchema.parse(raw.target);
+    // App Service runs neither, so the lean design then has a server (plan decision 2).
+    const raw = plugin.designTarget({
+      facts,
+      requirements,
+      preset,
+      runsWorkers: processes.any,
+    });
+    const designed = AzureTargetSchema.parse(raw.target);
+    // Each option's price is that of a server which holds them.
+    const held = AzureTargetSchema.parse(
+      withServerFor(plugin, { target: designed, processes, previous }).target,
+    );
+    const validatedTarget =
+      processes.any && preset === "lean" && held.compute === "vm-compose"
+        ? cheaperOf(pricing, { designed, server: held, load })
+        : withProcessPrice(pricing, held, load);
     designedByPreset.set(preset, {
       target: validatedTarget,
-      estimatedMonthlyUsd: raw.estimatedMonthlyUsd,
-      costLines: raw.costLines,
+      costLines:
+        validatedTarget.components.compute?.monthlyCostUsd ===
+        designed.components.compute?.monthlyCostUsd
+          ? raw.costLines
+          : Object.entries(validatedTarget.components).map(([component, c]) => ({
+              component,
+              label: c.service,
+              monthlyUsd: c.monthlyCostUsd,
+            })),
       costTrapWarnings: raw.costTrapWarnings,
       notes: raw.notes,
     });
@@ -545,6 +595,21 @@ export async function runAzureDesign(
   }
   // Always there, so that a plan without it is known as one from before.
   finalTarget = { ...finalTarget, choices: chosen };
+  const server = withServerFor(plugin, {
+    target: finalTarget,
+    processes,
+    previous,
+    choices: chosen,
+    deployed,
+  });
+  finalTarget = AzureTargetSchema.parse(server.target);
+  lines.push(...server.lines);
+  warnings.push(...server.warnings);
+  finalTarget = withProcessPrice(pricing, finalTarget, load);
+  if (finalTarget.compute === "container-apps") {
+    if (load.refused !== undefined) throw load.refused;
+    lines.push(...load.lines);
+  }
   // Azure takes a change of it while the database runs, without a restart. Its MySQL is 8.4, whose
   // new logins sign in with `caching_sha2_password`.
   const tls = withDatabaseTls(finalTarget, {
@@ -586,8 +651,10 @@ export async function runAzureDesign(
   // Also of the sizes that the deployed app keeps.
   const priced = plugin.applyOverrides({ target: finalTarget, setFlags: [] }).warnings;
   warnings.push(...priced.filter((warning) => !warnings.includes(warning)));
-  const idle = idleProcesses("azure", rawFacts, rawDeclared);
-  if (idle !== undefined) warnings.push(idle);
+  const runs = computeRuns(finalTarget.compute);
+  const { declared, notUsed } = declaredFor(runs);
+  warnings.push(...processWarnings(finalTarget.compute, facts, processes));
+  if (runs.workers) warnings.push(...processes.warnings);
   const php = managedPhpNotes({
     cloud: "azure",
     compute: finalTarget.compute,
@@ -654,7 +721,7 @@ export async function runAzureDesign(
     ...planEnvironment(envName, options.environment ?? previous?.environment),
     target: finalTarget,
     designOption: `azure-${chosenPreset}`,
-    processes: { workers: [], cron: [] },
+    processes: processesOn(finalTarget.compute, processes),
     services: [],
     externalServices: [],
     cost: finalCost,
@@ -703,7 +770,12 @@ export async function runAzureDesign(
   }
 
   const applied = applyDeclared(basePlan, declared, rawFacts);
-  const plan = applied.plan;
+  const needs = withCronNeeds(applied.plan, facts, previous);
+  const { plan } = needs;
+  for (const warning of needs.warnings) {
+    warnings.push(warning);
+    deps.reporter.warn(warning);
+  }
   // PHP fields edited in plan.yaml, which a managed design doesn't read (T8311 review L1).
   const planNotUsed =
     previous?.target.provider === "azure"
@@ -715,7 +787,12 @@ export async function runAzureDesign(
       ? `Of services from ${declaredPath}, Azure uses only PostgreSQL's extensions.`
       : line,
   );
-  for (const line of [...applied.lines, ...declaredNotUsed, ...planNotUsed]) {
+  for (const line of [
+    ...applied.lines,
+    ...(runs.workers ? keptWorkersLines(processes) : []),
+    ...declaredNotUsed,
+    ...planNotUsed,
+  ]) {
     const redacted = deps.redactor.redact(line);
     lines.push(redacted);
     deps.reporter.info(redacted);

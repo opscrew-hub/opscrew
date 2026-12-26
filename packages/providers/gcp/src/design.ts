@@ -5,9 +5,10 @@
  * - Cloud Run v2 default (Direct VPC Egress `PRIVATE_RANGES_ONLY`, zero legacy VPC connector VMs)
  * - Private Cloud SQL (`ipv4_enabled = false`, zero public IPv4 fee)
  * - Memorystore for Valkey (`google_memorystore_instance`, NEVER legacy `google_redis_instance`)
- * - Only what OpsCrew sets up: a bucket or a message broker is the user's to give (issue #540)
+ * - Only what OpsCrew sets up: a message broker is the user's to give (issue #540)
  * - Secret Manager shells ONLY (populated out-of-band)
  */
+import type { ManagedCloudAppBucket } from "@opscrew/contracts";
 import type {
   GcpComponentDecision,
   GcpComputeKind,
@@ -18,6 +19,7 @@ import type {
   Requirements,
 } from "@opscrew/plan-schema";
 import { gcpCacheMonthlyUsd, gcpDatabaseMonthlyUsd, requireGcpAppServices } from "./app-services";
+import { gcpBucketDecision } from "./file-access";
 import {
   estimateGcpMonthlyCost,
   GCP_UNIT_RATES_USD,
@@ -32,6 +34,8 @@ export interface DesignGcpInput {
   readonly requirements: Requirements;
   readonly preset?: GcpPreset;
   readonly pins?: Partial<GcpPins>;
+  /** The bucket to make for the app's files, and let it into (feature 109). Absent: none. */
+  readonly appBucket?: ManagedCloudAppBucket;
 }
 
 export interface DesignGcpResult {
@@ -201,12 +205,11 @@ export function designGcpTarget(input: DesignGcpInput): DesignGcpResult {
     };
   }
 
-  const notMade: string[] = [];
-  if (hasService(input.facts, "s3")) {
-    notMade.push(
-      "The app stores files in S3, and OpsCrew creates no bucket for it on Google Cloud. Give the app a bucket you have, with its name and keys as the app's variables.",
-    );
+  if (input.appBucket !== undefined) {
+    components.storage = gcpBucketDecision(input.appBucket, region);
   }
+
+  const notMade: string[] = [];
   if (hasService(input.facts, "amqp")) {
     notMade.push(
       "The app uses a message broker (AMQP), which OpsCrew doesn't set up on Google Cloud. Give the app the address of one you have, as one of its variables.",

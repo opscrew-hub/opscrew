@@ -1,5 +1,7 @@
 import type { ApprovalRequest, Currency, VpsProviderId } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
+import { edgeProvider } from "@opscrew/edge-providers";
+import { thirdPartyEdgeId } from "@opscrew/iac-templates";
 import type { CostEstimate, DeployPlan } from "@opscrew/plan-schema";
 import { noServerCost, sharedServerCostItem } from "../design/own";
 import { providerProfile } from "../providers";
@@ -65,20 +67,37 @@ export function providerWords(provider: VpsProviderId): { name: string; noun: st
 /** The app's AAAA record in the DNS module. */
 export const AAAA_RECORD = "module.dns.cloudflare_dns_record.aaaa[0]";
 
+/** The app's AAAA record at a third-party DNS provider (#607). */
+export const EDGE_AAAA_RECORD = /^module\.(edge|dns)\.\w+\.aaaa\[0\]$/;
+
 /** True when OpsCrew manages the app's DNS records (Cloudflare with a domain). */
 export function managedDns(plan: Pick<DeployPlan, "dns">): boolean {
   return plan.dns.provider === "cloudflare" && plan.dns.domain !== undefined;
 }
 
 /**
+ * True when the infrastructure switches the app: its records on Cloudflare, or a third-party
+ * provider's origin server or records (#607).
+ */
+export function rootSwitches(plan: Pick<DeployPlan, "dns">): boolean {
+  return managedDns(plan) || thirdPartyEdgeId(plan) !== undefined;
+}
+
+/** The third-party edge in front of the app, or the provider that has its records, by name. */
+export function edgeName(plan: Pick<DeployPlan, "dns">): string {
+  return edgeProvider(thirdPartyEdgeId(plan) ?? "").displayName;
+}
+
+/**
  * True when the old app stays stopped beyond the maintenance window: data is copied (`copies`)
- * and OpsCrew does not switch the records (Cloudflare, or OpsCrew Managed DNS, #187), so the app
+ * and OpsCrew does not switch the records (Cloudflare, OpsCrew Managed DNS, #187, or a third-party
+ * edge or DNS provider, #607), so the app
  * is offline until the user's own DNS change (or, without a domain, the users' move to the new
  * address) has taken effect.
  */
 export function downtimeUntilDnsChange(plan: Pick<DeployPlan, "dns">, copies: boolean): boolean {
   const switchedByOpsCrew =
-    managedDns(plan) || (plan.dns.provider === "dnssrv" && plan.dns.domain !== undefined);
+    rootSwitches(plan) || (plan.dns.provider === "dnssrv" && plan.dns.domain !== undefined);
   return copies && !switchedByOpsCrew;
 }
 
