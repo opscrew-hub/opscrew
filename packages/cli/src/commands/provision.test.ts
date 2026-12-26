@@ -5,6 +5,7 @@ import {
   FAKE_SOPS,
   FakeEngine,
   FakeGitHub,
+  FakeGitPlatform,
   FakeSops,
   fakeSharedCloudflare,
   planJsonFor,
@@ -85,6 +86,8 @@ interface Setup {
   sops?: FakeSops;
   /** GitHub, kept between runs (its pull requests). */
   github?: FakeGitHub;
+  /** The repository's platform when it isn't GitHub. */
+  gitPlatform?: FakeGitPlatform;
 }
 
 /** A non-interactive context (the real `--approve`/`--yes` handler) with deploy fakes attached. */
@@ -101,11 +104,12 @@ function context(p: DeployProject, options: Setup = {}) {
     },
   });
   withServices(ctx, {
-    provision: provisionServices(
-      engine,
-      github,
-      options.zone === undefined ? {} : { sharedCloudflare: fakeSharedCloudflare(options.zone) },
-    ),
+    provision: provisionServices(engine, github, {
+      ...(options.zone === undefined
+        ? {}
+        : { sharedCloudflare: fakeSharedCloudflare(options.zone) }),
+      ...(options.gitPlatform === undefined ? {} : { gitPlatform: options.gitPlatform.client }),
+    }),
   });
   return { ctx, engine, github, runner };
 }
@@ -589,6 +593,39 @@ describe.skipIf(GIT === undefined)("opscrew provision", () => {
       expect(committed).toContain("ENC[AES256_GCM");
       expect(committed).not.toContain(identity);
       expect(await auditText(project)).not.toContain(identity);
+    });
+
+    it("in a run on Bitbucket, --plan-only prints the --confirm the stored key needs", async () => {
+      const plan = testPlan({ userSecret: false });
+      project = await deployProject(
+        DeployPlanSchema.parse({
+          ...plan,
+          dns: { provider: "none", proxied: false },
+          cicd: { provider: "bitbucket-pipelines", registry: "bitbucket-packages", branch: "main" },
+        }),
+      );
+      await git(
+        project.env,
+        project.root,
+        ...["remote", "set-url", "origin", "git@bitbucket.org:acme/shop.git"],
+      );
+      project.env.OPSCREW_ACTIONS_RUN = "1";
+      const planned = context(project, { gitPlatform: new FakeGitPlatform() });
+      expect(await run(planned.ctx, "provision", "--plan-only", "--yes"), planned.ctx.errors).toBe(
+        0,
+      );
+      const hash = printedHash(planned.ctx.output);
+      expect(planned.ctx.output).toContain(
+        `    opscrew provision --approve ${hash} --yes --confirm acme/shop\n`,
+      );
+      expect(`${planned.ctx.output}${planned.ctx.errors}`).toContain(
+        "Everyone who can push to acme/shop will be able to read these secrets",
+      );
+
+      const refused = context(project, { gitPlatform: new FakeGitPlatform() });
+      expect(await run(refused.ctx, "provision", "--approve", hash, "--yes")).not.toBe(0);
+      expect(refused.ctx.errors).toContain("Nothing was changed.");
+      expect(refused.engine.applied).toEqual([]);
     });
 
     /** The age recipients the copy in the deploy-setup pull request is encrypted to. */
