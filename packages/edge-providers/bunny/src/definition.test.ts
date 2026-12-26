@@ -212,7 +212,7 @@ describe("@opscrew/edge-provider-bunny", () => {
     it("leaves /wp-admin and /wp-login.php open in the module, and still blocks the rest", () => {
       const main = BUNNY_EDGE_MODULE_FILES["main.tf"] ?? "";
       const [, wordpress, others] =
-        /patterns = var\.wordpress \? concat\(([\s\S]*?)\n\s+\) : \[([^\]]*)\]/.exec(main) ?? [];
+        /var\.wordpress \? concat\(([\s\S]*?)\n\s+\) : \[([^\]]*)\]/.exec(main) ?? [];
       const patterns = (list: string | undefined) =>
         [...(list ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1]);
       expect(patterns(wordpress)).toEqual([
@@ -238,8 +238,7 @@ describe("@opscrew/edge-provider-bunny", () => {
     // T8315: Jetpack and the WordPress mobile apps call /xmlrpc.php.
     it("leaves xmlrpc.php open too with wordpress_xmlrpc, off by default, and nothing else", () => {
       const main = BUNNY_EDGE_MODULE_FILES["main.tf"] ?? "";
-      const [, wordpress] =
-        /patterns = var\.wordpress \? concat\(([\s\S]*?)\n\s+\) : \[/.exec(main) ?? [];
+      const [, wordpress] = /var\.wordpress \? concat\(([\s\S]*?)\n\s+\) : \[/.exec(main) ?? [];
       expect((wordpress ?? "").split("\n").map((line) => line.trim())).toEqual([
         "",
         '["*/.env*", "*/.git/*"],',
