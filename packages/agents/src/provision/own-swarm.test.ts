@@ -16,6 +16,7 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import type { PhaseDeps } from "../context";
 import { requireDataEncryptionSupported } from "../design/data-encryption";
 import { withDesignedSnapshots } from "../design/snapshots";
@@ -98,6 +99,42 @@ function swarmInspectStdout(opts: {
   ].join("\n");
 }
 
+/** What the manager says of the stack file `stack` once each of its services runs, or has ended. */
+function runningState(command: string, stack: string): string {
+  const name = /STACK='([^']*)'/.exec(command.replaceAll("'\\''", "'"))?.[1] ?? "";
+  const { services } = parse(stack) as {
+    services: Record<
+      string,
+      {
+        environment?: Record<string, string>;
+        deploy: { replicas: number; restart_policy: { condition: string } };
+      }
+    >;
+  };
+  const lines = Object.entries(services).flatMap(([service, { environment, deploy }], index) => {
+    const once = deploy.restart_policy.condition === "none";
+    const said = {
+      name: `${name}_${service}`,
+      replicas: deploy.replicas,
+      update: "",
+      run: environment?.OPSCREW_RUN ?? "",
+    };
+    const task = {
+      id: String(index).padStart(25, "0"),
+      state: once ? "complete" : "running",
+      exit: once ? 0 : null,
+      error: "",
+    };
+    return [
+      `service ${JSON.stringify(said)}`,
+      "spec now",
+      `task ${JSON.stringify(task)}`,
+      "made now",
+    ];
+  });
+  return [...lines, "end"].join("\n");
+}
+
 function makeFakeRemote(
   inspectOut: string,
   /** Whether the manager can read the app's image, as it answers. */
@@ -107,6 +144,7 @@ function makeFakeRemote(
   calls: { cmd: string; input?: string }[];
 } {
   const calls: { cmd: string; input?: string }[] = [];
+  let stack = "";
   const remote: RemoteExec = {
     host: "203.0.113.10",
     async run(command, options): Promise<CommandResult> {
@@ -122,6 +160,10 @@ function makeFakeRemote(
       }
       if (command.includes("id -u")) {
         return { exitCode: 0, stdout: "0\n", stderr: "", timedOut: false };
+      }
+      if (command.includes("swarm-write-file")) stack = String(options?.input ?? "");
+      if (command.includes("swarm-state")) {
+        return { exitCode: 0, stdout: runningState(command, stack), stderr: "", timedOut: false };
       }
       return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
     },

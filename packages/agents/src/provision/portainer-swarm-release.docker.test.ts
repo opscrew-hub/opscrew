@@ -202,8 +202,8 @@ describe.skipIf(SKIP !== undefined)("a deploy in stages to a Swarm in Portainer"
       app,
       appNames: plan.app.env.map(({ name }) => name),
       opscrew: {
-        [PORTAINER_STACK_VARIABLES.dbUser]: "shop",
-        [PORTAINER_STACK_VARIABLES.dbName]: "shop",
+        [PORTAINER_STACK_VARIABLES.dbUser]: "app",
+        [PORTAINER_STACK_VARIABLES.dbName]: "app",
         [PORTAINER_STACK_VARIABLES.dbPassword]: randomBytes(16).toString("hex"),
         ...Object.fromEntries(secrets),
       },
