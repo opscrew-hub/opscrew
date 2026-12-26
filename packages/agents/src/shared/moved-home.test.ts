@@ -82,10 +82,18 @@ function keysUsed(runner: ScriptedRunner): string[] {
     .map(({ args }) => args[args.indexOf("-i") + 1] ?? "");
 }
 
+/** An app `verify` saw running, so `status` reads its containers. */
+const DEPLOYED = {
+  lastApplyAt: "2026-10-14T11:00:00.000Z",
+  firstDeployAt: "2026-10-14T11:20:00.000Z",
+};
+
 /** The app on a server OpsCrew created, its database on the user's own server `data`. */
 const extraServerPlan = (): DeployPlan => ({
-  ...networked(splitPlan({ data: "own" })).plan,
-  deployment: { lastApplyAt: "2026-10-14T11:00:00.000Z" },
+  ...networked(splitPlan({ data: "own" }), {
+    data: { udpPortsInUse: [], wireguardInterfaces: [] },
+  }).plan,
+  deployment: DEPLOYED,
 });
 
 const services = { github: fakeRuns() };
@@ -123,6 +131,17 @@ describe("the deploy key of a server the user owns, after its folder moved", () 
       expect(keysUsed(moved.runner)).toEqual([]);
     });
   }
+
+  it("opscrew status says a missing key is missing, before it connects", async () => {
+    const plan = { ...ownPlan({ deployed: true }), deployment: DEPLOYED };
+    const moved = await movedProject(plan);
+    await rm(moved.deps.paths.files.deployKey);
+    const { lines } = await componentStatusReport(moved.deps, plan, { services });
+    expect(lines.join("\n")).toContain(
+      "that OpsCrew should log in to your server with is not on this computer.",
+    );
+    expect(keysUsed(moved.runner)).toEqual([]);
+  });
 
   it("opscrew status reads an extra server with the key in today's folder", async () => {
     const plan = extraServerPlan();
