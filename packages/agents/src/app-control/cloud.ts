@@ -137,12 +137,12 @@ function cloudRequest(input: {
   };
 }
 
-/** Waits until the app runs and answers; what is still wrong with it after the last look. */
+/** Waits until the app runs and answers. `wrong`: what still is after the last look. `asked`: whether it has an address to ask. */
 async function answers(
   run: SnapshotRun,
   engine: IacEngine | undefined,
   wait: { now: () => number; sleep: (ms: number) => Promise<void> },
-): Promise<string | undefined> {
+): Promise<{ readonly wrong?: string; readonly asked: boolean }> {
   const { deps, plan } = run;
   const options = { plan, ...(engine === undefined ? {} : { engine }) };
   const { provider } = plan.target;
@@ -159,12 +159,14 @@ async function answers(
       const { checks } = await look();
       // An alarm goes off by the stop itself, and ends minutes later.
       const bad = checks.filter(({ id, ok }) => !ok && !id.endsWith("-alarms"));
-      if (bad.length === 0) return undefined;
+      if (bad.length === 0) return { asked: checks.some(({ id }) => id.endsWith("-endpoint")) };
       wrong = bad.map(({ detail }) => detail).join("; ");
     } catch (error) {
       wrong = error instanceof Error ? error.message : String(error);
     }
-    if (wait.now() >= end) return deps.redactor.redact(wrong).replace(/[.\s]+$/, "");
+    if (wait.now() >= end) {
+      return { wrong: deps.redactor.redact(wrong).replace(/[.\s]+$/, ""), asked: true };
+    }
     await wait.sleep(POLL_MS);
   }
 }
@@ -311,7 +313,7 @@ export async function controlCloudApp(
   await startApp({ ...app, stopped }).catch(half);
   await audit("start app", "approved");
   deps.reporter.step("Checking that the app answers (up to 5 minutes)");
-  const wrong = await answers(run, engine, {
+  const { wrong, asked } = await answers(run, engine, {
     now: services.now ?? Date.now,
     sleep: services.sleep ?? realSleep,
   });
@@ -322,5 +324,10 @@ export async function controlCloudApp(
       { hint: `Run \`opscrew logs${flags}\` to see why the app did not answer.` },
     );
   }
-  return done(`${PAST[verb]} ${subject}, and the app answers.`, true);
+  return asked
+    ? done(`${PAST[verb]} ${subject}, and the app answers.`, true)
+    : done(
+        `${PAST[verb]} ${subject}. ${cloud} says that it runs. OpsCrew knows no address of it, so open the app to see that it answers.`,
+        false,
+      );
 }

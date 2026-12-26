@@ -43,10 +43,11 @@ async function project(
   id: (typeof MANAGED_CLOUDS)[number],
   parts: Parameters<typeof fakeStops>[0] = { app: "on", mailer: "on", report: "on" },
   answers: Partial<ManagedCloudConnector> = {},
+  domain = "shop.example.com",
 ) {
   const stops = fakeStops(parts);
   const made = await managedCloudProject(id, {
-    edit: withProcesses,
+    edit: (plan) => withProcesses(domain === "" ? plan : { ...plan, dns: { ...plan.dns, domain } }),
     cloud: { ...stops.cloud, ...answers },
   });
   made.deps.fetch = answered;
@@ -179,6 +180,14 @@ describe.each(MANAGED_CLOUDS)("an app on %s", (id) => {
       message: expect.stringMatching(/^Started the app .*, but the app did not answer: /),
       hint: expect.stringContaining("opscrew logs"),
     });
+  });
+
+  it("doesn't say that the app answers when it knows no address to ask", async () => {
+    const { control, parts } = await project(id, undefined, {}, "");
+    parts.app = "off";
+    const started = await control("start");
+    expect(started).toMatchObject({ changed: true, checked: false });
+    expect(started.summary).toContain("knows no address");
   });
 
   it("says that some may have changed when a step fails", async () => {
