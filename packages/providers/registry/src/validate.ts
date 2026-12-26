@@ -105,7 +105,7 @@ const offering = z.object({
   billing: z.discriminatedUnion("model", [
     z.object({
       model: z.literal("hourly"),
-      counts: z.enum(["started-hour", "second"]),
+      counts: z.enum(["started-hour", "minute", "second"]),
       setupFee: z.boolean(),
     }),
     z.object({ model: z.literal("monthly"), setupFee: z.boolean() }),
@@ -298,6 +298,7 @@ const texts = z.object({
     summaryNoun: z.string(),
     titleSuffix: z.string(),
     livePricesVar: z.string().optional(),
+    livePricesPublic: z.boolean().optional(),
   }),
   init: z.object({
     fix: z.string(),
