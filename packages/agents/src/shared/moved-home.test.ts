@@ -5,11 +5,13 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { legacyProjectIdFor, prepareProjectHome } from "@opscrew/core";
+import { legacyProjectIdFor, prepareProjectHome, projectHomeFolderId } from "@opscrew/core";
 import { type DeployPlan, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { readLogs } from "../logs";
 import { networked, splitPlan } from "../network/__fixtures__/plans";
+import { checkProvider } from "../provision/credentials";
+import { deploymentRenderContext } from "../provision/render";
 import { readRunnerHost } from "../runners/machine";
 import { fakeRuns } from "../snapshot/__fixtures__/world";
 import { listSnapshots } from "../snapshot/list";
@@ -26,7 +28,7 @@ import {
   SERVER_IPV4,
   testPlan,
 } from "../testing";
-import { requireServerKey } from "./own-server";
+import { connectOwnServer, requireServerKey } from "./own-server";
 import { serverLogin, serverRemote } from "./server-address";
 import {
   readServerAddresses,
@@ -96,6 +98,10 @@ const extraServerPlan = (): DeployPlan => ({
   deployment: DEPLOYED,
 });
 
+/** What a missing deploy key of the project's own is said to be, on `server`. */
+const missingKey = (server: string) =>
+  `The project's deploy key is not on this computer, so OpsCrew cannot log in to ${server}.`;
+
 const services = { github: fakeRuns() };
 const ID = "20261106T190000Z";
 
@@ -125,8 +131,8 @@ describe("the deploy key of a server the user owns, after its folder moved", () 
       await rm(deployKey);
       await expect(run(moved)).rejects.toMatchObject({
         code: "PHASE_PRECONDITION",
-        message: `The SSH key ${deployKey} that OpsCrew should log in to your server with is not on this computer.`,
-        hint: expect.stringContaining("Run `opscrew interview` again"),
+        message: missingKey("your server"),
+        hint: `Copy the deploy key files from the computer that ran \`opscrew provision\` to ${deployKey} and ${deployKey}.pub, then try again.`,
       });
       expect(keysUsed(moved.runner)).toEqual([]);
     });
@@ -139,10 +145,73 @@ describe("the deploy key of a server the user owns, after its folder moved", () 
     const { lines } = await componentStatusReport(moved.deps, plan, {
       services: { github: null, deploys: null },
     });
-    expect(lines.join("\n")).toContain(
-      "that OpsCrew should log in to your server with is not on this computer.",
-    );
+    expect(lines.join("\n")).toContain(missingKey("your server"));
+    expect(lines.join("\n")).not.toContain("opscrew interview");
     expect(keysUsed(moved.runner)).toEqual([]);
+  });
+
+  it("names the recovery copy's restore for an app that has one", async () => {
+    const moved = await movedProject(ownPlan({ deployed: true }));
+    const { deps } = moved;
+    await rm(deps.paths.files.deployKey);
+    const restore = { hint: expect.stringMatching(/^Run `opscrew secrets restore`.* Or copy the/) };
+    await writeFile(join(deps.paths.artefactsDir, "secrets.sops.json"), "{}\n");
+    await expect(listSnapshots(deps, { services })).rejects.toMatchObject(restore);
+    await expect(connectOwnServer(deps)).rejects.toMatchObject({
+      message: missingKey("your server"),
+      ...restore,
+    });
+    // One in a folder of the user's, which the restore is given.
+    await rm(join(deps.paths.artefactsDir, "secrets.sops.json"));
+    const folder = await mkdtemp(join(tmpdir(), "opscrew-copies-"));
+    const copy = join(folder, `${moved.plan.app.name}.sops.json`);
+    await writeFile(join(deps.paths.stateDir, "secrets.json"), JSON.stringify({ folder }));
+    await writeFile(copy, "{}\n");
+    await expect(connectOwnServer(deps)).rejects.toMatchObject({
+      hint: expect.stringContaining(`\`opscrew secrets restore --from "${copy}"\``),
+    });
+  });
+
+  it("asks for the user's own key in the interview, with a recovery copy too", async () => {
+    const mine = join(tmpdir(), "opscrew-elsewhere", "id_ed25519");
+    const moved = await movedProject(ownPlan({ deployed: true }), () => ({
+      own: { ...LOGIN, keyPath: mine, hostKey: ED25519_FINGERPRINT },
+    }));
+    await writeFile(join(moved.deps.paths.artefactsDir, "secrets.sops.json"), "{}\n");
+    for (const run of [
+      () => listSnapshots(moved.deps, { services }),
+      () => connectOwnServer(moved.deps),
+      () => checkProvider(moved.deps, "own", {}),
+    ]) {
+      await expect(run()).rejects.toMatchObject({
+        message: `The SSH key ${mine} that OpsCrew should log in to your server with is not on this computer.`,
+        hint: expect.stringMatching(/^Run `opscrew interview` again and give the path/),
+      });
+    }
+  });
+
+  it("lets the first provision of an app on another app's server make its deploy key", async () => {
+    const shared = (joined: object) => (former: string) => ({
+      own: {
+        ...LOGIN,
+        user: "deploy",
+        keyPath: join(former, "deploy_key"),
+        shares: { root: tmpdir(), environment: "prod" },
+        ...joined,
+      },
+    });
+    const first = await movedProject(ownPlan(), shared({}));
+    await rm(first.deps.paths.files.deployKey);
+    await checkProvider(first.deps, "own", {});
+    // Once its key is on the server, it is needed here.
+    const joined = await movedProject(
+      ownPlan({ deployed: true }),
+      shared({ joined: true, hostKey: ED25519_FINGERPRINT }),
+    );
+    await rm(joined.deps.paths.files.deployKey);
+    await expect(checkProvider(joined.deps, "own", {})).rejects.toMatchObject({
+      message: missingKey("your server"),
+    });
   });
 
   it("opscrew status reads an extra server with the key in today's folder", async () => {
@@ -168,6 +237,12 @@ describe("the deploy key of a server the user owns, after its folder moved", () 
     const { deps } = moved;
     await rm(deps.paths.files.deployKey);
     await expect(serverRemote(deps, plan, "data")).rejects.toMatchObject({
+      message: missingKey("server data"),
+      hint: expect.stringContaining(deps.paths.files.deployKey),
+    });
+    // The user's own key there: how to give it again.
+    const mine = { agent: false, keyPath: join(tmpdir(), "opscrew-elsewhere", "id_ed25519") };
+    await expect(requireServerKey(mine, deps, "data")).rejects.toMatchObject({
       message: expect.stringContaining("log in to server data with is not on this computer"),
       hint: expect.stringContaining("ownServers.data"),
     });
@@ -178,7 +253,7 @@ describe("the deploy key of a server the user owns, after its folder moved", () 
       hint: expect.stringContaining(deps.paths.files.deployKey),
     });
     expect(keysUsed(moved.runner)).toEqual([]);
-    await requireServerKey({ agent: true }, deps.env, "data");
+    await requireServerKey({ agent: true }, deps, "data");
   });
 
   it("logs and snapshot list say so for a server OpsCrew created too", async () => {
@@ -259,5 +334,27 @@ describe("the records of a project whose folder moved", () => {
     };
     await writeFile(join(folder, "home.json"), JSON.stringify(record));
     expect((await readRunnerHost(paths, "home"))?.login.keyPath).toBe(paths.files.deployKey);
+  });
+});
+
+describe("the runbook of a project whose folder moved", () => {
+  const folderOf = async (deps: Moved["deps"], plan: DeployPlan) =>
+    (
+      await deploymentRenderContext(deps, {
+        plan,
+        requirements: undefined,
+        github: { owner: "acme", repo: "shop" },
+        deployPublicKey: "ssh-ed25519 a-placeholder",
+        cloudflare: undefined,
+        recordsOnly: true,
+      })
+    ).projectId;
+
+  it("names today's folder, and the project's id for one that never moved", async () => {
+    const { deps, plan } = await movedProject(ownPlan({ deployed: true }));
+    expect(deps.paths.projectId).not.toBe(projectHomeFolderId(deps.paths));
+    expect(await folderOf(deps, plan)).toBe(projectHomeFolderId(deps.paths));
+    const still = await createTestPhaseDeps();
+    expect(await folderOf(still, plan)).toBe(still.paths.projectId);
   });
 });
