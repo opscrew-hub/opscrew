@@ -293,6 +293,34 @@ describe("ForgejoGiteaClient protocol behavior (Forgejo vs Gitea)", () => {
     },
   );
 
+  it.each([
+    ["Forgejo", forgejoDefinition, parseForgejoRemote("https://codeberg.org/alice/demo.git")],
+    ["Gitea", giteaDefinition, parseGiteaRemote("https://gitea.com/alice/demo.git")],
+  ])(
+    "reads a variable's value on %s, and tells a missing one from no answer",
+    async (_name, definition, remote) => {
+      if (!remote) throw new Error("expected a remote");
+      let status = 200;
+      const { fetch, requests } = makeFakeFetch(() => ({
+        status,
+        body: status === 200 ? { name: "OPSCREW_AGENT_URL", data: "wss://a.example.com" } : {},
+      }));
+      const { client } = definition.createConnector({
+        token: forgejoToken,
+        host: remote.host,
+        fetch,
+      });
+      expect(await client?.readVariable?.(remote, "OPSCREW_AGENT_URL")).toBe("wss://a.example.com");
+      expect(requests.at(-1)?.url).toMatch(
+        /\/repos\/alice\/demo\/actions\/variables\/OPSCREW_AGENT_URL$/,
+      );
+      status = 404;
+      expect(await client?.readVariable?.(remote, "OPSCREW_AGENT_URL")).toBeUndefined();
+      status = 403;
+      await expect(client?.readVariable?.(remote, "OPSCREW_AGENT_URL")).rejects.toThrow(/403/);
+    },
+  );
+
   it("reads every page of secrets, also when the server's pages are short", async () => {
     const remote = parseForgejoRemote("https://codeberg.org/alice/demo.git");
     if (!remote) throw new Error("expected Forgejo remote");
