@@ -214,6 +214,7 @@ describe("analyze: WordPress sites", () => {
       "uploads.ini": "upload_max_filesize = 64M\n",
       "apache-workers.conf": "<IfModule mpm_prefork_module>\n</IfModule>\n",
       "opscrew/declared.yaml": [
+        "schemaVersion: 1",
         "app:",
         "  port: 80",
         "  healthPath: /opscrew-health.php",
