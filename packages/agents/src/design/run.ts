@@ -83,6 +83,7 @@ import {
   linuxGsmRconGame,
   linuxGsmRconToken,
   type MonitoringSettings,
+  nativeGameRootIssue,
   type Observability,
   type OwnDeployTarget,
   onOneServer,
@@ -2874,7 +2875,11 @@ async function design(
   for (const line of keptLines) reporter.info(say(line));
   for (const warning of keptWarnings) warn(warning);
   // Values taken from opscrew/declared.yaml over analysis, and declared parts not used here.
-  const unusedBuildMarker = unusedBuildMarkerLine(plan, inputs.declared);
+  const unusedBuildMarker = unusedBuildMarkerLine(
+    plan,
+    inputs.declared,
+    toPosixRelative(paths.root, paths.files.plan),
+  );
   if (unusedBuildMarker !== undefined) declaredLines.push(say(unusedBuildMarker));
   for (const line of declaredLines) reporter.info(line);
   // What the previews are, and what a preview environment left out of plan.yaml.
@@ -4242,14 +4247,15 @@ function withDeclaredBuildMarker(
 function unusedBuildMarkerLine(
   plan: DeployPlan,
   declared: DeclaredApp | undefined,
+  planFile: string,
 ): string | undefined {
   if (declared?.game?.buildMarkerPath === undefined) return undefined;
   const agent = gameServerAgentOf(plan);
   if (agent === undefined) {
-    return `game.buildMarkerPath from ${declaredFile(plan.app.key)} is not used: this plan has no enabled game-server action agent.`;
+    return `game.buildMarkerPath from ${declaredFile(plan.app.key)} is not used: this plan has no enabled game-server action agent. Enable gameServer.agent with game-update in ${planFile} to use it.`;
   }
   if (!agent.allowedActions.includes("game-update")) {
-    return `game.buildMarkerPath from ${declaredFile(plan.app.key)} is not used: the game-server action agent does not allow game-update.`;
+    return `game.buildMarkerPath from ${declaredFile(plan.app.key)} is not used: the game-server action agent does not allow game-update. Allow game-update in gameServer.agent of ${planFile} to use it.`;
   }
   return undefined;
 }
@@ -4281,6 +4287,18 @@ function withDeclaredGameServer(
     );
   }
   const runtime = game.runtime ?? existing?.runtime;
+  if (runtime === "linuxgsm" && game.buildMarkerPath !== undefined) {
+    const issue = nativeGameRootIssue(game.buildMarkerPath);
+    if (issue !== undefined) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `Declared app's game.buildMarkerPath ${issue}. plan.yaml was not changed.`,
+        {
+          hint: "Fix game.buildMarkerPath in opscrew/declared.yaml and run `opscrew design` again.",
+        },
+      );
+    }
+  }
   const declared = withDeclaredBuildMarker(
     withDeclaredConfigs(declaredGameAgent(existing?.agent, game), game.writableConfigs),
     game.buildMarkerPath,

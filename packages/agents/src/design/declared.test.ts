@@ -1154,7 +1154,7 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
       const result = await runDesign(deps, { catalog: euCatalog() });
       expect(result.plan.gameServer?.agent).toEqual(statusOnly);
       expect(result.lines).toContain(
-        "game.buildMarkerPath from opscrew/declared.yaml is not used: the game-server action agent does not allow game-update.",
+        "game.buildMarkerPath from opscrew/declared.yaml is not used: the game-server action agent does not allow game-update. Allow game-update in gameServer.agent of opscrew/plan.yaml to use it.",
       );
     });
 
@@ -1175,8 +1175,38 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
       const result = await runDesign(deps, { catalog: euCatalog() });
       expect(result.plan.gameServer?.agent).toBeUndefined();
       expect(result.lines).toContain(
-        "game.buildMarkerPath from opscrew/declared.yaml is not used: this plan has no enabled game-server action agent.",
+        "game.buildMarkerPath from opscrew/declared.yaml is not used: this plan has no enabled game-server action agent. Enable gameServer.agent with game-update in opscrew/plan.yaml to use it.",
       );
+    });
+
+    it("refuses serverfiles/ buildMarkerPath on a native plan without runtime", async () => {
+      const { deps } = await setupFixture("express-api", makeRequirements({ provider: "hetzner" }));
+      await writeDeclared(
+        deps.paths.files.declared,
+        "schemaVersion: 1\ngame:\n  runtime: linuxgsm\n  linuxgsm: { serverScript: valheimserver }\n",
+      );
+      const base = (await runDesign(deps, { catalog: euCatalog() })).plan;
+      const nativeAgent = { ...UPDATE_AGENT, console: "linuxgsm" as const };
+      await writeArtifact("plan", deps.paths.files.plan, {
+        ...base,
+        gameServer: { ...base.gameServer, agent: nativeAgent },
+      });
+      const before = await readFile(deps.paths.files.plan, "utf8");
+      await writeDeclared(
+        deps.paths.files.declared,
+        [
+          "schemaVersion: 1",
+          "game:",
+          "  console: linuxgsm",
+          "  buildMarkerPath: serverfiles/version.txt",
+          "",
+        ].join("\n"),
+      );
+
+      await expect(runDesign(deps, { catalog: euCatalog() })).rejects.toThrow(
+        /game\.buildMarkerPath.*write "version\.txt" instead.*plan\.yaml was not changed/,
+      );
+      expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
     });
   });
 });
