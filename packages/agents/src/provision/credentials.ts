@@ -258,6 +258,29 @@ async function foreignDnsRecords(
 }
 
 /**
+ * The stop when the app moves from `www.<domain>` to `<domain>` with `dns.www` on, while the
+ * address updater of a server at home still keeps the records at `www.` (#607): OpsCrew's own record
+ * there can't be made next to them, and they go once the updater keeps `<domain>`.
+ */
+function updaterKeepsWww(
+  records: readonly CloudflareDnsRecord[],
+  domain: string,
+  www: string,
+): OpsCrewError {
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    [
+      `The address updater of a server at home keeps the DNS records of ${www}:`,
+      ...records.map((record) => `  ${record.type} ${record.name}`),
+      `OpsCrew can't add its own record for ${www} next to them. Nothing was created.`,
+    ].join("\n"),
+    {
+      hint: `If ${www} was this app's domain, set dns.www to false in opscrew/plan.yaml and run \`opscrew provision\`: OpsCrew then deletes the updater's records at ${www}. Then set dns.www to true and run it again. If another app uses ${www}, leave dns.www false.`,
+    },
+  );
+}
+
+/**
  * The tunnel's other hostnames in the zone: the SSH hostname in tunnel mode (`ssh-<app>.<zone>`)
  * and Portainer's subdomain when opted in. Their records must not exist unless OpsCrew made them.
  */
@@ -434,6 +457,10 @@ export async function setupCloudflare(
     const foreign = found.clashing;
     const reportForeign = options.foreignRecords === "report";
     if (foreign.length > 0 && !reportForeign) {
+      const www = `www.${domain}`;
+      const kept = ({ name, type, comment }: CloudflareDnsRecord) =>
+        name === www && type !== "CNAME" && comment === UPDATER_RECORD_COMMENT;
+      if (plan.dns.www && foreign.every(kept)) throw updaterKeepsWww(foreign, domain, www);
       // By type and name only: a record's content may be an address that must stay private.
       const lines = foreign.map((r) => `  ${r.type} ${r.name}`);
       throw new OpsCrewError(

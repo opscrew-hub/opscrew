@@ -69,6 +69,13 @@ Override any individual component decision with repeatable `--set` flags:
 npx opscrew design --option aws-balanced --set compute.service=ec2-compose --set pins.noNat=true
 ```
 
+An app with [`app.single: true`](zero-downtime.md#an-app-whose-web-process-must-never-run-twice-appsingle)
+(whose web process must never run twice) is refused on Amazon ECS (`ecs-fargate`, `ecs-ec2`), AWS
+Lambda (`lambda-web`, `lambda-event`) and Amazon Lightsail (`lightsail-containers`), because those
+computes can start a new copy beside the old one. Choose a server with
+`opscrew design --set compute=ec2-compose` (which stops the old container first), or remove
+`app.single`.
+
 A later `design` keeps the choices you made with `--set`, and says which. Give another value to change
 one, or remove it from `target.pins` or `target.choices` in `opscrew/plan.yaml`. Another `--option`
 brings its own compute. An app that is deployed also stays on its compute, with its sizes, until you
@@ -434,6 +441,16 @@ If your domain's DNS is on Cloudflare (`pins.keepCloudflareDns: true`), OpsCrew 
 your DNS provider; your zone never moves to Route 53. `npx opscrew provision` then needs a Cloudflare
 token that can edit DNS in the domain's zone (`CLOUDFLARE_API_TOKEN`). Without the token, or when the
 token can't see the zone, it stops before it changes anything.
+
+**When the app gets another domain,** `npx opscrew provision` first deletes the records it wrote at the
+domain before, right before it applies the infrastructure plan: a Cloudflare plan of its own that you
+approve by its hash with the app's name typed (`--confirm <app>` in a script). Only records with OpsCrew's
+comment that lead to this app go. If you refuse, or a record at the new domain is in the way
+of the app's, nothing is changed. The records for the certificate check stay while anything else is at
+the domain before. When OpsCrew can't reach that domain's zone, it lists the records for you to delete and goes on.
+For an app on a server, it knows the domain before from the last run on the same computer.
+While a [move](retarget.md) from a server to the cloud is under way it deletes none of them, and lists them for you to
+delete once the move has ended.
 
 After the infrastructure apply, OpsCrew shows a **Cloudflare records plan** with the records your
 domain needs, all DNS only (not proxied):
@@ -1001,7 +1018,8 @@ task or a deployment starts.
   keeps the validation records while another deployment's address record sits at the domain (they
   can be the same for both), and when the outputs list validation records, it removes the records of
   the domain the deployment was provisioned for, even when the plan now names another domain or
-  none. Without validation records it uses the plan's domain and says which domain it looked at.
+  none. Without validation records it uses the domain of the last
+  `opscrew provision` on this computer; without one, the plan's, and it says so.
   Without a Cloudflare token, when the token can't see the zone, or when your DNS isn't on
   Cloudflare, the destroy still finishes and lists the records for you to delete yourself. Delete
   them: an EC2 instance's public DNS name carries its public IP, which AWS may give to another

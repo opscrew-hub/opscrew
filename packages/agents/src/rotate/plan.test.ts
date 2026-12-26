@@ -124,7 +124,7 @@ describe("serverRuns", () => {
     const plan = stagingPlan([{ kind: "postgres", name: "db" }]);
     const [run] = serverRuns(plan, serviceSteps(plan, plan.services));
     expect(run?.script).toContain(
-      `{ printf 'APP_IMAGE=%s\\n' "$APP_IMAGE"; sed '/^APP_IMAGE=/d' .env 2> /dev/null || true; } > .env.tmp && mv -f .env.tmp .env`,
+      `{ printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" && { [ ! -e .env ] || sed '/^APP_IMAGE=/d' .env; }; } > .env.tmp && mv -f .env.tmp .env`,
     );
     expect(run?.script).not.toContain("id -u");
   });

@@ -141,7 +141,30 @@ container of your app has it.
   [your devices](private-network.md) and of the [monitoring](monitoring.md) keep working.
 
 Snapshots, restores, rollbacks, the restore drill and [moves](retarget.md) keep the owners and
-the grants, so `app_runtime` works after each of them as before.
+the grants, those on the database itself too, so `app_runtime` works after each of them as before.
+There are two exceptions: an object of another login than `app_owner` and `app_runtime`, such as a
+table you made as the superuser, goes to `app_owner`, and a login you made yourself gets its rights
+and settings on the database back only as the list below says.
+
+They also keep the settings `app_owner` and `app_runtime` may make themselves, with `ALTER DATABASE app
+SET …` or `ALTER ROLE … IN DATABASE app SET …`, such as a time zone or a `search_path`, and the
+database's connection limit. OpsCrew names what it left out, never a setting's value:
+
+- **a setting only a superuser may make**, such as `session_replication_role`, or a name of your own like
+  `app.tenant`. Make it again as the superuser `app`;
+- **a setting of a login you made yourself**, always, since OpsCrew doesn't have its password. Make it
+  again as the superuser;
+- **that login's rights on the database**, when it isn't there. Create the login, then grant them
+  again;
+- **a connection limit of 0**, which would keep your app out.
+
+A comment on the database itself (`COMMENT ON DATABASE`) isn't restored either, and OpsCrew doesn't
+name it. Comments on everything inside it are.
+
+A restore, a move and the rebuild that [adds `vector`](#add-vector-to-an-existing-database) show this
+in your terminal, and a rollback in its workflow's log. A drill doesn't: its copy is removed
+afterwards. That rebuild refuses a database with settings or other logins before it starts, so it can
+only name a connection limit of 0.
 
 ### Tables your migrations create
 
@@ -194,6 +217,95 @@ END $$;
 Then start pg-boss with `createSchema: false`, so it doesn't try to create the schema itself. The
 tables it makes there are `app_runtime`'s own. The same works for any library that creates its own
 schema when the app starts.
+
+### Repairing a database an earlier version restored
+
+Up to OpsCrew 0.2.17, a restore, a rollback or a move gave `app_owner` the tables your app had made
+itself, as pg-boss does. The app then gets `permission denied for table …` or `must be owner of
+table …` on them. Restores by a later version keep their owner, but nothing in a database that was
+already restored says whose they were, so you hand them back yourself, once:
+
+1. On the server, in the app's folder, open the database as its superuser:
+
+   ```bash
+   docker compose exec db psql -U app -d app
+   ```
+
+2. In that session, first make psql look names up only in PostgreSQL's own schema, so nothing of
+   your app's stands in for what the queries below use:
+
+   ```sql
+   SET search_path = pg_catalog;
+   ```
+
+   Every name is then printed with its schema, such as `public.job`. Use it in the next steps exactly
+   as it is printed. If you open psql again, run this first again.
+3. List the tables `app_runtime` can't read:
+
+   ```sql
+   SELECT c.oid::regclass AS name
+   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+   WHERE c.relkind IN ('r', 'p', 'v', 'm')
+     AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'
+     AND c.relowner = 'app_owner'::regrole
+     AND NOT has_table_privilege('app_runtime', c.oid, 'SELECT');
+   ```
+
+   A table your migrations made and then closed to `app_runtime` is on the list too: leave that one.
+   Give back each one your app made. Its `serial` and `IDENTITY` sequences go with it:
+
+   ```sql
+   ALTER TABLE pgboss.job OWNER TO app_runtime;
+   ```
+
+4. List the sequences that belong to no column and that `app_runtime` can't use:
+
+   ```sql
+   SELECT c.oid::regclass AS name
+   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+   WHERE CASE c.relkind WHEN 'S' THEN NOT has_sequence_privilege('app_runtime', c.oid, 'USAGE')
+       ELSE false END
+     AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'
+     AND c.relowner = 'app_owner'::regrole
+     AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_class'::regclass
+       AND d.objid = c.oid AND d.deptype IN ('a', 'i'));
+   ```
+
+   Give back each one your app made:
+
+   ```sql
+   ALTER SEQUENCE pgboss.numbers OWNER TO app_runtime;
+   ```
+
+5. If your app keeps files in the database as large objects, list those `app_runtime` can't read:
+
+   ```sql
+   SELECT l.oid
+   FROM pg_largeobject_metadata l
+   WHERE l.lomowner = 'app_owner'::regrole
+     AND NOT EXISTS (SELECT FROM aclexplode(l.lomacl) a
+       WHERE a.grantee = 'app_runtime'::regrole AND a.privilege_type = 'SELECT');
+   ```
+
+   Give back each one your app made, by its number:
+
+   ```sql
+   ALTER LARGE OBJECT 16447 OWNER TO app_runtime;
+   ```
+
+If the app also made schemas, functions or types itself, hand those back too, with `ALTER SCHEMA`,
+`ALTER ROUTINE` and `ALTER TYPE … OWNER TO app_runtime`, in the same session. `\df+ pgboss.*` and `\dT+ pgboss.*` list a
+schema's functions and types with their owners.
+
+The same restores also lost the rights given on the database itself, such as
+`GRANT TEMPORARY ON DATABASE app TO app_runtime`, and nothing in the database says which there were.
+Look for `ON DATABASE` in your migrations and run those statements again, `REVOKE` too. They lost the
+settings made with `ALTER DATABASE app SET …` and `ALTER ROLE … IN DATABASE app SET …` as well: run
+those again too.
+
+A snapshot taken before the first such restore still has the right owners, rights and settings,
+whichever version took it. Restoring it with a later version brings them back without these steps, but
+also the data of that day.
 
 ### PostgreSQL 15 or later
 

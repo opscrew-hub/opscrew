@@ -9,7 +9,12 @@ import { join } from "node:path";
 import type { ManagedCloudAppServices } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { releaseCommandInImage } from "@opscrew/iac-templates";
-import type { DeclaredApp, DeployPlan, ProjectFacts } from "@opscrew/plan-schema";
+import {
+  type DeclaredApp,
+  type DeployPlan,
+  type ProjectFacts,
+  singleWebRefusal,
+} from "@opscrew/plan-schema";
 import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { declaredFile, withoutDeclaredChanges } from "../declared";
@@ -32,6 +37,7 @@ import {
 import { managedSymfonyEnv } from "./managed-php";
 import { appPortFor, detectedAppEnv } from "./plan";
 import { releaseCommandNote } from "./release";
+import { singleWebDeploy } from "./strategy";
 
 type AppEnv = DeployPlan["app"]["env"];
 
@@ -109,6 +115,38 @@ function managedRelease(
   };
 }
 
+/**
+ * Whether the app's web process must never run twice (`app.single`, #623), as the declared app or
+ * an earlier plan on any target says, and what to say of the plan's own.
+ * @throws OpsCrewError `INVALID_INPUT` on a compute that can start a second one.
+ */
+function managedSingleWeb({ plan, declared, previous }: ManagedAppInput): {
+  single: boolean;
+  lines: string[];
+} {
+  const own = declared?.app?.single !== undefined;
+  if (!own && previous?.app.single === undefined) return { single: false, lines: [] };
+  const file = own ? declaredFile(plan.app.key) : planFile(previous ?? plan);
+  const refusal = singleWebRefusal(plan.target);
+  if (refusal !== undefined) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `app.single in ${file} ${refusal.why}. Nothing was written.`,
+      {
+        hint: `${refusal.fix.charAt(0).toUpperCase()}${refusal.fix.slice(1)}. Or take app.single out of ${file} if the web process may run twice for a moment.`,
+      },
+    );
+  }
+  return {
+    single: true,
+    lines: own
+      ? []
+      : [
+          `Kept app.single from ${file}: the app's web process never runs twice. To let it, remove app.single in ${file}.`,
+        ],
+  };
+}
+
 /** `plan` with what the app needs, and what to tell the user of it. */
 export async function withManagedApp(
   deps: Pick<PhaseDeps, "paths">,
@@ -134,6 +172,7 @@ export async function withManagedApp(
       `OpsCrew can't write a Dockerfile for this app yet, and its deploy workflow for ${cloud} builds the image from one. Add a Dockerfile of your own to the repository before you deploy.`,
     );
   }
+  const { single, lines: singleLines } = managedSingleWeb(input);
   const release = managedRelease(input, earlier, await appFlag(root, deps.paths.app));
   warnings.push(...release.warnings);
 
@@ -178,6 +217,7 @@ export async function withManagedApp(
         port: running === undefined ? appPortFor(facts) : (facts.port ?? running.app.port),
         healthPath:
           facts.healthEndpoint ?? running?.app.healthPath ?? healthRouteFor(facts, signals).path,
+        ...(single ? { single: true as const } : {}),
         ...(dockerfile === undefined ? {} : { dockerfile }),
         ...(release.command === undefined ? {} : { releaseCommand: release.command }),
         env: managedSymfonyEnv({
@@ -185,6 +225,7 @@ export async function withManagedApp(
           env: bucket.env,
         }),
       },
+      ...(single ? { deploy: singleWebDeploy(plan.target, plan.deploy) } : {}),
       codeChanges: withStatuses(
         // Those of a new bucket count for an app that runs, too.
         [...(running?.codeChanges.length === 0 ? [] : derived), ...code.changes],
@@ -193,7 +234,7 @@ export async function withManagedApp(
       ),
     },
     warnings,
-    lines: release.lines,
+    lines: [...singleLines, ...release.lines],
   };
 }
 

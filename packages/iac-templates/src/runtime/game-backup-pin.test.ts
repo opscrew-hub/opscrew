@@ -80,6 +80,9 @@ async function dockerHarness(): Promise<Harness> {
   const server = createServer((req, res) => {
     if (req.method === "POST") {
       effects.push(req.url ?? "");
+      if (req.url?.endsWith("/start")) {
+        writeFileSync(join(root, "serverfiles", "version.txt"), `build-${effects.length + 1}\n`);
+      }
       res.writeHead(204).end();
       return;
     }

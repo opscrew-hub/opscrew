@@ -146,12 +146,17 @@ describe("the plans a --plan-only run leaves to approve", () => {
     const pending = await pendingPlans(
       paths,
       testPlan(),
-      result({ planHash: hash(1), homeRecordsPlanHash: hash(2), uptimePlanHash: hash(3) }),
+      result({
+        planHash: hash(1),
+        homeRecordsPlanHashes: [hash(2), hash(4)],
+        uptimePlanHash: hash(3),
+      }),
       HINTS,
     );
     expect(pending.map(({ field, confirm }) => [field, confirm])).toEqual([
       ["uptimePlanHash", []],
-      ["homeRecordsPlanHash", ["shop"]],
+      ["homeRecordsPlanHashes", ["shop"]],
+      ["homeRecordsPlanHashes", ["shop"]],
       ["planHash", ["shop"]],
     ]);
   });

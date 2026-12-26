@@ -65,6 +65,7 @@ import {
 } from "../shared/managed-cloud";
 import {
   appRecord,
+  appRecords,
   type ManagedDnsRecord,
   type ManagedDnsZone,
   planChangesNothing,
@@ -73,6 +74,7 @@ import {
   validationPairs,
   zoneHolds,
 } from "../shared/managed-dns";
+import { noteManagedDomain, removeEarlierDns } from "../shared/managed-dns-left";
 import { AZURE_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
 import { managedAddresses } from "../shared/managed-services";
 import { releaseTaskText, serverReleaseText } from "../shared/release-task";
@@ -129,6 +131,8 @@ export interface AzureProvisionResult {
   readonly heldDnsRecords?: readonly ManagedDnsRecord[];
   /** The Cloudflare records plan's hash while it waits for approval (`planOnly`). */
   readonly dnsPlanHash?: string;
+  /** The hash of the deletion of the records at the domain before, while it waits (`planOnly`). */
+  readonly leftDnsPlanHash?: string;
   /** What a script passes to `--confirm` when this plan deletes the app's files. */
   readonly typedName?: string;
   /** The domain is bound to the app (its binding rendered in this run's last plan). */
@@ -450,6 +454,23 @@ async function provision(
     hold === undefined &&
     (chosenBinding || (zone !== undefined && (await verifiedEarlier(zone, domain))));
 
+  /** The hash of {@link leaveDomain}'s deletion, with `planOnly`. */
+  let leftDnsPlanHash: string | undefined;
+  // The domain before the plan's: its records go right before the first apply (#607).
+  const leaveDomain = async (outputs: Record<string, unknown>) => {
+    const planOnly = options.planOnly === true;
+    const leaving = await removeEarlierDns(deps, {
+      plan,
+      provider: "Azure",
+      outputs,
+      records: appRecords(plan, addressOf(outputs)),
+      planOnly,
+      moving: options.holdAddress !== undefined,
+      command: again,
+    });
+    leftDnsPlanHash = leaving.pendingHash;
+  };
+
   const renderedFiles = new Set<string>();
   const writeRendered = async (baseDir: string, file: ManagedCloudRenderedFile): Promise<void> => {
     const dest = safeRepoPath(baseDir, file.path);
@@ -641,6 +662,7 @@ async function provision(
       if (options.planOnly !== true) {
         deps.reporter.success(`The Azure infrastructure of ${plan.app.name} is up to date.`);
       }
+      if (!binding) await leaveDomain(earlier);
       // What an earlier apply left in the state.
       return {
         planSummary,
@@ -676,6 +698,7 @@ async function provision(
       allowDestroy: deletes,
     });
 
+    if (!binding) await leaveDomain(earlier);
     if (!binding) await values.keep();
     await dropped?.empty(planSummary.planHash);
     deps.reporter.step("Applying approved Azure plan");
@@ -730,6 +753,8 @@ async function provision(
   if (!planOnly) await keepProcesses(deps, plan, computeRuns(target.compute).cron);
   const address = addressOf(last.outputs);
   const staticIp = last.outputs.static_ip;
+  // The next run finds these records by it, once the plan names another domain (#607).
+  if (!planOnly) await noteManagedDomain(deps.paths, plan);
   const dns = await syncManagedDns(deps, {
     plan,
     provider: "Azure",
@@ -787,6 +812,7 @@ async function provision(
     dnsRecords: dns.records,
     ...(dns.held === undefined ? {} : { heldDnsRecords: dns.held }),
     ...(dns.pendingHash === undefined ? {} : { dnsPlanHash: dns.pendingHash }),
+    ...(leftDnsPlanHash === undefined ? {} : { leftDnsPlanHash }),
     domainBound: bound,
     ...(planOnly && last.dropped !== undefined ? { typedName: last.dropped.name } : {}),
     ...(bindingPlanHash === undefined ? {} : { bindingPlanHash }),
