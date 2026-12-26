@@ -14,6 +14,7 @@ import {
   generateAgeIdentity,
   OpsCrewError,
   shortAgeRecipient,
+  tokenRefused,
 } from "@opscrew/core";
 import { fakeFetch, fakeSecret } from "@opscrew/core/testing";
 import { EDGE_PROVIDERS } from "@opscrew/edge-providers";
@@ -2465,6 +2466,53 @@ describe.skipIf(!findExecutable("git"))("the recovery copy on Azure DevOps and B
   });
 
   const PUBLIC = { getRepo: async () => ({ defaultBranch: "main", private: false }) };
+  /** The host's answer to a token that works and may not see the secrets, or to a wrong one. */
+  const refusing = (status: number) => ({
+    secretExists: async () => {
+      throw tokenRefused(status, "The host refused it.");
+    },
+  });
+
+  it.each(Object.keys(REMOTES) as HostId[])(
+    "goes on in a plan on %s whose token may not see the stored key",
+    async (id) => {
+      const plan = { run: true, planOnly: true };
+      const r = await publish(id, { ...plan, client: refusing(403) });
+      const free = await publish(id, plan);
+      expect(r.error).toBeUndefined();
+      expect(r.prepared?.confirm).toBe(free.prepared?.confirm);
+      expect(r.prepared?.confirm).toBe(id === "bitbucket" ? "acme/shop" : undefined);
+      const unchecked =
+        /^ This plan's token may not see whether .+ checks that before its first change\.$/;
+      const usual = free.prepared?.waits ?? "";
+      expect(usual).toContain("makes the first age key");
+      expect(r.prepared?.waits?.slice(0, usual.length)).toBe(usual);
+      expect(r.prepared?.waits?.slice(usual.length)).toMatch(unchecked);
+      expect(r.calls).toEqual([]);
+      expect(r.asked).toEqual([]);
+
+      // What it may see is still checked.
+      const open = await publish(id, { ...plan, client: { ...refusing(403), ...PUBLIC } });
+      expect(open.prepared?.waits).toMatch(/stops before its first change until.+isn't private/);
+      const left = await publish(id, { ...plan, leftBranch: true, client: refusing(403) });
+      expect(left.prepared?.waits).toMatch(/stops before its first change until.+is still on/);
+      // A wrong token is no missing permission.
+      const wrong = await publish(id, { ...plan, client: refusing(401) });
+      expect(wrong.prepared?.waits).toMatch(/until this is solved: .+couldn't check whether/);
+    },
+  );
+
+  it.each(Object.keys(REMOTES) as HostId[])(
+    "stops a run on %s that applies when its token may not see the stored key",
+    async (id) => {
+      const r = await publish(id, { run: true, client: refusing(403) });
+      expect(r.error).toMatchObject({ code: "CREDENTIALS_INVALID" });
+      expectStoppedFirst(r, "couldn't check whether");
+      expect(r.stored).toEqual([]);
+      expect(r.asked).toEqual([]);
+    },
+  );
+
   const ownKey = () => generateAgeIdentity(undefined, { postQuantum: false }).recipient;
 
   it.each([false, true])(
