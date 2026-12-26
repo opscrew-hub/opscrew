@@ -754,6 +754,32 @@ describe("Azure Pipelines: values a run could forge (059 US3)", () => {
     });
     expect(rollback.status, rollback.stderr).toBe(0);
     expect(masked(rollback.stdout)).toEqual(parts);
+    // A carriage return ends the agent's line too: each part is masked, a private key's included.
+    const returns = runStep(stepNamed(jobs.get("build"), "build"), {
+      values: group({
+        OPSCREW_BUILD_SECRETS: [
+          "PAIR=first-half\rsecond-half\rshort",
+          `KEY="quoted-one\rquoted-two"\r`,
+          block("PRIVATE KEY", "key-line-one\rkey-line-two\r"),
+        ].join("\n"),
+      }),
+    });
+    expect(returns.status, returns.stderr).toBe(0);
+    expect(masked(returns.stdout)).toEqual([
+      "first-half",
+      "second-half",
+      "quoted-one",
+      "quoted-two",
+      "key-line-one",
+      "key-line-two",
+    ]);
+    // A part of the image's address stays readable: the dashboard reads the image from the log.
+    const registryHost = IMAGE.split("/")[0] as string;
+    const part = runStep(stepNamed(jobs.get("build"), "build"), {
+      values: group({ OPSCREW_BUILD_SECRETS: `REGISTRY=${registryHost}\nTOKEN=build-secret` }),
+    });
+    expect(part.status, part.stderr).toBe(0);
+    expect(masked(part.stdout)).toEqual(["build-secret"]);
     // Before the first command that could print one.
     for (const [job, step] of [
       ["build", "build"],

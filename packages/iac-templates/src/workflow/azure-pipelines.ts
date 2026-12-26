@@ -103,12 +103,16 @@ function unexpanded(names: string[]): string[] {
  * (each line of a multi-line one, its env file quotes undone) and each line of a private key.
  * It leaves out values under 8 characters and the app's own addresses, as Grafana Alloy's masking
  * file does (`env-files.ts`), and any that is part of `keep`, a word the pipeline itself prints.
- * The agent decodes `%AZP25` to `%`; without it, a value's own `%0A` would become a line end.
+ * The agent decodes `%AZP25` to `%`; without it, a value's own `%0A` would become a line end. It
+ * ends a line at a carriage return too, so each part of a value with one is masked on its own.
  */
-const MASK_VALUES = String.raw`function mask(value) {
-  if (length(value) < 8 || index(keep, value)) return
-  gsub(/%/, "%AZP25", value)
-  print "##vso[task.setsecret]" value
+const MASK_VALUES = String.raw`function mask(value, parts, count, at) {
+  count = split(value, parts, /\r/)
+  for (at = 1; at <= count; at++) {
+    if (length(parts[at]) < 8 || index(keep, parts[at])) continue
+    gsub(/%/, "%AZP25", parts[at])
+    print "##vso[task.setsecret]" parts[at]
+  }
 }
 { sub(/\r$/, "") }
 /-BEGIN [A-Z ]*PRIVATE KEY-/ { key = 1; next }
@@ -136,11 +140,12 @@ key { mask($0); next }
 
 /**
  * Has the agent mask what a step takes out of its secrets, before any other command runs: Azure
- * masks a secret's whole value, not a part of it. `texts` are shell words ({@link MASK_VALUES}).
+ * masks a secret's whole value, not a part of it. `texts` are shell words ({@link MASK_VALUES});
+ * `printed` is what the job's later lines have to show, such as the image the dashboard reads.
  */
-function maskParts(plan: DeployPlan, texts: string[]): string[] {
+function maskParts(plan: DeployPlan, texts: string[], printed: string[] = []): string[] {
   if (texts.length === 0) return [];
-  const keep = shellQuote(`production ${environmentName(plan)}`);
+  const keep = shellQuote(["production", environmentName(plan), ...printed].join(" "));
   return [`printf '%s\\n' ${texts.join(" ")} | awk -v keep=${keep} '${MASK_VALUES}'`];
 }
 
@@ -271,7 +276,7 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
           ),
           ...unexpanded([...registry, ...build]),
           // OPSCREW_BUILD_ENV's values are public: the build writes them into the site.
-          ...maskParts(plan, [quotedValue(secret(DEPLOY_SECRETS.buildSecrets))]),
+          ...maskParts(plan, [quotedValue(secret(DEPLOY_SECRETS.buildSecrets))], [image]),
           dockerConfig,
           ...registrySetup,
           ...guards(commitGuard),
