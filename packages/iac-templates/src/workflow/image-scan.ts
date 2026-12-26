@@ -26,7 +26,7 @@ export function scanWarning(mark: string, couldNot: "pull the image" | "run"): s
 
 /**
  * The report-only scan of `image` (a shell word), which this job just built: `command` is
- * {@link SCAN_FROM_DOCKER} or {@link scanFromArchive}'s. It runs after the registry logout, holds no
+ * {@link SCAN_FROM_DOCKER} or {@link scanFromArchive}'s. It runs after the registry logout, has no
  * token and never fails the job: a scan that can't run (Trivy's database out of reach) only warns.
  */
 export function imageScanLines(image: string, command: string, mark = "Warning: "): string[] {

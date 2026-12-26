@@ -746,7 +746,8 @@ export function preparePortainerStacks(
         secrets,
         valueKey,
         again: input.command,
-        // Portainer starts the app once the release command ended, which the plan may let take longer.
+        // Portainer starts the app once the release command ended, which the plan may let take
+        // longer.
         ...(services.wait !== undefined
           ? { wait: services.wait }
           : plan.app.releaseCommand !== undefined && plan.deploy.releaseTimeoutMinutes !== undefined

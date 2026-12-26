@@ -780,10 +780,11 @@ export async function askServerQuestions(
 /**
  * Validates the follow-up answers for a server the user already has. Answers that were not given
  * fall back to the previous ones (port 22, the SSH agent and the reachability suggestion when
- * there are none, and port 22 for another address; at home when the address is private or local). A server at home takes
- * `server.sshFrom` and refuses `server.reachable`. Throws `OpsCrewError("INVALID_INPUT")` naming each missing or invalid answer;
- * a password or passphrase is always refused, and never echoed. The answers naming another app's
- * server (`server.shares*`) are refused: only {@link answersToSharedServer} takes them.
+ * there are none, and port 22 for another address; at home when the address is private or local). A
+ * server at home takes `server.sshFrom` and refuses `server.reachable`. Throws
+ * `OpsCrewError("INVALID_INPUT")` naming each missing or invalid answer; a password or
+ * passphrase is always refused, and never echoed. The answers naming another app's server
+ * (`server.shares*`) are refused: only {@link answersToSharedServer} takes them.
  */
 export function answersToOwnServer(
   split: Pick<FollowUps<ServerField>, "values" | "unknown">,

@@ -7,7 +7,8 @@ import { LINUXGSM_RELEASE, TOOLS } from "./pins";
 /**
  * The fixture is read from the pinned release's own files. After a bump of `TOOLS.linuxgsm`, write
  * it again: for each `lgsm/config-default/config-lgsm/<script>/_default.cfg` at the new commit,
- * the values of its `steamuser=` and `appid=` lines, each null without one. Read the files, never run them.
+ * the values of its `steamuser=` and `appid=` lines, each null without one. Read the
+ * files, never run them.
  */
 it("is read from the LinuxGSM release OpsCrew installs", () => {
   expect(snapshot.commit).toBe(LINUXGSM_RELEASE.commit);

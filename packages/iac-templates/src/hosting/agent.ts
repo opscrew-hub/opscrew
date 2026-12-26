@@ -150,7 +150,7 @@ const RUN_RELEASE = `    (cd "$1" && bash -c "$RELEASE_COMMAND" 9>&-) || { PREPA
 
 /**
  * The agent for an app: {@link AGENT_SH}, and with a release command in its `settings` a limit on
- * that, of `minutes` (`releaseLimitMinutes`), so an app without one keeps the agent its account has.
+ * that, of `minutes` (`releaseLimitMinutes`), so an app without one keeps its account's agent.
  */
 export function agentScript(settings: string, minutes = RELEASE_LIMIT_MINUTES): string {
   if (/^RELEASE_COMMAND=''$/m.test(settings)) return AGENT_SH;

@@ -21,8 +21,8 @@ const NOTHING = "Nothing was deployed.";
 
 /**
  * How long OpsCrew waits for a run of `plan`'s deploy workflow: 30 minutes, and with a release
- * command the whole time that one may take besides (#622), an hour at least, and with LinuxGSM's game
- * the time its install may take. The run itself goes on after it.
+ * command the whole time that one may take besides (#622), an hour at least, and with LinuxGSM's
+ * game the time its install may take. The run itself goes on after it.
  */
 export function deployWaitMs(plan: Pick<DeployPlan, "app" | "deploy" | "target">): number {
   const release =

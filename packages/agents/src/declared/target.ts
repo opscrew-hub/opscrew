@@ -69,8 +69,8 @@ const APP_FIELD_ORDER: readonly (keyof DeclaredWeb)[] = [
  *   managed design builds the PHP runtime's image from them); the rest of `app.build` is reported per field.
  * - Every kind strips `app.capAdd`: none runs a container of the app to add capabilities to.
  * - `serverless` (server-rendered Cloudflare hosting): strips `processes`, `services`, `storage`,
- *   and image/server-only `app` fields (`healthTimeoutSeconds`, `releaseTimeoutMinutes`, `dockerfile`,
- *   `releaseCommand`, `memoryMb`, `maxBodyMb`, `build`).
+ *   and image/server-only `app` fields (`healthTimeoutSeconds`, `releaseTimeoutMinutes`,
+ *   `dockerfile`, `releaseCommand`, `memoryMb`, `maxBodyMb`, `build`).
  * - `serverless-static` (static Cloudflare hosting, GitHub Pages): also strips `app.port` and `app.healthPath`.
  * - `hosting` (a hosting account): strips `processes`, `services`, and image-only `app` fields
  *   (`healthTimeoutSeconds`, `dockerfile`, `memoryMb`, `maxBodyMb`, `build`).

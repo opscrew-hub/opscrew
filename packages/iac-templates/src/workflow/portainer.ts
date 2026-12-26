@@ -76,7 +76,8 @@ const HEALTH_INTERVAL = 10;
 const HEALTH_ATTEMPTS = { updater: 60, cloudflare: 30 } as const;
 
 /**
- * The fewest checks with a release command: the time it may take ({@link releaseLimitMinutes}, #622), and 5 for the image
+ * The fewest checks with a release command: the time it may take ({@link releaseLimitMinutes},
+ * #622), and 5 for the image
  * pull before. The command has ended by then, so Portainer takes the previous version again; in the
  * `updater` mode it may have started a failed command a second time, and takes that version only
  * once this one ended too.

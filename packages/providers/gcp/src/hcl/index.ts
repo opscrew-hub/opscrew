@@ -926,7 +926,10 @@ ${queued ? '\n  # A full cache refuses new jobs instead of dropping queued ones.
 `;
 }
 
-/** The version of a new database, which Google names `POSTGRES_17`; the package's definition says it too. */
+/**
+ * The version of a new database, which Google names `POSTGRES_17`; the package's definition says it
+ * too.
+ */
 export const NEW_DATABASE_VERSIONS = { postgres: "17", mysql: "8.4" } as const;
 
 /** The contract's: core counts on it when it brings files back. */

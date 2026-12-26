@@ -272,7 +272,8 @@ export function oneShotResults(
 }
 
 /**
- * What the approval says of the stages before `app`'s new version, one line each. The same for the user's own Swarm and one in Portainer.
+ * What the approval says of the stages before `app`'s new version, one line each. The same for the
+ * user's own Swarm and one in Portainer.
  */
 export function stageWords(app: DeployPlan): string[] {
   const setups = swarmOneShots(app).filter((name) => name !== SWARM_RELEASE_SERVICE);
