@@ -118,14 +118,10 @@ describe("services", () => {
         await writeFile(join(stub, "docker"), '#!/bin/sh\necho "$*" >> started\n', { mode: 0o755 });
         let afterApp = async () => {};
         const remote = new FakeRemote("203.0.113.10", async (command) => {
-          const ran = spawnSync(
-            "sh",
-            ["-c", given.gone === true ? `exec >&-; ${command}` : command],
-            {
-              env: { PATH: `${stub}:${process.env.PATH}` },
-              encoding: "utf8",
-            },
-          );
+          const ran = spawnSync("sh", ["-c", command], {
+            env: { PATH: `${stub}:${process.env.PATH}` },
+            encoding: "utf8",
+          });
           await afterApp();
           return { exitCode: ran.status ?? 1, stdout: ran.stdout, stderr: ran.stderr };
         });
@@ -881,10 +877,14 @@ describe("the release command in the maintenance window", () => {
         "esac",
       ]);
       const remote = new FakeRemote("h", (command) => {
-        const done = spawnSync("sh", ["-c", command], {
-          encoding: "utf8",
-          env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` },
-        });
+        const done = spawnSync(
+          "sh",
+          ["-c", given.gone === true ? `exec >&-; ${command}` : command],
+          {
+            encoding: "utf8",
+            env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` },
+          },
+        );
         return { exitCode: done.status ?? 1, stdout: done.stdout, stderr: done.stderr };
       });
       await use(
