@@ -10,9 +10,14 @@ import { renderPortainerStack } from "../portainer-target";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
 import { withOwnDatabase } from "../workflow/__fixtures__/own-database";
 import { withBuild } from "../workflow/__fixtures__/plans";
-import { switchCommands } from "../workflow/switch";
+import { rollbackCommands, switchCommands } from "../workflow/switch";
 import { renderCompose } from "./index";
-import { COMPANIONS_NEW, releaseCompanionLines, releaseCompanions } from "./release-companions";
+import {
+  COMPANIONS_NEW,
+  companionWaitSeconds,
+  releaseCompanionLines,
+  releaseCompanions,
+} from "./release-companions";
 
 const NODE = { language: "node", version: "22" } as const;
 const BASE = withBuild(testPlan(), "railpack", NODE);
@@ -57,10 +62,10 @@ describe("app.dependsOn", () => {
         "> companion-pg.env.tmp",
         "docker compose up --no-start --no-deps $(keep_companion pg) pg",
         "chown",
-        'docker compose up -d --no-deps $(keep_companion "$_companion") --wait "$_companion"',
+        'docker compose up -d --no-deps $(keep_companion "$_companion") --wait --wait-timeout 300 "$_companion"',
         "docker compose run --rm --no-deps -T release",
         "docker compose up --no-start --no-deps indexer pg idle",
-        "docker compose up -d --wait indexer pg idle",
+        "for _companion in pg indexer idle; do",
         `rm -f ${COMPANIONS_NEW}`,
       ].map(at);
       expect(order).toEqual([...order].sort((a, b) => a - b));
@@ -108,7 +113,9 @@ describe("app.dependsOn", () => {
     });
     const text = switchCommands(plan, []).join("\n");
     const step = text.slice(text.indexOf('what="Migrating the database down"'));
-    const start = step.indexOf('docker compose up -d --no-deps --no-recreate --wait "$_companion"');
+    const start = step.indexOf(
+      'docker compose up -d --no-deps --no-recreate --wait --wait-timeout 300 "$_companion"',
+    );
     expect(start).toBeGreaterThan(-1);
     expect(start).toBeLessThan(step.indexOf("docker compose run --rm --no-deps -T release"));
   });
@@ -116,11 +123,58 @@ describe("app.dependsOn", () => {
   it("changes nothing for an app without it", () => {
     const text = switchCommands(WITHOUT, []).join("\n");
     expect(releaseCompanionLines(WITHOUT)).toEqual([]);
-    expect(text).not.toContain(COMPANIONS_NEW);
+    // But for the list a deploy that failed left, when the field is gone since.
+    expect(text.split("\n").filter((line) => line.includes(COMPANIONS_NEW))).toEqual([
+      expect.stringMatching(/^\s*rm -f \.companions\.new$/),
+    ]);
     expect(text).not.toContain("keep_companion");
     expect(text).not.toContain("The companions it needs");
     // The Compose file never says it: only the deploy's steps do.
     expect(renderCompose(SERVER).content).toBe(renderCompose(WITHOUT).content);
+  });
+
+  it("waits longer than five minutes only for a slower health check", () => {
+    const slow = withOwnDatabase(BASE, {
+      companions: [
+        {
+          ...SERVER.companions?.find((each) => each.name === "pg"),
+          healthCheck: {
+            command: ["pg_isready"],
+            startPeriodSeconds: 600,
+            intervalSeconds: 30,
+            timeoutSeconds: 5,
+            retries: 4,
+          },
+        },
+      ],
+    });
+    expect(companionWaitSeconds(slow)).toBe(740);
+    expect(companionWaitSeconds(SERVER)).toBe(300);
+    expect(switchCommands(slow, []).join("\n")).toContain("--wait --wait-timeout 740");
+  });
+
+  it("refuses an old writer before the release command, and stops it only in the deploy's own step (#621)", () => {
+    const text = switchCommands(SERVER, []).join("\n");
+    const refuses = text.indexOf("Two at once can damage the data");
+    const releases = text.indexOf("docker compose run --rm --no-deps -T release");
+    const stops = text.indexOf("if ! docker stop -t 120");
+    expect(refuses).toBeGreaterThan(-1);
+    expect(refuses).toBeLessThan(releases);
+    expect(releases).toBeLessThan(stops);
+    expect(stops).toBeLessThan(text.indexOf("docker compose up --no-start --no-deps indexer"));
+    const back = rollbackCommands(SERVER).join("\n");
+    const again = back.indexOf("companions_back .companions.old");
+    expect(again).toBeGreaterThan(-1);
+    expect(again).toBeLessThan(back.indexOf("echo unchanged"));
+  });
+
+  it("leaves an app whose companions write to no folder as it was (#621)", () => {
+    const plan = withOwnDatabase(BASE, {
+      companions: [{ ...SERVER.companions?.find((each) => each.name === "idle") }],
+    });
+    for (const lines of [switchCommands(plan, []), rollbackCommands(plan)]) {
+      expect(lines.join("\n")).not.toMatch(/folder_writers|companions_back|_keep_old/);
+    }
   });
 
   it("makes the release command wait for them in Portainer", () => {

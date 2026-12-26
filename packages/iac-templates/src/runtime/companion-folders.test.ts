@@ -112,7 +112,7 @@ describe("the owner of a new folder", () => {
       .join("\n");
     const at = deploy.indexOf("docker compose up --no-start --no-deps indexer pg idle");
     expect(at).toBeGreaterThan(-1);
-    expect(at).toBeLessThan(deploy.indexOf("docker compose up -d --wait indexer pg idle"));
+    expect(at).toBeLessThan(deploy.indexOf("--wait --wait-timeout 300"));
   });
 
   it("is a one-off service in Portainer, which the companions with a folder wait for", () => {

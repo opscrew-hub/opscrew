@@ -2,6 +2,7 @@
 import { APP_MARKERS, closedTest, holdTest, otherHoldTest } from "@opscrew/core";
 import {
   APP_SERVER,
+  companionsOf,
   DATABASE_KINDS,
   type DeployPlan,
   gameServerAgentOf,
@@ -1025,6 +1026,31 @@ function serverRestore(
   ];
 }
 
+/**
+ * Before a restore empties a folder that a companion writes to: whoever restores stopped the plan's
+ * companions, but not one that runs under a name the plan no longer has, after a deploy that failed
+ * (#621).
+ */
+function otherWriterRefusal(plan: DeployPlan, part: SnapshotPart): string[] {
+  if (part.kind !== "volume") return [];
+  const key = part.volumeKey ?? part.name;
+  const written = companionsOf(plan).some((companion) =>
+    companion.volumes?.some(
+      (mount) => mount.readOnly !== true && storageVolumeKey(mount.volume) === key,
+    ),
+  );
+  if (!written) return [];
+  return [
+    `snapshot_app_volume ${key} || return 1`,
+    '_writers="$(docker ps -q --no-trunc --filter "volume=$_volume" < /dev/null)" || return 1',
+    "for _writer in $_writers; do",
+    `  case " $(docker inspect --format '{{range .Mounts}}{{if .RW}}{{.Name}} {{end}}{{end}}' "$_writer") " in *" $_volume "*) ;; *) continue ;; esac`,
+    `  printf ${printfFormat("The container %s still runs and writes to the folder of %s, so OpsCrew did not restore it. Stop it on the server with docker stop, then restore again.")} "$(docker inspect --format '{{.Name}}' "$_writer" | tr -d /)" ${part.name} >&2`,
+    "  return 1",
+    "done",
+  ];
+}
+
 /** The folder in the app's folder of a `game-data` or `game-backups` part; never empty. */
 function partFolder(part: SnapshotPart): string {
   if (part.folder === undefined || part.folder.length === 0) {
@@ -1575,10 +1601,11 @@ function functionPieces(
       ? plan.storage.objectStorage.bucket
       : undefined;
   const commands = new Map(
-    parts.map((part) => [
-      part.name,
-      partCommands(part, project, dir, log, garageBucket, plan.app.name),
-    ]),
+    parts.map((part) => {
+      const { take, restore } = partCommands(part, project, dir, log, garageBucket, plan.app.name);
+      const refusal = project === undefined ? otherWriterRefusal(plan, part) : [];
+      return [part.name, { take, restore: [...refusal, ...restore] }];
+    }),
   );
   const names = (list: readonly SnapshotPart[]) => list.map((part) => part.name).join(" ");
   const stopped = parts.filter((part) => part.stopsApp === true).map((part) => part.name);

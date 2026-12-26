@@ -23,13 +23,15 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { docker, hasImage } from "../__fixtures__/docker";
 import { noWebProcessPlan } from "../__fixtures__/plans";
 import { IMAGES } from "../pins";
 import { renderCompose } from "../runtime";
 import { POSTGRES_COMPANION, withOwnDatabase } from "./__fixtures__/own-database";
 import { fakeBin, runSh, skipReason } from "./__fixtures__/sh";
+import { snapshotScript } from "./snapshot-script";
+import { SNAPSHOT_FUNCTIONS } from "./snapshots";
 import { rollbackCommands, START_SWITCHED, switchCommands } from "./switch";
 
 const reason = skipReason();
@@ -178,7 +180,6 @@ describe.skipIf(reason !== undefined)(
         join(dir(), "app.env"),
         `POSTGRES_PASSWORD=${randomBytes(16).toString("hex")}\n`,
       );
-      writeFileSync(`${root}/together`, "");
       const real = spawnSync("sh", ["-c", "command -v docker"], { encoding: "utf8" }).stdout.trim();
       fakeBin(root, {
         // The app's image is only here, so nothing pulls it; Compose pulls the companions' itself.
@@ -203,6 +204,8 @@ describe.skipIf(reason !== undefined)(
       });
     }, 600_000);
 
+    beforeEach(() => writeFileSync(`${root}/together`, ""));
+
     it("never has two while a database gets another name", () => {
       const psql = (service: string, sql: string) =>
         docker(["exec", `${APP}-${service}-1`, "psql", "-U", "postgres", "-At", "-c", sql]);
@@ -226,6 +229,24 @@ describe.skipIf(reason !== undefined)(
       expect(bad.back, bad.output).toBe("restored");
       expect(running("pgdata"), bad.output).toEqual(["db"]);
       expect(id("db")).toBe(db);
+
+      // The plan calls it pg now, so a restore's stop didn't reach it: nothing empties its folder.
+      const restore = spawnSync("sh", ["-s"], {
+        cwd: dir(),
+        encoding: "utf8",
+        input: [
+          "cat > snapshot.sh <<'SCRIPT'",
+          ...snapshotScript(planFor([database("pg")])),
+          "SCRIPT",
+          SNAPSHOT_FUNCTIONS,
+          "if part_restore vol_pgdata none; then echo restored; fi",
+        ].join("\n"),
+      });
+      expect(`${restore.stdout}${restore.stderr}`).toContain(
+        `The container ${APP}-db-1 still runs and writes to the folder`,
+      );
+      expect(restore.stdout).not.toContain("restored");
+      expect(psql("db", "SELECT n FROM kept")).toBe("7");
 
       // 3. It starts, but the check from outside fails.
       const outside = deploy(planFor([database("pg")]), "next", { outsideFails: true });
@@ -259,7 +280,9 @@ describe.skipIf(reason !== undefined)(
 
     it("names a companion that ends right after each start, with and without app.dependsOn", () => {
       const ends = {
-        ...writer("ends", "first"),
+        name: "ends",
+        image: BUSYBOX,
+        memoryMb: 32,
         command: ["sh", "-c", "sleep 2"],
         healthCheck: { command: ["true"], intervalSeconds: 30, startPeriodSeconds: 30 },
       };
@@ -267,7 +290,9 @@ describe.skipIf(reason !== undefined)(
         const stuck = deploy(planFor([ends], needs), "good");
         expect(existsSync(`${root}/hung`), stuck.output).toBe(false);
         expect(stuck.status, stuck.output).not.toBe(0);
-        expect(stuck.output).toMatch(/::error::The companion ends/);
+        expect(stuck.output).toMatch(
+          /::error::The companion ends.* did not start or did not pass its health check within 300 seconds/,
+        );
       }
     });
   },

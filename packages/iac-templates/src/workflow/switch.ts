@@ -87,12 +87,23 @@ import {
   siteHosts,
 } from "../runtime";
 import { companionFolderLines } from "../runtime/companion-folders";
+import {
+  COMPANIONS_OLD,
+  COMPANIONS_REPLACED,
+  companionsWrite,
+  forgetReplacedLines,
+  takenBackLines,
+  takeoverDone,
+  takeoverFunctions,
+  takeoverLines,
+} from "../runtime/companion-takeover";
 import { writeCompanionEnvFilesScript } from "../runtime/companions";
 import { GAME_AGENT_SERVICE } from "../runtime/game-agent";
 import { commandHealthWaitSeconds } from "../runtime/healthcheck";
 import { servicesRunningOn } from "../runtime/move";
 import { privateAddress } from "../runtime/network";
 import {
+  allCompanionLines,
   companionsStartedLines,
   migrationCompanionLines,
   releaseCompanionLines,
@@ -2112,6 +2123,12 @@ function switchLines(
 ): string[] {
   const { strategy } = plan.deploy;
   const app = plan.app.name;
+  // An old companion that this deploy stopped stays until the deploy is over ({@link takeoverLines}).
+  const keepsOld = companionsWrite(plan);
+  const orphans = keepsOld
+    ? '$(test -n "${_keep_old:-}" || echo --remove-orphans)'
+    : "--remove-orphans";
+  const leftovers = keepsOld ? ['if [ -n "${_keep_old:-}" ]; then other_leftovers; fi'] : [];
   const writeEnv = hooks.writeEnv ?? writeEnvFor(plan, APP_SERVER);
   const healthCheck = plan.app.healthCheck;
   if (webProcessOf(plan) === undefined && healthCheck !== undefined) {
@@ -2144,7 +2161,8 @@ function switchLines(
     const processLines = hooks.processFailed ?? failed;
     return [
       writeEnv,
-      "docker compose up -d --no-deps --remove-orphans app",
+      `docker compose up -d --no-deps ${orphans} app`,
+      ...leftovers,
       ...waitCommand,
       'id="$(docker compose ps -aq app | head -n 1)"',
       'if [ -z "$id" ]; then',
@@ -2195,7 +2213,8 @@ function switchLines(
         : []),
       ...holdRequests(plan, onExit),
       writeEnv,
-      "docker compose up -d --no-deps --remove-orphans app",
+      `docker compose up -d --no-deps ${orphans} app`,
+      ...leftovers,
       'new="$(docker compose ps -aq app)"',
       ...kamal,
       ...(hooks.installEdge === true
@@ -2208,7 +2227,8 @@ function switchLines(
   return [
     ...ensureAppProxy(plan),
     "old=\"$(docker compose ps -aq app | tr '\\n' ' ')\"",
-    'docker compose up -d --no-deps --no-recreate --remove-orphans --scale "app=$(( $(echo $old | wc -w) + 1 ))" app',
+    `docker compose up -d --no-deps --no-recreate ${orphans} --scale "app=$(( $(echo $old | wc -w) + 1 ))" app`,
+    ...leftovers,
     'new=""',
     "for id in $(docker compose ps -aq app); do",
     '  case " $old " in *" $id "*) ;; *) new="$id" ;; esac',
@@ -3574,6 +3594,8 @@ export function switchCommands(
     ...(o.preview === true ? [] : wakeStoppedLines(plan, APP_SERVER, { canary })),
     ...keepFailed(plan),
     ...idleWorkerFunctions(plan),
+    ...takeoverFunctions(plan),
+    ...forgetReplacedLines(plan),
     ...(autoscaleCopies ? [] : [EDGE_FUNCTION]),
     ...pull,
     ...(canary && preReleaseServices.length > 0
@@ -3624,10 +3646,9 @@ export function switchCommands(
       : record),
     ...(data ? databaseStep(plan, others, o) : []),
     ...writeCompanionEnvFilesScript(plan),
-    ...companionFolderLines(plan),
-    ...(companionServices(plan).length > 0
-      ? [`docker compose up -d --wait ${companionServices(plan).join(" ")}`]
-      : []),
+    ...takeoverLines(plan),
+    ...companionFolderLines(plan, takenBackLines(plan)),
+    ...allCompanionLines(plan),
     ...companionsStartedLines(plan),
     ...(agent ? ["progress start running"] : []),
     ...switching,
@@ -3671,6 +3692,7 @@ export function switchCommands(
       : []),
     ...activeWorkersNotice(plan),
     ...(o.preview === true ? [] : [...endEncryptionHold(plan), ...stayClosed(plan, APP_SERVER)]),
+    ...takeoverDone(plan),
     `echo finished > ${START_OUTCOME}`,
     ...(agent ? ["progress switch done"] : []),
   ];
@@ -4173,6 +4195,8 @@ export function rollbackCommands(
     ...(o.preview === true ? [] : stayClosed(plan, APP_SERVER)),
   ];
   const data = databaseRollback(plan, o);
+  const takenBack = (file: string) =>
+    companionsWrite(plan) ? [`companions_back ${file} >&2 || true`] : [];
   return [
     ...SCRIPT_ROOTS,
     "set -eu",
@@ -4188,11 +4212,20 @@ export function rollbackCommands(
     ...keepFailed(plan),
     ...idleWorkerFunctions(plan),
     EDGE_FUNCTION,
+    ...takeoverFunctions(plan),
+    ...takenBack(COMPANIONS_OLD),
     ...valuesChanged(plan, APP_SERVER),
     ...(data
-      ? databaseBack(plan, keepLines, ["restore_values", ...back(recreatePlan(plan))], o)
+      ? databaseBack(
+          plan,
+          keepLines,
+          [...takenBack(COMPANIONS_REPLACED), "restore_values", ...back(recreatePlan(plan))],
+          o,
+        )
       : []),
     ...BEFORE_SWITCH_BACK,
+    // The deploy finished, and the check after it failed: the version before had these.
+    ...takenBack(COMPANIONS_REPLACED),
     ...keepLines,
     "APP_IMAGE=\"$(sed -n 's/^APP_IMAGE=//p' .env.previous)\"",
     "export APP_IMAGE",

@@ -93,9 +93,10 @@ function ownScript(folders: readonly CompanionFolder[]): string {
  * up` of the companions on a server or this computer: Compose makes the containers and their
  * volumes, which a new image's content fills then, and one busybox container without a network gives
  * each empty folder its owner. When that fails, the companions that ran before run again, as
- * Compose may have made them anew, and the deploy stops. Nothing without such a folder.
+ * Compose may have made them anew, after the lines `failed`, and the deploy stops. Nothing without
+ * such a folder.
  */
-export function companionFolderLines(plan: DeployPlan): string[] {
+export function companionFolderLines(plan: DeployPlan, failed: readonly string[] = []): string[] {
   const own = companionOwnerCommand(plan, companionFolders(plan));
   if (own === undefined) return [];
   const names = companionsOf(plan)
@@ -105,6 +106,7 @@ export function companionFolderLines(plan: DeployPlan): string[] {
     `_companions_ran="$(docker compose ps --status running --services ${names} 2> /dev/null | tr '\\n' ' ')"`,
     ...own.before,
     `if ! docker compose up --no-start --no-deps ${names} || ! ${own.command}; then`,
+    ...failed.map((line) => `  ${line}`),
     '  if [ -n "$_companions_ran" ]; then docker compose up -d --no-deps $_companions_ran || true; fi',
     `  echo ${shellQuote("OpsCrew could not give the companions' folders their owner, so this deploy stopped. The companions that ran before were started again. Fix what Docker says above, then deploy again.")} >&2`,
     "  exit 1",

@@ -188,11 +188,32 @@ app:
 - **When the command fails,** the previous version goes on, and the companions go on running, also
   after a first deploy. The next deploy uses them. Those that no finished deploy has started yet are
   made again when you changed them, so a fix to a wrong setting takes effect.
-- **On Portainer,** Compose updates the whole stack at once, so a companion you changed is replaced
-  before the command.
+- **When the command needs the changed companion,** for example a newer version of the database,
+  deploy the companion's change first, then the migration.
+- **On Portainer,** Compose updates the whole stack at once: a companion you changed is replaced
+  before the command, and so is the app's container, which then waits for the command. The app is
+  down meanwhile. When the command fails, OpsCrew writes the previous version back, and that one
+  starts again.
 - **Without `app.releaseCommand`** the setting changes nothing: the companions are always up before
   the new version starts on a server and on your computer. On Portainer the app itself does not wait
   for them.
+
+### Giving a companion another name
+
+Two companions that write to one folder must never run at the same time: two database servers on one
+folder damage its data. That can happen when you rename a companion that keeps its folder, or when
+two companions swap folders.
+
+- **On a server and on your computer,** the deploy first stops the old one, then starts the new one.
+  The app has no database for that moment. When the deploy fails, OpsCrew stops the new one and
+  starts the old one again.
+- **With `app.dependsOn`,** the deploy stops before the release command and changes nothing. Change
+  the name in a deploy of its own: take `app.releaseCommand` and `app.dependsOn` out, deploy, then
+  put both back.
+- **On Portainer,** OpsCrew can't stop the old one first, and Portainer doesn't remove it: it goes
+  on running beside the new one. Keep the companion's name there. If you must change it, stop the
+  app's stack in Portainer first, remove the old companion's container under **Containers**, and
+  only then merge the change.
 
 ## Supported targets
 

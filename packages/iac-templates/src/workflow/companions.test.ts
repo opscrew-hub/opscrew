@@ -88,7 +88,7 @@ describe("multi-container companion workflow lifecycle (Feature 070 Wave 3)", ()
     const workflow = renderWorkflowFiles(plan, testContext())
       .map((file) => file.content)
       .join("\n");
-    expect(workflow).toContain("docker compose up -d --wait rspamd postfix dovecot");
+    expect(workflow).toContain("for _companion in rspamd postfix dovecot; do");
     expect(workflow).not.toContain("disabled-watchdog");
 
     // stopApp and startApp quiesce and restart enabled companions around restore/retarget/rollback.
@@ -114,7 +114,7 @@ describe("multi-container companion workflow lifecycle (Feature 070 Wave 3)", ()
     const workflow = renderWorkflowFiles(workerOnly, testContext())
       .map((file) => file.content)
       .join("\n");
-    expect(workflow).toContain("docker compose up -d --wait rspamd postfix dovecot");
+    expect(workflow).toContain("for _companion in rspamd postfix dovecot; do");
 
     const parts = snapshotParts(workerOnly);
     expect(parts.filter((p) => p.kind === "volume").map((p) => p.file)).toEqual([
