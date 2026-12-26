@@ -2027,12 +2027,15 @@ Some controls run an action the plan already allows. Others moderate players thr
 RCON, and for those the agent must know the game's RCON **protocol** (how messages travel) and its
 **dialect** (which commands the game has and how it answers).
 
-> **None of the moderation dialects has been tried on a live server.** Each dialect is built from
-> the game's source code or official documentation and from fixtures written from them (Minecraft
-> Java's protocol and empty-server commands are also checked against Mojang's `server.jar` in a
-> container test). The agent refuses any answer it doesn't recognize and then changes nothing, so
-> on a real server a control may answer `ambiguous` until live transcripts confirm the formats.
-> Try `players.list` first, on a server where that does no harm.
+> **None of the moderation dialects has been tried on a live server with players.** Each dialect is
+> built from the source code or official documentation of the specific server program LinuxGSM
+> installs (named in the table below) and from fixtures written from them. For Minecraft Java, an
+> empty real Mojang `server.jar` 26.4.1 server is also exercised in a container test (empty roster,
+> offline-UUID command checks, and reading `banned-players.json`); no kick, ban, or successful
+> unban has run against a real Minecraft player yet. The agent refuses any answer it doesn't
+> recognize and then changes nothing, so on a real server a control may answer `ambiguous` until
+> live transcripts confirm the formats. Try `players.list` first, on a server where that does no
+> harm.
 
 ### What works where
 
@@ -2058,17 +2061,17 @@ fixed words, checked numbers and checked ids. Player IP addresses are dropped on
 never returned, logged, audited or quoted in an error. **None of these dialects has been tried on a
 live server yet.**
 
-| Dialect | Protocol & where it runs | `playerId` | Supported controls | Notes and what is left out |
-|---|---|---|---|---|
-| `arma-reforger` | `bercon` (UDP); Docker and `armarserver` | Integer (`0..2147483647`) | `players.list`, `players.kick`, `players.ban` (60s–365d), `players.ban-permanent`, `bans.list` (paged), `bans.remove` (UUID + page) | `announce` unsupported. |
-| `minecraft-java` | `source` (TCP); Docker, `mcserver`, `pmcserver` | UUID (36-char string) | `players.list` (`list uuids`), `players.kick`, `players.ban-permanent`, `bans.list` (reads `banned-players.json`, ≤ 1 MiB), `bans.remove` (by UUID via `banned-players.json`) | Kick and ban run `execute as <uuid> run kick/ban @s[type=player]` (no name on the line; works from **Minecraft Java 1.13+** with Brigadier's `execute as ... run`; older versions where the command is not known answer `ambiguous`, never success). No temporary `players.ban` (Minecraft has none). Under ADR 0043's one exception, `bans.remove` takes a UUID from the caller, reads the name itself from `banned-players.json` (requiring one unique UUID, one unique name matching `^[A-Za-z0-9_]{1,16}$` in full, never cleaned or cut), runs `pardon <name>` once, and re-reads the file (success only if the UUID is gone, otherwise `ambiguous`). Without `banned-players.json`, `bans.list` and `bans.remove` are not offered. Changed language or plugin text answers `ambiguous`. |
-| `quake3` | `quake` (UDP); `q3server` (bare metal only) | Slot integer (`0..1023`) | `players.list`, `players.kick` (`clientkick <num>` + confirmation `status`) | No bans in id's games. Answers on the game's public UDP port. |
-| `rtcw` | `quake` (UDP); `rtcwserver` (bare metal only) | Slot integer (`0..1023`) | `players.list`, `players.kick` (`clientkick <num>` + confirmation `status`) | No bans in id's games. Answers on the game's public UDP port. |
-| `enemy-territory` | `quake` (UDP); `etlserver`, `wetserver` (bare metal only) | Slot integer (`0..1023`) | `players.list` | No kick (moved to qagame) and no bans. Answers on the game's public UDP port. |
-| `quake2` | `quake` (UDP); `q2server` (bare metal only) | Slot integer (`0..1023`) | `players.list`, `players.kick` (`kick <num>`) | No bans in id's games. Answers on the game's public UDP port. |
-| `quakeworld` | `quakeworld` (UDP); `qwserver` (bare metal only) | Userid integer (`0..2147483647`) | `players.list`, `players.kick` (`kick <userid>`) | No bans in id's games. Answers on the game's public UDP port. |
-| `cod4x` | `source` (TCP); Docker and `cod4server` | CoD4x `playerid` (1–20 digit string) | `players.list`, `players.kick` (`kick <slot>`), `players.ban` (60s–30d), `players.ban-permanent`, `bans.remove` (`unban <playerid>`) | No `bans.list` command in CoD4x. Refuses `sv_legacymode` as `ambiguous`. Tempban and permban pass the fixed word `Banned` as reason. Also takes the same password over UDP on the game's public port (refused on Bitbucket). |
-| `rust` | `webrcon` (TCP); `rustserver` (bare metal only) | SteamID64 (17-digit string) | `players.list` (`playerlist`) | Roster alone; other handlers await live transcripts. Drops `Address` and all other fields. |
+| Dialect | Protocol & where it runs | Server program & version behind fixtures | `playerId` | Supported controls | Notes and what is left out |
+|---|---|---|---|---|---|
+| `arma-reforger` | `bercon` (UDP); Docker and `armarserver` | Bohemia Interactive RCON docs (synthetic R4 shapes, awaiting live T9110 capture) | Integer (`0..2147483647`) | `players.list`, `players.kick`, `players.ban` (60s–365d), `players.ban-permanent`, `bans.list` (paged), `bans.remove` (UUID + page) | `announce` unsupported. |
+| `minecraft-java` | `source` (TCP); Docker, `mcserver`, `pmcserver` | Mojang `server.jar` 26.4.1 (container test checks an empty server only; no kick, ban, or successful unban ran against a real player) | UUID (36-char string) | `players.list` (`list uuids`), `players.kick`, `players.ban-permanent`, `bans.list` (reads `banned-players.json`, ≤ 1 MiB, up to 1,000 entries shown), `bans.remove` (by UUID via `banned-players.json`) | Kick and ban run `execute as <uuid> run kick/ban @s[type=player]` (no name on the line; works from **Minecraft Java 1.13+** with Brigadier's `execute as ... run`; older versions where the command is not known answer `ambiguous`, never success). No temporary `players.ban` (Minecraft has none). Under ADR 0043's one exception, `bans.remove` takes a UUID from the caller, reads the name itself from the full ≤ 1 MiB `banned-players.json` (requiring one unique UUID, one unique name matching `^[A-Za-z0-9_]{1,16}$` in full, never cleaned or cut), runs `pardon <name>` once, and re-reads the file (success only if the UUID is gone, otherwise `ambiguous`). Without `banned-players.json`, `bans.list` and `bans.remove` are not offered. Changed language or plugin text answers `ambiguous`. |
+| `quake3` | `quake` (UDP); `q3server` (bare metal only) | id Software Quake III Arena 1.32c (`q3-1.32c`) | Slot integer (`0..1023`) | `players.list`, `players.kick` (`clientkick <num>` + confirmation `status`) | No bans in id's games. Answers on the game's public UDP port. |
+| `rtcw` | `quake` (UDP); `rtcwserver` (bare metal only) | iortcw 1.51c (`rtcw-iortcw-1.51c`, `iowolfded.x86_64`) | Slot integer (`0..1023`) | `players.list`, `players.kick` (`clientkick <num>` + confirmation `status`) | No bans in id's games. Answers on the game's public UDP port. |
+| `enemy-territory` | `quake` (UDP); `etlserver`, `wetserver` (bare metal only) | ET: Legacy v2.86.2 (`etlserver`) and id Software Wolfenstein: Enemy Territory 2.60b (`wetserver`) | Slot integer (`0..1023`) | `players.list` | No kick (moved to qagame) and no bans. Answers on the game's public UDP port. |
+| `quake2` | `quake` (UDP); `q2server` (bare metal only) | id Software Quake 2 3.20 (`q2-3.20`) | Slot integer (`0..1023`) | `players.list`, `players.kick` (`kick <num>`) | No bans in id's games. Answers on the game's public UDP port. |
+| `quakeworld` | `quakeworld` (UDP); `qwserver` (bare metal only) | MVDSV 1.11 (`qwserver-build`) | Userid integer (`0..2147483647`) | `players.list`, `players.kick` (`kick <userid>`) | No bans in id's games. Answers on the game's public UDP port. |
+| `cod4x` | `source` (TCP); Docker and `cod4server` | CoD4x 21.2 (`cod4x-21.2`, `hl2rcon.c` / `sv_cmds.c` / `sapi.c`) | Slot integer (`0..63`) | `players.list`, `players.kick` (`kick <slot>`), `players.ban` (60s–30d), `players.ban-permanent`, `bans.remove` (`unban [U:u:a]`) | No `bans.list` command in CoD4x. `bans.remove` takes only a full CoD4x Steam3 individual id (`[U:1:<accountid>]` or `[U:32..39:<accountid>]`), never a slot number. Refuses `sv_legacymode` as `ambiguous`. Tempban and permban pass the fixed word `Banned` as reason. Also takes the same password over UDP on the game's public port (refused on Bitbucket). |
+| `rust` | `webrcon` (TCP); `rustserver` (bare metal only) | Facepunch Rust dedicated server (`playerlist` WebRCON JSON docs) | SteamID64 (17-digit string) | `players.list` (`playerlist`) | Roster alone; other handlers await live transcripts. Drops `Address` and all other fields. |
 
 ### LinuxGSM's parsers that read RCON settings
 

@@ -1,4 +1,8 @@
-// Minecraft Java RCON dialect (T9120, #634): Source TCP, UUID commands (1.13+) + founder-approved bans.remove.
+/**
+ * Minecraft Java RCON dialect (T9120, #634): Source TCP, Docker + LinuxGSM (`mcserver`,
+ * `pmcserver`), UUID commands (`execute as <uuid> run ... @s[type=player]`, 1.13+) and
+ * founder-approved `bans.remove` (ADR 0043, 2026-12-26).
+ */
 import type { RconControlReply } from "../../game-controls/dispatch";
 import type { ControlParam } from "../../game-controls/handlers";
 import type { RconCheck, RconStep } from "../adapter";
@@ -23,6 +27,9 @@ import {
 } from "./common";
 
 export const MINECRAFT_NAME_RE = /^[A-Za-z0-9_]{1,16}$/;
+/** Maximum entries returned by `bans.list` (separate from the 256-player roster limit). */
+export const MINECRAFT_MAX_BAN_LIST_ENTRIES = 1_000;
+
 const UUID_RE = new RegExp(UUID_PATTERN);
 const LIST_UUIDS_RE = /^There are (\d+) of a max of (\d+) players online: ([^\r\n]*)\r?\n?$/;
 const LIST_ENTRY_RE =
@@ -74,7 +81,8 @@ export type ParseMinecraftPlayersResult =
 
 export type ParseMinecraftBansResult =
   | { readonly ok: true; readonly bans: readonly MinecraftJavaBan[] }
-  | { readonly ok: false; readonly code: "ambiguous" };
+  | { readonly ok: false; readonly code: "ambiguous" }
+  | { readonly ok: false; readonly code: "too-large"; readonly count: number };
 
 export function parseMinecraftJavaPlayers(answer: string): ParseMinecraftPlayersResult {
   const match = LIST_UUIDS_RE.exec(answer);
@@ -110,12 +118,15 @@ export function parseMinecraftJavaPlayers(answer: string): ParseMinecraftPlayers
   return { ok: true, players };
 }
 
+const isMinecraftRosterComplete = (answer: string): boolean => parseMinecraftJavaPlayers(answer).ok;
+
 interface RawBanEntry {
   readonly uuid: string;
   readonly rawName: string;
   readonly expires?: string;
 }
 
+/** Parses every entry of `banned-players.json` (already bounded to <= 1 MiB by the file reader). */
 function parseRawBanEntries(text: string): readonly RawBanEntry[] | undefined {
   let raw: unknown;
   try {
@@ -123,7 +134,7 @@ function parseRawBanEntries(text: string): readonly RawBanEntry[] | undefined {
   } catch {
     return undefined;
   }
-  if (!Array.isArray(raw) || raw.length > MAX_ROSTER_ENTRIES) return undefined;
+  if (!Array.isArray(raw)) return undefined;
   const entries: RawBanEntry[] = [];
   for (const item of raw) {
     if (item === null || typeof item !== "object" || Array.isArray(item)) return undefined;
@@ -145,6 +156,9 @@ function parseRawBanEntries(text: string): readonly RawBanEntry[] | undefined {
 export function parseMinecraftJavaBans(text: string): ParseMinecraftBansResult {
   const raw = parseRawBanEntries(text);
   if (raw === undefined) return { ok: false, code: "ambiguous" };
+  if (raw.length > MINECRAFT_MAX_BAN_LIST_ENTRIES) {
+    return { ok: false, code: "too-large", count: raw.length };
+  }
   const seen = new Set<string>();
   const bans: MinecraftJavaBan[] = [];
   for (const e of raw) {
@@ -216,7 +230,7 @@ export function createMinecraftJavaDialect({
       if (handlerId === "players.list") {
         return runRosterList(
           adapter,
-          { command: "list uuids" },
+          { command: "list uuids", multiPacket: true, complete: isMinecraftRosterComplete },
           parseMinecraftJavaPlayers,
           redact,
           options,
@@ -235,7 +249,10 @@ export function createMinecraftJavaDialect({
             receipt: "answered",
             answerLength: lengthOf(file.text),
             code: "ambiguous",
-            error: refusalMessage("ambiguous", "ban list"),
+            error:
+              parsed.code === "too-large"
+                ? `banned-players.json has ${parsed.count} entries, more than the ${MINECRAFT_MAX_BAN_LIST_ENTRIES} a ban list reply can show; inspect the file on the server.`
+                : refusalMessage("ambiguous", "ban list"),
           };
         }
         return {
@@ -312,7 +329,17 @@ export function createMinecraftJavaDialect({
 
         const after = await readBanListFile();
         const afterEntries = after.ok ? parseRawBanEntries(after.text) : undefined;
-        if (afterEntries === undefined || afterEntries.some((e) => e.uuid === targetUuid)) {
+        if (!after.ok || afterEntries === undefined) {
+          return {
+            ok: false,
+            receipt,
+            ...(answerLength !== undefined ? { answerLength } : {}),
+            code: "ambiguous",
+            error:
+              "The pardon command was sent, but banned-players.json could not be checked afterwards; refresh the ban list.",
+          };
+        }
+        if (afterEntries.some((e) => e.uuid === targetUuid)) {
           return {
             ok: false,
             receipt,
@@ -338,6 +365,8 @@ export function createMinecraftJavaDialect({
       const steps: RconStep[] = [
         {
           command: "list uuids",
+          multiPacket: true,
+          complete: isMinecraftRosterComplete,
           check: (res): RconCheck => {
             const r = resolveRosterEntry(
               res,
@@ -381,7 +410,39 @@ export function createMinecraftJavaDialect({
         };
       }
       const answer = act.answer ?? "";
+      if (act.truncated === true) {
+        return {
+          ok: false,
+          receipt: act.receipt,
+          ...(act.answer !== undefined ? { answerLength: lengthOf(act.answer) } : {}),
+          code: "ambiguous",
+          error: UNRECOGNIZED_REPLY_ERROR,
+        };
+      }
       if (act.receipt !== "answered") {
+        // Minecraft 1.13+ `execute as <uuid> run ...` prints nothing when the UUID is no longer
+        // online (so the player left between `list uuids` and the acting command). Re-read the
+        // roster once to distinguish `player-gone` from an unrecognized empty answer.
+        if (act.receipt === "acknowledged") {
+          const [recheck] = await adapter.runSession(
+            [{ command: "list uuids", multiPacket: true, complete: isMinecraftRosterComplete }],
+            options,
+          );
+          const fresh =
+            recheck?.receipt === "answered" &&
+            recheck.truncated !== true &&
+            recheck.answer !== undefined
+              ? parseMinecraftJavaPlayers(recheck.answer)
+              : undefined;
+          if (fresh?.ok && !fresh.players.some((p) => p.playerId === (matchedUuid ?? playerId))) {
+            return {
+              ok: false,
+              receipt: "acknowledged",
+              code: "player-gone",
+              error: refusalMessage("player-gone", "roster"),
+            };
+          }
+        }
         return {
           ok: false,
           receipt: act.receipt,

@@ -1,6 +1,8 @@
 import {
   type DeployPlan,
   GAME_CONFIG_LIMITS,
+  GAME_RCON_DIALECTS,
+  type GameRconDialect,
   type GameServerAction,
   gameServerAgentOf,
   linuxGsmOf,
@@ -268,8 +270,10 @@ function validateControlBounds(b) {
   requireSafe(b.controls === undefined || Array.isArray(b.controls));
   const { rcon } = b;
   if (rcon === undefined) return;
+  const configFile = rconConfigFile(rcon.dialect);
   requireSafe(rcon !== null && typeof rcon === "object" && Object.hasOwn(GAME_CONTROLS.dialects, rcon.dialect) &&
-    GAME_CONTROLS.dialects[rcon.dialect].protocol === rcon.protocol && rcon.configFile === rconConfigFile(rcon.dialect) &&
+    GAME_CONTROLS.dialects[rcon.dialect].protocol === rcon.protocol &&
+    typeof configFile === "string" && rcon.configFile === configFile &&
     Number.isInteger(rcon.port) && rcon.port >= 1 && rcon.port <= 65535 &&
     (rcon.permission === "monitor" || rcon.permission === "admin"));
 }
@@ -614,6 +618,16 @@ export function renderNativeGameAgentScript(plan?: DeployPlan): string {
   const rconConsole = rconGame !== undefined && agent?.console === "rcon";
   const hasDialect = rconGame !== undefined && agent?.rcon?.dialect !== undefined;
   const linuxGsmRcon = rconConsole || (rconGame !== undefined && rconGame.writes.length > 0);
+  const configDialect =
+    controls && !linuxGsmRcon && native?.serverScript !== undefined
+      ? Object.entries(GAME_RCON_DIALECTS).find(([, spec]) => {
+          const dialect: GameRconDialect = spec;
+          return (
+            dialect.configFile !== undefined &&
+            dialect.nativeServerScripts?.includes(native.serverScript) === true
+          );
+        })?.[0]
+      : undefined;
   const rconSecret =
     rconConsole && rconGame.token === true ? GAME_CONSOLE_TOKEN_FORM : "[A-Za-z0-9]{24,128}";
   const held = plan !== undefined && hasRemoteServices(plan);
@@ -633,7 +647,7 @@ const MAX_BYTES = 65536;
 const SYSTEMCTL = "/usr/bin/systemctl";
 const SUDO = "/usr/bin/sudo";
 const noLinks = fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;
-${typed ? typedHeader() : ""}${controls ? controlsHeader(typed, linuxGsmRcon) : ""}${query ? queryHeader() : ""}${renderNativeGameData(typed, controls, linuxGsmRcon)}
+${typed ? typedHeader() : ""}${controls ? controlsHeader(typed, linuxGsmRcon) : ""}${query ? queryHeader() : ""}${renderNativeGameData(typed, controls, linuxGsmRcon, configDialect)}
 
 function read(file, credentials) {
   const fd = fs.openSync(file, fs.constants.O_RDONLY | noLinks);
@@ -666,10 +680,10 @@ function audit(file, entry) {
 }
 
 ${held ? `${HOLD_READER.slice(1)}\n` : ""}// No shell, inherited credentials, helper arguments from the request, or stderr in replies.
-function execute(file, args, timeout, input = "") {
+function execute(file, args, timeout, input = ""${hasDialect ? ", maxBuffer = MAX_BYTES" : ""}) {
   return new Promise((resolve) => {
     const child = execFile(file, args, {
-      timeout, maxBuffer: MAX_BYTES, encoding: "utf8",
+      timeout, maxBuffer: ${hasDialect ? "maxBuffer" : "MAX_BYTES"}, encoding: "utf8",
       env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LANG: "C", SYSTEMD_PAGER: "cat" },
     }, (error, stdout) => resolve({ code: error ? error.code : 0, stdout }));
     child.stdin.on("error", () => {});
@@ -809,9 +823,9 @@ function createAgent({ env, read, execute, audit, WebSocket, now = Date.now, rea
     return { url: url.href, token: match[2]${controls ? ", rconPassword: match[3]" : ""} };
   }
   const record = (entry) => audit(env.OPSCREW_GAME_AUDIT_LOG, redact(entry, current?.token));
-  const dataHelper = (input, timeout) => {
+  const dataHelper = (input, timeout${hasDialect ? ", maxBuffer" : ""}) => {
     const helper = "/usr/local/libexec/opscrew-linuxgsm-data-" + app;
-    return execute(SUDO, ["-n", "-u", user, helper], timeout, JSON.stringify(input) + "\n");
+    return execute(SUDO, ["-n", "-u", user, helper], timeout, JSON.stringify(input) + "\n"${hasDialect ? ", maxBuffer" : ""});
   };
   // The update helper takes no input, so a game-update's backup is pinned through the data helper,
   // which is installed only for config-edit or world-backup.

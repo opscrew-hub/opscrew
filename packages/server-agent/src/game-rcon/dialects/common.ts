@@ -18,12 +18,29 @@ export interface RconDialectSpec {
   readonly transport: "tcp" | "udp";
   readonly docker: boolean;
   readonly nativeServerScripts?: readonly string[];
+  readonly configFile?: string;
   readonly playerId: RconIdParam;
   readonly banId?: RconIdParam;
   readonly banListFile?: string;
   readonly handlers: Readonly<Record<string, RconDialectHandler>>;
   readonly unsupported: readonly string[];
 }
+
+export interface DialectRconConfigSettings {
+  readonly address: string;
+  readonly port: number;
+  readonly password: string;
+  readonly permission: "monitor" | "admin";
+}
+
+export type DialectRconConfigPatch =
+  | { readonly changed: boolean; readonly bytes: Uint8Array }
+  | undefined;
+
+export type SetDialectRconConfig = (
+  bytes: Uint8Array,
+  settings: DialectRconConfigSettings | "off",
+) => DialectRconConfigPatch;
 
 export type ReadBanListResult =
   | { readonly ok: true; readonly text: string }
@@ -169,10 +186,11 @@ export function readFailureReply(
       error: refusalMessage(res?.code, readKind),
     };
   }
-  if (res.receipt !== "answered" || res.answer === undefined) {
+  if (res.receipt !== "answered" || res.answer === undefined || res.truncated === true) {
     return {
       ok: false,
       receipt: res.receipt,
+      ...(res.answer !== undefined ? { answerLength: lengthOf(res.answer) } : {}),
       code: "ambiguous",
       error: refusalMessage("ambiguous", readKind),
     };
@@ -251,7 +269,7 @@ export function resolveRosterEntry<
 ):
   | { readonly ok: true; readonly entry: T }
   | { readonly ok: false; readonly check: { readonly stop: true; readonly code: string } } {
-  if (res.receipt !== "answered" || res.answer === undefined) {
+  if (res.receipt !== "answered" || res.answer === undefined || res.truncated === true) {
     return { ok: false, check: { stop: true, code: "ambiguous" } };
   }
   const parsed = parse(res.answer);

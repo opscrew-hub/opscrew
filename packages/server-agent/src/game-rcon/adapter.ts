@@ -29,6 +29,16 @@ export interface RconStep {
   /** `bercon`: whether a server message in the window answers this step (else it is ignored). */
   match?(message: string): boolean;
   /**
+   * `source`: join multiple answer packets with this step's id using a quiet window, for dialects
+   * whose rosters exceed a single 4 KiB Source RCON packet (Minecraft Java, CoD4x).
+   */
+  readonly multiPacket?: boolean;
+  /**
+   * `source` with `multiPacket`: returns true once the joined answer is proven complete (such as
+   * Minecraft's count or CoD4x's `#end`), finishing the step without waiting out the quiet window.
+   */
+  complete?(answer: string): boolean;
+  /**
    * Called with this step's answer (`acknowledged` or `answered`) when another step follows. A stop
    * ends the session: the steps after this one never run and get `none` with the stop's code.
    */

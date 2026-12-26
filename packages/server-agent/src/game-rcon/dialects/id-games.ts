@@ -1,4 +1,13 @@
-// id Software RCON dialects (T9121, #634): quake3, rtcw, enemy-territory, quake2, quakeworld.
+/**
+ * id Software & LinuxGSM engine RCON dialects (T9121, #634):
+ * - `quake3` (`q3server`): id Software Quake III Arena 1.32c
+ * - `rtcw` (`rtcwserver`): iortcw 1.51c (`iowolfded.x86_64`)
+ * - `enemy-territory` (`wetserver` = id Software ET 2.60b, `etlserver` = ET: Legacy v2.86.2)
+ * - `quake2` (`q2server`): id Software Quake 2 3.20
+ * - `quakeworld` (`qwserver`): MVDSV 1.11
+ *
+ * Every parser validates and drops client IP addresses before anything leaves the parser.
+ */
 import type { RconControlReply } from "../../game-controls/dispatch";
 import type { ControlParam } from "../../game-controls/handlers";
 import type { RconCheck, RconStep } from "../adapter";
@@ -80,39 +89,105 @@ export const QUAKEWORLD_DIALECT = {
   unsupported: [...NO_BANS],
 } as const satisfies RconDialectSpec;
 
+export type IdGameState = "active" | "connected" | "zombie" | "demo";
+
 export interface IdGamePlayer {
   readonly playerId: number;
   readonly name: string;
+  readonly rawName: string;
+  readonly state: IdGameState;
+  readonly spectator?: boolean;
 }
 
 export type ParseIdPlayersResult =
   | { readonly ok: true; readonly players: readonly IdGamePlayer[] }
   | { readonly ok: false; readonly code: "ambiguous" };
 
+// Quake III 1.32c & Wolfenstein: Enemy Territory 2.60b (`SV_Status_f`)
 const Q3_MAP_RE = /^map: [^\r\n]+$/;
 const Q3_HEADER = "num score ping name            lastmsg address               qport rate";
 const Q3_SEP = "--- ----- ---- --------------- ------- --------------------- ----- -----";
 const Q3_ROW_RE =
-  /^ *(\d+) +(-?\d+) +(?:CNCT|ZMBI|-?\d+) +([^\r\n]+?) +(-?\d+) +(\S+) +(-?\d+) +(-?\d+)$/;
+  /^ *(\d+) +(-?\d+) +(CNCT|ZMBI|-?\d+) ([^\r\n]*?) +(-?\d+) +(\S+) +(-?\d+) +(-?\d+)$/;
 
+// iortcw 1.51c (`MP/code/server/sv_ccmds.c` `SV_Status_f`)
+const IORTCW_HEADER_RE = /^cl score ping name {12}address {33}rate ?$/;
+const IORTCW_SEP = "-- ----- ---- --------------- --------------------------------------- -----";
+const IORTCW_ROW_RE = /^ *(\d+) +(-?\d+) +(CON|ZMB|-?\d+) ([^\r\n]*?) +\^7(\S+) +(-?\d+)$/;
+
+// ET: Legacy v2.86.2 (`src/server/sv_ccmds.c` `SV_Status_f`)
+const ETL_CPU_RE = /^cpu server utilization: -?\d+ %$/;
+const ETL_AVG_RE = /^avg response time {5}: -?\d+ ms$/;
+const ETL_SVTIME_RE = /^server time {11}: -?\d+$/;
+const ETL_INTIME_RE = /^internal time {9}: -?\d+$/;
+const ETL_MAP_RE = /^map {19}: [^\r\n]+$/;
+const ETL_HEADER =
+  "num score ping name                                lastmsg address               qport rate  lastConnectTime";
+const ETL_SEP =
+  "--- ----- ---- ----------------------------------- ------- --------------------- ----- ----- ---------------";
+const ETL_ROW_RE =
+  /^ *(\d+) +(-?\d+) +(DEMO|CNCT|ZMBI|-?\d+) ([^\r\n]*?) +(-?\d+) +(\S+) +(-?\d+) +(-?\d+) +(-?\d+)$/;
+
+// Quake 2 3.20 (`server/sv_ccmds.c` `SV_Status_f`)
 const Q2_MAP_RE = /^map {14}: [^\r\n]+$/;
 const Q2_HEADER_RE = /^num score ping name {12}lastmsg address {15}qport ?$/;
 const Q2_SEP = "--- ----- ---- --------------- ------- --------------------- ------";
-const Q2_ROW_RE = /^ *(\d+) +(-?\d+) +(?:CNCT|ZMBI|-?\d+) +([^\r\n]+?) +(-?\d+) +(\S+) +(-?\d+)$/;
+const Q2_ROW_RE = /^ *(\d+) +(-?\d+) +(CNCT|ZMBI|-?\d+) ([^\r\n]*?) +(-?\d+) +(\S+) +(-?\d+)$/;
 
-const QW_NET_RE = /^net address {6}: [^\r\n]+$/;
-const QW_CPU_RE = /^cpu utilization {2}: *\d+%$/;
-const QW_AVG_RE = /^avg response time: *\d+ ms$/;
-const QW_PAK_RE = /^packets\/frame {4}: *\d+(?:\.\d+)? \(\d+\)$/;
-const QW_H1 = "name               userid frags";
-const QW_H2 = "  address          rate ping drop";
-const QW_SEP = "  ---------------- ---- ---- -----";
-const QW_LINE1_TAIL_RE = /^ *(\d+) +(-?\d+)(?: \(s\))?$/;
-const QW_LINE2_RE = /^ {2}(\S+) +(?:CONNECTING|ZOMBIE|-?\d+ +-?\d+ +-?\d+(?:\.\d+)?)$/;
+// MVDSV 1.11 (`src/sv_ccmds.c` `SV_Status_f`, `RD_PACKET` RCON branch)
+const MVDSV_NET_RE = /^net address {17}: [^\r\n]+$/;
+const MVDSV_CPU_ALL_RE = /^cpu utilization \(overall\) {3}: *-?\d+%$/;
+const MVDSV_CPU_REC_RE = /^cpu utilization \(recording\) : *-?\d+%$/;
+const MVDSV_AVG_RE = /^avg response time {11}: *-?\d+ ms$/;
+const MVDSV_PAK_RE = /^packets\/frame {15}: *-?\d+(?:\.\d+)? \(\d+\)$/;
+const MVDSV_H1 = "name               ping frags   id";
+const MVDSV_H2 = "  address";
+const MVDSV_H3 = "  real ip";
+const MVDSV_SEP = "------------------ ---- ----- ------";
+/**
+ * MVDSV formats the userid with `Q_yelltext` (`'0'..'9'` -> bytes `0x12..0x1B`).
+ * Format string: `%-18s %4i %5i %6s %s\n`.
+ */
+const MVDSV_ROW1_RE = /^([^\r\n]*?) +(-?\d+) +(-?\d+) +(\S{1,10}) ( \(s\))?$/;
+const MVDSV_ADDR_LINE_RE = /^([A-Za-z0-9._:[\]-]+) *$/;
+const MVDSV_IPV4_LINE_RE = /^\d{1,3}(?:\.\d{1,3}){3} *$/;
+
+function stateFromPing(ping: string): IdGameState {
+  if (ping === "ZMBI" || ping === "ZMB") return "zombie";
+  if (ping === "CNCT" || ping === "CON") return "connected";
+  if (ping === "DEMO") return "demo";
+  return "active";
+}
+
+function hasYellowDigit(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 18 && code <= 27) return true;
+  }
+  return false;
+}
+
+function decodeYellowDigits(raw: string): number | undefined {
+  let digits = "";
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code < 18 || code > 27) return undefined;
+    digits += String.fromCharCode(code - 18 + 48);
+  }
+  const n = Number(digits);
+  return Number.isSafeInteger(n) && n >= 0 && n <= 2_147_483_647 ? n : undefined;
+}
+
+function isMvdsvPlayerRow(line: string): boolean {
+  const m = MVDSV_ROW1_RE.exec(line);
+  return m !== null && decodeYellowDigits(m[4] ?? "") !== undefined;
+}
 
 function parseTableRows(
   rows: readonly string[],
   rowRe: RegExp,
+  nameGroup: number,
+  addrGroup: number,
   withColorReset: boolean,
 ): ParseIdPlayersResult {
   if (rows.length > MAX_ROSTER_ENTRIES) return { ok: false, code: "ambiguous" };
@@ -122,8 +197,9 @@ function parseTableRows(
     const match = rowRe.exec(row);
     if (match === null) return { ok: false, code: "ambiguous" };
     const playerId = Number(match[1]);
-    const rawName = match[3] ?? "";
-    const addr = match[5] ?? "";
+    const state = stateFromPing(match[3] ?? "");
+    const rawName = match[nameGroup] ?? "";
+    const addr = match[addrGroup] ?? "";
     if (
       !ADDRESS_RE.test(addr) ||
       !Number.isSafeInteger(playerId) ||
@@ -140,7 +216,7 @@ function parseTableRows(
     }
     if (suspiciousRowName(name, withColorReset)) return { ok: false, code: "ambiguous" };
     seen.add(playerId);
-    players.push({ playerId, name: cleanText(name) });
+    players.push({ playerId, name: cleanText(name), rawName: name, state });
   }
   return { ok: true, players };
 }
@@ -156,7 +232,75 @@ export function parseQ3FamilyStatus(answer: string, withColorReset: boolean): Pa
   ) {
     return { ok: false, code: "ambiguous" };
   }
-  return parseTableRows(lines.slice(3), Q3_ROW_RE, withColorReset);
+  return parseTableRows(lines.slice(3), Q3_ROW_RE, 4, 6, withColorReset);
+}
+
+/** Parses iortcw 1.51c (`rtcwserver`) `SV_Status_f` output. */
+export function parseIortcwStatus(answer: string): ParseIdPlayersResult {
+  const lines = splitLines(answer);
+  if (
+    lines === undefined ||
+    lines.length < 3 ||
+    !Q3_MAP_RE.test(lines[0] ?? "") ||
+    !IORTCW_HEADER_RE.test(lines[1] ?? "") ||
+    lines[2] !== IORTCW_SEP
+  ) {
+    return { ok: false, code: "ambiguous" };
+  }
+  const rows = lines.slice(3);
+  if (rows.length > MAX_ROSTER_ENTRIES) return { ok: false, code: "ambiguous" };
+  const seen = new Set<number>();
+  const players: IdGamePlayer[] = [];
+  for (const row of rows) {
+    const match = IORTCW_ROW_RE.exec(row);
+    if (match === null) return { ok: false, code: "ambiguous" };
+    const playerId = Number(match[1]);
+    const state = stateFromPing(match[3] ?? "");
+    const rawName = (match[4] ?? "").trimEnd();
+    const addr = match[5] ?? "";
+    if (
+      !ADDRESS_RE.test(addr) ||
+      !Number.isSafeInteger(playerId) ||
+      playerId < 0 ||
+      playerId > 1023 ||
+      seen.has(playerId) ||
+      suspiciousRowName(rawName, true)
+    ) {
+      return { ok: false, code: "ambiguous" };
+    }
+    seen.add(playerId);
+    players.push({ playerId, name: cleanText(rawName), rawName, state });
+  }
+  return { ok: true, players };
+}
+
+/** Parses ET: Legacy v2.86.2 (`etlserver`) `SV_Status_f` output. */
+export function parseEtLegacyStatus(answer: string): ParseIdPlayersResult {
+  const lines = splitLines(answer);
+  if (
+    lines === undefined ||
+    lines.length < 8 ||
+    !ETL_CPU_RE.test(lines[0] ?? "") ||
+    !ETL_AVG_RE.test(lines[1] ?? "") ||
+    !ETL_SVTIME_RE.test(lines[2] ?? "") ||
+    !ETL_INTIME_RE.test(lines[3] ?? "") ||
+    !ETL_MAP_RE.test(lines[4] ?? "") ||
+    lines[5] !== "" ||
+    lines[6] !== ETL_HEADER ||
+    lines[7] !== ETL_SEP
+  ) {
+    return { ok: false, code: "ambiguous" };
+  }
+  return parseTableRows(lines.slice(8), ETL_ROW_RE, 4, 6, true);
+}
+
+/** Parses both ET: Legacy v2.86.2 (`etlserver`) and id Software ET 2.60b (`wetserver`). */
+export function parseEnemyTerritoryStatus(answer: string): ParseIdPlayersResult {
+  const lines = splitLines(answer);
+  if (lines === undefined || lines.length === 0) return { ok: false, code: "ambiguous" };
+  if (lines[0]?.startsWith("cpu server utilization: ")) return parseEtLegacyStatus(answer);
+  if (lines[0]?.startsWith("map: ")) return parseQ3FamilyStatus(answer, false);
+  return { ok: false, code: "ambiguous" };
 }
 
 export function parseQuake2Status(answer: string): ParseIdPlayersResult {
@@ -170,54 +314,80 @@ export function parseQuake2Status(answer: string): ParseIdPlayersResult {
   ) {
     return { ok: false, code: "ambiguous" };
   }
-  return parseTableRows(lines.slice(3), Q2_ROW_RE, false);
+  return parseTableRows(lines.slice(3), Q2_ROW_RE, 4, 6, false);
 }
 
+/** Parses MVDSV 1.11 (`qwserver`) `RD_PACKET` `SV_Status_f` output. */
 export function parseQuakeWorldStatus(answer: string): ParseIdPlayersResult {
   const lines = splitLines(answer);
   if (
     lines === undefined ||
-    lines.length < 7 ||
-    !QW_NET_RE.test(lines[0] ?? "") ||
-    !QW_CPU_RE.test(lines[1] ?? "") ||
-    !QW_AVG_RE.test(lines[2] ?? "") ||
-    !QW_PAK_RE.test(lines[3] ?? "") ||
-    lines[4] !== QW_H1 ||
-    lines[5] !== QW_H2 ||
-    lines[6] !== QW_SEP
+    lines.length < 9 ||
+    !MVDSV_NET_RE.test(lines[0] ?? "") ||
+    !MVDSV_CPU_ALL_RE.test(lines[1] ?? "") ||
+    !MVDSV_CPU_REC_RE.test(lines[2] ?? "") ||
+    !MVDSV_AVG_RE.test(lines[3] ?? "") ||
+    !MVDSV_PAK_RE.test(lines[4] ?? "") ||
+    lines[5] !== MVDSV_H1 ||
+    lines[6] !== MVDSV_H2 ||
+    lines[7] !== MVDSV_H3 ||
+    lines[8] !== MVDSV_SEP
   ) {
     return { ok: false, code: "ambiguous" };
   }
-  const rows = lines.slice(7);
-  if (rows.length % 2 !== 0 || rows.length / 2 > MAX_ROSTER_ENTRIES) {
-    return { ok: false, code: "ambiguous" };
-  }
+  const rows = lines.slice(9);
   const seen = new Set<number>();
   const players: IdGamePlayer[] = [];
-  for (let i = 0; i < rows.length; i += 2) {
+  let i = 0;
+
+  while (i < rows.length) {
+    if (players.length >= MAX_ROSTER_ENTRIES) return { ok: false, code: "ambiguous" };
     const l1 = rows[i] ?? "";
-    const l2 = rows[i + 1] ?? "";
-    if (l1.length < 18 || l1.slice(16, 18) !== "  ") return { ok: false, code: "ambiguous" };
-    const t = QW_LINE1_TAIL_RE.exec(l1.slice(18));
-    const a = QW_LINE2_RE.exec(l2);
-    const playerId = Number(t?.[1]);
+    const m = MVDSV_ROW1_RE.exec(l1);
+    if (m === null) return { ok: false, code: "ambiguous" };
+    const rawName = (m[1] ?? "").trimEnd();
+    const playerId = decodeYellowDigits(m[4] ?? "");
+    const spectator = m[5] === " (s)";
     if (
-      t === null ||
-      a === null ||
-      !ADDRESS_RE.test(a[1] ?? "") ||
-      !Number.isSafeInteger(playerId) ||
-      playerId < 0 ||
-      playerId > 2_147_483_647 ||
-      seen.has(playerId)
+      playerId === undefined ||
+      seen.has(playerId) ||
+      hasYellowDigit(rawName) ||
+      rawName === "CONNECTING" ||
+      rawName === "ZOMBIE" ||
+      suspiciousRowName(rawName, false)
     ) {
       return { ok: false, code: "ambiguous" };
     }
-    const name = l1.slice(0, 16).trimEnd();
-    if (suspiciousRowName(name, false) || name.startsWith("  ")) {
-      return { ok: false, code: "ambiguous" };
+    i += 1;
+
+    // Line 2 (required): address (`%-36s\n`), validated and dropped.
+    const l2 = rows[i];
+    if (l2 === undefined || !MVDSV_ADDR_LINE_RE.test(l2)) return { ok: false, code: "ambiguous" };
+    i += 1;
+
+    // Optional Line 3: real ip (`%-36s\n`, IPv4), only if not a player row or state line.
+    if (
+      i < rows.length &&
+      rows[i] !== "CONNECTING" &&
+      rows[i] !== "ZOMBIE" &&
+      !isMvdsvPlayerRow(rows[i] ?? "") &&
+      MVDSV_IPV4_LINE_RE.test(rows[i] ?? "")
+    ) {
+      i += 1;
     }
+
+    // Optional state line (`CONNECTING` or `ZOMBIE`).
+    let state: IdGameState = "active";
+    if (i < rows.length && rows[i] === "CONNECTING") {
+      state = "connected";
+      i += 1;
+    } else if (i < rows.length && rows[i] === "ZOMBIE") {
+      state = "zombie";
+      i += 1;
+    }
+
     seen.add(playerId);
-    players.push({ playerId, name: cleanText(name) });
+    players.push({ playerId, name: cleanText(rawName), rawName, state, spectator });
   }
   return { ok: true, players };
 }
@@ -233,8 +403,23 @@ const VARIANT_SPEC: Readonly<Record<IdVariant, RconDialectSpec>> = {
 
 function parseFor(v: IdVariant, answer: string): ParseIdPlayersResult {
   if (v === "quake3") return parseQ3FamilyStatus(answer, true);
-  if (v === "rtcw" || v === "enemy-territory") return parseQ3FamilyStatus(answer, false);
+  if (v === "rtcw") return parseIortcwStatus(answer);
+  if (v === "enemy-territory") return parseEnemyTerritoryStatus(answer);
   return v === "quake2" ? parseQuake2Status(answer) : parseQuakeWorldStatus(answer);
+}
+
+/** Matches Quake III / iortcw `SV_SendServerCommand` console echo of `SV_DropClient(..., "was kicked")`. */
+function isQ3BroadcastKick(variant: "quake3" | "rtcw", answer: string, rawName: string): boolean {
+  const lines = splitLines(answer);
+  if (lines?.length !== 1) return false;
+  const line = lines[0] ?? "";
+  const exact = `broadcast: print "${rawName}^7 was kicked\\n"`;
+  if (line === exact) return true;
+  if (variant === "rtcw") {
+    const cleaned = rawName.replace(/\[lo[nf]\]/g, "");
+    return line === `broadcast: print "${cleaned}^7 was kicked\\n"`;
+  }
+  return false;
 }
 
 function createIdDialect(variant: IdVariant, { adapter, redact }: RconDialectOptions): RconDialect {
@@ -259,7 +444,8 @@ function createIdDialect(variant: IdVariant, { adapter, redact }: RconDialectOpt
 
       const playerId = checked.args.playerId as number;
       const playerName = checked.args.playerName as string;
-      let matchedName: string | undefined;
+      let matchedRawName: string | undefined;
+      let matchedSpectator = false;
       let stopCode: string | undefined;
       const checkRoster = (res: RconResult): RconCheck => {
         const r = resolveRosterEntry(
@@ -274,7 +460,8 @@ function createIdDialect(variant: IdVariant, { adapter, redact }: RconDialectOpt
           stopCode = r.check.code;
           return r.check;
         }
-        matchedName = r.entry.name;
+        matchedRawName = r.entry.rawName;
+        matchedSpectator = r.entry.spectator === true;
         return { stop: false };
       };
 
@@ -285,6 +472,23 @@ function createIdDialect(variant: IdVariant, { adapter, redact }: RconDialectOpt
             command: `clientkick ${playerId}`,
             check: (res): RconCheck => {
               if (res.receipt === "acknowledged") return { stop: false };
+              if (
+                res.receipt === "answered" &&
+                res.truncated !== true &&
+                res.answer !== undefined
+              ) {
+                const kickLines = splitLines(res.answer);
+                if (
+                  kickLines?.length === 1 &&
+                  kickLines[0] === `Client ${playerId} is not active`
+                ) {
+                  stopCode = "player-gone";
+                  return { stop: true, code: "player-gone" };
+                }
+                if (isQ3BroadcastKick(variant, res.answer, matchedRawName ?? "")) {
+                  return { stop: false };
+                }
+              }
               stopCode = "ambiguous";
               return { stop: true, code: "ambiguous" };
             },
@@ -297,30 +501,41 @@ function createIdDialect(variant: IdVariant, { adapter, redact }: RconDialectOpt
           return {
             ok: false,
             receipt: sent ? (results[1]?.receipt ?? "answered") : "none",
+            ...(sent && results[1]?.answer !== undefined
+              ? { answerLength: lengthOf(results[1].answer) }
+              : {}),
             code: stopCode,
-            error: sent ? UNRECOGNIZED_REPLY_ERROR : refusalMessage(stopCode, "roster"),
+            error:
+              sent && stopCode === "ambiguous"
+                ? UNRECOGNIZED_REPLY_ERROR
+                : refusalMessage(stopCode, "roster"),
           };
         }
         const fail = actingStepFailure(results.slice(0, 2), 2, undefined, "roster");
         if (fail !== undefined) return fail;
         const verify = results[2];
-        const verifyAnswer = verify?.receipt === "answered" ? verify.answer : undefined;
+        const verifyAnswer =
+          verify?.receipt === "answered" && verify.truncated !== true ? verify.answer : undefined;
         const after = verifyAnswer !== undefined ? parse(verifyAnswer) : undefined;
         if (!after?.ok || verifyAnswer === undefined) {
           return {
             ok: false,
             receipt: verify?.receipt === "answered" ? "answered" : "acknowledged",
-            ...(verifyAnswer !== undefined ? { answerLength: lengthOf(verifyAnswer) } : {}),
+            ...(verify?.answer !== undefined ? { answerLength: lengthOf(verify.answer) } : {}),
             code: "ambiguous",
             error:
               "The kick was sent, but the confirmation roster read was ambiguous; read the roster to confirm.",
           };
         }
-        if (
-          after.players.some(
-            (p) => p.playerId === playerId && formatPlayerName(p.name, redact).name === playerName,
-          )
-        ) {
+        // A kicked player either disappears, stays briefly as ZMBI/ZMB for sv_zombietime seconds,
+        // or the slot is reused by a different player.
+        const stillThere = after.players.some(
+          (p) =>
+            p.playerId === playerId &&
+            p.state !== "zombie" &&
+            formatPlayerName(p.name, redact).name === playerName,
+        );
+        if (stillThere) {
           return {
             ok: false,
             receipt: "answered",
@@ -349,41 +564,67 @@ function createIdDialect(variant: IdVariant, { adapter, redact }: RconDialectOpt
         };
       }
       const answer = act.answer ?? "";
-      if (act.receipt !== "answered") {
+      if (act.receipt !== "answered" || act.truncated === true) {
         return {
           ok: false,
           receipt: act.receipt,
+          ...(act.answer !== undefined ? { answerLength: lengthOf(act.answer) } : {}),
           code: "ambiguous",
           error: UNRECOGNIZED_REPLY_ERROR,
         };
       }
       const lines = splitLines(answer);
-      if (lines?.length === 1) {
-        const line = lines[0] ?? "";
-        if (
-          (variant === "quakeworld" && line === `Couldn't find user number ${playerId}`) ||
-          (variant === "quake2" &&
-            (line === "Bad userid" || /^Client \d+ is not active$/.test(line)))
-        ) {
-          return {
-            ok: false,
-            receipt: "answered",
-            answerLength: lengthOf(answer),
-            code: "player-gone",
-            error: refusalMessage("player-gone", "roster"),
-          };
+      const rawName = matchedRawName ?? "";
+
+      if (variant === "quake2") {
+        if (lines?.length === 1) {
+          const line = lines[0] ?? "";
+          if (line === "Bad userid" || /^Client \d+ is not active$/.test(line)) {
+            return {
+              ok: false,
+              receipt: "answered",
+              answerLength: lengthOf(answer),
+              code: "player-gone",
+              error: refusalMessage("player-gone", "roster"),
+            };
+          }
+          // Connecting client (before spawning): only `<name> was kicked`.
+          if (line === `${rawName} was kicked`) {
+            return { ok: true, receipt: "answered", answerLength: lengthOf(answer) };
+          }
         }
-        const name = matchedName ?? "";
+        // Playing client: `SV_Kick_f` broadcasts `<name> was kicked` and `ClientDisconnect`
+        // broadcasts `<name> disconnected`, both echoed to the dedicated console.
         if (
-          line === `${name} was kicked` ||
-          (variant === "quakeworld" &&
-            name.length === 16 &&
-            line.startsWith(name) &&
-            line.endsWith(" was kicked"))
+          lines?.length === 2 &&
+          lines[0] === `${rawName} was kicked` &&
+          lines[1] === `${rawName} disconnected`
         ) {
           return { ok: true, receipt: "answered", answerLength: lengthOf(answer) };
         }
+      } else if (variant === "quakeworld") {
+        if (lines?.length === 1) {
+          const line = lines[0] ?? "";
+          if (line === `Couldn't find user number ${playerId}`) {
+            return {
+              ok: false,
+              receipt: "answered",
+              answerLength: lengthOf(answer),
+              code: "player-gone",
+              error: refusalMessage("player-gone", "roster"),
+            };
+          }
+          // MVDSV `SV_KickClient` calls `SV_BroadcastPrintf` (`Sys_Printf`, not RCON-redirected)
+          // then `SV_DropClient` (`Con_Printf("Client %s removed\n")` or `"Spectator %s removed\n"`).
+          const expected = matchedSpectator
+            ? `Spectator ${rawName} removed`
+            : `Client ${rawName} removed`;
+          if (line === expected) {
+            return { ok: true, receipt: "answered", answerLength: lengthOf(answer) };
+          }
+        }
       }
+
       return {
         ok: false,
         receipt: "answered",

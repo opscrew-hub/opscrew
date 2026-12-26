@@ -123,19 +123,23 @@ function replaceData({ target, st }, bytes) {
 `;
 
 /**
- * RCON's settings in Arma Reforger's config (feature 091, spec FR-9113): the agent sends only the
- * password, on standard input, and when the running game started; the file, the fields, the port
- * and the permission come from the root-owned bounds and the fragment. The marker beside
- * `serverfiles` says when OpsCrew last changed the file, so a later agent still knows that the
- * running game hasn't read it, and only a config OpsCrew wrote to is ever turned off.
+ * RCON's settings in a dialect's own config file (feature 091, spec FR-9113): the agent sends only
+ * the password, on standard input, and when the running game started; the file, the fields, the
+ * port and the permission come from the root-owned bounds and the dialect table in the fragment.
+ * The marker beside `serverfiles` says when OpsCrew last changed the file, so a later agent still
+ * knows that the running game hasn't read it, and only a config OpsCrew wrote to is ever turned off.
  */
-const RCON_DATA = `
+function rconData(configDialect?: string): string {
+  return `
 const RCON_ADDRESS = "127.0.0.1";
 const RCON_PASSWORD = /^[A-Za-z0-9]{24,128}$/;
 const RCON_MARKER = ".opscrew-rcon";
+const RCON_CONFIG_DIALECT = ${JSON.stringify(configDialect ?? null)};
 
 function rconConfigFile(dialect) {
-  return GAME_CONTROLS.dialects[dialect].nativeServerScripts[0] + "_config.json";
+  return Object.hasOwn(GAME_CONTROLS.dialects, dialect)
+    ? GAME_CONTROLS.dialects[dialect].configFile
+    : undefined;
 }
 
 ${REPLACE_DATA}
@@ -149,17 +153,22 @@ function syncRcon(data, b, input) {
   if (rcon === undefined) {
     requireSafe(keys === "action,startedAt");
     if (!marked) return { changed: false };
-    const file = readData(data, rconConfigFile("arma-reforger"));
-    const off = GAME_CONTROLS.setArmaReforgerRcon(file.bytes, "off");
+    const dialect = RCON_CONFIG_DIALECT;
+    const configFile = typeof dialect === "string" ? rconConfigFile(dialect) : undefined;
+    requireSafe(typeof configFile === "string");
+    const file = readData(data, configFile);
+    const off = GAME_CONTROLS.setDialectRconConfig(dialect, file.bytes, "off");
     requireSafe(off);
     if (off.changed) replaceData(file, off.bytes);
     fs.rmSync(marker);
     return { changed: off.changed };
   }
-  requireSafe(keys === "action,password,startedAt" && rcon.dialect === "arma-reforger" &&
+  const configFile = rconConfigFile(rcon.dialect);
+  requireSafe(keys === "action,password,startedAt" && typeof configFile === "string" &&
+    rcon.configFile === configFile &&
     typeof input.password === "string" && RCON_PASSWORD.test(input.password));
-  const file = readData(data, rcon.configFile);
-  const next = GAME_CONTROLS.setArmaReforgerRcon(file.bytes, {
+  const file = readData(data, configFile);
+  const next = GAME_CONTROLS.setDialectRconConfig(rcon.dialect, file.bytes, {
     address: RCON_ADDRESS, port: rcon.port, password: input.password, permission: rcon.permission,
   });
   requireSafe(next);
@@ -168,6 +177,7 @@ function syncRcon(data, b, input) {
   return { changed: next.changed || (marked !== undefined && input.startedAt > 0 && marked.mtimeMs >= input.startedAt) };
 }
 `;
+}
 
 /**
  * Shared by the outbound agent (request validation only) and its fixed game-user
@@ -182,6 +192,7 @@ export function renderNativeGameData(
   typed: boolean,
   controls = false,
   linuxGsmRcon = false,
+  configDialect?: string,
 ): string {
   return String.raw`
 const CONFIG_KEY = ${NATIVE_CONFIG_KEY};
@@ -462,5 +473,5 @@ async function readRequest() {
   }
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
-${typed ? TYPED_BOUNDS + TYPED_DATA : ""}${controls ? (linuxGsmRcon ? `\n${REPLACE_DATA}${LINUXGSM_RCON_DATA}` : RCON_DATA) : ""}`;
+${typed ? TYPED_BOUNDS + TYPED_DATA : ""}${controls ? (linuxGsmRcon ? `\n${REPLACE_DATA}${LINUXGSM_RCON_DATA}` : rconData(configDialect)) : ""}`;
 }

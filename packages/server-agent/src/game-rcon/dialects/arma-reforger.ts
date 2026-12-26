@@ -1,3 +1,17 @@
+/**
+ * The Arma Reforger RCON dialect (feature 091, spec FR-9150 to FR-9156, plan.md D1 and D5).
+ * Runs `#players`, `#kick`, `#ban create`, `#ban list` and `#ban remove` over BERCon (`bercon`).
+ *
+ * Every command is built solely from fixed words, bounded integers, and validated UUIDs — never
+ * from player names or free text (spec FR-9153). Acting commands always read the live roster or
+ * ban list inside the same session first, confirm the identity, and stop without acting when the
+ * target is gone, renamed, or ambiguous (spec FR-9155).
+ *
+ * NOTE: The roster and ban list parsers currently match synthetic R4 shapes pending the founder's
+ * live T9110 transcript capture. Unrecognized answers fail closed with `ambiguous`, never guessing.
+ *
+ * No imports outside `game-controls` and `game-rcon`: this is bundled into the agents' fragment.
+ */
 import type { RconControlReply } from "../../game-controls/dispatch";
 import type { ControlHandler, ControlParam } from "../../game-controls/handlers";
 import type { RconCheck, RconStep } from "../adapter";
@@ -75,6 +89,7 @@ export const ARMA_REFORGER_DIALECT = {
   transport: "udp",
   docker: true,
   nativeServerScripts: ["armarserver"],
+  configFile: "armarserver_config.json",
   playerId: ARMA_PLAYER_ID,
   banId: UUID_PARAM,
   handlers: {
@@ -116,12 +131,18 @@ export type ParseBansResult =
 export type ArmaReforgerDialectOptions = Pick<RconDialectOptions, "adapter" | "redact">;
 
 const PLAYERS_HEADER_RE = /^Players on server:(?:\s*0)?$/;
+/** Exact ` ; ` delimiter per R4 fixture; the name may be empty so one odd row never hides others. */
 const PLAYER_LINE_RE =
-  /^(\d+)\s*;\s*([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})\s*;\s*([^\r\n]*)$/;
+  /^(\d+) ; ([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}) ; ([^\r\n]*)$/;
 const BANS_HEADER_RE = /^Ban list \(page (\d+)\):$/;
 const BAN_LINE_RE =
   /^([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})(?: ; ([^;]+?)(?: ; ([^\n]+))?)?$/;
 
+/**
+ * Parses a `#players` answer into `{ playerId, name }` entries (spec FR-9154).
+ * Synthetic R4 shape pending T9110. Anything unrecognized, any out-of-range id, or more than 256
+ * entries returns `{ ok: false, code: "ambiguous" }`.
+ */
 export function parseArmaReforgerPlayers(answer: string): ParsePlayersResult {
   const lines = splitLines(answer);
   if (lines === undefined) return { ok: false, code: "ambiguous" };
@@ -149,6 +170,11 @@ export function parseArmaReforgerPlayers(answer: string): ParsePlayersResult {
   return { ok: true, players };
 }
 
+/**
+ * Parses a `#ban list <page>` answer into `{ identityId, name?, remaining? }` entries and the
+ * page number (spec FR-9154). Synthetic R4 shape pending T9110. Anything unrecognized, a page
+ * outside 1..40 or not matching `expectedPage`, or more than 256 entries returns `ambiguous`.
+ */
 export function parseArmaReforgerBans(answer: string, expectedPage?: number): ParseBansResult {
   const lines = splitLines(answer);
   if (lines === undefined) return { ok: false, code: "ambiguous" };
@@ -326,6 +352,9 @@ export function createArmaReforgerDialect({
         };
       }
 
+      // Check `page` and its neighbours within 1..40 (at most 3 reads + 1 acting = 4 steps, matching
+      // RCON_LIMITS.maxSteps) so a ban that shifted by one page between the list read and removal
+      // is still confirmed, while a duplicate or missing UUID stops before `#ban remove`.
       const identityId = args.identityId as string;
       const targetLower = identityId.toLowerCase();
       const page = args.page as number;

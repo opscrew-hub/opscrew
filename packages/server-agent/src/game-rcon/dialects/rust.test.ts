@@ -13,7 +13,10 @@ import type { RconResult } from "../receipt";
 import { createRustDialect, parseRustPlayers, RUST_DIALECT } from "./rust";
 
 const PASSWORD = fakeSecret("generic-password", "rust-dialect").replaceAll("-", "");
-const redact = (text: string) => text.replaceAll(PASSWORD, "[REDACTED]");
+const redact = (text: string) =>
+  text
+    .replaceAll(PASSWORD, "[REDACTED]")
+    .replace(/((?:key|pass)\s*[:=]\s*)[^\r\n]*/gi, "$1[REDACTED]");
 
 function fakeAdapter(answer: (command: string) => RconResult): {
   adapter: RconAdapter;
@@ -119,5 +122,39 @@ describe("createRustDialect (T9121)", () => {
         { playerId: "76561198000000003", name: "" },
       ],
     });
+  });
+
+  it("handles players named key: x and key=1 and treats truncated WebRCON answers as ambiguous (Findings 9 & 10)", async () => {
+    const payload = JSON.stringify([
+      { SteamID: RUST_STEAM_ALICE, DisplayName: "key: x", Address: RUST_IP_ALICE },
+      { SteamID: RUST_STEAM_BOB, DisplayName: "key=1", Address: RUST_IP_BOB },
+    ]);
+    const { adapter } = fakeAdapter(() => ({ receipt: "answered", answer: payload }));
+    const res = await createRustDialect({ adapter, redact }).run(
+      "players.list",
+      {},
+      { password: PASSWORD },
+    );
+    expect(res).toMatchObject({
+      ok: true,
+      players: [
+        { playerId: RUST_STEAM_ALICE, name: "key: [REDACTED]" },
+        { playerId: RUST_STEAM_BOB, name: "key=[REDACTED]" },
+      ],
+    });
+
+    // Truncated response fails closed as ambiguous even if the prefix is valid JSON (`[]`).
+    const trunc = fakeAdapter(() => ({
+      receipt: "answered",
+      answer: "[]",
+      truncated: true,
+    }));
+    expect(
+      await createRustDialect({ adapter: trunc.adapter, redact }).run(
+        "players.list",
+        {},
+        { password: PASSWORD },
+      ),
+    ).toMatchObject({ ok: false, code: "ambiguous" });
   });
 });

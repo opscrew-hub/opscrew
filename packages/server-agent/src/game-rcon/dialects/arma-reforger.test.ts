@@ -1212,4 +1212,31 @@ describe("arma-reforger argument validation and receipts", () => {
     expect(result).toMatchObject({ ok: false, receipt: "none", code: "login-refused" });
     expect(fake.commands).toEqual([]);
   });
+
+  it("preserves leading spaces after exact ` ; ` and rejects missing spaces around `;` (finding 13), and redacts a player named `key: x` (finding 9)", async () => {
+    expect(parseArmaReforgerPlayers(`Players on server:\n1;${SYNTHETIC_UUID_1};Alice`)).toEqual({
+      ok: false,
+      code: "ambiguous",
+    });
+    expect(
+      parseArmaReforgerPlayers(`Players on server:\n1 ; ${SYNTHETIC_UUID_1} ;  Leading`),
+    ).toEqual({
+      ok: true,
+      players: [{ playerId: 1, name: " Leading" }],
+    });
+
+    const keyRoster = `Players on server:\n1 ; ${SYNTHETIC_UUID_1} ; key: x`;
+    const { result } = await runDialect(
+      { login: accept, command: (d) => reply(ackWith(d.seq ?? 0, keyRoster)) },
+      "players.list",
+      {},
+      {
+        redact: (text) => text.replace(/((?:key|pass)\s*[:=]\s*)[^\r\n]*/gi, "$1[REDACTED]"),
+      },
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      players: [{ playerId: 1, name: "key: [REDACTED]" }],
+    });
+  });
 });

@@ -950,9 +950,13 @@ function rconBounds(
     return { ...rcon, protocol: own.protocol, game: rconFilesOf(own) };
   }
   const permission = gameRconPermission(agent);
+  const configFile =
+    rcon.dialect !== undefined
+      ? (GAME_RCON_DIALECTS[rcon.dialect] as GameRconDialect).configFile
+      : undefined;
   return {
     ...rcon,
-    configFile: `${linuxGsm.serverScript}_config.json`,
+    ...(configFile !== undefined ? { configFile } : {}),
     ...(permission !== undefined ? { permission } : {}),
   };
 }

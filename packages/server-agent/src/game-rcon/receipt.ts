@@ -31,6 +31,8 @@ export interface RconResult {
   readonly receipt: Receipt;
   /** The answer's text, within the protocol's limit, with `answered` only. Never logged; redacted before it leaves. */
   readonly answer?: string;
+  /** True when the transport cut the answer at its byte limit or missed a piece. */
+  readonly truncated?: true;
   /**
    * With `none` or `unknown`: an adapter's {@link RconRefusalCode}, or the code a step's `check`
    * stopped the session with (for the steps it kept from running).

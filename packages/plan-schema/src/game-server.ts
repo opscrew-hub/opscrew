@@ -359,6 +359,11 @@ export interface GameRconDialect {
    * dialect is for Docker only.
    */
   readonly nativeServerScripts?: readonly string[];
+  /**
+   * Relative config file inside the game's data folder that OpsCrew writes RCON's settings into
+   * natively, for a dialect whose game is not in `LINUXGSM_RCON_GAMES`.
+   */
+  readonly configFile?: string;
   /** The `playerId` parameter shape for this dialect (integer, or anchored string <= 64 chars). */
   readonly playerId: GameRconIdParam;
   /** The `bans.remove` `identityId` parameter shape, when the dialect supports `bans.remove`. */
@@ -383,14 +388,15 @@ export interface GameRconDialect {
 
 const ARMA_PLAYER_ID = { type: "integer", min: 0, max: 2_147_483_647 } as const;
 const SLOT_PLAYER_ID = { type: "integer", min: 0, max: 1023 } as const;
+const COD4X_SLOT_ID = { type: "integer", min: 0, max: 63 } as const;
 const UUID_ID_PARAM = {
   type: "string",
   pattern: "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
   maxLength: 36,
 } as const;
-const COD4X_ID_PARAM = {
+const COD4X_BAN_ID_PARAM = {
   type: "string",
-  pattern: "^[0-9]{1,20}$",
+  pattern: "^\\[U:(?:1|3[2-9]):(?:0|[1-9][0-9]{0,9})\\]$",
   maxLength: 20,
 } as const;
 const RUST_STEAM_ID_PARAM = {
@@ -407,7 +413,7 @@ const BAN_PAGE_PARAM = { type: "integer", min: 1, max: 40 } as const;
 const ARMA_PLAYER_PARAMS = { playerId: ARMA_PLAYER_ID, playerName: PLAYER_NAME_PARAM } as const;
 const UUID_PLAYER_PARAMS = { playerId: UUID_ID_PARAM, playerName: PLAYER_NAME_PARAM } as const;
 const SLOT_PLAYER_PARAMS = { playerId: SLOT_PLAYER_ID, playerName: PLAYER_NAME_PARAM } as const;
-const COD4X_PLAYER_PARAMS = { playerId: COD4X_ID_PARAM, playerName: PLAYER_NAME_PARAM } as const;
+const COD4X_PLAYER_PARAMS = { playerId: COD4X_SLOT_ID, playerName: PLAYER_NAME_PARAM } as const;
 const ID_NO_BANS = [
   "announce",
   "players.ban",
@@ -430,6 +436,7 @@ export const GAME_RCON_DIALECTS = {
     transport: "udp",
     docker: true,
     nativeServerScripts: ["armarserver"],
+    configFile: "armarserver_config.json",
     playerId: ARMA_PLAYER_ID,
     banId: UUID_ID_PARAM,
     handlers: {
@@ -539,8 +546,8 @@ export const GAME_RCON_DIALECTS = {
     transport: "tcp",
     docker: true,
     nativeServerScripts: ["cod4server"],
-    playerId: COD4X_ID_PARAM,
-    banId: COD4X_ID_PARAM,
+    playerId: COD4X_SLOT_ID,
+    banId: COD4X_BAN_ID_PARAM,
     handlers: {
       "players.list": { permission: "monitor", params: {} },
       "players.kick": { permission: "admin", params: COD4X_PLAYER_PARAMS },
@@ -552,7 +559,7 @@ export const GAME_RCON_DIALECTS = {
         },
       },
       "players.ban-permanent": { permission: "admin", params: COD4X_PLAYER_PARAMS },
-      "bans.remove": { permission: "admin", params: { identityId: COD4X_ID_PARAM } },
+      "bans.remove": { permission: "admin", params: { identityId: COD4X_BAN_ID_PARAM } },
     },
     unsupported: ["announce", "bans.list"],
   },

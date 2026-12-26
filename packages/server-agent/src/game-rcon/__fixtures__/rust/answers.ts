@@ -2,7 +2,7 @@
  * Synthetic fixtures written from Facepunch's Rust wiki and webrcon source quoted in #634
  * (not live captures):
  * - https://wiki.facepunch.com/rust/useful_commands (`playerlist`)
- * - https://github.com/Facepunch/webrcon/tree/gh-pages (`SteamID`, `DisplayName`, `Address`)
+ * - https://github.com/Facepunch/webrcon/blob/3d8b4e0fea61628895d40534c602c504ff186a98/app/components/playerlist/playerlist.js (`SteamID`, `DisplayName`, `Address`)
  *
  * All IP addresses below are RFC 5737 documentation addresses used to assert they never leak.
  */

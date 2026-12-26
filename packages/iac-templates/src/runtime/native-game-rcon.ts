@@ -1,4 +1,10 @@
-import { linuxGsmRconGame } from "@opscrew/plan-schema";
+import {
+  GAME_RCON_PROTOCOLS,
+  LINUXGSM_RCON_FORMATS,
+  LINUXGSM_RCON_PROTOCOLS,
+  linuxGsmRconGame,
+  linuxGsmRconTransport,
+} from "@opscrew/plan-schema";
 import { GAME_RCON_SCRIPT } from "@opscrew/server-agent";
 
 /**
@@ -45,6 +51,10 @@ export const RCON_REFUSAL = String.raw`  // A refusal outlasts the agent: some g
 
 /** Module level: the fragment, and the check of version 3 bounds. */
 export function linuxGsmRconHeader(): string {
+  const protocols = [...GAME_RCON_PROTOCOLS, ...LINUXGSM_RCON_PROTOCOLS];
+  const udpProtocols = protocols.filter(
+    (protocol) => linuxGsmRconTransport({ protocol }) === "udp",
+  );
   return String.raw`// RCON of a bare-metal game (#600): the settings' files, the console client and the listener check,
 // which set only globalThis.OpsCrewGameRcon.
 ${GAME_RCON_SCRIPT.replace(/\n$/, "")}
@@ -53,9 +63,9 @@ const GAME_RCON = globalThis.OpsCrewGameRcon;
 const rconPasswords = new Set();
 
 ${KEEP_FILE}
-const RCON_FORMATS = ["cvars", "ini", "properties", "keyvalue", "json", "packed", "battleye", "linuxgsm", "xml"];
-const RCON_PROTOCOLS = ["source", "bercon", "goldsrc", "quake", "quakeworld", "darkplaces", "webrcon", "telnet", "satisfactory"];
-const RCON_UDP = ["bercon", "goldsrc", "quake", "quakeworld", "darkplaces"];
+const RCON_FORMATS = ${JSON.stringify(LINUXGSM_RCON_FORMATS)};
+const RCON_PROTOCOLS = ${JSON.stringify(protocols)};
+const RCON_UDP = ${JSON.stringify(udpProtocols)};
 const RCON_FLAGS = ["whenStopped", "emptyIsOff", "adminPassword", "keepPassword", "logsPassword", "token", "zeroId"];
 function validRconGame(game) {
   const only = (value, keys) => value !== null && typeof value === "object" && Object.keys(value).every((key) => keys.includes(key));
@@ -238,7 +248,7 @@ function syncRcon(data, b, input) {
 // Reads a dialect's file-backed ban list (at most 1 MiB, regular file, no links), as the game user.
 function readBanList(data, b, input) {
   requireSafe(Object.keys(input).join() === "action" && b.rcon?.dialect !== undefined &&
-    Array.isArray(b.controls) && b.controls.some((c) => c.handler === "bans.list"));
+    Array.isArray(b.controls) && b.controls.some((c) => c.handler === "bans.list" || c.handler === "bans.remove"));
   const file = GAME_CONTROLS.dialects[b.rcon.dialect]?.banListFile;
   requireSafe(typeof file === "string" && relative(file));
   try {
@@ -451,7 +461,12 @@ export const RCON_ADDRESS_LOOKUP = String.raw`  function rconAddress() {
 /** Dialect port for a bare-metal game of `LINUXGSM_RCON_GAMES` with `rcon.dialect` (#634). */
 export const LINUXGSM_RCON_DIALECT = String.raw`  function dialectAdapter() {
     const { protocol, port } = bounds.rcon;
-    const mask = (text) => redact(text, current?.token);
+    // Mask only known passwords/tokens before parsing so a player name such as "key: x" cannot
+    // break JSON or table columns; the dialect redacts each player name before it leaves.
+    const mask = (text) => [...new Set([current?.token, ...rconPasswords])].reduce(
+      (all, secret) => (typeof secret === "string" && secret.length > 0 ? all.replaceAll(secret, "[REDACTED]") : all),
+      text,
+    );
     if (protocol === "source" || protocol === "bercon") {
       return {
         protocol,
@@ -463,10 +478,11 @@ export const LINUXGSM_RCON_DIALECT = String.raw`  function dialectAdapter() {
         },
       };
     }
+    const maxAnswerBytes = protocol === "webrcon" ? 131072 : 65536;
     return GAME_CONTROLS.createCommandSessionAdapter(protocol, async (command, password) => {
       const { address, code } = rconAddress();
       if (code !== undefined) return { receipt: "none", code };
-      return GAME_RCON.runCommand({ protocol, host: address, port, zeroId: rconGame.zeroId === true, mask, WebSocket }, command, password);
+      return GAME_RCON.runCommand({ protocol, host: address, port, zeroId: rconGame.zeroId === true, mask, maxAnswerBytes, WebSocket }, command, password);
     });
   }
   const rconDialectSpec = bounds.rcon?.dialect === undefined ? undefined : GAME_CONTROLS.dialects[bounds.rcon.dialect];
@@ -475,7 +491,7 @@ export const LINUXGSM_RCON_DIALECT = String.raw`  function dialectAdapter() {
     redact: (text) => redact(text, current?.token),
     ...(rconDialectSpec?.banListFile !== undefined ? {
       readBanListFile: async () => {
-        const res = await dataHelper({ action: "rcon-banlist" }, 5000);
+        const res = await dataHelper({ action: "rcon-banlist" }, 5000, 2 * 1024 * 1024);
         try {
           const parsed = res.code === 0 ? JSON.parse(res.stdout) : undefined;
           if (parsed?.ok === true && typeof parsed.text === "string") return { ok: true, text: parsed.text };
