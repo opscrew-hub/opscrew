@@ -196,7 +196,10 @@ describe("runAdvise: one server", () => {
     expect(report.notProposed).toBeUndefined();
     // No tokens here: the dated static prices, said so.
     const expectedWarnings = CLOUD_TARGET_PROVIDERS.map(({ name, texts }) => {
-      const token = texts.design.livePricesVar;
+      const { livePricesVar: token, livePricesPublic } = texts.design;
+      if (livePricesPublic) {
+        return `live prices: ${name}'s public price list could not be read, so prices come from OpsCrew's copy of it`;
+      }
       const reason = token ? `${token} is not set` : `${name} has no price API`;
       return `live prices: ${reason}, so prices come from ${name}'s published price list`;
     }).sort();
