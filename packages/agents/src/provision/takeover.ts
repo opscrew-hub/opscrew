@@ -233,7 +233,7 @@ export async function requireNoEarlierSetup(
       if (!(error instanceof OpsCrewError) || error.code === "PHASE_PRECONDITION") throw error;
       throw new OpsCrewError(
         error.code,
-        `${error.message} OpsCrew asks ${said.displayName} for this app's ${said.noun}s before its first setup, so that it never buys a second one. ${NONE_BOUGHT(said.noun)}`,
+        `${error.message.replace(/[^.!?]$/, "$&.")} OpsCrew asks ${said.displayName} for this app's ${said.noun}s before its first setup, so that it never buys a second one. ${NONE_BOUGHT(said.noun)}`,
         { ...(error.hint === undefined ? {} : { hint: error.hint }), cause: error },
       );
     });

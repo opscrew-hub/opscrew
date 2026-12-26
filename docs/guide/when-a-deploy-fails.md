@@ -372,10 +372,10 @@ came from:
 - **It belongs to another app with the same name in that account:** give this app another name
   (`app.name` in `opscrew/plan.yaml`, then `npx opscrew design`).
 
-Then run `npx opscrew provision` again. Some providers don't show OpsCrew's tag on a server, or
-have none (OVHcloud, Kamatera, IONOS). There, a server with the same name is enough to stop, since
-nothing could tell the two apart later; if it isn't this app's, rename it. A server that is already
-cancelled doesn't stop you: the plan buys a new one and says so.
+Then run `npx opscrew provision` again. Some providers have no tags for servers, or OpsCrew can't
+read them. There, a server with the same name is enough to stop, since nothing could tell the two
+apart later; if it isn't this app's, rename it. A server that is already cancelled doesn't stop you:
+the plan buys a new one and says so.
 
 ### On AWS, Azure or Google Cloud
 

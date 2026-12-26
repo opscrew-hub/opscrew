@@ -2285,6 +2285,8 @@ describe.skipIf(!findExecutable("git"))("runProvision on DigitalOcean", () => {
           { status: options.status, headers: { "content-type": "application/json" } },
         );
       }
+      // No Droplet of the app's yet.
+      if (String(input).includes("/v2/droplets")) return Response.json({ droplets: [] });
       return new Response(
         JSON.stringify({
           account: {
@@ -2359,6 +2361,8 @@ describe.skipIf(!findExecutable("git"))("runProvision on DigitalOcean", () => {
 
     expect(api.calls).toEqual([
       { url: "https://api.digitalocean.com/v2/account", authorized: true },
+      // Before a first setup: whether the app has a Droplet already (#663).
+      { url: expect.stringContaining("/v2/droplets?"), authorized: true },
     ]);
     expect(run.handler.requests.map((r) => r.kind)).toEqual([
       "repo-write",

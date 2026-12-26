@@ -592,9 +592,11 @@ describe("the servers of an app with no state on this computer (#663)", () => {
   }
 
   /** `testPlan` with an extra server `data`, at Hetzner too. */
-  const withData = (): DeployPlan => {
+  const withData = (provider: "hetzner" | "digitalocean" = "hetzner") => {
+    const { edge: _edge, ...target } = testPlan({ provider }).target;
     const plan = testPlan({ userSecret: false });
-    return DeployPlanSchema.parse({ ...plan, servers: [{ name: "data", target: plan.target }] });
+    // Only the names and providers count here, so no service has to run on it.
+    return { ...plan, servers: [{ name: "data", target }] } as DeployPlan;
   };
 
   it("stops at a tagged server, naming it and every way on", async () => {
@@ -645,11 +647,9 @@ describe("the servers of an app with no state on this computer (#663)", () => {
   });
 
   it("looks at an extra server's own provider", async () => {
-    const plan = withData();
-    const { target } = testPlan({ provider: "digitalocean", userSecret: false });
     const extra = fakeServers([{ id: "12", name: "shop-data", status: "active" }]);
     const { error, provider } = await look([], {
-      plan: DeployPlanSchema.parse({ ...plan, servers: [{ name: "data", target }] }),
+      plan: withData("digitalocean"),
       others: {
         digitalocean: {
           configured: true,
