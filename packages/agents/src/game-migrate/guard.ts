@@ -95,7 +95,9 @@ async function readRepoFile(
   if (runner !== undefined) {
     try {
       const res = await runner.run("git", ["show", `HEAD:${relPath}`], { cwd: root });
-      if (res.exitCode === 0) return { text: res.stdout, source: "git" };
+      if (res.exitCode === 0 && res.stdout.length > 0) {
+        return { text: res.stdout, source: "git" };
+      }
     } catch {
       // Not a git checkout or git is unavailable; fall back to disk.
     }

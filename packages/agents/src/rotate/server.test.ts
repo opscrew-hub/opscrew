@@ -1304,7 +1304,7 @@ describe("rotateServices of a native LinuxGSM game (093)", () => {
   });
 
   it("says how to replace a token the game makes for its own console (#601)", async () => {
-    const rawPlan = {
+    const plan = {
       ...grantedPlan(),
       gameServer: {
         runtime: "linuxgsm",
@@ -1312,20 +1312,14 @@ describe("rotateServices of a native LinuxGSM game (093)", () => {
         agent: {
           enabled: true,
           console: "rcon",
-          allowedActions: ["status"],
           rcon: { port: 7777, passwordVar: "RCON_PASSWORD", protocol: "satisfactory" },
         },
       },
     } as unknown as DeployPlan;
-    const plan = {
-      ...rawPlan,
-      deployment: {
-        ...rawPlan.deployment,
-        provisionedPlanSha256: provisionedPlanSha256(rawPlan, "0.2.18"),
-        provisionedBy: "0.2.18",
-      },
-    } as unknown as DeployPlan;
     const w = await world(grantedPlan());
+    const compose = join(w.deps.paths.root, "opscrew", "runtime", "compose.yaml");
+    await mkdir(dirname(compose), { recursive: true });
+    await writeFile(compose, "# LinuxGSM runs under systemd.\nservices: {}\n");
     expect(rotatesNativeRcon(plan, ["app:RCON_PASSWORD"])).toBe(false);
     const error = await failure(rotateServices(w.deps, plan, ["app:RCON_PASSWORD"], serversOf(w)));
     expect(error.message).toContain("OpsCrew can't make a new one. Nothing was changed.");
