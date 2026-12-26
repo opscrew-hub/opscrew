@@ -3001,17 +3001,18 @@ describe("git-platform agents integration (Bitbucket Cloud, 062)", () => {
 describe("the user's own Bitbucket runner (cicd.runnerLabels, #638)", () => {
   const platform = gitPlatform("bitbucket");
   const remote = { host: "bitbucket.org", owner: "acme", repo: "shop", fullPath: "acme/shop" };
-  const planWith = (runnerLabels?: string[]) =>
+  const planWith = (runnerLabels?: string[], arch = "amd64") =>
     ({
       cicd: {
         provider: "bitbucket-pipelines",
         workflowPath: "bitbucket-pipelines.yml",
         runnerLabels,
       },
-      target: { provider: "hetzner" },
+      target: { provider: "own", arch },
     }) as unknown as Parameters<typeof checkOwnRunner>[2];
   async function check(o: {
     labels?: string[];
+    arch?: string;
     repo?: { private: boolean; visibility?: string };
     runners?: { online: boolean; labels: string[] }[] | Error;
   }) {
@@ -3031,7 +3032,7 @@ describe("the user's own Bitbucket runner (cicd.runnerLabels, #638)", () => {
     await checkOwnRunner(
       { reporter } as unknown as Parameters<typeof checkOwnRunner>[0],
       { platform, remote, client },
-      planWith(o.labels),
+      planWith(o.labels, o.arch),
     );
     return { said, calls };
   }
@@ -3058,7 +3059,22 @@ describe("the user's own Bitbucket runner (cicd.runnerLabels, #638)", () => {
       [{ online: true, labels: ["self.hosted", "linux", "home"] }],
     ]) {
       const { said } = await check({ labels: ["home", "shop"], runners });
-      expect(said).toEqual([expect.stringContaining("with the labels home, shop is online")]);
+      expect(said).toEqual([
+        expect.stringContaining("with the labels self.hosted, linux, home, shop is online"),
+      ]);
+    }
+    // A Linux Shell runner, and one of another CPU type, get none of the steps.
+    for (const [arch, own, ready] of [
+      ["amd64", "linux.shell", false],
+      ["amd64", "linux.arm64", false],
+      ["arm64", "linux", false],
+      ["arm64", "linux.arm64", true],
+    ] as const) {
+      const runners = [{ online: true, labels: ["self.hosted", own, "home"] }];
+      const { said } = await check({ labels: ["home"], arch, runners });
+      expect(said, `${own} for ${arch}`).toEqual(
+        ready ? [] : [expect.stringContaining("is a Linux Docker runner (not Linux Shell)")],
+      );
     }
     const denied = new OpsCrewError("PROVIDER_ERROR", "Bitbucket refused.");
     expect((await check({ labels: ["home"], runners: denied })).said).toEqual([

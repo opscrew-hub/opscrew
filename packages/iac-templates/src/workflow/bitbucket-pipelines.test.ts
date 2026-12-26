@@ -248,6 +248,10 @@ describe("Bitbucket Pipelines on the user's own runner (#638)", () => {
       ]);
     }
     expect(content).not.toMatch(/[&*]a\d/);
+    // Words some YAML readers take for booleans stay text.
+    const words = render(own(bitbucketPlan("bitbucket-packages"), ["on", "yes"]));
+    expect(words.match(/^ +- "on"$/gm)).toHaveLength(3);
+    expect(words.match(/^ +- "yes"$/gm)).toHaveLength(3);
     const arm = own(
       DeployPlanSchema.parse({
         ...bitbucketPlan("bitbucket-packages"),
@@ -318,6 +322,10 @@ describe("Bitbucket Pipelines on the user's own runner (#638)", () => {
           "ssh: connect to host 198.51.100.10 port 22: Connection timed out",
           "can't reach your server",
         ],
+        [
+          "ssh: connect to host 198.51.100.10 port 22: Permission denied",
+          "can't reach your server",
+        ],
         ["sh: ssh: not found", "has no SSH client"],
         ["", "can't reach your server"],
       ] as const) {
@@ -335,6 +343,28 @@ describe("Bitbucket Pipelines on the user's own runner (#638)", () => {
     expect(deploy.indexOf("/etc/hosts")).toBeLessThan(deploy.indexOf("wget -qO"));
     expect(render(atHome(true))).not.toContain("/etc/hosts");
   });
+
+  it.skipIf(SH_BIN === undefined)(
+    "looks a home server's name up, and takes an address as it is",
+    () => {
+      const direct = collectScripts(parsedDoc(render(atHome(false))));
+      const deploy = direct.find((each) => each.label.includes("Deploy"))?.script ?? "";
+      const from = deploy.lastIndexOf('case "$DEPLOY_HOST" in');
+      const pick = deploy.slice(from, deploy.indexOf("esac", from) + 4);
+      for (const [host, edge] of [
+        ["192.168.1.20", "192.168.1.20"],
+        ["fd00::30", "fd00::30"],
+        ["nas.lan", "10.9.8.7"],
+        ["srv1.2nd.lan", "10.9.8.7"],
+      ]) {
+        const result = spawnSync(SH_BIN as string, ["-s"], {
+          input: `getent() { echo "10.9.8.7 $2"; }\nDEPLOY_HOST='${host}'\n${pick}\necho "$EDGE"\n`,
+          encoding: "utf8",
+        });
+        expect(result.stdout.trim(), `${host} ${result.stderr}`).toBe(edge);
+      }
+    },
+  );
 
   it("removes the deploy key's folder with the registry login", () => {
     const scripts = collectScripts(parsedDoc(render(own(bitbucketPlan("bitbucket-packages")))));

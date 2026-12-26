@@ -457,7 +457,7 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
   // don't lead a request for the home's own public address back in.
   const homeResolve =
     homeDnsOnly(plan) && webProcessOf(plan) !== undefined
-      ? ` --resolve "${plan.dns.domain}:443:$EDGE"`
+      ? ` --connect-to "${plan.dns.domain}:443:$EDGE:443"`
       : "";
   const homeEdge =
     homeResolve === ""

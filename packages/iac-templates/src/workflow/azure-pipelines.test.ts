@@ -1120,6 +1120,9 @@ describe("Azure Pipelines at home, from the user's own pool (#638)", () => {
       const reached = run("deploy@192.168.1.20: Permission denied (publickey).");
       expect(reached.status, reached.stderr).toBe(0);
       expect(run("Host key verification failed.").stderr).toContain("Another machine answered");
+      // The machine's own policy or network refused the connection: no server answered.
+      const refused = run("ssh: connect to host 192.168.1.20 port 22: Permission denied");
+      expect(refused.status).toBe(1);
       const silent = run("ssh: connect to host 192.168.1.20 port 22: No route to host");
       expect(silent.status).toBe(1);
       expect(silent.stderr).toContain("This agent can't reach your server's SSH port (22)");
@@ -1132,11 +1135,11 @@ describe("Azure Pipelines at home, from the user's own pool (#638)", () => {
   it("checks a DNS-only site at the server's address, a proxied one from outside", () => {
     const direct = stepNamed(jobs(atHome(false)).get("verify"), "verify");
     expect(direct.env).toEqual({ OPSCREW_HOST: "$(OPSCREW_HOST)" });
-    expect(direct.script).toContain('--resolve "shop.example.com:443:$EDGE"');
+    expect(direct.script).toContain('--connect-to "shop.example.com:443:$EDGE:443"');
     expect(direct.script).not.toMatch(MACRO);
     if (SH_BIN) expect(spawnSync(SH_BIN, ["-n"], { input: direct.script }).status).toBe(0);
     const proxied = stepNamed(jobs(atHome(true)).get("verify"), "verify");
     expect(proxied.env).toBeUndefined();
-    expect(proxied.script).not.toContain("--resolve");
+    expect(proxied.script).not.toContain("--connect-to");
   });
 });

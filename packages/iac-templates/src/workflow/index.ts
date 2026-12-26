@@ -419,14 +419,15 @@ export interface LocalEdge {
   port: number;
 }
 
-/** Sets `edge` to the `HOST` deploy secret, an IPv6 address in brackets as curl's `--resolve` takes it. */
+/** Sets `edge` to the `HOST` deploy secret, an IPv6 address in brackets as curl's `--connect-to` takes it. */
 const HOME_EDGE_ADDRESS = '    if [[ $HOST == *:* ]]; then edge="[$HOST]"; else edge="$HOST"; fi';
 
 /**
- * curl's `--resolve` options for a DNS-only app on a server at home, none otherwise: the domain
+ * curl's `--resolve` or `--connect-to` options for a DNS-only app on a server at home, none otherwise: the domain
  * goes to the edge directly, as on the local runner, so the router's hairpin NAT can't fail a
  * deploy. On the server's own runner that is its loopback; on a runner machine, the server's LAN
- * address in the `HOST` deploy secret, which the health step gets, as `$edge`
+ * address in the `HOST` deploy secret (an IP address or a name, which only `--connect-to` takes),
+ * which the health step gets, as `$edge`
  * ({@link HOME_EDGE_ADDRESS}). Behind the proxy the check goes out to Cloudflare, which comes back
  * in from outside.
  */
@@ -434,7 +435,7 @@ function homeResolve(plan: DeployPlan): string {
   if (!homeDnsOnly(plan)) return "";
   const { domain } = plan.dns;
   return onRunnerMachine(plan)
-    ? ` --resolve ${domain}:443:$edge`
+    ? ` --connect-to ${domain}:443:$edge:443`
     : ` --resolve ${domain}:443:127.0.0.1 --resolve ${domain}:80:127.0.0.1`;
 }
 

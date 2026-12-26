@@ -150,7 +150,8 @@ export function reachCheck(
     `REACHED="$( LC_ALL=C ssh -F /dev/null -p ${sshPort} -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$REACH_DIR/known_hosts" -o GlobalKnownHostsFile=/dev/null -o PreferredAuthentications=none "deploy@$DEPLOY_HOST" true 2>&1 < /dev/null)" || true`,
     'rm -rf "$REACH_DIR"',
     'case "$REACHED" in',
-    '  *"Permission denied"*) ;;',
+    // With what the server would accept in brackets: only a server's own answer has that.
+    '  *"Permission denied ("*) ;;',
     `  *"Host key verification failed"*) ${stop("Another machine answered at your server's address, or the server has a new SSH host key. Nothing was built or sent to it. If you replaced the server or its key, run `opscrew provision` again.")} ;;`,
     `  *"not found"*) ${stop(`This ${o.whose} has no SSH client, which the deploy needs. Install one on it, then run the pipeline again.`)} ;;`,
     `  *) ${stop(`This ${o.whose} can't reach your server's SSH port (${sshPort}), so nothing was built or sent. Run it on a machine in the same network as the server, check that the server is on and that its firewall lets that network in, then run the pipeline again.`)} ;;`,

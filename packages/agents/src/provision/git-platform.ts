@@ -30,10 +30,10 @@ import {
   FORGE_REGISTRY_TOKEN_SECRET,
   forgeHosts,
   gitlabEnvironmentName,
-  homeMode,
   onForge,
   REGISTRY_USER_SECRET,
   type RenderedFile,
+  runnerLabelsOf,
 } from "@opscrew/iac-templates";
 
 /**
@@ -232,20 +232,16 @@ export async function checkOwnRunner(
       },
     );
   }
-  if (homeMode(plan)) {
-    deps.reporter.info(
-      `Your server's address on your home network is written in ${plan.cicd.workflowPath}, where your runner reads it: everyone who can read the repository sees it.`,
-    );
-  }
-  const named = labels.join(", ");
+  const wanted = runnerLabelsOf(plan, labels);
+  const named = wanted.join(", ");
   try {
     const runners = await client.listRunners(remote);
     const ready = runners.some(
-      (runner) => runner.online && labels.every((label) => runner.labels.includes(label)),
+      (runner) => runner.online && wanted.every((label) => runner.labels.includes(label)),
     );
     if (ready) return;
     deps.reporter.warn(
-      `No runner of this repository with the labels ${named} is online on ${displayName}. A runner of the whole workspace may not be listed here. Without one online, each deploy fails at once: check it in ${displayName} under Repository settings > Runners.`,
+      `No runner of this repository with the labels ${named} is online on ${displayName}. A runner of the whole workspace may not be listed here. Without one online, each deploy fails at once: check in ${displayName} under Repository settings > Runners that it is a Linux Docker runner (not Linux Shell) of the server's CPU type and has your labels.`,
     );
   } catch (error) {
     if (!isUserFacingError(error)) throw error;

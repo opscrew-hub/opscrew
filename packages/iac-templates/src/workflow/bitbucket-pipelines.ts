@@ -1,7 +1,7 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell and Bitbucket Pipelines syntax, not JavaScript templates.
 import { OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, isCloudTarget, linuxGsmOf, webProcessOf } from "@opscrew/plan-schema";
-import { stringify } from "yaml";
+import { Scalar, stringify } from "yaml";
 import { DASHBOARD_ENVIRONMENT } from "../markers/dashboard-block";
 import { IMAGES } from "../pins";
 import type { RuntimeContext } from "../runtime";
@@ -52,6 +52,15 @@ export function bitbucketEnvironmentName(plan: DeployPlan): string {
     `The environment ${environmentName(plan)} would be ${name} on Bitbucket, which the OpsCrew dashboard uses for its own jobs.`,
     { hint: "Give the environment another name." },
   );
+}
+
+/**
+ * Every label a runner of the user's needs to get `plan`'s steps: Bitbucket's own for a Linux Docker
+ * runner of the server's CPU type, then the user's (`cicd.runnerLabels`). Without `linux`
+ * Bitbucket could pick a runner of another system.
+ */
+export function runnerLabelsOf(plan: DeployPlan, labels: readonly string[]): string[] {
+  return ["self.hosted", buildArch(plan) === "arm64" ? "linux.arm64" : "linux", ...labels];
 }
 
 /**
@@ -131,18 +140,18 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
   const label = `opscrew-${environmentName(plan)}`;
   const branch = plan.cicd.branch;
 
-  // The user's own runner. Literal labels: whoever starts a run can change a variable. Without
-  // `linux` Bitbucket could pick a runner of another system. A list per step: YAML would share one.
+  // The user's own runner. Literal labels: whoever starts a run can change a variable. A list per
+  // step: YAML would share one. Quoted: some YAML readers take a label such as `on` for a boolean.
   const runnerLabels = plan.cicd.runnerLabels;
   const onOwnRunner = () =>
     runnerLabels === undefined
       ? {}
       : {
-          "runs-on": [
-            "self.hosted",
-            buildArch(plan) === "arm64" ? "linux.arm64" : "linux",
-            ...runnerLabels,
-          ],
+          "runs-on": runnerLabelsOf(plan, runnerLabels).map((each) => {
+            const quoted = new Scalar(each);
+            quoted.type = Scalar.QUOTE_DOUBLE;
+            return quoted;
+          }),
         };
   const privateOnly = runnerLabels === undefined ? [] : [PRIVATE_ONLY];
   const { pinnedTarget } = ctx;
@@ -204,8 +213,9 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
     ? [
         [
           'case "$DEPLOY_HOST" in',
-          '  *:* | *[0-9].[0-9]*) EDGE="$DEPLOY_HOST" ;;',
-          `  *) EDGE="$(getent hosts "$DEPLOY_HOST" | awk '{ print $1; exit }')" ;;`,
+          '  *:*) EDGE="$DEPLOY_HOST" ;;',
+          `  *[!0-9.]*) EDGE="$(getent hosts "$DEPLOY_HOST" | awk '{ print $1; exit }')" ;;`,
+          '  *) EDGE="$DEPLOY_HOST" ;;',
           "esac",
           `if [ -n "$EDGE" ]; then echo "$EDGE ${plan.dns.domain}" >> /etc/hosts; fi`,
         ].join("\n"),
