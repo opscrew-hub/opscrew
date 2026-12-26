@@ -158,7 +158,7 @@ describe("109 the app's workers and jobs reach its bucket as the web process doe
     const web = JSON.parse(env.TASK_DEFINITION ?? "");
     const { worker } = JSON.parse(env.WORKER_TASK_DEFINITIONS ?? "");
     const names = (task: typeof web) => {
-      const [{ secrets, environment }] = task.containerDefinitions;
+      const [{ secrets = [], environment = [] }] = task.containerDefinitions;
       return [...secrets, ...environment].map(({ name }: { name: string }) => name);
     };
     expect(names(web)).toEqual(expect.arrayContaining(["S3_BUCKET", "AWS_REGION"]));
@@ -168,9 +168,9 @@ describe("109 the app's workers and jobs reach its bucket as the web process doe
 
   it("on Azure's server, with the same settings and the same identity", async () => {
     const { hcl, workflow } = await provisioned("azure", "vm-compose", S3);
-    const runs = stepsOf(workflow).map(({ run = "" }) => run);
+    const script = stepsOf(workflow).find(({ env }) => env?.SERVER_SCRIPT)?.env?.SERVER_SCRIPT;
     const [, file = ""] =
-      /<<'OPSCREW_COMPOSE'\n([\s\S]*?)\nOPSCREW_COMPOSE/.exec(runs.join("\n")) ?? [];
+      /<<'OPSCREW_COMPOSE'\n([\s\S]*?)\nOPSCREW_COMPOSE/.exec(script ?? "") ?? [];
     const { services } = parse(file) as {
       services: Record<string, { environment?: Record<string, string> }>;
     };

@@ -316,7 +316,8 @@ it.skipIf(python === undefined)(
     const { plan } = await managedCloudProject("aws", { facts, deployed: false });
     const its = await task({ facts, edit: () => plan });
     const [container] = its.containerDefinitions;
-    const names = [...container.secrets, ...container.environment].map(({ name }) => name);
+    const { secrets = [], environment = [] } = container;
+    const names = [...secrets, ...environment].map(({ name }: { name: string }) => name);
     expect(names).toEqual(expect.arrayContaining(["S3_BUCKET", "AWS_REGION"]));
     expect(its.taskRoleArn).toBe("arn:aws:iam::1:role/opscrew-shop-api-prod-ecs-app");
     // Without a bucket there is no such role.
