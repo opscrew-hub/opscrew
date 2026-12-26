@@ -14,6 +14,7 @@ import {
   errorText,
   exists,
   isActionsRun,
+  isForbidden,
   OpsCrewError,
   readTextIfExists,
   shortAgeRecipient,
@@ -161,12 +162,13 @@ export interface GitPlatformSetup {
  * computes the container image name for `plan`. Before any change it also reads what the deploy
  * needs there: deployment environments (an Azure DevOps Server without their API is refused) and,
  * where OpsCrew registers the pipeline itself (`ensurePipeline`), the environment's resources,
- * so one of OpsCrew's names it didn't create is refused now.
+ * so one of OpsCrew's names it didn't create is refused now. With `mayRefuse`, for a run that only
+ * plans, a token that may not read those resources only gets a warning.
  */
 export async function setupGitPlatform(
-  deps: Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor" | "fetch" | "version">,
+  deps: Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor" | "fetch" | "version" | "reporter">,
   plan: DeployPlan,
-  options: { client?: GitPlatformClient | null } = {},
+  options: { client?: GitPlatformClient | null; mayRefuse?: boolean } = {},
 ): Promise<GitPlatformSetup> {
   const { platform, remote } = await requirePlanRemote(deps, plan);
   // Azure DevOps Server has no Microsoft-hosted agents, so its pipeline runs on the user's pool (D14).
@@ -198,9 +200,16 @@ export async function setupGitPlatform(
   const repo = await client.getRepo(remote);
   await client.environmentCapability(remote);
   if (client.ensurePipeline !== undefined) {
-    await client.secretExists(remote, deploySecretName(plan, DEPLOY_SECRETS.host), {
-      environment: platformEnvironmentName(plan),
-    });
+    try {
+      await client.secretExists(remote, deploySecretName(plan, DEPLOY_SECRETS.host), {
+        environment: platformEnvironmentName(plan),
+      });
+    } catch (error) {
+      if (options.mayRefuse !== true || !isForbidden(error)) throw error;
+      deps.reporter.warn(
+        `This plan can't tell whether what already has OpsCrew's names in ${platform.displayName} is OpsCrew's own: ${error.message.replace(/\.$/, "")}. \`opscrew provision\` checks it before it changes anything.`,
+      );
+    }
   }
   return {
     platform,
