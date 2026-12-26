@@ -6,15 +6,20 @@ import { SH_AVAILABLE } from "./__fixtures__/helpers";
 import { ShellHarness } from "./__fixtures__/shell-harness";
 import {
   applySwarmPlan,
+  followSwarmServiceLogs,
   inspectSwarmHost,
   parseSwarmInspectOutput,
   parseSwarmPublishedPorts,
   planSwarmDeploy,
   planSwarmRemove,
+  readSwarmServiceLogs,
   SWARM_INSPECT_SCRIPT,
   type SwarmHostPlan,
   swarmPlanHash,
   swarmServiceEnv,
+  swarmServiceLogsArgs,
+  swarmServiceLogsCommand,
+  swarmServiceName,
   swarmStackFilePath,
 } from "./swarm";
 
@@ -208,6 +213,123 @@ describe("swarmServiceEnv (#580)", () => {
     expect(String(error)).not.toContain("shown");
     const none = fakeRemote(() => ({ exitCode: 0, stdout: "" }));
     expect((await swarmServiceEnv(none.remote, "opscrew-shop")).size).toBe(0);
+  });
+});
+
+describe("Swarm service log reads (#619)", () => {
+  it("builds fixed, read-only docker service logs commands with --raw and --timestamps", () => {
+    expect(swarmServiceName("opscrew-shop", "app")).toBe("opscrew-shop_app");
+    expect(swarmServiceName("opscrew-shop-staging", "db-init")).toBe(
+      "opscrew-shop-staging_db-init",
+    );
+    expect(swarmServiceName("opscrew-shop", "release")).toBe("opscrew-shop_release");
+    expect(swarmServiceLogsArgs("opscrew-shop_app", { tail: 200 })).toEqual([
+      "service",
+      "logs",
+      "--raw",
+      "--timestamps",
+      "--tail",
+      "200",
+      "opscrew-shop_app",
+    ]);
+    expect(
+      swarmServiceLogsCommand("opscrew-shop_release", {
+        tail: 50,
+        since: "1761642000.000000124",
+      }),
+    ).toBe(
+      "docker service logs --raw --timestamps --tail 50 --since 1761642000.000000124 opscrew-shop_release",
+    );
+    expect(
+      swarmServiceLogsCommand("opscrew-shop_app", {
+        tail: 200,
+        since: "1761642000",
+        follow: true,
+      }),
+    ).toBe(
+      "docker service logs --raw --timestamps --tail 200 --since 1761642000 --follow opscrew-shop_app & p=$!; while kill -0 $PPID 2>/dev/null && kill -0 $p 2>/dev/null; do sleep 1; done; kill $p 2>/dev/null; wait $p",
+    );
+  });
+
+  it("refuses unchecked stack names, service names, tail or since before building a command", () => {
+    for (const bad of [
+      "opscrew-shop; reboot",
+      "$(reboot)",
+      "`reboot`",
+      "-v",
+      "--follow",
+      "shop app",
+      "shop\nreboot",
+      "",
+    ]) {
+      expect(() => swarmServiceName(bad, "app"), bad).toThrow(/Swarm stack name/);
+      expect(() => swarmServiceName("opscrew-shop", bad), bad).toThrow(/Swarm service name/);
+      expect(() => swarmServiceLogsArgs(bad, { tail: 10 }), bad).toThrow(/Swarm service name/);
+    }
+    for (const tail of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => swarmServiceLogsArgs("opscrew-shop_app", { tail }), String(tail)).toThrow(
+        /tail/,
+      );
+    }
+    for (const since of ["15m", "1761642000;id", "-5", "1761642000.1", ""]) {
+      expect(() => swarmServiceLogsArgs("opscrew-shop_app", { tail: 10, since }), since).toThrow(
+        /since/,
+      );
+    }
+  });
+
+  it("runs readSwarmServiceLogs and followSwarmServiceLogs over RemoteExec read-only", async () => {
+    const received: { command: string; followSignal?: boolean; hasOnLine?: boolean }[] = [];
+    const lines: [string, string][] = [];
+    const remote: RemoteExec = {
+      host: "203.0.113.10",
+      async run(command, options) {
+        received.push({
+          command,
+          followSignal: options?.signal !== undefined,
+          hasOnLine: options?.onLine !== undefined,
+        });
+        options?.onLine?.("stdout", "2026-10-11T11:00:00.000000001Z live");
+        return {
+          exitCode: 0,
+          stdout: "2026-10-11T11:00:00.000000001Z ready\n",
+          stderr: "",
+        };
+      },
+    };
+    const read = await readSwarmServiceLogs(remote, "opscrew-shop", "db-init", {
+      tail: 100,
+      since: "1761642000",
+    });
+    expect(read.exitCode).toBe(0);
+    expect(read.stdout).toContain("ready");
+
+    const controller = new AbortController();
+    await followSwarmServiceLogs(
+      remote,
+      "opscrew-shop",
+      "app",
+      { tail: 200 },
+      {
+        onLine: (stream, line) => lines.push([stream, line]),
+        signal: controller.signal,
+      },
+    );
+    expect(lines).toEqual([["stdout", "2026-10-11T11:00:00.000000001Z live"]]);
+    expect(received).toEqual([
+      {
+        command:
+          "docker service logs --raw --timestamps --tail 100 --since 1761642000 opscrew-shop_db-init",
+        followSignal: false,
+        hasOnLine: false,
+      },
+      {
+        command:
+          "docker service logs --raw --timestamps --tail 200 --follow opscrew-shop_app & p=$!; while kill -0 $PPID 2>/dev/null && kill -0 $p 2>/dev/null; do sleep 1; done; kill $p 2>/dev/null; wait $p",
+        followSignal: true,
+        hasOnLine: true,
+      },
+    ]);
   });
 });
 

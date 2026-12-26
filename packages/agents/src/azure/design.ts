@@ -6,8 +6,7 @@
  * core's own zod schemas (`AzureTargetSchema`, `DeployPlanSchema`).
  */
 import type { ManagedCloudCostLine } from "@opscrew/contracts";
-import { durationText, listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
-import { cronMemoryMb } from "@opscrew/iac-templates";
+import { listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
 import {
   type AzurePreset,
   type AzureTarget,
@@ -21,8 +20,6 @@ import {
   type ProjectFacts,
   type Requirements,
   readArtifact,
-  readSchedule,
-  runsPerMonth,
   workflowPathFor,
 } from "@opscrew/plan-schema";
 import { appFlag } from "../apps/choice";
@@ -30,8 +27,12 @@ import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
 import { applyCloudChoices, withKeptGuardrails } from "../design/cloud-choices";
 import {
-  type CloudProcesses,
-  cloudJobSchedule,
+  CONTAINER_APPS,
+  cheaperOf,
+  processLoad,
+  withProcessPrice,
+} from "../design/cloud-process-load";
+import {
   designCloudProcesses,
   keptWorkersLines,
   processesOn,
@@ -53,7 +54,6 @@ import { appPortFor, noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
 import { oldMysqlText, requireDeployedDisk } from "../shared/cloud-data";
-import { jobLimitSeconds } from "../shared/cloud-jobs";
 import { type NewEnvironment, planApp, planEnvironment } from "../shared/managed-environment";
 import { managedAppServices } from "../shared/managed-services";
 import {
@@ -174,138 +174,6 @@ function designedThen(now: AzureTarget | undefined): AzureTarget | undefined {
     components.database = { ...database, config: { ...database.config, sku: "B_Standard_B2ms" } };
   }
   return { ...now, compute: "container-apps", components };
-}
-
-/** What Container Apps runs beside the app. */
-interface ProcessLoad {
-  /** The `--set` values with which the plugin prices it. */
-  readonly flags: readonly string[];
-  /** The app's workers and jobs, for the design's own words. */
-  readonly names: readonly string[];
-  /** What the design says of its jobs. */
-  readonly lines: readonly string[];
-  /** Why Container Apps can't run it; the server may. */
-  readonly refused?: OpsCrewError;
-}
-
-/** Nothing says how long a run takes, so its price is a guess that the design names. */
-const JOB_RUN_SECONDS = 60;
-/** The most memory a container has there. */
-const MOST_MEMORY_MB = 8192;
-
-function processLoad(processes: Pick<CloudProcesses, "runs">, appMemoryMb: number): ProcessLoad {
-  const workers = processes.runs.workers.filter(({ enabled }) => enabled);
-  const jobs = processes.runs.cron.filter(({ enabled }) => enabled);
-  const names = [...workers, ...jobs].map(({ name }) => name);
-  const app = { memoryMb: appMemoryMb };
-  const memoryOf = (job: (typeof jobs)[number]) =>
-    cronMemoryMb({ app, processes: { cron: [job] } }) ?? appMemoryMb;
-  try {
-    for (const job of jobs) cloudJobSchedule(job, "container-apps");
-    const large = [...workers, ...jobs.map((job) => ({ ...job, memoryMb: memoryOf(job) }))].find(
-      ({ memoryMb }) => memoryMb > MOST_MEMORY_MB,
-    );
-    if (large !== undefined) {
-      throw new OpsCrewError(
-        "INVALID_INPUT",
-        `${large.name} gets ${large.memoryMb} MB of memory, and Azure Container Apps gives a container at most ${MOST_MEMORY_MB} MB.`,
-        {
-          hint: "Give it less in opscrew/plan.yaml, or run the app on a server: `opscrew design --set compute=vm-compose`.",
-        },
-      );
-    }
-  } catch (error) {
-    if (!(error instanceof OpsCrewError)) throw error;
-    return { flags: [], names, lines: [], refused: error };
-  }
-  const copies = workers.flatMap(({ count, memoryMb }) =>
-    Array.from({ length: count }, () => memoryMb),
-  );
-  const gbSeconds = jobs.reduce((sum, job) => {
-    // As Azure sizes it: half a GB at least.
-    const gb = Math.max(1, Math.ceil(memoryOf(job) / 512)) / 2;
-    const seconds = Math.min(jobLimitSeconds(job), JOB_RUN_SECONDS);
-    return sum + gb * seconds * runsPerMonth(readSchedule(job));
-  }, 0);
-  const limits = jobs.map(
-    (job) => `${job.name} after ${durationText(jobLimitSeconds(job) * 1000)}`,
-  );
-  return {
-    flags: [
-      ...(copies.length === 0 ? [] : [`compute.workerMemoryMb=${copies.join(",")}`]),
-      ...(jobs.length === 0 ? [] : [`compute.jobGbSeconds=${Math.round(gbSeconds)}`]),
-    ],
-    names,
-    lines:
-      jobs.length === 0
-        ? []
-        : [
-            `Azure stops a run of a scheduled job when the next one is due: ${listText(limits)}. A server lets the run finish and skips the next one instead. The price takes each run for a minute, and Azure bills it by the second.`,
-          ],
-  };
-}
-
-/** `target` on Container Apps with the price of what runs beside the app; any other as it is. */
-function withProcessPrice(
-  plugin: LoadedAzurePlugin,
-  target: AzureTarget,
-  { flags }: ProcessLoad,
-): AzureTarget {
-  if (target.compute !== "container-apps" || flags.length === 0) return target;
-  return AzureTargetSchema.parse(plugin.applyOverrides({ target, setFlags: flags }).target);
-}
-
-/**
- * The lean design of an app with workers or scheduled jobs (plan decision 2): on `server`, which is
- * large enough for them, or on Container Apps when that costs less. Each names the other's price.
- */
-function cheaperOf(
-  plugin: LoadedAzurePlugin,
-  designed: AzureTarget,
-  server: AzureTarget,
-  load: ProcessLoad,
-): AzureTarget {
-  if (load.refused !== undefined) return server;
-  const apps = withProcessPrice(
-    plugin,
-    AzureTargetSchema.parse(
-      plugin.applyOverrides({ target: designed, setFlags: ["compute=container-apps"] }).target,
-    ),
-    load,
-  );
-  const [onServer, onApps] = [server.components.compute, apps.components.compute];
-  if (onServer === undefined || onApps === undefined) return server;
-  const them = listText(load.names);
-  const cheaper = onApps.monthlyCostUsd < onServer.monthlyCostUsd;
-  const [target, compute, other, why, whyNot] = cheaper
-    ? ([
-        apps,
-        onApps,
-        onServer,
-        `Azure Container Apps, which also runs ${them} beside the app: for this app it costs less than a server large enough for all of them. The app sleeps while nobody visits it.`,
-        "A server large enough for all of them costs more for this app.",
-      ] as const)
-    : ([
-        server,
-        onServer,
-        onApps,
-        onServer.why,
-        `It also runs ${them}, and its deploys have no gap, but for this app it costs more.`,
-      ] as const);
-  return {
-    ...target,
-    components: {
-      ...target.components,
-      compute: {
-        ...compute,
-        why,
-        alternatives: [
-          ...onServer.alternatives.filter(({ service }) => service !== other.service),
-          { service: other.service, monthlyCostUsd: other.monthlyCostUsd, whyNot },
-        ],
-      },
-    },
-  };
 }
 
 const pathOf = (flag: string) => (flag.split("=", 1)[0] ?? "").replace(".config.", ".");
@@ -507,7 +375,11 @@ export async function runAzureDesign(
     cloud: "azure",
     php: setsPhp({ ...rawDeclared?.app?.build, ...phpSetFlags(options.setFlags).settings }),
   });
-  const load = processLoad(processes, previous?.app.memoryMb ?? 512);
+  const load = processLoad(processes, previous?.app.memoryMb ?? 512, CONTAINER_APPS);
+  const pricing = {
+    applyOverrides: plugin.applyOverrides,
+    parse: (target: unknown) => AzureTargetSchema.parse(target),
+  };
   const recommendedPreset = defaultPresetFor(requirements);
   const designedByPreset = new Map<
     AzurePreset,
@@ -534,8 +406,8 @@ export async function runAzureDesign(
     );
     const validatedTarget =
       processes.any && preset === "lean" && held.compute === "vm-compose"
-        ? cheaperOf(plugin, designed, held, load)
-        : withProcessPrice(plugin, held, load);
+        ? cheaperOf(pricing, { designed, server: held, load })
+        : withProcessPrice(pricing, held, load);
     designedByPreset.set(preset, {
       target: validatedTarget,
       costLines:
@@ -733,7 +605,7 @@ export async function runAzureDesign(
   finalTarget = AzureTargetSchema.parse(server.target);
   lines.push(...server.lines);
   warnings.push(...server.warnings);
-  finalTarget = withProcessPrice(plugin, finalTarget, load);
+  finalTarget = withProcessPrice(pricing, finalTarget, load);
   if (finalTarget.compute === "container-apps") {
     if (load.refused !== undefined) throw load.refused;
     lines.push(...load.lines);

@@ -105,9 +105,14 @@ describe("039 GCP SecOps plan policies (T3904)", () => {
         },
       },
       {
-        address: "google_project_iam_member.deploy_role",
-        type: "google_project_iam_member",
+        address: "google_cloud_run_v2_service_iam_member.deploy",
+        type: "google_cloud_run_v2_service_iam_member",
         values: { role: "roles/run.developer" },
+      },
+      {
+        address: "google_project_iam_member.runtime_cloudsql_client",
+        type: "google_project_iam_member",
+        values: { role: "roles/cloudsql.client" },
       },
       {
         address: "google_sql_database_instance.app",
@@ -133,6 +138,23 @@ describe("039 GCP SecOps plan policies (T3904)", () => {
     const results = evaluatePlanPolicies(planJson, gcpPlan());
     expect(results.length).toBeGreaterThanOrEqual(4);
     expect(results.every((r) => r.passed)).toBe(true);
+  });
+
+  it("blocks a role on the project that changes every app on Cloud Run", () => {
+    const of = (role: string) => {
+      const type = "google_project_iam_member";
+      const planJson = makePlanJson([{ address: `${type}.deploy_role`, type, values: { role } }]);
+      return evaluatePlanPolicies(planJson, gcpPlan()).find(
+        ({ policyId }) => policyId === "gcp-iam-least-privilege",
+      );
+    };
+    for (const role of ["roles/run.developer", "roles/run.admin"]) {
+      expect(of(role)).toMatchObject({
+        passed: false,
+        message: expect.stringContaining("on the app's own service, worker pools and jobs"),
+      });
+    }
+    expect(of("roles/compute.viewer")?.passed).toBe(true);
   });
 
   it("blocks missing/unknown WIF condition, static SA keys, Owner role, public Cloud SQL, legacy VPC connector/Redis, public GCS, secret version in state, and open DB firewall", () => {

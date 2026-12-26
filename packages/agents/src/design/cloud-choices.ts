@@ -55,7 +55,7 @@ function choicesOf(earlier: CloudTarget): string[] {
 
 /** Settings that say what the design found in the app, or what the database has, and no choice. */
 const NEVER_KEPT = [
-  ...["workerTasks", "workerMemoryMb", "jobGbSeconds"],
+  ...["workerTasks", "workerMemoryMb", "scheduledJobs", "jobCpuSeconds", "jobGbSeconds"],
   ...["maxmemoryPolicy", "requireTls"],
 ];
 

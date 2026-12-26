@@ -19,7 +19,8 @@ The project needs these APIs switched on (Google Cloud console, APIs & Services)
 Registry, Compute Engine, IAM, IAM Service Account Credentials, Security Token Service, Cloud Resource
 Manager and Secret Manager; for a database also Cloud SQL Admin and Service Networking; for a cache
 also Memorystore for Valkey and Network Connectivity; for a domain on Cloud Run also Certificate
-Manager; for a Compute Engine server also Cloud Identity-Aware Proxy.
+Manager; for a Compute Engine server also Cloud Identity-Aware Proxy; for cron jobs on Cloud Run also
+Cloud Scheduler.
 
 Deployments from GitHub Actions never use static service account JSON keys — OpsCrew configures **keyless Workload Identity Federation** (`google-github-actions/auth@v2`) with `attribute_condition` pinned strictly to `assertion.repository == '<owner>/<repo>'` and `assertion.environment == '<env>'`.
 
@@ -36,7 +37,7 @@ names, and check that the usual ones still have the values of the first app's pr
 
 | Preset | Compute | Database | Cache | With your domain |
 | --- | --- | --- | --- | --- |
-| `gcp-lean` | Cloud Run, down to no instance without visitors (1 vCPU, 512 MiB) | Cloud SQL `db-f1-micro` | Memorystore for Valkey, one `SHARED_CORE_NANO` node | Not served: only the `run.app` address |
+| `gcp-lean` | Cloud Run, down to no instance without visitors (1 vCPU, 512 MiB); for an app with workers or cron jobs, a server or Cloud Run, whichever costs less | Cloud SQL `db-f1-micro` | Memorystore for Valkey, one `SHARED_CORE_NANO` node | Not served: only the `run.app` address |
 | `gcp-balanced` | Cloud Run, at least 1 instance (1 vCPU, 512 MiB) | Cloud SQL `db-custom-1-3840` | Memorystore for Valkey, one `SHARED_CORE_NANO` node | Global load balancer |
 | `gcp-production-ha` | Cloud Run, at least 2 instances (1 vCPU, 1 GiB) | Cloud SQL `db-custom-1-3840` with a standby in another zone | Memorystore for Valkey, one `STANDARD_SMALL` node and a replica | Global load balancer |
 
@@ -413,8 +414,61 @@ an app whose database is OpsCrew's, and its approval says so; an app from before
 
 ### Workers and cron jobs
 
-On a server (`--set compute=compute-engine`), OpsCrew runs the app's [workers and cron
-jobs](workers-and-cron.md) beside its web process, in the same Docker Compose project.
+Cloud Run and a server run the app's [workers and cron jobs](workers-and-cron.md) beside its web process.
+For an app that has any, `gcp-lean` picks a server large enough for all of them, or Cloud Run when that
+costs less, and names the other's price. The other two presets stay on Cloud Run, and an app that is
+deployed stays where it is.
+
+An app that is deployed already gets them with the next `design`, `provision` and deploy. `provision`
+names what it adds.
+
+#### On Cloud Run
+
+Each worker is a [worker pool](https://cloud.google.com/run/docs/deploy-worker-pools) of its own that
+nothing can connect to, and each cron job a Cloud Run job that Cloud Scheduler starts. They get the app's
+image, all of its settings and its private network.
+
+- **Size:** a worker or a job gets at least 512 MB and one CPU, and at most 32 GB. A worker's copies run
+  all month, at about $31 for the smallest in `us-central1`. A job costs what its runs take, and $0.10 a
+  month for its schedule. The price leaves out what Google gives each account for free.
+- **Time to finish:** Cloud Run gives a worker 10 seconds when it stops, whatever `stopGraceSeconds` says.
+  `design` names each worker that asks for more. A job that takes longer is cut off, so make it safe to
+  repeat, or choose a server.
+- **A deploy** gives them the new version once the web process runs. When Google can't start one of them,
+  the deploy fails and puts the version before back for the web process and for all of them.
+- **What a deploy can't see:** Google says that a worker's new version is ready, and not whether the worker
+  keeps running. A worker that starts and then fails doesn't fail the deploy: look at `npx opscrew logs`
+  after a change of one.
+- **A `single` worker:** a deploy stops the old one, waits until Google has done that and 30 seconds more,
+  and then starts the new one. Nothing does its work in between. OpsCrew can't promise that it never runs
+  twice when Google itself replaces a copy, so make its work safe to repeat.
+- **When you take a worker or a job away, or change whether a worker is `single`,** merge the deploy
+  workflow that `npx opscrew provision` writes before you push anything else. Until then every deploy fails
+  before it changes anything, and the app keeps the version it has; the approval and the end of `provision`
+  say so.
+- **When you cancel a deploy,** GitHub ends the run about five minutes later, also while it puts things
+  back. The run therefore starts with a `single` worker that it had stopped, and says of each what it does.
+  What it didn't reach keeps the new version, and a `single` worker may stay stopped. Run the workflow
+  again: it repairs whatever is left.
+- **Cron jobs** start at their times in UTC. **When the next run is due, Google stops the one that still
+  runs**, at the latest after 24 hours; a server lets it finish and skips the next one instead. `design`
+  names each job's limit. A failed run isn't repeated. Cloud Scheduler can start a job twice in rare
+  cases, so make it safe to repeat.
+- **A job that calls a route** calls it at the app's own address, so Cloud Run's limit of five minutes for
+  a request counts. An image whose only tool is bash can't do that: `design` turns the job off and says
+  so. Give it a `command`.
+- **Changes** of a command, a size or the copies come with the next deploy, and need no approval of the
+  infrastructure. A new worker or job, another schedule, and taking one away do.
+- **Cron jobs need Google's scheduler,** which some regions of Cloud Run don't have, Finland
+  (`europe-north1`) among them. `design` then names the jobs and stops: choose another region, or a server,
+  which starts its jobs itself.
+- **`npx opscrew status`** shows each worker with its copies, `Ready` when Google calls its version so, and
+  each job with its last run and whether its schedule is on.
+  `npx opscrew logs` shows their lines too, with the worker's or job's name.
+
+#### On a server
+
+On a server (`--set compute=compute-engine`), they run in the same Docker Compose project as the app.
 
 - **What they get:** the app's image and all of its settings, each in a container of its own with the
   memory, copies and time to finish of `opscrew/plan.yaml`. The jobs run in UTC, as
@@ -429,16 +483,11 @@ jobs](workers-and-cron.md) beside its web process, in the same Docker Compose pr
   that starts the jobs finish and stop before their new ones start, so none runs twice. When one of
   them doesn't keep running for 30 seconds, the earlier version of everything comes back and the
   deploy fails.
-- **An app that is deployed already** gets them with the next `design`, `provision` and deploy.
-  `provision` names what it adds.
 - **A job that still runs** when a deploy or a restart stops the jobs' program is cut off after
   10 seconds. See [Workers and cron jobs](workers-and-cron.md#cron-jobs).
 - **Their logs** are on the server: `sudo docker logs opscrew-<worker>-1`, and `opscrew-cron-1` for the
   jobs, after `gcloud compute ssh <server> --tunnel-through-iap`. `npx opscrew logs` and `status`
   don't show them.
-
-On Cloud Run, OpsCrew runs only the app's web process: `design` names the workers and jobs that won't
-run there. Choose a server for the app, or run them somewhere else.
 
 ### The app's settings
 
@@ -561,7 +610,7 @@ when there's no domain.
 - `opscrew snapshot list` and `opscrew snapshot`: list the backups Google Cloud keeps of the app's Cloud SQL database, and take one once you approve its hash. The approval names your Google Cloud project, the database and the backup, and OpsCrew checks the project again right before it takes it. `opscrew restore --drill` proves that one restores, in a throwaway database server that costs money while it runs, `opscrew snapshot delete <id>` deletes one you took, and `opscrew snapshot schedule on --keep <days>` sets how long Google Cloud keeps its daily ones: see [Snapshots and restores](snapshots.md#on-aws-azure-and-google-cloud). `opscrew restore <id>` puts one back in the app's own database, which keeps its address and login: see [A restore on AWS, Azure or Google Cloud](snapshots.md#a-restore-on-aws-azure-or-google-cloud).
 - `opscrew rotate app:<NAME>`: writes a secret's new value to Secret Manager once you approve its hash, which also names your Google Cloud project. Set the variable to the new value in your terminal first, and start a deploy afterwards; for a value OpsCrew generates, set nothing: it makes a new one. OpsCrew keeps no old value, so there is no undo. It writes only to a secret that this environment's own infrastructure state holds, and stops before any change otherwise. `opscrew rotate database` gives the app's Cloud SQL database a new password, and `opscrew rotate storage` replaces the key of an app whose S3 client uses OpsCrew's bucket (section 3). If Google Cloud stops answering halfway, OpsCrew says which secrets were written and which aren't confirmed; run the same command again, which is safe. Provision also writes the values set in its terminal, so don't leave an old one there.
 - The infrastructure's state (`terraform.tfstate`, beside the files in the app's infrastructure folder) stays on the computer that ran `opscrew provision`, and the [recovery copy](secrets-recovery.md) doesn't hold it: keep a copy of it yourself. It has no password or value of the app in it. On a computer without it, `status`, `drift`, `advise`, `snapshot` and `rotate` say so and read nothing. OpsCrew uses the project of the environment's own infrastructure, also when `GOOGLE_CLOUD_PROJECT` names another one, and says so. When it can't read that project (without OpenTofu or Terraform on the computer, or after a first provision that stopped partway), `rotate` and `snapshot` stop before any change, and a command that only reads uses the project in the plan, else `GOOGLE_CLOUD_PROJECT`, and says so.
-- Environments and apps can share a Google Cloud project: everything OpsCrew makes has the app and environment in its name. To keep them apart, give one its own project before its first `opscrew provision`: `opscrew design --env staging --set pins.projectId=<project id>`. The approval of `opscrew provision` names the project, and the app's values go to that project whatever `GOOGLE_CLOUD_PROJECT` says.
+- Environments and apps can share a Google Cloud project: everything OpsCrew makes has the app and environment in its name. On Cloud Run, each app's deploys have a login of their own, which can change that app's service, workers and jobs and no other app's. For an app that OpsCrew 0.2.17 or an earlier version provisioned, run `npx opscrew provision` once: its deploys then get rights on its own service, workers and jobs only. Let some minutes pass before you deploy again, because Google Cloud takes a while to apply new rights. When a deploy says that its login has no rights, run `opscrew provision` and merge the deploy workflow that it writes. To keep them further apart, give one its own project before its first `opscrew provision`: `opscrew design --env staging --set pins.projectId=<project id>`. The approval of `opscrew provision` names the project, and the app's values go to that project whatever `GOOGLE_CLOUD_PROJECT` says.
 - Not on Google Cloud: `opscrew rollback` (revert the commit and push instead), `opscrew start`, `stop` and `restart`, and `opscrew retarget`. To move the app away, copy its data out yourself, run `opscrew destroy`, then `opscrew interview`, `opscrew design` and `opscrew provision` for the new place.
 - OpsCrew also refuses these on Google Cloud, changing nothing, and says what to do instead: `opscrew dns` (set `dns.domain` in `opscrew/plan.yaml` and run `opscrew provision`), `opscrew values set` and `unset` (use `rotate`, or `app.env` and `opscrew provision`), `opscrew promote` and `env set --from <environment>` (each environment deploys its own branch), `opscrew db promote`, `db replica rebuild` and `db retire-source` (Google Cloud runs the database), `opscrew portainer`, `addon` and `unlock` (OpsCrew puts none of those beside the app), and `opscrew cloudflare move` (move the zone with its records in the Cloudflare dashboard).
 - `opscrew destroy` — requires SHA-256 plan-hash approval plus typing your app's name (`allowDestroy: true`). Once the Google Cloud resources are gone, it shows a Cloudflare plan that deletes the records OpsCrew wrote for your domain (the Certificate Manager validation record and the domain's record), approved with the same typed name (`--confirm <app>` in a script). It deletes only the records this deployment wrote, those with OpsCrew's comment (Managed by OpsCrew) and the exact name, type and content the deployment's outputs gave them. Every other record in the zone stays, including another deployment's record at the same name. It keeps the validation records while another deployment's address record sits at the domain (they can be the same for both), and when the outputs list validation records, it removes the records of the domain the deployment was provisioned for, even when the plan now names another domain or none. Without validation records it uses the plan's domain and says which domain it looked at. Without a Cloudflare token, when the token can't see the zone, or when your DNS isn't on Cloudflare, the destroy still finishes and lists the records for you to delete yourself. Delete them: the A record points at the load balancer's IP, which goes back to Google Cloud and can be given to another customer, who could then serve their own site at your domain. If you refuse the records plan or a Cloudflare call fails, OpsCrew names the records left, and a later destroy has nothing left to delete, so it won't ask again: delete them in the Cloudflare dashboard (DNS → Records). Note: Google Cloud soft-deletes Workload Identity Pools for 30 days; if you re-provision the exact same app/environment within 30 days, undelete the pool with `gcloud iam workload-identity-pools undelete <pool-id> --location=global`.

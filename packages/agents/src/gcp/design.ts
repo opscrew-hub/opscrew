@@ -22,6 +22,7 @@ import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
 import { applyCloudChoices, withKeptGuardrails } from "../design/cloud-choices";
+import { CLOUD_RUN, cheaperOf, processLoad, withProcessPrice } from "../design/cloud-process-load";
 import {
   designCloudProcesses,
   keptWorkersLines,
@@ -177,6 +178,26 @@ export async function runGcpDesign(
     cloud: "gcp",
     php: setsPhp({ ...rawDeclared?.app?.build, ...phpSetFlags(options.setFlags).settings }),
   });
+  const loadIn = (region: string) =>
+    processLoad(processes, previous?.app.memoryMb ?? 512, CLOUD_RUN, region);
+  const pricing = {
+    applyOverrides: plugin.applyOverrides,
+    parse: (target: unknown) => GcpTargetSchema.parse(target),
+  };
+  /** The lean design of an app with workers or jobs: whichever of the two costs less. */
+  const cheaper = (designed: GcpTarget): GcpTarget => {
+    const moved = plugin.applyOverrides({ target: designed, setFlags: ["compute=compute-engine"] });
+    const server = withServerFor(plugin, {
+      target: GcpTargetSchema.parse(moved.target),
+      processes,
+      previous,
+    });
+    return cheaperOf(pricing, {
+      designed,
+      server: GcpTargetSchema.parse(server.target),
+      load: loadIn(designed.region),
+    });
+  };
   const recommendedPreset = defaultPresetFor(requirements);
   const designedByPreset = new Map<
     GcpPreset,
@@ -205,11 +226,21 @@ export async function runGcpDesign(
       preset,
       ...(files.make === undefined ? {} : { appBucket: files.make }),
     });
-    const validatedTarget = withKeptBucket(GcpTargetSchema.parse(raw.target), files.keep);
+    const designed = withKeptBucket(GcpTargetSchema.parse(raw.target), files.keep);
+    const validatedTarget =
+      processes.any && preset === "lean"
+        ? cheaper(designed)
+        : withProcessPrice(pricing, designed, loadIn(designed.region));
     designedByPreset.set(preset, {
       target: validatedTarget,
       estimatedMonthlyUsd: raw.estimatedMonthlyUsd,
-      costLines: raw.costLines,
+      costLines: processes.any
+        ? Object.entries(validatedTarget.components).map(([component, c]) => ({
+            component,
+            label: c.service,
+            monthlyUsd: c.monthlyCostUsd,
+          }))
+        : raw.costLines,
       costTrapWarnings: raw.costTrapWarnings,
       notes: raw.notes,
     });
@@ -310,6 +341,12 @@ export async function runGcpDesign(
     deployed,
   });
   finalTarget = GcpTargetSchema.parse(server.target);
+  const load = loadIn(finalTarget.region);
+  finalTarget = withProcessPrice(pricing, finalTarget, load);
+  if (finalTarget.compute === "cloud-run") {
+    if (load.refused !== undefined) throw load.refused;
+    lines.push(...load.lines);
+  }
   lines.push(...server.lines);
   warnings.push(...server.warnings);
   const oldMysql =

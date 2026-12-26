@@ -70,6 +70,8 @@ const COMPUTES: [Cloud, string, string, Partial<ProjectFacts>][] = [
   ["aws", "ecs-fargate", "an S3 client", S3],
   ["gcp", "compute-engine", "an S3 client", S3],
   ["gcp", "compute-engine", "Google's client", GOOGLE],
+  ["gcp", "cloud-run", "an S3 client", S3],
+  ["gcp", "cloud-run", "Google's client", GOOGLE],
   ["azure", "vm-compose", "an S3 client", S3],
   ["azure", "container-apps", "an S3 client", S3],
 ];
@@ -196,6 +198,29 @@ describe("109 the app's workers and jobs reach its bucket as the web process doe
     expect(workflow).toContain('"environment": {"PORT": str(port), **environment}}');
     expect(workflow).toMatch(/"worker": \{[\s\S]*"cron": \{/);
     for (const name of names) expect(workflow).toContain(name);
+  });
+
+  it.each([
+    ["an S3 client", S3, ["S3_BUCKET", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"]],
+    ["Google's client", GOOGLE, ["GCS_BUCKET"]],
+  ])("on Cloud Run, with %s", async (_what, facts, names) => {
+    const { hcl, workflow } = await provisioned("gcp", "cloud-run", facts);
+    // What the workers and jobs get in a deploy, which is all that the web process gets.
+    const { env = {} } = stepsOf(workflow).find(({ env }) => env?.PROCESSES !== undefined) ?? {};
+    const lists = [env.SETTINGS, env.SECRETS].flatMap((list) => JSON.parse(list ?? "[]"));
+    const given = lists.map(({ name }: { name: string }) => name);
+    expect(given).toEqual(expect.arrayContaining(names));
+    const web = stepsOf(workflow).find(({ run }) => run?.includes("gcloud run deploy"))?.env ?? {};
+    for (const name of given) {
+      expect(`${web.APP_SETTINGS} ${web.APP_SECRETS}`, name).toContain(`${name}=`);
+    }
+    // And they sign in as it does.
+    for (const type of ["google_cloud_run_v2_worker_pool", "google_cloud_run_v2_job"]) {
+      const name = type.endsWith("job") ? "job" : "worker";
+      expect(blockOf(hcl, type, name)).toContain(
+        "service_account = google_service_account.runtime.email",
+      );
+    }
   });
 
   it("on Azure Container Apps, with the identity that may use the storage account", async () => {

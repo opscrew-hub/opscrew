@@ -29,7 +29,7 @@ const LAMBDA: Runs = { place: "AWS Lambda", ...AWS_WEB };
 
 /**
  * Per compute (feature 110, plan decision 1). A server runs both, as OpsCrew's own servers do;
- * each of the others gets its part in a task of its own (T11002 to T11004).
+ * each of the others gets its part in a task of its own (T11004).
  */
 const COMPUTES: Readonly<Record<CloudCompute, Runs>> = {
   "ec2-compose": { place: "Amazon EC2", workers: true, cron: true, server: "ec2-compose" },
@@ -53,7 +53,13 @@ const COMPUTES: Readonly<Record<CloudCompute, Runs>> = {
     cron: true,
     server: "compute-engine",
   },
-  "cloud-run": { place: "Cloud Run", workers: false, cron: false, server: "compute-engine" },
+  "cloud-run": {
+    place: "Cloud Run",
+    workers: true,
+    cron: true,
+    server: "compute-engine",
+    scheduler: "gcp",
+  },
 };
 
 /** Whether `compute` runs the app's workers, and its scheduled jobs. */
