@@ -575,9 +575,12 @@ export interface ManagedCloudBucket {
   readonly name: string;
   /**
    * `app`: in the app's account, with the marks OpsCrew gives this app's bucket. `unmarked`: in that
-   * account, without them. `closed`: of another account, or not for these credentials to read.
+   * account, with some or all of them missing. `other`: in that account, with the marks of another
+   * app or environment. `closed`: of another account, or not for these credentials to read.
    */
-  readonly whose: "app" | "unmarked" | "closed";
+  readonly whose: "app" | "unmarked" | "other" | "closed";
+  /** Where it is, on a cloud where an app in another region would need another one. */
+  readonly region?: string;
   /** Nobody on the internet can be let into it. */
   readonly private?: boolean;
   /** Whether the app has its right to the files. */

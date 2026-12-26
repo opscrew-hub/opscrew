@@ -362,12 +362,14 @@ export async function findKeptBucket(
       : plan.target.provider === "gcp"
         ? `the labels managed-by=opscrew, app=${plan.app.name.toLowerCase()} and environment=${deps.paths.environment}`
         : `the tags managed_by=opscrew, app=${plan.app.name} and environment=${deps.paths.environment} on its resource group`;
-  if (whose !== "app") {
+  if (!isOwn(found, await leftName(deps, plan))) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       whose === "closed"
         ? `${cloud} has a ${word} named ${name} already, the name this app's would get, and it belongs to another account or these credentials can't read it. OpsCrew connects the app to none that it can't tell is the app's. Nothing was changed.`
-        : `${cloud} has a ${word} named ${name} already, the name this app's would get, but without the marks OpsCrew gives it, so OpsCrew can't tell that it is this app's. Nothing was changed.`,
+        : whose === "other"
+          ? `${cloud} has a ${word} named ${name} already, the name this app's would get, with the marks of another app or environment, so OpsCrew leaves it alone. Nothing was changed.`
+          : `${cloud} has a ${word} named ${name} already, the name this app's would get, but without the marks OpsCrew gives it, so OpsCrew can't tell that it is this app's. Nothing was changed.`,
       {
         hint:
           whose === "closed"
@@ -434,6 +436,15 @@ const leftFile = (deps: Pick<PhaseDeps, "paths">, plan: Pick<DeployPlan, "target
     `${plan.target.provider}-kept-bucket-${deps.paths.environment}.json`,
   );
 const LeftSchema = z.object({ name: z.string().min(1) });
+const leftName = async (deps: Pick<PhaseDeps, "paths">, plan: Pick<DeployPlan, "target">) =>
+  (await readValidJson(leftFile(deps, plan), LeftSchema))?.name;
+
+/**
+ * Whether the bucket is this app's: by its marks, or, only while it lacks some, by its name in this
+ * computer's record (`left`) of the one a destroy kept. Another app's marks always win.
+ */
+const isOwn = ({ name, whose }: ManagedCloudBucket, left: string | undefined) =>
+  whose === "app" || (whose === "unmarked" && name === left);
 
 /** The bucket's part in a destroy. */
 export interface BucketAtDestroy {
@@ -487,7 +498,7 @@ export async function bucketAtDestroy(
   await removeLeftCopies(deps.paths.stateDir);
   const inState = await appBucketName(deps.paths, plan);
   const file = leftFile(deps, plan);
-  const left = (await readValidJson(file, LeftSchema))?.name;
+  const left = await leftName(deps, plan);
   if (inState === undefined && left === undefined && !deleteData) return nothing;
   // It writes to the bucket, and can't go on once the app is gone.
   await requireNoUnfinishedFiles(deps, plan, "destroy the app");
@@ -507,20 +518,20 @@ export async function bucketAtDestroy(
     const seen = deleteData
       ? await beforeChanges(deps, () => look(inState))
       : await look(inState).catch(() => undefined);
-    marked = seen === undefined || seen.whose === "app";
+    marked = seen === undefined || isOwn(seen, inState);
     bucket = { ...seen, name: inState, whose: "app" };
   } else if (left !== undefined && !deleteData) {
     // An earlier destroy left it, or one that stopped halfway.
     bucket = await look(left).catch(() => ({ name: left, whose: "app" as const }));
     if (bucket === undefined) return nothing;
-    marked = bucket.whose === "app";
+    marked = isOwn(bucket, left);
   } else {
     bucket = await beforeChanges(deps, () => look(left));
     if (bucket === undefined) return nothing;
-    if (bucket.whose !== "app") {
+    if (!isOwn(bucket, left)) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
-        `OpsCrew can't tell that the ${word} ${bucket.name} on ${cloud} is this app's: ${bucket.whose === "closed" ? "these credentials can't read it" : "it doesn't have the marks OpsCrew gives the app's"}. Nothing was changed.`,
+        `OpsCrew can't tell that the ${word} ${bucket.name} on ${cloud} is this app's: ${bucket.whose === "closed" ? "these credentials can't read it" : bucket.whose === "other" ? "it has the marks of another app or environment" : "it doesn't have the marks OpsCrew gives the app's"}. Nothing was changed.`,
         {
           hint: `Look at it in ${cloud}'s console, and delete it there if it was the app's and you need nothing in it.`,
         },

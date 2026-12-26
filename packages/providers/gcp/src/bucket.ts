@@ -71,10 +71,17 @@ export async function readGcpBucket(
     return status === 404 ? undefined : { name, whose: "closed" };
   }
   const labels = recordOf(its.labels);
-  const marked =
-    labels["managed-by"] === "opscrew" &&
-    labels.app === gcpLabel(input.appName) &&
-    labels.environment === gcpLabel(input.environment);
+  const marks = [
+    [labels["managed-by"], "opscrew"],
+    [labels.app, gcpLabel(input.appName)],
+    [labels.environment, gcpLabel(input.environment)],
+  ] as const;
+  // Another app's or environment's mark says whose it is; one that is missing says nothing.
+  const whose = marks.some(([has, wants]) => has !== undefined && has !== wants)
+    ? "other"
+    : marks.some(([has]) => has === undefined)
+      ? "unmarked"
+      : "app";
   const guard = recordOf(its.iamConfiguration);
 
   const { identity, right } = access ?? {};
@@ -120,7 +127,7 @@ export async function readGcpBucket(
   const files = await ifRead(() => daily("object_count"));
   return {
     name,
-    whose: marked ? "app" : "unmarked",
+    whose,
     private:
       guard.publicAccessPrevention === "enforced" &&
       recordOf(guard.uniformBucketLevelAccess).enabled === true,

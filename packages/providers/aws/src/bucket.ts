@@ -91,10 +91,17 @@ export async function readAwsBucket(
       tag(one, "Value"),
     ]),
   );
-  const marked =
-    tags.get("ManagedBy") === "opscrew" &&
-    tags.get("App") === input.appName &&
-    tags.get("Environment") === input.environment;
+  const marks = [
+    [tags.get("ManagedBy"), "opscrew"],
+    [tags.get("App"), input.appName],
+    [tags.get("Environment"), input.environment],
+  ] as const;
+  // Another app's or environment's mark says whose it is; one that is missing says nothing.
+  const whose = marks.some(([has, wants]) => has !== undefined && has !== wants)
+    ? "other"
+    : marks.some(([has]) => has === undefined)
+      ? "unmarked"
+      : "app";
 
   const guard = await ifRead(() => ask({ method: "GET", query: { publicAccessBlock: "" } }));
   const isPrivate =
@@ -158,7 +165,7 @@ export async function readAwsBucket(
   const files = await ifRead(() => daily("NumberOfObjects", "AllStorageTypes"));
   return {
     name,
-    whose: marked ? "app" : "unmarked",
+    whose,
     ...(isPrivate === undefined ? {} : { private: isPrivate }),
     ...(reachable === undefined ? {} : { reachable }),
     ...(bytes === undefined
