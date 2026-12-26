@@ -2491,6 +2491,109 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
     expect(plain(agent.GAME_CONTROLS.protocols)).toEqual([...GAME_RCON_PROTOCOLS]);
   });
 
+  describe("rcon.commands beside console: linuxgsm (#666)", () => {
+    const commandBounds = (port: number, rcon: Record<string, unknown> = {}) => ({
+      ...sourceBounds(port),
+      console: "linuxgsm",
+      rcon: { port, passwordVar: "RCON_PASSWORD", commands: true, ...rcon },
+    });
+    const loadCommands = () =>
+      loadAgent<Agent & { checkControlBounds(bounds: object): void }>(
+        renderGameAgentScript({ controls: true, rconCommands: true }),
+        "export { checkControlBounds };\n",
+      );
+
+    it("sends the command over RCON and returns the game's answer masked, never through the relay", async () => {
+      const relay = fakeRelay();
+      const rcon = await fakeRcon({ password: PASSWORD, answer: (line) => `Ran ${line}` });
+      const agent = await loadCommands();
+      const bounds = commandBounds(rcon.port);
+      expect(await agent.handleAction(bounds, command("c-1", `say ${PASSWORD}`))).toEqual({
+        ok: true,
+        requestId: "c-1",
+        delivery: "rcon",
+        receipt: "answered",
+        reply: "Ran say [REDACTED]",
+      });
+      expect(audit().at(-1)).toMatchObject({
+        action: "console-command",
+        command: "say [REDACTED]",
+        delivery: "rcon",
+        outcome: "ok",
+      });
+      // The console's bounds on a line are the same.
+      for (const line of ["", "a\nb", "x".repeat(257)]) {
+        expect(await agent.handleAction(bounds, command("c-2", line))).toMatchObject({ ok: false });
+      }
+      const denied = await agent.handleAction(
+        { ...bounds, allowedActions: ["status"] },
+        command("c-3", "list"),
+      );
+      expect(denied).toMatchObject({ ok: false });
+      expect(rcon.connections).toHaveLength(1);
+      relay.stop();
+      expect(relay.lines).toEqual([]);
+    });
+
+    it("speaks BattlEye's RCON too, without a dialect", async () => {
+      const game = await fakeBercon({ password: PASSWORD, answer: () => "Players on server:" });
+      const agent = await loadCommands();
+      const bounds = commandBounds(game.port, { protocol: "bercon" });
+      expect(await agent.handleAction(bounds, command("c-4", "players"))).toMatchObject({
+        ok: true,
+        delivery: "rcon",
+        reply: "Players on server:",
+      });
+    });
+
+    it("fails without falling back to the relay, and says that a command already sent may have run", async () => {
+      const relay = fakeRelay();
+      const agent = await loadCommands();
+      const cut = await fakeRcon({ password: PASSWORD, hangUp: true });
+      const after = await agent.handleAction(commandBounds(cut.port), command("c-5", "save"));
+      expect(after).toMatchObject({ ok: false, delivery: "rcon", receipt: "unknown" });
+      expect(after.error).toContain("so it may have run");
+      expect(cut.connections).toEqual([[`3 ${PASSWORD}`, "2 save"]]);
+
+      const gone = await agent.handleAction(commandBounds(1), command("c-6", "save"));
+      expect(gone).toMatchObject({ ok: false, delivery: "rcon", receipt: "none" });
+      expect(gone.error).toContain("could not reach the game's RCON on port 1");
+
+      gameEnv = [];
+      const noPassword = await agent.handleAction(commandBounds(1), command("c-7", "save"));
+      expect(noPassword).toMatchObject({ ok: false, delivery: "rcon", receipt: "none" });
+      relay.stop();
+      expect(relay.lines).toEqual([]);
+    });
+
+    it("goes through the relay unless the bounds grant it, and starts only with bounds that fit", async () => {
+      const relay = fakeRelay();
+      const rcon = await fakeRcon({ password: PASSWORD, answer: () => "" });
+      const agent = await loadCommands();
+      const dialect = { protocol: "bercon", dialect: "arma-reforger" };
+      for (const more of [{ commands: undefined }, { commands: "true" }]) {
+        const bounds = commandBounds(rcon.port, { ...dialect, ...more });
+        expect(await agent.handleAction(bounds, command("c-8", "save"))).toMatchObject({
+          ok: true,
+          delivery: "console",
+        });
+      }
+      relay.stop();
+      expect(rcon.connections).toEqual([]);
+
+      const check = (bounds: object) => () => agent.checkControlBounds(bounds);
+      expect(check(commandBounds(25575))).not.toThrow();
+      expect(check(commandBounds(25575, dialect))).not.toThrow();
+      expect(check(commandBounds(25575, { commands: undefined }))).toThrow("doesn't run together");
+      expect(check({ ...commandBounds(25575), console: "rcon" })).toThrow(
+        "rcon.commands without console: linuxgsm",
+      );
+      expect(check(commandBounds(25575, { commands: false }))).toThrow(
+        "rcon.commands without console: linuxgsm",
+      );
+    });
+  });
+
   describe("console-command over RCON", () => {
     it("sends it over BattlEye's RCON once, replying with its receipt and the answer redacted", async () => {
       const game = await fakeBercon({

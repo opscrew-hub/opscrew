@@ -1153,6 +1153,65 @@ describe("controls and RCON protocols (feature 091)", () => {
     expect(agentOf(bercon).ports).toBeUndefined();
   });
 
+  it("sends console-command over RCON beside console: linuxgsm with rcon.commands alone (#666)", () => {
+    const agent = {
+      enabled: true,
+      dataDir: "mc-data",
+      appDataPath: "/data",
+      console: "linuxgsm",
+      allowedActions: ["status", "console-command"],
+    };
+    const rcon = { ...RCON, commands: true };
+    const plan = gamePlan({ ...agent, rcon });
+    const plain = gamePlan(agent);
+    const doc = composeOf(plan);
+    // The private network alone is new: the relay, its volumes and the game's user stay.
+    expect(doc.networks[GAME_RCON_NETWORK]).toEqual({ internal: true });
+    const { networks, ...app } = doc.services.app ?? {};
+    expect(networks).toEqual(["internal", GAME_RCON_NETWORK]);
+    const { networks: _networks, ...plainApp } = composeOf(plain).services.app ?? {};
+    expect(app).toEqual(plainApp);
+    expect(doc.services[GAME_AGENT_SERVICE]?.networks).toEqual([
+      GAME_AGENT_NETWORK,
+      GAME_RCON_NETWORK,
+    ]);
+    expect(doc.services[GAME_CONSOLE_RELAY_SERVICE]).toEqual(
+      composeOf(plain).services[GAME_CONSOLE_RELAY_SERVICE],
+    );
+
+    const bounds = buildGameAgentBounds(plan);
+    expect(bounds).toMatchObject({ schemaVersion: 3, console: "linuxgsm" });
+    expect(bounds?.rcon).toEqual(rcon);
+    expect(script(plan)).toContain("bounds.rcon?.commands === true");
+    const files = (from: DeployPlan) =>
+      renderGameAgentFiles(from).filter((file) => !file.path.endsWith(".mjs"));
+    expect(files(plan)).toEqual(files(plain));
+
+    const disclosure = gameServerBoundsDisclosure(plan);
+    expect(disclosure).toContain(" With `console: linuxgsm`, OpsCrew's console relay holds");
+    expect(disclosure).toContain(
+      " With `rcon.commands: true`, the agent and the game share a network that no other container joins",
+    );
+    const line = gameAgentControlsLine(plan);
+    expect(line).toContain("source over TCP on port 25575, reached only on the private game-rcon");
+    expect(line).toContain("it is never sent again through the game's console");
+    expect(line).toContain("the game's answers to console commands, which can name players");
+    expect(gameAgentApprovalNote(plan)).toContain(line);
+
+    // Without console-command, RCON is not reached and nothing says it is.
+    const off = gamePlan({ ...agent, allowedActions: ["status"], rcon });
+    expect(composeOf(off).networks).not.toHaveProperty(GAME_RCON_NETWORK);
+    expect(gameServerBoundsDisclosure(off)).not.toContain("rcon.commands");
+    expect(gameAgentControlsLine(off)).not.toContain("Console commands go over");
+
+    // A dialect's controls beside the same console keep the script they had.
+    const controls = { ...agent, rcon: BERCON, controls: [ROSTER] };
+    expect(script(gamePlan(controls))).not.toContain("rcon?.commands");
+    const both = gamePlan({ ...controls, rcon: { ...BERCON, commands: true } });
+    expect(script(both)).toContain("bounds.rcon?.commands === true");
+    expect(gameServerBoundsDisclosure(both)).not.toContain("With RCON for controls");
+  });
+
   it("joins game-rcon for a dialect's controls without console-command, and names its reach in the disclosure", () => {
     const rosterOnly = {
       enabled: true,
