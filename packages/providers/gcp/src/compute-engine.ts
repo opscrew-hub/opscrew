@@ -5,6 +5,8 @@
  * Run does, so no value goes through GitHub or the infrastructure's plan.
  */
 
+import type { ManagedCloudProcesses } from "@opscrew/contracts";
+
 /** The server's metadata keys. */
 const COMPOSE_KEY = "opscrew-compose";
 const CADDY_KEY = "opscrew-caddyfile";
@@ -47,16 +49,106 @@ volumes:
   };
 }
 
+/** `processes` as JSON in the program, where `${{` would be an expression of GitHub's. */
+const processesLiteral = ({ services, configs }: ManagedCloudProcesses): string =>
+  `json.loads(r"""${JSON.stringify({ services, configs }, null, 1).replaceAll("${{", "$\\u007b{")}""")`;
+
+/** Whether every worker and cron runs on: Docker starts one that ends again, at a later time. */
+const PROCESSES_STAY_UP = `
+
+def starts(name):
+    ids = (answer(*compose("next.json", "ps", "-aq", name)) or "").split()
+    return {one: answer("docker", "inspect", "-f", "{{.State.Running}} {{.State.StartedAt}}", one) for one in ids}
+
+
+def stopped_process():
+    before = {name: starts(name) for name in PROCESSES["services"]}
+    time.sleep(30)
+    for name, service in PROCESSES["services"].items():
+        now = starts(name)
+        for one, state in now.items():
+            if not (state or "").startswith("true ") or state != before[name].get(one):
+                return name, one
+        if len(now) < service.get("deploy", {}).get("replicas", 1):
+            return name, None
+    return None`;
+
+/** Keeps what `container` logged, and starts the version before this one again. */
+const FAILS = `
+
+def fails(problem, container):
+    if container:
+        with open(os.open(HOME + "/failed.log", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as file:
+            subprocess.run(["docker", "logs", "--tail", "200", container], stdin=subprocess.DEVNULL, stdout=file, stderr=file)
+    again = "No version ran before it."
+    if os.path.exists(HOME + "/app.json"):
+        run(*compose("app.json", "up", "-d", "--remove-orphans"))
+        again = "The version before it runs again. If the new version changed the database, that stays."
+    logged = f" What it logged is on the server, in {HOME}/failed.log." if container else ""
+    sys.exit(f"{problem} {again}{logged}")`;
+
+/** The app first, as on OpsCrew's own servers; its workers and cron only once it answers. */
+const START_WITH_PROCESSES = `run(*compose("next.json", "up", "-d", "app", "caddy"))
+if caddy:
+    run(*compose("next.json", "restart", "caddy"))
+container = answer(*compose("next.json", "ps", "-aq", "app")) or ""
+if not stays_up(container, port):
+    fails(f"The new version didn't answer {route} on port {port} three times in a row within 4 minutes, without an error or a restart.", container)
+# Each one's old copy gets its time to finish and is gone before the new one starts.
+up = subprocess.run(compose("next.json", "up", "-d", "--remove-orphans"), stdin=subprocess.DEVNULL)
+stopped = stopped_process()
+if stopped:
+    name, container = stopped
+    what = "The program that starts the scheduled jobs (cron)" if name == "cron" else f"The worker {name}"
+    fails(f"{what} didn't run for 30 seconds with the new version.", container)
+if up.returncode != 0:
+    fails("Docker couldn't start the workers and scheduled jobs of the new version.", None)`;
+
+const START = `run(*compose("next.json", "up", "-d", "--remove-orphans"))
+if caddy:
+    run(*compose("next.json", "restart", "caddy"))
+container = answer(*compose("next.json", "ps", "-aq", "app")) or ""
+if not stays_up(container, port):
+    with open(os.open(HOME + "/failed.log", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as file:
+        subprocess.run(["docker", "logs", "--tail", "200", container], stdin=subprocess.DEVNULL, stdout=file, stderr=file)
+    again = "No version ran before it."
+    if os.path.exists(HOME + "/app.json"):
+        run(*compose("app.json", "up", "-d", "--remove-orphans"))
+        again = "The version before it runs again. If the new version changed the database, that stays."
+    sys.exit(f"The new version didn't answer {route} on port {port} three times in a row within 4 minutes, without an error or a restart. {again} What it logged is on the server, in {HOME}/failed.log.")`;
+
+const APP_ONLY = `json.dumps({"services": {"app": {"image": image, "environment": environment}}})`;
+
+/** The app's version with its workers and cron, which get the app's image and settings. */
+const WITH_PROCESSES = `json.dumps({
+    "services": {
+        "app": {"image": image, "environment": environment},
+        **{
+            name: {**service, "image": image, "environment": {"PORT": str(port), **environment}}
+            for name, service in PROCESSES["services"].items()
+        },
+    },
+    "configs": PROCESSES["configs"],
+})`;
+
 /**
  * What a deploy runs on the server as root: `python3 - <image> <project> <secrets>
  * <health route>`, where `<secrets>` is a JSON object of each variable and its secret's id. Nothing
- * it prints holds a value.
+ * it prints holds a value. With `processes` it also runs the app's workers and scheduled jobs.
  */
-export const DEPLOY_PROGRAM = `import base64, http.client, json, os, re, subprocess, sys, time, urllib.error, urllib.request
+export const deployProgram = (
+  processes?: ManagedCloudProcesses,
+): string => `import base64, http.client, json, os, re, subprocess, sys, time, urllib.error, urllib.request
 
 HOME = "/opt/opscrew"
 METADATA = "http://metadata.google.internal/computeMetadata/v1/instance/"
-image, project, secrets, route = sys.argv[1], sys.argv[2], json.loads(sys.argv[3]), sys.argv[4]
+image, project, secrets, route = sys.argv[1], sys.argv[2], json.loads(sys.argv[3]), sys.argv[4]${
+  processes === undefined
+    ? ""
+    : `
+# What runs beside the app, from its image: its workers, and cron with its scheduled jobs.
+PROCESSES = ${processesLiteral(processes)}`
+}
 
 
 def get(url, headers):
@@ -116,7 +208,7 @@ def stays_up(container, port):
         if good == 3:
             return True
         time.sleep(5)
-    return False
+    return False${processes === undefined ? "" : `${PROCESSES_STAY_UP}${FAILS}`}
 
 
 # The server's first start installs Docker and starts a sample app; it must be over.
@@ -142,7 +234,8 @@ for name, secret in secrets.items():
 # At each start of the server this service would run the sample app again. Docker starts the app.
 run("systemctl", "disable", "google-startup-scripts.service")
 os.makedirs(HOME, exist_ok=True)
-if not os.path.exists(HOME + "/next.json") and os.path.exists(HOME + "/compose.yml"):
+known = os.path.exists(HOME + "/app.json") or os.path.exists(HOME + "/next.json")
+if not known and os.path.exists(HOME + "/compose.yml"):
     # The first deploy after OpsCrew 0.2.17, whose files don't say which version runs here.
     running = answer("docker", "compose", "-f", HOME + "/compose.yml", "ps", "-aq", "app")
     earlier = answer("docker", "inspect", "-f", "{{.Config.Image}}", running) if running else None
@@ -152,21 +245,10 @@ services = metadata("attributes/${COMPOSE_KEY}")
 port = int(re.search(r'PORT: "(\\d+)"', services).group(1))
 write("compose.yml", services)
 caddy = write("Caddyfile", metadata("attributes/${CADDY_KEY}"))
-write("next.json", json.dumps({"services": {"app": {"image": image, "environment": environment}}}))
+write("next.json", ${processes === undefined ? APP_ONLY : WITH_PROCESSES})
 run("docker", "login", "-u", "oauth2accesstoken", "--password-stdin", "https://" + image.split("/")[0], input=token.encode())
 run(*compose("next.json", "pull", "app"))
-run(*compose("next.json", "up", "-d", "--remove-orphans"))
-if caddy:
-    run(*compose("next.json", "restart", "caddy"))
-container = answer(*compose("next.json", "ps", "-aq", "app")) or ""
-if not stays_up(container, port):
-    with open(os.open(HOME + "/failed.log", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as file:
-        subprocess.run(["docker", "logs", "--tail", "200", container], stdin=subprocess.DEVNULL, stdout=file, stderr=file)
-    again = "No version ran before it."
-    if os.path.exists(HOME + "/app.json"):
-        run(*compose("app.json", "up", "-d", "--remove-orphans"))
-        again = "The version before it runs again. If the new version changed the database, that stays."
-    sys.exit(f"The new version didn't answer {route} on port {port} three times in a row within 4 minutes, without an error or a restart. {again} What it logged is on the server, in {HOME}/failed.log.")
+${processes === undefined ? START : START_WITH_PROCESSES}
 os.replace(HOME + "/next.json", HOME + "/app.json")
 run("docker", "image", "prune", "-af")
 `;

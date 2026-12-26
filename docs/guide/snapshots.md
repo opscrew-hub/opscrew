@@ -205,6 +205,11 @@ stays, with its address, its login and its settings,** so your infrastructure fi
   emptied first. The approval says which it is, and how long the last load took once there was one.
 - **The disk's size comes from the cloud.** When the cloud doesn't say it, or the disk is too small even
   for the snapshot alone, OpsCrew stops before any change.
+- **Workers and scheduled jobs aren't stopped,** unlike in a restore on a server. The database closes to
+  them as it does to the app, so none of them writes while the data changes. What they wrote since the
+  snapshot is lost too, but not what they did elsewhere, such as a mail they sent. A worker that ends
+  without its database is started again, and a scheduled job that runs at that moment can fail
+  and runs again at its next time. A drill starts none of them.
 - **When the app no longer answers** within two minutes after a load beside its own data, and did
   before, OpsCrew puts its own data back by itself, and **what was written to the database in those minutes
   is lost.** After a load in its place it says so and names the way back. On a computer that can't tell

@@ -1400,7 +1400,9 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           // Issue #617: how a folder is copied, a companion's shared memory, a new copy's time.
           if (key === "snapshot" && "dir" in node && "purpose" in node) continue;
           if (key === "shmSizeMb" && "memoryMb" in node && "tmpfs" in node) continue;
-          if (key === "healthTimeoutSeconds" && "drainSeconds" in node) continue;
+          if (key === "healthTimeoutSeconds" && ("drainSeconds" in node || "healthPath" in node)) {
+            continue;
+          }
           const items = (value as { items?: { anyOf?: unknown[] } } | null)?.items;
           if (key === "writableConfigs" && items?.anyOf !== undefined) {
             expect(items.anyOf).toHaveLength(2);

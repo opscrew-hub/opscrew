@@ -35,6 +35,8 @@ and Swarm deployment:
   `no-new-privileges`, `read_only: true`, and a private `/tmp` tmpfs
   (`mode=0700,uid=10001,gid=10001`). `RELEASE_TMP=/tmp/elixir` keeps BEAM runtime files off the
   read-only root filesystem, and `ERL_CRASH_DUMP=/dev/null` prevents crash dumps from filling `/tmp`.
+  On Portainer and on Azure's and Google Cloud's servers, only the container that starts the cron
+  jobs has a writable root: Docker Compose writes the jobs' schedule into it.
 - **Graceful `SIGTERM` drain:** Static `tini` (verified by SHA-256) runs as PID 1 and forwards
   `SIGTERM` to `beam.smp` so OTP runs `init:stop/0` cleanly. Docker's `stop_grace_period` is set to
   `deploy.drainSeconds + 10s`, giving Bandit or Plug.Cowboy time to drain in-flight HTTP requests

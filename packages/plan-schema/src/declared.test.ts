@@ -435,7 +435,8 @@ processes:
     const plan = DeployPlanSchema.in.shape;
     // `game` alone is the fragment's own: design copies it into gameServer.agent.console.
     expect(keys(declared)).toEqual([...keys(plan), "game"].sort());
-    expect(keys(app)).toEqual(keys(plan.app.shape));
+    // `healthTimeoutSeconds` stands beside the health check here, and in the plan's `deploy`.
+    expect(keys(app)).toEqual([...keys(plan.app.shape), "healthTimeoutSeconds"].sort());
     expect(keys(app.env.unwrap().element.shape)).toEqual(keys(AppVariableSchema.shape));
     expect(keys(app.build.unwrap().shape)).toEqual(keys(AppBuildSchema.shape));
     const processes = declared.processes.unwrap().shape;
@@ -453,10 +454,10 @@ processes:
     const text = await readFile(new URL("./__fixtures__/plan.yaml", import.meta.url), "utf8");
     const plan = parse(text) as Record<string, Record<string, unknown>>;
     const fragment = parseArtifact("declared", EVERY_FIELD, FILE);
-    const { env = [], build, ...app } = fragment.app ?? {};
+    const { env = [], build, healthTimeoutSeconds, ...app } = fragment.app ?? {};
     const result = DeployPlanSchema.safeParse({
       ...plan,
-      deploy: { ...plan.deploy, strategy: "recreate" },
+      deploy: { ...plan.deploy, strategy: "recreate", healthTimeoutSeconds },
       app: {
         ...plan.app,
         ...app,

@@ -141,6 +141,9 @@ function applied(plan: PlanJson): Held[] {
           if (field === "email") made[field] = `${own}@acme-dev-1234.iam.gserviceaccount.com`;
         }
       }
+      if (type === "google_compute_address" && change.after_unknown.address === true) {
+        made.address = "203.0.113.5";
+      }
       return {
         type,
         name,
@@ -156,6 +159,7 @@ const block = (value: unknown) => (value as Attributes[] | undefined)?.[0] ?? {}
 async function tofuPlan(
   files: readonly { path: string; content: string }[],
   held: readonly Held[],
+  variables: Readonly<Record<string, string>> = {},
 ): Promise<PlanJson> {
   const dir = await mkdtemp(path.join(process.env.OPSCREW_TEST_TMP || os.tmpdir(), "opscrew-gp-"));
   tempDirs.push(dir);
@@ -188,6 +192,7 @@ async function tofuPlan(
     ...process.env,
     GOOGLE_OAUTH_ACCESS_TOKEN: "synthetic",
     TF_VAR_project_id: "acme-dev-1234",
+    ...variables,
   };
   const tofu = (...args: string[]) =>
     execFileAsync(TOFU_BIN, args, { cwd: dir, timeout: 480_000, env, maxBuffer: 64 * 1024 * 1024 });
@@ -249,6 +254,72 @@ describe.skipIf(!IT_ENABLED)("what a plan on Google Cloud does (#540)", () => {
       return value;
     });
     expect(passwords).toEqual([]);
+  }, 600_000);
+
+  it("is valid with an address that the user reserved (#575)", async () => {
+    const { target } = designGcpTarget({
+      facts: sampleFacts("postgres"),
+      requirements: sampleRequirements(),
+      preset: "lean",
+    });
+    const files = renderGcpHcl({
+      appName: "shop",
+      environment: "prod",
+      target: applyGcpOverrides(target, ["compute=compute-engine"]).target,
+      github: { owner: "acme", repo: "web", environmentName: "prod" },
+      serverAddressReservedAs: "shop-ip",
+    });
+    expect(await runTofuValidate(files)).toMatchObject({ valid: true, diagnostics: [] });
+  }, 600_000);
+
+  it("reserves the address a server has, and changes nothing of the server (#575)", async () => {
+    const { target } = designGcpTarget({
+      facts: sampleFacts("postgres"),
+      requirements: sampleRequirements(),
+      preset: "lean",
+    });
+    const files = (size: string, serverAddressUnknown: boolean) =>
+      renderGcpHcl({
+        appName: "shop",
+        environment: "prod",
+        target: applyGcpOverrides(target, ["compute=compute-engine", `compute.machineType=${size}`])
+          .target,
+        github: { owner: "acme", repo: "web", environmentName: "prod" },
+        ...(serverAddressUnknown ? { serverAddressUnknown } : {}),
+      });
+    const lent = "203.0.113.7";
+    let state: Held[] = [];
+    for (let round = 0; round < 4; round += 1) {
+      state = applied(await tofuPlan(files("e2-small", true), state));
+      const server = state.find(({ type }) => type === "google_compute_instance");
+      const network = block(server?.attributes.network_interface);
+      Object.assign(network, { subnetwork_project: "acme-dev-1234" });
+      Object.assign(block(network.access_config), { nat_ip: lent });
+    }
+    const does = (plan: PlanJson, name: string) => {
+      const found = plan.resource_changes.find(({ address }) => address === name)?.change;
+      const { before, after } = found ?? {};
+      const fields = Object.keys(after ?? {}).filter(
+        (field) => JSON.stringify(after?.[field]) !== JSON.stringify(before?.[field]),
+      );
+      return { actions: found?.actions, fields, after, before };
+    };
+    for (const [size, differs] of [
+      ["e2-small", []],
+      ["e2-medium", ["machine_type"]],
+    ] as const) {
+      const plan = await tofuPlan(files(size, false), state, { TF_VAR_server_address: lent });
+      const server = does(plan, "google_compute_instance.app");
+      expect(server.fields).toEqual(differs);
+      expect(server.actions).toEqual([differs.length === 0 ? "no-op" : "update"]);
+      const address = does(plan, "google_compute_address.app");
+      expect([address.actions, address.after?.address]).toEqual([["create"], lent]);
+      // The next plan doesn't name the address again, and keeps it.
+      const next = await tofuPlan(files(size, false), applied(plan));
+      for (const name of ["google_compute_instance.app", "google_compute_address.app"]) {
+        expect([name, ...(does(next, name).actions ?? [])]).toEqual([name, "no-op"]);
+      }
+    }
   }, 600_000);
 
   it.each(["cloud-run", "compute-engine"])(

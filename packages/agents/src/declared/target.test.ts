@@ -110,6 +110,15 @@ describe("declaredForTarget (066 T6604)", () => {
     });
     expect(of({ workers: [worker] }).notUsed).toEqual([]);
     expect(of({ cron: [cron] }).declared).toBeUndefined();
+    const server = declaredForTarget(
+      { schemaVersion: 1, processes: { workers: [worker], cron: [cron] } },
+      "managed-cloud",
+      "AWS",
+      "d.yaml",
+      { workers: true, cron: true },
+    );
+    expect(server.declared?.processes).toEqual({ workers: [worker], cron: [cron] });
+    expect(server.notUsed).toEqual([]);
   });
 
   it("strips processes, services, storage and image-only fields on serverless targets", () => {
