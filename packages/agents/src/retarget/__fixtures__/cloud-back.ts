@@ -209,6 +209,7 @@ export async function backHarness(options: BackHarnessOptions = {}) {
   const die = () => {
     dead.on = true;
     Object.assign(host(), { app: false, beside: false, caddy: false });
+    h.oldBeside.run = false;
     const why = `ssh: connect to host ${server.ipv4} port 22: Connection timed out`;
     h.hosts.fail = (ip) => (ip === server.ipv4 ? new Error(why) : undefined);
     h.hosts.breakDocker(server.ipv4, why);
