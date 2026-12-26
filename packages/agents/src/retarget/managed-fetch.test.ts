@@ -88,7 +88,7 @@ describe("a dump that the new server reads from a cloud (feature 104)", () => {
     const sealed = { name: "move.dump", key: "the key" };
     const { ran, fetch } = world({ exitCode: 0, stdout: '{"bytes":12}\n' }, sealed);
     await fetch();
-    const { memory, ...shown } = ran[0] ?? {};
+    const { memory, ...shown } = ran[0] as (typeof ran)[number];
     expect(shown.cmd).toContain(OPEN_PROGRAM);
     expect(JSON.stringify(shown)).not.toContain("the key");
     expect(JSON.parse(memory?.get("fetch.json")?.data?.toString() ?? "")).toMatchObject({

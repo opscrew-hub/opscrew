@@ -2,6 +2,7 @@
 import { resolveCname } from "node:dns/promises";
 import { normalizeHostName } from "@opscrew/core";
 import { ADDRESS_TYPES, zoneHolds } from "../shared/managed-dns";
+import { cloudSides } from "./managed-rest";
 import { type CloudSide, cloudOutputs, cloudZone, phasesOf, readMoveRecord } from "./managed-side";
 import type { MoveBase } from "./session";
 import { systemResolve } from "./switch";
@@ -73,4 +74,21 @@ export async function visitorsAt(
   } catch (error) {
     return { at: "unknown", error };
   }
+}
+
+/** {@link visitorsAt}, noted: with nobody at the cloud, nothing newer is there either. */
+export async function noteVisitors(side: CloudSide): ReturnType<typeof visitorsAt> {
+  const seen = await visitorsAt(side);
+  const { note, read } = cloudSides(side);
+  if (seen.at === "cloud") await note({ visitors: "to", newest: "to" });
+  if (seen.at === "old") {
+    // The user's own record may change later without a word.
+    const sure = side.plan.dns.provider === "cloudflare";
+    const { newest } = await read();
+    await note({
+      ...(sure ? { visitors: "from" } : {}),
+      ...(newest === "to" ? { newest: "same" } : {}),
+    });
+  }
+  return seen;
 }

@@ -438,16 +438,22 @@ account, over HTTPS, at an address made for that one file. OpsCrew deletes it th
 also when the copy fails, and names the file when it couldn't delete it.
 
 **Only one side works on the data.** Before OpsCrew starts the old app again, it stops the app in the
-cloud with its workers. When it can't, it takes the copied data out of the database there, as long
-as no visitor was sent there. When neither works, it leaves the old app stopped, says so, and goes on
-from there on the next run. The same holds when a switch was cut or declined and OpsCrew can't see
-where your domain leads: it starts and stops nothing until it knows. Once the old app serves again,
-the copied data is taken out of the cloud's database.
+cloud with its workers. When it can't, and the copy there isn't whole yet, it takes the copy out of
+the database instead. When neither works, or the copy is whole, it starts nothing, says so, and goes
+on from there on the next run. The same holds when a switch was cut or declined and OpsCrew can't see
+where your domain leads: it starts and stops nothing until it knows. A whole copy is taken out of the
+cloud's database only once the old app runs and answers again.
+
+**When the old server is gone for good** and the copy in the cloud is whole, `npx opscrew retarget`
+goes on with that copy, also after a window that was cut. If OpsCrew had started the old app again
+before, it can't know whether that app is off, and what it wrote since the copy is lost. It then asks
+you to confirm that in a terminal, by typing `<app> is off`, and starts the app in the cloud. A copy
+that was cut before it was whole can't be used: then only the old side has your data.
 
 **Going back after the switch** needs the old side. Before `--abort` asks for your approval, OpsCrew
 checks that the old server (or your Portainer) answers and still has the app. If it doesn't, nothing
 is changed. If the old app then doesn't start, or you decline an abort that was cut, OpsCrew starts
-the app in the cloud again, and you can run `--abort` or `--finish`. If the old server is gone for
+the app in the cloud again and says which command goes on. If the old server is gone for
 good, `--finish` keeps the app in the cloud. If a `--finish` that you declined had lifted a server's
 delete protection, `--abort` names the command that turns it back on.
 
@@ -467,11 +473,17 @@ after the switch: it stops the app in the cloud, starts the old one, points your
 and deletes everything the move made in the cloud, database included. What the app wrote there after
 the switch is lost then, so it asks for the app's name first. Your app is offline until the old one
 runs. With DNS elsewhere you point your domain back yourself, and OpsCrew deletes nothing in the
-cloud before it does. Behind a proxy, OpsCrew sees only the proxy's addresses. It then checks that
+cloud before it does. Don't push to your deploy branch until then: a deploy may start the app in the
+cloud again. Behind a proxy, OpsCrew sees only the proxy's addresses. It then checks that
 the app answers on the old side, and asks you to type the domain to confirm that it leads there again.
 A script stops there: confirm it in a terminal. `npx opscrew retarget --finish` checks that the app answers from the
 cloud, then removes the old side as [after any move](#finishing-the-move). Until you approve that
 removal, you can still abort.
+
+**During the move,** `opscrew snapshot`, its drills, `snapshot delete` and `opscrew restore` are refused:
+the database in the cloud may still be empty. The cloud's own daily backups run from the day that its
+database exists. The ones from before the window hold an empty database or the trial copy, so restore only one
+that is newer than the window. On the old server, scheduled snapshots go on until `--finish`.
 
 **Snapshots** that OpsCrew took on the old side aren't copied to the cloud and can't be restored
 there. `--finish` deletes them with a server that OpsCrew created; on your own server they stay with
