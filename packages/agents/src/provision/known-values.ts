@@ -51,7 +51,8 @@ import {
 import { hasDeployment } from "../shared/server-address";
 import { readAppValues } from "../values/record";
 import type { GitHubSetup } from "./credentials";
-import { type GitPlatformSetup, platformEnvironmentName } from "./git-platform";
+import type { GitPlatformSetup } from "./git-platform";
+import { platformEnvironmentName } from "./platform-environment";
 import { deploySecretPlace, placeText, readSecretsRecord, type SecretPlace } from "./secrets";
 
 const NOTHING = "Nothing was changed.";

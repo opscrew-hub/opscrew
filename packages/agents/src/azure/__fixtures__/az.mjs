@@ -6,6 +6,8 @@
  * Azure. Nothing is known of the copies of those in `silent`, and those in `gone` aren't there. An
  * error is what `refuses` has the command of. `twice` gets the name of a worker that may run only
  * once and would have run beside its other version, and `changes` each change it was asked for.
+ * Those in `held` are stopped or suspended, Azure doesn't say whether those in `mute` are, and with
+ * `old` it doesn't have the version of its API yet that says so of a job.
  * `turns` has the mode that a provision gives a worker once somebody asked for its mode.
  */
 import { mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
@@ -155,7 +157,14 @@ else if (command === "containerapp show") {
   const isJob = flag("uri").includes("/jobs/");
   const now = isJob ? job(name) : made(name);
   if (flag("method") === "get") {
-    if (query.includes("image")) say(now.properties.template.containers[0].image);
+    if (query.includes("running")) {
+      const version = flag("uri").split("api-version=")[1];
+      if (version !== (isJob ? "2026-07-01" : "2025-01-01")) end("The version doesn't say it.");
+      else if (state.old === true && isJob) end("(NoRegisteredProviderFound) No such version.");
+      else if (state.mute?.includes(name)) end("(ServiceUnavailable) Try again.");
+      else if (!state.held?.includes(name)) say(isJob ? "Ready" : "Running");
+      else say(isJob ? "Suspended" : "Stopped");
+    } else if (query.includes("image")) say(now.properties.template.containers[0].image);
     else if (query.includes("activeRevisionsMode")) {
       say(now.mode ?? "Single");
       now.mode = state.turns?.[name] ?? now.mode;

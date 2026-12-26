@@ -60,7 +60,7 @@ export function azureDatabaseCopies(tools: {
     started: Answer,
     what: string,
     wait: { polls: number; ms: number; silent: number; stop?: AbortSignal | undefined },
-  ) => Promise<void>;
+  ) => Promise<unknown>;
   readonly deps: Pick<ManagedCloudConnectorDeps, "maxPollAttempts">;
   readonly sleep: (ms: number) => Promise<void>;
 }) {

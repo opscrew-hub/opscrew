@@ -26,11 +26,12 @@ import type {
   ManagedRunningVariable,
 } from "@opscrew/contracts";
 import type { AwsTarget } from "@opscrew/plan-schema";
-import { startAwsApp, stopAwsApp } from "./app-stop";
+import { awsAppParts, type RestCall, startAwsApp, stopAwsApp } from "./app-stop";
 import { awsFilesBucket, emptyAwsBucket, readAwsBucket } from "./bucket";
 import { runAwsDataTask } from "./data-task";
 import { awsDatabaseCopies } from "./database-copy";
 import { deleteAwsDump, startAwsDumpUpload } from "./dump-upload";
+import { AWS_JOB_FAMILY } from "./ecs-task";
 import { awsNamesBucket } from "./file-access";
 import { awsFileRules, awsFileStore, type Tools } from "./file-store";
 
@@ -450,34 +451,33 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     return text;
   }
 
-  /**
-   * The function's settings from Lambda's REST API; `undefined` without the function.
-   */
-  async function lambdaConfiguration(
-    region: string,
-    name: string,
-  ): Promise<Record<string, unknown> | undefined> {
-    const url = `${endpointFor(deps, "lambda", region)}/2015-03-31/functions/${name}/configuration`;
+  /** Calls a REST API of AWS's; `undefined` when AWS doesn't have what it is about. */
+  async function callRest(input: RestCall): Promise<Record<string, unknown> | undefined> {
+    const { service, action, region, method = "GET" } = input;
+    const url = `${endpointFor(deps, service, region)}${input.path}`;
+    const body = input.payload === undefined ? "" : JSON.stringify(input.payload);
     const headers = signAwsV4Request({
-      method: "GET",
+      method,
       url,
-      service: "lambda",
+      service,
       region,
-      body: "",
+      body,
+      ...(body === "" ? {} : { headers: { "content-type": "application/json" } }),
       credentials: readAwsCredentials(deps),
       now: now(),
     });
-    const res = await deps.fetch(url, { method: "GET", headers });
+    const res = await deps.fetch(url, { method, headers, ...(body === "" ? {} : { body }) });
     if (res.status === 404) return undefined;
     const text = await res.text();
     if (!res.ok) {
       throw new AwsProviderError(
         "PROVIDER_ERROR",
-        `AWS lambda (GetFunctionConfiguration) returned HTTP ${res.status}: ${answered(deps, text)}`,
-        permissionHint(text, "lambda:GetFunctionConfiguration"),
+        `AWS ${service} (${action}) returned HTTP ${res.status}: ${answered(deps, text)}`,
+        permissionHint(text, `${service}:${action}`),
       );
     }
-    // Never the answer itself: it has the function's variables.
+    if (method === "DELETE") return {};
+    // Never the answer itself: a function's has its variables.
     let parsed: unknown;
     try {
       parsed = JSON.parse(text);
@@ -487,7 +487,107 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     if (isPlainObject(parsed)) return parsed;
     throw new AwsProviderError(
       "PROVIDER_ERROR",
-      "AWS lambda (GetFunctionConfiguration) returned an answer OpsCrew can't read.",
+      `AWS ${service} (${action}) returned an answer OpsCrew can't read.`,
+    );
+  }
+
+  /** The function's settings from Lambda's REST API; `undefined` without the function. */
+  const lambdaConfiguration = (region: string, name: string) =>
+    callRest({
+      service: "lambda",
+      action: "GetFunctionConfiguration",
+      region,
+      path: `/2015-03-31/functions/${name}/configuration`,
+    });
+
+  /** The last run of a job of ECS's, which keeps one for about an hour after its end. */
+  async function lastRun(
+    region: string,
+    app: string,
+    name: string,
+  ): Promise<{ status: string; started?: string; why?: string } | undefined> {
+    const ecs = (action: string, payload: Record<string, unknown>) =>
+      callJsonApi({
+        service: "ecs",
+        region,
+        target: `AmazonEC2ContainerServiceV20141113.${action}`,
+        payload: { cluster: app, ...payload },
+      });
+    const arns: string[] = [];
+    for (const desiredStatus of ["RUNNING", "STOPPED"]) {
+      const { taskArns } = await ecs("ListTasks", {
+        family: `${app}${AWS_JOB_FAMILY}${name}`,
+        desiredStatus,
+      });
+      arns.push(
+        ...(Array.isArray(taskArns) ? taskArns : []).filter((arn) => typeof arn === "string"),
+      );
+    }
+    if (arns.length === 0) return undefined;
+    // AWS describes at most 100 at once: those that run come first, and one job has few of them.
+    const { tasks } = await ecs("DescribeTasks", { tasks: arns.slice(0, 100) });
+    const at = (task: Record<string, unknown>) =>
+      typeof task.createdAt === "number" ? task.createdAt : 0;
+    const last = (Array.isArray(tasks) ? tasks : [])
+      .filter(isPlainObject)
+      .sort((a, b) => at(b) - at(a))[0];
+    if (last === undefined) return undefined;
+    const own = (Array.isArray(last.containers) ? last.containers : [])
+      .filter(isPlainObject)
+      .find((container) => container.name === name);
+    const failed = last.lastStatus === "STOPPED" && own?.exitCode !== 0;
+    return {
+      status:
+        last.lastStatus !== "STOPPED"
+          ? "runs now"
+          : failed
+            ? "last run failed"
+            : "last run succeeded",
+      ...(at(last) === 0 ? {} : { started: new Date(at(last) * 1000).toISOString() }),
+      ...(failed && typeof last.stoppedReason === "string" ? { why: last.stoppedReason } : {}),
+    };
+  }
+
+  /** The app's scheduled jobs, each with its schedule and, on ECS, its last run. */
+  async function jobStates(input: {
+    readonly appName: string;
+    readonly environment: string;
+    readonly region: string;
+    readonly computeKind: string;
+    readonly jobs?: readonly string[];
+  }): Promise<ManagedCloudStatusSummary["services"]> {
+    const app = `opscrew-${input.appName}-${input.environment}`;
+    const onEcs = input.computeKind.startsWith("ecs-");
+    const service = "eventbridge-schedule";
+    return Promise.all(
+      (input.jobs ?? []).map(async (name) => {
+        try {
+          const timer = await callRest({
+            service: "scheduler",
+            action: "GetSchedule",
+            region: input.region,
+            path: `/schedules/${encodeURIComponent(name)}?groupName=${encodeURIComponent(app)}`,
+          });
+          if (timer === undefined) return { name, service, status: "has no schedule" };
+          const run = onEcs ? await lastRun(input.region, app, name) : undefined;
+          const detail = [
+            ...(typeof timer.ScheduleExpression === "string"
+              ? [`${timer.ScheduleExpression} UTC`]
+              : []),
+            ...(run?.started === undefined ? [] : [`started ${run.started}`]),
+            ...(run?.why === undefined ? [] : [run.why]),
+          ].join(", ");
+          const status =
+            timer.State === "DISABLED"
+              ? "is off"
+              : (run?.status ?? (onEcs ? "no run in the last hour" : "is on"));
+          return { name, service, status, ...(detail === "" ? {} : { detail }) };
+        } catch (error) {
+          // The app's own state stands without it.
+          if (!(error instanceof AwsProviderError)) throw error;
+          return { name, service, status: "unknown", detail: error.message };
+        }
+      }),
     );
   }
 
@@ -767,12 +867,16 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
           region: input.region,
           ...(identity.accountId ? { accountId: identity.accountId } : {}),
           compute: { kind: input.computeKind, ...web.state },
-          services: others.map(({ name, state }) => ({
-            name,
-            service: "ecs-worker",
-            status: state.status,
-            detail: `${state.runningCount}/${state.desiredCount} running`,
-          })),
+          services: [
+            ...others.map(({ name, state }) => ({
+              name,
+              service: "ecs-worker",
+              status: state.status,
+              detail: `${state.runningCount}/${state.desiredCount} running`,
+            })),
+            // One failed run says nothing about the app: the next one starts in any case.
+            ...(await jobStates(input)),
+          ],
         };
       }
       return {
@@ -780,7 +884,7 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
         region: input.region,
         ...(identity.accountId ? { accountId: identity.accountId } : {}),
         compute: { kind: input.computeKind, status: identity.ok ? "ACTIVE" : "UNREACHABLE" },
-        services: [],
+        services: await jobStates(input),
       };
     },
 
@@ -1097,10 +1201,11 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       await settled((state) => !state.managed && !state.pending);
     },
 
-    runDataTask: (input) => runAwsDataTask({ call: callJsonApi, deps, sleep }, input),
+    stopApp: (input) => stopAwsApp({ call: callJsonApi, rest: callRest, sleep }, input),
+    startApp: (input) => startAwsApp({ call: callJsonApi, rest: callRest, sleep }, input),
+    appParts: (input) => awsAppParts({ call: callJsonApi, rest: callRest, sleep }, input),
 
-    stopApp: (input) => stopAwsApp({ call: callJsonApi, sleep }, input),
-    startApp: (input) => startAwsApp({ call: callJsonApi, sleep }, input),
+    runDataTask: (input) => runAwsDataTask({ call: callJsonApi, deps, sleep }, input),
 
     startDumpUpload: (input) =>
       startAwsDumpUpload(

@@ -100,7 +100,9 @@ describe("034 Lightsail deploys serve the app (#87)", () => {
 
   it("sends the deployment and says where to follow it, without polling", () => {
     const step = deployStep();
-    expect(step).toContain("--query 'containerService.nextDeployment.version' --output text)");
+    expect(step).toContain(
+      "--query 'containerService.[nextDeployment.version, isDisabled]' --output text)",
+    );
     expect(step).toMatch(
       /::notice::[\s\S]*Lightsail console[\s\S]*get-container-service-deployments/,
     );

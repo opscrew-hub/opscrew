@@ -7,7 +7,7 @@ import {
   cleanStorageDir,
   companionsOf,
   type DeployPlan,
-  deploySecretPrefix,
+  deploySecretNameOf,
   githubEnvironmentFor,
   postgresLogins,
   postgresPooler,
@@ -380,7 +380,7 @@ export function healthPath(plan: DeployPlan, what = "the health route"): string 
 /**
  * The name of the GitHub Actions secret that holds `name` (one of {@link DEPLOY_SECRETS}' names,
  * {@link serviceEnvSecret}'s, or the tunnel's and Portainer's, each `OPSCREW_…`) for the plan's app
- * and environment: `name` after the app's environment's prefix ({@link deploySecretPrefix}) in
+ * and environment: `name` after the app's environment's prefix ({@link deploySecretNameOf}) in
  * place of `OPSCREW_`. That is today's name for the first app's prod, `OPSCREW_<ENV>_…`
  * (`OPSCREW_STAGING_HOST`) for its other environments, also inside their GitHub environments, and
  * `OPSCREW_<KEY>_…` and `OPSCREW_<KEY>_<ENV>_…` for a further app. GitHub falls back from an
@@ -388,8 +388,7 @@ export function healthPath(plan: DeployPlan, what = "the health route"): string 
  * resolves to prod's.
  */
 export function deploySecretName(plan: DeployPlan, name: string): string {
-  const prefix = deploySecretPrefix(plan.app.key, plan.environment?.name);
-  return `${prefix}${name.replace(/^OPSCREW_/, "")}`;
+  return deploySecretNameOf(plan.app.key, plan.environment?.name, name);
 }
 
 /** `${{ secrets.<name> }}` for the plan's environment ({@link deploySecretName}). */

@@ -467,16 +467,19 @@ describe("AWS autoscaling at its most copies (issue #531)", () => {
 });
 
 /** A connector whose requests `answer` answers, with the bodies sent and the warnings. */
-function connectorWith(answer: (body: string, target: string) => Response | Promise<Response>) {
+function connectorWith(
+  answer: (body: string, target: string, url: string) => Response | Promise<Response>,
+) {
   const redactor = makeFakeRedactor();
-  const sent: { target: string; body: string }[] = [];
+  const sent: { target: string; body: string; url: string }[] = [];
   const warnings: string[] = [];
   const connector = createAwsConnector({
-    fetch: async (_url, init) => {
+    fetch: async (at, init) => {
+      const url = String(at);
       const target = String(new Headers(init?.headers).get("x-amz-target"));
       const body = String(init?.body ?? "");
-      sent.push({ target, body });
-      return answer(body, target);
+      sent.push({ target, body, url });
+      return answer(body, target, url);
     },
     env: { AWS_ACCESS_KEY_ID: "test-key-id", AWS_SECRET_ACCESS_KEY: "test-key-value" },
     redactor,
@@ -559,6 +562,75 @@ describe("AWS lists of more than one page (issue #531, review of #539)", () => {
     await logs.connector.readLogs({ logGroup: "g", region: "us-east-1" });
     expect(logs.sent).toHaveLength(20);
     expect(logs.warnings).toEqual([expect.stringContaining("--since")]);
+  });
+});
+
+describe("the status of an app's scheduled jobs on AWS (feature 110)", () => {
+  /** What AWS has: each job's schedule, and the runs of `report`. */
+  const status = async (
+    computeKind: string,
+    tasks: Record<string, unknown>[],
+    timer: Record<string, unknown> | number = {},
+  ) => {
+    const { connector, sent } = connectorWith((body, _target, url) => {
+      if (body.includes("GetCallerIdentity")) return new Response("<Account>1</Account>");
+      const json = (value: unknown, code = 200) =>
+        new Response(JSON.stringify(value), { status: code });
+      if (url.includes("/schedules/")) {
+        return typeof timer === "number"
+          ? json({ Message: "No." }, timer)
+          : json({ ScheduleExpression: "cron(0 0 * * ? *)", State: "ENABLED", ...timer });
+      }
+      const asked = JSON.parse(body) as { services?: string[]; tasks?: string[]; family?: string };
+      if (asked.services !== undefined) {
+        const up = { status: "ACTIVE", desiredCount: 1, runningCount: 1 };
+        return json({ services: [{ serviceName: asked.services[0], ...up }] });
+      }
+      if (asked.tasks !== undefined) return json({ tasks });
+      expect(asked.family).toBe("opscrew-shop-prod_job_report");
+      return json({ taskArns: tasks.map((_, at) => `task/${at}`) });
+    });
+    const place = { appName: "shop", environment: "prod", region: "us-east-1" };
+    const read = await connector.readStatus({ ...place, computeKind, jobs: ["report"] });
+    return { read, urls: sent.map(({ url }) => url) };
+  };
+  const task = (createdAt: number, exitCode: number) => ({
+    createdAt,
+    lastStatus: "STOPPED",
+    stoppedReason: "Essential container in task exited",
+    containers: [{ name: "opscrew_limit" }, { name: "report", exitCode }],
+  });
+
+  it("tells each one's schedule and its last run, which says nothing about the app", async () => {
+    const { read, urls } = await status("ecs-fargate", [task(1_800_000_000, 1), task(1, 0)]);
+    expect(read.healthy).toBe(true);
+    expect(read.services).toEqual([
+      {
+        name: "report",
+        service: "eventbridge-schedule",
+        status: "last run failed",
+        detail:
+          "cron(0 0 * * ? *) UTC, started 2027-01-15T08:00:00.000Z, Essential container in task exited",
+      },
+    ]);
+    expect(urls.join("\n")).toContain("/schedules/report?groupName=opscrew-shop-prod");
+    const [good] = (await status("ecs-fargate", [task(1_800_000_000, 0)])).read.services;
+    expect(good?.status).toBe("last run succeeded");
+    const [none] = (await status("ecs-fargate", [])).read.services;
+    expect(none?.status).toBe("no run in the last hour");
+  });
+
+  it("tells one that is off, gone, or that AWS doesn't show", async () => {
+    const state = async (timer: Record<string, unknown> | number, kind = "ecs-fargate") =>
+      (await status(kind, [task(1, 0)], timer)).read.services[0];
+    expect((await state({ State: "DISABLED" }))?.status).toBe("is off");
+    expect((await state(404))?.status).toBe("has no schedule");
+    expect(await state(403)).toMatchObject({
+      status: "unknown",
+      detail: expect.stringContaining("GetSchedule"),
+    });
+    // A function of OpsCrew's calls the app there, and its runs are in the logs.
+    expect((await state({}, "lambda-web"))?.status).toBe("is on");
   });
 });
 

@@ -30,6 +30,7 @@ import {
   readArtifact,
 } from "@opscrew/plan-schema";
 import { z } from "zod";
+import type { ManagedCloudVariable } from "../apps/secret-names";
 import { runAwsDesign, runAwsDestroy, runAwsProvision } from "../aws";
 import { loadAwsPlugin, resolveAwsConnector } from "../aws/loader";
 import { runAzureDesign, runAzureDestroy, runAzureProvision } from "../azure";
@@ -40,7 +41,6 @@ import { loadGcpPlugin, resolveGcpConnector } from "../gcp/loader";
 import { appliedProject } from "../gcp/project";
 import { managedCloudflareZone } from "../provision/managed-dns";
 import { databasePassword } from "../provision/managed-values";
-import type { ManagedCloudVariable } from "../provision/publish";
 import { chooseEngine, readValidJson, writePlan } from "../shared";
 import { managedCloudName, managedDatabase, previousOutputs } from "../shared/managed-cloud";
 import type { ManagedDnsRecord, ManagedDnsZone } from "../shared/managed-dns";
@@ -175,8 +175,11 @@ const RecordSchema = z.strictObject({
     .strictObject({
       web: StoppedPart.optional(),
       workers: z.record(z.string(), StoppedPart).optional(),
+      jobs: z.record(z.string(), StoppedPart).optional(),
     })
     .optional(),
+  /** A deploy left the workers and jobs out while they were stopped: they need one of their own. */
+  undeployed: z.boolean().optional(),
   /** On the way back: the domain's records that the old side's infrastructure state had. */
   inState: z.array(z.string()).optional(),
   /** `--finish` may remove the old side: from here on there is no way back. */

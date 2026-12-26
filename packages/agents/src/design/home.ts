@@ -18,6 +18,7 @@ import {
   type DeployPlan,
   DeployPlanSchema,
   likelyCloudflareZone,
+  ownMachineField,
   type Requirements,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -268,7 +269,8 @@ function summary(input: SummaryInput, planFile: string): string[] {
 
 /**
  * `plan` served from home: `target.home` with `ipv4`, and the deploys on the server's runner
- * unless the plan has a runner machine (`runner: host`).
+ * unless the plan has a runner machine (`runner: host`) or its Git host is one OpsCrew installs no
+ * runner for: there the user's own agent pool or runner deploys (`cicd.pool`, `cicd.runnerLabels`).
  * @throws OpsCrewError `INVALID_INPUT` naming the field when the plan can't go with a server at
  * home (extra servers, a private network, no domain), before anything is written.
  */
@@ -279,18 +281,23 @@ export function homePlan(
   if (plan.target.provider !== "own") throw new Error("A server at home is the user's own server.");
   const { edge, ...target } = plan.target;
   const { environment } = plan;
+  const field = ownMachineField(plan.cicd.provider);
   const parsed = DeployPlanSchema.safeParse({
     ...plan,
     target: { ...target, home: { ipv4: home.ipv4 }, edge },
     environment:
-      environment?.runner === "host" ? environment : { ...environment, runner: "server" },
+      field !== undefined || environment?.runner === "host"
+        ? environment
+        : { ...environment, runner: "server" },
   });
   if (parsed.success) return parsed.data;
   const issue = parsed.error.issues[0];
   throw refusedBeforeChange(
     "INVALID_INPUT",
     `OpsCrew can't serve this app from your server at home: ${issue?.path.join(".") || "plan"} ${issue?.message ?? "is not valid"}.`,
-    `Fix the field shown above in ${home.planFile}, or change your answers with \`opscrew interview${home.flags}\`, then run \`opscrew design${home.flags}\` again.`,
+    field !== undefined && issue?.path.join(".") === `cicd.${field}`
+      ? `Run \`opscrew design${home.flags} --set cicd.${field}=${field === "pool" ? "<pool>" : "<label>,<label>"}\`. OpsCrew installs neither: register it on a machine in your home that isn't the app's server.`
+      : `Fix the field shown above in ${home.planFile}, or change your answers with \`opscrew interview${home.flags}\`, then run \`opscrew design${home.flags}\` again.`,
   );
 }
 

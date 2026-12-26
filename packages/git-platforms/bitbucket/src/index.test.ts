@@ -2,6 +2,7 @@ import { fakeFetch, fakeSecret, fakeToken } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import {
   BITBUCKET_PACKAGES_REGISTRY,
+  BITBUCKET_TOKEN_SCOPES,
   BitbucketClient,
   bitbucketContainerImage,
   definition,
@@ -148,6 +149,30 @@ describe("BitbucketClient REST API 2.0", () => {
       identity: "repo-token:acme/shop",
       message: "Bitbucket token works on bitbucket.org (signed in as repo-token:acme/shop).",
     });
+  });
+
+  it("names the scope a refused start of a pipeline likely lacks", async () => {
+    const refused = (status: number) =>
+      new BitbucketClient({
+        token: accessToken,
+        fetch: async () =>
+          new Response(JSON.stringify({ error: { message: "Forbidden" } }), { status }),
+      });
+    await expect(refused(403).triggerPipeline(remote, { ref: "main" })).rejects.toMatchObject({
+      code: "CREDENTIALS_INVALID",
+      message: "Bitbucket refused to start a pipeline on main: Forbidden.",
+      hint: expect.stringContaining("both `pipeline` and `pipeline:write`"),
+    });
+    // A token Bitbucket doesn't know, and other requests, get the general advice.
+    for (const other of [
+      refused(401).triggerPipeline(remote, { ref: "main" }),
+      refused(403).getRepo(remote),
+    ]) {
+      await expect(other).rejects.toMatchObject({
+        hint: expect.stringContaining("Check BITBUCKET_TOKEN"),
+      });
+    }
+    expect(BITBUCKET_TOKEN_SCOPES.join()).toContain("pipeline, pipeline:write");
   });
 
   it("takes a repository for private only when Bitbucket says so", async () => {
@@ -406,7 +431,11 @@ describe("BitbucketClient REST API 2.0", () => {
       url: "https://bitbucket.org/acme/shop/pipelines/results/42",
       ref: "main",
     });
-    expect((await client.getPipelineRun(remote, 42)).status).toBe("success");
+    const ran = await client.getPipelineRun(remote, 42);
+    expect(ran.status).toBe("success");
+    expect(ran.uuid).toEqual(expect.any(String));
+    // This answer doesn't name the run's variables, which isn't the same as naming none.
+    expect(ran.variableNames).toBeUndefined();
     // Retrying a custom rollback run must refuse instead of triggering a branch deploy!
     await expect(client.retryPipelineRun(remote, 43)).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
@@ -466,5 +495,27 @@ describe("BitbucketClient lists of several pages", () => {
       });
       expect(urls).toHaveLength(1);
     }
+  });
+});
+
+describe("the variables a run was started with (#638)", () => {
+  const remote = { host: "bitbucket.org", owner: "acme", repo: "shop", fullPath: "acme/shop" };
+  const read = async (variables: unknown) => {
+    const fetch = async () =>
+      new Response(JSON.stringify({ uuid: "{p}", build_number: 42, variables }), { status: 200 });
+    const client = new BitbucketClient({ token: fakeSecret("bitbucket-token"), fetch });
+    return (await client.getPipelineRun(remote, 42)).variableNames;
+  };
+
+  it("are named, never with a value, and unknown when the answer has none or odd ones", async () => {
+    expect(
+      await read([
+        { key: "OP", value: "scan" },
+        { key: "HCLOUD_TOKEN", secured: true },
+      ]),
+    ).toEqual(["OP", "HCLOUD_TOKEN"]);
+    expect(await read([])).toEqual([]);
+    expect(await read(undefined)).toBeUndefined();
+    expect(await read("odd")).toBeUndefined();
   });
 });

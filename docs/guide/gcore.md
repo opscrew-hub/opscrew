@@ -2,7 +2,7 @@
 
 OpsCrew can serve your app through **Gcore CDN** instead of Cloudflare's proxy — either with Gcore
 hosting your DNS (`dns.provider: gcore`), with
-[OpsCrew Managed DNS](managed-dns.md#an-edge-proxy-in-front) (`dns.provider: dnssrv` with
+[OpsCrew Managed DNS](managed-dns.md#an-edge-proxy-in-front) (not available yet; `dns.provider: dnssrv` with
 `dns.edge: gcore`), with [Bunny DNS](bunny.md) (`dns.provider: bunny` with `dns.edge: gcore`) or with
 an external DNS provider (`dns.provider: none` with `dns.edge: gcore`).
 

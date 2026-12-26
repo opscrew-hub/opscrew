@@ -12,6 +12,7 @@ import type {
   ManagedCloudProviderId,
   ManagedCloudSecretWrite,
   ManagedCloudSnapshotEntry,
+  ManagedRunningApp,
 } from "@opscrew/contracts";
 import {
   canonicalJson,
@@ -228,6 +229,13 @@ export interface ManagedDatabaseAt {
   readonly service: string;
   /** The cloud's name of the database server. */
   readonly instance: string;
+}
+
+/** The app that runs on a managed cloud, with its workers and jobs, and what reaches it. */
+export interface ManagedAppAt {
+  readonly plugin: Pick<ManagedCloudProviderDefinition, "id" | "credentials">;
+  readonly connector: ManagedCloudConnector;
+  readonly app: ManagedRunningApp;
 }
 
 /** The account that `plugin`'s cloud bills, as an approval names it: `the AWS account 1234`. */

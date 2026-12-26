@@ -189,6 +189,21 @@ describe("deploy.healthTimeoutSeconds in the design", () => {
     );
   });
 
+  it("speaks of no visitors for an app without a web process, and of both limits for LinuxGSM's game", () => {
+    const recreate = { ...deploy, strategy: "recreate" as const };
+    expect(healthTimeoutSentence(recreate, { kind: "command", command: "node health.js" })).toBe(
+      "A new version has up to 300 seconds to pass its health check (deploy.healthTimeoutSeconds).",
+    );
+    const game = healthTimeoutSentence(recreate, { kind: "linuxgsm" });
+    expect(game).toContain("down for up to 300 seconds in all while LinuxGSM does nothing");
+    expect(game).toContain("1800 seconds in all (app.healthCheck.installSeconds)");
+    expect(game).not.toMatch(/visitors|Cloudflare|pass its health check/);
+    expect(healthTimeoutSentence(recreate, { kind: "linuxgsm", installSeconds: 900 })).toContain(
+      "900 seconds in all",
+    );
+    expect(healthTimeoutSentence(SERVER.deploy, { kind: "linuxgsm" })).toBeUndefined();
+  });
+
   it("is kept where OpsCrew waits for a container, and nowhere else", () => {
     for (const provider of ["hetzner", "own", "localhost", "portainer"] as const) {
       expect(keptHealthTimeout({ provider }, deploy)).toEqual({ healthTimeoutSeconds: 300 });

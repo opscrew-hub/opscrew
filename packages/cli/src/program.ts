@@ -1,4 +1,5 @@
 import path from "node:path";
+import { checkBitbucketRun } from "@opscrew/agents";
 import { OpsCrewError } from "@opscrew/core";
 import { setCurrentOpscrewVersion } from "@opscrew/plan-schema";
 import { Command, CommanderError, InvalidArgumentError, Option } from "commander";
@@ -6,6 +7,7 @@ import { description } from "../package.json";
 import { registerBundledManagedProviders } from "./bundled-providers";
 import { ALL_COMMANDS } from "./commands/index";
 import { type CliContext, createDefaultContext, loadStoredTokens, type UiMode } from "./context";
+import { CREDENTIAL_TOKEN_NAMES } from "./credentials-names";
 import { servicesOf } from "./deps";
 import { CliExit, ERROR_EXIT_CODE, exitCodeFor, printError } from "./exit";
 import {
@@ -198,6 +200,19 @@ export function createProgram(ctx: CliContext): Command {
       // The MCP server reads the file at each tool call, and `credentials` manages it itself.
       const top = op.split(" ")[0];
       if (top !== "mcp" && top !== "credentials") await loadStoredTokens(ctx);
+      const unchecked = await checkBitbucketRun(
+        {
+          env: ctx.env,
+          fetch: servicesOf(ctx).fetch ?? ((input, init) => globalThis.fetch(input, init)),
+          redactor: ctx.redactor,
+          version: ctx.version,
+        },
+        CREDENTIAL_TOKEN_NAMES,
+      );
+      if (unchecked !== undefined) {
+        ctx.reporter.warn(unchecked);
+        ctx.report?.addNextStep(unchecked);
+      }
     });
   for (const command of ALL_COMMANDS) command.register(program, ctx);
   return program;

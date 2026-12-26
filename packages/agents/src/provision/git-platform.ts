@@ -15,6 +15,7 @@ import {
   exists,
   isActionsRun,
   isForbidden,
+  isUserFacingError,
   OpsCrewError,
   readTextIfExists,
   shortAgeRecipient,
@@ -24,7 +25,6 @@ import {
 } from "@opscrew/core";
 import { gitPlatformByCicdProvider, gitPlatformWording } from "@opscrew/git-platforms";
 import {
-  bitbucketEnvironmentName,
   DEPLOY_SECRETS,
   deploySecretName,
   deploySecretNamesFor,
@@ -34,18 +34,8 @@ import {
   onForge,
   REGISTRY_USER_SECRET,
   type RenderedFile,
+  runnerLabelsOf,
 } from "@opscrew/iac-templates";
-
-/**
- * The deployment environment name OpsCrew manages on the plan's non-GitHub git platform:
- * Bitbucket uses `opscrew-<env>` so OpsCrew never adopts a user-created environment; other
- * platforms use `gitlabEnvironmentName`.
- */
-export function platformEnvironmentName(plan: DeployPlan): string {
-  return plan.cicd.provider === "bitbucket-pipelines"
-    ? bitbucketEnvironmentName(plan)
-    : gitlabEnvironmentName(plan);
-}
 
 import {
   type DeployPlan,
@@ -53,6 +43,7 @@ import {
   previewWorkflowPathFor,
   workflowPathFor,
 } from "@opscrew/plan-schema";
+import { RECOVERY_KEY_SECRET } from "../apps/secret-names";
 import type { PhaseDeps } from "../context";
 import { workflowBranch } from "../environments/branches";
 import { type RefreshRecoveryOptions, refreshRecoveryCopy } from "../secrets/copy";
@@ -68,6 +59,7 @@ import { consumeApprovedArtifacts, writePlanIfChanged } from "../shared";
 import { gitPlatformConnectorFor, requirePlanRemote } from "../shared/git-platform";
 import { trackedFiles } from "../shared/github";
 import { recordStoredValues } from "../values/record";
+import { platformEnvironmentName } from "./platform-environment";
 import {
   DEPLOY_SETUP_BRANCH,
   deploySetupPullRequestBody,
@@ -77,10 +69,10 @@ import {
   type RecoveryCopy,
 } from "./publish";
 import { consentToSharedSecrets } from "./secrets-consent";
+import { requireOwnSecretPlaces } from "./shared-secrets";
 import type { ProvisionPhase } from "./steps";
 
-/** Secret name holding the recovery copy's age private key for ephemeral CI/Actions runs (041, #126 C2). */
-export const RECOVERY_KEY_SECRET = "OPSCREW_RECOVERY_KEY";
+export { RECOVERY_KEY_SECRET };
 
 /**
  * True when OpsCrew stores secrets on `provider`'s platform through its API, in a run too, and so
@@ -172,6 +164,8 @@ export async function setupGitPlatform(
   options: { client?: GitPlatformClient | null; mayRefuse?: boolean } = {},
 ): Promise<GitPlatformSetup> {
   const { platform, remote } = await requirePlanRemote(deps, plan);
+  // Refuses an environment that would share the dashboard's jobs' own on Bitbucket.
+  const environment = platformEnvironmentName(plan);
   // Azure DevOps Server has no Microsoft-hosted agents, so its pipeline runs on the user's pool (D14).
   if (
     plan.cicd.provider === "azure-pipelines" &&
@@ -203,7 +197,7 @@ export async function setupGitPlatform(
   if (client.ensurePipeline !== undefined) {
     try {
       await client.secretExists(remote, deploySecretName(plan, DEPLOY_SECRETS.host), {
-        environment: platformEnvironmentName(plan),
+        environment,
       });
     } catch (error) {
       if (options.mayRefuse !== true || !isForbidden(error)) throw error;
@@ -219,6 +213,50 @@ export async function setupGitPlatform(
     defaultBranch: repo.defaultBranch,
     containerImage: platform.containerImage(remote, plan.app.key, plan.cicd.registryHost),
   };
+}
+
+/**
+ * Before any change, the checks of a pipeline that runs on the user's own Bitbucket runner
+ * (`cicd.runnerLabels`): the repository is private, or anyone could propose a change whose steps
+ * run on it. A runner that isn't online only warns, since one the whole workspace shares may not
+ * be among those the repository's token can list.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when the repository isn't private.
+ */
+export async function checkOwnRunner(
+  deps: Pick<PhaseDeps, "reporter">,
+  { platform, remote, client }: Pick<GitPlatformSetup, "platform" | "remote" | "client">,
+  plan: DeployPlan,
+): Promise<void> {
+  const labels = plan.cicd.runnerLabels;
+  if (labels === undefined) return;
+  const { displayName } = platform;
+  const repo = await client.getRepo(remote);
+  if (!repo.private || (repo.visibility ?? "private") !== "private") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${remote.fullPath} on ${displayName} is not private, and the plan runs its pipeline on your own runner (cicd.runnerLabels), which OpsCrew does only for a private repository. Nothing was changed.`,
+      {
+        hint: `Make the repository private in its settings on ${displayName}, or remove cicd.runnerLabels from the plan file to use ${displayName}'s machines, then run the command again.`,
+      },
+    );
+  }
+  const wanted = runnerLabelsOf(plan, labels);
+  const named = wanted.join(", ");
+  try {
+    const runners = await client.listRunners(remote);
+    const ready = runners.some(
+      (runner) => runner.online && wanted.every((label) => runner.labels.includes(label)),
+    );
+    if (ready) return;
+    deps.reporter.warn(
+      `No runner of this repository with the labels ${named} is online on ${displayName}. A runner of the whole workspace may not be listed here. Without one online, each deploy fails at once: check in ${displayName} under Repository settings > Runners that it is a Linux Docker runner (not Linux Shell) of the server's CPU type and has your labels.`,
+    );
+  } catch (error) {
+    if (!isUserFacingError(error)) throw error;
+    deps.reporter.warn(
+      `OpsCrew couldn't see whether a runner with the labels ${named} is online on ${displayName}: the token may not list runners. Check it under Repository settings > Runners; without one online, each deploy fails at once.`,
+    );
+  }
 }
 
 /**
@@ -344,6 +382,16 @@ export async function setPlatformDeploySecrets(
     ...(input.branch !== undefined ? { branch: input.branch } : {}),
   });
   const envScope = capability.available ? input.environment : undefined;
+  await requireOwnSecretPlaces(deps, setup.remote.fullPath, {
+    plan,
+    own: [...placed].map(([name, value]) => ({
+      name,
+      value,
+      ...(envScope === undefined ? {} : { environment: envScope }),
+    })),
+    placeOf: (other) => (envScope === undefined ? undefined : platformEnvironmentName(other)),
+    state: "The server is running.",
+  });
   const wording = gitPlatformWording(setup.platform);
   // Where pushing the file runs nothing (Azure DevOps): the pipeline and what only it may use.
   const pipeline =

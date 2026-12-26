@@ -22,6 +22,8 @@ export interface AppControlServices {
   github?: import("../snapshot/types").SnapshotServices["github"];
   /** Override other-apps inspection in tests. */
   otherApps?: import("../shares/guard").OtherAppsServices;
+  /** The engine that reads a cloud's outputs (default: OpenTofu or Terraform on this computer). */
+  engine?: ProvisionServices["engine"];
   /** Override Portainer client factory in tests. */
   portainer?: { client?: PortainerServices["client"] };
   /** Override 12-char lowercase hex generator for local run ids in tests. */

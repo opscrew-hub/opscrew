@@ -2,10 +2,12 @@ import {
   type AppBuild,
   type DeployPlan,
   type HealthCheck,
+  LINUXGSM_INSTALL_SECONDS_DEFAULT,
   requireWebProcess,
   type WebProcess,
 } from "@opscrew/plan-schema";
 import { plainWords } from "./components";
+import { LINUXGSM_CHECK_COMMAND } from "./linuxgsm-check";
 import { composeLiteral, scriptLiteral, shellQuote } from "./services";
 
 /** Docker health-check timings for `app.healthCheck.kind: "command"` (#300, FR-6806). */
@@ -41,6 +43,32 @@ export function commandHealthWaitSeconds(
     commandHealthStartPeriodSeconds(check, healthTimeoutSeconds) +
     COMMAND_HEALTHCHECK_INTERVAL_SECONDS * COMMAND_HEALTHCHECK_RETRIES
   );
+}
+
+/** What reads a plan's times for a game in LinuxGSM's image (#650). */
+type HealthTimes = {
+  readonly app: Pick<DeployPlan["app"], "healthCheck">;
+  readonly deploy: Pick<DeployPlan["deploy"], "healthTimeoutSeconds">;
+};
+
+/** The longest a deploy waits while LinuxGSM installs or updates the game; 0 for another check. */
+export function linuxgsmInstallSeconds({ app: { healthCheck } }: HealthTimes): number {
+  if (healthCheck?.kind !== "linuxgsm") return 0;
+  return healthCheck.installSeconds ?? LINUXGSM_INSTALL_SECONDS_DEFAULT;
+}
+
+/** The longest the game may be down while LinuxGSM does nothing about it, before a deploy fails. */
+export function linuxgsmIdleSeconds({ deploy }: HealthTimes): number {
+  return deploy.healthTimeoutSeconds ?? 120;
+}
+
+/**
+ * The longest a rollback waits for the game in all: the earlier version is installed, so LinuxGSM
+ * only looks for an update. Within the 900 seconds the crash-loop service gives a rollback, and what
+ * `deploy.healthTimeoutSeconds` adds to them.
+ */
+export function linuxgsmRollbackSeconds(plan: HealthTimes): number {
+  return linuxgsmIdleSeconds(plan) + 300;
 }
 
 type Probe = NonNullable<AppBuild["probe"]>;
@@ -125,7 +153,7 @@ const LAUNCHER = ["/cnb/lifecycle/launcher", "--"];
  * - for an app without a web process (`app.healthCheck`, FR-6806, #300): `{ disable: true }` for
  *   `process`, or the command (plain words in exec form, else `sh -c`, through the Buildpacks
  *   launcher where it applies) with fixed timings (30s / 10s / 3 / 2s) and `start_period` from
- *   `startPeriodSeconds` (default 60s);
+ *   `startPeriodSeconds` (default 60s), or OpsCrew's own check for `linuxgsm` (#650);
  * - for a web app: from the probe design recorded (`app.build.probe`), through the launcher for
  *   Buildpacks; `undefined` for the probe `none` or a plan without one.
  */
@@ -134,6 +162,16 @@ export function appHealthcheck(plan: DeployPlan): object | undefined {
   const check = plan.app.healthCheck;
   if (check !== undefined) {
     if (check.kind === "process") return { disable: true };
+    if (check.kind === "linuxgsm") {
+      return {
+        test: ["CMD", ...LINUXGSM_CHECK_COMMAND.map(composeLiteral)],
+        interval: "10s",
+        timeout: "10s",
+        retries: 3,
+        start_period: `${linuxgsmInstallSeconds(plan)}s`,
+        start_interval: "5s",
+      };
+    }
     const words = plainWords(check.command);
     const args =
       words !== undefined ? words.map(composeLiteral) : ["sh", "-c", composeLiteral(check.command)];

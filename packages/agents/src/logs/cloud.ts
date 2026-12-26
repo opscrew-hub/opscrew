@@ -19,11 +19,17 @@ const CONSOLE = {
   gcp: "Logs Explorer in the Google Cloud console",
 } as const;
 
+/** Whether the app is on a virtual machine at Azure, which is asked itself for its lines. */
+const onAzureServer = ({ target }: DeployPlan) =>
+  target.provider === "azure" && target.compute === "vm-compose";
+
 /** The options `logs` has on a server only, with what each would do. */
 function refuseServerOptions(plan: DeployPlan, options: LogOptions): void {
   const asked = [
     options.follow === true ? ["--follow", "follow new log lines"] : undefined,
-    options.service !== undefined ? ["--service", "pick one part's log lines"] : undefined,
+    options.service !== undefined && !onAzureServer(plan)
+      ? ["--service", "pick one part's log lines"]
+      : undefined,
     options.failed === true
       ? ["--failed", "show the kept lines of a new version that failed its checks"]
       : undefined,
@@ -35,7 +41,7 @@ function refuseServerOptions(plan: DeployPlan, options: LogOptions): void {
     "INVALID_INPUT",
     `OpsCrew can't ${what} on ${managedCloudName(provider)}.`,
     {
-      hint: `Read the app's latest lines without ${option}, or open ${CONSOLE[provider as keyof typeof CONSOLE]}.`,
+      hint: `Read the app's latest lines without ${option}${onAzureServer(plan) ? "" : `, or open ${CONSOLE[provider as keyof typeof CONSOLE]}`}.`,
     },
   );
 }
@@ -60,16 +66,33 @@ export async function cloudLogs(
   const engine = await options.services?.engine?.(plan.infra.engine);
   const own = { ...input, ...(engine === undefined ? {} : { engine }) };
   let store: string;
+  let note = "";
   let read: readonly ManagedCloudLogLine[];
   if (plan.target.provider === "aws") {
     const { logGroup, lines } = await runAwsLogs(deps, input);
     [store, read] = [`CloudWatch Logs (${logGroup})`, lines];
   } else if (plan.target.provider === "azure") {
-    const { workspaceId, lines } = await runAzureLogs(deps, own);
-    [store, read] = [`Azure Log Analytics (${workspaceId})`, lines];
+    const { workspaceId, server, lines } = await runAzureLogs(deps, {
+      ...own,
+      ...(options.service === undefined ? {} : { service: options.service }),
+    });
+    [store, read] = [
+      server === undefined ? `Azure Log Analytics (${workspaceId})` : `The server ${server}`,
+      lines,
+    ];
+    if (server !== undefined) {
+      note =
+        ". Azure gives back 4 KB of a server's answer at most, so these are the newest lines that fit in it; --service shows one part's.";
+    }
   } else {
     const { serviceName, lines } = await runGcpLogs(deps, own);
     [store, read] = [`Google Cloud Logging (${serviceName})`, lines];
+    if (plan.target.provider === "gcp" && plan.target.compute === "compute-engine") {
+      note =
+        lines.length === 0
+          ? ". The app's server sends its lines there once a minute, after an `opscrew provision` that lets it and a deploy that sets it up."
+          : ". The app's server sends its lines there once a minute, so the last ones can be about a minute late.";
+    }
   }
   const inOrder = read
     .map((line) => ({
@@ -80,5 +103,5 @@ export async function cloudLogs(
     }))
     .sort(byTime);
   const lines = maskedLines(inOrder, deps.redactor.redact);
-  return logRead(`${store}: ${plural(lines.length, "line")}`, lines);
+  return logRead(`${store}: ${plural(lines.length, "line")}${note}`, lines);
 }

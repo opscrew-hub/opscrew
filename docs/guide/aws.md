@@ -59,7 +59,7 @@ cheaper/higher-availability alternatives:
 
 | Preset | Typical compute | Best for |
 | --- | --- | --- |
-| `aws-lean` | EC2 + Compose for an app with a database, a cache, a storage bucket, workers or cron jobs; otherwise Lightsail Containers. Lambda Web Functions instead for a JavaScript or TypeScript app with under 1,000 users a month, without websockets and without environment variables, in a region that has them | Side projects, low-traffic apps, tight budgets |
+| `aws-lean` | EC2 + Compose for an app with a database, a cache, a storage bucket, workers or cron jobs that run a command; otherwise Lightsail Containers. Lambda Web Functions instead for a JavaScript or TypeScript app with under 1,000 users a month, without websockets and without environment variables, in a region that has them | Side projects, low-traffic apps, tight budgets |
 | `aws-balanced` | ECS Fargate behind an ALB + RDS Single-AZ | Production SaaS with managed upgrades and zero server patching |
 | `aws-production-ha` | ECS Fargate multi-task + RDS Multi-AZ | High-availability workloads with strict uptime needs |
 
@@ -162,14 +162,12 @@ variables.
 - **Migrations:** each deploy runs them with [the release command](#the-release-command).
 
 Design doesn't offer what OpsCrew can't set up and connect: Aurora, DocumentDB, Keyspaces, a
-database on the instance's own disk, SES, EventBridge schedules, and a database or cache
+database on the instance's own disk, SES, and a database or cache
 beside Lambda or Lightsail, which don't reach the private network. A plan that names one is refused
 before the apply, and the message says what to do. For mail, use a service of your own and give the
-app its settings. OpsCrew runs the app's [cron jobs](workers-and-cron.md#cron-jobs) (from
-`vercel.json`, `cron.php` or `opscrew/declared.yaml`) on EC2 + Compose only: elsewhere `design` names
-the ones that won't run. Jobs that the app's own code starts, with node-cron or APScheduler for
-example, run where the app runs all the time, once in each copy of it; on Lambda they don't run on
-time, and `design` says so.
+app its settings. OpsCrew also runs the app's [workers and cron jobs](#workers-and-cron-jobs).
+Jobs that the app's own code starts, with node-cron or APScheduler for example, run where the app runs all the time, once in each
+copy of it; on Lambda they don't run on time, and `design` says so.
 
 ### The app's files
 
@@ -181,7 +179,7 @@ figures it counts with; the bucket itself has no limit.
 
 | Where the app runs | How it signs in |
 | --- | --- |
-| ECS (Fargate or EC2) | A role of its own for its web and worker tasks and its release command |
+| ECS (Fargate or EC2) | A role of its own for its web, worker and scheduled job tasks and its release command |
 | EC2 + Compose | The server's role: **every container on that server can read and write the files** |
 | Lambda | The function's role |
 | Lightsail Containers | It can't: AWS gives those containers no role. OpsCrew refuses a bucket there before it makes anything. Use EC2 + Compose or ECS, or keep your own storage |
@@ -290,6 +288,53 @@ usual ones, such as `prisma migrate deploy`; set another in
 - **Not on Lambda or Lightsail Containers:** they run an image only to answer requests. `design` warns
   when it finds a release command there, and refuses one that you set yourself. Run it yourself before a
   deploy that needs it, or choose ECS or one server.
+
+### Workers and cron jobs
+
+Where your app's [workers and cron jobs](workers-and-cron.md) run depends on its compute:
+
+| Compute | Workers | Cron jobs |
+| --- | --- | --- |
+| EC2 + Compose | beside the web process | beside the web process |
+| ECS (Fargate or EC2) | a service each | a task for each run |
+| Lightsail Containers, Lambda Web Functions | none | only those that call a `route` |
+
+**On ECS**, [Amazon EventBridge Scheduler](https://docs.aws.amazon.com/scheduler/latest/UserGuide/what-is-scheduler.html) starts each job at its times, in UTC. A run is a task of
+your app's image with the job's command, the app's settings and the memory a job has on a server.
+
+- **A run stops when the next one is due,** and after a day at most. On a server, the next one is
+  skipped instead.
+- **A failed run isn't repeated:** the job runs again at its next time. Scheduler starts a job at least once,
+  so in rare cases twice: make each job safe to repeat.
+- **Price:** on Fargate you pay for each run by the second, a minute at least, and for its public
+  IPv4 address. The design counts a minute for each run. On ECS on EC2 the runs use your instances.
+- **A job that calls a route** calls the load balancer's address: over HTTPS once
+  [your domain has it](#5-domains-and-cloudflare-dns), and over plain HTTP before that, its secret too.
+- **Schedules that AWS can't say,** such as one that needs both a day of the month and a day of the
+  week, stop `design`, which says what to write instead.
+
+Each deploy gives the jobs their new version last, once the app and its workers run. A schedule names one
+exact version of its job. When a deploy fails or is cancelled, the app, its workers and the jobs' schedules
+all go back to the version before it, and the run says which are back. The first thing a deploy does is
+to look whether the workers and the schedules are there. If one isn't, it stops before anything
+changes: merge the deploy workflow that your last `npx opscrew provision` wrote. Old versions of a
+job's task definition stay at AWS, where they cost nothing.
+
+The deploy's role may read and change only this app's schedules, and give them only the role that
+starts this app's jobs. That role can start nothing else.
+
+**On Lightsail Containers and Lambda Web Functions**, your image runs only to answer requests. For jobs that call
+a `route`, OpsCrew adds a small function of its own, `opscrew-<app>-<environment>-cron`, which
+EventBridge Scheduler starts at each job's times. It reads `CRON_SECRET` from the app's store for each call and sends it as
+on a server. The secret isn't in the function's settings, the schedule or the infrastructure's state.
+A call that fails or gets an answer other than a 2xx is a failed run, isn't repeated, and is in the app's log group.
+The jobs start with the apply, without a deploy; on Lambda with the second `provision`, which makes the app's function.
+
+- **Time:** Lambda gives your app 30 seconds for each answer. On Lightsail, the call waits
+  until the next run is due, 15 minutes at most. Let a longer job answer first and work in small parts.
+- **On Lambda your app has to read `CRON_SECRET` itself,** like [its other secrets](#7-the-apps-settings-and-secrets). Design therefore doesn't
+  pick Lambda by itself for an app with such a job.
+- Design names the jobs that run a command, which don't run there.
 
 ### Old versions of the app's files
 
@@ -488,7 +533,7 @@ stopping copy: on Fargate at most 120 seconds, ECS's limit there; on EC2 the ful
 adds the workers it finds with their command and those of `opscrew/declared.yaml`, keeps your edits
 on a re-design, and prices a task for each copy that runs, at its own size. A worker marked `single`
 (a scheduler) stops its old copy before the new one starts, so it never runs twice. Lambda and
-Lightsail run only the web process, so design picks another compute for an app with workers, your
+Lightsail run no worker, so design picks another compute for an app with workers, your
 own included, and refuses them when you set one. A worker command ending in `&` is refused: it would start in the background
 and its container would end at once.
 
@@ -510,7 +555,7 @@ nothing else: there is no SSH. The group keeps exactly that count; to run more, 
 `compute.desiredCount`, which reprices the design.
 
 Each instance must hold two copies of the tasks it runs (its web task and its share of the
-workers', at their own memory), since a deploy starts each new copy beside the old one. Design
+workers', at their own memory) and one run of the largest cron job, since a deploy starts each new copy beside the old one. Design
 refuses a `compute.memoryMb`, `compute.cpu` or worker memory that doesn't fit, counting about 10%
 of the instance's memory as the system's, and says what to change. When AWS publishes a newer
 ECS-optimized image, the next `opscrew provision` shows it in its plan, and its apply replaces the
@@ -961,8 +1006,8 @@ task or a deployment starts.
 ## 8. Day-2 operations and teardown
 
 - **Status:** `npx opscrew status` shows whether the ECS service runs, how many copies, each worker's
-  own service, and the app's address (`app_endpoint`). On Lambda and Lightsail it shows the address
-  but doesn't read whether the app runs. On EC2 + Compose it also reads the server, as on OpsCrew's
+  own service, each cron job's schedule and last run, and the app's address (`app_endpoint`). On Lambda and Lightsail it shows the address
+  and the cron jobs' schedules, but doesn't read whether the app runs. On EC2 + Compose it also reads the server, as on OpsCrew's
   servers, once `npx opscrew provision` created it. `npx opscrew verify` checks that the app answers
   at your domain, or at that address when there's no domain.
 - **Logs:** `npx opscrew logs` reads the app's lines from CloudWatch Logs (from Docker on EC2 +
@@ -999,8 +1044,10 @@ task or a deployment starts.
   folder, stays on the computer that ran `npx opscrew provision`, and the
   [recovery copy](secrets-recovery.md) doesn't hold it. Keep a copy of it yourself. On a computer
   without it, `status`, `drift`, `advise`, `snapshot` and `rotate` say so and read nothing.
-- **Not on AWS:** `npx opscrew rollback` (revert the commit and push instead), `start`, `stop` and
-  `restart`, and `npx opscrew retarget` away from AWS (it moves an app
+- **Stop, start and restart:** `npx opscrew stop`, `start` and `restart` act on the whole app:
+  [how, and what a stopped app costs](start-stop.md#on-aws-azure-and-google-cloud).
+- **Not on AWS:** `npx opscrew rollback` (revert the commit and push instead), and
+  `npx opscrew retarget` away from AWS (it moves an app
   [to AWS](retarget.md#moving-to-aws-azure-or-google-cloud)). To move an app away, copy its data out
   yourself, run `npx opscrew destroy`, then `interview`, `design` and `provision` for the new place.
   OpsCrew also refuses these, changing nothing, and says what to do instead:

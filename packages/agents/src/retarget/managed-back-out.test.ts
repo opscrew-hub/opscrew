@@ -93,15 +93,15 @@ const backAtOld = (h: CloudHarness, where: string) => {
 };
 
 describe.skipIf(!findExecutable("git"))("a move to a cloud that is cut (feature 104)", () => {
-  it("goes back after the switch from every cut", { timeout: 60_000 }, async () => {
+  it("goes back after the switch from every cut", async () => {
     await cutEverywhere(() => switched(), abort, backAtOld);
   });
 
-  it("goes back from a cut switch, from every cut", { timeout: 60_000 }, async () => {
+  it("goes back from a cut switch, from every cut", async () => {
     await cutEverywhere(() => cutSwitch(), abort, backAtOld);
   });
 
-  it("finishes from every cut", { timeout: 60_000 }, async () => {
+  it("finishes from every cut", async () => {
     await cutEverywhere(
       () => switched(),
       finish,
@@ -1056,7 +1056,7 @@ describe.skipIf(!findExecutable("git"))("a way back that can't be walked (featur
 describe.skipIf(!findExecutable("git"))("the workers of an app that moves (feature 104)", () => {
   const workers = { found: "mailer", own: "reports" };
 
-  it("wait on AWS until the window's deploy", async () => {
+  it("wait on AWS until the switch", async () => {
     const h = await cloudHarness({ workers });
     let said = "";
     await run(h, {
@@ -1066,22 +1066,22 @@ describe.skipIf(!findExecutable("git"))("the workers of an app that moves (featu
         return true;
       },
     });
-    expect(said).toContain("mailer and reports stay stopped on AWS until the window");
+    expect(said).toContain("mailer and reports stay stopped on AWS until the switch is done");
     expect(said).toContain("a placeholder that does nothing, never the app's code");
     // Right after the last apply: before the trial copy, too.
     const stopped = h.kill.seen.indexOf("stopApp");
     expect(stopped).toBeGreaterThan(h.kill.seen.lastIndexOf("apply there"));
     expect(stopped).toBeLessThan(h.kill.seen.indexOf("runDataTask load"));
     expect(said).toContain("don't come along");
-    expect(h.runs).toEqual({ web: 1, workers: { mailer: 0, reports: 0 } });
+    expect(h.runs).toEqual({ web: 1, workers: { mailer: 0, reports: 0 }, jobs: {} });
     await h.merge();
     // A window that fails leaves them stopped, with the app.
     h.fail.job = (job, name) => (job === "load" && name === "move-window" ? "server" : undefined);
     await caught(run(h));
-    expect(h.runs).toEqual({ web: 0, workers: { mailer: 0, reports: 0 } });
+    expect(h.runs).toEqual({ web: 0, workers: { mailer: 0, reports: 0 }, jobs: {} });
     h.fail.job = undefined;
     expect(await run(h)).toMatchObject({ step: "switched", done: true });
-    expect(h.runs).toEqual({ web: 1, workers: { mailer: 2, reports: 2 } });
+    expect(h.runs).toEqual({ web: 1, workers: { mailer: 2, reports: 2 }, jobs: {} });
     expect(h.clashes).toEqual([]);
   });
 
@@ -1097,75 +1097,458 @@ describe.skipIf(!findExecutable("git"))("the workers of an app that moves (featu
     expect(await toSwitch(h)).toMatchObject({ step: "switched", done: true });
     h.hosts.fail = (_host, op) => (op === "start app" ? new Error("no such image") : undefined);
     await caught(abort(h));
-    expect(h.runs).toEqual({ web: 1, workers: { mailer: 2, reports: 2 } });
+    expect(h.runs).toEqual({ web: 1, workers: { mailer: 2, reports: 2 }, jobs: {} });
     h.hosts.fail = undefined;
     expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
     expect(h.clashes).toEqual([]);
   });
 
-  it.each([
-    [
-      "a worker",
-      {
-        workers: [
-          {
-            name: "mailer",
-            command: "node mailer.js",
-            evidence: ["Procfile"],
-            source: "procfile",
-            single: false,
-          },
-        ],
-      },
-      "mailer",
-    ],
-    [
-      "a job",
-      { cronJobs: [{ schedule: "0 5 * * *", command: "php cron.php", source: "cron.php" }] },
-      "cron",
-    ],
-    // Azure can't say this one: the move's own reason comes first.
-    [
-      "a job Azure can't time",
-      { cronJobs: [{ schedule: "0 0 1 * 1", command: "php cron.php", source: "cron.php" }] },
-      "cron",
-    ],
-  ])("stop a move that would add %s", async (_what, found, name) => {
-    for (const [cloud, title] of [
-      ["azure", "Azure"],
-      ["gcp", "Google Cloud"],
-    ] as const) {
+  const all = { workers, jobs: ["nightly"] };
+  const none = { workers: { mailer: 0, reports: 0 }, jobs: { nightly: 0 } };
+  const every = { workers: { mailer: 2, reports: 2 }, jobs: { nightly: 1 } };
+  const names = ["mailer", "nightly", "reports"];
+  /** How the old side stops its workers and jobs, after its web process. */
+  const STOP_OLD = "docker compose stop mailer reports cron";
+
+  it.each(["aws", "azure", "gcp"] as const)(
+    "and its scheduled commands stop and start on both sides: %s",
+    async (cloud) => {
+      const h = await cloudHarness({ cloud, ...all });
+      await run(h, { to: cloud });
+      expect(h.runs).toEqual({ web: 1, ...none });
+      await h.merge();
+      // The window that fails comes after the first deploy, which must start none of them.
+      h.fail.job = (job, name) => (job === "load" && name === "move-window" ? "server" : undefined);
+      await caught(run(h));
+      expect(h.runs).toEqual({ web: 0, ...none });
+      expect(old(h).app).toBe(true);
+      // Azure's deploys leave out what is stopped.
+      expect([...h.filled].sort()).toEqual(cloud === "azure" ? [] : names);
+      h.fail.job = undefined;
+      const deploys = h.app.saw.length;
+      expect(await run(h)).toMatchObject({ step: "switched", done: true });
+      expect(h.runs).toEqual({ web: 1, ...every });
+      expect([...h.filled].sort()).toEqual(names);
+      expect(h.app.saw.slice(deploys)).toEqual(cloud === "azure" ? [DATA, DATA] : [DATA]);
+      expect(old(h).app).toBe(false);
+      expect(h.kill.seen).toContain("docker compose stop mailer reports cron");
+
+      expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+      expect(old(h).app).toBe(true);
+      expect(h.runs).toEqual({ web: 0, workers: {}, jobs: {} });
+      expect(h.clashes).toEqual([]);
+    },
+  );
+
+  it.each(["aws", "azure", "gcp"] as const)(
+    "wait for the old app to stop where there is no data to copy: %s",
+    async (cloud) => {
+      const h = await cloudHarness({ cloud, ...all, postgres: false });
+      await run(h, { to: cloud });
+      await h.merge();
+      const seen: unknown[] = [];
+      const { waitForWorkflowRun } = h.github;
+      h.github.waitForWorkflowRun = async (...input) => {
+        const ended = await waitForWorkflowRun(...input);
+        seen.push([old(h).app, structuredClone(h.runs.jobs), structuredClone(h.runs.workers)]);
+        return ended;
+      };
+      expect(await run(h)).toMatchObject({ step: "switched", done: true });
+      const first = [true, none.jobs, none.workers];
+      expect(seen).toEqual(
+        cloud === "azure" ? [first, [false, every.jobs, every.workers]] : [first],
+      );
+      expect(h.runs).toEqual({ web: 1, ...every });
+      expect([...h.filled].sort()).toEqual(names);
+      // At each change, not only when a deploy ends: the old ones run until right before these start.
+      expect(h.clashes).toEqual([]);
+      const { seen: changes } = h.kill;
+      expect(changes.lastIndexOf("startApp")).toBeGreaterThan(changes.lastIndexOf(STOP_OLD));
+      expect(changes.lastIndexOf(STOP_OLD)).toBeGreaterThan(0);
+    },
+  );
+
+  const sidesOf = (h: CloudHarness) => [old(h).app, h.oldBeside.run, h.runs];
+  /** The old app starts and doesn't pass its health check; with `stays` it can't be stopped then. */
+  const silent = (h: CloudHarness, stays = false) => {
+    let started = false;
+    h.hosts.fail = (_host, op) => {
+      started ||= op === "start app";
+      return op === "health" || (stays && started && op === "stop app")
+        ? new Error("no answer")
+        : undefined;
+    };
+  };
+
+  const clouds = ["aws", "azure", "gcp"] as const;
+  const both = clouds.flatMap((cloud) => [true, false].map((postgres) => ({ cloud, postgres })));
+
+  it.each(both)(
+    "never run on both sides after a way back that is undone: $cloud, with a database: $postgres",
+    async ({ cloud, postgres }) => {
+      const h = await cloudHarness({ cloud, ...all, postgres });
+      expect(await toSwitch(h, { to: cloud })).toMatchObject({ step: "switched", done: true });
+      silent(h);
+      const error = await caught(abort(h));
+      expect(error.message).toContain("runs on");
+      expect(error.message).not.toContain("OpsCrew left mailer");
+      // The old app had started: it is stopped again before these start.
+      expect(sidesOf(h)).toEqual([false, false, { web: 1, ...every }]);
+      expect(h.clashes).toEqual([]);
+      h.hosts.fail = undefined;
+      expect(await run(h)).toMatchObject({ step: "switched", done: true });
+      expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+      expect([old(h).app, h.oldBeside.run]).toEqual([true, true]);
+      expect(h.clashes).toEqual([]);
+    },
+  );
+
+  it.each(clouds)(
+    "wait on %s, and are named, while the old app can't be stopped after an undone way back",
+    async (cloud) => {
+      const h = await cloudHarness({ cloud, ...all, postgres: false });
+      await toSwitch(h, { to: cloud });
+      silent(h, true);
+      const usual = refuse(h, "without the app on");
+      const error = await caught(abort(h));
+      expect(error.message).toContain(
+        "OpsCrew left mailer, reports and nightly stopped there, since it couldn't make sure that the app on the old server",
+      );
+      expect(error.message).toContain("`opscrew retarget` does that, then starts them.");
+      // The app there answers its visitors meanwhile.
+      expect(sidesOf(h)).toEqual([true, true, { web: 1, ...none }]);
+      // The commands that go on keep to it too, and ask.
+      for (const act of [run, finish]) {
+        const asked = await caught(act(h));
+        expect(asked.message).toContain("You didn't confirm that the app on the old server");
+        expect(asked.message).toContain("without mailer, reports and nightly");
+        expect(sidesOf(h)).toEqual([true, true, { web: 1, ...none }]);
+      }
+      const { details } = h.handler.requests.at(-1) ?? {};
+      expect(details).toContain("Its workers and scheduled commands would then run on both sides.");
+      expect(details).not.toContain("old data");
+      usual();
+      h.hosts.fail = undefined;
+      expect(await run(h)).toMatchObject({ step: "switched", done: true });
+      expect(sidesOf(h)).toEqual([false, false, { web: 1, ...every }]);
+      expect(h.clashes).toEqual([]);
+    },
+  );
+
+  it("start on the user's word when the old server is gone for good, without a database too", async () => {
+    const h = await cloudHarness({ ...all, postgres: false });
+    await run(h, { to: "aws" });
+    await h.merge();
+    const { waitForWorkflowRun } = h.github;
+    h.github.waitForWorkflowRun = async (...input) => {
+      const ended = await waitForWorkflowRun(...input);
+      old(h).app = false;
+      h.oldBeside.run = false;
+      h.hosts.breakDocker(SERVER_IPV4, `ssh: connect to host ${SERVER_IPV4}: timed out`);
+      h.hosts.fail = () => ({ exitCode: 255, stdout: "", stderr: "ssh: connect: timed out" });
+      return ended;
+    };
+    const usual = refuse(h, "without the app on");
+    expect((await caught(run(h))).message).toContain("You didn't confirm that the app on");
+    expect(h.runs).toEqual({ web: 1, ...none });
+    usual();
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect(h.runs).toEqual({ web: 1, ...every });
+    expect(await finish(h)).toMatchObject({ step: "finished", done: true });
+  });
+
+  it.each(clouds)(
+    "keep the old app from starting while the one on %s can't be stopped, without a database",
+    async (cloud) => {
+      const h = await cloudHarness({ cloud, ...all, postgres: false });
+      await toSwitch(h, { to: cloud });
+      h.fail.stop = true;
+      const error = await caught(abort(h));
+      expect(error.message).toContain("the workers and scheduled commands of both would run");
+      expect(error.hint).toContain("Check your sign-in to");
+      expect(error.hint).toContain("`opscrew retarget --abort` again");
+      expect(sidesOf(h)).toEqual([false, false, { web: 1, ...every }]);
+      h.fail.stop = false;
+      expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+      expect([old(h).app, h.oldBeside.run]).toEqual([true, true]);
+      expect(h.clashes).toEqual([]);
+    },
+  );
+
+  const thens = { "goes on": run, "is finished": finish, "is aborted": abort } as const;
+  const undone = [true, false].flatMap((postgres) =>
+    (["goes on", "is finished", "is aborted"] as const).map((then) => ({ postgres, then })),
+  );
+
+  it.each(undone)(
+    "never run on both sides when an undone way back is cut anywhere, with a database: $postgres, then it $then",
+    async ({ postgres, then }) => {
+      const act = thens[then];
+      const undo = async (at: number, after: boolean) => {
+        const h = await switched({ ...all, postgres });
+        silent(h);
+        h.kill.seen.length = 0;
+        Object.assign(h.kill, { at, after });
+        await caught(abort(h));
+        return h;
+      };
+      const changes = [...(await undo(Number.POSITIVE_INFINITY, false)).kill.seen];
+      expect(changes).toContain("startApp");
+      for (const [i, change] of changes.entries()) {
+        for (const after of [false, true]) {
+          const where = `cut ${after ? "after" : "before"} ${change} (${i + 1})`;
+          const h = await undo(i + 1, after);
+          expect(h.kill.dead, where).toBe(true);
+          Object.assign(h.kill, { at: Number.POSITIVE_INFINITY, after: false, dead: false });
+          h.hosts.fail = undefined;
+          // A move that is being aborted can only be aborted.
+          const aborting = (await planOf(h)).retarget?.abort !== undefined;
+          const result = await (aborting ? abort : act)(h).catch((e: Error) => e.message);
+          expect(result, where).toMatchObject({ done: true });
+          const back = aborting || act === abort;
+          expect([old(h).app, h.oldBeside.run], where).toEqual([back, back]);
+          if (!back) expect(h.runs, where).toEqual({ web: 1, ...every });
+          expect(h.clashes, where).toEqual([]);
+        }
+      }
+    },
+  );
+
+  const moves = both.flatMap((one) =>
+    (["goes on", "is aborted"] as const).map((then) => ({ ...one, then })),
+  );
+
+  it.each(moves)(
+    "never run on both sides when a move is cut anywhere: $cloud, with a database: $postgres, then it $then",
+    async ({ cloud, postgres, then }) => {
+      const prepare = async () => {
+        const h = await cloudHarness({ cloud, ...all, postgres });
+        await run(h, { to: cloud });
+        await h.merge();
+        h.kill.seen.length = 0;
+        return h;
+      };
+      const whole = await prepare();
+      expect(await run(whole)).toMatchObject({ step: "switched", done: true });
+      const { seen } = whole.kill;
+      expect(seen.lastIndexOf("startApp")).toBeGreaterThan(seen.indexOf(STOP_OLD));
+      for (const [i, change] of seen.entries()) {
+        for (const after of [false, true]) {
+          const where = `cut ${after ? "after" : "before"} ${change} (${i + 1})`;
+          const h = await prepare();
+          Object.assign(h.kill, { at: i + 1, after });
+          await run(h).catch(() => undefined);
+          expect(h.kill.dead, where).toBe(true);
+          Object.assign(h.kill, { at: Number.POSITIVE_INFINITY, after: false, dead: false });
+          const goesOn = then === "goes on";
+          const result = await (goesOn ? run : abort)(h).catch((e: Error) => e.message);
+          expect(result, where).toMatchObject({ done: true });
+          expect([old(h).app, h.oldBeside.run], where).toEqual([!goesOn, !goesOn]);
+          if (goesOn) expect(h.runs, where).toEqual({ web: 1, ...every });
+          expect(h.clashes, where).toEqual([]);
+        }
+      }
+    },
+  );
+
+  it.each(["aws", "azure", "gcp"] as const)(
+    "never work on the data before the switch, so a cut run goes back without loss: %s",
+    async (cloud) => {
+      const prepare = async () => {
+        const h = await cloudHarness({ cloud, ...all });
+        await run(h, { to: cloud });
+        await h.merge();
+        h.kill.seen.length = 0;
+        return h;
+      };
+      const whole = await prepare();
+      expect(await run(whole)).toMatchObject({ step: "switched", done: true });
+      const { seen } = whole.kill;
+      const copied = seen.indexOf("runDataTask load");
+      const written = seen.findIndex((name) => name.startsWith("Cloudflare"));
+      expect(copied).toBeGreaterThanOrEqual(0);
+      // The first one that is cut before the records' change dies right after `migrated`.
+      expect(written).toBeGreaterThan(copied);
+      expect(seen.lastIndexOf("startApp")).toBeGreaterThan(written);
+      for (let at = copied; at <= written; at++) {
+        for (const after of [false, true]) {
+          const where = `cut ${after ? "after" : "before"} ${seen[at]} (${at + 1})`;
+          const h = await prepare();
+          Object.assign(h.kill, { at: at + 1, after });
+          await run(h).catch(() => undefined);
+          expect(h.kill.dead, where).toBe(true);
+          if (at === written) expect((await planOf(h)).retarget?.step, where).toBe("migrated");
+          expect(h.runs, where).toMatchObject(none);
+          Object.assign(h.kill, { at: Number.POSITIVE_INFINITY, after: false, dead: false });
+          const asked = h.handler.requests.length;
+          expect(await abort(h), where).toMatchObject({ step: "aborted", done: true });
+          backAtOld(h, where);
+          // Nothing newer is at the cloud, unless visitors may have been there.
+          const phrases = h.handler.requests.slice(asked).map((one) => one.confirmPhrase ?? "");
+          expect(
+            phrases.filter((phrase) => phrase.startsWith("lose")),
+            where,
+          ).toEqual([]);
+          expect(h.clashes, where).toEqual([]);
+        }
+      }
+    },
+  );
+
+  it("may lose work on Azure only after the switch, when the last deploy reached one of them", async () => {
+    const h = await cloudHarness({ cloud: "azure", ...all });
+    await run(h, { to: "azure" });
+    await h.merge();
+    const { waitForWorkflowRun } = h.github;
+    h.github.waitForWorkflowRun = async (...input) => {
+      if (Object.values(h.runs.workers).some((count) => count > 0)) {
+        h.filled.add("mailer");
+        h.deploys.conclusion = "failure";
+      }
+      return waitForWorkflowRun(...input);
+    };
+    const error = await caught(run(h));
+    expect(`${error.message} ${error.hint}`).toContain("mailer, reports and nightly may not yet");
+    expect((await planOf(h)).retarget?.step).toBe("switched");
+    expect([...h.filled]).toEqual(["mailer"]);
+    expect([old(h).app, h.runs.web]).toEqual([false, 1]);
+    expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+    const asked = h.handler.requests.find(({ title }) => title.startsWith("Go back to"));
+    expect(asked?.details).toContain("What the app wrote on Azure is lost with that");
+    backAtOld(h, "");
+    expect(h.clashes).toEqual([]);
+  });
+
+  it("wait on the cloud for the switch when the old app can't come back before it", async () => {
+    const h = await cloudHarness({ ...all, dns: "other" });
+    h.byHand.proved = true;
+    await run(h, { to: "aws" });
+    await h.merge();
+    const usual = refuse(h, "Switch shop");
+    h.hosts.fail = (_host, op) => (op === "start app" ? new Error("no such image") : undefined);
+    expect((await caught(run(h))).message).toContain("The app runs on AWS again");
+    expect(h.runs).toEqual({ web: 1, ...none });
+    h.hosts.fail = undefined;
+    usual();
+    h.byHand.moved = true;
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect(h.runs).toEqual({ web: 1, ...every });
+    expect(h.clashes).toEqual([]);
+  });
+
+  it("get the version on Azure that a deploy left them out of", async () => {
+    const h = await cloudHarness({ cloud: "azure", ...all });
+    expect(await toSwitch(h, { to: "azure" })).toMatchObject({ step: "switched", done: true });
+    // A way back that is undone stops them and starts them again: a push between the two missed them.
+    h.hosts.fail = (_host, op) => (op === "start app" ? new Error("no such image") : undefined);
+    await caught(abort(h));
+    h.hosts.fail = undefined;
+    h.filled.clear();
+    const deploys = h.app.saw.length;
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect(h.app.saw.slice(deploys)).toEqual([DATA]);
+    expect([...h.filled].sort()).toEqual(names);
+    expect(h.runs).toEqual({ web: 1, ...every });
+    // Once they have it, no run deploys again.
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect(h.app.saw).toHaveLength(deploys + 1);
+  });
+
+  it("get the app on Azure after a second window too, when the first switch was declined", async () => {
+    const h = await cloudHarness({ cloud: "azure", ...all, dns: "other" });
+    h.byHand.proved = true;
+    await run(h, { to: "azure" });
+    await h.merge();
+    const usual = refuse(h, "Switch shop");
+    expect((await caught(run(h))).message).toContain("Nothing was switched");
+    expect([old(h).app, h.runs.web, h.filled.size]).toEqual([true, 0, 0]);
+    usual();
+    h.handler.answer = (request) => {
+      if (request.title.startsWith("Switch shop")) h.byHand.moved = true;
+      return request.confirmPhrase === undefined
+        ? true
+        : { approved: true, confirmation: request.confirmPhrase };
+    };
+    const deploys = h.app.saw.length;
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect(h.app.saw.slice(deploys)).toEqual([DATA, DATA]);
+    expect([...h.filled].sort()).toEqual(names);
+    expect(h.clashes).toEqual([]);
+  });
+
+  it("get the app on Azure in the next run when the last deploy fails", async () => {
+    const h = await cloudHarness({ cloud: "azure", ...all, postgres: false });
+    await run(h, { to: "azure" });
+    await h.merge();
+    const { waitForWorkflowRun } = h.github;
+    h.github.waitForWorkflowRun = async (...input) => {
+      if (!old(h).app) h.deploys.conclusion = "failure";
+      return waitForWorkflowRun(...input);
+    };
+    const error = await caught(run(h));
+    expect(`${error.message} ${error.hint}`).toContain("mailer, reports and nightly may not yet");
+    expect(h.filled.size).toBe(0);
+    h.github.waitForWorkflowRun = waitForWorkflowRun;
+    h.deploys.conclusion = "success";
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect([...h.filled].sort()).toEqual(names);
+  });
+
+  it("are named with the last deploy they need on Azure", async () => {
+    const h = await cloudHarness({ cloud: "azure", ...all });
+    let said = "";
+    const confirmStart = async ({ changes }: { changes: readonly string[] }) => {
+      said = changes.join("\n");
+      return true;
+    };
+    await run(h, { to: "azure", confirmStart });
+    expect(said).toContain("mailer, reports and nightly stay stopped on Azure until the switch");
+    expect(said).toContain(
+      "from the start of the maintenance window until then they run on neither",
+    );
+    expect(said).toContain("After the switch one more deploy gives them the app");
+    await h.merge();
+    await run(h);
+    const window = h.handler.requests.find(({ title }) => title.startsWith("Maintenance"));
+    expect(window?.details).toContain(
+      "After the switch, once the app answers its visitors on Azure",
+    );
+    expect(window?.details).toContain("starts mailer, reports and nightly there and deploys once");
+    expect(window?.details).toContain("From step 1 until then mailer, reports and nightly run on");
+    // The last deploy is no downtime.
+    const alone = await cloudHarness({ cloud: "azure" });
+    await toSwitch(alone, { to: "azure" });
+    const other = alone.handler.requests.find(({ title }) => title.startsWith("Maintenance"));
+    expect(window?.title).toBe(other?.title);
+  });
+
+  it.each(["azure", "gcp"] as const)(
+    "come along when only the code has them yet: %s",
+    async (cloud) => {
       const h = await cloudHarness({ cloud });
       const file = h.paths.files.architecture;
       const architecture = await readArtifact("architecture", file);
-      const facts = { ...architecture.facts, ...found } as typeof architecture.facts;
+      const cronJobs = [{ schedule: "0 5 * * *", command: "php cron.php", source: "cron.php" }];
+      const facts = { ...architecture.facts, cronJobs } as typeof architecture.facts;
       await writeArtifact("architecture", file, { ...architecture, facts });
-      const error = await caught(run(h, { to: cloud }));
-      expect(error.message).toContain(
-        `${name} would run there, and OpsCrew can't stop it on ${title}`,
-      );
-      expect(error.hint).not.toContain("--set");
-      expect(h.applied).toEqual([]);
-      expect((await planOf(h)).target).toEqual(h.plan.target);
-    }
-  });
-
-  it.each([
-    { cloud: "gcp", named: { found: "mailer" }, why: "can't stop it on Google Cloud yet" },
-    { cloud: "gcp", named: { own: "reports" }, why: "can't stop it on Google Cloud yet" },
-    { cloud: "azure", named: { own: "reports" }, why: "can't stop it on Azure yet" },
-  ] as const)(
-    "are refused where they don't run or can't be stopped: $cloud $named",
-    async ({ cloud, named, why }) => {
-      const h = await cloudHarness({ cloud, workers: named });
-      const error = await caught(run(h, { to: cloud }));
-      expect(error.message).toContain(String(Object.values(named)[0]));
-      expect(error.message).toContain(why);
-      expect(error.hint).toContain("enabled: false");
-      expect(h.applied).toEqual([]);
-      expect((await planOf(h)).target).toEqual(h.plan.target);
+      await run(h, { to: cloud });
+      expect((await planOf(h)).processes.cron.map(({ name }) => name)).toEqual(["cron"]);
+      expect(h.kill.seen).toContain("stopApp");
     },
   );
+
+  it("are refused before anything is made when the cloud can't time a job", async () => {
+    const h = await cloudHarness({ cloud: "azure" });
+    const file = h.paths.files.architecture;
+    const architecture = await readArtifact("architecture", file);
+    const cronJobs = [{ schedule: "0 0 1 * 1", command: "php cron.php", source: "cron.php" }];
+    const facts = { ...architecture.facts, cronJobs } as typeof architecture.facts;
+    await writeArtifact("architecture", file, { ...architecture, facts });
+    const error = await caught(run(h, { to: "azure" }));
+    expect(`${error.message} ${error.hint}`).toContain("0 0 1 * 1");
+    expect(h.applied).toEqual([]);
+    expect((await planOf(h)).target).toEqual(h.plan.target);
+  });
 });
 
 describe.skipIf(!findExecutable("git"))("a domain changed by hand during a move (#607)", () => {

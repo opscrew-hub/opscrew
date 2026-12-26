@@ -34,13 +34,10 @@ import { followsBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { ghcrReadCredential } from "../localhost/image";
 import type { GitHubSetup } from "../provision/credentials";
-import {
-  type GitPlatformSetup,
-  platformEnvironmentName,
-  warnIfUnmaskedSecret,
-} from "../provision/git-platform";
+import { type GitPlatformSetup, warnIfUnmaskedSecret } from "../provision/git-platform";
 import { requireNoMoveInProgress } from "../provision/guard";
 import { appSetUp, requireKnownValues, requireNewestValues } from "../provision/known-values";
+import { platformEnvironmentName } from "../provision/platform-environment";
 import {
   copyEnvSecrets,
   deleteSecretAt,

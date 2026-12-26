@@ -41,7 +41,7 @@ import { appMemoryLimits, type MemoryLimit, SYSTEM_RESERVE_MB } from "../shared/
 import { backgroundJobLibraries } from "./background-jobs";
 import { runtimeLanguageOf } from "./builder";
 import { convertMoney } from "./cost";
-import { schedulerOf } from "./idle-processes";
+import { computeRuns, schedulerOf } from "./idle-processes";
 import { mailServerMemoryText } from "./mail-server";
 import {
   loginsUpgradeNotice,
@@ -984,6 +984,8 @@ const STACK_CONTEXT = {
  * address.
  */
 function callsRoutes(plan: DeployPlan): boolean {
+  // A function of OpsCrew's calls them there, whatever the image has.
+  if (isManagedCloudTarget(plan.target) && computeRuns(plan.target.compute).routes) return true;
   const job = { name: "route", schedule: "@daily", route: "/", enabled: true };
   const probe = {
     ...plan,

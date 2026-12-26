@@ -16,6 +16,7 @@ import {
   type EdgeProxy,
   edgeProxy,
   IMAGES,
+  linuxgsmInstallSeconds,
   loginsLoad,
   loginsLoadNotes,
   MOVE_COPIED,
@@ -27,7 +28,7 @@ import {
   START_LOCK,
   shellQuote,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, webProcessOf } from "@opscrew/plan-schema";
+import { type DeployPlan, dockerChecksApp, webProcessOf } from "@opscrew/plan-schema";
 import { pollUntil, sshArgs } from "../shared";
 import { readAppProcessState } from "../verify/process";
 
@@ -458,7 +459,7 @@ export interface WaitAppReadyOptions extends ServerOpOptions {
 
 /**
  * True when the app is ready right now: answers its HTTP health route for a web app
- * ({@link isAppHealthy}), or its container is running, not restarting and (for `command`)
+ * ({@link isAppHealthy}), or its container is running, not restarting and (when Docker checks it)
  * `healthy` via `docker inspect` for a plan without a web process (FR-6812).
  */
 export async function isAppReady(remote: RemoteExec, plan: DeployPlan): Promise<boolean> {
@@ -470,18 +471,20 @@ export async function isAppReady(remote: RemoteExec, plan: DeployPlan): Promise<
   if (!read.ok) return false;
   const { status, restarting, health } = read.state;
   if (status !== "running" || restarting) return false;
-  return plan.app.healthCheck?.kind !== "command" || health === "healthy";
+  return !dockerChecksApp(plan) || health === "healthy";
 }
 
 /**
  * Default timeout for {@link waitAppReady} on an app without a web process (#300): at least 5
- * minutes, extended to `(startPeriodSeconds + 90s) + stableMs` for a command health check.
+ * minutes, extended to `(startPeriodSeconds + 90s) + stableMs` for a command health check, and to
+ * `installSeconds + stableMs` for LinuxGSM's game, which installs itself on a new server (#650).
  */
 export function appReadyTimeoutMs(
   plan: Pick<DeployPlan, "app" | "deploy">,
   stableMs: number = PROCESS_STABLE_MS,
 ): number {
   const check = plan.app.healthCheck;
+  if (check?.kind === "linuxgsm") return linuxgsmInstallSeconds(plan) * 1000 + stableMs;
   if (check?.kind !== "command") return 5 * MINUTE;
   const wait = commandHealthWaitSeconds(check, plan.deploy.healthTimeoutSeconds);
   return Math.max(5 * MINUTE, wait * 1000 + stableMs);
@@ -498,7 +501,7 @@ export function webReadyTimeoutMs(plan: Pick<DeployPlan, "deploy">): number {
 /**
  * Waits until the app is ready (FR-6812, design 7.): calls {@link waitAppHealthy} for a web app,
  * and without one polls the same `docker inspect` as verify until the container stays running
- * without restarting (and `healthy` for `app.healthCheck.kind === "command"`) for 30 seconds.
+ * without restarting (and `healthy` when Docker checks it) for 30 seconds.
  */
 export async function waitAppReady(
   remote: RemoteExec,
@@ -518,7 +521,7 @@ export async function waitAppReady(
   const stableMs = options.stableMs ?? PROCESS_STABLE_MS;
   const timeoutMs = options.timeoutMs ?? appReadyTimeoutMs(plan, stableMs);
   const now = options.now ?? Date.now;
-  const isCommand = plan.app.healthCheck?.kind === "command";
+  const checked = dockerChecksApp(plan);
   let detail = "";
   let baseline: { restartCount: number; since: number } | undefined;
 
@@ -541,7 +544,7 @@ export async function waitAppReady(
         detail = `container is ${status}`;
         return undefined;
       }
-      if (isCommand && health !== "healthy") {
+      if (checked && health !== "healthy") {
         baseline = undefined;
         detail = `health check reported ${health ?? "no health status"}`;
         return undefined;
