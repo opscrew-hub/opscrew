@@ -43,6 +43,7 @@ import {
   writeArchitecture,
 } from "../testing";
 import { noOtherApps } from "../testing/other-apps";
+import { followingPlans } from "./more-plans";
 import { originTlsApply, planOriginTls, readOriginTlsValues } from "./origin-tls";
 import { DEPLOY_SETUP_BRANCH } from "./publish";
 import { runProvision } from "./run";
@@ -761,6 +762,7 @@ describe.skipIf(!findExecutable("git"))(
       // It only adds: no typed app name.
       expect(planned.cloudflarePlanDeletes).toBeUndefined();
       expect(planned.planHash).toBeUndefined();
+      expect(followingPlans(planned)).toEqual([{ plan: "the infrastructure plan", certain: true }]);
       const text = s.deps.reporter.text();
       // The rules, Zero Trust, the app's origin TLS and the zone's minimum TLS.
       expect(text).toContain("Cloudflare plan for example.com: 8 to change, 0 already in place.");
@@ -1028,6 +1030,9 @@ describe.skipIf(!findExecutable("git"))(
       // --plan-only shows only the removal from the zone the app leaves.
       const planned = await runProvision(s.deps, { services: s.services, planOnly: true });
       const leaveHash = planned.cloudflarePlanHash as string;
+      expect(followingPlans(planned)).toEqual([
+        { plan: "the plans of the new zone and the infrastructure", certain: true },
+      ]);
       const text = s.deps.reporter.text();
       expect(text).toContain("Cloudflare plan for the zone this app leaves: 2 to change");
       expect(text).toContain(

@@ -2,7 +2,8 @@
  * The app's servers by name (feature 018): `app` and the extra servers in plan order, and the
  * login's shell on one of them.
  */
-import type { RemoteExec } from "@opscrew/contracts";
+import type { RemoteExec, ResourceChange } from "@opscrew/contracts";
+import { serverResourceAddress } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type CloudProvider,
@@ -79,6 +80,26 @@ export function extraCloudProviders(
 ): CloudProvider[] {
   const providers = new Set(extraCloudServers(plan).map((server) => server.provider));
   return [...providers].filter((provider) => provider !== except);
+}
+
+/**
+ * The servers OpsCrew creates that `changes` make: new, in the place of one that is gone, or in the
+ * place of one they replace. Until they are applied, none of them exists as it will be.
+ */
+export function serversToMake(
+  plan: DeployPlan,
+  changes: readonly Pick<ResourceChange, "action" | "address">[],
+): ReadonlySet<string> {
+  const names = [APP_SERVER, ...extraCloudServers(plan).map(({ name }) => name)];
+  return new Set(
+    names.filter((name) => {
+      const server = serverResourceAddress(plan, name);
+      return changes.some(
+        ({ action, address }) =>
+          address === server && (action === "create" || action === "replace"),
+      );
+    }),
+  );
 }
 
 /** The login's shell on the server `name`: `serverRemote`, or `services.remote` (tests). */

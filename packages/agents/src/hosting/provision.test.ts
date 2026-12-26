@@ -19,6 +19,7 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { runDesign } from "../design/run";
+import { followingPlans } from "../provision/more-plans";
 import { runProvision } from "../provision/run";
 import type { ProvisionOptions } from "../provision/types";
 import { requireGitRepo } from "../shared";
@@ -684,6 +685,10 @@ describe("provision on a cPanel account", () => {
     expect(changes(s.fake)).toEqual([]);
     const agentHashes = planned.result?.hostingPlanHashes ?? [];
     expect(agentHashes).toHaveLength(1);
+    expect(followingPlans(planned.result ?? {})[0]).toEqual({
+      plan: "hosting plan B (the app)",
+      certain: true,
+    });
     expect(said(planned.deps)).toContain(`Hosting plan hash: ${agentHashes[0]}`);
 
     // The run that applies both gives plan A's hash, then plan B's, as their approvals bound them.
@@ -700,6 +705,17 @@ describe("provision on a cPanel account", () => {
     const again = await s.run({ planOnly: true });
     expect(again.error).toBeUndefined();
     expect(again.result?.hostingPlanHashes).toBeUndefined();
+    expect(followingPlans(again.result ?? {})).toEqual([]);
+
+    // A new version of the agent alone: plan B may have nothing to change.
+    s.fake.writeText(`${FOLDER}/agent.sh`, "# an older agent\n", 0o700);
+    const updated = await s.run({ planOnly: true });
+    expect(updated.result?.hostingPlanHashes).toHaveLength(1);
+    expect(followingPlans(updated.result ?? {})[0]).toEqual({
+      plan: "hosting plan B (the app)",
+      certain: false,
+      when: "if it needs a change",
+    });
   });
 
   it("approves the plans that turn drills on with allowDestroy and <app>-drill typed, and the others as before", async () => {

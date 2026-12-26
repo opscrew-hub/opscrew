@@ -203,7 +203,7 @@ export async function provisionCloudflareWorkers(
     });
     if (options.planOnly && preShared.infrastructureWaits) {
       await writePlanIfChanged(deps, plan);
-      return { ...preShared.fields, applied: false, outputs: {} };
+      return { ...preShared.fields, later: preShared.later, applied: false, outputs: {} };
     }
   }
 
@@ -276,6 +276,7 @@ export async function provisionCloudflareWorkers(
     return {
       ...(iac.planHash ? { planHash: iac.planHash } : {}),
       ...(shown !== undefined ? shown.fields : {}),
+      ...(shown !== undefined && shown.later.length > 0 ? { later: shown.later } : {}),
       ...uptimeHashes,
       applied: false,
       outputs: {},

@@ -33,6 +33,7 @@ import { recordOwnServer } from "../shared";
 import { changeGenerated } from "../shared/app-secrets";
 import { writeAppValues } from "../values/record";
 import { verifyOwnSwarmStack } from "../verify/own-swarm";
+import { followingPlans } from "./more-plans";
 import { ownSwarmNextVersion, provisionOwnSwarm as provisionForReal } from "./own-swarm";
 import type { OwnSwarmRepository } from "./own-swarm-repository";
 import type { ProvisionOptions } from "./types";
@@ -586,6 +587,7 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     });
     expect(preview.applied).toBe(false);
     expect(preview.swarmPlanHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(followingPlans(preview)).toEqual([]);
     expect(preview.planHash).toBeUndefined();
     expect(preview.stackPlanHash).toBeUndefined();
     expect(await readOwnSwarmPin(deps.paths)).toBeUndefined();
@@ -657,7 +659,13 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     const services = { own: { remote: () => remote } };
     const { repository, calls: steps } = fakeRepository({ image: undefined, private: true });
     const preview = await provisionWith(deps, plan, { planOnly: true, services }, repository);
-    expect(preview).toMatchObject({ applied: false, later: [expect.stringContaining("no image")] });
+    expect(preview).toMatchObject({
+      applied: false,
+      later: [{ why: expect.stringContaining("no image") }],
+    });
+    expect(followingPlans(preview)).toEqual([
+      { plan: "the plan that deploys the app's image to your Swarm", certain: true },
+    ]);
     expect(preview.swarmPlanHash).toBeUndefined();
     expect(steps).toEqual([]);
 
@@ -1118,7 +1126,10 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
       },
       { ...fakeRepository().repository, image: undefined },
     );
-    expect(first).toMatchObject({ applied: false, later: [expect.stringContaining("no image")] });
+    expect(first).toMatchObject({
+      applied: false,
+      later: [{ why: expect.stringContaining("no image") }],
+    });
 
     // Without app.single, provision proceeds cleanly.
     const { remote: rPlain } = makeFakeRemote(composeRunning);

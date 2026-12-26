@@ -27,7 +27,9 @@ import {
   committedHasGameAgent,
   requireValidGameServerPolicies,
 } from "./game-agent";
+import { followingPlans } from "./more-plans";
 import { deploymentRenderContext } from "./render";
+import type { LaterPlan } from "./types";
 
 function gameCloudPlan(agent: Record<string, unknown>): DeployPlan {
   const base = testPlan();
@@ -119,6 +121,31 @@ describe("cloud game-server standing approval host plan (ADR 0043 D1, N1)", () =
     } as DeployPlan;
     expect(() => requireValidGameServerPolicies(traversalRaw)).toThrow(OpsCrewError);
   });
+
+  it.each([
+    ["on, on a new server", true, false, 1],
+    ["off, on a new server", false, false, 0],
+    ["off, on a server that had it and can't be reached", false, true, 1],
+  ])(
+    "names its host plan with --plan-only only when one may follow: %s",
+    async (_, enabled, had, count) => {
+      const plan = gameCloudPlan({ enabled, allowedActions: ["status", "restart"] });
+      const project = await createProject(plan);
+      const deps = await createTestPhaseDeps({ root: project.root });
+      const later: LaterPlan[] = [];
+      const outcome = await applyCloudGameAgent(deps, {
+        plan,
+        services: {},
+        phase: "provision",
+        command: "opscrew provision",
+        planOnly: true,
+        hadGameAgent: had,
+        later,
+      });
+      expect(outcome).toBeUndefined();
+      expect(followingPlans({ later })).toHaveLength(count);
+    },
+  );
 
   it("applies root-owned bounds via approveAndApplyHostPlan with pinned rootImage and disclosure intro", async () => {
     const plan = gameCloudPlan({

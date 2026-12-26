@@ -63,7 +63,7 @@ import {
   readCloudflareRecord,
   type SharedCloudflareInput,
 } from "./shared-cloudflare";
-import type { ProvisionServices } from "./types";
+import type { PlanToCome, ProvisionServices } from "./types";
 
 /** The client certificate's lifetime: 15 years, as the origin certificate's (research R3). */
 const CLIENT_CERTIFICATE_DAYS = 5475;
@@ -972,9 +972,10 @@ export function originTlsApply(
   deps: Pick<PhaseDeps, "paths" | "redactor">,
   step: OriginTlsStep | undefined,
   services: Pick<ProvisionServices, "sleep">,
-): Pick<SharedCloudflareInput, "keys" | "sleep" | "keepOriginCertificate"> {
+): Pick<SharedCloudflareInput, "keys" | "sleep" | "keepOriginCertificate" | "originTls"> {
   const request = step?.request;
   return {
+    ...(step !== undefined ? { originTls: step } : {}),
     ...(step?.keys !== undefined ? { keys: step.keys } : {}),
     ...(services.sleep !== undefined ? { sleep: services.sleep } : {}),
     ...(request !== undefined
@@ -1018,6 +1019,60 @@ export async function stackOriginTls(
       : undefined,
   });
   return planOriginTls(deps, { plan: input.plan, record, served });
+}
+
+/**
+ * The plans that `plan` leaves for a later run, once the server no longer uses what it replaces:
+ * the client certificate turned off for hostnames that left Cloudflare's proxy, origin certificates
+ * a newer one replaced revoked, and the DNS records of those hostnames switched to DNS only.
+ */
+export function originTlsToCome(
+  step: OriginTlsStep,
+  plan: Pick<SharedPlan, "changes" | "record">,
+  command: string,
+): PlanToCome[] {
+  const { tls } = plan.record;
+  // Without the permission OpsCrew plans none of it.
+  if (tls === undefined || tls.gap === "permission") return [];
+  const done = plan.changes.flatMap((change) =>
+    change.kind === "disable-client-certificate"
+      ? change.hostnames
+      : change.kind === "revoke-origin-certificate"
+        ? [change.id]
+        : [],
+  );
+  const renewed = plan.changes.some(({ kind }) => kind === "create-origin-certificate");
+  const leaves = step.desired.proxied.every((hostname) => step.leaving.includes(hostname));
+  const { origin } = tls;
+  const old = [
+    ...(origin?.superseded ?? []),
+    ...(origin !== undefined && (renewed || leaves) ? [origin.id] : []),
+  ].filter((id) => !done.includes(id));
+  const retiring = [...new Set([...step.leaving, ...(tls.client?.retiring ?? [])])].filter(
+    (hostname) => !done.includes(hostname),
+  );
+  const parts = [
+    ...(retiring.length > 0
+      ? [`turns Cloudflare's client certificate off for ${listText(retiring)}`]
+      : []),
+    ...(old.length > 0 ? ["revokes the origin certificate the server no longer uses"] : []),
+  ];
+  if (parts.length === 0) return [];
+  const once = "once a deploy has brought the change to the server";
+  return [
+    {
+      plan: `the Cloudflare plan that ${listText(parts)}`,
+      why: `A further Cloudflare plan, which ${listText(parts)}, follows ${once}: \`${command}\` then shows it and asks for its approval separately.`,
+    },
+    ...(step.holdsProxy
+      ? [
+          {
+            plan: `the infrastructure plan that switches the DNS records of ${listText(step.leaving)} to DNS only`,
+            why: `The infrastructure plan that switches the DNS records of ${listText(step.leaving)} to DNS only follows ${once}: \`${command}\` then shows it and asks for its approval separately.`,
+          },
+        ]
+      : []),
+  ];
 }
 
 /**

@@ -30,6 +30,7 @@ import {
 } from "../testing";
 import { POOL_RECORD } from "../testing/created-servers";
 import { withCreatedCopies } from "../testing/on-demand";
+import { followingPlans } from "./more-plans";
 import { postgresExtensionsStep } from "./postgres-extensions";
 import {
   factRefusals,
@@ -799,6 +800,10 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
       const show = () => runProvision(s.deps, { services, planOnly: true });
       const stage = await show();
       expect(stage.postgresRebuildSummary?.phase).toBe("staging");
+      expect(followingPlans(stage)).toEqual([
+        { plan: "the PostgreSQL cutover", certain: true },
+        { plan: "provision's other plans", certain: false, when: "if anything else has to change" },
+      ]);
       expect(stage.postgresRebuildPlanHash).toMatch(/^[a-f0-9]{64}$/);
       if (mode === "concurrent rotation") {
         const real = github.createRepoVariableIfAbsent.bind(github);
@@ -844,6 +849,16 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
         const cancel = (planOnly: boolean) =>
           runProvision(s.deps, { services, planOnly, cancelPostgresRebuild: true });
         const preview = await cancel(true);
+        const others = {
+          plan: "provision's other plans",
+          certain: false,
+          when: "if anything else has to change",
+        };
+        // Its second plan asks for an approval of its own, and nothing follows that one.
+        expect(followingPlans(preview)).toEqual([
+          { plan: "the plan that lets the deploys go on", certain: true },
+          others,
+        ]);
         expect(preview.postgresRebuildPlanHash).not.toBe(stage.postgresRebuildPlanHash);
         expect((await cancel(false)).postgresReleaseStaged).toBe(true);
         expect(await github.getRepoVariable("acme", "shop", "OPSCREW_DEPLOY_PAUSED")).toBeDefined();
@@ -858,9 +873,9 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
         });
         expect(revertedPlan).toContain(": *enabled");
         expect(parse(revertedPlan).deployment.postgresDataGenerations).toBeUndefined();
-        expect((await cancel(true)).postgresRebuildPlanHash).not.toBe(
-          preview.postgresRebuildPlanHash,
-        );
+        const resume = await cancel(true);
+        expect(resume.postgresRebuildPlanHash).not.toBe(preview.postgresRebuildPlanHash);
+        expect(followingPlans(resume)).toEqual([others]);
         await cancel(false);
         expect(
           await github.getRepoVariable("acme", "shop", "OPSCREW_DEPLOY_PAUSED"),
@@ -930,6 +945,11 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
     expect(result.applied).toBe(false);
     expect(result.postgresRebuildPlanHash).toMatch(/^[0-9a-f]{64}$/);
     expect(s.deps.reporter.text()).toContain(`Rebuild hash: ${result.postgresRebuildPlanHash}`);
+    expect(followingPlans(result)).toEqual([
+      { plan: "the plan that stages the PostgreSQL release", certain: true },
+      { plan: "the PostgreSQL cutover", certain: true },
+      { plan: "provision's other plans", certain: false, when: "if anything else has to change" },
+    ]);
     expect(s.shell.commands).toHaveLength(1);
     expect(await readFile(s.deps.paths.files.plan, "utf8")).toBe(planBefore);
     expect(await readFile(generatedValuesFile(s.deps), "utf8")).toBe(s.keptText);

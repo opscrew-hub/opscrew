@@ -51,6 +51,14 @@ export {
   mailServerRest,
 } from "./mail-outcome";
 export {
+  type FollowingPlan,
+  followingPlans,
+  laterTexts,
+  type MorePlansFields,
+  morePlansText,
+  notCheckedTexts,
+} from "./more-plans";
+export {
   applyOwnHostPlan,
   desiredHost,
   ensurePortainerPassword,
@@ -159,7 +167,9 @@ export {
 export type {
   CloudflareApi,
   GitHubApi,
+  LaterPlan,
   MailServerOutcome,
+  NotChecked,
   OwnServerServices,
   ProvisionOptions,
   ProvisionResult,
