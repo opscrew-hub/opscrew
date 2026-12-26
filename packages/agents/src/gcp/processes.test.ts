@@ -7,10 +7,18 @@ import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type DeclaredApp, DeclaredAppSchema, type DeployPlan } from "@opscrew/plan-schema";
+import {
+  type DeclaredApp,
+  DeclaredAppSchema,
+  type DeployPlan,
+  readArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { CLOUD_RUN } from "../design/cloud-process-load";
 import type { ScriptedApprovalHandler } from "../testing";
+import { deployRights } from "../testing/cloud-run-rights";
 import type { TestPhaseDeps } from "../testing/deps";
 import {
   managedCloudProject,
@@ -113,6 +121,28 @@ describe("the design of an app with workers and jobs on Cloud Run", () => {
     expect(plan.target).toMatchObject({ compute: "cloud-run" });
   });
 
+  it("refuses jobs in a region where Google has no scheduler, and takes a server there", async () => {
+    const { deps } = await managedCloudProject("gcp", { deployed: false });
+    const saved = await readArtifact("requirements", deps.paths.files.requirements);
+    const north = { ...saved, region: "eu-north" as const };
+    await writeArtifact("requirements", deps.paths.files.requirements, north);
+    await expect(design(deps, { declared: DECLARED })).rejects.toMatchObject({
+      message: expect.stringMatching(/can't start report and tick on Cloud Run in europe-north1/),
+      hint: expect.stringMatching(/another region .*--set compute=compute-engine/),
+    });
+    const server = { declared: DECLARED, setFlags: ["compute=compute-engine"] };
+    expect((await design(deps, server)).plan.target).toMatchObject({ compute: "compute-engine" });
+    await rm(deps.paths.files.plan);
+    const lean = (await design(deps, { preset: "lean", declared: DECLARED })).plan;
+    expect(lean.target).toMatchObject({ compute: "compute-engine", region: "europe-north1" });
+    await rm(deps.paths.files.plan);
+    // A worker needs no scheduler.
+    const workers = app({ workers: [{ name: "mailer", command: "node m.js" }] });
+    expect((await design(deps, { declared: workers })).plan.target).toMatchObject({
+      compute: "cloud-run",
+    });
+  });
+
   it("refuses a schedule that no crontab has, and a worker that is too large", async () => {
     const { deps } = await managedCloudProject("gcp", { deployed: false });
     const last = app({ cron: [{ name: "payday", schedule: "0 9 L * *", command: "node p.js" }] });
@@ -150,8 +180,10 @@ async function provisioned(declared: DeclaredApp | undefined, setFlags = ON_RUN)
   await provisionManagedCloud("gcp", deps, { plan, engine, secrets: [] });
   const infra = (file: string) =>
     readFile(join(deps.paths.root, plan.infra.dir, file), "utf8").catch(() => undefined);
+  const files = await Promise.all(["compute.tf", "iam.tf", "processes.tf"].map(infra));
+  const rights = deployRights(files.join("\n"));
   const workflow = await readFile(join(deps.paths.root, plan.cicd.workflowPath), "utf8");
-  return { ...project, plan, infra, workflow };
+  return { ...project, plan, infra, workflow, rights };
 }
 
 const stepsOf = (workflow: string) =>
@@ -167,8 +199,11 @@ describe("provision of an app with workers and jobs on Cloud Run", () => {
     expect(tf).toMatch(/"tick" = \{ .*schedule = "\*\/5 \* \* \* \*", timeout = "300s" \}/);
     expect(tf).toMatch(/max_retries\s+= 0/);
     expect(tf).toMatch(/retry_count = 0/);
+    expect(tf).toMatch(/scaling_mode\s+= "MANUAL"/);
     // Each schedule may start its own job, and nothing there is a value of the app's.
-    expect(tf.match(/role\s+= .*/g)).toEqual([expect.stringContaining("roles/run.invoker")]);
+    expect([...tf.matchAll(/role\s+= "roles\/([\w.]+)"/g)].map(([, role]) => role)).toEqual([
+      ...["run.developer", "run.developer", "run.invoker"],
+    ]);
     expect(tf).toMatch(/name\s+= google_cloud_run_v2_job\.job\[each\.key\]\.name/);
     expect(tf).not.toMatch(/node m\.js|DATABASE_URL|allUsers/);
     // No program that starts jobs goes into the image: Google starts them.
@@ -198,6 +233,23 @@ describe("provision of an app with workers and jobs on Cloud Run", () => {
     const gives = stepsOf(text).find(({ name }) => name.startsWith("Give"));
     expect(gives?.env?.APP_URL).toBe("https://shop.example.com");
     expect(gives?.env?.PROCESSES).toContain('"callsApp":true');
+  });
+
+  it("gives each the CPUs that the design's price counts", async () => {
+    const sizes = [512, 4096, 4097, 8192, 8193, 16_384, 16_385, 24_576, 24_577, 32_768];
+    const workers = sizes.map((memoryMb) => ({
+      ...{ name: `w-${memoryMb}`, command: "node w.js" },
+      memoryMb,
+    }));
+    const { workflow } = await provisioned(app({ workers }));
+    const gives = stepsOf(workflow).find(({ name }) => name.startsWith("Give"));
+    const given = JSON.parse(gives?.env?.PROCESSES ?? "[]") as { limits: { cpu: string } }[];
+    expect(given.map(({ limits }) => Number(limits.cpu))).toEqual(
+      sizes.map(
+        (memoryMb) =>
+          CLOUD_RUN.config({ copies: [], jobs: [{ memoryMb, seconds: 1 }] }).jobCpuSeconds,
+      ),
+    );
   });
 
   it("names what it adds to an app that runs, once", async () => {
@@ -249,6 +301,24 @@ describe("provision of an app with workers and jobs on Cloud Run", () => {
     expect(`${other.asked} ${other.last}`).not.toContain("Merge the deploy workflow");
   });
 
+  it("says that an app from before loses its deploys' role on the whole project", async () => {
+    const { deps, engine, plan, infra } = await provisioned(DECLARED);
+    expect(await infra("iam.tf")).not.toContain('"google_project_iam_member" "deploy_role"');
+    const type = "google_project_iam_member";
+    const role = { address: `${type}.deploy_role`, type, name: "deploy_role", provider: "google" };
+    const asked = async () => {
+      await runGcpProvision(deps, { plan, engine, githubRepo: "acme/shop", secrets: [] });
+      const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
+      return requests.filter(({ kind }) => kind === "iac-apply").at(-1);
+    };
+    engine.pending = [{ ...role, action: "delete" }];
+    const request = await asked();
+    expect(request?.details).toContain("The deploys lose the role that let them change every app");
+    expect(request?.allowDestroy).toBe(true);
+    engine.pending = [{ ...role, address: `${type}.other`, name: "other", action: "create" }];
+    expect((await asked())?.details).not.toContain("The deploys lose");
+  });
+
   it("compares them with what Google Cloud has, and asks after each for a status and its logs", async () => {
     const { deps, engine, plan, cloud } = await provisioned(DECLARED);
     const drifted = async () => {
@@ -271,9 +341,16 @@ describe("provision of an app with workers and jobs on Cloud Run", () => {
 
 /** What goes wrong in one run: see `__fixtures__/cloud_run.py`. */
 type Wrong = Partial<
-  Record<"fails" | "cancels" | "silent" | "gone" | "refuses" | "turns", string[]>
->;
+  Record<
+    "fails" | "cancels" | "silent" | "gone" | "refuses" | "turns" | "breaks" | "denied" | "loses",
+    string[]
+  >
+> & {
+  /** The run ends before it puts anything back. */
+  ends?: boolean;
+};
 interface Template {
+  serviceAccount?: string;
   containers: {
     image: string;
     args?: string[];
@@ -282,6 +359,7 @@ interface Template {
   }[];
 }
 interface FakeState {
+  clock: number;
   twice: string[];
   changes: string[];
   there: Record<
@@ -299,7 +377,7 @@ interface FakeState {
  * wrong, by the run's index, with a worker or job by its name in the plan and `web` for the app.
  */
 async function cloudAfter(
-  workflow: string,
+  { workflow, rights }: { workflow: string; rights: readonly string[] },
   images: readonly string[],
   wrong: Readonly<Record<number, Wrong>> = {},
   singles: readonly string[] = ["beat", "clock"],
@@ -324,7 +402,7 @@ async function cloudAfter(
   const state = `${folder}/state.json`;
   const read = async () => JSON.parse(await readFile(state, "utf8")) as FakeState;
   const start = {
-    ...{ clock: 1000, twice: [], changes: [], there: {} },
+    ...{ clock: 1000, twice: [], changes: [], there: {}, rights },
     singles: Object.fromEntries(singles.map((name) => [pathOf(name), "true"])),
   };
   await writeFile(state, JSON.stringify(start));
@@ -334,11 +412,19 @@ async function cloudAfter(
     failed = false;
     const temp = `${folder}/run-${index}`;
     await mkdir(temp);
-    const none = { fails: [], cancels: [], silent: [], gone: [], refuses: [], turns: [] };
-    const goesWrong = Object.entries(wrong[index] ?? {}).map(([kind, all]) => [
-      kind,
-      all.map(idOf),
-    ]);
+    const none = {
+      fails: [],
+      cancels: [],
+      silent: [],
+      gone: [],
+      refuses: [],
+      turns: [],
+      breaks: [],
+      denied: [],
+      loses: [],
+    };
+    const { ends = false, ...kinds } = wrong[index] ?? {};
+    const goesWrong = Object.entries(kinds).map(([kind, all]) => [kind, all.map(idOf)]);
     const before = await read();
     await writeFile(
       state,
@@ -351,13 +437,15 @@ async function cloudAfter(
         .replaceAll("${{ vars.GCP_PROJECT_ID }}", "acme-1")
         .replaceAll("\u0000", "${{");
     for (const step of mine) {
-      if ((step.if !== undefined) !== failed) continue;
+      if ((step.if !== undefined) !== failed || (failed && ends)) continue;
       const env = Object.entries(step.env ?? {}).map(([name, value]) => [name, filled(value)]);
       // gcloud, which deploys the web process and waits for it.
-      const program = step.run?.startsWith("gcloud run deploy")
+      const program = step.name.startsWith("Deploy container")
         ? `image = os.environ["IMAGE_REF"]
 urllib.request.urlopen(urllib.request.Request("https://run.googleapis.com/v2/projects/acme-1/locations/europe-west1/services/" + os.environ["SERVICE_NAME"] + "?updateMask=template", method="PATCH", headers={"Authorization": "Bearer synthetic"}, data=json.dumps({"template": {"containers": [{"image": image}]}}).encode()), timeout=1)
-time.sleep(60)`
+time.sleep(60)
+state = json.load(urllib.request.urlopen(urllib.request.Request("https://run.googleapis.com/v2/projects/acme-1/locations/europe-west1/services/" + os.environ["SERVICE_NAME"], headers={"Authorization": "Bearer synthetic"}), timeout=1))["terminalCondition"]["state"]
+raise SystemExit(0 if state == "CONDITION_SUCCEEDED" else 1)`
         : step.run;
       const file = `${temp}/step.py`;
       await writeFile(file, `${fake}\n${program}`);
@@ -400,14 +488,14 @@ time.sleep(60)`
 
 describe.skipIf(python === undefined)("a deploy of the workers and jobs on Cloud Run", () => {
   it("gives each the release, with its command, size and settings", async () => {
-    const { workflow } = await provisioned(DECLARED);
-    const { now, there, running, failed, log } = await cloudAfter(workflow, ["app:1", "app:2"]);
+    const shop = await provisioned(DECLARED);
+    const { now, there, running, failed, log } = await cloudAfter(shop, ["app:1", "app:2"]);
     expect(failed, log).toBe(false);
     for (const name of ["mailer", "beat", "clock"]) expect(running(name)).toEqual(["app:2"]);
     expect(now.twice).toEqual([]);
 
     const mailer = there("mailer");
-    expect(mailer?.scaling).toEqual({ manualInstanceCount: 2 });
+    expect(mailer?.scaling).toEqual({ scalingMode: "MANUAL", manualInstanceCount: 2 });
     expect(mailer?.template).toMatchObject({ serviceAccount: "runtime" });
     const [container] = mailer?.template.containers ?? [];
     expect(container).toMatchObject({
@@ -421,8 +509,10 @@ describe.skipIf(python === undefined)("a deploy of the workers and jobs on Cloud
     const beat = ["sh", "-c", "exec node b.js --at '${{ x }}' $HOME"];
     expect(there("beat")?.template.containers[0]?.args).toEqual(beat);
     expect(there("tick")?.template).toMatchObject({
-      taskCount: 1,
+      ...{ taskCount: 1, parallelism: 1 },
       template: {
+        // Google repeats a run that failed three times when nothing says otherwise.
+        ...{ maxRetries: 0, timeout: "300s", serviceAccount: "runtime" },
         containers: [{ image: "app:2", args: ["sh", "-c", "node t.js && node u.js"] }],
       },
     });
@@ -430,9 +520,9 @@ describe.skipIf(python === undefined)("a deploy of the workers and jobs on Cloud
 
   // GitHub ends a cancelled run after five minutes: what is left then should do the least harm.
   it("puts everything back when one of them fails, first a single worker that it stopped", async () => {
-    const { workflow } = await provisioned(DECLARED);
+    const shop = await provisioned(DECLARED);
     const { now, running, imageOf, changes, failed, log } = await cloudAfter(
-      workflow,
+      shop,
       ["app:1", "app:2"],
       { 1: { fails: ["clock app:2"] } },
     );
@@ -456,13 +546,35 @@ describe.skipIf(python === undefined)("a deploy of the workers and jobs on Cloud
     expect(log.indexOf("The worker clock goes back to app:1")).toBeGreaterThan(0);
   });
 
+  it("puts the web process back when its new version doesn't start", async () => {
+    const shop = await provisioned(DECLARED);
+    const { imageOf, changes, log } = await cloudAfter(shop, ["app:1", "app:2"], {
+      1: { fails: ["web app:2"] },
+    });
+    expect(changes).toEqual(["release web", "release web"]);
+    expect(imageOf("web")).toBe("app:1");
+    expect(log).toContain("The web process is back");
+  });
+
+  it.each(["web", "mailer", "clock"])("deploys again after a deploy of %s failed", async (name) => {
+    const shop = await provisioned(DECLARED);
+    // GitHub's five minutes were over before anything was put back.
+    const wrong = { 1: { fails: [`${name} app:2`], ends: true } };
+    const after = await cloudAfter(shop, ["app:1", "app:2", "app:3"], wrong);
+    expect(after.failed, after.log).toBe(false);
+    for (const worker of ["mailer", "beat", "clock"]) {
+      expect(after.running(worker)).toEqual(["app:3"]);
+    }
+    for (const other of ["web", "report", "tick"]) expect(after.imageOf(other)).toBe("app:3");
+  });
+
   // A cancelled run ends while Google Cloud goes on with what it was asked for.
   it.each(["web", "mailer", "clock", "tick"])(
     "waits for a change of %s that a cancelled run asked for, then puts it back",
     async (name) => {
-      const { workflow } = await provisioned(DECLARED);
+      const shop = await provisioned(DECLARED);
       const wrong = { 1: { cancels: [`${name} app:2`] } };
-      const { now, running, imageOf, log } = await cloudAfter(workflow, ["app:1", "app:2"], wrong);
+      const { now, running, imageOf, log } = await cloudAfter(shop, ["app:1", "app:2"], wrong);
       expect(now.twice).toEqual([]);
       for (const worker of ["mailer", "beat", "clock"]) {
         expect(running(worker), log).toEqual(["app:1"]);
@@ -472,8 +584,8 @@ describe.skipIf(python === undefined)("a deploy of the workers and jobs on Cloud
   );
 
   it("puts a single worker back that an earlier run left stopped", async () => {
-    const { workflow } = await provisioned(DECLARED);
-    const { running, log } = await cloudAfter(workflow, ["app:1", "app:2", "app:3"], {
+    const shop = await provisioned(DECLARED);
+    const { running, log } = await cloudAfter(shop, ["app:1", "app:2", "app:3"], {
       1: { refuses: ["clock"] },
       2: { fails: ["clock app:3"] },
     });
@@ -482,11 +594,11 @@ describe.skipIf(python === undefined)("a deploy of the workers and jobs on Cloud
   });
 
   it("says that a workflow doesn't fit the infrastructure, before it changes anything", async () => {
-    const { workflow } = await provisioned(DECLARED);
+    const shop = await provisioned(DECLARED);
     // Since the workflow was written, provision made a worker single, or took it away.
-    const single = await cloudAfter(workflow, ["app:1"], {}, ["mailer", "beat", "clock"]);
+    const single = await cloudAfter(shop, ["app:1"], {}, ["mailer", "beat", "clock"]);
     expect(single.log).toMatch(/worker mailer doesn't fit.*merge the deploy workflow/);
-    const gone = await cloudAfter(workflow, ["app:1"], { 0: { gone: ["mailer"] } });
+    const gone = await cloudAfter(shop, ["app:1"], { 0: { gone: ["mailer"] } });
     expect(gone.log).toMatch(/worker mailer can't be deployed.*404.*merge the deploy workflow/);
     for (const { failed, now } of [single, gone]) {
       expect(failed).toBe(true);
@@ -494,9 +606,67 @@ describe.skipIf(python === undefined)("a deploy of the workers and jobs on Cloud
     }
   });
 
+  it("may change the app's own service, workers and jobs, and nothing else in the project", async () => {
+    const { workflow, rights } = await provisioned(DECLARED);
+    const steps = stepsOf(workflow);
+    const checks = steps.find(({ name }) => name.startsWith("Check that"));
+    const own = JSON.parse(checks?.env?.EXPECTED ?? "[]") as { path: string }[];
+    const service = `services/${checks?.env?.SERVICE_NAME}`;
+    expect([...rights].sort()).toEqual([service, ...own.map(({ path }) => path)].sort());
+    const alone = await provisioned(undefined);
+    expect(alone.rights).toEqual([service]);
+
+    // Another app's job of the same project, in this app's workflow.
+    const tick = own.at(-1)?.path ?? "";
+    const other = "jobs/opscrew-job-other-prod-tick-0a1b2c";
+    const { now, failed, log } = await cloudAfter(
+      { workflow: workflow.replaceAll(tick, other), rights },
+      ["app:1"],
+    );
+    expect(failed).toBe(true);
+    expect(log).toContain(`The deploy's login has no rights on ${other}, or it is gone: run`);
+    expect(now.changes).toEqual([]);
+  });
+
+  it("stops at once, and says what to run, when its login has no rights", async () => {
+    const shop = await provisioned(DECLARED);
+    const { now, failed, log } = await cloudAfter(shop, ["app:1"], { 0: { denied: ["mailer"] } });
+    expect(failed).toBe(true);
+    expect(log).toMatch(/worker mailer can't be deployed::.*HTTP 403.*run opscrew provision/);
+    expect(now.changes).toEqual([]);
+    expect(now.clock).toBeLessThan(1060);
+    // Rights that went during the deploy.
+    const later = await cloudAfter(shop, ["app:1", "app:2"], { 1: { loses: ["mailer"] } });
+    expect(later.log).toMatch(/worker mailer didn't get the new version::HTTP 403.*no rights on/);
+    expect(later.imageOf("web")).toBe("app:1");
+    expect(later.now.clock - 1000).toBeLessThan(900);
+  });
+
+  it.skipIf(process.platform === "win32")("says so for the web process, too", async () => {
+    const { workflow } = await provisioned(undefined);
+    const { run = "" } = stepsOf(workflow).find(({ name }) => /^Deploy container/.test(name)) ?? {};
+    const deployed = async (answer: string, status: number) => {
+      const temp = await mkdtemp(join(process.env.OPSCREW_TEST_TMP ?? tmpdir(), "opscrew-run-"));
+      made.push(temp);
+      const fakes = `gcloud() { echo "${answer}" >&2; return ${status}; }\n`;
+      const env = { ...process.env, RUNNER_TEMP: temp, SERVICE_NAME: "shop", REGION: "r" };
+      const ran = spawnSync("bash", ["-e", "-c", `${fakes}${run}`], {
+        encoding: "utf8",
+        env: { ...env, IMAGE_REF: "app:1", APP_SETTINGS: "", APP_SECRETS: "" },
+      });
+      return { status: ran.status, said: ran.stdout };
+    };
+    expect(await deployed("Done.", 0)).toEqual({ status: 0, said: "Done.\n" });
+    const other = await deployed("The container failed to start.", 1);
+    expect(other).toEqual({ status: 1, said: "The container failed to start.\n" });
+    const refused = await deployed("PERMISSION_DENIED: Permission 'run.services.get' denied", 1);
+    expect(refused.status).toBe(1);
+    expect(refused.said).toMatch(/::error title=The deploy has no rights::.*opscrew provision/);
+  });
+
   it("looks again right before it changes a worker, which a provision may have made single", async () => {
-    const { workflow } = await provisioned(DECLARED);
-    const { now, running, changes, log } = await cloudAfter(workflow, ["app:1", "app:2"], {
+    const shop = await provisioned(DECLARED);
+    const { now, running, changes, log } = await cloudAfter(shop, ["app:1", "app:2"], {
       1: { turns: ["mailer"] },
     });
     expect(log).toMatch(/The worker mailer didn't get the new version.*merge the deploy workflow/);
@@ -522,8 +692,8 @@ describe.skipIf(python === undefined)("a deploy of the workers and jobs on Cloud
   });
 
   it("doesn't count a worker as running when Google Cloud doesn't say so", async () => {
-    const { workflow } = await provisioned(DECLARED);
-    const { failed, log } = await cloudAfter(workflow, ["app:1", "app:2"], {
+    const shop = await provisioned(DECLARED);
+    const { failed, log } = await cloudAfter(shop, ["app:1", "app:2"], {
       1: { silent: ["mailer"] },
     });
     expect(failed).toBe(true);
@@ -532,20 +702,54 @@ describe.skipIf(python === undefined)("a deploy of the workers and jobs on Cloud
     expect(log).not.toContain("mailer is back");
   });
 
+  it("puts the others back when Google Cloud's answer about one breaks off", async () => {
+    const shop = await provisioned(DECLARED);
+    const { running, imageOf, log } = await cloudAfter(shop, ["app:1", "app:2"], {
+      1: { breaks: ["mailer"] },
+    });
+    expect(log).toContain("no answer (IncompleteRead)");
+    expect(log).toContain("mailer may not run");
+    for (const worker of ["beat", "clock"]) expect(running(worker)).toEqual(["app:1"]);
+    for (const other of ["web", "report", "tick"]) expect(imageOf(other)).toBe("app:1");
+  });
+
+  it("goes back to the last version that started, not to one an earlier run left", async () => {
+    const shop = await provisioned(DECLARED);
+    const { running, imageOf, there, log } = await cloudAfter(shop, ["app:1", "app:2", "app:3"], {
+      1: { fails: ["mailer app:2", "clock app:2"], ends: true },
+      2: { fails: ["mailer app:2", "clock app:2", "clock app:3"] },
+    });
+    for (const name of ["mailer", "clock"]) expect(running(name), log).toEqual(["app:1"]);
+    expect(there("mailer")?.template.serviceAccount).toBe("runtime");
+    // Those of the run before that did start.
+    expect(running("beat")).toEqual(["app:2"]);
+    expect(imageOf("web")).toBe("app:2");
+    expect(log).toContain("mailer is back");
+    const web = await cloudAfter(shop, ["app:1", "app:2", "app:3"], {
+      1: { fails: ["web app:2"], ends: true },
+      2: { fails: ["web app:2", "web app:3"] },
+    });
+    expect(web.imageOf("web")).toBe("app:1");
+    expect(web.log).toContain("The web process is back");
+  });
+
   it("says that one is back only when it is", async () => {
-    const { workflow } = await provisioned(DECLARED);
+    const shop = await provisioned(DECLARED);
     // The version before it doesn't start any more.
-    const { log } = await cloudAfter(workflow, ["app:1", "app:2"], {
+    const { log } = await cloudAfter(shop, ["app:1", "app:2"], {
       1: { fails: ["beat app:1", "beat app:2"] },
     });
     expect(log).toContain("mailer is back");
     expect(log).not.toContain("beat is back");
     expect(log).toContain("beat may not run");
     // Before the first release, all had only Google's sample.
-    const first = await cloudAfter(workflow, ["app:1"], { 0: { fails: ["clock app:1"] } });
+    const first = await cloudAfter(shop, ["app:1"], { 0: { fails: ["clock app:1"] } });
     expect(first.log).not.toContain("is back");
     expect(first.log).toContain("No version of clock ran before it");
     expect(first.running("clock")).toEqual([]);
-    expect(first.log).toContain("The app may be down until a deploy works");
+    expect(first.log).toContain("The web process keeps the new version, which runs.");
+    expect(first.log).not.toContain("may be down");
+    const web = await cloudAfter(shop, ["app:1"], { 0: { fails: ["web app:1"] } });
+    expect(web.log).toContain("The app may be down until a deploy works");
   });
 });

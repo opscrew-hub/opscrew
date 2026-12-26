@@ -241,9 +241,16 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
   const serviceUrl = (input: AppPlace) =>
     runUrl(input, "services", gcpServiceName(input.appName, input.environment));
 
+  /** What Cloud Scheduler says of a schedule that may not start its job. */
+  const SCHEDULE_STATES: Readonly<Record<string, string>> = {
+    PAUSED: "paused",
+    DISABLED: "Google Cloud turned its schedule off after an error",
+    UPDATE_FAILED: "the last change of its schedule failed: run opscrew provision again",
+  };
+
   /**
    * The app's workers and scheduled jobs on Cloud Run, by their names in the plan, and whether every
-   * worker runs. A failed run of a job is said, and doesn't make the app unhealthy.
+   * worker has copies of a version that Google Cloud calls ready. A failed run of a job is said, and doesn't make the app unhealthy.
    */
   async function readBeside(input: Parameters<ManagedCloudConnector["readStatus"]>[0]) {
     const objectOf = (value: unknown) => (isObject(value) ? value : {});
@@ -265,14 +272,13 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       services.push({
         name,
         service: "cloud-run-worker-pool",
-        status: !succeeded(res)
-          ? missing(res)
-          : works
-            ? "Running"
-            : copies === 0
-              ? "Stopped"
-              : state,
-        ...(succeeded(res) ? { detail: `${copies} ${copies === 1 ? "copy" : "copies"}` } : {}),
+        status: !succeeded(res) ? missing(res) : works ? "Ready" : copies === 0 ? "Stopped" : state,
+        // Google Cloud says that the version is ready, not whether a copy of it ends again and again.
+        ...(succeeded(res)
+          ? {
+              detail: `${copies} ${copies === 1 ? "copy" : "copies"}${works ? `; opscrew logs shows whether ${copies === 1 ? "it keeps" : "they keep"} running` : ""}`,
+            }
+          : {}),
       });
     }
     for (const name of input.jobs ?? []) {
@@ -292,7 +298,9 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       const ended = String(last.completionStatus ?? "EXECUTION_RUNNING").replace("EXECUTION_", "");
       const detail = [
         ...(typeof schedule === "string" ? [`${schedule} UTC`] : []),
-        ...(state === "PAUSED" ? ["paused"] : []),
+        ...(succeeded(timer)
+          ? [SCHEDULE_STATES[String(state)] ?? []].flat()
+          : [`its schedule couldn't be read (HTTP ${timer.status})`]),
         ...(typeof last.createTime === "string" ? [`started ${last.createTime}`] : []),
       ].join(", ");
       services.push({

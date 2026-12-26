@@ -93,6 +93,9 @@ const CLOUD_RUN: RunningCompute = {
 /** The role OpsCrew makes before each server, since 0.2.18, and so before it updates an older one. */
 const SERVER_MARK = "google_project_iam_member.deploy_reads_project";
 
+/** Until 0.2.17, the deploys' role on the whole project; the plan can't put its end after the new ones. */
+const EARLIER_DEPLOY_ROLE = "google_project_iam_member.deploy_role";
+
 /** Where the settings of an app on an earlier OpsCrew's server are. */
 const SERVER_SETTINGS = "/opt/opscrew/compose.yml on the app's server";
 
@@ -495,6 +498,14 @@ export async function runGcpProvision(
     ...(mergeFirst === undefined ? [] : [mergeFirst]),
     ...deletedDataTexts(plan, planSummary.changes),
     ...resizedServerTexts(planSummary, { keepsAddress: address.unknown === undefined }),
+    ...(target.compute === "cloud-run" &&
+    planSummary.changes.some(
+      ({ address, action }) => address === EARLIER_DEPLOY_ROLE && action === "delete",
+    )
+      ? [
+          "The deploys lose the role that let them change every app on Cloud Run in the project, and get it on this app's own service, workers and jobs instead. A deploy that runs during this change can be refused, so start none until some minutes after it.",
+        ]
+      : []),
     ...(address.present === undefined
       ? []
       : [

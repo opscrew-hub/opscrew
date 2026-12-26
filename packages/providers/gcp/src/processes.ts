@@ -84,6 +84,17 @@ ${map(
   }
 }
 
+# The deploy may change them, and no other app's.
+resource "google_cloud_run_v2_worker_pool_iam_member" "deploy" {
+  for_each = local.workers
+
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_run_v2_worker_pool.worker[each.key].name
+  role     = "roles/run.developer"
+  member   = "serviceAccount:\${google_service_account.deploy.email}"
+}
+
 resource "google_cloud_run_v2_worker_pool" "worker" {
   for_each = local.workers
 
@@ -97,6 +108,7 @@ resource "google_cloud_run_v2_worker_pool" "worker" {
   }
 
   scaling {
+    scaling_mode          = "MANUAL"
     manual_instance_count = 0
   }
 
@@ -175,6 +187,17 @@ ${network("      ")}
   }
 }
 
+# The deploy may change them, and no other app's.
+resource "google_cloud_run_v2_job_iam_member" "deploy" {
+  for_each = local.jobs
+
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_run_v2_job.job[each.key].name
+  role     = "roles/run.developer"
+  member   = "serviceAccount:\${google_service_account.deploy.email}"
+}
+
 # What starts a job has a login of its own, which may start that job and nothing else.
 resource "google_service_account" "schedule" {
   for_each = local.jobs
@@ -230,7 +253,7 @@ ${workerBlock}${jobBlock}`,
 }
 
 /** Shared by the three steps, in front of each one's own part. */
-const PROGRAM = `import json, os, subprocess, sys, time, urllib.error, urllib.request
+const PROGRAM = `import http.client, json, os, subprocess, sys, time, urllib.error, urllib.request
 
 CHANGED = os.path.join(os.environ["RUNNER_TEMP"], "opscrew-processes")
 WEB = os.path.join(os.environ["RUNNER_TEMP"], "opscrew-web")
@@ -240,6 +263,10 @@ login = {"text": "", "at": 0.0}
 
 class Refused(Exception):
     pass
+
+
+class Final(Refused):
+    """What another look can't change."""
 
 
 def token():
@@ -265,12 +292,16 @@ def ask(path, change=None, fields="", tries=3):
     except urllib.error.HTTPError as error:
         try:
             said = json.load(error)["error"]["message"]
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OSError, http.client.HTTPException):
             said = "nothing more"
-        if error.code < 500:
-            raise Refused(f"HTTP {error.code}, {' '.join(said.split())}") from None
         problem = f"HTTP {error.code}, {' '.join(said.split())}"
-    except (OSError, ValueError) as error:
+        if error.code == 403:
+            raise Final(f"{problem} The deploy's login has no rights on {path}, or it is gone: run opscrew provision, and merge the deploy workflow that it writes") from None
+        if error.code == 404:
+            raise Final(f"{problem} This workflow and the app's infrastructure aren't from the same opscrew provision: merge the deploy workflow that the last one wrote, or run it again") from None
+        if error.code < 500:
+            raise Refused(problem) from None
+    except (OSError, ValueError, http.client.HTTPException) as error:
         problem = f"no answer ({type(error).__name__})"
     if change is not None or tries < 2:
         raise Refused(problem)
@@ -287,9 +318,12 @@ def settled(part, minutes=5):
     for _ in range(minutes * 12):
         try:
             now = ask(part["path"], tries=1)
-            if not now.get("reconciling") and now.get("generation") == now.get("observedGeneration"):
+            # After a change that failed, observedGeneration stays that of the version before it.
+            if not now.get("reconciling") and now.get("terminalCondition", {}).get("state") not in ("CONDITION_PENDING", "CONDITION_RECONCILING"):
                 return now
             part["why"] = f"Google Cloud was still at work on it after {minutes} minutes"
+        except Final:
+            raise
         except Refused as refused:
             part["why"] = f"Google Cloud didn't say how it is: {refused}"
         time.sleep(5)
@@ -310,7 +344,10 @@ def image_of(now):
 
 
 def looks_good(part, image):
-    now = settled(part, 10)
+    try:
+        now = settled(part, 10)
+    except Final as final:
+        part["why"], now = str(final), None
     if now is None:
         return False
     state = now.get("terminalCondition", {})
@@ -331,10 +368,23 @@ def work(parts):
     return [part["name"] for part, image in good if looks_good(part, image)]
 
 
+def give(part, now, template, copies=0):
+    """Asks for a version of \`template\`. Google Cloud replaces a job as a whole: nothing of it may be left out."""
+    template.pop("revision", None)
+    if part["kind"] == "job":
+        template.update(taskCount=1, parallelism=1)
+        template["template"]["maxRetries"] = 0
+        ask(part["path"], {**now, "template": template})
+    elif part["kind"] == "web":
+        ask(part["path"], {"template": template}, "template")
+    else:
+        ask(part["path"], {"template": template, "scaling": {"scalingMode": "MANUAL", "manualInstanceCount": copies}}, "template,scaling")
+
+
 def stop(part, now):
     """Ends a worker that may never run twice, and waits until it is gone."""
     if now.get("scaling", {}).get("manualInstanceCount"):
-        ask(part["path"], {"scaling": {"manualInstanceCount": 0}}, "scaling")
+        ask(part["path"], {"scaling": {"scalingMode": "MANUAL", "manualInstanceCount": 0}}, "scaling")
         if settled(part) is None:
             raise Refused(part["why"])
     # Google Cloud ends a copy 10 seconds after it asks it to stop, and doesn't say when it is gone.
@@ -351,11 +401,15 @@ try:
             error(f"The {what} doesn't fit", f"{MISFIT} The app wasn't changed.")
             sys.exit(1)
     what = "web process"
-    # For the step that puts it back.
+    # For the step that puts it back. A deploy that was cancelled may still be under way.
+    web = {"path": f"services/{os.environ['SERVICE_NAME']}"}
+    before = settled(web)
+    if before is None:
+        raise Refused(web["why"])
     with open(WEB, "w") as file:
-        json.dump(ask(f"services/{os.environ['SERVICE_NAME']}"), file)
+        json.dump(before, file)
 except Refused as refused:
-    error(f"The {what} can't be deployed", f"Google Cloud says of it: {refused}. When it wasn't found, this workflow and the app's infrastructure aren't from the same opscrew provision: merge the deploy workflow that the last one wrote, or run it again. The app wasn't changed.")
+    error(f"The {what} can't be deployed", f"Google Cloud says of it: {refused}. The app wasn't changed.")
     sys.exit(1)`;
 
 const DEPLOY = `
@@ -386,12 +440,8 @@ def release(part):
     mark = {"name": "OPSCREW_DEPLOY", "value": f"{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"}
     container = {"image": image, "args": part["args"], "resources": {"limits": part["limits"]}, "env": settings + extra + [mark]}
     template = now["template"]
-    template.pop("revision", None)
     template.get("template", template)["containers"] = [container]
-    if part["kind"] == "job":
-        ask(part["path"], {"template": template}, "template")
-    else:
-        ask(part["path"], {"template": template, "scaling": {"manualInstanceCount": part["count"]}}, "template,scaling")
+    give(part, now, template, part.get("count"))
 
 
 parts = json.loads(os.environ["PROCESSES"])
@@ -431,6 +481,22 @@ def order(part):
     return 3 if last else 1
 
 
+# What a template and a version of it have in common, by Google's own names.
+SAME = ("annotations", "containers", "encryptionKey", "encryptionKeyRevocationAction", "encryptionKeyShutdownDuration", "executionEnvironment", "gpuZonalRedundancyDisabled", "labels", "maxInstanceRequestConcurrency", "nodeSelector", "scaling", "serviceAccount", "serviceMesh", "sessionAffinity", "timeout", "volumes", "vpcAccess")
+
+
+def worked(part):
+    """The template before this run, or that of the last version that started when an earlier run left another. None: no version ever did."""
+    before = part["before"]
+    ready = before.get("latestReadyRevision")
+    if part["kind"] == "job" or (ready and ready == before.get("latestCreatedRevision")):
+        return before["template"]
+    if not ready:
+        return None
+    version = ask(f"{part['path']}/revisions/{ready.split('/')[-1]}")
+    return {name: version[name] for name in SAME if name in version}
+
+
 asked = []
 for part in sorted([web, *changed], key=order):
     before, what = part["before"], part["what"]
@@ -440,21 +506,21 @@ for part in sorted([web, *changed], key=order):
             raise Refused(part["why"])
         if now.get("generation") == before.get("generation"):
             continue
-        image = image_of(before)
-        sample = image.startswith("${SAMPLES}")
+        template = worked(part)
+        image = image_of({"template": template or before["template"]})
+        sample = template is None or image.startswith("${SAMPLES}")
         if sample and part["kind"] == "web":
-            error("No version ran before it", "There is nothing to put back. The app may be down until a deploy works.")
+            if looks_good(part, image_of(now)):
+                error("No version ran before it", "There is nothing to put back. The web process keeps the new version, which runs.")
+            else:
+                error("No version ran before it", "There is nothing to put back. The app may be down until a deploy works.")
             continue
-        print(f"The {what} goes back to {image}.")
+        print(f"The {what} goes back to {image}." if template else f"No version of the {what} ever started, so it stops.")
         if part["single"]:
             stop(part, now)
-        before["template"].pop("revision", None)
-        change = {"template": before["template"]}
-        if part["kind"] == "worker":
-            # An earlier run may have left it stopped.
-            copies = before.get("scaling", {}).get("manualInstanceCount") or (0 if sample else part["count"])
-            change["scaling"] = {"manualInstanceCount": copies}
-        ask(part["path"], change, ",".join(change))
+        # An earlier run may have left a worker stopped.
+        copies = 0 if sample else before.get("scaling", {}).get("manualInstanceCount") or part.get("count")
+        give(part, now, template or before["template"], copies)
         if sample:
             error(f"No version of {part['name']} ran before it", f"There is nothing to put back: the {what} does nothing until a deploy works.")
         else:

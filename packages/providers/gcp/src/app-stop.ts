@@ -148,7 +148,7 @@ function cloudRunOf(tools: Tools, app: ManagedRunningApp) {
     scalePool: (name: string, manualInstanceCount: number) =>
       scale(
         pool(name),
-        { manualInstanceCount },
+        { scalingMode: "MANUAL", manualInstanceCount },
         `Cloud Run didn't ${manualInstanceCount === 0 ? "stop" : "start"} the worker ${name}`,
         "run.workerPools.update",
       ),

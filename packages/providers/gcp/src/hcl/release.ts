@@ -64,6 +64,15 @@ resource "google_cloud_run_v2_job" "release" {
   }
 }
 
+# A deploy changes this job, starts it and stops one that takes too long.
+resource "google_cloud_run_v2_job_iam_member" "release" {
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_run_v2_job.release.name
+  role     = "roles/run.developer"
+  member   = "serviceAccount:\${google_service_account.deploy.email}"
+}
+
 # A deploy shows the command's last lines when it fails, and may read this job's logs for it, and
 # none of the app's.
 resource "google_logging_log_view" "release" {

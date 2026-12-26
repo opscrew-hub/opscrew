@@ -105,11 +105,16 @@ describe("an app's workers and jobs on Cloud Run", () => {
 });
 
 /** A Google Cloud that has `there`, by the end of the address; `asked` gets each request's body. */
-function connectorOf(there: Record<string, unknown>, asked: string[] = []) {
+function connectorOf(
+  there: Record<string, unknown>,
+  asked: string[] = [],
+  answer?: (url: string) => Response,
+) {
   return createGcpConnector({
     fetch: async (input, init) => {
       const path = String(input).split("?")[0] ?? "";
       asked.push(String(init?.body ?? ""));
+      if (answer !== undefined) return answer(path);
       const [, body] = Object.entries(there).find(([end]) => path.endsWith(end)) ?? [];
       return new Response(JSON.stringify(body ?? {}), { status: body === undefined ? 404 : 200 });
     },
@@ -164,13 +169,36 @@ describe("the status and logs of an app with workers and jobs on Cloud Run", () 
     expect(status.healthy).toBe(true);
     const service = "cloud-run-job";
     expect(status.services).toEqual([
-      { name: "mailer", service: "cloud-run-worker-pool", status: "Running", detail: "2 copies" },
+      {
+        ...{ name: "mailer", service: "cloud-run-worker-pool", status: "Ready" },
+        detail: "2 copies; opscrew logs shows whether they keep running",
+      },
       {
         ...{ name: "report", service, status: "last run Failed" },
         detail: "0 3 * * * UTC, started 2026-12-24T03:00:00Z",
       },
       { name: "tick", service, status: "not run yet", detail: "0 3 * * * UTC" },
     ]);
+  });
+
+  it("says when a job's schedule can't be read, or may not start it", async () => {
+    const detail = async (timer: object, status = 200) => {
+      const connector = connectorOf({}, [], (url) =>
+        url.startsWith("https://cloudscheduler.googleapis.com/")
+          ? new Response(JSON.stringify(timer), { status })
+          : new Response(JSON.stringify(url.endsWith(WEB) ? works() : {}), { status: 200 }),
+      );
+      const { services } = await connector.readStatus({ ...at, jobs: ["tick"] });
+      return services[0]?.detail ?? services[0]?.status;
+    };
+    const schedule = "0 3 * * *";
+    expect(await detail({ schedule, state: "ENABLED" })).toBe("0 3 * * * UTC");
+    expect(await detail({ schedule, state: "DISABLED" })).toMatch(
+      /UTC, Google Cloud turned .* off/,
+    );
+    expect(await detail({ schedule, state: "UPDATE_FAILED" })).toContain("opscrew provision");
+    expect(await detail({}, 403)).toBe("its schedule couldn't be read (HTTP 403)");
+    expect(await detail({}, 404)).toBe("has no schedule");
   });
 
   it("isn't healthy without one of its workers, or with one that is stopped", async () => {

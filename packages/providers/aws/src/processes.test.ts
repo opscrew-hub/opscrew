@@ -163,7 +163,7 @@ describe("the calls of an app's routes on Lambda and Lightsail", () => {
   it("come from a function of OpsCrew's, which reads the secret from the store each time", () => {
     const file = rendered([CALL], LAMBDA, { appImage: IMAGE });
     const processes = file("processes.tf");
-    expect(processes).toContain('route = "/api/tick"');
+    expect(processes).toMatch(/route\s+= "\/api\/tick"/);
     expect(processes).toContain("trimsuffix(aws_lambda_function_url.app.function_url");
     // Only where the secret is, never the secret.
     expect(processes).toMatch(/CRON_SECRET_PARAMETER += "\/opscrew\/|APP_SECRET_ID += "opscrew\//);

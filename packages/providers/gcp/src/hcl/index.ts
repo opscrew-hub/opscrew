@@ -450,10 +450,14 @@ resource "google_project_iam_member" "deploy_reads_project" {
 
 # Needed to sign in to a server that has a service account of its own.
 ${actAsRuntime}`
-      : `resource "google_project_iam_member" "deploy_role" {
-  project = var.project_id
-  role    = "roles/run.developer"
-  member  = "serviceAccount:\${google_service_account.deploy.email}"
+      : `# The deploy may change the app's own service, and no other app's in the project. Each worker and
+# job has the same beside it.
+resource "google_cloud_run_v2_service_iam_member" "deploy" {
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_run_v2_service.app.name
+  role     = "roles/run.developer"
+  member   = "serviceAccount:\${google_service_account.deploy.email}"
 }
 
 ${actAsRuntime}`;
