@@ -59,7 +59,7 @@ function deploy(app: DeployPlan, image: string): void {
 /** The one running container of the app, as `<image>|<its health, if it has any>|<id>`. */
 const running = (app: string) =>
   manager(
-    `for c in $(docker ps -q --filter label=com.docker.swarm.service.name=opscrew-${app}_app); do docker inspect --format '{{.Config.Image}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{.Id}}' $c; done`,
+    `for c in $(docker ps -q --filter label=com.docker.swarm.service.name=opscrew-${app}_app); do docker inspect --format '{{.Config.Image}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{.ID}}' $c; done`,
   );
 const update = (app: string) =>
   manager(
