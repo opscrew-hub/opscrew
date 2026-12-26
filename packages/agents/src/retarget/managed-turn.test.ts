@@ -14,6 +14,7 @@ import {
   type TurnSide,
   type TurnSides,
   takeCopy,
+  withoutNewer,
 } from "./managed-turn";
 
 /** Calls `run` once for each way that its questions to `pick` can be answered. */
@@ -87,6 +88,8 @@ function world({ data, turn, from, to }: State, broken: string[]) {
     answered: false,
     /** A side didn't say that its app is stopped. */
     unproven: false,
+    /** The new side's app was started, not only left running. */
+    begun: false,
     said: [] as unknown[],
     pick: first,
   };
@@ -141,6 +144,8 @@ function world({ data, turn, from, to }: State, broken: string[]) {
         const other = side === "from" ? "to" : "from";
         rule(!shares() || !w.runs[other] || w.runs[side], `${side} started beside ${other}`);
         rule(side === "from" || !data || w.turn.copy === "released", "started on no whole copy");
+        // One that runs already is left alone, and one that somebody stopped by hand starts too.
+        if (side === "to" && !w.runs.to) w.begun = true;
         w.runs[side] = true;
       }, reaches(side));
     },
@@ -160,6 +165,8 @@ function world({ data, turn, from, to }: State, broken: string[]) {
       // What an app that nobody can look at wrote goes with that word.
       if (gone !== undefined) w.lost.from = true;
       if (lost !== undefined) w.lost[lost] = true;
+      const written = w.only.to || w.runs.to || to !== "off" || w.turn.visitors !== "from";
+      rule(lost !== "to" || written, "asked about data that nobody can have written");
     },
     unstopped: async (error) => void w.said.push(error),
   };
@@ -194,7 +201,12 @@ const states: State[] = [true, false].flatMap((data) =>
 
 const GOALS = {
   "goes back": (sides: TurnSides) => bringBack(sides),
-  "goes back, approved": (sides: TurnSides) => bringBack(sides, { loses: true }),
+  /** As after the approval of the whole way back: it covers what the new side had by then. */
+  "goes back, approved": async (sides: TurnSides) => {
+    const { newest } = await sides.read();
+    await sides.note({ newest: withoutNewer(newest, "to") });
+    return bringBack(sides, { loses: true });
+  },
   stays: (sides: TurnSides) => orRunTo(sides, new TurnRefused("gone")),
 } satisfies Record<string, (sides: TurnSides) => Promise<Brought>>;
 
@@ -209,7 +221,10 @@ describe("which side of a move may run the app (feature 104)", () => {
           const found: string[] = [];
           const { w, sides } = world(state, found);
           w.pick = pick;
-          if (goal === "goes back, approved") w.lost.to = true;
+          const approved = goal === "goes back, approved";
+          // Not what an app writes that runs again after it.
+          if (approved)
+            w.only.to = data && isWhole(turn) && turn.to === "stopped" && state.to !== "off";
           const end = await GOALS[goal](sides);
           const say = (what: string) => found.push(what);
           if (end.at === "from" && !w.runs.from) say("ended without the old app");
@@ -223,9 +238,25 @@ describe("which side of a move may run the app (feature 104)", () => {
           }
           // What only one side has goes with the user's word alone.
           if (data && isWhole(turn)) {
-            if (end.at === "from" && w.only.to && !w.lost.to) say("lost what the new side has");
-            if (["to", "whole"].includes(end.at) && w.only.from && !w.lost.from && !w.unproven) {
-              say("lost what the old side has");
+            // Nobody asks about what no side can tell where no visitor was, or where it was approved.
+            const unknown = state.to === "ran" && w.asked.tells === false;
+            const quiet = unknown && !newer(turn, "to") && (approved || turn.visitors === "from");
+            if (end.at === "from" && w.only.to && !w.lost.to && !quiet) {
+              say("lost what the new side has");
+            }
+            if (["to", "whole"].includes(end.at) && w.only.from && !w.lost.from) {
+              // The new app ran on, and the old side didn't answer: it is asked once that does.
+              const later = !w.begun && w.unproven && end.at === "to" && w.turn.from === "stopped";
+              if (later) {
+                const now = { turn: { ...w.turn }, runs: { ...w.runs }, ran: { ...w.ran } };
+                const { types, reached } = w.asked;
+                Object.assign(w.asked, { types: true, reached: true });
+                w.pick = first;
+                await keepTo(sides);
+                if (!w.lost.from) say("never asked about what the old side has");
+                Object.assign(w, now);
+                Object.assign(w.asked, { types, reached });
+              } else say("lost what the old side has");
             }
           }
           const { copy: before } = turn;
@@ -240,6 +271,25 @@ describe("which side of a move may run the app (feature 104)", () => {
           const loaded = w.asked.loaded ?? true;
           Object.assign(w.asked, { healthy: true, types: true, reached: true, loaded });
           const left = { turn: { ...w.turn }, runs: { ...w.runs } };
+          // While the visitors come back, a push starts the new app, and somebody stops the old one.
+          if (approved && end.at === "from" && data && isWhole(w.turn)) {
+            for (const seen of [true, false]) {
+              for (const how of [undefined, { loses: true }]) {
+                Object.assign(w.turn, left.turn);
+                await sides.note({ visitors: "unsure", newest: "from" });
+                Object.assign(w, {
+                  runs: { from: false, to: true },
+                  lost: { from: false, to: false },
+                });
+                if (seen) await keepFrom(sides);
+                const back = await bringBack(sides, how);
+                if (back.at !== "from" || !w.runs.from || w.runs.to) say("didn't stay back");
+                if (!w.lost.to) say("lost what was written after the approval");
+              }
+            }
+            Object.assign(w.turn, left.turn);
+            Object.assign(w, { runs: { ...left.runs } });
+          }
           if ((await bringBack(sides, { loses: true })).at !== "from") say("no way back");
           await emptyCopy(sides);
           if (!w.runs.from || (data && left.turn.copy !== "none" && w.runs.to)) {
@@ -319,9 +369,10 @@ describe("which side of a move may run the app (feature 104)", () => {
     expect(await asked({})).toEqual([]);
     expect(await asked({ to: "may-run" }, { to: "runs" })).toEqual([]);
     expect(await asked({ newest: "to" })).toEqual([{ lost: "to" }]);
-    // It was started again after OpsCrew stopped it, or nobody can tell.
+    // It was started again after OpsCrew stopped it, or nobody can tell and visitors may have been there.
     expect(await asked({}, { to: "runs" })).toEqual([{ lost: "to" }]);
-    expect(await asked({}, {}, false)).toEqual([{ lost: "to" }]);
+    expect(await asked({ visitors: "unsure" }, {}, false)).toEqual([{ lost: "to" }]);
+    expect(await asked({}, {}, false)).toEqual([]);
   });
 
   it("never empties the app's data, nor goes back over what isn't approved", async () => {
@@ -336,7 +387,7 @@ describe("which side of a move may run the app (feature 104)", () => {
   it("copies the data only from an app that stays stopped", async () => {
     const one = at({}, { from: "runs" });
     const load = async () => one.sides.note({ copy: "loading" });
-    expect(await takeCopy(one.sides, load)).toBe(true);
+    expect(await takeCopy(one.sides, load)).toBe("whole");
     expect(one.w.turn).toMatchObject({ from: "stopped", copy: "whole", newest: "same" });
     const again = at({}, { from: "runs" });
     const back = async () => {
@@ -344,9 +395,14 @@ describe("which side of a move may run the app (feature 104)", () => {
       await again.sides.note({ copy: "loading" });
       again.w.runs.from = true;
     };
-    expect(await takeCopy(again.sides, back)).toBe(false);
+    expect(await takeCopy(again.sides, back)).toBe("ran");
     expect(again.w.runs.from).toBe(false);
     expect(again.w.turn).toMatchObject({ copy: "loading", newest: "from" });
+    const unread = at({}, { from: "runs" });
+    unread.w.asked.tells = false;
+    const blind = async () => unread.sides.note({ copy: "loading" });
+    expect(await takeCopy(unread.sides, blind)).toBe("unknown");
+    expect(unread.w.turn).toMatchObject({ copy: "loading", newest: "from" });
   });
 
   it("stops the new side again while the visitors come back", async () => {
