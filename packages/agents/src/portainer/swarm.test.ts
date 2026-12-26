@@ -130,11 +130,17 @@ describe("requireSwarmStack (FR-7509)", () => {
     expect(() => requireSwarmStack(swarmPlan({ web: { mode: "caddy" } }))).not.toThrow();
   });
 
-  it("refuses a release command, saying the way through", () => {
+  it("refuses a release command without a site GitHub reaches, saying the way through (#619)", () => {
     const plan = swarmPlan({ postgres: true });
     expect(() => requireSwarmStack(plan)).not.toThrow();
     const migrating = { ...plan, app: { ...plan.app, releaseCommand: "npm run migrate" } };
-    expect(() => requireSwarmStack(migrating)).toThrow(
+    expect(() => requireSwarmStack(migrating)).not.toThrow();
+    const nowhere = DeployPlanSchema.parse({
+      ...swarmPlan({ postgres: true, web: { mode: "proxy", port: 8080 } }),
+      app: migrating.app,
+      dns: { provider: "none", proxied: false },
+    });
+    expect(() => requireSwarmStack(nowhere)).toThrow(
       expect.objectContaining({
         code: "PHASE_PRECONDITION",
         message: expect.stringContaining("it uses a release command (app.releaseCommand)"),

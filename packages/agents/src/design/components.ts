@@ -48,8 +48,6 @@ import {
   loginsVersion,
   newPostgresOptions,
   poolerLine,
-  swarmLoginsLine,
-  swarmPostgres,
 } from "./postgres-logins";
 import {
   defaultStorageOffer,
@@ -1274,8 +1272,6 @@ export function designComponents(input: {
   merge?: ((components: Components) => Components) | undefined;
   /** The chosen image builder, when known: builders other than `own-dockerfile` drop absolute image folders. */
   builder?: ImageBuilder | undefined;
-  /** The app runs on a Docker Swarm in Portainer: PostgreSQL has one login ({@link swarmPostgres}). */
-  swarm?: boolean | undefined;
   /** The storage server of kind `s3` (076): the bucket is its Garage's. */
   storageServer?: string | undefined;
 }): DesignedComponents {
@@ -1343,11 +1339,10 @@ export function designComponents(input: {
     dragonflyFits === false
       ? withoutChosenDragonfly(fresh, previous?.services, input.vcpus ?? 0, notes)
       : previous?.services;
-  const resolved = resolveVariables(
+  const services = resolveVariables(
     withBullmqLocks(keepServices(fresh, before, notes), usesBullmq(facts)),
     lines,
   );
-  const services = input.swarm === true ? resolved.map(swarmPostgres) : resolved;
   warnings.push(...hashtagWarnings(services));
   if (dragonflyFits === false) warnings.push(...oneThreadWarnings(services, input.vcpus ?? 0));
   const workers = workersFor(
@@ -1412,7 +1407,7 @@ export function designComponents(input: {
     ...(filtered.storage === undefined ? {} : { storage: filtered.storage }),
   };
 
-  lines.push(...componentLines(components, facts, input.swarm === true));
+  lines.push(...componentLines(components, facts));
   lines.push(...filtered.lines);
   lines.push(...externalLines(facts, externalServices, settingProblem));
   const bucketLine =
@@ -1446,11 +1441,8 @@ export function designComponents(input: {
   };
 }
 
-/**
- * The components, one plain sentence each, with each licence that is not permissive (FR-1327);
- * on a Docker Swarm (`swarm`), PostgreSQL's single login.
- */
-function componentLines(components: Components, facts: ProjectFacts, swarm: boolean): string[] {
+/** The components, one plain sentence each, with each licence that is not permissive (FR-1327). */
+function componentLines(components: Components, facts: ProjectFacts): string[] {
   const lines: string[] = [];
   for (const service of components.services) {
     const spec = serviceSpec(service.kind);
@@ -1463,11 +1455,9 @@ function componentLines(components: Components, facts: ProjectFacts, swarm: bool
       ...brokerLoginLine(service),
       ...(service.kind !== "postgres"
         ? []
-        : swarm
-          ? [swarmLoginsLine(service)]
-          : !loginsVersion(service.version)
-            ? [loginsUpgradeNotice(service)]
-            : []),
+        : !loginsVersion(service.version)
+          ? [loginsUpgradeNotice(service)]
+          : []),
       ...(postgresPooler(service) ? [poolerLine(service)] : []),
     );
   }

@@ -1,6 +1,6 @@
 import { type ProjectPaths, toPosixRelative } from "@opscrew/core";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
-import { homeMode, tunnelMode } from "@opscrew/iac-templates";
+import { homeMode, isOwnSwarmPlan, tunnelMode } from "@opscrew/iac-templates";
 import {
   ArtifactError,
   type DeployPlan,
@@ -85,10 +85,15 @@ export function checksInActions(plan: DeployPlan): boolean {
 }
 
 /**
- * What to say when `plan` has the check on in GitHub Actions and its repository isn't on GitHub,
- * so no check runs: `undefined` otherwise.
+ * What to say when `plan` has the check on and none runs: in GitHub Actions while its repository
+ * isn't on GitHub, or anywhere for an app on the user's own Docker Swarm. `undefined` otherwise.
  */
 export function checkLeftOut(plan: DeployPlan): string | undefined {
+  if (isOwnSwarmPlan(plan)) {
+    return plan.observability?.check?.enabled === true
+      ? `The scheduled check does NOT run: OpsCrew doesn't set it up for an app on your own Docker Swarm yet. So nothing tells you when the app is down or its certificate is about to end: run \`opscrew verify\` yourself. Set observability.check.enabled to false in ${planFile(plan)} to turn this message off.`
+      : undefined;
+  }
   if (
     plan.cicd.provider === "github-actions" ||
     plan.observability?.check?.enabled !== true ||

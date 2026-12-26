@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises";
 import {
   inspectPortainer,
   opscrewStackNames,
@@ -29,7 +28,7 @@ import {
   portainerPlan,
   ScriptedApprovalHandler,
 } from "../testing";
-import { preparePortainerStacks, swarmConfigsInUseText } from "./portainer-flow";
+import { preparePortainerStacks, stagedDeployWords, swarmConfigsInUseText } from "./portainer-flow";
 
 const TOKEN = fakeSecret("generic-password", "portainer-token");
 const STRIPE = fakeSecret("stripe-live-key");
@@ -71,12 +70,13 @@ async function prepared(
   });
   const connection = await readPortainerConnection(deps.paths);
   if (connection === undefined) throw new Error("no connection recorded");
-  const secrets = Object.fromEntries(
-    portainerSecretVariables(plan).map(({ service, secret }) => [
-      service,
-      { [secret]: fakeSecret("generic-password", `${service} ${secret}`) },
-    ]),
-  );
+  const secrets: Record<string, Record<string, string>> = {};
+  for (const { service, secret } of portainerSecretVariables(plan)) {
+    secrets[service] = {
+      ...secrets[service],
+      [secret]: fakeSecret("generic-password", `${service} ${secret}`),
+    };
+  }
   const stacks = preparePortainerStacks(deps, {
     plan,
     phase: "provision",
@@ -160,7 +160,7 @@ describe("from design to provision on a Swarm Portainer (FR-7509)", () => {
     const { plan } = await design();
     expect(plan.target).toMatchObject({ provider: "portainer", swarm: true });
     expect(plan.app.releaseCommand).toBeUndefined();
-    expect(serviceOf(plan, "postgres")?.options).toEqual({});
+    expect(serviceOf(plan, "postgres")?.options).toEqual({ logins: "separate" });
 
     const { stacks, fake } = await prepared(
       plan,
@@ -172,8 +172,8 @@ describe("from design to provision on a Swarm Portainer (FR-7509)", () => {
     expect(fake.swarmIds.get(`opscrew-${plan.app.name}`)).toBe(SWARM_ID);
   });
 
-  it("stops at design for an app with Postgres and a migration command, so provision never gets the plan", async () => {
-    const { deps, design } = await designedOnSwarm(
+  it("deploys the plan design writes for an app with Postgres and a migration command (#619)", async () => {
+    const { design } = await designedOnSwarm(
       nextPostgresFacts({
         build: {
           buildCommand: "npm run build",
@@ -182,12 +182,64 @@ describe("from design to provision on a Swarm Portainer (FR-7509)", () => {
         },
       }),
     );
-    await expect(design()).rejects.toMatchObject({
-      code: "PHASE_PRECONDITION",
-      message: expect.stringContaining("it uses a release command (app.releaseCommand)"),
-      hint: expect.stringContaining("run the migrations in the app's start command"),
-    });
-    await expect(readFile(deps.paths.files.plan, "utf8")).rejects.toThrow();
+    const { plan } = await design();
+    expect(plan.app.releaseCommand).toBe("npm run migrate");
+    const { deps, stacks, fake } = await prepared(
+      plan,
+      { dataNodeId: NODE_ID },
+      { appNames: plan.app.env.map((variable) => variable.name) },
+    );
+    const result = await stacks.step({ tunnel_token: TUNNEL_TOKEN }, { planOnly: false });
+    expect(result.applied).toBe(true);
+    // The approval says what runs with which login, before the new version.
+    expect(deps.reporter.text()).toContain(
+      "- the release command `npm run migrate` runs once in the new image, with the login that owns the database (app_owner), which the app never gets. It is stopped after 20 minutes.",
+    );
+    // The plan binds the file with the command in it, and Portainer gets the owner's password.
+    const { stack } = portainerSwarmStack(plan, {}, NODE_ID);
+    expect(stack.content).toContain("npm run migrate");
+    const app = result.plan.changes.find((change) => change.id === "app-stack");
+    expect(app?.params.stackSha256).toBe(sha256Hex(stack.content));
+    const env = fake.stacks.find((item) => item.Name === `opscrew-${plan.app.name}`)?.Env ?? [];
+    const owner = env.find(({ name }) => name.endsWith("_OWNER_PASSWORD"));
+    expect(owner?.value).toBeTruthy();
+  });
+});
+
+describe("what the approval says of a deploy in stages (#619)", () => {
+  const plan = (options: Parameters<typeof swarmPlan>[0], releaseCommand?: string) => {
+    const base = swarmPlan(options);
+    return {
+      ...base,
+      app: { ...base.app, ...(releaseCommand === undefined ? {} : { releaseCommand }) },
+      services: base.services.map((service) =>
+        service.kind === "postgres" ? { ...service, options: { logins: "separate" } } : service,
+      ),
+    } as DeployPlan;
+  };
+  const proxy = { mode: "proxy", port: 8080 } as const;
+
+  it("promises the stages only where GitHub can follow them", () => {
+    const tunnel = stagedDeployWords(plan({})).join("\n");
+    expect(tunnel).toContain("Before each new version starts, the deploy workflow has these done");
+    expect(tunnel).not.toContain("one step");
+    expect(tunnel).not.toContain("needs GitHub to reach");
+
+    const behindProxy = stagedDeployWords(plan({ web: proxy })).join("\n");
+    expect(behindProxy).toContain("Before each new version starts");
+    expect(behindProxy).toContain("This needs GitHub to reach the site at shop.example.com.");
+    expect(behindProxy).toContain("When it can't, that new version goes in one step");
+
+    const releasing = stagedDeployWords(plan({ web: proxy }, "npm run migrate")).join("\n");
+    expect(releasing).toContain("When it can't, the workflow stops before it changes anything.");
+    expect(releasing).not.toContain("one step");
+
+    const noDomain = stagedDeployWords(plan({ web: proxy, domain: null })).join("\n");
+    expect(noDomain).toContain("The app has no domain");
+    expect(noDomain).toContain("(db-init)");
+    expect(noDomain).toContain("goes in one step");
+    expect(noDomain).toContain("also starts when one fails");
+    expect(noDomain).not.toContain("the new one isn't started");
   });
 });
 

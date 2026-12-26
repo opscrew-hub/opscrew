@@ -167,6 +167,7 @@ import {
 import { githubRegistry, type LocalRegistry } from "../localhost/image";
 import type { LocalhostServices } from "../localhost/services";
 import type { NetworkHostFacts } from "../network";
+import { requireOwnSwarmDeploys, swarmPasswordLines } from "../own/swarm";
 import { requireSwarmStack } from "../portainer/swarm";
 import { refusedBeforeChange, sharedPreviewsLimit } from "../previews/host";
 import {
@@ -1212,7 +1213,6 @@ async function componentsFor(
   previous: DeployPlan | undefined,
   warn: (text: string) => void,
   vcpus: number | undefined,
-  swarm: boolean,
   storageServer: string | undefined,
   running: PlannedProcesses | undefined,
 ): Promise<Designed> {
@@ -1236,7 +1236,6 @@ async function componentsFor(
     previous,
     running,
     vcpus,
-    swarm,
     storageServer,
     ...(declared?.app?.build?.builder === undefined ? {} : { builder: declared.app.build.builder }),
     ...(declared === undefined
@@ -1550,7 +1549,6 @@ async function priceOptions(
     shared ?? previous,
     warner(deps, warnings),
     vcpus,
-    portainer?.swarm === true || ownSwarm,
     basis.storageServer,
     basis.running,
   );
@@ -3155,6 +3153,7 @@ async function design(
   }
   // On a Docker Swarm, what its stack cannot carry stops here, not first in provision (FR-7509).
   requireSwarmStack(plan);
+  requireOwnSwarmDeploys(plan);
   await requireOwnHostnames(paths, plan);
   requireCheckSettingsPlace(paths, plan);
   // The Cloudflare uptime Worker: not on a hosting account yet, and only with the webhook.
@@ -3288,10 +3287,10 @@ async function design(
         ]),
   ].map(say);
   for (const line of componentLines) reporter.info(line);
-  const snapshotLines = snapshotDesignLines(
-    plan,
-    await commandFlags(paths.root, name, paths.app),
-  ).map(say);
+  const snapshotLines = [
+    ...snapshotDesignLines(plan, await commandFlags(paths.root, name, paths.app)),
+    ...swarmPasswordLines(plan),
+  ].map(say);
   for (const line of snapshotLines) reporter.info(line);
   // Each server, the total, each hop's delay, what has no login and a move's window.
   const placementLines = placement.lines.map(say);

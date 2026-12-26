@@ -114,6 +114,9 @@ export type GitHubApi = Pick<
   | "includedMinutes"
   // The image the environment's `opscrew-<env>` label names, before a values-only rollout (#557).
   | "taggedDigest"
+  // Which run built the image an app on the user's own Docker Swarm gets (#619).
+  | "imageFacts"
+  | "workflowRun"
 > & {
   // When GitHub last got a secret (#580); a fake without them has no dates.
   actionsSecretUpdatedAt?: GitHubClient["actionsSecretUpdatedAt"];
