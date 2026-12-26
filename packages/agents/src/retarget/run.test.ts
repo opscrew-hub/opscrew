@@ -549,9 +549,8 @@ describe.skipIf(!findExecutable("git"))("runRetarget", () => {
     expect(h.hosts.host(OLD_IPV4).app).toBe(true);
     expect(container.state).toBe("running");
 
-    // The new name runs there now: it is the plan's own.
-    container.labels["com.docker.compose.service"] = "pg";
-    container.name = `${APP}-pg-1`;
+    // Once it is gone, the move goes on.
+    h.hosts.docker(OLD_IPV4).containers.delete(container.id);
     expect(await run(h)).toMatchObject({ step: "switched", done: true });
   });
 

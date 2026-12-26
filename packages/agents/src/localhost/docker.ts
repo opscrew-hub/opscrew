@@ -4,8 +4,8 @@
  * Compose project, found by Compose's own labels, and the host ports running containers publish.
  * Nothing here changes anything: changes go through the local executor's scripts.
  */
-import { isUserFacingError } from "@opscrew/core";
-import { EDGE_PROJECT } from "@opscrew/iac-templates";
+import { isUserFacingError, OpsCrewError } from "@opscrew/core";
+import { EDGE_PROJECT, type ProjectContainerFacts } from "@opscrew/iac-templates";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 
@@ -133,6 +133,53 @@ export async function projectObjects(
     networks: await lines(deps, ["network", "ls", ...filter, "--format", "{{.Name}}"]),
     volumes: await lines(deps, ["volume", "ls", ...filter, "--format", "{{.Name}}"]),
   };
+}
+
+/** What {@link projectWriters} reads of each container. */
+const WRITER_FORMAT =
+  '{{index .Config.Labels "com.docker.compose.service"}}|{{.State.Status}}|{{.Config.Image}}|{{range .Mounts}}{{if .RW}}{{.Name}} {{end}}{{end}}';
+
+/**
+ * The containers of the Compose project `project` with the volumes each writes to, one-off ones left
+ * out.
+ * @throws OpsCrewError `COMMAND_FAILED` when Docker doesn't say.
+ */
+export async function projectWriters(
+  deps: Pick<PhaseDeps, "runner">,
+  project: string,
+): Promise<ProjectContainerFacts[]> {
+  const read = async (args: string[]) => {
+    const result = await deps.runner.run("docker", args, { timeoutMs: 30_000 });
+    if (result.exitCode !== 0) {
+      throw new OpsCrewError(
+        "COMMAND_FAILED",
+        "Docker could not tell which of the app's containers run on this computer.",
+        { hint: "Check that Docker runs (`docker ps`), then run the command again." },
+      );
+    }
+    return result.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line !== "");
+  };
+  const ids = await read([
+    "ps",
+    "-aq",
+    "--filter",
+    `label=${PROJECT_LABEL}=${project}`,
+    "--filter",
+    "label=com.docker.compose.oneoff=False",
+  ]);
+  if (ids.length === 0) return [];
+  return (await read(["inspect", "--format", WRITER_FORMAT, ...ids])).map((line) => {
+    const [service = "", status = "", image = "", volumes = ""] = line.split("|");
+    return {
+      service,
+      image,
+      running: ["running", "restarting", "paused"].includes(status),
+      writes: volumes.split(" ").filter((volume) => volume !== ""),
+    };
+  });
 }
 
 /**

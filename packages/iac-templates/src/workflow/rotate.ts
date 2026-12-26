@@ -12,6 +12,12 @@ import {
 import { POSTGRES_OWNER_SECRET, POSTGRES_RUNTIME_SECRET } from "../catalog";
 import type { RotationCommand, RotationMode, RotationStep } from "../catalog/types";
 import { canClose } from "../edge";
+import {
+  companionsWrite,
+  eachOldCompanion,
+  oldCompanionLines,
+  oldCompanionText,
+} from "../runtime/companion-takeover";
 import { writeCompanionEnvFilesScript } from "../runtime/companions";
 import { hasSupportingServices } from "../runtime/linuxgsm";
 import { shellQuote } from "../runtime/services";
@@ -368,6 +374,14 @@ function companionsWithEnv(plan: DeployPlan): string[] {
   return companionsOf(plan)
     .filter((companion) => (companion.envFrom?.length ?? 0) > 0)
     .map((companion) => companion.name);
+}
+
+/**
+ * Whether a rotation on `server` creates a companion again there while an old one may still write to
+ * a companion's folder (#621): two database servers on one folder damage its data.
+ */
+function startsWriters(plan: DeployPlan, server: string): boolean {
+  return server === APP_SERVER && companionsWithEnv(plan).length > 0 && companionsWrite(plan);
 }
 
 function recreateCompanions(names: readonly string[]): string {
@@ -801,6 +815,31 @@ export function renderRotateScript(
   const notBegun = `This rotation's services don't have their new values on ${where} yet, so nothing was changed. Run ${rotate} again to go on with it.`;
   /** The refusal while another holds the app. */
   const heldElsewhere = heldStop(plan, "The rotation changed nothing: ", "exit 1");
+  /** Refuses while an old companion still writes to a companion's folder, under the start lock. */
+  const aloneCompanions = () => {
+    const { problem, wayOut } = oldCompanionText(plan, {
+      service: "%s",
+      folder: "%s",
+      companion: "%s",
+    });
+    return [
+      ...oldCompanionLines(
+        plan,
+        refuseRun(
+          `Docker on ${where} did not say which companions run, so nothing was changed. The reason is above. Run %s again once Docker works.`,
+          "",
+        ),
+      ),
+      'if [ -n "$_olds" ]; then',
+      `  ${eachOldCompanion(
+        `${said(
+          `On ${where}, ${problem}, so the rotation changed nothing: the app goes on as it is. ${wayOut}. When that deploy says a rotation is unfinished, run ${undo} first. Then run %s again.`,
+        )} "$_old_service" "$_old_folder" "$_old_new" "$_old_new" "$_old_service" "$rot_cmd" >&2`,
+      )}`,
+      "  exit 1",
+      "fi",
+    ];
+  };
   // The hold goes last: a run that finds this rotation finished removes a hold it left.
   const release = [
     `rot_step=6; rot_what=${shellQuote("releasing the app's deploys")}`,
@@ -1037,6 +1076,7 @@ export function renderRotateScript(
       "The rotation's input (the new env files and values on stdin) is incomplete or unreadable, so nothing was changed. Run %s again.",
     ),
     "fi",
+    ...(startsWriters(plan, server) ? aloneCompanions() : []),
     'if [ "$rot_action" != undo ]; then',
     `  if [ "$rot_done" -gt 0 ]; then echo ${shellQuote("OpsCrew goes on with the rotation after the last step it finished.")} >&2; fi`,
     // The last unit this run does: `begin` stops before step 6 (or step 5 on hybrid/backing servers).
@@ -1095,7 +1135,8 @@ const ROTATE_CHECK = "# OpsCrew: what a rotation needs here";
  * The read-only look at what a new rotation of `steps` needs on `server`, run in the app's folder on
  * each of its servers before the first secret or password changes. One line per thing that would
  * stop {@link renderRotateScript} there: `unfinished` (another rotation's state), `held <hold>`
- * (what {@link RESTORE_HELD} says), `busy` (the app's start lock is taken), `missing <file>`,
+ * (what {@link RESTORE_HELD} says), `busy` (the app's start lock is taken), `companion <old> <new>
+ * <folder>` (an old companion still writes to the folder of one of the plan's), `missing <file>`,
  * `no-image` (the app runs there, and `.env` names none) and `readonly .`. Nothing when it is ready.
  */
 export function renderRotateCheck(
@@ -1115,6 +1156,12 @@ export function renderRotateCheck(
     `if [ -f ${RESTORE_HELD} ]; then echo held $(cat ${RESTORE_HELD}); fi`,
     // Opened for reading only, so that the look makes no file.
     `if [ -f ${START_LOCK} ] && ! ( exec 7< ${START_LOCK} && flock -n 7 ); then echo busy; fi`,
+    ...(startsWriters(plan, server)
+      ? [
+          ...oldCompanionLines(plan, ["exit 1"]),
+          `if [ -n "$_olds" ]; then ${eachOldCompanion('echo "companion $_old_service $_old_new $_old_folder"')}; fi`,
+        ]
+      : []),
     `for f in ${files.join(" ")}; do if [ ! -f "$f" ]; then echo "missing $f"; fi; done`,
     ...(hasApp
       ? [

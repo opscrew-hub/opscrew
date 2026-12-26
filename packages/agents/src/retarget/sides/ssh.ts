@@ -14,11 +14,13 @@ import {
   APP_KAMAL_PROXY_SERVICE,
   APPS_DIR,
   companionsInOrder,
+  companionsWrite,
   EDGE_PROXIES,
   type EdgeProxy,
   edgeProxy,
   IMAGES,
   MONITORING_PROJECT,
+  oldCompanionText,
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
@@ -27,6 +29,7 @@ import {
   servicesOn,
 } from "@opscrew/plan-schema";
 import { sshArgs } from "../../shared";
+import { oldCompanionsOn } from "../old-companions";
 import { oldPrimaries } from "../old-primary";
 import type { MoveServer } from "../removal";
 import {
@@ -190,6 +193,20 @@ export function sshSide(input: SshSideInput): SshSideParts {
 
   /** Each companion alone (`--no-deps`): the old side's file may name a promoted database. */
   async function startCompanions(session: MoveBase): Promise<void> {
+    const { plan } = session;
+    if (input.which === "old" && companionsWrite(plan)) {
+      const [found] = await withDocker(session, ({ client }) =>
+        oldCompanionsOn(session, plan.app.name, client),
+      );
+      if (found !== undefined) {
+        const { problem, wayOut } = oldCompanionText(plan, found);
+        throw new OpsCrewError(
+          "PHASE_PRECONDITION",
+          `On ${input.words(session)}, ${problem}, so OpsCrew did not start ${found.companion}, nor the app.`,
+          { hint: `${wayOut}.` },
+        );
+      }
+    }
     for (const { name } of companionsInOrder(session.plan)) {
       await run(
         session,

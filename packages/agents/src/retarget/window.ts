@@ -61,6 +61,7 @@ import {
 import { closedUnknown, oldSideClosed, requireOldSideOpen, stillClosed } from "./closed";
 import { forgetWindow, hasWholeCopy, newSideGoneToo, noteWholeCopy, noteWindow } from "./copied";
 import { type MountDelta, mountDelta } from "./delta";
+import { requireNoOldCompanion } from "./old-companions";
 import { oldPrimaries } from "./old-primary";
 import type { MoveServer } from "./removal";
 import type { DeployedState } from "./server-ops";
@@ -776,6 +777,7 @@ export async function maintenanceWindow(
   }
   // Before the first copy, and again once the window begins.
   await requireWholeData(session, old, "copy");
+  await requireNoOldCompanion(session, old, "copy");
   // The plan has no copies on other servers here, but one it had may still run until its deploy,
   // or until provision removes its server: found before any copy.
   const words = { again: `${RUN_COMMAND}${flags}`, abort: abortWords(plan, flags) };
@@ -866,6 +868,7 @@ export async function maintenanceWindow(
       await requireCopiesStopped(deps, plan, session.services, words);
       // A restore from a computer that doesn't know of the move may have failed since.
       await requireWholeData(session, old, "copy");
+      await requireNoOldCompanion(session, old, "copy");
       // The scheduled check opens no issue while the app is offline for the window. Paused last: a
       // window that never opens leaves it on.
       if (

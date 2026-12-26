@@ -30,6 +30,7 @@ import { IMAGES } from "../pins";
 import { renderCompose } from "../runtime";
 import { POSTGRES_COMPANION, withOwnDatabase } from "./__fixtures__/own-database";
 import { fakeBin, runSh, skipReason } from "./__fixtures__/sh";
+import { renderRotateCheck } from "./rotate";
 import { snapshotScript } from "./snapshot-script";
 import { SNAPSHOT_FUNCTIONS } from "./snapshots";
 import { rollbackCommands, START_SWITCHED, switchCommands } from "./switch";
@@ -245,6 +246,14 @@ describe.skipIf(reason !== undefined)(
             ...lines,
           ].join("\n"),
         });
+      // A rotation would create `pg` again beside it, so what looks before it names both.
+      const rotateCheck = () =>
+        spawnSync("sh", ["-c", renderRotateCheck(planFor([database("pg")]), []).join("\n")], {
+          cwd: dir(),
+          encoding: "utf8",
+        });
+      const rotation = rotateCheck();
+      expect(rotation.stdout, rotation.stderr).toContain("companion db pg pgdata\n");
       const restore = snapshots(
         "mkdir -p .snapshots/copy/volumes",
         'echo copy > ".snapshots/copy/$(part_file vol_pgdata)"',
@@ -273,6 +282,9 @@ describe.skipIf(reason !== undefined)(
       expect(renamed.status, renamed.output).toBe(0);
       expect(running("pgdata")).toEqual(["pg"]);
       expect(snapshots().stdout).toBe("alone\n");
+      const ready = rotateCheck();
+      expect(ready.status, ready.stderr).toBe(0);
+      expect(ready.stdout).not.toContain("companion");
       const next = deploy(planFor([database("pg")], "pg"), "good");
       expect(next.status, next.output).toBe(0);
       expect(labelled("ps", "-a", "--format", "{{.Names}}").sort()).toEqual([

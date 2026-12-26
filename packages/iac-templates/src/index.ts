@@ -174,6 +174,13 @@ export {
 } from "./runtime/agent";
 export { COMPANION_FOLDERS_SERVICE, isDatabaseCompanion } from "./runtime/companion-folders";
 export {
+  companionsWrite,
+  type OldCompanion,
+  oldCompanions,
+  oldCompanionText,
+  type ProjectContainerFacts,
+} from "./runtime/companion-takeover";
+export {
   companionEnvFile,
   companionsInOrder,
   filterCompanionEnv,

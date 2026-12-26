@@ -18,8 +18,10 @@ import {
   ScriptedRunner,
   TOKENS,
 } from "../../testing";
+import { requireNoOldCompanion } from "../old-companions";
 import { type MoveSession, remoteFor } from "../session";
 import { cloudSide } from "./cloud";
+import type { MoveSide } from "./types";
 
 const NEW = NEW_SERVERS.digitalocean;
 const closers: (() => void)[] = [];
@@ -428,6 +430,23 @@ describe.skipIf(!findExecutable("git"))("the companions of a moved app (#617)", 
       );
     }
     expect(ops(h, OLD_IPV4).slice(before)).toEqual([]);
+
+    // A move does not start either; in Portainer a deploy leaves the old one there.
+    const refusal = async (old: MoveSide) => {
+      const error = await requireNoOldCompanion(renamed, old, "start").catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(OpsCrewError);
+      return error as OpsCrewError;
+    };
+    const onServer = await refusal(side);
+    expect(onServer.message).toMatch(/ does not copy that folder\. Nothing was changed\.$/);
+    expect(onServer.hint).toContain("give pg its old name olddb again and deploy");
+    for (const container of h.hosts.docker(OLD_IPV4).containers.values()) {
+      if (!container.name?.includes("-olddb-")) continue;
+      container.labels["com.docker.compose.project"] = "opscrew-shop";
+      container.mounts = [{ type: "volume", source: "opscrew-shop_vol_pgdata", target: "/data" }];
+    }
+    const inPortainer = await refusal({ ...side, kind: "portainer" });
+    expect(inPortainer.hint).toContain("remove the container of olddb under Containers");
   });
 
   it("stop cleanly after the app, and start in their order, each ready, before it", async () => {

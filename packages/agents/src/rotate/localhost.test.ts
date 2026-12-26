@@ -406,7 +406,7 @@ describe("rotateLocalServices while an old companion still writes to a companion
     expect((w.deps.approvalHandler as ScriptedApprovalHandler).requests).toEqual([]);
   });
 
-  it("refuses under the lock when a deploy failed since, and undoes to the old values", async () => {
+  it("refuses under the lock when a deploy failed since", async () => {
     const answer = new ScriptedApprovalHandler(() => {
       w.docker.others = [{ service: "db-old", ...postgres }];
       return true;
