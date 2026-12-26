@@ -14,6 +14,13 @@ import type { ProviderRedactor } from "./provider";
 /** Current version of {@link ManagedCloudProviderDefinition}. Checked before dynamic `import()`. */
 export const MANAGED_CLOUD_CONTRACT_VERSION = 1 as const;
 
+/**
+ * How many days a cloud's bucket keeps a file's old version at the least, whatever the design says:
+ * bringing the files back to a moment counts on it. A provider's package imports only types from
+ * here, so its own copy has this constant's type and another number there doesn't compile.
+ */
+export const MIN_FILE_VERSION_DAYS = 7 as const;
+
 /** Official managed-cloud provider ids supported by the installable plugin system. */
 export type ManagedCloudProviderId = "aws" | "azure" | "gcp";
 
@@ -962,6 +969,13 @@ export interface ManagedCloudProviderDefinition {
   readonly credentials: ManagedCloudCredentialSpec;
   readonly regions: readonly ManagedCloudRegion[];
   readonly presets: readonly ("lean" | "balanced" | "production-ha")[];
+  /**
+   * The version of a database that the infrastructure files make new, as `17` or `8.4`. A dump only
+   * loads into its own version or a newer one, so a move compares the app's with it. Optional.
+   */
+  readonly newDatabaseVersions?: Readonly<Record<"postgres" | "mysql", string>>;
+  /** The most bytes of a dump that the data task takes; absent: no limit of its own. */
+  readonly mostDumpBytes?: number;
   readonly createConnector: (deps: ManagedCloudConnectorDeps) => ManagedCloudConnector;
   /** Pure target designer; core validates the returned `target` with its own zod schema. */
   readonly designTarget?: (input: {

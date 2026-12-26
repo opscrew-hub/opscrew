@@ -812,12 +812,13 @@ function renderDatabaseTf(ctx: RenderGcpHclContext): string | undefined {
   // A new instance gets the version of OpsCrew's own servers; one that is there keeps its own.
   const engine = isMysql ? "mysql" : "postgres";
   const deployed = ctx.deployedDatabase?.engine === engine ? ctx.deployedDatabase : undefined;
+  const made = `${engine.toUpperCase()}_${NEW_DATABASE_VERSIONS[engine].replace(".", "_")}`;
   // Google refuses to turn an instance into another engine's. Its plan must say so, not hide it.
   const another = ctx.deployedDatabase !== undefined && deployed === undefined;
 
   return `resource "google_sql_database_instance" "app" {
   name                = ${hclString(instanceName)}
-  database_version    = ${hclString(deployed?.version ?? (isMysql ? "MYSQL_8_4" : "POSTGRES_17"))}
+  database_version    = ${hclString(deployed?.version ?? made)}
   region              = var.region
   deletion_protection = ${ctx.target.preset === "production-ha" ? "true" : "false"}
 
@@ -924,13 +925,21 @@ ${queued ? '\n  # A full cache refuses new jobs instead of dropping queued ones.
 `;
 }
 
+/** The version of a new database, which Google names `POSTGRES_17`; the package's definition says it too. */
+export const NEW_DATABASE_VERSIONS = { postgres: "17", mysql: "8.4" } as const;
+
+/** The contract's: core counts on it when it brings files back. */
+const LEAST_FILE_VERSION_DAYS: typeof MIN_FILE_VERSION_DAYS = 7;
+
 /**
  * How many days the bucket keeps a file's old versions: as long as the database's backups, and never
- * under a week, which core counts on (`cloud-files.ts`).
+ * under {@link LEAST_FILE_VERSION_DAYS}.
  */
 export function gcpFilesKeptDays(target: Pick<GcpTarget, "components">): number {
   const days = target.components.database?.config.backupRetentionDays;
-  return typeof days === "number" ? Math.max(days, 7) : 7;
+  return typeof days === "number"
+    ? Math.max(days, LEAST_FILE_VERSION_DAYS)
+    : LEAST_FILE_VERSION_DAYS;
 }
 
 /** `text` as a label's value, which Google takes in few characters. */

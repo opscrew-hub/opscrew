@@ -1,7 +1,13 @@
 import { createHash } from "node:crypto";
 import type { FetchLike, ManagedCloudDumpUpload } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
-import { createAzureConnector } from "./index";
+import { MOST_DUMP_BYTES } from "./dump-upload";
+import { AZURE_MANAGED_PROVIDER, createAzureConnector } from "./index";
+
+it("tells a move its limit for a dump and the versions that it makes (#664)", () => {
+  expect(AZURE_MANAGED_PROVIDER.mostDumpBytes).toBe(MOST_DUMP_BYTES);
+  expect(AZURE_MANAGED_PROVIDER.newDatabaseVersions).toEqual({ postgres: "17", mysql: "8.4" });
+});
 
 const HOST = "crshopprod0a1b2c3d.azurecr.io";
 const VAULT = "https://kd-shop-prod-0a1b2c3d.vault.azure.net";

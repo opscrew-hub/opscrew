@@ -7,7 +7,7 @@ import type { ProjectFacts, Requirements } from "@opscrew/plan-schema";
 import { gcpAppServices } from "./app-services";
 import { createGcpConnector, GcpProviderError } from "./connector";
 import { designGcpTarget } from "./design";
-import { renderGcpHcl } from "./hcl";
+import { NEW_DATABASE_VERSIONS, renderGcpHcl } from "./hcl";
 import { applyGcpOverrides, parseGcpSetFlag } from "./overrides";
 import { GCP_REGIONS, gcpServerSizes } from "./pricing";
 import { StandaloneGcpTargetSchema } from "./schema";
@@ -91,6 +91,7 @@ export const GCP_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
   credentials: GCP_CREDENTIALS_SPEC,
   regions: GCP_REGIONS,
   presets: ["lean", "balanced", "production-ha"],
+  newDatabaseVersions: NEW_DATABASE_VERSIONS,
   createConnector: createGcpConnector,
   designTarget: (input) => {
     const res = designGcpTarget({

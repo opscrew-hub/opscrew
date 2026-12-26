@@ -12,7 +12,7 @@ import { createAwsConnector } from "./connector";
 import { designAwsTarget } from "./design";
 import { ecsAutoscaleConfig, ecsAutoscaleSummary } from "./ecs-autoscale";
 import { awsServerSizes } from "./ecs-task";
-import { renderAwsHcl } from "./hcl";
+import { NEW_DATABASE_VERSIONS, renderAwsHcl } from "./hcl";
 import { applyAwsOverrides, parseAwsSetFlag } from "./overrides";
 import { AWS_REGIONS } from "./pricing";
 import { renderAwsDeployWorkflow } from "./workflow";
@@ -99,6 +99,7 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
   credentials: AWS_CREDENTIALS_SPEC,
   regions: AWS_REGIONS,
   presets: ["lean", "balanced", "production-ha"],
+  newDatabaseVersions: NEW_DATABASE_VERSIONS,
   createConnector: createAwsConnector,
   designTarget: (input) => {
     const res = designAwsTarget({

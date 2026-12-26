@@ -37,6 +37,7 @@ import {
   OLD_VERSIONS_RULE,
 } from "../connector";
 import { azurePostgresExtensions } from "../extensions";
+import { LEAST_FILE_VERSION_DAYS } from "../files-program";
 import { type AzureProcesses, renderProcessesTf } from "../processes";
 import { requireAzureRelease } from "../release";
 import { azureDatabaseTls, hasOwnRegistry } from "../services";
@@ -1058,6 +1059,9 @@ locals {
 `;
 }
 
+/** The version of a new database; the package's definition says it too. */
+export const NEW_DATABASE_VERSIONS = { postgres: "17", mysql: "8.4" } as const;
+
 /** The versions that azurerm 5 takes in a Flexible Server's `version`. */
 const PROVIDER_VERSIONS = {
   mysql: ["5.7", "8.0.21", "8.4"],
@@ -1123,7 +1127,7 @@ ephemeral "random_password" "database" {
   resource_group_name               = azurerm_resource_group.app.name
   location                          = azurerm_resource_group.app.location
   sku_name                          = ${hclString(sku)}
-  version                           = ${hclString(deployedVersion ?? "8.4")}
+  version                           = ${hclString(deployedVersion ?? NEW_DATABASE_VERSIONS.mysql)}
 ${login}
 ${privateNetAttrs}
   backup_retention_days             = ${retention}
@@ -1187,7 +1191,7 @@ resource "azurerm_mysql_flexible_server_configuration" "tls" {
   name                              = "${serverName}"
   resource_group_name               = azurerm_resource_group.app.name
   location                          = azurerm_resource_group.app.location
-  version                           = ${hclString(deployedVersion ?? "17")}
+  version                           = ${hclString(deployedVersion ?? NEW_DATABASE_VERSIONS.postgres)}
   sku_name                          = ${hclString(sku)}
   storage_mb                        = ${storageGb * 1024}
 ${login}
@@ -1354,12 +1358,12 @@ resource "azurerm_private_dns_a_record" "${of}" {
 
 /**
  * How many days the storage keeps a file's old versions: as long as the database's backups, and never
- * under a week, which core counts on (`cloud-files.ts`).
+ * under {@link LEAST_FILE_VERSION_DAYS}.
  */
 function filesKeptDays({ components: { database } }: AzureTarget): number {
-  if (database === undefined) return 7;
+  if (database === undefined) return LEAST_FILE_VERSION_DAYS;
   const { backupRetentionDays: days } = azureDatabaseSize(database.service, database.config);
-  return Math.max(days, 7);
+  return Math.max(days, LEAST_FILE_VERSION_DAYS);
 }
 
 /** Takes `addresses` that the state holds out of it, and leaves what they are in the cloud. */

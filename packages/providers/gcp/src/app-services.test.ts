@@ -136,6 +136,11 @@ describe("the database and cache OpsCrew makes on Google Cloud (#540)", () => {
     },
   );
 
+  it("tells a move the versions that it makes (#664)", () => {
+    expect(GCP_MANAGED_PROVIDER.newDatabaseVersions).toEqual({ postgres: "17", mysql: "8.4" });
+    expect(GCP_MANAGED_PROVIDER.mostDumpBytes).toBeUndefined();
+  });
+
   it("lets Google refuse to turn an instance into another engine's", () => {
     const deployedDatabase = { engine: "postgres", version: "POSTGRES_16" } as const;
     const file = render(design(["mysql"]).target, { deployedDatabase })("database.tf");

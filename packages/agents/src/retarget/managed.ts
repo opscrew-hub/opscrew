@@ -47,6 +47,7 @@ import {
   movedCache,
   movedDatabase,
   requireMovable,
+  requireOlderDatabase,
 } from "./managed-check";
 import { enabledBeside } from "./managed-rest";
 import {
@@ -341,9 +342,6 @@ async function usesObjectStorage(deps: PhaseDeps): Promise<boolean> {
   );
 }
 
-/** The largest dump that the package of Azure takes: what fits on its data task's disk. */
-const MOST_AZURE_BYTES = 7 * 1024 ** 3;
-
 function summaryOf(
   old: DeployPlan,
   next: DeployPlan,
@@ -353,6 +351,8 @@ function summaryOf(
     data: MoveData[];
     /** The app keeps files in object storage. */
     files: boolean;
+    /** The cloud package's limit for a dump, when it has one. */
+    mostDumpBytes: number | undefined;
     warnings: readonly string[];
   },
 ): RetargetSummary {
@@ -393,9 +393,9 @@ function summaryOf(
   const one = beside.length === 1;
   const elsewhere = offsiteCopiesStay(old).trim();
   const notes = [
-    ...(next.target.provider === "azure" && bytes > MOST_AZURE_BYTES
+    ...(input.mostDumpBytes !== undefined && bytes > input.mostDumpBytes
       ? [
-          `${database?.name} takes ${sizeText(bytes)} on disk, and Azure's data task takes a dump of at most ${sizeText(MOST_AZURE_BYTES)}. A dump is often much smaller than its database; the trial copy tells, before your app stops.`,
+          `${database?.name} takes ${sizeText(bytes)} on disk, and ${cloud}'s data task takes a dump of at most ${sizeText(input.mostDumpBytes)}. A dump is often much smaller than its database; the trial copy tells, before your app stops.`,
         ]
       : []),
     ...(beside.length === 0
@@ -525,6 +525,7 @@ async function start(
 
   const phases = cloudPhases(provider);
   const { plugin, connector } = await phases.plugin(deps);
+  requireOlderDatabase(old, plugin.newDatabaseVersions, cloud);
   await requireManagedAccess(deps, plugin, connector);
   const lacks =
     movedDatabase(old) !== undefined && !movesData(connector)
@@ -638,6 +639,7 @@ async function start(
       cost: design.chosen.cost,
       data,
       files: await usesObjectStorage(deps),
+      mostDumpBytes: plugin.mostDumpBytes,
       warnings: design.warnings,
     });
     deps.reporter.info(summaryLines(old, summary, cloud));
