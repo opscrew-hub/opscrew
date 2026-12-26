@@ -943,7 +943,7 @@ ${controls ? "    if (next) syncRconConfig(next.rconPassword);\n    // The hello
     ws.on("open", () => {
       if (!authorized() || socket !== ws) return;
       delay = 1000;
-      ws.send(JSON.stringify({ type: "hello", app, environment: bounds.environment, ...pinHello(bounds, updatePins), actions: bounds.allowedActions${typed ? ", config: CONFIG_HELLO" : ""}${query ? ", ...queryHello(bounds)" : ""}${controls ? ", ...controlsHello()" : ""} }));
+      ws.send(JSON.stringify({ type: "hello", app, environment: bounds.environment, runtime: "linuxgsm", ...pinHello(bounds, updatePins), actions: bounds.allowedActions${typed ? ", config: CONFIG_HELLO" : ""}${query ? ", ...queryHello(bounds)" : ""}${controls ? ", ...controlsHello()" : ""} }));
     });
     ws.on("message", async (data, binary) => {
       if (!authorized() || socket !== ws) return;

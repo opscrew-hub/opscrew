@@ -709,6 +709,7 @@ describe("native LinuxGSM action agent (#381)", () => {
       type: "hello",
       app: "bot",
       environment: "prod",
+      runtime: "linuxgsm",
       actions: ["status", "start", "stop", "restart"],
     });
     s.execute
@@ -2453,7 +2454,13 @@ describe("native game query in status (feature 090)", () => {
 
   it("announces the query in its hello only with a query in the bounds", async () => {
     const game = await fakeGame();
-    const hello = { type: "hello", app: "bot", environment: "prod", actions: ACTIONS };
+    const hello = {
+      type: "hello",
+      app: "bot",
+      environment: "prod",
+      runtime: "linuxgsm",
+      actions: ACTIONS,
+    };
     expect(start(queried, queryBounds(game.port)).socket.frames[0]).toEqual({
       ...hello,
       query: { v: 1, protocol: "a2s" },
@@ -2466,6 +2473,7 @@ describe("native game query in status (feature 090)", () => {
     expect(queried.queryHello({})).toEqual({});
     const typed = start(both, queryBounds(game.port, { typed: true }));
     expect(typed.socket.frames[0]).toMatchObject({
+      runtime: "linuxgsm",
       config: { protocol: 1 },
       query: { v: 1, protocol: "a2s" },
     });
@@ -2487,6 +2495,7 @@ describe("native game query in status (feature 090)", () => {
     const game = await fakeGame();
     const a = start(older, queryBounds(game.port));
     expect(a.socket.frames[0]).not.toHaveProperty("query");
+    expect(a.socket.frames[0]).not.toHaveProperty("runtime");
     expect(await a.ask("q-16")).toEqual({
       type: "result",
       requestId: "q-16",

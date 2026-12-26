@@ -2166,6 +2166,10 @@ describe("the game-server agent's game query in status (feature 090)", () => {
       query: { v: 1, protocol: "a2s" },
     });
     expect(agent.queryHello(STATUS)).toEqual({});
+    expect(renderGameAgentScript()).toContain(
+      '{ type: "hello", app: bounds.app, environment: bounds.environment, runtime: "docker",',
+    );
+    expect(fixtureScript()).not.toContain('runtime: "docker"');
     expect(renderGameAgentScript({ query: true })).toContain(
       "actions: bounds.allowedActions, ...queryHello(bounds) }",
     );

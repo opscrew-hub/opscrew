@@ -1767,7 +1767,7 @@ ${controls ? "" : LOCAL_RATE_WINDOW}  let rateLimitAudited = false;
     });
     ws.addEventListener("open", () => {
       delayMs = 1000;
-      ws.send(JSON.stringify({ type: "hello", app: bounds.app, environment: bounds.environment, ...pinHello(bounds, true), actions: bounds.allowedActions${typed ? ", config: CONFIG_CAPABILITY" : ""}${query ? ", ...queryHello(bounds)" : ""}${controls ? ", ...controlsHello(bounds)" : ""} }));
+      ws.send(JSON.stringify({ type: "hello", app: bounds.app, environment: bounds.environment, runtime: "docker", ...pinHello(bounds, true), actions: bounds.allowedActions${typed ? ", config: CONFIG_CAPABILITY" : ""}${query ? ", ...queryHello(bounds)" : ""}${controls ? ", ...controlsHello(bounds)" : ""} }));
     });
     ws.addEventListener("message", async (event) => {
       const now = Date.now();
