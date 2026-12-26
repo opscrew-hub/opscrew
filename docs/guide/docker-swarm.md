@@ -174,6 +174,43 @@ managers), **your own Swarm over SSH supports multi-manager clusters (`managers 
   `opscrew-<app>`, runs `docker stack rm`, cleans up the stack files and `.opscrew/own-swarm.json`,
   and leaves your server, Swarm cluster, and named data volumes intact.
 
+## Reading logs
+
+`npx opscrew logs` works for an app on your own Docker Swarm over SSH and on a Swarm in Portainer,
+read-only, with every line masked by the redactor, and scoped strictly to this app's stack
+(`opscrew-<app>`, or the environment's stack name):
+
+```bash
+npx opscrew logs                             # the web process's latest 200 lines
+npx opscrew logs --service worker --tail 50  # a worker's latest 50 lines
+npx opscrew logs --service db --since 15m    # a backing service's lines of the last 15 minutes
+npx opscrew logs --service release           # the one-shot release command service
+npx opscrew logs --service db-init           # a service's one-time setup (<service>-init)
+npx opscrew logs --follow                    # stream new lines until Ctrl-C
+```
+
+- **What it reads:** the web process (`app`, default), enabled workers, cron (`cron` or any cron
+  job's name), companions, backing services, `edge` (the Caddy in the app's stack), and by name
+  also the one-shot services `release` and `<service>-init`. Tasks on all nodes of the Swarm are
+  included, the finished ones Swarm still keeps too (five finished tasks per replica by default).
+- **When a service isn't there right now:** a deploy adds `release` (which stays idle so its last
+  output remains readable) and `<service>-init` when the plan needs them, and a newly added part
+  isn't on the Swarm until the next deploy. When a requested service isn't in the stack yet,
+  `opscrew logs` says so plainly and lists the stack's services that are.
+- **When a node is unavailable:** if one node in the Swarm is down, `opscrew logs` still shows the
+  lines from the reachable nodes and notes which node could not be reached in the first line.
+  During `--follow`, a node that goes down over SSH simply stops sending lines; through Portainer
+  (which polls), `opscrew logs` notes the unavailable node once and keeps streaming from the
+  remaining nodes.
+- **How it reads:** over SSH, `docker service logs` on the Swarm manager after checking the
+  recorded Swarm cluster and data-node pin; in Portainer, through Portainer's Docker API with
+  `PORTAINER_API_KEY` (checking the manager and recorded node pin, and polling every 2 seconds when
+  following).
+- **Options:** `--tail`, `--since` and `--follow` work on both paths. `--failed` keeps no separate
+  `.failed-deploy/` file on a Swarm because Swarm rolls failed tasks back itself and keeps the logs
+  of the finished tasks Swarm still keeps on each service. The MCP tool `opscrew_logs` reads the
+  same Swarm services (without following), capped at 500 lines and 64 KiB.
+
 ## Moves
 
 OpsCrew doesn't move an app to or from a Swarm yet. [Moving to another provider](retarget.md) and
