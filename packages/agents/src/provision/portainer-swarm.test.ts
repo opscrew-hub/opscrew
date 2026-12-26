@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises";
 import {
   inspectPortainer,
   opscrewStackNames,
@@ -160,7 +159,7 @@ describe("from design to provision on a Swarm Portainer (FR-7509)", () => {
     const { plan } = await design();
     expect(plan.target).toMatchObject({ provider: "portainer", swarm: true });
     expect(plan.app.releaseCommand).toBeUndefined();
-    expect(serviceOf(plan, "postgres")?.options).toEqual({});
+    expect(serviceOf(plan, "postgres")?.options).toEqual({ logins: "separate" });
 
     const { stacks, fake } = await prepared(
       plan,
@@ -172,8 +171,8 @@ describe("from design to provision on a Swarm Portainer (FR-7509)", () => {
     expect(fake.swarmIds.get(`opscrew-${plan.app.name}`)).toBe(SWARM_ID);
   });
 
-  it("stops at design for an app with Postgres and a migration command, so provision never gets the plan", async () => {
-    const { deps, design } = await designedOnSwarm(
+  it("deploys the plan design writes for an app with Postgres and a migration command (#619)", async () => {
+    const { design } = await designedOnSwarm(
       nextPostgresFacts({
         build: {
           buildCommand: "npm run build",
@@ -182,12 +181,23 @@ describe("from design to provision on a Swarm Portainer (FR-7509)", () => {
         },
       }),
     );
-    await expect(design()).rejects.toMatchObject({
-      code: "PHASE_PRECONDITION",
-      message: expect.stringContaining("it uses a release command (app.releaseCommand)"),
-      hint: expect.stringContaining("run the migrations in the app's start command"),
-    });
-    await expect(readFile(deps.paths.files.plan, "utf8")).rejects.toThrow();
+    const { plan } = await design();
+    expect(plan.app.releaseCommand).toBe("npm run migrate");
+    const { stacks, fake } = await prepared(
+      plan,
+      { dataNodeId: NODE_ID },
+      { appNames: plan.app.env.map((variable) => variable.name) },
+    );
+    const result = await stacks.step({ tunnel_token: TUNNEL_TOKEN }, { planOnly: false });
+    expect(result.applied).toBe(true);
+    // The plan binds the file with the command in it, and Portainer gets the owner's password.
+    const { stack } = portainerSwarmStack(plan, {}, NODE_ID);
+    expect(stack.content).toContain("npm run migrate");
+    const app = result.plan.changes.find((change) => change.id === "app-stack");
+    expect(app?.params.stackSha256).toBe(sha256Hex(stack.content));
+    const env = fake.stacks.find((item) => item.Name === `opscrew-${plan.app.name}`)?.Env ?? [];
+    const owner = env.find(({ name }) => name.endsWith("_OWNER_PASSWORD"));
+    expect(owner?.value).toBeTruthy();
   });
 });
 

@@ -120,6 +120,12 @@ export const PORTAINER_IMAGE_PLACEHOLDER = "__OPSCREW_APP_IMAGE__";
 export const PORTAINER_VERSION_PLACEHOLDER = "__OPSCREW_APP_VERSION__";
 
 /**
+ * Stands for what tells one deploy's one-time setups and release command from the last one's
+ * (`OPSCREW_RUN`), in a Swarm stack's template: the deploy workflow writes its run and attempt.
+ */
+export const PORTAINER_RUN_PLACEHOLDER = "__OPSCREW_RUN__";
+
+/**
  * Stands for the `release` service's switch (`OPSCREW_RELEASE`) in the template: the deploy
  * workflow writes `run`, and `skip` for a rollback, whose release command never runs.
  */
@@ -427,11 +433,17 @@ function checkImage(image: string): string {
  * The template with the image filled in, exactly as the deploy workflow's deploy writes it to the
  * deploy branch: every {@link PORTAINER_IMAGE_PLACEHOLDER} becomes `image`, every
  * {@link PORTAINER_VERSION_PLACEHOLDER} its {@link portainerImageVersion}, and
- * {@link PORTAINER_RELEASE_PLACEHOLDER} `run` (a rollback writes `skip`).
+ * {@link PORTAINER_RELEASE_PLACEHOLDER} `run` (a rollback writes `skip`). On a Swarm, every
+ * {@link PORTAINER_RUN_PLACEHOLDER} becomes `run`, the deploy's own.
  */
-export function fillPortainerStack(template: string, image: string): string {
+export function fillPortainerStack(
+  template: string,
+  image: string,
+  run = portainerImageVersion(image),
+): string {
   const version = portainerImageVersion(image);
   return template
+    .replaceAll(PORTAINER_RUN_PLACEHOLDER, run)
     .replaceAll(PORTAINER_IMAGE_PLACEHOLDER, image)
     .replaceAll(PORTAINER_VERSION_PLACEHOLDER, version)
     .replaceAll(PORTAINER_RELEASE_PLACEHOLDER, "run");

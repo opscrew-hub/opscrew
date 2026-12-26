@@ -53,6 +53,7 @@ import { PHP_DEPLOY_TIMEOUT_SECONDS, phpRuntimeOf } from "../php/server";
 import { IMAGES } from "../pins";
 import {
   PORTAINER_IMAGE_PLACEHOLDER,
+  PORTAINER_RUN_PLACEHOLDER,
   PORTAINER_STACK_VARIABLES,
   PORTAINER_VERSION_PLACEHOLDER,
   portainerImageVersion,
@@ -95,6 +96,12 @@ import {
   swarmReleaseIdle,
 } from "./one-shot";
 import { isOwnSwarmPlan } from "./own";
+import {
+  type StageServices,
+  stageFunctions,
+  stageServiceNames,
+  stageTasksQuery,
+} from "./stage-state";
 
 /** Swarm stack file name inside the app's runtime directory. */
 export const SWARM_STACK_FILE = "swarm-stack.yaml";
@@ -168,8 +175,30 @@ export interface RenderedSwarmStack {
    * the stack file; with `external` created in the Swarm under their `name` before the stack.
    */
   configs: SwarmConfig[];
-  /** Absent for a plan with neither a one-time setup nor a release command. */
+  /**
+   * On the user's own Swarm, for a plan with a one-time setup or a release command. For a Swarm in
+   * Portainer the deploy workflow makes the stages (`workflow/portainer-stages.ts`).
+   */
   stages?: SwarmStages;
+}
+
+/**
+ * What each line of the running `release` service starts with at the end of a stack template for
+ * Portainer. In a comment, so the stack file rests with the idle `release`; the deploy workflow puts
+ * these lines in its place while the command runs, and the approved plan binds them with the file.
+ */
+export const SWARM_RELEASE_MARK = "#release# ";
+
+/** `block`, the service `release` as it runs the command, as the comment that ends the template. */
+function releaseComment(block: string): string {
+  return [
+    "# While the release command runs, the deploy workflow puts this in place of `release` above.",
+    ...block
+      .trimEnd()
+      .split("\n")
+      .map((line) => `${SWARM_RELEASE_MARK}  ${line}`),
+    "",
+  ].join("\n");
 }
 
 /** Keys that `docker stack deploy` ignores or rejects in Swarm mode. */
@@ -273,6 +302,14 @@ export function swarmOneShots(plan: DeployPlan): string[] {
   ];
 }
 
+/** The services of `plan`'s stack that keep the app's data, with what stands in front of one. */
+export function swarmDataServices(plan: DeployPlan): string[] {
+  return Object.keys(
+    renderServices(plan, { kind: "portainer", environment: swarmServiceEnvironment(plan) })
+      .services,
+  );
+}
+
 /** The enabled services of `plan` with a one-time setup, each with its steps. */
 function swarmSetups(plan: DeployPlan): { service: PlanService; steps: ServiceInitStep[] }[] {
   return enabledServices(plan)
@@ -296,11 +333,15 @@ function unsupported(
 ): { problem: string; fix: string }[] {
   const file = planFilePath(plan);
   const found: { problem: string; fix: string }[] = [];
-  if (plan.app.releaseCommand !== undefined && !isOwnSwarmPlan(plan)) {
+  if (
+    plan.app.releaseCommand !== undefined &&
+    !isOwnSwarmPlan(plan) &&
+    (web.mode === "none" || plan.dns.domain === undefined)
+  ) {
     found.push({
       problem:
-        "a release command (app.releaseCommand), which a Swarm stack cannot run before the new version starts",
-      fix: `run the migrations in the app's start command instead of app.releaseCommand (${file})`,
+        "a release command (app.releaseCommand) and no site that GitHub can reach, which is how the deploy workflow learns that the command has ended and the new version may start",
+      fix: `give the app a domain that answers on the internet (\`opscrew interview\`), or run the migrations in the app's start command instead of app.releaseCommand (${file})`,
     });
   }
   for (const service of enabledServices(plan)) {
@@ -559,17 +600,30 @@ export function hasSwarmCaddyCapabilities(spec: Record<string, unknown>): boolea
 }
 
 /**
- * The two reads of Docker's API that `swarm-status` passes, about the app's service of the stack
- * `stack` (`<stack>_app`): the service, and its tasks Swarm keeps running, with exactly this query
- * string (the stamp sends it as it is here, and anything else gets 403).
+ * The reads of Docker's API that `swarm-status` passes, about services of the stack `stack`: the
+ * app's (`<stack>_app`), and its tasks Swarm keeps running, with exactly this query string (the
+ * stamp sends it as it is here, and anything else gets 403); with `stage`, also each of its services
+ * and that one's tasks (`stage-state.ts`).
  */
-function statusReads(stack: string): { service: string; tasks: string; tasksQuery: string } {
+function statusReads(
+  stack: string,
+  stage: StageServices | undefined,
+): {
+  service: string;
+  tasks: string;
+  tasksQuery: string;
+  stage: { path: string; query: string }[];
+} {
   const app = `${stack}_app`;
   const filters = JSON.stringify({ service: { [app]: true }, "desired-state": { running: true } });
   return {
     service: `/services/${app}`,
     tasks: "/tasks",
     tasksQuery: `filters=${encodeURIComponent(filters)}`,
+    stage: (stage === undefined ? [] : stageServiceNames(stage)).map((name) => ({
+      path: `/services/${stack}_${name}`,
+      query: stageTasksQuery(`${stack}_${name}`),
+    })),
   };
 }
 
@@ -578,11 +632,14 @@ function statusReads(stack: string): { service: string; tasks: string; tasksQuer
  * `GET` and `HEAD` of {@link statusReads} reach the manager's Docker socket, anything else gets
  * 403. No admin API, no certificates and no saved configuration.
  */
-function statusCaddyfile(stack: string): string {
-  const reads = statusReads(stack);
+function statusCaddyfile(stack: string, stage: StageServices | undefined): string {
+  const reads = statusReads(stack, stage);
   const pass = ["\t\treverse_proxy unix//var/run/docker.sock", "\t}"];
   return [
     `# Generated by OpsCrew: two reads of Docker's API about the service ${stack}_app, for the stamp`,
+    ...(reads.stage.length === 0
+      ? []
+      : ["# and the same two about each service a deploy waits for before its new version,"]),
     "# that serves the app's version. Anything else (another service, any change, a container, an",
     "# unfiltered list of tasks) gets 403.",
     "{",
@@ -594,12 +651,12 @@ function statusCaddyfile(stack: string): string {
     `http://:${STATUS_PORT} {`,
     "\t@service {",
     "\t\tmethod GET HEAD",
-    `\t\tpath ${reads.service}`,
+    `\t\tpath ${[reads.service, ...reads.stage.map(({ path }) => path)].join(" ")}`,
     "\t}",
     "\t@tasks {",
     "\t\tmethod GET HEAD",
     `\t\tpath ${reads.tasks}`,
-    `\t\tvars {http.request.uri.query} ${reads.tasksQuery}`,
+    `\t\tvars {http.request.uri.query} ${[reads.tasksQuery, ...reads.stage.map(({ query }) => query)].join(" ")}`,
     "\t}",
     "\thandle @service {",
     ...pass,
@@ -664,9 +721,12 @@ export function isSwarmStatusService(spec: Record<string, unknown>): boolean {
  * - nothing otherwise, nor when a read fails: an update still running, tasks of both images, or a
  *   rollback of an earlier deploy.
  * A failure an earlier stamp wrote goes when it starts, so it never stops another deploy's wait.
+ *
+ * With `stage`, for a stack Portainer deploys in stages, the file's second line is how far the stage
+ * is (`stage-state.ts`); the first is still the version's.
  */
-function stampLoop(stack: string): string {
-  const reads = statusReads(stack);
+function stampLoop(stack: string, stage: StageServices | undefined): string {
+  const reads = statusReads(stack, undefined);
   const api = `http://swarm-status:${STATUS_PORT}`;
   return [
     `api=${api}`,
@@ -674,10 +734,23 @@ function stampLoop(stack: string): string {
     'case "$(cat /version/version 2>/dev/null)" in failed\\ *) rm -f /version/version ;; esac',
     "seen=",
     "last=",
-    "write() {",
-    '  [ "$1" = "$last" ] && return',
-    '  printf \'%s\\n\' "$1" > /version/version.tmp && mv /version/version.tmp /version/version && last="$1"',
-    "}",
+    ...(stage === undefined
+      ? [
+          "write() {",
+          '  [ "$1" = "$last" ] && return',
+          '  printf \'%s\\n\' "$1" > /version/version.tmp && mv /version/version.tmp /version/version && last="$1"',
+          "}",
+        ]
+      : [
+          'version="$(head -n 1 /version/version 2>/dev/null)"',
+          'last="$version|"',
+          'write() { version="$1"; }',
+          "save() {",
+          '  [ "$version|$line" = "$last" ] && return',
+          '  printf \'%s\\n%s\\n\' "$version" "$line" > /version/version.tmp && mv /version/version.tmp /version/version && last="$version|$line"',
+          "}",
+          ...stageFunctions(stack, stage),
+        ]),
     "images() {",
     '  grep -o \'"ContainerSpec":{"Image":"[^"]*"\'',
     "}",
@@ -700,6 +773,7 @@ function stampLoop(stack: string): string {
     '      case "$state" in paused | rollback_*) write "failed $state $OPSCREW_APP_VERSION" ;; esac',
     "    fi",
     "  fi",
+    ...(stage === undefined ? [] : ["  stage", "  save"]),
     `  sleep ${STAMP_INTERVAL}`,
     "done",
   ].join("\n");
@@ -713,12 +787,17 @@ function stampLoop(stack: string): string {
  * change from one image to the next, so Caddy keeps running. It runs as root, which owns the new
  * volume, with no capabilities, and reaches only `swarm-status`.
  */
-function stampService(stack: string, image: string, version: string): Record<string, unknown> {
+function stampService(
+  stack: string,
+  image: string,
+  version: string,
+  stage: StageServices | undefined,
+): Record<string, unknown> {
   return {
     image: IMAGES.curl.ref,
     user: "0:0",
     environment: { OPSCREW_APP_VERSION: version, OPSCREW_APP_IMAGE: image },
-    entrypoint: ["/bin/sh", "-c", composeLiteral(stampLoop(stack))],
+    entrypoint: ["/bin/sh", "-c", composeLiteral(stampLoop(stack, stage))],
     init: true,
     volumes: [`${VERSION_VOLUME}:/version`],
     read_only: true,
@@ -908,7 +987,7 @@ export function renderSwarmStack(
     options.image === undefined
       ? PORTAINER_VERSION_PLACEHOLDER
       : portainerImageVersion(options.image);
-  const run = options.run ?? version;
+  const run = options.run ?? (options.image === undefined ? PORTAINER_RUN_PLACEHOLDER : version);
   for (const { service, steps } of swarmSetups(plan)) {
     services[swarmInitService(service.name)] = swarmInit(
       service,
@@ -974,13 +1053,18 @@ export function renderSwarmStack(
     // The stamp writes the version once Swarm runs the new image, reading the app's service
     // through `swarm-status`; the two share the `status` network, and nothing else is on it.
     const stack = portainerStackName(plan);
-    services.stamp = toSwarmService(stampService(stack, image, version), {
+    const setups = swarmSetups(plan).map(({ service }) => swarmInitService(service.name));
+    const stage: StageServices | undefined =
+      isOwnSwarmPlan(plan) || (setups.length === 0 && releaseCommand === undefined)
+        ? undefined
+        : { data: Object.keys(backing.services), setups, release: releaseCommand !== undefined };
+    services.stamp = toSwarmService(stampService(stack, image, version, stage), {
       fallbackMemoryMb: STAMP_MEMORY_MB,
       placement: { replicas: 1, stopFirst: true, pinned: true },
       dataNodeId,
       networks: [STATUS_NETWORK],
     });
-    files.set(SWARM_STATUS_SERVICE, statusCaddyfile(stack));
+    files.set(SWARM_STATUS_SERVICE, statusCaddyfile(stack, stage));
     services[SWARM_STATUS_SERVICE] = toSwarmService(statusService(), {
       fallbackMemoryMb: STATUS_MEMORY_MB,
       placement: { replicas: 1, stopFirst: true, pinned: true, manager: true },
@@ -1050,7 +1134,31 @@ export function renderSwarmStack(
     ].join("\n");
   const text = (body: Record<string, unknown>) =>
     stringify(body, { lineWidth: 0, aliasDuplicateObjects: false });
-  const content = `${header(" --prune")}\n${text(doc)}`;
+  const release =
+    releaseCommand === undefined
+      ? undefined
+      : swarmRelease(
+          {
+            image,
+            environment: appEnv,
+            ...appVolumes(plan),
+            cap_drop: ["ALL"],
+            ...appCapAdd(plan),
+          },
+          {
+            start: oneOffStart(plan, releaseCommand),
+            owner: releaseVariables(plan, swarmStackRef),
+            run,
+            memoryMb: plan.app.memoryMb,
+            dataNodeId: appHasLocalVolumes ? dataNodeId : undefined,
+          },
+        );
+  const content = [
+    `${header(" --prune")}\n${text(doc)}`,
+    release === undefined || isOwnSwarmPlan(plan)
+      ? ""
+      : releaseComment(text({ [SWARM_RELEASE_SERVICE]: release })),
+  ].join("");
 
   /** A stack file with only `some` of the services, and what they name. */
   const partial = (some: Record<string, Record<string, unknown>>): string => {
@@ -1079,34 +1187,15 @@ export function renderSwarmStack(
   const setups = swarmSetups(plan).map(({ service }) => swarmInitService(service.name));
   const first = new Set([...Object.keys(backing.services), ...setups, SWARM_RELEASE_SERVICE]);
   const stages: SwarmStages | undefined =
-    setups.length === 0 && releaseCommand === undefined
+    !isOwnSwarmPlan(plan) || (setups.length === 0 && releaseCommand === undefined)
       ? undefined
       : {
           before: partial(
             Object.fromEntries(Object.entries(services).filter(([name]) => first.has(name))),
           ),
-          ...(releaseCommand === undefined
+          ...(release === undefined
             ? {}
-            : {
-                release: partial({
-                  [SWARM_RELEASE_SERVICE]: swarmRelease(
-                    {
-                      image,
-                      environment: appEnv,
-                      ...appVolumes(plan),
-                      cap_drop: ["ALL"],
-                      ...appCapAdd(plan),
-                    },
-                    {
-                      start: oneOffStart(plan, releaseCommand),
-                      owner: releaseVariables(plan, swarmStackRef),
-                      run,
-                      memoryMb: plan.app.memoryMb,
-                      dataNodeId: appHasLocalVolumes ? dataNodeId : undefined,
-                    },
-                  ),
-                }),
-              }),
+            : { release: partial({ [SWARM_RELEASE_SERVICE]: release }) }),
         };
   return {
     stack: {

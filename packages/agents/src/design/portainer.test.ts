@@ -477,7 +477,7 @@ describe("runDesign on a Docker Swarm in Portainer (FR-7513)", () => {
     expect(serviceOf((await runDesign(deps)).plan, "postgres")?.options).toEqual({});
   });
 
-  it("stops at a release command, detected or the user's, saying the way through, and writes no plan (FR-7509)", async () => {
+  it("takes a release command, and stops at one without a site GitHub reaches, saying the way through (#619)", async () => {
     const migrating = nextPostgresFacts({
       build: {
         buildCommand: "npm run build",
@@ -489,7 +489,14 @@ describe("runDesign on a Docker Swarm in Portainer (FR-7513)", () => {
     const single = await setup(onCloudflare(), CONNECTION, migrating);
     expect((await runDesign(single)).plan.app.releaseCommand).toBe("npm run migrate");
 
-    const deps = await setup(onCloudflare(), { ...CONNECTION, swarm: true }, migrating);
+    const swarm = await setup(onCloudflare(), { ...CONNECTION, swarm: true }, migrating);
+    expect((await runDesign(swarm)).plan.app.releaseCommand).toBe("npm run migrate");
+
+    const deps = await setup(
+      onCloudflare({ domain: undefined, dnsProvider: "none" }),
+      { ...CONNECTION, redeploy: "updater", web: { mode: "proxy", port: 8080 }, swarm: true },
+      migrating,
+    );
     const error = await runDesign(deps).catch((e: unknown) => e);
     expect(error).toMatchObject({
       code: "PHASE_PRECONDITION",

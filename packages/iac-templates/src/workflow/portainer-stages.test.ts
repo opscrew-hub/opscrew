@@ -1,0 +1,438 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: bash syntax, not JavaScript templates.
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { parse } from "yaml";
+import { testContext } from "../__fixtures__/plans";
+import {
+  fillPortainerStack,
+  portainerImageVersion,
+  renderPlaceholderStack,
+} from "../portainer-target";
+import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
+import { renderSwarmStack } from "../swarm";
+import { renderWorkflow } from "./index";
+import { PORTAINER_STAGE_MARK } from "./portainer-stages";
+
+/*
+ * Runs the deploy job of a Portainer Swarm in bash, step by step as GitHub does, with a real local
+ * Git remote. `curl` stands for the site and Portainer: it answers from the file on the deploy
+ * branch, as the stack's stamp would once Portainer deployed it.
+ */
+
+type Step = {
+  id?: string;
+  name?: string;
+  if?: string;
+  run?: string;
+  env?: Record<string, string>;
+};
+type Stack = {
+  services: Record<string, { image: string; environment?: Record<string, string> }>;
+  volumes?: Record<string, unknown>;
+  configs?: Record<string, { name: string }>;
+};
+
+const ctx = testContext();
+const V1 = `ghcr.io/acme/shop@sha256:${"a".repeat(64)}`;
+const V2 = `ghcr.io/acme/shop@sha256:${"b".repeat(64)}`;
+
+function swarmPlan(
+  o: Parameters<typeof portainerTestPlan>[0] = {},
+  services: (plan: DeployPlan) => DeployPlan["services"] = (plan) =>
+    plan.services.map((service) =>
+      service.kind === "postgres" ? { ...service, options: { logins: "separate" } } : service,
+    ),
+): DeployPlan {
+  const plan = portainerTestPlan({ postgres: true, web: { mode: "caddy" }, ...o });
+  return DeployPlanSchema.parse({
+    ...plan,
+    target: { ...plan.target, swarm: true },
+    deploy: { ...plan.deploy, snapshots: false },
+    services: services(plan),
+  });
+}
+
+const releasing = swarmPlan({ redeploy: "cloudflare", releaseCommand: "npm run migrate" });
+const template = (plan: DeployPlan) =>
+  renderSwarmStack(plan, ctx, { configs: "external", dataNodeId: "x7g2m9k4p1q8r5t3v6w0y2z4a" })
+    .stack.content;
+const deploySteps = (plan: DeployPlan) =>
+  parse(renderWorkflow(plan, ctx).content).jobs.deploy.steps as Step[];
+
+const FAKES = [
+  'sleep() { echo x >> "$WORK/sleeps"; }',
+  "curl() {",
+  '  local url="${*: -1}" n file app version run',
+  '  if [[ " $* " == *" -w %{http_code} "* ]]; then',
+  '    n=$(( $(cat "$WORK/webhook-count" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$WORK/webhook-count"',
+  "    local codes=(${WEBHOOK_CODES:-204})",
+  "    printf '%s' \"${codes[$(( n <= ${#codes[@]} ? n - 1 : ${#codes[@]} - 1 ))]}\"",
+  "    return 0",
+  "  fi",
+  '  if [[ "$url" != */.well-known/opscrew-version ]]; then return 0; fi',
+  "  git fetch -q origin +refs/heads/opscrew-deploy:refs/fake/deploy",
+  '  file="$(git show refs/fake/deploy:compose.yaml)"',
+  "  app=\"$(sed -n '/^  app:$/,/^  [a-z]/p' <<< \"$file\" | grep -o 'sha256:[0-9a-f]\\{12\\}' | head -n 1)\"",
+  '  version="${app#sha256:}"',
+  "  run=\"$(grep -v '^#' <<< \"$file\" | sed -n 's/^ *OPSCREW_RUN: //p' | head -n 1)\"",
+  "  if grep -q '^ *OPSCREW_RELEASE: run$' <<< \"$file\"; then",
+  '    printf \'%s\\n%s\\n\' "$version" "$run ${RELEASE:-released}"',
+  "  else",
+  '    printf \'%s\\n%s\\n\' "$version" "$run ${BEFORE:-ready}"',
+  "  fi",
+  "}",
+].join("\n");
+
+let work = "";
+const at = (...parts: string[]) => join(work, ...parts).replaceAll("\\", "/");
+
+function bashWorks(): boolean {
+  const probe = spawnSync("bash", ["-c", "git --version >/dev/null && awk 'BEGIN{print \"ok\"}'"], {
+    encoding: "utf8",
+  });
+  return probe.status === 0 && probe.stdout.trim() === "ok";
+}
+
+const gitEnv = () => ({
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: join(work, "gitconfig"),
+  GIT_AUTHOR_NAME: "OpsCrew Test",
+  GIT_AUTHOR_EMAIL: "test@example.invalid",
+  GIT_COMMITTER_NAME: "OpsCrew Test",
+  GIT_COMMITTER_EMAIL: "test@example.invalid",
+});
+
+function git(args: string[], input?: string): string {
+  const result = spawnSync("git", args, {
+    cwd: join(work, "repo"),
+    env: { ...process.env, ...gitEnv() },
+    encoding: "utf8",
+    ...(input === undefined ? {} : { input }),
+  });
+  if (result.status !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+  return result.stdout.trim();
+}
+
+/** Every file the deploy branch held, the oldest first, each with its commit's subject. */
+function history(): { subject: string; text: string; stack: Stack }[] {
+  git(["fetch", "-q", "origin", "+refs/heads/opscrew-deploy:refs/test/deploy"]);
+  return git(["rev-list", "--reverse", "refs/test/deploy"])
+    .split("\n")
+    .map((sha) => {
+      const text = git(["show", `${sha}:compose.yaml`]);
+      return {
+        subject: git(["log", "-1", "--format=%s", sha]),
+        text,
+        stack: parse(text) as Stack,
+      };
+    });
+}
+
+/** A commit with `content` on the deploy branch, as provision's placeholder. */
+function pushBranch(content: string): void {
+  writeFileSync(join(work, "file.yaml"), content);
+  const blob = git(["hash-object", "-w", join(work, "file.yaml")]);
+  const tree = git(["mktree"], `100644 blob ${blob}\tcompose.yaml\n`);
+  const commit = git(["commit-tree", tree, "-m", "provision"]);
+  git(["push", "-q", "origin", `${commit}:refs/heads/opscrew-deploy`]);
+}
+
+const useTemplate = (content: string) =>
+  writeFileSync(join(work, "repo", "opscrew", "runtime", "compose.yaml"), content);
+
+let runs = 0;
+
+/**
+ * Runs the job as GitHub does: each step whose `if:` holds, with the outputs and outcomes of the
+ * ones before; `failure()` once one failed. Answers what ran, and all output.
+ */
+function deploy(
+  plan: DeployPlan,
+  image: string,
+  env: Record<string, string> = {},
+): { failed: boolean; ran: string[]; output: string } {
+  runs += 1;
+  for (const name of ["webhook-count", "sleeps"]) rmSync(join(work, name), { force: true });
+  const state: Record<string, { outputs: Record<string, string>; outcome: string }> = {};
+  let failed = false;
+  let output = "";
+  const ran: string[] = [];
+  const evaluate = (expression: string) =>
+    new Function("steps", "failure", "cancelled", "success", `return (${expression});`)(
+      new Proxy(state, {
+        get: (all, id: string) => {
+          const step = all[id];
+          return { outcome: step?.outcome ?? "skipped", outputs: { ...step?.outputs } };
+        },
+      }),
+      () => failed,
+      () => false,
+      () => !failed,
+    );
+  for (const step of deploySteps(plan)) {
+    if (step.run === undefined) continue;
+    const condition = step.if ?? "success()";
+    const holds = evaluate(condition) && (!failed || /failure\(\)/.test(condition));
+    if (!holds) continue;
+    const name = step.id ?? step.name ?? "";
+    ran.push(name);
+    rmSync(join(work, "output"), { force: true });
+    const values = Object.fromEntries(
+      Object.entries(step.env ?? {}).map(([key, value]) => [
+        key,
+        /^\$\{\{ steps\./.test(value) ? String(evaluate(value.slice(3, -2)) ?? "") : value,
+      ]),
+    );
+    const result = spawnSync("bash", ["-e", "-c", `${FAKES}\n${step.run}`], {
+      cwd: join(work, "repo"),
+      env: {
+        ...process.env,
+        ...gitEnv(),
+        ...values,
+        WORK: at(),
+        RUNNER_TEMP: at("runner"),
+        GITHUB_OUTPUT: at("output"),
+        GITHUB_STEP_SUMMARY: at("summary"),
+        GITHUB_SHA: "0123456789abcdef0123456789abcdef01234567",
+        GITHUB_RUN_ID: String(1000 + runs),
+        GITHUB_RUN_ATTEMPT: "1",
+        IMAGE: image,
+        MODE: "deploy",
+        ACCESS_CLIENT_ID_NEW: "",
+        ...env,
+      },
+      encoding: "utf8",
+    });
+    output += `${result.stdout}${result.stderr}`;
+    const file = join(work, "output");
+    state[name] = {
+      outcome: result.status === 0 ? "success" : "failure",
+      outputs: Object.fromEntries(
+        (existsSync(file) ? readFileSync(file, "utf8") : "")
+          .split("\n")
+          .filter((line) => line.includes("="))
+          .map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]),
+      ),
+    };
+    failed ||= result.status !== 0;
+  }
+  return { failed, ran, output };
+}
+
+const timeout = 120_000;
+const images = (stack: Stack) =>
+  Object.fromEntries(Object.entries(stack.services).map(([name, { image }]) => [name, image]));
+
+describe.skipIf(!bashWorks())("a Portainer Swarm's deploy in stages (bash + git)", () => {
+  beforeEach(() => {
+    work = mkdtempSync(join(tmpdir(), "opscrew-portainer-stages-"));
+    writeFileSync(join(work, "gitconfig"), "");
+    mkdirSync(join(work, "runner"));
+    const origin = join(work, "origin.git");
+    spawnSync("git", ["init", "-q", "--bare", origin], { env: { ...process.env, ...gitEnv() } });
+    mkdirSync(join(work, "repo"));
+    git(["init", "-q", "-b", "main"]);
+    mkdirSync(join(work, "repo", "opscrew", "runtime"), { recursive: true });
+    useTemplate(template(releasing));
+    git(["remote", "add", "origin", `file://${at("origin.git")}`]);
+    pushBranch(renderPlaceholderStack(releasing).content);
+  });
+  afterEach(() => {
+    rmSync(work, { recursive: true, force: true });
+  });
+
+  it(
+    "first starts the data and its setup, then the release command, then the app",
+    () => {
+      const first = deploy(releasing, V1);
+      expect(first.failed, first.output).toBe(false);
+      const [, before, release, app, ...rest] = history();
+      expect(rest).toEqual([]);
+      // Before the first version the placeholder sleeps on; nothing of the app's image is there.
+      expect(before?.text.startsWith(PORTAINER_STAGE_MARK)).toBe(true);
+      expect(Object.keys(before?.stack.services ?? {})).toEqual(
+        expect.arrayContaining(["app", "db", "db-init", "release", "stamp", "caddy"]),
+      );
+      expect(before?.text).not.toContain(`image: ${V1}`);
+      expect(before?.stack.services.release?.environment?.OPSCREW_RELEASE).toBe("skip");
+      // The release command, in the new image, with the owner's login, beside what was there.
+      expect(release?.stack.services.release).toMatchObject({
+        image: V1,
+        environment: { OPSCREW_RELEASE: "run", OPSCREW_RUN: "1001-1" },
+      });
+      expect(release?.stack.services.release?.environment?.DATABASE_URL).toContain("app_owner");
+      expect({ ...release?.stack.services, release: undefined }).toEqual({
+        ...before?.stack.services,
+        release: undefined,
+      });
+      // At rest: the template with the image, as every other deploy leaves it.
+      expect(app?.text).toBe(fillPortainerStack(template(releasing), V1, "1001-1").trimEnd());
+      expect(app?.stack.services.release?.environment?.OPSCREW_RELEASE).toBe("skip");
+    },
+    timeout,
+  );
+
+  it(
+    "keeps the version that runs, with its own settings, until the release command is done",
+    () => {
+      expect(deploy(releasing, V1).failed).toBe(false);
+      // The next plan: another database image, a new worker, and the app gets a variable less.
+      const next = swarmPlan({ redeploy: "cloudflare", releaseCommand: "npm run migrate" });
+      const changed = template({
+        ...next,
+        processes: {
+          ...next.processes,
+          workers: [{ name: "mail", command: "node mail.js", count: 1, source: "user" }],
+        },
+      }).replace(/(image: postgres:\S+)/g, "$1-new");
+      expect(changed).toContain("-new");
+      useTemplate(changed);
+      const one = history().at(-1);
+      const second = deploy(releasing, V2);
+      expect(second.failed, second.output).toBe(false);
+      const [before, release, app] = history().slice(-3);
+      for (const stage of [before, release]) {
+        expect(stage?.stack.services.app).toEqual(one?.stack.services.app);
+        expect(stage?.stack.services.caddy).toEqual(one?.stack.services.caddy);
+        expect(stage?.stack.services.db?.image).toContain("-new");
+        // What only the new version has waits for it.
+        expect(stage?.stack.services).not.toHaveProperty("mail");
+        // The stamp goes on with the version that runs.
+        expect(stage?.stack.services.stamp?.environment).toEqual(
+          one?.stack.services.stamp?.environment,
+        );
+      }
+      expect(release?.stack.services.release?.image).toBe(V2);
+      expect(images(app?.stack as Stack)).toMatchObject({ app: V2, mail: V2 });
+      // Image retention keeps the image that ran before.
+      expect(second.output).not.toContain("::error::");
+    },
+    timeout,
+  );
+
+  it(
+    "starts no new version when the release command fails, and rests without it",
+    () => {
+      expect(deploy(releasing, V1).failed).toBe(false);
+      const failed = deploy(releasing, V2, { RELEASE: "failed release 3" });
+      expect(failed.failed).toBe(true);
+      expect(failed.output).toContain(
+        "::error::The release command (app.releaseCommand) failed (exit code 3), so the new version was not started.",
+      );
+      expect(failed.output).toContain("`opscrew logs --service release` shows its output");
+      expect(failed.ran).not.toContain("write");
+      const [before, release, rest] = history().slice(-3);
+      expect(release?.stack.services.release?.environment?.OPSCREW_RELEASE).toBe("run");
+      expect(rest?.text).toBe(before?.text);
+      expect(rest?.stack.services.app?.image).toBe(V1);
+      expect(rest?.stack.services.release?.environment).not.toHaveProperty("DATABASE_URL");
+      // The fixed version deploys on top of that, with a run of its own.
+      const fixed = deploy(releasing, V2);
+      expect(fixed.failed, fixed.output).toBe(false);
+      expect(history().at(-1)?.stack.services.app?.image).toBe(V2);
+    },
+    timeout,
+  );
+
+  it(
+    "stops a release command that doesn't end, and says so",
+    () => {
+      const late = deploy(releasing, V1, { RELEASE: "running" });
+      expect(late.failed).toBe(true);
+      expect(late.output).toContain("didn't finish within 20 minutes, so OpsCrew stops it");
+      expect(history().at(-1)?.text).not.toContain("OPSCREW_RELEASE: run\n");
+      // It waited 25 minutes: the 20, and what the image's pull takes.
+      expect(readFileSync(join(work, "sleeps"), "utf8").trim().split("\n")).toHaveLength(150);
+    },
+    timeout,
+  );
+
+  it(
+    "goes back to the version before when a setup fails, and names it",
+    () => {
+      expect(deploy(releasing, V1).failed).toBe(false);
+      const one = history().at(-1);
+      const failed = deploy(releasing, V2, { BEFORE: "failed db-init 1" });
+      expect(failed.failed).toBe(true);
+      expect(failed.output).toContain("::error::The one-time setup of db failed (exit code 1)");
+      expect(failed.ran).not.toContain("release");
+      expect(history().at(-1)?.text).toBe(one?.text);
+      const paused = deploy(releasing, V2, { BEFORE: "failed db rollback_completed" });
+      expect(paused.output).toContain("Docker Swarm could not update db");
+    },
+    timeout,
+  );
+
+  it(
+    "deploys nothing for the version the branch holds, and a rollback without the release command",
+    () => {
+      expect(deploy(releasing, V1).failed).toBe(false);
+      const commits = history().length;
+      const again = deploy(releasing, V1);
+      expect(again.failed, again.output).toBe(false);
+      expect(again.output).toContain("already holds this version");
+      expect(again.ran).not.toContain("release");
+      expect(history()).toHaveLength(commits);
+      const back = deploy(releasing, V2, { MODE: "rollback" });
+      expect(back.failed, back.output).toBe(false);
+      expect(history()).toHaveLength(commits + 1);
+      expect(history().at(-1)?.text).toBe(
+        fillPortainerStack(template(releasing), V2, `${1000 + runs}-1`).trimEnd(),
+      );
+    },
+    timeout,
+  );
+
+  it(
+    "asks a Portainer that still finishes a deploy again, and stops when Access refuses it",
+    () => {
+      const busy = deploy(releasing, V1, { WEBHOOK_CODES: "409 409 204 409 204 409 204" });
+      expect(busy.failed, busy.output).toBe(false);
+      expect(readFileSync(join(work, "webhook-count"), "utf8").trim()).toBe("7");
+      const refused = deploy(releasing, V2, { WEBHOOK_CODES: "403" });
+      expect(refused.failed).toBe(true);
+      expect(refused.output).toContain("Cloudflare Access refused the deploy workflow's service");
+    },
+    timeout,
+  );
+
+  it(
+    "waits for a setup alone too, and in the updater mode asks nobody",
+    () => {
+      const plan = swarmPlan({ redeploy: "updater" });
+      useTemplate(template(plan));
+      const run = deploy(plan, V1);
+      expect(run.failed, run.output).toBe(false);
+      expect(run.ran).toEqual(["before", "ready", "write", "health"]);
+      expect(existsSync(join(work, "webhook-count"))).toBe(false);
+      expect(history()).toHaveLength(3);
+      expect(portainerImageVersion(V1)).toBe("a".repeat(12));
+    },
+    timeout,
+  );
+});
+
+describe("which deploys have stages", () => {
+  const ids = (plan: DeployPlan) => deploySteps(plan).flatMap(({ id }) => id ?? []);
+
+  it("is a Swarm with a one-time setup or a release command, and no other", () => {
+    expect(ids(releasing)).toEqual(
+      expect.arrayContaining(["before", "ready", "release", "released", "write"]),
+    );
+    const plain = swarmPlan({ redeploy: "cloudflare" }, (plan) => plan.services);
+    expect(ids(plain)).toEqual(["write", "redeploy", "health"]);
+    const standalone = portainerTestPlan({ redeploy: "cloudflare", releaseCommand: "x" });
+    expect(ids(standalone)).toEqual(["write", "redeploy", "health"]);
+  });
+
+  it("deploys nothing with a release command when GitHub can't reach the site", () => {
+    const proxied = swarmPlan({ web: { mode: "proxy", port: 8080 }, releaseCommand: "x" });
+    const before = deploySteps(proxied).find(({ id }) => id === "before");
+    expect(before?.env?.REACHABLE).toBe("${{ steps.probe.outputs.reachable }}");
+    expect(before?.run).toContain("GitHub cannot reach the site at");
+  });
+});

@@ -6,11 +6,13 @@ export {
   type RenderedSwarmStack,
   renderSwarmStack,
   requireSwarmStackSupport,
+  SWARM_RELEASE_MARK,
   SWARM_STACK_FILE,
   SWARM_STATUS_SERVICE,
   type SwarmConfig,
   type SwarmStackOptions,
   type SwarmStages,
+  swarmDataServices,
   swarmOneShots,
   swarmStackEnvKeys,
 } from "./stack";

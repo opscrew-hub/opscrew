@@ -21,6 +21,7 @@ import {
   isSwarmStatusService,
   renderSwarmStack,
   requireSwarmStackSupport,
+  SWARM_RELEASE_MARK,
   SWARM_STATUS_SERVICE,
   type SwarmStackOptions,
   swarmStackEnvKeys,
@@ -632,7 +633,7 @@ describe("renderSwarmStack", () => {
       app: { ...plain.app, releaseCommand: "bin/migrate --all" },
       processes: {
         ...plain.processes,
-        workers: [{ name: "mail", command: "node w.js", count: 1 }],
+        workers: [{ name: "mail", command: "node w.js", count: 1, source: "user" }],
       },
     });
     const { stack, stages, doc } = render(plan, { image: IMAGE, run: "7" });
@@ -682,6 +683,29 @@ describe("renderSwarmStack", () => {
       if (name === "db" || name === "db-init") continue;
       expect(JSON.stringify(service), name).not.toMatch(/OWNER_PASSWORD|app_owner/);
     }
+    // In Portainer the deploy workflow makes the stages, from the one file the plan binds: at rest
+    // too, with the running release in a comment.
+    const portainer = DeployPlanSchema.parse({
+      ...swarmPlan({ web: { mode: "caddy" }, releaseCommand: "bin/migrate --all" }),
+      services: plan.services,
+    });
+    const inPortainer = render(portainer);
+    expect(inPortainer.stages).toBeUndefined();
+    expect(inPortainer.doc.services.release).toMatchObject({
+      image: IMAGES.curl.ref,
+      environment: { OPSCREW_RELEASE: "skip", OPSCREW_RUN: "__OPSCREW_RUN__" },
+    });
+    const comment = inPortainer.stack.content
+      .split("\n")
+      .filter((line) => line.startsWith(SWARM_RELEASE_MARK))
+      .map((line) => line.slice(SWARM_RELEASE_MARK.length));
+    const commented = (parse(`services:\n${comment.join("\n")}\n`) as SwarmDoc).services.release;
+    expect(commented).toMatchObject({
+      image: "__OPSCREW_APP_IMAGE__",
+      environment: { OPSCREW_RELEASE: "run", OPSCREW_RUN: "__OPSCREW_RUN__" },
+      deploy: { restart_policy: { condition: "none", max_attempts: 1 } },
+    });
+    expect(url(commented)).toContain("app_owner");
     // Neither a setup nor a command: the one file it always was.
     const cacheOnly = noSnapshots(
       withServices([{ name: "cache", kind: "valkey", enabled: true }], { target }),
@@ -715,16 +739,19 @@ describe("renderSwarmStack", () => {
       expect(checked).toBe("rendered");
       return checked;
     };
-    expect(refusal(swarmPlan({ releaseCommand: "bin/migrate" }))).toMatch(
-      /cannot deploy shop to a Docker Swarm yet: it uses a release command/,
+    // Portainer's deploy workflow learns on the site whether the command has ended.
+    expect(refusal(swarmPlan({ releaseCommand: "bin/migrate" }))).toBe("rendered");
+    const unreachable = DeployPlanSchema.parse({
+      ...swarmPlan({ web: { mode: "proxy", port: 8080 }, releaseCommand: "bin/migrate" }),
+      dns: { provider: "none", proxied: false },
+    });
+    expect(refusal(unreachable)).toMatch(
+      /cannot deploy shop to a Docker Swarm yet: it uses a release command \(app\.releaseCommand\) and no site that GitHub can reach/,
     );
-    // The way through: the migrations in the app's start command, or a host without Swarm.
-    expect(() =>
-      requireSwarmStackSupport(swarmPlan({ releaseCommand: "bin/migrate" }), {}),
-    ).toThrow(
+    expect(() => requireSwarmStackSupport(unreachable, {})).toThrow(
       expect.objectContaining({
         hint: expect.stringMatching(
-          /run the migrations in the app's start command instead of app\.releaseCommand .*; or deploy it to a server or a Docker host without Swarm\.$/,
+          /give the app a domain that answers on the internet .*, or run the migrations in the app's start command instead of app\.releaseCommand .*; or deploy it to a server or a Docker host without Swarm\.$/,
         ),
       }),
     );
@@ -740,7 +767,7 @@ describe("renderSwarmStack", () => {
           ...named,
           processes: {
             ...named.processes,
-            workers: [{ name: "docs-init", command: "node w.js", count: 1 }],
+            workers: [{ name: "docs-init", command: "node w.js", count: 1, source: "user" }],
           },
         } as DeployPlan),
       ),
