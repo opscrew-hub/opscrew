@@ -23,7 +23,12 @@ import { withDesignedSnapshots } from "../design/snapshots";
 import { destroyOwnSwarm } from "../destroy/own-swarm";
 import { ownSwarmDrift } from "../drift/own-swarm";
 import { answersToOwnServer } from "../interview/own-server";
-import { readOwnSwarmPin, recordOwnSwarmPin } from "../own/swarm";
+import {
+  readOwnSwarmPin,
+  recordOwnSwarmPin,
+  requireNoOwnSwarmPin,
+  requireNoOwnSwarmStackOnHost,
+} from "../own/swarm";
 import { recordOwnServer } from "../shared";
 import { changeGenerated } from "../shared/app-secrets";
 import { writeAppValues } from "../values/record";
@@ -88,6 +93,7 @@ function swarmInspectStdout(opts: {
   nodes?: number;
   stacks?: { Name: string; Services: number }[];
   services?: { ID: string; Name: string; Replicas: string; Ports: string }[];
+  composeLines?: string[];
 }): string {
   const swarm = {
     LocalNodeState: opts.active === false ? "inactive" : "active",
@@ -104,6 +110,9 @@ function swarmInspectStdout(opts: {
     ...(opts.stacks ?? []).map((s) => JSON.stringify(s)),
     "---OPSCREW_SWARM_SERVICES---",
     ...(opts.services ?? []).map((s) => JSON.stringify(s)),
+    ...(opts.composeLines === undefined
+      ? []
+      : ["---OPSCREW_SWARM_COMPOSE---", ...opts.composeLines]),
     "",
   ].join("\n");
 }
@@ -1029,5 +1038,132 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     );
     const report = await ownSwarmDrift(deps, plan, { services: { own: { remote: () => remote } } });
     expect(report.host?.differences.some((d) => d.title.includes("ports-taken"))).toBe(false);
+  });
+
+  it("blocks app.single Swarm provision when Compose app runs in /srv/apps/<app>, without blocking non-single apps or drift (#623)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-single-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    const base = await makeOwnSwarmPlan();
+    const singlePlan = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, single: true },
+      deploy: { ...base.deploy, strategy: "recreate" },
+    });
+    const composeRunning = swarmInspectStdout({
+      composeLines: [`/srv/apps/${base.app.name}|`],
+    });
+    const { remote: rSingle, calls: cSingle } = makeFakeRemote(composeRunning);
+    await expect(
+      provisionOwnSwarm(deps, singlePlan, {
+        planOnly: true,
+        services: { own: { remote: () => rSingle } },
+      }),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining(`/srv/apps/${base.app.name}`),
+      hint: expect.stringMatching(/docker compose down.*without `-v`/),
+    });
+    expect(cSingle.some((c) => c.cmd.includes("swarm-deploy"))).toBe(false);
+
+    // The first run has no image yet and starts nothing beside that copy (#619).
+    const first = await provisionWith(
+      deps,
+      singlePlan,
+      {
+        planOnly: true,
+        services: { own: { remote: () => makeFakeRemote(composeRunning).remote } },
+      },
+      { ...fakeRepository().repository, image: undefined },
+    );
+    expect(first).toMatchObject({ applied: false, later: [expect.stringContaining("no image")] });
+
+    // Without app.single, provision proceeds cleanly.
+    const { remote: rPlain } = makeFakeRemote(composeRunning);
+    const planned = await provisionOwnSwarm(deps, base, {
+      planOnly: true,
+      services: { own: { remote: () => rPlain } },
+    });
+    expect(planned.swarmPlanHash).toMatch(/^[a-f0-9]{64}$/);
+
+    // Drift does not report compose-app-running even for app.single.
+    await recordOwnSwarmPin(deps.paths, { clusterId: CLUSTER_1, dataNodeId: NODE_A });
+    const { remote: rDrift } = makeFakeRemote(
+      swarmInspectStdout({
+        stacks: [{ Name: `opscrew-${base.app.name}`, Services: 1 }],
+        services: [{ ID: "s1", Name: `opscrew-${base.app.name}_app`, Replicas: "1/1", Ports: "" }],
+        composeLines: [`/srv/apps/${base.app.name}|`],
+      }),
+    );
+    const report = await ownSwarmDrift(deps, singlePlan, {
+      services: { own: { remote: () => rDrift } },
+    });
+    expect(report.clean).toBe(true);
+  });
+
+  it("refuses switching an own server from Swarm back to Compose while a pin, Swarm stack, or manager stack-check failure remains (#623)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-swarm-to-compose-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    const plan = await makeOwnSwarmPlan();
+    const stackName = `opscrew-${plan.app.name}`;
+    const flags = " --env staging --app api";
+
+    // No pin, no stack -> allowed.
+    await expect(requireNoOwnSwarmPin(deps.paths, plan, flags)).resolves.toBeUndefined();
+    expect(() =>
+      requireNoOwnSwarmStackOnHost(plan, { docker: { swarm: false } } as never, flags),
+    ).not.toThrow();
+
+    // Local pin present -> refused before any change, naming --env/--app flags, switching back to
+    // server.swarm: no before provision, waiting on docker ps, and warning Compose starts empty.
+    await recordOwnSwarmPin(deps.paths, { clusterId: CLUSTER_1, dataNodeId: NODE_A });
+    const pinErr = (await requireNoOwnSwarmPin(deps.paths, plan, flags).catch(
+      (e: unknown) => e,
+    )) as OpsCrewError;
+    expect(pinErr.code).toBe("PHASE_PRECONDITION");
+    expect(pinErr.message).toContain(stackName);
+    expect(pinErr.hint).toContain(`docker stack rm ${stackName}`);
+    expect(pinErr.hint).toContain("wait until `docker ps` no longer shows its containers");
+    expect(pinErr.hint).toContain(`opscrew interview${flags}`);
+    expect(pinErr.hint).toContain(`opscrew destroy${flags}`);
+    expect(pinErr.hint).toMatch(
+      /set `server\.swarm` back to `no` in `opscrew interview --env staging --app api` and run `opscrew design --env staging --app api`\. Then run `opscrew provision --env staging --app api` again/,
+    );
+    expect(pinErr.hint).toContain("Compose starts empty");
+
+    // Server still has the Swarm stack (no pin) -> offers only docker stack rm (not opscrew destroy).
+    let stackErr: OpsCrewError | undefined;
+    try {
+      requireNoOwnSwarmStackOnHost(
+        plan,
+        { docker: { swarm: true, swarmStacks: [stackName] } } as never,
+        flags,
+      );
+    } catch (e) {
+      stackErr = e as OpsCrewError;
+    }
+    expect(stackErr?.code).toBe("PHASE_PRECONDITION");
+    expect(stackErr?.message).toContain(stackName);
+    expect(stackErr?.hint).toContain(`docker stack rm ${stackName}`);
+    expect(stackErr?.hint).toContain("wait until `docker ps` no longer shows its containers");
+    expect(stackErr?.hint).toContain(`opscrew provision${flags}`);
+    expect(stackErr?.hint).toContain("Compose starts empty");
+    expect(stackErr?.hint).not.toContain("opscrew destroy");
+
+    // Active Swarm manager where docker stack ls failed -> refused fail-closed.
+    expect(() =>
+      requireNoOwnSwarmStackOnHost(
+        plan,
+        { docker: { swarm: true, swarmStacksCheckFailed: true } } as never,
+        flags,
+      ),
+    ).toThrow(
+      expect.objectContaining({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("docker stack ls"),
+        hint: expect.stringContaining(`docker stack rm ${stackName}`),
+      }),
+    );
   });
 });

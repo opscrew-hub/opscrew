@@ -753,9 +753,11 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
     ...elixirTmpfs(plan),
     ...compiledRuntimeSecurity(plan),
     ...jsRuntimeSecurity(plan),
-    // A PHP, Python, Ruby, Elixir, compiled or JavaScript runtime drains its requests on SIGTERM;
+    // A PHP, Python, Ruby, Elixir, compiled or JavaScript runtime drains its requests on SIGTERM,
+    // and an app with `app.single` (#623) must finish stopping before the new copy starts;
     // Docker's own 10 s would cut them.
-    ...(phpRuntimeOf(plan) === undefined &&
+    ...(plan.app.single === undefined &&
+    phpRuntimeOf(plan) === undefined &&
     pythonRuntimeOf(plan) === undefined &&
     rubyRuntimeOf(plan) === undefined &&
     !isElixirPlan(plan) &&

@@ -277,6 +277,20 @@ describe("declaredForTarget (066 T6604)", () => {
       expect(result.notUsed).toEqual([`game from opscrew/declared.yaml is not used on ${label}.`]);
     }
   });
+
+  it("never strips app.single on any target so design refuses unsupported targets plainly (#623)", () => {
+    const withSingle: DeclaredApp = { schemaVersion: 1, app: { single: true } };
+    for (const [kind, label] of [
+      ["hosting", "a hosting account"],
+      ["serverless", "Cloudflare hosting"],
+      ["serverless-static", "GitHub Pages"],
+      ["managed-cloud", "AWS"],
+    ] as const) {
+      const result = declaredForTarget(withSingle, kind, label, "opscrew/declared.yaml");
+      expect(result.declared?.app?.single).toBe(true);
+      expect(result.notUsed).toEqual([]);
+    }
+  });
 });
 
 describe("applyDeclared app.migrations following declared releaseCommand (066 T6604)", () => {

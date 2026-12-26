@@ -1009,4 +1009,122 @@ esac`,
       }
     }
   });
+
+  it("refuses deploying an app.single Swarm stack while a Compose app container runs in /srv/apps/<app>, and fails closed when docker ps fails (#623)", () => {
+    expect(SWARM_INSPECT_SCRIPT).toContain("--filter 'label=com.docker.compose.service=app'");
+    expect(SWARM_INSPECT_SCRIPT).toContain("com.docker.compose.project.working_dir");
+    expect(SWARM_INSPECT_SCRIPT).not.toMatch(/docker ps.*\|\| true/);
+
+    const stdout = [
+      inspectOutput({ swarm: MANAGER, stacks: [{ Name: "opscrew-shop", Services: "2" }] }),
+      "---OPSCREW_SWARM_COMPOSE---",
+      "/srv/apps/shop|",
+      "/srv/apps/other|swarm-svc-123",
+      "/home/alice/shop|",
+    ].join("\n");
+    const facts = parseSwarmInspectOutput(stdout);
+    expect(facts.composeAppDirs).toEqual(["/home/alice/shop", "/srv/apps/shop"]);
+    expect(facts.composeCheckFailed).toBeUndefined();
+
+    // Only app.single is blocked, and the hint gives only the working command (without -v).
+    const singlePlan = planSwarmDeploy(facts, {
+      app: "shop",
+      stackContent: SAMPLE_YAML,
+      configFiles: [CADDYFILE],
+      ownedByOpsCrew: true,
+      singleWeb: true,
+    });
+    expect(singlePlan.findings).toEqual([
+      expect.objectContaining({
+        code: "compose-app-running",
+        message: expect.stringContaining("/srv/apps/shop"),
+        hint: expect.stringMatching(
+          /docker compose down.*\/srv\/apps\/shop.*without `-v`.*opscrew-shop_….*starts empty/,
+        ),
+      }),
+    ]);
+    expect(singlePlan.findings[0]?.hint).not.toContain("opscrew stop");
+    expect(singlePlan.findings[0]?.hint).not.toContain("opscrew destroy");
+
+    // Non-app.single deploys are NOT blocked.
+    expect(
+      planSwarmDeploy(facts, {
+        app: "shop",
+        stackContent: SAMPLE_YAML,
+        configFiles: [CADDYFILE],
+        ownedByOpsCrew: true,
+      }).findings,
+    ).toEqual([]);
+
+    // Swarm removal (opscrew destroy) is NEVER blocked by a running Compose project.
+    expect(planSwarmRemove(facts, { app: "shop", ownedByOpsCrew: true }).findings).toEqual([]);
+
+    // An unrelated Compose project of the same app name outside /srv/apps/<app> is NOT blocked.
+    const foreignDir = parseSwarmInspectOutput(
+      [inspectOutput({ swarm: MANAGER }), "---OPSCREW_SWARM_COMPOSE---", "/home/alice/shop|"].join(
+        "\n",
+      ),
+    );
+    expect(
+      planSwarmDeploy(foreignDir, {
+        app: "shop",
+        stackContent: SAMPLE_YAML,
+        configFiles: [CADDYFILE],
+        singleWeb: true,
+      }).findings,
+    ).toEqual([]);
+
+    // A Swarm task (non-empty swarm service id) is NOT flagged as standalone Compose.
+    const swarmOnly = parseSwarmInspectOutput(
+      [
+        inspectOutput({ swarm: MANAGER }),
+        "---OPSCREW_SWARM_COMPOSE---",
+        "/srv/apps/shop|svc-id-1",
+      ].join("\n"),
+    );
+    expect(swarmOnly.composeAppDirs).toBeUndefined();
+    expect(
+      planSwarmDeploy(swarmOnly, {
+        app: "shop",
+        stackContent: SAMPLE_YAML,
+        configFiles: [CADDYFILE],
+        singleWeb: true,
+      }).findings,
+    ).toEqual([]);
+
+    // When docker ps fails, parseSwarmInspectOutput sets composeCheckFailed and refuses app.single.
+    const failedPs = parseSwarmInspectOutput(
+      [
+        inspectOutput({ swarm: MANAGER, stacks: [{ Name: "opscrew-shop", Services: "2" }] }),
+        "---OPSCREW_SWARM_COMPOSE---",
+        "---OPSCREW_SWARM_COMPOSE_FAILED---",
+      ].join("\n"),
+    );
+    expect(failedPs.composeCheckFailed).toBe(true);
+    expect(
+      planSwarmDeploy(failedPs, {
+        app: "shop",
+        stackContent: SAMPLE_YAML,
+        configFiles: [CADDYFILE],
+        ownedByOpsCrew: true,
+        singleWeb: true,
+      }).findings,
+    ).toEqual([
+      expect.objectContaining({
+        code: "compose-app-check-failed",
+        message: expect.stringContaining("/srv/apps/shop"),
+        hint: expect.stringContaining("docker compose down"),
+      }),
+    ]);
+    // Non-app.single and Swarm removal are not blocked when compose check fails.
+    expect(
+      planSwarmDeploy(failedPs, {
+        app: "shop",
+        stackContent: SAMPLE_YAML,
+        configFiles: [CADDYFILE],
+        ownedByOpsCrew: true,
+      }).findings,
+    ).toEqual([]);
+    expect(planSwarmRemove(failedPs, { app: "shop", ownedByOpsCrew: true }).findings).toEqual([]);
+  });
 });

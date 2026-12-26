@@ -448,6 +448,8 @@ export async function provisionOwnSwarm(
     configFiles,
     ports,
     ownedByOpsCrew: resolved.pinned,
+    // Without an image this run starts nothing, so a Compose copy that still runs is no obstacle.
+    singleWeb: plan.app.single === true && image !== undefined,
   });
 
   if (swarmPlan.findings.length > 0) {

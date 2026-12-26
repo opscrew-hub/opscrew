@@ -928,6 +928,7 @@ export {
   type ApplySwarmDeployOptions,
   type ApplySwarmRemoveOptions,
   applySwarmPlan,
+  composeAppRunningFinding,
   followSwarmServiceLogs,
   inspectSwarmHost,
   type PlanSwarmDeployInput,
