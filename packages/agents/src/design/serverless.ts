@@ -28,6 +28,7 @@ import { githubClientFromToken } from "../shared/github";
 import { type CodeChange, under } from "./code-changes";
 import { selfHostedServices } from "./components";
 import { convertMoney } from "./cost";
+import { readOrigin } from "./git-host";
 import { NO_WEB_TARGET_REASON } from "./plan";
 
 /** What design learned for a server-less target, which the plan's target is written from. */
@@ -221,12 +222,20 @@ export interface PagesAnswer {
  * did not answer.
  */
 export async function pagesAllowedFor(
-  deps: Pick<PhaseDeps, "env" | "runner" | "redactor" | "fetch" | "version">,
+  deps: Pick<PhaseDeps, "paths" | "env" | "runner" | "redactor" | "fetch" | "version">,
   facts: ProjectFacts,
 ): Promise<PagesAnswer> {
   const { owner, repo } = facts.git;
   if (owner === undefined || repo === undefined) {
     return { allowed: "unknown", why: "the repository has no GitHub remote yet" };
+  }
+  // The same owner and name on GitHub could be someone else's repository.
+  const { found } = await readOrigin(deps);
+  if (found !== undefined && found.platform.id !== "github") {
+    return {
+      allowed: "unknown",
+      why: `the repository is on ${found.platform.displayName}, not on GitHub`,
+    };
   }
   const github = await githubClientFromToken(deps);
   if (github === undefined) return { allowed: "unknown", why: "no GitHub token is set" };

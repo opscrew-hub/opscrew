@@ -120,6 +120,7 @@ import {
   agentRestart,
   PROGRESS_EXIT,
   progressFunctions,
+  RUN_ID_OR_NONE,
   rollbackProgress,
   WRITE_ENV_WITH_IDS,
 } from "./agent";
@@ -3932,7 +3933,7 @@ export function switchCommands(
     `export DOCKER_CONFIG=${appFolder(plan)}/.docker`,
     `trap '${LOGOUT}' EXIT`,
     `cd ${appFolder(plan)}`,
-    ...(agent ? progressFunctions(LOGOUT) : []),
+    ...(agent ? [RUN_ID_OR_NONE, ...progressFunctions(LOGOUT)] : []),
     ...startLock(plan),
     ...(autoscaleCopies
       ? [

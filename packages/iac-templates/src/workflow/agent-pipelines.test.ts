@@ -136,7 +136,7 @@ describe.each(PIPELINES)("the agent from %s (#667)", (provider) => {
       expect(script).toContain("progress switch running");
       expect(script).toContain("--force-recreate opscrew-agent-proxy opscrew-agent");
       // The script the controllers run again on the server has no pipeline's id there.
-      expect(script).toContain('#!/bin/sh\n: "${OPSCREW_RUN_ID:=0}"\n');
+      expect(script).toContain('\n: "${OPSCREW_RUN_ID:=0}"\n');
       expect(script).not.toContain("GITHUB_RUN_ID");
     }
   });

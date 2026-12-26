@@ -25,13 +25,7 @@ import { hasSupportingServices } from "../runtime/linuxgsm";
 import { shellQuote } from "../runtime/services";
 import { runtimeDir } from "../runtime-dir";
 import { tunnelMode } from "../tunnel";
-import {
-  agentConnectionLines,
-  agentUploadLines,
-  agentVariables,
-  RUN_ID_VARIABLE,
-  withRunId,
-} from "./agent";
+import { agentConnectionLines, agentUploadLines, agentVariables, withRunId } from "./agent";
 import { agentHost } from "./agent-hosts";
 import { composeTakeOver } from "./crypt-unlock";
 import { COMMIT_LABEL, pipelineDeployedLines, sayNotDeployed, saysDeployed } from "./deployed-line";
@@ -491,11 +485,7 @@ export function serverSteps(
     serverAgent: ctx.serverAgent,
   });
   const dashboard = ctx.serverAgent === "on";
-  const startText = [
-    // The controllers on the server run the kept script with no pipeline's id.
-    ...(dashboard ? [`: "\${${RUN_ID_VARIABLE}:=0}"`] : []),
-    ...startScript,
-  ].join("\n");
+  const startText = startScript.join("\n");
   const targetDir = appDir(plan);
   const targetDockerConfig = dockerConfig(plan);
   const uploadPaths = runtimeUploadPaths(plan, edgeFiles.additions, ctx.serverAgent);
