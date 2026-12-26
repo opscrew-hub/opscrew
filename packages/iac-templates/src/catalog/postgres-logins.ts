@@ -548,12 +548,24 @@ const OPENED = [
   `ALTER DATABASE ${DATABASE} CONNECTION LIMIT -1;`,
 ];
 
-/** `pg_restore`'s statements on the database's rights that name only `PUBLIC` and the two logins. */
+/**
+ * The rights on the database out of what `pg_restore --create` writes for it, one statement a line.
+ * That text also holds the database's settings, whose values the runtime login may choose for
+ * itself, line breaks included: only a line that starts and ends outside quotes counts. PostgreSQL
+ * writes a quote inside quoted text twice, so each one opens or closes it.
+ */
+const RIGHTS = [
+  `awk -v q="'" 'quote == "" && /^--/ { next }`,
+  `{ from = quote; for (i = 1; i <= length($0); i++) { c = substr($0, i, 1); if (quote != "") { if (c == quote) quote = "" } else if (c == q || c == "\\"") quote = c } }`,
+  `from == "" && quote == "" && /^(GRANT|REVOKE) [A-Z, ]+ ON DATABASE ${DATABASE} (TO|FROM) .*;$/' "$d/rights-text" > "$d/rights"`,
+].join("\n");
+
+/** Those that name only `PUBLIC` and the two logins, which every server with them can run. */
 const OWN_RIGHTS = `'^(GRANT|REVOKE) [A-Z, ]+ ON DATABASE ${DATABASE} (TO|FROM) (PUBLIC|${OWNER}|${RUNTIME})( WITH GRANT OPTION)?;$'`;
 
-/** Shown when the dump's rights on the database name a login that isn't here; names no login. */
-function missingGrantees(host: string): string {
-  return `OpsCrew: a login that has rights on the database itself in the snapshot isn't in PostgreSQL ${host}, so OpsCrew gave back only the rights of ${OWNER}, ${RUNTIME} and PUBLIC. Everything else was loaded. Create that login, then grant it its rights on the database again.`;
+/** Shown when the rest can't run, such as in a drill's copy; names no login. */
+function otherRights(host: string): string {
+  return `OpsCrew: the snapshot has rights on the database itself for a login other than ${OWNER} and ${RUNTIME}, and OpsCrew could not give them back, most likely because PostgreSQL ${host} has no such login. Everything else was loaded. If you need that login there, create it and grant it its rights on the database again.`;
 }
 
 /**
@@ -574,9 +586,8 @@ function missingGrantees(host: string): string {
  * 7. the grants part, for the owner's default privileges and the runtime login's rights on a dump
  *    from before the logins;
  * 8. the rights on the database itself, as the dump has them. Every `pg_dump -Fc` holds them, but
- *    `pg_restore` lists and restores them only with `--create`, which makes no database here, since
- *    the list has only the rights. The entry is one step, so when it names a login this server
- *    lacks, none of it holds, and the two logins' and `PUBLIC`'s rights are given alone.
+ *    `pg_restore` gives them only with `--create`, always with the database's creation and settings:
+ *    so it writes them out, and only the rights run ({@link RIGHTS}).
  *
  * When the dump has objects of the runtime login's, `pg_restore` gives each one back right after it
  * makes it, in the transaction of step 5, so a failure leaves none with the owner login. For that:
@@ -649,14 +660,12 @@ export function loginsLoad(o: LoginsLoad): string {
     loginsGrants(host),
     `{ [ ! -e "$d/refresh" ] || ${asOwner("refresh", " --no-owner")}; }`,
     ifOwn(piped(transaction(TAKE_BACK_MEMBERSHIP.map((sql) => `${sql};`)), DATABASE, host)),
-    `{ pg_restore -C -l ${file} | grep -E '^[0-9]+; [0-9]+ [0-9]+ ACL - DATABASE ' || true; } > "$d/rights"`,
+    `{ pg_restore -C -l ${file} | grep -E ${entries("ACL - DATABASE")} || true; } > "$d/rights-list"`,
+    `pg_restore -C -f "$d/rights-text" -L "$d/rights-list" ${file}`,
+    RIGHTS,
     piped(transaction(NEW_RIGHTS), DATABASE, host),
-    // Only a missing login leaves rights out: any other error is shown and fails the load.
-    [
-      `{ [ ! -s "$d/rights" ]`,
-      `pg_restore -h ${host} -U ${SUPERUSER} -d ${DATABASE} -C --exit-on-error -L "$d/rights" ${file} 2> "$d/rights-error"`,
-      `{ if grep -qE 'ERROR: +role ".*" does not exist' "$d/rights-error"; then pg_restore -C -f - -L "$d/rights" ${file} | grep -E ${OWN_RIGHTS} | ${psql(DATABASE, host, " -1")} && echo ${shellQuote(missingGrantees(host))} >&2; else cat "$d/rights-error" >&2; false; fi; }; }`,
-    ].join(" || "),
+    `{ grep -E ${OWN_RIGHTS} "$d/rights" || true; } | ${psql(DATABASE, host, " -1")}`,
+    `if grep -vE ${OWN_RIGHTS} "$d/rights" > "$d/other-rights"; then ${psql(DATABASE, host, " -1")} < "$d/other-rights" 2> /dev/null || echo ${shellQuote(otherRights(host))} >&2; fi`,
     piped(transaction(OPENED), DATABASE, host),
   ];
   const takeBack = `${psql("postgres", host)} ${TAKE_BACK_MEMBERSHIP.map((sql) => `-c "${sql}"`).join(" ")} > /dev/null 2>&1`;

@@ -411,6 +411,8 @@ const RUNTIME_SIDE = [
   "GRANT SELECT, INSERT ON boss.ident TO app_runtime;",
   "SELECT lo_from_bytea(4711, 'its own') > 0;",
   "COMMENT ON TABLE job IS 'the jobs';",
+  // A setting whose value looks like a right on the database, which the dump keeps beside those.
+  "ALTER ROLE app_runtime IN DATABASE app SET application_name = E'x\\'\\nGRANT ALL ON DATABASE app TO PUBLIC;\\n';",
   "ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO app_owner;",
   ...ODD_NAMES.flatMap((name) => [
     `CREATE TABLE ${ident(name)} (id serial, v text);`,
