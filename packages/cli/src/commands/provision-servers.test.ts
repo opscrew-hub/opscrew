@@ -516,6 +516,41 @@ describe("opscrew provision --plan-only with several servers", () => {
     }
   });
 
+  it("keeps the plans that follow for a script also when the run shows none", async () => {
+    const run = async (result: Pick<ProvisionResult, "later" | "notChecked">) => {
+      const { ctx } = await setup(testPlan({ userSecret: false }));
+      await runInfraCommand(ctx, "provision", { planOnly: true }, async () => ({
+        applied: false,
+        outputs: {},
+        ...result,
+      }));
+      const { output } = ctx;
+      const line = resultLine(ctx, 0);
+      await project?.cleanup();
+      project = undefined;
+      expect(output).not.toContain("More plans");
+      return line;
+    };
+    const tuning = {
+      text: "The host plan for tuning (no answer)",
+      plan: "the host plan for tuning",
+    };
+    expect(await run({ notChecked: [tuning] })).toMatchObject({
+      morePlans: [
+        {
+          plan: tuning.plan,
+          certain: false,
+          when: "if there is something to change; it couldn't be checked",
+        },
+      ],
+    });
+    const alloy = { plan: "the host plan for Alloy", why: "It follows the deploy." };
+    expect(await run({ later: [alloy] })).toMatchObject({
+      morePlans: [{ plan: alloy.plan, certain: true }],
+    });
+    expect(await run({})).not.toHaveProperty("morePlans");
+  });
+
   it("names the plans only a message named before: the uptime report's, the records' and the logins'", async () => {
     const { ctx, root } = await setup(switchedPlan());
     const paths = resolveProjectPaths(root, { env: ctx.env });

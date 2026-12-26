@@ -66,6 +66,7 @@ import { createPhaseDeps, promptsOf, servicesOf } from "../deps";
 import {
   assumeYesHint,
   collect,
+  keepMorePlans,
   type PlannedHash,
   printMorePlans,
   printPlanHashes,
@@ -692,6 +693,7 @@ export async function runInfraCommand(
     );
     return;
   }
+  if (planOnly) keepMorePlans(ctx, result.result);
   // Only a database's promotion was published or shown, and the phase said what is left to do.
   const { promotion } = result.result;
   if (promotion !== undefined && (!planOnly || result.planned.length === 0)) {

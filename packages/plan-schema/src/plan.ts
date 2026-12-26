@@ -67,6 +67,7 @@ import { AbsolutePathSchema } from "./facts";
 import {
   checkLinuxGsmPublicPorts,
   checkLinuxGsmRconPort,
+  GameServerRuntimeSchema,
   GameServerSchema,
   gameServerAgentOf,
   linuxGsmOf,
@@ -2991,6 +2992,10 @@ export const RetargetSchema = z.strictObject({
       PortainerTargetSchema,
       CloudflareWorkersTargetSchema,
       GithubPagesTargetSchema,
+      // A move back to a server (feature 104).
+      AwsTargetSchema,
+      AzureTargetSchema,
+      GcpTargetSchema,
     ]),
     deploy: DeploySettingsSchema.prefault({}),
     build: AppBuildSchema.optional(),
@@ -3010,8 +3015,8 @@ export const RetargetSchema = z.strictObject({
     /** `tuning` before the move, which `--abort` gives back: what the old server needed stays there. */
     tuning: TuningSchema.optional(),
     /**
-     * In a move to AWS, Azure or Google Cloud, which changes more of the plan than its target: the
-     * whole plan of the old side. `--abort` gives it back, and `--finish` removes the old side by
+     * In a move to or from AWS, Azure or Google Cloud, which changes more of the plan than its
+     * target: the whole plan of the old side. `--abort` gives it back, and `--finish` removes the old side by
      * it. Whatever reads it parses it as a plan (`planOfOldSide`).
      */
     plan: z.record(z.string(), z.unknown()).optional(),
@@ -3558,6 +3563,14 @@ const DeployPlanFieldsSchema = z.strictObject({
       provisionedPlanSha256: PlanHashSchema.optional(),
       /** The OpsCrew version of that provision, which `provisionedPlanSha256` includes. */
       provisionedBy: z.string().min(1).optional(),
+      /**
+       * Which game runtime currently runs on the server (`"docker"` or `"linuxgsm"`, issue #632).
+       * Written only for a game (`plan.gameServer !== undefined`) by `opscrew provision`,
+       * `opscrew game migrate` when the runtime changes, `--finish`, and `--abort`, and cleared by
+       * `opscrew destroy`. Excluded from `provisionedPlanSha256`; absent on plans from 0.2.17 or
+       * older.
+       */
+      gameRuntime: GameServerRuntimeSchema.optional(),
       lastApplyAt: IsoDateTimeSchema.optional(),
       /**
        * Whom the last successful apply opened ports 80 and 443 of the server OpsCrew created to:

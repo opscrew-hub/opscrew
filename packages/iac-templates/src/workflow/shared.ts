@@ -139,6 +139,17 @@ export function processServices(plan: DeployPlan, server: string = APP_SERVER): 
   ];
 }
 
+/** How long `cron` gets to finish its jobs when it stops (its `stop_grace_period`), in seconds. */
+export const CRON_STOP_SECONDS = 10;
+
+/** The longest a stop of {@link processServices} on the app's own server takes, in seconds. */
+export function processStopSeconds(plan: DeployPlan): number {
+  return Math.max(
+    ...plan.processes.workers.filter((one) => one.enabled).map((one) => one.stopGraceSeconds),
+    hasCronJobs(plan) ? CRON_STOP_SECONDS : 0,
+  );
+}
+
 /** The folder in the app's folder for scaling controllers' runtime files (ADR 0042 D4, D6, D7). */
 export const CONTROLLERS_DIR = ".controllers";
 

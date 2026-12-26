@@ -187,17 +187,21 @@ export function printPlanHashes(
   );
 }
 
+/** Records the plans that follow for `--events` and `--report`, also when this run shows none. */
+export function keepMorePlans(ctx: CliContext, result: MorePlansFields): void {
+  const plans = followingPlans(result);
+  if (plans.length === 0) return;
+  ctx.report?.recordMorePlans(plans);
+  recordMorePlans(ctx, plans);
+}
+
 /**
  * The last line of a `--plan-only` run after its hashes: the plans that can only be made once these
  * are applied, from the result's data. Nothing when none follows.
  */
 export function printMorePlans(ctx: CliContext, result: MorePlansFields): void {
-  const plans = followingPlans(result);
-  const text = morePlansText(plans);
-  if (text === undefined) return;
-  ctx.report?.recordMorePlans(plans);
-  recordMorePlans(ctx, plans);
-  ctx.stdout(`${text}\n`);
+  const text = morePlansText(followingPlans(result));
+  if (text !== undefined) ctx.stdout(`${text}\n`);
 }
 
 /**

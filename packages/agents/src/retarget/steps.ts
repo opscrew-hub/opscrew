@@ -26,6 +26,7 @@ import {
   type DeployPlan,
   isCloudProvider,
   isCloudTarget,
+  isManagedCloudProvider,
   monitoringServerName,
   targetArch,
 } from "@opscrew/plan-schema";
@@ -799,6 +800,8 @@ export interface ProposeRenderedDeployFilesInput {
   readonly readBranchFile?: ((path: string) => Promise<string | undefined>) | undefined;
   /** Phase recorded in `publishDeploySetup` (default `"retarget"`). */
   readonly phase?: PublishPhase | undefined;
+  /** Skip the unmigrated game runtime-switch guard for `opscrew game migrate`'s own pull requests. */
+  readonly allowGameRuntimeSwitch?: boolean | undefined;
 }
 
 /**
@@ -836,6 +839,7 @@ export async function proposeRenderedDeployFiles(
       paths: differing.map((file) => file.path),
       push: true,
       phase: input.phase ?? "retarget",
+      ...(input.allowGameRuntimeSwitch === true ? { allowGameRuntimeSwitch: true } : {}),
     });
     return {
       kind: "proposed",
@@ -888,6 +892,7 @@ export async function proposeDeployFiles(
 export async function deployFilesChanged(session: MoveSession): Promise<boolean> {
   const { plan } = session;
   const move = moveOf(session);
+  if (isManagedCloudProvider(move.from.target.provider)) return true;
   const oldPlan: DeployPlan = {
     ...plan,
     target: oldSideTarget(move),

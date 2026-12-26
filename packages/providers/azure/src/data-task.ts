@@ -2,8 +2,10 @@
  * Runs the data task (`hcl/data-task.ts`) on Container Apps: gives the job the run's settings,
  * starts it, waits for it and reads what it printed. The database's login is in the task's own Key
  * Vault, and the job refers to it, only while it runs. A load of a file has a container before the
- * database's, which brings the file from the app's container registry (`dump-program.ts`).
+ * database's, which brings the file from the app's container registry (`dump-program.ts`); a dump to
+ * a file has one after it, which sends the file there (`store-program.ts`).
  */
+import { randomBytes } from "node:crypto";
 import type {
   ManagedCloudConnectorDeps,
   ManagedCloudDataTaskEnd,
@@ -13,6 +15,7 @@ import { AzureProviderError } from "./connector";
 import { DUMP_PROGRAM } from "./dump-program";
 import { DUMP_REPOSITORY, DUMP_SECRET, dumpPlace } from "./dump-upload";
 import { DATA_SUBNET } from "./sizes";
+import { STORE_PROGRAM } from "./store-program";
 import { isVault, type TaskVaultTools, taskSecret } from "./task-vault";
 
 /** How often Azure is asked about the job: every 15 seconds, for two hours at most. */
@@ -23,6 +26,10 @@ const SILENT_POLLS = 8;
 /** Log Analytics has a line minutes after it was printed: ten for a job that ended well. */
 const LOG_POLLS = { well: 40, failed: 20 };
 const SECRET = "database-password";
+/** The registry's sign-in for the container that sends a dump. */
+const PUSH_SECRET = "dump-sign-in";
+/** The job's one container, as the infrastructure has it. */
+const DATA_CONTAINER = "data";
 /** The first line of the task's program, which has its settings by then. */
 const FIRST = /opscrew-data start /m;
 const ENDED = /^(?:Succeeded|Failed|Stopped)$/;
@@ -69,6 +76,8 @@ export async function runAzureDataTask(
     readonly refused: (what: string, answer: Answer, group: string) => Error;
     readonly vaultRoleHint: (vault: string) => string;
     readonly apiVersions: { readonly containerApps: string; readonly vault: string };
+    /** A sign-in that writes to the move's repository in the task's registry, for about an hour. */
+    readonly dumpToken: (task: unknown) => Promise<string>;
     readonly deps: Pick<ManagedCloudConnectorDeps, "redactor" | "warn" | "maxPollAttempts">;
     readonly sleep: (ms: number) => Promise<void>;
   },
@@ -99,17 +108,13 @@ export async function runAzureDataTask(
       "A run of the data task has no valid name or job.",
     );
   }
-  const loads = variables.DATA_FILE !== undefined;
-  if (loads && variables.DATA_JOB !== "load") {
-    throw new AzureProviderError(
-      "PHASE_PRECONDITION",
-      "OpsCrew can't write the database of an app on Azure to a file yet. Nothing was started.",
-      {
-        hint: "Checking a restored copy and putting it in the database's place work without a file.",
-      },
-    );
+  /** Whether the run has a file, and which way it goes. */
+  const loads = variables.DATA_FILE !== undefined && variables.DATA_JOB === "load";
+  const dumps = variables.DATA_FILE !== undefined && variables.DATA_JOB === "dump";
+  if (variables.DATA_FILE !== undefined && !loads && !dumps) {
+    throw new AzureProviderError("INVALID_INPUT", "Only a load and a dump have a file.");
   }
-  const registry = loads ? dumpPlace(input.task).host : "";
+  const registry = loads || dumps ? dumpPlace(input.task).host : "";
   deps.redactor.addLiteral(input.password, "database-password");
   const jobUrl = (path = "") => `${job}${path}?api-version=${tools.apiVersions.containerApps}`;
   const vaultTools: TaskVaultTools = {
@@ -120,6 +125,7 @@ export async function runAzureDataTask(
   };
   const login = taskSecret(vaultTools, vault, SECRET, "the database's login");
   const dumpKey = taskSecret(vaultTools, vault, DUMP_SECRET, "the key of the database's copy");
+  const pushToken = taskSecret(vaultTools, vault, PUSH_SECRET, "the registry's sign-in");
   const vaultName = login.vault;
 
   /** The answer to a call to Azure's API that has to work. */
@@ -129,50 +135,81 @@ export async function runAzureDataTask(
     return answer;
   }
 
-  /** The container that brings the file, and the disk it leaves it on, for the run with `key`. */
-  const bringing = (key: string) => {
+  /** What a run with a file has in the Key Vault: the file's key and, to send it, a sign-in. */
+  interface FileSecrets {
+    readonly key: string;
+    readonly push?: string;
+  }
+
+  /** The job's containers for a run whose file `at` is for; `data` is the database's. */
+  const withFile = (at: FileSecrets, data: Record<string, unknown>) => {
+    const sends = at.push !== undefined;
     const env = {
       DUMP_REGISTRY: `https://${registry}`,
       DUMP_REPOSITORY,
-      DUMP_IDENTITY: identity,
+      ...(sends
+        ? { DATA_JOB: variables.DATA_JOB, DATA_RUN: input.run }
+        : { DUMP_IDENTITY: identity, DATA_SHA256: variables.DATA_SHA256 ?? "" }),
       DATA_FILE: variables.DATA_FILE,
-      DATA_SHA256: variables.DATA_SHA256 ?? "",
       DATA_DIR: FILES.path,
     };
-    const volumeMounts = [{ volumeName: FILES.name, mountPath: FILES.path }];
+    const shared = {
+      resources: FILE_SIZE,
+      volumeMounts: [{ volumeName: FILES.name, mountPath: FILES.path }],
+    };
+    const secret = (name: string, keyVaultUrl: string) => ({ name, keyVaultUrl, identity });
+    const own = {
+      name: sends ? "store" : "file",
+      image,
+      command: ["node"],
+      args: ["-e", sends ? STORE_PROGRAM : DUMP_PROGRAM],
+      env: [
+        ...Object.entries(env).map(([name, value]) => ({ name, value })),
+        { name: "DUMP_KEY", secretRef: DUMP_SECRET },
+        ...(sends ? [{ name: "DUMP_TOKEN", secretRef: PUSH_SECRET }] : []),
+      ],
+      ...shared,
+    };
+    const database = { ...data, ...shared };
+    // Azure runs the first ones to their end before the others.
+    const [first, last] = sends ? [database, own] : [own, database];
     return {
-      secrets: [{ name: DUMP_SECRET, keyVaultUrl: key, identity }],
-      container: { resources: FILE_SIZE, volumeMounts },
+      secrets: [
+        secret(DUMP_SECRET, at.key),
+        ...(at.push === undefined ? [] : [secret(PUSH_SECRET, at.push)]),
+      ],
       template: {
-        initContainers: [
-          {
-            name: "file",
-            image,
-            command: ["node"],
-            args: ["-e", DUMP_PROGRAM],
-            env: [
-              ...Object.entries(env).map(([name, value]) => ({ name, value })),
-              { name: "DUMP_KEY", secretRef: DUMP_SECRET },
-            ],
-            resources: FILE_SIZE,
-            volumeMounts,
-          },
-        ],
+        initContainers: [first],
+        containers: [last],
         volumes: [{ name: FILES.name, storageType: "EmptyDir" }],
       },
     };
   };
 
-  /** Gives the job what a run needs, or takes it out again. `key` is the file's. */
-  async function settle(at?: string, key?: string): Promise<void> {
+  /** Gives the job what a run needs, or takes it out again. */
+  async function settle(at?: string, file?: FileSecrets): Promise<void> {
     const what = "the data task's settings";
     const { json } = await arm("Azure didn't show the data task", "GET", jobUrl());
     const { configuration, template } = recordOf(recordOf(json).properties);
-    const [container, ...others] = records(recordOf(template).containers);
+    const before = records(recordOf(template).initContainers);
+    const containers = records(recordOf(template).containers);
+    // A dump that was cut left the database's container before its own.
+    const found = [...before, ...containers].find(({ name }) => name === DATA_CONTAINER);
     const env = Object.entries(variables).map(([name, value]) => ({ name, value }));
-    const file = key === undefined ? undefined : bringing(key);
+    const data = {
+      ...(found ?? containers[0]),
+      env: at === undefined ? [] : [...env, { name: "DATA_PASSWORD", secretRef: SECRET }],
+    };
+    const files = file === undefined ? undefined : withFile(file, data);
     // Also what a run that was cut left there.
-    const had = records(recordOf(template).initContainers).length > 0;
+    const plain =
+      before.length === 0
+        ? { containers: [data] }
+        : {
+            initContainers: [],
+            containers: [{ ...data, resources: DATA_TASK_SIZE, volumeMounts: [] }],
+            volumes: [],
+          };
     const changed = await arm(`Azure didn't take ${what}`, "PATCH", jobUrl(), {
       properties: {
         configuration: {
@@ -180,20 +217,9 @@ export async function runAzureDataTask(
           secrets:
             at === undefined
               ? []
-              : [{ name: SECRET, keyVaultUrl: at, identity }, ...(file?.secrets ?? [])],
+              : [{ name: SECRET, keyVaultUrl: at, identity }, ...(files?.secrets ?? [])],
         },
-        template: {
-          ...recordOf(template),
-          ...(file?.template ?? (had ? { initContainers: [], volumes: [] } : {})),
-          containers: [
-            {
-              ...container,
-              ...(file?.container ?? (had ? { resources: DATA_TASK_SIZE, volumeMounts: [] } : {})),
-              env: at === undefined ? [] : [...env, { name: "DATA_PASSWORD", secretRef: SECRET }],
-            },
-            ...others,
-          ],
-        },
+        template: { ...recordOf(template), ...(files?.template ?? plain) },
       },
     });
     await tools.finished(changed, what);
@@ -255,18 +281,30 @@ export async function runAzureDataTask(
     }
   }
 
-  async function start(): Promise<string> {
-    const key = loads ? await dumpKey.newest() : undefined;
-    if (loads && key === undefined) {
-      throw new AzureProviderError(
-        "PHASE_PRECONDITION",
-        "The copy of the database that the data task should load is no longer at Azure. Nothing was started.",
-        { hint: "Run this command again: it sends the copy again." },
-      );
+  /** The key of the run's file, and for a dump also a new sign-in to send it with. */
+  async function fileSecrets(): Promise<FileSecrets | undefined> {
+    if (dumps) {
+      const key = randomBytes(32).toString("base64");
+      deps.redactor.addLiteral(key, "dump-key");
+      const token = await tools.dumpToken(input.task);
+      // The key stays until the dump is deleted: the new server opens the file with it.
+      return { key: await dumpKey.put(key), push: await pushToken.put(token) };
     }
+    if (!loads) return undefined;
+    const key = await dumpKey.newest();
+    if (key !== undefined) return { key };
+    throw new AzureProviderError(
+      "PHASE_PRECONDITION",
+      "The copy of the database that the data task should load is no longer at Azure. Nothing was started.",
+      { hint: "Run this command again: it sends the copy again." },
+    );
+  }
+
+  async function start(): Promise<string> {
+    const file = await fileSecrets();
     const id = await login.put(input.password);
     // The version is part of the address: Azure may still have an earlier login under the name.
-    await settle(id, key);
+    await settle(id, file);
     const started = await arm("Azure didn't start the data task", "POST", jobUrl("/start"));
     const { name } = recordOf(started.json);
     if (typeof name === "string") {
@@ -375,6 +413,8 @@ export async function runAzureDataTask(
         `OpsCrew couldn't turn off the password of the app's database in the Key Vault ${vaultName}, where it was for the data task. The next run does it, or disable the versions of its secret ${SECRET} there yourself.`,
       );
     });
+    // It ends within the hour by itself, so one that stays is no reason to stop.
+    if (dumps) await pushToken.disable().catch(() => undefined);
     if (theirs === undefined) {
       await settle().catch(() => {
         deps.warn?.(

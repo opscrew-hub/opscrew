@@ -38,7 +38,6 @@ import {
   renderInfra,
   renderStorage,
   rootMainFile,
-  serverResourceAddress,
   thirdPartyEdgeId,
   tunnelMode,
   usesManagedLoadBalancer,
@@ -52,6 +51,7 @@ import {
   backupsBucketOf,
   type CloudProvider,
   type DeployPlan,
+  gameServerRuntimeOf,
   isCloudProvider,
   isCloudTarget,
   isHostingTarget,
@@ -132,7 +132,11 @@ import { builderBranch, followsBranch, workflowBranch } from "../environments/br
 import { commandFlags } from "../environments/choice";
 import { requireOwnHostnames } from "../environments/hostnames";
 import { requireSharedParts, sharedPartsSource } from "../environments/shared-parts";
-import { hasGameMigration, requireNoGameMigration } from "../game-migrate";
+import {
+  hasGameMigration,
+  requireNoGameMigration,
+  requireNoUnmigratedRuntimeSwitch,
+} from "../game-migrate";
 import { requireSteamLogin } from "../game-steam/login";
 import { runGcpProvision } from "../gcp";
 import { deleteLeftNames, previewLeftNames } from "../home/left";
@@ -268,7 +272,7 @@ import {
   withAppliedWebPorts,
 } from "../shared/provisioned-plan";
 import { privateReach, serverRemote } from "../shared/server-address";
-import { extraCloudProviders, extraCloudServers } from "../shared/servers";
+import { extraCloudProviders, serversToMake } from "../shared/servers";
 import { connectorFirst, type HostChangeResult, tunnelChange } from "../shared/tunnel-connections";
 import { keysFor, knownHostsName } from "../shared/wait";
 import { servesWeb } from "../shares/first-app";
@@ -579,6 +583,7 @@ import {
   lostServers,
   markApplyStarted,
   NOTHING_LOST,
+  requireNoEarlierSetup,
   sinceStoppedApply,
   takeoverNotes,
 } from "./takeover";
@@ -735,23 +740,6 @@ function replacesAppServer(plan: DeployPlan, { changes }: Pick<SavedPlan, "chang
 }
 
 /**
- * The servers OpsCrew creates that `changes` make: new, in the place of one that is gone, or in the
- * place of one they replace. Until they are applied, none of them exists as it will be.
- */
-function serversToMake(plan: DeployPlan, changes: SavedPlan["changes"]): ReadonlySet<string> {
-  const names = [APP_SERVER, ...extraCloudServers(plan).map(({ name }) => name)];
-  return new Set(
-    names.filter((name) => {
-      const server = serverResourceAddress(plan, name);
-      return changes.some(
-        ({ action, address }) =>
-          address === server && (action === "create" || action === "replace"),
-      );
-    }),
-  );
-}
-
-/**
  * True when `hash` names a saved host plan (`host-<hash>.json`), local plan (`local-<hash>.json`),
  * object storage order (`object-storage-<hash>.json`), a deletion of servers on demand
  * (`pool-<hash>.json`), a new server's install (`server-install-<hash>.json`) or a plan OpsCrew
@@ -878,6 +866,10 @@ async function provisionFlow(
     ...(initialRecovery === undefined ? {} : { recovery: initialRecovery }),
   };
   const services = options.services ?? {};
+  const flagsEarly = await commandFlags(root, deps.paths.environment, deps.paths.app);
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew ${phase}${flagsEarly}`, {
+    flags: flagsEarly,
+  });
   if (linuxGsmOf(plan) !== undefined) checkGameServerAgent(plan);
   // A live service's move stops the app's containers during its window; a native game has none,
   // so it would go on writing to the old copy (093, D7): neither a placement edited by hand nor a
@@ -1121,6 +1113,8 @@ async function provisionFlow(
     const check = services.providers?.[provider];
     await checkProvider(deps, provider, check !== undefined ? { provider: check } : {});
   }
+  // A server of this app's that no state on this computer knows: before any key is made (#663).
+  await requireNoEarlierSetup(deps, { plan, services, command: rerun });
   // A deployed server never moves to a type with a smaller disk: the provider refuses only after
   // switching it off (research R5, S1). The same holds for the server OpsCrew created for an own
   // target, sized from its creator's catalogue as design reads it.
@@ -2689,7 +2683,7 @@ async function provisionFlow(
             phase,
           })
         ).pendingHash;
-      } else if (known === undefined || (before === undefined && moves)) {
+      } else if (known === undefined || moves) {
         follows(deps, later, {
           plan: "the records in OpsCrew Managed DNS",
           why: "The domain's records in OpsCrew Managed DNS follow once this infrastructure plan is applied, because they point at the server's address: `opscrew provision` then shows their plan and asks for its approval separately.",
@@ -3849,14 +3843,17 @@ async function provisionFlow(
   }
 
   // What this run provisioned, as it is committed, and with which OpsCrew, which
-  // `opscrew workflows update` compares the plan with.
+  // `opscrew workflows update` compares the plan with. For games, also record the deployed game
+  // runtime so the migration guard can trust it directly without looking at HEAD (#632).
   const provisioned = provisionedPlanSha256(persisted(plan), deps.version);
+  const { gameRuntime: _previousGameRuntime, ...restDeployment } = plan.deployment;
   plan = {
     ...plan,
     deployment: {
-      ...plan.deployment,
+      ...restDeployment,
       provisionedPlanSha256: provisioned,
       provisionedBy: deps.version,
+      ...(plan.gameServer !== undefined ? { gameRuntime: gameServerRuntimeOf(plan) } : {}),
     },
   };
 
@@ -4842,10 +4839,11 @@ export async function runProvision(
     const promotion = await publishPromotionDuringMove(deps, plan, options);
     if (promotion !== undefined) return promotion;
     requireNoMoveInProgress(plan);
+    const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
     if (hasGameMigration(plan)) {
-      const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
       requireNoGameMigration(plan, `opscrew provision${flags}`, { flags });
     }
+    await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew provision${flags}`, { flags });
   }
   const pendingStorageRotation = await readPendingStorageRotation(deps);
   if (pendingStorageRotation !== undefined) {

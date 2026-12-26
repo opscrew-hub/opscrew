@@ -87,14 +87,16 @@ export function resultLine(ctx: CliContext, exitCode: number, end: RunEnd = {}):
   if (exitCode === 0) {
     const kept = planned.get(ctx);
     const more = following.get(ctx);
-    if (kept === undefined || kept.plans.length === 0)
-      return { type: "result", ok: true, exitCode };
     return {
       type: "result",
       ok: true,
       exitCode,
-      plans: kept.plans.map(({ label, hash }) => ({ label: redact(label), hash })),
-      ...(kept.approve === undefined ? {} : { approve: redact(kept.approve) }),
+      ...(kept === undefined || kept.plans.length === 0
+        ? {}
+        : {
+            plans: kept.plans.map(({ label, hash }) => ({ label: redact(label), hash })),
+            ...(kept.approve === undefined ? {} : { approve: redact(kept.approve) }),
+          }),
       ...(more === undefined
         ? {}
         : {

@@ -877,11 +877,10 @@ describe.skipIf(!findExecutable("git"))("abortRetarget", () => {
     });
     crashAfter(h, "migrated");
     await expect(run(h)).rejects.toThrow("interrupted");
-    const processes = "cd /srv/apps/shop && docker compose";
     const window = trail(h.events);
     // Nothing of the app writes to the old database while it is copied.
     const stopAt = window.indexOf(`${OLD_IPV4} stop app`);
-    expect(window[stopAt + 1]).toBe(`${OLD_IPV4} ${processes} stop worker cron`);
+    expect(window[stopAt + 1]).toBe(`${OLD_IPV4} stop worker cron`);
     expect(window.lastIndexOf(`${OLD_IPV4} dump`)).toBeGreaterThan(stopAt + 1);
     // On the new server the deploy on the data copied while the old app serves starts them with
     // the app (FR-3027); once it answered they stop again with it, so nothing of the app runs on
@@ -891,11 +890,7 @@ describe.skipIf(!findExecutable("git"))("abortRetarget", () => {
     const asked = window.indexOf("approve remote-exec");
     expect(dispatched).toBeGreaterThanOrEqual(0);
     const held = window.slice(dispatched, asked);
-    expect(held.slice(-3)).toEqual([
-      `${n} stop app`,
-      `${n} ${processes} stop worker cron`,
-      `${n} mark waiting`,
-    ]);
+    expect(held.slice(-3)).toEqual([`${n} stop app`, `${n} stop worker cron`, `${n} mark waiting`]);
     const freshStart = window.lastIndexOf(`${n} start app`);
     expect(freshStart).toBeGreaterThan(stopAt);
     expect(window[freshStart + 1]).toBe(`${n} start worker cron`);

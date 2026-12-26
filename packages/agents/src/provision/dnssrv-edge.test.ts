@@ -602,6 +602,26 @@ describe.skipIf(!findExecutable("git"))(
         expect(records(w.dns)).toEqual([`CNAME ${DOMAIN} ${EDGE_HOST}`]);
       });
 
+      it("says in a plan-only run that also replaces the server that the records follow it", async () => {
+        const w = await setup({
+          changes: changes([
+            ...gone,
+            {
+              ...edgeChange("hcloud_server", "replace"),
+              address: "module.server.hcloud_server.this",
+            },
+          ]),
+        });
+        await runProvision(w.deps, { services: w.services });
+        await w.edit(directPlan);
+        const shown = await runProvision(w.deps, { services: w.services, planOnly: true });
+        expect(shown.dnsRecordsPlanHash).toMatch(/^[0-9a-f]{64}$/);
+        expect(followingPlans(shown)).toContainEqual({
+          plan: "the records in OpsCrew Managed DNS",
+          certain: true,
+        });
+      });
+
       it("keeps the names while the same edge serves them with DNS elsewhere, and remembers them", async () => {
         const w = await setup();
         const plan = bunnyPlan();

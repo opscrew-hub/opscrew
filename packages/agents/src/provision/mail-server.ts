@@ -18,6 +18,7 @@ import type { ApprovalRecord, IacEngine } from "@opscrew/contracts";
 import { listText, OpsCrewError } from "@opscrew/core";
 import { MAILCOW, renderBackups, rootMainFile, withServerImports } from "@opscrew/iac-templates";
 import {
+  APP_SERVER,
   backupsBucketOf,
   type CloudProvider,
   type DeployPlan,
@@ -66,6 +67,7 @@ import { repositoryPrivate } from "../shared/github";
 import { requireDeployedMailName } from "../shared/mail-server";
 import { readOwnServerRecord } from "../shared/own-server";
 import { withAppliedWebPorts } from "../shared/provisioned-plan";
+import { serversToMake } from "../shared/servers";
 import {
   createdByOpsCrew,
   deployMailShell,
@@ -131,6 +133,7 @@ import {
   lostServers,
   markApplyStarted,
   NOTHING_LOST,
+  requireNoEarlierSetup,
   takeoverNotes,
 } from "./takeover";
 import type {
@@ -336,6 +339,8 @@ export async function provisionMailServer(
     `Checking the login to ${ownServer ? "your server" : `your ${profile.displayName} account`}${plan.dns.provider === "cloudflare" ? " and Cloudflare" : ""}`,
   );
   await checkProvider(deps, profile.id, services, plan);
+  // A server of this app's that no state on this computer knows: before any key is made (#663).
+  await requireNoEarlierSetup(deps, { plan, services, command });
   const disks = {
     root,
     plan,
@@ -646,6 +651,11 @@ export async function provisionMailServer(
   if (planOnly) {
     const later: LaterPlan[] = [];
     if (creating && ordersServer(plan)) follows(deps, later, orderedServerFollows());
+    if (serversToMake(plan, applied.plan?.changes ?? []).has(APP_SERVER)) {
+      // What was read is of the server this plan replaces: the new one has none of it yet.
+      shell = undefined;
+      current = undefined;
+    }
     let hostPlanHash: string | undefined;
     if (ownRun !== undefined) {
       hostPlanHash = (

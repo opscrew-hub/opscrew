@@ -26,17 +26,27 @@ export async function requireProvisionedDomain(
   if (domain === undefined || served === undefined || SITE_HOSTS.test(served)) return;
   if (normalizeHostName(domain) === served) return;
   if (!rootSwitches(plan) && !dnssrvMove(plan)) return;
+  throw await otherDomain(deps, plan, served, options.serverLost !== undefined);
+}
+
+/** The stop of a move of an app that was last deployed at `served`, and not at its plan's domain. */
+export async function otherDomain(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+  served: string,
+  lost = false,
+): Promise<OpsCrewError> {
+  const { domain } = plan.dns;
   const { root, environment, app } = deps.paths;
   const flags = await commandFlags(root, environment, app);
   const provision = `\`opscrew provision${flags}\``;
-  throw new OpsCrewError(
+  return new OpsCrewError(
     "PHASE_PRECONDITION",
-    `${plan.app.name} was last deployed at ${served}, and opscrew/plan.yaml has ${domain} now. A move doesn't change the app's domain. ${NOTHING}`,
+    `${plan.app.name} was last deployed at ${served}, and opscrew/plan.yaml has ${domain ?? "no domain"} now. A move doesn't change the app's domain. ${NOTHING}`,
     {
-      hint:
-        options.serverLost !== undefined
-          ? `Set dns.domain in opscrew/plan.yaml back to ${served} and run the same command again. Change the domain after the move, with ${provision}.`
-          : `Run ${provision} first, which changes the domain and its records, or set dns.domain in opscrew/plan.yaml back to ${served}. Then run \`${RUN_COMMAND}${flags}\` again.`,
+      hint: lost
+        ? `Set dns.domain in opscrew/plan.yaml back to ${served} and run the same command again. Change the domain after the move, with ${provision}.`
+        : `Run ${provision} first, which changes the domain and its records, or set dns.domain in opscrew/plan.yaml back to ${served}. Then run \`${RUN_COMMAND}${flags}\` again.`,
     },
   );
 }

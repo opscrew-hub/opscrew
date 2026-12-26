@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -925,6 +926,23 @@ describe.skipIf(!findExecutable("git"))("runProvision for a created own server",
     ]);
   });
 
+  it("stops before any key is made when the creator has the app's server and no state is here (#663)", async () => {
+    const p = await provisionWorld();
+    p.servers.push(CREATED_VM);
+    await expect(
+      runProvision(p.deps, { services: p.services, hostKey: ED25519_FINGERPRINT }),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("shop (id 101)"),
+      hint: expect.stringContaining("opscrew secrets restore"),
+    });
+    expect(p.events).toEqual(["check", "find servers"]);
+    expect(p.engine.plans).toEqual([]);
+    // Nothing here that `opscrew secrets restore` would find to differ from the copy.
+    expect(existsSync(p.deps.paths.files.deployKey)).toBe(false);
+    expect(existsSync(p.deps.paths.files.statePassphrase)).toBe(false);
+  });
+
   it("takes the own-server path on a later run: no hand-off, no look for unknown servers", async () => {
     const p = await provisionWorld();
     await runProvision(p.deps, { services: p.services, hostKey: ED25519_FINGERPRINT });
@@ -934,7 +952,8 @@ describe.skipIf(!findExecutable("git"))("runProvision for a created own server",
     await p.git(p.root, "merge", "-q", "opscrew/deploy-setup");
     await runProvision(p.deps, { services: p.services, hostKey: ED25519_FINGERPRINT });
     expect(waits(p.deps.reporter.text())).toBe(1);
-    expect(p.findAppServers).toHaveBeenCalledTimes(1);
+    // The first run's two looks: before any key is made (#663) and before its plan.
+    expect(p.findAppServers).toHaveBeenCalledTimes(2);
     // Connected and inspected before anything was planned, as on any server the user owns.
     expect(p.host.inspections).toBeGreaterThan(inspections);
   });
@@ -1004,7 +1023,7 @@ describe.skipIf(!findExecutable("git"))("runProvision for a created own server",
       "iac-apply",
       "host-apply",
     ]);
-    expect(p.findAppServers).toHaveBeenCalledTimes(1);
+    expect(p.findAppServers).toHaveBeenCalledTimes(2);
     expect(waits(p.deps.reporter.text())).toBe(1);
     expect(await readOwnServer(p.deps.paths)).toMatchObject({ host: OWN_IPV4, user: MODULE_USER });
     expect(result.hostPlanHash).toMatch(/^[0-9a-f]{64}$/);
@@ -1036,7 +1055,8 @@ describe.skipIf(!findExecutable("git"))("runProvision for a created own server",
       services: p.services,
       hostKey: ED25519_FINGERPRINT,
     });
-    expect(p.findAppServers).toHaveBeenCalledTimes(2);
+    // Twice in the first run, once in this one, whose state is here.
+    expect(p.findAppServers).toHaveBeenCalledTimes(3);
     expect(p.engine.applies).toHaveLength(1);
     expect(p.events.filter((e) => e === "iac-apply" || e === "host-apply")).toEqual([
       "iac-apply",

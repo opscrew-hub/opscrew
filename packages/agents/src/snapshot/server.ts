@@ -48,7 +48,7 @@ import { closeAgain } from "../app-control/maintenance";
 import { readMaintenancePage } from "../app-control/maintenance-page";
 import type { PhaseDeps } from "../context";
 import { destroyTexts } from "../destroy/texts";
-import { requireNoGameMigration } from "../game-migrate";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate";
 import { requireNoOtherPause, withDeploysPausedUntilDone } from "../move/deploys";
 import { refusedBeforeChange } from "../previews/host";
 import { NOTHING_CHANGED } from "../promote/shared";
@@ -548,7 +548,9 @@ export async function takeServerSnapshot(
 ): Promise<TakenServerSnapshot> {
   const run = await snapshotRun(deps, options.services);
   const { environment, flags } = run;
-  requireNoGameMigration(run.plan, `opscrew snapshot --server${flags}`, { flags });
+  await requireNoUnmigratedRuntimeSwitch(deps, run.plan, `opscrew snapshot --server${flags}`, {
+    flags,
+  });
   refuseServerDisk(run);
   const which = options.serverName ?? APP_SERVER;
   const stop = options.stop === true;
@@ -778,7 +780,9 @@ export async function restoreServerSnapshot(
   }
   const run = await snapshotRun(deps, options.services);
   const { environment, flags } = run;
-  requireNoGameMigration(run.plan, `opscrew restore --server${flags}`, { flags });
+  await requireNoUnmigratedRuntimeSwitch(deps, run.plan, `opscrew restore --server${flags}`, {
+    flags,
+  });
   refuseServerDisk(run);
   const first = firstAppOf(run);
   if (first !== undefined) throw sharedServer(run, first, "opscrew restore --server");
