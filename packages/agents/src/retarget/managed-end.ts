@@ -69,7 +69,7 @@ import {
   stateIn,
 } from "./managed-side";
 import { lostByAbort, requireServed } from "./managed-switch";
-import { bringBack, isWhole, keepFrom, orRunTo, TurnRefused } from "./managed-turn";
+import { bringBack, isWhole, keepFrom, orRunTo, TurnRefused, withoutNewer } from "./managed-turn";
 import { noteVisitors, oldAddresses, whereLeads } from "./managed-where";
 import { endMoveServers } from "./servers";
 import {
@@ -510,6 +510,8 @@ async function goBack(move: CloudMove, old: DeployPlan): Promise<RetargetResult 
     }
     approved = hash;
     await saveMove(base, { ...moveOf(base), step: "switched", abort: { step: "started" } });
+    // It covers what the app there wrote until now, and not what one writes that is started again.
+    await sides.note({ newest: withoutNewer((await sides.read()).newest, "to") });
   }
   const brought = await bringBack(sides, { loses: true });
   if (brought.at !== "from") throw await notBack(move, brought, { halted });
@@ -555,7 +557,7 @@ async function goBack(move: CloudMove, old: DeployPlan): Promise<RetargetResult 
     // The copy stays until then: it is what is left if the old server dies.
     if (waits !== undefined) return waits;
     // That may have taken a while: the app has to answer there still, and the other to be stopped.
-    const still = await bringBack(sides, { loses: true });
+    const still = await bringBack(sides);
     if (still.at !== "from") throw await notBack(move, still, { halted: false });
   }
   // From here on the old app serves: a push must not start the one there on the copied data.

@@ -387,7 +387,7 @@ describe("which side of a move may run the app (feature 104)", () => {
   it("copies the data only from an app that stays stopped", async () => {
     const one = at({}, { from: "runs" });
     const load = async () => one.sides.note({ copy: "loading" });
-    expect(await takeCopy(one.sides, load)).toBe("whole");
+    expect(await takeCopy(one.sides, load)).toBe(true);
     expect(one.w.turn).toMatchObject({ from: "stopped", copy: "whole", newest: "same" });
     const again = at({}, { from: "runs" });
     const back = async () => {
@@ -395,13 +395,13 @@ describe("which side of a move may run the app (feature 104)", () => {
       await again.sides.note({ copy: "loading" });
       again.w.runs.from = true;
     };
-    expect(await takeCopy(again.sides, back)).toBe("ran");
+    expect(await takeCopy(again.sides, back)).toBe(false);
     expect(again.w.runs.from).toBe(false);
     expect(again.w.turn).toMatchObject({ copy: "loading", newest: "from" });
     const unread = at({}, { from: "runs" });
     unread.w.asked.tells = false;
     const blind = async () => unread.sides.note({ copy: "loading" });
-    expect(await takeCopy(unread.sides, blind)).toBe("unknown");
+    expect(await takeCopy(unread.sides, blind)).toBeUndefined();
     expect(unread.w.turn).toMatchObject({ copy: "loading", newest: "from" });
   });
 

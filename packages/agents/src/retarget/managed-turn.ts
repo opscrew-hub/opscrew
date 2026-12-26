@@ -62,7 +62,10 @@ export interface TurnSides {
   stop(side: TurnSide): Promise<boolean | undefined>;
   /** Whether OpsCrew stopped the app at the new side, or began to, and hasn't started it since. */
   halted(): Promise<boolean>;
-  /** For `to`, also records where the move goes on, before it starts anything. */
+  /**
+   * Starts it, also one that somebody else stopped. For `to`, also records where the move goes on,
+   * before it starts anything.
+   */
   start(side: TurnSide): Promise<void>;
   /** Waits until the app answers there, or is closed for maintenance there. */
   answers(side: "from"): Promise<boolean>;
@@ -147,34 +150,41 @@ export const withoutNewer = (newest: Turn["newest"], side: TurnSide): Turn["newe
   newest === "both" ? (side === "from" ? "to" : "from") : newest === side ? "same" : newest;
 
 /**
- * Stops the app at `side`, whatever is noted. One that was noted as stopped and ran since, or may
- * have, wrote there: that side has newer data from here on.
+ * Stops the app at `side`, whatever is noted. One that was noted as stopped and ran since wrote
+ * there: that side has newer data from here on. Where nobody can tell, it may have: but not at the
+ * new side while no visitor was there, nor where the user `approved` the way back.
  */
-async function proveStopped(sides: TurnSides, side: TurnSide): Promise<void> {
+async function proveStopped(
+  sides: TurnSides,
+  side: TurnSide,
+  { approved = false } = {},
+): Promise<void> {
   const turn = await sides.read();
   const again = turn[side] === "stopped" && sides.data;
   const newest = withNewer(turn.newest, side);
+  const may = isWhole(turn) && (side === "from" || (turn.visitors !== "from" && !approved));
   let ran: boolean | undefined;
   try {
     ran = await sides.stop(side);
   } catch (error) {
     // What it wrote is asked about once it can be stopped, or once the old one is gone for good.
-    if (again && isWhole(turn) && side === "to") await sides.note({ newest });
+    if (again && may && side === "to") await sides.note({ newest });
     throw error;
   }
-  const wrote = again && (ran === true ? turn.copy !== "none" : ran === undefined && isWhole(turn));
+  const wrote = again && (ran === true ? turn.copy !== "none" : ran === undefined && may);
   await sides.note({ [side]: "stopped", ...(wrote ? { newest } : {}) });
 }
 
 /**
  * Runs the app at the old side, with nobody at the new one. The copy stays: {@link emptyCopy} takes
- * it out once nothing can go back to it. `loses`: the user approved that what only the new side has
- * is lost; else they are asked here.
+ * it out once nothing can go back to it. What only the new side has is lost only with the user's word,
+ * asked here. `loses`: they approved the whole way back, and the caller noted what that let go
+ * ({@link withoutNewer}); so what is noted since is asked about, and what nobody can tell isn't.
  */
 export async function runFrom(sides: TurnSides, { loses = false } = {}): Promise<void> {
   const gone = await sides.cant("from");
   if (gone !== undefined) throw new TurnRefused("gone", { gone });
-  let approved = loses || !sides.data;
+  let approved = !sides.data;
   const approve = async () => {
     if (approved || !hasNewer(await sides.read(), "to")) return;
     await sides.confirm({ lost: "to" });
@@ -186,7 +196,7 @@ export async function runFrom(sides: TurnSides, { loses = false } = {}): Promise
   // Until the window the app there works on an empty database of its own.
   if (copy !== "none" || !sides.data) {
     try {
-      await proveStopped(sides, "to");
+      await proveStopped(sides, "to", { approved: loses });
     } catch (stop) {
       if (sides.data) {
         let whole: boolean;
@@ -205,7 +215,13 @@ export async function runFrom(sides: TurnSides, { loses = false } = {}): Promise
   }
   // From here on its own start hides whether it had run again: the new side may yet have to go on.
   if (sides.data && visitors === "to" && (await sides.read()).from === "stopped") {
-    await proveStopped(sides, "from").catch(() => undefined);
+    try {
+      await proveStopped(sides, "from");
+    } catch {
+      // Nobody can tell then.
+      const { newest: known } = await sides.read();
+      await sides.note({ newest: withNewer(known, "from") });
+    }
   }
   const { newest } = await sides.read();
   await sides.note({
@@ -259,14 +275,18 @@ export const keepTo = (sides: TurnSides): Promise<void> => leaveFrom(sides, { se
 /** While the visitors come back to the old side: stops the app at the new one again. */
 export async function keepFrom(sides: TurnSides): Promise<void> {
   const { copy } = await sides.read();
-  if (copy !== "none" || !sides.data) await proveStopped(sides, "to");
+  if (copy !== "none" || !sides.data) await proveStopped(sides, "to", { approved: true });
 }
 
 /**
- * Copies the data with `load`, which notes the copy as `loading`, while the old app is stopped. False
- * when that app was started again meanwhile: then the copy isn't what the old side has.
+ * Copies the data with `load`, which notes the copy as `loading`, while the old app is stopped. True
+ * when the copy is whole. False when that app was started again meanwhile, and `undefined` when nobody
+ * can tell: then the copy may not be what the old side has.
  */
-export async function takeCopy(sides: TurnSides, load: () => Promise<void>): Promise<boolean> {
+export async function takeCopy(
+  sides: TurnSides,
+  load: () => Promise<void>,
+): Promise<boolean | undefined> {
   const { to, visitors } = await sides.read();
   // An earlier window stopped it; if it runs again, the copy replaces what it wrote.
   if (to === "stopped" && (await sides.stop("to")) === true && visitors !== "from") {
@@ -274,9 +294,10 @@ export async function takeCopy(sides: TurnSides, load: () => Promise<void>): Pro
   }
   await proveStopped(sides, "from");
   await load();
-  if ((await sides.stop("from")) !== false) {
+  const ran = await sides.stop("from");
+  if (ran !== false) {
     await sides.note({ newest: "from" });
-    return false;
+    return ran === true ? false : undefined;
   }
   await sides.note({ copy: "whole", newest: "same" });
   return true;
