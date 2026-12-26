@@ -331,8 +331,8 @@ security:
   say whether its rules see the path as it was sent. If they don't, one such as `/a//../.env` gets
   through.
 - **What stays blocked below the start.** To be safe, a path with `/../`, a second slash at its start,
-  or a `%` of its own (sent as `%25`) is still checked as a whole. So a file `.env` in a folder named
-  `100% done` can't be reached through the edge.
+  an encoded dot (`%2E`) or a `%` of its own (sent as `%25`) is still checked as a whole. So a file
+  `.env` in a folder named `100% done` can't be reached through the edge.
 - **No list of paths.** The six are the same for every app; `security.wafCustomRules: false` in
   `opscrew/plan.yaml` turns the whole rule off, and is refused together with this setting.
 - **Not for a WordPress site.** Its rule has [a form of its own](php-runtimes.md#the-edges-probe-rule),

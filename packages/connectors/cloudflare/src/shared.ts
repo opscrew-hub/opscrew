@@ -138,9 +138,10 @@ const ODD_PATHS = [
 /**
  * The paths the block rule matches for the apps that check only the start of the path (#629, the
  * plan's `security.probeRule: root`): each probe there, and anywhere in one of {@link ODD_PATHS},
- * so no path is let through that a server reads as a probe at the root.
+ * so no path is let through that a server reads as a probe at the root. In an odd path `/.git` is the
+ * folder alone: a Git host's own paths have `/.github` and `/.gitignore`.
  */
-const ROOT_PROBE_PATHS = `${ROOT_PROBES.map((path) => `starts_with(http.request.uri.path, "${path}")`).join(" or ")} or ((${ODD_PATHS}) and (${ROOT_PROBES.map((path) => `http.request.uri.path contains "${path}"`).join(" or ")}))`;
+const ROOT_PROBE_PATHS = `${ROOT_PROBES.map((path) => `starts_with(http.request.uri.path, "${path}")`).join(" or ")} or ((${ODD_PATHS}) and (${ROOT_PROBES.map((path) => `http.request.uri.path contains "${path === "/.git" ? "/.git/" : path}"`).join(" or ")}))`;
 
 /**
  * Where the redirect rule sends a `www` hostname: the same URL over HTTPS without `www.` (spike

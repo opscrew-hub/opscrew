@@ -4910,7 +4910,7 @@ function keepPlanSettings(
       ? [
           "Now that the site uses a custom domain on Cloudflare, target.workersDev is turned off and security.wafCustomRules is turned on.",
         ]
-      : guardedAgain
+      : guardedAgain && behindProbeRule(kept.data)
         ? [
             "security.wafCustomRules is turned on: where the app was planned before, no probe rule could guard it.",
           ]
