@@ -495,7 +495,7 @@ describe("Postgres in a move", () => {
     await copyDump(old, next);
     await checkCopiedDump(next.docker, fresh, digest);
     const note =
-      "OpsCrew left out of the database in PostgreSQL db: the settings app.tenant (every login). Make them again.";
+      "OpsCrew left out of the database in PostgreSQL db: the settings app.tenant (every login). They belong to a login other than app_owner and app_runtime, or PostgreSQL did not let these two make them. If the app needs them, make them again as the superuser.";
     next.database.said = `ERROR: a row of data\n${note}\n`;
     expect(await restoreCheckedDump(next.docker, fresh)).toEqual([note]);
     expect(next.restored.map(String)).toEqual(["PGDMP rows of example-app"]);

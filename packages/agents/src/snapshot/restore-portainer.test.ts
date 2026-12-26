@@ -287,7 +287,7 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore in the user's Portainer", () => 
     world.probe.version = RUNNING;
     world.store(ID, record());
     const note =
-      "OpsCrew left out of the database in PostgreSQL db: the settings app.tenant (every login). Make them again.";
+      "OpsCrew left out of the database in PostgreSQL db: the settings app.tenant (every login). They belong to a login other than app_owner and app_runtime, or PostgreSQL did not let these two make them. If the app needs them, make them again as the superuser.";
     const start = world.docker.onStart;
     world.docker.onStart = (each) =>
       (each.cmd[2] ?? "").includes("pg_restore")

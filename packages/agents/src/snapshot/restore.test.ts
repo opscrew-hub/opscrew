@@ -113,7 +113,7 @@ function journal(world: SnapshotWorld): string[] {
 
 /** What the load of a PostgreSQL with its own logins says it left out. */
 const LEFT_OUT =
-  "OpsCrew left out of the database in PostgreSQL db: the settings app.tenant (every login). Make them again.";
+  "OpsCrew left out of the database in PostgreSQL db: the settings app.tenant (every login). They belong to a login other than app_owner and app_runtime, or PostgreSQL did not let these two make them. If the app needs them, make them again as the superuser.";
 /** The warnings shown so far. */
 const warnings = (deps: { reporter: { lines: { level: string; message: string }[] } }) =>
   deps.reporter.lines.filter((line) => line.level === "warn").map((line) => line.message);

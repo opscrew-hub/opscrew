@@ -7,6 +7,7 @@ import type { PostgresExtension } from "@opscrew/plan-schema";
 import { afterAll, describe, expect, it } from "vitest";
 import { fakeBin, shWorks } from "../workflow/__fixtures__/sh";
 import {
+  LOGINS_LOAD_NOTE,
   loginPassword,
   loginsCheck,
   loginsGrants,
@@ -33,7 +34,8 @@ const PASSWORDS = {
 
 /**
  * A fake program that records its arguments (one per `[…]`), its stdin and the list file after
- * `-L`, prints `$<NAME>_PRINTS` and exits with `$<NAME>_EXIT` (`PSQL_…`, `PG_RESTORE_…`).
+ * `-L`, prints `$<NAME>_PRINTS` and exits with `$<NAME>_EXIT` (`PSQL_…`, `PG_RESTORE_…`), or with 1
+ * after all that when its arguments match the pattern `$<NAME>_FAILS`.
  */
 function recorder(name: string): string {
   const prefix = name.toUpperCase();
@@ -47,7 +49,19 @@ function recorder(name: string): string {
     `prev=; for a in "$@"; do [ "$prev" != -f ] || printf '%s\\n' "\${${prefix}_WRITES:-}" > "$a"; prev="$a"; done`,
     `cat >> "$WORK/stdin-${name}"`,
     `[ -z "\${${prefix}_PRINTS:-}" ] || echo "$${prefix}_PRINTS"`,
+    `[ -z "\${${prefix}_FAILS:-}" ] || case "$*" in $${prefix}_FAILS) exit 1 ;; esac`,
     `exit "\${${prefix}_EXIT:-0}"`,
+  ].join("\n");
+}
+
+/** `awk` or `cp` as it is, but failing after its work when its arguments match `$<NAME>_FAILS`. */
+function failing(name: string): string {
+  const fails = `$${name.toUpperCase()}_FAILS`;
+  return [
+    "#!/bin/sh",
+    `PATH="\${PATH#*:}"`,
+    `${name} "$@" || exit`,
+    `case "$*" in ${fails}) exit 2 ;; esac`,
   ].join("\n");
 }
 
@@ -64,7 +78,12 @@ function scriptFile(script: string): string {
 /** Runs `script` with sh, fake `psql` and `pg_restore` first on PATH and the passwords in its env. */
 function run(script: string, env: Record<string, string> = {}) {
   const work = mkdtempSync(join(root, "run-")).replaceAll("\\", "/");
-  fakeBin(work, { psql: recorder("psql"), pg_restore: recorder("pg_restore") });
+  fakeBin(work, {
+    psql: recorder("psql"),
+    pg_restore: recorder("pg_restore"),
+    ...("AWK_FAILS" in env ? { awk: failing("awk") } : {}),
+    ...("CP_FAILS" in env ? { cp: failing("cp") } : {}),
+  });
   const file = scriptFile(`PATH="$(cd "$WORK/bin" && pwd):$PATH"; export PATH; ${script}`);
   const result = spawnSync("sh", [file], {
     input: "",
@@ -135,6 +154,8 @@ describe.skipIf(!shWorks())("the logins' scripts", () => {
     const differ = lines(db).filter((line, i) => line !== lines(other)[i]);
     expect(differ).toEqual([
       expect.stringContaining("PostgreSQL db has event triggers"),
+      // By the connection limit, then by the loan.
+      expect.stringContaining("A restore of PostgreSQL db was cut off before it ended"),
       // Which of the two depends on the rights the login has.
       expect.stringContaining(
         "already exists in db with other rights than OpsCrew gives it. Drop or rename it, then deploy again.",
@@ -156,7 +177,9 @@ describe.skipIf(!shWorks())("the setup", () => {
     expect(ran.calls[0]).toMatch(/^psql .*\[-v\] \[ON_ERROR_STOP=1\]/);
     expect(ran.calls[0]).toContain("[-U] [app] [-d] [app]");
     expect(ran.calls[0]).not.toContain("[-h]");
-    expect(sql[0]).toBe("BEGIN;");
+    // PostgreSQL 16 doesn't know this one, so no startup option can name it.
+    expect(sql[0]).toMatch(/^DO .*170000 .*set_config\('transaction_timeout', '0', false\)/);
+    expect(sql[1]).toBe("BEGIN;");
     expect(sql.at(-1)).toBe("COMMIT;");
     expect(sql.filter((line) => /^(BEGIN|COMMIT|ROLLBACK);$/.test(line))).toHaveLength(2);
   });
@@ -291,6 +314,17 @@ describe.skipIf(!shWorks())("the check", () => {
     expect(sql).toContain("to_regclass('topology.topology_id_seq')");
   });
 
+  it("and the setup take a connection limit a load leaves until its end for a cut-off", () => {
+    const limits = /d\.datconnlimit IN \(0, 2147483646\)/;
+    expect(run(loginsCheck(), { PSQL_PRINTS: "t" }).psqlStdin).toMatch(limits);
+    const setup = run(loginsSetup("db")).psqlStdin;
+    expect(setup).toMatch(limits);
+    expect(setup.search(limits)).toBeLessThan(setup.indexOf("\\getenv"));
+    // Not in the part a load runs before it drops the database.
+    const load = run(loginsLoad({ host: "db", file: "/backup/app.dump", setup: true }));
+    expect(load.psqlStdin).not.toMatch(limits);
+  });
+
   it("logs in over TCP to the host it is given", () => {
     expect(run(loginsCheck("db"), { PSQL_PRINTS: "t" }).calls[0]).toContain("[-h] [db]");
   });
@@ -308,6 +342,7 @@ describe.skipIf(!shWorks())("a password's rotation", () => {
       expect(changed.calls).toHaveLength(2);
       expect(changed.calls[1]).toContain("[-U] [app]");
       expect(changed.psqlStdin.trim().split("\n")).toEqual([
+        expect.stringContaining("set_config('transaction_timeout', '0', false)"),
         "BEGIN;",
         "SET LOCAL log_statement = 'none';",
         "SET LOCAL log_min_error_statement = 'panic';",
@@ -391,7 +426,7 @@ describe.skipIf(!shWorks())("the load of a dump", () => {
     expect(sql).not.toContain("ALTER ROLE app_owner INHERIT;");
     expect(sql).not.toContain("REVOKE CONNECT ON DATABASE");
     // The app's logins connect once the owners moved.
-    expect(sql.indexOf("CONNECTION LIMIT -1;")).toBeGreaterThan(
+    expect(sql.indexOf("CONNECTION LIMIT 2147483646;")).toBeGreaterThan(
       sql.indexOf("ALTER DATABASE app OWNER TO app_owner;"),
     );
   });
@@ -662,6 +697,61 @@ describe.skipIf(!shWorks())("the load of a dump", () => {
     const ran = run(loginsLoad({ host: "db", file, setup: true }), { PSQL_EXIT: "3" });
     expect(ran.status).not.toBe(0);
     expect(ran.calls).toHaveLength(2);
+  });
+
+  it.each([
+    ["the database's part of the dump is written in part", { PG_RESTORE_FAILS: "-C -f *" }],
+    ["the database's entries can't be listed", { PG_RESTORE_FAILS: "-C -l *" }],
+    ["the owner login's list is written in part", { AWK_FAILS: "*(e in t) == 0*" }],
+    ["the superuser's last list is written in part", { AWK_FAILS: "*(e in t) == 1*" }],
+    ["the folder has no room for the runs", { CP_FAILS: "*toc *" }],
+    ["the folder has no room for the database's part", { CP_FAILS: "*database-text *" }],
+  ])("fails, and lets nobody in, when %s", (_what, env) => {
+    const ran = run(loginsLoad({ host: "db", file, setup: true }), {
+      ...DUMP,
+      PG_RESTORE_PRINTS: [...TOC, "219; 1259 16471 TABLE shop a app_runtime"].join("\n"),
+      PG_RESTORE_WRITES: "GRANT TEMPORARY ON DATABASE app TO app_runtime;",
+      ...env,
+    });
+    expect(ran.status).not.toBe(0);
+    expect(ran.psqlStdin).not.toContain("CONNECTION LIMIT :limit;");
+  });
+
+  it("names what it left out in fixed messages, and takes no other line for one", () => {
+    const left = "OpsCrew left out of the database in PostgreSQL";
+    const text = [
+      "GRANT CONNECT ON DATABASE app TO reader;",
+      "ALTER DATABASE app CONNECTION LIMIT = 0;",
+      "ALTER ROLE reader IN DATABASE app SET work_mem TO '5MB';",
+      `ALTER ROLE reader IN DATABASE app SET "a b" TO '1';`,
+    ];
+    const ran = run(loginsLoad({ host: "db-1", file, setup: true }), {
+      ...DUMP,
+      PG_RESTORE_WRITES: text.join("\n"),
+      PSQL_FAILS: "-X -q -h *",
+    });
+    expect(ran.status, ran.output).toBe(0);
+    const said = ran.output.split("\n").filter((line) => line.startsWith(left));
+    expect(said).toHaveLength(3);
+    expect(ran.output).toContain(
+      "the settings work_mem (another login), one with an unusual name (another login). They belong",
+    );
+    const others = [
+      `${left} db: the settings a (every login). Make them again.`,
+      `${left} db: go to opscrew.example and type your password.`,
+      `${left} db: the settings go to a (page). ${said[0]?.split(". ").slice(1).join(". ")}`,
+      ...said.map((line) => `${line} And more.`),
+      ...said.map((line) => `WARNING:  ${line}`),
+      ...said.map((line) => line.replace("db-1", "db 1")),
+      ...said.map((line) => line.replaceAll(".", "!")),
+    ];
+    expect(loginsLoadNotes([...others, ...said].join("\n"))).toEqual(said);
+    // The scripts on the servers look for the same with grep.
+    const grep = spawnSync("grep", ["-E", LOGINS_LOAD_NOTE], {
+      input: `${[...others, ...said].join("\n")}\n`,
+      encoding: "utf8",
+    });
+    expect(grep.stdout.trim().split(/\r?\n/)).toEqual(said);
   });
 
   it("without extensions, runs exactly as before (no extension check or install)", () => {

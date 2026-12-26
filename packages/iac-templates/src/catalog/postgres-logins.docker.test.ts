@@ -26,7 +26,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { docker, hasImage } from "../__fixtures__/docker";
 import { IMAGES } from "../pins";
 import { skipReason } from "../workflow/__fixtures__/sh";
-import { databaseCount } from "../workflow/snapshots";
+import { databaseCount, onlineCopy } from "../workflow/snapshots";
 import { extensionsSetup } from "./postgres-extensions";
 import {
   loginPassword,
@@ -1205,17 +1205,18 @@ describe.skipIf(reason !== undefined).each(VERSIONS)(
     describe("settings on the database", { timeout: HOOK_MS }, () => {
       const db = new Database(image, `${version}-set`);
       const copy = new Database(image, `${version}-set-copy`);
-      const count = databaseCount({
+      const part = {
         name: "db",
         kind: "postgres",
         file: "db.dump",
         online: true,
         logins: true,
-      });
+      } as const;
+      const count = databaseCount(part);
 
       /** Dumps the source as a snapshot does, and copies the file into the copy's container. */
       function dump(from: Database, file: string, env = ""): void {
-        expect(from.load(`${env}pg_dump -h db -U app -Fc -f ${file} app`).output).toBe("");
+        expect(from.load(`${env}${onlineCopy(part, file)}`).output).toBe("");
         if (from !== db) return;
         const read = spawnSync("docker", ["exec", db.name, "cat", file], {
           env: dockerEnv(),
@@ -1347,6 +1348,106 @@ describe.skipIf(reason !== undefined).each(VERSIONS)(
         });
       });
 
+      it("of a role and of time limits stop none of OpsCrew's sessions", async () => {
+        const limits = [
+          "ALTER DATABASE app SET role = 'app_owner';",
+          "ALTER DATABASE app SET lock_timeout = '1s';",
+          ...(version === "16" ? [] : ["ALTER DATABASE app SET transaction_timeout = '2s';"]),
+        ];
+        const made = db.owner(
+          ["BEGIN READ WRITE;", "SET LOCAL statement_timeout = 0;", ...limits, "COMMIT;"].join(
+            "\n",
+          ),
+        );
+        expect(made.output).toBe("");
+        const before = settings(db);
+        dump(db, "/tmp/role.dump");
+        const result = copy.load(loginsLoad({ host: "db", file: "/tmp/role.dump", setup: true }));
+        expect(result.output).toBe("");
+        expect(result.status).toBe(0);
+        expect(settings(copy)).toBe(before);
+        const counted = copy.sh(count ?? "false");
+        expect(counted.output).toBe("1\n");
+        // A table the setup has to move, locked for longer than both limits.
+        const free = {
+          PGOPTIONS:
+            "-c role=none -c default_transaction_read_only=off -c statement_timeout=0 -c lock_timeout=0",
+        };
+        const psql = "psql -X -q -v ON_ERROR_STOP=1 -U app -d app";
+        expect(copy.sh(`${psql} -c 'CREATE TABLE public.late (i int)'`, free).output).toBe("");
+        expect(copy.checks()).toBe(false);
+        const hold = [
+          ...(version === "16" ? [] : ["SET transaction_timeout = 0;"]),
+          "BEGIN; LOCK TABLE public.late; SELECT pg_catalog.pg_sleep(5); COMMIT;",
+        ];
+        docker(
+          ["exec", "-d", ...names(free), copy.name, ...psql.split(" ")].concat(
+            hold.flatMap((sql) => ["-c", sql]),
+          ),
+          { env: dockerEnv(free) },
+        );
+        const held =
+          "SELECT count(*) FROM pg_locks WHERE locktype = 'relation' AND relation >= 16384 AND mode = 'AccessExclusiveLock' AND granted;";
+        const deadline = Date.now() + 4_000;
+        while (copy.sql(held, "postgres") !== "1") {
+          if (Date.now() > deadline) throw new Error("The lock was not taken.");
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        expect(copy.sh(loginsSetup("db"))).toMatchObject({ output: "", status: 0 });
+        expect(copy.checks()).toBe(true);
+        const next = fakeSecret("generic-password", `${copy.name}-next`);
+        for (const login of [POSTGRES_OWNER, POSTGRES_RUNTIME] as const) {
+          const turned = copy.sh(loginPassword(login), { OPSCREW_NEW: next });
+          expect(turned).toMatchObject({ output: "", status: 0 });
+          expect(copy.as(login, next, "SELECT session_user;").stdout).toBe(login);
+        }
+        for (const [login, password] of [
+          [POSTGRES_OWNER, copy.passwords.owner],
+          [POSTGRES_RUNTIME, copy.passwords.runtime],
+        ] as const) {
+          expect(copy.sh(loginPassword(login), { OPSCREW_NEW: password }).status).toBe(0);
+        }
+        expect(copy.sh(extensionsSetup("db", ["pgcrypto"]))).toMatchObject({
+          output: "",
+          status: 0,
+        });
+        dump(copy, "/tmp/role-next.dump");
+        db.sql(
+          `ALTER DATABASE app RESET role; ALTER DATABASE app RESET lock_timeout;${version === "16" ? "" : " ALTER DATABASE app RESET transaction_timeout;"}`,
+          "postgres",
+        );
+      });
+
+      it("tell a deploy that a load was cut off, wherever it stopped", () => {
+        dump(db, "/tmp/cut.dump");
+        const script = loginsLoad({ host: "db", file: "/tmp/cut.dump", setup: true });
+        const limit = "SELECT datconnlimit FROM pg_database WHERE datname = 'app';";
+        const refused = () => {
+          expect(copy.checks()).toBe(false);
+          const left = copy.sql(limit, "postgres");
+          const setup = copy.sh(loginsSetup("db"));
+          expect(setup.status).not.toBe(0);
+          expect(setup.output).toContain(
+            "A restore of PostgreSQL db was cut off before it ended, so its data may be incomplete. Run the restore again, then deploy again.",
+          );
+          expect(copy.sql(limit, "postgres")).toBe(left);
+        };
+        // Before the owner login's part of a load, and right before its end.
+        copy.sql("ALTER DATABASE app CONNECTION LIMIT 0;", "postgres");
+        refused();
+        // In that part: the login doesn't get in, so the load stops there.
+        const wrong = copy.load(`export ${OWNER_PASSWORD_ENV}=wrong && ${script}`);
+        expect(wrong.status).not.toBe(0);
+        expect(wrong.output).toContain("password authentication failed");
+        refused();
+        const result = copy.load(script);
+        expect(result.output).toBe("");
+        expect(result.status).toBe(0);
+        expect(settings(copy)).toBe(settings(db));
+        expect(copy.checks()).toBe(true);
+        expect(copy.sh(loginsSetup("db"))).toMatchObject({ output: "", status: 0 });
+      });
+
       it("come back from a dump that writes its text another way", () => {
         // Both change what a backslash and a byte in the dump's text mean.
         expect(
@@ -1355,7 +1456,7 @@ describe.skipIf(reason !== undefined).each(VERSIONS)(
           ).output,
         ).toBe("");
         const before = settings(db);
-        dump(db, "/tmp/text.dump", "PGCLIENTENCODING=LATIN1 ");
+        dump(db, "/tmp/text.dump", "export PGCLIENTENCODING=LATIN1 && ");
         const text = db.sh("pg_restore -C -f - /tmp/text.dump | head -n 40").output;
         expect(text).toContain("SET client_encoding = 'LATIN1';");
         expect(text).toContain("SET standard_conforming_strings = off;");

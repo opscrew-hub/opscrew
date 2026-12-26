@@ -23,7 +23,13 @@ import { renderPreviewWorkflow } from "./preview";
 import { type RotateStep, renderRotateScript, rotateEnvFiles } from "./rotate";
 import { RELEASE_DB_ENV } from "./shared";
 import { snapshotScript } from "./snapshot-script";
-import { databaseCount, partRestore, snapshotFunctions, snapshotParts } from "./snapshots";
+import {
+  databaseCount,
+  onlineCopy,
+  partRestore,
+  snapshotFunctions,
+  snapshotParts,
+} from "./snapshots";
 
 const ctx = { ...testContext(), localhost: { hostname: "shop.localhost" } };
 const workflow = (plan: DeployPlan) => workflowWithScripts(plan, ctx).content;
@@ -333,6 +339,14 @@ describe("snapshots of a PostgreSQL with its own logins (047)", () => {
     expect(plain).not.toHaveProperty("logins");
   });
 
+  it("dumps as the superuser whatever role the database gives its sessions", () => {
+    const login = 'export PGPASSWORD="$POSTGRES_PASSWORD"';
+    expect(onlineCopy(part, FILE)).toBe(
+      `${login} && pg_dump -h db -U app --role=app -Fc -f ${FILE} app`,
+    );
+    expect(onlineCopy(plain, FILE)).toBe(`${login} && pg_dump -h db -U app -Fc -f ${FILE} app`);
+  });
+
   it("restores with the logins made first, the dump's owners kept and the grants after", () => {
     expect(partRestore(part).load?.(FILE)).toBe(
       `umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && ${loginsLoad({ host: "db", file: FILE, setup: true })}`,
@@ -346,7 +360,7 @@ describe("snapshots of a PostgreSQL with its own logins (047)", () => {
     const work = mkdtempSync(join(tmpdir(), "opscrew-logins-notes-")).replaceAll("\\", "/");
     try {
       const note = (name: string) =>
-        `OpsCrew left out of the database in PostgreSQL db: the settings ${name} (every login). Make them again.`;
+        `OpsCrew left out of the database in PostgreSQL db: the settings ${name} (every login). They belong to a login other than app_owner and app_runtime, or PostgreSQL did not let these two make them. If the app needs them, make them again as the superuser.`;
       const plan = withLogins(testPlan());
       write(`${work}/.snapshots/one/db.dump`, "PGDMP");
       write(`${work}/.snapshots/snapshot.log`, `${note("earlier")}\n`);
@@ -373,7 +387,8 @@ describe("snapshots of a PostgreSQL with its own logins (047)", () => {
     const tables = `psql -X -q -At -h db -U app -d app -c "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog', 'information_schema')"`;
     const ready = 'export PGPASSWORD="$POSTGRES_PASSWORD" && pg_isready -q -h db -U app -d app';
     // Whatever settings the load gave the database.
-    const own = "export PGOPTIONS='-c search_path=pg_catalog -c statement_timeout=0'";
+    const own =
+      "export PGOPTIONS='-c search_path=pg_catalog -c role=none -c statement_timeout=0 -c lock_timeout=0'";
     expect(databaseCount(part)).toBe(`${ready} && ${own} && ${loginsCheck("db")} && ${tables}`);
     expect(databaseCount(plain)).toBe(`${ready} && ${tables}`);
   });

@@ -178,7 +178,7 @@ describe("runMove", () => {
     const w = await moveWorld({ step: "deployed", logins: true });
     const run = w.servers.data.run.bind(w.servers.data);
     const note =
-      "OpsCrew left out of the database in PostgreSQL db: the settings app.tenant (every login). Make them again.";
+      "OpsCrew left out of the database in PostgreSQL db: the settings app.tenant (every login). They belong to a login other than app_owner and app_runtime, or PostgreSQL did not let these two make them. If the app needs them, make them again as the superuser.";
     w.servers.data.run = async (command, options) => {
       const result = await run(command, options);
       return command.includes("pg_restore -h db -U app_owner ")
