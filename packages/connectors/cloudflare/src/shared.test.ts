@@ -107,15 +107,244 @@ async function rejection(promise: Promise<unknown>): Promise<OpsCrewError> {
 }
 
 describe("SHARED_RULES", () => {
-  it("names each rule by its fixed ref: one per phase, three in the WAF and two in the redirect phase", () => {
+  it("names each rule by its fixed ref: one per phase, four in the WAF and two in the redirect phase", () => {
     expect(SHARED_RULES).toEqual({
       "opscrew-block-probes": { phase: WAF },
       "opscrew-block-probes-wordpress": { phase: WAF },
       "opscrew-block-probes-wordpress-xmlrpc": { phase: WAF },
+      "opscrew-block-probes-root": { phase: WAF },
       "opscrew-strict-tls": { phase: CONFIG },
       "opscrew-www-redirect": { phase: REDIRECT },
       "opscrew-https-redirect": { phase: REDIRECT },
     });
+  });
+});
+
+// #629: apps whose own paths hold a probe's name below the root (Nextcloud's files, a Git host's).
+describe("the probe rule of apps that check only the start of the path (#629)", () => {
+  const ROOT = "opscrew-block-probes-root";
+  const CLOUD = ["cloud.example.com"];
+  const GIT = ["git.example.com"];
+  const DESCRIPTION =
+    "OpsCrew: block probes for secrets and admin panels (at the start of the path only)";
+  /**
+   * The path the rules see for a request sent with `raw`: RFC 3986 normalization, Cloudflare's
+   * default (unreserved characters decoded, dot segments removed, slashes kept), with `merge` its
+   * own type, which turns backslashes and merges slashes first, or as sent where a zone has it off.
+   */
+  const seen = (raw: string, how: "off" | "rfc" | "merge") => {
+    if (how === "off") return raw;
+    const start = how === "merge" ? raw.replaceAll("\\", "/").replace(/\/{2,}/g, "/") : raw;
+    const decoded = start.replaceAll("\\", "%5C").replace(/%([0-9a-f]{2})/gi, (code, hex) => {
+      const char = String.fromCharCode(Number.parseInt(hex, 16));
+      return /[\w.~-]/.test(char) ? char : code.toUpperCase();
+    });
+    const segments = decoded.split("/").slice(1);
+    const kept: string[] = [];
+    for (const [i, segment] of segments.entries()) {
+      const dots = segment === "." || segment === "..";
+      if (segment === "..") kept.pop();
+      if (!dots) kept.push(segment);
+      else if (i === segments.length - 1) kept.push("");
+    }
+    return `/${kept.join("/")}`;
+  };
+  const WAYS = ["off", "rfc", "merge"] as const;
+  /** Whether a request sent with the path `raw` is blocked by the rule with `expression`. */
+  const blocks = (expression: string, raw: string, how: (typeof WAYS)[number] = "rfc") => {
+    const code = expression
+      .replace(/^\(http\.host in \{[^}]*\}\) and /, "")
+      .replaceAll("raw.http.request.uri.path", "RAW")
+      .replaceAll("http.request.uri.path", "PATH")
+      .replace(/starts_with\((RAW|PATH), ("(?:[^"\\]|\\.)*")\)/g, "$1.startsWith($2)")
+      .replace(/(RAW|PATH) contains ("(?:[^"\\]|\\.)*")/g, "$1.includes($2)")
+      .replaceAll(" or ", " || ")
+      .replaceAll(" and ", " && ");
+    return new Function("RAW", "PATH", `return ${code};`)(raw, seen(raw, how)) as boolean;
+  };
+  const deployed = async () => {
+    const zone = new FakeZone();
+    const root = await deploy(zone, { hostnames: { [ROOT]: CLOUD } });
+    const expression = String(zone.opscrewRule(WAF, ROOT)?.expression);
+    return { zone, root, expression };
+  };
+
+  it("blocks the six probes at the start of the path and lets them through below it", async () => {
+    const { expression, zone } = await deployed();
+    expect(zone.opscrewRule(WAF, ROOT)).toMatchObject({
+      description: DESCRIPTION,
+      action: "block",
+      enabled: true,
+    });
+    expect(expression.startsWith(`${hostSet(CLOUD)} and (`)).toBe(true);
+    for (const path of [
+      "/.env",
+      "/.env.local",
+      "/.git/config",
+      "/wp-admin/",
+      "/wp-login.php",
+      "/xmlrpc.php",
+      "/phpmyadmin/index.php",
+    ]) {
+      for (const how of WAYS) expect(blocks(expression, path, how), path).toBe(true);
+    }
+    for (const path of [
+      "/",
+      "/remote.php/dav/files/ana/project/.env",
+      "/remote.php/dav/files/ana/site/wp-admin/index.php",
+      "/ana/site/src/branch/main/.env.example",
+      "/ana/phpmyadmin-docker",
+      "/ana/phpmyadmin/compare/v1.0...v2.0",
+      "/ana/site/src/branch/main/xmlrpc.php",
+      "/remote.php/dav/files/ana/100%20days/.env",
+      "/ana/site/src/branch/main/.github/50%25.md",
+    ]) {
+      for (const how of WAYS) expect(blocks(expression, path, how), path).toBe(false);
+      // The common rule has `/.git` only at the start.
+      if (path.includes("/.git")) continue;
+      if (path.length > 1) expect(blocks(blockExpression(CLOUD), path), path).toBe(true);
+    }
+  });
+
+  it("is no weaker than the common rule for a path a server may read as one at the root", async () => {
+    const { expression } = await deployed();
+    const common = blockExpression(CLOUD);
+    const before = [
+      "/",
+      "//",
+      "/./",
+      "/%2e/",
+      "/%2E/",
+      "/%2f/",
+      "/%2F/",
+      "/%5c/",
+      "/%5C/",
+      "/\\/",
+      "/;/",
+      "/;a=b/",
+      "/.;/",
+      "/a/../",
+      "/a/b/../../",
+      "/a/%2e%2e/",
+      "/a/..;/",
+      "/a/..%2f/",
+      "/a%2f../",
+      "/a/..%5C/",
+      "/a/..//",
+      // Dot segments that Cloudflare removes with slashes still there, which a server merges first.
+      "/a//../",
+      "/a//..//",
+      "/a/%2f/../",
+      "/a/%2F/../",
+      "/a/;/../",
+      "/a/\\/../",
+      "/a/%5c/../",
+      // Encoded twice, or a parameter's `;` encoded.
+      "/%252e/",
+      "/a/%252e%252e/",
+      "/%252f/",
+      "/a/..%3b/",
+      "/a/..%3B/",
+      "/%3b/",
+      "/%3Ba/",
+    ].map((prefix) => prefix.slice(0, -1));
+    for (const start of before) {
+      for (const probe of [
+        "/.env",
+        "/.git/config",
+        "/wp-admin/",
+        "/wp-login.php",
+        "/xmlrpc.php",
+        "/phpmyadmin/",
+      ]) {
+        const path = `${start}${probe}`;
+        for (const how of WAYS) {
+          if (blocks(common, path, how)) expect(blocks(expression, path, how), path).toBe(true);
+        }
+      }
+      for (const how of WAYS) {
+        expect(blocks(expression, `${start}/.env`, how), `${start} ${how}`).toBe(true);
+      }
+    }
+  });
+
+  it("leaves room for many hostnames in Cloudflare's limit of 4,096 characters", async () => {
+    const { expression } = await deployed();
+    expect(expression.length).toBeLessThan(2300);
+  });
+
+  it("moves an app that turns the setting on or off, and leaves the other apps' rules alone", async () => {
+    const zone = new FakeZone();
+    await deploy(zone, { hostnames: both(A) });
+    await deploy(zone, { hostnames: { [ROOT]: GIT } });
+    const earlier = await deploy(zone, { hostnames: { [BLOCK]: CLOUD } });
+
+    const on = await deploy(
+      zone,
+      { hostnames: { [BLOCK]: [], [ROOT]: CLOUD } },
+      earlier.result.record,
+    );
+    expect(kinds(on.plan)).toEqual(["update-hostnames", "update-hostnames"]);
+    expect(on.result.record.hostnames).toEqual({ [ROOT]: CLOUD });
+    expect(SharedRecordSchema.parse(on.result.record)).toEqual(on.result.record);
+    expect(zone.opscrewRule(WAF, BLOCK)).toMatchObject({ expression: blockExpression(A) });
+    expect(zone.opscrewRule(WAF, ROOT)?.expression).toContain(hostSet([...CLOUD, ...GIT]));
+    // Again with nothing changed: nothing to do.
+    const again = await planFor(
+      zone,
+      { hostnames: { [BLOCK]: [], [ROOT]: CLOUD } },
+      on.result.record,
+    );
+    expect(again).toMatchObject({ changes: [], findings: [] });
+
+    const off = await deploy(zone, { hostnames: { [BLOCK]: CLOUD } }, on.result.record);
+    expect(off.result.record.hostnames).toEqual({ [BLOCK]: CLOUD });
+    expect(zone.opscrewRule(WAF, ROOT)?.expression).toContain(hostSet(GIT));
+    expect(zone.opscrewRule(WAF, BLOCK)).toMatchObject({
+      expression: blockExpression([...A, ...CLOUD].sort()),
+    });
+  });
+
+  it("is deleted with its last app, and a move finds its hostnames", async () => {
+    const { zone, root } = await deployed();
+    const facts = await inspectShared(clientFor(zone), {
+      zoneId: ZONE_ID,
+      accountId: ACCOUNT_ID,
+      access: false,
+    });
+    expect(sharedRuleHostnames(facts)).toEqual(CLOUD);
+    await deploy(zone, { hostnames: {} }, root.result.record);
+    expect(zone.opscrewRule(WAF, ROOT)).toBeUndefined();
+  });
+
+  it("stops when the common rule lists the hostname and the record doesn't, and the other way round", async () => {
+    const zone = new FakeZone();
+    await deploy(zone, { hostnames: { [BLOCK]: CLOUD } });
+    expect((await planFor(zone, { hostnames: { [ROOT]: CLOUD } })).findings).toMatchObject([
+      { code: "hostname-claimed" },
+    ]);
+    const other = await deployed();
+    expect((await planFor(other.zone, { hostnames: { [BLOCK]: CLOUD } })).findings).toMatchObject([
+      { code: "hostname-claimed", message: expect.stringContaining(DESCRIPTION) },
+    ]);
+  });
+
+  it("says the Free plan's limit and why it needs one more rule when no slot is left", async () => {
+    const zone = new FakeZone();
+    zone.plan = "free";
+    for (let i = 0; i < 5; i++) {
+      zone.seedRule(WAF, {
+        description: `user ${i}`,
+        expression: `(http.host eq "u${i}.example.com")`,
+        action: "block",
+      });
+    }
+    const { findings } = await planFor(zone, { hostnames: { [ROOT]: CLOUD } });
+    expect(findings).toMatchObject([{ code: "no-rule-slot" }]);
+    expect(findings[0]?.message).toContain("Free plan allows (5)");
+    expect(findings[0]?.hint).toContain(
+      "and one more when an app among them sets security.probeRule: root.",
+    );
   });
 });
 
@@ -1402,8 +1631,9 @@ describe("findings", () => {
     ]);
   });
 
-  it("says in the hint how many rules OpsCrew needs: one more in the WAF where a WordPress site is", async () => {
-    const more = "and one more when a WordPress site is among them.";
+  it("says in the hint how many rules OpsCrew needs in the WAF, whichever has no slot", async () => {
+    const more =
+      "OpsCrew needs one rule there for all its apps in the zone, one more when a WordPress site is among them, another when one of those sites leaves xmlrpc.php open, and one more when an app among them sets security.probeRule: root.";
     const common = await planFor(fullZone("free", 5, 10), { hostnames: both(A) });
     expect(common.findings[0]?.hint).toContain(more);
     expect(common.findings[1]?.hint).toContain(
@@ -1414,15 +1644,11 @@ describe("findings", () => {
     expect(blog.findings).toMatchObject([
       { code: "no-rule-slot", hint: expect.stringContaining(more) },
     ]);
-    expect(blog.findings[0]?.hint).not.toContain("xmlrpc.php");
-    // T8315: a third rule where a WordPress site leaves xmlrpc.php open.
     const open = await planFor(fullZone("free", 5, 0), { hostnames: { [XMLRPC]: A } });
     expect(open.findings).toMatchObject([
       {
         code: "no-rule-slot",
-        hint: expect.stringContaining(
-          "OpsCrew needs one rule there for all its apps in the zone, one more when a WordPress site is among them, and a third when one of those sites leaves xmlrpc.php open.",
-        ),
+        hint: expect.stringContaining(more),
       },
     ]);
   });

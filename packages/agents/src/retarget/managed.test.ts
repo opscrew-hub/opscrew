@@ -229,6 +229,18 @@ describe.skipIf(!findExecutable("git"))("moving an app from a server to AWS (fea
     expect(await run(h)).toMatchObject({ step: "switched", done: true });
   });
 
+  it("keeps where the edge's probe rule looks, for CloudFront in front of it later (#629)", async () => {
+    const h = await cloudHarness();
+    const plan = await planOf(h);
+    await writeArtifact("plan", h.paths.files.plan, {
+      ...plan,
+      security: { ...plan.security, probeRule: "root" },
+    });
+    await run(h, { to: "aws" });
+    expect((await planOf(h)).security.probeRule).toBe("root");
+    expect((await planOf(h)).target.provider).toBe("aws");
+  });
+
   it("goes back before the switch: nothing is left at the cloud, and the old plan is back", async () => {
     const h = await cloudHarness();
     await run(h, { to: "aws" });

@@ -4547,6 +4547,10 @@
         "wordpressXmlrpc": {
           "type": "boolean"
         },
+        "probeRule": {
+          "type": "string",
+          "enum": ["root"]
+        },
         "imageScan": {
           "default": true,
           "type": "boolean"

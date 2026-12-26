@@ -330,6 +330,21 @@ describe("keptEdits: companions (070, FR-7006)", () => {
   });
 });
 
+describe("keptEdits: app.port", () => {
+  const at = (port: number): DeployPlan => ({ ...plan(), app: { ...plan().app, port } });
+
+  it("keeps the plan's, and names another one only when analyze found it (#629)", () => {
+    const found = keptEdits(at(3000), at(8080), at(8080));
+    expect(found.plan.app.port).toBe(8080);
+    expect(found.lines).toEqual([
+      "Kept app.port 8080 from opscrew/plan.yaml; analyze found 3000. To use it, set app.port to 3000 in opscrew/plan.yaml.",
+    ]);
+    const guessed = keptEdits(at(3000), at(8080), at(8080), { portFound: false });
+    expect(guessed.plan.app.port).toBe(8080);
+    expect(guessed.lines).toEqual([]);
+  });
+});
+
 describe("keptEdits: app.single (#623)", () => {
   it("keeps app.single from the previous plan and forces recreate", () => {
     const base = testPlan();
