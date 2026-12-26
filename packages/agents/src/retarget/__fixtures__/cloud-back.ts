@@ -204,6 +204,20 @@ export async function backHarness(options: BackHarnessOptions = {}) {
     return { ...made, planHash: createHash("sha256").update(text).digest("hex") };
   };
   const ending = { on: false };
+  /** The new server answers nothing from now on: it was deleted, or its disk died. */
+  const dead = { on: false };
+  const die = () => {
+    dead.on = true;
+    Object.assign(host(), { app: false, beside: false, caddy: false });
+    const why = `ssh: connect to host ${server.ipv4} port 22: Connection timed out`;
+    h.hosts.fail = (ip) => (ip === server.ipv4 ? new Error(why) : undefined);
+    h.hosts.breakDocker(server.ipv4, why);
+  };
+  const reached = h.hosts.run.bind(h.hosts);
+  h.hosts.run = async (ip, command) => {
+    if (dead.on && ip === server.ipv4) throw new Error("Connection timed out");
+    return reached(ip, command);
+  };
   const sides = new Proxy(h.engine as unknown as IacEngine, {
     get: (own, name) => {
       const mine = ending.on ? (undo as unknown as IacEngine) : own;
@@ -221,6 +235,7 @@ export async function backHarness(options: BackHarnessOptions = {}) {
             const { allowDestroy } = args[2] as { allowDestroy?: boolean };
             await mkdir(paths.files.tfstateDir, { recursive: true });
             const held = { version: 4, resources: allowDestroy === true ? [] : [{}] };
+            if (allowDestroy === true && ending.on) die();
             await writeFile(tfstateFile(paths), `${JSON.stringify(held)}\n`);
           }
           return result;
@@ -240,7 +255,21 @@ export async function backHarness(options: BackHarnessOptions = {}) {
       ? server.ipv4
       : h.zone.records.find(({ name, type }) => name === DOMAIN && type === "A")?.content;
   const { resolve } = h.services;
+  const look = h.services.otherApps;
   Object.assign(h.services, {
+    otherApps: {
+      ...look,
+      inspect: async (...args: Parameters<NonNullable<NonNullable<typeof look>["inspect"]>>) => {
+        if (dead.on) throw new Error("Connection timed out");
+        return look?.inspect?.(...args);
+      },
+    },
+    // A machine that is on refuses at least; one that is gone says nothing.
+    lostProbe: {
+      port: async (name: string) =>
+        name === "github.com" ? "open" : dead.on ? "silent" : "refused",
+      web: async () => ({ kind: dead.on ? "silent" : "refused" }),
+    },
     engine: async () => sides,
     cloudflare: h.services.sharedCloudflare,
     resolve: async (name: string) =>
@@ -288,6 +317,7 @@ export async function backHarness(options: BackHarnessOptions = {}) {
     versions,
     undo,
     undoing: ending,
+    die,
     merge: async () => {
       // The clone stands on the branch that the command pushed.
       const head = (await readFile(join(h.root, ".git", "HEAD"), "utf8")).trim();

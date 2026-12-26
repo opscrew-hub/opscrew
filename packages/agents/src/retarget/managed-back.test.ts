@@ -293,7 +293,7 @@ describe.skipIf(!findExecutable("git"))("the start of a move from a cloud to a s
       files: { bucket: "files" },
       files_key_account: "files@shop.iam.gserviceaccount.com",
     };
-    const { deps, plan, cloud, engine, back, shown } = await deployed("gcp", {
+    const { deps, plan, cloud, engine, back, shown, services } = await deployed("gcp", {
       facts: {
         services: [{ kind: "s3", evidence: ["dependency:@aws-sdk/client-s3"] }],
         objectStorage: {
@@ -341,6 +341,25 @@ describe.skipIf(!findExecutable("git"))("the start of a move from a cloud to a s
       [],
     ]);
     expect(`${deps.reporter.text()}${JSON.stringify(shown())}`).not.toContain(secret);
+    // Nor is it read, or on this computer, before the user says yes.
+    const reads = () => cloud.calls.filter(({ method }) => method === "readSecret").length;
+    let asked = false;
+    const refused = runRetarget(deps, {
+      to: "hetzner",
+      services: { ...services, catalogs: { hetzner: euCatalog() } },
+      confirmStart: async () => {
+        asked = true;
+        expect(reads()).toBe(0);
+        const { projectHomeDir } = movingDeps(deps).paths;
+        for (const name of await readdir(projectHomeDir)) {
+          const text = await readFile(join(projectHomeDir, name), "utf8").catch(() => "");
+          expect(text, name).not.toContain(secret);
+        }
+        return false;
+      },
+    });
+    await expect(refused).rejects.toThrow("The move was not started");
+    expect([asked, reads()]).toEqual([true, 0]);
     // Half a key can't go along.
     keys.store.delete("AWS_SECRET_ACCESS_KEY");
     await expect(back("hetzner")).rejects.toThrow("has no whole key yet");

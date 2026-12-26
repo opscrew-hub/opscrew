@@ -9,8 +9,9 @@ import { describe, expect, it } from "vitest";
 import { deleteSnapshot } from "../snapshot/delete";
 import { takeSnapshot } from "../snapshot/take";
 import { caught, crashOn, everythingPrinted, run } from "./__fixtures__/assert";
+import { planOf } from "./__fixtures__/cloud";
 import { type BackHarness, type BackHarnessOptions, backHarness } from "./__fixtures__/cloud-back";
-import { abortRetarget } from "./index";
+import { abortRetarget, givenUpServer } from "./index";
 import { movingDeps } from "./managed-side";
 
 const abort = (h: BackHarness) => {
@@ -124,8 +125,83 @@ describe.skipIf(!findExecutable("git"))("which side runs on the way back from a 
   it("19: the server's app that can't be stopped keeps the cloud's from starting", async () => {
     const h = await switched();
     h.fail.server = "docker compose stop app";
-    await abort(h).catch(() => undefined);
+    const { hint, message } = await caught(abort(h));
+    expect(message).toContain("couldn't stop the app on ");
+    // It answers, so nobody is asked to say that it is off: the hint says how to give it up.
+    expect(hint).toContain("delete it or switch it off for good");
+    expect(phrases(h).filter((phrase) => phrase.startsWith("shop is off on "))).toEqual([]);
     expect(h.clashes).toEqual([]);
+  });
+
+  /** The user's word that the app on the new server is off. */
+  const GONE = /^shop is off on (?!AWS)/;
+
+  it.each([
+    ["", undefined],
+    [" without a database", false],
+  ] as const)(
+    "12: a server that is gone for good gives way to the cloud%s",
+    async (_, postgres) => {
+      const h = await ready({ beside: true, ...(postgres === undefined ? {} : { postgres }) });
+      expect(await run(h)).toMatchObject({ step: "switched", done: true });
+      h.die();
+      h.handler.requests.length = 0;
+      const { answer } = h.handler;
+      h.handler.answer = (request) => !GONE.test(request.confirmPhrase ?? "") && answer(request);
+      const { hint, message } = await caught(abort(h));
+      expect(message).toContain("You didn't confirm that the app on ");
+      expect(hint).toContain("`opscrew retarget --abort`");
+      expect(running(h).cloud).toBe(false);
+      h.handler.answer = answer;
+      h.handler.requests.length = 0;
+      expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+      const off = h.handler.requests.find((one) => GONE.test(one.confirmPhrase ?? ""));
+      expect(off?.details).toContain("SSH at your new server's address: no answer.");
+      expect(off?.details).toContain("the app there may start by itself");
+      expect(phrases(h).filter((phrase) => NEWER.test(phrase))).toHaveLength(
+        postgres === false ? 0 : 1,
+      );
+      expect(running(h)).toEqual({ server: false, cloud: true });
+      expect(h.clashes).toEqual([]);
+    },
+  );
+
+  it("12: so does one that is gone in the window, with no newer data to lose", async () => {
+    const h = await ready();
+    h.fail.job = (job, name) => {
+      if (job === "dump" && name === "move-window") h.die();
+      return undefined;
+    };
+    const { message } = await caught(run(h));
+    expect(message).toContain("The maintenance window failed");
+    expect(running(h)).toEqual({ server: false, cloud: true });
+    expect(phrases(h).filter((phrase) => GONE.test(phrase))).toHaveLength(1);
+    expect(phrases(h).filter((phrase) => NEWER.test(phrase))).toEqual([]);
+    expect(await givenUpServer(h.deps, await planOf(h))).toContain("If that server comes back");
+    h.fail.job = undefined;
+    expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+    expect(running(h).cloud).toBe(true);
+  });
+
+  it("12: stops a script with that question", async () => {
+    const h = await switchedByHand({ interactive: true });
+    h.die();
+    h.byHand.moved = true;
+    h.deps.interactive = false;
+    const usual = h.handler.answer;
+    h.undoing.on = true;
+    const shown = await abortRetarget(h.deps, { services: h.services, confirm: h.confirm });
+    const hash = shown.pendingPlanHash ?? "";
+    const { hint } = await caught(
+      abortRetarget(h.deps, { services: h.services, confirm: h.confirm, approvePlanHash: hash }),
+    );
+    expect(hint).toMatch(
+      /run that in a terminal: .*typing "shop is off on .*lose the newer data on /,
+    );
+    h.deps.interactive = true;
+    h.handler.answer = usual;
+    expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+    expect(running(h)).toEqual({ server: false, cloud: true });
   });
 
   it("20: a whole copy on the server goes on when the cloud's app can't start again", async () => {
