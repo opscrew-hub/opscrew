@@ -5,7 +5,7 @@ exports[`Ruby apps without a Ruby runtime render as before feature 085 (SC-8501)
   ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
-  "opscrew/deploy-steps/deploy-start.sh": "391fa03a93906f39f709b337d1495f131967ce806151ddeedd8f3850b4b476a1 644",
+  "opscrew/deploy-steps/deploy-start.sh": "33e758d2620a41406d2a6a65cfe790ec85469a25d139ed6eb9ee729ac2e62c54 644",
   "opscrew/deploy-steps/deploy-upload.sh": "8d271882823159279531f3022e2e0b9a50420910ca758a9786fd687edb963501 644",
   "opscrew/runtime/compose.yaml": "4abe7b4b95884ea47135a2c0d0827243643618b7446300fe012682edce1d768e",
   "opscrew/runtime/edge/sites/shop.caddy": "20e8a255de61411f5c2d989216e61a87131411d83ec2fe81f273ca5c11bb1cd9",
@@ -17,7 +17,7 @@ exports[`Ruby apps without a Ruby runtime render as before feature 085 (SC-8501)
   ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
-  "opscrew/deploy-steps/deploy-start.sh": "9a079973dac3adaefdd573635bfe3a1f4719f860340d5838c9e2a8cbc8755e3a 644",
+  "opscrew/deploy-steps/deploy-start.sh": "f9511b8b25c667f90eb40fe46e6b546273f0c967f710deaf35c41fa4facdb76f 644",
   "opscrew/deploy-steps/deploy-upload.sh": "6b796434165ae6844acc2eda2bdfa46c5d6e16b85914de98e54160a6e6686bae 644",
   "opscrew/runtime/compose.yaml": "396f99749ec15b18fc4d438fb3095c1963861f27989adb556f0b079578c88427",
   "opscrew/runtime/edge/sites/shop.caddy": "20e8a255de61411f5c2d989216e61a87131411d83ec2fe81f273ca5c11bb1cd9",
@@ -40,7 +40,7 @@ exports[`Ruby apps without a Ruby runtime render as before feature 085 (SC-8501)
 {
   ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
-  "opscrew/runtime/compose.yaml": "71763081eef8dda5572382bd40cc51f5d8e8886f8a8e6041981ca4d419f13472",
+  "opscrew/runtime/compose.yaml": "19ebb7dc05222fa116d0128aa62d2ddecc7c5d19c2eada60f4e906b75167b218",
 }
 `;
 
@@ -49,7 +49,7 @@ exports[`Ruby apps without a Ruby runtime render as before feature 085 (SC-8501)
   ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
-  "opscrew/deploy-steps/deploy-start.sh": "0fa4b2cc90daf370df3d77e616b11853d699abd7725d2b78cae83f5e26ecc60a 644",
+  "opscrew/deploy-steps/deploy-start.sh": "f057608191b5b68db4e2bab906ef0ea05027effef93cdb4c10bdb2fc332ee1c6 644",
   "opscrew/deploy-steps/deploy-upload.sh": "845b229f86fcfe8652e3ebdaf1404f5545083f6cd82bdcc2de1dda889c025c60 644",
   "opscrew/runtime/compose.yaml": "e6aaa8adbcd85f9b437b4de22c488559c12b7ab9c8aef5a047ec3d054ff2aa8b",
   "opscrew/runtime/crontab": "e705dddb6fe535955f23b106dade9a6212489088e0d4822c84b90636b67be269",
@@ -74,7 +74,7 @@ exports[`Ruby apps without a Ruby runtime render as before feature 085 (SC-8501)
   ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
-  "opscrew/deploy-steps/deploy-start.sh": "44ecb02f48b141d271ae908282682273371e47aeb3852de48d6dd8cb4c4e5828 644",
+  "opscrew/deploy-steps/deploy-start.sh": "884d5b570f79e4a170986fd57870aef7e984e858661308fa91e06bf22ac43a9d 644",
   "opscrew/deploy-steps/deploy-upload.sh": "fbac9055a8f9b753bb9cb81d51b6d2a5a5d7a1dcacde4b102f61a12367a66416 644",
   "opscrew/runtime/compose.yaml": "63301c440487326495d4c2e5bb2771e01f2d5bae665918a9403eb2c7f33ad29c",
   "opscrew/runtime/edge/sites/shop.caddy": "20e8a255de61411f5c2d989216e61a87131411d83ec2fe81f273ca5c11bb1cd9",

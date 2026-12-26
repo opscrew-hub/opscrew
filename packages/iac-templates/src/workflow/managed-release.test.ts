@@ -49,10 +49,10 @@ describe("the release command on EC2 with Compose", () => {
     const at = now.indexOf(START);
     expect(now.slice(at, at + lines.length)).toEqual(lines);
     const place = before.findIndex((line) => line.includes(old));
-    // The limit there takes three lines before the command, and eight after its own.
-    expect(now[at - 1]).toBe(before[place - 4]);
+    // There, two lines remove what's left of another and three limit it; seven come after its own.
+    expect(now[at - 1]).toBe(before[place - 6]);
     expect(now[at + lines.length]).toBe("  _release_ran=true");
-    expect(now[at + lines.length]).toBe(before[place + 9]);
+    expect(now[at + lines.length]).toBe(before[place + 8]);
     // An app without a release command has nothing of it.
     expect(switchCommands(onEc2(testPlan()), [])).not.toContain(START);
     expect(hasManagedRelease(own)).toBe(false);

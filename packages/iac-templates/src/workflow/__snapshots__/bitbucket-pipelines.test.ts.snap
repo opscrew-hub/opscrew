@@ -171,7 +171,7 @@ pipelines:
                   - printf '%s\\n' "$BITBUCKET_PACKAGES_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/shop/.docker && chmod 700 /srv/apps/shop/.docker && DOCKER_CONFIG=/srv/apps/shop/.docker docker login '$REGISTRY_HOST' -u '$BITBUCKET_PACKAGES_USERNAME' --password-stdin"
                   - trap cleanup_logout EXIT
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/shop'
-                  - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -r 'opscrew/runtime/compose.yaml' 'opscrew/runtime/edge' "deploy@$DEPLOY_HOST:/srv/apps/shop/"
+                  - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' 'opscrew/runtime/edge' "deploy@$DEPLOY_HOST:/srv/apps/shop/"
                   - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/app.env'
                   - (if [ -f "\${OPSCREW_SERVICE_DB_ENV:-}" ]; then cat "\${OPSCREW_SERVICE_DB_ENV}"; else printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/db.env'
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/shop && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
@@ -702,7 +702,7 @@ pipelines:
               fi
             - printf 'APP_IMAGE=%s\\nPREVIOUS_IMAGE=%s\\n' "$TARGET_IMAGE" "$RUNNING_IMAGE" > rollback.env
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/shop'
-            - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -r 'opscrew/runtime/compose.yaml' 'opscrew/runtime/edge' "deploy@$DEPLOY_HOST:/srv/apps/shop/"
+            - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' 'opscrew/runtime/edge' "deploy@$DEPLOY_HOST:/srv/apps/shop/"
             - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/app.env'
             - (if [ -f "\${OPSCREW_SERVICE_DB_ENV:-}" ]; then cat "\${OPSCREW_SERVICE_DB_ENV}"; else printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/db.env'
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/shop && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
@@ -1345,7 +1345,7 @@ pipelines:
                   - printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/shop/.docker && chmod 700 /srv/apps/shop/.docker && DOCKER_CONFIG=/srv/apps/shop/.docker docker login '$REGISTRY_HOST' -u '$OPSCREW_REGISTRY_USER' --password-stdin"
                   - trap cleanup_logout EXIT
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/shop'
-                  - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -r 'opscrew/runtime/compose.yaml' 'opscrew/runtime/edge' "deploy@$DEPLOY_HOST:/srv/apps/shop/"
+                  - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' 'opscrew/runtime/edge' "deploy@$DEPLOY_HOST:/srv/apps/shop/"
                   - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/app.env'
                   - (if [ -f "\${OPSCREW_SERVICE_DB_ENV:-}" ]; then cat "\${OPSCREW_SERVICE_DB_ENV}"; else printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/db.env'
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/shop && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
@@ -1876,7 +1876,7 @@ pipelines:
               fi
             - printf 'APP_IMAGE=%s\\nPREVIOUS_IMAGE=%s\\n' "$TARGET_IMAGE" "$RUNNING_IMAGE" > rollback.env
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/shop'
-            - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -r 'opscrew/runtime/compose.yaml' 'opscrew/runtime/edge' "deploy@$DEPLOY_HOST:/srv/apps/shop/"
+            - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' 'opscrew/runtime/edge' "deploy@$DEPLOY_HOST:/srv/apps/shop/"
             - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/app.env'
             - (if [ -f "\${OPSCREW_SERVICE_DB_ENV:-}" ]; then cat "\${OPSCREW_SERVICE_DB_ENV}"; else printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/db.env'
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/shop && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
@@ -2519,7 +2519,7 @@ pipelines:
                   - printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/shop/.docker && chmod 700 /srv/apps/shop/.docker && DOCKER_CONFIG=/srv/apps/shop/.docker docker login '$REGISTRY_HOST' -u '$OPSCREW_REGISTRY_USER' --password-stdin"
                   - trap cleanup_logout EXIT
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/shop'
-                  - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -r 'opscrew/runtime/compose.yaml' 'opscrew/runtime/edge' "deploy@$DEPLOY_HOST:/srv/apps/shop/"
+                  - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' 'opscrew/runtime/edge' "deploy@$DEPLOY_HOST:/srv/apps/shop/"
                   - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/app.env'
                   - (if [ -f "\${OPSCREW_SERVICE_DB_ENV:-}" ]; then cat "\${OPSCREW_SERVICE_DB_ENV}"; else printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/db.env'
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/shop && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
@@ -3050,7 +3050,7 @@ pipelines:
               fi
             - printf 'APP_IMAGE=%s\\nPREVIOUS_IMAGE=%s\\n' "$TARGET_IMAGE" "$RUNNING_IMAGE" > rollback.env
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/shop'
-            - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -r 'opscrew/runtime/compose.yaml' 'opscrew/runtime/edge' "deploy@$DEPLOY_HOST:/srv/apps/shop/"
+            - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' 'opscrew/runtime/edge' "deploy@$DEPLOY_HOST:/srv/apps/shop/"
             - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/app.env'
             - (if [ -f "\${OPSCREW_SERVICE_DB_ENV:-}" ]; then cat "\${OPSCREW_SERVICE_DB_ENV}"; else printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/db.env'
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/shop && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
