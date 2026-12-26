@@ -4,7 +4,7 @@
  */
 import { isDeepStrictEqual } from "node:util";
 import { sha256Hex } from "@opscrew/core";
-import { webPortsOpenTo } from "@opscrew/iac-templates";
+import { isOwnSwarmPlan, webPortsOpenTo } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   DeployPlanSchema,
@@ -100,11 +100,22 @@ export function appliedWebPorts(plan: DeployPlan): WebPortsOpenTo | undefined {
  * True when two texts of a plan file differ only in what is no change to propose: in OpsCrew's
  * records ({@link withoutRecords}), while both say the same of the web ports
  * ({@link appliedWebPorts}), which another computer reads there for an app that shares the server.
+ * On the user's own Docker Swarm, where each new version is a provision with an approval of its own,
+ * the approvals, the address and the cost's start are records too: else every deploy would propose
+ * a change of the plan.
  */
 export function onlyRecordsDiffer(a: string, b: string): boolean {
+  const plans = [a, b].map((text) => DeployPlanSchema.safeParse(parse(text)));
+  const changes = (text: string) => {
+    const kept = withoutRecords(text);
+    if (!plans.every((plan) => plan.success && isOwnSwarmPlan(plan.data))) return kept;
+    const { approvals: _approvals, cost: _cost, deployment, ...rest } = kept;
+    const { url: _url, ...recorded } = deployment as Record<string, unknown>;
+    return { ...rest, deployment: recorded };
+  };
   const web = (text: string) => {
     const plan = DeployPlanSchema.safeParse(parse(text));
     return plan.success && isCloudTarget(plan.data.target) ? appliedWebPorts(plan.data) : undefined;
   };
-  return isDeepStrictEqual(withoutRecords(a), withoutRecords(b)) && web(a) === web(b);
+  return isDeepStrictEqual(changes(a), changes(b)) && web(a) === web(b);
 }
