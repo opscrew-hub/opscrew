@@ -393,6 +393,7 @@ interface FakeState {
     {
       template: Template & { template?: Template };
       scaling?: { manualInstanceCount?: number };
+      labels?: Record<string, string>;
       _copies: { image: string; gone: number | null }[];
     }
   >;
@@ -407,6 +408,8 @@ async function cloudAfter(
   images: readonly string[],
   wrong: Readonly<Record<number, Wrong>> = {},
   singles: readonly string[] = ["beat", "clock"],
+  held: readonly string[] = [],
+  woken: readonly string[] = [],
 ) {
   const folder = (
     await mkdtemp(join(process.env.OPSCREW_TEST_TMP ?? tmpdir(), "opscrew-run-"))
@@ -430,6 +433,8 @@ async function cloudAfter(
   const start = {
     ...{ clock: 1000, twice: [], changes: [], there: {}, rights },
     singles: Object.fromEntries(singles.map((name) => [pathOf(name), "true"])),
+    held: held.map(pathOf),
+    woken: woken.map(pathOf),
   };
   await writeFile(state, JSON.stringify(start));
   const logs: string[] = [];
@@ -542,6 +547,40 @@ describe.skipIf(python === undefined)("a deploy of the workers and jobs on Cloud
         containers: [{ image: "app:2", args: ["sh", "-c", "node t.js && node u.js"] }],
       },
     });
+  });
+
+  // A move keeps the workers stopped until the app's data is there.
+  it("gives a worker that OpsCrew stopped the release, and no copy", async () => {
+    const shop = await provisioned(DECLARED);
+    const wrong = { 1: { fails: ["clock app:2"] } };
+    for (const images of [["app:1"], ["app:1", "app:2"]]) {
+      const after = await cloudAfter(shop, images, wrong, undefined, ["mailer", "beat"]);
+      expect(after.failed, after.log).toBe(images.length === 2);
+      for (const name of ["mailer", "beat"]) {
+        expect(after.running(name), after.log).toEqual([]);
+        expect(after.imageOf(name)).toBe("app:1");
+        expect(after.there(name)?.scaling?.manualInstanceCount).toBe(0);
+        expect(after.log).toContain(`The worker ${name} stays stopped`);
+        expect(after.log).not.toContain(`${name} may not run`);
+      }
+      expect(after.running("clock")).toEqual(["app:1"]);
+    }
+  });
+
+  it("keeps a worker running that somebody started by hand after OpsCrew stopped it", async () => {
+    const shop = await provisioned(DECLARED);
+    const stopped = ["mailer", "beat"];
+    const one = await cloudAfter(shop, ["app:1"], {}, undefined, stopped, stopped);
+    expect(one.failed, one.log).toBe(false);
+    expect(one.log).not.toContain("stays stopped");
+    for (const name of stopped) expect(one.running(name), one.log).toEqual(["app:1"]);
+    expect(one.there("mailer")?.scaling?.manualInstanceCount).toBe(2);
+    // One that may run only once stops for its new version. A run that is cut there leaves it to the next.
+    const cut = { 0: { refuses: ["beat"], ends: true } };
+    const next = await cloudAfter(shop, ["app:1", "app:2"], cut, undefined, stopped, stopped);
+    expect(next.failed, next.log).toBe(false);
+    expect(next.running("beat"), next.log).toEqual(["app:2"]);
+    expect(next.there("beat")?.labels).toEqual({ "opscrew-single": "true" });
   });
 
   // GitHub ends a cancelled run after five minutes: what is left then should do the least harm.

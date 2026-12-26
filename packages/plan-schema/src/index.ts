@@ -289,6 +289,13 @@ export {
   type RubyVersion,
 } from "./ruby-runtime";
 export { ENABLED_RUBY_RUNTIMES } from "./ruby-runtime-gate";
+export {
+  MAX_RUNNER_LABEL_LENGTH,
+  MAX_RUNNER_LABELS,
+  ownMachineField,
+  RunnerLabelsSchema,
+  runsOnOwnMachine,
+} from "./runner-labels";
 export * from "./scan-config";
 export {
   cloudSchedule,

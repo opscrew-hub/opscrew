@@ -322,7 +322,7 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
         ? { before: "", resolve: ` --resolve ${plan.dns.domain}:443:127.0.0.1` }
         : {
             before: `EDGE="$(${readVar(deploySecretName(plan, DEPLOY_SECRETS.host))} | tr -d '\\r\\n')"; case "$EDGE" in *:*) EDGE="[$EDGE]" ;; esac; `,
-            resolve: ` --resolve "${plan.dns.domain}:443:$EDGE"`,
+            resolve: ` --connect-to "${plan.dns.domain}:443:$EDGE:443"`,
           };
   const verifyJob: Record<string, unknown> = {
     stage: "verify",

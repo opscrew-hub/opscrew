@@ -136,7 +136,7 @@ describe("034 AWS ECS web compute behind an Application Load Balancer (ADR 0040 
     expect(compute).toContain("subnets                    = local.public_subnet_ids");
     expect(compute).toContain("subnets          = local.private_subnet_ids");
     expect(compute).toContain("assign_public_ip = false");
-    expect(compute).toContain("desired_count                      = 2");
+    expect(compute).toContain("desired_count                      = var.stopped ? 0 : 2");
   });
 
   it("puts ecs-ec2 web tasks behind the ALB too", () => {

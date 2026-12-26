@@ -9,6 +9,8 @@ import { engineLabel } from "@opscrew/iac-engine";
 import { type DeployPlan, isManagedCloudTarget } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { appStopped } from "../shared/cloud-parts";
+import { isCloudHost, type ManagedAppAt } from "../shared/managed-cloud";
 import { compareInfrastructure, finishDriftReport } from "./infra";
 import type { AttributesByType } from "./schema";
 import type { DriftReport } from "./types";
@@ -19,6 +21,16 @@ const SET_BY_THE_CLOUD: AttributesByType = {
   aws_autoscaling_group: ["desired_capacity"],
   // `gcloud run deploy`, which the deploy workflow runs, writes its own name and version here.
   google_cloud_run_v2_service: ["client", "client_version"],
+  // `opscrew stop` and `opscrew start` set these at the cloud. A change by hand that differs from
+  // the code still shows, as what an apply would change.
+  aws_ecs_service: ["desired_count"],
+  aws_appautoscaling_target: ["suspended_state"],
+  aws_lambda_function: ["reserved_concurrent_executions"],
+  aws_lightsail_container_service: ["is_disabled"],
+  aws_scheduler_schedule: ["state"],
+  google_cloud_scheduler_job: ["paused"],
+  // The mark of a stopped worker. The labels of the code are compared as `labels`.
+  google_cloud_run_v2_worker_pool: ["effective_labels"],
 };
 
 /** `aws_ecs_service.worker["mail"]` as the code names it: `aws_ecs_service.worker`. */
@@ -153,6 +165,8 @@ export async function managedDrift(
     plan: DeployPlan;
     engine: IacEngine;
     renders: readonly (readonly ManagedCloudRenderedFile[])[];
+    /** The app at its cloud, whose code leaves it off while it is stopped. */
+    at: Pick<ManagedAppAt, "connector" | "app">;
   },
 ): Promise<DriftReport> {
   const { plan, engine } = input;
@@ -171,10 +185,21 @@ export async function managedDrift(
     closest = { files, rendered };
   }
   deps.reporter.info(`Using ${engineLabel(engine.info.name)} ${engine.info.version}.`);
+  const { connector, app } = input.at;
+  let stopped = false;
+  const unread: string[] = [];
+  try {
+    // An EC2 host has a mark of its own, and no apply starts its app.
+    if (!isCloudHost(plan)) stopped = appStopped((await connector.appParts?.(app)) ?? []);
+  } catch {
+    unread.push(
+      "OpsCrew couldn't tell whether the app is stopped. If it is, what `opscrew stop` turned off shows here as a change to make.",
+    );
+  }
   const compared = await compareInfrastructure(deps, {
     plan,
     engine,
-    engineEnv: deps.env,
+    engineEnv: { ...deps.env, ...(stopped ? { TF_VAR_stopped: "true" } : {}) },
     mirrored: SET_BY_THE_CLOUD,
     changedFiles: closest.files.changed,
   });
@@ -185,6 +210,6 @@ export async function managedDrift(
     foreignDnsRecords: [],
     engine: engine.info,
     provider: plan.target.provider,
-    notes: compared.notes,
+    notes: [...unread, ...compared.notes],
   });
 }

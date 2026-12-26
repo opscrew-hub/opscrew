@@ -66,7 +66,13 @@ describe("an app's workers and jobs on Cloud Run", () => {
     expect(infrastructure({ workers: [], jobs: [] })).toEqual(infrastructure({}));
     expect(workflow({ workers: [], jobs: [] })).toBe(workflow({}));
     const others = infrastructure({ workers: [worker], jobs: [job] });
-    expect(others.filter(({ path }) => path !== "processes.tf")).toEqual(infrastructure({}));
+    // The jobs' schedules read whether the app is stopped.
+    const variable = /\nvariable "stopped" \{\n[^}]+\}\n/;
+    const rest = others
+      .filter(({ path }) => path !== "processes.tf")
+      .map((file) => ({ ...file, content: file.content.replace(variable, "") }));
+    expect(rest).toEqual(infrastructure({}));
+    expect(others.some(({ content }) => variable.test(content))).toBe(true);
   });
 
   it("have only what the app has of the two", () => {

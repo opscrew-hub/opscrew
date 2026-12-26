@@ -18,7 +18,7 @@ import {
   projectRunner,
   ScriptedApprovalHandler,
 } from "../testing";
-import { deploySetupPullRequestBody, publishDeploySetup } from "./publish";
+import { deploySetupPullRequestBody, pinnedAddressNote, publishDeploySetup } from "./publish";
 
 /** `shop` at home: behind the proxy (default) or with DNS only, over IPv4 (default) or IPv6. */
 function homePlan(o: { ipv4?: boolean; proxied?: boolean } = {}): DeployPlan {
@@ -61,6 +61,31 @@ describe("the deploy-setup pull request of an app at home", () => {
     expect(body.indexOf("**Before merging, set your router**")).toBeLessThan(
       body.indexOf("**Merging this pull request deploys the app"),
     );
+  });
+
+  it("on Bitbucket: the pipeline file holds the server's address, and the approval says so too", () => {
+    const plan = DeployPlanSchema.parse({
+      ...homePlan(),
+      environment: { runner: "github" },
+      cicd: {
+        provider: "bitbucket-pipelines",
+        registry: "bitbucket-packages",
+        branch: "main",
+        runnerLabels: ["home"],
+      },
+    });
+    const body = deploySetupPullRequestBody(plan, "1.2.3");
+    expect(body).not.toContain("is not in the repository");
+    expect(body).toContain(
+      "The server's address on your home network and its SSH host key are in `bitbucket-pipelines.yml`, so everyone who can read the repository sees them.",
+    );
+    expect(routerLines(body)[0]).toMatch(
+      /your home network, which this pull request writes only in `bitbucket-pipelines\.yml`:$/,
+    );
+    expect(pinnedAddressNote(plan)).toContain(
+      "bitbucket-pipelines.yml holds your server's address on your home network and its SSH host key",
+    );
+    expect(pinnedAddressNote(homePlan())).toBeUndefined();
   });
 
   it("with DNS only: the first deploy's certificate needs the forwards, and the IPv6 firewall while there is IPv6", () => {

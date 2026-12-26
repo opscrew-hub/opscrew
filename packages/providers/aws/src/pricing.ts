@@ -22,6 +22,7 @@ import {
   ECS_EC2_ROOT_VOLUME_GB,
   ec2ComposeVolumeGb,
   ecsEc2Capacity,
+  ecsJobs,
   ecsWorkerCopiesMb,
   fargateTaskSize,
 } from "./ecs-task";
@@ -315,9 +316,9 @@ const LIGHTSAIL_POWER_MONTHLY_USD: Readonly<Record<string, number>> = {
  * when AWS lists no price for part of it, the plain sentence saying what the estimate leaves out.
  * `undefined` for a compute OpsCrew has no price model for.
  *
- * - `ecs-fargate`: the web tasks and each worker copy at its own size (`ecsWorkerCopiesMb`) at the
- *   architecture's Fargate rate, the ALB (`alb`) and a public IPv4 address per task (none behind
- *   the NAT Gateway).
+ * - `ecs-fargate`: the web tasks, each worker copy (`ecsWorkerCopiesMb`) and the runs of the
+ *   scheduled jobs (`ecsJobs`), each at its own size at the architecture's Fargate rate, the ALB
+ *   (`alb`) and a public IPv4 address per task (none behind the NAT Gateway).
  * - `ecs-ec2`: the instances of `ecsEc2Capacity` (each with its root volume, and its public IPv4
  *   address unless it sits behind the NAT Gateway, `awsBehindNat`), and the ALB.
  * - `ec2-compose`: one `instanceType` host with its disk and public IPv4 address.
@@ -358,9 +359,19 @@ export function awsComputeMonthlyPrice(
         workers.reduce((sum, w) => sum + fargateTaskMonthlyUsd(w.cpu, w.memoryMb, arch), 0);
       // A public IPv4 address per task, web and worker alike (assign_public_ip), unless the tasks
       // sit behind the NAT Gateway with none (#87).
-      const addresses = awsBehindNat(target) ? 0 : replicas + workers.length;
+      const jobs = ecsJobs(target).map(({ memoryMb: mb, seconds }) => ({
+        ...(fargateTaskSize(cpu, mb) ?? { cpu, memoryMb: mb }),
+        months: seconds / SECONDS_PER_MONTH,
+      }));
+      const jobsUsd = jobs.reduce(
+        (sum, job) => sum + fargateTaskMonthlyUsd(job.cpu, job.memoryMb, arch) * job.months,
+        0,
+      );
+      const addresses = awsBehindNat(target)
+        ? 0
+        : replicas + workers.length + jobs.reduce((sum, job) => sum + job.months, 0);
       return withNote(
-        regionalUsd(usd, region) + alb + AWS_UNIT_RATES_USD.publicIpv4Monthly * addresses,
+        regionalUsd(usd + jobsUsd, region) + alb + AWS_UNIT_RATES_USD.publicIpv4Monthly * addresses,
         undefined,
       );
     }

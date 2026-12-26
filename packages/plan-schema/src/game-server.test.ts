@@ -1407,6 +1407,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           if (key === "googleStorage" && "objectStorage" in node) continue;
           // Issue #540: what the user chose with `--set`, which a cloud's target keeps.
           if (key === "choices" && "preset" in node && "pins" in node) continue;
+          // Issue #638: the labels of the user's own Bitbucket runner.
+          if (key === "runnerLabels" && "pool" in node) continue;
           // Issue #617: how a folder is copied, a companion's shared memory, a new copy's time.
           if (key === "snapshot" && "dir" in node && "purpose" in node) continue;
           if (key === "shmSizeMb" && "memoryMb" in node && "tmpfs" in node) continue;

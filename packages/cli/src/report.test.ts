@@ -75,6 +75,43 @@ describe("CLI --report, sealed secrets, and Actions guard (Feature 041)", () => 
     expect(report.failure?.firstLine).toContain("--to");
   });
 
+  it("stops a Bitbucket job whose run brought its own secret, and says when it can't tell (#638)", async () => {
+    const dir = await tempDir();
+    const env = {
+      OPSCREW_ACTIONS_RUN: "1",
+      BITBUCKET_PIPELINE_UUID: "{00000000-0000-4000-8000-000000000001}",
+      BITBUCKET_REPO_FULL_NAME: "acme/shop",
+      BITBUCKET_REPO_IS_PRIVATE: "true",
+      BITBUCKET_BUILD_NUMBER: "12",
+      BITBUCKET_OAUTH_TOKEN: fakeSecret("bitbucket-token"),
+    };
+    const job = async (answer: object) => {
+      const file = path.join(dir, "report.json");
+      const ctx = withServices(createTestContext({ cwd: dir, env }), {
+        fetch: async () =>
+          new Response(
+            JSON.stringify({ uuid: env.BITBUCKET_PIPELINE_UUID, build_number: 12, ...answer }),
+          ),
+      });
+      const args = ["node", "opscrew", "--report", file, "workflows", "check"];
+      const code = await main(args, ctx);
+      return { code, ctx, report: RunReportSchema.parse(JSON.parse(await readFile(file, "utf8"))) };
+    };
+    const brought = await job({ variables: [{ key: "CLOUDFLARE_API_TOKEN", secured: true }] });
+    expect(brought.code).toBe(1);
+    expect(brought.report).toMatchObject({
+      status: "failed",
+      failure: {
+        code: "PHASE_PRECONDITION",
+        firstLine: expect.stringContaining("its own value for CLOUDFLARE_API_TOKEN"),
+      },
+    });
+    const untold = await job({});
+    expect(untold.code).toBe(0);
+    expect(untold.report.nextSteps).toEqual([expect.stringContaining("couldn't check")]);
+    expect((await job({ variables: [{ key: "OP" }] })).report.nextSteps).toEqual([]);
+  });
+
   it("refuses local-only commands when OPSCREW_ACTIONS_RUN=1 and writes failure + nextSteps", async () => {
     const dir = await tempDir();
     const reportFile = path.join(dir, "report.json");

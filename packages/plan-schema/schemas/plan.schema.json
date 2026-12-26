@@ -4485,6 +4485,14 @@
           "type": "string",
           "minLength": 1
         },
+        "runnerLabels": {
+          "minItems": 1,
+          "maxItems": 10,
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "branch": {
           "default": "main",
           "type": "string",

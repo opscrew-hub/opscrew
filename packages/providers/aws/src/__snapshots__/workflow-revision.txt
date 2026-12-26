@@ -1,4 +1,4 @@
-ecs-fargate-amd64:.github/workflows/opscrew-deploy.yml aws-deploy@3 sha256:87d182d343c5505c19148ea4321000c8d6eb48cb4859223ce7c05326196c9160
-ecs-fargate-arm64:.github/workflows/opscrew-deploy.yml aws-deploy@3 sha256:26202fec17555904b4344092ce41fdc775202a599c6cefe4a94afccda29f336f
-lightsail-containers:.github/workflows/opscrew-deploy.yml aws-deploy@3 sha256:0f16dec73afeaca1b5ad22dee6a27a202575e1b3157f445eb447ac39cf8a5a9d
-lambda-web:.github/workflows/opscrew-deploy.yml aws-deploy@3 sha256:c248582ec3020d081531a3f70183b1883f5b436657e79873b55f1ef845cba414
+ecs-fargate-amd64:.github/workflows/opscrew-deploy.yml aws-deploy@4 sha256:e6745a620b08cc320233e078878d80b7a64c2e69d111f1bb1a5b4f1007221940
+ecs-fargate-arm64:.github/workflows/opscrew-deploy.yml aws-deploy@4 sha256:501219b795f0d44441e6e5b30ef8d3cf2822858c2809e4b08a7b5aed3e37f717
+lightsail-containers:.github/workflows/opscrew-deploy.yml aws-deploy@4 sha256:55aef1a313dd2944262c89cad1cc4fac7ccbdaa85e7a0dcc09c63b5124c0cbe3
+lambda-web:.github/workflows/opscrew-deploy.yml aws-deploy@4 sha256:b9f29fe7d8565cf84bde84c1815091102ec5756cfc87c4130c483d8b5c3daede

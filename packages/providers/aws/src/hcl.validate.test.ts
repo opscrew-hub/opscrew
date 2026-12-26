@@ -10,6 +10,7 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import type { ManagedCloudJob } from "@opscrew/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { DATA_TASK } from "./__fixtures__/data-task";
 import { RELEASE } from "./__fixtures__/release";
@@ -35,12 +36,27 @@ const requirements = {
   budgetMonthly: { amount: 200, currency: "USD" as const },
 };
 
+/** Two jobs of the compute's kind; an HCL keyword as a map key must be quoted. */
+const jobsFor = (sets: readonly string[]): ManagedCloudJob[] => {
+  const called = sets.some((set) => /=(lambda|lightsail)-/.test(set));
+  return ["for", "tick"].map((name) => ({
+    name,
+    schedule: "0 3 * * ? *",
+    memoryMb: 512,
+    timeoutSeconds: 3600,
+    callsApp: called || name === "tick",
+    ...(called ? { start: [], route: `/api/${name}` } : { start: ["node", `${name}.js`] }),
+  }));
+};
+
 const VARIANTS: ReadonlyArray<{
   name: string;
   preset: "lean" | "balanced" | "production-ha";
   sets: string[];
   appKind?: "fullstack" | "worker";
   workers?: boolean;
+  /** Scheduled jobs: on ECS each a command, elsewhere a route that OpsCrew's function calls. */
+  jobs?: true;
   /** The app's image in its ECR repository (lambda-web plans its function only with it). */
   appImage?: true;
   /** Also serve www.<domain> (the plan's dns.www). */
@@ -62,6 +78,13 @@ const VARIANTS: ReadonlyArray<{
     preset: "balanced",
     sets: ["compute.service=ecs-ec2"],
     files: "new",
+  },
+  {
+    name: "ecs-fargate with files and jobs",
+    preset: "balanced",
+    sets: [],
+    files: "new",
+    jobs: true,
   },
   {
     name: "ec2-compose with files",
@@ -185,6 +208,38 @@ const VARIANTS: ReadonlyArray<{
     appKind: "worker",
   },
   { name: "ecs-fargate with workers", preset: "balanced", sets: [], workers: true },
+  { name: "ecs-fargate with jobs", preset: "balanced", sets: [], jobs: true },
+  {
+    name: "ecs-ec2 with workers and jobs, HTTPS",
+    preset: "balanced",
+    sets: ["compute.service=ecs-ec2", "compute.instanceType=t4g.xlarge", "edge.httpsListener=true"],
+    workers: true,
+    jobs: true,
+  },
+  {
+    name: "existing VPC, ecs-fargate behind CloudFront with jobs",
+    preset: "balanced",
+    sets: [
+      "pins.existingVpcId=vpc-0123456789abcdef0",
+      "pins.cloudFront=true",
+      "edge.httpsListener=true",
+      "edge.validatedNames=shop.example.com",
+    ],
+    jobs: true,
+  },
+  {
+    name: "lambda-web with a job",
+    preset: "lean",
+    sets: ["compute.service=lambda-web"],
+    appImage: true,
+    jobs: true,
+  },
+  {
+    name: "lightsail-containers with a job",
+    preset: "lean",
+    sets: ["compute.service=lightsail-containers"],
+    jobs: true,
+  },
   {
     name: "ecs-ec2 with workers, HTTPS",
     preset: "balanced",
@@ -268,7 +323,7 @@ describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute 
     process.env.TF_PLUGIN_CACHE_DIR = pluginCacheDir;
     await writeFile(
       path.join(dir, "versions.tf"),
-      'terraform {\n  required_providers {\n    aws = {\n      source  = "hashicorp/aws"\n      version = "~> 6.0"\n    }\n  }\n}\n',
+      'terraform {\n  required_providers {\n    aws = {\n      source  = "hashicorp/aws"\n      version = "~> 6.0"\n    }\n    archive = {\n      source  = "hashicorp/archive"\n      version = "~> 2.8"\n    }\n  }\n}\n',
     );
     await execFileAsync(TOFU_BIN, ["init", "-backend=false", "-input=false", "-no-color"], {
       cwd: dir,
@@ -283,7 +338,7 @@ describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute 
   for (const variant of VARIANTS) {
     it(variant.name, async () => {
       for (const name of await readdir(dir)) {
-        if (name.endsWith(".tf") || ["cloud-init.yaml", "data-task.sh"].includes(name))
+        if (name.endsWith(".tf") || ["cloud-init.yaml", "cron.py", "data-task.sh"].includes(name))
           await rm(path.join(dir, name));
       }
       const { target } = designAwsTarget({
@@ -351,6 +406,7 @@ describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute 
               appImage: `123456789012.dkr.ecr.us-east-1.amazonaws.com/opscrew-shop-prod@sha256:${"a".repeat(64)}`,
             }
           : {}),
+        ...(variant.jobs === true ? { jobs: jobsFor(variant.sets) } : {}),
         ...(variant.workers === true
           ? {
               workers: [
