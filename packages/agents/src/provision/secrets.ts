@@ -1668,7 +1668,7 @@ export async function requireOwnSecretPlaces(
   const repo =
     typeof repository === "string" ? repository : `${repository.owner}/${repository.repo}`;
   const self = { ...(app === undefined ? {} : { app }), environment };
-  for (const other of await othersOf(deps.paths, self, { deployed: true })) {
+  for (const other of await othersOf(deps.paths, self, { deployed: true, lenient: true })) {
     const { plan } = other;
     if (plan === undefined) continue;
     const paths = appPaths(deps.paths, other.app, other.environment);

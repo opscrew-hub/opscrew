@@ -1,5 +1,13 @@
+import { readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { exists, OpsCrewError, type ProjectPaths, upperFirst } from "@opscrew/core";
+import {
+  ENVIRONMENT_NAME_PATTERN,
+  exists,
+  isUserFacingError,
+  OpsCrewError,
+  type ProjectPaths,
+  upperFirst,
+} from "@opscrew/core";
 import { serverDeploySecrets } from "@opscrew/iac-templates";
 import {
   appsOf,
@@ -31,25 +39,34 @@ export interface AppEnvironmentPlan {
  * `environmentsOf`), each with its plan: an app's prod is listed before it has a plan. `except`
  * is left out, its plan unread (design may be completing one that is not valid as a whole yet).
  * With `deployed`, plans are read as `destroy` and `status` read them (`readDeployedPlan`), so one
- * with web copies on demand stops neither.
+ * with web copies on demand stops neither. With `lenient`, a plan that isn't valid (one from an
+ * earlier OpsCrew, which that app's next design writes anew) stops nothing: it counts as not there,
+ * and its environment by its folder's name.
  */
 export async function repositoryEnvironments(
   paths: ProjectPaths,
   except?: Pick<AppEnvironmentPlan, "app" | "environment">,
-  options: { deployed?: true } = {},
+  options: { deployed?: true; lenient?: true } = {},
 ): Promise<AppEnvironmentPlan[]> {
   const found: AppEnvironmentPlan[] = [];
   for (const { key } of await appsOf(paths.root)) {
-    const names = await environmentsOf(paths.root, key);
+    const names = await environmentsOf(paths.root, key).catch((error: unknown) => {
+      if (options.lenient !== true || !isUserFacingError(error)) throw error;
+      return environmentFolders(appPaths(paths, key, "prod"));
+    });
     for (const environment of names.includes("prod") ? names : ["prod", ...names]) {
       if (except !== undefined && key === except.app && environment === except.environment) {
         continue;
       }
       const file = appPaths(paths, key, environment).files.plan;
-      const plan =
+      const read =
         options.deployed === true
-          ? await readOptionalDeployedPlan(file)
-          : await readOptionalArtifact("plan", file);
+          ? readOptionalDeployedPlan(file)
+          : readOptionalArtifact("plan", file);
+      const plan = await read.catch((error: unknown) => {
+        if (options.lenient !== true || !isUserFacingError(error)) throw error;
+        return undefined;
+      });
       found.push({
         ...(key === undefined ? {} : { app: key }),
         environment,
@@ -58,6 +75,13 @@ export async function repositoryEnvironments(
     }
   }
   return found;
+}
+
+/** The environments of an app that have a folder, by its name. */
+async function environmentFolders({ artefactsDir }: ProjectPaths): Promise<string[]> {
+  const folder = join(artefactsDir, "environments");
+  if (!(await exists(folder))) return [];
+  return (await readdir(folder)).filter((name) => ENVIRONMENT_NAME_PATTERN.test(name));
 }
 
 /**
@@ -69,7 +93,7 @@ export async function repositoryEnvironments(
 export async function othersOf(
   paths: ProjectPaths,
   candidate: Pick<AppEnvironmentPlan, "app" | "environment">,
-  options: { deployed?: true } = {},
+  options: { deployed?: true; lenient?: true } = {},
 ): Promise<AppEnvironmentPlan[]> {
   if (
     candidate.app === undefined &&
@@ -154,7 +178,7 @@ export async function requireUniqueStoredNames(
   hint: string,
   others?: readonly AppEnvironmentPlan[],
 ): Promise<void> {
-  const list = others ?? (await othersOf(paths, candidate));
+  const list = others ?? (await othersOf(paths, candidate, { deployed: true, lenient: true }));
   if (list.length === 0) return;
   const kept = await keptNames(paths, candidate);
   const mine = new Set(storedNames(candidate).filter((name) => !kept.has(name)));

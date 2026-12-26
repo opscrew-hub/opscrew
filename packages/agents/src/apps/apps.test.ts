@@ -31,7 +31,12 @@ import {
 import { POOL_RECORD } from "../testing/created-servers";
 import { appPlan, twoSites } from "./__fixtures__/sites";
 import { addApp, appFlag, listApps, removeApp, resolveApp } from "./index";
-import { requireOnePagesSite, requireUniqueNames } from "./names";
+import {
+  othersOf,
+  requireOnePagesSite,
+  requireUniqueNames,
+  requireUniqueStoredNames,
+} from "./names";
 import { storedNames } from "./secret-names";
 
 /** The error `promise` rejects with. */
@@ -319,6 +324,26 @@ describe("the secrets' whole names (#642)", () => {
       requireUniqueNames(paths, { app: "docs-staging", environment: "prod" }, "unused"),
     );
     expect(clash.message).toContain("opscrew-deploy-docs-staging.yml");
+  });
+
+  it("reads past another app's plan that isn't valid, on the roads that never read it before", async () => {
+    const root = await twoSites();
+    await added(root, "docs");
+    await added(root, "game");
+    // A plan from before `app.key`, and another one's environment.
+    await writePlan(root, testPlan(), "docs");
+    await writePlan(root, testPlan(), "docs", "staging");
+    const paths = resolveProjectPaths(root, { env: {} });
+    const listed = await othersOf(paths, FIRST, { deployed: true, lenient: true });
+    expect(listed.map(({ app, environment }) => [app, environment])).toEqual([
+      ["docs", "prod"],
+      ["docs", "staging"],
+      ["game", "prod"],
+    ]);
+    const clash = await failure(
+      requireUniqueStoredNames(paths, { ...FIRST, plan: gamePlan("github") }, "unused"),
+    );
+    expect(clash.message).toContain("which the app game's prod can have too");
   });
 
   it("compares the names a plan gives: a server added later, and a service", async () => {

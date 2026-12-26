@@ -129,7 +129,7 @@ export async function requireOwnAgentToken(
       return false;
     }
   };
-  for (const other of await othersOf(deps.paths, self, { deployed: true })) {
+  for (const other of await othersOf(deps.paths, self, { deployed: true, lenient: true })) {
     if (other.plan === undefined || !hasDeployment(other.plan)) continue;
     if (on && gameServerAgentOf(other.plan) !== undefined && (await shared(plan, other.plan))) {
       throw sharedSecretError(self, other, deploySecretName(plan, AGENT_TOKEN_SECRET));
