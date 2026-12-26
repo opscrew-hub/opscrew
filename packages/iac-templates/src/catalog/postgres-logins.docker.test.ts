@@ -1379,9 +1379,10 @@ describe.skipIf(reason !== undefined).each(VERSIONS)(
         const text = `it''s "a" b\\c d ' " `;
         const long = (login: string, value: string) =>
           `BEGIN READ WRITE; SET LOCAL statement_timeout = 0; SET LOCAL client_min_messages = warning; DO $$ BEGIN EXECUTE format('ALTER ROLE ${login} IN DATABASE app SET application_name = %L', repeat(${escaped(value)}, 250000)); END $$; COMMIT;`;
-        // One on many lines, and one on a single line.
-        expect(db.runtime(long("app_runtime", `${text}\n`)).output).toBe("");
-        expect(db.owner(long("app_owner", text)).output).toBe("");
+        // One on many lines, and one on a single line. PostgreSQL notes at the login that the name
+        // it has so far is a long one.
+        expect(db.runtime(long("app_runtime", `${text}\n`)).status).toBe(0);
+        expect(db.owner(long("app_owner", text)).status).toBe(0);
         const sums = (target: Database) =>
           target.sql(
             "SELECT setrole::regrole, length(c), md5(c) FROM pg_db_role_setting, unnest(setconfig) c WHERE length(c) > 1000000 ORDER BY 1;",
