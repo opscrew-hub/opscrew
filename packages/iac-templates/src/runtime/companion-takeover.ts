@@ -38,6 +38,8 @@ const say = (text: string, ...values: string[]) =>
 interface WrittenFolder {
   /** As the plan names it. */
   name: string;
+  /** Its Compose volume key. */
+  key: string;
   /** Its Docker volume, as a shell word. */
   volume: string;
   /** The companions that write to it, in the plan's order. */
@@ -55,7 +57,7 @@ function writtenFolders(plan: DeployPlan): WrittenFolder[] {
         plan.dataEncryption === undefined
           ? `"${composeProjectShell(plan)}_${key}"`
           : cryptVolumeName(plan.app.name, key);
-      const folder = folders.get(key) ?? { name: mount.volume, volume, writers: [] };
+      const folder = folders.get(key) ?? { name: mount.volume, key, volume, writers: [] };
       if (!folder.writers.includes(companion.name)) folder.writers.push(companion.name);
       folders.set(key, folder);
     }
@@ -69,12 +71,11 @@ export function companionsWrite(plan: DeployPlan): boolean {
 }
 
 /**
- * The functions of the lines below (POSIX sh, in the app's folder). The app itself, its workers,
- * jobs and release command run the app's image and mount every folder: they are no companions, under
+ * What finds the old companions (POSIX sh, in the app's folder). The app itself, its workers, jobs
+ * and release command run the app's image and mount every folder: they are no companions, under
  * whatever name an earlier version had them.
  */
-export function takeoverFunctions(plan: DeployPlan): string[] {
-  if (!companionsWrite(plan)) return [];
+function oldWriterFunctions(plan: DeployPlan): string[] {
   return [
     "image_name() { printf '%s\\n' \"${1%%@*}\" | sed 's#:[^/:]*$##'; }",
     // $1: a volume. "<id> <service>" of each companion that runs and writes to it, or that the next
@@ -109,6 +110,14 @@ export function takeoverFunctions(plan: DeployPlan): string[] {
     '    echo "$_ow_id $_ow_service ${3%% *} $2 $1"',
     "  done",
     "}",
+  ];
+}
+
+/** The functions of the lines below (POSIX sh, in the app's folder). */
+export function takeoverFunctions(plan: DeployPlan): string[] {
+  if (!companionsWrite(plan)) return [];
+  return [
+    ...oldWriterFunctions(plan),
     // $1: COMPANIONS_OLD or COMPANIONS_REPLACED. Fails when an old companion doesn't run again.
     "companions_back() {",
     '  if [ ! -s "$1" ]; then return 0; fi',
@@ -242,4 +251,105 @@ export function takeoverDone(plan: DeployPlan): string[] {
   return companionsWrite(plan)
     ? [`if [ -f ${COMPANIONS_OLD} ]; then mv -f ${COMPANIONS_OLD} ${COMPANIONS_REPLACED}; fi`]
     : [];
+}
+
+/** An old companion that still writes to a folder the plan gives to `companion`. */
+export interface OldCompanion {
+  /** Its Compose service: the name it had. */
+  service: string;
+  companion: string;
+  /** The folder, as the plan names it. */
+  folder: string;
+}
+
+/** What is wrong there, and the way out of it, in plain words (a name may be a shell's `%s`). */
+export function oldCompanionText(
+  plan: DeployPlan,
+  { service, companion, folder }: OldCompanion,
+): { problem: string; wayOut: string } {
+  return {
+    problem: `the container of the companion ${service} still writes to the folder ${folder}, which ${planFilePath(plan)} now gives to the companion ${companion}. Two at once can damage the data`,
+    wayOut: `This happens after a deploy that failed when it changed a companion's name. Deploy a version that starts, or give ${companion} its old name ${service} again and deploy`,
+  };
+}
+
+/**
+ * How to stop an old companion's `container` (its name or id, or a shell's conversion), in plain
+ * words. The way out where no deploy is one: in the middle of a rotation or of a move.
+ */
+export function stopOldCompanionText(container: string): string {
+  return `Stop the old container with \`docker stop -t ${STOP_SECONDS} ${container}\``;
+}
+
+/** An old companion with its container, by name (its id when Docker gives none). */
+export interface OldCompanionContainer extends OldCompanion {
+  container: string;
+}
+
+/** A container of the app's Compose project, as Docker lists it. */
+export interface ProjectContainerFacts {
+  /** Its name, or its id. */
+  container: string;
+  service: string;
+  image: string;
+  running: boolean;
+  /** The Docker volumes it writes to. */
+  writes: readonly string[];
+}
+
+/** An image's name without its tag and digest, as `image_name` has it. */
+const imageName = (image: string) => image.replace(/@.*$/, "").replace(/:[^/:]*$/, "");
+
+/**
+ * What `old_writers` finds, for code that reads Docker itself: the old companions among
+ * `containers` (the Compose project `project`'s) that still write to a folder a companion of the
+ * plan writes to.
+ */
+export function oldCompanions(
+  plan: DeployPlan,
+  project: string,
+  containers: readonly ProjectContainerFacts[],
+): OldCompanionContainer[] {
+  const app = new Set(
+    containers.filter(({ service }) => service === "app").map(({ image }) => imageName(image)),
+  );
+  return writtenFolders(plan).flatMap(({ name, key, writers }) => {
+    const volume =
+      plan.dataEncryption === undefined ? `${project}_${key}` : cryptVolumeName(plan.app.name, key);
+    return containers
+      .filter(
+        ({ service, image, running, writes }) =>
+          running &&
+          writes.includes(volume) &&
+          !writers.includes(service) &&
+          !service.startsWith("opscrew-") &&
+          !app.has(imageName(image)),
+      )
+      .map(({ container, service }) => ({
+        container,
+        service,
+        companion: writers[0] as string,
+        folder: name,
+      }));
+  });
+}
+
+/**
+ * Sets `$_olds` to the old companions that still write to a folder of the plan's companions, a line
+ * each as `old_writers` prints it, and runs `failed` when Docker doesn't say. Read-only.
+ */
+export function oldCompanionLines(plan: DeployPlan, failed: readonly string[]): string[] {
+  const folders = writtenFolders(plan);
+  if (folders.length === 0) return [];
+  return [
+    ...oldWriterFunctions(plan),
+    `if ! _olds="$(${folders.map(asks).join(" && ")})"; then`,
+    ...failed.map((line) => `  ${line}`),
+    "fi",
+  ];
+}
+
+/** Runs `line` for each of `$_olds`, with `$_old` (its id), `$_old_service`, `$_old_new` and `$_old_folder` set. */
+export function eachOldCompanion(line: string): string {
+  return `printf '%s\\n' "$_olds" | while read -r _old _old_service _old_new _old_volume _old_folder; do ${line}; done`;
 }

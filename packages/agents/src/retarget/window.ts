@@ -61,6 +61,7 @@ import {
 import { closedUnknown, oldSideClosed, requireOldSideOpen, stillClosed } from "./closed";
 import { forgetWindow, hasWholeCopy, newSideGoneToo, noteWholeCopy, noteWindow } from "./copied";
 import { type MountDelta, mountDelta } from "./delta";
+import { OldCompanionError, requireNoOldCompanion } from "./old-companions";
 import { oldPrimaries } from "./old-primary";
 import type { MoveServer } from "./removal";
 import type { DeployedState } from "./server-ops";
@@ -776,6 +777,7 @@ export async function maintenanceWindow(
   }
   // Before the first copy, and again once the window begins.
   await requireWholeData(session, old, "copy");
+  await requireNoOldCompanion(session, old, "copy");
   // The plan has no copies on other servers here, but one it had may still run until its deploy,
   // or until provision removes its server: found before any copy.
   const words = { again: `${RUN_COMMAND}${flags}`, abort: abortWords(plan, flags) };
@@ -866,6 +868,7 @@ export async function maintenanceWindow(
       await requireCopiesStopped(deps, plan, session.services, words);
       // A restore from a computer that doesn't know of the move may have failed since.
       await requireWholeData(session, old, "copy");
+      await requireNoOldCompanion(session, old, "copy");
       // The scheduled check opens no issue while the app is offline for the window. Paused last: a
       // window that never opens leaves it on.
       if (
@@ -1538,6 +1541,8 @@ export async function restartOldApp(
   const old = moveSide(session, "old");
   let failure: unknown;
   let unread: { reason: string } | undefined;
+  /** How to stop an old companion there, which starting the app by hand would double. */
+  let beside: string | undefined;
   // Asked before a service starts, which changes what it says. Unknown data starts no app either.
   let changed: Awaited<ReturnType<NonNullable<typeof old.partlyChanged>>>;
   try {
@@ -1574,7 +1579,10 @@ export async function restartOldApp(
         // Closed since that look.
         closed = true;
         what = "the app's services";
-      } else failure ??= error;
+      } else {
+        if (error instanceof OldCompanionError) beside = error.hint;
+        failure ??= error;
+      }
     }
   }
   if (failure !== undefined) {
@@ -1590,7 +1598,7 @@ export async function restartOldApp(
       "COMMAND_FAILED",
       `${before}OpsCrew could not start ${what} on ${words} again: ${failureReason(error)}. ${closed ? "The app is still closed for maintenance there" : "Your app is offline until it runs again"}.`,
       {
-        hint: `${closed === undefined ? `Check that ${words} is on and answers` : startByHand(session, closed)}, then run \`${RUN_COMMAND}\` (or \`${ABORT_COMMAND}\`); OpsCrew checks it again first.`,
+        hint: `${closed === undefined ? `Check that ${words} is on and answers` : (beside ?? startByHand(session, closed))}, then run \`${RUN_COMMAND}\` (or \`${ABORT_COMMAND}\`); OpsCrew checks it again first.`,
       },
     );
   }

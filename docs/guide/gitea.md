@@ -106,6 +106,19 @@ See [GitLab, Forgejo, and Gitea runners](runners.md#gitlab-forgejo-and-gitea-run
 including what the jobs still fetch from GitHub and how to
 [remove old images](runners.md#old-images-stay-in-the-registry), which OpsCrew doesn't do here.
 
+## A game server's agent
+
+For a game with [OpsCrew's agent](game-server-agent.md), open the repository's **Settings > Actions**
+and add:
+
+- under **Variables**, `OPSCREW_GAME_AGENT_URL`, the dashboard's address (`wss://…`);
+- under **Secrets**, `OPSCREW_GAME_AGENT_TOKEN`, the agent's token. For another environment its name has
+  the environment's, such as `OPSCREW_STAGING_GAME_AGENT_TOKEN`.
+
+The next deploy brings them to the server. For a LinuxGSM game on bare metal whose agent has
+[RCON](game-server-agent.md#the-rcon-password), `opscrew provision` stores the password as the secret
+`OPSCREW_GAME_RCON_PASSWORD`; don't set it yourself.
+
 ## Roll back or promote
 
 `opscrew rollback` and `opscrew promote` work only for a repository on GitHub so far. On Gitea,

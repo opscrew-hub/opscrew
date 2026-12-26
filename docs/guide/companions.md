@@ -207,9 +207,10 @@ two companions swap folders.
 - **On a server and on your computer,** the deploy first stops the old one, then starts the new one.
   The app has no database for that moment. When the deploy fails, OpsCrew stops the new one and
   starts the old one again.
-- **After such a failed deploy,** a restore and a rollback that changes data stop before they change
-  anything, because the old companion still uses the folder. Deploy a version that starts, or give
-  the companion its old name again and deploy, then try again.
+- **After such a failed deploy,** the old companion still uses the folder, so these stop before they
+  change anything: a restore, a rollback that changes data, `opscrew rotate` when a companion reads
+  the app's settings, and `opscrew retarget`. Deploy a version that starts, or give the companion
+  its old name again and deploy, then try again.
 - **With `app.dependsOn`,** the deploy stops before the release command and changes nothing. Change
   the name in a deploy of its own: take `app.releaseCommand` and `app.dependsOn` out, deploy, then
   put both back.

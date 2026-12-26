@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { dockerClient, type MountSpec } from "@opscrew/connector-docker";
-import { FakeDocker, fakeDialStdio } from "@opscrew/connector-docker/testing";
+import { type FakeContainer, FakeDocker, fakeDialStdio } from "@opscrew/connector-docker/testing";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import { IMAGES } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
@@ -18,8 +18,10 @@ import {
   ScriptedRunner,
   TOKENS,
 } from "../../testing";
+import { requireNoOldCompanion } from "../old-companions";
 import { type MoveSession, remoteFor } from "../session";
 import { cloudSide } from "./cloud";
+import type { MoveSide } from "./types";
 
 const NEW = NEW_SERVERS.digitalocean;
 const closers: (() => void)[] = [];
@@ -405,6 +407,56 @@ describe.skipIf(!findExecutable("git"))("a side over SSH", () => {
 });
 
 describe.skipIf(!findExecutable("git"))("the companions of a moved app (#617)", () => {
+  it("starts none beside one under an earlier name that still writes to its folder (#621)", async () => {
+    const h = await moveHarness();
+    const { session, docker } = await moving(h);
+    const own = withOwnDatabase(h.plan);
+    const renamed = {
+      ...session,
+      plan: { ...session.plan, storage: own.storage, companions: own.companions },
+    } as MoveSession;
+    const container: FakeContainer = {
+      id: "0".repeat(64),
+      name: "shop-olddb-1",
+      image: IMAGES.postgres.ref,
+      cmd: [],
+      env: [],
+      labels: {
+        "com.docker.compose.project": "shop",
+        "com.docker.compose.service": "olddb",
+      },
+      binds: [],
+      mounts: [{ type: "volume", source: "shop_vol_pgdata", target: "/data" }],
+      state: "running",
+      exitCode: 0,
+      stdout: "",
+      stderr: "",
+    };
+    docker.containers.set(container.id, container);
+    const side = cloudSide("old");
+    const before = ops(h, OLD_IPV4).length;
+    for (const start of [side.startCompanions, side.startApp]) {
+      await expect(start(renamed)).rejects.toThrow(
+        /the companion olddb still writes to the folder pgdata, .* so OpsCrew did not start pg, nor the app\./,
+      );
+    }
+    expect(ops(h, OLD_IPV4).slice(before)).toEqual([]);
+
+    // A move does not start either; in Portainer a deploy leaves the old one there.
+    const refusal = async (old: MoveSide) => {
+      const error = await requireNoOldCompanion(renamed, old, "start").catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(OpsCrewError);
+      return error as OpsCrewError;
+    };
+    const onServer = await refusal(side);
+    expect(onServer.message).toMatch(/ does not copy that folder\. Nothing was changed\.$/);
+    expect(onServer.hint).toContain("give pg its old name olddb again and deploy");
+    container.labels["com.docker.compose.project"] = "opscrew-shop";
+    container.mounts = [{ type: "volume", source: "opscrew-shop_vol_pgdata", target: "/data" }];
+    const inPortainer = await refusal({ ...side, kind: "portainer" });
+    expect(inPortainer.hint).toContain("remove the container of olddb under Containers");
+  });
+
   it("stop cleanly after the app, and start in their order, each ready, before it", async () => {
     const h = await moveHarness();
     const { session } = await moving(h);

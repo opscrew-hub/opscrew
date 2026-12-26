@@ -106,7 +106,7 @@ describe("multi-container companion workflow lifecycle (Feature 070 Wave 3)", ()
     // Both the forward switch and the undo path recreate postfix (which reads app.env via envFrom).
     expect(recreateMatches.length).toBeGreaterThanOrEqual(2);
     expect(rotate).not.toContain("--force-recreate --no-deps --wait rspamd");
-    expect(rotate).not.toContain("dovecot");
+    expect(rotate).not.toMatch(/docker compose[^\n]*dovecot/);
   });
 
   it("includes all companion-mounted storage.volumes in snapshotParts and works with 068 worker-only apps", () => {

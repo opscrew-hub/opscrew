@@ -14,6 +14,7 @@ import {
   APP_KAMAL_PROXY_SERVICE,
   APPS_DIR,
   companionsInOrder,
+  companionsWrite,
   EDGE_PROXIES,
   type EdgeProxy,
   edgeProxy,
@@ -27,6 +28,7 @@ import {
   servicesOn,
 } from "@opscrew/plan-schema";
 import { sshArgs } from "../../shared";
+import { OldCompanionError, oldCompanionsOn } from "../old-companions";
 import { oldPrimaries } from "../old-primary";
 import type { MoveServer } from "../removal";
 import {
@@ -190,6 +192,13 @@ export function sshSide(input: SshSideInput): SshSideParts {
 
   /** Each companion alone (`--no-deps`): the old side's file may name a promoted database. */
   async function startCompanions(session: MoveBase): Promise<void> {
+    const { plan } = session;
+    if (input.which === "old" && companionsWrite(plan)) {
+      const [found] = await withDocker(session, ({ client }) =>
+        oldCompanionsOn(session, plan.app.name, client),
+      );
+      if (found !== undefined) throw new OldCompanionError(plan, found, input.words(session));
+    }
     for (const { name } of companionsInOrder(session.plan)) {
       await run(
         session,

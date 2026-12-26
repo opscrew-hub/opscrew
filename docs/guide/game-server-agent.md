@@ -103,6 +103,9 @@ game:
 - **A script before each start:** the server can run one script of your repository, such as one that
   installs the game's mods, before the game starts (see
   [Running a script before each start](#running-a-script-before-each-start-linuxgsmstartscript)).
+- **Minecraft Bedrock behind NAT (`mcbserver`):** OpsCrew keeps `server-public-ip` in
+  `serverfiles/server.properties` up to date when the server is behind NAT (see
+  [Minecraft Bedrock behind NAT](#minecraft-bedrock-behind-nat-mcbserver)).
 - **Console:** bare-metal LinuxGSM sends console commands through the game's tmux session
   (`console: linuxgsm`, the default) or, for the games in
   [RCON on bare metal](#rcon-on-bare-metal), over the game's RCON (`console: rcon`). `attach` is
@@ -158,6 +161,30 @@ game:
 - **Security disclosure (Constitution I / ADR 0043 D7):** `root` and anything able to edit systemd
   units, `/etc/sudoers.d/`, or `/etc/opscrew/game-agent/<app>/bounds.json` (including the `deploy`
   user if in the `docker` group) can exceed these bounds.
+
+## Minecraft Bedrock behind NAT (`mcbserver`)
+
+Since Bedrock 1.26.50, NetherNet signalling advertises only the host's own interface address unless
+`server-public-ip` is set in `serverfiles/server.properties`.
+
+1. **Forward the game ports on your router.** On a home server or behind a NAT router, forward both
+   TCP and UDP port `19132` (or your configured `server-port`) to the server.
+2. **When the address is renewed.** OpsCrew updates `server-public-ip` on every start or restart of
+   `opscrew-gamesrv-<app>.service` (including the agent's `start`, `restart`, `game-update`, and
+   server boot) when the server's public IPv4 or IPv6 address is not on one of its own interfaces.
+   If the server later has that public address on its own interface, OpsCrew removes only the value
+   it wrote. If the lookup fails or returns a non-public address, the game still starts, keeping
+   OpsCrew's last written value (if any) and logging which line to set. A restart outside systemd
+   (such as LinuxGSM's own `monitor`) keeps the last written value until the next service restart.
+3. **Setting it by hand.** Any value you set in `serverfiles/server.properties` (directly or through
+   `gameServer.agent`'s `config-edit`) stays untouched. If your LinuxGSM config (`common.cfg`,
+   `secrets-common.cfg`, `mcbserver.cfg`, or `secrets-mcbserver.cfg`) sets `preexecutable`, OpsCrew
+   leaves it unchanged, warns during `opscrew provision`, and you set `server-public-ip` by hand.
+4. **Files on the server.** For `mcbserver` only, OpsCrew installs the root-owned helper
+   `/usr/local/libexec/opscrew-linuxgsm-public-ip-<app>` (no network access of its own), clears
+   LinuxGSM's cache `lgsm/tmp/publicip.json` in `ExecStartPre=-`, runs via LinuxGSM's
+   `preexecutable` right after LinuxGSM refreshes that cache, and notes what it wrote in
+   `/srv/gamesrv/<app>/.opscrew-public-ip`.
 
 ## Running a script before each start (`linuxgsm.startScript`)
 
@@ -799,8 +826,20 @@ On [Bitbucket Pipelines](bitbucket.md#a-game-servers-agent) one secured variable
 - **A new token** reaches the agent with the next deploy as well.
 - **`gameServer.agent.enabled: false`:** the next deploy removes the agent and `game-agent.env`. Then
   remove the values yourself.
-- **A bare-metal LinuxGSM game's agent** works only with GitHub Actions. On another platform the
-  plan is refused.
+- **A bare-metal LinuxGSM game's agent** takes them from the same places on every platform. Its deploy
+  is stricter: an address or token of another form stops it, and the agent's old credentials are
+  removed from the server. A missing token removes them too, and the agent waits. The deploy also
+  fails when the agent's service isn't running.
+- **RCON's password on bare metal** is a third value, `OPSCREW_GAME_RCON_PASSWORD` (with the
+  environment's name outside prod). `opscrew provision` stores it for you beside the other deploy
+  secrets.
+- **On Bitbucket, some bare-metal games can't have RCON** (`console: rcon`), and the plan is
+  refused: those whose [console answers on the game's public
+  port](#consoles-on-the-games-public-port), Call of Duty 4 (`cod4server`) among them, and those
+  where RCON's password also makes a player an admin (ARK, Palworld). Anyone allowed to start a
+  pipeline there can replace the password for that run, with one that then works from the internet.
+  `console: linuxgsm` works for them. Satisfactory is allowed, since only the game can make its
+  token.
 
 ## What the agent can do (target-enforced bounds)
 
@@ -1826,7 +1865,7 @@ then restart the game. `console: linuxgsm` stays the default.
 |---|---|---|
 | Source engine games: `ahl2server` `bb2server` `bmdmserver` `bsserver` `ccserver` `csgoserver` `cssserver` `dodsserver` `doiserver` `dysserver` `emserver` `fofserver` `gmodserver` `hl2dmserver` `hldmsserver` `insserver` `iosserver` `jbep3server` `l4d2server` `l4dserver` `mcvserver` `ndserver` `nmrihserver` `pvkiiserver` `sfcserver` `tf2server` `tf2cserver` `zmrserver` `zpsserver` | `source`, TCP on the game's port | `rcon_password` in the game's `cfg/<serverScript>.cfg` (`cfg/server.cfg` for `l4dserver`) |
 | Counter-Strike 2 (`cs2server`) | `source`, TCP on the game's port | `rcon_password` in `serverfiles/game/csgo/cfg/cs2server.cfg` |
-| Call of Duty 4 with CoD4x (`cod4server`) | `source`, TCP on the game's port | `rcon_password` in `serverfiles/main/cod4server.cfg` |
+| Call of Duty 4 with CoD4x (`cod4server`) | `source`, TCP on the game's port | `rcon_password` in `serverfiles/main/cod4server.cfg`. The password also works over UDP on the port players use: see [Consoles on the game's public port](#consoles-on-the-games-public-port) |
 | Minecraft: Java Edition and Paper (`mcserver`, `pmcserver`) * | `source`, its own TCP port | `serverfiles/server.properties` |
 | Factorio (`fctrserver`), Insurgency: Sandstorm (`inssserver`) | `source`, its own TCP port | `lgsm/config-lgsm/<serverScript>/secrets-<serverScript>.cfg`. Every user of the server can read the password in the process list, because LinuxGSM passes it as a start parameter |
 | Squad (`squadserver`), Squad 44 (`squad44server`) | `source`, its own TCP port, loopback only | `ServerConfig/Rcon.cfg` in the game's folder |
@@ -1938,6 +1977,11 @@ replaces that password with 32 random letters and digits.
 | Xonotic (`xntserver`) | `darkplaces`, UDP | A hash that works once | `xntserver/data/server.cfg` |
 | Satisfactory (`sfserver`) | `satisfactory`, HTTPS on TCP | A token, over an encrypted connection | Nothing: see below |
 
+**Call of Duty 4 with CoD4x** (`cod4server`) belongs here too, though its `protocol` stays `source`. The
+agent uses its RCON on TCP, a port OpsCrew doesn't open. But the game takes the same password over UDP on
+the port players use, readable in each command. So everything below about the password holds for it. For a
+password you set yourself it doesn't: OpsCrew replaces that one, as in the other games of the first table.
+
 Set `rcon.port` to the game's own port, the one players connect to:
 
 ```yaml
@@ -1984,7 +2028,8 @@ only the game can make:
    `rcon: { port: 7777, passwordVar: RCON_PASSWORD, protocol: satisfactory }`, then run `opscrew design`,
    `opscrew provision` and the deploy. The agent works without the token meanwhile, and the deploy warns.
 2. In the game's own server console, run `server.GenerateAPIToken` and copy the token.
-3. Run `opscrew values set RCON_PASSWORD --redeploy` and paste it.
+3. Run `opscrew values set RCON_PASSWORD --redeploy` and paste it. On Azure Pipelines and Bitbucket run
+   `opscrew provision` instead, which asks for it, then run the pipeline again.
 
 Whoever has this token can use the whole API from anywhere: console commands, settings and passwords, saved
 games, and stopping the server. If it leaks, run `server.InvalidateAPITokens`, which ends every token, and
@@ -2243,7 +2288,8 @@ this agent, a `console-command` over RCON is recorded the same way.
   password for that, never the password.
 - **To change it,** run `npx opscrew rotate app:RCON_PASSWORD`, with your variable's name. In
   Docker the game's container is created again with the new password. On bare metal the command
-  replaces the deploy secret and runs the deploy, and you restart the game afterwards.
+  replaces the deploy secret and runs the deploy, and you restart the game afterwards. Outside GitHub
+  it starts the pipeline and doesn't wait for its end, so check there that it passes first.
 
 **Turning RCON off.** On bare metal LinuxGSM's own config for Arma Reforger starts with RCON on and
 with a password every install shares, so an empty password is the safe way to leave it. If the game
