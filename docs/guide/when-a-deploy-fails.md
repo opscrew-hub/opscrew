@@ -162,9 +162,10 @@ cat /srv/apps/shop/release.log
 earlier version than the one running.
 
 **A migration that takes long** isn't a failure: the deploy waits for the release command, up to a
-time limit. Run a longer migration in steps.
+time limit. You can [give it more](#a-release-command-that-needs-longer), or run a longer migration in
+steps.
 
-| Where the app runs | The release command's limit |
+| Where the app runs | The release command's limit, unless your plan sets one |
 |---|---|
 | A server, also a preview's and this computer | 60 minutes. A Mac without the `timeout` command (part of GNU coreutils) has no limit of its own: OpsCrew ends the deploy after 90 minutes, the command may still run, and the next deploy stops it first |
 | A move to a server (`opscrew retarget`), on the copied data | 60 minutes, more for a database over about 5 GB, up to 6 hours |
@@ -178,13 +179,47 @@ At the limit OpsCrew stops the command, doesn't start the new version, and says 
 because a timer or an open connection keeps it running: check that it exits when its work is done.
 A migration that really needs longer was stopped halfway, as [above](#the-migration-fails).
 
-The time limit of your Git host's job counts too. OpsCrew gives the deploy job two hours on GitLab
-and Azure DevOps when the app has a release command. A lower limit of the runner, or an Azure DevOps
-organisation whose free jobs end after 60 minutes, still ends the run first: the server then stops
-the command at its own limit.
+### A release command that needs longer
+
+Set its limit in `opscrew/plan.yaml`, in minutes, and run `npx opscrew provision`:
+
+```yaml
+deploy:
+  releaseTimeoutMinutes: 180
+```
+
+A repository that declares its app in [`opscrew/declared.yaml`](declared-app.md) sets the same as
+`app.releaseTimeoutMinutes`. Every wait around the command follows it: the deploy's job, a move's run on
+the copied data and OpsCrew's own commands. It takes 5 minutes at least, and at most:
+
+| Where | At most |
+|---|---|
+| A server, this computer or a hosting account, deployed from GitHub, Azure DevOps or Bitbucket | 300 minutes |
+| The same, deployed from GitLab, Forgejo or Gitea, whose jobs end after 3 hours by default | 120 minutes |
+| Your Portainer, which deploys none of its stacks while the command runs. Your visitors get errors for as long | 120 minutes |
+
+AWS, Azure and Google Cloud keep their 30 minutes, and the plan refuses the setting there.
+
+### The time limit of the deploy's job
+
+The time limit of your Git host's job counts too. With a release command or an install by
+[LinuxGSM](apps-without-web.md#a-game-on-linuxgsms-image), OpsCrew gives the deploy job two hours on
+GitLab, Azure DevOps and Bitbucket, and more when your plan's own limits need it. What it can't raise:
+
+- **GitLab:** the hosted runners of GitLab.com end every job after 3 hours, so OpsCrew never asks for
+  more. A runner of your own can have a lower limit too.
+- **Azure DevOps:** jobs of a private project end after 60 minutes until your organisation pays for a
+  parallel job, and on Microsoft's machines after 6 hours at most.
+- **Forgejo and Gitea:** jobs end after 3 hours unless the administrator set another limit.
+
+A release command and LinuxGSM's install share the job, so OpsCrew refuses a plan whose two limits
+don't fit in it together, and says by how much.
+
+When such a limit ends the run first, the server still stops the command at its own limit.
 
 OpsCrew's own commands that wait for a deploy, such as `opscrew promote`, wait 30 minutes, or 90 with
-a release command. When they stop waiting, the run goes on: follow it at the address they print.
+a release command. They wait longer when your plan gives that command more time, and with a game that
+LinuxGSM installs. When they stop waiting, the run goes on: follow it at the address they print.
 Google Antigravity and Codex end a tool call after 30 minutes, so `opscrew_promote` can end there
 before the deploy does: the run goes on too, and you follow it on GitHub, under **Actions**.
 

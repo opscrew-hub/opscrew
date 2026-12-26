@@ -471,6 +471,22 @@ describe.skipIf(!bashWorks())("a Portainer Swarm's deploy in stages (bash + git)
   );
 
   it(
+    "gives the release command the plan's own time, and waits as much longer (#664)",
+    () => {
+      const longer = DeployPlanSchema.parse({
+        ...releasing,
+        deploy: { ...releasing.deploy, releaseTimeoutMinutes: 60 },
+      });
+      useTemplate(template(longer));
+      const late = deploy(longer, V1, { RELEASE: "running" });
+      expect(late.output).toContain("didn't finish within 60 minutes, so OpsCrew stops it");
+      expect(template(longer)).toContain("timeout -s KILL 3600");
+      expect(readFileSync(join(work, "sleeps"), "utf8").trim().split("\n")).toHaveLength(390);
+    },
+    timeout,
+  );
+
+  it(
     "goes back to the version before when a setup fails, and names it",
     () => {
       expect(deploy(releasing, V1).failed).toBe(false);

@@ -21,6 +21,7 @@ import type {
   ManagedCloudRelease,
   ManagedCloudRenderedFile,
   ManagedCloudWorker,
+  MIN_FILE_VERSION_DAYS,
 } from "@opscrew/contracts";
 import type { AwsTarget } from "@opscrew/plan-schema";
 import {
@@ -1990,12 +1991,15 @@ ${renderEcsWorkers(workers, task, refs, secrets.names, placement, ec2, environme
   );
 }
 
+/** The version of a new database; the package's definition says it too. */
+export const NEW_DATABASE_VERSIONS = { postgres: "17", mysql: "8.4" } as const;
+
 /** The major version of the app's database: the deployed one's, or OpsCrew's for a new one. */
 function databaseVersion(
   engine: ManagedCloudDeployedDatabase["engine"],
   deployed: ManagedCloudDeployedDatabase | undefined,
 ): string {
-  if (deployed?.engine !== engine) return engine === "mysql" ? "8.4" : "17";
+  if (deployed?.engine !== engine) return NEW_DATABASE_VERSIONS[engine];
   const major = engine === "mysql" ? /^\d+\.\d+/ : /^\d+/;
   return major.exec(deployed.version)?.[0] ?? deployed.version;
 }
@@ -2198,13 +2202,18 @@ resource "aws_acm_certificate" "app" {
 `;
 }
 
+/** The contract's: core counts on it when it brings files back. */
+const LEAST_FILE_VERSION_DAYS: typeof MIN_FILE_VERSION_DAYS = 7;
+
 /**
  * How many days the bucket keeps a file's old versions: as long as the database's backups, and never
- * under a week, which core counts on (`cloud-files.ts`).
+ * under {@link LEAST_FILE_VERSION_DAYS}.
  */
 function awsFilesKeptDays(target: AwsTarget): number {
   const days = target.components.database?.config.backupRetentionDays;
-  return typeof days === "number" ? Math.max(days, 7) : 7;
+  return typeof days === "number"
+    ? Math.max(days, LEAST_FILE_VERSION_DAYS)
+    : LEAST_FILE_VERSION_DAYS;
 }
 
 /** Takes `addresses` that the state holds out of it, and leaves what they are in the cloud. */

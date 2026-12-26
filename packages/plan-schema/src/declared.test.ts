@@ -26,6 +26,7 @@ app:
   port: 8080
   healthPath: /healthz
   healthTimeoutSeconds: 300
+  releaseTimeoutMinutes: 90
   buildContext: apps/web
   dockerfile: apps/web/Dockerfile
   releaseCommand: npm run migrate
@@ -113,6 +114,7 @@ describe("DeclaredAppSchema", () => {
         port: 8080,
         healthPath: "/healthz",
         healthTimeoutSeconds: 300,
+        releaseTimeoutMinutes: 90,
         buildContext: "apps/web",
         dockerfile: "apps/web/Dockerfile",
         releaseCommand: "npm run migrate",
@@ -437,8 +439,10 @@ processes:
     const plan = DeployPlanSchema.in.shape;
     // `game` alone is the fragment's own: design copies it into gameServer.agent.console.
     expect(keys(declared)).toEqual([...keys(plan), "game"].sort());
-    // `healthTimeoutSeconds` stands beside the health check here, and in the plan's `deploy`.
-    expect(keys(app)).toEqual([...keys(plan.app.shape), "healthTimeoutSeconds"].sort());
+    // Both times stand beside what they bound here, and in the plan's `deploy`.
+    expect(keys(app)).toEqual(
+      [...keys(plan.app.shape), "healthTimeoutSeconds", "releaseTimeoutMinutes"].sort(),
+    );
     expect(keys(app.env.unwrap().element.shape)).toEqual(keys(AppVariableSchema.shape));
     expect(keys(app.build.unwrap().shape)).toEqual(keys(AppBuildSchema.shape));
     const processes = declared.processes.unwrap().shape;
@@ -456,10 +460,16 @@ processes:
     const text = await readFile(new URL("./__fixtures__/plan.yaml", import.meta.url), "utf8");
     const plan = parse(text) as Record<string, Record<string, unknown>>;
     const fragment = parseArtifact("declared", EVERY_FIELD, FILE);
-    const { env = [], build, healthTimeoutSeconds, ...app } = fragment.app ?? {};
+    const {
+      env = [],
+      build,
+      healthTimeoutSeconds,
+      releaseTimeoutMinutes,
+      ...app
+    } = fragment.app ?? {};
     const result = DeployPlanSchema.safeParse({
       ...plan,
-      deploy: { ...plan.deploy, strategy: "recreate", healthTimeoutSeconds },
+      deploy: { ...plan.deploy, strategy: "recreate", healthTimeoutSeconds, releaseTimeoutMinutes },
       app: {
         ...plan.app,
         ...app,

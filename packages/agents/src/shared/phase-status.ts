@@ -7,7 +7,7 @@ import {
   onGitHub,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { deploySentence, healthTimeoutSentence } from "../design/strategy";
+import { deploySentence, healthTimeoutSentence, releaseTimeoutSentence } from "../design/strategy";
 import { signingPublicLog } from "../interview/questions";
 import { isCloudHost } from "./managed-cloud";
 
@@ -43,11 +43,14 @@ export function buildStatusLines(
   if (plan.mailServer !== undefined) return [];
   const { build } = plan.app;
   const { deploy } = plan;
-  const timeout = healthTimeoutSentence(deploy, plan.app.healthCheck);
+  const timeouts = [
+    healthTimeoutSentence(deploy, plan.app.healthCheck),
+    releaseTimeoutSentence(plan),
+  ];
   return [
     ...(build === undefined ? [] : [`Image builder: ${build.builder}. ${build.reason}`]),
     `Deploys: ${deploy.strategy}. ${deploySentence(deploy, designed)}`.trimEnd(),
-    ...(timeout === undefined ? [] : [timeout]),
+    ...timeouts.filter((sentence) => sentence !== undefined),
   ];
 }
 

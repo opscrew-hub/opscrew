@@ -128,7 +128,7 @@ What differs between the two kinds of Swarm:
 | | In your Portainer | Your own, over SSH |
 |---|---|---|
 | What runs the stages | The deploy workflow in GitHub Actions | `npx opscrew provision`, after one approval that covers every stage |
-| A release command may take | 20 minutes | 60 minutes |
+| A release command may take, unless [your plan says otherwise](when-a-deploy-fails.md#a-release-command-that-needs-longer) | 20 minutes, at most 120 | 60 minutes, at most 300 |
 | Data services and setups may take | 20 minutes | 20 minutes for the data services, then 20 for each setup |
 | Each companion in `app.dependsOn` adds | 5 minutes, or what its health check may take | The same |
 | Where a failure shows | In the workflow, which names the exit code. `npx opscrew logs`, or Portainer under **Stacks**, shows the output | In your terminal, with the last lines the command wrote and the app's secrets masked |

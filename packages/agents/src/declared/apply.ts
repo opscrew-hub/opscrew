@@ -459,13 +459,18 @@ export function applyDeclared(
   if (declared === undefined) return { plan, lines: [] };
   const file = declaredFile(plan.app.key);
   const own = declared.app ?? {};
-  const { healthTimeoutSeconds } = own;
+  const { healthTimeoutSeconds, releaseTimeoutMinutes } = own;
+  const times = {
+    ...(healthTimeoutSeconds === undefined ? {} : { healthTimeoutSeconds }),
+    ...(releaseTimeoutMinutes === undefined ? {} : { releaseTimeoutMinutes }),
+  };
+  const timed = Object.keys(times);
   const components = withDeclaredComponents(plan, declared, facts, plan.app.key);
-  const notWaited = healthTimeoutSeconds === undefined ? undefined : noHealthWait(components);
+  const notWaited = timed.length === 0 ? undefined : noHealthWait(components);
   const merged =
-    healthTimeoutSeconds === undefined || notWaited !== undefined
+    timed.length === 0 || notWaited !== undefined
       ? components
-      : { ...components, deploy: { ...components.deploy, healthTimeoutSeconds } };
+      : { ...components, deploy: { ...components.deploy, ...times } };
   const env = envWith(merged.app.env, own.env, facts);
   const routeJob = merged.processes.cron.some((job) => job.enabled && job.route !== undefined);
   if (routeJob && !env.some((variable) => variable.name === "CRON_SECRET")) {
@@ -587,7 +592,7 @@ export function applyDeclared(
     );
   }
   if (notWaited !== undefined) {
-    lines.push(`app.healthTimeoutSeconds from ${file} is not used for ${notWaited}.`);
+    lines.push(...timed.map((name) => `app.${name} from ${file} is not used for ${notWaited}.`));
   }
   if (coercedLinuxGsmHealthCheck) {
     lines.push(

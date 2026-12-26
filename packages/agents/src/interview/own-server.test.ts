@@ -31,6 +31,7 @@ import {
   buildCreatedServerQuestions,
   buildServerQuestions,
   CREATED_SERVER_FIELDS,
+  portNote,
   SERVER_FIELDS,
   type ServerQuestion,
   suggestReachable,
@@ -504,6 +505,30 @@ describe("runInterview with a server the user already has", () => {
     });
     const again = await runInterview(d, { answers: { ...BASE, provider: "own" } });
     expect(again.ownServer).toMatchObject({ host: IPV4, user: "root", agent: true });
+  });
+
+  it("goes back to port 22 for another address, and says so (#664)", async () => {
+    const d = await deps();
+    const own = { ...BASE, provider: "own", "server.host": IPV4, "server.user": "root" };
+    await runInterview(d, { answers: { ...own, "server.port": "2222" } });
+    const same = await runInterview(d, { answers: own });
+    expect(same.ownServer?.port).toBe(2222);
+    expect(d.reporter.text()).not.toContain("another address now");
+    const moved = await runInterview(d, { answers: { ...own, "server.host": "198.51.100.7" } });
+    expect(moved.ownServer?.port).toBe(22);
+    expect(d.reporter.text()).toContain("on the usual SSH port 22, no longer on 2222");
+    const previous = { host: IPV4, port: 2222, user: "root", agent: true };
+    const port = (host?: string) =>
+      buildServerQuestions({ previous, ...(host === undefined ? {} : { host }) }).find(
+        (q) => q.id === "server.port",
+      )?.default;
+    expect(port()).toBe("2222");
+    expect(port(IPV4)).toBe("2222");
+    expect(port("198.51.100.7")).toBe("22");
+    const given = split({ host: "198.51.100.7", port: "2200" });
+    const server = answersToOwnServer(given, { previous });
+    expect(server.port).toBe(2200);
+    expect(portNote(given, server, { previous })).toBeUndefined();
   });
 
   it("keeps the pinned host key for the same server and drops it when the server changes", async () => {

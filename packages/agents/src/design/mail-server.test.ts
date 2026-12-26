@@ -1,5 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { MAIL_SERVER_HOST_PORTS } from "@opscrew/connector-ssh-host";
 import { CLOUD_PROVIDER_IDS, CLOUD_PROVIDER_OUTGOING_MAIL } from "@opscrew/contracts";
 import { exists, type OpsCrewError } from "@opscrew/core";
 import {
@@ -100,6 +101,11 @@ const ownProject = () => {
   const { region: _region, ...rest } = makeRequirements({ provider: "own" });
   return mailProject({ ...rest, region: undefined } as Partial<Requirements>);
 };
+
+it("opens on the server the ports that the plan and its approval name (#664)", () => {
+  expect(MAIL_SERVER_HOST_PORTS).toEqual(MAIL_SERVER_PORTS.map(({ port }) => port));
+  expect(MAIL_SERVER_PORTS.every(({ protocol }) => protocol === "tcp")).toBe(true);
+});
 
 describe("design of a mail server while the release's gate is closed (103)", () => {
   let restore: () => void;

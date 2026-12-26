@@ -6,7 +6,8 @@ import type { ManagedCloudProviderDefinition } from "@opscrew/contracts";
 import type { ProjectFacts, Requirements } from "@opscrew/plan-schema";
 import { AzureProviderError, createAzureConnector } from "./connector";
 import { designAzureTarget } from "./design";
-import { renderAzureHcl } from "./hcl";
+import { MOST_DUMP_BYTES } from "./dump-upload";
+import { NEW_DATABASE_VERSIONS, renderAzureHcl } from "./hcl";
 import { applyAzureOverrides, parseAzureSetFlag } from "./overrides";
 import { AZURE_REGIONS } from "./pricing";
 import { StandaloneAzureTargetSchema } from "./schema";
@@ -93,6 +94,8 @@ export const AZURE_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
   credentials: AZURE_CREDENTIALS_SPEC,
   regions: AZURE_REGIONS,
   presets: ["lean", "balanced", "production-ha"],
+  newDatabaseVersions: NEW_DATABASE_VERSIONS,
+  mostDumpBytes: MOST_DUMP_BYTES,
   createConnector: createAzureConnector,
   designTarget: (input) => {
     const res = designAzureTarget({

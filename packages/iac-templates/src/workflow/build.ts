@@ -15,6 +15,7 @@ import { supercronic, supercronicAdd } from "../docker/stacks";
 import { ACTIONS, IMAGES, TOOLS, toolDownloadUrl } from "../pins";
 import { railpackLaravel } from "../railpack-laravel";
 import { onForge } from "./forgejo-gitea";
+import { SCAN_FROM_DOCKER, scanWarning } from "./image-scan";
 import {
   buildArch,
   buildRunner,
@@ -836,10 +837,10 @@ function scan(plan: DeployPlan): string[] {
       'docker pull --quiet "$IMAGE" || { sleep 10; docker pull --quiet "$IMAGE"; } || pulled=0',
       "docker logout ghcr.io || true",
       'if [ "$pulled" = 0 ]; then',
-      '  echo "::warning::The image scan (Trivy) could not pull the image, so this build has no scan report. The deploy goes on: the scan only reports."',
+      `  ${scanWarning("::warning::", "pull the image")}`,
       // A scan that cannot run (Trivy's database out of reach) warns too.
-      `elif ! ${noPathConv}docker run --rm -v /var/run/docker.sock:/var/run/docker.sock ${IMAGES.trivy.ref} image --no-progress --severity HIGH,CRITICAL --exit-code 0 "$IMAGE"; then`,
-      '  echo "::warning::The image scan (Trivy) could not run, so this build has no scan report. The deploy goes on: the scan only reports."',
+      `elif ! ${noPathConv}${SCAN_FROM_DOCKER}; then`,
+      `  ${scanWarning("::warning::", "run")}`,
       "fi",
     ]),
   ];

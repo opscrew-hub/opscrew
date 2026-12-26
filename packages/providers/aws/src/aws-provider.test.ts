@@ -19,6 +19,9 @@ describe("034 @opscrew/provider-aws design, pricing, and overrides (T3404)", () 
     expect(AWS_MANAGED_PROVIDER.contractVersion).toBe(MANAGED_CLOUD_CONTRACT_VERSION);
     expect(AWS_MANAGED_PROVIDER.id).toBe("aws");
     expect(AWS_MANAGED_PROVIDER.presets).toEqual(["lean", "balanced", "production-ha"]);
+    // What a move compares the app's database with (#664).
+    expect(AWS_MANAGED_PROVIDER.newDatabaseVersions).toEqual({ postgres: "17", mysql: "8.4" });
+    expect(AWS_MANAGED_PROVIDER.mostDumpBytes).toBeUndefined();
   });
 
   it("picks one EC2 server for a lean app with a database, which only a server in its network reaches", () => {

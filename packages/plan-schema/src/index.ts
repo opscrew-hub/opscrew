@@ -248,6 +248,7 @@ export {
   serversRunning,
   servicesOn,
   TAILSCALE_INTERFACE,
+  targetName,
   WIREGUARD_FIRST_PORT,
   WireGuardKeySchema,
   webServers,
@@ -291,6 +292,14 @@ export {
   PythonRuntimeSchema,
 } from "./python-runtime";
 export { ENABLED_PYTHON_RUNTIMES } from "./python-runtime-gate";
+export {
+  DEPLOY_REST_MINUTES,
+  mostJobMinutes,
+  mostReleaseMinutes,
+  PORTAINER_RELEASE_MINUTES,
+  RELEASE_LIMIT_MINUTES,
+  releaseLimitMinutes,
+} from "./release-timeout";
 export * from "./requirements";
 export {
   RUBY_BUILD_FIELD_KINDS,

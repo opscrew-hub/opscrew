@@ -10,6 +10,8 @@ import type { RenderedFile } from "../types";
 import { REGISTRY_USER_SECRET } from "./azure-pipelines";
 import { FORGE_REGISTRY_TOKEN_SECRET } from "./forgejo-gitea";
 import { gitlabEnvironmentName } from "./gitlab";
+import { imageScanLines, scanFromArchive } from "./image-scan";
+import { DEPLOY_JOB_MINUTES, deployJobMinutes } from "./job-limit";
 import {
   dockerBuildLines,
   GUARD_FUNCTIONS,
@@ -31,6 +33,13 @@ import { templateOf } from "./template";
 
 /** Bitbucket Packages native container registry hostname (Standard/Premium monthly plans). */
 const BITBUCKET_PACKAGES_HOST = "crg.apkg.io";
+
+/**
+ * The most memory the image scan takes. Bitbucket's Docker service has 1024 MB for its daemon and
+ * every container together, and a step whose service goes over it fails. It mounts nothing outside
+ * the build's folder either, Docker's socket included, so the scan reads a saved image.
+ */
+const SCAN_MEMORY_MB = 768;
 
 /**
  * Stops a step on the user's own runner once the repository isn't private: anyone could then
@@ -265,14 +274,25 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
       'image_digest APP_IMAGE "$APP_IMAGE" "$APP_IMAGE_BASE"',
       "printf 'APP_IMAGE=%s\\n' \"$APP_IMAGE\" > .opscrew-image.env",
       'echo "OpsCrew image: $APP_IMAGE"',
+      ...(plan.security.imageScan
+        ? [
+            "agent_logout",
+            'SCAN_DIR="$BITBUCKET_CLONE_DIR/.opscrew-scan"',
+            ...imageScanLines(`"${commitTag}"`, scanFromArchive(SCAN_MEMORY_MB)),
+            'rm -rf "$SCAN_DIR" || true',
+          ]
+        : []),
     ],
     artifacts: [".opscrew-image.env"],
   };
 
   const sshGuards = [...registrySetup, ...guards('safe_word DEPLOY_HOST "$DEPLOY_HOST"')];
 
+  const jobMinutes = deployJobMinutes(plan) ?? DEPLOY_JOB_MINUTES;
   const deployStep: Record<string, unknown> = {
     name: `Deploy (${envName})`,
+    // Bitbucket ends a step after 120 minutes unless it says otherwise.
+    ...(jobMinutes > DEPLOY_JOB_MINUTES ? { "max-time": jobMinutes } : {}),
     ...onOwnRunner(),
     services: ["docker"],
     script: [
