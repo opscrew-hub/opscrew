@@ -24,6 +24,7 @@ const SET_BY_THE_CLOUD: AttributesByType = {
   // `opscrew stop` and `opscrew start` set these at the cloud. A change by hand that differs from
   // the code still shows, as what an apply would change.
   aws_ecs_service: ["desired_count"],
+  aws_appautoscaling_target: ["suspended_state"],
   aws_lambda_function: ["reserved_concurrent_executions"],
   aws_lightsail_container_service: ["is_disabled"],
   aws_scheduler_schedule: ["state"],

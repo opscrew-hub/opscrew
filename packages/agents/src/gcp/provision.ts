@@ -543,7 +543,7 @@ async function provision(
       ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
     },
   );
-  stop.requireSame(planned);
+  stop.requireKept(planned);
   const planSummary = planned.summary;
   const dropped = await requireBucketKept(deps, plan, planSummary.changes, {
     planOnly: options.planOnly,
@@ -716,6 +716,7 @@ async function provision(
   await deps.approvals.assertApprovedPlan(planSummary.planHash, {
     allowDestroy: deletes,
   });
+  await stop.requireStill();
 
   await values.keep();
   await dropped?.empty(planSummary.planHash);

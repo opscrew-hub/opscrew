@@ -330,7 +330,8 @@ async function provision(
           cache_port: 10_000,
         }
       : outputs;
-  // No apply starts an app that is stopped in Azure: its infrastructure says nothing of that.
+  // The infrastructure doesn't say whether an app runs in Azure, so an apply leaves what is there as
+  // it is. What it makes anew runs at once: `requireKept` refuses that while the app is stopped.
   const stop = await provisionOfStopped(deps, {
     cloud: "azure",
     connector,
@@ -583,6 +584,7 @@ async function provision(
       dir: infraDir,
       ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
     });
+    stop.requireKept(planned);
     const planSummary = planned.summary;
     const { text: changes, refused } = plannedChanges(planSummary, target);
     if (refused !== undefined) {
@@ -681,6 +683,7 @@ async function provision(
     await deps.approvals.assertApprovedPlan(planSummary.planHash, {
       allowDestroy: deletes,
     });
+    await stop.requireStill();
 
     if (!binding) await values.keep();
     await dropped?.empty(planSummary.planHash);

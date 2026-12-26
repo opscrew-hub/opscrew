@@ -7,6 +7,7 @@ import type {
   ManagedCloudConnector,
   ManagedCloudProviderId,
   ManagedRunningApp,
+  ResourceChange,
 } from "@opscrew/contracts";
 import { listText, OpsCrewError } from "@opscrew/core";
 import type { PhaseDeps } from "../context";
@@ -43,14 +44,53 @@ const COMPUTE_IN_STATE: Readonly<Record<string, string>> = {
   "vm-compose": "azurerm_linux_virtual_machine.app",
 };
 
+/** What an apply makes of the app that runs at once, whatever `stopped` says, by its type. */
+const RUNS_AT_ONCE: Readonly<Record<string, string>> = {
+  azurerm_container_app: "the worker",
+  azurerm_container_app_job: "the job",
+  azurerm_linux_web_app: "",
+  azurerm_linux_virtual_machine: "",
+  google_cloud_run_v2_service: "",
+  google_compute_instance: "",
+};
+
+/**
+ * What of a stopped app `changes` would start, for a user. Making or changing the scalable target of
+ * Amazon ECS raises the service's count to its minimum, also while its scaling is suspended:
+ * https://docs.aws.amazon.com/autoscaling/application/APIReference/API_RegisterScalableTarget.html
+ */
+function startedBy(changes: readonly ResourceChange[]): string[] {
+  return changes.flatMap(({ address, type, name, action }) => {
+    if (type === "aws_appautoscaling_target") {
+      return action === "delete"
+        ? []
+        : ["the web process (a change of its autoscaling starts its smallest number of copies)"];
+    }
+    const what = RUNS_AT_ONCE[type];
+    if (what === undefined || (action !== "create" && action !== "replace")) return [];
+    if (name === "app") return ["the web process"];
+    const key = /\["([^"]+)"\]$/.exec(address)?.[1];
+    // OpsCrew's own tasks have no key, and run only when they are told to.
+    return key === undefined || what === "" ? [] : [`${what} ${key}`];
+  });
+}
+
 /** What a stopped app means for `opscrew provision`: {@link provisionOfStopped}. */
 export interface ProvisionStop {
   /** For the engine's plan: the infrastructure's `stopped`. */
   readonly env: Readonly<Record<string, string>>;
   /** What the approval and the result say of it. */
   readonly texts: readonly string[];
-  /** @throws OpsCrewError when `plan`, saved earlier, was made while the app was not as it is now. */
-  readonly requireSame: (plan: ManagedPlan) => void;
+  /**
+   * @throws OpsCrewError when `plan`, saved earlier, was made while the app was not as it is now, or
+   * when it would start some of an app that is stopped.
+   */
+  readonly requireKept: (plan: ManagedPlan) => void;
+  /**
+   * Looks again, once the plan is approved.
+   * @throws OpsCrewError when a part was stopped or started meanwhile, or the cloud doesn't say.
+   */
+  readonly requireStill: () => Promise<void>;
 }
 
 /** Whether the plan's JSON says that it leaves the app stopped. */
@@ -88,7 +128,7 @@ export async function provisionOfStopped(
     own !== undefined && held.includes(own)
       ? app.computeKind
       : Object.entries(COMPUTE_IN_STATE).find(([, address]) => held.includes(address))?.[0];
-  const parts =
+  const look = async () =>
     runsOn === undefined || connector.appParts === undefined
       ? []
       : await connector.appParts({ ...app, computeKind: runsOn }).catch((error: unknown) => {
@@ -100,6 +140,7 @@ export async function provisionOfStopped(
             { hint: `Fix the cause shown above, then run \`${again}\` again.`, cause: error },
           );
         });
+  const parts = await look();
   const { root, environment, app: key } = deps.paths;
   const start = `opscrew start${await commandFlags(root, environment, key)}`;
   const stopped = appStopped(parts);
@@ -120,8 +161,18 @@ export async function provisionOfStopped(
         : [
             `Not all of the app is on: ${listText(off.map(partName))} ${off.length === 1 ? "is" : "are"} stopped, and applying this can start ${off.length === 1 ? "it" : "them"}.`,
           ],
-    requireSame: ({ saved, summary }) => {
-      const { planJson } = summary;
+    requireKept: ({ saved, summary }) => {
+      const { planJson, changes } = summary;
+      const started = stopped ? [...new Set(startedBy(changes))] : [];
+      if (started.length > 0) {
+        throw new OpsCrewError(
+          "PHASE_PRECONDITION",
+          `The app is stopped, and applying this plan would start ${listText(started)}. Nothing was changed.`,
+          {
+            hint: `Run \`${start}\` first, then \`${again}\` again. After that you can stop the app again.`,
+          },
+        );
+      }
       if (saved === undefined || !knowsStopped(planJson) || leavesStopped(planJson) === stopped) {
         return;
       }
@@ -129,6 +180,19 @@ export async function provisionOfStopped(
         "PHASE_PRECONDITION",
         `The app was ${stopped ? "running" : "stopped"} when that plan was made, and it is ${stopped ? "stopped" : "running"} now, so applying it would ${stopped ? "start" : "stop"} the app. Nothing was changed.`,
         { hint: `Run \`${again} --plan-only\` to make a new plan.` },
+      );
+    },
+    requireStill: async () => {
+      const now = await look();
+      const turned = parts.filter(({ kind, name, state }) => {
+        const after = now.find((one) => one.kind === kind && one.name === name)?.state;
+        return state === "on" ? after === "off" : state === "off" && after === "on";
+      });
+      if (turned.length === 0) return;
+      throw new OpsCrewError(
+        "PLAN_HASH_MISMATCH",
+        `The app was stopped or started while the approval waited (${listText(turned.map(partName))}), and the plan was made before that, so OpsCrew didn't apply it.`,
+        { hint: `Run \`${again}\` again once the stop or start is over: it makes a new plan.` },
       );
     },
   };

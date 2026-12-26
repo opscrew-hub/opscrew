@@ -146,9 +146,14 @@ also when you stopped it in the cloud's console. While it is stopped:
 
 - `opscrew status` says so and names `opscrew start`.
 - `opscrew provision` leaves it stopped, and says so in its approval. A plan made before a stop or a
-  start is refused after it: make a new one.
+  start is refused after it: make a new one. A plan that would start some of the app is refused too:
+  a change of the autoscaling on Amazon ECS, or a new worker or job on Azure. Run `opscrew start`
+  first, then `provision`, and stop the app again if you want.
 - A deploy ends with an error and deploys nothing. After `opscrew start`, run the workflow again. On
   Lightsail the new version is sent, and runs once you start the app.
+
+When a `stop` is cut off while a job's run is still under way, run it again: it asks once more, and ends
+that run. It also gives back an Azure VM that was shut down from inside, which Azure bills as if it ran.
 
 `start` and `restart` are refused while a database restore is unfinished.
 

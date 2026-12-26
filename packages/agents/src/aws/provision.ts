@@ -1703,7 +1703,7 @@ async function provision(
     }
     throw error;
   });
-  stop.requireSame(planned);
+  stop.requireKept(planned);
   const planSummary = planned.summary;
   const dropped = await requireBucketKept(deps, plan, planSummary.changes, {
     planOnly: options.planOnly,
@@ -1886,6 +1886,7 @@ async function provision(
   await deps.approvals.assertApprovedPlan(planSummary.planHash, {
     allowDestroy: requiresDestroyApproval,
   });
+  await stop.requireStill();
 
   await values.keep();
   if (left !== undefined && (left.at !== "ssm" || left.fills === true) && !ec2Compose) {
