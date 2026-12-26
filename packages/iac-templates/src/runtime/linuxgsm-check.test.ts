@@ -1,6 +1,6 @@
 // The health check of a game in LinuxGSM's image (#650), run in a real shell with fake programs.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
@@ -23,11 +23,13 @@ beforeEach(() => {
   fakeBin(work, {
     // Only the game's own session on its own socket answers.
     tmux: `#!/bin/sh\n[ "$*" = "-S $WORK/tmux-1000/armarserver-ab12 has-session -t =armarserver" ] && [ -e "$WORK/session" ]`,
-    id: "#!/bin/sh\necho 1000",
-    // procps' pgrep on the processes in $WORK/ps, one command line each.
-    pgrep: `#!/bin/sh\n[ "$1 $2 $3" = "-u 1000 -f" ] && grep -Eq -- "$4" "$WORK/ps"`,
+    id: '#!/bin/sh\n[ "$*" = "-u linuxgsm" ] && echo 1000',
+    // procps' pgrep and ps on the processes in $WORK/ps: "<pid> <seconds> <state> <command line>".
+    pgrep: `#!/bin/sh\nif [ "$1" = -u ]; then [ "$2" = 1000 ] || exit 2; shift 2; fi\n[ "$1" = -f ] || exit 2\nout="$(while read -r pid age stat args; do if echo "$args" | grep -Eq -- "$2"; then echo "$pid"; fi; done < "$WORK/ps")"\n[ -n "$out" ] && echo "$out"`,
+    ps: `#!/bin/sh\nif [ "$1" = -eo ]; then cut -d " " -f 3- "$WORK/ps"; else while read -r pid age rest; do if [ "$pid" = "$4" ]; then echo "    $age"; fi; done < "$WORK/ps"; fi`,
+    gosu: "#!/bin/sh\necho 'the check must not switch to the game user'; exit 9",
   });
-  writeFileSync(join(work, "ps"), "tail -F /data/log/console/armarserver-console.log\n");
+  processes(UP, USER_SCRIPT, "tail -F /data/log/console/armarserver-console.log");
 });
 afterEach(() => rmSync(work, { recursive: true, force: true }));
 
@@ -35,6 +37,15 @@ const file = (name: string, content = "") => {
   mkdirSync(join(work, name, ".."), { recursive: true });
   writeFileSync(join(work, name), content);
 };
+/** PID 1 and cron, as every container has them. */
+const UP = "/bin/bash ./entrypoint.sh";
+/** The container's processes, each `/command line` or `[seconds since it started, command line]`. */
+const processes = (...lines: (string | [number, string])[]) =>
+  file(
+    "ps",
+    `${lines.map((line, i) => (typeof line === "string" ? `${i + 1} 10 S ${line}` : `${i + 1} ${line[0]} S ${line[1]}`)).join("\n")}\n`,
+  );
+const USER_SCRIPT = "/bin/bash /app/entrypoint-user.sh";
 const check = () => {
   const script = LINUXGSM_CHECK.replaceAll(LINUXGSM_LOCK_FOLDER, `${work}/lock`).replaceAll(
     "/tmp/tmux-",
@@ -43,6 +54,7 @@ const check = () => {
   const { status, stdout } = runSh(["(", script, ")"], [], {
     WORK: work,
     GAMESERVER: "armarserver",
+    USER: "linuxgsm",
   });
   return [stdout, status];
 };
@@ -58,11 +70,11 @@ describe.skipIf(!shWorks())("the check inside LinuxGSM's image", () => {
 
   it("says that LinuxGSM works on the game while one of its commands runs", () => {
     for (const command of ["auto-install", "update", "update-restart", "wu", "validate", "start"]) {
-      file("ps", `/bin/bash ./armarserver ${command}\n`);
+      processes(UP, USER_SCRIPT, `/bin/bash ./armarserver ${command}`);
       expect(check()).toEqual(["working", 1]);
     }
     for (const other of ["/bin/bash ./armarserver details", "/bin/bash ./vhserver update"]) {
-      file("ps", `${other}\n`);
+      processes(UP, USER_SCRIPT, other);
       expect(check()).toEqual(["down", 1]);
     }
   });
@@ -72,7 +84,49 @@ describe.skipIf(!shWorks())("the check inside LinuxGSM's image", () => {
     file("lock/updating.lock", "4242\n");
     file("lock/update.lock", "1766700000\n");
     expect(check()).toEqual(["down", 1]);
-    file("ps", "/bin/bash /app/entrypoint-user.sh\n/usr/sbin/cron -f -l 2\n");
+    processes(UP, USER_SCRIPT, "/usr/sbin/cron -f -l 2");
+    expect(check()).toEqual(["down", 1]);
+  });
+
+  it("counts what runs before the image's own user script as work, but no wait", () => {
+    for (const step of [
+      "chown -R linuxgsm:linuxgsm /data",
+      "usermod -u 1000",
+      "curl -L -o mod.zip",
+    ]) {
+      processes(UP, "/usr/sbin/cron", step);
+      expect(check()).toEqual(["working", 1]);
+    }
+    processes("/bin/bash /start.sh", "/usr/sbin/cron", "sleep 60");
+    expect(check()).toEqual(["down", 1]);
+    // Once LinuxGSM's part runs, only its own commands count.
+    processes(UP, USER_SCRIPT, "chown -R linuxgsm:linuxgsm /data");
+    expect(check()).toEqual(["down", 1]);
+  });
+
+  it("gives a start without a session five minutes, and an update inside it its own time", () => {
+    const START = "/bin/bash ./armarserver start";
+    const at = (seconds: number) => processes(UP, USER_SCRIPT, [seconds, START]);
+    const lock = (name: string, age: number) => {
+      file(`lock/${name}`);
+      const when = Date.now() / 1000 - age;
+      utimesSync(join(work, "lock", name), when, when);
+    };
+    at(280);
+    expect(check()).toEqual(["working", 1]);
+    at(320);
+    expect(check()).toEqual(["down", 1]);
+    // Locks from before this start change nothing.
+    lock("update.lock", 900);
+    lock("last-updated.lock", 900);
+    expect(check()).toEqual(["down", 1]);
+    lock("update.lock", 310);
+    expect(check()).toEqual(["working", 1]);
+    rmSync(join(work, "lock/update.lock"));
+    lock("last-updated.lock", 100);
+    expect(check()).toEqual(["working", 1]);
+    at(2000);
+    lock("last-updated.lock", 400);
     expect(check()).toEqual(["down", 1]);
   });
 
@@ -100,16 +154,10 @@ describe("app.healthCheck.kind: linuxgsm", () => {
   const slow = (from: DeployPlan) =>
     DeployPlanSchema.parse({ ...from, deploy: { ...from.deploy, healthTimeoutSeconds: 300 } });
 
-  it("renders the check as the game's user, in Docker's start period while it may install", () => {
+  it("renders the check as root, in Docker's start period while it may install", () => {
     const { healthcheck } = parse(renderCompose(plan(900)).content).services.app;
     expect(healthcheck).toEqual({
-      test: [
-        "CMD",
-        "sh",
-        "-c",
-        'exec gosu "$$USER" sh -c "$$0"',
-        LINUXGSM_CHECK.replaceAll("$", () => "$$"),
-      ],
+      test: ["CMD", "sh", "-c", LINUXGSM_CHECK.replaceAll("$", () => "$$")],
       interval: "10s",
       timeout: "10s",
       retries: 3,

@@ -80,7 +80,8 @@ function run(moments: readonly Moment[], { plan = linuxgsm(), mode = "deploy" } 
   const script = [
     "set -eu",
     'cd "$WORK"',
-    ...(mode === "" ? [] : [`MODE=${mode}`]),
+    // Vitest's own MODE is in the environment.
+    mode === "" ? "unset MODE" : `MODE=${mode}`,
     'keep_failed() { echo "kept $1 $3"; }',
     ...switchApp(plan, "", ['keep_failed app "$id" health', ...linuxgsmFailed(plan, "LOGS")], [], {
       writeEnv: ":",

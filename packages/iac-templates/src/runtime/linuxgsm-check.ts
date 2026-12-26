@@ -9,34 +9,63 @@ import { GAME_APP_TMUX_ROOT } from "@opscrew/plan-schema";
 export const LINUXGSM_LOCK_FOLDER = "/app/lgsm/lock";
 
 /**
- * LinuxGSM's commands, long and short, that end with the game running or a changed installation. The
- * check looks for their processes, never for LinuxGSM's `-starting.lock` or `updating.lock`: a hung
- * start or a killed container leaves those behind, and a process id in one may be another's by then.
+ * LinuxGSM's commands, long and short, that install or update the game. The check looks for their
+ * processes, never for LinuxGSM's `-starting.lock` or `updating.lock`: a hung start or a killed
+ * container leaves those behind, and a process id in one may be another's by then.
  */
-const WORKING_COMMANDS =
-  "auto-install|ai|install|i|update|u|update-lgsm|ul|force-update|fu|update-restart|ur|workshop-update|wu|validate|v|start|st|restart|r";
+const UPDATE_COMMANDS =
+  "auto-install|ai|install|i|update|u|update-lgsm|ul|force-update|fu|update-restart|ur|workshop-update|wu|validate|v";
 
 /**
- * The check (POSIX sh, as the game's user). It prints `running` and passes while the game's tmux
- * session exists. Otherwise it fails and prints `working` (LinuxGSM installs, updates or starts the
- * game), `stopped` (LinuxGSM's `stop`, which removes the lock its `start` left) or `down`.
+ * How long a `start` or `restart` without a session counts as work: LinuxGSM's own monitor takes one
+ * for stale after 5 minutes. Before the session a start only looks at the installation, with network
+ * calls that give up after seconds; the game's own loading comes after it.
+ */
+export const LINUXGSM_START_SECONDS = 300;
+
+/** What does no work before the image's `entrypoint-user.sh` runs: shells, waits, and this check. */
+const IDLE_PROGRAMS =
+  "sh|bash|dash|busybox|sleep|cron|crond|tail|cat|tmux|tini|docker-init|gosu|ps|pgrep|grep";
+
+/**
+ * The check (POSIX sh, as root). It prints `running` and passes while the game's tmux session exists.
+ * Otherwise it fails and prints `working` (the image prepares its folders, or LinuxGSM installs,
+ * updates or starts the game), `stopped` (LinuxGSM's `stop`, which removes the lock its `start` left)
+ * or `down`.
+ *
+ * It never runs anything as the game's user. In a new container the image's entrypoint moves that
+ * user's home to `/data` with `usermod`, which refuses, unseen, while the user has a process: the game
+ * would then save in a home that goes with the container.
  */
 export const LINUXGSM_CHECK = [
   // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell variable.
   "g=${GAMESERVER:?}",
-  `for s in ${GAME_APP_TMUX_ROOT}/tmux-$(id -u)/"$g"-*; do`,
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell variable.
+  'u="$(id -u "${USER:?}")"',
+  `for s in ${GAME_APP_TMUX_ROOT}/tmux-"$u"/"$g"-*; do`,
   '  if TERM=screen tmux -S "$s" has-session -t "=$g" 2> /dev/null; then echo running; exit 0; fi',
   "done",
-  `if pgrep -u "$(id -u)" -f "^([^ ]*/)?bash ([^ ]*/)?$g (${WORKING_COMMANDS})( |\\$)" > /dev/null; then echo working; exit 1; fi`,
-  `l=${LINUXGSM_LOCK_FOLDER}/$g`,
-  'if [ -e "$l-last-started.lock" ] && [ ! -e "$l-monitoring.lock" ]; then echo stopped; else echo down; fi',
+  "working() { echo working; exit 1; }",
+  // The image's own steps before LinuxGSM, such as `chown -R /data`, and a script that comes first.
+  "if ! pgrep -f '^([^ ]*/)?bash ([^ ]*/)?entrypoint-user[.]sh( |$)' > /dev/null; then",
+  `  if ps -eo stat=,args= | grep -Eqv '^Z|^[^ ]+ +([^ ]*/)?(${IDLE_PROGRAMS})( |$)'; then working; fi`,
+  "fi",
+  'c="^([^ ]*/)?bash ([^ ]*/)?$g"',
+  `if pgrep -u "$u" -f "$c (${UPDATE_COMMANDS})( |\\$)|^npm install( |\\$)" > /dev/null; then working; fi`,
+  `l=${LINUXGSM_LOCK_FOLDER}`,
+  'written() { stat -c %Y "$l/$1" 2> /dev/null || echo 0; }',
+  'for p in $(pgrep -u "$u" -f "$c (start|st|restart|r)( |\\$)"); do',
+  '  e="$(ps -o etimes= -p "$p")"; now="$(date +%s)"; from=$((now - ${e:-0}))',
+  // With `updateonstart`, a start first runs an update, which holds this lock and removes it.
+  '  if [ "$(written update.lock)" -ge "$from" ]; then working; fi',
+  '  for f in last-updated.lock "$g-starting.lock"; do',
+  '    w="$(written "$f")"; if [ "$w" -gt "$from" ]; then from="$w"; fi',
+  "  done",
+  `  if [ "$((now - from))" -lt ${LINUXGSM_START_SECONDS} ]; then working; fi`,
+  "done",
+  'if [ -e "$l/$g-last-started.lock" ] && [ ! -e "$l/$g-monitoring.lock" ]; then echo stopped; else echo down; fi',
   "exit 1",
 ].join("\n");
 
 /** The check as Compose's `test`, before Compose's own `$$`: Docker runs it as root. */
-export const LINUXGSM_CHECK_COMMAND = [
-  "sh",
-  "-c",
-  'exec gosu "$USER" sh -c "$0"',
-  LINUXGSM_CHECK,
-] as const;
+export const LINUXGSM_CHECK_COMMAND = ["sh", "-c", LINUXGSM_CHECK] as const;
