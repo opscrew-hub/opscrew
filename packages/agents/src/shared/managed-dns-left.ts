@@ -269,44 +269,56 @@ export async function removeEarlierDns(
     /** The app's records at the plan's domain, as this run would write them from `outputs`. */
     records: readonly ManagedDnsRecord[];
     planOnly: boolean;
+    /**
+     * A move to a cloud runs this one (feature 104). It can still go back, so nothing goes: the user is
+     * told which records to delete once it has ended, since the next apply's outputs won't name them.
+     */
+    moving?: boolean;
     command: string;
   },
 ): Promise<{ applied: boolean; pendingHash?: string }> {
-  const { plan, provider, planOnly, command, outputs } = input;
+  const { plan, provider, planOnly, command, outputs, moving = false } = input;
   const noted = await notedDomain(deps.paths);
   const earlier = earlierRecords(plan, outputs, noted);
   if (earlier === undefined) {
-    if (noted === undefined && !planOnly) sayUnknown(deps, plan.app.name, outputs);
+    if (noted === undefined && !planOnly && !moving) sayUnknown(deps, plan.app.name, outputs);
     return { applied: false };
   }
   const app = plan.app.name;
   const { domain, records } = earlier;
-  const byHand = (why: string) => {
-    const where =
-      plan.dns.provider === "cloudflare"
-        ? "in the Cloudflare dashboard (DNS → Records)"
-        : "at your DNS provider";
+  const where =
+    plan.dns.provider === "cloudflare"
+      ? "in the Cloudflare dashboard (DNS → Records)"
+      : "at your DNS provider";
+  const byHand = (what: string) => {
     deps.reporter.warn(
       deps.redactor.redact(
         [
-          `${app} leaves ${domain}, and ${why}. Delete those of these records that are still there ${where}:`,
+          `${app} leaves ${domain}${what} those of these records that are still there ${where}:`,
           ...records.map((record) => `  ${recordText(record)}`),
         ].join("\n"),
       ),
     );
     return { applied: false };
   };
+  if (moving) {
+    if (planOnly) return { applied: false };
+    return byHand(
+      " during its move, so its records there stay for now. Once the move has ended, delete",
+    );
+  }
+  const unreached = (why: string) => byHand(`, and ${why}. Delete`);
   const { client } = cloudflareConnector(deps);
-  if (client === undefined) return byHand("OpsCrew has no access to its DNS records here");
+  if (client === undefined) return unreached("OpsCrew has no access to its DNS records here");
   let zone: Awaited<ReturnType<typeof client.findZone>>;
   let leaving: Leaving;
   try {
     zone = await client.findZone(domain);
-    if (zone === undefined) return byHand("Cloudflare shows this token no zone for it");
+    if (zone === undefined) return unreached("Cloudflare shows this token no zone for it");
     leaving = await planNow(client, { app, zoneId: zone.id, ...earlier });
   } catch (error) {
     if (!isUserFacingError(error)) throw error;
-    return byHand(
+    return unreached(
       `OpsCrew couldn't read its DNS records at Cloudflare (${errorMessage(error).replace(/\.$/, "")})`,
     );
   }

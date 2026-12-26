@@ -1781,7 +1781,8 @@ async function provision(
     if (cloudFrontInRoute53(rendered)) return { applied: false };
     const address = awsAddress(outputs);
     const records = [...appRecords(plan, address), ...wwwRecord(plan, rendered, address)];
-    const input = { plan, provider: "AWS", outputs, records, planOnly, command: again };
+    const moving = options.holdAddress !== undefined;
+    const input = { plan, provider: "AWS", outputs, records, planOnly, moving, command: again };
     return removeEarlierDns(deps, input);
   };
   const serviceName = `opscrew-${plan.app.name}-${deps.paths.environment}`;

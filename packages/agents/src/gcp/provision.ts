@@ -645,6 +645,7 @@ async function provision(
       outputs,
       records: appRecords(plan, gcpAddress(target.compute, outputs)),
       planOnly,
+      moving: options.holdAddress !== undefined,
       command: again,
     });
   if (options.planOnly === true) {

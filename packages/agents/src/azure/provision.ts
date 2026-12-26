@@ -465,6 +465,7 @@ async function provision(
       outputs,
       records: appRecords(plan, addressOf(outputs)),
       planOnly,
+      moving: options.holdAddress !== undefined,
       command: again,
     });
     leftDnsPlanHash = leaving.pendingHash;
