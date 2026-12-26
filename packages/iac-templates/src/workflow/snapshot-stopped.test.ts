@@ -41,7 +41,9 @@ const CONTAINERS: Record<string, readonly string[]> = {
  * (`running` or `exited`), `policy` and `exit`. A folder's copy prints which containers ran
  * meanwhile; it fails for COPY_FAIL's folder, first sends the script SIGNAL for SIGNAL_AT's, and
  * locks the encrypted data for LOCK_AT's. A folder has FOLDER_KB. `ps` fails with PS_FAILS. Each
- * start notes the unfinished copy that is still on the disk then.
+ * start notes the unfinished copy that is still on the disk then. The first time the script asks
+ * whether WAIT_SIGNAL_AT is healthy, it starts still, and the script and its copy get SIGNAL. The
+ * first start of START_CUT's ends with nothing done, as a docker command that got a signal.
  */
 const FAKE_DOCKER = [
   "#!/bin/sh",
@@ -59,10 +61,16 @@ const FAKE_DOCKER = [
   '      *RestartPolicy*) cat "$c/$last/policy" ;;',
   '      *ExitCode*) cat "$c/$last/exit" ;;',
   '      *Mounts*) sed -n "s/^\\([^ ]*\\)$/shop_\\1/p" "$c/$last/mounts" | tr "\\n" " " ;;',
-  '      *) echo "$(cat "$c/$last/state"):" ;;',
+  '      *) if [ "$last" = "${WAIT_SIGNAL_AT:-}" ] && [ ! -f "$WORK/signalled" ]; then',
+  '          : > "$WORK/signalled"',
+  '          kill -s "$SIGNAL" "$(cat "$WORK/copy-pid")" "$SNAP_PID" 2> /dev/null',
+  "          echo running:starting",
+  "        else",
+  '          echo "$(cat "$c/$last/state"):"',
+  "        fi ;;",
   "    esac ;;",
   '  "inspect "*) [ -d "$c/$last" ] ;;',
-  '  "update --restart") p="$3"; shift 3; for id in "$@"; do echo "$p" > "$c/$id/policy"; done ;;',
+  '  "update --restart") if [ "$3" = always ]; then echo "$PPID" > "$WORK/copy-pid"; fi; p="$3"; shift 3; for id in "$@"; do echo "$p" > "$c/$id/policy"; done ;;',
   '  "stop -t")',
   "    shift 3",
   '    for id in "$@"; do',
@@ -71,6 +79,7 @@ const FAKE_DOCKER = [
   '      case " ${KILLED:-} " in *" $id "*) echo 137 ;; *) echo 0 ;; esac > "$c/$id/exit"',
   "    done ;;",
   '  "start "*)',
+  '    if [ "$last" = "${START_CUT:-}" ] && [ ! -f "$WORK/start-cut" ]; then : > "$WORK/start-cut"; exit 130; fi',
   '    ls -d "$OPSCREW_APPS_DIR"/shop/.snapshots/*.taking >> "$WORK/partial-at-start" 2> /dev/null',
   '    echo running > "$c/$last/state" ;;',
   '  "run --rm")',
@@ -226,7 +235,9 @@ describe.skipIf(!shWorks())("snapshot.sh take with a stopped folder", { timeout:
     server();
     const taken = take({ KILLED: "c-pg" });
     expect(taken.status).not.toBe(0);
-    expect(taken.output).toContain("pg did not stop cleanly within 120 seconds");
+    expect(taken.output).toContain(
+      "pg did not stop cleanly within 120 seconds: Docker killed it. Its program may ignore the stop signal, or need more time or memory. OpsCrew did not copy its files.",
+    );
     expect(copied()).toBe(false);
     expect(running()).toEqual(ALL);
     expect(snapshots()).toEqual([]);
@@ -253,6 +264,26 @@ describe.skipIf(!shWorks())("snapshot.sh take with a stopped folder", { timeout:
       expect(snapshots()).toEqual([next.id]);
     },
   );
+
+  it.each([
+    ["in the normal course", {}],
+    ["after a first signal cut the copy", { SIGNAL_AT: PG }],
+    ["and cuts Docker's own command short", { START_CUT: "c-app" }],
+  ])("goes on when a signal comes while a companion gets healthy again, %s (#621)", (_, env) => {
+    for (const SIGNAL of ["INT", "TERM", "HUP"]) {
+      for (const file of ["signalled", "start-cut"]) rmSync(`${work}/${file}`, { force: true });
+      server();
+      take({ ...env, WAIT_SIGNAL_AT: "c-pg", SIGNAL });
+      const until = Date.now() + 20_000;
+      while (Date.now() < until && existsSync(`${dir()}/${STOPPED_CONTAINERS}`)) {
+        spawnSync("sh", ["-c", "sleep 0.2"]);
+      }
+      expect(existsSync(`${work}/signalled`)).toBe(true);
+      expect(running()).toEqual(ALL);
+      expect(policies()).toEqual(POLICIES);
+      expect(existsSync(`${dir()}/${STOPPED_CONTAINERS}`)).toBe(false);
+    }
+  });
 
   /** What a run that was killed (SIGKILL, a power cut) leaves: stopped, under `always`. */
   function killed(plan: DeployPlan = PLAN): void {

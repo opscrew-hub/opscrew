@@ -5,10 +5,12 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { noWebCommandPlan, testContext, testPlan } from "../__fixtures__/plans";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
+import { previewPlan } from "../previews/__fixtures__/plans";
 import { renderCompose } from "../runtime";
 import { renderSwarmStack } from "../swarm";
 import { plainPhp, withBuild, withPlan } from "./__fixtures__/plans";
 import { renderWorkflowFiles } from "./index";
+import { renderPreviewWorkflow } from "./preview";
 
 const BASE = withBuild(testPlan({ domain: "shop.example.com" }), "railpack", {
   language: "node",
@@ -65,6 +67,26 @@ describe("deploy.healthTimeoutSeconds", () => {
     const plan = noWebCommandPlan("node health.js");
     expect(workflow(plan)).toContain("_deadline=$(( $(date +%s) + 150 ))");
     expect(workflow(withTimeout(plan, 600))).toContain("_deadline=$(( $(date +%s) + 690 ))");
+  });
+
+  it("is what the step after a cancelled deploy waits longer for the start script (#621)", () => {
+    expect(workflow(BASE)).toContain("flock -w 900 7");
+    expect(workflow(BASE)).toContain("after 15 minutes");
+    const slow = workflow(withTimeout(BASE, 330));
+    expect(slow).toContain("flock -w 1230 7");
+    expect(slow).not.toContain("flock -w 900 7");
+    expect(slow).toContain("after 21 minutes");
+  });
+
+  it("is a preview's wait when it is longer than 180 seconds (#621)", () => {
+    const wait = (plan: DeployPlan) =>
+      /deadline=\$\(\(SECONDS \+ (\d+)\)\)/.exec(
+        renderPreviewWorkflow(plan, testContext()).content,
+      )?.[1];
+    const preview = previewPlan({ secrets: "environment" });
+    expect(wait(preview)).toBe("180");
+    expect(wait(withTimeout(preview, 120))).toBe("180");
+    expect(wait(withTimeout(preview, 600))).toBe("600");
   });
 
   it("gives the user's Portainer that much longer to serve the new version", () => {

@@ -1200,7 +1200,11 @@ describe.skipIf(!SH_AVAILABLE)("autoscale.sh real-shell execution", () => {
       "TimeoutStartSec=1200\n",
     );
     const pool = { ...dropIn, healthTimeoutSeconds: 300, pool: { interface: "wg-opscrew1" } };
-    expect(autoscaleServiceDropInText(pool)).toContain("TimeoutStartSec=3000\n");
+    // The rounds of the copies made on demand get it too.
+    expect(autoscaleServiceDropInText(pool)).toContain("TimeoutStartSec=3900\n");
+    expect(autoscaleServiceDropInText({ ...pool, healthTimeoutSeconds: undefined })).toContain(
+      "TimeoutStartSec=2700\n",
+    );
   }, 600_000);
 
   it("updates the front proxy before it closes an alert, and only then", async () => {

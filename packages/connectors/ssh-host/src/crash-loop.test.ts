@@ -118,6 +118,8 @@ interface FixtureRunOptions {
   tamperRecipe?: boolean;
   tamperBundle?: boolean;
   startExitCode?: number;
+  /** The rollback goes on until the controller marks its run, and seconds pass at once. */
+  startWaitsForMark?: boolean;
   overrideDecisionJson?: string;
   holder?: string;
 }
@@ -226,6 +228,13 @@ if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-}" != rollback ]; th
   flock -n 7 || { echo "deadlock: .start.lock already held" >&2; exit 99; }
 fi
 printf 'OPSCREW_CONTROLLER_ROLLBACK=%s args=%s %s\\n' "\${OPSCREW_CONTROLLER_ROLLBACK:-}" "\${1:-}" "\${2:-}" >> '${toPosixPath(startLog)}'
+${
+  opts.startWaitsForMark === true
+    ? `i=0
+while [ ! -f .controllers/crash-loop.run ] && [ "$i" -lt 600 ]; do i=$((i + 1)); command -p sleep 0.1; done
+if [ -f .controllers/crash-loop.run ]; then echo marked >> '${toPosixPath(startLog)}'; fi`
+    : ""
+}
 exit ${startExit}
 `,
     "utf8",
@@ -243,6 +252,8 @@ exit ${startExit}
   *) exec /usr/bin/date "$@" ;;
 esac`,
   );
+
+  if (opts.startWaitsForMark === true) writeShim(binDir, "sleep", "exit 0");
 
   // Conflict-modeling flock fake: acquires an exclusive directory lock so re-acquiring on a
   // second fd (like start.sh without OPSCREW_CONTROLLER_ROLLBACK=1) fails immediately.
@@ -1023,6 +1034,13 @@ describe.runIf(SH_AVAILABLE)(
       const second = first.runAgain();
       expect(second.status).toBe(0);
       expect(second.actions).toHaveLength(1);
+    });
+
+    it("says that it runs while a slow rollback goes on (#621)", async () => {
+      const res = await runCrashLoopFixture({ restartCount: 4, startWaitsForMark: true });
+      expect(res.status, res.stderr).toBe(0);
+      expect(res.startCalls).toContain("marked");
+      expect(res.actions).toMatchObject([{ action: "rollback-once" }]);
     });
 
     it("holds its lease as long as a rollback may take with deploy.healthTimeoutSeconds (#621)", async () => {

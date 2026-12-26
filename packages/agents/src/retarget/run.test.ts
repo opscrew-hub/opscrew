@@ -473,19 +473,30 @@ describe.skipIf(!findExecutable("git"))("runRetarget", () => {
     expect(await run(h)).toMatchObject({ step: "switched", done: true });
   });
 
-  it("copies nothing when Docker killed a companion that writes to a folder, and goes on when it only reads it (#621)", async () => {
+  it("copies nothing when Docker killed a database or a companion with a `stopped` folder, and goes on for any other (#621)", async () => {
     const own = withOwnDatabase(movePlan());
-    const fields = (readOnly: boolean) => ({
-      storage: own.storage,
+    const fields = (readOnly: boolean, image: string, snapshot: "live" | "stopped") => ({
+      storage: {
+        ...own.storage,
+        volumes: own.storage?.volumes?.map((volume) => ({ ...volume, snapshot })),
+      },
       companions: own.companions?.map((companion) => ({
         ...companion,
+        ...(companion.name === "pg" ? { image: { ...companion.image, repository: image } } : {}),
         ...(companion.volumes === undefined
           ? {}
           : { volumes: companion.volumes.map((mount) => ({ ...mount, readOnly })) }),
       })),
     });
-    for (const readOnly of [false, true]) {
-      const h = await moveHarness({ fields: fields(readOnly) as Partial<DeployPlan> });
+    for (const [readOnly, image, snapshot, goesOn] of [
+      [false, "postgres", "live", false],
+      [false, "example/files", "stopped", false],
+      [false, "example/files", "live", true],
+      [true, "postgres", "stopped", true],
+    ] as const) {
+      const h = await moveHarness({
+        fields: fields(readOnly, image, snapshot) as Partial<DeployPlan>,
+      });
       // The companion's container beside the database's on the old server.
       h.hosts.services = ["db", "pg"];
       h.hosts.seed(OLD_IPV4);
@@ -494,12 +505,13 @@ describe.skipIf(!findExecutable("git"))("runRetarget", () => {
         if (container.name?.includes("-pg-")) container.mounts = [];
       }
       h.hosts.killed.add(`${OLD_IPV4} pg`);
-      if (readOnly) {
+      if (goesOn) {
         expect(await run(h)).toMatchObject({ step: "switched", done: true });
         continue;
       }
       const error = await caught(run(h));
       expect(error.message).toContain("pg did not stop cleanly on the old server on Hetzner Cloud");
+      expect(error.hint).toContain("ignore the stop signal, or need more time or memory");
       expect(windowOps(h, h.newServer.ipv4, "restore")).toBe(0);
       expect(h.hosts.host(OLD_IPV4).app).toBe(true);
     }

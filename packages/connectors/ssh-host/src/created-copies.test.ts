@@ -144,6 +144,24 @@ describe.skipIf(!SH_OK)("after a deploy or a rotation", () => {
   );
 
   it(
+    "takes the plan's deploy.healthTimeoutSeconds longer when the recipe has it (#621)",
+    () => {
+      const fleet = running({ "web-8": "app" });
+      fleet.app.write(
+        "/srv/apps/shop/.controllers/autoscale.json",
+        `${JSON.stringify({ app: "shop", healthTimeoutSeconds: 300 }, null, 2)}\n`,
+      );
+      fleet.release("2");
+      const now = fleet.app.posix("/state/now");
+      const later = `echo $(($(cat '${now}') + 95)) > '${now}.new'; mv '${now}.new' '${now}'\n`;
+      fleet.app.write("/state/then-load.sh", later);
+      expect(fleet.run(["bring-all", "110"]).said.join("\n")).not.toContain("no time left");
+      expect(digit(fleet, "web-8")).toBe("2");
+    },
+    SLOW,
+  );
+
+  it(
     "takes what there was no time for out of the traffic, and the next run goes on",
     () => {
       const fleet = running();

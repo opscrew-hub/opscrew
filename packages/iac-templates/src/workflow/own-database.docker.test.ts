@@ -5,7 +5,8 @@
  * - its new folder gets the companion's user before the first start, one with content never does;
  * - a snapshot stops the app and its companions for that folder's copy, and they run again after
  *   it, after SIGTERM during the copy, and after a kill once the next snapshot runs; also when
- *   the app is held meanwhile. It stops nothing when the folder may not fit on the disk;
+ *   the app is held meanwhile, and when a signal comes while they start again. It stops nothing
+ *   when the folder may not fit on the disk;
  * - a companion Compose made anew runs again when its folder's owner step fails;
  * - a restore puts the database back and leaves the `none` folder as it is;
  * - a drill starts the companions on the restored folder, cut off and with no published port, ends
@@ -36,7 +37,11 @@ import { DRILL_APPROVAL_FILE, drillApprovalLine, drillRecord, renderDrill } from
 import { onThisComputer } from "../edge/__fixtures__/localhost";
 import { IMAGES } from "../pins";
 import { renderCompose } from "../runtime";
-import { companionFolderLines } from "../runtime/companion-folders";
+import {
+  companionFolderLines,
+  companionFolders,
+  ownFoldersCommand,
+} from "../runtime/companion-folders";
 import { writeCompanionEnvFilesScript } from "../runtime/companions";
 import { POSTGRES_COMPANION, withOwnDatabase } from "./__fixtures__/own-database";
 import { withBuild } from "./__fixtures__/plans";
@@ -225,6 +230,27 @@ describe.skipIf(reason !== undefined)(
       expect(owner(`${PROJECT}_vol_pgdata`)).toBe("999:999");
       box(`${PROJECT}_vol_uploads`, "echo first > /v/file");
 
+      // So does one with 100,000 files, in the memory a stack's one-off service has (#621).
+      box(
+        `${PROJECT}_vol_scratch`,
+        "mkdir /v/many && cd /v/many && seq 1 100000 | xargs touch && mv /v/kept /v/many/kept",
+      );
+      const scratch = companionFolders(plan).filter(({ key }) => key === "vol_scratch");
+      const looks = spawnSync(
+        "sh",
+        [
+          "-c",
+          ownFoldersCommand(scratch, () => `${PROJECT}_vol_scratch`)
+            .replace("docker run", "docker run --memory 16m --memory-swap 16m --workdir /")
+            .replace("/f0 999", "/f0/many 999"),
+        ],
+        { env, encoding: "utf8" },
+      );
+      expect(looks.status, looks.stderr).toBe(0);
+      expect(looks.stderr).not.toContain("Killed");
+      expect(box(`${PROJECT}_vol_scratch`, "stat -c %u:%g /v/many")).toBe("0:0");
+      box(`${PROJECT}_vol_scratch`, "mv /v/many/kept /v/kept && rm -rf /v/many");
+
       const services = ["app", "pg", "indexer"];
       const id = (service: string) => compose(["ps", "-aq", service]);
       const ids = Object.fromEntries(services.map((service) => [service, id(service)]));
@@ -356,7 +382,8 @@ describe.skipIf(reason !== undefined)(
       // 5. A cut during the copy, which a large file makes long enough to meet.
       box(`${PROJECT}_vol_pgdata`, "dd if=/dev/urandom of=/v/large bs=1M count=600 2> /dev/null");
       const had = snapshots();
-      const cut = async (signal: "SIGTERM" | "SIGKILL") => {
+      /** Its process group gets `signal` during the copy, and `again` while pg gets healthy again. */
+      const cut = async (signal: "SIGTERM" | "SIGKILL" | undefined, again?: "SIGINT") => {
         await sleep(1_100);
         const run = spawn("sh", [`${dir}/snapshot.sh`, "take", "manual"], {
           cwd: dir,
@@ -372,8 +399,22 @@ describe.skipIf(reason !== undefined)(
         );
         // A reboot in this moment starts them again: Docker's own policy says so.
         for (const service of services) expect(policy(service)).toBe("always");
-        process.kill(-pid, signal);
+        if (signal !== undefined) process.kill(-pid, signal);
+        if (again !== undefined) {
+          await until("the database starts again", () => state("pg") === "running:starting");
+          process.kill(-pid, again);
+        }
         await ended;
+        // Nothing of the run is left once everything runs again, whoever ignored the signal.
+        if (signal === "SIGKILL") return;
+        await until("every process of the snapshot ended", () => {
+          try {
+            process.kill(-pid, 0);
+            return false;
+          } catch {
+            return true;
+          }
+        });
       };
       const unfinished = () =>
         readdirSync(join(dir, ".snapshots")).filter((name) => name.endsWith(".taking"));
@@ -382,6 +423,12 @@ describe.skipIf(reason !== undefined)(
       expect(unfinished()).toEqual([]);
       await asBefore();
       expect(snapshots()).toEqual(had);
+
+      // Ctrl-C while the database gets healthy again: in the normal course, and as a second signal.
+      for (const first of [undefined, "SIGTERM"] as const) {
+        await cut(first, "SIGINT");
+        await asBefore();
+      }
 
       await cut("SIGKILL");
       expect(existsSync(join(dir, STOPPED_CONTAINERS))).toBe(true);

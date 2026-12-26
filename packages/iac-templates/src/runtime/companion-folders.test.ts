@@ -103,6 +103,9 @@ describe("the owner of a new folder", () => {
       expect(own).toContain("docker compose up --no-start --no-deps indexer pg idle || ");
       expect(own).toContain('-v "$_folders_of"_vol_pgdata:/f0');
       expect(own).toContain("--network none");
+      // One name is enough, and an error of find's counts as content (#621).
+      expect(own).toContain('find "$1" -mindepth 1 -maxdepth 1 2>&1 | head -n 1');
+      expect(own).not.toContain("ls -A");
     }
     const deploy = renderWorkflowFiles(SERVER, testContext())
       .map((file) => file.content)
