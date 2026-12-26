@@ -749,19 +749,11 @@ describe("unmigrated Docker -> native LinuxGSM switch guard (issue #632 item 1)"
     );
 
     // 6. `destroy` is NOT blocked by an unmigrated switch (removing a deployment cannot start a
-    //    second game; re-review finding 4). It proceeds past the guard to destroy execution!
-    let engineReached = false;
+    //    second game; re-review finding 4). It skips the switch guard and reaches destroy's own
+    //    preconditions (missing tfstate here) rather than refusing with game migrate.
     await expect(
-      runDestroy(deps, {
-        services: {
-          engine: () => {
-            engineReached = true;
-            throw new Error("reached-destroy-engine");
-          },
-        },
-      }),
-    ).rejects.toThrow("reached-destroy-engine");
-    expect(engineReached).toBe(true);
+      runDestroy(deps, { services: { engine: failIfCalled("destroy engine") } }),
+    ).rejects.toThrow(/infrastructure state.*is not on this computer/i);
 
     // 7. `destroy` STILL refuses a recorded migration, with a hint explaining what to do when
     //    the server no longer exists or cannot be reached (re-review finding 4).

@@ -481,6 +481,7 @@ describe("a native game's RCON password (feature 091)", () => {
         ...raw.deployment,
         provisionedPlanSha256: provisionedPlanSha256(raw, "0.2.18"),
         provisionedBy: "0.2.18",
+        gameRuntime: "linuxgsm",
       },
     });
   }
