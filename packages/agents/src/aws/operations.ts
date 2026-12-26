@@ -30,6 +30,7 @@ import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
 import { forgetDatabaseLogin, managedStoreNames } from "../provision/managed-values";
 import { writePlanIfChanged } from "../shared";
+import { appBucketName, bucketAtDestroy, bucketStatusLines } from "../shared/cloud-bucket-life";
 import { cloudWorkerAndJobNames } from "../shared/cloud-jobs";
 import { dataTaskInput } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
@@ -51,7 +52,7 @@ import {
   removeManagedDns,
   writtenRecords,
 } from "../shared/managed-dns-removal";
-import { nothingToDestroy } from "../shared/managed-place";
+import { type RunEnd, sayingAtTheEnd } from "../shared/run-end";
 import { isWordPressSite } from "../shared/wordpress-site";
 import { requireNoCopies } from "../snapshot/cloud-copy";
 import { fileRulesRenders } from "../snapshot/cloud-files-rules";
@@ -132,6 +133,7 @@ export async function runAwsStatus(
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadAwsPlugin(deps, options);
   const connector = resolveAwsConnector(plugin, deps, options);
+  const files = await bucketStatusLines(deps, { plan, connector, region: target.region });
   if (!readsCompute(target)) {
     await requireManagedAccess(deps, plugin, connector);
     const address = await readManagedAddress(deps, plan, ADDRESS_OUTPUTS, options.engine);
@@ -144,6 +146,7 @@ export async function runAwsStatus(
       `AWS ${target.preset} (${target.compute}) in ${target.region}: your AWS access works. OpsCrew doesn't read whether this compute runs; \`opscrew verify\` checks that the app answers.`,
       ...(address === undefined ? [] : [`App address: ${address}`]),
       ...services.map(serviceLine),
+      ...files,
     ].map((line) => deps.redactor.redact(line));
     return { lines, ...(address === undefined ? {} : { address }) };
   }
@@ -157,6 +160,7 @@ export async function runAwsStatus(
     ...(status.alarms ?? []).map(
       (a) => `Alarm ${a.name}: ${a.state}${a.reason === undefined ? "" : ` — ${a.reason}`}`,
     ),
+    ...files,
   ].map((line) => deps.redactor.redact(line));
   return { status, lines, ...(address === undefined ? {} : { address }) };
 }
@@ -359,7 +363,7 @@ export async function runAwsDrift(
     plan,
     engine: options.engine,
     at: await awsApp(deps, options),
-    renders: fileRulesRenders(target).map((rules) =>
+    renders: fileRulesRenders(target, {}, await appBucketName(deps.paths, plan)).map((rules) =>
       plugin.renderHcl({ ...hclInput, ...rules, ...database }),
     ),
   });
@@ -767,6 +771,19 @@ function forgetPlanChanges(
   return { forgets, others };
 }
 
+type AwsDestroyOptions = AwsPlanInput & {
+  readonly engine: IacEngine;
+  /** Also deletes the app's files, through an approval of their own. */
+  readonly deleteData?: boolean;
+};
+
+interface AwsDestroyResult {
+  readonly planSummary: PlanSummary;
+  readonly destroyed: boolean;
+  /** What stays: the app's files, and the domain's records the user has to delete by hand. */
+  readonly recordsLeft: readonly string[];
+}
+
 /**
  * `opscrew destroy` for AWS targets (Constitution I & IV):
  * Plans a destroy via `IacEngine`, requires `allowDestroy: true` + typed confirmation of
@@ -776,15 +793,18 @@ function forgetPlanChanges(
  * for the user to delete by hand. An app whose infrastructure created the account's GitHub OIDC
  * provider first forgets it through a plan of its own ({@link keepOidcProvider}).
  */
-export async function runAwsDestroy(
+export function runAwsDestroy(
   deps: PhaseDeps,
-  options: AwsPlanInput & { readonly engine: IacEngine },
-): Promise<{
-  readonly planSummary: PlanSummary;
-  readonly destroyed: boolean;
-  /** The domain's records OpsCrew could not delete, for the user to delete by hand. */
-  readonly recordsLeft: readonly string[];
-}> {
+  options: AwsDestroyOptions,
+): Promise<AwsDestroyResult> {
+  return sayingAtTheEnd(deps, (end) => destroy(deps, options, end));
+}
+
+async function destroy(
+  deps: PhaseDeps,
+  options: AwsDestroyOptions,
+  end: RunEnd,
+): Promise<AwsDestroyResult> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
   const planFile = path.join(deps.paths.stateDir, `aws-destroy-${deps.paths.environment}.tfplan`);
@@ -799,65 +819,84 @@ export async function runAwsDestroy(
     infraDir,
     engine: options.engine,
   });
-  const planSummary = await options.engine.plan(infraDir, planFile, {
-    destroy: true,
-    env: deps.env,
-  });
-
-  if (planSummary.changes.length === 0) {
-    await nothingToDestroy(deps, plan);
-    return { planSummary, destroyed: false, recordsLeft: [] };
-  }
-  await requireNoCopies(deps, plan, () => awsDatabase(deps, { ...options, plan }));
-  // The outputs that name the domain's records, read before the destroy removes them.
-  const outputs = await outputsBeforeDestroy(deps, options.engine, plan);
-
-  const decision = await deps.approvals.request({
-    kind: "iac-apply",
-    title: `Destroy AWS deployment ${plan.app.name} in ${target.region}`,
-    details: `Destroys ${planSummary.counts.delete} AWS resource(s) permanently. Type "${plan.app.name}" to confirm.`,
-    planHash: planSummary.planHash,
-    allowDestroy: true,
-    confirmPhrase: plan.app.name,
-  });
-  if (!decision.approved) {
-    throw new OpsCrewError(
-      "DESTROY_NOT_APPROVED",
-      `AWS destroy was not approved (${decision.reason ?? "declined"}). Nothing was deleted.`,
-    );
-  }
-  await deps.approvals.assertApprovedPlan(planSummary.planHash, { allowDestroy: true });
-  await forgetDatabaseLogin(deps, plan);
-
-  const applyResult = await options.engine.apply(
+  const bucket = await bucketAtDestroy(deps, {
+    plan,
+    connect: async () => resolveAwsConnector(await loadAwsPlugin(deps, options), deps, options),
+    region: target.region,
+    engine: options.engine,
     infraDir,
-    planFile,
-    {
-      approvedPlanHash: planSummary.planHash,
-      allowDestroy: true,
-    },
-    { env: deps.env },
-  );
-  await requireManagedApplySucceeded(deps, {
-    provider: "AWS",
-    auditPrefix: "aws",
-    operation: "destroy",
-    appName: plan.app.name,
-    planHash: planSummary.planHash,
-    result: applyResult,
+    deleteData: options.deleteData === true,
+    end,
   });
+  try {
+    const planSummary = await options.engine.plan(bucket.dir, planFile, {
+      destroy: true,
+      env: bucket.env,
+    });
+    bucket.check(planSummary);
 
-  deps.reporter.success(`Destroyed AWS deployment ${plan.app.name} in ${target.region}.`);
-  if (clearRecordAfterDestroy) await clearOidcRecord(deps, plan, target);
-  // Only now that the resources are gone: the records OpsCrew wrote for them.
-  // As `runAwsProvision` wrote them: ACM's validation CNAMEs and the record to `app_endpoint`.
-  const written = writtenRecords(plan, outputs, {
-    validation: "acm_validation_records",
-    type: "CNAME",
-    address: outputs.app_endpoint,
-  });
-  const { left } = await removeManagedDns(deps, { plan, provider: "AWS", ...written });
-  return { planSummary, destroyed: true, recordsLeft: left === undefined ? [] : [left] };
+    if (planSummary.changes.length === 0) {
+      return { planSummary, destroyed: false, recordsLeft: await bucket.alone() };
+    }
+    await requireNoCopies(deps, plan, () => awsDatabase(deps, { ...options, plan }));
+    // The outputs that name the domain's records, read before the destroy removes them.
+    const outputs = await outputsBeforeDestroy(deps, options.engine, plan);
+
+    const decision = await deps.approvals.request({
+      kind: "iac-apply",
+      title: `Destroy AWS deployment ${plan.app.name} in ${target.region}`,
+      details: `Destroys ${planSummary.counts.delete} AWS resource(s) permanently.${bucket.text} Type "${plan.app.name}" to confirm.`,
+      planHash: planSummary.planHash,
+      allowDestroy: true,
+      confirmPhrase: plan.app.name,
+    });
+    if (!decision.approved) {
+      throw new OpsCrewError(
+        "DESTROY_NOT_APPROVED",
+        `AWS destroy was not approved (${decision.reason ?? "declined"}). Nothing was deleted.`,
+      );
+    }
+    await deps.approvals.assertApprovedPlan(planSummary.planHash, { allowDestroy: true });
+    await bucket.approve();
+    await bucket.letGo();
+    await forgetDatabaseLogin(deps, plan);
+
+    const applyResult = await options.engine.apply(
+      infraDir,
+      planFile,
+      {
+        approvedPlanHash: planSummary.planHash,
+        allowDestroy: true,
+      },
+      { env: deps.env },
+    );
+    await requireManagedApplySucceeded(deps, {
+      provider: "AWS",
+      auditPrefix: "aws",
+      operation: "destroy",
+      appName: plan.app.name,
+      planHash: planSummary.planHash,
+      result: applyResult,
+    });
+
+    deps.reporter.success(`Destroyed AWS deployment ${plan.app.name} in ${target.region}.`);
+    if (clearRecordAfterDestroy) await clearOidcRecord(deps, plan, target);
+    // Only now that the resources are gone: the records OpsCrew wrote for them.
+    // As `runAwsProvision` wrote them: ACM's validation CNAMEs and the record to `app_endpoint`.
+    const written = writtenRecords(plan, outputs, {
+      validation: "acm_validation_records",
+      type: "CNAME",
+      address: outputs.app_endpoint,
+    });
+    const { left } = await removeManagedDns(deps, { plan, provider: "AWS", ...written });
+    return {
+      planSummary,
+      destroyed: true,
+      recordsLeft: [...(left === undefined ? [] : [left]), ...(await bucket.finish())],
+    };
+  } finally {
+    await bucket.close();
+  }
 }
 
 /**

@@ -1304,7 +1304,6 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
       ],
       ["azurerm_container_app", "app", ANEW, {}, {}],
       ["azurerm_managed_redis", "app", ["delete"], { sku_name: "Balanced_B0" }],
-      ["azurerm_storage_account", "app", ["delete"], { account_replication_type: "LRS" }],
       ["azurerm_key_vault", "app", ANEW, {}, {}],
       ["azurerm_container_registry", "app", ANEW, {}, {}],
       ["azurerm_log_analytics_workspace", "app", ANEW, {}, { retention_in_days: 30 }],
@@ -1312,7 +1311,6 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
     for (const said of [
       /Container App is deleted and made anew.*--set compute\.zoneRedundant=false.*another address/,
       /cache is deleted with everything in it/,
-      /storage account is deleted with all the files in it/,
       /Key Vault is deleted and made anew/,
       /container registry is deleted with the images/,
       /workspace is deleted with the app's logs/,

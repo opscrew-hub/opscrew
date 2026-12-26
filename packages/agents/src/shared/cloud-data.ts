@@ -47,10 +47,7 @@ const RUNS_ON: Readonly<Record<string, string>> = {
 };
 
 /** `deletes the app's …`, and what takes its place when `again`. */
-function deletesText(kind: CloudData, cloud: string, again: boolean): string {
-  if (kind === "bucket") {
-    return `deletes the app's bucket. ${cloud} refuses that while it has files in it: copy those you need, then empty it first`;
-  }
+function deletesText(kind: Exclude<CloudData, "bucket">, again: boolean): string {
   const what = {
     database: "database with all its data",
     cache: "cache with everything in it, such as queued jobs and sessions",
@@ -68,16 +65,18 @@ const deletes = (action: ResourceChange["action"]) => action === "delete" || act
 const makes = ({ action }: Pick<ResourceChange, "action">) =>
   action === "create" || action === "replace";
 
-/** What the engine's plan deletes with the app's data in it, a text for each; empty when nothing. */
+/**
+ * What the engine's plan deletes with the app's data in it, a text for each; empty when nothing. The
+ * bucket isn't among it: `requireBucketKept` stops such a plan, or asks for the bucket's own name.
+ */
 export function deletedDataTexts(
-  plan: Pick<DeployPlan, "target">,
   changes: readonly (Pick<ResourceChange, "type" | "action"> & { readonly name?: string })[],
 ): string[] {
-  const cloud = managedCloudName(plan.target.provider) ?? plan.target.provider;
   return KINDS.flatMap((kind) => {
+    if (kind === "bucket") return [];
     const its = changes.filter((one) => holds(kind, one));
     return its.some(({ action }) => deletes(action))
-      ? [`This plan ${deletesText(kind, cloud, its.some(makes))}.`]
+      ? [`This plan ${deletesText(kind, its.some(makes))}.`]
       : [];
   });
 }
@@ -230,9 +229,16 @@ export async function designLossTexts(
   return KINDS.flatMap((kind) => {
     const its = resources.filter((one) => holds(kind, one));
     if (its.length === 0) return [];
+    if (kind === "bucket") {
+      return keeps(target, kind)
+        ? []
+        : [
+            `This design has no bucket for the app, and ${cloud} has one with its files: \`opscrew provision\` deletes it with every file in it once you type the bucket's name, and changes nothing without that. Copy the files you need first.`,
+          ];
+    }
     if (!keeps(target, kind)) {
       return [
-        `This design has no ${kind} for the app: once you approve its plan, ${cloud} ${deletesText(kind, cloud, false)}.`,
+        `This design has no ${kind} for the app: once you approve its plan, ${cloud} ${deletesText(kind, false)}.`,
       ];
     }
     if (kind !== "database") return [];
@@ -242,7 +248,7 @@ export async function designLossTexts(
       return why === undefined
         ? []
         : [
-            `${why} Once you approve this design's plan, ${cloud} ${deletesText(kind, cloud, true)}. Copy out what you need before that.`,
+            `${why} Once you approve this design's plan, ${cloud} ${deletesText(kind, true)}. Copy out what you need before that.`,
           ];
     });
   });

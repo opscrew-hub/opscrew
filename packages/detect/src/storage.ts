@@ -14,9 +14,12 @@ import {
   type AppSources,
   isAppCodeFile,
   isRuntimeCodeFile,
+  type SourceMarker,
   type SourceSignals,
   SQLITE_URL,
+  sourceMarkers,
 } from "./sources";
+import { extractBalancedParenArgs } from "./trusted-proxy";
 
 /** What storage detection reads about the app. */
 export interface StorageContext extends AppSources {
@@ -159,9 +162,33 @@ const PRESIGNERS = new Set(["@aws-sdk/s3-request-presigner", "@aws-sdk/s3-presig
 
 /** A bucket's name (`S3_BUCKET`, `AWS_STORAGE_BUCKET_NAME`). */
 const BUCKET_VARIABLE = /(?:^|_)BUCKET(?:_NAME)?$/;
+/** What the variables of an app's own object storage begin with, beside AWS's own. */
+const STORAGE_PREFIX = "S3|MINIO|R2|SPACES|DO_SPACES|STORAGE|OBJECT_STORAGE|BUCKET";
 /** An S3 endpoint (`AWS_ENDPOINT_URL_S3`, `AWS_S3_ENDPOINT_URL`, `MINIO_ENDPOINT`). */
-const ENDPOINT_VARIABLE =
-  /^(?:AWS|S3|MINIO|R2|SPACES|DO_SPACES|STORAGE|OBJECT_STORAGE)_(?:\w+_)?ENDPOINT(?:_URL)?(?:_S3)?$/;
+const ENDPOINT_VARIABLE = new RegExp(
+  `^(?:AWS|${STORAGE_PREFIX})_(?:\\w+_)?ENDPOINT(?:_URL)?(?:_S3)?$`,
+);
+/** The app's own names for its storage's region: `S3_REGION`, `AWS_S3_REGION_NAME`. */
+const REGION_VARIABLE = new RegExp(`^(?:AWS_)?(?:${STORAGE_PREFIX})_(?:\\w+_)?REGION(?:_NAME)?$`);
+/**
+ * Its keys: those an AWS client reads, and the app's own names for them. Not those of another
+ * service (`AWS_SES_ACCESS_KEY_ID`), nor a key for something else (`S3_ENCRYPTION_KEY`).
+ */
+const KEY_VARIABLES = [
+  /^AWS_(?:ACCESS_KEY(?:_ID)?|SECRET(?:_ACCESS)?_KEY|SESSION_TOKEN)$/,
+  new RegExp(
+    `^(?:AWS_)?(?:${STORAGE_PREFIX})_(?:\\w+_)?(?:ACCESS_KEY(?:_ID|_SECRET)?|SECRET(?:_ACCESS)?_KEY|SESSION_TOKEN)$`,
+  ),
+  new RegExp(`^(?:AWS_)?(?:${STORAGE_PREFIX})_(?:KEY(?:_ID)?|SECRET)$`),
+  /^MINIO_ROOT_(?:USER|PASSWORD)$/,
+];
+
+/** Whether the variable `name` holds a key of the app's own object storage. */
+export const isStorageKeyName = (name: string): boolean =>
+  KEY_VARIABLES.some((pattern) => pattern.test(name));
+
+/** Whether the variable `name` is the app's own name for its object storage's region. */
+export const isStorageRegionName = (name: string): boolean => REGION_VARIABLE.test(name);
 /** Switches (`AWS_USE_PATH_STYLE_ENDPOINT`) and other vendors' storage. */
 const NOT_S3_VARIABLE = /(?:^|_)(?:USE|ENABLE|DISABLE|FORCE|FIREBASE|GCS|GCP|GOOGLE|AZURE)(?:_|$)/;
 
@@ -193,4 +220,242 @@ export function detectObjectStorage(
       !isClientExposed(name),
   );
   return { client, presignedUploads, variables };
+}
+
+/** Google's own clients for Cloud Storage, the most specific first. */
+const GOOGLE_CLIENTS = [
+  "@google-cloud/storage",
+  "google-cloud-storage",
+  "google/cloud-storage",
+  "spatie/laravel-google-cloud-storage",
+  "league/flysystem-google-cloud-storage",
+  "cloud.google.com/go/storage",
+  "com.google.cloud:google-cloud-storage",
+  "google.cloud.storage.v1",
+];
+/** Another vendor's bucket, or S3's own name for one. */
+const NOT_GOOGLE_VARIABLE = /(?:^|_)(?:FIREBASE|AZURE|AWS|S3|R2|MINIO|SPACES)(?:_|$)/;
+
+/** Rails' Active Storage at Google's: it signs a link for every file it shows. */
+const RAILS_GOOGLE = /^[ \t]*service:[ \t]*["']?GCS\b/im;
+/** The code of the languages that aren't scanned otherwise, and Rails' pages. */
+const RUBY_OR_PHP = /\.(?:rb|php|erb|haml|slim)$/;
+
+/** What Ruby and PHP code of an app with Google's client does with its files, by file. */
+export async function googleStorageMarkers(
+  appDir: string,
+  files: readonly string[],
+  read: (file: string) => Promise<string | undefined>,
+): Promise<Map<string, readonly SourceMarker[]>> {
+  const found = new Map<string, readonly SourceMarker[]>();
+  for (const file of files.filter((one) => RUBY_OR_PHP.test(one))) {
+    found.set(file, sourceMarkers((await read(file)) ?? ""));
+  }
+  const rails = joinRel(appDir, "config/storage.yml");
+  if (RAILS_GOOGLE.test((await read(rails)) ?? "")) found.set(rails, ["google-signed-link"]);
+  return found;
+}
+
+/** Whether the app has Google's own client, in a language {@link googleStorageMarkers} reads. */
+export const usesGoogleClient = (dependencies: readonly Dependency[]): boolean =>
+  dependencies.some(
+    ({ name, dev, ecosystem }) =>
+      !dev &&
+      (ecosystem === "gem" || ecosystem === "composer") &&
+      GOOGLE_CLIENTS.includes(name.toLowerCase()),
+  );
+
+/**
+ * The app's own client for Google Cloud Storage, whether it signs links to its files or hands out
+ * addresses to upload to, and the variables it reads its bucket's name from.
+ */
+export function detectGoogleStorage(
+  dependencies: readonly Dependency[],
+  signals: ReadonlyMap<string, SourceSignals>,
+  envNames: readonly string[],
+  others: ReadonlyMap<string, readonly SourceMarker[]> = new Map(),
+): ProjectFacts["googleStorage"] {
+  const runtime = dependencies.filter((dep) => !dep.dev);
+  const client =
+    runtime.find((dep) => dep.name === "django-storages" && dep.extras.includes("google"))?.name ??
+    GOOGLE_CLIENTS.flatMap((name) =>
+      runtime.flatMap((dep) => (dep.name.toLowerCase() === name ? [dep.name] : [])),
+    )[0];
+  if (client === undefined) return undefined;
+  const marks = (marker: SourceMarker) =>
+    [...others, ...[...signals].map(([file, { markers }]) => [file, markers] as const)].some(
+      ([file, markers]) => markers.includes(marker) && isRuntimeCodeFile(file),
+    );
+  const signsLinks = marks("google-signed-link");
+  return {
+    client,
+    // A `PUT` alone may be any request.
+    presignedUploads: signsLinks && marks("google-signed-upload"),
+    // It signs every link to a private file unless it is told not to.
+    signsLinks: signsLinks || client === "django-storages",
+    variables: envNames.filter(
+      (name) =>
+        BUCKET_VARIABLE.test(name) && !NOT_GOOGLE_VARIABLE.test(name) && !isClientExposed(name),
+    ),
+  };
+}
+
+/** JavaScript that makes an S3 client: the AWS SDK's third version, or its second. */
+const JS_S3_CLIENT = /\bnew\s+(?:\w+\.)?S3(?:Client)?\s*\(/g;
+/** The second version's settings for all of its clients. */
+const JS_SHARED_SETTINGS = /\bAWS\.config\.update\s*\(/g;
+/** What hands the SDK keys: the variables' own (`fromEnv()`), or an object made of them. */
+const JS_KEYS_CALL = /^(?:fromEnv\s*\(|new\s+(?:\w+\.)*Credentials\s*\()/;
+/** boto3's client or resource for a service, and a session, whose keys all of its clients get. */
+const PY_CLIENT = /\.(?:client|resource)\s*\(/g;
+const PY_SESSION = /\bSession\s*\(/g;
+const PY_S3 = /^(?:service_name\s*=\s*)?["']s3["']$/;
+const PY_KEY = /^aws_access_key_id\s*=\s*([\s\S]*)$/;
+/** django-storages' own settings, and its options in `STORAGES`. */
+const DJANGO_KEYS = [
+  /^[ \t]*AWS_(?:S3_)?ACCESS_KEY_ID\s*=\s*(.*)$/gm,
+  /["']access_key["']\s*:\s*(.*)$/gm,
+];
+/** A Python value that is None without its variable: boto3 then finds the role by itself. */
+const MAY_BE_MISSING =
+  /^(?:None\b|(?:os\.)?(?:getenv|environ\.get)\(\s*["']\w+["']\s*(?:,\s*None\s*)?\)|[\w.]+\([^()]*,\s*(?:default\s*=\s*)?None\s*\)|.*\belse\s+None\b)/;
+const SIGNS_LINKS =
+  /\bgetSignedUrl(?:Promise)?\s*\(|\bgenerate_presigned_url\b|\bpresigned_?[Gg]et_?[Oo]bject\b/;
+/** MinIO's own client, which can't sign in as the app itself. */
+const MINIO_CLIENT =
+  /(?:\bfrom\s*|\brequire\(\s*|\bimport\s*)["']minio["']|^\s*(?:from\s+minio\s+import|import\s+minio)\b/m;
+
+/** `text` cut at the top-level commas of its brackets, or only its first part (`first`). */
+function topLevelParts(text: string, first = false): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  let quote: string | undefined;
+  let index = 0;
+  for (; index < text.length; index++) {
+    const char = text[index] as string;
+    if (quote !== undefined) {
+      if (char === "\\") index++;
+      else if (char === quote) quote = undefined;
+    } else if (/["'`]/.test(char)) quote = char;
+    else if (/[([{]/.test(char)) depth++;
+    else if (/[)\]}]/.test(char)) {
+      if (--depth < 0) break;
+    } else if (depth === 0 && first && /[;\n]/.test(char)) {
+      // A value goes on in the next line only with an operator.
+      if (char === ";" || !/^\s*[?:.&|]/.test(text.slice(index))) break;
+    } else if (depth === 0 && char === ",") {
+      if (first) break;
+      parts.push(text.slice(start, index));
+      start = index + 1;
+    }
+  }
+  return [...parts, text.slice(start, index)].map((part) => part.trim()).filter(Boolean);
+}
+
+/** The arguments of each call in `text` that `call` finds. */
+const callsOf = (text: string, call: RegExp): string[][] =>
+  [...text.matchAll(call)].flatMap((found) => {
+    const args = extractBalancedParenArgs(text, found.index + found[0].length - 1)?.args;
+    return args === undefined ? [] : [topLevelParts(args)];
+  });
+
+/**
+ * Whether JavaScript's `value` for the client's settings, or for their `credentials`, always has keys
+ * in it. What the code gives only when it has some (`key ? { … } : undefined`) doesn't count, nor
+ * a sign-in the SDK finds. A variable is followed to where `text` sets it.
+ */
+function jsGivesKeys(
+  text: string,
+  value: string,
+  isKey: (name: string, its: string) => boolean = (name) => name === "accessKeyId",
+  follows = 3,
+): boolean {
+  if (JS_KEYS_CALL.test(value)) return true;
+  if (/^\w+$/.test(value)) {
+    const set = new RegExp(`\\b(?:const|let|var)\\s+${value}\\b[^=;\\n]*=(?![=>])\\s*`).exec(text);
+    const [to] = set === null ? [] : topLevelParts(text.slice(set.index + set[0].length), true);
+    return to !== undefined && follows > 0 && jsGivesKeys(text, to, isKey, follows - 1);
+  }
+  const inner = /^\{([\s\S]*)\}[^{}]*$/.exec(value)?.[1];
+  if (inner === undefined) return false;
+  return topLevelParts(inner).some((part) => {
+    const spread = /^\.\.\.(\w+)$/.exec(part)?.[1];
+    if (spread !== undefined) return jsGivesKeys(text, spread, isKey, follows - 1);
+    const [, name, its] = /^["']?(\w+)["']?\s*(?::\s*([\s\S]*))?$/.exec(part) ?? [];
+    if (name === undefined) return false;
+    if (isKey(name, its ?? name)) return true;
+    return name === "credentials" && jsGivesKeys(text, its ?? name, isKey, follows);
+  });
+}
+
+/** Whether Python's `value` for a key is there without its variable, as far as `text` tells. */
+function pyGivesKey(text: string, value: string): boolean {
+  if (MAY_BE_MISSING.test(value)) return false;
+  const set = /^\w+$/.test(value) ? new RegExp(`^[ \\t]*${value}\\s*=\\s*(.*)$`, "m") : undefined;
+  return !MAY_BE_MISSING.test(set?.exec(text)?.[1] ?? "");
+}
+
+/** JavaScript that makes Google's own client, and what gives it a key: a file, or the key itself. */
+const JS_GOOGLE_CLIENT = /\bnew\s+(?:\w+\.)?Storage\s*\(/g;
+const JS_GOOGLE_KEY = /^(?:keyFilename|keyFile|credentials)$/;
+/** The same in Python. */
+const PY_GOOGLE_CLIENT = /\bstorage\.Client\s*\(/g;
+const PY_GOOGLE_FILE = /\bstorage\.Client\.from_service_account_(?:json|info)\s*\(/;
+const PY_GOOGLE_KEY = /^credentials\s*=\s*([\s\S]*)$/;
+const DJANGO_GOOGLE_KEYS = [
+  /^[ \t]*GS_CREDENTIALS\s*=\s*(.*)$/gm,
+  /["']credentials["']\s*:\s*(.*)$/gm,
+];
+
+/** What `text` of the app's own `file` does with its storage, for an app that signs in without keys. */
+export function storageCode(
+  file: string,
+  text: string,
+): {
+  readonly passesKeys: boolean;
+  readonly signsLinks: boolean;
+  readonly minio: boolean;
+  /** It gives Google's own client a key. */
+  readonly googleKeys: boolean;
+} {
+  const found = { signsLinks: SIGNS_LINKS.test(text), minio: MINIO_CLIENT.test(text) };
+  if (!file.endsWith(".py")) {
+    const code = text.replace(/\/\*[\s\S]*?\*\/|(?<=^|\s)\/\/.*$/gm, "");
+    return {
+      ...found,
+      passesKeys: [JS_S3_CLIENT, JS_SHARED_SETTINGS].some((call) =>
+        callsOf(code, call).some(([settings = ""]) => jsGivesKeys(code, settings)),
+      ),
+      googleKeys: callsOf(code, JS_GOOGLE_CLIENT).some(([settings = ""]) =>
+        jsGivesKeys(
+          code,
+          settings,
+          (name, its) => JS_GOOGLE_KEY.test(name) && !/^undefined$|\?[^?.]/.test(its),
+        ),
+      ),
+    };
+  }
+  const code = text.replace(/^[ \t]*#.*$/gm, "");
+  const keyIn = (args: readonly string[], pattern = PY_KEY) =>
+    args.some((arg) => {
+      const key = pattern.exec(arg)?.[1];
+      return key !== undefined && pyGivesKey(code, key);
+    });
+  const django = (patterns: readonly RegExp[]) =>
+    /(?:^|\/)settings(?:\.py$|\/)/.test(file) &&
+    patterns.some((pattern) =>
+      [...code.matchAll(pattern)].some(([, value = ""]) => !MAY_BE_MISSING.test(value)),
+    );
+  return {
+    ...found,
+    passesKeys:
+      callsOf(code, PY_CLIENT).some((args) => args.some((arg) => PY_S3.test(arg)) && keyIn(args)) ||
+      (/["']s3["']/.test(code) && callsOf(code, PY_SESSION).some((args) => keyIn(args))) ||
+      django(DJANGO_KEYS),
+    googleKeys:
+      PY_GOOGLE_FILE.test(code) ||
+      callsOf(code, PY_GOOGLE_CLIENT).some((args) => keyIn(args, PY_GOOGLE_KEY)) ||
+      django(DJANGO_GOOGLE_KEYS),
+  };
 }

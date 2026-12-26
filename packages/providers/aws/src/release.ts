@@ -118,14 +118,21 @@ for left in earlier() or []:
 if not until(lambda: earlier() == [], 5):
     stop("The release command of an earlier deploy still runs, or AWS didn't say whether it does.", ran=False)`;
 
-const RUN = `
+/** The step's program; with `appRole`, the end of the name of the role the app has, it gets that. */
+const run = (appRole: string | undefined) => `
 image, group = os.environ["IMAGE_URI"], os.environ["LOG_GROUP"]
 identity = aws("sts", "get-caller-identity")
 account, partition = identity["Account"], identity["Arn"].split(":")[1]
 names = os.environ["SECRET_NAMES"].split()
 words, clean = release_words(image, json.loads(os.environ["RELEASE_COMMAND"]), names)
 task = json.loads(os.environ["TASK_DEFINITION"])
-task["executionRoleArn"] = f"arn:{partition}:iam::{account}:role/{service}-ecs-exec"
+task["executionRoleArn"] = f"arn:{partition}:iam::{account}:role/{service}-ecs-exec"${
+  appRole === undefined
+    ? ""
+    : `
+# The role the app signs in to its bucket with.
+task["taskRoleArn"] = f"arn:{partition}:iam::{account}:role/{service}${appRole}"`
+}
 container = task["containerDefinitions"][0]
 container.update(image=image, entryPoint=words[:1], command=words[1:])
 secret = os.environ.get("APP_SECRET_ID")
@@ -212,6 +219,8 @@ export function awsReleaseSteps(input: {
   readonly secretNames: readonly string[];
   /** The Secrets Manager secret of the app's values, where that is their store. */
   readonly secretName: string | undefined;
+  /** The end of the name of the app's own role, when it has one. */
+  readonly appRole: string | undefined;
   /** The step that signs in to AWS once more. */
   readonly signIn: string;
 }): string {
@@ -233,7 +242,7 @@ ${input.signIn}
         shell: python3 -u {0}
         env:${place}${line("LOG_GROUP", input.logGroup)}${line("RELEASE_COMMAND", JSON.stringify(input.release.command))}${line("SECRET_NAMES", input.secretNames.join(" "))}${input.secretName === undefined ? "" : line("APP_SECRET_ID", input.secretName)}${line("TASK_DEFINITION", JSON.stringify(input.taskDefinition))}
         run: |
-${block(`${program}${ASKING}${RUN}`)}
+${block(`${program}${ASKING}${run(input.appRole)}`)}
 
 ${input.signIn}
 `;

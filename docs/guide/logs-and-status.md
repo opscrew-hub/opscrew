@@ -28,7 +28,7 @@ back they go.
 | Flag | What it does |
 |---|---|
 | `--follow` | After the lines read, shows new ones as they arrive, until you stop it with Ctrl+C |
-| `--service <name>` | Another part of the app: a worker, a cron job or a service by its name in `opscrew/plan.yaml` (such as `db`), `cron` for the cron jobs, or `edge` for the reverse proxy in front of the app. Without it, the web process (`app`) |
+| `--service <name>` | Another part of the app: a worker, a cron job or a service by its name in `opscrew/plan.yaml` (such as `db`), `cron` for the cron jobs, `edge` for the reverse proxy in front of the app, or on a [Docker Swarm](docker-swarm.md#reading-logs) also `release` and `<service>-init`. Without it, the web process (`app`) |
 | `--since <duration>` | Only the lines of the last `30s`, `15m`, `2h` or `3d` |
 | `--tail <lines>` | How many of the latest lines (200 without it); on [Cloudflare](https://www.cloudflare.com/)'s hosting, requests |
 | `--failed` | The lines OpsCrew kept of the last copy that failed its checks in a deploy (see [below](#a-failed-deploys-lines)); not with `--follow` or `--since` |
@@ -39,8 +39,10 @@ A name `--service` doesn't know is refused, and the refusal lists the names the 
 - **The cron jobs** run in one container, so `--service <job>` and `--service cron` both show the
   lines of every cron job.
 - **The edge** on a server is the reverse proxy every OpsCrew app on that server shares, so its lines
-  are of all of them. In [a Portainer](portainer-target.md), `edge` exists only when the stack's web
-  mode is `caddy`: it is then the [Caddy](https://caddyserver.com/) in the app's own stack. With
+  are of all of them. In a standalone [Portainer](portainer-target.md), `edge` exists only when the
+  stack's web mode is `caddy`: it is then the [Caddy](https://caddyserver.com/) in the app's own
+  stack. On a [Docker Swarm](docker-swarm.md#reading-logs) (Portainer or your own Swarm over SSH),
+  every web app's stack has `edge` (its Caddy). With
   [OpenLiteSpeed](reverse-proxy.md#openlitespeed), `edge` shows OpsCrew's checks before each
   restart; OpenLiteSpeed writes its own errors to a file in its container, which `logs` doesn't
   read.
@@ -64,15 +66,19 @@ successful deploy leaves them, so check the time. When none are kept, `logs --fa
 
 [A Portainer](portainer-target.md), [Cloudflare's hosting](cloudflare-hosting.md) and
 [GitHub Pages](github-pages.md) keep none: OpsCrew has no shell in a Portainer, and a site's
-deploy starts no copy that could fail a health check.
+deploy starts no copy that could fail a health check. On a
+[Docker Swarm](docker-swarm.md#reading-logs), OpsCrew keeps no separate `.failed-deploy/` files
+either: Swarm rolls failed tasks back itself and keeps the logs of the finished tasks Swarm still
+keeps on each service (including `--service release` and `--service <service>-init`).
 
 ### Where the lines come from
 
 | Where the app runs | How `logs` reads |
 |---|---|
 | A server OpsCrew created | `docker logs` over SSH, as the `deploy` user with the project's deploy key, as `status` does |
-| [Your own server](own-server.md) | `docker logs` over SSH, through the login OpsCrew uses there |
+| [Your own server](own-server.md) | `docker logs` over SSH (standalone Compose) or `docker service logs` on the manager ([your own Swarm](docker-swarm.md#reading-logs)), through the login OpsCrew uses there |
 | [A Portainer](portainer-target.md) | [Docker](https://www.docker.com/)'s API through Portainer, with `PORTAINER_API_KEY` |
+| [A Docker Swarm](docker-swarm.md#reading-logs) (your own over SSH or Portainer) | `docker service logs` on the manager over SSH, or Docker's service logs API through Portainer (all nodes, including the finished tasks Swarm still keeps) |
 | [Your computer](localhost.md) | Your local Docker |
 | [Cloudflare's hosting](cloudflare-hosting.md), server-rendered | Cloudflare's logs of the Worker's requests; `--follow` uses Cloudflare's live tail |
 | Cloudflare's hosting with a static site, and [GitHub Pages](github-pages.md) | No request logs: the last deploy runs instead |

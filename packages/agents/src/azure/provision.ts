@@ -50,6 +50,7 @@ import { managedCloudVariableInputs } from "../provision/publish";
 import { type RunningCompute, runningVariables } from "../provision/running-variables";
 import type { ProvisionServices } from "../provision/types";
 import { addedProcesses, keepProcesses, mergeFirstText } from "../shared/added-processes";
+import { type BucketDrop, findKeptBucket, requireBucketKept } from "../shared/cloud-bucket-life";
 import { resizedServerTexts } from "../shared/cloud-data";
 import { cloudWorkerAndJobNames, cloudWorkersAndJobs } from "../shared/cloud-jobs";
 import { provisionOfStopped } from "../shared/cloud-parts";
@@ -76,6 +77,7 @@ import {
 import { AZURE_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
 import { managedAddresses } from "../shared/managed-services";
 import { releaseTaskText, serverReleaseText } from "../shared/release-task";
+import { type RunEnd, sayingAtTheEnd } from "../shared/run-end";
 import { fileRulesInput } from "../snapshot/cloud-files-rules";
 import { deletesOldVersions, fileVersionsText } from "../snapshot/cloud-files-text";
 import { deletedParts, deployedParts, partsOfTarget, plannedChanges } from "./deployed";
@@ -120,6 +122,8 @@ export interface AzureProvisionResult {
   readonly dnsRecords: readonly ManagedDnsRecord[];
   /** The Cloudflare records plan's hash while it waits for approval (`planOnly`). */
   readonly dnsPlanHash?: string;
+  /** What a script passes to `--confirm` when this plan deletes the app's files. */
+  readonly typedName?: string;
   /** The domain is bound to the app (its binding rendered in this run's last plan). */
   readonly domainBound: boolean;
   /**
@@ -246,7 +250,7 @@ const NAME_TAKEN =
 /** What to do when a name the app needs at Azure is taken, from the failed apply's `log`. */
 function nameTakenAdvice(log: string, appName: string, group: string): string | undefined {
   if (!NAME_TAKEN.test(log)) return undefined;
-  return `A name that the app needs at Azure is taken: the message above names it. The names have a part of their own for your subscription, app and environment, so it is probably left from an earlier deployment of this app: look for it in the Azure portal, in the resource group ${group}. If you need nothing in it, data included, delete it there (Azure can hold a deleted name for some days). Otherwise the app needs another name than ${appName}: run \`opscrew destroy\`, which deletes what OpsCrew made for it so far, data included, and change \`app.name\` in \`opscrew/plan.yaml\`. OpsCrew then plans everything under the new name.`;
+  return `A name that the app needs at Azure is taken: the message above names it. The names have a part of their own for your subscription, app and environment, so it is probably left from an earlier deployment of this app: look for it in the Azure portal, in the resource group ${group}. If you need nothing in it, data included, delete it there (Azure can hold a deleted name for some days). Otherwise the app needs another name than ${appName}: run \`opscrew destroy --delete-data\`, which deletes what OpsCrew made for it so far, data and files included, and change \`app.name\` in \`opscrew/plan.yaml\`. OpsCrew then plans everything under the new name.`;
 }
 
 /** One infrastructure plan, approved by its hash and applied (unless it changes nothing). */
@@ -255,6 +259,8 @@ interface Round {
   policyResults: readonly PolicyResult[];
   applyResult?: IacApplyResult;
   outputs: Record<string, unknown>;
+  /** The app's files that the plan deletes, while it waits for its approval. */
+  dropped?: BucketDrop;
   /** The domain's binding round was not approved: its plan is saved for a later `--approve`. */
   unapproved?: true;
 }
@@ -268,9 +274,17 @@ interface Round {
  * holds them, so the run that writes them plans the binding next, approved by its own hash. With
  * the domain on Cloudflare and no zone, stops before anything changes.
  */
-export async function runAzureProvision(
+export function runAzureProvision(
+  deps: PhaseDeps,
+  options: RunAzureProvisionOptions,
+): Promise<AzureProvisionResult> {
+  return sayingAtTheEnd(deps, (end) => provision(deps, options, end));
+}
+
+async function provision(
   phase: PhaseDeps,
   options: RunAzureProvisionOptions,
+  end: RunEnd,
 ): Promise<AzureProvisionResult> {
   const deps: PhaseDeps = { ...phase, env: azureEngineEnv(phase.env) };
   const plan = options.plan ?? (await readArtifact("plan", deps.paths.files.plan));
@@ -509,8 +523,23 @@ export async function runAzureProvision(
   if (added !== undefined) deps.reporter.info(added);
   renderedFiles.add(plan.cicd.workflowPath);
 
+  const keptBucket = await findKeptBucket(deps, {
+    plan,
+    connector,
+    region: target.region,
+    held,
+    outputs: before,
+  });
+  const fileRules = {
+    ...keptBucket.input,
+    ...(await fileRulesInput(deps, {
+      plan,
+      connector,
+      outputs: keptBucket.outputs,
+      held: keptBucket.held,
+    })),
+  };
   let mergeFirst: string | undefined;
-  const fileRules = await fileRulesInput(deps, { plan, connector, outputs: before, held });
 
   /** `binding` marks the round that follows the records, after this run already applied once. */
   const round = async (bind: boolean, binding = false): Promise<Round> => {
@@ -563,6 +592,15 @@ export async function runAzureProvision(
         { hint: refused.hint },
       );
     }
+    const dropped = await requireBucketKept(deps, plan, planSummary.changes, {
+      planOnly: options.planOnly,
+      connector,
+      region: target.region,
+      state: planned.state,
+      end,
+      // The round before the domain's binding took it into the state.
+      kept: binding ? undefined : keptBucket.input.keptBucket,
+    });
 
     const policyResults = evaluatePlanPolicies(planSummary.planJson, plan);
     const failures = blockingPolicyFailures(policyResults);
@@ -610,19 +648,24 @@ export async function runAzureProvision(
       }
       for (const text of stop.texts) deps.reporter.info(text);
       // What an earlier apply left in the state.
-      return { planSummary, policyResults, outputs: earlier };
+      return {
+        planSummary,
+        policyResults,
+        outputs: earlier,
+        ...(dropped === undefined ? {} : { dropped }),
+      };
     }
 
     const deletes = planSummary.hasDestroy || deletesOldVersions(planSummary);
     const approvalTitle = `Apply Azure ${target.preset} plan for ${plan.app.name} (${target.region})`;
-    const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${lost === "" ? "" : ` ${lost}`}${stop.texts.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${releaseTaskText(plan, planSummary)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${binding ? "" : await managedValuesText(values, withCache(earlier), STORE)}`;
+    const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${dropped?.text ?? ""}${binding ? "" : keptBucket.text}${lost === "" ? "" : ` ${lost}`}${stop.texts.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${releaseTaskText(plan, planSummary)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${binding ? "" : await managedValuesText(values, withCache(earlier), STORE)}`;
     const decision = await deps.approvals.request({
       kind: "iac-apply",
       title: approvalTitle,
       details: approvalDetails,
       planHash: planSummary.planHash,
       policy: policyResults,
-      ...(deletes ? { allowDestroy: true, confirmPhrase: plan.app.name } : {}),
+      ...(deletes ? { allowDestroy: true, confirmPhrase: dropped?.name ?? plan.app.name } : {}),
     });
     // The run already applied its first plan and wrote the records: the binding waits for its own
     // approval, by the saved plan's hash, instead of failing as if nothing had changed.
@@ -640,6 +683,7 @@ export async function runAzureProvision(
     });
 
     if (!binding) await values.keep();
+    await dropped?.empty(planSummary.planHash);
     deps.reporter.step("Applying approved Azure plan");
     const applyResult = await options.engine.apply(
       infraDir,
@@ -748,6 +792,7 @@ export async function runAzureProvision(
     dnsRecords: dns.records,
     ...(dns.pendingHash === undefined ? {} : { dnsPlanHash: dns.pendingHash }),
     domainBound: bound,
+    ...(planOnly && last.dropped !== undefined ? { typedName: last.dropped.name } : {}),
     ...(bindingPlanHash === undefined ? {} : { bindingPlanHash }),
     ...(mergeFirst === undefined ? {} : { mergeFirst }),
   };

@@ -25,10 +25,13 @@ import type {
   ManagedRunningApp,
   ManagedRunningVariable,
 } from "@opscrew/contracts";
+import type { AwsTarget } from "@opscrew/plan-schema";
 import { awsAppParts, type RestCall, startAwsApp, stopAwsApp } from "./app-stop";
+import { awsFilesBucket, emptyAwsBucket, readAwsBucket } from "./bucket";
 import { runAwsDataTask } from "./data-task";
 import { awsDatabaseCopies } from "./database-copy";
 import { AWS_JOB_FAMILY } from "./ecs-task";
+import { awsNamesBucket } from "./file-access";
 import { awsFileRules, awsFileStore, type Tools } from "./file-store";
 
 /** Standalone user-facing error matching OpsCrew's `{ code, message, hint }` contract without importing `@opscrew/core`. */
@@ -740,6 +743,16 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     }
   }
 
+  /** The account the credentials belong to. */
+  async function accountId(): Promise<string> {
+    const { ok, accountId: account, error } = await verifyCredentials();
+    if (ok && account !== undefined) return account;
+    throw new AwsProviderError(
+      "CREDENTIALS_INVALID",
+      error ?? "AWS didn't say whose access this is.",
+    );
+  }
+
   return {
     verifyCredentials,
 
@@ -1140,6 +1153,20 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     runDataTask: (input) => runAwsDataTask({ call: callJsonApi, deps, sleep }, input),
 
     fileStore: ({ region, files }) => awsFileStore(s3Tools(region), files),
+
+    async bucket({ target, name, ...input }) {
+      const own = awsNamesBucket(target as AwsTarget);
+      if (name === undefined && !own) return undefined;
+      const account = await accountId();
+      return readAwsBucket(
+        { ...s3Tools(input.region), query: callQueryApi, now },
+        { ...input, account, name: name ?? awsFilesBucket(account, input.region, input) },
+      );
+    },
+
+    async emptyBucket({ region, name, remove }) {
+      await emptyAwsBucket(s3Tools(region), { name, remove, account: await accountId() });
+    },
 
     fileRules: ({ region, outputs }) => awsFileRules(s3Tools(region), outputs.uploads_bucket_name),
     ...awsDatabaseCopies({

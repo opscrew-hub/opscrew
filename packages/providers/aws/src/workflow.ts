@@ -33,6 +33,7 @@ import {
   ecsWorkerStopTimeout,
   ecsWorkerTaskSettings,
 } from "./ecs-task";
+import { awsAppBucket, ECS_APP_ROLE_SUFFIX } from "./file-access";
 import { PLACEHOLDER_IMAGE } from "./hcl";
 import { type AwsProcessSteps, limitContainer, processSteps } from "./processes";
 import {
@@ -301,9 +302,17 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): { check: string; deploy: 
   const secretsFilter = hasSecrets
     ? " | .containerDefinitions[0].secrets |= map(.valueFrom = $secret + .valueFrom)"
     : "";
+  // The role the app signs in to its bucket with.
+  const [roleArg, roleFilter] =
+    awsAppBucket(target) === undefined
+      ? ["", ""]
+      : [
+          ` \\\n            --arg task "arn:$PARTITION:iam::$ACCOUNT_ID:role/$SERVICE_NAME${ECS_APP_ROLE_SUFFIX}"`,
+          ".taskRoleArn = $task | ",
+        ];
   const fill = `jq --arg img "$IMAGE_URI" \\
-            --arg exec "arn:$PARTITION:iam::$ACCOUNT_ID:role/$SERVICE_NAME-ecs-exec"${secretsArg} \\
-            '.executionRoleArn = $exec | .containerDefinitions[0].image = $img${secretsFilter}' > task-definition.json`;
+            --arg exec "arn:$PARTITION:iam::$ACCOUNT_ID:role/$SERVICE_NAME-ecs-exec"${roleArg}${secretsArg} \\
+            '.executionRoleArn = $exec | ${roleFilter}.containerDefinitions[0].image = $img${secretsFilter}' > task-definition.json`;
   // Every service is pointed at its revision before the job waits, so the rollouts run together.
   const workersRollout =
     workers.length === 0
@@ -382,6 +391,7 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): { check: string; deploy: 
               environment: appEnv,
             }),
           ),
+          appRole: awsAppBucket(target) === undefined ? undefined : ECS_APP_ROLE_SUFFIX,
           secretNames: secrets.names,
           secretName:
             hasSecrets && secrets.store === "secrets-manager" ? secrets.secretName : undefined,

@@ -720,6 +720,30 @@
           "required": ["client", "presignedUploads", "variables"],
           "additionalProperties": false
         },
+        "googleStorage": {
+          "type": "object",
+          "properties": {
+            "client": {
+              "type": "string",
+              "minLength": 1
+            },
+            "presignedUploads": {
+              "type": "boolean"
+            },
+            "signsLinks": {
+              "type": "boolean"
+            },
+            "variables": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+              }
+            }
+          },
+          "required": ["client", "presignedUploads", "signsLinks", "variables"],
+          "additionalProperties": false
+        },
         "statelessIssues": {
           "minItems": 1,
           "type": "array",

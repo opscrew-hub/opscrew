@@ -17,6 +17,8 @@ import { commandFlags } from "../environments/choice";
 import { runGcpRotateSecrets } from "../gcp/operations";
 import { recordManagedValues } from "../provision/managed-values";
 import { changeGenerated } from "../shared/app-secrets";
+import { storageKeyVariables } from "../shared/cloud-bucket";
+import type { DispatchRepository } from "../shared/deploy-run";
 import {
   isCloudHost,
   managedCloudName,
@@ -34,6 +36,7 @@ import {
   rotateCloudDatabase,
   rotateHostDatabase,
 } from "./cloud-database";
+import { CLOUD_STORAGE, noStorageKey, rotateCloudStorageKey } from "./cloud-storage";
 
 export interface CloudRotationOptions {
   /** `--undo` and `--drop-previous`, refused: no old value is kept. */
@@ -41,6 +44,9 @@ export interface CloudRotationOptions {
   dropPrevious?: boolean;
   /** Reads the infrastructure's outputs, such as the Key Vault's address (a fake in tests). */
   engine?: IacEngine;
+  /** The app's repository, for `storage`, which deploys the new key before it deletes the old one. */
+  github?: () => Promise<DispatchRepository>;
+  sleep?: (ms: number) => Promise<void>;
 }
 
 /**
@@ -109,7 +115,9 @@ export async function rotateCloudAppSecrets(
   const cloud = managedCloudName(plan.target.provider) ?? plan.target.provider;
   const flags = await commandFlags(root, environment, app);
   const database = names.length === 1 && names[0] === CLOUD_DATABASE;
+  const storage = names.length === 1 && names[0] === CLOUD_STORAGE;
   const keepsOld = options.undo !== true && options.dropPrevious !== true;
+  if (storage && storageKeyVariables(plan) === undefined) throw noStorageKey(plan, cloud, flags);
   if (isCloudHost(plan) && database && keepsOld) {
     const { engine } = options;
     await requireOwnPlace(deps, plan, { command: `rotate ${CLOUD_DATABASE}` });
@@ -130,7 +138,7 @@ export async function rotateCloudAppSecrets(
       `To go back, set the variable to its old value in this terminal and run \`opscrew rotate app:<NAME>${flags}\`.`,
     );
   }
-  const variables = database ? [] : chosen(plan, names, cloud, flags);
+  const variables = database || storage ? [] : chosen(plan, names, cloud, flags);
   if (!(await managedDeployed(deps.paths, plan))) {
     throw await noManagedState(deps, plan, "OpsCrew can't tell whether the secrets exist there");
   }
@@ -140,6 +148,7 @@ export async function rotateCloudAppSecrets(
     const { engine } = options;
     return rotateCloudDatabase(deps, plan, { flags, ...(engine === undefined ? {} : { engine }) });
   }
+  if (storage) return rotateCloudStorageKey(deps, plan, { ...options, flags });
   const given = (name: string) => deps.env[name] ?? "";
   const missing = variables.filter((name) => given(name) === "" && !generates(plan, name));
   if (missing.length > 0) {
@@ -232,6 +241,19 @@ export function refuseCloudRotation(
 export function cloudRotationLine(plan: DeployPlan, flags: string): string | undefined {
   const cloud = managedCloudName(plan.target.provider);
   const known = secretsOf(plan);
-  if (cloud === undefined || isCloudHost(plan) || known.length === 0) return undefined;
-  return `The app's secrets on ${cloud} (${listText(known)}) are in its own store: set one to its new value in this terminal, then \`opscrew rotate app:<NAME>${flags}\` writes it there. For one OpsCrew generates it makes the new value itself, and \`opscrew rotate ${CLOUD_DATABASE}${flags}\` gives the app's database a new password.`;
+  const key =
+    storageKeyVariables(plan) === undefined
+      ? []
+      : [
+          `\`opscrew rotate ${CLOUD_STORAGE}${flags}\` replaces the key that the app's S3 client signs in to its bucket with, deploys the app and deletes the old key.`,
+        ];
+  if (cloud === undefined || isCloudHost(plan)) return undefined;
+  const secrets =
+    known.length === 0
+      ? []
+      : [
+          `The app's secrets on ${cloud} (${listText(known)}) are in its own store: set one to its new value in this terminal, then \`opscrew rotate app:<NAME>${flags}\` writes it there. For one OpsCrew generates it makes the new value itself, and \`opscrew rotate ${CLOUD_DATABASE}${flags}\` gives the app's database a new password.`,
+        ];
+  const lines = [...secrets, ...key];
+  return lines.length === 0 ? undefined : lines.join(" ");
 }

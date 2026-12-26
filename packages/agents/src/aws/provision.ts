@@ -62,6 +62,7 @@ import {
   hostValues,
   type LeftPlace,
   lackingVariables,
+  leftStorageKeys,
   type ManagedStore,
   type ManagedValue,
   managedBuildInputs,
@@ -78,6 +79,7 @@ import type { ProvisionServices } from "../provision/types";
 import { ensureDeployKey, writePlanIfChanged } from "../shared";
 import { addedProcesses, keepProcesses, mergeFirstText } from "../shared/added-processes";
 import type { AppEnvironment } from "../shared/app-env";
+import { findKeptBucket, requireBucketKept, switchApprovalText } from "../shared/cloud-bucket-life";
 import { deletedDataTexts, resizedServerTexts } from "../shared/cloud-data";
 import { cloudWorkerAndJobNames, cloudWorkersAndJobs, withRunJobs } from "../shared/cloud-jobs";
 import { provisionOfStopped } from "../shared/cloud-parts";
@@ -104,6 +106,7 @@ import { AWS_RENDERED_FILES, removedText, removeUnrendered } from "../shared/man
 import { deployedResources } from "../shared/managed-place";
 import { managedAppServices } from "../shared/managed-services";
 import { releaseTaskText, serverReleaseText } from "../shared/release-task";
+import { type RunEnd, sayingAtTheEnd } from "../shared/run-end";
 import { isWordPressSite } from "../shared/wordpress-site";
 import { fileRulesInput } from "../snapshot/cloud-files-rules";
 import { deletesOldVersions, fileVersionsText } from "../snapshot/cloud-files-text";
@@ -1311,9 +1314,17 @@ function createdBeforeServerDeploy(summary: PlanSummary): boolean {
  * records plan approved by its own hash. With the domain on Cloudflare and no zone, stops before
  * anything changes.
  */
-export async function runAwsProvision(
+export function runAwsProvision(
   deps: PhaseDeps,
   options: RunAwsProvisionOptions,
+): Promise<AwsProvisionResult> {
+  return sayingAtTheEnd(deps, (end) => provision(deps, options, end));
+}
+
+async function provision(
+  deps: PhaseDeps,
+  options: RunAwsProvisionOptions,
+  end: RunEnd,
 ): Promise<AwsProvisionResult> {
   const plan = options.plan ?? (await readArtifact("plan", deps.paths.files.plan));
   const target = requireAwsTarget(plan);
@@ -1505,6 +1516,13 @@ export async function runAwsProvision(
       ),
     );
   }
+  const keptBucket = await findKeptBucket(deps, {
+    plan,
+    connector,
+    region: target.region,
+    held,
+    outputs: previous,
+  });
   const hclInput = {
     appName: plan.app.name,
     environment: deps.paths.environment,
@@ -1534,7 +1552,13 @@ export async function runAwsProvision(
     // CloudFront's probe rule leaves a WordPress site's sign-in open (T8313).
     ...((await isWordPressSite(deps.paths)) ? { wordpress: true } : {}),
     ...probeRenderInputs(plan),
-    ...(await fileRulesInput(deps, { plan, connector, outputs: previous, held })),
+    ...keptBucket.input,
+    ...(await fileRulesInput(deps, {
+      plan,
+      connector,
+      outputs: keptBucket.outputs,
+      held: keptBucket.held,
+    })),
     ...(await deployedDatabaseInput(deps, {
       plan,
       connector,
@@ -1681,6 +1705,14 @@ export async function runAwsProvision(
   });
   stop.requireSame(planned);
   const planSummary = planned.summary;
+  const dropped = await requireBucketKept(deps, plan, planSummary.changes, {
+    planOnly: options.planOnly,
+    connector,
+    region: target.region,
+    state: planned.state,
+    end,
+    kept: keptBucket.input.keptBucket,
+  });
   if (ec2Compose && createdBeforeServerDeploy(planSummary)) {
     deps.reporter.warn(
       `The ec2-compose host was created before OpsCrew deployed it over SSH, so it has no deploy key and a deploy can't reach it. ${replaceHostHint(plan.infra.dir)}`,
@@ -1749,9 +1781,20 @@ export async function runAwsProvision(
   // Saved like a server target's plan, so the hash shown can be approved by a later run.
   await saveManagedPlan(deps, planned, policyResults);
   const mergeFirst = mergeFirstText(planSummary, plan.cicd.workflowPath);
+  if (!ec2Compose) {
+    const old = await leftStorageKeys(deps, {
+      plan,
+      connector: reader,
+      region,
+      store: STORE,
+      outputs: previous,
+      kept: true,
+    });
+    if (old !== undefined) deps.reporter.warn(old);
+  }
   const effects = [
     ...(mergeFirst === undefined ? [] : [mergeFirst]),
-    ...deletedDataTexts(plan, planSummary.changes),
+    ...deletedDataTexts(planSummary.changes),
     ...resizedServerTexts(planSummary),
     ...stop.texts,
   ];
@@ -1765,9 +1808,9 @@ export async function runAwsProvision(
     target.components.compute?.config.allowScaleInRemoval === true;
   const requiresDestroyApproval =
     planSummary.hasDestroy || scaleInRemoval || deletesOldVersions(planSummary);
-  const confirmPhrase = scaleInRemoval
-    ? `${plan.app.name}-${deps.paths.environment}`
-    : plan.app.name;
+  const confirmPhrase =
+    dropped?.name ??
+    (scaleInRemoval ? `${plan.app.name}-${deps.paths.environment}` : plan.app.name);
   if (options.planOnly === true) {
     for (const text of effects) deps.reporter.warn(text);
     // The records plan of what an earlier apply left in the state, so a script can approve it too.
@@ -1813,8 +1856,17 @@ export async function runAwsProvision(
     };
   }
 
+  // A server reads its settings at a deploy; every other compute, as a copy of the app starts.
+  const creates = planSummary.changes.some(
+    ({ type, name, action }) =>
+      type === "aws_s3_bucket" && name === "uploads" && action === "create",
+  );
+  const filesText =
+    runs === undefined || ec2Compose
+      ? ""
+      : await switchApprovalText(plan, { outputs: previous, values, creates });
   const approvalTitle = `Apply AWS ${target.preset} plan for ${plan.app.name} (${target.region})`;
-  const baseDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${effects.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${releaseTaskText(plan, planSummary)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${await managedValuesText(values, previous, STORE)}`;
+  const baseDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${dropped?.text ?? ""}${keptBucket.text}${effects.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${releaseTaskText(plan, planSummary)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${await managedValuesText(values, previous, STORE)}${filesText}`;
   const approvalDetails =
     autoscale === undefined ? baseDetails : `${baseDetails} ${autoscale.summary}`;
   const decision = await deps.approvals.request({
@@ -1866,6 +1918,7 @@ export async function runAwsProvision(
       });
     }
   }
+  await dropped?.empty(planSummary.planHash);
   deps.reporter.step("Applying approved AWS plan");
   const applyResult = await options.engine.apply(
     infraDir,

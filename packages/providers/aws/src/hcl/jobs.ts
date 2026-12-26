@@ -16,6 +16,7 @@ import {
   ecsTaskSettings,
   ecsWeb,
 } from "../ecs-task";
+import { awsAppBucket } from "../file-access";
 import { cloudFrontLive } from "./cloudfront";
 import {
   contextSecrets,
@@ -204,7 +205,7 @@ locals {
 resource "aws_ecs_task_definition" "job" {
   for_each = local.jobs
 
-${ecsTaskDefinitionBody(`"\${local.resource_name}${AWS_JOB_FAMILY}\${each.key}"`, task, placeholder, { cpu: "each.value.cpu", memory: "each.value.memory" })}
+${ecsTaskDefinitionBody(`"\${local.resource_name}${AWS_JOB_FAMILY}\${each.key}"`, task, placeholder, { cpu: "each.value.cpu", memory: "each.value.memory" }, awsAppBucket(ctx.target) !== undefined)}
   skip_destroy = true
 }
 ${scheduleRole(

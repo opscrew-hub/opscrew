@@ -2,16 +2,19 @@
  * The commands of an app that AWS, Azure or Google Cloud runs, as typed in a terminal (issue #531):
  * what OpsCrew doesn't do there is refused plainly, before anything is read or changed.
  */
+import type { DestroyOptions, DestroyResult, PhaseDeps } from "@opscrew/agents";
 import {
   CLOUD_FACTS,
   MANAGED_CLOUDS,
   managedCloudProject,
   withAppSecret,
+  writeManagedState,
 } from "@opscrew/agents/testing";
 import { resolveProjectPaths } from "@opscrew/core";
 import { writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { projectContext, run, type TempProject, tempProject } from "../ui/__fixtures__/harness";
+import { runDestroyCommand } from "./destroy";
 
 let project: TempProject | undefined;
 afterEach(async () => {
@@ -90,5 +93,54 @@ describe.each(MANAGED_CLOUDS)("the commands on %s", (id) => {
     const one = await command("rotate", "app:APP_SECRET");
     expect(one.code).not.toBe(0);
     expect(one.errors).toContain(`This computer holds no state of prod's resources on ${name}`);
+  });
+});
+
+describe.each(MANAGED_CLOUDS)("109 the flags for the app's bucket on %s", (id) => {
+  const type = {
+    aws: "aws_s3_bucket",
+    azure: "azurerm_storage_account",
+    gcp: "google_storage_bucket",
+  }[id];
+  async function deployed() {
+    project = await tempProject();
+    const { plan } = await managedCloudProject(id, { deployed: false, edit: withAppSecret });
+    const paths = resolveProjectPaths(project.root, { env: project.env });
+    await writeArtifact("plan", paths.files.plan, plan);
+    const attributes = { name: "the-apps-files", bucket: "the-apps-files" };
+    const instances = [{ schema_version: 0, attributes }];
+    await writeManagedState({ paths }, plan, {
+      resources: [
+        { mode: "managed", type, name: id === "aws" ? "uploads" : "app", provider: "", instances },
+      ],
+    });
+    return projectContext(project);
+  }
+
+  it("destroy takes --delete-data, and passes it on", async () => {
+    const asked: DestroyOptions[] = [];
+    const destroy = async (_deps: PhaseDeps, options: DestroyOptions): Promise<DestroyResult> => {
+      asked.push(options);
+      return { destroyed: [], secretsRemoved: [], remaining: ["The bucket stays."] };
+    };
+    const ctx = await deployed();
+    await runDestroyCommand(ctx, { deleteData: true, confirm: ["shop-api"] }, destroy);
+    expect(asked).toMatchObject([{ deleteData: true }]);
+    await expect(
+      runDestroyCommand(ctx, { undoHost: true, confirm: ["shop-api"] }, destroy),
+    ).rejects.toMatchObject({ exitCode: 2 });
+    expect(ctx.errors).toContain("--undo-host applies only to a server you already own");
+    expect(asked).toHaveLength(1);
+  });
+
+  it("provision takes the bucket's name with --confirm, and no other", async () => {
+    const hash = "a".repeat(64);
+    const script = ["provision", "--approve", hash, "--confirm"];
+    const ctx = await deployed();
+    await run(ctx, ...script, "the-apps-files");
+    expect(ctx.errors).not.toContain("does not match");
+    const other = projectContext(project as TempProject);
+    await run(other, ...script, "somebody-elses-files");
+    expect(other.errors).toContain("--confirm somebody-elses-files does not match");
   });
 });

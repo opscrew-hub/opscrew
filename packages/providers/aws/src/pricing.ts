@@ -109,6 +109,12 @@ export const AWS_UNIT_RATES_USD = {
   /** Secrets Manager single bundled JSON secret ($0.40/mo) vs SSM Parameter Store Standard ($0). */
   secretsManagerSingleMonthly: 0.4,
   ssmStandardMonthly: 0,
+  /** S3 Standard, first 50 TB, and its requests; traffic to the internet after the free 100 GB. */
+  s3GbMonthly: 0.023,
+  s3PerThousandWrites: 0.005,
+  s3PerThousandReads: 0.0004,
+  egressPerGb: { default: 0.09, "ap-southeast-1": 0.12 } as Readonly<Record<string, number>>,
+  freeEgressGb: 100,
   /** Route 53 hosted zone ($0.50/mo); Cloudflare DNS stays $0 on AWS. */
   route53ZoneMonthly: 0.5,
   /** CloudWatch Logs within 5 GB free tier ($0) vs paid ingestion estimate; Managed Grafana editor ($9/user/mo). */
