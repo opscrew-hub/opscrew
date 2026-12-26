@@ -35,6 +35,7 @@ import {
   withCronNeeds,
   withServerFor,
 } from "../design/cloud-processes";
+import { chooseCloudBucket } from "../design/cloud-storage";
 import { withDatabaseTls } from "../design/database-tls";
 import { computeRuns } from "../design/idle-processes";
 import { withManagedApp } from "../design/managed-app";
@@ -75,12 +76,13 @@ interface WorkerLoad {
 }
 
 /**
- * `target` with the bucket an earlier OpsCrew planned for the app (0.2.17 and before): a design
- * without it would have the next provision delete the bucket and its files.
+ * `target` with the bucket of an earlier plan that the app isn't connected to: a design without it
+ * would have the next provision delete the bucket and its files.
  */
-function withKeptBucket(target: AwsTarget, previous: DeployPlan | undefined): AwsTarget {
-  const storage =
-    previous?.target.provider === "aws" ? previous.target.components.storage : undefined;
+function withKeptBucket(
+  target: AwsTarget,
+  storage: AwsTarget["components"][string] | undefined,
+): AwsTarget {
   return storage === undefined
     ? target
     : { ...target, components: { ...target.components, storage } };
@@ -270,6 +272,15 @@ export async function runAwsDesign(
   const running = processes.all.workers.filter((worker) => worker.enabled);
   const load = workerLoad(running);
 
+  const files = await chooseCloudBucket(deps, {
+    cloud: "AWS",
+    provider: "aws",
+    resource: { type: "aws_s3_bucket", name: "uploads", attribute: "bucket" },
+    facts,
+    requirements,
+    previous,
+  });
+
   const recommendedPreset = defaultPresetFor(requirements);
   const designedByPreset = new Map<
     AwsPreset,
@@ -290,8 +301,9 @@ export async function runAwsDesign(
       preset,
       runsWorkers: processes.any,
       ...probeRuleOff,
+      ...(files.make === undefined ? {} : { appBucket: files.make }),
     });
-    const designed = withKeptBucket(AwsTargetSchema.parse(raw.target), previous);
+    const designed = withKeptBucket(AwsTargetSchema.parse(raw.target), files.keep);
     // Each option's price is that of a server which holds them.
     const sized = AwsTargetSchema.parse(
       withServerFor(plugin, { target: designed, processes, previous }).target,
@@ -369,7 +381,7 @@ export async function runAwsDesign(
     throw new OpsCrewError("INTERNAL", `Missing designed preset "${chosenPreset}".`);
   }
   let finalTarget = withKeptGuardrails(baseDesign.target, previous);
-  const warnings: string[] = [...baseDesign.costTrapWarnings];
+  const warnings: string[] = [...baseDesign.costTrapWarnings, ...files.warnings];
   const lines: string[] = [...baseDesign.notes];
   let appliedOverrides: readonly { component: string; field: string; value: string }[] = [];
 

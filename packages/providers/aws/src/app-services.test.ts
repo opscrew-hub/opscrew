@@ -192,7 +192,7 @@ describe("the database and cache OpsCrew makes on AWS (#540)", () => {
     const { target, warnings } = design(["clickhouse", "s3"]);
     expect(target.components).not.toHaveProperty("database");
     expect(target.components).not.toHaveProperty("storage");
-    expect(warnings.join("\n")).toMatch(/uses clickhouse[\s\S]*creates no bucket/);
+    expect(warnings.join("\n")).toMatch(/uses clickhouse/);
   });
 
   it.each([
