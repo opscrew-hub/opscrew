@@ -103,6 +103,26 @@ game:
 - **A script before each start:** the server can run one script of your repository, such as one that
   installs the game's mods, before the game starts (see
   [Running a script before each start](#running-a-script-before-each-start-linuxgsmstartscript)).
+- **Minecraft Bedrock behind NAT (`mcbserver`):** since Bedrock 1.26.50, NetherNet signalling
+  advertises only the host's own interface address unless `server-public-ip` is set in
+  `serverfiles/server.properties`. For `mcbserver` only, OpsCrew installs a root-owned helper
+  (`/usr/local/libexec/opscrew-linuxgsm-public-ip-<app>`) that clears LinuxGSM's cached
+  `lgsm/tmp/publicip.json` before each service start (`ExecStartPre=-`) and runs via LinuxGSM's
+  `preexecutable` right after LinuxGSM refreshes `publicip.json` and before `bedrock_server`
+  launches, with no network access of its own. If the looked-up address is a public IPv4 or IPv6
+  address not present on one of the server's own interfaces, it writes `server-public-ip` and notes
+  what it wrote in `/srv/gamesrv/<app>/.opscrew-public-ip`; if the server later has that public
+  address on its own interface, OpsCrew removes only the value it wrote. Any value you set yourself
+  (directly in `server.properties` or through `gameServer.agent`'s `config-edit`) stays untouched.
+  If the lookup fails or returns a non-public address, the game still starts, keeping OpsCrew's
+  last written value (if any) and logging which line to set by hand. The address is renewed on each
+  start or restart of `opscrew-gamesrv-<app>.service` (including the agent's `start`, `restart`,
+  `game-update`, and server boot); a restart triggered outside systemd (such as LinuxGSM's own
+  `monitor`) keeps the last written value. On a home server or behind a NAT router, you still need
+  to forward both TCP and UDP port `19132` (or your configured `server-port`) on your router to
+  the server. If your own LinuxGSM config (`common.cfg`, `mcbserver.cfg`, or
+  `secrets-mcbserver.cfg`) sets `preexecutable`, OpsCrew leaves it unchanged, warns during
+  `opscrew provision`, and you set `server-public-ip` by hand.
 - **Console:** bare-metal LinuxGSM sends console commands through the game's tmux session
   (`console: linuxgsm`, the default) or, for the games in
   [RCON on bare metal](#rcon-on-bare-metal), over the game's RCON (`console: rcon`). `attach` is

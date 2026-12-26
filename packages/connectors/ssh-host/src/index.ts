@@ -766,6 +766,14 @@ export {
   renderLinuxGsmSendHelper,
   renderLinuxGsmUnit,
 } from "./linuxgsm";
+export {
+  BEDROCK_PUBLIC_IP_HELPER_STAT,
+  BEDROCK_PUBLIC_IP_STATE_FILE,
+  BEDROCK_SERVER_SCRIPT,
+  type BedrockPreexecutableFile,
+  bedrockPublicIpHelperPath,
+  renderBedrockPublicIpHelper,
+} from "./bedrock-public-ip";
 export { type DesiredLinuxGsmPorts, linuxGsmUfwComment } from "./linuxgsm-ports";
 export { localExec } from "./local";
 export {
