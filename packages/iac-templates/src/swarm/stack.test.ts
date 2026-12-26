@@ -914,11 +914,7 @@ describe("the app's health check on a Swarm", () => {
       cron: [{ name: "nightly", schedule: "0 3 * * *", command: "bin/nightly" }],
     };
     const web = swarmPlan();
-    const files = DeployPlanSchema.parse({
-      ...web,
-      storage: { volumes: [{ name: "uploads", dir: "uploads" }] },
-      deploy: { ...web.deploy, strategy: "recreate" },
-    });
+    const files = withSqlite(withBuild(web, "railpack"), { dir: "data" });
     for (const [plan, name, order] of [
       [web, "worker", "start-first"],
       [web, "cron", "stop-first"],
