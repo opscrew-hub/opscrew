@@ -1006,7 +1006,16 @@ through its own control, for more games than Arma Reforger.
   roster. Each names its transport, its LinuxGSM scripts, its handlers and the form of its ids.
 - **Ids may be strings,** such as a UUID or a SteamID64, checked by the dialect's own anchored pattern.
 - **Unchanged:** the console line holds only fixed words, integers and checked ids, never a name or free
-  text; the roster is read right before a kick or a ban; one attempt; an unknown answer is `ambiguous`.
+  text, with the one exception below; the roster is read right before a kick or a ban; one attempt; an
+  unknown answer is `ambiguous`.
+- **One exception, for Minecraft's unban** (the founder, 2026-12-26). Its `pardon` command needs the
+  player's name, so the agent may put a name on that one line, only when all of this holds:
+  - the control is `bans.remove` with the Minecraft dialect; no other control or game may do it;
+  - the caller picks the ban by UUID, and the agent takes the name itself from the server's own
+    `banned-players.json`, where exactly one entry has that UUID and no other entry has that name;
+  - the name matches `^[A-Za-z0-9_]{1,16}$` in full. Any other name is refused, never cleaned or cut to fit.
+
+  The agent then reads the file again: it is a success only if that UUID is gone, otherwise `ambiguous`.
 - **Players' addresses,** which some of these games print beside each player, never leave the server.
 - **What this widens:** a leaked agent token can do in these games what it already could in Arma Reforger,
   within the controls the plan grants. Where the plan grants `console-command`, it could already.
