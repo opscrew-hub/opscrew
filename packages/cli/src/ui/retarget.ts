@@ -61,6 +61,7 @@ export function retargetStatusLine(plan: DeployPlan): string | undefined {
     next = lost
       ? `run \`${FINISH_COMMAND}\` to forget ${old} once the app works ${onSide(to, "new")}`
       : `run \`${FINISH_COMMAND}\` to ${isCloudProvider(from.provider) ? `delete ${old}` : `remove the app from ${old}`} once the app works ${onSide(to, "new")}`;
+    if (move.from.plan !== undefined) next += `, or \`${ABORT_COMMAND}\` to go back`;
   } else {
     const stopped =
       move.oldAppStoppedAt !== undefined ? `; the app ${onSide(from, "old")} is stopped` : "";

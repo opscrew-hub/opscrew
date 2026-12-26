@@ -19,9 +19,11 @@ import type {
 } from "@opscrew/contracts";
 import type { GcpTarget } from "@opscrew/plan-schema";
 import { z } from "zod";
+import { startGcpApp, stopGcpApp } from "./app-stop";
 import { emptyGcpBucket, gcpBucketName, readGcpBucket } from "./bucket";
 import { runGcpDataTask } from "./data-task";
 import { gcpDatabaseCopies } from "./database-copy";
+import { deleteGcpDump, startGcpDumpUpload } from "./dump-upload";
 import { gcpFileKeys } from "./file-keys";
 import { gcpFileRules, gcpFileStore } from "./file-store";
 import { gcpJobName, gcpWorkerPoolName } from "./processes";
@@ -772,6 +774,12 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
 
     runDataTask: (input) =>
       runGcpDataTask({ fetch: gcpFetch, refused, secretUrl, deps, sleep }, input),
+
+    stopApp: (input) => stopGcpApp({ fetch: gcpFetch, refused, serviceUrl, sleep }, input),
+    startApp: (input) => startGcpApp({ fetch: gcpFetch, refused, serviceUrl, sleep }, input),
+
+    startDumpUpload: (input) => startGcpDumpUpload({ fetch: gcpFetch, refused, deps }, input),
+    deleteDump: (input) => deleteGcpDump({ fetch: gcpFetch, refused, deps }, input),
 
     fileStore: ({ files }) => gcpFileStore({ fetch: gcpFetch, refused, deps, sleep }, files),
 
