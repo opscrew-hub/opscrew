@@ -379,7 +379,7 @@ describe("the app's variables on Google Cloud (#540)", () => {
     const file = render(target, { secretNames: ["APP_SECRET"], appEnv: { APP_ENV: "prod" } });
     expect(file("secrets.tf")).toContain('secret_id = "opscrew_shop_prod_${each.value}"');
     expect(file("compute.tf")).not.toContain("secret_key_ref");
-    expect(file("compute.tf")).toMatch(/ignore_changes = \[\s+.*\.image,\s+.*\.env,/);
+    expect(file("compute.tf")).toMatch(/ignore_changes = \[\s+scaling,\s+.*\.image,\s+.*\.env,/);
     const deploy = workflow(target, { secretNames: ["B", "A"], appEnv: { X: "1,2", Y: "a=b" } });
     expect(deploy).toContain(
       'APP_SECRETS: "A=opscrew_shop_prod_A:latest,B=opscrew_shop_prod_B:latest"',
@@ -479,10 +479,14 @@ describe("the app on a Compute Engine server (#540)", () => {
       refuses?: boolean;
       /** Docker also fails each command that has one of these in it. */
       broken?: readonly string[];
+      /** Whether an earlier deploy installed what sends the lines, and whether that works. */
+      logs?: "sends" | "fails";
+      /** The run is cancelled once the workers stopped: nothing reads what the program prints. */
+      lost?: boolean;
     } = {},
   ) {
-    const { previous, running, restarts = false, processes, stops = "" } = server;
-    const { single = false, refuses = false, broken = [] } = server;
+    const { previous, running, restarts = false, processes, stops = "", logs } = server;
+    const { single = false, refuses = false, broken = [], lost = false } = server;
     const dir = mkdtempSync(path.join(process.env.OPSCREW_TEST_TMP ?? os.tmpdir(), "gce-"));
     try {
       const home = path.join(dir, "home").replaceAll("\\", "/");
@@ -495,6 +499,10 @@ describe("the app on a Compute Engine server (#540)", () => {
       if (running !== undefined) {
         mkdirSync(home, { recursive: true });
         writeFileSync(path.join(home, "compose.yml"), "of an earlier OpsCrew");
+      }
+      if (logs !== undefined) {
+        mkdirSync(`${home}-units`, { recursive: true });
+        writeFileSync(`${home}-units/opscrew-logs.service`, "of an earlier deploy");
       }
       const harness = `
 import base64, http.server, io, json, os, socket, subprocess, sys, threading, time, urllib.request
@@ -527,6 +535,8 @@ def urlopen(request, timeout):
     return io.BytesIO(body.encode())
 def run(command, **options):
     calls.append(list(command))
+    if list(command[:2]) == ["systemctl", "start"] and ${logs === "fails" ? "True" : "False"}:
+        raise subprocess.CalledProcessError(1, command)
     text = b""
     if any(one in " ".join(command) for one in ${JSON.stringify(broken)}):
         return subprocess.CompletedProcess(command, 1, "", "")
@@ -557,7 +567,11 @@ socket.create_connection = to_app
 def sleep(seconds): clock[0] += seconds
 time.sleep = sleep
 time.monotonic = lambda: clock[0]
-program = ${JSON.stringify(deployProgram(processes, single))}.replace("/opt/opscrew", ${JSON.stringify(home)})
+program = ${JSON.stringify(deployProgram(processes, single))}.replace("/opt/opscrew-logs", ${JSON.stringify(`${home}-logs`)}).replace("/etc/systemd/system", ${JSON.stringify(`${home}-units`)}).replace("/opt/opscrew", ${JSON.stringify(home)})
+if ${lost ? "True" : "False"}:
+    def print(*said, **options):
+        if any(one[:2] == ["docker", "stop"] for one in calls): raise BrokenPipeError()
+        sys.stdout.write(" ".join(said) + "\\n")
 sys.argv = ["-", "europe-docker.pkg.dev/acme-1/shop/shop:abc", "acme-1", json.dumps({"KEY": "opscrew_shop_prod_KEY"}), "/up"]
 said = ""
 try: exec(program)
@@ -567,7 +581,8 @@ json.dump([said, calls, asked, clock[0]], open(${JSON.stringify(log)}, "w"))
       const file = path.join(dir, "harness.py");
       writeFileSync(file, harness);
       const printed = execFileSync(python ?? "", [file], { encoding: "utf8" });
-      expect(printed).toBe("");
+      if (logs === "fails") expect(printed).toContain("may be missing in opscrew logs");
+      else expect(printed).toBe("");
       const [said, calls, asked, seconds] = JSON.parse(readFileSync(log, "utf8")) as [
         string,
         string[][],
@@ -591,6 +606,7 @@ json.dump([said, calls, asked, clock[0]], open(${JSON.stringify(log)}, "w"))
       rmSync(dir, { recursive: true, force: true });
     }
   }
+  const LOGGING = { driver: "json-file", options: { "max-size": "10m", "max-file": "3" } };
   const up = (file: string) =>
     `docker compose -f ~/compose.yml -f ~/${file} up -d --remove-orphans`;
 
@@ -604,6 +620,7 @@ json.dump([said, calls, asked, clock[0]], open(${JSON.stringify(log)}, "w"))
         app: {
           image: "europe-docker.pkg.dev/acme-1/shop/shop:abc",
           environment: { KEY: value.replace("$", "$$$$") },
+          logging: LOGGING,
         },
       },
     });
@@ -666,7 +683,7 @@ json.dump([said, calls, asked, clock[0]], open(${JSON.stringify(log)}, "w"))
       const beside = { ...given, environment: { PORT: "8080", ...given.environment } };
       expect(JSON.parse(app ?? "")).toEqual({
         services: {
-          app: given,
+          app: { ...given, logging: LOGGING },
           mailer: { ...PROCESSES.services.mailer, ...beside },
           cron: { ...PROCESSES.services.cron, ...beside },
         },
@@ -678,6 +695,25 @@ json.dump([said, calls, asked, clock[0]], open(${JSON.stringify(log)}, "w"))
       expect(web).toBeGreaterThan(0);
       expect(commands.indexOf(up("next.json"))).toBeGreaterThan(web);
       expect(commands.at(-1)).toBe("docker image prune -af");
+    },
+  );
+
+  it.skipIf(python === undefined)(
+    "sends the last lines of what it replaces, once an earlier deploy installed what does",
+    () => {
+      const last = "systemctl start opscrew-logs.service";
+      expect(deployOnServer([200]).commands).not.toContain(last);
+      for (const logs of ["sends", "fails"] as const) {
+        const { said, commands } = deployOnServer([200], { logs });
+        expect(said).toBe("");
+        expect(commands.filter((command) => command === last)).toHaveLength(1);
+        expect(commands.indexOf(last)).toBeLessThan(commands.indexOf(up("next.json")));
+        const both = deployOnServer([200], { logs, processes: PROCESSES }).commands;
+        const web = "docker compose -f ~/compose.yml -f ~/next.json up -d app caddy";
+        const order = [last, web, last, up("next.json")];
+        // The workers and jobs go minutes after the web process, so their lines go once more.
+        expect(both.filter((command) => order.includes(command))).toEqual(order);
+      }
     },
   );
 
@@ -709,6 +745,20 @@ json.dump([said, calls, asked, clock[0]], open(${JSON.stringify(log)}, "w"))
       expect(said).toBe("");
       expect(changes(commands)).toEqual([STOP, web("next.json"), up("next.json")]);
     });
+
+    it.skipIf(python === undefined).each([false, true])(
+      "sends the last lines before it replaces them, and starts the workers either way (output lost: %s)",
+      (lost) => {
+        const last = "systemctl start opscrew-logs.service";
+        const order = [last, STOP, web("next.json"), last, up("next.json")];
+        for (const logs of ["sends", "fails"] as const) {
+          const { said, commands } = deployOnServer([200], { ...server, logs, lost });
+          expect(said).toBe("");
+          expect(commands.filter((one) => order.includes(one))).toEqual(order);
+          expect(commands.at(-1)).toBe("docker image prune -af");
+        }
+      },
+    );
 
     it.skipIf(python === undefined).each([
       ["doesn't answer", ["none"], {}, [web("next.json")]],

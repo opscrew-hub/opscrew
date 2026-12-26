@@ -118,7 +118,7 @@ describe("034 each worker is an ECS service of its own (#87)", () => {
         '"opscrew-${var.app_name}-${var.environment}-${each.key}"',
       );
       expect(attr(service, "task_definition")).toBe("aws_ecs_task_definition.worker[each.key].arn");
-      expect(attr(service, "desired_count")).toBe("each.value.count");
+      expect(attr(service, "desired_count")).toBe("var.stopped ? 0 : each.value.count");
       expect(service).not.toContain("load_balancer");
       expect(service).not.toContain("health_check_grace_period_seconds");
       // A deploy keeps the release the workflow registered.

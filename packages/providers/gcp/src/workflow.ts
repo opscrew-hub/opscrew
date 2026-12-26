@@ -209,26 +209,53 @@ ${runs
   .join("\n")}
         run: |
           printf '%s\\n' "$PROGRAM" | gcloud compute ssh "$INSTANCE_NAME" --project "$PROJECT_ID" --zone "\${REGION}-a" --tunnel-through-iap${flag} --quiet --command "sudo python3 - '$IMAGE_REF' '$PROJECT_ID' '$APP_SECRETS' '$HEALTH_PATH'"`;
-  const deployStep =
-    input.target.compute === "compute-engine"
-      ? [
-          ...(release === undefined
-            ? []
-            : [
-                serverStep(
-                  "Run the release command (app.releaseCommand) on the server",
-                  serverReleaseProgram(program, release),
-                  // Google's tunnel ends after an hour in which nothing is sent, and what runs there
-                  // can be silent for longer.
-                  ' --ssh-flag="-o ServerAliveInterval=30"',
-                ),
-              ]),
-          serverStep(
-            "Deploy container revision to Compute Engine via IAP SSH",
-            release === undefined ? program : aloneOnServer(program),
-          ),
-        ].join("\n\n")
-      : `${beside.check}${releaseStep}      - name: Deploy container revision to Google Cloud Run
+  // A deploy would start some of an app that `opscrew stop` stopped, and its release command would
+  // run for an app that is off.
+  const onServer = input.target.compute === "compute-engine";
+  const stoppedStep = `      - name: End here when the app is stopped
+        env:
+          SERVICE_NAME: ${yamlString(serviceName)}
+          REGION: ${yamlString(input.target.region)}
+          PROJECT_ID: \${{ vars.${projectIdVar} }}
+          OPSCREW_ENVIRONMENT: ${yamlString(input.environment)}
+        run: |
+          set -euo pipefail
+${
+  onServer
+    ? `          state="$(gcloud compute instances describe "$SERVICE_NAME" --project "$PROJECT_ID" --zone "\${REGION}-a" --format "value(status)")"
+          case "$state" in STOPPING | STOPPED | TERMINATED) off=true ;; *) off=false ;; esac`
+    : `          token="$(gcloud auth print-access-token)"
+          found="$(curl -fsS --retry 3 -H "Authorization: Bearer $token" "https://run.googleapis.com/v2/projects/$PROJECT_ID/locations/$REGION/services/$SERVICE_NAME")" || {
+            echo "::error title=The app can't be deployed::Google Cloud doesn't show the Cloud Run service $SERVICE_NAME, as the line above says. When that is a 403, the deploy's login has no rights on it, or it is gone. Was a run of opscrew provision approved minutes ago? Then only run this workflow again some minutes later. Otherwise run opscrew provision, and merge the deploy workflow that it writes. Nothing was deployed."
+            exit 1
+          }
+          off="$(python3 -c 'import json, sys; own = json.load(sys.stdin).get("scaling", {}); print("true" if own.get("scalingMode") == "MANUAL" and not own.get("manualInstanceCount") else "false")' <<< "$found")"`
+}
+          if [ "$off" = true ]; then
+            echo "::error title=The app is stopped::Nothing was deployed. Start the app with npx opscrew start (its environment is $OPSCREW_ENVIRONMENT), then run this workflow again."
+            exit 1
+          fi
+
+`;
+  const deployStep = onServer
+    ? [
+        ...(release === undefined
+          ? []
+          : [
+              serverStep(
+                "Run the release command (app.releaseCommand) on the server",
+                serverReleaseProgram(program, release),
+                // Google's tunnel ends after an hour in which nothing is sent, and what runs there
+                // can be silent for longer.
+                ' --ssh-flag="-o ServerAliveInterval=30"',
+              ),
+            ]),
+        serverStep(
+          "Deploy container revision to Compute Engine via IAP SSH",
+          release === undefined ? program : aloneOnServer(program),
+        ),
+      ].join("\n\n")
+    : `${beside.check}${releaseStep}      - name: Deploy container revision to Google Cloud Run
         env:
           SERVICE_NAME: ${yamlString(serviceName)}
           REGION: ${yamlString(input.target.region)}
@@ -308,7 +335,7 @@ ${imageLines.map((line) => `          ${line}`).join("\n")}
           docker push "$IMAGE_TAG"
           echo "image=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
 
-${deployStep}
+${stoppedStep}${deployStep}
 `;
 
   return {

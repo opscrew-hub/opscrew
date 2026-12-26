@@ -1,4 +1,9 @@
-import { type DeclaredApp, DeployPlanSchema, type ProjectFacts } from "@opscrew/plan-schema";
+import {
+  type DeclaredApp,
+  DeclaredAppSchema,
+  DeployPlanSchema,
+  type ProjectFacts,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { makeFacts, sitePlan, testPlan } from "../testing";
 import { applyDeclared } from "./apply";
@@ -95,6 +100,27 @@ describe("declaredForTarget (066 T6604)", () => {
     expect(result.notUsed).toEqual([
       "services from opscrew/declared.yaml is not used on Google Cloud.",
     ]);
+  });
+
+  it("keeps the jobs on a route where OpsCrew calls those, and names the others (110)", () => {
+    const call = { name: "call", schedule: "@daily", route: "/api/call" };
+    const report = { name: "report", schedule: "@daily", command: "node r.js" };
+    const of = (cron: unknown[]) =>
+      declaredForTarget(
+        DeclaredAppSchema.parse({ schemaVersion: 1, processes: { cron } }),
+        "managed-cloud",
+        "AWS",
+        "d.yaml",
+        { workers: false, cron: false, routes: true },
+      );
+    const both = of([call, report]);
+    expect(both.declared?.processes?.cron).toMatchObject([call]);
+    expect(both.notUsed).toEqual([
+      "processes.cron (report, a command) from d.yaml is not used on AWS.",
+    ]);
+    expect(of([call]).notUsed).toEqual([]);
+    expect(of([report]).declared).toBeUndefined();
+    expect(of([report]).notUsed).toHaveLength(1);
   });
 
   it("keeps the declared workers where the cloud runs them, and reports the cron jobs (#540)", () => {

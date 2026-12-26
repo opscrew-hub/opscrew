@@ -144,7 +144,7 @@ describe("058 AWS ECS Application Auto Scaling (ADR 0042 D11)", () => {
     expect(res.target.components.compute?.config.desiredCount).toBe(2);
     expect(res.target.components.compute?.config.monthlyBudgetCapUsd).toBeUndefined();
     const { compute } = render(res.target);
-    expect(compute).toContain("desired_count                      = 2");
+    expect(compute).toContain("desired_count                      = var.stopped ? 0 : 2");
     expect(compute).toContain("scale_out_cooldown = 90");
     expect(compute).toContain("scale_in_cooldown  = 420");
     expect(compute).toContain("disable_scale_in   = false");

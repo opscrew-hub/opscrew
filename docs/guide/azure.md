@@ -562,9 +562,9 @@ On a virtual machine (`--set compute=vm-compose`), they run in the same Docker C
   the earlier version runs again, because that deploy can't tell whether they run. Open the app to see.
 - **A job that still runs** when a deploy or a restart stops the jobs' program is cut off after
   10 seconds. See [Workers and cron jobs](workers-and-cron.md#cron-jobs).
-- **Their logs** are on the server: in the Azure portal, open its Run command, choose RunShellScript
-  and run `docker logs --tail 100 opscrew-<worker>-1`, or `opscrew-cron-1` for the jobs.
-  `npx opscrew logs` and `status` don't show them.
+- **Their logs and status:** `npx opscrew logs` shows the lines of the app, its workers (by name) and
+  its jobs (`cron`), and `--service <name>` those of one of them. `status` says how many copies of each
+  run and how often they restarted. Both ask [the server itself](#a-servers-logs).
 
 ### Message queues
 
@@ -649,7 +649,22 @@ With `--set compute=vm-compose`, the app runs on one Ubuntu server with Docker C
   the server and doesn't back the server up.
 - **Who can read the values:** the workflow's identity can run commands on the server, so whoever can
   change the workflow or deploy to its GitHub environment can read them there.
-- `opscrew logs` can't read a server's logs yet, and says where to find them in the Azure portal.
+
+### A server's logs
+
+The lines stay on the server. `opscrew logs`, and `status` for an app with workers or jobs, ask it
+through Azure's [Run Command](https://learn.microsoft.com/azure/virtual-machines/linux/run-command),
+as each deploy does.
+
+- **It runs as root on the server.** It is one fixed script of OpsCrew's that only reads: which of the
+  app's containers run, and their lines. It never prints their settings, and ends after 45 seconds. The
+  identity you run OpsCrew with needs the right to use Run Command, such as the role Virtual Machine
+  Contributor on the app's resource group. That right also lets it run any other script there.
+- **The newest lines only:** Azure gives back 4 KB at most. OpsCrew packs the lines, and shows the
+  newest that fit; `--service <name>` and `--since` narrow them down.
+- **One script at a time:** while a deploy runs on the server, `logs` says so and changes nothing. A
+  deploy that finds `logs` there waits for it.
+- **No `--follow`** and no `--failed`. An answer takes about half a minute.
 
 ## 4. Guardrails & security checks
 
@@ -732,14 +747,15 @@ that address when there's no domain.
 ## 6. Day-2 operations & destroy
 
 - `opscrew status`: whether the Container App runs, its address and the managed services, read through Azure's API. `opscrew verify` checks your access and that the app answers over HTTPS.
-- `opscrew logs`: the app's lines from the app's Log Analytics workspace, secrets masked, oldest first (not on VM + Compose). On App Service it shows nothing until a `provision` has turned the workspace on for the app, which OpsCrew 0.2.17 and earlier didn't do; `--since` and `--tail` work. It can't follow (`--follow`), read one service (`--service`) or a failed release (`--failed`), and says so. It reads the workspace of the environment's own infrastructure, so run it on the computer that provisioned the app. When OpsCrew can't read which one that is, `logs` uses `AZURE_LOG_ANALYTICS_WORKSPACE_ID` and says so; `rotate` stops before any change, whatever `AZURE_KEY_VAULT_URL` names, also after a first provision that stopped before the Key Vault was there.
+- `opscrew logs`: the app's lines from the app's Log Analytics workspace, secrets masked, oldest first. On VM + Compose it [asks the server](#a-servers-logs). On App Service it shows nothing until a `provision` has turned the workspace on for the app, which OpsCrew 0.2.17 and earlier didn't do; `--since` and `--tail` work. It can't follow (`--follow`), read one service (`--service`, except on VM + Compose) or a failed release (`--failed`), and says so. It reads the workspace of the environment's own infrastructure, so run it on the computer that provisioned the app. When OpsCrew can't read which one that is, `logs` uses `AZURE_LOG_ANALYTICS_WORKSPACE_ID` and says so; `rotate` stops before any change, whatever `AZURE_KEY_VAULT_URL` names, also after a first provision that stopped before the Key Vault was there.
 - `opscrew drift`: compares the infrastructure files with your plan and names what was changed at Azure outside OpsCrew, setting by setting, the fewest and most copies (`minReplicas`, `maxReplicas`) included. It changes nothing.
 - `opscrew advise`: advice on cost and safety, and to raise the most copies once autoscaling has run all of them for 24 hours. It changes nothing.
 - `opscrew secure`: scans the repository and your domain's settings. Azure runs the servers, so there is no server check.
 - `opscrew snapshot list` and `opscrew snapshot`: list the backups Azure keeps of the app's Flexible Server database, and take one once you approve its hash. The approval names your Azure subscription, the database and the backup, and OpsCrew checks the subscription again right before it takes it. `opscrew restore --drill` proves that one restores, in a throwaway database server that costs money while it runs, `opscrew snapshot delete <id>` deletes one you took, and `opscrew snapshot schedule on --keep <days>` sets how long Azure keeps its daily ones: see [Snapshots and restores](snapshots.md#on-aws-azure-and-google-cloud). `opscrew restore <id>` puts one back in the app's own database, which keeps its address and login: see [A restore on AWS, Azure or Google Cloud](snapshots.md#a-restore-on-aws-azure-or-google-cloud).
 - `opscrew rotate app:<NAME>`: writes a secret's new value to the app's Key Vault once you approve its hash, which also names the vault and your Azure subscription. Set the variable to the new value in your terminal first, and start a deploy afterwards; for a value OpsCrew generates, set nothing: it makes a new one. OpsCrew keeps no old value, so there is no undo. If Azure stops answering halfway, OpsCrew says which secrets were written and which aren't confirmed; run the same command again, which is safe. `opscrew rotate database` gives the database a new password first, then writes it to the vault. The running app may keep the old value for up to 30 minutes on Container Apps and a day on App Service, and on VM + Compose until the next deploy; a deploy gives it the new one at once. After a new database password, start that deploy right away: the old one no longer works. A name's underscores are dashes there (`APP-SECRET` for `APP_SECRET`).
 - The infrastructure's state (`terraform.tfstate`, beside the files in the app's infrastructure folder) stays on the computer that ran `opscrew provision`, and the [recovery copy](secrets-recovery.md) doesn't hold it: keep a copy of it yourself. On a computer without it, `status`, `drift`, `advise`, `snapshot` and `rotate` say so and read nothing.
-- Not on Azure: `opscrew rollback` (revert the commit and push instead), and `opscrew start`, `stop` and `restart`. `opscrew retarget` [moves an app to Azure](retarget.md#moving-to-aws-azure-or-google-cloud) from a server or your Portainer, and not away from it: for that, copy its data out yourself, run `opscrew destroy`, then `opscrew interview`, `opscrew design` and `opscrew provision` for the new place.
+- `opscrew stop`, `start` and `restart` act on the whole app: [how, and what a stopped app costs](start-stop.md#on-aws-azure-and-google-cloud).
+- Not on Azure: `opscrew rollback` (revert the commit and push instead). `opscrew retarget` [moves an app to Azure](retarget.md#moving-to-aws-azure-or-google-cloud) from a server or your Portainer, and not away from it: for that, copy its data out yourself, run `opscrew destroy`, then `opscrew interview`, `opscrew design` and `opscrew provision` for the new place.
 - OpsCrew also refuses these on Azure, changing nothing, and says what to do instead: `opscrew dns` (set `dns.domain` in `opscrew/plan.yaml` and run `opscrew provision`), `opscrew values set` and `unset` (use `rotate`, or `app.env` and `opscrew provision`), `opscrew promote` and `env set --from <environment>` (each environment deploys its own branch), `opscrew db promote`, `db replica rebuild` and `db retire-source` (Azure runs the database), `opscrew portainer`, `addon` and `unlock` (OpsCrew puts none of those beside the app), and `opscrew cloudflare move` (move the zone with its records in the Cloudflare dashboard).
 - `opscrew destroy` — requires SHA-256 plan-hash approval plus typing your app's name (`allowDestroy: true`). Once the Azure resources are gone, it shows a Cloudflare plan that deletes the records OpsCrew wrote for your domain (the `asuid` TXT record and the domain's record), approved with the same typed name (`--confirm <app>` in a script). It deletes only the records this deployment wrote, those with OpsCrew's comment (Managed by OpsCrew) and the exact name, type and content the deployment's outputs gave them. Every other record in the zone stays, including another deployment's record at the same name. It keeps the validation records while another deployment's address record sits at the domain (they can be the same for both), and when the outputs list validation records, it removes the records of the domain the deployment was provisioned for, even when the plan now names another domain or none. Without validation records it uses the domain of the last `opscrew provision` on this computer; without one, the plan's, and it says so. Without a Cloudflare token, when the token can't see the zone, or when your DNS isn't on Cloudflare, the destroy still finishes and lists the records for you to delete yourself. Delete them: left behind, a CNAME points your domain at an App Service (`*.azurewebsites.net`) name that anyone in Azure can create again once it is released, or at a Container App name (`*.azurecontainerapps.io`) that can often be created again, and an A record (a Container App's at the zone's root, or a VM's) points at an IP Azure may give to another customer. Either way, someone else could then serve their own site at your domain. If you refuse the records plan or a Cloudflare call fails, OpsCrew names the records left, and a later destroy has nothing left to delete, so it won't ask again: delete them in the Cloudflare dashboard (DNS → Records).
 

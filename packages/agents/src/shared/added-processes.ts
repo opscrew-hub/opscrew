@@ -22,7 +22,7 @@ function enabledOf({ processes }: Processes): { kind: Kind; name: string }[] {
 
 /**
  * The files of an earlier `provision`, from the repository's root, that say what its deploy runs: on
- * EC2 those of OpsCrew's own servers, on Azure and Google Cloud the workflow, which has it inside.
+ * EC2 those of OpsCrew's own servers, elsewhere the workflow, which has it inside.
  */
 export type DeployFiles =
   | { readonly compose: string; readonly crontab: string }
@@ -58,10 +58,23 @@ const ProcessListSchema = z.array(
   z.looseObject({ kind: z.enum(["worker", "job"]), name: z.string() }),
 );
 
-/** What a workflow for Azure Container Apps or Cloud Run deploys beside the app: its step has the list as JSON. */
+/** The workers of a workflow for ECS of OpsCrew 0.2.17 and before: each one's task definition. */
+function taskDefinitions(workflow: string): string[] {
+  const [, json] = /^ +WORKER_TASK_DEFINITIONS: (".*")$/m.exec(workflow) ?? [];
+  if (json === undefined) return [];
+  try {
+    return Object.keys(z.record(z.string(), z.unknown()).parse(JSON.parse(JSON.parse(json)))).map(
+      (name) => keyOf("worker", name),
+    );
+  } catch {
+    return [];
+  }
+}
+
+/** What a workflow for Azure Container Apps, Cloud Run or ECS deploys beside the app: its step has the list as JSON. */
 function processList(workflow: string): string[] {
   const [, json] = /^ +PROCESSES: (".*")$/m.exec(workflow) ?? [];
-  if (json === undefined) return [];
+  if (json === undefined) return taskDefinitions(workflow);
   try {
     return ProcessListSchema.parse(JSON.parse(JSON.parse(json))).map(({ kind, name }) =>
       keyOf(kind === "job" ? "cron job" : "worker", name),
@@ -101,16 +114,17 @@ const keptOf = async (deps: Pick<PhaseDeps, "paths">) =>
 
 /**
  * What the next deploy adds to an app that is deployed on a managed cloud (feature 110), on its
- * server, on Azure Container Apps or on Cloud Run: the plan's enabled workers and scheduled jobs that the last
+ * server or on a compute that runs each by itself: the plan's enabled workers and scheduled jobs that the last
  * whole `provision` didn't have ({@link keepProcesses}). An app that was provisioned before OpsCrew
  * kept them, or on another computer, has them in its deploy `files`, as they are before this run
- * writes them. Undefined when it adds none.
+ * writes them. Undefined when it adds none. `starts`: when they do.
  */
 export async function addedProcesses(
   deps: Pick<PhaseDeps, "paths">,
   plan: Processes,
   files: DeployFiles,
   to: "the app's server" | "the app" = "the app's server",
+  starts: "with the next deploy" | "with this apply" = "with the next deploy",
 ): Promise<string | undefined> {
   const planned = enabledOf(plan);
   let before = await keptOf(deps);
@@ -131,7 +145,7 @@ export async function addedProcesses(
       ? []
       : [`the ${kind}${names.length === 1 ? "" : "s"} ${listText(names)}`];
   });
-  return `Since the last provision from this computer, this adds to ${to}, beside its web process: ${parts.join(" and ")}. ${added.length === 1 ? "It starts" : "They start"} with the next deploy.`;
+  return `Since the last provision from this computer, this adds to ${to}, beside its web process: ${parts.join(" and ")}. ${added.length === 1 ? "It starts" : "They start"} ${starts}.`;
 }
 
 /** Keeps which workers and scheduled jobs a whole `provision` of `plan` has: none on a compute without. */
@@ -169,14 +183,15 @@ function isSingle(worker: z.infer<typeof MadeSchema> | null | undefined): boolea
 
 /** Workers and jobs that are resources of their own, and the web process beside them. */
 const PROCESS =
-  /^(?:azurerm_container_app(?:_job)?|google_cloud_run_v2_(?:worker_pool|job))\.(worker|job)\["([^"]+)"\]$/;
+  /^(?:azurerm_container_app(?:_job)?|google_cloud_run_v2_(?:worker_pool|job)|aws_ecs_(?:service|task_definition(?=\.job)))\.(worker|job)\["([^"]+)"\]$/;
 const WEB_PROCESSES = [
   ["azurerm_container_app.app", "Container Apps"],
   ["google_cloud_run_v2_service.app", "Cloud Run"],
+  ["aws_ecs_service.app", "ECS"],
 ] as const;
 
 /**
- * What to do before the next push when a plan of Azure Container Apps or Cloud Run takes a worker or
+ * What to do before the next push when a plan of Azure Container Apps, Cloud Run or ECS takes a worker or
  * a scheduled job away, or changes whether a worker may run only once: the deploy workflow on the
  * branch still has them as they were, so its deploys fail until the new one is merged. Undefined for
  * any other plan.

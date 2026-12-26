@@ -7,6 +7,7 @@
 
 import type { ManagedCloudProcesses } from "@opscrew/contracts";
 import { GcpProviderError } from "./connector";
+import { installServerLogs, SEND_LAST_LINES } from "./server-logs";
 
 /** The server's metadata keys. */
 const COMPOSE_KEY = "opscrew-compose";
@@ -109,6 +110,7 @@ if caddy:
 container = answer(*compose("next.json", "ps", "-aq", "app")) or ""
 if not stays_up(container, port):
     fails(f"The new version didn't answer {route} on port {port} three times in a row within 4 minutes, without an error or a restart.", container)
+send_last_lines()
 # Each one's old copy gets its time to finish and is gone before the new one starts.
 up = subprocess.run(compose("next.json", "up", "-d", "--remove-orphans"), stdin=subprocess.DEVNULL)
 stopped = stopped_process()
@@ -189,7 +191,16 @@ if not goes(*compose("next.json", "up", "-d", "app", "caddy")) or caddy and not 
     `up = goes(*compose("next.json", "up", "-d", "--remove-orphans"))
 `,
   )
-  .replace("if up.returncode != 0:", "if not up:");
+  .replace("if up.returncode != 0:", "if not up:")
+  .replace(
+    `send_last_lines()
+`,
+    `try:
+    send_last_lines()
+except OSError:
+    pass  # Its message went to an output that is closed: the workers still have to start.
+`,
+  );
 
 const START = `run(*compose("next.json", "up", "-d", "--remove-orphans"))
 if caddy:
@@ -204,12 +215,15 @@ if not stays_up(container, port):
         again = "The version before it runs again. If the new version changed the database, that stays."
     sys.exit(f"The new version didn't answer {route} on port {port} three times in a row within 4 minutes, without an error or a restart. {again} What it logged is on the server, in {HOME}/failed.log.")`;
 
-const APP_ONLY = `json.dumps({"services": {"app": {"image": image, "environment": environment}}})`;
+/** What Docker keeps of the app's lines, as on OpsCrew's own servers: they never fill the disk. */
+const LOGGING = `"logging": {"driver": "json-file", "options": {"max-size": "10m", "max-file": "3"}}`;
+
+const APP_ONLY = `json.dumps({"services": {"app": {"image": image, "environment": environment, ${LOGGING}}}})`;
 
 /** The app's version with its workers and cron, which get the app's image and settings. */
 const WITH_PROCESSES = `json.dumps({
     "services": {
-        "app": {"image": image, "environment": environment},
+        "app": {"image": image, "environment": environment, ${LOGGING}},
         **{
             name: {**service, "image": image, "environment": {"PORT": str(port), **environment}}
             for name, service in PROCESSES["services"].items()
@@ -337,6 +351,8 @@ caddy = write("Caddyfile", metadata("attributes/${CADDY_KEY}"))
 write("next.json", ${processes === undefined ? APP_ONLY : WITH_PROCESSES})
 run("docker", "login", "-u", "oauth2accesstoken", "--password-stdin", "https://" + image.split("/")[0], input=token.encode())
 run(*compose("next.json", "pull", "app"))
+${SEND_LAST_LINES}
+${installServerLogs(["app", ...Object.keys(processes?.services ?? {})])}
 ${processes === undefined ? START : single ? START_WEB_FIRST : START_WITH_PROCESSES}
 os.replace(HOME + "/next.json", HOME + "/app.json")
 run("docker", "image", "prune", "-af")
