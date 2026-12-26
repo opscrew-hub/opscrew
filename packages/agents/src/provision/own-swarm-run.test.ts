@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { requireServerTarget } from "../addons/settings";
 import { runAdvise } from "../advise/run";
+import { targetRefusal } from "../app-control/plan";
 import { controlApp } from "../app-control/run";
 import { runDestroy } from "../destroy/run";
 import { runDrift } from "../drift/run";
@@ -66,7 +67,11 @@ async function project(plan: DeployPlan = ownSwarmPlan()) {
   });
   const github = new FakeGitHub();
   const manager = new FakeSwarmManager();
-  const services = { github, own: { remote: () => manager.remote } };
+  const services = {
+    github,
+    own: { remote: () => manager.remote },
+    sleep: async () => undefined,
+  };
   return { ...created, deps, handler, github, manager, services };
 }
 
@@ -190,9 +195,9 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
       expect(rotate.hint).toContain("OPSCREW_APP_ENV_FILE");
     }
     for (const [verb, way] of [
-      ["stop", "docker service scale opscrew-shop_app=0"],
-      ["start", "`opscrew provision`"],
-      ["restart", "docker service update --force opscrew-shop_app"],
+      ["stop", "docker service scale opscrew-shop_app=0`"],
+      ["start", "docker service scale opscrew-shop_app=1`"],
+      ["restart", "docker service update --force opscrew-shop_app`"],
     ] as const) {
       const control = await refusal(controlApp(s.deps, { verb, services: { github } }));
       expect(control).toMatchObject({ code: "PHASE_PRECONDITION" });
@@ -200,6 +205,22 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
       expect(control.hint).toContain(way);
     }
     expect(s.manager.calls).toEqual([]);
+  });
+
+  it("names each worker with its own count, and cron, to stop and start the app by hand", () => {
+    const plan = ownSwarmPlan();
+    const processes = {
+      ...plan.processes,
+      workers: [{ name: "mail", command: "node mail.js", count: 2, source: "user" }],
+      cron: [{ name: "nightly", schedule: "0 3 * * *", command: "node night.js", source: "user" }],
+    };
+    const full = DeployPlanSchema.parse({ ...plan, processes });
+    const hint = (verb: "stop" | "start" | "restart") => targetRefusal(full, verb)?.hint;
+    const scaled = (app: number, mail: number, cron: number) =>
+      `\`docker service scale opscrew-shop_app=${app} opscrew-shop_mail=${mail} opscrew-shop_cron=${cron}\``;
+    expect(hint("stop")).toContain(`${scaled(0, 0, 0)} stops the app with its workers and cron`);
+    expect(hint("start")).toContain(`${scaled(1, 2, 1)} starts them again`);
+    expect(hint("restart")).toContain("docker service update --force opscrew-shop_cron");
   });
 
   it("deploys only an image the workflow built from the environment's branch", async () => {
@@ -280,6 +301,22 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
     expect(said).toContain("on your own Docker Swarm yet");
   });
 
+  it("isn't done while a container ends and starts again, also without a health check", async () => {
+    const s = await live();
+    s.manager.restarting.add("app");
+    const error = (await runProvision(s.deps, { services: s.services }).catch(
+      (e: unknown) => e,
+    )) as OpsCrewError;
+    expect(error).toMatchObject({ code: "COMMAND_FAILED" });
+    expect(error.message).toContain(
+      "app: its container starts, but doesn't stay up for 30 seconds.",
+    );
+    expect(s.deps.reporter.text().split("Deployed Swarm stack")).toHaveLength(2);
+    s.manager.restarting.clear();
+    await runProvision(s.deps, { services: s.services });
+    expect(s.deps.reporter.text().split("Deployed Swarm stack")).toHaveLength(3);
+  });
+
   it("records the destroy", async () => {
     const s = await live();
     const own = { remote: () => s.manager.remote };
@@ -357,7 +394,7 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
     /** The app's repository with its workflow merged and an image built, and nothing on the Swarm. */
     async function ready() {
       const s = await project(releasing());
-      const services = { ...s.services, sleep: async () => undefined };
+      const { services } = s;
       const { branch = "" } = await runProvision(s.deps, { services });
       await s.git(s.root, "checkout", "main");
       await s.git(s.root, "merge", branch);
@@ -578,7 +615,9 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
         if (file === "swarm-stack.yaml" && app !== undefined) app.update = "rollback_completed";
         return undefined;
       };
-      expect((await run()).message).toContain("it doesn't run as it should");
+      const back = (await run()).message;
+      expect(back).toContain("it doesn't run as it should");
+      expect(back).toContain("so Swarm went back to the version before. That version runs now.");
       expect(s.deps.reporter.text().split("GitHub is down.")).toHaveLength(3);
     });
 

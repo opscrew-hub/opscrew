@@ -166,7 +166,7 @@ import {
 import { githubRegistry, type LocalRegistry } from "../localhost/image";
 import type { LocalhostServices } from "../localhost/services";
 import type { NetworkHostFacts } from "../network";
-import { requireOwnSwarmDeploys } from "../own/swarm";
+import { requireOwnSwarmDeploys, swarmPasswordLines } from "../own/swarm";
 import { requireSwarmStack } from "../portainer/swarm";
 import { refusedBeforeChange, sharedPreviewsLimit } from "../previews/host";
 import {
@@ -3281,10 +3281,10 @@ async function design(
         ]),
   ].map(say);
   for (const line of componentLines) reporter.info(line);
-  const snapshotLines = snapshotDesignLines(
-    plan,
-    await commandFlags(paths.root, name, paths.app),
-  ).map(say);
+  const snapshotLines = [
+    ...snapshotDesignLines(plan, await commandFlags(paths.root, name, paths.app)),
+    ...swarmPasswordLines(plan),
+  ].map(say);
   for (const line of snapshotLines) reporter.info(line);
   // Each server, the total, each hop's delay, what has no login and a move's window.
   const placementLines = placement.lines.map(say);

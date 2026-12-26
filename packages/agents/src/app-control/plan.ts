@@ -516,13 +516,22 @@ export function targetRefusal(plan: DeployPlan, verb: AppControlVerb): OpsCrewEr
   }
 
   if (isOwnSwarmPlan(plan)) {
-    const service = `${swarmStackName(plan.app.name)}_app`;
+    const services = [
+      { name: "app", copies: 1 },
+      ...processServices(plan).map((name) => ({
+        name,
+        copies: plan.processes.workers.find((worker) => worker.name === name)?.count ?? 1,
+      })),
+    ].map(({ name, copies }) => ({ copies, name: `${swarmStackName(plan.app.name)}_${name}` }));
+    const scale = (copies: (service: { copies: number }) => number) =>
+      `docker service scale ${services.map((each) => `${each.name}=${copies(each)}`).join(" ")}`;
+    const all = services.length === 1 ? "the app" : "the app with its workers and cron";
     return refusedBeforeChange(
       "PHASE_PRECONDITION",
       `${gerund} the app is not available on your own Docker Swarm, nothing was changed.`,
       verb === "restart"
-        ? `On the Swarm manager, \`docker service update --force ${service}\` restarts the app; do the same for its workers' services, which \`docker stack services ${swarmStackName(plan.app.name)}\` lists.`
-        : `On the Swarm manager, \`docker service scale ${service}=0\` stops the app; do the same for its workers' services, which \`docker stack services ${swarmStackName(plan.app.name)}\` lists. \`opscrew provision\` starts them again.`,
+        ? `On the Swarm manager, \`${services.map(({ name }) => `docker service update --force ${name}`).join(" && ")}\` restarts ${all}.`
+        : `On the Swarm manager, \`${scale(() => 0)}\` stops ${all}, and \`${scale(({ copies }) => copies)}\` starts ${services.length === 1 ? "it" : "them"} again. (\`opscrew provision\` does more than start: it deploys the newest image, and its release command runs again.)`,
     );
   }
 

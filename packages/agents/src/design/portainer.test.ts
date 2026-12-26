@@ -461,6 +461,7 @@ describe("runDesign on a Docker Swarm in Portainer (FR-7513)", () => {
     expect(plan.deploy.snapshots).toBe(false);
     const said = deps.reporter.text();
     expect(said).toContain(SWARM_SNAPSHOTS_LINE);
+    expect(said).toContain("OpsCrew can't change the password of a service (db) on a Docker Swarm");
     expect(said).toContain(PORTAINER_SWARM_NOTE);
     expect(said).not.toContain("opscrew snapshot");
     // What the Swarm stack checks before it refuses snapshots.
