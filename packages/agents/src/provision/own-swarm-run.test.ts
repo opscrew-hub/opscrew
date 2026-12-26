@@ -212,7 +212,7 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
     const processes = {
       ...plan.processes,
       workers: [{ name: "mail", command: "node mail.js", count: 2, source: "user" }],
-      cron: [{ name: "nightly", schedule: "0 3 * * *", command: "node night.js", source: "user" }],
+      cron: [{ name: "nightly", schedule: "0 3 * * *", command: "node night.js" }],
     };
     const full = DeployPlanSchema.parse({ ...plan, processes });
     const hint = (verb: "stop" | "start" | "restart") => targetRefusal(full, verb)?.hint;
