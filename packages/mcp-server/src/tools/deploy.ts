@@ -1413,7 +1413,7 @@ export function registerDeployTools(
                 localOnlyRun
                   ? "Next: call opscrew_verify to check the app on the user's computer."
                   : swarmPlanHash !== undefined
-                    ? "Next: call opscrew_verify to check the live site. A Swarm app has no pull request or deploy secrets: opscrew_plan and opscrew_apply deploy each change."
+                    ? "Next: call opscrew_verify to check the live site. Merging builds a new version's image and deploys nothing on a Swarm: once the deploy workflow has built it, opscrew_plan and opscrew_apply put it live."
                     : nextLine(result, secrets),
               ]),
         ].join("\n");

@@ -13,6 +13,7 @@ import {
   planSwarmRemove,
   SWARM_INSPECT_SCRIPT,
   type SwarmHostPlan,
+  swarmImageAccess,
   swarmPlanHash,
   swarmServiceEnv,
   swarmStackFilePath,
@@ -563,6 +564,31 @@ esac`,
     } finally {
       h.dispose();
     }
+  });
+
+  it("asks the registry for the image by its digest and tells why it can't be read (#619)", async () => {
+    const image = `ghcr.io/acme/shop@sha256:${"a".repeat(64)}`;
+    const h = new ShellHarness();
+    try {
+      h.stub("docker", `[ ! -s "$S/refusal" ] || { cat "$S/refusal" >&2; exit 1; }; echo "{}"`);
+      const answers = [
+        ["", "ok"],
+        [`Get "https://ghcr.io/v2/acme/shop/manifests/sha256:aa": denied`, "denied"],
+        ["unauthorized: authentication required", "denied"],
+        ["manifest unknown", "missing"],
+        ["dial tcp: lookup ghcr.io: no such host", "unknown"],
+      ] as const;
+      for (const [refusal, answer] of answers) {
+        h.write("/state/refusal", refusal);
+        expect(await swarmImageAccess(shellRemote(h), image), refusal).toBe(answer);
+      }
+      // It only reads: nothing is pulled and nobody is logged in.
+      expect(new Set(h.calls())).toEqual(new Set([`docker manifest inspect ${image}`]));
+    } finally {
+      h.dispose();
+    }
+    const cut = fakeRemote(() => ({ exitCode: 255, stdout: "" }));
+    expect(await swarmImageAccess(cut.remote, image)).toBe("unknown");
   });
 
   it("reads the services of the app's own stack only, and of none (#580)", async () => {

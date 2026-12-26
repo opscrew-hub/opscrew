@@ -21,6 +21,7 @@ import { ACTIONS, type PinArch } from "../pins";
 import { usesCloudflare } from "../predicates";
 import { shellQuote } from "../runtime/services";
 import { type AppEnvironment, artefactsFolder, recoveryCopyPath } from "../runtime-dir";
+import { isOwnSwarmPlan } from "../swarm/own";
 import { homeMode } from "../tunnel";
 import type { RenderContext } from "../types";
 
@@ -538,13 +539,15 @@ export const VALUES_ONLY_INPUT = "values_only";
 
 /**
  * True when the deploy workflow takes {@link VALUES_ONLY_INPUT}: a server's on GitHub Actions that
- * follows its branch. Portainer's, a promoted environment's, and Forgejo's and Gitea's (whose
+ * follows its branch. Portainer's, an own Docker Swarm's, a promoted environment's, and Forgejo's
+ * and Gitea's (whose
  * `opscrew values set --redeploy` starts a full deploy) don't.
  */
 export function valuesOnlyRollout(plan: DeployPlan): boolean {
   return (
     !promoted(plan) &&
     plan.target.provider !== "portainer" &&
+    !isOwnSwarmPlan(plan) &&
     plan.cicd.provider === "github-actions"
   );
 }

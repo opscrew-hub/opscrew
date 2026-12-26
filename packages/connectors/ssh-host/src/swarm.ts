@@ -373,6 +373,36 @@ docker service inspect --format '{"name":{{json .Spec.Name}},"env":{{json .Spec.
   );
 }
 
+/**
+ * Whether the manager can read `image` (`<name>@sha256:…`) in its registry, with the registry login
+ * the SSH user's Docker has there, which the deploy hands on to the nodes (`--with-registry-auth`):
+ * `denied` when the registry refuses it, `missing` when it has no such image, `unknown` when the
+ * manager couldn't ask (no network, an old Docker). Pulls nothing and shows none of Docker's output.
+ */
+export async function swarmImageAccess(
+  remote: RemoteExec,
+  image: string,
+): Promise<"ok" | "denied" | "missing" | "unknown"> {
+  const script = buildScript(
+    "swarm-image-access",
+    { IMAGE: image },
+    `
+if out="$(docker manifest inspect "$IMAGE" 2>&1 >/dev/null)"; then
+  echo ok
+else
+  case "$out" in
+    *denied* | *unauthorized* | *"authentication required"* | *orbidden*) echo denied ;;
+    *"no such manifest"* | *"manifest unknown"* | *"not found"*) echo missing ;;
+    *) echo unknown ;;
+  esac
+fi
+`,
+  );
+  const result = await remote.run(`sh -c ${shellQuote(script)}`, { timeoutMs: INSPECT_TIMEOUT_MS });
+  const answer = result.timedOut || result.exitCode !== 0 ? "" : result.stdout.trim();
+  return answer === "ok" || answer === "denied" || answer === "missing" ? answer : "unknown";
+}
+
 /** One service of {@link swarmServiceEnv}; an unexpected line stops without being shown. */
 function parseServiceEnv(line: string): z.output<typeof SwarmServiceEnvSchema> {
   try {

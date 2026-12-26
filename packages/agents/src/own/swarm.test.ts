@@ -13,6 +13,7 @@ import {
   readOwnSwarmPin,
   recordOwnSwarmPin,
   removeOwnSwarmPin,
+  requireOwnSwarmDeploys,
   requireOwnSwarmStack,
   resolveOwnSwarmNode,
 } from "./swarm";
@@ -72,6 +73,22 @@ describe("own Swarm helpers (T7507 / ADR 0045)", () => {
       const dir = dirs.pop();
       if (dir !== undefined) await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it("deploys only what the environment's own workflow on GitHub built (#619)", async () => {
+    const plan = await makeOwnSwarmPlan();
+    expect(() => requireOwnSwarmDeploys(plan)).not.toThrow();
+    const gitlab = { ...plan, cicd: { ...plan.cicd, provider: "gitlab-ci" as const } };
+    expect(() => requireOwnSwarmDeploys(gitlab)).toThrow(/only from a repository on GitHub/);
+    const environment = {
+      name: "staging",
+      deploySource: { from: "promote" as const, source: "prod" },
+    };
+    const promoted = DeployPlanSchema.parse({ ...plan, environment });
+    expect(() => requireOwnSwarmDeploys(promoted)).toThrow(/staging takes the versions prod ran/);
+    // Any other target keeps both.
+    const compose = { ...promoted, target: { ...plan.target, swarm: undefined } };
+    expect(() => requireOwnSwarmDeploys(compose as typeof plan)).not.toThrow();
   });
 
   async function tempPaths() {

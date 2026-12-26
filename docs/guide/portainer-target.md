@@ -317,7 +317,8 @@ with these differences, each explained in [Deploy to a Docker Swarm in your Port
 - **No snapshots:** back the data up yourself.
 - **No Cloudflare account move** for an app on a Swarm yet.
 
-Deploying to your own Swarm over SSH, without Portainer, comes in the next release.
+Without Portainer, OpsCrew can deploy to
+[your own Swarm over SSH](docker-swarm.md#deploying-to-your-own-swarm-over-ssh).
 
 ## Day 2
 

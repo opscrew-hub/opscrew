@@ -87,10 +87,56 @@ over SSH (`target.provider: own`, `target.swarm: true` in `opscrew/plan.yaml`):
 1. Run `npx opscrew interview`, pick **Your own server**, and set `server.swarm` to `yes`.
 2. Run `npx opscrew design`. OpsCrew sets `target.swarm: true` and `deploy.snapshots: false` (with
    no `dataEncryption`, `shares`, `home`, or `created`).
-3. Run `npx opscrew provision`. OpsCrew inspects the manager read-only (`docker info`, `docker stack
-   ls`, `docker service ls`), renders `swarm-stack.yaml` with local config files (`./configs/<key>`),
-   builds a SHA-256 hash-bound Swarm host plan (ADR 0045), asks for approval, and streams secrets
-   solely over stdin into `docker stack deploy` (never written to disk or CLI arguments).
+3. Run `npx opscrew provision`. The first run changes nothing on your Swarm, since there is no image
+   to run yet: it writes the GitHub Actions workflow that builds the app's image and opens its pull
+   request.
+4. Merge the pull request and wait until the workflow has built the image.
+5. Check out the updated branch and run `npx opscrew provision` again. OpsCrew inspects the manager
+   read-only (`docker info`, `docker stack ls`, `docker service ls`), renders `swarm-stack.yaml` with
+   local config files (`./configs/<key>`) and the image named by its digest, builds a SHA-256
+   hash-bound Swarm host plan (ADR 0045), asks for approval, and streams secrets solely over stdin
+   into `docker stack deploy` (never written to disk or CLI arguments).
+
+### A new version goes live with `opscrew provision`
+
+**A push to your branch never deploys to your own Swarm.** It builds the new image and stops there:
+GitHub gets no login to your servers. When the workflow has finished, run `npx opscrew provision` on
+the computer you deploy from. It finds the newest image the workflow built, shows its digest in the
+plan and deploys it once you approve it. The end of the workflow, the pull request and provision
+itself say so too.
+
+- **The image tag** `opscrew-<environment>.next` in GitHub Container Registry names that newest
+  image. The stack itself runs the digest, so a later build never changes what you approved.
+- **The app's values** stay on your computer: OpsCrew sends them to the manager. Only values the
+  image's build needs are stored in GitHub Actions.
+- **Old images** of this environment stay in the registry: GitHub doesn't know which one your Swarm
+  runs, so the workflow deletes none of them. Delete the ones you no longer need in the package's
+  settings on GitHub.
+- **Only from GitHub:** the repository must be on GitHub, and the environment built from its own
+  branch. `opscrew promote` to or from an environment on your own Swarm isn't there yet; OpsCrew says
+  so before it changes anything.
+
+An app you set up with an earlier OpsCrew, which had no image to run, needs no change: run
+`npx opscrew provision` and go through the steps above from step 3. It keeps the passwords the earlier
+run made.
+
+### A private image
+
+Every node that runs the app must be able to pull its image. A private repository's image is private
+too, and then Docker on the manager needs its own login. On the manager, as the user OpsCrew connects
+with, run:
+
+```bash
+docker login ghcr.io
+```
+
+Give your GitHub user name and, as the password, a classic token with only `read:packages`. Docker
+keeps that login on the manager and hands it to the nodes with each deploy
+(`--with-registry-auth`); OpsCrew never sees or stores it. Renew it before the token expires, or a
+node that restarts later can't pull the image.
+
+Before it asks for your approval, `npx opscrew provision` checks that the manager can read the image,
+and stops with this command when it can't. Making the package public on GitHub works too.
 
 ### Multi-manager Swarms over SSH
 

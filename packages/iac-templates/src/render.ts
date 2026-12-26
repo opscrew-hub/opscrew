@@ -3,6 +3,7 @@ import { renderInfra } from "./infra";
 import { renderPortainerDeployment } from "./portainer-target";
 import { type RuntimeContext, renderCompose, renderEdgeSite, renderRuntimeFiles } from "./runtime";
 import { renderHeadersEntry, renderWranglerConfig } from "./serverless";
+import { isOwnSwarmPlan } from "./swarm";
 import type { RenderedFile } from "./types";
 import { renderWorkflow, renderWorkflowFiles } from "./workflow";
 
@@ -12,7 +13,8 @@ import { renderWorkflow, renderWorkflowFiles } from "./workflow";
  * the edge and the app's site files for the plan's proxy) and the deploy workflow; for a Portainer
  * target, {@link renderPortainerDeployment} (its Cloudflare root, if any, the stack template and
  * the workflow); for a server-less target, its infrastructure, on Cloudflare the Wrangler config
- * (and with `render: ssr` the headers wrapper), and its workflow. Deterministic: the same plan and
+ * (and with `render: ssr` the headers wrapper), and its workflow; on the user's own Docker Swarm,
+ * only the workflow. Deterministic: the same plan and
  * context always produce the same files. Lead-owned.
  */
 export function renderDeployment(plan: DeployPlan, ctx: RuntimeContext): RenderedFile[] {
@@ -30,6 +32,8 @@ export function renderDeployment(plan: DeployPlan, ctx: RuntimeContext): Rendere
     ];
   }
   if (plan.target.provider === "portainer") return renderPortainerDeployment(plan, ctx);
+  // `opscrew provision` sends the Swarm stack to the manager itself; the DNS is the user's.
+  if (isOwnSwarmPlan(plan)) return renderWorkflowFiles(plan, ctx);
   return [
     ...renderInfra(plan, ctx),
     renderCompose(plan, {

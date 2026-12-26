@@ -22,7 +22,9 @@ import { recordOwnServer } from "../shared";
 import { changeGenerated } from "../shared/app-secrets";
 import { writeAppValues } from "../values/record";
 import { verifyOwnSwarmStack } from "../verify/own-swarm";
-import { provisionOwnSwarm } from "./own-swarm";
+import { ownSwarmNextVersion, provisionOwnSwarm as provisionWith } from "./own-swarm";
+import type { OwnSwarmRepository } from "./own-swarm-repository";
+import type { ProvisionOptions } from "./types";
 
 const NODE_A = "aaaaaaaaaaaaaaaaaaaaaaaaa";
 const NODE_B = "bbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -30,6 +32,28 @@ const CLUSTER_1 = "cluster-11111111111111111";
 const HOST_KEY_LINE =
   "203.0.113.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
 const HOST_KEY_FP = "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU";
+
+/** The image the deploy workflow built last. */
+const IMAGE = `ghcr.io/acme/shop@sha256:${"a".repeat(64)}`;
+
+/** The app's repository whose workflow built {@link IMAGE}, and what was asked of it, in order. */
+function fakeRepository(changes: Partial<OwnSwarmRepository> = {}) {
+  const calls: string[] = [];
+  const repository: OwnSwarmRepository = {
+    image: IMAGE,
+    private: false,
+    write: async () => void calls.push("write"),
+    publish: async () => {
+      calls.push("publish");
+      return { branch: "opscrew/deploy-setup", base: "main", published: true, pushed: true };
+    },
+    ...changes,
+  };
+  return { repository, calls };
+}
+
+const provisionOwnSwarm = (deps: PhaseDeps, plan: DeployPlan, options: ProvisionOptions) =>
+  provisionWith(deps, plan, options, fakeRepository().repository);
 
 const PLAN_FIXTURE = new URL("../../../plan-schema/src/__fixtures__/plan.yaml", import.meta.url);
 
@@ -62,7 +86,11 @@ function swarmInspectStdout(opts: {
   ].join("\n");
 }
 
-function makeFakeRemote(inspectOut: string): {
+function makeFakeRemote(
+  inspectOut: string,
+  /** Whether the manager can read the app's image, as it answers. */
+  access = "ok",
+): {
   remote: RemoteExec;
   calls: { cmd: string; input?: string }[];
 } {
@@ -76,6 +104,9 @@ function makeFakeRemote(inspectOut: string): {
       });
       if (command.includes("swarm-inspect")) {
         return { exitCode: 0, stdout: inspectOut, stderr: "", timedOut: false };
+      }
+      if (command.includes("swarm-image-access")) {
+        return { exitCode: 0, stdout: `${access}\n`, stderr: "", timedOut: false };
       }
       if (command.includes("id -u")) {
         return { exitCode: 0, stdout: "0\n", stderr: "", timedOut: false };
@@ -492,6 +523,114 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     expect(deployCall).toBeDefined();
     expect(deployCall?.input).toBeDefined();
     expect(deployCall?.cmd).not.toContain("POSTGRES_PASSWORD=");
+  });
+
+  /** A new app's folder, what it was asked and what it was told, in order. */
+  async function fresh(approve = true) {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-image-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir, approve);
+    const [asked, said]: [ApprovalRequest[], string[]] = [[], []];
+    const { approvals } = deps;
+    deps.approvals = {
+      request: async (request: ApprovalRequest) => {
+        asked.push(request);
+        return approvals.request(request);
+      },
+    } as unknown as PhaseDeps["approvals"];
+    deps.reporter.info = (message) => void said.push(message);
+    deps.reporter.warn = (message) => void said.push(`warn: ${message}`);
+    return { deps, asked, said, plan: await makeOwnSwarmPlan() };
+  }
+
+  it("deploys the image the workflow built, by its digest, under the hash the user approved (#619)", async () => {
+    const { deps, asked, said, plan } = await fresh();
+    const { remote, calls } = makeFakeRemote(swarmInspectStdout({}));
+    const services = { own: { remote: () => remote } };
+    const { repository, calls: steps } = fakeRepository();
+    const newer = `ghcr.io/acme/shop@sha256:${"b".repeat(64)}`;
+    const hashOf = async (image: string) =>
+      (await provisionWith(deps, plan, { planOnly: true, services }, { ...repository, image }))
+        .swarmPlanHash;
+    const hash = await hashOf(IMAGE);
+    // A newer image is another plan.
+    expect(await hashOf(newer)).not.toBe(hash);
+    expect(steps).toEqual([]);
+
+    const result = await provisionWith(deps, plan, { services }, repository);
+    expect(result).toMatchObject({ applied: true, stackApplied: true, base: "main" });
+    // The workflow is written before the Swarm changes, and published after.
+    expect(steps).toEqual(["write", "publish"]);
+    expect(asked.map(({ planHash }) => planHash)).toEqual([hash]);
+    expect(asked[0]?.details).toContain(`App image: ${IMAGE}`);
+    const files = calls.filter(({ input }) => input?.includes("services:"));
+    expect(files).toHaveLength(1);
+    expect(files[0]?.input).toContain(`image: ${IMAGE}`);
+    expect(said.join("\n")).toContain("A push deploys nothing by itself");
+  });
+
+  it("without an image it changes nothing on the Swarm: it writes the workflow and says what comes next (#619)", async () => {
+    const { deps, asked, said, plan } = await fresh();
+    const { remote, calls } = makeFakeRemote(swarmInspectStdout({}));
+    const services = { own: { remote: () => remote } };
+    const { repository, calls: steps } = fakeRepository({ image: undefined, private: true });
+    const preview = await provisionWith(deps, plan, { planOnly: true, services }, repository);
+    expect(preview).toMatchObject({ applied: false, later: [expect.stringContaining("no image")] });
+    expect(preview.swarmPlanHash).toBeUndefined();
+    expect(steps).toEqual([]);
+
+    const result = await provisionWith(deps, plan, { services }, repository);
+    expect(result).toMatchObject({ applied: false, stackApplied: false });
+    expect(steps).toEqual(["write", "publish"]);
+    expect(asked).toEqual([]);
+    expect(calls.some(({ cmd }) => cmd.includes("swarm-deploy"))).toBe(false);
+    expect(await readOwnSwarmPin(deps.paths)).toBeUndefined();
+    const text = said.join("\n");
+    expect(text).toContain("Nothing runs on your Swarm yet");
+    expect(text).toContain("docker login ghcr.io");
+
+    // The deploy that follows sends the values this run made.
+    const later = makeFakeRemote(swarmInspectStdout({}));
+    const file = join(deps.paths.projectHomeDir, "generated_values.json");
+    const kept = JSON.parse(await readFile(file, "utf8")).dbPassword;
+    await provisionOwnSwarm(deps, plan, { services: { own: { remote: () => later.remote } } });
+    expect(sent(later.calls)[PASSWORD]).toBe(kept);
+  });
+
+  it("stops before anything is approved when the manager can't pull the image (#619)", async () => {
+    const run = async (access: string) => {
+      const { deps, said, plan } = await fresh();
+      const { remote, calls } = makeFakeRemote(swarmInspectStdout({}), access);
+      const { repository, calls: steps } = fakeRepository();
+      const services = { own: { remote: () => remote } };
+      const work = () => provisionWith(deps, plan, { services }, repository);
+      return { deps, said, calls, steps, work };
+    };
+    const denied = await run("denied");
+    const refused = await stopped(denied.deps, denied.work);
+    expect(refused.message).toContain("can't pull ghcr.io/acme/shop:");
+    expect(refused.hint).toContain("docker login ghcr.io");
+    expect(denied.steps).toEqual([]);
+    const missing = await run("missing");
+    expect((await stopped(missing.deps, missing.work)).message).toContain(IMAGE);
+    // A manager that can't ask is only a warning.
+    const unknown = await run("unknown");
+    expect(await unknown.work()).toMatchObject({ stackApplied: true });
+    expect(unknown.said.join("\n")).toContain("warn: OpsCrew could not check");
+  });
+
+  it("names the step that puts a version live, whatever was published (#619)", () => {
+    const setup = { branch: "opscrew/deploy-setup", base: "main", published: true };
+    const url = "https://github.com/acme/shop/pull/1";
+    const rerun = "opscrew provision --env prod";
+    const first = ownSwarmNextVersion({ ...setup, prUrl: url }, rerun, true);
+    expect(first).toContain(`Merge ${url}, wait until the workflow has built the image`);
+    expect(first).toContain("`opscrew provision --env prod`");
+    expect(ownSwarmNextVersion(setup, rerun, true)).toContain("Merge opscrew/deploy-setup");
+    expect(ownSwarmNextVersion({ ...setup, published: false }, rerun, true)).toContain(
+      "Start the deploy workflow in GitHub Actions",
+    );
+    expect(ownSwarmNextVersion(setup, rerun, false)).toContain("GitHub has no login to your Swarm");
   });
 
   it("says that a plan for a stack that runs deploys it again, only then", async () => {

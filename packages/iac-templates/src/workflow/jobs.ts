@@ -68,7 +68,7 @@ const GITHUB_OIDC_ISSUER = "https://token.actions.githubusercontent.com";
  * build, which it checks itself: the build runs after `changes`, which a run started by hand skips
  * and which may fail, and either would skip a job with the implicit `success()` (research R6, S3).
  */
-function signJob(): string[] {
+export function signJob(): string[] {
   return job({
     id: "sign",
     name: "Sign the image",
@@ -494,9 +494,13 @@ function deployTagsJob(plan: DeployPlan): string[] {
  * preview workflow's) and, with `cicd.imageRetention.enabled`, every version with its commit tag
  * but the newest `keep`, never the running or the previous image, one an existing environment's
  * label tags, nor another environment's builds (see {@link retentionScript}).
+ *
+ * `deploys` false: the workflow deploys nothing (the user's own Docker Swarm), so nothing here knows
+ * the running version, and no version is deleted whatever `cicd.imageRetention` says.
  */
-function retentionJob(plan: DeployPlan): string[] {
-  const { enabled, keep } = plan.cicd.imageRetention;
+export function retentionJob(plan: DeployPlan, deploys = true): string[] {
+  const { keep } = plan.cicd.imageRetention;
+  const enabled = deploys && plan.cicd.imageRetention.enabled;
   return job({
     id: "prune",
     name: "Delete old images",
@@ -509,7 +513,7 @@ function retentionJob(plan: DeployPlan): string[] {
       "  env:",
       "    TOKEN: ${{ secrets.GITHUB_TOKEN }}",
       IMAGE_ENV,
-      "    PREVIOUS: ${{ needs.deploy.outputs.previous }}",
+      ...(deploys ? ["    PREVIOUS: ${{ needs.deploy.outputs.previous }}"] : []),
       ...(enabled ? [`    KEEP: "${keep}"`] : []),
       "  run: |",
       ...block([...retentionScript(plan).split("\n"), "main();"], 4),

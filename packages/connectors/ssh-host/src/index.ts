@@ -949,6 +949,7 @@ export {
   SwarmServiceEntrySchema,
   type SwarmStackEntry,
   SwarmStackEntrySchema,
+  swarmImageAccess,
   swarmPlanHash,
   swarmServiceEnv,
   swarmStackFilePath,

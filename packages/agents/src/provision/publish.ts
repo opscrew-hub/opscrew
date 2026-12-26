@@ -16,6 +16,7 @@ import {
   CHECK_WORKFLOW_FILE,
   deploySecretName,
   homeMode,
+  isOwnSwarmPlan,
   OUTSIDE_CHECK_WORKFLOW_FILE,
   pagesVerificationRootDir,
   portainerDeployBranch,
@@ -208,6 +209,7 @@ export function deploySetupPullRequestBody(
     return previewsPullRequestBody(plan, version, options);
   }
   if (plan.target.provider === "portainer") return portainerPullRequestBody(plan, version, options);
+  if (isOwnSwarmPlan(plan)) return ownSwarmPullRequestBody(plan, version, options);
   if (plan.target.provider === "localhost") return localPullRequestBody(plan, version, options);
   if (isServerlessProvider(plan.target.provider)) {
     return sitePullRequestBody(plan, version, options);
@@ -723,6 +725,44 @@ function portainerPullRequestBody(
     ...deployReviewLines(
       options.checks,
       "The stacks and the registry entry OpsCrew showed before creating them in Portainer match what you expect.",
+    ),
+    "",
+    `Opened by OpsCrew ${version}.`,
+  ].join("\n");
+}
+
+/**
+ * The pull request body for the user's own Docker Swarm (ADR 0045): the workflow only builds the
+ * image, and `opscrew provision` puts each version live, so merging deploys nothing. Never the
+ * manager's address.
+ */
+function ownSwarmPullRequestBody(
+  plan: DeployPlan,
+  version: string,
+  options: DeploySetupBodyOptions,
+): string {
+  const file = planFile(plan);
+  const provision = `opscrew provision${options.flag ?? ""}`;
+  return [
+    `This pull request adds the deployment setup that OpsCrew generated from \`${file}\` for **${plan.app.name}**, which runs on your own Docker Swarm:`,
+    "",
+    `- \`${plan.cicd.workflowPath}\`: builds the app's image on ${imageArrives(plan).text} and pushes it to GitHub Container Registry. It deploys nothing: GitHub gets no login to your Swarm.`,
+    `- \`${file}\`: the deployment plan. The manager's address is not in the repository; it stays on the computer that ran \`${provision}\`.`,
+    ...(options.recoveryCopy === undefined ? [] : [recoveryCopyLine(options.recoveryCopy)]),
+    ...dependabotPullRequestLines(options.dependabot),
+    "",
+    ...(options.secretsStored === false
+      ? [
+          `OpsCrew has no record of storing the build's values in GitHub Actions, so the image would be built without them. **Before merging, run \`${provision}\` in a terminal in the project directory** to store them.`,
+          "",
+        ]
+      : []),
+    `**Merging this pull request does not deploy the app; it builds the image.** A new version goes live with \`${provision}\`: when the workflow has finished, check out the updated ${plan.cicd.branch} and run it on the computer you deploy from. It shows the plan with the new image and deploys it to your Swarm once you approve it. Do the same for every later version.`,
+    "",
+    "If the image is private, Docker on the Swarm manager needs its own login to ghcr.io (`docker login ghcr.io`, with a classic token with only `read:packages`), which it hands to the nodes that pull the image. OpsCrew checks that before it asks for the approval and never stores that login.",
+    ...deployReviewLines(
+      options.checks,
+      "The workflow only builds and pushes the image; no step of it reaches your Swarm.",
     ),
     "",
     `Opened by OpsCrew ${version}.`,
@@ -1324,11 +1364,15 @@ function deploymentUpdate(
     ...appNoteLines(options.appNote),
     ...(isManagedCloudTarget(plan.target) && !deploysOverSsh(plan)
       ? managedCloudVariableCheck(plan, plan.target.provider)
-      : [
-          options.secretsStored
-            ? "Nothing else is needed before merging: the deploy secrets are stored in GitHub Actions."
-            : `OpsCrew has no record of storing the deploy secrets in GitHub Actions, so a deploy would fail. **Before merging, run \`opscrew provision${options.flag}\` in a terminal in the project directory.**`,
-        ]),
+      : isOwnSwarmPlan(plan) && options.secretsStored
+        ? [
+            `Merging it deploys nothing by itself: a new version goes live with \`opscrew provision${options.flag}\`, once the workflow has built its image.`,
+          ]
+        : [
+            options.secretsStored
+              ? "Nothing else is needed before merging: the deploy secrets are stored in GitHub Actions."
+              : `OpsCrew has no record of storing the deploy secrets in GitHub Actions, so a deploy would fail. **Before merging, run \`opscrew provision${options.flag}\` in a terminal in the project directory.**`,
+          ]),
     ...(workflowChanged ? reviewListLines(workflowItems(options.checks?.workflow), "label") : []),
     "",
     `Opened by OpsCrew ${version}.`,

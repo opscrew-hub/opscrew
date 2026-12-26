@@ -12,17 +12,21 @@ import {
   toPosixRelative,
   writeFileAtomic,
 } from "@opscrew/core";
+import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
+  isOwnSwarmPlan,
   type RenderedSwarmStack,
   type RuntimeContext,
   renderSwarmStack,
   swarmStackEnvKeys,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, type OwnDeployTarget, webProcessOf } from "@opscrew/plan-schema";
+import { type DeployPlan, webProcessOf } from "@opscrew/plan-schema";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { requireSwarmStack } from "../portainer/swarm";
 import { planFile } from "../runners/words";
+
+export { isOwnSwarmPlan };
 
 /**
  * `.opscrew/own-swarm.json`: the Swarm cluster and manager node that keeps the app's data,
@@ -39,13 +43,6 @@ export type OwnSwarmPin = z.output<typeof OwnSwarmPinSchema>;
 /** Path to `.opscrew/own-swarm.json` inside the environment's state directory. */
 export function ownSwarmPinFile(paths: Pick<ProjectPaths, "stateDir">): string {
   return join(paths.stateDir, "own-swarm.json");
-}
-
-/** True when `plan` targets the user's own Docker Swarm manager over SSH (ADR 0045). */
-export function isOwnSwarmPlan(
-  plan: Pick<DeployPlan, "target">,
-): plan is { target: OwnDeployTarget & { swarm: true } } {
-  return plan.target.provider === "own" && plan.target.swarm === true;
 }
 
 /**
@@ -190,6 +187,38 @@ export async function resolveOwnSwarmNode(
 export function requireOwnSwarmStack(plan: DeployPlan): void {
   if (!isOwnSwarmPlan(plan)) return;
   requireSwarmStack(plan);
+}
+
+/**
+ * Stops when OpsCrew has no way to bring `plan`'s image to the user's own Swarm: the image comes from
+ * GitHub Container Registry, built by the environment's own workflow on GitHub Actions
+ * ({@link ownSwarmImageTag}). A plan that is promoted from another environment builds none.
+ */
+export function requireOwnSwarmDeploys(
+  plan: Pick<DeployPlan, "target" | "cicd" | "environment" | "app">,
+): void {
+  if (!isOwnSwarmPlan(plan)) return;
+  if (plan.cicd.provider !== "github-actions") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `OpsCrew can deploy to your own Docker Swarm only from a repository on GitHub so far, and this plan is for ${gitPlatformByCicdProvider(plan.cicd.provider).displayName}. Nothing was changed.`,
+      {
+        hint: "Host the repository on GitHub, or set `server.swarm` to `no` in `opscrew interview` and run `opscrew design` again to run the app on that server with Docker Compose.",
+      },
+    );
+  }
+  const from = plan.environment?.deploySource;
+  if (from?.from === "promote") {
+    const name = plan.environment?.name ?? "prod";
+    const key = plan.app.key === undefined ? "" : ` --app ${plan.app.key}`;
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${name} takes the versions ${from.source} ran (\`opscrew promote\`), which OpsCrew can't do yet for an environment on your own Docker Swarm. Nothing was changed.`,
+      {
+        hint: `Have ${name} built from its branch: run \`opscrew env set ${name}${key} --from main\`, then the command again. Each version still goes live only when you run \`opscrew provision\`.`,
+      },
+    );
+  }
 }
 
 /** Parses Docker Swarm replica counts (`"1/1"`, `"2/3"`) consistently across verify and drift. */

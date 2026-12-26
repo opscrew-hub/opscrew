@@ -4,6 +4,7 @@ import { exists, listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
 import {
   additionsPath,
   homeMode,
+  isOwnSwarmPlan,
   onForge,
   type PreviewEnvTemplates,
   type RenderedFile,
@@ -386,6 +387,8 @@ export function deploymentFiles(
       }),
     ];
   }
+  // Provision sends the Swarm stack to the manager itself (ADR 0045): only the workflow is a file.
+  if (isOwnSwarmPlan(plan)) return renderDeployment(plan, ctx);
   // mailcow brings its own containers, proxy and certificates: no workflow or runtime files.
   if (plan.mailServer !== undefined)
     return [...renderInfra(plan, ctx), ...renderBackups(plan, ctx)];
