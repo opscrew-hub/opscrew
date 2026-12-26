@@ -165,6 +165,8 @@ export async function setupGitPlatform(
   options: { client?: GitPlatformClient | null } = {},
 ): Promise<GitPlatformSetup> {
   const { platform, remote } = await requirePlanRemote(deps, plan);
+  // Refuses an environment that would share the dashboard's jobs' own on Bitbucket.
+  const environment = platformEnvironmentName(plan);
   // Azure DevOps Server has no Microsoft-hosted agents, so its pipeline runs on the user's pool (D14).
   if (
     plan.cicd.provider === "azure-pipelines" &&
@@ -194,9 +196,7 @@ export async function setupGitPlatform(
   const repo = await client.getRepo(remote);
   await client.environmentCapability(remote);
   if (client.ensurePipeline !== undefined) {
-    await client.secretExists(remote, deploySecretName(plan, DEPLOY_SECRETS.host), {
-      environment: platformEnvironmentName(plan),
-    });
+    await client.secretExists(remote, deploySecretName(plan, DEPLOY_SECRETS.host), { environment });
   }
   return {
     platform,

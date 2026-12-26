@@ -2685,6 +2685,26 @@ describe("git-platform agents integration (Bitbucket Cloud, 062)", () => {
     });
   }
 
+  it("refuses an environment that would get the dashboard's jobs' secrets, before it asks anything", async () => {
+    const calls: string[] = [];
+    const client = {
+      getRepo: async () => {
+        calls.push("getRepo");
+        return { fullPath: "acme/shop", defaultBranch: "main", private: true };
+      },
+    } as unknown as GitPlatformClient;
+    const deps = await createTestPhaseDeps({
+      runner: gitRunner("https://bitbucket.org/acme/shop.git"),
+    });
+    const plan = { ...bitbucketPlan(), environment: { name: "cloud" } } as unknown as DeployPlan;
+    await expect(setupGitPlatform(deps, plan, { client })).rejects.toMatchObject({
+      code: "INVALID_INPUT",
+      message: expect.stringContaining("opscrew-cloud"),
+      hint: "Give the environment another name.",
+    });
+    expect(calls).toEqual([]);
+  });
+
   it("reads registryLoginSecrets only for external Bitbucket registries, never for bitbucket-packages", async () => {
     const registryToken = fakeSecret("github-token", "bb-ext-reg");
     const packagesPlan = bitbucketPlan();
