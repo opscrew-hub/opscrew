@@ -99,9 +99,10 @@ object. Its PostgreSQL design reviewed as sound, but:
     its value. The load goes on.
   - **The rights of other logins on the database** are given one by one, so a login that isn't there
     costs only its own.
-  - **A load that was cut off** (its container stopped) leaves `app_owner` a member of `app_runtime`.
-    The next deploy's setup then says to run the restore again. It puts nothing right itself: the
-    data may be half loaded.
+  - **A load that was cut off** (its container stopped, or a step failed) leaves the database with a
+    connection limit only a load sets, and perhaps `app_owner` a member of `app_runtime`. The next
+    deploy's check doesn't pass then, and its setup says to run the restore again. It puts nothing
+    right itself: the data may be half loaded.
   - **The drill** uses placeholder passwords.
   - **Moves** work with both logins.
   - **What can't load:** a dump with objects only a superuser may create (operator classes and

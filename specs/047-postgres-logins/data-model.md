@@ -104,7 +104,9 @@ No step runs the app's code as the superuser: a CHECK, a domain or a trigger can
    superuser's until step 4 has made the extensions, so `app_owner` can't add anything before them;
 4. as `app`, `pg_restore` of `app_runtime`'s own schemas with their owner, then `pg_restore
    --no-owner` of the dump's other `SCHEMA` and its `EXTENSION` entries (and their comments), then
-   step 2 (the owners), and the connections let in;
+   step 2 (the owners), and the connections let in by a limit only a load sets (2147483646, which
+   keeps nobody out). A limit of 0 or that one after a load means it was cut off: the check doesn't
+   pass, and the setup refuses with a message that says to run the restore again;
 5. as `app_owner`, with `$OPSCREW_OWNER_PASSWORD`: `pg_restore --no-owner --single-transaction`
    of every other entry but the rights (`ACL`, `DEFAULT ACL`) and the rows of the extensions' own
    tables (`pg_extension_config_dump`), each entry matched whole with its owner (`TABLE DATA
