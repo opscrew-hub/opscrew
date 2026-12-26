@@ -397,6 +397,9 @@ The commands and the answers, with their sources, are in #634, sections 2 and 3.
   or a colour code makes the answer `ambiguous`, never a false entry. The tests try it for each parser.
 - **Minecraft's ban list** comes from `banned-players.json` (at most 1 MiB), read as the agent already reads a
   granted config file, since `banlist` over RCON runs its entries together. Without the file: not offered.
+- **Minecraft's unban** sends the name that this file has under the chosen UUID, within the founder's one
+  exception of 2026-12-26 (ADR 0043's #634 amendment has its conditions). The game may resolve a name to
+  another UUID after a rename, so the file is read again, and only the UUID being gone counts as a success.
 - **Rust** gets `players.list` alone, from `SteamID` and `DisplayName`.
 - **Waiting for a real answer,** so not built: Rust's other handlers, Factorio, the Source games, BattlEye's
   (Arma 3, DayZ), Insurgency: Sandstorm and Squad. `docs/e2e-coverage.md` lists the capture for each.
