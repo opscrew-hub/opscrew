@@ -1,6 +1,12 @@
 import { join } from "node:path";
 import { CloudflareClient } from "@opscrew/connector-cloudflare";
-import { exists, listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
+import {
+  exists,
+  listText,
+  OpsCrewError,
+  projectHomeFolderId,
+  toPosixRelative,
+} from "@opscrew/core";
 import {
   additionsPath,
   homeMode,
@@ -270,7 +276,7 @@ export async function deploymentRenderContext(
     opscrewVersion: deps.version,
     github: { owner: input.github.owner, repo: input.github.repo },
     deploySshPublicKey: input.deployPublicKey,
-    projectId: deps.paths.projectId,
+    projectId: projectHomeFolderId(deps.paths) ?? deps.paths.projectId,
     ...(server !== undefined ? { serverIpv4: server.ipv4 } : {}),
     ...(server?.ipv6 !== undefined ? { serverIpv6: server.ipv6 } : {}),
     ...(requirements?.contactEmail ? { acmeEmail: requirements.contactEmail } : {}),
