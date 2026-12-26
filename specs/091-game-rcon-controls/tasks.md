@@ -569,7 +569,7 @@ reuse them.
       `console: rcon`, nor a parent of one; the plan and SecOps refuse it.
   - **Verify:** `pnpm check`.
   - **Effort:** high.
-- [ ] T9120 Minecraft Java
+- [ ] T9122 Minecraft Java
   - **Owns:** T9119's files; the guide.
   - **Depends:** T9119.
   - **Accept:**

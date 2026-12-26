@@ -105,6 +105,9 @@ game:
 - **A script before each start:** the server can run one script of your repository, such as one that
   installs the game's mods, before the game starts (see
   [Running a script before each start](#running-a-script-before-each-start-linuxgsmstartscript)).
+- **Minecraft Bedrock behind NAT (`mcbserver`):** OpsCrew keeps `server-public-ip` in
+  `serverfiles/server.properties` up to date when the server is behind NAT (see
+  [Minecraft Bedrock behind NAT](#minecraft-bedrock-behind-nat-mcbserver)).
 - **Console:** bare-metal LinuxGSM sends console commands through the game's tmux session
   (`console: linuxgsm`, the default) or, for the games in
   [RCON on bare metal](#rcon-on-bare-metal), over the game's RCON (`console: rcon`). `attach` is
@@ -203,11 +206,12 @@ missing. A script can give both in the file `OPSCREW_APP_ENV_FILE` names.
 - **Removing it:** `opscrew values unset` removes a value from your computer only. OpsCrew
   takes the login off the server when the game goes: with `opscrew destroy`, or when
   `opscrew provision` removes the native service. When the game's files stay, it deletes the login it
-  wrote and the one SteamCMD remembers (`config/config.vdf` in Steam's folders); an
-  update of the game that runs then stops first. LinuxGSM's logs may still hold the user name. To be sure no copy of the login works any more, sign the account out of
-  all devices at Steam. A move with `opscrew game migrate` to Docker copies it with
-  LinuxGSM's other settings, and `--finish` deletes the old files. Whoever had root on the server
-  may have seen it, so change the account's password at Steam when you stop using the server.
+  wrote and the one SteamCMD remembers (`config/config.vdf` in Steam's folders). An update of
+  the game that runs then stops first. LinuxGSM's logs may still hold the user name. To be sure no
+  copy of the login works any more, sign the account out of all devices at Steam. A move with
+  `opscrew game migrate` to Docker copies it with LinuxGSM's other settings, and `--finish` deletes
+  the old files. Whoever had root on the server may have seen it, so change the account's password at
+  Steam when you stop using the server.
 
 ### Steam Guard
 
@@ -243,6 +247,30 @@ The install, the agent's `game-update` and `opscrew game steam-guard` say which 
 
 An update that Steam refused counts for `updateLimits.minIntervalSeconds` too (5 minutes by default),
 which also limits the logins. The message of a `game-update` says when the next one can start.
+
+## Minecraft Bedrock behind NAT (`mcbserver`)
+
+Since Bedrock 1.26.50, NetherNet signalling advertises only the host's own interface address unless
+`server-public-ip` is set in `serverfiles/server.properties`.
+
+1. **Forward the game ports on your router.** On a home server or behind a NAT router, forward both
+   TCP and UDP port `19132` (or your configured `server-port`) to the server.
+2. **When the address is renewed.** OpsCrew updates `server-public-ip` on every start or restart of
+   `opscrew-gamesrv-<app>.service` (including the agent's `start`, `restart`, `game-update`, and
+   server boot) when the server's public IPv4 or IPv6 address is not on one of its own interfaces.
+   If the server later has that public address on its own interface, OpsCrew removes only the value
+   it wrote. If the lookup fails or returns a non-public address, the game still starts, keeping
+   OpsCrew's last written value (if any) and logging which line to set. A restart outside systemd
+   (such as LinuxGSM's own `monitor`) keeps the last written value until the next service restart.
+3. **Setting it by hand.** Any value you set in `serverfiles/server.properties` (directly or through
+   `gameServer.agent`'s `config-edit`) stays untouched. If your LinuxGSM config (`common.cfg`,
+   `secrets-common.cfg`, `mcbserver.cfg`, or `secrets-mcbserver.cfg`) sets `preexecutable`, OpsCrew
+   leaves it unchanged, warns during `opscrew provision`, and you set `server-public-ip` by hand.
+4. **Files on the server.** For `mcbserver` only, OpsCrew installs the root-owned helper
+   `/usr/local/libexec/opscrew-linuxgsm-public-ip-<app>` (no network access of its own), clears
+   LinuxGSM's cache `lgsm/tmp/publicip.json` in `ExecStartPre=-`, runs via LinuxGSM's
+   `preexecutable` right after LinuxGSM refreshes that cache, and notes what it wrote in
+   `/srv/gamesrv/<app>/.opscrew-public-ip`.
 
 ## Running a script before each start (`linuxgsm.startScript`)
 
