@@ -308,15 +308,22 @@ describe("keptEdits: companions (070, FR-7006)", () => {
       deploy: { ...testPlan().deploy, strategy: "recreate" },
       companions: [companion],
     });
-    const kept = keptEdits(testPlan(), prev, prev);
+    expect(keptEdits(testPlan(), prev, prev).plan.app).not.toHaveProperty("dependsOn");
+    const needs = DeployPlanSchema.parse({ ...prev, app: { ...prev.app, dependsOn: ["postfix"] } });
+    const kept = keptEdits(testPlan(), needs, needs);
+    expect(kept.plan.app.dependsOn).toEqual(["postfix"]);
+    expect(kept.lines).toContain(
+      "Kept app.dependsOn (postfix) from opscrew/plan.yaml. To remove it, remove app.dependsOn in opscrew/plan.yaml.",
+    );
     expect(kept.plan.companions).toHaveLength(1);
     expect(kept.plan.deploy.strategy).toBe("recreate");
     expect(kept.lines).toContain(
       "Kept companions (postfix) from opscrew/plan.yaml. To remove them, remove companions in opscrew/plan.yaml.",
     );
 
-    const onSite = keptEdits(sitePlan(), undefined, prev);
+    const onSite = keptEdits(sitePlan(), undefined, needs);
     expect(onSite.plan.companions).toBeUndefined();
+    expect(onSite.plan.app).not.toHaveProperty("dependsOn");
     expect(onSite.lines).toContain(
       "Left out companions (postfix) from opscrew/plan.yaml: a site without a server has no companion containers.",
     );

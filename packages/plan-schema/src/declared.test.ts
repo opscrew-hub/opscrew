@@ -29,6 +29,7 @@ app:
   buildContext: apps/web
   dockerfile: apps/web/Dockerfile
   releaseCommand: npm run migrate
+  dependsOn: [search]
   memoryMb: 768
   maxBodyMb: 250
   capAdd: [CHOWN, SETUID]
@@ -115,6 +116,7 @@ describe("DeclaredAppSchema", () => {
         buildContext: "apps/web",
         dockerfile: "apps/web/Dockerfile",
         releaseCommand: "npm run migrate",
+        dependsOn: ["search"],
         memoryMb: 768,
         maxBodyMb: 250,
         capAdd: ["CHOWN", "SETUID"],
@@ -484,6 +486,13 @@ processes:
         licence: "MIT",
       })),
       storage: fragment.storage,
+      companions: [
+        {
+          name: "search",
+          image: { repository: "example/search", tag: "1", digest: `sha256:${"a".repeat(64)}` },
+          memoryMb: 256,
+        },
+      ],
     });
     expect(result.error?.issues ?? []).toEqual([]);
   });

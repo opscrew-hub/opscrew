@@ -649,6 +649,29 @@ describe("applyDeclared", () => {
       expect(plan.deploy.strategy).toBe("recreate");
       expect(lines).toContain(`Used companions (postfix) from ${FILE}.`);
     });
+
+    it("carries app.dependsOn, and keeps the plan's for the companions still there (#617)", () => {
+      const companion = (name: string) => ({
+        name,
+        image: { repository: `example/${name}`, tag: "1", digest: `sha256:${"a".repeat(64)}` },
+        memoryMb: 256,
+        enabled: true,
+        readOnlyRoot: false,
+      });
+      const both = [companion("pg"), companion("search")];
+      const { plan } = apply({ app: { dependsOn: ["pg", "search"] }, companions: both });
+      expect(plan.app.dependsOn).toEqual(["pg", "search"]);
+      // As design's next run: the plan's value stays when the file no longer has the field.
+      expect(apply({ companions: both }, plan).plan.app.dependsOn).toEqual(["pg", "search"]);
+      const fewer = apply({ companions: [companion("pg")] }, plan);
+      expect(fewer.plan.app.dependsOn).toEqual(["pg"]);
+      expect(fewer.lines).toContain(
+        `Took search out of app.dependsOn: ${FILE} has no such companion any more.`,
+      );
+      expect(apply({ companions: [companion("other")] }, plan).plan.app).not.toHaveProperty(
+        "dependsOn",
+      );
+    });
   });
 
   it("names a further app's own file", () => {

@@ -1,0 +1,145 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell syntax, not JavaScript templates.
+// `app.dependsOn` (#617): the companions the release command needs, up and healthy before it runs.
+import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
+import { testContext, testPlan } from "../__fixtures__/plans";
+import { renderDrill } from "../drill";
+import { onThisComputer } from "../edge/__fixtures__/localhost";
+import { renderPortainerStack } from "../portainer-target";
+import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
+import { withOwnDatabase } from "../workflow/__fixtures__/own-database";
+import { withBuild } from "../workflow/__fixtures__/plans";
+import { switchCommands } from "../workflow/switch";
+import { renderCompose } from "./index";
+import { COMPANIONS_NEW, releaseCompanionLines, releaseCompanions } from "./release-companions";
+
+const NODE = { language: "node", version: "22" } as const;
+const BASE = withBuild(testPlan(), "railpack", NODE);
+
+/** `plan` with a release command that needs the companions `names`. */
+function needing(plan: DeployPlan, names: readonly string[] | undefined): DeployPlan {
+  return DeployPlanSchema.parse({
+    ...plan,
+    app: {
+      ...plan.app,
+      releaseCommand: "npm run migrate",
+      ...(names === undefined ? {} : { dependsOn: names }),
+    },
+  });
+}
+
+const SERVER = needing(withOwnDatabase(BASE), ["pg"]);
+const WITHOUT = needing(withOwnDatabase(BASE), undefined);
+
+describe("app.dependsOn", () => {
+  it("names companions and what they need themselves, in the order they start in", () => {
+    const names = (plan: DeployPlan) => releaseCompanions(plan).map((each) => each.name);
+    expect(names(SERVER)).toEqual(["pg"]);
+    expect(names(needing(withOwnDatabase(BASE), ["indexer"]))).toEqual(["pg", "indexer"]);
+    expect(names(WITHOUT)).toEqual([]);
+  });
+
+  it("starts them on a server and on this computer before the release command", () => {
+    for (const plan of [SERVER, needing(withOwnDatabase(onThisComputer(BASE)), ["pg"])]) {
+      const text = switchCommands(plan, []).join("\n");
+      const at = (part: string) => {
+        expect(text, part).toContain(part);
+        return text.indexOf(part);
+      };
+      const order = [
+        "docker compose pull",
+        "> companion-pg.env.tmp",
+        "docker compose up --no-start --no-deps $(keep_companion pg) pg",
+        "chown",
+        'docker compose up -d --no-deps $(keep_companion "$_companion") --wait "$_companion"',
+        "docker compose run --rm --no-deps -T release",
+        "docker compose up --no-start --no-deps indexer pg idle",
+        "docker compose up -d --wait indexer pg idle",
+        `rm -f ${COMPANIONS_NEW}`,
+      ].map(at);
+      expect(order).toEqual([...order].sort((a, b) => a - b));
+      // A rollback without its database step runs neither.
+      expect(at('if [ "$MODE" = rollback ]; then')).toBeLessThan(order[1] ?? 0);
+    }
+  });
+
+  it("gives their new folders an owner, and touches no folder they don't mount", () => {
+    const lines = releaseCompanionLines(SERVER).join("\n");
+    expect(lines).toContain('"$_folders_of"_vol_pgdata:/f0');
+    expect(lines).toContain('"$_folders_of"_vol_scratch:/f1');
+    const plan = needing(
+      withOwnDatabase(BASE, {
+        companions: [
+          ...(SERVER.companions ?? []),
+          { ...SERVER.companions?.find((each) => each.name === "idle"), name: "cache" },
+        ],
+      }),
+      ["cache"],
+    );
+    expect(releaseCompanionLines(plan).join("\n")).not.toContain("chown");
+  });
+
+  it("names the companion that isn't up, and says that the started ones stay", () => {
+    const text = switchCommands(SERVER, []).join("\n");
+    expect(text).toContain(
+      "so the release command did not run and the new version was not started",
+    );
+    expect(text).toContain("The companions it needs (pg) go on running");
+  });
+
+  it("starts them again for a rollback's down migrations, which stop the app's companions", () => {
+    const plan = DeployPlanSchema.parse({
+      ...SERVER,
+      app: {
+        ...SERVER.app,
+        releaseCommand: "npx knex migrate:latest",
+        migrations: {
+          tool: "knex",
+          status: "npx knex migrate:list",
+          down: "npx knex migrate:down",
+        },
+      },
+    });
+    const text = switchCommands(plan, []).join("\n");
+    const step = text.slice(text.indexOf('what="Migrating the database down"'));
+    const start = step.indexOf('docker compose up -d --no-deps --no-recreate --wait "$_companion"');
+    expect(start).toBeGreaterThan(-1);
+    expect(start).toBeLessThan(step.indexOf("docker compose run --rm --no-deps -T release"));
+  });
+
+  it("changes nothing for an app without it", () => {
+    const text = switchCommands(WITHOUT, []).join("\n");
+    expect(releaseCompanionLines(WITHOUT)).toEqual([]);
+    expect(text).not.toContain(COMPANIONS_NEW);
+    expect(text).not.toContain("keep_companion");
+    expect(text).not.toContain("The companions it needs");
+    // The Compose file never says it: only the deploy's steps do.
+    expect(renderCompose(SERVER).content).toBe(renderCompose(WITHOUT).content);
+  });
+
+  it("makes the release command wait for them in Portainer", () => {
+    const base = withBuild(portainerTestPlan(), "railpack", NODE);
+    const stack = (plan: DeployPlan) =>
+      parse(renderPortainerStack(plan, testContext()).content).services;
+    const without = stack(needing(withOwnDatabase(base), undefined));
+    const services = stack(needing(withOwnDatabase(base), ["indexer", "pg"]));
+    expect(services.release.depends_on).toEqual({
+      ...without.release.depends_on,
+      indexer: { condition: "service_started" },
+      pg: { condition: "service_healthy" },
+    });
+    expect(services.indexer.depends_on.pg).toEqual({ condition: "service_healthy" });
+    expect({ ...services, release: undefined }).toEqual({ ...without, release: undefined });
+  });
+
+  it("leaves a drill as it is: it runs no release command and starts the companions first", () => {
+    const drill = (plan: DeployPlan) =>
+      renderDrill(
+        plan,
+        { id: "20261226T100000Z", parts: ["vol_pgdata"] },
+        { image: `ghcr.io/acme/shop@sha256:${"d".repeat(64)}`, env: { app: "", services: {} } },
+      );
+    expect(drill(SERVER)).toEqual(drill(WITHOUT));
+  });
+});

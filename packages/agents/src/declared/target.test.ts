@@ -240,6 +240,7 @@ describe("declaredForTarget (066 T6604)", () => {
   it("strips companions on serverless, hosting, and managed-cloud targets with a clear note (070, FR-7006)", () => {
     const withCompanions: DeclaredApp = {
       schemaVersion: 1,
+      app: { dependsOn: ["ml"] },
       companions: [
         {
           name: "ml",
@@ -262,6 +263,7 @@ describe("declaredForTarget (066 T6604)", () => {
       const result = declaredForTarget(withCompanions, kind, label, "opscrew/declared.yaml");
       expect(result.declared).toBeUndefined();
       expect(result.notUsed).toEqual([
+        `app.dependsOn from opscrew/declared.yaml is not used on ${label}.`,
         `companions from opscrew/declared.yaml is not used on ${label}.`,
       ]);
     }
