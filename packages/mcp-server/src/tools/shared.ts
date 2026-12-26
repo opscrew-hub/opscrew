@@ -51,10 +51,10 @@ export const cicdSetInput = {
           "write each as cicd.<field>=<value>, such as cicd.pool=mine",
         ),
     )
-    .max(3)
+    .max(4)
     .optional()
     .describe(
-      "Only when a result asks for it and the user gives the value: cicd.registryHost=<registry address>, cicd.pool=<agent pool>, or cicd.provider=<the CI of origin's Git host> to move an existing plan there.",
+      "Only when a result asks for it and the user gives the value: cicd.registryHost=<registry address>, cicd.pool=<agent pool>, cicd.runnerLabels=<the user's own Bitbucket runner labels, with commas>, or cicd.provider=<the CI of origin's Git host> to move an existing plan there.",
     ),
 };
 

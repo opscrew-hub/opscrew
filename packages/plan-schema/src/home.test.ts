@@ -2,7 +2,13 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { previewPlanOf } from "./__fixtures__/preview-plan";
-import { DeployPlanSchema, OwnTargetSchema, parseArtifact, serializeArtifact } from "./index";
+import {
+  DeployPlanSchema,
+  OwnTargetSchema,
+  parseArtifact,
+  runsOnOwnMachine,
+  serializeArtifact,
+} from "./index";
 import { toJsonSchemas } from "./json-schema";
 
 const FIXTURES = new URL("./__fixtures__/", import.meta.url);
@@ -114,6 +120,36 @@ describe("target.home", () => {
     ];
     expect(issues(await homePlan({ environment: { runner: "github" } }))).toEqual(expected);
     expect(issues(await homePlan({ environment: undefined }))).toEqual(expected);
+  });
+
+  it("deploys from the user's own machine in the home on Azure DevOps and Bitbucket", async () => {
+    const hosts = [
+      {
+        cicd: {
+          provider: "azure-pipelines",
+          registry: "acr",
+          registryHost: "acmeshop.azurecr.io",
+          branch: "main",
+        },
+        own: { pool: "Home" },
+        field: "cicd.pool",
+      },
+      {
+        cicd: { provider: "bitbucket-pipelines", registry: "bitbucket-packages", branch: "main" },
+        own: { runnerLabels: ["home"] },
+        field: "cicd.runnerLabels",
+      },
+    ];
+    for (const { cicd, own, field } of hosts) {
+      const on = (more: object) =>
+        homePlan({ cicd: { ...cicd, ...more }, environment: { runner: "github" } });
+      const plan = DeployPlanSchema.parse(await on(own));
+      expect(plan.environment?.runner).toBe("github");
+      expect(runsOnOwnMachine(plan)).toBe(true);
+      expect(issues(await on({}))).toEqual([
+        { path: field, message: expect.stringContaining("is required with a server at home") },
+      ]);
+    }
   });
 
   it("is refused with extra servers and with the private network", async () => {

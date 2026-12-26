@@ -387,6 +387,16 @@ describe("drillPlan and drillProject", () => {
     expect(drillCommand(longStart).join("\n")).toContain("-ge 690");
   });
 
+  it("only wants LinuxGSM's game's container to keep running, with its check off (#650)", async () => {
+    const { noWebPlan } = await import("../__fixtures__/plans");
+    const plan = noWebPlan({ builder: "own-dockerfile", healthCheck: { kind: "linuxgsm" } });
+    const snapshot = { id: ID, parts: [] };
+    expect(drillPlan(plan, snapshot).app.healthCheck).toEqual({ kind: "process" });
+    const files = renderDrill(plan, snapshot, { image: DIGEST, env: ENV });
+    const document = parse(files.find((file) => file.path.endsWith("compose.yaml"))?.content ?? "");
+    expect(document.services.app.healthcheck).toEqual({ disable: true });
+  });
+
   it("keeps the companions, cut off like the app, with their own settings and folders (#617)", () => {
     const plan = withOwnDatabase(shop);
     const files = drill(

@@ -12,7 +12,7 @@ import {
   inspectRunners,
 } from "@opscrew/connector-ssh-host";
 import type { IacEngine, PlanSummary, RemoteExec, ResourceChange } from "@opscrew/contracts";
-import { findExecutable, OpsCrewError } from "@opscrew/core";
+import { findExecutable, OpsCrewError, resolveProjectPaths, tokenRefused } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DEPLOY_PAUSED_VARIABLE, IMAGES } from "@opscrew/iac-templates";
 import {
@@ -22,6 +22,7 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { appPlan } from "../apps/__fixtures__/sites";
 import type { PhaseDeps } from "../context";
 import { recordStorageServer } from "../design/storage-server";
 import { allocateNetwork, type NetworkHostFacts } from "../network";
@@ -337,6 +338,48 @@ const titles = (s: Setup, kind: string) =>
 const stepOf = (plan: HostPlan, id: string) => plan.steps.find((step) => step.id === id);
 
 describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () => {
+  it("stops before anything is made beside the app server-data, whose secret has the server's name (#642)", async () => {
+    const { plan, privateKeys } = networkedPlan();
+    const s = await setup({ plan, privateKeys });
+    const further = resolveProjectPaths(s.root, { env: s.deps.env, app: "server-data" });
+    await writeArtifact("app", join(s.root, "opscrew/apps/server-data/app.yaml"), {
+      schemaVersion: 1,
+      dir: "sites/data",
+    });
+    await writeArtifact(
+      "plan",
+      further.files.plan,
+      appPlan("server-data", undefined, testPlan({ deployed: true })),
+    );
+    const stops = (options: Partial<ProvisionOptions>) =>
+      expect(runProvision(s.deps, { services: s.services, ...options })).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message:
+          "The first app's prod and the app server-data's prod both need a value of their own in the secret OPSCREW_SERVER_DATA_HOST, in the same place, so one would get the other's. Nothing was changed.",
+        hint: expect.stringContaining("rename the server data everywhere"),
+      });
+    await stops({});
+    await stops({ planOnly: true });
+    await stops({ planOnly: true, secrets: false });
+
+    // The names need no look at GitHub's secrets: a token refused it (#644) hides no clash.
+    let refused = 0;
+    const refuse = async () => {
+      refused += 1;
+      throw tokenRefused(403, "GitHub refused to read a secret (HTTP 403).");
+    };
+    Object.assign(s.github, {
+      actionsSecretExists: refuse,
+      environmentSecretExists: refuse,
+      actionsSecretUpdatedAt: refuse,
+      environmentSecretUpdatedAt: refuse,
+    });
+    await stops({ planOnly: true });
+    expect(refused).toBeGreaterThan(0);
+    expect(s.engine.calls).toEqual([]);
+    expect(s.handler.requests).toEqual([]);
+  });
+
   it("creates the extra cloud server, links each server by its own host plan and stores each server's secrets", async () => {
     const { plan, privateKeys } = networkedPlan();
     const tried: string[] = [];

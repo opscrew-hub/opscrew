@@ -106,6 +106,9 @@ checkout.
   package extends `tsconfig.base.json` and exports from `src/index.ts`.
 - Packages are consumed from source (`"exports": { ".": "./src/index.ts" }`); only the CLI is built.
 - Never import another package's internals (`@opscrew/x/src/...`); use its root export.
+- Modular and extendable, nothing hardcoded (founder, 2026-12-26): a fact about a provider, cloud, Git
+  host, edge, database, framework or game lives once, in its own package or table. Shared code reads
+  it there and never treats one of them as the default for the rest.
 - Inject side effects (fs, fetch, child processes, clock, randomness, env) through parameters or
   small interfaces, so tests never touch the network, real clouds or real models.
 - Validate every external input and every model output with zod before use.

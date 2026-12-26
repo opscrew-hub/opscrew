@@ -1,6 +1,7 @@
 /**
  * `opscrew provision` on a server the user owns, for a repository on another Git host than GitHub
- * (feature 102): Azure DevOps, whose project and repository names may have a space.
+ * (feature 102): Azure DevOps, whose project and repository names may have a space, and Bitbucket,
+ * whose pipeline file holds the server's address.
  */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -9,7 +10,7 @@ import { fakeSecret } from "@opscrew/core/testing";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { ED25519_FINGERPRINT, ownProject } from "../drift/__fixtures__/own-project";
-import { FakeGitPlatform, ownPlan } from "../testing";
+import { FakeGitPlatform, OWN_IPV4, ownPlan } from "../testing";
 import { runProvision } from "./run";
 import type { ProvisionOptions } from "./types";
 
@@ -54,6 +55,33 @@ async function azureProject(
     });
   return { ...s, provision, refuse };
 }
+
+describe.skipIf(!findExecutable("git"))("provision on an own server from Bitbucket", () => {
+  it("says in the approval that the pipeline file holds the server's address (#638)", async () => {
+    const cicd = {
+      provider: "bitbucket-pipelines",
+      registry: "bitbucket-packages",
+      branch: "main",
+    };
+    const s = await ownProject({ plan: DeployPlanSchema.parse({ ...ownPlan(), cicd }) });
+    await s.git(s.root, "remote", "set-url", "origin", "https://bitbucket.org/acme/shop.git");
+    await s.git(s.root, "remote", "set-url", "--push", "origin", s.bare);
+    const services = { ...s.services, github: null, gitPlatform: new FakeGitPlatform().client };
+    await runProvision(s.deps, { services, hostKey: ED25519_FINGERPRINT });
+    const writes = s.handler.requests.filter(
+      (request) =>
+        request.kind === "repo-write" && request.details.includes("bitbucket-pipelines.yml"),
+    );
+    expect(writes.length).toBeGreaterThan(0);
+    for (const { details } of writes) {
+      expect(details).toContain(
+        "bitbucket-pipelines.yml holds your server's address and its SSH host key",
+      );
+    }
+    const pipeline = await readFile(join(s.root, "bitbucket-pipelines.yml"), "utf8");
+    expect(pipeline).toContain(OWN_IPV4);
+  });
+});
 
 describe.skipIf(!findExecutable("git"))("provision on an own server from Azure DevOps", () => {
   it.each([

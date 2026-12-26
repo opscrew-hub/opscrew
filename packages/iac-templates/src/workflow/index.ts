@@ -420,22 +420,22 @@ export interface LocalEdge {
   port: number;
 }
 
-/** Sets `edge` to the `HOST` deploy secret, an IPv6 address in brackets as curl's `--resolve` takes it. */
+/** Sets `edge` to the `HOST` deploy secret, an IPv6 address in brackets as curl's `--connect-to` takes it. */
 const HOME_EDGE_ADDRESS = '    if [[ $HOST == *:* ]]; then edge="[$HOST]"; else edge="$HOST"; fi';
 
 /**
- * curl's `--resolve` options for a DNS-only app on a server at home, none otherwise: the domain
- * goes to the edge directly, as on the local runner, so the router's hairpin NAT can't fail a
- * deploy. On the server's own runner that is its loopback; on a runner machine, the server's LAN
- * address in the `HOST` deploy secret, which the health step gets, as `$edge`
- * ({@link HOME_EDGE_ADDRESS}). Behind the proxy the check goes out to Cloudflare, which comes back
- * in from outside.
+ * curl's options for a DNS-only app on a server at home, none otherwise: the domain goes to the
+ * edge directly, as on the local runner, so the router's hairpin NAT can't fail a deploy. On the
+ * server's own runner that is its loopback; on a runner machine, the server's LAN address in the
+ * `HOST` deploy secret, which the health step gets, as `$edge` ({@link HOME_EDGE_ADDRESS}). It may
+ * be a name, which `--connect-to` takes and `--resolve` doesn't. Behind the proxy the check goes
+ * out to Cloudflare, which comes back in from outside.
  */
 function homeResolve(plan: DeployPlan): string {
   if (!homeDnsOnly(plan)) return "";
   const { domain } = plan.dns;
   return onRunnerMachine(plan)
-    ? ` --resolve ${domain}:443:$edge`
+    ? ` --connect-to ${domain}:443:$edge:443`
     : ` --resolve ${domain}:443:127.0.0.1 --resolve ${domain}:80:127.0.0.1`;
 }
 
@@ -2566,7 +2566,8 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
  * a runner machine), the connection: the host, the SSH key, the known hosts and in tunnel mode the
  * Access service token. The server's and the local runner deploy on their own machine, so they
  * need no connection secret. With extra servers, each one's {@link serverDeploySecrets} (only its
- * known hosts once public SSH is closed), and the SSH key also for a deploy in place.
+ * known hosts once public SSH is closed), and the SSH key also for a deploy in place. With copies on
+ * servers created on demand, their env files ({@link createdEnvFiles}).
  *
  * For a server-less target, the app's variables one by one ({@link siteEnvSecret}) and the
  * previous values a rotation keeps beside its generated secrets (`previousValueVariables`), which the
@@ -2626,8 +2627,9 @@ export function deploySecretNamesFor(plan: DeployPlan): string[] {
   });
   if (extra.length > 0 && deploysInPlace(plan)) extra.unshift(DEPLOY_SECRETS.sshKey);
   if (linuxGsmOf(plan) !== undefined) {
-    // The game's login (app.env) whenever it has a service, each service's env file for its own
-    // server's step, and the off-server copy's key for any server that holds data (093).
+    // The game's login (app.env) whenever it has a service, with a PostgreSQL's own logins the
+    // release's and beside its pooler the workers' (the upload reads both), each service's env file
+    // for its own server's step, and the off-server copy's key for any server that holds data (093).
     const offsite = [APP_SERVER, ...servers.map((server) => server.name)].flatMap((server) =>
       offsiteEnvFiles(plan, server).map((env) => env.secret),
     );
@@ -2635,6 +2637,8 @@ export function deploySecretNamesFor(plan: DeployPlan): string[] {
       ...connection,
       ...extra,
       ...(hasSupportingServices(plan) || hasRemoteServices(plan) ? [DEPLOY_SECRETS.appEnv] : []),
+      ...(hasReleaseDbEnv(plan) ? [RELEASE_DB_ENV.secret] : []),
+      ...(hasWorkerDbEnv(plan) ? [WORKER_DB_ENV.secret] : []),
       ...(nativeRconVariable(plan) === undefined ? [] : [GAME_RCON_PASSWORD_SECRET]),
       ...enabledServices(plan).map(({ name }) => serviceEnvSecret(name)),
       ...new Set(offsite),
@@ -2660,6 +2664,7 @@ export function deploySecretNamesFor(plan: DeployPlan): string[] {
     ...(hasReleaseDbEnv(plan) ? [RELEASE_DB_ENV.secret] : []),
     ...(hasWorkerDbEnv(plan) ? [WORKER_DB_ENV.secret] : []),
     ...copyEnvSecrets,
+    ...createdEnvFiles(plan).map(({ secret }) => secret),
     ...enabledServices(plan).map(({ name }) => serviceEnvSecret(name)),
     ...(snapshotOffsiteOf(plan) !== undefined ? [OFFSITE_ENV_SECRET] : []),
     ...(tunnel ? [] : [DEPLOY_SECRETS.originTls]),
