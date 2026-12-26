@@ -421,8 +421,15 @@ esac`,
     OPSCREW_NODE_IMAGE: desired.nodeImage,
   };
 
+  // Each run has an id of its own, as systemd gives it. The machine the tests run on may have one in
+  // its environment, which would make them all one run.
+  let runs = 0;
   const run = () =>
-    spawnSync("sh", [toPosixPath(scriptPath)], { env, encoding: "utf8", timeout: 60_000 });
+    spawnSync("sh", [toPosixPath(scriptPath)], {
+      env: { ...env, INVOCATION_ID: opts.invocation ?? `run-${++runs}` },
+      encoding: "utf8",
+      timeout: 60_000,
+    });
   const res = run();
   /** The mark a run left (ADR 0042, "one hold", point 3). */
   const mark = () => {
