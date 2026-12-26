@@ -2,6 +2,7 @@ import {
   appDir,
   extensionsCheck,
   IMAGES,
+  LOGINS_LOAD_NOTE,
   loginsCheck,
   loginsLoad,
   shellQuote,
@@ -107,7 +108,9 @@ export function finalCopyScript(
     `final="$(docker create --network none --restart no --name ${shellQuote(`opscrew-final-${approved.slice(0, 20)}`)} --label ${shellQuote(`dev.opscrew.postgres-cutover=${approved}`)} --env-file ${env} --mount "type=bind,source=$result,target=${PG17_DATA_DIR}" --mount "type=bind,source=$work/final.dump,target=${archive},readonly" ${shellQuote(IMAGES.pgvector.ref)})"`,
     'printf "%s\\n" "$final" > "$work/target-container"',
     'docker start "$final" > /dev/null; ready "$final"',
-    `docker exec "$final" sh -c ${shellQuote(`export PGPASSWORD="$POSTGRES_PASSWORD" && ${load}`)} >/dev/null 2>&1 || { echo 'Final PostgreSQL restore failed.' >&2; exit 1; }`,
+    // Its output can quote data: only what the load left out of the database is shown.
+    `notes="$(docker exec "$final" sh -c ${shellQuote(`export PGPASSWORD="$POSTGRES_PASSWORD" && ${load}`)} 2>&1 >/dev/null)" || { echo 'Final PostgreSQL restore failed.' >&2; exit 1; }`,
+    `printf '%s\\n' "$notes" | grep -E ${shellQuote(LOGINS_LOAD_NOTE)} >&2 || true`,
     `docker exec "$final" sh -c ${shellQuote(`${extensionsCheck(extensions)} && ${loginsCheck()}`)} >/dev/null 2>&1 || { echo 'Final verification of roles or extensions failed.' >&2; exit 1; }`,
     `target_digest="$(${databaseFingerprint('"$final"')}\n)"`,
     'test "$source_digest" = "$target_digest" || { echo "The restored database contents differ from the frozen source." >&2; exit 1; }',

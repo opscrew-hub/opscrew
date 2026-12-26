@@ -649,6 +649,14 @@ function otherRights(host: string): string {
   return `${LEFT_OUT} ${host}: rights on the database itself of a login other than ${OWNER} and ${RUNTIME}, most likely because that login is not there. If you need it, create it and grant it its rights on the database again.`;
 }
 
+/**
+ * The other logins' rights, one by one: psql goes on after one that fails, so a login that isn't
+ * there costs only its own. What PostgreSQL refused is in `refused`.
+ */
+function giveOtherRights(host: string): string {
+  return `PGOPTIONS='-c client_min_messages=error' psql -X -q -h ${host} -U ${SUPERUSER} -d ${DATABASE} < "$d/other-rights" > /dev/null 2> "$d/refused"`;
+}
+
 /** Shown for a connection limit of 0. */
 function noLimit(host: string): string {
   return `${LEFT_OUT} ${host}: the connection limit of 0, which would keep the app out. The database has no limit now.`;
@@ -778,7 +786,7 @@ export function loginsLoad(o: LoginsLoad): string {
     DATABASE_PARTS,
     piped(transaction(NEW_RIGHTS), DATABASE, host),
     `${psql(DATABASE, host, " -1")} < "$d/rights"`,
-    `{ [ ! -s "$d/other-rights" ] || ${psql(DATABASE, host, " -1")} < "$d/other-rights" 2> /dev/null || echo ${shellQuote(otherRights(host))} >&2; }`,
+    `{ [ ! -s "$d/other-rights" ] || { ${giveOtherRights(host)} && [ ! -s "$d/refused" ]; } || echo ${shellQuote(otherRights(host))} >&2; }`,
     ifOwn(piped(transaction(LEND_MEMBERSHIP), "postgres", host)),
     giveSettings(host),
     ifOwn(piped(transaction(TAKE_BACK_MEMBERSHIP.map((sql) => `${sql};`)), "postgres", host)),
