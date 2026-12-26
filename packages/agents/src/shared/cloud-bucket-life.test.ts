@@ -943,7 +943,7 @@ describe("109 the copy that a destroy is planned on", () => {
     const own = id === "gcp" ? GOOGLE : S3;
     const envVars = [database, ...(own.envVars ?? [])];
     const facts = { ...own, ...POSTGRES, envVars };
-    const made = await app(id, { facts, setFlags });
+    const made = await app(id, { facts, setFlags, deployed: true });
     const reads = [...(await made.files()).matchAll(/\$\{path\.module\}\/([\w./-]+)/g)].map(
       ([, file]) => file,
     );
