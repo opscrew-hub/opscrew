@@ -131,12 +131,12 @@ function nextStep(requirements: Requirements, flag: string): string {
       return `run ${design} to see GitHub Pages with its limits. It needs no deploy token (the workflow publishes with GitHub's own), but your GitHub token needs Pages and Administration, both Read and write, on the repository.`;
     case "hosting":
       return `run ${design} to check that your hosting account fits the app (its PHP, database and disk; there is no price: you already pay for the account).`;
-    case "aws":
-    case "azure":
-    case "gcp":
-      return `run ${design} to compare the options on ${managedCloudName(requirements.provider)} and their monthly cost.`;
-    default:
-      return `run ${design} to compare server options and their monthly cost.`;
+    default: {
+      const cloud = managedCloudName(requirements.provider);
+      return cloud === undefined
+        ? `run ${design} to compare server options and their monthly cost.`
+        : `run ${design} to compare the options on ${cloud} and their monthly cost.`;
+    }
   }
 }
 

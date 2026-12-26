@@ -12,6 +12,7 @@ import {
 import {
   APP_SERVER,
   type DeployPlan,
+  isCloudHostTarget,
   isCloudProvider,
   isMeshOnlyNetwork,
   networkMemberAddress,
@@ -237,8 +238,7 @@ export async function serverLogin(
       }
       return ownLogin(deps, record.own);
     }
-    const isEc2Compose = plan.target.provider === "aws" && plan.target.compute === "ec2-compose";
-    if (!isCloudProvider(provider) && !isEc2Compose) {
+    if (!isCloudProvider(provider) && !isCloudHostTarget(plan.target)) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
         `The app's target (${provider}) has no server for OpsCrew to log in to.`,

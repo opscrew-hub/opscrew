@@ -20,6 +20,7 @@ import {
   type AzureComputeKind,
   type DeployPlan,
   type GcpComputeKind,
+  isManagedCloudTarget,
   PHP_BUILD_FIELD_KINDS,
   type PhpBuildField,
   type ProjectFacts,
@@ -463,9 +464,7 @@ export async function managedPhpBuild(
 
 /** The row of {@link MANAGED_PHP_TARGETS} of a managed plan's compute, if any. */
 function rowOf(target: DeployPlan["target"]): ManagedPhpCapability | undefined {
-  if (target.provider !== "aws" && target.provider !== "gcp" && target.provider !== "azure") {
-    return undefined;
-  }
+  if (!isManagedCloudTarget(target)) return undefined;
   return (MANAGED_PHP_TARGETS[target.provider] as Partial<Record<string, ManagedPhpCapability>>)[
     target.compute
   ];
@@ -484,8 +483,7 @@ export function managedStopGraceSeconds(plan: DeployPlan): number | undefined {
 
 function takesPlainEnv(target: DeployPlan["target"]): boolean {
   return (
-    (target.provider === "aws" || target.provider === "gcp" || target.provider === "azure") &&
-    MANAGED_ENV_COMPUTES[target.provider].includes(target.compute)
+    isManagedCloudTarget(target) && MANAGED_ENV_COMPUTES[target.provider].includes(target.compute)
   );
 }
 
