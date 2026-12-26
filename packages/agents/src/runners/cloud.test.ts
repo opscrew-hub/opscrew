@@ -17,6 +17,7 @@ import { CLOUD_TARGET_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { runDestroy } from "../destroy";
 import { cloudRunnerDrift } from "../drift/host";
+import { followingPlans } from "../provision/more-plans";
 import { runProvision } from "../provision/run";
 import type { ProvisionServices } from "../provision/types";
 import { serverAddressesFile } from "../shared";
@@ -201,6 +202,15 @@ describe.skipIf(!findExecutable("git"))("the server's runner on a server OpsCrew
     expect(s.deps.reporter.text()).toContain(
       "The server's runner is installed and running as planned; nothing on the server changes.",
     );
+  });
+
+  it("a plan-only run of the first setup says the runner's host plan follows", async () => {
+    const s = await cloudProject();
+    const result = await runProvision(s.deps, { services: s.services, planOnly: true });
+    expect(followingPlans(result)).toEqual([
+      { plan: "the host plan for the server's runner", certain: true },
+    ]);
+    expect(s.host.applies).toEqual([]);
   });
 
   it("a plan-only run shows the runner's host plan of an existing server and changes nothing", async () => {

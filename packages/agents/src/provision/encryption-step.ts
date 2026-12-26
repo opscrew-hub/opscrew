@@ -34,7 +34,7 @@ import {
 import type { OwnServerRun } from "./own";
 import { follows } from "./plan-steps";
 import { deletedStorageVolumes, storageVolumeName } from "./servers";
-import type { ProvisionServices } from "./types";
+import type { LaterPlan, ProvisionServices } from "./types";
 
 const ROOT_IMAGE = { rootImage: IMAGES.caddy.ref };
 
@@ -63,7 +63,7 @@ export interface DataEncryptionStepInput {
   /** Show and save the plans only: the server is read, never changed. */
   planOnly?: boolean;
   /** With `planOnly`: why a plan can't be shown yet is kept here for the run's result. */
-  later?: string[] | undefined;
+  later?: LaterPlan[] | undefined;
 }
 
 /** What {@link dataEncryptionStep} showed or applied. */
@@ -190,11 +190,10 @@ export async function dataEncryptionStep(
   if (remote === undefined) {
     if (!enabled) return NOTHING;
     if (input.planOnly === true) {
-      follows(
-        deps,
-        input.later,
-        "The host plans for encryption at rest follow once the server exists: the run that creates it shows each and asks for its approval separately.",
-      );
+      follows(deps, input.later, {
+        plan: "the host plans for encryption at rest",
+        why: "The host plans for encryption at rest follow once the server exists: the run that creates it shows each and asks for its approval separately.",
+      });
       return NOTHING;
     }
     // Going on would open a pull request that starts the app in a volume nobody set up.
@@ -251,11 +250,10 @@ export async function dataEncryptionStep(
       const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
       const unlock = `opscrew unlock${flags}`;
       if (input.planOnly === true) {
-        follows(
-          deps,
-          input.later,
-          `The plan that moves the data of ${app} out of its encrypted volume follows once the volume is open: it is locked now. Run \`${unlock}\`, then this command again.`,
-        );
+        follows(deps, input.later, {
+          plan: "the plan that moves the app's data out of its encrypted volume",
+          why: `The plan that moves the data of ${app} out of its encrypted volume follows once the volume is open: it is locked now. Run \`${unlock}\`, then this command again.`,
+        });
         return NOTHING;
       }
       throw new OpsCrewError(

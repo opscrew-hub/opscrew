@@ -104,13 +104,115 @@ describe("sourceAdapter", () => {
       expect(results).toEqual([{ receipt: "answered", answer: LEGACY_ANSWER }]);
     });
 
-    it("takes only the first answer packet of a split answer", async () => {
+    it("takes only the first answer packet of a split answer when multiPacket is not set", async () => {
       const { results } = await run({
         login: accept,
         command: (packet) =>
           reply(concat(answer(packet.id, "part one"), answer(packet.id, "part two"))),
       });
       expect(results).toEqual([{ receipt: "answered", answer: "part one" }]);
+    });
+
+    it("joins multi-packet answers cut inside a row and at a row's end when multiPacket is set (Finding 7)", async () => {
+      const rowA = '# 0 "Alice" [U:1:123] 05:10 40 0 active 25000 198.51.100.1:28960\n';
+      const rowB = '# 1 "Bob" [U:1:456] 01:02 25 0 active 25000 203.0.113.2:28960\n#end\n';
+      const full = rowA + rowB;
+
+      // Cut inside a row (mid-uniqueid), joined via quiet timer.
+      const midCut = full.indexOf("123");
+      const inside = await run(
+        {
+          login: accept,
+          command: (p) => [
+            { bytes: answer(p.id, full.slice(0, midCut)) },
+            { bytes: answer(p.id, full.slice(midCut)), afterMs: 50 },
+          ],
+        },
+        [{ command: "status", multiPacket: true }],
+      );
+      expect(inside.results).toEqual([{ receipt: "answered", answer: full }]);
+
+      // Cut at a row's end, ending immediately once `complete` sees `#end`.
+      const rowEnd = rowA.length;
+      const atEnd = await run(
+        {
+          login: accept,
+          command: (p) => [
+            { bytes: answer(p.id, full.slice(0, rowEnd)) },
+            { bytes: answer(p.id, full.slice(rowEnd)), afterMs: 50 },
+          ],
+        },
+        [
+          {
+            command: "status",
+            multiPacket: true,
+            complete: (text) => /(?:^|\n)#end\r?\n?$/.test(text),
+          },
+        ],
+      );
+      expect(atEnd.results).toEqual([{ receipt: "answered", answer: full }]);
+
+      // Total joined bytes above 64 KiB fail closed as oversized.
+      const tooBig = await run(
+        {
+          login: accept,
+          command: (p) =>
+            reply(concat(...Array.from({ length: 17 }, () => answer(p.id, bodyOf(4096))))),
+        },
+        [{ command: "status", multiPacket: true }],
+      );
+      expect(tooBig.results).toEqual([{ receipt: "unknown", code: "oversized" }]);
+    });
+
+    it("joins multi-packet answers (cut inside a row and at a row's end) when multiPacket is set (finding 7)", async () => {
+      // Cut inside a row (e.g. mid-UUID) with quiet-window settling:
+      const midRow = await run(
+        {
+          login: accept,
+          command: (packet) => [
+            { bytes: answer(packet.id, "row1;550e8400-e29b-") },
+            { bytes: answer(packet.id, "41d4-a716-446655440001\nrow2\n"), afterMs: 25 },
+          ],
+        },
+        [{ command: "status", multiPacket: true }],
+      );
+      expect(midRow.results).toEqual([
+        { receipt: "answered", answer: "row1;550e8400-e29b-41d4-a716-446655440001\nrow2\n" },
+      ]);
+
+      // Cut at a row's end with `complete` fast-path (e.g. CoD4x `#end`):
+      const rowEnd = await run(
+        {
+          login: accept,
+          command: (packet) => [
+            {
+              bytes: answer(
+                packet.id,
+                '# 0 "Alice" [U:1:1] 01:00 10 0 active 25000 198.51.100.1:1\n',
+              ),
+            },
+            { bytes: answer(packet.id, "#end\n"), afterMs: 25 },
+          ],
+        },
+        [{ command: "status", multiPacket: true, complete: (t) => /(?:^|\n)#end\n$/.test(t) }],
+      );
+      expect(rowEnd.results).toEqual([
+        {
+          receipt: "answered",
+          answer: '# 0 "Alice" [U:1:1] 01:00 10 0 active 25000 198.51.100.1:1\n#end\n',
+        },
+      ]);
+
+      // Multi-packet total exceeding 64 KiB fails closed as oversized:
+      const tooBig = await run(
+        {
+          login: accept,
+          command: (packet) =>
+            reply(concat(...Array.from({ length: 17 }, () => answer(packet.id, bodyOf(4_096))))),
+        },
+        [{ command: "status", multiPacket: true }],
+      );
+      expect(tooBig.results).toEqual([{ receipt: "unknown", code: "oversized" }]);
     });
 
     it("skips other packets until the command's own answer", async () => {

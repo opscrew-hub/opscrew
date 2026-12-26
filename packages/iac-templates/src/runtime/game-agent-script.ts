@@ -680,6 +680,29 @@ const COMMANDS_CHECK = `  if (rcon?.commands !== undefined && (rcon.commands !==
   }
 `;
 
+/**
+ * #666's reply: the game's whole answer, its packets joined, masked first and cut only then to
+ * 16 KiB, never inside a character, with `truncated: true` when a part is missing.
+ */
+const RCON_WHOLE_REPLY = `const MAX_RCON_REPLY_BYTES = 16_384;
+
+function rconWholeReply(answer, password) {
+  const reply = rconReply(answer, password);
+  const bytes = Buffer.from(reply, "utf8");
+  if (bytes.length <= MAX_RCON_REPLY_BYTES) return { reply };
+  let end = MAX_RCON_REPLY_BYTES;
+  while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--;
+  return { reply: bytes.toString("utf8", 0, end), truncated: true };
+}
+
+`;
+
+/** #666's reason for an answer past what the adapter joins: the command left all the same. */
+const OVERSIZED_ANSWER = `    if (result.code === "oversized") {
+      return "The command reached the game's RCON, but the answer was too long for the agent to take, so it may have run. Check the game before you send it again; the agent never sends a command twice.";
+    }
+`;
+
 /** Controls mode's RCON, `console-command` over it, the control core's ports and the hello. */
 const controlsRoutes = (commands: boolean): string => `
 // Game controls and RCON (feature 091, plan.md D2, D4): the bounds name RCON's protocol, dialect
@@ -711,7 +734,9 @@ ${commands ? COMMANDS_CHECK : ""}  const dialects = GAME_CONTROLS.dialects;
         typeof rcon.passwordVar === "string" &&
         (rcon.dialect === undefined
           ? bounds.console === "rcon"${orCommands(commands)}
-          : Object.hasOwn(dialects, rcon.dialect) && dialects[rcon.dialect].protocol === protocol);
+          : Object.hasOwn(dialects, rcon.dialect) &&
+            dialects[rcon.dialect].docker === true &&
+            dialects[rcon.dialect].protocol === protocol);
   if (!rconFits || (bounds.controls !== undefined && !Array.isArray(bounds.controls))) {
     throw new Error(
       \`Refusing to start: the bounds manifest at \${BOUNDS_PATH} names RCON settings or controls this agent doesn't run together. Apply the newest plan (opscrew provision), then deploy again.\`,
@@ -754,12 +779,50 @@ function rconAdapterOf(bounds) {
   });
 }
 
+// Reads a dialect's local ban list file (at most 1 MiB, regular file, no links) from DATA_ROOT.
+function readBanListFileSync(relativeFile) {
+  try {
+    const target = path.join(DATA_ROOT, relativeFile);
+    const fd = fs.openSync(target, fs.constants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    try {
+      const st = fs.fstatSync(fd);
+      if (!st.isFile() || st.nlink !== 1) return { ok: false, code: "not-regular-file" };
+      if (st.size > 1_048_576) return { ok: false, code: "too-large" };
+      const buf = Buffer.alloc(st.size + 1);
+      const got = fs.readSync(fd, buf, 0, buf.length, 0);
+      if (got !== st.size) return { ok: false, code: "read-failed" };
+      return { ok: true, text: buf.subarray(0, st.size).toString("utf8") };
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (err) {
+    return { ok: false, code: err?.code === "ENOENT" ? "missing-file" : "read-failed" };
+  }
+}
+
+function banListFilePresent(relativeFile) {
+  try {
+    const st = fs.lstatSync(path.join(DATA_ROOT, relativeFile));
+    return st.isFile() && st.nlink === 1 && st.size <= 1_048_576;
+  } catch {
+    return false;
+  }
+}
+
 // The bounds' dialect over its adapter, names redacted before they leave; undefined without one.
 function rconDialectOf(bounds) {
   if (bounds.rcon?.dialect === undefined) return undefined;
+  const spec = GAME_CONTROLS.dialects[bounds.rcon.dialect];
+  const banListFile = spec?.banListFile;
   return GAME_CONTROLS.createRconDialect(bounds.rcon.dialect, {
     adapter: rconAdapterOf(bounds),
     redact: (text) => redactString(text),
+    ...(banListFile !== undefined
+      ? {
+          readBanListFile: async () => readBanListFileSync(banListFile),
+          hasBanListFile: () => banListFilePresent(banListFile),
+        }
+      : {}),
   });
 }
 
@@ -767,7 +830,7 @@ function rconDialectOf(bounds) {
 // have run, so the owner checks the game before sending it again.
 function rconConsoleError(bounds, result) {
   if (result.receipt === "unknown") {
-    return "The command reached the game's RCON, but no answer came in time, so it may have run. Check the game (its console log or its state) before you send it again; the agent never sends a command twice.";
+${commands ? OVERSIZED_ANSWER : ""}    return "The command reached the game's RCON, but no answer came in time, so it may have run. Check the game (its console log or its state) before you send it again; the agent never sends a command twice.";
   }
   const port = bounds.rcon.port;
   let why;
@@ -791,7 +854,7 @@ function rconConsoleError(bounds, result) {
   return \`\${why} Nothing reached the game, so it is safe to send the command again once that is fixed.\`;
 }
 
-// console-command over RCON (spec FR-9130, FR-9161): one session with the one command, over the
+${commands ? RCON_WHOLE_REPLY : ""}// console-command over RCON (spec FR-9130, FR-9161): one session with the one command, over the
 // adapter of the bounds' protocol, its receipt in the reply and the audit. After a refused login,
 // no login until the game starts again. Nothing is sent before the audit log has its requested
 // entry; an entry that fails after that never hides what the command did.
@@ -826,7 +889,7 @@ async function rconConsoleCommand(bounds, info, requestId, rawCmd) {
       const error = "The agent couldn't write to its action log, so nothing was sent; free disk space on the server, then try again.";
       return { ok: false, requestId, delivery: "rcon", receipt: "none", code: "audit-unavailable", error };
     }
-    const results = await rconAdapterOf(bounds).runSession([{ command: rawCmd }], { password });
+    const results = await rconAdapterOf(bounds).runSession([{ command: rawCmd${commands ? ", multiPacket: true" : ""} }], { password });
     result = results[0];
     noteRconLogin(result, info);
   }
@@ -838,7 +901,7 @@ async function rconConsoleCommand(bounds, info, requestId, rawCmd) {
       requestId,
       delivery: "rcon",
       receipt: result.receipt,
-      ...(result.receipt === "answered" ? { reply: rconReply(answer, password) } : {}),
+      ...(result.receipt === "answered" ? ${commands ? "rconWholeReply(answer, password)" : "{ reply: rconReply(answer, password) }"} : {}),
     };
   }
   const error = rconConsoleError(bounds, result);

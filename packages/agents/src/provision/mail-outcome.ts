@@ -4,6 +4,7 @@
  * is a plan to approve, one that can't be made yet, or a DNS record someone else made.
  */
 import { confirmFlags } from "../domain/mail-dns";
+import { laterTexts } from "./more-plans";
 import type { MailServerOutcome } from "./types";
 
 /** How to replace each record of someone else's a run left, with `provision` as the command. */
@@ -29,7 +30,7 @@ export function mailServerRest(
     return {
       upToDate: false,
       text: [
-        `Nothing to approve yet. ${outcome.later.join(" ")}`,
+        `Nothing to approve yet. ${laterTexts(outcome.later).join(" ")}`,
         ...mailReplaceLines(outcome, provision),
         `\`${provision}\` goes on from what is there, and asks before each change.`,
       ].join("\n"),

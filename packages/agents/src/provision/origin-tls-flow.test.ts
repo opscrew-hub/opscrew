@@ -39,6 +39,7 @@ import {
   testPlan,
 } from "../testing";
 import { noOtherApps } from "../testing/other-apps";
+import { followingPlans } from "./more-plans";
 import { type OriginTlsValues, readOriginTlsValues } from "./origin-tls";
 import { DEPLOY_SETUP_BRANCH } from "./publish";
 import { previewDeploymentFiles } from "./render";
@@ -141,6 +142,13 @@ async function again(s: Project) {
   s.requests.length = 0;
   s.github.openPulls.set(DEPLOY_SETUP_BRANCH, OPEN_PULL);
   return runProvision(s.deps, { services: s.services });
+}
+
+/** The plans a `--plan-only` run says follow. */
+async function following(s: Project) {
+  const planned = await runProvision(s.deps, { services: s.services, planOnly: true });
+  // These servers never say whether they have servers on demand.
+  return followingPlans(planned).filter(({ plan }) => !plan.includes("servers on demand"));
 }
 
 /** The deploy of the committed files: the server serves what the deploy secret and site hold. */
@@ -447,6 +455,13 @@ describe.skipIf(!findExecutable("git"))("opscrew provision: the app's origin TLS
         tls: { ...tls, origin: { ...tls.origin, expiresAt: "2026-11-09T12:00:00.000Z" } },
       }),
     );
+    const revokes = [
+      {
+        plan: "the Cloudflare plan that revokes the origin certificate the server no longer uses",
+        certain: true,
+      },
+    ];
+    expect(await following(s)).toEqual(revokes);
 
     await again(s);
     const approval = s.requests.find((r) => r.kind === "cloudflare-apply");
@@ -466,11 +481,13 @@ describe.skipIf(!findExecutable("git"))("opscrew provision: the app's origin TLS
     expect((await record(s)).tls?.origin?.superseded).toEqual([oldId]);
 
     // The server still serves the old one: it is not revoked yet.
+    expect(await following(s)).toEqual(revokes);
     await again(s);
     expect(s.zone.originCertificates.find((c) => c.id === oldId)?.revoked_at).toBeUndefined();
 
     // Once the deploy has brought the new one, the old one is revoked.
     await deploy(s);
+    expect(await following(s)).toEqual([]);
     await again(s);
     expect(s.zone.originCertificates.find((c) => c.id === oldId)?.revoked_at).toBeDefined();
     expect((await record(s)).tls?.origin?.superseded).toEqual([]);
@@ -608,6 +625,16 @@ describe.skipIf(!findExecutable("git"))("opscrew provision: the app's origin TLS
       dns: { ...plan.dns, proxied: false },
     });
 
+    expect(await following(s)).toEqual([
+      {
+        plan: "the Cloudflare plan that turns Cloudflare's client certificate off for shop.example.com and revokes the origin certificate the server no longer uses",
+        certain: true,
+      },
+      {
+        plan: "the infrastructure plan that switches the DNS records of shop.example.com to DNS only",
+        certain: true,
+      },
+    ]);
     // First run: the DNS record stays proxied, the site drops the requirement, nothing is turned
     // off at Cloudflare yet; plan.yaml keeps the user's choice.
     await again(s);
@@ -626,6 +653,7 @@ describe.skipIf(!findExecutable("git"))("opscrew provision: the app's origin TLS
     // Deployed: the setting goes, the client certificate is deleted, the origin certificate
     // revoked, and the DNS record is DNS only.
     await deploy(s);
+    expect(await following(s)).toEqual([]);
     await again(s);
     expect(s.zone.hostnameAop.get("shop.example.com")?.enabled).toBeNull();
     expect(s.zone.clientCertificates[0]?.status).toBe("pending_deletion");

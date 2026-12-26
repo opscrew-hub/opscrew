@@ -31,6 +31,7 @@ import {
   TUNNEL_ID,
   tunnelOutputs,
 } from "../testing";
+import { followingPlans } from "./more-plans";
 import { runProvision } from "./run";
 
 /**
@@ -264,6 +265,9 @@ describe.skipIf(!findExecutable("git"))(
       const planned = await runProvision(s.deps, { services: s.services, planOnly: true });
       expect(planned.planHash).toMatch(/^[0-9a-f]{64}$/);
       expect(planned.hostPlanHash).toMatch(/^[0-9a-f]{64}$/);
+      expect(followingPlans(planned)).toEqual([
+        { plan: "the plans of the new setup", certain: true },
+      ]);
       expect(s.events).toEqual([]);
       const after = `After this removal and the host plan are applied (\`opscrew provision --approve ${planned.planHash} --approve ${planned.hostPlanHash}\`, typing the app name to confirm; the host plan goes first, because Cloudflare deletes the tunnel only after its connector on your server has stopped), run \`opscrew provision\` again for the plan of the new setup.`;
       const text = s.deps.reporter.text();

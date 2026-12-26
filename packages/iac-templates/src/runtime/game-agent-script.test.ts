@@ -2312,7 +2312,19 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
     setWindowCount(count: number): void;
     windowCountNow(): number;
     setUpdateInFlight(value: boolean): void;
-    GAME_CONTROLS: { handlers: object; dialects: object; protocols: readonly string[] };
+    GAME_CONTROLS: {
+      handlers: object;
+      dialects: object;
+      protocols: readonly string[];
+      createCommandSessionAdapter: (
+        protocol: string,
+        run: (command: string, password: string) => Promise<unknown>,
+      ) => unknown;
+      createRconDialect: (
+        dialect: string,
+        options: { adapter: unknown; redact: (s: string) => string },
+      ) => { run: unknown } | undefined;
+    };
   };
   /** The controls-mode agent, with its hello, its fragment, and the shared window and update lock. */
   const loadControls = (typedConfigs = false) =>
@@ -2493,6 +2505,23 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
     expect(plain(agent.GAME_CONTROLS.handlers)).toEqual(GAME_CONTROL_HANDLERS);
     expect(plain(agent.GAME_CONTROLS.dialects)).toEqual(GAME_RCON_DIALECTS);
     expect(plain(agent.GAME_CONTROLS.protocols)).toEqual([...GAME_RCON_PROTOCOLS]);
+    // T9119 parity check over every dialect's id shape (<= 64 chars, anchored string pattern).
+    for (const [id, spec] of Object.entries(GAME_RCON_DIALECTS)) {
+      for (const param of [spec.playerId, ...("banId" in spec ? [spec.banId] : [])]) {
+        if (param.type === "string") {
+          expect(param.pattern.startsWith("^") && param.pattern.endsWith("$"), id).toBe(true);
+          expect(param.maxLength, id).toBeLessThanOrEqual(64);
+        }
+      }
+      expect(
+        typeof agent.GAME_CONTROLS.createRconDialect(id, {
+          adapter: agent.GAME_CONTROLS.createCommandSessionAdapter(spec.protocol, async () => ({
+            receipt: "acknowledged",
+          })),
+          redact: (s: string) => s,
+        })?.run,
+      ).toBe("function");
+    }
   });
 
   describe("rcon.commands beside console: linuxgsm (#666)", () => {
@@ -2537,6 +2566,29 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
       expect(rcon.connections).toHaveLength(1);
       relay.stop();
       expect(relay.lines).toEqual([]);
+    });
+
+    it("joins an answer the game splits, masks it whole, and says when it cut one or could not take it", async () => {
+      const agent = await loadCommands();
+      const answering = async (parts: string[]) => {
+        const raw = Buffer.concat(parts.map((part) => rconPacket(2, 0, part)));
+        const rcon = await fakeRcon({ password: PASSWORD, raw });
+        // A dialect beside it changes nothing about a console command.
+        const bounds = commandBounds(rcon.port, { protocol: "source", dialect: "minecraft-java" });
+        return agent.handleAction(bounds, command("c-9", "list"));
+      };
+      // The password lies across two packets.
+      const split = await answering([`a ${PASSWORD.slice(0, 9)}`, `${PASSWORD.slice(9)} b`, " c"]);
+      expect(split).toMatchObject({ ok: true, receipt: "answered", reply: "a [REDACTED] b c" });
+      expect(split).not.toHaveProperty("truncated");
+
+      const long = await answering(Array.from({ length: 5 }, () => "é".repeat(2_000)));
+      expect(long).toMatchObject({ ok: true, truncated: true, reply: "é".repeat(8_192) });
+      expect(audit().at(-1)).toMatchObject({ outcome: "ok", replyLength: 10_000 });
+
+      const huge = await answering(Array.from({ length: 17 }, () => "x".repeat(4_000)));
+      expect(huge).toMatchObject({ ok: false, receipt: "unknown", code: "oversized" });
+      expect(huge.error).toContain("too long for the agent to take, so it may have run");
     });
 
     it("speaks BattlEye's RCON too, without a dialect", async () => {
@@ -2588,6 +2640,12 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
       const check = (bounds: object) => () => agent.checkControlBounds(bounds);
       expect(check(commandBounds(25575))).not.toThrow();
       expect(check(commandBounds(25575, dialect))).not.toThrow();
+      // Every dialect that runs in Docker may stand beside it, and no other.
+      for (const [id, spec] of Object.entries(GAME_RCON_DIALECTS)) {
+        const start = check(commandBounds(25575, { dialect: id, protocol: spec.protocol }));
+        if (spec.docker) expect(start, id).not.toThrow();
+        else expect(start, id).toThrow("doesn't run together");
+      }
       expect(check(commandBounds(25575, { commands: undefined }))).toThrow("doesn't run together");
       expect(check({ ...commandBounds(25575), console: "rcon" })).toThrow(
         "rcon.commands without console: linuxgsm",
