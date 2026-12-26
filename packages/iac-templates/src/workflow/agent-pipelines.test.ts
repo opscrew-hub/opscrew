@@ -1,6 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell and pipeline syntax, not JavaScript templates.
 // #667: OpsCrew's agent for the dashboard, deployed by the pipelines of the other Git hosts.
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeSecret } from "@opscrew/core/testing";
@@ -12,9 +12,10 @@ import type { RuntimeContext } from "../runtime";
 import type { RenderContext } from "../types";
 import { workflowWithScripts } from "./__fixtures__/deploy-scripts";
 import { nativePlan } from "./__fixtures__/native-servers";
-import { runSh, shWorks, write } from "./__fixtures__/sh";
+import { fakeBin, runSh, shWorks, write } from "./__fixtures__/sh";
 import { agentRemoval, agentSecret, agentVariables } from "./agent";
 import { renderWorkflow } from "./index";
+import { linuxGsmCheckScript } from "./linuxgsm";
 
 // The bundle's stub is empty, and the renderer refuses an empty script.
 vi.mock("@opscrew/server-agent", () => ({
@@ -164,14 +165,17 @@ describe.each(PIPELINES)("the agent from %s (#667)", (provider) => {
     };
     const app = native.app.name;
     expect(check("on")).toContain(`umask 077 && cat > /srv/apps/${app}/agent.env`);
-    expect(check("on")).toContain("docker compose up -d");
+    // The agent's two alone: only their own `up`, whose failure warns.
+    expect(check("on")).not.toMatch(/docker compose up -d(?! --no-deps)/);
+    expect(check("on")).toContain("--force-recreate opscrew-agent-proxy opscrew-agent");
+    expect(check("on")).toMatch(/\nprogress switch done\nOPSCREW_NATIVE/);
     for (const line of agentRemoval(app)) expect(check("removed")).toContain(line);
     expect(check()).not.toMatch(/agent\.env|opscrew-agent-proxy|OPSCREW_AGENT_/);
   });
 
   describe.skipIf(!shWorks() || process.platform === "win32")("on a fake server", () => {
     /** Runs the agent's lines of the deploy with `env`; what they left on the "server". */
-    const deliver = (env: Record<string, string>, status = 0) => {
+    const deliver = (env: Record<string, string>) => {
       const work = mkdtempSync(join(tmpdir(), "opscrew-dashboard-agent-"));
       try {
         write(`${work}/bin/ssh`, "");
@@ -199,13 +203,8 @@ describe.each(PIPELINES)("the agent from %s (#667)", (provider) => {
           [],
           { ...env, [runId]: "4242", WORK: work },
         );
-        expect(result.status, result.output).toBe(status);
+        expect(result.status, result.output).toBe(0);
         const app = `${work}/srv/apps/shop`;
-        if (status !== 0) {
-          expect(existsSync(`${work}/calls.log`)).toBe(false);
-          expect(existsSync(`${app}/agent.env`)).toBe(false);
-          return { output: result.output };
-        }
         return {
           output: result.output,
           calls: readFileSync(`${work}/calls.log`, "utf8"),
@@ -239,7 +238,7 @@ describe.each(PIPELINES)("the agent from %s (#667)", (provider) => {
       }
     });
 
-    it.runIf(oneVariable)("stops before the server on a value of another form, unshown", () => {
+    it.runIf(oneVariable)("goes on without the agent on a value of another form, unshown", () => {
       const token = fakeSecret("generic-password", "agent-token");
       for (const value of [
         url,
@@ -249,14 +248,103 @@ describe.each(PIPELINES)("the agent from %s (#667)", (provider) => {
         `wss://user:pass@dashboard.example.com ${token}`,
         `${url} ${token} more`,
       ]) {
-        const { output } = deliver({ [CONNECTION_NAME]: value }, 1);
-        expect(output).toContain(CONNECTION_NAME);
-        expect(output).not.toContain(token);
-        expect(output).not.toContain("dashboard.example.com");
+        const done = deliver({ [CONNECTION_NAME]: value });
+        expect(done.output).toContain(`Warning: The variable ${CONNECTION_NAME} doesn't hold`);
+        expect(done.file).toBe(`${URL_NAME}=\n${TOKEN_NAME}=\n`);
+        expect(done.output + done.calls).not.toContain(token);
+        expect(done.output + done.calls).not.toContain("dashboard.example.com");
+        expect(done.progress).toMatch(/^4242\tupload\trunning\t/);
       }
     });
   });
 });
+
+describe.skipIf(!shWorks() || process.platform === "win32")(
+  "a bare-metal game's deploy with the agent, on a fake server (#667)",
+  () => {
+    /**
+     * Runs the script on GitHub's workflow and the pipelines alike, after an upload of run 4242.
+     * `fails` is the call that fails: the services' `up`, the agent's, or the game's check.
+     */
+    const run = (postgres: boolean, fails?: "services" | "agent" | "game") => {
+      const work = mkdtempSync(join(tmpdir(), "opscrew-native-agent-"));
+      try {
+        const plan = nativePlan("own", { postgres });
+        const app = `${work}/srv/apps/${plan.app.name}`;
+        write(`${app}/.deploy-progress`, "4242\tupload\trunning\t2026-10-11T12:00:00Z\n");
+        fakeBin(work, {
+          docker: [
+            "#!/bin/sh",
+            'echo "$*" >> "$WORK/docker.log"',
+            'case "$*" in',
+            `  "compose config --services") printf '%s\\n' ${postgres ? "db " : ""}opscrew-agent opscrew-agent-proxy ;;`,
+            '  *--force-recreate*) [ "$FAILS" != agent ] ;;',
+            '  "compose up -d"*) [ "$FAILS" != services ] ;;',
+            "esac",
+          ].join("\n"),
+          systemctl: '#!/bin/sh\nif [ "$1" = show ]; then echo 3; else [ "$FAILS" != game ]; fi',
+          crontab: "#!/bin/sh\n:",
+        });
+        const script = linuxGsmCheckScript(plan, true, {
+          snapshotsUploaded: true,
+          serverAgent: "on",
+        });
+        const { status, output } = runSh(
+          script.map((line) => line.replaceAll("/srv/apps", `${work}/srv/apps`)),
+          [],
+          { WORK: work, FAILS: fails ?? "" },
+        );
+        const lines = readFileSync(`${app}/.deploy-progress`, "utf8").trim().split("\n");
+        return {
+          status,
+          output,
+          docker: readFileSync(`${work}/docker.log`, "utf8"),
+          progress: lines.map((line) => line.split("\t").slice(0, 3).join(" ")),
+        };
+      } finally {
+        rmSync(work, { recursive: true, force: true });
+      }
+    };
+
+    it("starts the agent apart from the services, and its last line ends the deploy", () => {
+      for (const postgres of [false, true]) {
+        const done = run(postgres);
+        expect(done.status, done.output).toBe(0);
+        const ups = done.docker.split("\n").filter((line) => line.startsWith("compose up"));
+        expect(ups).toEqual([
+          ...(postgres ? ["compose up -d db"] : []),
+          "compose up -d --no-deps --force-recreate opscrew-agent-proxy opscrew-agent",
+        ]);
+        expect(done.progress).toEqual([
+          "4242 upload running",
+          "4242 upload done",
+          "4242 start running",
+          "4242 start done",
+          "4242 switch running",
+          "4242 switch done",
+        ]);
+      }
+    });
+
+    it("only warns when the agent doesn't start", () => {
+      const done = run(true, "agent");
+      expect(done.status, done.output).toBe(0);
+      expect(done.output).toContain("The deploy goes on, but OpsCrew's agent for the dashboard");
+      expect(done.progress.at(-1)).toBe("4242 switch done");
+    });
+
+    it("ends the deploy as failed when a service or the game's check fails", () => {
+      const services = run(true, "services");
+      expect(services.status).toBe(1);
+      expect(services.progress.at(-1)).toBe("4242 start failed");
+      const game = run(true, "game");
+      expect(game.status).toBe(1);
+      expect(game.output).toContain("Could not confirm live tasks");
+      expect(game.docker).toContain("--force-recreate");
+      expect(game.progress.at(-1)).toBe("4242 switch failed");
+    });
+  },
+);
 
 describe("what each host needs of its own (#667)", () => {
   it("reads one variable on Bitbucket, before anything reaches the server", () => {

@@ -14,6 +14,11 @@ export interface AgentHost {
    * token to an address of their own.
    */
   connection?: true;
+  /**
+   * What this host calls a variable for every environment, where OpsCrew looks for the dashboard's
+   * agent in the deploy's own environment only: such a variable is there, yet not used.
+   */
+  everyEnvironment?: string;
   /** Where the owner stores an agent's `names`: the address and the token, or the one variable. */
   stored: (names: readonly string[]) => string;
 }
@@ -28,6 +33,7 @@ const AGENT_HOSTS: Record<DeployPlan["cicd"]["provider"], AgentHost> = {
   "gitea-actions": { runId: "GITHUB_RUN_ID", stored: inRepository },
   "gitlab-ci": {
     runId: "CI_PIPELINE_ID",
+    everyEnvironment: "All (default)",
     stored: ([url, token]) =>
       `the project's CI/CD variables ${url} and ${token} (masked) on GitLab`,
   },
@@ -89,7 +95,8 @@ export function connectionParts(name: string, into: string): string[] {
 /**
  * Reads the one variable `name` into `$<into>_url` and `$<into>_token` ({@link connectionParts}). A
  * value of another form than a `wss://` address and a token of `tokenPattern` (`grep -E`) stops the
- * job with a message that names the agent (`whose`) and never shows the value.
+ * job, or with `goOn` leaves both empty; the message names the agent (`whose`) and never shows the
+ * value.
  */
 export function connectionLines(
   name: string,
@@ -99,17 +106,20 @@ export function connectionLines(
     whose: string;
     /** The pattern lets an address through too: a value without a space is refused by itself. */
     wide?: true;
+    /** The job goes on without the agent, which this clause of the warning says. */
+    goOn?: string;
   },
 ): string[] {
   const { into } = o;
+  const wrong = `The variable ${name} doesn't hold ${o.whose} address and token, so ${o.goOn ?? "nothing changed"}. Set it to the address (wss://...), a space and the token, all on one line, both copied from the dashboard, then run the pipeline again.`;
   const matches = (variable: string, pattern: string) =>
     `printf '%s\\n' "$${variable}" | LC_ALL=C grep -Eq ${shellQuote(pattern)}`;
   return [
     [
       ...connectionParts(name, into),
       `if [ -n "$${into}" ] && ! { ${matches(`${into}_url`, NATIVE_GAME_URL_PATTERN)} && ${matches(`${into}_token`, o.tokenPattern)}${o.wide === true ? ` && [ "$${into}_url" != "$${into}_token" ]` : ""}; }; then`,
-      `  echo ${shellQuote(`The variable ${name} doesn't hold ${o.whose} address and token, so nothing changed. Set it to the address (wss://...), a space and the token, all on one line, both copied from the dashboard, then run the pipeline again.`)} >&2`,
-      "  exit 1",
+      `  echo ${shellQuote(o.goOn === undefined ? wrong : `Warning: ${wrong}`)} >&2`,
+      o.goOn === undefined ? "  exit 1" : `  ${into}= ${into}_url= ${into}_token=`,
       "fi",
     ].join("\n"),
   ];

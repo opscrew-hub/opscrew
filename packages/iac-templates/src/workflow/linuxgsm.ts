@@ -10,9 +10,20 @@ import {
   takeoverLines,
 } from "../runtime/companion-takeover";
 import { writeCompanionEnvFilesScript } from "../runtime/companions";
-import { linuxGsmProcessCommand, linuxGsmService, nativeRemoteServices } from "../runtime/linuxgsm";
+import {
+  hasSupportingServices,
+  linuxGsmProcessCommand,
+  linuxGsmService,
+  nativeRemoteServices,
+} from "../runtime/linuxgsm";
 import { shellQuote } from "../runtime/services";
-import { agentRemoval } from "./agent";
+import {
+  AGENT_LEFT_OUT_UP,
+  agentRemoval,
+  agentRestart,
+  progressFunctions,
+  RUN_ID_FROM_PROGRESS,
+} from "./agent";
 import { opscrew } from "./shared";
 import { snapshotScript } from "./snapshot-script";
 import { SNAPSHOT_SCRIPT, snapshotParts, snapshotScheduleLines } from "./snapshots";
@@ -42,12 +53,18 @@ export function linuxGsmCheckScript(
   supporting: boolean,
   o: {
     snapshotsUploaded?: boolean;
-    /** OpsCrew's agent for the dashboard: `removed` takes its containers and files away. */
+    /**
+     * OpsCrew's agent for the dashboard. `on` (with `supporting`, whose upload wrote its files):
+     * its containers start again, where a failure only warns, and the script ends the deploy's
+     * progress, `failed` when it stops. `removed` takes its containers and files away.
+     */
     serverAgent?: "on" | "removed" | undefined;
   } = {},
 ): string[] {
   const upload =
     supporting && o.snapshotsUploaded !== true && snapshotParts(plan, APP_SERVER).length > 0;
+  const agent = supporting && o.serverAgent === "on";
+  const up = agent ? AGENT_LEFT_OUT_UP : "docker compose up -d";
   return [
     "set -eu",
     ...(o.serverAgent === "removed"
@@ -61,6 +78,9 @@ export function linuxGsmCheckScript(
     ...(supporting
       ? [
           `cd ${appDir(plan)}`,
+          ...(agent
+            ? [RUN_ID_FROM_PROGRESS, ...progressFunctions(":"), "progress start running"]
+            : []),
           ...writeCompanionEnvFilesScript(plan),
           ...(upload
             ? [
@@ -76,15 +96,22 @@ export function linuxGsmCheckScript(
           ...companionFolderLines(plan, takenBackLines(plan)),
           ...(companionsWrite(plan)
             ? [
-                "if ! docker compose up -d; then",
+                `if ! ${up}; then`,
                 ...takenBackLines(plan).map((line) => `  ${line}`),
                 "  exit 1",
                 "fi",
               ]
-            : ["docker compose up -d"]),
+            : // Without a service of the plan's, Compose has the agent's two alone.
+              agent && !hasSupportingServices(plan)
+              ? []
+              : [up]),
           ...takeoverDone(plan),
           `APPS_DIR=${APPS_DIR}`,
           ...snapshotScheduleLines(plan, APP_SERVER),
+          // Before the game's check, so the dashboard shows a check that fails.
+          ...(agent
+            ? [...agentRestart(appDir(plan), "The deploy goes on"), "progress switch running"]
+            : []),
         ]
       : []),
     ...reachLines(plan),
@@ -93,5 +120,6 @@ export function linuxGsmCheckScript(
     "  exit 1",
     "fi",
     ...endEncryptionHold(plan),
+    ...(agent ? ["progress switch done"] : []),
   ];
 }

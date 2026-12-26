@@ -36,7 +36,8 @@ export function agentVariables(plan: DeployPlan): string[] {
 /**
  * Reads the one variable `name` into `$_dashboard_url` and `$_dashboard_token`
  * ({@link connectionLines}), before anything reaches the server: provision can't read it back, so
- * its form is checked here. The dashboard's tokens have no spaces.
+ * its form is checked here. One of another form leaves both empty with a warning, so the agent never
+ * fails a deploy or a rollback. The dashboard's tokens have no spaces.
  */
 export function agentConnectionLines(name: string): string[] {
   return connectionLines(name, {
@@ -44,6 +45,7 @@ export function agentConnectionLines(name: string): string[] {
     tokenPattern: "^[!-~]+$",
     whose: "OpsCrew's agent's",
     wide: true,
+    goOn: "this run goes on without the agent, and the dashboard can't show this app's logs and status",
   });
 }
 
@@ -95,13 +97,28 @@ export const PROGRESS_EXIT = "progress_exit";
  */
 export const WRITE_ENV_WITH_IDS = `printf 'APP_IMAGE=%s\\nOPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$APP_IMAGE" "$(id -u)" "$(id -g)" > .env`;
 
+/** The services Compose starts without being named, but not the agent's two (a word list in sh). */
+const OTHER_SERVICES = `$(docker compose config --services | grep -vxE '${AGENT_SERVICE}|${AGENT_PROXY_SERVICE}')`;
+
 /**
  * The start script's pull with the agent: the images of every service Compose pulls without one
  * (those with a profile left out, as Compose leaves them out), but not the agent's two. Their own
  * `up` after the switch pulls them ({@link agentRestart}), where a failure only warns, so a
  * registry that refuses the agent's image never fails the deploy.
  */
-export const AGENT_PULL = `docker compose pull $(docker compose config --services | grep -vxE '${AGENT_SERVICE}|${AGENT_PROXY_SERVICE}')`;
+export const AGENT_PULL = `docker compose pull ${OTHER_SERVICES}`;
+
+/**
+ * The lines that give a script started without {@link WITH_RUN_ID} the run's id, in the app's
+ * folder: from the line this run's upload wrote to {@link PROGRESS_FILE} ({@link agentUploadLines}).
+ */
+export const RUN_ID_FROM_PROGRESS = `${RUN_ID_VARIABLE}="$(tail -n 1 ${PROGRESS_FILE} | cut -f 1)"`;
+
+/**
+ * Compose's `up` of every service but the agent's two, whose own `up` ({@link agentRestart}) only
+ * warns when it fails.
+ */
+export const AGENT_LEFT_OUT_UP = `docker compose up -d ${OTHER_SERVICES}`;
 
 /**
  * The upload step's `env:` lines for the agent: the dashboard's URL from the repository variable
@@ -207,12 +224,12 @@ const AGENT_RECREATE = `docker compose up -d --no-deps --force-recreate ${AGENT_
 /**
  * After the switch: the agent and its proxy recreated, so the agent reads the new `agent.env` and
  * offers the new version. A failure only warns, naming the app's folder `folder` (a shell word):
- * the app's new version serves.
+ * the app's new version `serves`.
  */
-export function agentRestart(folder: string): string[] {
+export function agentRestart(folder: string, serves = "The new version serves"): string[] {
   return [
     `if ! ${AGENT_RECREATE}; then`,
-    `  printf ${printfFormat(`::warning::The new version serves, but OpsCrew's agent for the dashboard did not start again (the reason is above), so the dashboard can't show this app's logs and status. Deploy again; if it fails again, run docker compose logs ${AGENT_SERVICE} in %s on the server.`)} ${folder}`,
+    `  printf ${printfFormat(`::warning::${serves}, but OpsCrew's agent for the dashboard did not start again (the reason is above), so the dashboard can't show this app's logs and status. Deploy again; if it fails again, run docker compose logs ${AGENT_SERVICE} in %s on the server.`)} ${folder}`,
     "fi",
   ];
 }
