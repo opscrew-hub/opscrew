@@ -405,6 +405,31 @@ describe.skipIf(!findExecutable("git"))("a side over SSH", () => {
 });
 
 describe.skipIf(!findExecutable("git"))("the companions of a moved app (#617)", () => {
+  it("starts none beside one under an earlier name that still writes to its folder (#621)", async () => {
+    const h = await moveHarness();
+    const { session } = await moving(h);
+    const own = withOwnDatabase(h.plan);
+    const renamed = {
+      ...session,
+      plan: { ...session.plan, storage: own.storage, companions: own.companions },
+    } as MoveSession;
+    h.hosts.services = ["db", "olddb"];
+    h.hosts.seed(OLD_IPV4);
+    for (const container of h.hosts.docker(OLD_IPV4).containers.values()) {
+      if (container.name?.includes("-olddb-")) {
+        container.mounts = [{ type: "volume", source: "shop_vol_pgdata", target: "/data" }];
+      }
+    }
+    const side = cloudSide("old");
+    const before = ops(h, OLD_IPV4).length;
+    for (const start of [side.startCompanions, side.startApp]) {
+      await expect(start(renamed)).rejects.toThrow(
+        /the companion olddb still writes to the folder pgdata, .* so OpsCrew did not start pg, nor the app\./,
+      );
+    }
+    expect(ops(h, OLD_IPV4).slice(before)).toEqual([]);
+  });
+
   it("stop cleanly after the app, and start in their order, each ready, before it", async () => {
     const h = await moveHarness();
     const { session } = await moving(h);

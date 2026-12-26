@@ -517,6 +517,44 @@ describe.skipIf(!findExecutable("git"))("runRetarget", () => {
     }
   });
 
+  it("stops nothing while a companion under an earlier name still writes to a folder (#621)", async () => {
+    const own = withOwnDatabase(movePlan());
+    const h = await moveHarness({
+      fields: { storage: own.storage, companions: own.companions } as Partial<DeployPlan>,
+    });
+    h.hosts.services = ["db", "olddb"];
+    h.hosts.seed(OLD_IPV4);
+    h.hosts.services = ["db"];
+    const container = [...h.hosts.docker(OLD_IPV4).containers.values()].find((each) =>
+      each.name?.includes("-olddb-"),
+    );
+    if (container === undefined) throw new Error("no container of the old companion");
+    container.mounts = [{ type: "volume", source: `${APP}_vol_pgdata`, target: "/data" }];
+    h.hosts.docker(OLD_IPV4).addVolume(`${APP}_vol_pgdata`, {});
+
+    const error = await caught(run(h));
+    expect(error.message).toContain(
+      "the container of the companion olddb still writes to the folder pgdata, which opscrew/plan.yaml now gives to the companion pg",
+    );
+    expect(error.message).toContain("nothing on the old server on Hetzner Cloud was stopped");
+    expect(error.hint).toContain("--abort` first");
+    expect(error.hint).toContain("give pg its old name olddb again and deploy");
+    // Nothing stopped or started there, and no folder copied.
+    expect(
+      trail(h.events).filter(
+        (line) => /^\S+ (stop|start) /.test(line) && line.startsWith(OLD_IPV4),
+      ),
+    ).toEqual([]);
+    expect((await move(h))?.oldAppStoppedAt).toBeUndefined();
+    expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+    expect(container.state).toBe("running");
+
+    // The new name runs there now: it is the plan's own.
+    container.labels["com.docker.compose.service"] = "pg";
+    container.name = `${APP}-pg-1`;
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+  });
+
   it("047: moves a database with two logins, loading it owned by app_owner with its grants", async () => {
     const h = await moveHarness({ logins: true, release: true });
     const n = h.newServer.ipv4;
