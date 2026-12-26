@@ -277,6 +277,7 @@ type Wrong = Partial<
   ends?: boolean;
 };
 interface Template {
+  serviceAccount?: string;
   containers: {
     image: string;
     args?: string[];
@@ -576,6 +577,30 @@ describe.skipIf(python === undefined)("a deploy of the workers and jobs on Cloud
     expect(log).toContain("mailer may not run");
     for (const worker of ["beat", "clock"]) expect(running(worker)).toEqual(["app:1"]);
     for (const other of ["web", "report", "tick"]) expect(imageOf(other)).toBe("app:1");
+  });
+
+  it("goes back to the last version that started, not to one an earlier run left", async () => {
+    const { workflow } = await provisioned(DECLARED);
+    const { running, imageOf, there, log } = await cloudAfter(
+      workflow,
+      ["app:1", "app:2", "app:3"],
+      {
+        1: { fails: ["mailer app:2", "clock app:2"], ends: true },
+        2: { fails: ["mailer app:2", "clock app:2", "clock app:3"] },
+      },
+    );
+    for (const name of ["mailer", "clock"]) expect(running(name), log).toEqual(["app:1"]);
+    expect(there("mailer")?.template.serviceAccount).toBe("runtime");
+    // Those of the run before that did start.
+    expect(running("beat")).toEqual(["app:2"]);
+    expect(imageOf("web")).toBe("app:2");
+    expect(log).toContain("mailer is back");
+    const web = await cloudAfter(workflow, ["app:1", "app:2", "app:3"], {
+      1: { fails: ["web app:2"], ends: true },
+      2: { fails: ["web app:2", "web app:3"] },
+    });
+    expect(web.imageOf("web")).toBe("app:1");
+    expect(web.log).toContain("The web process is back");
   });
 
   it("says that one is back only when it is", async () => {

@@ -364,9 +364,13 @@ try:
             error(f"The {what} doesn't fit", f"{MISFIT} The app wasn't changed.")
             sys.exit(1)
     what = "web process"
-    # For the step that puts it back.
+    # For the step that puts it back. A deploy that was cancelled may still be under way.
+    web = {"path": f"services/{os.environ['SERVICE_NAME']}"}
+    before = settled(web)
+    if before is None:
+        raise Refused(web["why"])
     with open(WEB, "w") as file:
-        json.dump(ask(f"services/{os.environ['SERVICE_NAME']}"), file)
+        json.dump(before, file)
 except Refused as refused:
     error(f"The {what} can't be deployed", f"Google Cloud says of it: {refused}. When it wasn't found, this workflow and the app's infrastructure aren't from the same opscrew provision: merge the deploy workflow that the last one wrote, or run it again. The app wasn't changed.")
     sys.exit(1)`;
@@ -440,6 +444,22 @@ def order(part):
     return 3 if last else 1
 
 
+# What a template and a version of it have in common, by Google's own names.
+SAME = ("annotations", "containers", "encryptionKey", "encryptionKeyRevocationAction", "encryptionKeyShutdownDuration", "executionEnvironment", "gpuZonalRedundancyDisabled", "labels", "maxInstanceRequestConcurrency", "nodeSelector", "scaling", "serviceAccount", "serviceMesh", "sessionAffinity", "timeout", "volumes", "vpcAccess")
+
+
+def worked(part):
+    """The template before this run, or that of the last version that started when an earlier run left another. None: no version ever did."""
+    before = part["before"]
+    ready = before.get("latestReadyRevision")
+    if part["kind"] == "job" or (ready and ready == before.get("latestCreatedRevision")):
+        return before["template"]
+    if not ready:
+        return None
+    version = ask(f"{part['path']}/revisions/{ready.split('/')[-1]}")
+    return {name: version[name] for name in SAME if name in version}
+
+
 asked = []
 for part in sorted([web, *changed], key=order):
     before, what = part["before"], part["what"]
@@ -449,17 +469,18 @@ for part in sorted([web, *changed], key=order):
             raise Refused(part["why"])
         if now.get("generation") == before.get("generation"):
             continue
-        image = image_of(before)
-        sample = image.startswith("${SAMPLES}")
+        template = worked(part)
+        image = image_of({"template": template or before["template"]})
+        sample = template is None or image.startswith("${SAMPLES}")
         if sample and part["kind"] == "web":
             error("No version ran before it", "There is nothing to put back. The app may be down until a deploy works.")
             continue
-        print(f"The {what} goes back to {image}.")
+        print(f"The {what} goes back to {image}." if template else f"No version of the {what} ever started, so it stops.")
         if part["single"]:
             stop(part, now)
         # An earlier run may have left a worker stopped.
-        copies = before.get("scaling", {}).get("manualInstanceCount") or (0 if sample else part.get("count"))
-        give(part, now, before["template"], copies)
+        copies = 0 if sample else before.get("scaling", {}).get("manualInstanceCount") or part.get("count")
+        give(part, now, template or before["template"], copies)
         if sample:
             error(f"No version of {part['name']} ran before it", f"There is nothing to put back: the {what} does nothing until a deploy works.")
         else:
