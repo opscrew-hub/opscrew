@@ -13,24 +13,18 @@ import {
   planCrashLoopRearm,
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest, RemoteExec } from "@opscrew/contracts";
-import {
-  errorText,
-  isPlanHash,
-  isUserFacingError,
-  OpsCrewError,
-  writeFileAtomic,
-} from "@opscrew/core";
+import { isPlanHash, OpsCrewError, writeFileAtomic } from "@opscrew/core";
 import {
   checkEnvironmentKey,
   DEPLOY_PAUSED_VARIABLE,
   IMAGES,
   shellQuote,
 } from "@opscrew/iac-templates";
-import { APP_SERVER, isCloudTarget, onOneServer } from "@opscrew/plan-schema";
+import { isCloudTarget, onOneServer } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import { clearPendingPromotion } from "../promote/record";
 import { NOTHING_CHANGED } from "../promote/shared";
-import { hasDeployment, PlanRefusedError } from "../shared";
+import { PlanRefusedError } from "../shared";
 import {
   clearDeployPause,
   deployPauseOf,
@@ -48,7 +42,6 @@ import {
 import { readServerRelease } from "../shared/running-release";
 import { deployShell } from "../status/certificates";
 import { deploysOnTheirOwn } from "../status/deploys";
-import { serverShell } from "../status/servers";
 import type { RollbackResult } from "./index";
 import {
   isRestOfResume,
@@ -73,7 +66,7 @@ async function probeServerPauseOrDisarm(
   const appDir = shellQuote(`/srv/apps/${app}`);
   const cmd = `d=${appDir}; p=no; dis=no; [ -f "$d/.controllers/paused" ] && [ ! -L "$d/.controllers/paused" ] && p=yes; if [ -f "$d/.controllers/crash-loop.state.json" ] && [ ! -L "$d/.controllers/crash-loop.state.json" ] && grep -qE '"disarmed"[[:space:]]*:[[:space:]]*true|"armed"[[:space:]]*:[[:space:]]*false' "$d/.controllers/crash-loop.state.json" 2>/dev/null; then dis=yes; fi; echo "paused:$p disarmed:$dis"`;
   const res = await remote.run(cmd, { timeoutMs: 15_000 });
-  if (res.exitCode !== 0 || !/\bpaused:(yes|no)\b/.test(res.stdout)) return undefined;
+  if (res.exitCode !== 0) return undefined;
   return {
     paused: /\bpaused:yes\b/.test(res.stdout),
     disarmed: /\bdisarmed:yes\b/.test(res.stdout),
@@ -109,67 +102,25 @@ async function readPauseRecord(
   return Object.fromEntries(Object.entries(record).filter(([, value]) => value !== undefined));
 }
 
-/** What the app's server says: what re-arms its controller, or why it couldn't be read. */
-interface ServerLook {
-  rearm?: Rearm;
-  /** The plan has no crash-loop rollback, and whether the server still has a pause is unknown. */
-  unread?: string;
-}
-
-/**
- * {@link planServerRearm}, where a server that can't be read is `unread` when the plan has no
- * crash-loop rollback: a controller installed before may still pause the deploys there, so it is
- * never "not paused" (#668). With the rollback in the plan, that stops the command.
- */
-async function lookAtServer(run: RollbackRun): Promise<ServerLook> {
-  const { plan, services } = run;
-  if (!onOneServer(plan.target.provider)) return {};
-  const configured =
-    plan.scaling?.crashLoopRollback !== undefined || services.crashLoopHost !== undefined;
-  // Without a deployment there is no server yet.
-  const unread = (why: string): ServerLook => (hasDeployment(plan) ? { unread: why } : {});
-  try {
-    const look = await planServerRearm(run, configured);
-    if (look === "no-login") return unread("this computer has no address or key for it");
-    if (look === "no-answer") return unread("it didn't answer");
-    return look === undefined ? {} : { rearm: look };
-  } catch (error) {
-    if (configured || !isUserFacingError(error)) throw error;
-    return unread(run.deps.redactor.redact(errorText(error)).replace(/\.$/, ""));
-  }
-}
-
-/** The app's server over SSH: as `deploy`, or by the login of a server of the user's. */
-async function appShell(run: RollbackRun) {
-  const { deps, plan, services } = run;
-  const deploy = await deployShell(deps, plan, services);
-  if (deploy !== undefined) return { remote: deploy, look: deploy, admin: false };
-  // Behind a tunnel the deploy user can't log in from here; the user's own login can.
-  if (plan.target.provider !== "own") return undefined;
-  const { remote, docker } = await serverShell(deps, plan, APP_SERVER, services);
-  return { remote, look: docker, admin: true };
-}
-
 /**
  * The host plan that clears `.controllers/paused` and re-arms the crash-loop controller, when the
  * server holds the pause or a disarmed controller (read-only; NO typed phrase and NO
  * `allowDestroy` per ADR 0042 D7).
  */
-async function planServerRearm(
-  run: RollbackRun,
-  configured: boolean,
-): Promise<Rearm | "no-login" | "no-answer" | undefined> {
-  const { plan, command, services } = run;
-  const shell = await appShell(run);
-  if (shell === undefined) {
-    if (!configured) return "no-login";
+async function planServerRearm(run: RollbackRun): Promise<Rearm | undefined> {
+  const { deps, plan, command, services } = run;
+  if (!onOneServer(plan.target.provider)) return undefined;
+  const configured =
+    plan.scaling?.crashLoopRollback !== undefined || services.crashLoopHost !== undefined;
+  const remote = await deployShell(deps, plan, services);
+  if (remote === undefined) {
+    if (!configured) return undefined;
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `OpsCrew could not connect to the server over SSH to clear \`.controllers/paused\` and re-arm the crash-loop controller. ${NOTHING_CHANGED}`,
       { hint: `Check SSH access to the server, then run \`${command} --resume\` again.` },
     );
   }
-  const { remote, look, admin } = shell;
   const rootImage = IMAGES.caddy.ref;
   const privilege = isCloudTarget(plan.target) ? "docker" : "sudo";
   let facts: CrashLoopFacts | undefined;
@@ -180,9 +131,9 @@ async function planServerRearm(
       return undefined;
     }
   } else {
-    const probed = await probeServerPauseOrDisarm(look, plan.app.name);
+    const probed = await probeServerPauseOrDisarm(remote, plan.app.name);
     if (probed === undefined) {
-      if (!configured) return "no-answer";
+      if (!configured) return undefined;
       facts = await inspectCrashLoop(remote, privilege, rootImage);
       const instance = facts.instances.find((item) => item.app === plan.app.name);
       if (instance === undefined || (!instance.paused && !instance.disarmed)) {
@@ -198,7 +149,7 @@ async function planServerRearm(
     step: {
       plan: rearmPlan,
       remote,
-      apply: (r, p, opts) => baseApply(r, p, { ...opts, ...(admin ? {} : { rootImage }) }),
+      apply: (r, p, opts) => baseApply(r, p, { ...opts, rootImage }),
       verifyLogin: async () => true,
       title: `Clear deploy pause and re-arm crash-loop controller for "${plan.app.name}"`,
       server: "the server",
@@ -270,9 +221,7 @@ function deploysOn(run: RollbackRun): string {
  * run left waiting for a reviewer (the next `opscrew rollback` records it first), a move's window
  * pausing the deploys (`opscrew provision` ends it), and `deploy` for a promoted environment,
  * which has no branch of its own, or on this computer without the local runner, where no
- * workflow deploys; and, with nothing else paused or with `deploy`, a server that can't be read.
- * Not paused and no `deploy`: it says so, once the server answered. Another pause is still lifted
- * beside a server that can't be read, and then the command ends with an error that says so.
+ * workflow deploys. Not paused and no `deploy`: it says so.
  * One that stopped halfway goes on with the rest: by the same hash on the same computer
  * ({@link isRestOfResume}), or by a new approval of what is left.
  * @throws OpsCrewError `PLAN_NOT_APPROVED` when `approveHash` names another resume,
@@ -345,13 +294,7 @@ export async function resumeDeploys(run: RollbackRun): Promise<RollbackResult> {
       },
     );
   }
-  const { rearm, unread } = await lookAtServer(run);
-  const unreadText = `OpsCrew couldn't read the server (${unread}), so it doesn't know whether a crash-loop rollback, which the plan doesn't have any more, still pauses ${environment}'s deploys there.`;
-  if (unread !== undefined && (pause === undefined || deploy)) {
-    throw new OpsCrewError("PHASE_PRECONDITION", `${unreadText} ${NOTHING_CHANGED}`, {
-      hint: `Check SSH access to the server, then run \`${command} --resume${deploy ? " --deploy" : ""}\` again.${pause !== undefined ? ` Without --deploy, it lifts the pause in ${DEPLOY_PAUSED_VARIABLE} meanwhile.` : ""}`,
-    });
-  }
+  const rearm = await planServerRearm(run);
   if (pause === undefined && rearm === undefined && !deploy) {
     deps.reporter.info(
       `${environment}'s deploys are not paused: ${deploysOn(run)}. ${NOTHING_CHANGED}`,
@@ -374,9 +317,8 @@ export async function resumeDeploys(run: RollbackRun): Promise<RollbackResult> {
   if (pause !== undefined) {
     parts.setting = pause;
     lines.push(
-      `OpsCrew removes ${key} from the repository variable ${DEPLOY_PAUSED_VARIABLE} (paused since ${pause.since}: ${pinnedText(pause)}), ${unread === undefined ? `so ${deploysOn(run)} again` : "which lifts that pause alone"}.`,
+      `OpsCrew removes ${key} from the repository variable ${DEPLOY_PAUSED_VARIABLE} (paused since ${pause.since}: ${pinnedText(pause)}), so ${deploysOn(run)} again.`,
       "Other environments' entries stay as they are.",
-      ...(unread === undefined ? [] : [unreadText]),
     );
   }
   let head: string | undefined;
@@ -504,16 +446,6 @@ export async function resumeDeploys(run: RollbackRun): Promise<RollbackResult> {
         "PHASE_PRECONDITION",
         `The pause of ${key} in ${DEPLOY_PAUSED_VARIABLE} changed while OpsCrew resumed the deploys, so OpsCrew left it as it is.`,
         { hint: `Run \`${again}\` again to see what pauses them now.` },
-      );
-    }
-    if (unread !== undefined) {
-      await done();
-      throw new OpsCrewError(
-        "PHASE_PRECONDITION",
-        `The pause of ${key} in ${DEPLOY_PAUSED_VARIABLE} is lifted. ${unreadText} If it does, the server goes on refusing deploys.`,
-        {
-          hint: `Check SSH access to the server, then run \`${command} --resume\` again to look there.`,
-        },
       );
     }
     deps.reporter.success(`${environment}'s deploys are on: ${deploysOn(run)} again.`);

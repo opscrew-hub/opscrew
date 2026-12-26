@@ -67,7 +67,6 @@ import {
 } from "../shared/pool-record";
 import { deployShell } from "../status/certificates";
 import { autoscaleConfirmPhrase } from "./autoscale";
-import type { AppAnswer } from "./on-server";
 import { sharesOf } from "./own";
 import {
   approvePoolDeletion,
@@ -113,8 +112,6 @@ export interface PoolRemovalInput {
         own?: { host?: Partial<HostAdapterApi> | undefined } | undefined;
       })
     | undefined;
-  /** What `app` answered to a question that has {@link poolQuestion} in it (default: asked now). */
-  asked?: (() => Promise<AppAnswer>) | undefined;
   /** Reads what `app` has of the pool (tests; default over SSH). */
   inspect?: ((remote: RemoteExec) => ReturnType<typeof inspectAutoscale>) | undefined;
 }
@@ -313,13 +310,8 @@ async function planRemoval(deps: PhaseDeps, input: PoolRemovalInput): Promise<Re
   let remote: RemoteExec | undefined;
   let answer = "";
   try {
-    if (input.asked === undefined) {
-      remote = await deployShell(deps, plan, services);
-      const reply = await remote?.run(poolQuestion(plan.app.name), { timeoutMs: 30_000 });
-      answer = reply?.stdout ?? "";
-    } else {
-      ({ shell: remote, stdout: answer } = await input.asked());
-    }
+    remote = await deployShell(deps, plan, services);
+    answer = (await remote?.run(poolQuestion(plan.app.name), { timeoutMs: 30_000 }))?.stdout ?? "";
   } catch (error) {
     // Nothing says that there was a pool, so a server that can't be reached is no reason to stop.
     if (!isUserFacingError(error)) throw error;

@@ -570,9 +570,7 @@ until then the old one keeps running.
   destructive confirmation (`allowDestroy`). Removing `scaling.autoscale` from `opscrew/plan.yaml`
   and running `opscrew provision` disables the timer, starts any stopped copies, deletes
   `.controllers/active-copies`, reloads all copies back into the front upstreams, and keeps
-  `.controllers/actions.log` for audit history. OpsCrew asks the server whether the controller is
-  installed, so this works on any computer and after you merged the change. If it can't ask, it says
-  so.
+  `.controllers/actions.log` for audit history.
 - **Inspecting status:** `npx opscrew status` shows the active stateless copies, remaining cooldown,
   whether the installed recipe hash matches your locally approved hash, when the controller last
   ran and why it waited, and recent actions from `.controllers/actions.log`. A refusal that lasts is

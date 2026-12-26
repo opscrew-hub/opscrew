@@ -26,7 +26,7 @@ import {
 } from "../promote/__fixtures__/world";
 import { promotionFile, readPromotion, writePromotion } from "../promote/record";
 import { keepPendingRotation } from "../rotate/values-pending";
-import { ensureDeployKey, recordServerAddress, updateServerAddresses } from "../shared";
+import { recordServerAddress, updateServerAddresses } from "../shared";
 import { CrashLoopServer, withCrashLoop } from "../shared/__fixtures__/crash-loop-server";
 import { SH_AVAILABLE } from "../snapshot/__fixtures__/server";
 import {
@@ -131,7 +131,6 @@ async function rollbackWorld(o: WorldOptions = {}) {
   // migrations.
   const folder = await FakeAppFolder.create(`/srv/apps/${plan.app.name}`);
   await recordServerAddress(deps.paths, { ipv4: SERVER_IPV4 });
-  await ensureDeployKey(deps.paths, deps.redactor);
   const drift = { report: cleanDrift() };
   const services: RollbackServices = {
     github,
