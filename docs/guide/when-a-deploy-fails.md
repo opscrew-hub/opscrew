@@ -356,6 +356,27 @@ The third message means the setup succeeded, but the one restart it ends with, f
 the server installed, never came. Restart the server from your provider's console, then run the same
 command again: OpsCrew waits for the server to answer and goes on.
 
+### The provider already has the app's server
+
+OpsCrew knows the app's servers from the infrastructure state on your computer. When a first
+`provision` finds no state there, it asks your provider for servers of this app before it plans
+anything, also with `--plan-only`. If there is one, it stops, names it and buys nothing. It never
+takes that server over without the state and the deploy key. What to do depends on where the server
+came from:
+
+- **The app was deployed from another computer or a CI job:** run `npx opscrew secrets restore`
+  first (with the same `--env`), which brings the state and the keys from the
+  [recovery copy](secrets-recovery.md#restoring-on-a-new-computer).
+- **A first setup never finished,** and the computer or job that ran it is gone: its key is gone too,
+  so delete the server in your provider's console (at a provider that bills by the term, cancel it).
+- **It belongs to another app with the same name in that account:** give this app another name
+  (`app.name` in `opscrew/plan.yaml`, then `npx opscrew design`).
+
+Then run `npx opscrew provision` again. Some providers don't show OpsCrew's tag on a server, or
+have none (OVHcloud, Kamatera, IONOS). There, a server with the same name is enough to stop, since
+nothing could tell the two apart later; if it isn't this app's, rename it. A server that is already
+cancelled doesn't stop you: the plan buys a new one and says so.
+
 ### On AWS, Azure or Google Cloud
 
 When the apply on [AWS](aws.md), [Azure](azure.md) or [Google Cloud](gcp.md) fails part-way,

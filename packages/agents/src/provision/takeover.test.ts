@@ -14,6 +14,7 @@ import type {
   VpsConnector,
 } from "@opscrew/contracts";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
+import { type DeployPlan, DeployPlanSchema, readArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it, vi } from "vitest";
 import {
   createProject,
@@ -29,6 +30,7 @@ import {
   ScriptedApprovalHandler,
   testPlan,
   writeFakeState,
+  writeStagingPlan,
 } from "../testing";
 import {
   OVH_ADDRESSES,
@@ -41,7 +43,7 @@ import {
 import { DEPLOY_SETUP_BRANCH } from "./publish";
 import { previewDeploymentFiles } from "./render";
 import { runProvision } from "./run";
-import { applyMarkerFile } from "./takeover";
+import { applyMarkerFile, requireNoEarlierSetup } from "./takeover";
 import type { ProvisionServices } from "./types";
 
 const { SET } = vi.hoisted(() => ({ SET: ["SET_ID", "SET_SECRET", "SET_USER", "SET_PASS"] }));
@@ -259,11 +261,11 @@ describe.skipIf(!findExecutable("git"))("provision takes over a server the state
     const run = await setup({ engine, servers: provider.api });
     const marker = applyMarkerFile(run.deps.paths);
 
-    // The first provision: nothing applied here before, so nothing is looked up; its apply stops.
+    // The first provision: the provider has no server of the app's, so it goes on; its apply stops.
     await expect(runProvision(run.deps, { services: run.services })).rejects.toMatchObject({
       code: "ENGINE_FAILED",
     });
-    expect(provider.lookups).toEqual([]);
+    expect(provider.lookups).toEqual(["shop"]);
     expect(engine.creates[0]).toContain(SERVER);
     // The marker of the stopped apply names the server it was creating.
     expect(JSON.parse(await readFile(marker, "utf8"))).toMatchObject({ servers: [SERVER] });
@@ -275,7 +277,7 @@ describe.skipIf(!findExecutable("git"))("provision takes over a server the state
     engine.scenario.applyOk = true;
 
     const result = await runProvision(run.deps, { services: run.services });
-    expect(provider.lookups).toEqual(["shop"]);
+    expect(provider.lookups).toEqual(["shop", "shop"]);
     // The second plan imports the server instead of creating one.
     expect(engine.imported[1]).toBe("4711");
     expect(engine.creates[1]).toEqual([]);
@@ -326,7 +328,7 @@ describe.skipIf(!findExecutable("git"))("provision takes over a server the state
     await expect(runProvision(run.deps, { services: run.services })).rejects.toMatchObject({
       code: "ENGINE_FAILED",
     });
-    expect(provider.lookups).toEqual([]);
+    expect(provider.lookups).toEqual(["shop"]);
     expect(engine.creates[0]).toContain(OVH_ADDRESSES.server);
     expect(JSON.parse(await readFile(applyMarkerFile(run.deps.paths), "utf8"))).toMatchObject({
       servers: [OVH_ADDRESSES.server],
@@ -339,7 +341,7 @@ describe.skipIf(!findExecutable("git"))("provision takes over a server the state
     engine.scenario.applyOk = true;
 
     const result = await runProvision(run.deps, { services: run.services });
-    expect(provider.lookups).toEqual(["shop"]);
+    expect(provider.lookups).toEqual(["shop", "shop"]);
     expect(engine.creates[1]).toEqual([]);
     // The import's id names the project only by its root variable; the engine reads its value
     // from TF_VAR_ovhcloud_project_id.
@@ -544,5 +546,215 @@ describe.skipIf(!findExecutable("git"))("provision with credentials as a set", (
     expect((error as OpsCrewError).hint).toContain(
       "DigitalOcean refused the request, so its API credentials probably lack a permission OpsCrew needs. Create new ones at https://set.example/api, set SET_ID, SET_SECRET, SET_USER and SET_PASS to them, then run `opscrew provision` again.",
     );
+  });
+});
+
+describe("the servers of an app with no state on this computer (#663)", () => {
+  /** The look before a first setup: what it throws (or `undefined`), says and asked the provider. */
+  async function look(
+    servers: AppServer[],
+    o: {
+      plan?: DeployPlan;
+      environment?: string;
+      root?: string;
+      /** What an extra server's provider has, by provider. */
+      others?: ProvisionServices["providers"];
+    } = {},
+  ) {
+    const provider = fakeServers(servers);
+    const names: (readonly string[] | undefined)[] = [];
+    const { findAppServers } = provider.api;
+    provider.api.findAppServers = async (app, asked) => {
+      names.push(asked);
+      return findAppServers(app, asked);
+    };
+    const deps = await createTestPhaseDeps({
+      ...(o.root === undefined ? {} : { root: o.root }),
+      ...(o.environment === undefined ? {} : { environment: o.environment }),
+    });
+    const flag = o.environment === undefined ? "" : ` --env ${o.environment}`;
+    const error = await requireNoEarlierSetup(deps, {
+      plan: o.plan ?? testPlan({ userSecret: false }),
+      services: {
+        provider: {
+          configured: true,
+          verify: async () => ({ ok: true, message: "ok" }),
+          servers: provider.api,
+        },
+        ...(o.others === undefined ? {} : { providers: o.others }),
+      },
+      command: `opscrew provision${flag}`,
+    }).then(
+      () => undefined,
+      (e: unknown) => e as OpsCrewError,
+    );
+    return { error, deps, provider, names };
+  }
+
+  /** `testPlan` with an extra server `data`, at Hetzner too. */
+  const withData = (): DeployPlan => {
+    const plan = testPlan({ userSecret: false });
+    return DeployPlanSchema.parse({ ...plan, servers: [{ name: "data", target: plan.target }] });
+  };
+
+  it("stops at a tagged server, naming it and every way on", async () => {
+    const { error } = await look([{ id: "4711", name: "shop", status: "running" }]);
+    expect(error).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message:
+        "Hetzner Cloud has the server shop (id 4711), tagged as shop's, but this computer has no infrastructure state of prod. OpsCrew doesn't take it over without the state and the deploy key, and a plan would buy another server. OpsCrew stopped before planning, so no server was bought.",
+      hint: "If prod was deployed from another computer or a CI job, run `opscrew secrets restore` first, which brings its state and keys from the recovery copy. If a first setup that never finished left it, delete it in the Hetzner Cloud Console: the key to it is gone. If it belongs to another app named shop in that account, give this one another name (app.name in opscrew/plan.yaml, then `opscrew design`). Then run `opscrew provision` again.",
+    });
+  });
+
+  it("stops at every live server tagged for the app, one the plan doesn't name included", async () => {
+    const { error } = await look([
+      { id: "1", name: "shop", status: "running" },
+      { id: "2", name: "shop-old", status: "off" },
+      { id: "3", name: "shop-gone", status: "running", cancelledUntil: "2026-12-31T00:00:00Z" },
+    ]);
+    expect(error?.message).toContain(
+      "has the servers shop (id 1) and shop-old (id 2), tagged as shop's",
+    );
+    expect(error?.hint).toContain("delete them in the Hetzner Cloud Console");
+  });
+
+  it("stops at an untagged server with the name of one of the plan's", async () => {
+    const { error } = await look([{ id: "4711", name: "shop", status: "running", nameOnly: true }]);
+    expect(error?.message).toContain(
+      "has the server shop (id 4711), which has the name of this app's but not OpsCrew's tag,",
+    );
+    expect(error?.hint).toContain("If it isn't this app's, rename it there, or give this one");
+  });
+
+  it("goes on beside an untagged server whose name only starts with the app's", async () => {
+    const { error, deps } = await look([
+      { id: "4711", name: "shop-staging", status: "running", nameOnly: true },
+    ]);
+    expect(error).toBeUndefined();
+    expect(deps.reporter.text()).toBe("");
+  });
+
+  it("looks for the extra servers too, by their names", async () => {
+    const { error, names } = await look(
+      [{ id: "9", name: "shop-data", status: "running", nameOnly: true }],
+      { plan: withData() },
+    );
+    expect(names).toEqual([["shop", "shop-data"]]);
+    expect(error?.message).toContain("has the server shop-data (id 9)");
+  });
+
+  it("looks at an extra server's own provider", async () => {
+    const plan = withData();
+    const { target } = testPlan({ provider: "digitalocean", userSecret: false });
+    const extra = fakeServers([{ id: "12", name: "shop-data", status: "active" }]);
+    const { error, provider } = await look([], {
+      plan: DeployPlanSchema.parse({ ...plan, servers: [{ name: "data", target }] }),
+      others: {
+        digitalocean: {
+          configured: true,
+          verify: async () => ({ ok: true, message: "ok" }),
+          servers: extra.api,
+        },
+      },
+    });
+    expect(provider.lookups).toEqual(["shop"]);
+    // This file's DigitalOcean cancels at the end of a term.
+    expect(error?.message).toContain("DigitalOcean has the Droplet shop-data (id 12)");
+    expect(error?.hint).toContain("cancel it in");
+  });
+
+  it("goes on after a cancelled server, and says that another one is bought", async () => {
+    const { error, deps } = await look([
+      { id: "77", name: "shop", status: "running", cancelledUntil: "2026-12-31T00:00:00Z" },
+    ]);
+    expect(error).toBeUndefined();
+    expect(deps.reporter.text()).toContain(
+      "Hetzner Cloud has the server shop (id 77), which the infrastructure state lacks, cancelled until 2026-12-31.",
+    );
+  });
+
+  it("asks no provider for an app on a server the user has, as one that shares another app's", async () => {
+    const plan = testPlan({ userSecret: false });
+    const own = DeployPlanSchema.parse({
+      ...plan,
+      target: { provider: "own", mode: "vps-compose", arch: "amd64", access: "public" },
+    });
+    const { error, provider } = await look([{ id: "1", name: "shop", status: "running" }], {
+      plan: own,
+    });
+    expect(error).toBeUndefined();
+    expect(provider.lookups).toEqual([]);
+  });
+
+  it("stops when the provider can't list its servers, saying why OpsCrew asked", async () => {
+    const provider = fakeServers();
+    provider.api.findAppServers = async () => {
+      throw new OpsCrewError("PROVIDER_ERROR", "Hetzner Cloud did not answer (503).", {
+        hint: "Try again later.",
+      });
+    };
+    const run = requireNoEarlierSetup(await createTestPhaseDeps(), {
+      plan: testPlan({ userSecret: false }),
+      services: {
+        provider: {
+          configured: true,
+          verify: async () => ({ ok: true, message: "ok" }),
+          servers: provider.api,
+        },
+      },
+      command: "opscrew provision",
+    });
+    await expect(run).rejects.toMatchObject({
+      code: "PROVIDER_ERROR",
+      message:
+        "Hetzner Cloud did not answer (503). OpsCrew asks Hetzner Cloud for this app's servers before its first setup, so that it never buys a second one. OpsCrew stopped before planning, so no server was bought.",
+      hint: "Try again later.",
+    });
+  });
+
+  describe.skipIf(!findExecutable("git"))("in a provision", () => {
+    it.each([false, true])(
+      "stops before any key, plan or approval (--plan-only: %s)",
+      async (planOnly) => {
+        const provider = fakeServers([{ id: "4711", name: "shop", status: "running" }]);
+        const run = await setup({ servers: provider.api });
+        await expect(
+          runProvision(run.deps, { services: run.services, planOnly }),
+        ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+        expect(run.engine.calls).toEqual([]);
+        expect(run.handler.requests).toEqual([]);
+        // Nothing here that `opscrew secrets restore` would find to differ from the copy.
+        expect(existsSync(run.deps.paths.files.deployKey)).toBe(false);
+        expect(existsSync(run.deps.paths.files.statePassphrase)).toBe(false);
+      },
+    );
+
+    it("sets staging up beside a running prod, and names its commands when it stops", async () => {
+      const { root } = await createProject(testPlan({ userSecret: false }));
+      await writeStagingPlan(root, testPlan({ userSecret: false }));
+      const plan = await readArtifact(
+        "plan",
+        join(root, "opscrew", "environments", "staging", "plan.yaml"),
+      );
+      const beside = await look([{ id: "1", name: "shop", status: "running", nameOnly: true }], {
+        plan,
+        root,
+        environment: "staging",
+      });
+      expect(beside.error).toBeUndefined();
+      expect(beside.provider.lookups).toEqual(["shop-staging"]);
+      expect(beside.names).toEqual([["shop-staging"]]);
+
+      const { error } = await look([{ id: "2", name: "shop-staging", status: "running" }], {
+        plan,
+        root,
+        environment: "staging",
+      });
+      expect(error?.message).toContain("no infrastructure state of staging");
+      expect(error?.hint).toContain("run `opscrew secrets restore --env staging` first");
+      expect(error?.hint).toContain("another name with `opscrew env add`");
+      expect(error?.hint).toContain("Then run `opscrew provision --env staging` again.");
+    });
   });
 });

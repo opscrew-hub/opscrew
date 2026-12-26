@@ -4,6 +4,9 @@
  * over in its plan instead of buying another. A provider that tags its servers after creating them
  * can leave one untagged (`nameOnly`), which OpsCrew takes over only when its own apply stopped
  * while creating that server, as the marker of an apply under way records.
+ *
+ * With no trace of an apply on this computer, a server of the app's that the provider has stops the
+ * run instead (#663): another computer or a job deployed it, or a first setup there never finished.
  */
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -27,7 +30,9 @@ import {
 import { cloudProvider } from "@opscrew/providers";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { commandFlags } from "../environments/choice";
 import { vpsConnector } from "../providers";
+import { planFile } from "../runners/words";
 import { readValidJson } from "../shared/files";
 import { appServers, cloudServerName, targetOf } from "../shared/servers";
 import { plannedImports } from "./plan-json";
@@ -157,10 +162,124 @@ function serverName(plan: DeployPlan, server: string): string {
 
 const NONE_BOUGHT = (noun: string) => `OpsCrew stopped before planning, so no ${noun} was bought.`;
 
+/** What the plan says of a cancelled server: it cannot come back, so another one is bought. */
+function cancelledNote(provider: CloudProvider, server: AppServer): string {
+  const said = words(provider);
+  const term =
+    said.removal.kind === "cancel-at-term-end"
+      ? `, for another term of at least ${plural(said.removal.minimumTermMonths, "month")}`
+      : "";
+  return `${said.displayName} has the ${said.noun} ${server.name} (id ${server.id}), which the infrastructure state lacks, cancelled until ${(server.cancelledUntil ?? "").slice(0, 10)}. OpsCrew cannot take back a cancelled ${said.noun}, so the plan buys a new one${term}.`;
+}
+
+/** The plan's server names at each provider OpsCrew creates servers at. */
+function plannedNames(plan: DeployPlan): Map<CloudProvider, string[]> {
+  const names = new Map<CloudProvider, string[]>();
+  for (const { provider, server } of plannedServers(plan)) {
+    names.set(provider, [...(names.get(provider) ?? []), serverName(plan, server)]);
+  }
+  return names;
+}
+
+/** How this app gets another name, where its name comes from. */
+function renameHint({ app }: DeployPlan, environment: string, file: string, flags: string): string {
+  if (environment !== "prod") {
+    return "add this environment under another name with `opscrew env add`";
+  }
+  return app.key !== undefined
+    ? "add this app under another name with `opscrew app add`"
+    : `give this one another name (app.name in ${file}, then \`opscrew design${flags}\`)`;
+}
+
+/**
+ * Before a first setup buys anything (#663): with neither the infrastructure state nor the marker
+ * of a stopped apply on this computer, stops when a provider of the plan already has a server of
+ * this app. OpsCrew never takes it over: its deploy key isn't here. Called right after the
+ * credential checks, also for `--plan-only` and `--approve`, so a stop leaves no new key or state
+ * passphrase that `opscrew secrets restore` would then find in its way.
+ *
+ * Which servers count: each one with the app's label or tag, whatever its name, since every
+ * environment and every app has a name of its own; and one that only has the name of a server of the
+ * plan (`nameOnly`). The latter may be someone else's, but the names of such providers don't keep a
+ * second server out (Kamatera renames it, the others have two of one name), and afterwards nothing
+ * tells the two apart. Another name that only starts with the app's (`shop-staging`) doesn't count.
+ * A cancelled server only gets a note. With a state or a marker, {@link lostServers} looks instead.
+ *
+ * A provider that doesn't answer stops the run too: going on could buy the second server. Listing
+ * servers needs no permission beyond those that OpsCrew asks for, and a plan reads servers as well.
+ * @throws OpsCrewError `PHASE_PRECONDITION` naming the servers and the ways on; the provider's own
+ * error, saying why OpsCrew asked, when it can't list them.
+ */
+export async function requireNoEarlierSetup(
+  deps: PhaseDeps,
+  input: {
+    plan: DeployPlan;
+    services: Pick<ProvisionServices, "provider" | "providers">;
+    /** The command to run again, with its `--app` and `--env`. */
+    command: string;
+  },
+): Promise<void> {
+  const { plan, command } = input;
+  const byProvider = plannedNames(plan);
+  if (byProvider.size === 0) return;
+  if ((await exists(tfstateFile(deps.paths))) || (await exists(applyMarkerFile(deps.paths))))
+    return;
+
+  for (const [provider, names] of byProvider) {
+    const api = serverApi(deps, plan, input.services, provider);
+    if (api === undefined) continue;
+    const said = words(provider);
+    const servers = await api.findAppServers(plan.app.name, names).catch((error: unknown) => {
+      if (!(error instanceof OpsCrewError) || error.code === "PHASE_PRECONDITION") throw error;
+      throw new OpsCrewError(
+        error.code,
+        `${error.message} OpsCrew asks ${said.displayName} for this app's ${said.noun}s before its first setup, so that it never buys a second one. ${NONE_BOUGHT(said.noun)}`,
+        { ...(error.hint === undefined ? {} : { hint: error.hint }), cause: error },
+      );
+    });
+    const ours = servers.filter((s) => s.nameOnly !== true || names.includes(s.name));
+    const there = ours.filter((s) => s.cancelledUntil === undefined);
+    if (there.length === 0) {
+      for (const server of ours.filter((s) => names.includes(s.name))) {
+        deps.reporter.warn(cancelledNote(provider, server));
+      }
+      continue;
+    }
+    // The app's by their tag come first: what to do about a namesake differs.
+    const tagged = there.some((s) => s.nameOnly !== true);
+    const live = tagged ? there.filter((s) => s.nameOnly !== true) : there;
+    const { environment } = deps.paths;
+    const flags = await commandFlags(deps.paths.root, environment, deps.paths.app);
+    const one = live.length === 1;
+    const it = one ? "it" : "them";
+    const named = listText(live.map((s) => `${s.name} (id ${s.id})`));
+    const whose = tagged
+      ? `, tagged as ${plan.app.name}'s`
+      : `, which ${one ? "has the name" : "have the names"} of this app's but not OpsCrew's tag`;
+    const end = said.removal.kind === "cancel-at-term-end" ? "cancel" : "delete";
+    const rename = renameHint(plan, environment, planFile(plan), flags);
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${said.displayName} has the ${said.noun}${one ? "" : "s"} ${named}${whose}, but this computer has no infrastructure state of ${environment}. OpsCrew doesn't take ${it} over without the state and the deploy key, and a plan would buy another ${said.noun}. ${NONE_BOUGHT(said.noun)}`,
+      {
+        hint: [
+          `If ${environment} was deployed from another computer or a CI job, run \`opscrew secrets restore${flags}\` first, which brings its state and keys from the recovery copy.`,
+          `If a first setup that never finished left ${it}, ${end} ${it} in ${said.console}: the key to ${it} is gone.`,
+          tagged
+            ? `If ${one ? "it belongs" : "they belong"} to another app named ${plan.app.name} in that account, ${rename}.`
+            : `If ${one ? "it isn't" : "they aren't"} this app's, rename ${it} there, or ${rename}.`,
+          `Then run \`${command}\` again.`,
+        ].join(" "),
+      },
+    );
+  }
+}
+
 /**
  * The plan's servers the provider has and the state lacks, before provision's plan (026 plan
  * 4.3). Looked up only after an apply in this environment (its state file, or the marker of one
- * that stopped) and only at a provider whose servers can be listed: the app's servers there
+ * that stopped; without either, {@link requireNoEarlierSetup} has looked and nothing is taken over)
+ * and only at a provider whose servers can be listed: the app's servers there
  * (`findAppServers`, with the names of the plan's servers there), by the name of each of the plan's servers the state lacks. A server that is
  * not cancelled is taken over (`takeovers`, an `import` block in the plan); one whose tag was never
  * attached (`nameOnly`) only when OpsCrew's last apply here stopped while creating that server
@@ -251,14 +370,7 @@ export async function lostServers(
         `${said.displayName} has the ${said.noun} ${name} (id ${taken.id}, ${taken.status})${why}. The plan takes it over with an import instead of buying another ${said.noun}; importing it changes nothing at ${said.displayName}.`,
       );
     } else if (named[0] !== undefined) {
-      const { id, cancelledUntil = "" } = named[0];
-      const term =
-        said.removal.kind === "cancel-at-term-end"
-          ? `, for another term of at least ${plural(said.removal.minimumTermMonths, "month")}`
-          : "";
-      lost.notes.push(
-        `${said.displayName} has the ${said.noun} ${name} (id ${id}), which the infrastructure state lacks, cancelled until ${cancelledUntil.slice(0, 10)}. OpsCrew cannot take back a cancelled ${said.noun}, so the plan buys a new one${term}.`,
-      );
+      lost.notes.push(cancelledNote(provider, named[0]));
     }
   }
   return lost;
