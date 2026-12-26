@@ -499,7 +499,7 @@ describe("promote", () => {
         "The image was built from the branch main, not from develop, the branch whose pushes build the images this environment is promoted with. Nothing was deployed.",
       );
       expect(error.hint).toBe(
-        "OpsCrew promotes only images acme/shop's deploy workflow built from develop. Promote the image another environment runs, built by a push or a run started by hand on develop.",
+        "OpsCrew promotes only an image built from develop by a GitHub Actions run of acme/shop, started by a push or by hand. Promote the image another environment runs.",
       );
       expect(world.handler.requests).toEqual([]);
       expect(world.github.dispatches).toEqual([]);

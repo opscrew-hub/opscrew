@@ -90,7 +90,7 @@ export async function ownSwarmRepository(
       undefined,
       {
         unchanged: "Nothing on your Docker Swarm was changed.",
-        hint: `OpsCrew deploys only an image that ${owner}/${repo}'s deploy workflow built from ${branch}. Run the deploy workflow on ${branch} in GitHub Actions: it builds one. When it has finished, run \`opscrew provision${flags}\` again.`,
+        hint: `OpsCrew deploys only an image built from ${branch} by a GitHub Actions run of ${owner}/${repo}, started by a push or by hand. Run the deploy workflow on ${branch} in GitHub Actions: it builds one. When it has finished, run \`opscrew provision${flags}\` again.`,
         takes: "runs",
       },
     );

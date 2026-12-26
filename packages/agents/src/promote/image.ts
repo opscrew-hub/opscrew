@@ -365,7 +365,7 @@ export async function checkProvenance(
     new OpsCrewError("PHASE_PRECONDITION", `${why} ${words.unchanged ?? nothing}`, {
       hint:
         words.hint ??
-        `OpsCrew promotes only images ${repository}'s deploy workflow built from ${branch}. Promote the image another environment runs, built by a push or a run started by hand on ${branch}.`,
+        `OpsCrew promotes only an image built from ${branch} by a GitHub Actions run of ${repository}, started by a push or by hand. Promote the image another environment runs.`,
     });
   if (provenance === undefined) {
     throw refuse(
