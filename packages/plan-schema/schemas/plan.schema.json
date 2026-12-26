@@ -5416,6 +5416,10 @@
                 "dialect": {
                   "type": "string",
                   "enum": ["arma-reforger"]
+                },
+                "commands": {
+                  "type": "boolean",
+                  "const": true
                 }
               },
               "required": ["port", "passwordVar"],
@@ -6119,6 +6123,10 @@
                         "dialect": {
                           "type": "string",
                           "enum": ["arma-reforger"]
+                        },
+                        "commands": {
+                          "type": "boolean",
+                          "const": true
                         }
                       },
                       "required": ["port", "passwordVar"],

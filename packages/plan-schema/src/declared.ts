@@ -546,7 +546,7 @@ export const DeclaredAppSchema = z
           'How console-command reaches the game: "linuxgsm" (tmux session; default on bare-metal LinuxGSM), "rcon" (the game\'s RCON; on bare metal only for the games OpsCrew sets RCON up for, in game.agent), or "attach" (Docker container stdin, Docker runtime only).',
         ),
         rcon: GameServerRconSchema.optional().describe(
-          "RCON's settings in Docker: the port the game listens on for RCON (TCP for source, UDP for bercon) and the variable it reads RCON's password from, which OpsCrew generates (never declare that variable in app.env), with the protocol and the dialect when the game needs them. It serves console-command with console: rcon, and controls under any console with a dialect. Natively, set game.agent.rcon instead.",
+          "RCON's settings in Docker: the port the game listens on for RCON (TCP for source, UDP for bercon) and the variable it reads RCON's password from, which OpsCrew generates (never declare that variable in app.env), with the protocol and the dialect when the game needs them. It serves console-command with console: rcon, and controls under any console with a dialect. With console: linuxgsm, commands: true sends console-command over RCON too, so its reply carries the game's answer. Natively, set game.agent.rcon instead.",
         ),
       })
       .superRefine((game, ctx) => {

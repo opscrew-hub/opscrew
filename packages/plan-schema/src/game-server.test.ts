@@ -1247,6 +1247,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       const controls: unknown[] = [];
       const protocols: unknown[] = [];
       const dialects: unknown[] = [];
+      const rconCommands: unknown[] = [];
       const linuxGsmFields: Record<string, unknown[]> = {
         diskGb: [],
         ports: [],
@@ -1261,7 +1262,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       /**
        * The schema with each `writableConfigs` union put back to its legacy branch, each
        * agent's optional `query` (feature 090) and `controls` and each `rcon`'s optional
-       * `protocol` and `dialect` (feature 091) left out, `gameServer.migration` (feature 092)
+       * `protocol` and `dialect` (feature 091) and `commands` (#666) left out,
+       * `gameServer.migration` (feature 092)
        * left out, feature 088's optional compiled build fields and feature 086's `jsRuntime` and
        * `denoPermissions` left out, and each linuxgsm's optional `diskGb`, `ports` and
        * `portOffset` and each cloud target's optional `sharedPorts` (feature 094) and
@@ -1339,6 +1341,10 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
             dialects.push(value);
             continue;
           }
+          if (rconProperties && key === "commands") {
+            rconCommands.push(value);
+            continue;
+          }
           if (buildProperties && laterBuildKeys.has(key)) {
             continue;
           }
@@ -1375,6 +1381,11 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
               .replace(
                 "RCON; on bare metal only for the games OpsCrew sets RCON up for, in game.agent)",
                 "RCON, Docker runtime only)",
+              )
+              // Issue #666's rcon.commands.
+              .replace(
+                " With console: linuxgsm, commands: true sends console-command over RCON too, so its reply carries the game's answer.",
+                "",
               );
             continue;
           }
@@ -1536,6 +1547,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       for (const dialect of dialects) {
         expect(dialect).toEqual({ type: "string", enum: [...GAME_RCON_DIALECT_IDS] });
       }
+      expect(rconCommands).toEqual(Array(3).fill({ type: "boolean", const: true }));
       // Feature 094: the plan's gameServer.linuxgsm and the declared app's game.linuxgsm each gain
       // the same optional diskGb and ports; portOffset is the plan's, and design's in the declared
       // app. The plan's target and its move's old target each gain the same optional sharedPorts.
@@ -2640,6 +2652,76 @@ describe("gameServer.agent.controls and rcon.protocol (feature 091, ADR 0043 Ame
         ]);
       });
     }
+  });
+
+  describe("rcon.commands (#666)", () => {
+    const rcon = { port: 25575, passwordVar: "RCON_PASSWORD", commands: true };
+    const inDocker = (fields: Record<string, unknown>) =>
+      issuesOf(agent({ console: "linuxgsm", rcon, ...fields }));
+
+    it("goes beside console: linuxgsm in Docker, with a protocol and a dialect or without", () => {
+      for (const own of [
+        rcon,
+        { ...rcon, protocol: "source" },
+        { ...rcon, protocol: "bercon" },
+        { ...rcon, protocol: "bercon", dialect: "arma-reforger" },
+      ]) {
+        const given = agent({ console: "linuxgsm", rcon: own });
+        expect(GameServerSchema.parse({ agent: given }).agent?.rcon).toEqual(own);
+        expect(
+          DeclaredAppSchema.parse({ schemaVersion: 1, game: { console: "linuxgsm", rcon: own } })
+            .game?.rcon,
+        ).toEqual(own);
+      }
+      // Without the field, a dialect is still what lets rcon stay beside another console.
+      const { commands: _commands, ...without } = rcon;
+      expect(inDocker({ rcon: without })).toEqual([expect.stringMatching(/^rcon: is only for/)]);
+    });
+
+    it("is true or left out, and needs RCON's port and password variable", () => {
+      expect(inDocker({ rcon: { ...rcon, commands: false } })).toEqual([
+        "rcon.commands: must be true, or left out: true sends console commands over RCON and returns the game's answer",
+      ]);
+      expect(inDocker({ rcon: { port: 25575, commands: true } })).toEqual([
+        expect.stringMatching(/^rcon\.passwordVar: /),
+      ]);
+      expect(inDocker({ rcon: { passwordVar: "RCON_PASSWORD", commands: true } })).toEqual([
+        expect.stringMatching(/^rcon\.port: /),
+      ]);
+    });
+
+    it("is refused with any other console, saying why", () => {
+      expect(inDocker({ console: "rcon" })).toEqual([
+        "rcon.commands: can't be set with console: rcon, which already sends console commands over RCON and returns the game's answer; remove commands",
+      ]);
+      for (const console of ["attach", undefined]) {
+        expect(inDocker({ console })).toEqual([
+          expect.stringMatching(/^rcon\.commands: works only with console: linuxgsm; set /),
+        ]);
+      }
+    });
+
+    it("is refused on bare metal, in the plan and in the declared app", () => {
+      const message = expect.stringMatching(/^works only in Docker \(runtime: "docker"\)/);
+      const messages = (error: { issues: { message: string }[] } | undefined) =>
+        error?.issues.map((issue) => issue.message);
+      const dialect = { ...rcon, protocol: "bercon", dialect: "arma-reforger" };
+      for (const own of [rcon, dialect]) {
+        const given = agent({ console: "linuxgsm", rcon: own });
+        expect(messages(GameServerSchema.safeParse({ ...NATIVE, agent: given }).error)).toEqual([
+          message,
+        ]);
+        for (const game of [
+          { ...NATIVE, agent: given },
+          { ...NATIVE, console: "linuxgsm", rcon: own },
+          { ...NATIVE, rcon: own },
+        ]) {
+          expect(messages(DeclaredAppSchema.safeParse({ schemaVersion: 1, game }).error)).toEqual([
+            message,
+          ]);
+        }
+      }
+    });
   });
 
   describe("parsing", () => {
