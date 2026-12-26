@@ -9,6 +9,7 @@ import {
   agePostQuantumAvailable,
   errorText,
   generateAgeIdentity,
+  isActionsRun,
   isAgeRecipient,
   OpsCrewError,
   PROJECT_ID_MARKER,
@@ -60,7 +61,7 @@ import {
 /** What {@link refreshRecoveryCopy} asks its caller, each only when it is needed. */
 export interface RefreshRecoveryOptions {
   /**
-   * Whether the GitHub repository is private (the GitHub connector); asked only before the copy's
+   * Whether the repository is private, as its Git host says; asked only before the copy's
    * first commit. Without it the repository counts as public.
    */
   repositoryPrivate?: () => Promise<boolean>;
@@ -149,18 +150,23 @@ async function mayCommit(
 
 /**
  * Why the copy (at `path` in the repository) is not committed, where it was written instead, and
- * how to commit it. `command` is what to run in a terminal to be asked when no folder is set.
+ * how to commit it. `command` is what to run in a terminal to be asked when no folder is set;
+ * `inRun`, on a runner, neither a folder nor another computer helps.
  */
 function notCommittedWarning(
   path: string,
   record: RecoveryRecord,
   folderCopy: string | undefined,
   command: string,
+  inRun = false,
 ): string {
   const declined = record.publicConfirmed === false;
   const why = declined
     ? "The repository is public and you chose not to commit the encrypted recovery copy of this app's secrets, so OpsCrew does not ask again."
     : `The repository is public, so OpsCrew does not commit the encrypted recovery copy of this app's secrets without asking. ${PUBLIC_WARNING}`;
+  if (folderCopy === undefined && inRun) {
+    return `${why} So only this runner has what OpsCrew needs to manage the app: the infrastructure state and its passphrase, the generated passwords and the server's deploy key. If the runner isn't kept, save its \`~/.opscrew\` and the project's \`.opscrew/\` before it goes. Once the repository is private, a run with both commits the copy.`;
+  }
   if (folderCopy === undefined) {
     return `${why} No folder is set for the copy either, so OpsCrew made none. Set one with \`opscrew secrets folder <path>\`${declined ? "." : `, or run \`${command}\` in a terminal to be asked.`}`;
   }
@@ -448,7 +454,13 @@ export async function refreshRecoveryCopy(
   if (!decided.commit && folderCopy === undefined) {
     return {
       changed: false,
-      warning: notCommittedWarning(copyPath(deps.paths), decided.record, undefined, command),
+      warning: notCommittedWarning(
+        copyPath(deps.paths),
+        decided.record,
+        undefined,
+        command,
+        isActionsRun(deps.env),
+      ),
     };
   }
   // Only the folder copy is written, and it already holds these files.
@@ -511,8 +523,11 @@ export async function rotateRecoveryKey(
   input: Pick<RefreshRecoveryOptions, "repositoryPrivate"> & {
     keyOut: string;
     backup?: string | null;
+    /** What the host calls a change request; `pull request` when absent. */
+    noun?: string;
   },
 ): Promise<{ handover: KeyHandover; files: RenderedFile[]; message: string }> {
+  const noun = input.noun ?? "pull request";
   const file = await keyFilePath(deps.paths, input.keyOut);
   const repositoryCopy = await readRepositoryCopy(deps.paths);
   const record = await readRecord(deps.paths);
@@ -586,8 +601,8 @@ export async function rotateRecoveryKey(
       keyHandoverNote(handover),
       `The copy is encrypted again to the new key${backup !== undefined ? " and the backup key" : ""}.`,
       decided.commit
-        ? `Merge the pull request with ${copyPath(deps.paths)} and ${SOPS_CONFIG_PATH} to put it in the repository.`
-        : `Merge the pull request with ${SOPS_CONFIG_PATH}, which names the new key.`,
+        ? `Merge the ${noun} with ${copyPath(deps.paths)} and ${SOPS_CONFIG_PATH} to put it in the repository.`
+        : `Merge the ${noun} with ${SOPS_CONFIG_PATH}, which names the new key.`,
       ...placed.warnings,
       ...legacy,
     ].join(" "),
