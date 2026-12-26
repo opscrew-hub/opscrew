@@ -110,7 +110,7 @@ import {
 import { deploySetupDependabot } from "./dependabot";
 import { deployBranchState, startDeployBranch } from "./deploy-branch";
 import { DRILL_VOLUME, leftScratchVolumes } from "./drill-scratch";
-import { requireNewestValues, requireSameValues } from "./known-values";
+import { onlyPlans, requireNewestValues, requireSameValues } from "./known-values";
 import { checkOffsiteWrite, ownOffsiteOf } from "./offsite-check";
 import {
   keepCertificateRequest,
@@ -1282,7 +1282,7 @@ export async function provisionPortainer(
       again: command,
       planOnly,
       sets,
-      mayRefuse: planOnly,
+      mayRefuse: onlyPlans(options),
     });
   }
   // On a Swarm, the node the app's data stays on, before anything changes.

@@ -83,7 +83,7 @@ describe.skipIf(!findExecutable("git"))("provision on an own server from Azure D
     await expect(other.provision({ planOnly: true })).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
       message: expect.stringMatching(
-        /doesn't have the values OpsCrew generated.*The token couldn't check that: The host refused/,
+        /doesn't have the values OpsCrew generated.*The token couldn't check whether \S.* has them: The host refused/,
       ),
     });
     await expect(other.provision()).rejects.toMatchObject({ code: "CREDENTIALS_INVALID" });

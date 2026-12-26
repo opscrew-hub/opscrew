@@ -23,7 +23,8 @@ store deploy secrets as **GitLab CI/CD variables** scoped to the app's environme
   `read_api` scope with the **Reporter** role. GitLab shows CI/CD variables only to Maintainers, so
   the plan can't check whether the app's values are there. On the computer that set the app up it
   goes on. On another one it stops when the app was applied before, and says how to bring the values
-  over.
+  over. With a [self-hosted runner](runners.md) the plan also reads the project's runners, which
+  GitLab shows only to Maintainers: use a Maintainer's token with the `read_api` scope there.
 - For a self-managed GitLab, set `GITLAB_HOST=<your-host>`. OpsCrew uses `GITLAB_TOKEN` only for
   `gitlab.com` and that host. A `glab` login is used only for the host it was made for.
 

@@ -14,6 +14,7 @@ import { builderCicd } from "../../environments/branches";
 import { reportServerAgent, serverAgentOf } from "../../provision/agent";
 import { setupCloudflare, setupCloudflareAccount, setupGitHub } from "../../provision/credentials";
 import { deploySetupDependabot } from "../../provision/dependabot";
+import { onlyPlans } from "../../provision/known-values";
 import { planAndApply } from "../../provision/plan-apply";
 import { deploymentFiles, deploymentRenderContext } from "../../provision/render";
 import {
@@ -121,7 +122,7 @@ export async function provisionCloudflareWorkers(
     await requireSiteValues(deps, input.plan, github, {
       again: command,
       planOnly: options.planOnly,
-      mayRefuse: options.planOnly,
+      mayRefuse: onlyPlans(options),
     });
   }
   // OpsCrew's agent runs on servers only: with its token, say why there is none here.

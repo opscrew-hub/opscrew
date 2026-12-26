@@ -25,6 +25,7 @@ import { appValuesFile } from "../values/record";
 import type { GitHubSetup } from "./credentials";
 import {
   appSetUp,
+  onlyPlans,
   requireKnownValues,
   requireNewestValues,
   type Seen,
@@ -392,13 +393,18 @@ describe("a token that may not look at the Git host's secrets (#644)", () => {
     const lost = await run(road, "none", "none", true);
     expect(lost.outcome).toBe("stopped");
     expect(lost.message).toContain(SAYS.lost);
-    expect(lost.message).toContain("The token couldn't check that:");
+    const asked = `The token couldn't check whether ${platform.displayName} has them:`;
+    expect(lost.message).toContain(asked);
+    // The other way on: the app's values may never have got there.
+    const way = `Plan with a token that may read them: the plan goes on if ${platform.displayName} has none. Otherwise, `;
+    expect(lost.said).toContain(way);
     expect(lost.message).not.toContain("..");
     // Values here that this computer never stored may be older ones.
     const older = await run(road, "generated_values.json", "none", true);
     expect(older.outcome).toBe("stopped");
     expect(older.message).toContain(SAYS.older);
-    expect(older.message).toContain("The token couldn't check that:");
+    expect(older.message).toContain(asked);
+    expect(older.said).toContain(way);
   });
 
   it.each(platforms)("%s: a plan with every value known goes on", async (id, platform) => {
@@ -409,6 +415,37 @@ describe("a token that may not look at the Git host's secrets (#644)", () => {
     expect(said.includes("This plan can't tell whether another computer changed")).toBe(
       id === "github",
     );
+  });
+
+  /** GitHub refuses the dates; this computer stored the app's values, all but `ADDED_SECRET`. */
+  async function withAdded(deployment?: DeployPlan["deployment"]) {
+    const github = GIT_PLATFORMS.find(({ id }) => id === "github");
+    if (github === undefined) throw new Error("There is no GitHub.");
+    const road = refusing(github, 403, true, deployment);
+    const added = { name: "ADDED_SECRET", secret: true, source: "generated" as const };
+    road.plan.app = { ...road.plan.app, env: [...road.plan.app.env, added] };
+    const { outcome, said } = await run(road, "generated_values.json", "this app's", false);
+    expect(outcome).toBe("silent");
+    return said;
+  }
+
+  it("names on GitHub a value this computer lacks and the plan counts as new", async () => {
+    expect(await withAdded()).toContain(
+      "This computer has no value for ADDED_SECRET, so the plan counts it as new, but the app may have one already. `opscrew provision` checks it before it changes anything.",
+    );
+  });
+
+  it("warns on GitHub without the record of an apply when this computer stored the values", async () => {
+    const said = await withAdded({});
+    expect(said).toContain("This plan can't tell whether another computer changed");
+    expect(said).toContain("This computer has no value for ADDED_SECRET");
+  });
+
+  it("lets a token be refused only by a run that changes nothing whatever happens", () => {
+    expect(onlyPlans({ planOnly: true })).toBe(true);
+    expect(onlyPlans({ planOnly: true, approveHashes: [] })).toBe(true);
+    expect(onlyPlans({ planOnly: true, approveHashes: ["a".repeat(64)] })).toBe(false);
+    expect(onlyPlans({ approveHashes: [] })).toBe(false);
   });
 
   it("counts nothing as there for an app that was never applied, and warns of nothing", async () => {

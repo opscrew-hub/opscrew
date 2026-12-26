@@ -63,11 +63,29 @@ const NOTHING = "Nothing was changed.";
  */
 export type SetUp = boolean | { unchecked: string };
 
+/** Whether a run changes nothing whatever happens: only then may a token be refused a look. */
+export const onlyPlans = (options: {
+  planOnly?: boolean | undefined;
+  approveHashes?: readonly string[] | undefined;
+}): boolean => options.planOnly === true && (options.approveHashes ?? []).length === 0;
+
+/** The Git host that refused the look at the app's values, and its message. */
+interface Unchecked {
+  host: string;
+  refusal: string;
+}
+
 /** What a stop says when nothing but an earlier apply says that the app is set up. */
-const uncheckedText = (unchecked: string | undefined) =>
+const uncheckedText = (unchecked: Unchecked | undefined) =>
   unchecked === undefined
     ? ""
-    : ` The token couldn't check that: ${unchecked.replace(/\.$/, "")}. The app was applied before, so this plan counts its values as there.`;
+    : ` The token couldn't check whether ${unchecked.host} has them: ${unchecked.refusal.replace(/\.$/, "")}. The app was applied before, so this plan counts its values as there.`;
+
+/** `hint` of such a stop, after the other way on: the values may never have got to the Git host. */
+const uncheckedHint = (unchecked: Unchecked | undefined, hint: string) =>
+  unchecked === undefined
+    ? hint
+    : `Plan with a token that may read them: the plan goes on if ${unchecked.host} has none. Otherwise, ${hint.charAt(0).toLowerCase()}${hint.slice(1)}`;
 
 const passwordOf = (service: string) => `the password of ${service}`;
 
@@ -259,13 +277,13 @@ async function confirmNew(
     planOnly?: boolean | undefined;
     copied?: false;
     fileInTerminal?: true;
-    unchecked?: string;
+    unchecked?: Unchecked;
   },
 ): Promise<void> {
   const { again } = input;
   const what = `The app is set up already, but this computer doesn't have the values OpsCrew generated for it (${listText(labels(values))}), so \`${again}\` would give it new ones and it could lose access to its own data.${uncheckedText(input.unchecked)}`;
   const restore = await restoreCommand(deps, plan);
-  const hint = `${
+  const bring = `${
     restore !== undefined
       ? `Run \`${restore}\` here with your age key, then \`${again}\` again; or run it on the computer that set the app up.`
       : input.copied === false
@@ -276,6 +294,7 @@ async function confirmNew(
       ? fileHint(values.app, { terminalToo: input.fileInTerminal === true })
       : ""
   }`;
+  const hint = uncheckedHint(input.unchecked, bring);
   const locked = lockedServices(plan, values.services);
   if (locked.length > 0) {
     throw new OpsCrewError("PHASE_PRECONDITION", `${what} ${keepsItsPassword(locked)} ${NOTHING}`, {
@@ -424,7 +443,7 @@ async function settle(
     planOnly?: boolean | undefined;
     copied?: false;
     fileInTerminal?: true;
-    unchecked?: string;
+    unchecked?: Unchecked;
     /** None: the road says nothing of the values this computer has. */
     older?: OlderText;
   },
@@ -518,7 +537,9 @@ export async function requireKnownValues(
   return settle(deps, plan, looked, {
     again,
     planOnly,
-    ...(there === true ? {} : there),
+    ...(there === true
+      ? {}
+      : { unchecked: { host: host ?? "the Git host", refusal: there.unchecked } }),
     ...(host === undefined
       ? {}
       : {
@@ -670,7 +691,7 @@ async function confirmOlder(
     differ?: true;
     copied?: false;
     fileInTerminal?: true;
-    unchecked?: string;
+    unchecked?: Unchecked;
   },
 ): Promise<void> {
   const { again, right, values, lost } = input;
@@ -689,11 +710,12 @@ async function confirmOlder(
     restore !== undefined
       ? `If another computer changed them, run \`opscrew provision\` there and merge its pull request, which brings the recovery copy up to date; then here \`git pull\`, \`${restore}\` and \`${again}\` again. If you did that already, the copy in this checkout is older than the app's values: the other computer's copy must be pushed and merged first.`
       : `If another computer changed them, run \`${again}\` there.${input.copied === false ? "" : " This checkout has no recovery copy to bring them here."}`;
-  const hint = `${fromCopy}${labels(bring).length > 0 ? await bringHint(deps, plan, bring, again) : ""}${
+  const ways = `${fromCopy}${labels(bring).length > 0 ? await bringHint(deps, plan, bring, again) : ""}${
     values.services.length + lost.services.length === 0
       ? fileHint([...lost.app, ...values.app], { terminalToo: input.fileInTerminal === true })
       : ""
   }`;
+  const hint = uncheckedHint(input.unchecked, ways);
   const locked = lockedServices(plan, values.services);
   if (locked.length > 0 && input.differ === true) {
     throw new OpsCrewError("PHASE_PRECONDITION", `${what} ${keepsItsPassword(locked)} ${NOTHING}`, {
@@ -962,7 +984,8 @@ export async function requireNewestValues(
 
 /**
  * {@link requireNewestValues} for a plan whose token may not read GitHub's dates (`refusal`): stops
- * for a value this computer lacks or never stored, and otherwise says what the plan can't tell.
+ * for a value this computer lacks or never stored, and otherwise says what the plan can't tell: also
+ * of a value it lacks and counts as new, which another computer may have added.
  */
 async function undatedValues(
   deps: PhaseDeps,
@@ -972,6 +995,19 @@ async function undatedValues(
 ): Promise<readonly string[]> {
   const { again, planOnly, sets, writes, there } = input;
   const applied = hasDeployment(plan);
+  const mine = await valuesHere(deps, plan);
+  const generated = generatedNames(plan, new Set([...(await givenNames(deps)), ...(sets ?? [])]));
+  const written = allValues(
+    valueSecrets(plan).filter(
+      ({ place }) => writes?.some((one) => placeText(one) === placeText(place)) !== false,
+    ),
+  );
+  const missing = labels({
+    app: generated.app.filter((name) => written.app.includes(name) && !mine.has(name)),
+    services: generated.services.filter(
+      (name) => written.services.includes(name) && !mine.hasSecret(name),
+    ),
+  });
   const confirmed = await requireKnownValues(deps, plan, {
     again,
     planOnly,
@@ -980,9 +1016,15 @@ async function undatedValues(
     ...(writes === undefined ? {} : { writes: writes.map(({ name }) => name) }),
     there: async () => (await there?.()) || (applied ? { unchecked: refusal } : false),
   });
-  if (applied) {
+  // Without the record of an apply (its pull request isn't merged, or the app was destroyed), what
+  // this computer stored says that the app may be there.
+  if (applied || (await storedAppValues(deps, plan))) {
+    const added =
+      missing.length === 0
+        ? ""
+        : ` This computer has no value for ${listText(missing)}, so the plan counts ${missing.length === 1 ? "it" : "them"} as new, but the app may have ${missing.length === 1 ? "one" : "them"} already.`;
     deps.reporter.warn(
-      `This plan can't tell whether another computer changed the app's values in GitHub since this one stored them: ${refusal.replace(/\.$/, "")}. \`${again}\` checks it before it changes anything, with a token that may read the secrets.`,
+      `This plan can't tell whether another computer changed the app's values in GitHub since this one stored them: ${refusal.replace(/\.$/, "")}.${added} \`${again}\` checks it before it changes anything.`,
     );
   }
   return confirmed;
