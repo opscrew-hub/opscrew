@@ -307,6 +307,8 @@ export interface PostgresRebuild {
   releaseStaged?: boolean;
   cancelled?: boolean;
   cancellationStaged?: boolean;
+  /** A cancellation's first plan: a second one, with its own approval, resumes the deploys. */
+  resumes?: boolean;
   cutover?: boolean;
   activated?: boolean;
   /** True after approved in-place trusted extension enablement completed and verified. */

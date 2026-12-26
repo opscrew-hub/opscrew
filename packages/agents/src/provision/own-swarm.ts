@@ -78,7 +78,7 @@ import type { OwnSwarmRepository } from "./own-swarm-repository";
 import { clearDestroyedAt } from "./plan-apply";
 import type { PublishResult } from "./publish";
 import { deploymentRecord } from "./steps";
-import type { ProvisionOptions, ProvisionResult } from "./types";
+import type { PlanToCome, ProvisionOptions, ProvisionResult } from "./types";
 
 /** The services of a stack file OpsCrew rendered. */
 const StackServicesSchema = z.object({ services: z.record(z.string(), z.unknown()) });
@@ -337,9 +337,11 @@ async function requireImageAccess(
       );
 }
 
-/** What is left while no image is built yet, for a plan-only run and the tools that read it. */
-const NO_IMAGE_YET =
-  "GitHub Container Registry has no image of the app for this environment yet, and your Swarm can run only a built one: the deploy workflow builds it once its pull request is merged.";
+/** What is left while no image is built yet: the plan of the run after the workflow built one. */
+const NO_IMAGE_YET: PlanToCome = {
+  plan: "the plan that deploys the app's image to your Swarm",
+  why: "GitHub Container Registry has no image of the app for this environment yet, and your Swarm can run only a built one: the deploy workflow builds it once its pull request is merged. `opscrew provision` then shows the plan with that image and asks for its approval.",
+};
 
 /**
  * How a new version reaches the user's own Swarm once `published`: never by the push alone. Without

@@ -1153,6 +1153,65 @@ describe("controls and RCON protocols (feature 091)", () => {
     expect(agentOf(bercon).ports).toBeUndefined();
   });
 
+  it("sends console-command over RCON beside console: linuxgsm with rcon.commands alone (#666)", () => {
+    const agent = {
+      enabled: true,
+      dataDir: "mc-data",
+      appDataPath: "/data",
+      console: "linuxgsm",
+      allowedActions: ["status", "console-command"],
+    };
+    const rcon = { ...RCON, commands: true };
+    const plan = gamePlan({ ...agent, rcon });
+    const plain = gamePlan(agent);
+    const doc = composeOf(plan);
+    // The private network alone is new: the relay, its volumes and the game's user stay.
+    expect(doc.networks[GAME_RCON_NETWORK]).toEqual({ internal: true });
+    const { networks, ...app } = doc.services.app ?? {};
+    expect(networks).toEqual(["internal", GAME_RCON_NETWORK]);
+    const { networks: _networks, ...plainApp } = composeOf(plain).services.app ?? {};
+    expect(app).toEqual(plainApp);
+    expect(doc.services[GAME_AGENT_SERVICE]?.networks).toEqual([
+      GAME_AGENT_NETWORK,
+      GAME_RCON_NETWORK,
+    ]);
+    expect(doc.services[GAME_CONSOLE_RELAY_SERVICE]).toEqual(
+      composeOf(plain).services[GAME_CONSOLE_RELAY_SERVICE],
+    );
+
+    const bounds = buildGameAgentBounds(plan);
+    expect(bounds).toMatchObject({ schemaVersion: 3, console: "linuxgsm" });
+    expect(bounds?.rcon).toEqual(rcon);
+    expect(script(plan)).toContain("bounds.rcon?.commands === true");
+    const files = (from: DeployPlan) =>
+      renderGameAgentFiles(from).filter((file) => !file.path.endsWith(".mjs"));
+    expect(files(plan)).toEqual(files(plain));
+
+    const disclosure = gameServerBoundsDisclosure(plan);
+    expect(disclosure).toContain(" With `console: linuxgsm`, OpsCrew's console relay holds");
+    expect(disclosure).toContain(
+      " With `rcon.commands: true`, the agent and the game share a network that no other container joins",
+    );
+    const line = gameAgentControlsLine(plan);
+    expect(line).toContain("source over TCP on port 25575, reached only on the private game-rcon");
+    expect(line).toContain("it is never sent again through the game's console");
+    expect(line).toContain("the game's answers to console commands, which can name players");
+    expect(gameAgentApprovalNote(plan)).toContain(line);
+
+    // Without console-command, RCON is not reached and nothing says it is.
+    const off = gamePlan({ ...agent, allowedActions: ["status"], rcon });
+    expect(composeOf(off).networks).not.toHaveProperty(GAME_RCON_NETWORK);
+    expect(gameServerBoundsDisclosure(off)).not.toContain("rcon.commands");
+    expect(gameAgentControlsLine(off)).not.toContain("Console commands go over");
+
+    // A dialect's controls beside the same console keep the script they had.
+    const controls = { ...agent, rcon: BERCON, controls: [ROSTER] };
+    expect(script(gamePlan(controls))).not.toContain("rcon?.commands");
+    const both = gamePlan({ ...controls, rcon: { ...BERCON, commands: true } });
+    expect(script(both)).toContain("bounds.rcon?.commands === true");
+    expect(gameServerBoundsDisclosure(both)).not.toContain("With RCON for controls");
+  });
+
   it("joins game-rcon for a dialect's controls without console-command, and names its reach in the disclosure", () => {
     const rosterOnly = {
       enabled: true,
@@ -1193,7 +1252,7 @@ describe("controls and RCON protocols (feature 091)", () => {
     expect(line).toBe(
       "Game controls (ADR 0043, 2026-12-17 amendment, #391): the agent runs only these controls, each at its version, with its arguments within these limits, one at a time and within its 60-a-minute limit: " +
         "gamesrv.stop-now version 1 (stop); players.roster version 1 (players.list); " +
-        "players.boot version 2 (players.kick: playerId from 0 to 2147483647, playerName of at most 64 characters matching ^\\P{Cc}+$). " +
+        "players.boot version 2 (players.kick: playerId from 0 to 2147483647, playerName of at most 64 characters matching ^[^\\p{Cc}\\u2028\\u2029\\u202A-\\u202E\\u2066-\\u2069]*$). " +
         `RCON (ADR 0043, 2026-12-17 amendment, #383 and #391): bercon over UDP on port 19999 with the arma-reforger dialect, reached only on the private ${GAME_RCON_NETWORK} network that the game and the agent alone join, with no port published. ` +
         "Each reply that uses it says whether the command reached the game, and the agent never sends a command twice. " +
         "OpsCrew doesn't set the game's RCON permission in Docker: the game's image does. " +
@@ -1758,5 +1817,69 @@ describe("the workers beside a game server", () => {
     const onData = parse(renderServerCompose(plan, "data").content) as Compose;
     expect(onData.services.reader).toBeDefined();
     expect(onData.services.reader?.volumes).toBeUndefined();
+  });
+
+  it("mounts /game-data read-only for Docker minecraft-java when bans.list is granted, and renders native dialect bounds cleanly (T9119-T9121)", () => {
+    const mcDocker = gamePlan({
+      enabled: true,
+      dataDir: "mc-data",
+      appDataPath: "/data",
+      console: "rcon",
+      rcon: {
+        port: 25575,
+        passwordVar: "RCON_PASSWORD",
+        protocol: "source",
+        dialect: "minecraft-java",
+      },
+      allowedActions: ["status", "console-command"],
+      controls: [
+        { id: "players.list", version: 1, handler: "players.list" },
+        { id: "bans.list", version: 1, handler: "bans.list" },
+      ],
+    });
+    const doc = parse(renderCompose(mcDocker).content) as Compose;
+    expect(doc.services["opscrew-game-agent"]?.volumes).toContain(
+      "./game-data/mc-data:/game-data:ro",
+    );
+
+    const q3Native = DeployPlanSchema.parse({
+      ...noWebProcessPlan({ provider: "own" }),
+      app: {
+        ...noWebProcessPlan({ provider: "own" }).app,
+        publicPorts: [{ port: 27960, protocol: "udp" }],
+        env: [{ name: "RCON_PASSWORD", secret: true, source: "generated" }],
+      },
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "q3server" },
+        agent: {
+          enabled: true,
+          console: "linuxgsm",
+          rcon: {
+            port: 27960,
+            passwordVar: "RCON_PASSWORD",
+            protocol: "quake",
+            dialect: "quake3",
+          },
+          allowedActions: ["status", "world-backup"],
+          worldDir: "baseq3",
+          backupLimits: { dir: "backups", maxCount: 3, minFreeDiskMb: 512 },
+          controls: [
+            { id: "players.list", version: 1, handler: "players.list" },
+            { id: "players.kick", version: 1, handler: "players.kick" },
+          ],
+        },
+      },
+    });
+    const bounds = buildGameAgentBounds(q3Native);
+    expect(bounds?.rcon).toMatchObject({
+      port: 27960,
+      protocol: "quake",
+      dialect: "quake3",
+    });
+    expect(bounds?.rcon).toHaveProperty("game");
+    const note = gameAgentApprovalNote(q3Native) ?? "";
+    expect(note).toContain("quake3");
+    expect(note).toContain("None of the dialects has been tried on a live server");
   });
 });

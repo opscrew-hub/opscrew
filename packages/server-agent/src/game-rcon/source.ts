@@ -1,9 +1,10 @@
 /**
  * The `source` adapter (feature 091, plan.md D2, research.md R2 and R7): Valve's Source RCON over
  * TCP, today's client (`rconCommand` in the Docker game agent) behind the adapter interface. Log in
- * (type 3), then for each step send its command (type 2) and take the first type 0 packet with its
- * id. One connection per session, one login, never a command twice. No imports but the receipt
- * helpers and types: it is bundled into the agents' fragment, and the agent hands it `net.connect`.
+ * (type 3), then for each step send its command (type 2) and take its type 0 answer packet(s) with
+ * its id (joining multiple packets with a quiet window when `step.multiPacket` is set). One
+ * connection per session, one login, never a command twice. No imports but the receipt helpers and
+ * types: it is bundled into the agents' fragment, and the agent hands it `net.connect`.
  */
 import { checkSteps, RCON_LIMITS, type RconAdapter, type RconStep } from "./adapter";
 import { endSession, mayHaveRun, type RconRefusalCode, type RconResult, received } from "./receipt";
@@ -26,6 +27,9 @@ const FIRST_COMMAND_ID = 2;
 /** Size, id and type after the size field come to 8 bytes; the two NULs to 2 more. */
 const MIN_SIZE = 10;
 const MAX_SIZE = RCON_LIMITS.maxAnswerBytes.source + MIN_SIZE;
+/** Multi-packet Source RCON (Minecraft Java, CoD4x): quiet window and total joined byte cap. */
+const MULTI_PACKET_QUIET_MS = 400;
+const MAX_MULTI_PACKET_BYTES = 65_536;
 
 /** A Source RCON packet: size, id, type, the body and two NULs, little-endian. */
 function packet(id: number, type: number, body: string): Buffer {
@@ -62,11 +66,15 @@ function runSession(
     let buffer = Buffer.alloc(0);
     let done = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let quietTimer: ReturnType<typeof setTimeout> | undefined;
+    let parts: string[] = [];
+    let joinedBytes = 0;
 
     const finish = (code?: RconResult["code"]) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      clearTimeout(quietTimer);
       try {
         socket?.destroy();
       } catch {
@@ -85,9 +93,14 @@ function runSession(
       buffer.length > 0 ? "malformed" : code;
     const arm = () => {
       clearTimeout(timer);
+      clearTimeout(quietTimer);
       timer = setTimeout(() => {
         if (phase === "connecting") fail("unreachable");
-        else fail(ended(phase === "login" ? "login-timeout" : "timeout-after-send"));
+        else if (phase === "command" && parts.length > 0 && buffer.length === 0) {
+          completeStep(parts.join(""));
+        } else {
+          fail(ended(phase === "login" ? "login-timeout" : "timeout-after-send"));
+        }
       }, RCON_LIMITS.commandTimeoutMs);
     };
     const sendStep = () => {
@@ -95,8 +108,22 @@ function runSession(
       if (!step) return finish();
       // From here the command may have left: a failure is `unknown`, never `none`.
       phase = "command";
+      parts = [];
+      joinedBytes = 0;
       arm();
       socket?.write(packet(FIRST_COMMAND_ID + results.length, TYPE_COMMAND, step.command));
+    };
+    const completeStep = (body: string) => {
+      clearTimeout(quietTimer);
+      parts = [];
+      joinedBytes = 0;
+      const result = received(body);
+      const step = steps[results.length];
+      results.push(result);
+      if (results.length === steps.length) return finish();
+      const verdict = step?.check?.(result);
+      if (verdict?.stop) return finish(verdict.code);
+      sendStep();
     };
     const onPacket = (id: number, type: number, body: string) => {
       if (phase === "login") {
@@ -106,15 +133,16 @@ function runSession(
         if (id !== LOGIN_ID) return fail("malformed");
         return sendStep();
       }
-      // Only the first answer to the step in flight; later parts and other ids are skipped.
       if (type !== TYPE_ANSWER || id !== FIRST_COMMAND_ID + results.length) return;
-      const result = received(body);
       const step = steps[results.length];
-      results.push(result);
-      if (results.length === steps.length) return finish();
-      const verdict = step?.check?.(result);
-      if (verdict?.stop) return finish(verdict.code);
-      sendStep();
+      if (step?.multiPacket !== true) return completeStep(body);
+      joinedBytes += Buffer.byteLength(body, "utf8");
+      if (joinedBytes > MAX_MULTI_PACKET_BYTES) return fail("oversized");
+      parts.push(body);
+      const joined = parts.join("");
+      if (step.complete?.(joined) === true) return completeStep(joined);
+      clearTimeout(quietTimer);
+      quietTimer = setTimeout(() => completeStep(parts.join("")), MULTI_PACKET_QUIET_MS);
     };
     const onData = (chunk: Uint8Array) => {
       if (done) return;
@@ -133,8 +161,14 @@ function runSession(
         onPacket(id, type, body);
       }
     };
-    const onEnd = () =>
+    const onEnd = () => {
+      if (done) return;
+      if (phase === "command" && parts.length > 0 && buffer.length === 0) {
+        completeStep(parts.join(""));
+        return;
+      }
       fail(phase === "command" ? ended("closed-after-send") : ended("unreachable"));
+    };
 
     arm();
     try {

@@ -723,9 +723,22 @@ This command runs in your terminal only; no MCP tool runs it.
 ### Before you start
 
 1. **Switch the runtime in your plan.** Set `game.runtime` in `opscrew/declared.yaml` and run
-   `opscrew design`, or edit `gameServer.runtime` in `opscrew/plan.yaml`. Do not change memory,
-   ports, query settings, backup limits or actions in the same move; apply those with
-   `opscrew provision` after `--finish`.
+   `opscrew design`, or edit `gameServer.runtime` in `opscrew/plan.yaml`. When designing a bare-metal
+   LinuxGSM plan, `opscrew design` automatically drops the Docker catalog's enabled `agent` worker
+   (and keeps dropping it on repeated `opscrew design` runs while disabled workers stay and any
+   other enabled worker is refused by name), drops `deploy.healthTimeoutSeconds` (recorded in the
+   migration so `--abort` restores it), and rebases the agent's paths (`worldDir`, `writableConfigs`,
+   `buildMarkerPath`, `appDataPath`, and `console`) for the target runtime. Workers
+   (`processes.workers`) may differ between Docker and native (a native destination cannot keep
+   enabled workers, and a Docker destination may add them). Cron jobs (`processes.cron`), release
+   commands (`app.releaseCommand`), and preview seeds (`environment.previews.seed`) are not
+   supported on native LinuxGSM and must be removed while on Docker with `opscrew provision` before
+   switching. Do not change memory, ports, query settings, backup limits or actions in the same
+   move; apply those with `opscrew provision` after `--finish`. Once switched to native,
+   `opscrew game migrate` is the only command that applies it — `provision`, `rollback`, `snapshot`,
+   `restore`, `rotate`, `retarget`, `promote`, `start`/`stop`/`restart`, `maintenance`, `render`,
+   and `cloudflare move` all refuse until the move is finished (`opscrew destroy` still works once
+   any recorded migration is cleared).
 2. **Keep A2S query enabled.** Both plans must set `gameServer.agent.query` (`protocol: a2s`,
    `port`), and the query port (and any game port A2S advertises) must be in `app.publicPorts`
    with `containerPort` equal to `port`.
@@ -760,6 +773,8 @@ This command runs in your terminal only; no MCP tool runs it.
    native deploy files. If the game has [RCON](#the-rcon-password), it first sets the GitHub secret
    `OPSCREW_GAME_RCON_PASSWORD`, because the native deploy needs it. The game keeps the password it
    had. The preview names the secret, never its value.
+   [`rcon.commands`](#answers-from-a-linuxgsm-image-rconcommands) works only in Docker, so it doesn't
+   move: console commands go through the game's own console again.
 6. Merge that pull request and check that the game works as expected.
 7. Run `opscrew game migrate --finish` to delete the old Docker data, backups and the move backup.
 
@@ -818,6 +833,9 @@ LinuxGSM's config folder:
   outside the home is refused.
 - **Steam files:** `.steam` and `serverfiles/steamapps` are carried as they are; SteamCMD updates
   their paths on the next game update.
+- **Minecraft Bedrock public address:** if OpsCrew wrote `server-public-ip` in `server.properties`
+  for a native Bedrock server behind NAT, that line stays in the carried file after moving to
+  Docker and Docker does not update it if the server's public address changes later.
 
 ### Disk space and downtime estimate
 
@@ -878,7 +896,8 @@ copy:
 | Another move in progress (`retarget`, `cloudflareMove`, or recorded `gameServer.migration`) | Finish or abort the other move first, or continue/finish/abort the recorded migration. |
 | Encryption at rest (`dataEncryption`) enabled | Turn off `dataEncryption` and run `opscrew provision` first, or keep the current runtime. |
 | Source and destination use the same runtime | Set the other `game.runtime` in `opscrew/declared.yaml` and run `opscrew design` (or update `gameServer.runtime` in `opscrew/plan.yaml`). |
-| Plan changes more than the runtime (memory, ports, query, backup limits, actions, etc.) | Revert the extra changes so only the runtime switches, finish the migration, then apply them with `opscrew provision`. |
+| Plan changes more than the runtime (memory, ports, query, backup limits, actions, etc.) | Revert the extra changes so only the runtime (and, if needed, `processes.workers`) switches, finish the migration, then apply them with `opscrew provision`. |
+| Native destination keeps enabled workers, cron jobs, `app.releaseCommand`, or `environment.previews.seed` | For non-catalog workers, remove them from `processes.workers` (or set `enabled: false`) in `opscrew/declared.yaml` and `opscrew/plan.yaml` (the Docker catalog's `agent` worker is dropped automatically by `opscrew design`). For cron jobs, `app.releaseCommand`, or `environment.previews.seed`, set `game.runtime` back to `docker`, remove them, run `opscrew design` and `opscrew provision`, then switch to `linuxgsm` and run `opscrew game migrate`. |
 | Docker side has agent off, `appDataPath` other than `/data`, or `console` other than `linuxgsm` | Enable `gameServer.agent` with `appDataPath: /data` and `console: linuxgsm` (and run `opscrew provision` if changing the running Docker source). |
 | Docker image missing `GAMESERVER` or standard `/data` `LGSM_*` paths | Use a standard `gameservermanagers/gameserver` (`docker-linuxgsm`) image. |
 | Missing `serverScript` or mismatch with Docker image's `GAMESERVER` | Set the same LinuxGSM script name on both sides. |
@@ -1820,7 +1839,8 @@ never over the live one, and removes the copy as root when it ends.
 - **`linuxgsm`**: for a [LinuxGSM](https://linuxgsm.com/) image, which runs the game in a tmux
   session and reads nothing from stdin. The line goes through OpsCrew's console relay, below. The
   reply's `ok` means the game's tmux session took the line, and the reply and the audit entry say
-  `delivery: "console"`.
+  `delivery: "console"`. The reply can't carry the game's answer, unless the game has RCON and you
+  set [`rcon.commands`](#answers-from-a-linuxgsm-image-rconcommands).
 - **`rcon`**: for an image with RCON. The agent sends the line over the game's RCON, on a network
   only the game and the agent join (see [RCON](#rcon-console-rcon) below). The reply's
   `ok` means the game answered, the reply carries its answer, and the reply and the audit entry say
@@ -1832,7 +1852,8 @@ Which one an image takes:
   server (`itzg/minecraft-server`, RCON on port 25575 with its password in `RCON_PASSWORD`), and
   the servers of Source-engine games, ARK, Palworld, Factorio, Conan Exiles, Project Zomboid and
   Squad.
-- **A LinuxGSM image:** `linuxgsm`. (For a game LinuxGSM runs without Docker, see
+- **A LinuxGSM image:** `linuxgsm`, with [`rcon.commands`](#answers-from-a-linuxgsm-image-rconcommands)
+  when the game has RCON and you want its answers. (For a game LinuxGSM runs without Docker, see
   [RCON on bare metal](#rcon-on-bare-metal).)
 - **An image that reads its console from stdin,** with neither: `attach`.
 - **An image with neither** (Valheim's dedicated server, for example): leave `console-command` out
@@ -1944,6 +1965,58 @@ only RCON's, since Docker can't limit a network to one port. It gets the game's 
 the reach `console-command` already gives. And through the game container's inspect it can read
 the game's environment, RCON's password included, as redaction already requires; it still mounts
 none of the app's env files.
+
+### Answers from a LinuxGSM image (`rcon.commands`)
+
+With `console: linuxgsm` a command is typed into the game's console, and the reply only says that it
+was typed. If the game in the image has RCON, `rcon.commands: true` sends each command over RCON
+instead, and the reply carries the game's answer:
+
+```yaml
+gameServer:
+  agent:
+    enabled: true
+    appDataPath: /data
+    console: linuxgsm
+    rcon:
+      port: 27015
+      passwordVar: RCON_PASSWORD
+      commands: true
+    allowedActions: [start, stop, restart, status, console-stream, console-command]
+```
+
+- **Which images it helps:** LinuxGSM images in Docker whose game speaks Source RCON over TCP (the
+  protocol when `protocol` is left out) or BattlEye's RCON over UDP (`protocol: bercon`). For any other
+  protocol, leave `commands` out. OpsCrew hasn't tried it on a live server yet.
+- **The game must already use the password.** OpsCrew generates it and puts it in the variable
+  `passwordVar` names, but a LinuxGSM image doesn't read that variable, and OpsCrew doesn't write the
+  game's RCON settings in Docker. Have your app's own start script write the variable's value into the
+  game's config as its RCON password before the game starts, and turn RCON on there, on the port in
+  `rcon.port`. The game must listen on all its addresses, not only `127.0.0.1`.
+- **What stays the same:** everything else about `console: linuxgsm`, with its relay and the game's
+  user. A command has the same limits (one printable line, at most 256 characters, 60 requests a
+  minute), and the reply and the action log are masked the same way. The log keeps the answer's length,
+  never its text.
+- **What RCON adds** is described [above](#rcon-console-rcon): the private network, the generated
+  password and the refusal of a plan that makes RCON's port public.
+- **The whole answer comes back.** With Source RCON the agent joins the packets of an answer the game
+  splits, until none arrives for 0.4 seconds. The reply holds at most 16 KiB; a longer answer is cut
+  after it's masked, and the reply says `truncated: true`. If the game sends more than 64 KiB, the reply
+  says only that the answer was too long and that the command may have run. A BattlEye answer over 16 KiB
+  is left out, with the receipt `acknowledged`.
+- **When RCON fails, the command fails.** If the agent can't reach RCON, the command isn't sent, and
+  the reply says why. OpsCrew never types it into the console instead. If the connection breaks after
+  the command was sent, the reply's `receipt` is `unknown` and says that it may have run: check the game
+  before you send it again. [Receipts](#receipts-did-the-command-reach-the-game) explains the others.
+- **No `dialect` is needed.** Add one only for [controls](#adding-controls-to-the-plan); a plan may have
+  both, with a dialect that runs in Docker. A control drops players' addresses, but a console command's
+  answer is the game's own text and can show them.
+- **It's refused** with `console: rcon`, which already returns answers, with `attach`, and on bare
+  metal. When the game moves to bare metal, `opscrew design` leaves `commands` out of the plan and says
+  so. If `opscrew/declared.yaml` has it, remove it there first.
+
+Turning it on or off changes the bounds manifest, so it needs a new host plan that you approve, then a
+deploy.
 
 ### RCON on bare metal
 
@@ -2172,35 +2245,51 @@ Some controls run an action the plan already allows. Others moderate players thr
 RCON, and for those the agent must know the game's RCON **protocol** (how messages travel) and its
 **dialect** (which commands the game has and how it answers).
 
-> **Arma Reforger is not yet checked against a live server.** Its RCON is built from the game's
-> documentation and from test data written from it. The agent refuses any answer it doesn't
+> **None of the moderation dialects has been tried on a live server with players.** Each dialect is
+> built from the source code or official documentation of the specific server program LinuxGSM
+> installs (named in the table below) and from fixtures written from them. For Minecraft Java, an
+> empty real Mojang `server.jar` 26.4.1 server is also exercised in a container test (empty roster,
+> offline-UUID command checks, and reading `banned-players.json`); no kick, ban, or successful
+> unban has run against a real Minecraft player yet. The agent refuses any answer it doesn't
 > recognize and then changes nothing, so on a real server a control may answer `ambiguous` until
-> the formats are confirmed. Try `players.list` first, on a server where that does no harm.
+> live transcripts confirm the formats. Try `players.list` first, on a server where that does no
+> harm.
 
 ### What works where
 
 | | In Docker | On bare metal (`runtime: linuxgsm`) |
 |---|---|---|
-| **`source`**: Source RCON over TCP | Supported for `console-command` with `console: rcon`. No dialect uses it, so it has no moderation controls | `console-command` with `console: rcon`, for the games in [RCON on bare metal](#rcon-on-bare-metal), not yet checked against a live server |
-| **`bercon`**: BERCon over UDP | Built from documentation, not yet checked against a live server: `console-command` with `console: rcon`, and controls with the `arma-reforger` dialect | Built from documentation, not yet checked against a live server: Arma Reforger (`serverScript: armarserver`) for controls, while `console-command` keeps using its tmux session; Arma 3 and DayZ for `console-command` with `console: rcon` |
-| **`goldsrc`**, **`quake`**, **`quakeworld`**, **`darkplaces`**, **`webrcon`** (Rust), **`telnet`** (7 Days to Die), **`satisfactory`** | Unsupported | `console-command` with `console: rcon`, for the games in [RCON on bare metal](#rcon-on-bare-metal), not yet checked against a live server |
+| **`source`**: Source RCON over TCP | Supported for `console-command` with `console: rcon`, or with `console: linuxgsm` and [`rcon.commands`](#answers-from-a-linuxgsm-image-rconcommands), and moderation controls with `minecraft-java` or `cod4x` | `console-command` with `console: rcon` for the games in [RCON on bare metal](#rcon-on-bare-metal), and controls with `minecraft-java` (`mcserver`, `pmcserver`) or `cod4x` (`cod4server`) |
+| **`bercon`**: BERCon over UDP | Built from documentation, not yet checked against a live server: `console-command` with `console: rcon` or `rcon.commands`, and controls with the `arma-reforger` dialect | Built from documentation, not yet checked against a live server: Arma Reforger (`serverScript: armarserver`) for controls, while `console-command` keeps using its tmux session; Arma 3 and DayZ for `console-command` with `console: rcon` |
+| **`quake`**: Quake RCON over UDP | Unsupported | `console-command` with `console: rcon` for the games in [RCON on bare metal](#rcon-on-bare-metal), and controls with `quake3` (`q3server`), `rtcw` (`rtcwserver`), `enemy-territory` (`etlserver`, `wetserver`), or `quake2` (`q2server`) |
+| **`quakeworld`**: QuakeWorld RCON over UDP | Unsupported | `console-command` with `console: rcon`, and controls with `quakeworld` (`qwserver`) |
+| **`webrcon`**: Rust WebSocket RCON over TCP | Unsupported | `console-command` with `console: rcon`, and `players.list` alone with `rust` (`rustserver`) |
+| **`goldsrc`**, **`darkplaces`**, **`telnet`** (7 Days to Die), **`satisfactory`** | Unsupported | `console-command` with `console: rcon`, for the games in [RCON on bare metal](#rcon-on-bare-metal), not yet checked against a live server |
 | **econ** (Teeworlds) and others | Unsupported: OpsCrew has no adapter for them | Unsupported, for the same reason |
 
 OpsCrew never guesses a protocol from the game, and never turns RCON on by itself: the plan or your
 `opscrew/declared.yaml` names it. A combination that isn't in this table is refused when you plan,
 by the security check, and again by the agent.
 
-**The `arma-reforger` dialect** (protocol `bercon`):
+### Moderation dialects and which game has which control
 
-| Handler | What it does | RCON permission it needs in the game |
-|---|---|---|
-| `players.list` | Reads who is playing: each player's number and name | `monitor` |
-| `players.kick` | Kicks one player, who can join again | `admin` |
-| `players.ban` | Bans one player for a time, 60 seconds to 365 days | `admin` |
-| `players.ban-permanent` | Bans one player for good | `admin` |
-| `bans.list` | Reads one page of the ban list | `admin` |
-| `bans.remove` | Removes one ban | `admin` |
-| announce | **Unsupported:** the game's documentation lists no RCON command for it | |
+No dialect ever places a player's name or free text on a console line, with one founder-approved
+exception for Minecraft Java's `bans.remove` (ADR 0043, 2026-12-26 amendment): commands carry only
+fixed words, checked numbers and checked ids. Player IP addresses are dropped on the server and
+never returned, logged, audited or quoted in an error. **None of these dialects has been tried on a
+live server yet.**
+
+| Dialect | Protocol & where it runs | Server program & version behind fixtures | `playerId` | Supported controls | Notes and what is left out |
+|---|---|---|---|---|---|
+| `arma-reforger` | `bercon` (UDP); Docker and `armarserver` | Bohemia Interactive RCON docs (synthetic R4 shapes, awaiting live T9110 capture) | Integer (`0..2147483647`) | `players.list`, `players.kick`, `players.ban` (60s–365d), `players.ban-permanent`, `bans.list` (paged), `bans.remove` (UUID + page) | `announce` unsupported. |
+| `minecraft-java` | `source` (TCP); Docker, `mcserver`, `pmcserver` | Mojang `server.jar` 26.4.1 (container test checks an empty server only; no kick, ban, or successful unban ran against a real player) | UUID (36-char string) | `players.list` (`list uuids`), `players.kick`, `players.ban-permanent`, `bans.list` (reads `banned-players.json`, ≤ 1 MiB, up to 1,000 entries shown), `bans.remove` (by UUID via `banned-players.json`) | Kick and ban run `execute as <uuid> run kick/ban @s[type=player]` (no name on the line; works from **Minecraft Java 1.13+** with Brigadier's `execute as ... run`; older versions where the command is not known answer `ambiguous`, never success). No temporary `players.ban` (Minecraft has none). Under ADR 0043's one exception, `bans.remove` takes a UUID from the caller, reads the name itself from the full ≤ 1 MiB `banned-players.json` (requiring one unique UUID, one unique name matching `^[A-Za-z0-9_]{1,16}$` in full, never cleaned or cut), runs `pardon <name>` once, and re-reads the file (success only if the UUID is gone, otherwise `ambiguous`). Without `banned-players.json`, `bans.list` and `bans.remove` are not offered. Changed language or plugin text answers `ambiguous`. |
+| `quake3` | `quake` (UDP); `q3server` (bare metal only) | id Software Quake III Arena 1.32c (`q3-1.32c`) | Slot integer (`0..1023`) | `players.list`, `players.kick` (`clientkick <num>` + confirmation `status`) | No bans in id's games. Answers on the game's public UDP port. |
+| `rtcw` | `quake` (UDP); `rtcwserver` (bare metal only) | iortcw 1.51c (`rtcw-iortcw-1.51c`, `iowolfded.x86_64`) | Slot integer (`0..1023`) | `players.list`, `players.kick` (`clientkick <num>` + confirmation `status`) | No bans in id's games. Answers on the game's public UDP port. |
+| `enemy-territory` | `quake` (UDP); `etlserver`, `wetserver` (bare metal only) | ET: Legacy v2.86.2 (`etlserver`) and id Software Wolfenstein: Enemy Territory 2.60b (`wetserver`) | Slot integer (`0..1023`) | `players.list` | No kick (moved to qagame) and no bans. Answers on the game's public UDP port. |
+| `quake2` | `quake` (UDP); `q2server` (bare metal only) | id Software Quake 2 3.20 (`q2-3.20`) | Slot integer (`0..1023`) | `players.list`, `players.kick` (`kick <num>`) | No bans in id's games. Answers on the game's public UDP port. |
+| `quakeworld` | `quakeworld` (UDP); `qwserver` (bare metal only) | MVDSV 1.11 (`qwserver-build`) | Userid integer (`0..2147483647`) | `players.list`, `players.kick` (`kick <userid>`) | No bans in id's games. Answers on the game's public UDP port. |
+| `cod4x` | `source` (TCP); Docker and `cod4server` | CoD4x 21.2 (`cod4x-21.2`, `hl2rcon.c` / `sv_cmds.c` / `sapi.c`) | Slot integer (`0..63`) | `players.list`, `players.kick` (`kick <slot>`), `players.ban` (60s–30d), `players.ban-permanent`, `bans.remove` (`unban [U:u:a]`) | No `bans.list` command in CoD4x. Both `players.ban` and `players.ban-permanent` return the banned player's Steam3 id as `identityId` (`[U:1:<accountid>]` or `[U:32..39:<accountid>]`); keep it, because `bans.remove` requires that exact id (never a slot number). Refuses `sv_legacymode` as `ambiguous`. Tempban and permban pass the fixed word `Banned` as reason. Also takes the same password over UDP on the game's public port (refused on Bitbucket). |
+| `rust` | `webrcon` (TCP); `rustserver` (bare metal only) | Facepunch Rust dedicated server (`playerlist` WebRCON JSON docs) | SteamID64 (17-digit string) | `players.list` (`playerlist`) | Roster alone; other handlers await live transcripts. Drops `Address` and all other fields. |
 
 ### LinuxGSM's parsers that read RCON settings
 
@@ -2279,14 +2368,15 @@ gameServer:
   (a `pattern` and a `maxLength` up to 128), `integer` (`min` and `max`), `boolean` or `enum`
   (`values`, at most 32). A name that looks like a password is refused.
 
-The moderation handlers take these, always all of them:
+The moderation handlers take these, always all of them (the exact `playerId`, `identityId` and
+duration bounds come from the dialect in the table above):
 
 | Handler | Arguments |
 |---|---|
-| `players.kick`, `players.ban-permanent` | `playerId` (whole number), `playerName` (at most 64 characters) |
-| `players.ban` | the same, and `durationSeconds` (60 to 31536000) |
-| `bans.list` | `page` (1 to 40) |
-| `bans.remove` | `identityId` (the ban's id), `page` (1 to 40) |
+| `players.kick`, `players.ban-permanent` | `playerId` (integer or anchored string up to 64 characters), `playerName` (at most 64 characters) |
+| `players.ban` | the same, and `durationSeconds` (up to the dialect's maximum: 365 days for `arma-reforger`, 30 days for `cod4x`) |
+| `bans.list` | `page` (1 to 40) when paged (`arma-reforger`), or no arguments (`minecraft-java`) |
+| `bans.remove` | `identityId` (the ban's id), and `page` (1 to 40) when paged (`arma-reforger`) |
 
 **On bare metal, RCON needs `world-backup` or `config-edit` in `allowedActions`.** The helper that
 writes RCON's settings into the game's config is the one those two actions install, and RCON adds
@@ -2295,8 +2385,10 @@ RCON need neither.
 
 The controls are part of the bounds manifest. Adding, changing or removing one needs a new host
 plan that you approve by its hash, and the approval lists every control with its limits. A plan
-without `controls`, `rcon.protocol` and `rcon.dialect` keeps the agent, the manifest and the hash it
-had.
+without `controls` and without RCON, or a Docker plan with `console: rcon` alone, keeps the agent,
+the manifest and the hash it had. Every agent with `controls` (in Docker and on bare metal) and
+every bare-metal LinuxGSM game with `console: rcon` embeds the updated script (about 52 KB larger)
+and gets a new script — and on bare metal a new host-plan approval — on the next deploy.
 
 After `opscrew provision`, run the deploy: it brings the agent's new script in Docker, and the RCON
 password on bare metal.
@@ -2446,6 +2538,9 @@ From [ADR 0043's 2026-12-17 amendments](../adr/0043-game-server-standing-approva
   [Consoles on the game's public port](#consoles-on-the-games-public-port)), whoever holds the password, or
   Satisfactory's token, can use the console from anywhere on the internet, past the agent and its log. A
   leaked agent token can set another RCON password there, which works until the game's next start.
+- **With `console: rcon` or `rcon.commands` in Docker,** the game's answers to console commands leave the
+  server in replies to the dashboard. They can name players and their addresses. The secrets the agent
+  knows are masked.
 - **In Docker,** a tampered agent can reach any port of the game's container on their shared
   network, not only RCON's, and can read the game container's environment, the password included.
   UDP adds nothing to that. The app's other containers can reach RCON's port on the app's internal

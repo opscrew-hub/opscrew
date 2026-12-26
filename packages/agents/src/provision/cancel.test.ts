@@ -26,6 +26,7 @@ import {
   readyRemote,
   ScriptedApprovalHandler,
   testPlan,
+  writeFakeState,
 } from "../testing";
 import { cancelledByPlan } from "./cancel";
 import { runProvision } from "./run";
@@ -112,8 +113,10 @@ function cancellingServers(events: string[]) {
   return { api, state };
 }
 
-/** A fake engine that records its apply in `events`, after any shutdown. */
+/** A fake engine that records its apply in `events`, after any shutdown; its state has both servers. */
 class EventEngine extends FakeEngine {
+  override readonly stateResources = async () => [APP_DROPLET, DROPLET];
+
   constructor(
     readonly events: string[],
     scenario: ConstructorParameters<typeof FakeEngine>[0],
@@ -152,6 +155,7 @@ async function setup(
     runner: projectRunner(),
     approvalHandler: handler,
   });
+  await writeFakeState(deps.paths);
   const services: ProvisionServices = {
     engine: async () => engine,
     provider: {

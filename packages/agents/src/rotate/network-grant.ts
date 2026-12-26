@@ -14,6 +14,7 @@ import { serviceSpec } from "@opscrew/iac-templates";
 import { type DeployPlan, type PlanService, serverOfService } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { requireNoCloudflareMove } from "../provision/guard";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import { randomPassword, readValidJson, withApprovals, writePlanIfChanged } from "../shared";
@@ -153,6 +154,7 @@ export async function rotateGrant(
   const { root, environment, app } = deps.paths;
   const flags = await commandFlags(root, environment, app);
   const command = `opscrew rotate grant:${device}/${serviceName}${flags}`;
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, command, { flags });
   const { service, access } = grantedService(plan, device, serviceName, flags);
   requireServers(plan);
   let password: string | undefined;

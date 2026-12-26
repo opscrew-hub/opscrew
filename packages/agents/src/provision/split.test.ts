@@ -34,6 +34,7 @@ import { FakeCloudRunnerHost } from "../runners/__fixtures__/cloud-host";
 import { openPublicSsh } from "../secure/public-ssh";
 import { generatedValuesFile, recordGeneratedEntries } from "../shared/app-secrets";
 import { lastServerSetup } from "../shared/host-plan";
+import { provisionedPlanSha256 } from "../shared/provisioned-plan";
 import { ensureStatePassphrase } from "../shared/secret-files";
 import { hasDeployment, reopenedPlan } from "../shared/server-address";
 import {
@@ -78,6 +79,7 @@ import {
 import { firstAppLook, noOtherApps } from "../testing/other-apps";
 import { nativeServersPlan } from "./__fixtures__/native-servers";
 import { type GiveUpServerOptions, giveUpExtraServer } from "./lost-extra";
+import { followingPlans } from "./more-plans";
 import { runProvision } from "./run";
 import { isRemovalLiftRequest } from "./servers";
 import type { ProvisionOptions, ProvisionServices } from "./types";
@@ -539,6 +541,9 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
       "The private network's host plans follow once every server exists and is set up",
     );
     expect(result.serverHostPlanHashes).toBeUndefined();
+    expect(followingPlans(result)).toEqual([
+      { plan: "the private network's host plans", certain: true },
+    ]);
   });
 
   it("with --plan-only on servers that exist, shows each server's plan, and --approve takes one hash per server", async () => {
@@ -576,6 +581,44 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
     expect(byHash.requests.filter((r) => r.kind === "host-apply").map((r) => r.planHash)).toEqual(
       planned.serverHostPlanHashes,
     );
+  });
+
+  it("with --plan-only on an extra server its plan replaces, plans nothing for the one that goes", async () => {
+    const { plan, privateKeys } = networkedPlan();
+    const engine = new FakeEngine({ outputs: splitOutputs() });
+    const s = await setup({
+      plan: DeployPlanSchema.parse({
+        ...plan,
+        deployment: { lastApplyAt: DEPLOYED_AT, placement: { db: "data" } },
+        tuning: [{ setting: "vm.swappiness", value: 10, server: "data" }],
+      }),
+      privateKeys,
+      engine,
+    });
+    await updateServerAddresses(s.deps.paths, (current) => ({
+      ...current,
+      servers: { data: { ipv4: DATA_IPV4, ipv6: DATA_IPV6 } },
+    }));
+    engine.scenario.changes = [
+      {
+        address: "module.server_data.hcloud_server.this",
+        type: "hcloud_server",
+        name: "this",
+        provider: "registry.opentofu.org/hetznercloud/hcloud",
+        action: "replace",
+      },
+    ];
+    const planned = await runProvision(s.deps, { services: s.services, planOnly: true });
+    expect(planned.serverHostPlanHashes).toBeUndefined();
+    expect(followingPlans(planned)).toEqual([
+      { plan: "the private network's host plans", certain: true },
+      { plan: "the host plan that tunes server data", certain: true },
+      {
+        plan: "the deletion of the servers on demand",
+        certain: false,
+        when: "if there are any; it couldn't be checked",
+      },
+    ]);
   });
 
   it("in a script that names an applied infrastructure plan again, plans afresh rather than applying it twice", async () => {
@@ -870,6 +913,15 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
   it("puts Portainer on the own app server's private address once the network is up there", async () => {
     const { plan, privateKeys, prefix } = withLaptop(withPortainer(ownPlan()), ["app"]);
     const s = await ownAppSetup(plan, privateKeys);
+    const planned = await runProvision(s.deps, {
+      services: s.services,
+      hostKey: ED25519_FINGERPRINT,
+      planOnly: true,
+    });
+    expect(followingPlans(planned)).toContainEqual({
+      plan: "the host plan that puts Portainer's web UI on your server's private address",
+      certain: true,
+    });
     const privatePort = `${prefix}.1:9443:9443`;
     const portainerCompose = (hostPlan: HostPlan | undefined) =>
       String(hostPlan && stepOf(hostPlan, "portainer")?.params.composeFinal);
@@ -1038,11 +1090,22 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
   async function removalSetup(engine = new RemovalEngine(), networked = networkedPlan()) {
     const { plan: split, privateKeys } = networked;
     const { servers: _servers, network: _network, ...rest } = split;
-    const plan = DeployPlanSchema.parse({
+    const basePlan = DeployPlanSchema.parse({
       ...rest,
       services: split.services.map(({ server: _server, ...service }) => service),
       deployment: { lastApplyAt: "2026-10-12T08:00:00.000Z" },
     });
+    const plan =
+      basePlan.gameServer?.runtime === "linuxgsm"
+        ? DeployPlanSchema.parse({
+            ...basePlan,
+            deployment: {
+              ...basePlan.deployment,
+              provisionedPlanSha256: provisionedPlanSha256(basePlan, "0.2.18"),
+              provisionedBy: "0.2.18",
+            },
+          })
+        : basePlan;
     const s = await setup({ plan, privateKeys, engine });
     await writeFakeState(s.deps.paths);
     await updateServerAddresses(s.deps.paths, (current) => ({
@@ -1220,7 +1283,15 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
         const { plan } = nativeServersPlan({ host: "hetzner", game: "armarserver" });
         const { servers: _servers, network: _network, ...rest } = plan;
         const deployment = testPlan({ deployed: true }).deployment;
-        return DeployPlanSchema.parse({ ...rest, services: [], deployment });
+        const base = DeployPlanSchema.parse({ ...rest, services: [], deployment });
+        return DeployPlanSchema.parse({
+          ...base,
+          deployment: {
+            ...base.deployment,
+            provisionedPlanSha256: provisionedPlanSha256(base, "0.2.18"),
+            provisionedBy: "0.2.18",
+          },
+        });
       },
     ],
   ])(

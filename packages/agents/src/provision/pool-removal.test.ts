@@ -50,6 +50,9 @@ import {
   requireNoRotationNeedsPool,
 } from "./pool-removal";
 import { runProvision } from "./run";
+import type { NotChecked } from "./types";
+
+const DELETION = "the deletion of the servers on demand";
 
 const PLAN = testPlan({ deployed: true });
 const PROGRAM: Partial<CommandResult> = { stdout: "pool_program:yes\n" };
@@ -569,9 +572,18 @@ describe("while a credential rotation is unfinished", () => {
 
   it.each(ways)("shows no plan during one %s", async (_what, options, message) => {
     const w = await world(options);
-    const notChecked: string[] = [];
+    const notChecked: NotChecked[] = [];
     const shown = await previewCreatedServers(w.deps, { ...w.input(PLAN), notChecked });
-    expect([shown, notChecked]).toEqual([undefined, [expect.stringContaining("The deletion of")]]);
+    expect([shown, notChecked]).toEqual([
+      undefined,
+      [
+        {
+          text: expect.stringContaining("The deletion of"),
+          plan: DELETION,
+          when: "if there are any",
+        },
+      ],
+    ]);
     expect(w.deps.reporter.text()).toMatch(new RegExp(message.source.replace("^", "")));
   });
 
@@ -744,7 +756,7 @@ describe("previewCreatedServers", () => {
     expect(await previewCreatedServers(w.deps, w.input(PLAN))).toBeUndefined();
     expect(w.deps.reporter.text()).toMatch(/go first, and OpsCrew can't show that plan now.*503/);
     const none = await world({ record: null, app: NO_PROGRAM });
-    const notChecked: string[] = [];
+    const notChecked: NotChecked[] = [];
     const nothing = { ...none.input(PLAN), notChecked };
     expect(await previewCreatedServers(none.deps, nothing)).toBeUndefined();
     expect(notChecked).toEqual([]);
@@ -758,11 +770,13 @@ describe("previewCreatedServers", () => {
       [unread, /couldn't be read/, /couldn't read which servers.*may still exist and cost money/],
     ] as const) {
       const w = await world({ record: null, ...options });
-      const notChecked: string[] = [];
+      const notChecked: NotChecked[] = [];
       const input = { ...w.input(PLAN), notChecked };
       expect(await previewCreatedServers(w.deps, input)).toBeUndefined();
-      expect(notChecked).toEqual([expect.stringMatching(named)]);
-      expect(notChecked[0]).toContain("may still cost money");
+      expect(notChecked).toEqual([
+        { text: expect.stringMatching(named), plan: DELETION, when: "if there are any" },
+      ]);
+      expect(notChecked[0]?.text).toContain("may still cost money");
       expect(w.deps.reporter.text()).toMatch(warned);
       expect([w.applied, w.handler.requests]).toEqual([[], []]);
     }

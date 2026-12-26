@@ -43,7 +43,13 @@ import { runtimeDir } from "../runtime-dir";
 import { BESZEL_PORT, PORTAINER_PORT } from "../tunnel";
 import type { RenderContext, RenderedFile } from "../types";
 import { BUILDPACKS_RUN_USER, RAILPACK_USER } from "../workflow/build";
-import { filesFolder, planFilePath, sqliteFolder, storageVolumeFolders } from "../workflow/shared";
+import {
+  CRON_STOP_SECONDS,
+  filesFolder,
+  planFilePath,
+  sqliteFolder,
+  storageVolumeFolders,
+} from "../workflow/shared";
 import { dataRoot, postgresDataFolder } from "./data-root";
 import { DENO_SCRIPT, denoScript, RUBY_WITHOUT_RUBYOPT } from "./healthcheck";
 import { placedReplica, servicesRunningOn } from "./move";
@@ -1101,7 +1107,7 @@ export function renderProcesses(
       ...("configs" in base.crontab ? writable : readOnly),
       // supercronic reads its crontab once, when it starts.
       ...configLabel(crontab(plan)),
-      stop_grace_period: "10s",
+      stop_grace_period: `${CRON_STOP_SECONDS}s`,
       ...end(cronMb),
     };
   }

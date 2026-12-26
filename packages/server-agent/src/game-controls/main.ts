@@ -7,16 +7,39 @@
  */
 import { createSocket } from "node:dgram";
 import { connect } from "node:net";
-import { RCON_LIMITS, type RconAdapter } from "../game-rcon/adapter";
+import { createCommandSessionAdapter, RCON_LIMITS, type RconAdapter } from "../game-rcon/adapter";
 import { setArmaReforgerRcon } from "../game-rcon/arma-config";
 import { berconAdapter as makeBerconAdapter } from "../game-rcon/bercon";
 import {
   ARMA_REFORGER_DIALECT,
-  ARMA_REFORGER_HANDLERS,
-  type ArmaReforgerDialectOptions,
   createArmaReforgerDialect,
   type RconDialect,
 } from "../game-rcon/dialects/arma-reforger";
+import { COD4X_DIALECT, createCod4xDialect } from "../game-rcon/dialects/cod4x";
+import type {
+  DialectRconConfigPatch,
+  DialectRconConfigSettings,
+  RconDialectOptions,
+  RconDialectSpec,
+  SetDialectRconConfig,
+} from "../game-rcon/dialects/common";
+import {
+  createEnemyTerritoryDialect,
+  createQuake2Dialect,
+  createQuake3Dialect,
+  createQuakeWorldDialect,
+  createRtcwDialect,
+  ENEMY_TERRITORY_DIALECT,
+  QUAKE2_DIALECT,
+  QUAKE3_DIALECT,
+  QUAKEWORLD_DIALECT,
+  RTCW_DIALECT,
+} from "../game-rcon/dialects/id-games";
+import {
+  createMinecraftJavaDialect,
+  MINECRAFT_JAVA_DIALECT,
+} from "../game-rcon/dialects/minecraft-java";
+import { createRustDialect, RUST_DIALECT } from "../game-rcon/dialects/rust";
 import { sourceAdapter as makeSourceAdapter } from "../game-rcon/source";
 import type { ConnectTcp, CreateUdpSocket } from "../game-rcon/transport";
 import { checkControlArgs, controlParams } from "./args";
@@ -46,14 +69,45 @@ function deepFreeze<T>(value: T, seen: WeakSet<object> = new WeakSet()): T {
 
 const PROTOCOLS = deepFreeze(["source", "bercon"] as const);
 
+interface DialectEntry {
+  readonly spec: RconDialectSpec;
+  readonly create: (options: RconDialectOptions) => RconDialect;
+  readonly setConfig?: SetDialectRconConfig;
+}
+
+const DIALECT_REGISTRY: Readonly<Record<string, DialectEntry>> = {
+  "arma-reforger": {
+    spec: ARMA_REFORGER_DIALECT,
+    create: createArmaReforgerDialect,
+    setConfig: setArmaReforgerRcon,
+  },
+  "minecraft-java": { spec: MINECRAFT_JAVA_DIALECT, create: createMinecraftJavaDialect },
+  quake3: { spec: QUAKE3_DIALECT, create: createQuake3Dialect },
+  rtcw: { spec: RTCW_DIALECT, create: createRtcwDialect },
+  "enemy-territory": { spec: ENEMY_TERRITORY_DIALECT, create: createEnemyTerritoryDialect },
+  quake2: { spec: QUAKE2_DIALECT, create: createQuake2Dialect },
+  quakeworld: { spec: QUAKEWORLD_DIALECT, create: createQuakeWorldDialect },
+  cod4x: { spec: COD4X_DIALECT, create: createCod4xDialect },
+  rust: { spec: RUST_DIALECT, create: createRustDialect },
+};
+
+const MODERATION_HANDLERS: Record<string, ControlHandler & { readonly moderation: true }> = {};
+for (const { spec } of Object.values(DIALECT_REGISTRY)) {
+  for (const [handlerId, handler] of Object.entries(spec.handlers)) {
+    if (!Object.hasOwn(MODERATION_HANDLERS, handlerId)) {
+      MODERATION_HANDLERS[handlerId] = { moderation: true, params: handler.params };
+    }
+  }
+}
+
 const ALL_HANDLERS: Readonly<Record<string, ControlHandler>> = deepFreeze({
   ...GAME_CONTROL_HANDLERS,
-  ...ARMA_REFORGER_HANDLERS,
+  ...MODERATION_HANDLERS,
 });
 
-const DIALECTS = deepFreeze({
-  "arma-reforger": ARMA_REFORGER_DIALECT,
-});
+const DIALECTS: Readonly<Record<string, RconDialectSpec>> = deepFreeze(
+  Object.fromEntries(Object.entries(DIALECT_REGISTRY).map(([id, entry]) => [id, entry.spec])),
+);
 
 const FROZEN_RCON_LIMITS = deepFreeze({ ...RCON_LIMITS });
 
@@ -100,20 +154,30 @@ function createRconAdapter(options: FragmentRconAdapterOptions): RconAdapter {
   );
 }
 
-function createRconDialect(
+function createRconDialect(dialect: string, options: RconDialectOptions): RconDialect | undefined {
+  return Object.hasOwn(DIALECT_REGISTRY, dialect)
+    ? DIALECT_REGISTRY[dialect]?.create(options)
+    : undefined;
+}
+
+function setDialectRconConfig(
   dialect: string,
-  options: ArmaReforgerDialectOptions,
-): RconDialect | undefined {
-  if (dialect === "arma-reforger") return createArmaReforgerDialect(options);
-  return undefined;
+  bytes: Uint8Array,
+  settings: DialectRconConfigSettings | "off",
+): DialectRconConfigPatch {
+  const writer = Object.hasOwn(DIALECT_REGISTRY, dialect)
+    ? DIALECT_REGISTRY[dialect]?.setConfig
+    : undefined;
+  return writer === undefined ? undefined : writer(bytes, settings);
 }
 
 function createControlDispatcher(
   bounds: ControlBounds,
   ports: ControlPorts,
   handlers: Readonly<Record<string, ControlHandler>> = ALL_HANDLERS,
+  dialects: Readonly<Record<string, RconDialectSpec>> = DIALECTS,
 ): (request: ControlRequest) => Promise<ControlReply> {
-  return makeControlDispatcher(bounds, ports, handlers);
+  return makeControlDispatcher(bounds, ports, handlers, dialects);
 }
 
 /** What the fragment gives its host. */
@@ -125,9 +189,9 @@ interface OpsCrewGameControls {
   readonly sourceAdapter: typeof sourceAdapter;
   readonly berconAdapter: typeof berconAdapter;
   readonly createRconAdapter: typeof createRconAdapter;
-  readonly createArmaReforgerDialect: typeof createArmaReforgerDialect;
+  readonly createCommandSessionAdapter: typeof createCommandSessionAdapter;
   readonly createRconDialect: typeof createRconDialect;
-  readonly setArmaReforgerRcon: typeof setArmaReforgerRcon;
+  readonly setDialectRconConfig: typeof setDialectRconConfig;
   readonly createControlDispatcher: typeof createControlDispatcher;
   readonly checkControlArgs: typeof checkControlArgs;
   readonly controlParams: typeof controlParams;
@@ -142,9 +206,9 @@ const api: OpsCrewGameControls = Object.freeze({
   sourceAdapter,
   berconAdapter,
   createRconAdapter,
-  createArmaReforgerDialect,
+  createCommandSessionAdapter,
   createRconDialect,
-  setArmaReforgerRcon,
+  setDialectRconConfig,
   createControlDispatcher,
   checkControlArgs,
   controlParams,

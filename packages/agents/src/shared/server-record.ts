@@ -15,6 +15,7 @@ import {
   writeFileAtomic,
 } from "@opscrew/core";
 import {
+  APP_SERVER,
   AppKeySchema,
   CloudProviderSchema,
   type DeployTarget,
@@ -821,7 +822,50 @@ export async function setAsideServerAddresses(paths: ProjectPaths): Promise<stri
 }
 
 /** What reading `.opscrew/server.json` needs of the paths: the file, and the project's own folder. */
-export type ServerRecordPaths = Pick<ProjectPaths, "stateDir"> & ProjectHomePaths;
+export type ServerRecordPaths = Pick<ProjectPaths, "stateDir"> & ProjectHomePaths & UnmadeServers;
+
+/**
+ * The servers OpsCrew created that a plan waiting for its approval makes anew (`app` or an extra
+ * server's name): to whoever holds these paths, they don't exist yet ({@link withUnmadeServers}).
+ */
+export interface UnmadeServers {
+  unmade?: ReadonlySet<string>;
+}
+
+/**
+ * `deps` as they are once the plan shown now is applied and before its servers answer: each of
+ * `unmade` has no address, though the record still has the one before it. Every step of a
+ * `--plan-only` run then says for itself what it plans on a server that doesn't exist yet, as it
+ * does before a first setup, so there is no list of such steps to keep.
+ */
+export function withUnmadeServers<T extends { paths: ProjectPaths }>(
+  deps: T,
+  unmade: ReadonlySet<string>,
+): T {
+  return unmade.size === 0 ? deps : { ...deps, paths: { ...deps.paths, unmade } };
+}
+
+/** True for a server that {@link withUnmadeServers} says is not made yet. */
+export function isUnmade(paths: ServerRecordPaths, name: string): boolean {
+  return paths.unmade?.has(name) === true;
+}
+
+/** `record` without the addresses of the servers `paths` say are not made yet. */
+function withoutUnmade(record: ServerAddresses, { unmade }: UnmadeServers): ServerAddresses {
+  if (unmade === undefined) return record;
+  const { deployment, servers, ...rest } = record;
+  return {
+    ...rest,
+    ...(deployment === undefined || unmade.has(APP_SERVER) ? {} : { deployment }),
+    ...(servers === undefined
+      ? {}
+      : {
+          servers: Object.fromEntries(
+            Object.entries(servers).filter(([name]) => !unmade.has(name)),
+          ),
+        }),
+  };
+}
 
 /** `login` with its key file's path through `change`; its other fields and their order stay. */
 export function withKeyPath<T extends { keyPath?: string | undefined }>(
@@ -856,6 +900,11 @@ function withKeyPaths(record: ServerAddresses, change: (path: string) => string)
  * not a valid record stops with `ARTIFACT_INVALID`, never read as empty.
  */
 export async function readServerAddresses(paths: ServerRecordPaths): Promise<ServerAddresses> {
+  return withoutUnmade(await readRecord(paths), paths);
+}
+
+/** The record as the file has it. */
+async function readRecord(paths: ServerRecordPaths): Promise<ServerAddresses> {
   let text: string | undefined;
   try {
     text = await readTextIfExists(serverAddressesFile(paths));
@@ -886,7 +935,7 @@ export async function updateServerAddresses(
   paths: ProjectPaths,
   update: (current: ServerAddresses) => z.input<typeof ServerAddressesSchema>,
 ): Promise<ServerAddresses> {
-  const next = ServerAddressesSchema.parse(update(await readServerAddresses(paths)));
+  const next = ServerAddressesSchema.parse(update(await readRecord(paths)));
   await ensureStateDir(paths);
   const kept = withKeyPaths(next, (path) => recordedProjectFile(paths, path));
   await writeFileAtomic(serverAddressesFile(paths), `${JSON.stringify(kept, null, 2)}\n`);

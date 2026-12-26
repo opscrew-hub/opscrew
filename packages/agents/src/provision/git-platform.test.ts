@@ -54,6 +54,7 @@ import {
   storePlatformRecoveryKey,
   usesDirectPlatformSecrets,
 } from "./git-platform";
+import { followingPlans } from "./more-plans";
 import { DEPLOY_SETUP_BRANCH } from "./publish";
 import { deploymentRenderContext } from "./render";
 import { runProvision } from "./run";
@@ -2665,9 +2666,13 @@ describe.skipIf(!findExecutable("git"))("the recovery copy on Azure DevOps and B
       return { ...outcome, engine, platform, requests: handler.requests };
     };
     const planned = await provision({ planOnly: true });
-    expect("result" in planned ? planned.result.later : planned.error).toEqual(
-      expect.arrayContaining([expect.stringContaining(RECOVERY_KEY_SECRET)]),
-    );
+    if (!("result" in planned)) throw planned.error;
+    // Said, but no further plan: the run that applies this one asks for it itself.
+    expect(planned.result.later).toContainEqual({
+      noPlan: expect.any(String),
+      why: expect.stringContaining(RECOVERY_KEY_SECRET),
+    });
+    expect(followingPlans(planned.result)).toEqual([]);
     expect(planned.requests.map((request) => request.kind)).not.toContain("github-secrets");
     for (const options of [{ stored: true }, { approve: false }]) {
       const r = await provision(options);

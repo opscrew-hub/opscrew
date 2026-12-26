@@ -688,7 +688,7 @@ export async function runDestroy(
   if (notice !== undefined) deps.reporter.warn(notice);
   if (hasGameMigration(plan)) {
     const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
-    requireNoGameMigration(plan, `opscrew destroy${flags}`, { flags });
+    requireNoGameMigration(plan, `opscrew destroy${flags}`, { flags, forDestroy: true });
   }
   const result = await destroyDeployment(deps, plan, options);
   if (appZoneDomain(plan) === undefined) return result;

@@ -12,11 +12,15 @@ A single workflow run never pauses waiting for a human to click Approve (which w
 GitHub Enterprise on private repositories or burn paid Actions minutes while idle). Instead, every
 change runs as two short dispatches:
 
-1. **Plan run (`--plan-only --report opscrew-report.json`):** computes every plan, runs policy
+1. **Plan run (`opscrew --report opscrew-report.json <command> --plan-only`):** computes every plan, runs policy
    checks, mutates nothing, and writes a versioned, redacted `report.json` (`schemaVersion: 1`)
    with `status: "needs-approval"`, each plan's SHA-256 `planHash`, cost delta, policy results, and
-   whether a typed confirmation name is required (`needsConfirm`, `confirmPhrase`).
-2. **Apply run (`--approve <hash>` [and `--confirm <name>`] `--report opscrew-report.json`):**
+   whether a typed confirmation name is required (`needsConfirm`, `confirmPhrase`). When a further
+   plan can only be made once these are applied, `provision --plan-only` ends with
+   `More plans follow after this one: <which>.`, or `More plans may follow after this one: <which>.`
+   when it needs an approval only in the case named, and the report lists them in `morePlans`.
+   A plan it couldn't check, say because the server didn't answer, counts as one that may follow.
+2. **Apply run (`opscrew --report opscrew-report.json <command> --approve <hash>` [and `--confirm <name>`]):**
    applies only what was approved, and refuses with `PLAN_HASH_MISMATCH` otherwise.
    - **Infrastructure (OpenTofu or Terraform):** it applies the plan file that the plan run saved in
      a `plans/` folder under `.opscrew/`, so the apply run needs that file. A workflow has to hand it over itself. It
@@ -49,6 +53,9 @@ Pass these flags before the subcommand (or set the matching environment variable
 | `--env-secrets-key-id <id>` | `OPSCREW_ENV_SECRETS_KEY_ID` | Non-secret GitHub Actions environment public key ID. |
 | `--env-secrets-key <base64>` | `OPSCREW_ENV_SECRETS_KEY` | Non-secret base64 Curve25519 environment public key. |
 | `--env-secrets-name <name>` | `OPSCREW_ENV_SECRETS_NAME` | Required whenever `--env-secrets-key*` is set: exact GitHub environment name the key belongs to. |
+
+These are options of `opscrew` itself, so they go before the command; after it they are refused as
+unknown. The environment variables work with every command.
 
 Set `OPSCREW_ACTIONS_RUN=1` in the workflow environment so commands and plans that require your own
 computer (`localhost`, home hosting `target.home`, `mcp`, `vpn`, `secrets folder`) fail fast with a
@@ -149,7 +156,7 @@ environment under `opscrew/environments/<env>/secrets.sops.json`):
   before running the requested operation:
 
 ```bash
-npx opscrew secrets restore --from-env --use-copy --report hydrate-report.json
+npx opscrew --report hydrate-report.json secrets restore --from-env --use-copy
 ```
 
 ## Provisioning a server that already exists

@@ -110,6 +110,15 @@ export interface RunReportJoinRequest {
   first: { app?: string; environment: string; name: string };
 }
 
+/** A plan that can only be made once this run's plans are applied (`provision --plan-only`). */
+export interface RunReportMorePlan {
+  /** What it plans, for example `the host plan for the new server`. */
+  plan: string;
+  /** False when it needs an approval only in the case `when` names. */
+  certain: boolean;
+  when?: string;
+}
+
 /** Structured failure summary when `status` is `"failed"`. */
 export interface RunReportFailure {
   code: string;
@@ -142,6 +151,8 @@ export interface RunReport {
   failure?: RunReportFailure;
   /** Feature 095: the join request `opscrew shares request` wrote. */
   joinRequest?: RunReportJoinRequest;
+  /** Absent when no further plan follows these. */
+  morePlans?: RunReportMorePlan[];
   nextSteps: string[];
 }
 
