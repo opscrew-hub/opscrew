@@ -1,8 +1,9 @@
 import type { GitClient } from "@opscrew/connector-github";
-import { environmentName, ownSwarmImageTag } from "@opscrew/iac-templates";
+import { ownSwarmImageTag } from "@opscrew/iac-templates";
 import type { DeployPlan, Requirements } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { appImageOf, imageReference } from "../promote/image";
+import { ghcrReadCredential } from "../localhost/image";
+import { imageReference } from "../promote/image";
 import { ghcrPackage } from "../shared";
 import type { AppEnvironment } from "../shared/app-env";
 import { approveAndWriteRenderedFiles } from "../shared/files";
@@ -53,12 +54,11 @@ export async function ownSwarmRepository(
   const { plan, git, options, phase } = input;
   const github = await setupGitHub(deps, git, options.services ?? {});
   const { owner, repo } = github;
-  const app = appImageOf(deps, plan, github);
   const digest = await github.api.taggedDigest(
     owner,
     ghcrPackage(repo, plan.app.key),
-    ownSwarmImageTag(environmentName(plan)),
-    app.credential,
+    ownSwarmImageTag(plan.environment?.name ?? "prod"),
+    ghcrReadCredential(deps, owner),
   );
   const push = options.push !== false;
   const branch = await deployBranchFor(deps, {
@@ -72,7 +72,8 @@ export async function ownSwarmRepository(
   let dependabot: DependabotStep | undefined;
   let paths: string[] = [];
   return {
-    image: digest === undefined ? undefined : imageReference(app, digest),
+    image:
+      digest === undefined ? undefined : imageReference({ owner, repo, key: plan.app.key }, digest),
     private: (await github.api.getRepo(owner, repo)).private,
     async write() {
       dependabot = await deploySetupDependabot(deps, plan, { writes: true });

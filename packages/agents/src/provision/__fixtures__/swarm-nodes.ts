@@ -1,0 +1,232 @@
+/**
+ * A real, throwaway Docker Swarm of two nodes for the container tests, each a Docker of its own in a
+ * container of this computer's Docker (never this Docker's own Swarm), and a private registry that
+ * answers as `ghcr.io` with a certificate the nodes trust and a login only the test knows. The app's
+ * image is PostgreSQL's with a few lines of shell: it writes each start to the database and answers
+ * every request with its version. Tests only.
+ */
+import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import type { RemoteExec } from "@opscrew/contracts";
+import { IMAGES } from "@opscrew/iac-templates";
+
+export const MINUTES = 60_000;
+const REGISTRY = "registry:3.0.0";
+const LOGIN = "opscrew-test";
+
+/** The app's start: waits for the database, writes the start there, then answers requests. */
+const WEB = `set -eu
+until psql "$DATABASE_URL" -qc "create table if not exists starts(kind text, version text, login text, at timestamptz default now())" 2>/dev/null; do sleep 1; done
+psql "$DATABASE_URL" -qc "insert into starts(kind, version, login) values ('web', '$VERSION', current_user)"
+exec nc -lk -p "$PORT" -e /app/answer.sh
+`;
+const ANSWER = `#!/bin/sh
+while IFS= read -r line; do [ "\${#line}" -gt 1 ] || break; done
+printf 'HTTP/1.1 200 OK\\r\\nContent-Length: %s\\r\\nConnection: close\\r\\n\\r\\n%s' "\${#VERSION}" "$VERSION"
+`;
+const DOCKERFILE = `FROM ${IMAGES.postgres.ref}
+ARG VERSION
+ENV VERSION=$VERSION
+COPY --chmod=755 web.sh answer.sh /app/
+USER postgres
+ENTRYPOINT []
+CMD ["sh", "/app/web.sh"]
+`;
+
+/** Runs `docker` on this computer; a failure shows the command's end, never its input. */
+function docker(args: readonly string[], input?: string): string {
+  const run = spawnSync("docker", args, {
+    encoding: "utf8",
+    timeout: 10 * MINUTES,
+    ...(input === undefined ? {} : { input }),
+  });
+  if (run.status !== 0) {
+    throw new Error(
+      `docker ${args.slice(0, 4).join(" ")} failed (exit ${run.status}): ${run.stderr.slice(-800)}`,
+    );
+  }
+  return run.stdout.trim();
+}
+
+export interface SwarmNodes {
+  /** The manager's shell, as OpsCrew's SSH login gets it. */
+  manager: RemoteExec;
+  /** Runs `docker` on the manager. */
+  onManager(...args: string[]): string;
+  /** Logs the manager's Docker in to the registry, as its user would. */
+  login(): void;
+  /** Builds the app's `version` on the worker, pushes it and answers its reference by digest. */
+  build(version: string): string;
+  /** What the site answers on the manager's port 80, or `undefined`. */
+  site(): string | undefined;
+  /** The rows of the query `sql` in the app's database. */
+  query(stack: string, sql: string): string;
+  /** The node each running task of `service` is on, by the node's name. */
+  nodesOf(service: string): string[];
+  remove(): Promise<void>;
+}
+
+/** Waits until `probe` answers something, at most `minutes`. */
+export async function until<T>(
+  what: string,
+  probe: () => T | undefined,
+  minutes = 5,
+): Promise<T> {
+  const deadline = Date.now() + minutes * MINUTES;
+  for (;;) {
+    let value: T | undefined;
+    try {
+      value = probe();
+    } catch {
+      value = undefined;
+    }
+    if (value !== undefined) return value;
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}.`);
+    await sleep(1_000);
+  }
+}
+
+/** Starts the registry and the two nodes and joins them. */
+export async function swarmNodes(): Promise<SwarmNodes> {
+  const run = `opscrew-619-${randomBytes(4).toString("hex")}`;
+  const names = { registry: `${run}-registry`, manager: `${run}-manager`, worker: `${run}-worker` };
+  const dir = await mkdtemp(join(tmpdir(), "opscrew-swarm-nodes-"));
+  const password = randomBytes(18).toString("hex");
+  const made: string[] = [];
+  const remove = async () => {
+    for (const name of made) spawnSync("docker", ["rm", "--force", "--volumes", name]);
+    spawnSync("docker", ["network", "rm", run]);
+    await rm(dir, { recursive: true, force: true });
+  };
+  try {
+    docker(["network", "create", run]);
+    const files = {
+      "make.sh": `openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=ghcr.io -addext subjectAltName=DNS:ghcr.io -keyout /srv/key.pem -out /srv/cert.pem 2>/dev/null`,
+      "web.sh": WEB,
+      "answer.sh": ANSWER,
+      Dockerfile: DOCKERFILE,
+    };
+    for (const [name, text] of Object.entries(files)) await writeFile(join(dir, name), text);
+    // The certificate, made in a container, then copied out of it.
+    const keys = `${run}-keys`;
+    made.push(keys);
+    docker(["create", "--name", keys, "--entrypoint", "sh", IMAGES.dockerDind.ref, "/make.sh"]);
+    docker(["cp", join(dir, "make.sh"), `${keys}:/make.sh`]);
+    docker(["start", "--attach", keys]);
+    for (const file of ["cert.pem", "key.pem"]) docker(["cp", `${keys}:/srv/${file}`, join(dir, file)]);
+    const hash = docker(
+      ["run", "--rm", "--interactive", IMAGES.caddy.ref, "caddy", "hash-password"],
+      `${password}\n${password}\n`,
+    );
+    await writeFile(join(dir, "htpasswd"), `${LOGIN}:${hash.split("\n").pop()}\n`);
+
+    made.push(names.registry);
+    const settings = {
+      REGISTRY_HTTP_ADDR: ":443",
+      REGISTRY_HTTP_TLS_CERTIFICATE: "/cert.pem",
+      REGISTRY_HTTP_TLS_KEY: "/key.pem",
+      REGISTRY_AUTH: "htpasswd",
+      REGISTRY_AUTH_HTPASSWD_REALM: "test",
+      REGISTRY_AUTH_HTPASSWD_PATH: "/htpasswd",
+    };
+    docker([
+      ...["create", "--name", names.registry, "--network", run, "--network-alias", "ghcr.io"],
+      ...Object.entries(settings).flatMap(([name, value]) => ["--env", `${name}=${value}`]),
+      REGISTRY,
+    ]);
+    for (const file of ["cert.pem", "key.pem", "htpasswd"]) {
+      docker(["cp", join(dir, file), `${names.registry}:/${file}`]);
+    }
+    docker(["start", names.registry]);
+
+    for (const node of [names.manager, names.worker]) {
+      made.push(node);
+      docker([
+        ...["create", "--name", node, "--hostname", node, "--privileged", "--memory", "4g"],
+        ...["--network", run, "--entrypoint", "sh", IMAGES.dockerDind.ref, "-c"],
+        "cat /registry.pem >> /etc/ssl/certs/ca-certificates.crt && exec dockerd-entrypoint.sh dockerd --host=unix:///var/run/docker.sock",
+      ]);
+      docker(["cp", join(dir, "cert.pem"), `${node}:/registry.pem`]);
+      docker(["start", node]);
+    }
+    const on = (node: string, args: readonly string[], input?: string) =>
+      docker(["exec", ...(input === undefined ? [] : ["--interactive"]), node, ...args], input);
+    for (const node of [names.manager, names.worker]) {
+      await until(`Docker on ${node}`, () => on(node, ["docker", "info", "--format", "{{.ID}}"]), 2);
+    }
+    const address = on(names.manager, ["hostname", "-i"]).split(/\s+/)[0] ?? "";
+    on(names.manager, ["docker", "swarm", "init", "--advertise-addr", address]);
+    const token = on(names.manager, ["docker", "swarm", "join-token", "--quiet", "worker"]);
+    on(names.worker, ["docker", "swarm", "join", "--token", token, `${address}:2377`]);
+
+    // The build's own login, in a folder of its own: the nodes' Docker has none.
+    const builder = ["docker", "--config", "/srv/builder"];
+    const signIn = (node: string, command: string[]) =>
+      on(node, [...command, "login", "ghcr.io", "--username", LOGIN, "--password-stdin"], password);
+    signIn(names.worker, builder);
+    on(names.worker, ["mkdir", "-p", "/srv/app"]);
+    for (const file of ["Dockerfile", "web.sh", "answer.sh"]) {
+      docker(["cp", join(dir, file), `${names.worker}:/srv/app/${file}`]);
+    }
+
+    const onManager = (...args: string[]) => on(names.manager, ["docker", ...args]);
+    return {
+      manager: {
+        host: "203.0.113.10",
+        async run(command, options) {
+          const input = options?.input;
+          const result = spawnSync(
+            "docker",
+            ["exec", "--interactive", names.manager, "sh", "-c", command],
+            {
+              encoding: "utf8",
+              timeout: options?.timeoutMs ?? 5 * MINUTES,
+              input: input === undefined ? "" : String(input),
+            },
+          );
+          const { status, stdout, stderr } = result;
+          return { exitCode: status ?? 1, stdout, stderr, timedOut: status === null };
+        },
+      },
+      onManager,
+      login: () => void signIn(names.manager, ["docker"]),
+      build(version) {
+        const name = `ghcr.io/acme/shop:${version}`;
+        const make = ["build", "--quiet", "--build-arg", `VERSION=${version}`, "--tag", name];
+        on(names.worker, [...builder, ...make, "/srv/app"]);
+        on(names.worker, [...builder, "push", "--quiet", name]);
+        const format = "{{index .RepoDigests 0}}";
+        const digest = on(names.worker, ["docker", "image", "inspect", "--format", format, name]);
+        // So that the worker has to pull it, with the login the deploy hands on.
+        on(names.worker, ["docker", "image", "rm", name]);
+        return digest;
+      },
+      site() {
+        const get = ["wget", "-qO-", "-T", "5", "http://127.0.0.1/api/health"];
+        const answer = spawnSync("docker", ["exec", names.manager, ...get], { encoding: "utf8" });
+        return answer.status === 0 ? answer.stdout : undefined;
+      },
+      query(stack, sql) {
+        const filter = `label=com.docker.swarm.service.name=${stack}_db`;
+        const id = onManager("ps", "--quiet", "--filter", filter).split("\n")[0] ?? "";
+        const psql = 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "$0"';
+        return onManager("exec", id, "sh", "-c", psql, sql);
+      },
+      nodesOf(service) {
+        const running = ["--filter", "desired-state=running", "--format", "{{.Node}}"];
+        return onManager("service", "ps", ...running, service)
+          .split("\n")
+          .filter((node) => node !== "")
+          .map((node) => node.slice(run.length + 1));
+      },
+      remove,
+    };
+  } catch (error) {
+    await remove();
+    throw error;
+  }
+}
