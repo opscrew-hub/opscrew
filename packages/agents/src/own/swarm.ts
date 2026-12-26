@@ -238,7 +238,7 @@ export function requireOwnSwarmDeploys(
 
 /** Where the user sees how an app on their own Docker Swarm runs. */
 export const SWARM_SHOWS =
-  "`opscrew verify` checks the stack; `docker stack ps` and `docker service logs` on the Swarm manager show how its services run.";
+  "`opscrew status` and `opscrew verify` check the stack, `opscrew logs` shows its services' lines, and `docker stack ps` on the Swarm manager shows how they run.";
 
 /**
  * Stops a command that works with the app's containers in Docker Compose, which an app on the user's
