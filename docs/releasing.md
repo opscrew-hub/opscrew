@@ -12,6 +12,17 @@ which pin the same version. Follow these steps in order for every release.
 - If the release enables `swoole` or `roadrunner` in `ENABLED_PHP_RUNTIMES`, both legs (amd64 and
   arm64) of the PHP runtimes workflow are green on the release commit:
   `gh workflow run php-runtimes.yml --ref main`, then watch the run to its end.
+- The Claude Desktop extension packs and starts on its own. The Release run does the same before it
+  stages anything, so a failure found only there means tagging again:
+
+  ```bash
+  pnpm --filter opscrew run build
+  node scripts/pack-mcpb.mjs --release-version "$(node packages/cli/dist/opscrew.js --version | cut -d- -f1)" --out dist/rehearsal.mcpb
+  node scripts/pack-mcpb.mjs --check dist/rehearsal.mcpb
+  ```
+
+  The build off a tag calls itself `<version>-dev.<commit>`, so `--check` then stops at the version,
+  after the extension has started: that message is fine here, any other isn't.
 - `node scripts/provider-fixture-smoke.mjs` passes: a provider package alone still adds a provider.
 - Every `docs/guide/*.md` page syncs cleanly into `opscrew-hub/opscrew-website`: run
   `OPSCREW_GUIDE_DIR=<opscrew>/docs/guide node scripts/sync-docs.mjs` from the root of a clean
