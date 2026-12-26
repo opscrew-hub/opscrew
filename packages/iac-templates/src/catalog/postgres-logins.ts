@@ -479,13 +479,13 @@ const LEND_MEMBERSHIP = [
  * of a login that isn't a superuser to give an object to another one, and to fill and index it
  * afterwards. The owner login becomes a member of the runtime login, with its rights, and the
  * runtime login gets `CREATE` where its objects are. Only the owner login and the superuser can
- * connect to the database meanwhile. PostgreSQL 15 has no `INHERIT` option on a membership, so the
+ * connect to the database meanwhile, so that comes first and is undone last ({@link OPENED}). PostgreSQL 15 has no `INHERIT` option on a membership, so the
  * role's own setting changes, which a new membership takes over from 16 on.
  */
 const LEND = [
+  `REVOKE CONNECT ON DATABASE ${DATABASE} FROM PUBLIC;`,
   `ALTER ROLE ${OWNER} INHERIT;`,
   ...LEND_MEMBERSHIP,
-  `REVOKE CONNECT ON DATABASE ${DATABASE} FROM PUBLIC;`,
   `GRANT CREATE ON DATABASE ${DATABASE} TO ${RUNTIME};`,
   `SELECT format('GRANT USAGE, CREATE ON SCHEMA %I TO ${RUNTIME}', n.nspname) ${OTHERS_SCHEMAS}`,
   "\\gexec",
