@@ -23,6 +23,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { docker, hasImage } from "../__fixtures__/docker";
 import { testContext, testPlan } from "../__fixtures__/plans";
 import { IMAGES } from "../pins";
+import { PORTAINER_IMAGE_PLACEHOLDER } from "../portainer-target";
 import { withBuild } from "../workflow/__fixtures__/plans";
 import { skipReason } from "../workflow/__fixtures__/sh";
 import { storageVolumeFolders } from "../workflow/shared";
@@ -185,14 +186,12 @@ function runningHealthyContainerFor(image: string): boolean {
   return info === `${image}|healthy`;
 }
 
-function stackDeploy(stackFile: string, image: string): void {
+function stackDeploy(stackFile: string, template: string, image: string): void {
+  writeFileSync(stackFile, template.replaceAll(PORTAINER_IMAGE_PLACEHOLDER, image));
   const res = spawnSync(
     "docker",
     ["stack", "deploy", "-c", stackFile, "--resolve-image", "never", STACK],
-    {
-      encoding: "utf8",
-      env: { ...process.env, OPSCREW_APP_IMAGE: image },
-    },
+    { encoding: "utf8" },
   );
   if (res.status !== 0) {
     throw new Error(`docker stack deploy (${image}) failed: ${res.stdout}\n${res.stderr}`);
@@ -305,15 +304,15 @@ describe.skipIf(Boolean(reason))(
 
       workDir = mkdtempSync(join(tmpdir(), `opscrew-swarm-single-${RUN}-`));
       const stackFile = join(workDir, "swarm-stack.yaml");
-      writeFileSync(stackFile, rendered.stack.content);
+      const stackTemplate = rendered.stack.content;
 
       // 1. First deploy (v1)
-      stackDeploy(stackFile, IMAGE_V1);
+      stackDeploy(stackFile, stackTemplate, IMAGE_V1);
       deployedStack = true;
       waitUntil("v1 healthy", 60_000, () => runningHealthyContainerFor(IMAGE_V1));
 
       // 2. Second deploy (v2) — stops v1 before starting v2
-      stackDeploy(stackFile, IMAGE_V2);
+      stackDeploy(stackFile, stackTemplate, IMAGE_V2);
       waitUntil(
         "v2 update completed",
         90_000,
@@ -321,7 +320,7 @@ describe.skipIf(Boolean(reason))(
       );
 
       // 3. Broken deploy (v3) — fails healthcheck, Swarm automatically rolls back to v2 with stop-first
-      stackDeploy(stackFile, IMAGE_BROKEN);
+      stackDeploy(stackFile, stackTemplate, IMAGE_BROKEN);
       waitUntil(
         "v3 rollback_completed back to v2",
         180_000,
