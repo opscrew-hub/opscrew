@@ -20,7 +20,11 @@ import { workerName } from "../design/components";
 import { NO_WEB_RECREATE_NOTE } from "../design/plan";
 import { newPostgresOptions } from "../design/postgres-logins";
 import { migrationsInImage } from "../design/release";
-import { PUBLIC_PORTS_RECREATE_NOTE, SQLITE_RECREATE_NOTE } from "../design/strategy";
+import {
+  PUBLIC_PORTS_RECREATE_NOTE,
+  SQLITE_RECREATE_NOTE,
+  singleWebDeploy,
+} from "../design/strategy";
 import { declaredKinds, detectedKind } from "./facts";
 
 type Worker = DeployPlan["processes"]["workers"][number];
@@ -397,7 +401,7 @@ function overrideLines(declared: DeclaredApp, facts: ProjectFacts, file: string)
  * `plan` with `declared` applied over it (FR-6604, FR-6605): run after design's keep rules, so a
  * declared value wins over detection and over a value kept from the previous plan. It sets the
  * web process's port, health route, build folder, Dockerfile, release command, memory and body
- * size, and the public ports (a native game's where the plan's `portOffset` moves them,
+ * size, that it never runs twice, and the public ports (a native game's where the plan's `portOffset` moves them,
  * {@link movedGamePort}); merges the variables by name ({@link envWith}); makes a declared builder
  * the user's choice (`app.build.chosen: user`; design passes it to `chooseBuilder` first, so its
  * refusal applies) with the declared runtime and probe; and merges the components
@@ -473,6 +477,7 @@ export function applyDeclared(
   );
   const hasPublicPorts = (publicPorts !== undefined && publicPorts.length > 0) || hasCompanionPorts;
   const sqlite = merged.storage?.sqlite !== undefined && merged.deploy.strategy !== "recreate";
+  const single = own.single ?? merged.app.single ?? false;
   const applied = checked(
     DeployPlanSchema,
     {
@@ -484,6 +489,7 @@ export function applyDeclared(
           port,
           healthPath,
           healthCheck,
+          single: own.single,
           publicPorts,
           buildContext: own.buildContext,
           dockerfile: own.dockerfile,
@@ -496,19 +502,22 @@ export function applyDeclared(
         ...defined({ build: nextBuild }),
       },
       ...(noWeb ? { dns: { provider: "none", proxied: false } } : {}),
-      ...(noWeb && merged.deploy.strategy !== "recreate"
-        ? { deploy: { ...merged.deploy, strategy: "recreate", reason: NO_WEB_RECREATE_NOTE } }
-        : hasPublicPorts && merged.deploy.strategy !== "recreate"
-          ? {
-              deploy: {
-                ...merged.deploy,
-                strategy: "recreate",
-                reason: PUBLIC_PORTS_RECREATE_NOTE,
-              },
-            }
-          : sqlite
-            ? { deploy: { ...merged.deploy, strategy: "recreate", reason: SQLITE_RECREATE_NOTE } }
-            : {}),
+      // Over every other reason to recreate: it is the one that also keeps later changes out.
+      ...(single
+        ? { deploy: singleWebDeploy(merged.target, merged.deploy) }
+        : noWeb && merged.deploy.strategy !== "recreate"
+          ? { deploy: { ...merged.deploy, strategy: "recreate", reason: NO_WEB_RECREATE_NOTE } }
+          : hasPublicPorts && merged.deploy.strategy !== "recreate"
+            ? {
+                deploy: {
+                  ...merged.deploy,
+                  strategy: "recreate",
+                  reason: PUBLIC_PORTS_RECREATE_NOTE,
+                },
+              }
+            : sqlite
+              ? { deploy: { ...merged.deploy, strategy: "recreate", reason: SQLITE_RECREATE_NOTE } }
+              : {}),
     },
     "",
     file,

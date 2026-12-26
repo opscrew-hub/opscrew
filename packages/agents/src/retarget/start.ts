@@ -613,7 +613,11 @@ async function cloudSide(
       chosen.target.architecture === "arm" ? "arm64" : "amd64",
     ),
     deploy: {
-      ...deployStrategyFor(chosen, plan.storage?.sqlite !== undefined),
+      ...deployStrategyFor(
+        chosen,
+        plan.storage?.sqlite !== undefined,
+        plan.app.single !== undefined,
+      ),
       drainSeconds: plan.deploy.drainSeconds,
       ...snapshotSettings(plan.deploy),
     },

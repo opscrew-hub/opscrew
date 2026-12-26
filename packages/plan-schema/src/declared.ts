@@ -59,6 +59,7 @@ import {
   checkServiceVariablesUnique,
   ServiceVariablesSchema,
 } from "./service-variables";
+import { SingleWebSchema } from "./single-web";
 import { checkDeclaredStorageOverlap } from "./storage-volumes";
 
 /** The message for a field of the plan that only design sets. */
@@ -258,6 +259,9 @@ const DeclaredWebSchema = z
     healthCheck: HealthCheckSchema.optional().describe(
       "Health check for an app without a web process (process or command); never with port, healthPath or maxBodyMb.",
     ),
+    single: SingleWebSchema.optional().describe(
+      "true when the web process must never run twice: each deploy stops the old version before the new one starts; never with healthCheck.",
+    ),
     publicPorts: PublicPortsSchema.optional().describe(
       "Extra public TCP/UDP ports exposed on the server outside the web edge (such as mail or game ports).",
     ),
@@ -294,6 +298,14 @@ const DeclaredWebSchema = z
         path: ["healthCheck"],
         message:
           "is for an app without a web process; remove app.port, app.healthPath and app.maxBodyMb, or remove app.healthCheck",
+      });
+    }
+    if (app.healthCheck !== undefined && app.single !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["single"],
+        message:
+          "is for an app with a web process; remove app.single: the container of an app without one never runs twice anyway",
       });
     }
   });
