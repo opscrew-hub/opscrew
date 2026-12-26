@@ -1025,12 +1025,15 @@ through its own control, for more games than Arma Reforger.
     as the game compares it, so also without regard to case, or as a part of a name, where the game does;
   - the raw name, before any cleaning, matches the dialect's own anchored list of allowed characters in
     full. The list has only characters that the game's own parser takes literally in that place, shown from
-    its code or a client made for it at a fixed commit. It never has quotes, backslashes, `;`, `$`, `%`,
-    line breaks, control or direction characters, and the first character is a letter or a digit;
-  - a name with a space is allowed only where the game's quoting is shown the same way, and then the name
-    goes in quotes; a name the game could read as something else, such as a slot's number, an id or a
-    selector, is refused;
-  - any other name is refused, never cleaned, cut or escaped to fit. The answer says that this player's name
+    its code or a client made for it at a fixed commit;
+  - **quoting and escaping:** where the game's quotes or escapes are shown the same way, the agent uses them,
+    so that a space, a `;` or a quote in a name reaches the game as part of the name. The game must get back
+    exactly the name on its list. Without such evidence these characters stay off the list. Line breaks,
+    control and direction characters are never sent, in any game;
+  - a name the game could still read as something else, such as a slot's number, an id or a selector, is
+    refused;
+  - any other name is refused. Nothing is ever removed, replaced or cut to make it fit, because the result
+    could be another player's name. The answer says that this player's name
     can't be sent safely and nothing was sent;
   - the agent reads the list again afterwards: it is a success only if that player is gone (or the ban is
     there, or gone), otherwise `ambiguous`.
