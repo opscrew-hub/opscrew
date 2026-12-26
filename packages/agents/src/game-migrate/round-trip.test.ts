@@ -1,19 +1,25 @@
 /**
- * End-to-end fake-world test covering a catalog-like game server moving in BOTH directions:
- *   Docker -> native LinuxGSM (`design` -> refused by provision/render/workflows -> `game migrate
- *   --plan-only` -> `game migrate --approve` -> PR merge -> `game migrate --finish`)
- *   and then native LinuxGSM -> Docker (`design` -> `game migrate --plan-only` -> `prepare` ->
- *   Docker PR merge + held deploy -> `game migrate --plan-only` -> cutover `--approve` ->
- *   `game migrate --finish`).
+ * End-to-end fake-world tests covering a catalog-like game server moving in BOTH directions
+ * through the REAL `runDesign`, REAL `renderDeployment` / `renderWorkflowFiles`, and REAL
+ * `proposeRenderedDeployFiles` / `publishDeploySetup` against a real local git repository +
+ * `FakeGitHub` (issue #632, including review findings 1, 2, 10):
  *
- * Proves all 6 items of issue #632 working together with real `runDesign`, real
- * `renderDeployment` / `renderWorkflowFiles`, real deterministic migration ids (no `randomBytes`
- * override), catalog `agent` worker handling, and automatic agent path rebasing.
+ * 1. Full round-trip: Docker -> native (`design` -> refused by provision/render/workflows ->
+ *    `game migrate --plan-only` -> `game migrate --approve` -> real PR merge -> `--finish`) and
+ *    back native -> Docker (`design` -> `prepare` -> real PR merge carrying Docker `plan.yaml` ->
+ *    cutover -> `--finish`).
+ * 2. All 4 `--abort` matrix rows through real `publishDeploySetup`:
+ *    - Docker -> native abort before merge (names open PR to close, restores `[agent]` worker)
+ *    - Docker -> native abort after merge (publishes real Docker restore PR, restores `[agent]`)
+ *    - Native -> Docker abort before merge (removes marker before hold, restores `workers: []`)
+ *    - Native -> Docker abort after merge (publishes real native restore PR, restores `workers: []`)
  */
+import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import {
   DOCKER_LINUXGSM_ENV_PATHS,
   type GameMigrateInspectResult,
@@ -29,7 +35,7 @@ import {
   linuxGsmUser,
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
-import { sha256Hex } from "@opscrew/core";
+import { findExecutable, sha256Hex } from "@opscrew/core";
 import { materializeFixture } from "@opscrew/core/testing";
 import {
   type RenderedFile,
@@ -43,7 +49,6 @@ import {
   gameServerMigrationOf,
   gameServerRuntimeOf,
   readArtifact,
-  serializeArtifact,
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
@@ -52,19 +57,25 @@ import { runDesign } from "../design/run";
 import { previewDeploymentFiles, runProvision } from "../provision";
 import { deploymentRenderContext } from "../provision/render";
 import { updateWorkflows } from "../provision/workflows-update";
-import type { DeployFilesProposal } from "../retarget/steps";
-import { prepareRenderedFile } from "../shared";
+import { gitClient, prepareRenderedFile } from "../shared";
 import { provisionedPlanSha256 } from "../shared/provisioned-plan";
-import { createTestPhaseDeps, euCatalog, makeRequirements, SERVER_IPV4 } from "../testing";
+import {
+  createTestPhaseDeps,
+  euCatalog,
+  FakeGitHub,
+  makeRequirements,
+  projectRunner,
+  SERVER_IPV4,
+} from "../testing";
 import { a2sConnectionRefused, buildA2sInfoReply, createFakeA2sSockets } from "./__fixtures__/a2s";
 import { FakeMigrationGitHub } from "./__fixtures__/plans";
-import { finishGameMigration, type GameMigrationEndHostApi } from "./end";
+import { abortGameMigration, finishGameMigration, type GameMigrationEndHostApi } from "./end";
 import { type PinnedBranchSnapshot, runGameMigration } from "./run";
 
+const execFileAsync = promisify(execFile);
 const EXAMPLES = fileURLToPath(new URL("../../../../examples/", import.meta.url));
 const IMAGE_DIGEST = `sha256:${"a".repeat(64)}`;
 const ARCHIVE_SHA = "b".repeat(64);
-const COMMIT_SHA = "c".repeat(40);
 const FAKE_REMOTE: RemoteExec = {
   host: SERVER_IPV4,
   run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
@@ -76,6 +87,24 @@ afterEach(async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+async function runGitRaw(cwd: string, ...args: string[]): Promise<string> {
+  const { stdout } = await execFileAsync("git", args, {
+    cwd,
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: "OpsCrew Test",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "OpsCrew Test",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+    },
+  });
+  return stdout;
+}
+
+async function runGit(cwd: string, ...args: string[]): Promise<string> {
+  return (await runGitRaw(cwd, ...args)).trim();
+}
 
 /**
  * Stateful fake server simulating BOTH runtimes across multiple consecutive migrations of one app.
@@ -119,9 +148,9 @@ class RoundTripFakeServer {
     readonly serverScript: string,
   ) {}
 
-  private assertExclusive(where: string) {
+  assertExclusive(step: string): void {
     if (this.dockerRunning && this.nativeRunning) {
-      throw new Error(`Docker and native ran simultaneously at ${where}`);
+      throw new Error(`SC-9202 violation during ${step}: Docker and native ran simultaneously`);
     }
   }
 
@@ -357,6 +386,23 @@ class RoundTripFakeServer {
             } else if (phase === "settle") {
               this.marker = "absent";
               recordEv("settle");
+            } else if (phase === "release") {
+              if (fromRuntime === "docker") {
+                this.nativeRunning = false;
+                this.marker = "absent";
+                this.dockerRunning = true;
+              } else {
+                const existing = this.statesById.get(id);
+                const held = existing?.events.some((e) => e.phase === "hold") ?? false;
+                if (!held) {
+                  this.marker = "absent";
+                } else {
+                  this.dockerRunning = false;
+                  this.marker = "empty";
+                  this.nativeRunning = true;
+                }
+              }
+              recordEv("release");
             } else if (phase === "purge-source") {
               if (step.params.guardOnly !== true) {
                 if (fromRuntime === "docker") this.dockerDataPresent = false;
@@ -394,419 +440,816 @@ class RoundTripFakeServer {
   }
 }
 
-describe("end-to-end fake-world game runtime migration in BOTH directions (issue #632)", () => {
-  it("runs design -> game migrate -> --finish from Docker to native AND back to Docker on a catalog-like game", async () => {
-    const root = await mkdtemp(join(tmpdir(), "opscrew-game-roundtrip-"));
-    dirs.push(root);
-    await materializeFixture(join(EXAMPLES, "express-api"), root);
-    await writeFile(join(root, "Dockerfile"), "FROM gameservermanagers/gameserver:armar\n");
+const DOCKER_DECLARED = [
+  "schemaVersion: 1",
+  "app:",
+  "  healthCheck: { kind: process }",
+  "  build: { builder: own-dockerfile }",
+  "  dockerfile: Dockerfile",
+  "  publicPorts:",
+  "    - { port: 2001, protocol: udp, purpose: Game traffic }",
+  "    - { port: 17777, protocol: udp, purpose: A2S query }",
+  "processes:",
+  "  workers:",
+  '    - { name: agent, command: "node agent.mjs", memoryMb: 128, enabled: true }',
+];
 
-    const deps = await createTestPhaseDeps({
-      root,
-      version: "0.2.18",
-      interactive: false,
-    });
-    await runAnalyze(deps, { ai: false });
-    await writeArtifact(
-      "requirements",
-      deps.paths.files.requirements,
-      makeRequirements({
-        provider: "hetzner",
-        region: "eu-central",
-        domain: undefined,
-        dnsProvider: "none",
-        budgetMonthly: { amount: 40, currency: "EUR" },
-      }),
-    );
+async function setupRoundTripWorld() {
+  const base = await mkdtemp(join(tmpdir(), "opscrew-game-roundtrip-"));
+  dirs.push(base);
+  const remoteDir = join(base, "origin.git");
+  const root = join(base, "repo");
+  await mkdir(remoteDir, { recursive: true });
+  await mkdir(root, { recursive: true });
+  await runGit(remoteDir, "init", "--bare", "-b", "main");
+  await runGit(root, "init", "-b", "main");
+  await runGit(root, "remote", "add", "origin", remoteDir);
 
-    const writeDeclaredYaml = async (lines: string[]) => {
-      await mkdir(join(root, "opscrew"), { recursive: true });
-      await writeFile(join(root, "opscrew", "declared.yaml"), `${lines.join("\n")}\n`, "utf8");
-    };
+  await materializeFixture(join(EXAMPLES, "express-api"), root);
+  await writeFile(join(root, "Dockerfile"), "FROM gameservermanagers/gameserver:armar\n");
 
-    const dockerDeclared = [
-      "schemaVersion: 1",
-      "app:",
-      "  healthCheck: { kind: process }",
-      "  build: { builder: own-dockerfile }",
-      "  dockerfile: Dockerfile",
-      "  publicPorts:",
-      "    - { port: 2001, protocol: udp, purpose: Game traffic }",
-      "    - { port: 17777, protocol: udp, purpose: A2S query }",
-      "processes:",
-      "  workers:",
-      '    - { name: agent, command: "node agent.mjs", memoryMb: 128, enabled: true }',
-    ];
-    await writeDeclaredYaml(dockerDeclared);
+  const deps = await createTestPhaseDeps({
+    root,
+    version: "0.2.18",
+    interactive: false,
+    runner: projectRunner(),
+  });
+  await runAnalyze(deps, { ai: false });
+  await writeArtifact(
+    "requirements",
+    deps.paths.files.requirements,
+    makeRequirements({
+      provider: "hetzner",
+      region: "eu-central",
+      domain: undefined,
+      dnsProvider: "none",
+      budgetMonthly: { amount: 40, currency: "EUR" },
+    }),
+  );
 
-    // Initial deployed Docker catalog game (with `agent` worker, worldDir, writableConfigs, buildMarkerPath, query).
-    const initialDesign = await runDesign(deps, { catalog: euCatalog() });
-    const dockerBase = DeployPlanSchema.parse({
-      ...initialDesign.plan,
-      deploy: { ...initialDesign.plan.deploy, strategy: "recreate" },
-      gameServer: {
-        runtime: "docker",
-        agent: {
-          enabled: true,
-          dataDir: "data",
-          appDataPath: "/data",
-          console: "linuxgsm",
-          worldDir: "serverfiles/profile",
-          allowedActions: [
-            "status",
-            "start",
-            "stop",
-            "restart",
-            "console-command",
-            "config-edit",
-            "world-backup",
-            "game-update",
-          ],
-          writableConfigs: [
-            {
-              path: "serverfiles/armarserver_config.json",
-              format: "json",
-              fields: [
-                {
-                  pointer: "/game/maxPlayers",
-                  type: "integer",
-                  access: "read-write",
-                  min: 1,
-                  max: 128,
-                },
-              ],
-            },
-            {
-              path: "custom-home.ini",
-              format: "ini",
-              fields: [
-                {
-                  pointer: "/Server/MaxPlayers",
-                  type: "integer",
-                  access: "read-write",
-                  min: 1,
-                  max: 128,
-                },
-              ],
-            },
-          ],
-          backupLimits: { dir: "worlds", maxCount: 7, minFreeDiskMb: 1024 },
-          updateLimits: {
-            requireBackupFirst: true,
-            minIntervalSeconds: 300,
-            minFreeDiskMb: 1024,
-            buildMarkerPath: "serverfiles/version.txt",
+  const writeDeclaredYaml = async (lines: string[]) => {
+    await mkdir(join(root, "opscrew"), { recursive: true });
+    await writeFile(join(root, "opscrew", "declared.yaml"), `${lines.join("\n")}\n`, "utf8");
+  };
+
+  await writeDeclaredYaml(DOCKER_DECLARED);
+
+  // Initial deployed Docker catalog game (with `agent` worker, worldDir, writableConfigs, buildMarkerPath, query).
+  const initialDesign = await runDesign(deps, { catalog: euCatalog() });
+  const dockerBase = DeployPlanSchema.parse({
+    ...initialDesign.plan,
+    deploy: { ...initialDesign.plan.deploy, strategy: "recreate" },
+    gameServer: {
+      runtime: "docker",
+      agent: {
+        enabled: true,
+        dataDir: "data",
+        appDataPath: "/data",
+        console: "linuxgsm",
+        worldDir: "serverfiles/profile",
+        allowedActions: [
+          "status",
+          "start",
+          "stop",
+          "restart",
+          "console-command",
+          "config-edit",
+          "world-backup",
+          "game-update",
+        ],
+        writableConfigs: [
+          {
+            path: "serverfiles/armarserver_config.json",
+            format: "json",
+            fields: [
+              {
+                pointer: "/game/maxPlayers",
+                type: "integer",
+                access: "read-write",
+                min: 1,
+                max: 128,
+              },
+            ],
           },
-          query: { protocol: "a2s", port: 17777 },
+          {
+            path: "custom-home.ini",
+            format: "ini",
+            fields: [
+              {
+                pointer: "/Server/MaxPlayers",
+                type: "integer",
+                access: "read-write",
+                min: 1,
+                max: 128,
+              },
+            ],
+          },
+        ],
+        backupLimits: { dir: "worlds", maxCount: 7, minFreeDiskMb: 1024 },
+        updateLimits: {
+          requireBackupFirst: true,
+          minIntervalSeconds: 300,
+          minFreeDiskMb: 1024,
+          buildMarkerPath: "serverfiles/version.txt",
         },
+        query: { protocol: "a2s", port: 17777 },
       },
-      deployment: { ...initialDesign.plan.deployment, lastApplyAt: "2026-12-01T00:00:00.000Z" },
-    });
-    const deployedDocker = DeployPlanSchema.parse({
-      ...dockerBase,
-      deployment: {
-        ...dockerBase.deployment,
-        provisionedPlanSha256: provisionedPlanSha256(dockerBase, deps.version),
-        provisionedBy: deps.version,
-      },
-    });
-    await writeArtifact("plan", deps.paths.files.plan, deployedDocker);
+    },
+    deployment: { ...initialDesign.plan.deployment, lastApplyAt: "2026-12-01T00:00:00.000Z" },
+  });
+  const deployedDocker = DeployPlanSchema.parse({
+    ...dockerBase,
+    deployment: {
+      ...dockerBase.deployment,
+      provisionedPlanSha256: provisionedPlanSha256(dockerBase, deps.version),
+      provisionedBy: deps.version,
+    },
+  });
+  await writeArtifact("plan", deps.paths.files.plan, deployedDocker);
 
-    // Real rendered files helper using `@opscrew/iac-templates` (proves zero render errors!).
-    const renderRealFiles = async (plan: DeployPlan) => {
-      const ctx = await deploymentRenderContext(deps, {
-        plan,
-        requirements: undefined,
-        github: { owner: "acme", repo: "armar-game" },
-        deployPublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey opscrew",
-        cloudflare: undefined,
-      });
-      const files = [...renderDeployment(plan, ctx), ...renderWorkflowFiles(plan, ctx)];
-      const byPath = new Map(files.map((f) => [f.path, f]));
-      return [...byPath.values()];
+  // Real rendered files helper using `@opscrew/iac-templates` (proves zero render errors!).
+  const renderRealFiles = async (plan: DeployPlan): Promise<readonly RenderedFile[]> => {
+    const ctx = await deploymentRenderContext(deps, {
+      plan,
+      requirements: undefined,
+      github: { owner: "acme", repo: "armar-game" },
+      deployPublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey opscrew",
+      cloudflare: undefined,
+    });
+    const files = [...renderDeployment(plan, ctx), ...renderWorkflowFiles(plan, ctx)];
+    const byPath = new Map(files.map((f) => [f.path, f]));
+    return [...byPath.values()];
+  };
+
+  // Write initial Docker deploy files and commit everything to real `main` + push to bare `origin`.
+  const initFiles = await renderRealFiles(deployedDocker);
+  for (const f of initFiles) {
+    const prepared = prepareRenderedFile(f, undefined, deps.version);
+    await mkdir(dirname(join(root, f.path)), { recursive: true });
+    await writeFile(join(root, f.path), prepared.content, "utf8");
+  }
+  await runGit(root, "add", "-A");
+  await runGit(root, "commit", "-q", "-m", "initial deployed docker catalog game");
+  await runGit(root, "push", "-q", "-u", "origin", "main");
+
+  const planReader = new FakeMigrationGitHub();
+  planReader.setPlan("main", "opscrew/plan.yaml", deployedDocker);
+  const fakeGitHubApi = new FakeGitHub();
+
+  const server = new RoundTripFakeServer(deployedDocker.app.name, "armarserver");
+  const initBounds = renderGameAgentBounds(deployedDocker);
+  server.boundsSha256 = initBounds ? sha256Hex(initBounds.content) : undefined;
+
+  let nowMs = Date.parse("2026-12-26T12:00:00.000Z");
+
+  /** Reads committed files directly from the real `main` branch in git! */
+  const readMainSnapshot = async (): Promise<PinnedBranchSnapshot> => {
+    const commitSha = await runGit(root, "rev-parse", "main");
+    return {
+      commitSha,
+      read: async (path: string) => {
+        try {
+          return await runGitRaw(root, "show", `main:${path}`);
+        } catch {
+          return undefined;
+        }
+      },
     };
+  };
 
-    // Seed fake GitHub deploy branch with the deployed Docker plan + rendered Docker files.
-    const branchFiles = new Map<string, string>();
-    const github = new FakeMigrationGitHub();
-    const applyFileToBranch = async (f: RenderedFile) => {
-      const prepared = prepareRenderedFile(f, branchFiles.get(f.path), deps.version);
-      branchFiles.set(f.path, prepared.content);
+  /**
+   * Simulates merging the pull request that REAL `publishDeploySetup` opened on `FakeGitHub`:
+   * merges the PR branch into `main`, optionally commits the working `plan.yaml` onto `main`
+   * (so `main` holds the merged plan too), pushes `origin main`, and deletes the PR branch.
+   */
+  const mergePublishedPr = async (planForMain?: DeployPlan) => {
+    expect(fakeGitHubApi.pulls.length).toBeGreaterThan(0);
+    const pr = fakeGitHubApi.pulls[fakeGitHubApi.pulls.length - 1];
+    if (pr === undefined) throw new Error("expected an open pull request");
+    // Keep any uncommitted working-tree plan.yaml so checkout/merge stays clean.
+    const workingPlan = await readFile(deps.paths.files.plan, "utf8");
+    const workingDeclared = await readFile(deps.paths.files.declared, "utf8");
+    await runGit(root, "checkout", "--", "opscrew/plan.yaml", "opscrew/declared.yaml");
+    await runGit(root, "checkout", "-q", "main");
+    await runGit(root, "merge", "-q", "--no-edit", pr.head);
+    if (planForMain !== undefined) {
+      await writeArtifact("plan", deps.paths.files.plan, planForMain);
+      await runGit(root, "add", "opscrew/plan.yaml");
+      const status = await runGit(root, "status", "--porcelain", "opscrew/plan.yaml");
+      if (status !== "") {
+        await runGit(root, "commit", "-q", "-m", "merge plan.yaml with runtime update");
+      }
+      planReader.setPlan("main", "opscrew/plan.yaml", planForMain);
+    } else {
+      const mainPlan = await readArtifact("plan", deps.paths.files.plan);
+      planReader.setPlan("main", "opscrew/plan.yaml", mainPlan);
+    }
+    await runGit(root, "push", "-q", "origin", "main");
+    await runGit(root, "branch", "-q", "-D", pr.head);
+    await writeFile(deps.paths.files.plan, workingPlan, "utf8");
+    await writeFile(deps.paths.files.declared, workingDeclared, "utf8");
+    fakeGitHubApi.pulls.length = 0;
+  };
+
+  /** Syncs a finished plan + its rendered deploy files onto `main` cleanly. */
+  const commitPlanAndFilesToMain = async (plan: DeployPlan) => {
+    const workingDeclared = await readFile(deps.paths.files.declared, "utf8");
+    const currentBranch = await runGit(root, "rev-parse", "--abbrev-ref", "HEAD");
+    if (currentBranch !== "main") {
+      await runGit(root, "checkout", "-q", "main");
+    }
+    await writeArtifact("plan", deps.paths.files.plan, plan);
+    const files = await renderRealFiles(plan);
+    for (const f of files) {
+      const prepared = prepareRenderedFile(f, undefined, deps.version);
       await mkdir(dirname(join(root, f.path)), { recursive: true });
       await writeFile(join(root, f.path), prepared.content, "utf8");
-    };
-    const syncBranch = async (plan: DeployPlan) => {
-      const planYaml = serializeArtifact("plan", plan);
-      github.setPlan(plan.cicd.branch, "opscrew/plan.yaml", plan);
-      branchFiles.set("opscrew/plan.yaml", planYaml);
-      const files = await renderRealFiles(plan);
-      for (const f of files) {
-        await applyFileToBranch(f);
-      }
-    };
-    await syncBranch(deployedDocker);
-
-    const server = new RoundTripFakeServer(deployedDocker.app.name, "armarserver");
-    const initBounds = renderGameAgentBounds(deployedDocker);
-    server.boundsSha256 = initBounds ? sha256Hex(initBounds.content) : undefined;
-
-    let nowMs = Date.parse("2026-12-26T12:00:00.000Z");
-    let pendingPrFiles: readonly RenderedFile[] = [];
-    const proposedPrs: string[] = [];
-
-    const makeServices = () => ({
-      host: server.asHostApi(),
-      createSocket: server.a2s.createSocket,
-      a2sDeadlineMs: 50,
-      now: () => nowMs,
-      sleep: async (ms: number) => {
-        nowMs += ms;
-      },
-      readBranchSnapshot: async (): Promise<PinnedBranchSnapshot> => ({
-        commitSha: COMMIT_SHA,
-        read: async (path) => branchFiles.get(path),
-      }),
-      renderDeployFiles: renderRealFiles,
-      proposeDeployFiles: async ({
-        files,
-        branch,
-      }: {
-        plan: DeployPlan;
-        files: readonly RenderedFile[];
-        branch: string;
-      }): Promise<DeployFilesProposal> => {
-        pendingPrFiles = files;
-        const prUrl = `https://github.com/acme/armar-game/pull/${proposedPrs.length + 1}`;
-        proposedPrs.push(prUrl);
-        return { kind: "proposed", branch, prUrl, merge: `Merge ${prUrl}` };
-      },
-      runDeployWorkflow: async ({ plan }: { plan: DeployPlan }) => {
-        server.dockerRunning = true;
-        const bounds = renderGameAgentBounds(plan);
-        server.boundsSha256 = bounds ? sha256Hex(bounds.content) : undefined;
-      },
-    });
-
-    const mergePendingPr = async (planForBranch: DeployPlan) => {
-      for (const f of pendingPrFiles) {
-        await applyFileToBranch(f);
-      }
-      github.setPlan(planForBranch.cicd.branch, "opscrew/plan.yaml", planForBranch);
-      branchFiles.set("opscrew/plan.yaml", serializeArtifact("plan", planForBranch));
-      pendingPrFiles = [];
-    };
-
-    // =========================================================================
-    // DIRECTION 1: Docker -> native LinuxGSM
-    // =========================================================================
-    await writeDeclaredYaml([
-      ...dockerDeclared,
-      "game:",
-      "  runtime: linuxgsm",
-      "  linuxgsm: { serverScript: armarserver }",
-    ]);
-    const designedNative = await runDesign(deps, { catalog: euCatalog() });
-    expect(designedNative.plan.gameServer?.runtime).toBe("linuxgsm");
-    expect(designedNative.plan.processes.workers).toEqual([]);
-    expect(designedNative.plan.gameServer?.agent?.worldDir).toBe("profile");
-
-    // Operational commands refuse to apply the unmigrated Docker -> native switch!
-    for (const attempt of [
-      () => runProvision(deps, { planOnly: true }),
-      () => runProvision(deps),
-      () => previewDeploymentFiles(deps),
-      () => updateWorkflows(deps),
-    ]) {
-      await expect(attempt()).rejects.toMatchObject({
-        code: "PHASE_PRECONDITION",
-        hint: expect.stringContaining("opscrew game migrate"),
-      });
     }
+    await runGit(root, "add", "-A");
+    const status = await runGit(root, "status", "--porcelain");
+    if (status !== "") {
+      await runGit(root, "commit", "-q", "-m", "sync finished runtime on main");
+    }
+    await runGit(root, "push", "-q", "origin", "main");
+    planReader.setPlan("main", "opscrew/plan.yaml", plan);
+    await writeFile(deps.paths.files.declared, workingDeclared, "utf8");
+  };
 
-    // `game migrate --plan-only` (deterministic id, NO randomBytes override!)
-    const preview1 = await runGameMigration(deps, {
-      github,
+  /**
+   * Services wired to the REAL `proposeRenderedDeployFiles` / `publishDeploySetup` (NO
+   * `proposeDeployFiles` mock!) via real `gitClient(deps)` + `FakeGitHub`.
+   */
+  const makeServices = () => ({
+    host: server.asHostApi(),
+    git: gitClient(deps),
+    githubSetup: {
+      api: fakeGitHubApi,
       owner: "acme",
       repo: "armar-game",
-      remote: FAKE_REMOTE,
-      hostAddress: SERVER_IPV4,
-      otherApps: [],
-      planOnly: true,
-      services: makeServices(),
-    });
-    expect(preview1.outcome).toBe("plan-only");
-    const id1 = preview1.migrationId;
-    expect(id1).toMatch(/^m-[0-9]{8}-[0-9a-f]{6}$/);
-
-    // Approve using exact hashes printed by `--plan-only`!
-    const cutover1 = await runGameMigration(deps, {
-      github,
-      owner: "acme",
-      repo: "armar-game",
-      remote: FAKE_REMOTE,
-      hostAddress: SERVER_IPV4,
-      otherApps: [],
-      approveHashes: preview1.plans.filter((p) => p.hasChanges).map((p) => p.hash),
-      services: makeServices(),
-    });
-    expect(cutover1.outcome).toBe("cut-over");
-    expect(cutover1.migrationId).toBe(id1);
-    expect(server.nativeRunning).toBe(true);
-    expect(server.dockerRunning).toBe(false);
-    expect(pendingPrFiles.length).toBeGreaterThan(0);
-
-    // Merge the native PR on the fake branch.
-    const planAfterCutover1 = await readArtifact("plan", deps.paths.files.plan);
-    await mergePendingPr(planAfterCutover1);
-
-    // `--finish --plan-only` -> `--finish --approve --confirm`
-    const finishPreview1 = await finishGameMigration(deps, {
-      github,
-      owner: "acme",
-      repo: "armar-game",
-      remote: FAKE_REMOTE,
-      hostAddress: SERVER_IPV4,
-      planOnly: true,
-      services: makeServices(),
-    });
-    expect(finishPreview1.outcome).toBe("plan-only");
-
-    const finish1 = await finishGameMigration(deps, {
-      github,
-      owner: "acme",
-      repo: "armar-game",
-      remote: FAKE_REMOTE,
-      hostAddress: SERVER_IPV4,
-      confirm: deployedDocker.app.name,
-      approveHashes: finishPreview1.plans.filter((p) => p.hasChanges).map((p) => p.hash),
-      services: makeServices(),
-    });
-    expect(finish1.outcome).toBe("finished");
-    expect(server.dockerDataPresent).toBe(false);
-    expect(server.nativeRunning).toBe(true);
-
-    const finishedNativePlan = await readArtifact("plan", deps.paths.files.plan);
-    expect(gameServerRuntimeOf(finishedNativePlan)).toBe("linuxgsm");
-    expect(gameServerMigrationOf(finishedNativePlan)).toBeUndefined();
-    expect(finishedNativePlan.deployment.provisionedPlanSha256).toBe(
-      provisionedPlanSha256(finishedNativePlan, deps.version),
-    );
-    await syncBranch(finishedNativePlan);
-
-    // =========================================================================
-    // DIRECTION 2: native LinuxGSM -> Docker
-    // =========================================================================
-    await writeDeclaredYaml([
-      ...dockerDeclared,
-      "game:",
-      "  runtime: docker",
-      "  console: linuxgsm",
-    ]);
-    const designedDocker = await runDesign(deps, { catalog: euCatalog() });
-    expect(designedDocker.plan.gameServer?.runtime).toBe("docker");
-    expect(designedDocker.plan.processes.workers.map((w) => w.name)).toEqual(["agent"]);
-    expect(designedDocker.plan.gameServer?.agent?.appDataPath).toBe("/data");
-    expect(designedDocker.plan.gameServer?.agent?.worldDir).toBe("serverfiles/profile");
-    expect(designedDocker.plan.gameServer?.agent?.updateLimits?.buildMarkerPath).toBe(
-      "serverfiles/version.txt",
-    );
-
-    // First run (prepare): `--plan-only` -> `--approve`
-    const prepPreview = await runGameMigration(deps, {
-      github,
-      owner: "acme",
-      repo: "armar-game",
-      remote: FAKE_REMOTE,
-      hostAddress: SERVER_IPV4,
-      otherApps: [],
-      planOnly: true,
-      services: makeServices(),
-    });
-    expect(prepPreview.outcome).toBe("plan-only");
-    const id2 = prepPreview.migrationId;
-    expect(id2).toMatch(/^m-[0-9]{8}-[0-9a-f]{6}$/);
-    expect(id2).not.toBe(id1);
-
-    const prepared = await runGameMigration(deps, {
-      github,
-      owner: "acme",
-      repo: "armar-game",
-      remote: FAKE_REMOTE,
-      hostAddress: SERVER_IPV4,
-      otherApps: [],
-      approveHashes: prepPreview.plans.filter((p) => p.hasChanges).map((p) => p.hash),
-      services: makeServices(),
-    });
-    expect(prepared.outcome).toBe("pr-pending");
-    expect(prepared.migrationId).toBe(id2);
-    expect(server.marker).toBe("empty");
-    expect(server.nativeRunning).toBe(true);
-    expect(server.dockerRunning).toBe(false);
-
-    // Merge the Docker PR + simulate held Docker deploy pulling image.
-    await mergePendingPr(finishedNativePlan);
-    server.deployedImageDigest = IMAGE_DIGEST;
-
-    // Second run (cutover): `--plan-only` -> `--approve`
-    const preview2 = await runGameMigration(deps, {
-      github,
-      owner: "acme",
-      repo: "armar-game",
-      remote: FAKE_REMOTE,
-      hostAddress: SERVER_IPV4,
-      otherApps: [],
-      planOnly: true,
-      services: makeServices(),
-    });
-    expect(preview2.outcome).toBe("plan-only");
-    expect(preview2.migrationId).toBe(id2);
-
-    const cutover2 = await runGameMigration(deps, {
-      github,
-      owner: "acme",
-      repo: "armar-game",
-      remote: FAKE_REMOTE,
-      hostAddress: SERVER_IPV4,
-      otherApps: [],
-      approveHashes: preview2.plans.filter((p) => p.hasChanges).map((p) => p.hash),
-      services: makeServices(),
-    });
-    expect(cutover2.outcome).toBe("cut-over");
-    expect(cutover2.migrationId).toBe(id2);
-    expect(server.dockerRunning).toBe(true);
-    expect(server.nativeRunning).toBe(false);
-    expect(server.marker).toBe("absent");
-
-    // `--finish --plan-only` -> `--finish --approve --confirm`
-    const finishPreview2 = await finishGameMigration(deps, {
-      github,
-      owner: "acme",
-      repo: "armar-game",
-      remote: FAKE_REMOTE,
-      hostAddress: SERVER_IPV4,
-      planOnly: true,
-      services: makeServices(),
-    });
-    expect(finishPreview2.outcome).toBe("plan-only");
-
-    const finish2 = await finishGameMigration(deps, {
-      github,
-      owner: "acme",
-      repo: "armar-game",
-      remote: FAKE_REMOTE,
-      hostAddress: SERVER_IPV4,
-      confirm: deployedDocker.app.name,
-      approveHashes: finishPreview2.plans.filter((p) => p.hasChanges).map((p) => p.hash),
-      services: makeServices(),
-    });
-    expect(finish2.outcome).toBe("finished");
-    expect(server.nativeDataPresent).toBe(false);
-    expect(server.dockerRunning).toBe(true);
-
-    const finalDockerPlan = await readArtifact("plan", deps.paths.files.plan);
-    expect(gameServerRuntimeOf(finalDockerPlan)).toBe("docker");
-    expect(gameServerMigrationOf(finalDockerPlan)).toBeUndefined();
-    expect(finalDockerPlan.processes.workers.map((w) => w.name)).toEqual(["agent"]);
-    expect(await readFile(deps.paths.files.plan, "utf8")).toContain("runtime: docker");
+      defaultBranch: "main",
+    },
+    createSocket: server.a2s.createSocket,
+    a2sDeadlineMs: 50,
+    now: () => nowMs,
+    sleep: async (ms: number) => {
+      nowMs += ms;
+    },
+    readBranchSnapshot: readMainSnapshot,
+    renderDeployFiles: renderRealFiles,
+    findOpenPullRequest: async () => {
+      const idx = fakeGitHubApi.pulls.length - 1;
+      const open = idx >= 0 ? fakeGitHubApi.pulls[idx] : undefined;
+      return open === undefined
+        ? undefined
+        : {
+            url: `https://github.com/acme/armar-game/pull/${idx + 1}`,
+            number: idx + 1,
+            title: open.title,
+          };
+    },
+    runDeployWorkflow: async ({ plan }: { plan: DeployPlan }) => {
+      server.dockerRunning = true;
+      const bounds = renderGameAgentBounds(plan);
+      server.boundsSha256 = bounds ? sha256Hex(bounds.content) : undefined;
+    },
   });
-});
+
+  return {
+    root,
+    deps,
+    deployedDocker,
+    planReader,
+    fakeGitHubApi,
+    server,
+    writeDeclaredYaml,
+    mergePublishedPr,
+    commitPlanAndFilesToMain,
+    makeServices,
+  };
+}
+
+describe.skipIf(!findExecutable("git"))(
+  "end-to-end fake-world game runtime migration in BOTH directions through real publishDeploySetup (issue #632)",
+  () => {
+    it("runs design -> game migrate -> real PR -> --finish from Docker to native AND back to Docker on a catalog-like game", async () => {
+      const w = await setupRoundTripWorld();
+
+      // =========================================================================
+      // DIRECTION 1: Docker -> native LinuxGSM
+      // =========================================================================
+      await w.writeDeclaredYaml([
+        ...DOCKER_DECLARED,
+        "game:",
+        "  runtime: linuxgsm",
+        "  linuxgsm: { serverScript: armarserver }",
+      ]);
+      const designedNative = await runDesign(w.deps, { catalog: euCatalog() });
+      expect(designedNative.plan.gameServer?.runtime).toBe("linuxgsm");
+      expect(designedNative.plan.processes.workers).toEqual([]);
+      expect(designedNative.plan.gameServer?.agent?.worldDir).toBe("profile");
+
+      // Operational commands refuse to apply the unmigrated Docker -> native switch!
+      for (const attempt of [
+        () => runProvision(w.deps, { planOnly: true }),
+        () => runProvision(w.deps),
+        () => previewDeploymentFiles(w.deps),
+        () => updateWorkflows(w.deps),
+      ]) {
+        await expect(attempt()).rejects.toMatchObject({
+          code: "PHASE_PRECONDITION",
+          hint: expect.stringContaining("opscrew game migrate"),
+        });
+      }
+
+      // `game migrate --plan-only` (deterministic id, NO randomBytes override!)
+      const preview1 = await runGameMigration(w.deps, {
+        github: w.planReader,
+        owner: "acme",
+        repo: "armar-game",
+        remote: FAKE_REMOTE,
+        hostAddress: SERVER_IPV4,
+        otherApps: [],
+        planOnly: true,
+        services: w.makeServices(),
+      });
+      expect(preview1.outcome).toBe("plan-only");
+      const id1 = preview1.migrationId;
+      expect(id1).toMatch(/^m-[0-9]{8}-[0-9a-f]{6}$/);
+
+      // Approve using exact hashes printed by `--plan-only`; publishes PR via REAL publishDeploySetup!
+      const cutover1 = await runGameMigration(w.deps, {
+        github: w.planReader,
+        owner: "acme",
+        repo: "armar-game",
+        remote: FAKE_REMOTE,
+        hostAddress: SERVER_IPV4,
+        otherApps: [],
+        approveHashes: preview1.plans.filter((p) => p.hasChanges).map((p) => p.hash),
+        services: w.makeServices(),
+      });
+      expect(cutover1.outcome).toBe("cut-over");
+      expect(cutover1.migrationId).toBe(id1);
+      expect(w.server.nativeRunning).toBe(true);
+      expect(w.server.dockerRunning).toBe(false);
+      // Real publishDeploySetup opened a pull request on FakeGitHub!
+      expect(w.fakeGitHubApi.pulls).toHaveLength(1);
+      expect(cutover1.proposal?.kind).toBe("proposed");
+
+      // Merge the real native PR on `main` (carrying native `plan.yaml`).
+      const planAfterCutover1 = await readArtifact("plan", w.deps.paths.files.plan);
+      await w.mergePublishedPr(planAfterCutover1);
+
+      // `--finish --plan-only` -> `--finish --approve --confirm`
+      const finishPreview1 = await finishGameMigration(w.deps, {
+        github: w.planReader,
+        owner: "acme",
+        repo: "armar-game",
+        remote: FAKE_REMOTE,
+        hostAddress: SERVER_IPV4,
+        planOnly: true,
+        services: w.makeServices(),
+      });
+      expect(finishPreview1.outcome).toBe("plan-only");
+
+      const finish1 = await finishGameMigration(w.deps, {
+        github: w.planReader,
+        owner: "acme",
+        repo: "armar-game",
+        remote: FAKE_REMOTE,
+        hostAddress: SERVER_IPV4,
+        confirm: w.deployedDocker.app.name,
+        approveHashes: finishPreview1.plans.filter((p) => p.hasChanges).map((p) => p.hash),
+        services: w.makeServices(),
+      });
+      expect(finish1.outcome).toBe("finished");
+      expect(w.server.dockerDataPresent).toBe(false);
+      expect(w.server.nativeRunning).toBe(true);
+
+      const finishedNativePlan = await readArtifact("plan", w.deps.paths.files.plan);
+      expect(gameServerRuntimeOf(finishedNativePlan)).toBe("linuxgsm");
+      expect(gameServerMigrationOf(finishedNativePlan)).toBeUndefined();
+      expect(finishedNativePlan.deployment.provisionedPlanSha256).toBe(
+        provisionedPlanSha256(finishedNativePlan, w.deps.version),
+      );
+      if (w.fakeGitHubApi.pulls.length > 0) {
+        await w.mergePublishedPr(finishedNativePlan);
+      } else {
+        await w.commitPlanAndFilesToMain(finishedNativePlan);
+      }
+
+      // =========================================================================
+      // DIRECTION 2: native LinuxGSM -> Docker
+      // =========================================================================
+      await w.writeDeclaredYaml([
+        ...DOCKER_DECLARED,
+        "game:",
+        "  runtime: docker",
+        "  console: linuxgsm",
+      ]);
+      const designedDocker = await runDesign(w.deps, { catalog: euCatalog() });
+      expect(designedDocker.plan.gameServer?.runtime).toBe("docker");
+      expect(designedDocker.plan.processes.workers.map((wk) => wk.name)).toEqual(["agent"]);
+      expect(designedDocker.plan.gameServer?.agent?.appDataPath).toBe("/data");
+      expect(designedDocker.plan.gameServer?.agent?.worldDir).toBe("serverfiles/profile");
+      expect(designedDocker.plan.gameServer?.agent?.updateLimits?.buildMarkerPath).toBe(
+        "serverfiles/version.txt",
+      );
+
+      // First run (prepare): `--plan-only` -> `--approve` (publishes Docker PR via REAL publishDeploySetup!)
+      const prepPreview = await runGameMigration(w.deps, {
+        github: w.planReader,
+        owner: "acme",
+        repo: "armar-game",
+        remote: FAKE_REMOTE,
+        hostAddress: SERVER_IPV4,
+        otherApps: [],
+        planOnly: true,
+        services: w.makeServices(),
+      });
+      expect(prepPreview.outcome).toBe("plan-only");
+      const id2 = prepPreview.migrationId;
+      expect(id2).toMatch(/^m-[0-9]{8}-[0-9a-f]{6}$/);
+      expect(id2).not.toBe(id1);
+
+      const prepared = await runGameMigration(w.deps, {
+        github: w.planReader,
+        owner: "acme",
+        repo: "armar-game",
+        remote: FAKE_REMOTE,
+        hostAddress: SERVER_IPV4,
+        otherApps: [],
+        approveHashes: prepPreview.plans.filter((p) => p.hasChanges).map((p) => p.hash),
+        services: w.makeServices(),
+      });
+      expect(prepared.outcome).toBe("pr-pending");
+      expect(prepared.migrationId).toBe(id2);
+      expect(w.server.marker).toBe("empty");
+      expect(w.server.nativeRunning).toBe(true);
+      expect(w.server.dockerRunning).toBe(false);
+      expect(w.fakeGitHubApi.pulls).toHaveLength(1);
+
+      // Merge the real Docker PR carrying the merged Docker `plan.yaml` (NOT leaving `main` native!)
+      // and simulate held Docker deploy pulling the image.
+      const planAfterPrepare = await readArtifact("plan", w.deps.paths.files.plan);
+      expect(gameServerRuntimeOf(planAfterPrepare)).toBe("docker");
+      await w.mergePublishedPr(planAfterPrepare);
+      w.server.deployedImageDigest = IMAGE_DIGEST;
+
+      // Second run (cutover): `--plan-only` -> `--approve`
+      const preview2 = await runGameMigration(w.deps, {
+        github: w.planReader,
+        owner: "acme",
+        repo: "armar-game",
+        remote: FAKE_REMOTE,
+        hostAddress: SERVER_IPV4,
+        otherApps: [],
+        planOnly: true,
+        services: w.makeServices(),
+      });
+      expect(preview2.outcome).toBe("plan-only");
+      expect(preview2.migrationId).toBe(id2);
+
+      const cutover2 = await runGameMigration(w.deps, {
+        github: w.planReader,
+        owner: "acme",
+        repo: "armar-game",
+        remote: FAKE_REMOTE,
+        hostAddress: SERVER_IPV4,
+        otherApps: [],
+        approveHashes: preview2.plans.filter((p) => p.hasChanges).map((p) => p.hash),
+        services: w.makeServices(),
+      });
+      expect(cutover2.outcome).toBe("cut-over");
+      expect(cutover2.migrationId).toBe(id2);
+      expect(w.server.dockerRunning).toBe(true);
+      expect(w.server.nativeRunning).toBe(false);
+      expect(w.server.marker).toBe("absent");
+
+      // `--finish --plan-only` -> `--finish --approve --confirm`
+      const finishPreview2 = await finishGameMigration(w.deps, {
+        github: w.planReader,
+        owner: "acme",
+        repo: "armar-game",
+        remote: FAKE_REMOTE,
+        hostAddress: SERVER_IPV4,
+        planOnly: true,
+        services: w.makeServices(),
+      });
+      expect(finishPreview2.outcome).toBe("plan-only");
+
+      const finish2 = await finishGameMigration(w.deps, {
+        github: w.planReader,
+        owner: "acme",
+        repo: "armar-game",
+        remote: FAKE_REMOTE,
+        hostAddress: SERVER_IPV4,
+        confirm: w.deployedDocker.app.name,
+        approveHashes: finishPreview2.plans.filter((p) => p.hasChanges).map((p) => p.hash),
+        services: w.makeServices(),
+      });
+      expect(finish2.outcome).toBe("finished");
+      expect(w.server.nativeDataPresent).toBe(false);
+      expect(w.server.dockerRunning).toBe(true);
+
+      const finalDockerPlan = await readArtifact("plan", w.deps.paths.files.plan);
+      expect(gameServerRuntimeOf(finalDockerPlan)).toBe("docker");
+      expect(gameServerMigrationOf(finalDockerPlan)).toBeUndefined();
+      expect(finalDockerPlan.processes.workers.map((wk) => wk.name)).toEqual(["agent"]);
+      expect(await readFile(w.deps.paths.files.plan, "utf8")).toContain("runtime: docker");
+    }, 120_000);
+
+    it("Docker -> native --abort before merge AND after merge through real publishDeploySetup (restores Docker [agent] worker)", async () => {
+      // --- Row 1: Docker -> native --abort BEFORE merge ---
+      const wBefore = await setupRoundTripWorld();
+      await wBefore.writeDeclaredYaml([
+        ...DOCKER_DECLARED,
+        "game:",
+        "  runtime: linuxgsm",
+        "  linuxgsm: { serverScript: armarserver }",
+      ]);
+      await runDesign(wBefore.deps, { catalog: euCatalog() });
+      const prev1 = await runGameMigration(wBefore.deps, {
+        github: wBefore.planReader,
+        owner: "acme",
+        repo: "armar-game",
+        remote: FAKE_REMOTE,
+        hostAddress: SERVER_IPV4,
+        otherApps: [],
+        planOnly: true,
+        services: wBefore.makeServices(),
+      });
+      const cut1 = await runGameMigration(wBefore.deps, {
+        github: wBefore.planReader,
+        owner: "acme",
+        repo: "armar-game",
+        remote: FAKE_REMOTE,
+        hostAddress: SERVER_IPV4,
+        otherApps: [],
+        approveHashes: prev1.plans.filter((p) => p.hasChanges).map((p) => p.hash),
+        services: wBefore.makeServices(),
+      });
+      expect(cut1.outcome).toBe("cut-over");
+      expect(wBefore.fakeGitHubApi.pulls).toHaveLength(1);
+      const openPrUrl = "https://github.com/acme/armar-game/pull/1";
+
+      const abortPrev1 = await abortGameMigration(wBefore.deps, {
+        github: wBefore.planReader,
+        owner: "acme",
+        repo: "armar-game",
+        remote: FAKE_REMOTE,
+        hostAddress: SERVER_IPV4,
+        planOnly: true,
+        services: wBefore.makeServices(),
+      });
+      const aborted1 = await abortGameMigration(wBefore.deps, {
+        github: wBefore.planReader,
+        owner: "acme",
+        repo: "armar-game",
+        remote: FAKE_REMOTE,
+        hostAddress: SERVER_IPV4,
+        approveHashes: abortPrev1.plans.filter((p) => p.hasChanges).map((p) => p.hash),
+        services: wBefore.makeServices(),
+      });
+      expect(aborted1.outcome).toBe("aborted");
+      expect(wBefore.server.dockerRunning).toBe(true);
+      expect(wBefore.server.nativeRunning).toBe(false);
+      expect(aborted1.openPr?.url).toBe(openPrUrl);
+      expect(aborted1.proposal).toBeUndefined();
+      const restoredBefore = await readArtifact("plan", wBefore.deps.paths.files.plan);
+      expect(gameServerRuntimeOf(restoredBefore)).toBe("docker");
+      expect(restoredBefore.processes.workers.map((wk) => wk.name)).toEqual(["agent"]);
+
+      // --- Row 2: Docker -> native --abort AFTER merge (opens real Docker restore PR!) ---
+      const wAfter = await setupRoundTripWorld();
+      await wAfter.writeDeclaredYaml([
+        ...DOCKER_DECLARED,
+        "game:",
+        "  runtime: linuxgsm",
+        "  linuxgsm: { serverScript: armarserver }",
+      ]);
+      await runDesign(wAfter.deps, { catalog: euCatalog() });
+      const prev2 = await runGameMigration(wAfter.deps, {
+        github: wAfter.planReader,
+        owner: "acme",
+        repo: "armar-game",
+        remote: FAKE_REMOTE,
+        hostAddress: SERVER_IPV4,
+        otherApps: [],
+        planOnly: true,
+        services: wAfter.makeServices(),
+      });
+      await runGameMigration(wAfter.deps, {
+        github: wAfter.planReader,
+        owner: "acme",
+        repo: "armar-game",
+        remote: FAKE_REMOTE,
+        hostAddress: SERVER_IPV4,
+        otherApps: [],
+        approveHashes: prev2.plans.filter((p) => p.hasChanges).map((p) => p.hash),
+        services: wAfter.makeServices(),
+      });
+      const nativePlanAfterCut = await readArtifact("plan", wAfter.deps.paths.files.plan);
+      await wAfter.mergePublishedPr(nativePlanAfterCut);
+
+      const abortPrev2 = await abortGameMigration(wAfter.deps, {
+        github: wAfter.planReader,
+        owner: "acme",
+        repo: "armar-game",
+        remote: FAKE_REMOTE,
+        hostAddress: SERVER_IPV4,
+        planOnly: true,
+        services: wAfter.makeServices(),
+      });
+      const aborted2 = await abortGameMigration(wAfter.deps, {
+        github: wAfter.planReader,
+        owner: "acme",
+        repo: "armar-game",
+        remote: FAKE_REMOTE,
+        hostAddress: SERVER_IPV4,
+        approveHashes: abortPrev2.plans.filter((p) => p.hasChanges).map((p) => p.hash),
+        services: wAfter.makeServices(),
+      });
+      expect(aborted2.outcome).toBe("aborted");
+      expect(aborted2.proposal?.kind).toBe("proposed");
+      expect(wAfter.fakeGitHubApi.pulls).toHaveLength(1);
+      expect(wAfter.server.dockerRunning).toBe(true);
+      expect(wAfter.server.nativeRunning).toBe(false);
+      const restoredAfter = await readArtifact("plan", wAfter.deps.paths.files.plan);
+      expect(gameServerRuntimeOf(restoredAfter)).toBe("docker");
+      expect(restoredAfter.processes.workers.map((wk) => wk.name)).toEqual(["agent"]);
+    }, 120_000);
+
+    it("native -> Docker --abort before merge AND after merge through real publishDeploySetup (restores native workers: [] and opens native restore PR)", async () => {
+      /** Brings a fresh world onto a finished, provisioned native LinuxGSM deployment on `main`. */
+      const setupNativeWorld = async () => {
+        const w = await setupRoundTripWorld();
+        await w.writeDeclaredYaml([
+          ...DOCKER_DECLARED,
+          "game:",
+          "  runtime: linuxgsm",
+          "  linuxgsm: { serverScript: armarserver }",
+        ]);
+        const designed = await runDesign(w.deps, { catalog: euCatalog() });
+        const nativeProvisioned = DeployPlanSchema.parse({
+          ...designed.plan,
+          deployment: {
+            ...designed.plan.deployment,
+            provisionedPlanSha256: provisionedPlanSha256(designed.plan, w.deps.version),
+            provisionedBy: w.deps.version,
+          },
+        });
+        await w.commitPlanAndFilesToMain(nativeProvisioned);
+        w.server.dockerRunning = false;
+        w.server.dockerDataPresent = false;
+        w.server.nativeRunning = true;
+        w.server.nativeInstalled = true;
+        w.server.nativeAgentInstalled = true;
+        w.server.nativeDataPresent = true;
+        const bounds = renderGameAgentBounds(nativeProvisioned);
+        w.server.boundsSha256 = bounds ? sha256Hex(bounds.content) : undefined;
+        // Switch declared.yaml back to Docker (adding `agent` worker back) and run design!
+        await w.writeDeclaredYaml([
+          ...DOCKER_DECLARED,
+          "game:",
+          "  runtime: docker",
+          "  console: linuxgsm",
+        ]);
+        await runDesign(w.deps, { catalog: euCatalog() });
+        return w;
+      };
+
+      // --- Row 3: Native -> Docker --abort BEFORE merge (prepare ran, hold did not) ---
+      const wBefore = await setupNativeWorld();
+      const prepPrev = await runGameMigration(wBefore.deps, {
+        github: wBefore.planReader,
+        owner: "acme",
+        repo: "armar-game",
+        remote: FAKE_REMOTE,
+        hostAddress: SERVER_IPV4,
+        otherApps: [],
+        planOnly: true,
+        services: wBefore.makeServices(),
+      });
+      const prepped = await runGameMigration(wBefore.deps, {
+        github: wBefore.planReader,
+        owner: "acme",
+        repo: "armar-game",
+        remote: FAKE_REMOTE,
+        hostAddress: SERVER_IPV4,
+        otherApps: [],
+        approveHashes: prepPrev.plans.filter((p) => p.hasChanges).map((p) => p.hash),
+        services: wBefore.makeServices(),
+      });
+      expect(prepped.outcome).toBe("pr-pending");
+      expect(wBefore.fakeGitHubApi.pulls).toHaveLength(1);
+      const openDockerPrUrl = "https://github.com/acme/armar-game/pull/1";
+
+      const abortPrev1 = await abortGameMigration(wBefore.deps, {
+        github: wBefore.planReader,
+        owner: "acme",
+        repo: "armar-game",
+        remote: FAKE_REMOTE,
+        hostAddress: SERVER_IPV4,
+        planOnly: true,
+        services: wBefore.makeServices(),
+      });
+      const aborted1 = await abortGameMigration(wBefore.deps, {
+        github: wBefore.planReader,
+        owner: "acme",
+        repo: "armar-game",
+        remote: FAKE_REMOTE,
+        hostAddress: SERVER_IPV4,
+        approveHashes: abortPrev1.plans.filter((p) => p.hasChanges).map((p) => p.hash),
+        services: wBefore.makeServices(),
+      });
+      expect(aborted1.outcome).toBe("aborted");
+      expect(aborted1.beforeHold).toBe(true);
+      expect(wBefore.server.marker).toBe("absent");
+      expect(wBefore.server.nativeRunning).toBe(true);
+      expect(aborted1.openPr?.url).toBe(openDockerPrUrl);
+      const restoredNativeBefore = await readArtifact("plan", wBefore.deps.paths.files.plan);
+      expect(gameServerRuntimeOf(restoredNativeBefore)).toBe("linuxgsm");
+      expect(restoredNativeBefore.processes.workers).toEqual([]);
+
+      // --- Row 4: Native -> Docker --abort AFTER merge + cutover (real native restore PR via publishDeploySetup!) ---
+      const wAfter = await setupNativeWorld();
+      const prepPrev2 = await runGameMigration(wAfter.deps, {
+        github: wAfter.planReader,
+        owner: "acme",
+        repo: "armar-game",
+        remote: FAKE_REMOTE,
+        hostAddress: SERVER_IPV4,
+        otherApps: [],
+        planOnly: true,
+        services: wAfter.makeServices(),
+      });
+      await runGameMigration(wAfter.deps, {
+        github: wAfter.planReader,
+        owner: "acme",
+        repo: "armar-game",
+        remote: FAKE_REMOTE,
+        hostAddress: SERVER_IPV4,
+        otherApps: [],
+        approveHashes: prepPrev2.plans.filter((p) => p.hasChanges).map((p) => p.hash),
+        services: wAfter.makeServices(),
+      });
+      // Merge Docker PR carrying the Docker `plan.yaml` onto `main`, then complete cutover.
+      const dockerPlanAfterPrepare = await readArtifact("plan", wAfter.deps.paths.files.plan);
+      await wAfter.mergePublishedPr(dockerPlanAfterPrepare);
+      wAfter.server.deployedImageDigest = IMAGE_DIGEST;
+
+      const cutPrev2 = await runGameMigration(wAfter.deps, {
+        github: wAfter.planReader,
+        owner: "acme",
+        repo: "armar-game",
+        remote: FAKE_REMOTE,
+        hostAddress: SERVER_IPV4,
+        otherApps: [],
+        planOnly: true,
+        services: wAfter.makeServices(),
+      });
+      const cut2 = await runGameMigration(wAfter.deps, {
+        github: wAfter.planReader,
+        owner: "acme",
+        repo: "armar-game",
+        remote: FAKE_REMOTE,
+        hostAddress: SERVER_IPV4,
+        otherApps: [],
+        approveHashes: cutPrev2.plans.filter((p) => p.hasChanges).map((p) => p.hash),
+        services: wAfter.makeServices(),
+      });
+      expect(cut2.outcome).toBe("cut-over");
+      expect(wAfter.server.dockerRunning).toBe(true);
+      expect(wAfter.server.nativeRunning).toBe(false);
+
+      // Abort AFTER merge: restores native `plan.yaml` (`workers: []`) AND publishes real native
+      // restore PR through `publishDeploySetup` (proving `allowGameRuntimeSwitch: true`!).
+      const abortPrev2 = await abortGameMigration(wAfter.deps, {
+        github: wAfter.planReader,
+        owner: "acme",
+        repo: "armar-game",
+        remote: FAKE_REMOTE,
+        hostAddress: SERVER_IPV4,
+        planOnly: true,
+        services: wAfter.makeServices(),
+      });
+      const aborted2 = await abortGameMigration(wAfter.deps, {
+        github: wAfter.planReader,
+        owner: "acme",
+        repo: "armar-game",
+        remote: FAKE_REMOTE,
+        hostAddress: SERVER_IPV4,
+        approveHashes: abortPrev2.plans.filter((p) => p.hasChanges).map((p) => p.hash),
+        services: wAfter.makeServices(),
+      });
+      expect(aborted2.outcome).toBe("aborted");
+      expect(aborted2.proposal?.kind).toBe("proposed");
+      expect(wAfter.fakeGitHubApi.pulls).toHaveLength(1);
+      expect(wAfter.server.nativeRunning).toBe(true);
+      expect(wAfter.server.dockerRunning).toBe(false);
+      const restoredNativeAfter = await readArtifact("plan", wAfter.deps.paths.files.plan);
+      expect(gameServerRuntimeOf(restoredNativeAfter)).toBe("linuxgsm");
+      expect(restoredNativeAfter.processes.workers).toEqual([]);
+    }, 120_000);
+  },
+);
