@@ -128,7 +128,7 @@ if clean:
     show(gathered(lines, 3))
 else:
     print(UNCLEAN)
-how = f"The release command (app.releaseCommand) failed. Google Cloud says of it: {done.get('message')}"
+how = f"The release command (app.releaseCommand) failed, or didn't finish within {MINUTES} minutes and was stopped. Google Cloud says of it: {done.get('message')} {EXITS}"
 if late:
     how = LATE if end else f"{TOO_LONG}, and Google Cloud didn't confirm that it was stopped. It may still run."
 stop(f"{how} All it wrote is in the Google Cloud console: Cloud Run, Jobs, {job}, {name}.")`;

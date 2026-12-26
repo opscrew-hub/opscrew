@@ -77,6 +77,7 @@ import {
 } from "../php/server";
 import { originCertificateFolder, usesSelfSignedOriginCertificate } from "../predicates";
 import { pythonKamalProxyFlags } from "../python/server";
+import { RELEASE_LIMIT_MINUTES, releaseUnfinished } from "../release-task/limit";
 import { rubyKamalProxyFlags } from "../ruby/server";
 import {
   cryptVolumeDevice,
@@ -212,8 +213,33 @@ export function dockerConfig(plan: DeployPlan): string {
  * stopped partway means, and the ways forward; names neither the server nor any secret.
  */
 function releaseFailed(plan: DeployPlan): string {
-  return `::error::The release command (app.releaseCommand in ${planFilePath(plan)}) failed, so the new version was not started and the previous version keeps serving. Its output stays on the server in ${releaseLog(plan)} (it can quote data from the database, so it is not printed here; ${runbookFilePath(plan)} has the SSH command). A migration that stopped partway may have applied some of its changes, and the previous version now runs with them: read release.log to see how far it got, then fix the migration and push again to deploy forward, or restore a backup taken before this deploy.`;
+  return `::error::${releaseName(plan)} failed, so the ${releaseEnd(plan)}`;
 }
+
+/** Shown when the release command reached its limit ({@link RELEASE_LIMIT_MINUTES}). */
+function releaseLate(plan: DeployPlan): string {
+  return `::error::${releaseUnfinished(releaseName(plan), RELEASE_LIMIT_MINUTES)} The ${releaseEnd(plan)}`;
+}
+
+/** The release command, as both messages name it (the previews look for these words). */
+function releaseName(plan: DeployPlan): string {
+  return `The release command (app.releaseCommand in ${planFilePath(plan)})`;
+}
+
+/** What a release command that didn't finish leaves, and the ways forward. */
+function releaseEnd(plan: DeployPlan): string {
+  return `new version was not started and the previous version keeps serving. Its output stays on the server in ${releaseLog(plan)} (it can quote data from the database, so it is not printed here; ${runbookFilePath(plan)} has the SSH command). A migration that stopped partway may have applied some of its changes, and the previous version now runs with them: read release.log to see how far it got, then fix the migration and push again to deploy forward, or restore a backup taken before this deploy.`;
+}
+
+/**
+ * The release command's limit, as the words before Docker's, and when it began. A computer without
+ * `timeout` (macOS) runs it without a limit of its own.
+ */
+const RELEASE_LIMIT = [
+  '  _release_began="$(date +%s)"',
+  '  _release_limit=""',
+  `  if command -v timeout > /dev/null 2>&1; then _release_limit="timeout -s KILL ${RELEASE_LIMIT_MINUTES * 60}"; fi`,
+];
 
 /** Printed by a rollback's start script instead of running the release command. */
 const NO_RELEASE = "A rollback runs no release command: the data and the schema stay as they are.";
@@ -3407,8 +3433,15 @@ export function switchCommands(
           ...(hasManagedRelease(plan)
             ? managedReleaseCommands(plan, plan.app.releaseCommand)
             : [
-                `  if ! (umask 077; docker compose run --rm --no-deps -T release < /dev/null > ${releaseLog(plan)} 2>&1); then`,
-                `    echo ${shellMessage(releaseFailed(plan))}`,
+                ...RELEASE_LIMIT,
+                `  if ! (umask 077; $_release_limit docker compose run --rm --no-deps -T release < /dev/null > ${releaseLog(plan)} 2>&1); then`,
+                `    if [ "$(($(date +%s) - _release_began))" -ge ${RELEASE_LIMIT_MINUTES * 60} ]; then`,
+                // The limit ends Docker's client: its container goes on until it is removed.
+                `      docker rm --force $(docker ps -q --filter label=com.docker.compose.project=${plan.app.name} --filter label=com.docker.compose.service=release) > /dev/null 2>&1 || true`,
+                `      echo ${shellMessage(releaseLate(plan))}`,
+                "    else",
+                `      echo ${shellMessage(releaseFailed(plan))}`,
+                "    fi",
                 "    exit 1",
                 "  fi",
               ]),

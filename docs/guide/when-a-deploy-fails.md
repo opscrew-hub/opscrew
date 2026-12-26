@@ -153,11 +153,25 @@ cat /srv/apps/shop/release.log
 `opscrew rollback` doesn't help here: the previous version already runs, and a rollback goes to an
 earlier version than the one running.
 
-**A migration that takes long** isn't a failure: on a server, the deploy waits until the release
-command ends, up to the time limit your Git host gives a job. In your Portainer it gives the new
-version 20 minutes, the image pull and the migration together, then writes the previous version
-back (see [How new versions reach Portainer](portainer-target.md#how-new-versions-reach-portainer)).
-Run a longer migration in steps.
+**A migration that takes long** isn't a failure: the deploy waits for the release command, up to a
+time limit. Run a longer migration in steps.
+
+| Where the app runs | The release command's limit |
+|---|---|
+| A server, also a preview's and this computer | 60 minutes |
+| A hosting account with a panel | 60 minutes. The run on GitHub waits 10 minutes for the release, and the account goes on after that |
+| Your Portainer | 20 minutes (see [How new versions reach Portainer](portainer-target.md#how-new-versions-reach-portainer)) |
+| AWS, Azure or Google Cloud | 30 minutes |
+
+At the limit OpsCrew stops the command, doesn't start the new version, and says that the command
+**didn't finish within** that time. The usual cause is a command that does its work and never exits,
+because a timer or an open connection keeps it running: check that it exits when its work is done.
+A migration that really needs longer was stopped halfway, as [above](#the-migration-fails).
+
+The time limit of your Git host's job counts too. OpsCrew gives the deploy job two hours on GitLab
+and Azure DevOps when the app has a release command. A lower limit of the runner, or an Azure DevOps
+organisation whose free jobs end after 60 minutes, still ends the run first: the server then stops
+the command at its own limit.
 
 ## The snapshot before the release fails
 

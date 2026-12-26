@@ -446,7 +446,9 @@ describe.each(MANAGED_CLOUDS)("the release command on %s", (id) => {
   it.skipIf(skip)("stops one that goes on for more than its time", async () => {
     const { ran } = await run({ end: "hangs" });
     expect(ran.status).toBe(1);
-    expect(ran.out).toMatch(/took longer than 30 minutes, so it was stopped/);
+    expect(ran.out).toMatch(
+      /didn't finish within 30 minutes.*Check that it exits when its work is done\./,
+    );
     const stop = { aws: ["ecs", "stop-task"], gcp: ["run", "jobs", "executions", "cancel"] };
     const asked =
       id === "azure"
@@ -460,7 +462,7 @@ describe.each(MANAGED_CLOUDS)("the release command on %s", (id) => {
     const { ran } = await run({ end: "hangs", stays: true });
     expect(ran.status).toBe(1);
     expect(ran.out).toMatch(
-      /took longer than 30 minutes, and (AWS|Azure|Google Cloud) didn't confirm that it was stopped\. It may still run\./,
+      /didn't finish within 30 minutes, and (AWS|Azure|Google Cloud) didn't confirm that it was stopped\. It may still run\./,
     );
     expect(ran.out).not.toContain("so it was stopped");
     expect(ran.seconds).toBeLessThan(60 * 60);
@@ -716,7 +718,12 @@ describe.each(SERVERS)("the release command on a server of $id", ({ id, compute 
 
   it.skipIf(skip).each([
     ["fails", { end: 3 }, "ended with status 3", 0],
-    ["takes too long", { end: "hangs" }, "took longer than 30 minutes, so it was stopped", 1],
+    [
+      "takes too long",
+      { end: "hangs" },
+      "didn't finish within 30 minutes, so it was stopped. Check that it exits when its work is done.",
+      1,
+    ],
   ] as const)("leaves the app as it was when it %s", async (_what, world, why, removed) => {
     const { programs } = await deploy();
     const ran = await ranThere(programs[0]?.program ?? "", world);

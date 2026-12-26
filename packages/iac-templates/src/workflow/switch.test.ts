@@ -897,6 +897,35 @@ describe.skipIf(!shWorks())(
       });
     }
 
+    it("stops a release command that never ends, removes its container and keeps the app (#622)", () => {
+      const plan = dbAndCachePlan();
+      upload(plan, "shop.localhost");
+      const file = `${work}/bin/docker`;
+      const docker = readFileSync(file, "utf8");
+      fakeBin(work, {
+        docker: docker
+          .replace('"compose run") exit 0 ;;', '"compose run") echo migrated; exec sleep 30 ;;')
+          .replace(/^( *)"compose run"\)/m, '$1"ps -q") echo c-release ;;\n$&'),
+      });
+      const script = switchCommands(plan, [], localFiles("shop.localhost"));
+      const short = script.map((line) =>
+        line.replace("-s KILL 3600", "-s KILL 1").replace("-ge 3600 ]", "-ge 1 ]"),
+      );
+      expect(short.filter((line, i) => line !== script[i])).toHaveLength(2);
+      const began = Date.now();
+      const res = run(short);
+      expect(Date.now() - began).toBeLessThan(25_000);
+      expect(res.status, res.output).toBe(1);
+      expect(res.output).toContain(
+        "::error::The release command (app.releaseCommand in opscrew/plan.yaml) didn't finish within 60 minutes, so it was stopped. Check that it exits when its work is done. The new version was not started and the previous version keeps serving.",
+      );
+      expect(read(`${appsDir()}/shop/release.log`)).toContain("migrated");
+      const calls = (read(`${work}/docker.log`) ?? "").split("\n");
+      const at = calls.indexOf("docker rm --force c-release");
+      expect(at).toBeGreaterThan(calls.findIndex((line) => line.startsWith("docker compose run")));
+      expect(calls.slice(at).join("\n")).not.toContain("compose up");
+    });
+
     it("starts data services with docker compose start --wait before release and removes .stopped", () => {
       const plan = dbAndCachePlan();
       upload(plan, "shop.localhost");

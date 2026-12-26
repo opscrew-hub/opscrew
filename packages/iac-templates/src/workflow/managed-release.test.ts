@@ -49,9 +49,10 @@ describe("the release command on EC2 with Compose", () => {
     const at = now.indexOf(START);
     expect(now.slice(at, at + lines.length)).toEqual(lines);
     const place = before.findIndex((line) => line.includes(old));
-    expect(now[at - 1]).toBe(before[place - 1]);
+    // The limit there takes three lines before the command, and seven after its own.
+    expect(now[at - 1]).toBe(before[place - 4]);
     expect(now[at + lines.length]).toBe("  _release_ran=true");
-    expect(now[at + lines.length]).toBe(before[place + 4]);
+    expect(now[at + lines.length]).toBe(before[place + 8]);
     // An app without a release command has nothing of it.
     expect(switchCommands(onEc2(testPlan()), [])).not.toContain(START);
     expect(hasManagedRelease(own)).toBe(false);
@@ -184,7 +185,7 @@ esac`,
   it.skipIf(skip)("stops one that takes too long", () => {
     const ran = run("echo begins; exec sleep 20", { minutes: 0.05 });
     expect(ran.status).toBe(1);
-    expect(ran.output).toContain("so it was stopped.");
+    expect(ran.output).toContain("so it was stopped. Check that it exits when its work is done.");
     expect(ran.calls.at(-2)).toBe("rm --force opscrew-release-shop");
     expect(ran.output).not.toContain("goes on");
   });

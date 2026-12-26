@@ -20,6 +20,29 @@ const on = (cicd: object): DeployPlan =>
 /** The declarations of the options every `ssh` of the pipeline takes. */
 const OPTIONS = /ssh_opts=\(.*\)|SSH_OPTS=\\?"-i [^"]*/g;
 
+/*
+ * GitLab's and Azure's jobs end after an hour by default: with a release command, whose own limit
+ * that is, the job gets more, so the deploy says what happened.
+ */
+describe("the deploy job's own limit", () => {
+  const without = (plan: DeployPlan): DeployPlan => ({
+    ...plan,
+    app: { ...plan.app, releaseCommand: undefined },
+  });
+  it.each([
+    ["GitLab", on({ provider: "gitlab-ci", registry: "gitlab-registry" }), "timeout: 2 hours"],
+    [
+      "Azure",
+      on({ provider: "azure-pipelines", registry: "acr", registryHost: "acmeshop.azurecr.io" }),
+      "timeoutInMinutes: 120",
+    ],
+  ])("outlasts the release command's on %s", (_name, plan, line) => {
+    const { content } = workflowWithScripts(plan, testContext());
+    expect(content.split("\n").filter((one) => one.trim() === line)).toHaveLength(1);
+    expect(workflowWithScripts(without(plan), testContext()).content).not.toContain(line);
+  });
+});
+
 describe("a deploy's SSH connections", () => {
   it.each([
     ["GitHub", on({})],

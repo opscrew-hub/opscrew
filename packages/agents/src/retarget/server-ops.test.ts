@@ -861,7 +861,21 @@ describe("the release command in the maintenance window", () => {
       timedOut: true,
     }));
     const late = await caught(runRelease(slow, 0, { folder: FOLDER }));
-    expect(late.message).toContain("it did not finish within 5 minutes");
+    expect(late.message).toContain(
+      "it didn't finish within 5 minutes, and it may still run there; check that it exits when its work is done",
+    );
+    // Its container outlives the connection: the move stops it.
+    const hangs = new FakeRemote("h", (command: string) => ({
+      exitCode: command.startsWith("docker rm") ? 0 : 1,
+      stdout: "",
+      stderr: "",
+      timedOut: !command.startsWith("docker rm"),
+    }));
+    const stopped = await caught(runRelease(hangs, 0, { folder: FOLDER }));
+    expect(stopped.message).toContain("it didn't finish within 5 minutes, so it was stopped;");
+    expect(hangs.calls[1]?.command).toBe(
+      "docker rm --force $(docker ps -q --filter label=com.docker.compose.project.working_dir=/srv/apps/shop --filter label=com.docker.compose.service=release)",
+    );
     const broken = new FakeRemote("h", () => {
       throw new Error(SQLALCHEMY_ERROR);
     });

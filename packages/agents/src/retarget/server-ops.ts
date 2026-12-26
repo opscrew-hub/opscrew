@@ -697,7 +697,18 @@ export async function runRelease(
   } catch {
     throw failed("the SSH connection failed");
   }
-  if (result.timedOut) throw failed(`it did not finish within ${durationText(timeoutMs)}`);
+  if (result.timedOut) {
+    // The connection's end doesn't end the container.
+    const its = [`project.working_dir=${options.folder}`, `service=${RELEASE_SERVICE}`];
+    const filters = its.map((label) => `--filter label=com.docker.compose.${label}`).join(" ");
+    const stopped = await remote
+      .run(`docker rm --force $(docker ps -q ${filters})`, { timeoutMs: MINUTE })
+      .then(({ exitCode }) => exitCode === 0)
+      .catch(() => false);
+    throw failed(
+      `it didn't finish within ${durationText(timeoutMs)}, ${stopped ? "so it was stopped" : "and it may still run there"}; check that it exits when its work is done`,
+    );
+  }
   if (result.exitCode !== 0) throw failed(`it exited with code ${result.exitCode}`);
 }
 

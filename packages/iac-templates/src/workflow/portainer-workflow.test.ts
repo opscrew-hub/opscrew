@@ -171,9 +171,13 @@ describe("renderWorkflow for a Portainer target", () => {
       const release = portainerTestPlan({ redeploy, releaseCommand: "npm run migrate" });
       expect(renderWorkflow(release, ctx).content).toBe(
         renderWorkflow(without, ctx)
-          .content.replace(`$(seq 1 ${attempts})`, "$(seq 1 120)")
-          .replaceAll(`fter ${attempts / 6} minutes`, "fter 20 minutes")
-          .replaceAll(`within ${attempts / 6} minutes`, "within 20 minutes"),
+          .content.replace(`$(seq 1 ${attempts})`, "$(seq 1 150)")
+          .replaceAll(`fter ${attempts / 6} minutes`, "fter 25 minutes")
+          .replaceAll(
+            /(Portainer shows why under Stacks → [\w-]+\.)/g,
+            "$1 The release command (app.releaseCommand) has 20 minutes there: when it didn't finish within them, the log of the stack's release container says so. Check then that it exits when its work is done.",
+          )
+          .replaceAll(`within ${attempts / 6} minutes`, "within 25 minutes"),
       );
       // A Swarm's release command is another feature's (#619).
       const swarm = (plan: typeof release) => ({

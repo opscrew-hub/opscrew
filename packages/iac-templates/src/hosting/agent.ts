@@ -1,5 +1,7 @@
 import { ENVIRONMENT_NAME_PATTERN, OpsCrewError } from "@opscrew/core";
+import { RELEASE_LIMIT_MINUTES, releaseUnfinished } from "../release-task/limit";
 import { shellQuote } from "../runtime/services";
+import { AGENT_SH } from "./agent/script";
 
 export { AGENT_SH, DRILL_LOGIN_FILE, DRILL_PGPASS_FILE } from "./agent/script";
 
@@ -141,6 +143,31 @@ function problemOf(s: AgentSettings): [field: string, rule: string] | undefined 
   ];
   const failed = checks.find(([, ok]) => !ok);
   return failed && [failed[0], failed[2]];
+}
+
+/** The agent's line that runs the release command. */
+const RUN_RELEASE = `    (cd "$1" && bash -c "$RELEASE_COMMAND" 9>&-) || { PREPARE_SAID="the release command failed"; return 1; }`;
+
+/**
+ * The agent for an app: {@link AGENT_SH}, and with a release command in its `settings` a limit on
+ * that ({@link RELEASE_LIMIT_MINUTES}), so an app without one keeps the agent its account has.
+ */
+export function agentScript(settings: string): string {
+  if (/^RELEASE_COMMAND=''$/m.test(settings)) return AGENT_SH;
+  if (!AGENT_SH.includes(RUN_RELEASE))
+    throw new Error("The agent doesn't run the release command.");
+  const seconds = RELEASE_LIMIT_MINUTES * 60;
+  const limited = [
+    "    local began=$SECONDS",
+    `    (cd "$1" && timeout -s KILL ${seconds} bash -c "$RELEASE_COMMAND" 9>&-) || {`,
+    '      PREPARE_SAID="the release command failed"',
+    `      if ((SECONDS - began >= ${seconds})); then`,
+    `        PREPARE_SAID="${releaseUnfinished("the release command", RELEASE_LIMIT_MINUTES).replace(/\.$/, "")}"`,
+    "      fi",
+    "      return 1",
+    "    }",
+  ].join("\n");
+  return AGENT_SH.replace(RUN_RELEASE, () => limited);
 }
 
 /**

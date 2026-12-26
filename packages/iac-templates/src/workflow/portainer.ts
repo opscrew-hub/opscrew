@@ -10,6 +10,7 @@ import {
   portainerStackTemplatePath,
 } from "../portainer-target/stack";
 import { portainerTarget } from "../providers";
+import { PORTAINER_RELEASE_MINUTES } from "../release-task/limit";
 import { PORTAINER_VERSION_PATH } from "../runtime/services";
 import type { RenderContext, RenderedFile } from "../types";
 import { buildReads } from "./build";
@@ -64,8 +65,11 @@ export const PORTAINER_DEPLOY_SECRETS_NEW = {
 const HEALTH_INTERVAL = 10;
 const HEALTH_ATTEMPTS = { updater: 60, cloudflare: 30 } as const;
 
-/** The fewest checks with a release command: 20 minutes for the image pull and a migration (#622). */
-const RELEASE_ATTEMPTS = 120;
+/**
+ * The fewest checks with a release command: the 20 minutes it may take (#622), and 5 for the image
+ * pull before. The command has ended by then, so Portainer takes the previous version again.
+ */
+const RELEASE_ATTEMPTS = ((PORTAINER_RELEASE_MINUTES + 5) * 60) / HEALTH_INTERVAL;
 
 /**
  * How many checks the deploy waits for a new version. Portainer starts the app only once the
@@ -202,7 +206,11 @@ function healthScript(plan: DeployPlan, attempts: number): string[] {
     web.mode === "proxy"
       ? ` Check also that your proxy forwards ${plan.dns.domain} to port ${web.port} of the Portainer host.`
       : "";
-  const where = `Portainer shows why under Stacks → ${portainerStackName(plan)}.${route}`;
+  const release =
+    plan.app.releaseCommand === undefined || swarm === true
+      ? ""
+      : ` The release command (app.releaseCommand) has ${PORTAINER_RELEASE_MINUTES} minutes there: when it didn't finish within them, the log of the stack's release container says so. Check then that it exits when its work is done.`;
+  const where = `Portainer shows why under Stacks → ${portainerStackName(plan)}.${release}${route}`;
   const failed =
     swarm === true
       ? [
