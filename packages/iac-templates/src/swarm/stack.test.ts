@@ -698,7 +698,7 @@ describe("renderSwarmStack", () => {
     expect(inPortainer.stages).toBeUndefined();
     expect(inPortainer.doc.services.release).toMatchObject({
       image: IMAGES.curl.ref,
-      environment: { OPSCREW_RELEASE: "skip", OPSCREW_RUN: "__OPSCREW_RUN__" },
+      environment: { OPSCREW_RELEASE: "skip", OPSCREW_RUN: "__OPSCREW_DEPLOY_RUN__" },
     });
     const comment = inPortainer.stack.content
       .split("\n")
@@ -707,7 +707,7 @@ describe("renderSwarmStack", () => {
     const commented = (parse(`services:\n${comment.join("\n")}\n`) as SwarmDoc).services.release;
     expect(commented).toMatchObject({
       image: "__OPSCREW_APP_IMAGE__",
-      environment: { OPSCREW_RELEASE: "run", OPSCREW_RUN: "__OPSCREW_RUN__" },
+      environment: { OPSCREW_RELEASE: "run", OPSCREW_RUN: "__OPSCREW_DEPLOY_RUN__" },
       deploy: { restart_policy: { condition: "none", max_attempts: 1 } },
     });
     expect(url(commented)).toContain("app_owner");

@@ -125,7 +125,7 @@ export const PORTAINER_VERSION_PLACEHOLDER = "__OPSCREW_APP_VERSION__";
  * Stands for what tells one deploy's one-time setups and release command from the last one's
  * (`OPSCREW_RUN`), in a Swarm stack's template: the deploy workflow writes its run and attempt.
  */
-export const PORTAINER_RUN_PLACEHOLDER = "__OPSCREW_RUN__";
+export const PORTAINER_RUN_PLACEHOLDER = "__OPSCREW_DEPLOY_RUN__";
 
 /**
  * `command` with its limit ({@link PORTAINER_RELEASE_MINUTES}). Portainer deploys nothing else, the
