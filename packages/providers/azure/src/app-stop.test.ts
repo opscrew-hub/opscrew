@@ -72,7 +72,7 @@ describe("stopping an app on Azure and starting it again (feature 104)", () => {
     const azure = fakeAzure("Running", { service: true });
     await azure.stop();
     await azure.stop();
-    expect(azure.notes).toEqual([{ web: { state: "Running" } }]);
+    expect(azure.notes).toEqual([{ web: { runningStatus: "Running" } }]);
     await azure.start(azure.notes[0] ?? {});
     expect(azure.calls).toEqual(["stop", "start"]);
   });

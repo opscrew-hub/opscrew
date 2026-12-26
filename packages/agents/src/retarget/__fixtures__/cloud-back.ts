@@ -111,12 +111,7 @@ export async function backHarness(options: BackHarnessOptions = {}) {
       },
     });
   }
-  if (beside) {
-    const cronJobs = [{ schedule: "0 5 * * *", command: "node cron.js", source: "cron.js" }];
-    const facts = { ...architecture.facts, cronJobs } as typeof architecture.facts;
-    await writeArtifact("architecture", h.paths.files.architecture, { ...architecture, facts });
-    h.hosts.processes = ["mailer", "cron"];
-  }
+  if (beside) h.hosts.processes = ["mailer", "cron"];
   await writeArtifact("requirements", h.paths.files.requirements, {
     ...requirements,
     ...(files === undefined
