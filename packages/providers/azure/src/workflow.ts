@@ -335,6 +335,8 @@ ${env}
             trap - EXIT
             trap '' INT TERM
             # What Azure was being asked ends first: a stop that got there after the start would win.
+            # Its number, also when the run was cancelled right after it began.
+            if [ -z "$asked" ] && [ -n "\${!:-}" ]; then asked=$!; fi
             if [ -n "$asked" ]; then
               kill -KILL -- "-$asked" 2>/dev/null || true
               wait "$asked" 2>/dev/null || true
