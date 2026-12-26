@@ -18,7 +18,7 @@ import { promisify } from "node:util";
 import { NodeCommandRunner } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { selectEngine } from "@opscrew/iac-engine";
-import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema, readArtifact } from "@opscrew/plan-schema";
 import { blockingPolicyFailures } from "@opscrew/secops";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { placedEngine } from "../shared/managed-place";
@@ -482,6 +482,54 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
       const said = deletedParts(is, partsOfTarget(target, plugin));
       expect([...said].sort(), by).toEqual([...deleted]);
     }
+    expect(unanswered).toEqual([]);
+  }, 1_500_000);
+
+  it("only adds to a deployed app the workers and jobs it gets, and leaves what deploys change", async () => {
+    const azure = new FakeResourceManager();
+    const at = await listen(azure);
+    const app = { compute: "container-apps", engine: "postgres", sets: [], at } as const;
+    const { deps, again, apply, parts } = await designed(app);
+    await apply((await again()).planSummary);
+    const before = (await parts()).is;
+    const plan = await readArtifact("plan", deps.paths.files.plan);
+    const worker = { source: "user", count: 1, stopGraceSeconds: 30, memoryMb: 512, enabled: true };
+    const withProcesses = DeployPlanSchema.parse({
+      ...plan,
+      processes: {
+        workers: [
+          { ...worker, name: "mailer", command: "node m.js", single: false },
+          { ...worker, name: "beat", command: "node b.js", single: true },
+        ],
+        cron: [{ name: "report", schedule: "@daily", command: "node r.js", enabled: true }],
+      },
+    });
+    const { planSummary: adds } = await again(withProcesses);
+    expect(adds.changes.map(({ action, address }) => `${action} ${address}`).sort()).toEqual([
+      'create azurerm_container_app.worker["beat"]',
+      'create azurerm_container_app.worker["mailer"]',
+      'create azurerm_container_app_job.job["report"]',
+      'create azurerm_role_assignment.deploy_job["report"]',
+    ]);
+    await apply(adds);
+    // The workers are none of the parts that a later design may say it deletes.
+    expect((await parts()).is).toEqual(before);
+    const none = async (of: DeployPlan) => {
+      const { planSummary } = await again(of);
+      expect(differences(planSummary.planJson)).toEqual([]);
+    };
+    await none(withProcesses);
+    azure.reschedule("*/5 * * * *");
+    await none(withProcesses);
+    const [report] = withProcesses.processes.cron;
+    if (report === undefined) throw new Error("no job");
+    await none({
+      ...withProcesses,
+      processes: { ...withProcesses.processes, cron: [{ ...report, schedule: "@hourly" }] },
+    });
+    // Without them, they go, and nothing of the app does.
+    const { planSummary: gone } = await again(plan);
+    expect(gone.changes.map(({ action }) => action)).toEqual(Array(4).fill("delete"));
     expect(unanswered).toEqual([]);
   }, 1_500_000);
 

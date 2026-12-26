@@ -116,6 +116,8 @@ export const GeneratedValuesSchema = z.object({
    * there by hand (#540); gone once that provision is through.
    */
   earlierServer: z.literal(true).optional().catch(undefined),
+  /** The workers and jobs beside the app on its cloud's server, by the last whole provision (110). */
+  serverProcesses: z.array(z.string()).optional().catch(undefined),
   /**
    * A WordPress site's first admin, made by `opscrew wordpress install` (083, T8312); `pending`
    * while its install hasn't said it finished.

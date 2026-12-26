@@ -4,6 +4,7 @@
  * infrastructure files and the comparison with a deployed app all read these, so that none of them
  * says something else than the others.
  */
+import type { ManagedCloudServerSizes } from "@opscrew/contracts";
 import type { AzureTarget } from "@opscrew/plan-schema";
 import { AzureProviderError } from "./connector";
 
@@ -19,6 +20,50 @@ export const azureServicePlanSku = (config: Config): string => textOr(config.sku
 
 export const azureVmSize = (config: Config): string => textOr(config.vmSize, "Standard_B2ats_v2");
 
+/**
+ * The memory in MB of the servers OpsCrew has a price for:
+ * https://learn.microsoft.com/azure/virtual-machines/sizes/overview
+ */
+const VM_MEMORY_MB: Readonly<Record<string, number>> = {
+  Standard_B1s: 1024,
+  Standard_B1ms: 2048,
+  Standard_B2s: 4096,
+  Standard_B2ms: 8192,
+  Standard_B2ats_v2: 1024,
+  Standard_B2als_v2: 4096,
+  Standard_B2as_v2: 8192,
+  Standard_B4als_v2: 8192,
+  Standard_B4as_v2: 16384,
+  Standard_B8als_v2: 16384,
+  Standard_B8as_v2: 32768,
+  Standard_D2s_v5: 8192,
+  Standard_D2as_v5: 8192,
+  Standard_D4as_v5: 16384,
+  Standard_D2ads_v5: 8192,
+};
+
+/** What a new server can have, from the cheapest. */
+const NEW_VM_SIZES = [
+  "Standard_B2ats_v2",
+  "Standard_B2als_v2",
+  "Standard_B2as_v2",
+  "Standard_B4as_v2",
+  "Standard_B8as_v2",
+];
+
+/** The sizes of the app's own server; undefined on the other computes. */
+export function azureServerSizes(target: AzureTarget): ManagedCloudServerSizes | undefined {
+  if (target.compute !== "vm-compose") return undefined;
+  const current = azureVmSize(target.components.compute?.config ?? {});
+  const memoryMb = VM_MEMORY_MB[current];
+  return {
+    setting: "compute.vmSize",
+    current,
+    ...(memoryMb === undefined ? {} : { currentMemoryMb: memoryMb }),
+    sizes: NEW_VM_SIZES.map((name) => ({ name, memoryMb: VM_MEMORY_MB[name] ?? 0 })),
+  };
+}
+
 export const azureContainerAppSize = (config: Config) => ({
   minReplicas: numberOr(config.minReplicas, 0),
   maxReplicas: numberOr(config.maxReplicas, 3),
@@ -26,6 +71,26 @@ export const azureContainerAppSize = (config: Config) => ({
   memoryGb: numberOr(config.memoryGb, 1),
   zoneRedundant: config.zoneRedundant === true,
 });
+
+/** What a container has: Azure takes memory in steps of half a GB, with half as many CPUs. */
+export function azureContainerSize(memoryMb: number): { cpu: number; memoryGb: number } {
+  const memoryGb = Math.max(1, Math.ceil(memoryMb / 512)) / 2;
+  return { cpu: memoryGb / 2, memoryGb };
+}
+
+/**
+ * What runs beside the app on Container Apps, as OpsCrew's design writes it for the price: the memory
+ * of each copy of a worker in MB (`512`, or `512,256`), and what a month of its scheduled jobs takes.
+ */
+export function azureProcessLoad(config: Config) {
+  return {
+    workers: String(config.workerMemoryMb ?? "")
+      .split(",")
+      .filter((mb) => Number(mb) > 0)
+      .map((mb) => azureContainerSize(Number(mb))),
+    jobGbSeconds: numberOr(config.jobGbSeconds, 0),
+  };
+}
 
 export const azureCacheSize = (config: Config) => ({
   sku: textOr(config.sku, "Balanced_B0"),

@@ -4197,7 +4197,9 @@ describe("the app's cron jobs on AWS (#540)", () => {
     const [text = "", ...more] = await idle(found);
     // One warning: the provider package doesn't say it a second time.
     expect(more).toEqual([]);
-    expect(text).toMatch(/^On AWS, OpsCrew runs no scheduled jobs: the cron job cleanup won't run/);
+    expect(text).toMatch(
+      /^On Amazon ECS, OpsCrew runs no scheduled jobs yet: the cron job cleanup won't run there\. A server runs it beside the app: .*compute=ec2-compose/,
+    );
     expect(deps.reporter.warn).toHaveBeenCalledWith(text);
     const cleanup = { name: "cleanup", schedule: "@daily", command: "node c.js", enabled: false };
     const report = { name: "report", schedule: "@daily", command: "node r.js" };

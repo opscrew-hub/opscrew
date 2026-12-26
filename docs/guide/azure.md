@@ -40,7 +40,7 @@ names, and check that the usual ones still have the values of the first app's pr
 
 | Preset | Compute | Database | Cache | Edge | Cost traps avoided |
 | --- | --- | --- | --- | --- | --- |
-| `azure-lean` | App Service `B1`, one small server | PostgreSQL/MySQL Flexible Server `B_Standard_B1ms` (private VNet) | Azure Managed Redis `Balanced_B0` | Cloudflare or built-in TLS | No NAT Gateway (~$37/mo), no Front Door ($35/mo) |
+| `azure-lean` | App Service `B1`, one small server; for an app with workers or cron jobs, a virtual machine or Container Apps, whichever costs less | PostgreSQL/MySQL Flexible Server `B_Standard_B1ms` (private VNet) | Azure Managed Redis `Balanced_B0` | Cloudflare or built-in TLS | No NAT Gateway (~$37/mo), no Front Door ($35/mo) |
 | `azure-balanced` | Container Apps Consumption (`min_replicas: 1`) | Flexible Server `B_Standard_B2s` (private VNet) | Azure Managed Redis `Balanced_B0` | Cloudflare or built-in TLS | No NAT Gateway (~$37/mo), no Front Door ($35/mo) |
 | `azure-production-ha` | Zone-redundant Container Apps (`min_replicas: 2`) | Flexible Server `GP_Standard_D2ds_v5` zone-redundant HA | Azure Managed Redis `Balanced_B1` HA | Azure Front Door (or Cloudflare if pinned) | Explicit 90-day Log Analytics cap |
 
@@ -140,7 +140,9 @@ The estimate is for the list prices of the parts OpsCrew makes, before traffic a
   `B_` sizes: OpsCrew then makes, and prices, the smallest size that can have one.
 - Container Apps bills by the second. The estimate is for the copies that always run (`minReplicas`), at
   their size and busy for somewhat less than half of the time. An app that sleeps when nobody visits it
-  counts as a third of a copy.
+  counts as a third of a copy. Each copy of a [worker](#workers-and-cron-jobs) counts all month. A cron
+  job counts with its schedule and an assumed minute for each run, as nothing says how long yours take.
+  The free amount that Azure gives a subscription each month isn't taken off.
 - OpsCrew has no price for some sizes. `design` names such a size and leaves it out of the total.
 
 Each plan also has a container registry of the app's own (Azure Container Registry Basic, about $5 a
@@ -294,7 +296,8 @@ put back, and the app may be down until a deploy works.
 - When Azure refuses a part of putting the version before back, or somebody cancels the run during it, the
   run starts the app anyway on App Service, and says that the app may be down. On Container Apps, the
   version before keeps its visitors until a new one gets ready, and the run says which of them has them.
-- To bring the old version back, revert the commit and push.
+- To bring the old version back, revert the commit and push. When that commit changed the deploy workflow
+  too, keep the workflow as it is now: an older one may not fit what `provision` has made since.
 
 ### The release command
 
@@ -433,9 +436,78 @@ OpsCrew's has no files task.
 
 ### Workers and cron jobs
 
-On Azure, OpsCrew runs only the app's web process. It doesn't run workers (a `Procfile`'s, or a job
-library's) or cron jobs (from `vercel.json`, `cron.php` or `opscrew/declared.yaml`): `design` names the
-ones it found. Run them somewhere else, or choose a server for the app, where OpsCrew runs them too.
+Container Apps and a virtual machine run the app's [workers and cron jobs](workers-and-cron.md) beside
+its web process. App Service runs neither. For an app that has any, `azure-lean` therefore picks a virtual
+machine large enough for all of them, or Container Apps when that costs less, and names the other's price.
+The other two presets stay on Container Apps.
+
+An app that already runs on App Service stays there: `design` names the workers and jobs that won't run,
+and how to change. Another compute gives the app another address.
+
+An app that is deployed already gets them with the next `design`, `provision` and deploy. `provision`
+names what it adds.
+
+#### On Container Apps
+
+Each worker is a Container App of its own (`worker-<name>`) that nothing can connect to, and each cron job
+a Container Apps job (`job-<name>`). They get the app's image, all of its settings and its private network.
+
+- **Size:** Azure gives memory in steps of half a GB, with half as many CPUs, so a worker of 256 MB gets
+  and costs 512 MB. A worker or a job can have at most 8 GB. A worker's copies run all month.
+- **A deploy** gives them the new version one after the other, once the web process runs. A worker's old
+  version finishes its job within its `stopGraceSeconds`. When a new worker doesn't start, or stops right
+  away, the deploy fails and puts the version before back for the web process and for all of them.
+- **A `single` worker:** a deploy never runs it twice. It stops the old one, waits until it is gone (up to
+  about twelve minutes), and then starts the new one. Nothing does its work in between. OpsCrew can't
+  promise that for what Azure does by itself, such as moving it to another machine, so make its work
+  safe to repeat.
+- **When you take a worker or a job away, or change whether a worker is `single`,** merge the deploy
+  workflow that `npx opscrew provision` writes before you push anything else. Until then every deploy fails
+  before it changes anything, and the app keeps the version it has; the approval and the end of `provision`
+  say so.
+- **When you cancel a deploy,** GitHub ends the run about five minutes later, also while it puts things
+  back. The run therefore starts with a `single` worker that it had stopped, then asks for all others, and
+  says of each what it does. What it didn't reach keeps the new version, and a `single` worker may stay
+  stopped. Run the workflow again: it repairs whatever is left.
+- **Cron jobs** start at their times in UTC. **When the next run is due, Azure stops the one that still
+  runs**, at the latest after 24 hours; a server lets it finish and skips the next one instead. `design`
+  names each job's limit. A failed run isn't repeated. Azure can start a job twice in rare cases, so make
+  it safe to repeat.
+- **A schedule that Azure would run at other times is refused.** One with days of the month and days of the
+  week, for example, means something else there. `design` names the job; split it in two, or choose a
+  virtual machine.
+- **A job that calls a route** calls it at the app's own HTTPS address, so Azure's limit of four minutes
+  for a request counts. An image whose only tool is bash can't do that: `design` turns the job off and
+  says so. Give it a `command`.
+- **Changes** of a command, a size or a schedule come with the next deploy, and need no approval of the
+  infrastructure. A new worker or job does, and so does taking one away.
+- **`npx opscrew status`** shows each worker with its copies and each job with its last run.
+  `npx opscrew logs` shows their lines too, with the worker's or job's name.
+
+#### On a virtual machine
+
+On a virtual machine (`--set compute=vm-compose`), they run in the same Docker Compose project as the app.
+
+- **What they get:** the app's image and all of its settings, each in a container of its own with the
+  memory, copies and time to finish of `opscrew/plan.yaml`. The jobs run in UTC, as
+  [on any server](workers-and-cron.md#cron-jobs).
+- **The server's size:** they have no price of their own, but they need memory. For a new server,
+  `design` picks the cheapest size that holds the app with them. A size you chose and a server that
+  runs already stay as they are: `design` warns when they are too small and names the size to choose.
+  Another size stops and starts the server, and the approval says so.
+  Without its last worker or job, the server stays as large as it is: `design` names the size it
+  would choose now.
+- **A deploy** starts the new version of the app first. Once it answers, each worker and the program
+  that starts the jobs finish and stop before their new ones start, so none runs twice. When one of
+  them doesn't keep running for 30 seconds, the earlier version of everything comes back and the
+  deploy fails.
+- **A deploy that takes the last worker or job away** and fails can say that the app is down although
+  the earlier version runs again, because that deploy can't tell whether they run. Open the app to see.
+- **A job that still runs** when a deploy or a restart stops the jobs' program is cut off after
+  10 seconds. See [Workers and cron jobs](workers-and-cron.md#cron-jobs).
+- **Their logs** are on the server: in the Azure portal, open its Run command, choose RunShellScript
+  and run `docker logs --tail 100 opscrew-<worker>-1`, or `opscrew-cron-1` for the jobs.
+  `npx opscrew logs` and `status` don't show them.
 
 ### Message queues
 

@@ -1031,9 +1031,7 @@ describe("the app's workers and cron jobs on Google Cloud (#540)", () => {
     };
     const [text = "", ...more] = await idle(found);
     expect(more).toEqual([]);
-    expect(text).toMatch(
-      /^On Google Cloud, .*the worker bullmq and the cron job cleanup won't run/,
-    );
+    expect(text).toMatch(/^On Cloud Run, .*the worker bullmq and the cron job cleanup won't run/);
     expect(deps.reporter.warn).toHaveBeenCalledWith(text);
     const declared = DeclaredAppSchema.parse({
       schemaVersion: 1,
