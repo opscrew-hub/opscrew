@@ -77,6 +77,18 @@ export function azureAppResourceName(appName: string, environment: string): stri
   return `${raw.slice(0, 25).replace(/-+$/g, "")}-${suffix}`;
 }
 
+/** `name` as a Container App or a job takes it; one that has to change gets a part of its own. */
+function containerAppName(name: string): string {
+  const taken = name.replace(/-+/g, "-").replace(/-$/, "");
+  if (taken === name && name.length <= 32) return name;
+  const suffix = createHash("sha256").update(name).digest("hex").slice(0, 6);
+  return `${taken.slice(0, 25).replace(/-$/, "")}-${suffix}`;
+}
+
+/** The Container App of a worker, and the job of a scheduled job: the app's group is all its own. */
+export const azureWorkerName = (name: string): string => containerAppName(`worker-${name}`);
+export const azureJobName = (name: string): string => containerAppName(`job-${name}`);
+
 /** The Log Analytics workspace that has the app's logs. */
 export function azureLogWorkspaceName(appName: string, environment: string): string {
   return `log-opscrew-${appName}-${environment}`.slice(0, 63);
@@ -530,6 +542,58 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
     );
   }
 
+  /**
+   * The app's workers and scheduled jobs on Container Apps, by their names in the plan, and whether
+   * every worker runs. A failed run of a job is said, and doesn't make the app unhealthy.
+   */
+  async function readBeside(input: Parameters<ManagedCloudConnector["readStatus"]>[0]) {
+    const group = `/subscriptions/{subscriptionId}/resourceGroups/${encodeURIComponent(azureResourceGroupName(input.appName, input.environment))}/providers/Microsoft.App`;
+    const read = async (path: string) => {
+      const res = await armRequest("GET", `${group}/${path}?api-version=2024-03-01`);
+      return { ...res, properties: objectOf(objectOf(res.json).properties) };
+    };
+    const services: ManagedCloudStatusSummary["services"][number][] = [];
+    let runs = true;
+    for (const name of input.workers ?? []) {
+      const { status, properties } = await read(`containerApps/${azureWorkerName(name)}`);
+      const state = succeeded(status)
+        ? String(properties.runningStatus ?? properties.provisioningState ?? "Unknown")
+        : status === 404
+          ? "MISSING"
+          : `HTTP ${status}`;
+      if (!/^running|^succeeded|^ready/i.test(state)) runs = false;
+      const copies = objectOf(objectOf(properties.template).scale).minReplicas;
+      services.push({
+        name,
+        service: "container-apps-worker",
+        status: state,
+        ...(typeof copies === "number"
+          ? { detail: `${copies} ${copies === 1 ? "copy" : "copies"}` }
+          : {}),
+      });
+    }
+    for (const name of input.jobs ?? []) {
+      const job = await read(`jobs/${azureJobName(name)}`);
+      if (!succeeded(job.status)) {
+        const state = job.status === 404 ? "MISSING" : `HTTP ${job.status}`;
+        services.push({ name, service: "container-apps-job", status: state });
+        continue;
+      }
+      const trigger = objectOf(objectOf(job.properties.configuration).scheduleTriggerConfig);
+      const { json } = await read(`jobs/${azureJobName(name)}/executions`);
+      const [last] = listOf(objectOf(json).value)
+        .map(({ properties }) => objectOf(properties))
+        .sort((a, b) => String(b.startTime).localeCompare(String(a.startTime)));
+      services.push({
+        name,
+        service: "container-apps-job",
+        status: last === undefined ? "not run yet" : `last run ${last.status}`,
+        detail: `${trigger.cronExpression} UTC${last === undefined ? "" : `, started ${last.startTime}`}`,
+      });
+    }
+    return { runs, services };
+  }
+
   /** A call to a service that takes a token of its own (`scope`), not Azure's management API's. */
   async function serviceCall(
     scope: string,
@@ -585,12 +649,29 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
   }
 
   /**
-   * The variables of the running Container App: each has its own value, or a secret of the app's,
-   * which holds a value itself or says where in a Key Vault it is. `undefined` without the app.
+   * The variables of the running app on Container Apps, then those that only one of its workers has.
+   * `undefined` without the app.
    */
   async function containerAppVariables(input: RunningApp): Promise<AppVariable[] | undefined> {
+    const { appName, environment, workers = [] } = input;
+    const web = await variablesOf(input, azureAppResourceName(appName, environment));
+    if (web === undefined) return undefined;
+    const all = new Map(web.map((one) => [one.name, one]));
+    for (const worker of workers) {
+      for (const one of (await variablesOf(input, azureWorkerName(worker))) ?? []) {
+        if (!all.has(one.name)) all.set(one.name, one);
+      }
+    }
+    return [...all.values()];
+  }
+
+  /**
+   * The variables of the Container App `name`: each has its own value, or a secret of the app's,
+   * which holds a value itself or says where in a Key Vault it is. `undefined` without it.
+   */
+  async function variablesOf(input: RunningApp, name: string): Promise<AppVariable[] | undefined> {
     const group = azureResourceGroupName(input.appName, input.environment);
-    const app = `/subscriptions/{subscriptionId}/resourceGroups/${encodeURIComponent(group)}/providers/Microsoft.App/containerApps/${encodeURIComponent(azureAppResourceName(input.appName, input.environment))}`;
+    const app = `/subscriptions/{subscriptionId}/resourceGroups/${encodeURIComponent(group)}/providers/Microsoft.App/containerApps/${encodeURIComponent(name)}`;
     const res = await armRequest("GET", `${app}?api-version=${CONTAINER_APPS_API_VERSION}`);
     if (res.status === 404) return undefined;
     if (!succeeded(res.status)) {
@@ -862,8 +943,11 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
             ? `https://${props.defaultHostName}`
             : undefined;
 
+      const onContainerApps = input.computeKind === "container-apps";
+      const beside = onContainerApps ? await readBeside(input) : { runs: true, services: [] };
+
       return {
-        healthy,
+        healthy: healthy && beside.runs,
         region: input.region,
         ...(deps.env.AZURE_SUBSCRIPTION_ID ? { accountId: deps.env.AZURE_SUBSCRIPTION_ID } : {}),
         compute: {
@@ -871,7 +955,7 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
           status: runningState,
           ...(fqdn ? { endpoint: fqdn } : {}),
         },
-        services: [],
+        services: beside.services,
         alarms: [],
       };
     },

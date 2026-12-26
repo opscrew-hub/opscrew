@@ -9,7 +9,11 @@
  * #540): its variables as references to their secrets in the Key Vault, never a value. The run is
  * green only once the new version answers. When it doesn't, the version before it goes back.
  */
-import type { ManagedCloudRelease, ManagedCloudRenderedFile } from "@opscrew/contracts";
+import type {
+  ManagedCloudProcesses,
+  ManagedCloudRelease,
+  ManagedCloudRenderedFile,
+} from "@opscrew/contracts";
 import type { AzureTarget } from "@opscrew/plan-schema";
 import {
   AzureProviderError,
@@ -21,8 +25,10 @@ import {
   azureUniqueNames,
   CONTAINER_APPS_API_VERSION,
 } from "./connector";
+import { type AzureProcesses, processSteps } from "./processes";
 import {
   azureReleaseJobName,
+  blockEnv,
   jobReleaseSteps,
   requireAzureRelease,
   serverReleaseStep,
@@ -59,6 +65,11 @@ export interface RenderAzureWorkflowInput {
   readonly healthPath?: string;
   /** The app's variables whose values the Key Vault has. */
   readonly secretNames?: readonly string[];
+  /** What the app's own server runs beside its web process. */
+  readonly processes?: ManagedCloudProcesses;
+  /** The app's enabled workers and scheduled jobs, which Container Apps runs beside the app. */
+  readonly workers?: AzureProcesses["workers"];
+  readonly jobs?: AzureProcesses["jobs"];
   /** The app's plain settings, for Container Apps. */
   readonly appEnv?: Readonly<Record<string, string>>;
   /** The app's release command, as the HCL's `release`. */
@@ -185,6 +196,8 @@ export function renderAzureDeployWorkflow(
   const tenantIdVar = variableName(input.tenantIdVar ?? "AZURE_TENANT_ID");
   const subscriptionIdVar = variableName(input.subscriptionIdVar ?? "AZURE_SUBSCRIPTION_ID");
   const build = buildInputs(input);
+  const processes = input.target.compute === "vm-compose" ? input.processes : undefined;
+  const imageLines = processes?.imageLines ?? [];
   const rgName = azureResourceGroupName(input.appName, input.environment);
   const appResourceName = azureAppResourceName(input.appName, input.environment);
 
@@ -224,16 +237,22 @@ export function renderAzureDeployWorkflow(
   // before the deploy is still good.
   const signInAgain = signInStep("Sign in to Azure again");
   const released = input.release !== undefined;
+  const hasProcesses = (input.workers?.length ?? 0) + (input.jobs?.length ?? 0) > 0;
   const deployId = released ? "        id: deploy\n" : "";
   const signInToPutBack = released
     ? `${signInStep(
         "Sign in to Azure again",
-        "\n        if: ${{ failure() && steps.deploy.outcome == 'failure' }}",
+        // With workers and jobs, a later step than the app's can fail too.
+        hasProcesses
+          ? "\n        if: ${{ failure() && steps.deploy.outcome != 'skipped' }}"
+          : "\n        if: ${{ failure() && steps.deploy.outcome == 'failure' }}",
       )}
 `
     : "";
 
   let deployStep: string;
+  /** Before the release command too: it may change the database. */
+  let checkStep = "";
   if (input.target.compute === "app-service") {
     const settings = [
       ...(input.containerPort === undefined
@@ -394,11 +413,12 @@ ${WEBAPP_FUNCTIONS}
           ]
         : []),
     ];
-    const server = serverDeployScript(input.containerPort ?? 3000, healthPath, references);
-    const script = server
-      .split("\n")
-      .map((line) => (line === "" ? "" : `          ${line}`))
-      .join("\n");
+    const server = serverDeployScript(
+      input.containerPort ?? 3000,
+      healthPath,
+      references,
+      processes,
+    );
     const env = `          RG_NAME: ${yamlString(rgName)}
           VM_NAME: ${yamlString(appResourceName)}
           ADDRESS_NAME: ${yamlString(azureServerAddressName(input.appName, input.environment))}
@@ -425,15 +445,15 @@ ${serverReleaseStep({ release: input.release, script: server, env, given })}${si
     deployStep = `${releaseStep}      - name: Deploy the image to the app's server, which reads the app's values itself
         env:
 ${env}
+          # Here and not in the step's own script, for which GitHub takes at most 21000 characters.
+${blockEnv("SERVER_SCRIPT", server)}
         run: |
           set -euo pipefail
           deploy="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           server_name=$(az network public-ip show --resource-group "$RG_NAME" --name "$ADDRESS_NAME" --query dnsSettings.fqdn --output tsv)
           {
 ${given.map(([name, value]) => `            printf "export %s='%s'\\n" ${name} "${value}"`).join("\n")}
-            cat <<'OPSCREW_SERVER'
-${script}
-          OPSCREW_SERVER
+            printf '%s' "$SERVER_SCRIPT"
           } >"$RUNNER_TEMP/opscrew-server.sh"
           said=$(az vm run-command invoke \\
             --resource-group "$RG_NAME" \\
@@ -470,6 +490,15 @@ ${script}
     const env = `          RG_NAME: ${yamlString(rgName)}
           CONTAINER_APP: ${yamlString(appResourceName)}
           HEALTH_PATH: ${literal(healthPath)}`;
+    const beside = processSteps(input, {
+      env,
+      plain,
+      references,
+      identity: runtimeIdentity,
+      vaultEnv,
+      literal,
+    });
+    checkStep = beside.check;
     deployStep = `      - name: Deploy the image and the app's settings to Azure Container Apps
 ${deployId}        env:
 ${env}
@@ -514,8 +543,14 @@ ${command("          az containerapp update", [
             echo "::error title=The new version didn't start::$latest listens, but answered $HEALTH_PATH with $status. ${CONTAINER_APP_LOGS}"
             exit 1
           fi
-
-${signInToPutBack}      - name: Put the version before it back
+${beside.deploy}${
+  signInToPutBack === ""
+    ? ""
+    : `
+${signInToPutBack.trimEnd()}
+`
+}${beside.back}
+      - name: Put the version before it back
         if: \${{ failure() || cancelled() }}
         env:
 ${env}
@@ -658,7 +693,16 @@ ${registry}
         run: |
           IMAGE_LOWER=$(echo "$IMAGE_NAME" | tr '[:upper:]' '[:lower:]')
           IMAGE_TAG="$IMAGE_LOWER:\${{ github.sha }}"
-          docker build${build.flags} -t "$IMAGE_TAG" .
+          docker build${build.flags} -t "$IMAGE_TAG" .${
+            imageLines.length === 0
+              ? ""
+              : `
+          # What starts the app's scheduled jobs goes on top of its image.
+          docker build -t "$IMAGE_TAG" - <<EOF
+          FROM $IMAGE_TAG
+${imageLines.map((line) => `          ${line}`).join("\n")}
+          EOF`
+          }
           docker push "$IMAGE_TAG"
           echo "image=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
 
@@ -667,7 +711,7 @@ ${
     ? ""
     : `${signIn}
 `
-}${releaseSteps}${deployStep}
+}${checkStep}${releaseSteps}${deployStep}
 `;
 
   return {

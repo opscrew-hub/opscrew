@@ -2,10 +2,10 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { FetchLike } from "@opscrew/contracts";
+import type { FetchLike, ManagedCloudProcesses } from "@opscrew/contracts";
 import type { GcpTarget, ProjectFacts, Requirements } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { DEPLOY_PROGRAM } from "./compute-engine";
+import { deployProgram } from "./compute-engine";
 import {
   applyGcpOverrides,
   createGcpConnector,
@@ -53,7 +53,12 @@ function render(
 
 const workflow = (
   target: GcpTarget,
-  extra: { secretNames?: string[]; appEnv?: Record<string, string>; healthPath?: string } = {},
+  extra: {
+    secretNames?: string[];
+    appEnv?: Record<string, string>;
+    healthPath?: string;
+    processes?: ManagedCloudProcesses;
+  } = {},
 ) =>
   GCP_MANAGED_PROVIDER.renderWorkflow?.({
     appName: "shop",
@@ -246,6 +251,126 @@ describe("the database and cache OpsCrew makes on Google Cloud (#540)", () => {
   });
 });
 
+describe("a Compute Engine server's public address (#575)", () => {
+  const { target } = design([]);
+
+  it("is reserved, and the files name no address", () => {
+    const file = render(onServer(target));
+    expect(file("compute.tf")).toMatch(
+      /"google_compute_address" "app" \{[^}]*address = var\.server_address/,
+    );
+    expect(file("compute.tf")).toContain("nat_ip = google_compute_address.app.address");
+    expect(file("variables.tf")).toMatch(/variable "server_address" \{[^}]*default +=\s*null/);
+    expect(render(target)("variables.tf")).not.toContain("server_address");
+  });
+
+  it("is left as it is when nobody could read it", () => {
+    const file = render(onServer(target), { serverAddressUnknown: true });
+    expect(file("compute.tf")).not.toContain("google_compute_address");
+    expect(file("compute.tf")).toContain("access_config {}");
+    expect(file("variables.tf")).not.toContain("server_address");
+  });
+
+  it.each([
+    [
+      { status: "RUNNING", networkInterfaces: [{ accessConfigs: [{ natIP: "203.0.113.7" }] }] },
+      200,
+    ],
+    [{ status: "TERMINATED", networkInterfaces: [{ accessConfigs: [{}] }] }, 200],
+    [{ status: "RUNNING", networkInterfaces: [{ accessConfigs: [{ natIP: "$(id)" }] }] }, 200],
+    [{ error: { code: 404 } }, 404],
+  ] as const)("is read from the server itself (%j)", async (answer, status) => {
+    const connector = createGcpConnector({
+      fetch: async () => new Response(JSON.stringify(answer), { status }),
+      env: { GOOGLE_CLOUD_PROJECT: "acme-123", GOOGLE_OAUTH_ACCESS_TOKEN: "synthetic" },
+      redactor: { redact: (text: string) => text, addLiteral: () => undefined } as never,
+      sleep: async () => undefined,
+    });
+    const { compute } = await connector.readStatus({
+      appName: "shop",
+      environment: "prod",
+      region: "us-east1",
+      computeKind: "compute-engine",
+    });
+    const has = JSON.stringify(answer).includes("203.0.113.7");
+    expect(compute.address).toBe(has ? "203.0.113.7" : undefined);
+  });
+
+  it.each([
+    [
+      "one that is reserved",
+      { items: [{ name: "shop-ip", address: "203.0.113.7" }] },
+      200,
+      "shop-ip",
+    ],
+    ["one that is only lent", {}, 200, false],
+    ["one nobody may ask about", { error: { code: 403 } }, 403, undefined],
+  ])("says whose it is: %s", async (_name, reservations, status, says) => {
+    const asked: string[] = [];
+    const connector = createGcpConnector({
+      fetch: async (input) => {
+        const url = new URL(String(input));
+        if (!url.pathname.endsWith("/addresses")) {
+          const at = { networkInterfaces: [{ accessConfigs: [{ natIP: "203.0.113.7" }] }] };
+          return new Response(JSON.stringify({ status: "RUNNING", ...at }));
+        }
+        asked.push(`${url.pathname} ${url.searchParams.get("filter")}`);
+        return new Response(JSON.stringify(reservations), { status });
+      },
+      env: { GOOGLE_CLOUD_PROJECT: "acme-123", GOOGLE_OAUTH_ACCESS_TOKEN: "synthetic" },
+      redactor: { redact: (text: string) => text, addLiteral: () => undefined } as never,
+      sleep: async () => undefined,
+    });
+    const { compute } = await connector.readStatus({
+      appName: "shop",
+      environment: "prod",
+      region: "us-east1",
+      computeKind: "compute-engine",
+    });
+    expect(asked).toEqual([
+      '/compute/v1/projects/acme-123/regions/us-east1/addresses address="203.0.113.7"',
+    ]);
+    expect(compute.addressReservedAs).toBe(says);
+  });
+
+  it.each([
+    ["is still there", { items: [{ name: "shop-ip", address: "203.0.113.7" }] }, 200, "shop-ip"],
+    ["is gone", {}, 200, false],
+    ["can't be asked about", { error: { code: 403 } }, 403, undefined],
+  ])(
+    "says of a server it doesn't find whether the reservation %s",
+    async (_n, list, code, says) => {
+      const asked: (string | null)[] = [];
+      const connector = createGcpConnector({
+        fetch: async (input) => {
+          const url = new URL(String(input));
+          if (!url.pathname.endsWith("/addresses")) return new Response("{}", { status: 404 });
+          asked.push(url.searchParams.get("filter"));
+          return new Response(JSON.stringify(list), { status: code });
+        },
+        env: { GOOGLE_CLOUD_PROJECT: "acme-123", GOOGLE_OAUTH_ACCESS_TOKEN: "synthetic" },
+        redactor: { redact: (text: string) => text, addLiteral: () => undefined } as never,
+        sleep: async () => undefined,
+      });
+      const at = { appName: "shop", environment: "prod", region: "us-east1" };
+      const read = async (reservedAs?: string) =>
+        (
+          await connector.readStatus({
+            ...at,
+            computeKind: "compute-engine",
+            ...(reservedAs && { reservedAs }),
+          })
+        ).compute;
+      expect(await read("shop-ip")).toMatchObject({ status: "HTTP 404" });
+      expect((await read("shop-ip")).addressReservedAs).toBe(says);
+      expect(asked).toEqual(['name="shop-ip"', 'name="shop-ip"']);
+      // Nothing names a reservation, so there is nothing to ask.
+      expect((await read()).addressReservedAs).toBeUndefined();
+      expect(asked).toHaveLength(2);
+    },
+  );
+});
+
 describe("the app's variables on Google Cloud (#540)", () => {
   const { target } = design([]);
 
@@ -340,20 +465,27 @@ describe("the app on a Compute Engine server (#540)", () => {
    */
   function deployOnServer(
     answers: Answers,
-    server: { previous?: string; running?: string; restarts?: boolean } = {},
+    server: {
+      previous?: string;
+      running?: string;
+      restarts?: boolean;
+      processes?: ManagedCloudProcesses;
+      /** The worker or cron that starts again and again. */
+      stops?: string;
+    } = {},
   ) {
-    const { previous, running, restarts = false } = server;
+    const { previous, running, restarts = false, processes, stops = "" } = server;
     const dir = mkdtempSync(path.join(process.env.OPSCREW_TEST_TMP ?? os.tmpdir(), "gce-"));
     try {
       const home = path.join(dir, "home").replaceAll("\\", "/");
       const log = path.join(dir, "commands.json").replaceAll("\\", "/");
       const value = "a$b\"c'd";
       if (previous !== undefined) {
-        mkdirSync(home);
+        mkdirSync(home, { recursive: true });
         writeFileSync(path.join(home, "app.json"), previous);
       }
       if (running !== undefined) {
-        mkdirSync(home);
+        mkdirSync(home, { recursive: true });
         writeFileSync(path.join(home, "compose.yml"), "of an earlier OpsCrew");
       }
       const harness = `
@@ -389,10 +521,15 @@ def run(command, **options):
     if options.get("text"):
         text = "active"
         if "inspect" in command and "Config.Image" in " ".join(command): text = ${JSON.stringify(running ?? "")}
+        elif "inspect" in command and "StartedAt" in " ".join(command):
+            looks[0] += 1
+            count = looks[0] if command[-1] == ${JSON.stringify(stops)} else 0
+            text = f"true {count}"
         elif "inspect" in command:
             looks[0] += 1
             text = f"{looks[0] if ${restarts ? "True" : "False"} else 0} 172.18.0.2 "
         elif "ps" in command and not os.path.exists(${JSON.stringify(`${home}/next.json`)}): text = ${JSON.stringify(running === undefined ? "" : "old1")}
+        elif "ps" in command and command[-1] != "app": text = command[-1]
     return subprocess.CompletedProcess(command, 0, text, "")
 urllib.request.urlopen = urlopen
 connect = socket.create_connection
@@ -404,7 +541,7 @@ socket.create_connection = to_app
 def sleep(seconds): clock[0] += seconds
 time.sleep = sleep
 time.monotonic = lambda: clock[0]
-program = ${JSON.stringify(DEPLOY_PROGRAM)}.replace("/opt/opscrew", ${JSON.stringify(home)})
+program = ${JSON.stringify(deployProgram(processes))}.replace("/opt/opscrew", ${JSON.stringify(home)})
 sys.argv = ["-", "europe-docker.pkg.dev/acme-1/shop/shop:abc", "acme-1", json.dumps({"KEY": "opscrew_shop_prod_KEY"}), "/up"]
 said = ""
 try: exec(program)
@@ -476,6 +613,79 @@ json.dump([said, calls, asked, clock[0]], open(${JSON.stringify(log)}, "w"))
     expect(commands.join("\n")).not.toContain("prune");
     expect(seconds).toBeGreaterThanOrEqual(240);
     expect(seconds).toBeLessThan(260);
+  });
+
+  it.skipIf(python === undefined)(
+    "puts it back with the settings it had, as a deploy kept it",
+    () => {
+      const image = "europe-docker.pkg.dev/acme-1/shop/shop:old";
+      const kept = { services: { app: { image, environment: { MODE: "live" } } } };
+      // After a deploy that worked, the server has compose.yml and app.json, and no next.json.
+      const server = { previous: JSON.stringify(kept), running: image };
+      const { said, commands, app } = deployOnServer(["none"], server);
+      expect(said).toContain("The version before it runs again.");
+      expect(JSON.parse(app ?? "")).toEqual(kept);
+      expect(commands.at(-1)).toBe(up("app.json"));
+    },
+  );
+
+  const PROCESSES: ManagedCloudProcesses = {
+    services: {
+      mailer: { command: ["node", "m.js"], stop_grace_period: "30s" },
+      cron: { command: ["supercronic", "/crontab"], configs: ["crontab"] },
+    },
+    configs: { crontab: { content: '# report\n0 3 * * * echo "a\\b" $$HOME\n' } },
+    imageLines: ["ADD supercronic"],
+  };
+
+  it.skipIf(python === undefined)(
+    "starts the workers and jobs with the app's image and settings, once it answers",
+    () => {
+      const { said, commands, app, value } = deployOnServer([200], { processes: PROCESSES });
+      expect(said).toBe("");
+      const given = {
+        image: "europe-docker.pkg.dev/acme-1/shop/shop:abc",
+        environment: { KEY: value.replace("$", "$$$$") },
+      };
+      const beside = { ...given, environment: { PORT: "8080", ...given.environment } };
+      expect(JSON.parse(app ?? "")).toEqual({
+        services: {
+          app: given,
+          mailer: { ...PROCESSES.services.mailer, ...beside },
+          cron: { ...PROCESSES.services.cron, ...beside },
+        },
+        configs: PROCESSES.configs,
+      });
+      const web = commands.indexOf(
+        "docker compose -f ~/compose.yml -f ~/next.json up -d app caddy",
+      );
+      expect(web).toBeGreaterThan(0);
+      expect(commands.indexOf(up("next.json"))).toBeGreaterThan(web);
+      expect(commands.at(-1)).toBe("docker image prune -af");
+    },
+  );
+
+  it.skipIf(python === undefined).each([
+    ["mailer", "The worker mailer"],
+    ["cron", "The program that starts the scheduled jobs (cron)"],
+  ])("puts the earlier version back when %s doesn't keep running", (stops, what) => {
+    const previous = "the earlier version";
+    const server = { processes: PROCESSES, previous, stops };
+    const { said, commands, app } = deployOnServer([200], server);
+    expect(said).toContain(
+      `${what} didn't run for 30 seconds with the new version. The version before it runs again.`,
+    );
+    expect(app).toBe(previous);
+    expect(commands.at(-1)).toBe(up("app.json"));
+    expect(commands.join("\n")).not.toContain("prune");
+  });
+
+  it("adds what runs the jobs to the image, and nothing on Cloud Run or without them", () => {
+    const image = "- <<EOF\n          FROM $IMAGE_TAG\n          ADD supercronic\n          EOF";
+    const web = design(["postgres"]).target;
+    expect(workflow(target, { processes: PROCESSES })).toContain(image);
+    expect(workflow(target)).not.toMatch(/PROCESSES|<<EOF/);
+    expect(workflow(web, { processes: PROCESSES })).toBe(workflow(web));
   });
 
   it.skipIf(python === undefined)("says when there is no version to go back to", () => {

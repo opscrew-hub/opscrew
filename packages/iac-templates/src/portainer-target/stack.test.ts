@@ -15,7 +15,7 @@ import { IMAGES } from "../pins";
 import { renderCaddyfile } from "../runtime";
 import { renderServices } from "../runtime/components";
 import { serviceLogging } from "../runtime/services";
-import { withFiles, withSqlite } from "../workflow/__fixtures__/plans";
+import { withBuild, withFiles, withSqlite } from "../workflow/__fixtures__/plans";
 import { portainerTestPlan, TEST_ENV } from "./__fixtures__/plans";
 import {
   fillPortainerStack,
@@ -53,6 +53,7 @@ type Service = {
   security_opt?: string[];
   extra_hosts?: string[];
   read_only?: boolean;
+  tmpfs?: string[];
   cap_drop?: string[];
   restart?: string;
   user?: string;
@@ -797,6 +798,23 @@ describe("the components in a stack", () => {
       "OPSCREW_SVC_TUNNEL_TOKEN",
       "OPSCREW_TUNNEL_TOKEN",
     ]);
+  });
+
+  it("leaves only cron without a read-only root, where Compose can't write its crontab", () => {
+    const plan = DeployPlanSchema.parse({
+      ...components,
+      app: {
+        ...components.app,
+        build: {
+          ...withBuild(components, "generated-dockerfile", { language: "node", version: "24" }).app
+            .build,
+          jsRuntime: "node",
+        },
+      },
+    });
+    const { app, worker, cron } = stack(renderPortainerStack(plan, ctx).content).services;
+    expect([app?.read_only, worker?.read_only, cron?.read_only]).toEqual([true, true, undefined]);
+    expect(cron?.tmpfs).toEqual(worker?.tmpfs);
   });
 
   it("recreates cron when its crontab changes", () => {

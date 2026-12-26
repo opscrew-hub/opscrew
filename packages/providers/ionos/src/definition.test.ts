@@ -166,8 +166,7 @@ describe("IONOS Cloud's cloud provider definition", () => {
     const perGbHour = STATIC_RATES.snapshotGbPer30Days / HOURS_PER_30_DAYS;
     expect(definition.offering).toEqual({
       currency: "EUR",
-      // IONOS bills by the minute; "second" is the finer of the contract's two counts.
-      billing: { model: "hourly", counts: "second", setupFee: false },
+      billing: { model: "hourly", counts: "minute", setupFee: false },
       defaultImage: "Ubuntu 24.04",
       backupPercent: 0,
       providerBackups: false,

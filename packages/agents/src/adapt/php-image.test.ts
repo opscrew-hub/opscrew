@@ -121,6 +121,31 @@ const managedTarget = (provider: "aws" | "azure", config: Record<string, unknown
 };
 
 describe("renderPhpImage", () => {
+  it.each(["php-fpm", "frankenphp-octane", "swoole", "roadrunner"] as const)(
+    "puts supercronic into the %s image of an app with cron jobs, and only of one (#575)",
+    async (phpRuntime) => {
+      const dir = await repo({
+        "composer.json": LARAVEL_COMPOSER,
+        "public/index.php": "<?php\n",
+      });
+      const job = { name: "cleanup", schedule: "@daily", command: "php artisan prune" };
+      const image = async (enabled: boolean) => {
+        const plan = phpPlan(
+          { phpRuntime },
+          { processes: { workers: [], cron: [{ ...job, enabled }] } },
+        );
+        const built = await renderPhpImage(dir, facts("laravel", { webRoot: "public" }), plan);
+        return built?.files.find(({ path }) => path === "Dockerfile")?.content ?? "";
+      };
+      expect(await image(false)).not.toContain("supercronic");
+      const last = (await image(true)).split(/^FROM /m).at(-1) ?? "";
+      expect(last).toContain("runs the cron jobs in opscrew/plan.yaml");
+      expect(last).toContain(
+        `ADD --checksum=sha256:${TOOLS.supercronic.sha256.amd64} --chmod=755 ${toolDownloadUrl("supercronic", "amd64")} /usr/local/bin/supercronic`,
+      );
+    },
+  );
+
   it("keeps a package registry's token out of the image, with a front end and without", async () => {
     const token = fakeSecret("generic-password", "npm");
     const files = {

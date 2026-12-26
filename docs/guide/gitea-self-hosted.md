@@ -51,8 +51,16 @@ npx opscrew addon enable gitea \
 ```
 
 > Switching `database` between `sqlite` and `postgres` in place is refused because it would boot an
-> empty database without migrating data. Back up first (`opscrew snapshot take`), disable with
-> `--delete-data`, and re-enable with the desired engine.
+> empty database without migrating data. A snapshot doesn't move the data either: it holds the
+> database of the engine it was taken with, so it can't be restored into the other one. To switch:
+>
+> 1. Take a snapshot (`opscrew snapshot take`) and keep it until everything below is done.
+> 2. Push every repository, with all its branches and tags, to another place (`git push --mirror`).
+> 3. Disable Gitea with `--delete-data` and enable it again with the engine you want.
+> 4. Create the repositories again and push each one back.
+>
+> Users, issues, pull requests, webhooks and Gitea's other settings don't come along: only what is
+> in Git does.
 
 ### Non-interactive / plan-first workflow
 

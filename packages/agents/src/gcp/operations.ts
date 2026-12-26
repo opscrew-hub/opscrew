@@ -29,6 +29,7 @@ import { managedRenderInputs } from "../design/managed-php";
 import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
 import { forgetDatabaseLogin, managedStoreNames } from "../provision/managed-values";
+import { cloudWorkerAndJobNames, cloudWorkersAndJobs } from "../shared/cloud-jobs";
 import { dataTaskInput } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
@@ -58,6 +59,7 @@ import {
   resolveGcpConnector,
 } from "./loader";
 import { gcpSecretId, requireOwnSecrets, withOwnProject } from "./project";
+import { reservedByUser } from "./server-address";
 
 export interface GcpPlanInput extends GcpPluginOptions {
   readonly plan?: DeployPlan;
@@ -105,6 +107,7 @@ export async function runGcpStatus(
     environment: deps.paths.environment,
     region: target.region,
     computeKind: target.compute,
+    ...cloudWorkerAndJobNames(plan),
   });
   const address = await readManagedAddress(deps, plan, ADDRESS_OUTPUTS, options.engine);
   const lines = [
@@ -133,7 +136,9 @@ export async function runGcpLogs(
   const plugin = await loadGcpPlugin(deps, options);
   const own = await withOwnProject(deps, plan, options.engine);
   const connector = resolveGcpConnector(plugin, own, options);
-  const serviceName = options.serviceName ?? gcpServiceName(plan.app.name, deps.paths.environment);
+  const { environment } = deps.paths;
+  const serviceName = options.serviceName ?? gcpServiceName(plan.app.name, environment);
+  const beside = cloudWorkerAndJobNames(plan);
   const lines = await connector.readLogs({
     logGroup: serviceName,
     region: target.region,
@@ -141,6 +146,9 @@ export async function runGcpLogs(
     ...(options.since === undefined ? {} : { since: options.since }),
     ...(options.limit === undefined ? {} : { limit: options.limit }),
     ...(options.filterPattern === undefined ? {} : { filterPattern: options.filterPattern }),
+    ...(beside.workers === undefined && beside.jobs === undefined
+      ? {}
+      : { beside: { appName: plan.app.name, environment, ...beside } }),
   });
   return { serviceName, lines };
 }
@@ -181,6 +189,7 @@ export async function runGcpVerify(
     environment: deps.paths.environment,
     region: target.region,
     computeKind: target.compute,
+    ...cloudWorkerAndJobNames(plan),
   });
   checks.push({
     id: "gcp-compute",
@@ -250,6 +259,7 @@ export async function runGcpDrift(
     ...dataTaskInput(plugin, target),
     ...(secretNames.length > 0 ? { secretNames } : {}),
     ...managedRenderInputs(plan),
+    ...cloudWorkersAndJobs(plan),
   };
 
   const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
@@ -261,11 +271,20 @@ export async function runGcpDrift(
     infraDir,
     outputs,
   });
+  const onServer = target.compute === "compute-engine";
+  const reservedAs = onServer ? await reservedByUser(infraDir) : undefined;
+  // The second as provision writes them while it can't reserve the server's address.
+  const addresses = [
+    reservedAs === undefined ? {} : { serverAddressReservedAs: reservedAs },
+    ...(onServer ? [{ serverAddressUnknown: true }] : []),
+  ];
   return managedDrift(own, {
     plan,
     engine: options.engine,
-    renders: fileRulesRenders(target, outputs).map((rules) =>
-      plugin.renderHcl({ ...hclInput, ...rules, ...database }),
+    renders: addresses.flatMap((address) =>
+      fileRulesRenders(target, outputs).map((rules) =>
+        plugin.renderHcl({ ...hclInput, ...address, ...rules, ...database }),
+      ),
     ),
   });
 }
@@ -455,11 +474,16 @@ export async function runGcpDestroy(
   await requireNoCopies(deps, plan, () => gcpDatabase(deps, { ...options, plan }));
   // The outputs that name the domain's records, read before the destroy removes them.
   const outputs = await outputsBeforeDestroy(deps, options.engine, plan);
+  const reservedAs = await reservedByUser(infraDir);
+  const stays =
+    reservedAs === undefined
+      ? ""
+      : `Your reserved address ${reservedAs} stays, and Google Cloud charges for it while no server uses it: delete it there if you don't need it.`;
 
   const decision = await deps.approvals.request({
     kind: "iac-apply",
     title: `Destroy GCP deployment ${plan.app.name} in ${target.region}`,
-    details: `Destroys ${planSummary.counts.delete} GCP resource(s) permanently. Type "${plan.app.name}" to confirm.`,
+    details: `Destroys ${planSummary.counts.delete} GCP resource(s) permanently.${stays === "" ? "" : ` ${stays}`} Type "${plan.app.name}" to confirm.`,
     planHash: planSummary.planHash,
     allowDestroy: true,
     confirmPhrase: plan.app.name,
@@ -492,6 +516,7 @@ export async function runGcpDestroy(
   });
 
   deps.reporter.success(`Destroyed GCP deployment ${plan.app.name} in ${target.region}.`);
+  if (stays !== "") deps.reporter.info(stays);
   // Only now that the resources are gone: the records OpsCrew wrote for them.
   // As `runGcpProvision` wrote them: the DNS authorization CNAME, and the record to the global
   // load balancer's IP (`alb_ip`), else a Compute Engine server's (`app_endpoint`).

@@ -1,7 +1,7 @@
 /** The release command on Google Cloud (feature 104): its job, and what an app without one gets. */
 import { describe, expect, it } from "vitest";
 import { RELEASE } from "./__fixtures__/release";
-import { DEPLOY_PROGRAM } from "./compute-engine";
+import { deployProgram } from "./compute-engine";
 import { GCP_MANAGED_PROVIDER } from "./index";
 import { serverReleaseProgram } from "./release";
 
@@ -34,7 +34,7 @@ const render = (compute: string, more: object = {}) =>
   );
 
 describe("the release command on Google Cloud (feature 104)", () => {
-  it("is one job as the app itself on Cloud Run, whose logs alone the deploy may read", () => {
+  it("is one job as the app itself on Cloud Run, which alone the deploy may start and read", () => {
     const [without, files] = [render("cloud-run"), render("cloud-run", { release: RELEASE })];
     const added = [...files].filter(([name, content]) => without.get(name) !== content);
     expect(added.map(([name]) => name)).toEqual(["release.tf"]);
@@ -43,6 +43,7 @@ describe("the release command on Google Cloud (feature 104)", () => {
     expect(hcl).toMatch(/max_retries\s+= 0/);
     expect(hcl).toMatch(/timeout\s+= "1800s"/);
     expect(hcl.match(/role\s+= .*/g)).toEqual([
+      expect.stringContaining("roles/run.developer"),
       expect.stringContaining("roles/logging.viewAccessor"),
     ]);
     const job = /resource "google_cloud_run_v2_job" "release" \{\n\s+name\s+= "([^"]+)"/.exec(
@@ -72,7 +73,7 @@ describe("the release command on Google Cloud (feature 104)", () => {
   );
 
   it("is the start of a server's program as far as the image, and then the command", () => {
-    const program = serverReleaseProgram(DEPLOY_PROGRAM, RELEASE);
+    const program = serverReleaseProgram(deployProgram(), RELEASE);
     expect(program.indexOf('"pull", "app"')).toBeLessThan(program.indexOf("status = in_compose("));
     expect(program).not.toContain('"up", "-d"');
     // Its values are in a file of its own: a deploy that still waits for its app moves next.json.
@@ -80,7 +81,7 @@ describe("the release command on Google Cloud (feature 104)", () => {
     expect(program).not.toContain('"next.json"');
     // The deploy program restarts Caddy only when it finds another Caddyfile there.
     expect(program).not.toContain('write("Caddyfile"');
-    expect(DEPLOY_PROGRAM).toContain('caddy = write("Caddyfile"');
+    expect(deployProgram()).toContain('caddy = write("Caddyfile"');
     expect(() => serverReleaseProgram("print()", RELEASE)).toThrow(/doesn't pull the new image/);
   });
 });

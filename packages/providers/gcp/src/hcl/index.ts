@@ -30,6 +30,7 @@ import type { GcpTarget } from "@opscrew/plan-schema";
 import { gcpAppServiceOutputs, gcpDatabaseDiskGb, requireGcpAppServices } from "../app-services";
 import { serverMetadata } from "../compute-engine";
 import { GcpProviderError, gcpDbInstanceName, gcpSecretId, gcpServiceName } from "../connector";
+import { type GcpProcesses, renderProcesses } from "../processes";
 import { renderDataTask } from "./data-task";
 import { renderRelease } from "./release";
 
@@ -39,7 +40,7 @@ const GITHUB_SLUG_RE = /^[A-Za-z0-9_.-]+$/;
 const GITHUB_ENV_RE = /^[A-Za-z0-9_. -]+$/;
 const GITHUB_BRANCH_RE = /^[A-Za-z0-9_./-]+$/;
 
-export interface RenderGcpHclContext {
+export interface RenderGcpHclContext extends GcpProcesses {
   readonly appName: string;
   readonly environment: string;
   readonly target: GcpTarget;
@@ -61,6 +62,10 @@ export interface RenderGcpHclContext {
   readonly fileRules?: ManagedCloudFileRules;
   /** What the state holds (the contract's `stateResources`). */
   readonly stateResources?: readonly string[];
+  /** The contract's: the server keeps the address Google Cloud lent it. */
+  readonly serverAddressUnknown?: boolean;
+  /** The contract's: the user's own reservation, which these files only read. */
+  readonly serverAddressReservedAs?: string;
   /** The database the app has already (the contract's `deployedDatabase`). */
   readonly deployedDatabase?: ManagedCloudDeployedDatabase;
   readonly github: {
@@ -199,6 +204,18 @@ provider "google" {
 function renderVariablesTf(ctx: RenderGcpHclContext): string {
   const port = ctx.containerPort ?? 3000;
   const projectDefault = ctx.target.pins.projectId ?? "replace-with-gcp-project-id";
+  const serverAddress =
+    ctx.target.compute === "compute-engine" &&
+    ctx.serverAddressUnknown !== true &&
+    ctx.serverAddressReservedAs === undefined
+      ? `
+variable "server_address" {
+  type        = string
+  description = "The address the server has already, set once to reserve it. Unset: the reserved one."
+  default     = null
+}
+`
+      : "";
   return `variable "project_id" {
   type        = string
   description = "Google Cloud project ID."
@@ -222,7 +239,7 @@ variable "region" {
   description = "Google Cloud region."
   default     = ${hclString(ctx.target.region)}
 }
-
+${serverAddress}
 variable "container_image" {
   type        = string
   description = "Initial bootstrap image; live revisions are deployed from Artifact Registry via keyless GitHub WIF."
@@ -423,10 +440,14 @@ resource "google_project_iam_member" "deploy_reads_project" {
 
 # Needed to sign in to a server that has a service account of its own.
 ${actAsRuntime}`
-      : `resource "google_project_iam_member" "deploy_role" {
-  project = var.project_id
-  role    = "roles/run.developer"
-  member  = "serviceAccount:\${google_service_account.deploy.email}"
+      : `# The deploy may change the app's own service, and no other app's in the project. Each worker and
+# job has the same beside it.
+resource "google_cloud_run_v2_service_iam_member" "deploy" {
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_run_v2_service.app.name
+  role     = "roles/run.developer"
+  member   = "serviceAccount:\${google_service_account.deploy.email}"
 }
 
 ${actAsRuntime}`;
@@ -548,11 +569,35 @@ volumes:
 EOF
 docker compose -f /opt/opscrew/compose.yml up -d
 `;
-    return `resource "google_compute_instance" "app" {
+    // Reserving the address a server has now keeps it, and the server itself doesn't change:
+    // https://docs.cloud.google.com/vpc/docs/reserve-static-external-ip-address#promote_ephemeral_ip
+    const lent = ctx.serverAddressUnknown === true;
+    const users = ctx.serverAddressReservedAs;
+    const reserved =
+      users === undefined
+        ? `# The server's own address: it stays when Google Cloud stops and starts the server.
+resource "google_compute_address" "app" {
+  name    = ${hclString(name)}
+  region  = var.region
+  address = var.server_address
+}
+
+`
+        : `# The server's address, which you reserved yourself: OpsCrew uses it and never deletes it.
+data "google_compute_address" "app" {
+  name   = ${hclString(users)}
+  region = var.region
+}
+
+`;
+    return `${lent ? "" : reserved}resource "google_compute_instance" "app" {
   name         = ${hclString(name)}
   machine_type = ${hclString(machineType)}
   zone         = "\${var.region}-a"
   tags         = ["opscrew-web"]
+
+  # Google Cloud changes a server's size only while it is stopped; the plan's approval says so.
+  allow_stopping_for_update = true
 
   metadata = {
     enable-oslogin = "TRUE"
@@ -568,7 +613,7 @@ docker compose -f /opt/opscrew/compose.yml up -d
 
   network_interface {
     subnetwork = google_compute_subnetwork.app.id
-    access_config {}
+    access_config {${lent ? "" : `\n      nat_ip = ${users === undefined ? "" : "data."}google_compute_address.app.address\n    `}}
   }
 
   metadata_startup_script = ${hclString(startupScript)}
@@ -1216,6 +1261,7 @@ export function renderGcpHcl(ctx: RenderGcpHclContext): readonly ManagedCloudRen
   const db = renderDatabaseTf(ctx);
   if (db !== undefined) files.push({ path: "database.tf", content: db, kind: "iac" });
   files.push(...renderDataTask(ctx), ...renderRelease(ctx));
+  if (ctx.target.compute === "cloud-run") files.push(...renderProcesses(ctx, ctx));
 
   const cache = renderCacheTf(ctx);
   if (cache !== undefined) files.push({ path: "cache.tf", content: cache, kind: "iac" });

@@ -26,6 +26,7 @@ import {
   renderPhpRoadRunnerImage,
   renderPhpSwooleImage,
   stopGraceSecondsOf,
+  withSupercronic,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, type ProjectFacts, targetArch } from "@opscrew/plan-schema";
 import { untrackedFiles } from "@opscrew/secops";
@@ -175,7 +176,8 @@ const drainOf = (plan: DeployPlan): number =>
  * ({@link drainOf}), and RoadRunner what the app has for it ({@link roadRunnerApp}, which asks git
  * through `runner`). The image is built for the target's
  * architecture (`targetArch`: on ECS Fargate arm64 unless the plan sets x86_64, as the AWS deploy
- * builds it). Undefined for any other build.
+ * builds it), and has supercronic for the plan's cron jobs, which the cron service starts through the
+ * image's own entrypoint. Undefined for any other build.
  * @throws OpsCrewError `INVALID_INPUT` with the renderer's plain message when the image can't be
  * rendered safely (an extension without a pin, a WordPress layout it can't serve, the shared
  * check's `high` findings).
@@ -210,7 +212,11 @@ export async function renderPhpImage(
       });
       return {
         files: [
-          { path: under(dir, "Dockerfile"), content: image.dockerfile, kind: "docker" },
+          {
+            path: under(dir, "Dockerfile"),
+            content: withSupercronic(plan, image.dockerfile),
+            kind: "docker",
+          },
           { path: ".dockerignore", content: image.dockerignore, kind: "docker" },
         ],
         warnings: image.warnings.map(findingText),
@@ -238,7 +244,11 @@ export async function renderPhpImage(
             });
       return {
         files: [
-          { path: under(dir, "Dockerfile"), content: image.dockerfile, kind: "docker" },
+          {
+            path: under(dir, "Dockerfile"),
+            content: withSupercronic(plan, image.dockerfile),
+            kind: "docker",
+          },
           { path: ".dockerignore", content: ignore, kind: "docker" },
         ],
         warnings: image.warnings.map(findingText),
@@ -285,7 +295,11 @@ export async function renderPhpImage(
     });
     return {
       files: [
-        { path: under(dir, "Dockerfile"), content: image.dockerfile, kind: "docker" },
+        {
+          path: under(dir, "Dockerfile"),
+          content: withSupercronic(plan, image.dockerfile),
+          kind: "docker",
+        },
         { path: ".dockerignore", content: ignore, kind: "docker" },
       ],
       warnings: image.warnings.map(findingText),

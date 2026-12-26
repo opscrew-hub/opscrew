@@ -951,8 +951,18 @@ describe("runDesign", () => {
       },
     });
 
+    it("has adapt write a Dockerfile again that was deleted (#575)", async () => {
+      const deps = await existingPlan("hetzner-single-cx13-fsn1", deployed);
+      const { plan } = await runDesign(deps, {
+        catalog: euCatalog(),
+        optionId: "hetzner-single-cx13-fsn1",
+      });
+      expect(plan.codeChanges.find((c) => c.id === "dockerfile")?.status).toBe("pending");
+    });
+
     it("keeps deployment, approvals, security, infra and code-change progress", async () => {
       const deps = await existingPlan("hetzner-single-cx13-fsn1", deployed);
+      await writeFile(join(deps.paths.root, "Dockerfile"), "FROM node\n");
       const result = await runDesign(deps, {
         catalog: euCatalog(),
         optionId: "hetzner-single-cx13-fsn1",

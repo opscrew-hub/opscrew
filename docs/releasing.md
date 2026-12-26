@@ -12,6 +12,15 @@ which pin the same version. Follow these steps in order for every release.
 - If the release enables `swoole` or `roadrunner` in `ENABLED_PHP_RUNTIMES`, both legs (amd64 and
   arm64) of the PHP runtimes workflow are green on the release commit:
   `gh workflow run php-runtimes.yml --ref main`, then watch the run to its end.
+- The Claude Desktop extension packs and starts on its own. The Release run does the same before it
+  stages anything, so a failure found only there means tagging again:
+
+  ```bash
+  pnpm --filter opscrew run build
+  node scripts/pack-mcpb.mjs --release-version "$(node packages/cli/dist/opscrew.js --version | cut -d- -f1)" --out dist/rehearsal.mcpb
+  node scripts/pack-mcpb.mjs --check dist/rehearsal.mcpb
+  ```
+
 - `node scripts/provider-fixture-smoke.mjs` passes: a provider package alone still adds a provider.
 - Every `docs/guide/*.md` page syncs cleanly into `opscrew-hub/opscrew-website`: run
   `OPSCREW_GUIDE_DIR=<opscrew>/docs/guide node scripts/sync-docs.mjs` from the root of a clean
@@ -94,8 +103,8 @@ section.
    ```
 
 The tag starts the Release workflow (`.github/workflows/release.yml`). It checks that the tag
-matches `packages/cli`'s version, builds the CLI and stages it on npm through trusted publishing,
-with no token. Watch it to the end with `gh run watch`.
+matches `packages/cli`'s version, builds the CLI, packs the Claude Desktop extension and checks that
+it starts on its own, and stages the CLI on npm through trusted publishing, with no token. Watch it to the end with `gh run watch`.
 
 ## 4. Approve the staged version
 
@@ -125,15 +134,26 @@ npm view opscrew@<version> version
 ```
 
 Then publish the release on GitHub from the existing tag, with the changelog's section as its
-notes:
+notes. **Every release has two files attached** (the founder, 2026-12-26): the Claude Desktop
+extension and its SHA-256 checksum, both from the Release run:
 
 ```bash
+gh run download <run id> -n opscrew-mcpb -D release-files
+(cd release-files && sha256sum -c opscrew-<version>.mcpb.sha256)
 node scripts/release-notes.mjs <version> > release-notes.md
-gh release create v<version> --verify-tag --title "OpsCrew <version>" --notes-file release-notes.md
-rm release-notes.md
+gh release create v<version> --verify-tag --title "OpsCrew <version>" --notes-file release-notes.md \
+  release-files/opscrew-<version>.mcpb release-files/opscrew-<version>.mcpb.sha256
+rm release-notes.md release-files/opscrew-<version>.mcpb release-files/opscrew-<version>.mcpb.sha256
+rmdir release-files
 ```
 
-The script makes the section's links absolute, at the tag, and adds the compare link.
+The script makes the section's links absolute, at the tag, and adds the compare link. Check that
+both files are there: `gh release view v<version> --json assets -q '.assets[].name'`.
+
+The extension isn't signed, because Claude Desktop can't recognize a signature yet
+([feature 065's plan](../specs/065-desktop-clients/plan.md) has the details). Look at
+[mcpb#277](https://github.com/modelcontextprotocol/mcpb/issues/277) before a release: once it is
+fixed and shipped, ask the founder about signing.
 
 ## 6. Update the plugins for Claude Code, Codex and Google Antigravity
 
@@ -218,11 +238,7 @@ This is not the default. Use it when the approval will come later, for example o
 that little is left to do after approving.
 
 1. **Step 5, as a draft.** Run step 5's commands but skip the `npm view` check, and add `--draft`
-   to `gh release create`:
-
-   ```bash
-   gh release create v<version> --draft --verify-tag --title "OpsCrew <version>" --notes-file release-notes.md
-   ```
+   to `gh release create`, with the two files attached as there.
 
    Only the repository's maintainers can see a draft, so nobody reads of a version npm doesn't
    have yet. Don't publish the draft yet.

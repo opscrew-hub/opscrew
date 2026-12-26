@@ -1,48 +1,101 @@
 import { listText } from "@opscrew/core";
-import type { DeclaredApp, ProjectFacts } from "@opscrew/plan-schema";
-import { cronName, workerName } from "./components";
+import type {
+  AwsTarget,
+  AzureTarget,
+  DeployPlan,
+  GcpTarget,
+  ProjectFacts,
+  ScheduleTarget,
+} from "@opscrew/plan-schema";
+import { workerName } from "./components";
 
-/** What each managed cloud leaves out: AWS runs the app's workers, the other two only its web process. */
-const CLOUDS = {
-  aws: { runs: "On AWS, OpsCrew runs no scheduled jobs", workers: true },
-  azure: { runs: "On Azure, OpsCrew runs only the web process of an app", workers: false },
-  gcp: { runs: "On Google Cloud, OpsCrew runs only the web process of an app", workers: false },
-} as const;
+export type CloudCompute = (AwsTarget | AzureTarget | GcpTarget)["compute"];
 
-/** The names found and those of the declared file, without the ones it turns off. */
-function named(
-  found: readonly string[],
-  own: readonly { readonly name: string; readonly enabled?: boolean | undefined }[] = [],
-): string[] {
-  const names = new Set(found);
-  for (const { name, enabled } of own) {
-    if (enabled === false) names.delete(name);
-    else names.add(name);
-  }
-  return [...names];
+/** What a managed cloud's compute runs beside the app's web process, and what to choose instead. */
+interface Runs {
+  /** The compute's name after "On". */
+  readonly place: string;
+  readonly workers: boolean;
+  readonly cron: boolean;
+  /** The same cloud's compute that runs all of them. */
+  readonly server: "ec2-compose" | "vm-compose" | "compute-engine";
+  /** The cloud whose own scheduler starts the jobs there; a server's are supercronic's. */
+  readonly scheduler?: ScheduleTarget;
 }
 
+const AWS_WEB = { workers: false, cron: false, server: "ec2-compose" } as const;
+const ECS: Runs = { place: "Amazon ECS", workers: true, cron: false, server: "ec2-compose" };
+const LAMBDA: Runs = { place: "AWS Lambda", ...AWS_WEB };
+
 /**
- * The warning that names the app's workers and cron jobs, found or declared, that nothing runs on
- * `cloud`; `undefined` when there are none. On AWS only the cron jobs: its workers run on ECS and on
- * EC2 with Compose, and design refuses them on the computes that run only the web process.
+ * Per compute (feature 110, plan decision 1). A server runs both, as OpsCrew's own servers do;
+ * each of the others gets its part in a task of its own (T11004).
+ */
+const COMPUTES: Readonly<Record<CloudCompute, Runs>> = {
+  "ec2-compose": { place: "Amazon EC2", workers: true, cron: true, server: "ec2-compose" },
+  "ecs-fargate": ECS,
+  "ecs-ec2": ECS,
+  "lambda-web": LAMBDA,
+  "lambda-event": LAMBDA,
+  "lightsail-containers": { place: "Amazon Lightsail", ...AWS_WEB },
+  "vm-compose": { place: "an Azure server", workers: true, cron: true, server: "vm-compose" },
+  "container-apps": {
+    place: "Azure Container Apps",
+    workers: true,
+    cron: true,
+    server: "vm-compose",
+    scheduler: "azure",
+  },
+  "app-service": { place: "Azure App Service", workers: false, cron: false, server: "vm-compose" },
+  "compute-engine": {
+    place: "Compute Engine",
+    workers: true,
+    cron: true,
+    server: "compute-engine",
+  },
+  "cloud-run": {
+    place: "Cloud Run",
+    workers: true,
+    cron: true,
+    server: "compute-engine",
+    scheduler: "gcp",
+  },
+};
+
+/** Whether `compute` runs the app's workers, and its scheduled jobs. */
+export const computeRuns = (compute: CloudCompute): { workers: boolean; cron: boolean } =>
+  COMPUTES[compute];
+
+/** Whether `compute` is a server that runs them in Docker Compose, as OpsCrew's own servers do. */
+export const runsOnServer = (compute: CloudCompute): boolean =>
+  COMPUTES[compute].server === compute;
+
+/** The same cloud's compute that is a server. */
+export const serverOf = (compute: CloudCompute): CloudCompute => COMPUTES[compute].server;
+
+/** The cloud whose own scheduler starts the app's jobs on `compute`; none on a server. */
+export const schedulerOf = (compute: CloudCompute): ScheduleTarget | undefined =>
+  COMPUTES[compute].scheduler;
+
+/**
+ * The warning that names the app's enabled workers and cron jobs that nothing runs on `compute`,
+ * with what does; `undefined` when there are none. A worker of a job library whose command OpsCrew
+ * doesn't know, which `processes` leaves out, counts too.
  */
 export function idleProcesses(
-  cloud: keyof typeof CLOUDS,
-  { workers, cronJobs }: ProjectFacts,
-  declared: DeclaredApp | undefined,
+  compute: CloudCompute,
+  { workers }: ProjectFacts,
+  processes: DeployPlan["processes"],
 ): string | undefined {
-  const { runs, workers: runsWorkers } = CLOUDS[cloud];
-  const idleWorkers = runsWorkers
-    ? []
-    : named(
-        (workers ?? []).map(({ name }) => workerName(name)),
-        declared?.processes?.workers,
-      );
-  const idleCron = named(
-    (cronJobs ?? []).map((job) => (job.source === "cron.php" ? "cron" : cronName(job.route))),
-    declared?.processes?.cron,
-  );
+  const { place, server, ...runs } = COMPUTES[compute];
+  const enabled = (entries: readonly { name: string; enabled: boolean }[]) =>
+    entries.filter((entry) => entry.enabled).map(({ name }) => name);
+  const known = new Set(processes.workers.map(({ name }) => name));
+  const unknown = (workers ?? [])
+    .map(({ name }) => workerName(name))
+    .filter((name) => !known.has(name));
+  const idleWorkers = runs.workers ? [] : [...enabled(processes.workers), ...unknown];
+  const idleCron = runs.cron ? [] : enabled(processes.cron);
   const idle = (
     [
       ["worker", idleWorkers],
@@ -52,5 +105,9 @@ export function idleProcesses(
     names.length === 0 ? [] : [`the ${kind}${names.length === 1 ? "" : "s"} ${listText(names)}`],
   );
   if (idle.length === 0) return undefined;
-  return `${runs}: ${idle.join(" and ")} won't run there. Run them somewhere else, or choose a server, where OpsCrew runs them too.`;
+  const only = runs.workers
+    ? "OpsCrew runs no scheduled jobs yet"
+    : "OpsCrew runs only the web process of an app";
+  const them = idleWorkers.length + idleCron.length === 1 ? "it" : "them";
+  return `On ${place}, ${only}: ${idle.join(" and ")} won't run there. A server runs ${them} beside the app: choose one with \`opscrew design --set compute=${server}\` (an app that is deployed already moves there), or run ${them} somewhere else.`;
 }

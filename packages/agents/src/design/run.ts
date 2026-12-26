@@ -2628,7 +2628,7 @@ async function design(
     if (fitted.line !== undefined) runnerLine = fitted.line;
     const edited = keptEdits(fitted.plan, previous, edits);
     const { plan, added, notes } = previous
-      ? keepPlanSettings(edited.plan, previous, requirements, inputs.declared)
+      ? keepPlanSettings(edited.plan, previous, requirements, inputs.declared, signals.files)
       : { plan: withFreshDeclaredGame(edited.plan, inputs.declared), added: [], notes: [] };
     const applied = applyDeclared(shaped(plan), inputs.declared, inputs.rawFacts, edits?.app);
     return {
@@ -4622,7 +4622,7 @@ function withRconPassword(
  * ({@link gitPlatformOf}), `app.name`,
  * `app.maxBodyMb`, `app.capAdd` (where the app still runs as a container), `dns.www` (for the same domain), what the user sets on the target
  * ({@link keptTarget}), and the status of code changes that are still the same change (id, kind
- * and path); and the user's edits of the fields design sets from analysis ({@link keptEdits}). On
+ * and path; a Dockerfile that isn't among the repository's `files` is to be written again); and the user's edits of the fields design sets from analysis ({@link keptEdits}). On
  * a server OpsCrew creates, with the domain on Cloudflare in both plans, `dns.proxied` is the
  * user's too.
  * `security.httpAllowedFrom` is re-derived when the DNS proxy setting changed, so a
@@ -4652,6 +4652,7 @@ function keepPlanSettings(
   previous: DeployPlan,
   requirements: Requirements,
   declared: DeclaredApp | undefined,
+  files: readonly string[] | undefined,
 ): { plan: DeployPlan; added: string[]; notes: string[] } {
   const key = (change: DeployPlan["codeChanges"][number]) =>
     `${change.id}\u0000${change.kind}\u0000${change.path}`;
@@ -4765,10 +4766,11 @@ function keepPlanSettings(
       ...(previous.dns.domain === fresh.dns.domain ? { www: previous.dns.www } : {}),
       ...(sameZone ? { zone, ...(registration === undefined ? {} : { registration }) } : {}),
     },
-    codeChanges: fresh.codeChanges.map((change) => ({
-      ...change,
-      status: statuses.get(key(change)) ?? change.status,
-    })),
+    codeChanges: fresh.codeChanges.map((change) =>
+      change.kind === "dockerfile" && files?.includes(change.path) === false
+        ? change
+        : { ...change, status: statuses.get(key(change)) ?? change.status },
+    ),
     infra: previous.infra,
     ...(previous.environment === undefined ? {} : { environment: previous.environment }),
     security:
@@ -5041,7 +5043,8 @@ export interface ResolvedCatalog {
 
 /**
  * The provider's live catalogue when its token is set and verifies; otherwise its dated static
- * price list with a warning that names the date and the token variable to set.
+ * price list with a warning that names the date and the token variable to set. A provider that
+ * publishes its price list has live prices with or without a token.
  */
 export async function resolveCatalog(
   deps: PhaseDeps,
@@ -5050,6 +5053,7 @@ export async function resolveCatalog(
 ): Promise<ResolvedCatalog> {
   const wording = designWording(provider);
   const connector = vpsConnector(provider, deps, { now: () => deps.clock.now() });
+  if (wording.publicPrices) return publicCatalog(connector, wording, location);
   if (!connector.configured) {
     const fallback = await staticCatalog(deps, provider, location);
     return {
@@ -5080,6 +5084,39 @@ export async function resolveCatalog(
     };
   }
   return { catalog: connector.catalog(), isStatic: false };
+}
+
+/**
+ * The catalogue of a provider that publishes its price list: live, unless the list can't be read
+ * and the connector fell back to its dated one, which the warning says. Wrong credentials are said
+ * too, though the prices don't need them.
+ */
+async function publicCatalog(
+  connector: ReturnType<typeof vpsConnector>,
+  wording: ReturnType<typeof designWording>,
+  location: string,
+): Promise<ResolvedCatalog> {
+  const catalog = connector.catalog();
+  const [check, { source, asOf }] = await Promise.all([
+    connector.configured ? connector.verifyCredentials() : undefined,
+    catalog.extras(location),
+  ]);
+  const isStatic = source === "static";
+  const warnings = [
+    ...(check === undefined || check.ok
+      ? []
+      : [`The ${wording.name} token could not be used (${check.message})`]),
+    ...(isStatic
+      ? [
+          `${wording.name}'s public price list could not be read, so prices come from OpsCrew's copy of it dated ${asOf.slice(0, 10)} and are estimates; ${wording.profile.serverNoun} availability is not checked.`,
+        ]
+      : []),
+  ];
+  return {
+    catalog,
+    isStatic,
+    ...(warnings.length === 0 ? {} : { warning: warnings.join(" ") }),
+  };
 }
 
 /** `Contabo has no price API, so prices come from Contabo's published price list dated …`. */

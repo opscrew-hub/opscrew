@@ -29,7 +29,12 @@ import {
   ProviderCatalogueSchema,
   type Requirements,
 } from "@opscrew/plan-schema";
-import { CLOUD_PROVIDERS, formatCredentialFix, setsUpByHostPlan } from "@opscrew/providers";
+import {
+  CLOUD_PROVIDERS,
+  formatCredentialFix,
+  hasLivePrices,
+  setsUpByHostPlan,
+} from "@opscrew/providers";
 import { buildDesignOptions } from "../design/options";
 import { buildServerlessOption } from "../design/serverless";
 import { usableOffer } from "../design/sizing";
@@ -262,7 +267,7 @@ async function cloudServer(definition: CloudProviderDefinition, catalog: Compute
       serverSnapshotsOutliveServer: offering.serverSnapshotsOutliveServer,
       removal: offering.removal.kind,
       firewall: texts.secops.firewallCheck ?? "cloud",
-      livePrices: texts.design.livePricesVar !== undefined,
+      livePrices: hasLivePrices({ texts }),
     },
   };
 }

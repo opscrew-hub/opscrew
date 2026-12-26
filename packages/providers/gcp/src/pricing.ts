@@ -5,8 +5,13 @@
  * region multiplier, explicitly surfacing GCP cost traps (Global External ALB ~$18/mo, Cloud NAT,
  * legacy Serverless VPC Access Connectors, and Cloud SQL dedicated-core jump).
  */
-import type { ManagedCloudCostLine, ManagedCloudRegion } from "@opscrew/contracts";
+import type {
+  ManagedCloudCostLine,
+  ManagedCloudRegion,
+  ManagedCloudServerSizes,
+} from "@opscrew/contracts";
 import type { GcpTarget } from "@opscrew/plan-schema";
+import { gcpContainerSize } from "./sizes";
 
 export const GCP_PRICES_AS_OF = "2026-11-27";
 
@@ -51,7 +56,17 @@ export const GCP_UNIT_RATES_USD = {
   cloudLoggingMonthly: 1,
   globalAlbMonthly: 18,
   cloudNatMonthly: 32,
+  /** A worker pool's CPU and GB of memory, a second: https://cloud.google.com/run/pricing */
+  workerCpuSecond: 0.000011244,
+  workerGbSecond: 0.000001235,
+  /** A job's, while a run of it lasts. */
+  jobCpuSecond: 0.000018,
+  jobGbSecond: 0.000002,
+  /** Each job in Cloud Scheduler: https://cloud.google.com/scheduler/pricing */
+  schedulerJobMonthly: 0.1,
 } as const;
+
+const MONTH_SECONDS = 730 * 3600;
 
 /** The Compute Engine servers OpsCrew has a price for, a month in `us-central1`. */
 const COMPUTE_ENGINE_MONTHLY: Readonly<Record<string, number>> = {
@@ -59,6 +74,13 @@ const COMPUTE_ENGINE_MONTHLY: Readonly<Record<string, number>> = {
   "e2-small": 12.23,
   "e2-medium": 24.46,
   "e2-standard-2": 48.92,
+};
+/** Their memory, in MB: https://cloud.google.com/compute/docs/general-purpose-machines#e2_machine_types */
+const MACHINE_MEMORY_MB: Readonly<Record<string, number>> = {
+  "e2-micro": 1024,
+  "e2-small": 2048,
+  "e2-medium": 4096,
+  "e2-standard-2": 8192,
 };
 export const GCP_MACHINE_TYPES: readonly string[] = Object.keys(COMPUTE_ENGINE_MONTHLY);
 
@@ -90,6 +112,48 @@ export function regionalUsd(usCentral1Usd: number, regionId: string): number {
 
 type Config = Readonly<Record<string, string | number | boolean>>;
 
+/** The sizes of the app's Compute Engine server; undefined on Cloud Run. */
+export function gcpServerSizes(target: GcpTarget): ManagedCloudServerSizes | undefined {
+  if (target.compute !== "compute-engine") return undefined;
+  const current = String(target.components.compute?.config.machineType ?? "e2-small");
+  const memoryMb = MACHINE_MEMORY_MB[current];
+  return {
+    setting: "compute.machineType",
+    current,
+    ...(memoryMb === undefined ? {} : { currentMemoryMb: memoryMb }),
+    sizes: Object.entries(MACHINE_MEMORY_MB).map(([name, memoryMb]) => ({ name, memoryMb })),
+  };
+}
+
+/**
+ * The app's workers and scheduled jobs on Cloud Run, a month in `us-central1`, before the free tier
+ * that an account has once: `workerMemoryMb` has each copy's memory, and the jobs' runs come as the
+ * seconds of CPU and memory they take.
+ */
+function processesMonthlyUsd(config: Config): number {
+  const rates = GCP_UNIT_RATES_USD;
+  const copies = String(config.workerMemoryMb ?? "")
+    .split(",")
+    .filter((one) => one !== "")
+    .map((one) => gcpContainerSize(Number(one)));
+  const workers = copies.reduce(
+    (sum, size) =>
+      sum +
+      (size === undefined
+        ? 0
+        : (size.cpu * rates.workerCpuSecond + (size.memoryMb / 1024) * rates.workerGbSecond) *
+          MONTH_SECONDS),
+    0,
+  );
+  const number = (value: unknown) => (typeof value === "number" ? value : 0);
+  return (
+    workers +
+    number(config.jobCpuSeconds) * rates.jobCpuSecond +
+    number(config.jobGbSeconds) * rates.jobGbSecond +
+    number(config.scheduledJobs) * rates.schedulerJobMonthly
+  );
+}
+
 /** The app's compute: a server with its disk and address, or Cloud Run's warm instances. */
 export function gcpComputeMonthlyUsd(service: string, config: Config, region: string): number {
   const rates = GCP_UNIT_RATES_USD;
@@ -105,7 +169,7 @@ export function gcpComputeMonthlyUsd(service: string, config: Config, region: st
       : warm === 1
         ? rates.cloudRunBalancedMonthly
         : rates.cloudRunLeanMonthly;
-  return regionalUsd(base, region);
+  return regionalUsd(base + processesMonthlyUsd(config), region);
 }
 
 export function estimateGcpMonthlyCost(target: GcpTarget): {

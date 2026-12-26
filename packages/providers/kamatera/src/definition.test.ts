@@ -167,8 +167,7 @@ describe("Kamatera's cloud provider definition", () => {
   it("bills by the hour until the server is terminated, with snapshots per GB that may outlive it", () => {
     expect(definition.offering).toEqual({
       currency: "USD",
-      // Kamatera bills by the minute; "second" is the finer of the contract's two counts.
-      billing: { model: "hourly", counts: "second", setupFee: false },
+      billing: { model: "hourly", counts: "minute", setupFee: false },
       defaultImage: "Ubuntu 24.04",
       backupPercent: 0,
       providerBackups: false,
@@ -260,6 +259,7 @@ describe("Kamatera's cloud provider definition", () => {
     expect(texts.design).toEqual({
       summaryNoun: `Kamatera server (${FIREWALL_WORDS})`,
       titleSuffix: " on Kamatera",
+      livePricesPublic: true,
     });
     for (const name of ENV_VARS) expect(texts.init.fix).toContain(name);
     expect(texts.init.fix).toContain(KAMATERA_CREDENTIALS_HINT);

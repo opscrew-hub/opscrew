@@ -525,11 +525,9 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
       expect(result.lines).toContain(
         `app.capAdd from opscrew/declared.yaml is not used on ${label}.`,
       );
-      // AWS runs the declared workers.
-      const processes = provider === "aws" ? "processes.cron" : "processes";
-      expect(result.lines).toContain(
-        `${processes} from opscrew/declared.yaml is not used on ${label}.`,
-      );
+      // Each cloud's design has a compute that runs them (110).
+      expect(result.lines.join("\n")).not.toMatch(/processes\S* from .* is not used/);
+      expect(result.plan.processes.cron).toHaveLength(1);
       expect(result.lines).toContain(
         `services from opscrew/declared.yaml is not used on ${label}.`,
       );
