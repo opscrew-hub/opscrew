@@ -8,6 +8,7 @@ import {
   FAKE_SOPS,
   FakeEngine,
   FakeGitHub,
+  FakeGitPlatform,
   FakeSops,
   firstAppLook,
   freshFacts,
@@ -36,7 +37,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { CliServices } from "../deps";
 import { DeployRunner, deployProject } from "../ui/__fixtures__/deploy";
 import { localPlan, withEnvironments } from "../ui/__fixtures__/environments";
-import { GIT, projectContext, run, type TempProject } from "../ui/__fixtures__/harness";
+import { GIT, git, projectContext, run, type TempProject } from "../ui/__fixtures__/harness";
 import { rotationApprovals } from "./rotate";
 
 let project: TempProject | undefined;
@@ -237,6 +238,52 @@ describe.skipIf(GIT === undefined)("opscrew rotate's dispatch", () => {
     expect(fresh).toMatch(/^[A-Za-z0-9]{24,128}$/);
     expect(fresh).not.toBe(password);
     expect(ctx.output + ctx.errors).not.toContain(fresh);
+  });
+
+  it("a native game's RCON password rotates on GitLab too, and nothing else does (#637)", async () => {
+    const base = testPlan({ deployed: true, userSecret: false });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, env: [{ name: "RCON_PASSWORD", secret: true, source: "generated" }] },
+      deploy: { ...base.deploy, strategy: "recreate" },
+      cicd: {
+        ...base.cicd,
+        provider: "gitlab-ci",
+        registry: "gitlab-registry",
+        workflowPath: ".gitlab-ci.yml",
+      },
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "cssserver" },
+        agent: {
+          enabled: true,
+          console: "rcon",
+          allowedActions: ["status", "world-backup"],
+          worldDir: "world",
+          backupLimits: { dir: "copies", maxCount: 3, minFreeDiskMb: 1024 },
+          rcon: { port: 27015, passwordVar: "RCON_PASSWORD", protocol: "source" },
+        },
+      },
+    });
+    const { p, paths } = await setup(plan);
+    await git(p.env, p.root, "remote", "set-url", "origin", "https://gitlab.com/acme/shop.git");
+    const file = path.join(paths.projectHomeDir, "generated_values.json");
+    const password = fakeSecret("generic-password", "cli-dispatch-rcon-gitlab");
+    await writeFile(file, `${JSON.stringify({ env: { RCON_PASSWORD: password } })}\n`);
+    const host = new FakeGitPlatform();
+    const services = { provision: { gitPlatform: host.client } };
+    const { ctx, github } = context(p, { services });
+    expect(await run(ctx, "rotate", "app:RCON_PASSWORD"), ctx.errors).toBe(0);
+    expect(host.calls).toEqual(["secret OPSCREW_GAME_RCON_PASSWORD"]);
+    expect(github.dispatches).toEqual([]);
+    const fresh = JSON.parse(await readFile(file, "utf8")).env.RCON_PASSWORD;
+    expect(fresh).not.toBe(password);
+    expect(ctx.output + ctx.errors).not.toContain(fresh);
+    expect(ctx.output).toContain("commit opscrew/credentials.yaml");
+
+    const refused = context(p, { services }).ctx;
+    expect(await run(refused, "rotate", "deploy-key")).not.toBe(0);
+    expect(refused.errors).toContain("this one is on GitLab");
   });
 
   it("services in Portainer reach the Portainer rotation", async () => {

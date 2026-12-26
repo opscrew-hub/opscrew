@@ -13,7 +13,9 @@
  *
  * A native LinuxGSM game's RCON password takes the same path (feature 091): its deploy gives it to
  * the game's agent from a secret of its own (`GAME_RCON_PASSWORD_SECRET`), and the agent writes it
- * into the game's config; there is no app to switch on the server.
+ * into the game's config; there is no app to switch on the server. It alone rotates outside GitHub
+ * too (#637): the secret is stored through the repository's Git host, and its pipeline started, not
+ * followed.
  */
 import { posix } from "node:path";
 import type { GitHubClient } from "@opscrew/connector-github";
@@ -22,6 +24,7 @@ import {
   deploySecretName,
   deploySecretNamesFor,
   GAME_RCON_PASSWORD_SECRET,
+  gitlabEnvironmentName,
   nativeRconVariable,
   siteEnvSecret,
 } from "@opscrew/iac-templates";
@@ -37,6 +40,11 @@ import type { PhaseDeps } from "../context";
 import { followsBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { type RunningReads, runningInputs } from "../promote/running";
+import {
+  type GitPlatformSetup,
+  platformEnvironmentName,
+  warnIfUnmaskedSecret,
+} from "../provision/git-platform";
 import { moveInProgress, requireNoCloudflareMove } from "../provision/guard";
 import { requireNewestValues } from "../provision/known-values";
 import {
@@ -97,6 +105,14 @@ export interface SiteRotationOptions {
   /** Cloudflare's API, which says what a promoted site runs (default: `CLOUDFLARE_API_TOKEN`'s). */
   services?: Pick<ProvisionServices, "sharedCloudflare">;
   /** `--undo`: puts the old values of the unfinished rotation back instead. */
+  undo?: boolean;
+}
+
+/** Outside GitHub, where only a native game's RCON password rotates (#637). */
+export interface PlatformRconOptions {
+  /** The repository's Git host, as `setupGitPlatform` found it. */
+  platform: GitPlatformSetup;
+  /** `--undo`, as in {@link SiteRotationOptions}. */
   undo?: boolean;
 }
 
@@ -274,6 +290,124 @@ async function deploy(
   );
 }
 
+/** Where the rotation's secrets are and its deploy runs: GitHub, or another Git host. */
+interface RotationHost {
+  name: string;
+  /** Refuses what must not go on; answers the inputs of the deploy. */
+  ready(input: { again: string; command: string; began: boolean }): Promise<Record<string, string>>;
+  /** The branch the deploy runs on. */
+  branch: string;
+  /** The secrets, as the approval names them. */
+  secretsText: string;
+  /** What storing them changes besides, for the approval. */
+  notes: readonly string[];
+  /** What happens to the deploy, after its name: with "so" or ":" after it. */
+  deploys: string;
+  set(side: "old" | "new"): Promise<void>;
+  deploy(input: Parameters<typeof deploy>[3]): Promise<void>;
+}
+
+function githubHost(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: SiteRotationOptions,
+  values: AppValues,
+  secrets: readonly SiteSecret[],
+): RotationHost {
+  const { github } = options;
+  const inEnvironment = secrets[0]?.environment;
+  return {
+    name: "GitHub",
+    ready: async ({ again, command, began }) => {
+      await requireDeploysGo(deps, plan, github, command);
+      // One that began wrote some of them itself, and goes on with the values it kept.
+      if (!began) await requireNewestValues(deps, plan, github, { again, writes: secrets });
+      // What the deploy puts live, before anything is kept, asked or changed.
+      return runningInputs(deps, plan, github, options.services ?? {}, {
+        unchanged: "Nothing was changed.",
+        again: command,
+      });
+    },
+    branch: workflowBranch(plan, github.defaultBranch),
+    secretsText: `${github.owner}/${github.repo}'s ${inEnvironment === undefined ? "repository secret" : "secret"}${secrets.length === 1 ? "" : "s"} ${listText(secrets.map((secret) => secret.name))}${inEnvironment === undefined ? "" : ` in the GitHub environment ${inEnvironment}`}`,
+    notes: [],
+    deploys: "is started and followed to its end",
+    set: (side) => setSecrets(deps, github, values, secrets, side),
+    deploy: (input) => deploy(deps, plan, github, input),
+  };
+}
+
+/** The Git host of `setup`, whose pipeline is started and not followed. */
+async function platformHost(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  setup: GitPlatformSetup,
+  values: AppValues,
+  secrets: readonly SiteSecret[],
+): Promise<RotationHost> {
+  const { client, remote } = setup;
+  const { displayName } = setup.platform;
+  const branch = workflowBranch(plan, setup.defaultBranch);
+  // As `provision` stores them, so the pipeline reads the new value where it read the old.
+  const { available, branchProtected } = await client.environmentCapability(remote, { branch });
+  const scope = available ? { environment: platformEnvironmentName(plan) } : {};
+  const where = "environment" in scope ? ` (${scope.environment})` : "";
+  return {
+    name: displayName,
+    ready: async () =>
+      // One file deploys every environment of the branch there.
+      plan.cicd.provider === "gitlab-ci" ? { target: gitlabEnvironmentName(plan) } : {},
+    branch,
+    secretsText: `${remote.fullPath}'s ${displayName} secret${secrets.length === 1 ? "" : "s"} ${listText(secrets.map((secret) => secret.name))}${where}`,
+    notes:
+      client.restrictPipelineVariables === undefined
+        ? []
+        : [
+            `Pipeline variables stay turned off in the project holding ${remote.fullPath}, or are turned off, so no run can replace the secret.`,
+          ],
+    deploys: "is started; OpsCrew doesn't wait for its end",
+    set: async (side) => {
+      await client.restrictPipelineVariables?.(remote);
+      for (const { variable, name } of secrets) {
+        const value = values[variable]?.[side];
+        if (!value) throw new Error(`The rotation has no value of ${variable}.`);
+        const stored = await client.setSecret(remote, name, value, {
+          ...scope,
+          ...(branchProtected === undefined ? {} : { protected: branchProtected }),
+        });
+        warnIfUnmaskedSecret(deps.reporter, displayName, name, stored);
+        await deps.audit.append({
+          kind: "secret-set",
+          actor: "opscrew",
+          action: "set",
+          target: remote.fullPath,
+          decision: "approved",
+          detail: `${name}${where}`,
+        });
+      }
+    },
+    deploy: async ({ words, hash, inputs }) => {
+      const { workflowPath } = plan.cicd;
+      deps.reporter.step(`Starting ${workflowPath} on ${branch}, which ${words.deploys}`);
+      const run = await client.triggerPipeline(remote, {
+        ref: branch,
+        workflowFile: workflowPath,
+        ...(Object.keys(inputs).length > 0 ? { inputs } : {}),
+      });
+      await deps.audit.append({
+        kind: "provider-call",
+        actor: "opscrew",
+        action: "trigger pipeline",
+        target: remote.fullPath,
+        detail: `${workflowPath} on ${branch}: the deploy of the app's rotated secrets (rotation ${hash})`,
+      });
+      deps.reporter.info(
+        `Started the deploy${run === undefined ? "" : `: ${run.url}`}. Check on ${displayName} that it passes; when it fails, run it again there. Until it passed, ${words.waits}.`,
+      );
+    },
+  };
+}
+
 /** `error` with what stays true and how to go on: the values kept, run again or undo. */
 function stopped(error: unknown, again: string, undoing: boolean): unknown {
   return continued(error, {
@@ -295,7 +429,8 @@ function stopped(error: unknown, again: string, undoing: boolean): unknown {
  * end; the new values become the app's own, the rotation is recorded and the recovery copy
  * refreshed. A failure keeps the values and says how to go on or undo. A native game's RCON
  * password ({@link rotatesNativeRcon}) goes the same way; its approval asks for no typed name, as
- * nobody is logged out, and the message says to restart the game, which reads it only at its start.
+ * nobody is logged out, and the message says to restart the game, which reads it only at its start;
+ * outside GitHub ({@link PlatformRconOptions}) it is the only one, and done once its deploy started.
  * @throws OpsCrewError `INVALID_INPUT`, `PHASE_PRECONDITION` for the refusals, `APPROVAL_REFUSED`,
  * and the failed step's error.
  */
@@ -303,11 +438,11 @@ export async function rotateSiteAppSecrets(
   deps: PhaseDeps,
   plan: DeployPlan,
   names: readonly string[],
-  options: SiteRotationOptions,
+  options: SiteRotationOptions | PlatformRconOptions,
 ): Promise<SiteRotation> {
   requireNoCloudflareMove(plan);
   const rcon = rotatesNativeRcon(plan, names);
-  if (!isServerlessTarget(plan.target) && !rcon) {
+  if (!rcon && ("platform" in options || !isServerlessTarget(plan.target))) {
     throw new Error(
       `rotateSiteAppSecrets rotates a site's secrets, not on ${plan.target.provider}.`,
     );
@@ -356,10 +491,14 @@ export async function rotateSiteAppSecrets(
     appValues,
     secrets.map((secret) => secret.name),
   );
+  const host =
+    "platform" in options
+      ? await platformHost(deps, plan, options.platform, appValues, secrets)
+      : githubHost(deps, plan, options, appValues, secrets);
   if (began !== undefined && began.hash !== hash) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `The rotation of ${listText(named)} began under another plan (the plan or its workflow changed since), and GitHub may hold its new values. Nothing was changed.`,
+      `The rotation of ${listText(named)} began under another plan (the plan or its workflow changed since), and ${host.name} may hold its new values. Nothing was changed.`,
       {
         hint: `Put opscrew/ back as it was when the rotation began, then run \`${again}\` again.`,
       },
@@ -372,24 +511,13 @@ export async function rotateSiteAppSecrets(
     target: "site",
   };
   const command = options.undo === true ? `${again} --undo` : again;
-  await requireDeploysGo(deps, plan, options.github, command);
-  // One that began wrote some of them itself, and goes on with the values it kept.
-  if (began === undefined) {
-    await requireNewestValues(deps, plan, options.github, { again, writes: secrets });
-  }
-  // What the deploy puts live, before anything is kept, asked or changed.
-  const inputs = await runningInputs(deps, plan, options.github, options.services ?? {}, {
-    unchanged: "Nothing was changed.",
-    again: command,
-  });
+  const inputs = await host.ready({ again, command, began: began !== undefined });
   const workflowFile = posix.basename(plan.cicd.workflowPath);
-  const branch = workflowBranch(plan, options.github.defaultBranch);
-  const on = `${workflowFile} on ${branch}${followsBranch(plan) ? "" : ", with the version it runs now"}`;
+  const on = `${workflowFile} on ${host.branch}${followsBranch(plan) ? "" : ", with the version it runs now"}`;
   // Kept before the approval, so a run approved by the hash shown reuses the same values.
   await keepPendingRotation(deps, pending);
-  const repository = `${options.github.owner}/${options.github.repo}`;
-  const inEnvironment = secrets[0]?.environment;
-  const secretsText = `${repository}'s ${inEnvironment === undefined ? "repository secret" : "secret"}${secrets.length === 1 ? "" : "s"} ${listText(secrets.map((secret) => secret.name))}${inEnvironment === undefined ? "" : ` in the GitHub environment ${inEnvironment}`}`;
+  const { secretsText } = host;
+  const after = host.name === "GitHub" ? "" : "once the deploy passed, ";
 
   if (options.undo === true) {
     const undo = undoHash(hash);
@@ -398,20 +526,21 @@ export async function rotateSiteAppSecrets(
       details: [
         `The rotation ${hash} of ${listText(named)} in ${environment} stopped before it finished; its old values come back, and the new ones are dropped.`,
         `1. ${secretsText} get the old values back.`,
-        `2. ${rcon ? "The" : "The site's"} deploy is started and followed to its end, so ${words.undone}.`,
+        `2. ${rcon ? "The" : "The site's"} deploy ${host.deploys}${host.name === "GitHub" ? ", so" : ". Once it passed,"} ${words.undone}.`,
+        ...host.notes,
         `Undo hash: ${undo}`,
       ].join("\n"),
       hash: undo,
       refused: {
         plan: `undo of the rotation of ${listText(named)}`,
-        unchanged: "Nothing in GitHub was changed.",
+        unchanged: `Nothing in ${host.name} was changed.`,
         again: `${again} --undo`,
       },
     });
     try {
-      deps.reporter.step(`Putting the old values back in ${words.owner}'s GitHub secrets`);
-      await setSecrets(deps, options.github, appValues, secrets, "old");
-      await deploy(deps, plan, options.github, {
+      deps.reporter.step(`Putting the old values back in ${words.owner}'s ${host.name} secrets`);
+      await host.set("old");
+      await host.deploy({
         again: `${again} --undo`,
         hash,
         words,
@@ -422,7 +551,7 @@ export async function rotateSiteAppSecrets(
     }
     await dropPendingRotation(deps);
     deps.reporter.success(
-      `Put the old values of ${listText(named)} back in ${environment}: ${words.undone}, and the new ones are forgotten.${rcon ? rconRestart(plan) : ""}`,
+      `Put the old values of ${listText(named)} back in ${environment}: ${after}${words.undone}, and the new ones are forgotten.${rcon ? rconRestart(plan) : ""}`,
     );
     return { hash: undo, copy: await refreshRecoveryCopy(deps, plan) };
   }
@@ -434,31 +563,32 @@ export async function rotateSiteAppSecrets(
       ...(consequence === undefined ? [] : [consequence.line]),
       `New values made on this computer replace those of ${listText(named)} in ${environment}; neither the old nor the new ones are ever shown.`,
       ...(rcon ? [] : appSecretLines(appValues)),
-      `1. ${secretsText} ${secrets.length === 1 ? "is" : "are"} replaced with the new values, encrypted on this computer before upload.`,
-      `2. ${rcon ? "The" : "The site's"} deploy (${on}) is started and followed to its end: ${words.after}${rcon ? `.${rconRestart(plan)}` : " from then on."}`,
+      `1. ${secretsText} ${secrets.length === 1 ? "is" : "are"} replaced with the new values${host.name === "GitHub" ? ", encrypted on this computer before upload" : ""}.`,
+      `2. ${rcon ? "The" : "The site's"} deploy (${on}) ${host.deploys}${host.name === "GitHub" ? ":" : ". Once it passed,"} ${words.after}${rcon ? `.${rconRestart(plan)}` : " from then on."}`,
       "3. The new values become the app's own on this computer, the rotation is recorded, and the recovery copy is refreshed.",
-      `The old values stay on this computer until the deploy passed: if a step fails, \`${again}\` goes on, and \`${again} --undo\` puts the old values back.`,
+      ...host.notes,
+      `The old values stay on this computer until the deploy ${host.name === "GitHub" ? "passed" : "is started"}: if a step fails, \`${again}\` goes on, and \`${again} --undo\` puts the old values back.`,
       `Rotation hash: ${hash}`,
     ].join("\n"),
     hash,
     guard: consequence?.guard,
     refused: {
       plan: `rotation of ${listText(named)}`,
-      unchanged: "Nothing in GitHub was changed.",
+      unchanged: `Nothing in ${host.name} was changed.`,
       again,
     },
   });
   await keepPendingRotation(deps, { ...pending, step: "started" });
   try {
-    deps.reporter.step(`Replacing ${words.owner}'s GitHub secrets with the new values`);
-    await setSecrets(deps, options.github, appValues, secrets, "new");
-    await deploy(deps, plan, options.github, { again, hash, words, inputs });
+    deps.reporter.step(`Replacing ${words.owner}'s ${host.name} secrets with the new values`);
+    await host.set("new");
+    await host.deploy({ again, hash, words, inputs });
   } catch (error) {
     throw stopped(error, again, false);
   }
   await completePendingRotation(deps, plan, values);
   deps.reporter.success(
-    `Rotated ${listText(named)} in ${environment}: ${words.after}${rcon ? `.${rconRestart(plan)}` : ", and the old ones no longer work."}`,
+    `Rotated ${listText(named)} in ${environment}: ${after}${words.after}${rcon ? `.${rconRestart(plan)}` : ", and the old ones no longer work."}`,
   );
   return { hash, copy: await refreshRecoveryCopy(deps, plan) };
 }

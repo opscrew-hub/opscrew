@@ -55,6 +55,7 @@ import {
   rotateTunnelToken,
   type SshKeyName,
   setupGitHub,
+  setupGitPlatform,
   tokenExpiries,
   USER_TOKEN_NAMES,
   type UserTokenName,
@@ -717,6 +718,21 @@ async function rotate(
       return;
     }
     request = { kind: "services", names };
+  }
+  // The one rotation outside GitHub: a native game's RCON password, which only its deploy delivers.
+  if (
+    plan.cicd.provider !== "github-actions" &&
+    request.kind === "services" &&
+    flags.dropPrevious !== true &&
+    rotatesNativeRcon(plan, request.names)
+  ) {
+    const platform = await setupGitPlatform(deps, plan, {
+      ...(provision.gitPlatform === undefined ? {} : { client: provision.gitPlatform }),
+    });
+    const { copy } = await rotateSiteAppSecrets(deps, plan, request.names, { platform, undo });
+    if (!undo || copy.changed) await publish(ctx, deps, undefined, copy);
+    printNextSteps(ctx, others);
+    return;
   }
   const repository = await repositoryOf(ctx, deps, plan, flag);
   const github = () => {
