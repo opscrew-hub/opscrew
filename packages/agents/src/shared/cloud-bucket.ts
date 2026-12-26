@@ -15,7 +15,7 @@ export const DEFAULT_BUCKET_VARIABLE = "S3_BUCKET";
 /** The same for an app with Google's own client. */
 export const DEFAULT_GOOGLE_VARIABLE = "GCS_BUCKET";
 
-/** Stand for the halves of the bucket's key: neither is on this computer at any time. */
+/** Stand for the halves of the bucket's key: neither is on this computer, until the app moves away. */
 export const MANAGED_KEY_ID = "storage-key-id.opscrew.invalid";
 export const MANAGED_KEY_SECRET = "storage-key.opscrew.invalid";
 

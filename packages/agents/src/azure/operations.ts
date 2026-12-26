@@ -36,6 +36,7 @@ import {
   bucketAtDestroy,
   bucketStatusLines,
   endDestroy,
+  type MovedAway,
 } from "../shared/cloud-bucket-life";
 import { cloudWorkerAndJobNames, cloudWorkersAndJobs, namesBeside } from "../shared/cloud-jobs";
 import { dataTaskInput } from "../shared/data-task";
@@ -550,6 +551,8 @@ type AzureDestroyOptions = AzurePlanInput & {
   readonly deleteData?: boolean;
   /** The place, in words, that the domain leads to again: a move there was undone. */
   readonly backAt?: string;
+  /** The app runs elsewhere: what becomes of its bucket then. */
+  readonly moved?: MovedAway;
 };
 
 interface AzureDestroyResult {
@@ -593,6 +596,7 @@ async function destroy(
     engine: options.engine,
     infraDir,
     deleteData: options.deleteData === true,
+    moved: options.moved,
     end,
   });
   try {

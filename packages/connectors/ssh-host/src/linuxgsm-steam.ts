@@ -383,7 +383,7 @@ export function steamMessages(retry: string): Record<keyof typeof STEAM_EXIT, st
   const set =
     "Set OPSCREW_GAME_STEAM_USER and OPSCREW_GAME_STEAM_PASSWORD, each with `opscrew values set <NAME>`, then run `opscrew provision`.";
   return {
-    missing: `LinuxGSM has no Steam login for this game, and Steam gives its server files only to an account that owns it. ${set}`,
+    missing: `LinuxGSM has no Steam login for this game, and Steam gives its server files only to a signed-in account. ${set}`,
     wrong: `Steam refused the game's Steam login: the user name or the password is wrong. ${set}`,
     guard: `Steam asks for a Steam Guard code for the game's Steam account. Run \`opscrew game steam-guard\` in your own terminal, which asks for the code, then ${retry}.`,
     license: `The game's Steam account doesn't own this game, so Steam doesn't give it the server files. Buy the game for that account, then ${retry}. Or use an account that owns it: ${set}`,

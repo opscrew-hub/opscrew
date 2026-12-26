@@ -300,11 +300,25 @@ function requireSamePlaces(old: DeployPlan, next: DeployPlan, cloud: string, opt
   );
 }
 
-/** Puts the app's own values where the new side's provision reads them; the old side keeps its own. */
-async function seedValues(
+/** The values by which the app reaches the bucket of its server's plan, which stays. */
+function bucketValues(old: DeployPlan, key: StorageLogin | undefined): Record<string, string> {
+  if (key === undefined) return {};
+  return Object.fromEntries(
+    old.app.env.flatMap(({ name, source }) => {
+      const value = source === "derived" ? storageValue(name, old, key) : undefined;
+      return value === undefined ? [] : [[name, value]];
+    }),
+  );
+}
+
+/**
+ * Puts the app's own values where the new side's provision reads them; the old side keeps its own.
+ * `bucket` has the ones of a bucket that stays: the new side's plan has none to take them from.
+ */
+export async function seedValues(
   deps: PhaseDeps,
   fresh: PhaseDeps,
-  { old, plan, key }: { old: DeployPlan; plan: DeployPlan; key: StorageLogin | undefined },
+  { plan, bucket }: { plan: DeployPlan; bucket: Readonly<Record<string, string>> },
 ): Promise<void> {
   await mkdir(fresh.paths.projectHomeDir, { recursive: true, mode: 0o700 });
   // Not the database's password: the new database gets one of its own.
@@ -313,20 +327,12 @@ async function seedValues(
     await writeFileAtomic(generatedValuesFile(fresh), `${JSON.stringify({ env })}\n`);
   }
   const values = await readAppValues(deps);
-  if (values === undefined && key === undefined) return;
+  if (values === undefined && Object.keys(bucket).length === 0) return;
   const derived = new Set(
     plan.app.env.filter(({ source }) => source === "derived").map(({ name }) => name),
   );
-  const app = Object.fromEntries(
-    Object.entries(values?.app ?? {}).filter(([name]) => !derived.has(name)),
-  );
-  if (key !== undefined) {
-    // The bucket stays, and the new side's plan has none to take its name and address from.
-    for (const { name, source } of old.app.env) {
-      const value = source === "derived" ? storageValue(name, old, key) : undefined;
-      if (value !== undefined) app[name] = value;
-    }
-  }
+  const own = Object.entries(values?.app ?? {}).filter(([name]) => !derived.has(name));
+  const app = { ...Object.fromEntries(own), ...bucket };
   await writeAppValues(fresh, plan, { app, build: values?.build ?? {} });
 }
 
@@ -649,7 +655,7 @@ async function start(
     // What a move that ended left when it was cut: its record would speak for this one.
     await clearEndedMove(deps, old.infra.dir);
     await startMoveServers(deps, base.servers);
-    await seedValues(deps, move.fresh, { old, plan, key });
+    await seedValues(deps, move.fresh, { plan, bucket: bucketValues(old, key) });
     await writeRepoPlan(deps, plan, retarget);
   } catch (error) {
     await restoreOldConnection(deps.paths, { from: from.provider, to: provider });

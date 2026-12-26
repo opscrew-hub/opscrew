@@ -62,6 +62,7 @@ import {
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { requireNoOtherPause, withDeploysPausedUntilDone } from "../move/deploys";
+import { refuseOnOwnSwarm } from "../own/swarm";
 import type { GitHubSetup } from "../provision/credentials";
 import { requireNoCloudflareMove } from "../provision/guard";
 import { requireNewestValues } from "../provision/known-values";
@@ -1151,6 +1152,12 @@ async function runRotation(
   flags: string,
   options: RotateServicesOptions,
 ): Promise<ServicesRotation & { values: RotationValues }> {
+  // Its containers aren't Compose's, and a deploy goes on with the values the stack runs with.
+  refuseOnOwnSwarm(
+    plan,
+    "rotate a service's password or the app's own secrets",
+    `A secret you gave the app yourself: change it in the file OPSCREW_APP_ENV_FILE names, then run \`opscrew provision${flags}\`. For the others there is no way through OpsCrew yet.`,
+  );
   requireRotationOnGitHub(plan, flags);
   const { environment } = deps.paths;
   const { services, grants, app = [] } = request;

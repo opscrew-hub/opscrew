@@ -16,6 +16,7 @@ import {
   fillPortainerStack,
   PORTAINER_RELEASE_PLACEHOLDER,
   PORTAINER_STACK_VARIABLES,
+  PORTAINER_STAGE_MARK,
   portainerSecretVariables,
   portainerStackEnvKeys,
   portainerStackTemplatePath,
@@ -482,6 +483,16 @@ async function deployBranchDifferences(
       },
     ];
   }
+  if (text.startsWith(PORTAINER_STAGE_MARK)) {
+    return [
+      {
+        area: "deploy-branch",
+        title: `The last deploy stopped before the app's new version: the ${where} holds a stage of it`,
+        detail:
+          "The version before goes on running beside the new data services, unless a deploy is running right now. Its run of the deploy workflow in GitHub Actions says what stopped it. Fix that, then push, or run the workflow again: it goes on to the new version.",
+      },
+    ];
+  }
   const image = imageIn(text);
   const appImage = `${ghcrImageFor(input.repo, input.plan.app.key)}@sha256:`;
   if (image === undefined || !image.startsWith(appImage)) {
@@ -501,7 +512,8 @@ async function deployBranchDifferences(
   // A rollback's dispatch writes the release switch `skip`, every other deploy `run`.
   const template = input.template.trimEnd();
   const written = [template, template.replaceAll(PORTAINER_RELEASE_PLACEHOLDER, "skip")].map(
-    (form) => fillPortainerStack(form, image),
+    // On a Swarm, the file also names the deploy that wrote it.
+    (form) => fillPortainerStack(form, image, /^ *OPSCREW_RUN: (\S+)$/m.exec(text)?.[1]),
   );
   if (!written.includes(text)) {
     return [

@@ -30,6 +30,7 @@ import {
   postgresPooler,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { isOwnSwarmPlan } from "../own/swarm";
 import { planFile } from "../runners/words";
 import { hasDeployment } from "../shared/server-address";
 import { executePreparation } from "./postgres-rebuild-execute";
@@ -116,6 +117,9 @@ export function rebuildRefusals(
     reasons.push(
       `it runs on ${plan.target.provider}, and the rebuild covers only a cloud server OpsCrew created or your own Linux server with Docker Compose`,
     );
+  }
+  if (isOwnSwarmPlan(plan)) {
+    reasons.push("it runs on a Docker Swarm, and this covers only Docker Compose");
   }
   if (!hasDeployment(plan)) reasons.push("the plan records no deployment of it");
   if (plan.move !== undefined) reasons.push(`a move of ${plan.move.service} is in progress`);

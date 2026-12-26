@@ -486,6 +486,7 @@ export function serverSteps(
   const initSteps = initStepsFor(plan);
   const startScript = switchCommands(plan, initSteps, edgeFiles, {
     deployedLine: saysDeployed(plan),
+    noRollbackStep: true,
     gameAgent: ctx.gameAgent,
     serverAgent: ctx.serverAgent,
   });

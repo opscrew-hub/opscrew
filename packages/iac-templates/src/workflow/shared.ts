@@ -21,6 +21,7 @@ import { ACTIONS, type PinArch } from "../pins";
 import { usesCloudflare } from "../predicates";
 import { shellQuote } from "../runtime/services";
 import { type AppEnvironment, artefactsFolder, recoveryCopyPath } from "../runtime-dir";
+import { isOwnSwarmPlan } from "../swarm/own";
 import { homeMode } from "../tunnel";
 import type { RenderContext } from "../types";
 
@@ -136,6 +137,17 @@ export function processServices(plan: DeployPlan, server: string = APP_SERVER): 
       .map((worker) => worker.name),
     ...(server === APP_SERVER && hasCronJobs(plan) ? ["cron"] : []),
   ];
+}
+
+/** How long `cron` gets to finish its jobs when it stops (its `stop_grace_period`), in seconds. */
+export const CRON_STOP_SECONDS = 10;
+
+/** The longest a stop of {@link processServices} on the app's own server takes, in seconds. */
+export function processStopSeconds(plan: DeployPlan): number {
+  return Math.max(
+    ...plan.processes.workers.filter((one) => one.enabled).map((one) => one.stopGraceSeconds),
+    hasCronJobs(plan) ? CRON_STOP_SECONDS : 0,
+  );
 }
 
 /** The folder in the app's folder for scaling controllers' runtime files (ADR 0042 D4, D6, D7). */
@@ -537,13 +549,15 @@ export const VALUES_ONLY_INPUT = "values_only";
 
 /**
  * True when the deploy workflow takes {@link VALUES_ONLY_INPUT}: a server's on GitHub Actions that
- * follows its branch. Portainer's, a promoted environment's, and Forgejo's and Gitea's (whose
+ * follows its branch. Portainer's, an own Docker Swarm's, a promoted environment's, and Forgejo's
+ * and Gitea's (whose
  * `opscrew values set --redeploy` starts a full deploy) don't.
  */
 export function valuesOnlyRollout(plan: DeployPlan): boolean {
   return (
     !promoted(plan) &&
     plan.target.provider !== "portainer" &&
+    !isOwnSwarmPlan(plan) &&
     plan.cicd.provider === "github-actions"
   );
 }
