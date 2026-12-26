@@ -239,6 +239,8 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
   const app = { deployed: false, saw: [] as string[] };
   /** The copies that run there: the web process's, and each worker's. */
   const runs = { web: 0, workers: {} as Record<string, number> };
+  /** What each stop there was told of the one before it in the same run. */
+  const stops: boolean[] = [];
   const works = () => app.deployed && runs.web > 0;
 
   /**
@@ -395,7 +397,8 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
       if (fail.deleteDump === true) throw new Error("the bucket is closed");
       bucket.delete(file);
     },
-    stopApp: async ({ keepWeb, note }) => {
+    stopApp: async ({ again, keepWeb, note }) => {
+      stops.push(again === true);
       if (fail.stop === true) throw new Error("the cloud doesn't answer");
       const counts = Object.entries(runs.workers).filter(([, count]) => count > 0);
       const web = keepWeb === true ? 0 : runs.web;
@@ -703,6 +706,7 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     kill,
     lost,
     runs,
+    stops,
     probes,
     sent,
     store,

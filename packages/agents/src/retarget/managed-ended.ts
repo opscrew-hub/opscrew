@@ -30,6 +30,8 @@ const EndedSchema = z.strictObject({
   paths: z.array(z.string()),
   /** Said after the pull request, and at the end. */
   after: z.string().optional(),
+  /** The last snapshot of a server that was deleted. */
+  snapshotId: z.string().optional(),
   next: z.array(z.string()),
 });
 
@@ -49,7 +51,7 @@ export async function completeEnd(
   ended: EndedMove,
 ): Promise<RetargetResult> {
   const { deps, github } = session;
-  const { after, detail, dirs, next, paths, phase, step } = ended;
+  const { after, detail, dirs, next, paths, phase, snapshotId, step } = ended;
   for (const dir of dirs) await rm(join(deps.paths.root, dir), { recursive: true, force: true });
   await deps.state.markPhase("retarget", step === "finished" ? "ok" : "skipped", phase);
   await auditStep({ deps, plan }, step, detail);
@@ -64,7 +66,12 @@ export async function completeEnd(
           ].join(" "),
         ];
   await forgetMovingFiles(deps);
-  return { step, done: true, next: [...said, ...next] };
+  return {
+    step,
+    done: true,
+    ...(snapshotId === undefined ? {} : { snapshotId }),
+    next: [...said, ...next],
+  };
 }
 
 /** Goes on where the same command was cut after the move had ended; `undefined` when none was. */

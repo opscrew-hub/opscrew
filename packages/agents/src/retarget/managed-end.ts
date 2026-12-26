@@ -22,7 +22,6 @@ import {
 } from "@opscrew/core";
 import { providerBucket, type RenderedFile, runtimeDir } from "@opscrew/iac-templates";
 import { type DeployPlan, isCloudProvider, readArtifact } from "@opscrew/plan-schema";
-import { resumeCheck } from "../check/provision";
 import type { PhaseDeps } from "../context";
 import { LIFT_PROTECTION_TITLE } from "../destroy/deletion";
 import { runDestroy } from "../destroy/run";
@@ -45,6 +44,7 @@ import { pollUntil } from "../shared/wait";
 import { reportAborted } from "./abort";
 import { openCloudMove, recordedSide } from "./managed";
 import { finishCloud } from "./managed-copy";
+import { completeEnd, noteEnded } from "./managed-ended";
 import {
   bringOldBack,
   clearLeft,
@@ -59,7 +59,6 @@ import {
   cloudDatabaseOf,
   cloudZone,
   destroyCloud,
-  forgetMovingFiles,
   movingDir,
   movingWorkflowText,
   noteMove,
@@ -82,7 +81,6 @@ import { noteVisitors, oldAddresses, whereLeads } from "./managed-where";
 import { endMoveServers } from "./servers";
 import {
   auditMove,
-  auditStep,
   type MoveSession,
   moveOf,
   planFilePath,
@@ -197,7 +195,14 @@ async function swapInfrastructure(root: string, dir: string): Promise<void> {
 }
 
 /** What the move alone needed, of the files the new side kept on this computer. */
-const OWN_FILES = ["plan.yaml", "move.json", "deploy.yml", "old-plan.yaml", "server.json"];
+const OWN_FILES = [
+  "plan.yaml",
+  "move.json",
+  "deploy.yml",
+  "old-plan.yaml",
+  "server.json",
+  "ended.json",
+];
 
 /** The new side's records and values in the place of the old side's. */
 export async function keepMovingFiles(
@@ -300,16 +305,9 @@ async function finish(
     cost: endBilling(move.plan.cost, from.running ?? [], until),
     updatedAt: deps.clock.now().toISOString(),
   };
-  await writePlan(deps, deps.paths.files.plan, plan);
   await endMoveServers(deps, undefined);
-  await forgetMovingFiles(deps);
-  await deps.state.markPhase("retarget", "ok", `moved to ${cloud}`);
-  await auditStep(base, "finished", `the old side is removed; the app runs on ${cloud}`);
-  deps.reporter.success(`The move of ${plan.app.name} to ${cloud} is finished.`);
-  await resumeCheck(deps, base.github, plan, { command: "opscrew provision", phase: "retarget" });
   const infra = rendered.map((path) => path.replace(`${movingDir(dir)}/`, `${dir}/`));
   const paths = [...new Set([workflow.path, planFilePath(base), ...infra, ...gone])];
-  const publish = await publishFiles(base, plan, paths, "The move is finished");
   const bucket = providerBucket(old);
   const remaining = [
     ...removed.remaining,
@@ -324,12 +322,19 @@ async function finish(
           `The app's data on ${words} is still there. Delete it yourself once you no longer need it.`,
         ]),
   ];
-  return {
-    step: "finished",
-    done: true,
+  const ended = {
+    step: "finished" as const,
+    phase: `moved to ${cloud}`,
+    detail: `the old side is removed; the app runs on ${cloud}`,
+    dirs: [],
+    paths,
     ...(removed.snapshotId === undefined ? {} : { snapshotId: removed.snapshotId }),
-    next: [publish, ...remaining],
+    next: remaining,
   };
+  await noteEnded(deps, ended);
+  await writePlan(deps, deps.paths.files.plan, plan);
+  deps.reporter.success(`The move of ${plan.app.name} to ${cloud} is finished.`);
+  return completeEnd(base, plan, ended);
 }
 
 /** Said before the old side goes. */
@@ -834,22 +839,22 @@ async function abort(move: CloudMove, old: DeployPlan, sent: boolean): Promise<R
       : [];
   const workflow = await oldWorkflow(move, old.cicd.workflowPath);
   await restoreOldConnection(deps.paths, sidesOf(move, old));
-  await writePlan(deps, deps.paths.files.plan, plan);
   await endMoveServers(deps, base.servers.from);
-  await forgetMovingFiles(deps);
-  await deps.state.markPhase("retarget", "skipped", `the move to ${cloud} was aborted`);
-  await auditStep(base, "aborted", `the app stays on ${words}; nothing of it is left on ${cloud}`);
-  await resumeCheck(deps, base.github, plan, { command: "opscrew provision", phase: "retarget" });
+  const ended = {
+    step: "aborted" as const,
+    phase: `the move to ${cloud} was aborted`,
+    detail: `the app stays on ${words}; nothing of it is left on ${cloud}`,
+    dirs: [],
+    paths: workflow.paths.length === 0 ? [] : [...workflow.paths, planFilePath(base)],
+    after: `Until then pushes to ${plan.cicd.branch} may still try to deploy to ${cloud}, which fails.`,
+    next: [...workflow.next, ...protect, ...left],
+  };
+  await noteEnded(deps, ended);
+  await writePlan(deps, deps.paths.files.plan, plan);
   // The old side is the plan's target again.
   const { record: _moved, ...session } = base;
   await reportAborted({ ...session, plan }, base.servers.from);
-  const publish =
-    workflow.paths.length === 0
-      ? []
-      : [
-          `${await publishFiles(base, plan, [...workflow.paths, planFilePath(base)], "The move is aborted")} Until then pushes to ${plan.cicd.branch} may still try to deploy to ${cloud}, which fails.`,
-        ];
-  return { step: "aborted", done: true, next: [...publish, ...workflow.next, ...protect, ...left] };
+  return completeEnd(base, plan, ended);
 }
 
 /** `opscrew retarget --abort` of a move to a cloud: until `--finish`, also after the switch. */

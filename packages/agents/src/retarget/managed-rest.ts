@@ -103,9 +103,11 @@ async function stopThere(
       { hint: `Update it with \`opscrew plugin add ${side.plan.target.provider}\`.` },
     );
   }
+  const again = !keepWeb && thisRun(side).stopped.has("to");
   await connector.stopApp({
     ...app,
     ...(keepWeb ? { keepWeb } : {}),
+    ...(again ? { again } : {}),
     note: noteStopped(side, found),
   });
 }
