@@ -30,7 +30,7 @@ import {
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { requireUnlocked } from "../crypt";
-import { requireNoGameMigration } from "../game-migrate";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate";
 import { moveShell } from "../move/shells";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { provisionedElsewhereHint, requireNoLeftPool } from "../shared";
@@ -139,7 +139,7 @@ export async function controlApp(
   // An EC2 host of ours is a server like the others, which goes by its plan's recorded apply.
   if (isCloudHost(run.plan)) run.plan = await hostView(deps, run.plan);
   const { plan, environment, flags } = run;
-  requireNoGameMigration(plan, `opscrew ${verb}${flags}`, { flags });
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew ${verb}${flags}`, { flags });
 
   const refused = targetRefusal(plan, verb);
   if (refused !== undefined) throw refused;

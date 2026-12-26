@@ -9,7 +9,9 @@
 import { orText } from "@opscrew/core";
 import { z } from "zod";
 import { AbsContainerPathSchema, normalizeContainerPath } from "./companions";
+import { WorkerSchema } from "./components";
 import { EnvVarNameSchema, PortSchema } from "./enums";
+import { HealthCheckSchema, HealthTimeoutSecondsSchema } from "./health-check";
 import {
   LINUXGSM_RCON_PROTOCOLS,
   linuxGsmRconGame,
@@ -3557,6 +3559,25 @@ export const GameMigrationFromSchema = z
        * (`requireNoGameMigration`), `status` and `drift`.
        */
       agent: GameServerAgentSchema.optional(),
+      /**
+       * Source `processes.workers` as the plan on GitHub's deploy branch had them (issue #632).
+       * Optional so plans written before this field keep their exact bytes and hashes; new
+       * migrations always record it so `--abort` and automatic rollback restore the exact workers.
+       */
+      workers: z.array(WorkerSchema).optional(),
+      /**
+       * Source `deploy.healthTimeoutSeconds` when the Docker source set one (#621, #632). Native
+       * LinuxGSM forbids `deploy.healthTimeoutSeconds`, so recording it here lets `--abort` and
+       * automatic rollback restore it cleanly without manual edits.
+       */
+      healthTimeoutSeconds: HealthTimeoutSecondsSchema.optional(),
+      /**
+       * Source `app.healthCheck` when moving between Docker (`kind: "linuxgsm"`) and bare-metal
+       * LinuxGSM (`kind: "process"`, #650, #632). Optional so plans written before this field keep
+       * their exact bytes and hashes; recorded so `--abort` and automatic rollback restore the
+       * source health check cleanly.
+       */
+      healthCheck: HealthCheckSchema.optional(),
     },
     {
       error: (issue) => {
@@ -3564,16 +3585,32 @@ export const GameMigrationFromSchema = z
           if (issue.keys.includes("migration")) {
             return `migration.from cannot contain a nested migration (found ${issue.keys.join(", ")}); remove migration from gameServer.migration.from or restore opscrew/plan.yaml`;
           }
-          return `migration.from takes only runtime, linuxgsm and agent; remove ${issue.keys.join(", ")}`;
+          return `migration.from takes only runtime, linuxgsm, agent, workers, healthTimeoutSeconds and healthCheck; remove ${issue.keys.join(", ")}`;
         }
         if (issue.code === "invalid_type") {
-          return "migration.from must be an object with runtime (and optionally linuxgsm and agent); restore opscrew/plan.yaml";
+          return "migration.from must be an object with runtime (and optionally linuxgsm, agent, workers, healthTimeoutSeconds and healthCheck); restore opscrew/plan.yaml";
         }
         return undefined;
       },
     },
   )
   .superRefine((from, ctx) => {
+    if (from.runtime === "linuxgsm" && from.healthTimeoutSeconds !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["healthTimeoutSeconds"],
+        message:
+          "bare-metal LinuxGSM has no container health wait, so migration.from.healthTimeoutSeconds applies only when migration.from.runtime is docker; remove healthTimeoutSeconds",
+      });
+    }
+    if (from.runtime === "linuxgsm" && from.healthCheck?.kind === "linuxgsm") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["healthCheck", "kind"],
+        message:
+          "bare-metal LinuxGSM has no container health check, so migration.from.healthCheck.kind cannot be linuxgsm when migration.from.runtime is linuxgsm; use kind: process instead",
+      });
+    }
     checkGameRuntime(
       {
         runtime: from.runtime,

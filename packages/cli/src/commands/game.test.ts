@@ -14,11 +14,11 @@ import type {
   RunGameMigrationOptions,
   RunGameMigrationResult,
 } from "@opscrew/agents";
-import { APP, testPlan } from "@opscrew/agents/testing";
-import type { HostPlan } from "@opscrew/connector-ssh-host";
-import { OpsCrewError, RunReportSchema } from "@opscrew/core";
+import { APP, firstAppLook, testPlan } from "@opscrew/agents/testing";
+import { appDirs, type HostPlan } from "@opscrew/connector-ssh-host";
+import { OpsCrewError, RunReportSchema, resolveProjectPaths } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { writeArtifact } from "@opscrew/plan-schema";
+import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPhaseDeps, withServices } from "../deps";
 import { main } from "../program";
@@ -1090,5 +1090,67 @@ describe("opscrew game migrate GitHub wiring, --env, --plan-only, exit codes, an
     expect(seenEnv).toBe("staging");
     expect(ctx.errors).not.toContain(secret);
     expect(ctx.output).not.toContain(secret);
+  });
+
+  it("reads other OpsCrew apps from the server when migrating to native LinuxGSM and passes them to runGameMigration (issue #632 item 4)", async () => {
+    const dir = await tempProject();
+    const base = testPlan({ provider: "hetzner", deployed: true, httpAllowedFrom: "any" });
+    const nativeDest = DeployPlanSchema.parse({
+      ...base,
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "armarserver" },
+        agent: {
+          enabled: true,
+          console: "linuxgsm",
+          allowedActions: ["status", "restart"],
+          query: { protocol: "a2s", port: 17777 },
+        },
+      },
+    });
+    await writeArtifact("plan", path.join(dir, "opscrew", "plan.yaml"), nativeDest);
+    const home = await mkdtemp(path.join(tmpdir(), "opscrew-game-other-apps-home-"));
+    dirs.push(home);
+    const paths = resolveProjectPaths(dir, { env: { OPSCREW_HOME: home } });
+    const otherAppsServices = await firstAppLook(paths, [
+      {
+        schemaVersion: 1,
+        app: "blog",
+        projectId: "proj-blog",
+        state: "active",
+        access: null,
+        hostnames: [],
+        folders: appDirs("blog"),
+        composeProject: "blog",
+        services: [],
+        memoryMb: 256,
+        deployKey: "ssh-ed25519 AAAA blog",
+      },
+    ]);
+
+    let receivedOtherApps: readonly string[] | undefined;
+    const ctx = withServices(createTestContext({ cwd: dir, env: { OPSCREW_HOME: home } }), {
+      gameMigrate: {
+        owner: "acme",
+        repo: "armar",
+        github: { fileText: async () => undefined },
+        otherAppsServices,
+        runGameMigration: async (_deps, opts) => {
+          receivedOtherApps = opts.otherApps;
+          return {
+            outcome: "plan-only",
+            done: true,
+            step: "preview",
+            migrationId: "m-20261226-123456",
+            plans: [],
+            next: ["Previewed."],
+          };
+        },
+      },
+    });
+
+    expect(await main(argv("game", "migrate", "--plan-only"), ctx)).toBe(0);
+    expect(receivedOtherApps).toEqual(["blog"]);
   });
 });

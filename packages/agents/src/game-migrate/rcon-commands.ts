@@ -37,18 +37,18 @@ export function withoutDockerRconCommands(source: DeployPlan, destination: Deplo
 }
 
 /**
- * `plan` with the generated password variable of a recorded Docker `agent` with `rcon.commands`,
- * as design adds it, when the native plan no longer has it: what `--abort` and an automatic
+ * `app` with the generated password variable of a recorded Docker `agent` with `rcon.commands`, as
+ * design adds it, when the native plan no longer has it: the plan that `--abort` and an automatic
  * rollback put back needs it.
  */
-export function withRconVariable(plan: DeployPlan, agent: GameServerAgent | undefined): DeployPlan {
+export function withRconVariable(
+  app: DeployPlan["app"],
+  agent: GameServerAgent | undefined,
+): DeployPlan["app"] {
   const rcon = agent?.rcon;
-  if (
-    rcon?.commands !== true ||
-    plan.app.env.some((variable) => variable.name === rcon.passwordVar)
-  ) {
-    return plan;
+  if (rcon?.commands !== true || app.env.some((variable) => variable.name === rcon.passwordVar)) {
+    return app;
   }
   const variable = { name: rcon.passwordVar, secret: true, source: "generated" as const };
-  return { ...plan, app: { ...plan.app, env: [...plan.app.env, variable] } };
+  return { ...app, env: [...app.env, variable] };
 }

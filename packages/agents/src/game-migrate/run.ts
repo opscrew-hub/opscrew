@@ -18,6 +18,7 @@ import {
   type DesiredStartScript,
   GAME_MIGRATE_DIR_AND_LOCK_HELPERS,
   GAME_MIGRATE_ROOT_DIR,
+  GAME_MIGRATION_ID_RE,
   type GameMigrateInspectResult,
   type GameMigratePhase,
   type GameMigrateState,
@@ -42,6 +43,7 @@ import {
   JOURNAL_HELPER_STAT,
   JOURNAL_SUDOERS_STAT,
   type LinuxGsmFacts,
+  parseGameMigrateState,
   planLinuxGsm,
   readGameAgentBoundsSha256,
   readGameMigrateState,
@@ -62,6 +64,7 @@ import {
   renderGameAgentBounds,
   renderNativeGameAgentScript,
   renderWorkflowFiles,
+  runtimeDir,
   shellQuote,
   TOOLS,
   workflowStepPaths,
@@ -114,6 +117,7 @@ import {
   writePlan,
 } from "../shared";
 import { readDockerVersion, requireDockerFor32Bit } from "../shared/docker-32bit";
+import type { OtherAppsServices } from "../shares/guard";
 import { deployShell } from "../status/certificates";
 import {
   checkDestinationListeners,
@@ -128,6 +132,8 @@ import {
   toStoredBaseline,
   waitForDestinationCheck,
 } from "./check";
+import { deriveMigrationId, readUsedMigrationIds, recordUsedMigrationId } from "./id";
+import { readOtherAppsForMigration } from "./other-apps";
 import {
   dockerServicesMountingGameData,
   type GameMigrateGitHubReader,
@@ -171,9 +177,33 @@ const IMAGE_WITH_DIGEST_RE = /^[^@\s'"`$\\]+@(sha256:[0-9a-f]{64})$/;
 const STATE_DIGEST_DETAIL_RE = /\bdigest=(sha256:[0-9a-f]{64})\b/;
 /** Positive markers for a native LinuxGSM deploy workflow (never inferred merely by absence of `docker compose`). */
 const POSITIVE_LINUXGSM_WORKFLOW_RE = /\bopscrew-gamesrv-[a-z0-9-]+\.service\b|\blinuxgsm\b/i;
+/** Exact systemd unit marker emitted by OpsCrew's native LinuxGSM workflow. */
+const NATIVE_UNIT_WORKFLOW_RE = /\bopscrew-gamesrv-[a-z0-9-]+\.service\b/;
 /** Container/orchestrator deploy markers that MUST NOT be classified as LinuxGSM. */
 const CONTAINER_DEPLOY_WORKFLOW_RE =
   /\bdocker[\s-]+compose\b|\bdocker\s+stack\b|\bdocker\s+run\b|\bportainer\b|\/api\/stacks\b/i;
+/** App-image or non-Compose container deployers that never appear in a native LinuxGSM workflow. */
+const APP_CONTAINER_WORKFLOW_RE =
+  /\bexport\s+APP_IMAGE=|printf\s+'APP_IMAGE=|\bdocker[\s-]+compose\s+pull\b|\bdocker\s+stack\b|\bportainer\b|\/api\/stacks\b/i;
+
+function isNativeSupportingCompose(text: string): boolean {
+  if (!text.includes("LinuxGSM runs under systemd")) return false;
+  try {
+    const parsed = parseYaml(text) as { services?: Record<string, unknown> } | null;
+    if (
+      parsed !== null &&
+      typeof parsed === "object" &&
+      parsed.services !== null &&
+      typeof parsed.services === "object" &&
+      "app" in parsed.services
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 const DEFAULT_ROLLBACK_VERIFY_TIMEOUT_MS = 5 * 60_000;
 
 /** Low-level SSH / TCP transport error codes indicating a dropped connection. */
@@ -254,6 +284,7 @@ export interface GameMigrationHostApi {
     /** The game's Steam login, compared on the server (#636). */
     steamLogin?: SteamLogin,
   ): Promise<LinuxGsmFacts>;
+  listStates(remote: RemoteExec, app: string): Promise<readonly GameMigrateState[]>;
   readGameAgentBoundsSha256?(remote: RemoteExec, app: string): Promise<string | undefined>;
   readDeployedImageDigest?(remote: RemoteExec, app: string): Promise<string | undefined>;
   isLockHeld?(remote: RemoteExec, app: string, id: string): Promise<boolean>;
@@ -294,6 +325,7 @@ export interface RunGameMigrationServices {
   readonly rollbackVerifyPollMs?: number | undefined;
   readonly engine?: EngineFactory | undefined;
   readonly remote?: ((host: string) => RemoteExec) | undefined;
+  readonly otherApps?: OtherAppsServices | undefined;
 }
 
 /** Options for {@link runGameMigration}. */
@@ -504,12 +536,58 @@ function migrationFromOf(plan: DeployPlan): GameMigration["from"] {
     runtime,
     ...(plan.gameServer?.linuxgsm !== undefined ? { linuxgsm: plan.gameServer.linuxgsm } : {}),
     ...(plan.gameServer?.agent !== undefined ? { agent: plan.gameServer.agent } : {}),
+    workers: plan.processes.workers,
+    ...(plan.deploy.healthTimeoutSeconds !== undefined
+      ? { healthTimeoutSeconds: plan.deploy.healthTimeoutSeconds }
+      : {}),
+    ...(plan.app.healthCheck !== undefined ? { healthCheck: plan.app.healthCheck } : {}),
   };
 }
 
-function withMigrationRecord(plan: DeployPlan, migration: GameMigration): DeployPlan {
+function restoredSourceApp(
+  baseApp: DeployPlan["app"],
+  from: GameMigration["from"],
+): DeployPlan["app"] {
+  if (from.healthCheck !== undefined) {
+    return { ...baseApp, healthCheck: from.healthCheck };
+  }
+  if (from.runtime === "linuxgsm" && baseApp.healthCheck?.kind === "linuxgsm") {
+    return { ...baseApp, healthCheck: { kind: "process" } };
+  }
+  return baseApp;
+}
+
+const MISSING_FROM_WORKERS_ERRORS = new WeakSet<Error>();
+
+/**
+ * Shared error when an older migration (without `gameServer.migration.from.workers`) must
+ * reconstruct the source plan to restore `opscrew/plan.yaml` (issue #632).
+ */
+export function missingFromWorkersRefusal(
+  migrationId: string,
+  branch: string,
+  command: string,
+): OpsCrewError {
+  const error = refused(
+    `Migration ${migrationId} was started by an earlier version of OpsCrew that did not record \`gameServer.migration.from.workers\`, and OpsCrew could not read the source plan from deploy branch "${branch}". Nothing on the server was changed.`,
+    `Copy the source plan's \`processes.workers\` list from git history into \`gameServer.migration.from.workers\` in opscrew/plan.yaml (or finish the migration with \`${FINISH_COMMAND}\`), then run \`${command}\` again.`,
+  );
+  MISSING_FROM_WORKERS_ERRORS.add(error);
+  return error;
+}
+
+function isMissingFromWorkersRefusal(error: unknown): boolean {
+  return error instanceof Error && MISSING_FROM_WORKERS_ERRORS.has(error);
+}
+
+function withMigrationRecord(
+  plan: DeployPlan,
+  migration: GameMigration,
+  gameRuntime?: GameMigrationRuntime,
+): DeployPlan {
   return DeployPlanSchema.parse({
     ...plan,
+    ...(gameRuntime === undefined ? {} : { deployment: { ...plan.deployment, gameRuntime } }),
     gameServer: {
       ...plan.gameServer,
       runtime: gameServerRuntimeOf(plan),
@@ -528,6 +606,10 @@ function restoreSourcePlan(source: DeployPlan, destination: DeployPlan): DeployP
   return DeployPlanSchema.parse({
     ...source,
     approvals: mergedApprovals,
+    deployment: {
+      ...source.deployment,
+      gameRuntime: gameServerRuntimeOf(source),
+    },
     ...(source.gameServer !== undefined ? { gameServer: cleanGameServer } : {}),
   });
 }
@@ -734,6 +816,22 @@ export async function checkMarkerWorkflow(
   if (hasPositiveLinuxGsm && !hasContainerDeploy) {
     await auditCheck(commitSha, true, "linuxgsm");
     return { ok: true, mode: "linuxgsm", commitSha };
+  }
+
+  // A native LinuxGSM game with supporting services (e.g. Postgres, Valkey, or server-agent) runs
+  // `docker compose up -d` for those supporting services alongside its systemd unit check. Confirm
+  // it is native-only by checking the unit marker, absence of APP_IMAGE / other container
+  // deployers, and the branch's compose.yaml carrying the native header with no `app` service.
+  if (
+    NATIVE_UNIT_WORKFLOW_RE.test(combined) &&
+    !APP_CONTAINER_WORKFLOW_RE.test(combined) &&
+    !hasMoveHoldSentinel
+  ) {
+    const composeText = await snapshot.read(`${runtimeDir(plan)}/compose.yaml`);
+    if (composeText !== undefined && isNativeSupportingCompose(composeText)) {
+      await auditCheck(commitSha, true, "linuxgsm");
+      return { ok: true, mode: "linuxgsm", commitSha };
+    }
   }
 
   if (hasMoveHoldSentinel) {
@@ -1165,6 +1263,52 @@ function runRootScript(
   );
 }
 
+/** Lists all migration `state.json` records for `app` on the server (shared by `run` and `end`). */
+export async function listGameMigrateStates(
+  remote: RemoteExec,
+  app: string,
+  privilege: HostPrivilege,
+  effectiveImage?: string,
+): Promise<readonly GameMigrateState[]> {
+  const appMigrationsDir = gameMigrateAppDir(app);
+  const script = [
+    "set -eu",
+    `MIGRATIONS_ROOT=${shellQuote(GAME_MIGRATE_ROOT_DIR)}`,
+    `MIGRATIONS_APP_DIR=${shellQuote(appMigrationsDir)}`,
+    'for d in /srv /srv/opscrew "$MIGRATIONS_ROOT" "$MIGRATIONS_APP_DIR"; do [ ! -L "$d" ] || exit 3; done',
+    'if [ ! -d "$MIGRATIONS_APP_DIR" ]; then exit 0; fi',
+    'for d in "$MIGRATIONS_APP_DIR"/*; do',
+    '  [ -d "$d" ] && [ ! -L "$d" ] || continue',
+    '  id=$(basename "$d")',
+    '  sf="$d/state.json"',
+    '  [ -f "$sf" ] && [ ! -L "$sf" ] || continue',
+    '  sz=$(stat -c "%s" "$sf" 2>/dev/null || wc -c < "$sf" | tr -d " ")',
+    '  [ -n "$sz" ] && [ "$sz" -le 262144 ] || continue',
+    '  printf "===STATE:%s===\\n" "$id"',
+    '  cat "$sf"',
+    '  printf "\\n"',
+    "done",
+  ].join("\n");
+  const res = await runRootScript(remote, privilege, effectiveImage, script);
+  if (res.exitCode !== 0) return [];
+  const states: GameMigrateState[] = [];
+  const chunks = res.stdout.split(/^===STATE:([^=]+)===\r?\n/m);
+  for (let i = 1; i + 1 < chunks.length; i += 2) {
+    const id = chunks[i]?.trim() ?? "";
+    const body = chunks[i + 1]?.trim() ?? "";
+    if (!GAME_MIGRATION_ID_RE.test(id) || body === "") continue;
+    try {
+      const parsed = parseGameMigrateState(body);
+      if (parsed.id === id && parsed.app === app) {
+        states.push(parsed);
+      }
+    } catch {
+      // Skip malformed state files rather than failing unrelated queries.
+    }
+  }
+  return states;
+}
+
 function defaultGameMigrationHost(
   dockerPlan: DeployPlan,
   privilege: HostPrivilege,
@@ -1222,6 +1366,7 @@ function defaultGameMigrationHost(
     },
     readLinuxGsm: (remote, app, serverScript, ports, steamLogin) =>
       inspectLinuxGsm(remote, app, serverScript, privilege, effectiveImage, ports, steamLogin),
+    listStates: (remote, app) => listGameMigrateStates(remote, app, privilege, effectiveImage),
     readGameAgentBoundsSha256: (remote, app) =>
       readGameAgentBoundsSha256(remote, app, privilege, effectiveImage),
     readDeployedImageDigest: async (remote, _app) => {
@@ -1534,6 +1679,7 @@ async function resolveDeployFileProposer(
       branch,
       ...(snap !== undefined ? { readBranchFile: snap.read } : {}),
       phase: "provision",
+      allowGameRuntimeSwitch: true,
     });
   };
 }
@@ -1632,8 +1778,24 @@ export async function runGameMigration(
     });
     if (recorded !== undefined && gameServerRuntimeOf(loaded.source) !== recorded.from.runtime) {
       // Branch already updated `opscrew/plan.yaml`; reconstruct source from `migration.from`.
+      if (recorded.from.workers === undefined) {
+        throw missingFromWorkersRefusal(recorded.id, branch, MIGRATE_COMMAND);
+      }
+      const { healthTimeoutSeconds: _dropTimeout, ...baseDeploy } = loaded.source.deploy;
       source = DeployPlanSchema.parse({
-        ...withRconVariable(loaded.source, recorded.from.agent),
+        ...loaded.source,
+        app: withRconVariable(
+          restoredSourceApp(loaded.source.app, recorded.from),
+          recorded.from.agent,
+        ),
+        deploy:
+          recorded.from.healthTimeoutSeconds !== undefined
+            ? { ...baseDeploy, healthTimeoutSeconds: recorded.from.healthTimeoutSeconds }
+            : baseDeploy,
+        processes: {
+          ...loaded.source.processes,
+          workers: recorded.from.workers,
+        },
         gameServer: {
           runtime: recorded.from.runtime,
           ...(recorded.from.linuxgsm !== undefined ? { linuxgsm: recorded.from.linuxgsm } : {}),
@@ -1645,9 +1807,24 @@ export async function runGameMigration(
     }
   } catch (error) {
     if (recorded === undefined) throw error;
-    // Fallback when resuming an already-recorded migration whose branch plan cannot be read.
+    if (isMissingFromWorkersRefusal(error)) throw error;
+    // Fallback when resuming an already-recorded migration whose branch plan cannot be read
+    // (including missing or invalid opscrew/plan.yaml on the deploy branch).
+    if (recorded.from.workers === undefined) {
+      throw missingFromWorkersRefusal(recorded.id, branch, MIGRATE_COMMAND);
+    }
+    const { healthTimeoutSeconds: _dropTimeout, ...baseDeploy } = destination.deploy;
     source = DeployPlanSchema.parse({
-      ...withRconVariable(destination, recorded.from.agent),
+      ...destination,
+      app: withRconVariable(restoredSourceApp(destination.app, recorded.from), recorded.from.agent),
+      deploy:
+        recorded.from.healthTimeoutSeconds !== undefined
+          ? { ...baseDeploy, healthTimeoutSeconds: recorded.from.healthTimeoutSeconds }
+          : baseDeploy,
+      processes: {
+        ...destination.processes,
+        workers: recorded.from.workers,
+      },
       gameServer: {
         runtime: recorded.from.runtime,
         ...(recorded.from.linuxgsm !== undefined ? { linuxgsm: recorded.from.linuxgsm } : {}),
@@ -1688,6 +1865,11 @@ export async function runGameMigration(
   const renderFiles =
     options.services?.renderDeployFiles ??
     ((plan: DeployPlan) => defaultRenderDeployFiles(deps, plan, options.owner, options.repo));
+  let cachedDestinationFiles: readonly RenderedFile[] | undefined;
+  const renderDestinationFiles = async (): Promise<readonly RenderedFile[]> => {
+    cachedDestinationFiles ??= await renderFiles(destination);
+    return cachedDestinationFiles;
+  };
   const gitHub = gitHubOnce(deps, options);
   const proposeFiles = await resolveDeployFileProposer(deps, options, gitHub);
   // The native deploy's pull request. Its agent's step needs RCON's password in GitHub, and
@@ -1697,7 +1879,7 @@ export async function runGameMigration(
     nativeRconVariable(destination) !== undefined &&
     !linuxGsmRconToken(destination);
   const proposeNativeFiles = async (): Promise<DeployFilesProposal> => {
-    const files = await renderFiles(destination);
+    const files = await renderDestinationFiles();
     if (rconSecret) await storeNativeRconPassword(deps, await gitHub(), destination, "provision");
     return proposeFiles({ plan: destination, files, branch });
   };
@@ -1839,6 +2021,7 @@ export async function runGameMigration(
           : {}),
     });
     await host.writeState(remote, app, migrationId, rolledBackState);
+    await recordUsedMigrationId(deps.paths, migrationId);
 
     // Restore working-copy plan back to source runtime (no migration record).
     await writePlan(deps, deps.paths.files.plan, restoreSourcePlan(source, destination));
@@ -2061,7 +2244,7 @@ export async function runGameMigration(
       await writePlan(
         deps,
         deps.paths.files.plan,
-        withMigrationRecord(destination, { ...recorded, step: "cut-over", archive }),
+        withMigrationRecord(destination, { ...recorded, step: "cut-over", archive }, toRuntime),
       );
     }
     let proposal: DeployFilesProposal | undefined;
@@ -2089,10 +2272,22 @@ export async function runGameMigration(
   }
 
   // 4. Static FR-9212 plan checks BEFORE touching GitHub workflow or the server.
+  let resolvedOtherApps = options.otherApps;
+  if (
+    toRuntime === "linuxgsm" &&
+    resolvedOtherApps === undefined &&
+    (options.services?.otherApps !== undefined || options.services?.host === undefined)
+  ) {
+    resolvedOtherApps = await readOtherAppsForMigration(deps, destination, {
+      remote,
+      rootImage: options.rootImage,
+      services: options.services?.otherApps,
+    });
+  }
   const staticRefusals = evaluatePlanRefusals({
     source,
     destination,
-    otherApps: options.otherApps,
+    otherApps: resolvedOtherApps,
     allowRecordedMigration: recorded !== undefined,
   });
   assertNoGameMigrationRefusals(staticRefusals);
@@ -2105,6 +2300,28 @@ export async function runGameMigration(
       `Set \`gameServer.linuxgsm.serverScript\` in opscrew/plan.yaml, then run \`${MIGRATE_COMMAND}\` again.`,
     );
   }
+
+  // 4b. Pre-flight render check: render the destination's deploy files BEFORE touching the server
+  //     so any render error stops with nothing changed instead of failing after cutover (#632).
+  await renderDestinationFiles();
+
+  const resolveNewMigrationId = async (): Promise<string> => {
+    if (recorded !== undefined) return recorded.id;
+    if (options.randomBytes !== undefined) {
+      return generateMigrationId(deps.clock.now(), options.randomBytes);
+    }
+    const usedIds = await readUsedMigrationIds(deps.paths);
+    const priorStates = await host.listStates(remote, app).catch(() => []);
+    for (const s of priorStates) {
+      usedIds.add(s.id);
+    }
+    return deriveMigrationId({
+      source,
+      destination,
+      usedIds,
+      now: deps.clock.now(),
+    });
+  };
 
   // 5. Pinned-SHA marker workflow check BEFORE any server mutation (Core Lead ruling).
   const fetchSnapshot = async (): Promise<PinnedBranchSnapshot | undefined> => {
@@ -2151,7 +2368,7 @@ export async function runGameMigration(
   // 6. Native -> Docker FIRST RUN (FR-9240, Accept #1): branch still has native workflow (PR not merged yet).
   const needsPrepareFirstRun = toRuntime === "docker" && markerCheck.mode === "linuxgsm";
   if (needsPrepareFirstRun) {
-    const migrationId = recorded?.id ?? generateMigrationId(deps.clock.now(), options.randomBytes);
+    const migrationId = await resolveNewMigrationId();
     const startedAt = recorded?.startedAt ?? deps.clock.now().toISOString();
 
     const inspectParams = buildGameMigrationStepParams({
@@ -2185,7 +2402,7 @@ export async function runGameMigration(
       destination,
       inspect: inspected,
       baseline: baselineOutcome,
-      otherApps: options.otherApps,
+      otherApps: resolvedOtherApps,
       sourceHasScriptConfigDir: options.sourceHasScriptConfigDir,
       existingCarriedPaths: options.existingCarriedPaths,
       verifyDestinationImage: false,
@@ -2260,7 +2477,8 @@ export async function runGameMigration(
 
     await applyApprovedMigrationPlan(deps, host, remote, prepareEntry);
 
-    // Save `gameServer.migration` record at `step: "started"`.
+    // Save `gameServer.migration` record at `step: "started"` and record the id as used.
+    await recordUsedMigrationId(deps.paths, migrationId);
     const migrationRecord: GameMigration = {
       id: migrationId,
       startedAt,
@@ -2270,7 +2488,7 @@ export async function runGameMigration(
     await writePlan(deps, deps.paths.files.plan, withMigrationRecord(destination, migrationRecord));
 
     // Open PR with the Docker deploy files and stop ("merge it, then run again").
-    const dockerFiles = await renderFiles(destination);
+    const dockerFiles = await renderDestinationFiles();
     const proposal = await proposeFiles({ plan: destination, files: dockerFiles, branch });
     const next =
       proposal.kind === "proposed"
@@ -2300,7 +2518,7 @@ export async function runGameMigration(
   }
 
   // 7. CUTOVER RUN (Docker -> native, OR Native -> Docker after Docker PR merged).
-  const migrationId = recorded?.id ?? generateMigrationId(deps.clock.now(), options.randomBytes);
+  const migrationId = await resolveNewMigrationId();
   const startedAt = recorded?.startedAt ?? deps.clock.now().toISOString();
   const holdAlreadyStarted = hasPhaseStarted(serverState, "hold");
 
@@ -2369,7 +2587,7 @@ export async function runGameMigration(
       destination,
       inspect: inspected,
       baseline: baselineOutcome,
-      otherApps: options.otherApps,
+      otherApps: resolvedOtherApps,
       sourceHasScriptConfigDir: options.sourceHasScriptConfigDir,
       existingCarriedPaths: options.existingCarriedPaths,
       verifyDestinationImage: toRuntime === "docker",
@@ -2407,7 +2625,7 @@ export async function runGameMigration(
       destination,
       inspect: inspected,
       baseline: { ok: true, baseline: savedBaseline },
-      otherApps: options.otherApps,
+      otherApps: resolvedOtherApps,
       verifyDestinationImage: toRuntime === "docker",
       allowRecordedMigration: true,
     }).filter(
@@ -2574,6 +2792,7 @@ export async function runGameMigration(
     from: recorded?.from ?? migrationFromOf(source),
     ...(recorded?.archive !== undefined ? { archive: recorded.archive } : {}),
   };
+  await recordUsedMigrationId(deps.paths, migrationId);
   await writePlan(deps, deps.paths.files.plan, withMigrationRecord(destination, startedRecord));
 
   if (!holdAlreadyStarted) {
@@ -2779,7 +2998,11 @@ export async function runGameMigration(
     from: startedRecord.from,
     archive,
   };
-  await writePlan(deps, deps.paths.files.plan, withMigrationRecord(destination, cutOverRecord));
+  await writePlan(
+    deps,
+    deps.paths.files.plan,
+    withMigrationRecord(destination, cutOverRecord, toRuntime),
+  );
 
   // 10. For Docker -> native, open PR with the native deploy files AFTER check passes (FR-9241).
   let proposal: DeployFilesProposal | undefined;

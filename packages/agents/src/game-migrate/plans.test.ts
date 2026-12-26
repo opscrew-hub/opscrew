@@ -12,6 +12,8 @@ import {
   loadMigrationPlans,
   nonRuntimePlanDiff,
   RUNTIME_FIELDS,
+  rebaseAgentDataPath,
+  rebaseWritableConfigEntry,
 } from "./plans";
 import { withRconVariable } from "./rcon-commands";
 
@@ -127,9 +129,9 @@ describe("game-migrate plans & RUNTIME_FIELDS (T9209, D1, FR-9210)", () => {
     // A native plan that still has the variable is no other change either.
     const kept = DeployPlanSchema.parse({ ...native, app: { ...native.app, env: source.app.env } });
     expect(nonRuntimePlanDiff(source, kept)).toEqual([]);
-    expect(withRconVariable(native, source.gameServer?.agent).app.env).toEqual(source.app.env);
-    expect(withRconVariable(kept, source.gameServer?.agent)).toBe(kept);
-    expect(withRconVariable(native, docker.gameServer?.agent)).toBe(native);
+    expect(withRconVariable(native.app, source.gameServer?.agent).env).toEqual(source.app.env);
+    expect(withRconVariable(kept.app, source.gameServer?.agent)).toBe(kept.app);
+    expect(withRconVariable(native.app, docker.gameServer?.agent)).toBe(native.app);
 
     // With a dialect, only commands goes; any other difference is still one.
     const dialect = { ...own, protocol: "bercon", dialect: "arma-reforger" };
@@ -352,5 +354,71 @@ describe("game-migrate plans & RUNTIME_FIELDS (T9209, D1, FR-9210)", () => {
     });
     expect(loaded.source.gameServer?.runtime).toBe("linuxgsm");
     expect(loaded.destination.gameServer?.runtime).toBe("docker");
+  });
+
+  it("allows processes.workers to differ across a runtime migration (issue #632 item 2)", async () => {
+    expect(RUNTIME_FIELDS).toContain("processes.workers");
+    const { docker, native } = await designGamePlanPair("armarserver");
+    const dockerWithAgentWorker = DeployPlanSchema.parse({
+      ...docker,
+      processes: {
+        ...docker.processes,
+        workers: [
+          {
+            name: "agent",
+            command: "node agent.mjs",
+            source: "user",
+            count: 1,
+            single: false,
+            stopGraceSeconds: 30,
+            memoryMb: 128,
+            enabled: true,
+          },
+        ],
+      },
+    });
+    expect(nonRuntimePlanDiff(dockerWithAgentWorker, native)).toEqual([]);
+    expect(nonRuntimePlanDiff(native, dockerWithAgentWorker)).toEqual([]);
+  });
+
+  it("rebases data paths and writableConfigs identically in both directions and rejects unmappable entries (issue #632 item 6)", () => {
+    expect(rebaseAgentDataPath("serverfiles/worlds", "docker", "linuxgsm")).toBe("worlds");
+    expect(rebaseAgentDataPath("worlds", "linuxgsm", "docker")).toBe("serverfiles/worlds");
+    expect(rebaseAgentDataPath("saves/worlds", "docker", "linuxgsm")).toBeUndefined();
+    expect(rebaseAgentDataPath("serverfiles", "docker", "linuxgsm")).toBeUndefined();
+
+    expect(
+      rebaseWritableConfigEntry(
+        { path: "serverfiles/server.cfg", allowedKeys: ["hostname"] },
+        "docker",
+        "linuxgsm",
+      ),
+    ).toEqual({ path: "server.cfg", allowedKeys: ["hostname"] });
+    expect(
+      rebaseWritableConfigEntry(
+        { path: "server.cfg", allowedKeys: ["hostname"] },
+        "linuxgsm",
+        "docker",
+      ),
+    ).toEqual({ path: "serverfiles/server.cfg", allowedKeys: ["hostname"] });
+    expect(
+      rebaseWritableConfigEntry(
+        { path: "server.cfg", allowedKeys: ["hostname"] },
+        "docker",
+        "linuxgsm",
+      ),
+    ).toBeUndefined();
+
+    const typedHome = {
+      path: "custom.ini",
+      format: "ini" as const,
+      fields: [
+        { pointer: "/S/K", type: "string" as const, access: "read-write" as const, maxLength: 64 },
+      ],
+    };
+    const nativeHome = rebaseWritableConfigEntry(typedHome, "docker", "linuxgsm");
+    expect(nativeHome).toEqual({ ...typedHome, root: "home" });
+    if (nativeHome === undefined) throw new Error("Expected rebased nativeHome entry");
+    expect(rebaseWritableConfigEntry(nativeHome, "linuxgsm", "docker")).toEqual(typedHome);
   });
 });
