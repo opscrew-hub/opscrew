@@ -676,6 +676,10 @@ describe("GitLab CI: one pipeline per project (#126)", () => {
           }),
           cloud_job: expect.objectContaining({ default: "" }),
           cloud_args: expect.objectContaining({ default: "" }),
+          cloud_runner: expect.objectContaining({
+            default: "",
+            regex: "^([A-Za-z0-9._-]{1,64})?$",
+          }),
         },
       },
     });
@@ -686,6 +690,7 @@ describe("GitLab CI: one pipeline per project (#126)", () => {
       OPSCREW_ROLLBACK_TO: { value: "$[[ inputs.rollback_to ]]", expand: false },
       OPSCREW_CLOUD_JOB: { value: "$[[ inputs.cloud_job ]]", expand: false },
       OPSCREW_CLOUD_ARGS: { value: "$[[ inputs.cloud_args ]]", expand: false },
+      OPSCREW_CLOUD_RUNNER: { value: "$[[ inputs.cloud_runner ]]", expand: false },
     });
     expect(pipeline.include).toEqual([
       {

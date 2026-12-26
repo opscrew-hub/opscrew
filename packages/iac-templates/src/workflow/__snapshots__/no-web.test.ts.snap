@@ -7453,6 +7453,10 @@ spec:
     cloud_args:
       description: "Set by OpsCrew's dashboard beside cloud_job: that job's parameters, which only its own file reads."
       default: ""
+    cloud_runner:
+      description: "Set by OpsCrew's dashboard beside cloud_job: the tag of your own runner for that job."
+      default: ""
+      regex: ^([A-Za-z0-9._-]{1,64})?$
 ---
 include:
   - local: .gitlab/opscrew-deploy-*.yml
@@ -7478,6 +7482,9 @@ variables:
     expand: false
   OPSCREW_CLOUD_ARGS:
     value: $[[ inputs.cloud_args ]]
+    expand: false
+  OPSCREW_CLOUD_RUNNER:
+    value: $[[ inputs.cloud_runner ]]
     expand: false
 workflow:
   rules:
@@ -8264,6 +8271,10 @@ spec:
     cloud_args:
       description: "Set by OpsCrew's dashboard beside cloud_job: that job's parameters, which only its own file reads."
       default: ""
+    cloud_runner:
+      description: "Set by OpsCrew's dashboard beside cloud_job: the tag of your own runner for that job."
+      default: ""
+      regex: ^([A-Za-z0-9._-]{1,64})?$
 ---
 include:
   - local: .gitlab/opscrew-deploy-*.yml
@@ -8289,6 +8300,9 @@ variables:
     expand: false
   OPSCREW_CLOUD_ARGS:
     value: $[[ inputs.cloud_args ]]
+    expand: false
+  OPSCREW_CLOUD_RUNNER:
+    value: $[[ inputs.cloud_runner ]]
     expand: false
 workflow:
   rules:

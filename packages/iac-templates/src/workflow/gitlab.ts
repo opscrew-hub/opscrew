@@ -107,6 +107,15 @@ const PIPELINE_INPUTS = {
       default: "",
     },
   },
+  cloud_runner: {
+    variable: "OPSCREW_CLOUD_RUNNER",
+    spec: {
+      description:
+        "Set by OpsCrew's dashboard beside cloud_job: the tag of your own runner for that job.",
+      default: "",
+      regex: "^([A-Za-z0-9._-]{1,64})?$",
+    },
+  },
 } as const;
 
 /** The files `.gitlab-ci.yml` includes: the other apps' and environments' pipelines. */
