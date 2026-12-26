@@ -78,17 +78,17 @@ with a single-use SHA-256 plan hash.
 
 ```bash
 # 1. Plan run: mutates nothing, writes the plan hash into report.json
-npx opscrew stop --env staging --plan-only --report opscrew-report.json
+npx opscrew --report opscrew-report.json stop --env staging --plan-only
 
 # 2. Apply run: verifies the live state still matches the hash, then stops the app
-npx opscrew stop --env staging --approve <plan-hash> --confirm shop-staging --report opscrew-report.json
+npx opscrew --report opscrew-report.json stop --env staging --approve <plan-hash> --confirm shop-staging
 ```
 
 For `start` and `restart`, omit `--confirm`:
 
 ```bash
-npx opscrew start --env staging --plan-only --report opscrew-report.json
-npx opscrew start --env staging --approve <plan-hash> --report opscrew-report.json
+npx opscrew --report opscrew-report.json start --env staging --plan-only
+npx opscrew --report opscrew-report.json start --env staging --approve <plan-hash>
 ```
 
 ## Where it works, and where it doesn't

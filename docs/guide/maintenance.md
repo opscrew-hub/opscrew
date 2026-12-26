@@ -129,7 +129,7 @@ app's name. In a script, or in [GitHub Actions](actions-runs.md), make the plan 
 hash, which works once:
 
 ```bash
-npx opscrew maintenance on --env staging --reason "The move" --plan-only --report opscrew-report.json
+npx opscrew --report opscrew-report.json maintenance on --env staging --reason "The move" --plan-only
 npx opscrew maintenance on --env staging --reason "The move" --approve <plan-hash> --confirm shop-staging
 ```
 

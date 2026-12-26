@@ -49,6 +49,7 @@ import {
   RootEngine,
   withBucket,
 } from "../testing/storage";
+import { followingPlans } from "./more-plans";
 import { findSavedPlan } from "./plan-apply";
 import { DEPLOY_SETUP_BRANCH } from "./publish";
 import { runProvision } from "./run";
@@ -714,6 +715,7 @@ describe.skipIf(!findExecutable("git"))("provision with a bucket at a provider (
     const planned = await runProvision(f.deps, { services: f.services, planOnly: true });
     expect(planned.storagePlanHash).toMatch(/^[0-9a-f]{64}$/);
     expect(planned.planHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(followingPlans(planned)).toEqual([]);
     const saved = await findSavedPlan(
       f.deps.paths.files.plansDir,
       planned.storagePlanHash as string,
@@ -1966,6 +1968,9 @@ describe.skipIf(!findExecutable("git"))(
       expect(objectStorage.orders).toEqual([]);
       expect(f.engine.storage.calls).toEqual([]);
       expect(result.storagePlanHash).toMatch(/^[0-9a-f]{64}$/);
+      expect(followingPlans(result)).toEqual([
+        { plan: "the plan of the app's bucket", certain: true },
+      ]);
       expect(f.deps.reporter.text()).toContain(`Order plan hash: ${result.storagePlanHash}`);
       await expect(readTextIfExists(orderedStorageFile(f.deps.paths))).resolves.toBeUndefined();
     });

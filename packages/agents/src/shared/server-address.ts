@@ -26,6 +26,7 @@ import { lastHostSetup, lastServerSetup } from "./host-plan";
 import { deployKeyStop, ownServerKeyFile, requireServerKey } from "./own-server";
 import { SshRemoteExec, type SshRemoteExecOptions } from "./remote";
 import {
+  isUnmade,
   readServerAddresses,
   recordServerAddress,
   type ServerAddress,
@@ -162,7 +163,8 @@ export async function serverAddress(
   // The server a move leaves for good (feature 105) answers nobody: the new one is asked, if any.
   if (plan.retarget?.lost !== undefined) return move?.next;
   if (local !== undefined) return local;
-  if (!hasDeployment(plan)) return undefined;
+  // The infrastructure's state still has the server that a waiting plan replaces.
+  if (isUnmade(deps.paths, APP_SERVER) || !hasDeployment(plan)) return undefined;
   const outputs = await infrastructureOutputs(deps, plan, options);
   const address = outputs === undefined ? undefined : addressFromOutputs(outputs);
   if (address !== undefined) {

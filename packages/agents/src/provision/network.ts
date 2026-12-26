@@ -5,6 +5,7 @@
  */
 import { type HostFacts, TAILSCALE_INTERFACE } from "@opscrew/connector-ssh-host";
 import type { PhaseName, RemoteExec } from "@opscrew/contracts";
+import { isUserFacingError } from "@opscrew/core";
 import { type DeployPlan, isMeshOnlyNetwork } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { networkPlanInputs, networkPlanStep } from "../network";
@@ -66,6 +67,28 @@ export async function applyNetworkPlans(
     outcomes.set(server.name, await approveAndApplyHostPlan(deps, step));
   }
   return outcomes;
+}
+
+/** True when each of `servers`, by its facts, has its part of the private network as planned. */
+export async function networkInPlace(
+  deps: PhaseDeps,
+  run: Pick<NetworkPlansInput, "plan" | "command" | "phase">,
+  servers: readonly NetworkServer[],
+): Promise<boolean> {
+  const { plan, command, phase } = run;
+  const wireguard = (plan.network?.members.length ?? 0) > 0;
+  const inputs = wireguard ? await networkPlanInputs(deps, plan) : { endpoints: {}, keys: {} };
+  try {
+    return servers.every((server) =>
+      networkPlanStep(deps, plan, server, inputs, { command, phase }).plan.steps.every(
+        ({ state }) => state === "in-place",
+      ),
+    );
+  } catch (error) {
+    // A key this computer lacks: the run that plans it says so.
+    if (!isUserFacingError(error)) throw error;
+    return false;
+  }
 }
 
 /**

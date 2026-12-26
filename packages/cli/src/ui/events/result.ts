@@ -1,4 +1,4 @@
-import { ServerBusyError } from "@opscrew/agents";
+import { type FollowingPlan, ServerBusyError } from "@opscrew/agents";
 import { isUserFacingError } from "@opscrew/core";
 import type { CliContext } from "../../context";
 import type { EventLine } from "./protocol";
@@ -19,6 +19,13 @@ const failures = new WeakMap<CliContext, Failure>();
 export interface PlannedResult {
   label: string;
   hash: string;
+}
+
+const following = new WeakMap<CliContext, readonly FollowingPlan[]>();
+
+/** Keeps the plans that can only be made once this run's are applied, for the `result` line. */
+export function recordMorePlans(ctx: CliContext, plans: readonly FollowingPlan[]): void {
+  following.set(ctx, plans);
 }
 
 const planned = new WeakMap<CliContext, { plans: PlannedResult[]; approve?: string }>();
@@ -79,14 +86,26 @@ export function resultLine(ctx: CliContext, exitCode: number, end: RunEnd = {}):
   const { redact } = ctx.redactor;
   if (exitCode === 0) {
     const kept = planned.get(ctx);
-    if (kept === undefined || kept.plans.length === 0)
-      return { type: "result", ok: true, exitCode };
+    const more = following.get(ctx);
     return {
       type: "result",
       ok: true,
       exitCode,
-      plans: kept.plans.map(({ label, hash }) => ({ label: redact(label), hash })),
-      ...(kept.approve === undefined ? {} : { approve: redact(kept.approve) }),
+      ...(kept === undefined || kept.plans.length === 0
+        ? {}
+        : {
+            plans: kept.plans.map(({ label, hash }) => ({ label: redact(label), hash })),
+            ...(kept.approve === undefined ? {} : { approve: redact(kept.approve) }),
+          }),
+      ...(more === undefined
+        ? {}
+        : {
+            morePlans: more.map(({ plan, certain, when }) => ({
+              plan: redact(plan),
+              certain,
+              ...(when === undefined ? {} : { when: redact(when) }),
+            })),
+          }),
     };
   }
   const kept = failures.get(ctx);
