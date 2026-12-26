@@ -813,11 +813,13 @@ describe("Swarm service log reads (#619)", () => {
       ],
     });
     const since = sinceAfter(T1);
-    expect(await client.serviceLogs(3, "svc-app-1", { tail: 50, since })).toEqual([
-      { stream: "stdout", time: T1, line: "task-1 up" },
-      { stream: "stderr", time: T2, line: "slow" },
-      { stream: "stdout", time: T2, line: "task-2 GET / 200" },
-    ]);
+    expect(await client.serviceLogs(3, "svc-app-1", { tail: 50, since })).toEqual({
+      lines: [
+        { stream: "stdout", time: T1, line: "task-1 up" },
+        { stream: "stderr", time: T2, line: "slow" },
+        { stream: "stdout", time: T2, line: "task-2 GET / 200" },
+      ],
+    });
     await client.serviceLogs(3, "svc-app-1", { tail: 200, since: 1_761_642_000 });
     await client.serviceLogs(3, "svc-app-1", { tail: 200 });
     const logs = "/api/endpoints/3/docker/services/svc-app-1/logs";
@@ -856,9 +858,37 @@ describe("Swarm service log reads (#619)", () => {
     const error = (await client
       .serviceLogs(3, "svc-rel-1", { tail: 10 })
       .catch((caught: unknown) => caught)) as Error;
-    expect(error.message).toMatch(/log driver failed/);
+    expect(error.message).toMatch(/Docker could not read the Swarm service's logs: log driver/);
     expect(error.message).toContain("[REDACTED:STRIPE_KEY]");
     expect(error.message).not.toContain(secret);
+
+    // An incomplete log stream frame returns the lines already parsed plus a redacted warning.
+    const partial = setup({
+      environments: [swarmEnv],
+      swarmServices: [
+        {
+          EndpointId: 3,
+          id: "svc-part-1",
+          name: "opscrew-shop_worker",
+          stack: "opscrew-shop",
+          ports: [],
+          logs: dockerFrames(
+            [1, `${T1} node-a ok\n`],
+            [
+              3,
+              `warning: incomplete log stream. some logs could not be retrieved for the following reasons: node ${secret} is not available`,
+            ],
+          ),
+        },
+      ],
+    });
+    partial.client.registerSecret(secret, "STRIPE_KEY");
+    const got = await partial.client.serviceLogs(3, "svc-part-1", { tail: 10 });
+    expect(got).toEqual({
+      lines: [{ stream: "stdout", time: T1, line: "node-a ok" }],
+      warning: "Some lines are missing: node [REDACTED:STRIPE_KEY] is not available.",
+    });
+    expect(JSON.stringify(got)).not.toContain(secret);
 
     const limited = setup(
       {

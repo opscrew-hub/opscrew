@@ -423,8 +423,8 @@ export interface SwarmServiceLogsQuery {
 /**
  * `docker service logs --raw --timestamps --tail <n> [--since <unix>] [--follow] <service>` as
  * fixed, checked arguments. `--raw` omits Swarm's `service.slot.id@node | ` prefix so each line
- * carries Docker's RFC3339Nano timestamp directly across all tasks (all nodes, finished ones
- * included).
+ * carries Docker's RFC3339Nano timestamp directly across all tasks (all nodes, the finished ones
+ * Swarm still keeps included).
  * @throws OpsCrewError `INTERNAL` for an unchecked service name, tail or `since`.
  */
 export function swarmServiceLogsArgs(serviceName: string, query: SwarmServiceLogsQuery): string[] {
@@ -464,7 +464,8 @@ export function swarmServiceLogsCommand(serviceName: string, query: SwarmService
 
 /**
  * Reads the latest logs of one Swarm service (`<stack>_<service>`) on the manager over SSH
- * (strictly read-only; covers tasks across all nodes, finished ones included).
+ * (strictly read-only; covers tasks across all nodes, the finished ones Swarm still keeps
+ * included).
  */
 export async function readSwarmServiceLogs(
   remote: RemoteExec,

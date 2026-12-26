@@ -2,9 +2,9 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
-  type ContainerLogLine,
   type DockerInfo,
   type PortainerClient,
+  type ServiceLogResult,
   type SwarmServiceSummary,
   sinceAfter,
 } from "@opscrew/connector-portainer";
@@ -37,10 +37,16 @@ const NODE_ID = "x7g2m9k4p1q8r5t3v6w0y2z4a";
 const OTHER_NODE_ID = "z9y8x7w6v5u4t3s2r1q0p9o8n";
 const NOW_SECONDS = Date.parse("2026-10-11T12:00:00.000Z") / 1000;
 
-/** A line logged at 11:mm:00 (UTC) on the test clock's day, with nanoseconds. */
-function at(minute: number, text: string, stream: "stdout" | "stderr" = "stdout"): FakeLogLine {
+/** A line logged at 11:mm:ss (UTC) on the test clock's day, with nanoseconds. */
+function at(
+  minute: number,
+  text: string,
+  stream: "stdout" | "stderr" = "stdout",
+  second = 0,
+): FakeLogLine {
   const mm = String(minute).padStart(2, "0");
-  return { time: `2026-10-11T11:${mm}:00.000000123Z`, stream, text };
+  const ss = String(second).padStart(2, "0");
+  return { time: `2026-10-11T11:${mm}:${ss}.000000123Z`, stream, text };
 }
 
 /** Nanoseconds since epoch for a Docker timestamp or `since` (`<s>` or `<s>.<ns>`). */
@@ -110,6 +116,13 @@ class FakeSwarmSsh {
     svc.lines.push(line);
     for (const send of this.#followers.get(serviceName) ?? []) {
       send(line.stream, `${line.time} ${line.text}`);
+    }
+  }
+
+  /** Emits a raw stderr message (no timestamp, e.g. a Swarm incomplete-stream warning) to followers. */
+  emitStderr(serviceName: string, text: string): void {
+    for (const send of this.#followers.get(serviceName) ?? []) {
+      send("stderr", text);
     }
   }
 
@@ -297,7 +310,12 @@ interface PortainerServiceLogsCall {
 
 async function setupPortainerSwarm(
   swarmServices: FakeSwarmSvc[],
-  options: { info?: Partial<DockerInfo>; visible?: boolean; pin?: string | null } = {},
+  options: {
+    info?: Partial<DockerInfo>;
+    visible?: boolean;
+    pin?: string | null;
+    warning?: () => string | undefined;
+  } = {},
 ) {
   const deps = await createTestPhaseDeps({
     env: { OPSCREW_HOME: join(await mkdtemp(join(tmpdir(), "opscrew-swarm-logs-")), "home") },
@@ -342,16 +360,18 @@ async function setupPortainerSwarm(
       environmentId: number,
       serviceId: string,
       query: { tail: number; since?: number | string },
-    ): Promise<ContainerLogLine[]> {
+    ): Promise<ServiceLogResult> {
       calls.push({ environmentId, serviceId, ...query });
       const svc = swarmServices.find((s) => s.id === serviceId);
       if (svc === undefined) throw new Error(`no Swarm service ${serviceId}`);
       const after = query.since === undefined ? undefined : nanos(String(query.since));
-      return svc.lines
+      const lines = svc.lines
         .filter((l) => after === undefined || nanos(l.time) >= after)
         .slice(-query.tail)
         .map((l) => ({ stream: l.stream, time: l.time, line: l.text }))
         .sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
+      const warning = options.warning?.();
+      return { lines, ...(warning === undefined ? {} : { warning }) };
     },
   } as unknown as PortainerClient;
   return { deps, client: () => client, calls, swarmServices };
@@ -418,7 +438,7 @@ describe("readLogs on the user's own Docker Swarm over SSH (#619)", () => {
 
     const app = await readLogs(deps, plan, { services, hostKey: ED25519_FINGERPRINT });
     expect(app.first).toBe(
-      "The oldest line here is from 2026-10-11 11:00 UTC. Swarm combines the service's tasks across all nodes, finished ones included, and each keeps up to 30 MB of logs.",
+      "The oldest line here is from 2026-10-11 11:00 UTC. Swarm combines the service's tasks across all nodes, the finished ones Swarm still keeps included, and each keeps up to 30 MB of logs.",
     );
     expect((await collect(app)).map((l) => `${l.service} ${l.text}`)).toEqual([
       "app listening on 3000",
@@ -518,12 +538,13 @@ describe("readLogs on the user's own Docker Swarm over SSH (#619)", () => {
     );
   });
 
-  it("says plainly when a service (including pruned release or db-init) isn't there now, with the names that are", async () => {
+  it("says plainly when a service (including release or db-init) isn't there now, listing only valid --service names", async () => {
     const fake = new FakeSwarmSsh([
       { id: "s-app", name: "opscrew-shop_app", stack: "opscrew-shop", lines: [] },
       { id: "s-db", name: "opscrew-shop_db", stack: "opscrew-shop", lines: [] },
       { id: "s-caddy", name: "opscrew-shop_caddy", stack: "opscrew-shop", lines: [] },
-      // Internal helpers must not be suggested as --service names.
+      // Internal helpers and a removed worker must not be suggested as --service names.
+      { id: "s-old", name: "opscrew-shop_oldworker", stack: "opscrew-shop", lines: [] },
       { id: "s-stamp", name: "opscrew-shop_stamp", stack: "opscrew-shop", lines: [] },
       { id: "s-status", name: "opscrew-shop_swarm-status", stack: "opscrew-shop", lines: [] },
       // Another stack's services must never appear.
@@ -542,7 +563,10 @@ describe("readLogs on the user's own Docker Swarm over SSH (#619)", () => {
     expect((relErr as OpsCrewError).message).toBe(
       "There is no Swarm service for the release command (release) on your server right now, so it has no lines. The services of opscrew-shop there now are app, db and edge.",
     );
-    expect((relErr as OpsCrewError).hint).toContain("One-shot services (release, <service>-init)");
+    expect((relErr as OpsCrewError).hint).toContain(
+      "It is added by the next deploy of a plan that needs it.",
+    );
+    expect((relErr as OpsCrewError).message).not.toContain("oldworker");
 
     const initErr = await readLogs(deps, plan, {
       services,
@@ -661,7 +685,64 @@ describe("readLogs on the user's own Docker Swarm over SSH (#619)", () => {
     expect(JSON.stringify(err)).not.toContain(token);
   });
 
-  it("enforces Swarm manager state and recorded cluster/node pin before reading logs", async () => {
+  it("keeps valid lines and notes the missing node when one node is unavailable over SSH (read and follow)", async () => {
+    const fake = new FakeSwarmSsh([
+      {
+        id: "s-worker",
+        name: "opscrew-shop_worker",
+        stack: "opscrew-shop",
+        lines: [at(0, "node-a one"), at(1, "node-a two")],
+      },
+    ]);
+    const warning =
+      "warning: incomplete log stream. some logs could not be retrieved for the following reasons: node n2 is not available";
+    fake.logsFailure = {
+      exitCode: 1,
+      stdout: `${at(0, "").time} node-a one\n${at(1, "").time} node-a two\n`,
+      stderr: `${warning}\n`,
+    };
+    const plan = ownSwarmPlan();
+    const { deps, services } = await setupOwnSwarm(fake);
+
+    const partial = await readLogs(deps, plan, {
+      services,
+      hostKey: ED25519_FINGERPRINT,
+      service: "worker",
+    });
+    expect(partial.first).toContain("Some lines are missing: node n2 is not available.");
+    expect((await collect(partial)).map((l) => l.text)).toEqual(["node-a one", "node-a two"]);
+
+    // During --follow, an incomplete warning on stderr is reported once and streaming continues.
+    fake.logsFailure = undefined;
+    const warnings: string[] = [];
+    deps.reporter.warn = (text: string) => {
+      warnings.push(text);
+    };
+    const controller = new AbortController();
+    const followRead = await readLogs(deps, plan, {
+      services,
+      hostKey: ED25519_FINGERPRINT,
+      service: "worker",
+      follow: true,
+      signal: controller.signal,
+    });
+    const seen: string[] = [];
+    for await (const line of followRead) {
+      seen.push(line.text);
+      if (seen.length === 2) {
+        setTimeout(() => {
+          fake.emitStderr("opscrew-shop_worker", warning);
+          fake.emitStderr("opscrew-shop_worker", warning);
+          fake.log("opscrew-shop_worker", at(2, "node-a three"));
+        }, 10);
+      }
+      if (seen.length === 3) controller.abort();
+    }
+    expect(seen).toEqual(["node-a one", "node-a two", "node-a three"]);
+    expect(warnings).toEqual(["Some lines are missing: node n2 is not available."]);
+  });
+
+  it("enforces Swarm manager state and recorded cluster/node pin with read-only guidance", async () => {
     const baseSvc: FakeSwarmSvc[] = [
       { id: "s-app", name: "opscrew-shop_app", stack: "opscrew-shop", lines: [at(0, "ok")] },
     ];
@@ -680,25 +761,45 @@ describe("readLogs on the user's own Docker Swarm over SSH (#619)", () => {
     // Worker node
     const worker = new FakeSwarmSsh(baseSvc, { ControlAvailable: false });
     const s2 = await setupOwnSwarm(worker);
-    await expect(
-      readLogs(s2.deps, plan, { services: s2.services, hostKey: ED25519_FINGERPRINT }),
-    ).rejects.toThrow(/worker node/);
+    const workerErr = (await readLogs(s2.deps, plan, {
+      services: s2.services,
+      hostKey: ED25519_FINGERPRINT,
+    }).catch((e: unknown) => e)) as OpsCrewError;
+    expect(workerErr.message).toContain("worker node, which cannot read Swarm service logs");
+    expect(workerErr.hint).toBe(
+      "Connect OpsCrew to a Swarm manager node, then run `opscrew logs` again.",
+    );
 
     // Mismatched cluster ID
     const otherCluster = new FakeSwarmSsh(baseSvc, {
       Cluster: { ID: "othercluster0000000000000" },
     });
     const s3 = await setupOwnSwarm(otherCluster);
-    await expect(
-      readLogs(s3.deps, plan, { services: s3.services, hostKey: ED25519_FINGERPRINT }),
-    ).rejects.toThrow(/pinned to Docker Swarm cluster/);
+    const clusterErr = (await readLogs(s3.deps, plan, {
+      services: s3.services,
+      hostKey: ED25519_FINGERPRINT,
+    }).catch((e: unknown) => e)) as OpsCrewError;
+    expect(clusterErr.message).toContain(`pinned to Docker Swarm cluster ${CLUSTER_ID}`);
+    expect(clusterErr.message).toContain("OpsCrew did not read logs from another Swarm.");
+    expect(clusterErr.hint).toBe(
+      `Connect OpsCrew back to a manager of cluster ${CLUSTER_ID}, then run \`opscrew logs\` again.`,
+    );
+    expect(clusterErr.hint).not.toContain("copy your volumes");
 
     // Mismatched data node ID
     const otherNode = new FakeSwarmSsh(baseSvc, { NodeID: OTHER_NODE_ID });
     const s4 = await setupOwnSwarm(otherNode);
-    await expect(
-      readLogs(s4.deps, plan, { services: s4.services, hostKey: ED25519_FINGERPRINT }),
-    ).rejects.toThrow(/pinned to Swarm node/);
+    const nodeErr = (await readLogs(s4.deps, plan, {
+      services: s4.services,
+      hostKey: ED25519_FINGERPRINT,
+    }).catch((e: unknown) => e)) as OpsCrewError;
+    expect(nodeErr.message).toContain(`pinned to Swarm node ${NODE_ID}`);
+    expect(nodeErr.message).toContain(`reaches node ${OTHER_NODE_ID}`);
+    expect(nodeErr.hint).toBe(
+      `Connect OpsCrew back to manager node ${NODE_ID}, then run \`opscrew logs\` again.`,
+    );
+    expect(nodeErr.hint).not.toContain("delete");
+    expect(nodeErr.hint).not.toContain("pins the data");
 
     // Damaged pin file
     const damaged = new FakeSwarmSsh(baseSvc);
@@ -727,6 +828,7 @@ describe("readLogs on the user's own Docker Swarm over SSH (#619)", () => {
       failed: true,
     });
     expect(read.first).toContain("keeps no separate failed deploy's files");
+    expect(read.first).toContain("the finished ones Swarm still keeps");
     expect(read.first).toContain("--service release");
     expect(await collect(read)).toEqual([]);
     expect(fake.commands).toEqual([]);
@@ -807,24 +909,43 @@ describe("readLogs on a Docker Swarm in the user's Portainer (#619)", () => {
     expect(JSON.stringify(deps.audit.entries)).not.toContain(PORTAINER_HOST);
   });
 
-  it("follows by polling every 2 seconds with sinceAfter, masking secrets", async () => {
+  it("follows with an overlap window so a lagging node's earlier-timestamped line and equal lines aren't lost, reporting partial warnings once", async () => {
     const token = fakeSecret("github-token", "portainer-swarm-follow");
-    const { deps, client, calls, swarmServices } = await setupPortainerSwarm([
+    const partialWarning = "Some lines are missing: node n2 is not available.";
+    let poll = 0;
+    const { deps, client, swarmServices } = await setupPortainerSwarm(
+      [
+        {
+          id: "svc-app",
+          name: "opscrew-shop_app",
+          stack: "opscrew-shop",
+          lines: [at(10, "node-a first", "stdout", 0)],
+        },
+      ],
       {
-        id: "svc-app",
-        name: "opscrew-shop_app",
-        stack: "opscrew-shop",
-        lines: [at(0, "first")],
+        // Polls 2 and 3 both report an unavailable node; it must be warned only once.
+        warning: () => (poll >= 2 ? partialWarning : undefined),
       },
-    ]);
+    );
+    const warnings: string[] = [];
+    deps.reporter.warn = (text: string) => {
+      warnings.push(text);
+    };
     const controller = new AbortController();
     const sleeps: number[] = [];
     const sleep = async (ms: number) => {
       sleeps.push(ms);
-      if (sleeps.length === 2) {
-        swarmServices[0]?.lines.push(at(3, `calling with ${token}`));
+      poll = sleeps.length;
+      if (poll === 2) {
+        // Node B's line arrives 2s earlier than Node A's newest (11:10:00), plus a second equal
+        // line at 11:10:00 and a new line with a secret at 11:10:03.
+        swarmServices[0]?.lines.push(
+          at(9, "node-b earlier", "stdout", 58),
+          at(10, "node-a first", "stdout", 0),
+          at(10, `calling with ${token}`, "stdout", 3),
+        );
       }
-      if (sleeps.length === 4) controller.abort();
+      if (poll === 4) controller.abort();
     };
 
     const read = await readLogs(deps, portainerSwarmPlan(), {
@@ -834,17 +955,34 @@ describe("readLogs on a Docker Swarm in the user's Portainer (#619)", () => {
     });
     const lines = await collect(read);
     expect(lines.map((l) => l.text)).toEqual([
-      "first",
+      "node-a first",
+      "node-b earlier",
+      "node-a first",
       expect.stringMatching(/^calling with \[REDACTED[^\]]*\]$/),
     ]);
     expect(JSON.stringify(lines)).not.toContain(token);
     expect(sleeps).toEqual([2_000, 2_000, 2_000, 2_000]);
-    expect(calls.map((c) => c.since)).toEqual([
-      undefined,
-      sinceAfter(at(0, "").time),
-      sinceAfter(at(0, "").time),
-      sinceAfter(at(3, "").time),
-    ]);
+    expect(warnings).toEqual(["Some lines are missing: node n2 is not available."]);
+  });
+
+  it("includes a redacted partial-stream warning on the first line when Portainer reports an unavailable node", async () => {
+    const { deps, client } = await setupPortainerSwarm(
+      [
+        {
+          id: "svc-worker",
+          name: "opscrew-shop_worker",
+          stack: "opscrew-shop",
+          lines: [at(0, "node-a line")],
+        },
+      ],
+      { warning: () => "Some lines are missing: node n2 is not available." },
+    );
+    const read = await readLogs(deps, portainerSwarmPlan(), {
+      services: { portainer: { client } },
+      service: "worker",
+    });
+    expect(read.first).toContain("Some lines are missing: node n2 is not available.");
+    expect((await collect(read)).map((l) => l.text)).toEqual(["node-a line"]);
   });
 
   it("says plainly when a service isn't in the stack now, or when no stack services are visible", async () => {

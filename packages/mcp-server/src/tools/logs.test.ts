@@ -260,13 +260,15 @@ describe("opscrew_logs", () => {
         ];
       },
       async serviceLogs() {
-        return [
-          {
-            stream: "stdout" as const,
-            time: "2026-10-11T11:00:00.000000001Z",
-            line: `migrating with ${token}`,
-          },
-        ];
+        return {
+          lines: [
+            {
+              stream: "stdout" as const,
+              time: "2026-10-11T11:00:00.000000001Z",
+              line: `migrating with ${token}`,
+            },
+          ],
+        };
       },
     } as unknown as ReturnType<NonNullable<NonNullable<LogServices["portainer"]>["client"]>>;
     const deps = resolveMcpDeps({

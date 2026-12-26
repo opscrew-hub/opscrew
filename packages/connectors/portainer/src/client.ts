@@ -7,6 +7,8 @@ import {
   containerFigures,
   dockerStatsSchema,
   logLines,
+  type ServiceLogResult,
+  serviceLogLines,
 } from "./docker";
 import {
   COMPOSE_ONEOFF_LABEL,
@@ -261,15 +263,15 @@ export interface PortainerClient {
   listSwarmServices(environmentId: number): Promise<SwarmServiceSummary[]>;
   /**
    * `GET …/docker/services/{id}/logs?stdout=1&stderr=1&timestamps=1&tail=N[&since=S]` (Swarm
-   * manager only): the last `tail` lines across all tasks of the service (all nodes, finished ones
-   * included), sorted by time. `since` is whole Unix seconds or `<seconds>.<nanoseconds>`; to
-   * follow, poll with `sinceAfter(last line's time)` (Portainer buffers `follow=1` for ~40 s).
+   * manager only): the last `tail` lines across all tasks of the service (all nodes, the finished
+   * ones Swarm still keeps included), sorted by time, plus any partial-stream warning when a node
+   * is unavailable. `since` is whole Unix seconds or `<seconds>.<nanoseconds>`.
    */
   serviceLogs(
     environmentId: number,
     serviceId: string,
     options: { tail: number; since?: number | string },
-  ): Promise<ContainerLogLine[]>;
+  ): Promise<ServiceLogResult>;
   /** `GET /api/endpoints/{id}/docker/configs` (Swarm manager only): those named `opscrew-…`. */
   listSwarmConfigs(environmentId: number): Promise<SwarmConfigSummary[]>;
   /**
@@ -717,7 +719,7 @@ export function portainerClient(
         throw new OpsCrewError("INTERNAL", "The request function returned no body bytes.");
       }
       try {
-        return logLines(response.bytes, redactor.redact);
+        return serviceLogLines(response.bytes, redactor.redact);
       } catch (error) {
         // Docker's error frame may echo what the service printed.
         throw redactError(error, redactor);

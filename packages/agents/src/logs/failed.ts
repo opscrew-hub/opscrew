@@ -65,7 +65,7 @@ export async function readFailedLogs(
     const where = provider === "portainer" ? "Your Docker Swarm in Portainer" : "Your Docker Swarm";
     return logRead(
       deps.redactor.redact(
-        `${where} keeps no separate failed deploy's files: Swarm rolls failed tasks back itself and keeps finished tasks' logs on each service (including \`--service release\` and \`--service <service>-init\`). ${RUNNING_NOW}`,
+        `${where} keeps no separate failed deploy's files: Swarm rolls failed tasks back itself and keeps the logs of the finished ones Swarm still keeps on each service (including \`--service release\` and \`--service <service>-init\`). ${RUNNING_NOW}`,
       ),
       [],
     );

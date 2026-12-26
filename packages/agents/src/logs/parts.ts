@@ -13,7 +13,13 @@ import {
   portainerStackName,
   serviceSpec,
 } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan, linuxGsmOf, webProcessOf } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  type DeployPlan,
+  linuxGsmOf,
+  type PlanService,
+  webProcessOf,
+} from "@opscrew/plan-schema";
 import { componentServer, plannedComponents } from "../status/components";
 import type { ContainersOf } from "./targets";
 
@@ -25,9 +31,6 @@ export function isSwarmPlan(plan: Pick<DeployPlan, "target">): boolean {
   );
 }
 
-/** Internal Swarm stack helpers that are not user-facing `--service` parts. */
-const INTERNAL_SWARM_SERVICES = new Set(["stamp", "swarm-status", "cloudflared"]);
-
 /** A part of the app whose lines `logs` reads: the name it shows, what it is, its containers or systemd unit. */
 export interface LogPart extends ContainersOf {
   service: string;
@@ -36,10 +39,38 @@ export interface LogPart extends ContainersOf {
   server: string;
   /** Native systemd unit name (e.g. `opscrew-gamesrv-<app>.service`) when not backed by Docker. */
   systemdUnit?: string;
-  /** True for Swarm one-shot services (`release`, `<service>-init`) that only exist during or after a deploy step. */
+  /**
+   * True for Swarm one-shot services (`release`, `<service>-init`), added by a deploy of a plan
+   * that needs them (`release` stays idle so its last output remains readable).
+   */
   oneShot?: true;
   /** Said in the first line, after how far back the lines go. */
   note?: string;
+}
+
+/** The Swarm one-shot `release` part of stack `stack`. */
+function releasePart(stack: string): LogPart {
+  return {
+    service: "release",
+    what: "the release command (release)",
+    server: APP_SERVER,
+    project: stack,
+    composeService: "release",
+    oneShot: true,
+  };
+}
+
+/** The Swarm one-shot `<service>-init` part for an enabled backing service of stack `stack`. */
+function serviceInitPart(stack: string, service: Pick<PlanService, "name" | "kind">): LogPart {
+  const name = `${service.name}-init`;
+  return {
+    service: name,
+    what: `${serviceSpec(service.kind).title} setup (${name})`,
+    server: APP_SERVER,
+    project: stack,
+    composeService: name,
+    oneShot: true,
+  };
 }
 
 /**
@@ -92,18 +123,7 @@ export function logParts(plan: DeployPlan): LogPart[] {
     }));
   if (swarm) {
     const oneShots: LogPart[] = [
-      ...(plan.app.releaseCommand === undefined
-        ? []
-        : [
-            {
-              service: "release",
-              what: "the release command (release)",
-              server: APP_SERVER,
-              project,
-              composeService: "release",
-              oneShot: true as const,
-            },
-          ]),
+      ...(plan.app.releaseCommand === undefined ? [] : [releasePart(project)]),
       ...plan.services
         .filter(
           (service) =>
@@ -111,14 +131,7 @@ export function logParts(plan: DeployPlan): LogPart[] {
             (serviceSpec(service.kind).init?.({ plan, service, secretRef: () => "" }) ?? [])
               .length > 0,
         )
-        .map((service) => ({
-          service: `${service.name}-init`,
-          what: `${serviceSpec(service.kind).title} setup (${service.name}-init)`,
-          server: APP_SERVER,
-          project,
-          composeService: `${service.name}-init`,
-          oneShot: true as const,
-        })),
+        .map((service) => serviceInitPart(project, service)),
     ];
     // Every Swarm web stack runs Caddy in the app's stack (`caddy` service).
     const edge: LogPart[] =
@@ -177,29 +190,11 @@ export function logPart(plan: DeployPlan, name: string): LogPart {
   if (part !== undefined) return part;
   if (isSwarmPlan(plan)) {
     const stack = swarmStackName(plan.app.name);
-    if (name === "release") {
-      return {
-        service: "release",
-        what: "the release command (release)",
-        server: APP_SERVER,
-        project: stack,
-        composeService: "release",
-        oneShot: true,
-      };
-    }
+    if (name === "release") return releasePart(stack);
     if (name.endsWith("-init")) {
       const base = name.slice(0, -"-init".length);
       const backing = plan.services.find((service) => service.enabled && service.name === base);
-      if (backing !== undefined) {
-        return {
-          service: name,
-          what: `${serviceSpec(backing.kind).title} setup (${name})`,
-          server: APP_SERVER,
-          project: stack,
-          composeService: name,
-          oneShot: true,
-        };
-      }
+      if (backing !== undefined) return serviceInitPart(stack, backing);
     }
   }
   const none =
@@ -217,8 +212,7 @@ export function logPart(plan: DeployPlan, name: string): LogPart {
 
 /**
  * Maps the live service names of Swarm stack `stack` (`<stack>_<service>`) to the `--service`
- * names currently present on the Swarm, omitting internal Swarm helper services (`stamp`,
- * `swarm-status`, `cloudflared`).
+ * names currently present on the Swarm, listing only names {@link logPart} accepts.
  */
 export function presentSwarmParts(
   plan: DeployPlan,
@@ -239,13 +233,18 @@ export function presentSwarmParts(
     seen.add(part.service);
     names.push(part.service);
   }
-  const knownCompose = new Set(parts.map((part) => part.composeService));
-  for (const short of [...live].sort()) {
-    if (knownCompose.has(short) || INTERNAL_SWARM_SERVICES.has(short) || seen.has(short)) {
-      continue;
+  // Include one-shot services accepted by name by `logPart` when they are live on the Swarm.
+  if (live.has("release") && !seen.has("release")) {
+    seen.add("release");
+    names.push("release");
+  }
+  for (const service of plan.services) {
+    if (!service.enabled) continue;
+    const initName = `${service.name}-init`;
+    if (live.has(initName) && !seen.has(initName)) {
+      seen.add(initName);
+      names.push(initName);
     }
-    seen.add(short);
-    names.push(short);
   }
   return names;
 }
