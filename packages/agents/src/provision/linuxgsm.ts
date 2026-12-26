@@ -158,6 +158,17 @@ function rconOffWords(game: LinuxGsmRconGame, home: string): string {
   );
 }
 
+export function bedrockPreexecutableNote(
+  plan: DeployPlan,
+  current: Pick<LinuxGsmFacts, "bedrockPreexecutable"> | undefined,
+): string | undefined {
+  if (linuxGsmOf(plan)?.serverScript !== "mcbserver") return undefined;
+  const file = current?.bedrockPreexecutable;
+  if (file === undefined) return undefined;
+  const home = linuxGsmHomeDir(plan.app.name);
+  return `Note: ${home}/lgsm/config-lgsm/mcbserver/${file} sets preexecutable, which overrides OpsCrew's Bedrock public-IP helper. OpsCrew left your config unchanged; if this server is behind NAT, set server-public-ip=<public-ip> in ${home}/serverfiles/server.properties by hand.`;
+}
+
 /**
  * Plain-English summary note shown when switching a game server from native LinuxGSM to Docker
  * through `opscrew provision` (FR-9271, plan.md D12). Shown to the owner in the summary /
@@ -368,6 +379,7 @@ async function applyLinuxGsmOnRemote(
           startScriptApprovalNote(plan),
           otherReleaseWaitsNote(startScript, current),
           droppedRconNote(plan, current),
+          bedrockPreexecutableNote(plan, current),
         ]
       : input.skipNativeToDockerNote === true
         ? []

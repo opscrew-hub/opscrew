@@ -9,6 +9,7 @@ import {
   parseAnswer,
   Redactor,
   realSleep,
+  tokenRefused,
 } from "@opscrew/core";
 import { z } from "zod";
 import {
@@ -579,13 +580,9 @@ function acceptedPermissions(header: string): string {
 
 /** GitHub's 403 for a token without the fine-grained permission `needed`, in words. */
 function missingPermission(what: string, json: unknown, needed: string): OpsCrewError {
-  return new OpsCrewError(
-    "CREDENTIALS_INVALID",
-    `GitHub refused to ${what} (${messageOf(json, "HTTP 403")}).`,
-    {
-      hint: `Give the token ${needed} on this repository (https://github.com/settings/personal-access-tokens), then run the command again.`,
-    },
-  );
+  return tokenRefused(403, `GitHub refused to ${what} (${messageOf(json, "HTTP 403")}).`, {
+    hint: `Give the token ${needed} on this repository (https://github.com/settings/personal-access-tokens), then run the command again.`,
+  });
 }
 
 function toEnvironmentView(env: z.infer<typeof EnvironmentSchema>): EnvironmentView {
@@ -875,7 +872,7 @@ export class GitHubClient {
       }
       if (response.status === 403 && permission) throw missingPermission(what, json, permission);
       if (response.status === 403 || response.status === 404) {
-        throw new OpsCrewError("CREDENTIALS_INVALID", `GitHub refused to ${what} (${message}).`, {
+        throw tokenRefused(response.status, `GitHub refused to ${what} (${message}).`, {
           hint: `The token needs access to this repository with: ${GITHUB_TOKEN_PERMISSIONS.join(", ")}.`,
         });
       }
