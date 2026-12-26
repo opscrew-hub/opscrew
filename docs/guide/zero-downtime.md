@@ -106,7 +106,9 @@ leave the field out when two copies may briefly overlap.
   `stop_grace_period` so the old container has time to finish stopping cleanly before the new one
   starts. On a server, kamal-proxy holds requests during the switch (visitors see a short pause); on
   a Google Cloud Compute Engine server there is no proxy holding requests, so visitors get an error
-  for that moment.
+  for that moment. On a multi-node Docker Swarm, if the data node becomes unreachable and then
+  returns, Swarm does not wait for the old task on a down node, so the returning node can briefly
+  run both tasks at once (no stack setting prevents this; a single-node Swarm is not affected).
 - **Overlapping features are refused:** `deploy.strategy: rolling`, `app.servers`,
   `scaling.loadBalancer`, `scaling.canary.enabled: true`, `scaling.autoscale`, `opscrew retarget`
   (except off a lost server), managed cloud computes that can start a second copy (ECS, Lambda,

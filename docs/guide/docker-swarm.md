@@ -35,7 +35,10 @@ Swarm stack in the environment you picked") with `target.swarm: true` in `opscre
   stops first, so it is briefly down during a deploy. With `app.single: true`, the app is also
   pinned to the data node (`node.id == <dataNodeId>`), always renders `stop_grace_period`, and rolls
   back a failed update with `order: stop-first` (instead of pausing) so the previous version comes
-  back only after the broken one stops.
+  back only after the broken one stops. On a Swarm with several nodes, if the data node becomes
+  unreachable and later comes back, Swarm does not wait for the old task on a node that was down, so
+  both tasks can briefly overlap on that node when it returns; no stack setting prevents this, while
+  a single-node Swarm is not affected.
 - **The app's health check** asks its health route with a tool its image has, as on a single server.
   OpsCrew's own Java, Go, Rust and .NET images have no shell to run a check in, so there Swarm
   only sees whether the new task keeps running. Your own Dockerfile's image is asked with `wget` or
@@ -73,7 +76,7 @@ that names every feature it can't carry and what to change. For each one:
 | Snapshots (`deploy.snapshots`, `snapshots`) | Back the data up yourself (see [Backups](#backups)), set `deploy.snapshots: false` and remove `snapshots` from the plan. `npx opscrew design` already does this for a Swarm. |
 | App variables whose names start with `OPSCREW_` or `COMPOSE_`, which a Swarm stack can't keep apart from OpsCrew's and Docker Compose's own, since it has one environment for all its services | Rename them in the app and in the plan's `app.env`. |
 | An image that isn't a GitHub Container Registry image pinned by its digest (`ghcr.io/<owner>/<repo>@sha256:…`) | Use the digest the deploy workflow pushed; its build job reports it. |
-| `app.single: true` with a stop time of 60 seconds or more (`deploy.drainSeconds` of 55 or higher for most runtimes, 50 or higher for Elixir) | Docker Swarm waits at most a minute for the old task to stop; lower `deploy.drainSeconds` in `opscrew/plan.yaml` so the stop time stays under 60 seconds, or remove `app.single`. |
+| `app.single: true` with a stop time above 55 seconds (`deploy.drainSeconds` above 50 for most runtimes, above 45 for Elixir) | Docker Swarm waits at most a minute for the old task to stop, and starts that timer before the node begins stopping the container; lower `deploy.drainSeconds` in `opscrew/plan.yaml` so the stop time stays at 55 seconds or less, or remove `app.single`. Note that the first deploy after lowering `deploy.drainSeconds` still stops the running container with its previous stop time. |
 
 Then run the command again. If the app needs one of these as it is, deploy it to a server or a
 Docker host without Swarm.
@@ -94,10 +97,14 @@ over SSH (`target.provider: own`, `target.swarm: true` in `opscrew/plan.yaml`):
 3. Run `npx opscrew provision`. OpsCrew inspects the manager read-only (`docker info`, `docker stack
    ls`, `docker service ls`), renders `swarm-stack.yaml` with local config files (`./configs/<key>`),
    builds a SHA-256 hash-bound Swarm host plan (ADR 0045), asks for approval, and streams secrets
-   solely over stdin into `docker stack deploy` (never written to disk or CLI arguments). If a
-   standalone Docker Compose deployment of the same app is still running on the server, `provision`
-   refuses before changing anything until you stop or remove it (`opscrew stop`, `opscrew destroy`,
-   or `docker compose down`) so two copies never run at once.
+   solely over stdin into `docker stack deploy` (never written to disk or CLI arguments). For
+   `app.single: true`, if a standalone Docker Compose copy of the app is still running in
+   `/srv/apps/<app>` (or Docker cannot check), `provision` refuses before changing anything until
+   you run `docker compose down` in `/srv/apps/<app>` (without `-v`, so your volumes stay). If you
+   later switch back from Swarm to standalone Compose (`server.swarm` set to `no`), `provision`
+   likewise refuses for every app while `.opscrew/own-swarm.json` or stack `opscrew-<app>` still
+   exists, until you run `docker stack rm opscrew-<app>` (and remove `.opscrew/own-swarm.json` if
+   present) or set `server.swarm` back to `yes` and run `opscrew destroy`.
 
 ### Multi-manager Swarms over SSH
 
