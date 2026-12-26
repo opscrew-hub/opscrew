@@ -7,6 +7,7 @@ import { recordServerAddress } from "@opscrew/agents";
 import { FakeAddonServer, firstAppLook, SERVER_IPV4, testPlan } from "@opscrew/agents/testing";
 import {
   credentialsFile,
+  FOLDER_NAMES_FILE,
   OpsCrewError,
   PROJECT_ID_MARKER,
   resolveProjectPaths,
@@ -29,15 +30,15 @@ afterEach(async () => {
 
 /**
  * Every file under `dir` but git's own, with its content: what a refused run leaves as it was. The
- * project home's `project-id` is left out: every command that builds its phase deps writes it when
- * missing (`prepareProjectHome`), in a terminal too, before it asks anything. It holds only the
- * home folder's name.
+ * project home's `project-id` and `folder-names` are left out: every command that builds its phase
+ * deps writes them when missing (`prepareProjectHome`), in a terminal too, before it asks anything.
+ * They hold only the home folder's names.
  */
 async function files(dir: string): Promise<Map<string, string>> {
   const found = new Map<string, string>();
   for (const entry of await readdir(dir, { recursive: true, withFileTypes: true })) {
     const file = path.join(entry.parentPath, entry.name);
-    if (!entry.isFile() || entry.name === PROJECT_ID_MARKER) continue;
+    if (!entry.isFile() || [PROJECT_ID_MARKER, FOLDER_NAMES_FILE].includes(entry.name)) continue;
     if (file.split(path.sep).includes(".git")) continue;
     found.set(file, await readFile(file, "utf8"));
   }
