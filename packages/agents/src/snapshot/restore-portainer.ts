@@ -29,6 +29,7 @@ import {
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import { appFlag } from "../apps/choice";
 import { NOTHING_CHANGED } from "../promote/shared";
+import { STOP_SECONDS } from "../retarget/sides/types";
 import { shortDigest } from "../rollback/versions";
 import { gitClient, githubClientFromToken, githubCoordinates } from "../shared";
 import { lowDisk } from "./disk";
@@ -36,6 +37,7 @@ import { HELD_LINES, rollbackMarkScript } from "./marks";
 import {
   appContainers,
   box,
+  companionContainers,
   copyThere,
   DIR,
   deploysText,
@@ -333,7 +335,8 @@ async function keptOn(
 }
 
 /**
- * Before a restore in the user's Portainer: the app's running containers among `containers` stop
+ * Before a restore in the user's Portainer: the app's running containers among `containers`, then
+ * its companions', stop
  * (noted in `stopped` first), `parts` are copied as they are now into the snapshot `saved`
  * ({@link portainerTake}), what is about to change is noted, and `mark` runs (the rollback's mark).
  * When one of them fails, nothing was changed: the app starts again and the error adds `failure`,
@@ -357,6 +360,8 @@ export async function stopAndSave(
   const running = runningIds(containers);
   const app = appContainers(run.plan, containers);
   const appRan = app.filter((container) => running.has(container.id));
+  const companions = companionContainers(run.plan, containers);
+  const companionsRan = companions.filter((container) => running.has(container.id));
   const earlier = new Map(stopped.parts);
   const ran = new Set([...running, ...stopped.containers.keys()]);
   const partly = [...earlier.keys()].flatMap((name) => ofService(containers, name));
@@ -384,8 +389,11 @@ export async function stopAndSave(
       stopped.containers.has(container.id) &&
       !stopped.parts.has(container.labels[COMPOSE_SERVICE_LABEL] ?? "");
     const own = app.filter(whole);
-    const services = containers.filter((each) => whole(each) && !own.includes(each));
-    for (const container of [...services, ...own]) {
+    const beside = companions.filter(whole);
+    const services = containers.filter(
+      (each) => whole(each) && !own.includes(each) && !beside.includes(each),
+    );
+    for (const container of [...services, ...beside, ...own]) {
       await place.docker.startContainer(container.id);
       stopped.containers.delete(container.id);
     }
@@ -396,8 +404,12 @@ export async function stopAndSave(
       : { app: "the app stays stopped, as it was", started: false };
   };
   try {
-    await rememberStop(place, stopped, appRan);
+    await rememberStop(place, stopped, [...appRan, ...companionsRan]);
     for (const container of appRan) await place.docker.stopContainer(container.id);
+    // They write to the app's folders too: a database's files never change under it.
+    for (const container of [...companionsRan].reverse()) {
+      await place.docker.stopContainer(container.id, STOP_SECONDS);
+    }
     const take = { id: saved, version: input.version, parts, stopped };
     const { left, empty } = await portainerTake(run, place, take);
     await noteChange(place, stopped, containers, parts, saved);

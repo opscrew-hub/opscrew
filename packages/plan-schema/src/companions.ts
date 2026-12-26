@@ -22,6 +22,10 @@ import { StorageVolumeNameSchema } from "./storage-volumes";
 /** Maximum number of companion services one app may declare (covers mailcow with headroom). */
 export const MAX_COMPANIONS = 24;
 
+/** The bounds of a companion's shared memory in MB (`companions[].shmSizeMb`, #617). */
+const MIN_SHM_SIZE_MB = 64;
+const MAX_SHM_SIZE_MB = 4096;
+
 /**
  * Strictly allowlisted Linux capabilities a companion container may request after `cap_drop: [ALL]`.
  * Privileged capabilities (`SYS_ADMIN`, `NET_ADMIN`, `SYS_PTRACE`, `ALL`, etc.) are never allowed.
@@ -344,11 +348,26 @@ export const CompanionServiceSchema = z
       .max(8, { message: "supports at most 8 tmpfs mounts per companion" })
       .optional()
       .describe("Optional writable in-memory tmpfs paths (useful with readOnlyRoot: true)."),
+    shmSizeMb: z
+      .int()
+      .min(MIN_SHM_SIZE_MB)
+      .max(MAX_SHM_SIZE_MB)
+      .optional()
+      .describe(
+        "Size of the container's shared memory (/dev/shm) in MB, 64 to 4096 and at most memoryMb, whose limit it counts toward (Docker gives 64 when absent; PostgreSQL's parallel queries need more).",
+      ),
     capAdd: CapAddSchema.optional().describe(
       "Strictly allowlisted Linux capabilities added back after cap_drop: [ALL] (never SYS_ADMIN, NET_ADMIN, or ALL).",
     ),
   })
   .superRefine((companion, ctx) => {
+    if (companion.shmSizeMb !== undefined && companion.shmSizeMb > companion.memoryMb) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["shmSizeMb"],
+        message: `must be at most the companion's memoryMb (${companion.memoryMb}): shared memory counts toward the container's memory; lower shmSizeMb or raise memoryMb`,
+      });
+    }
     if (companion.envFrom !== undefined) {
       const seenEnvFrom = new Set<string>();
       for (const [i, name] of companion.envFrom.entries()) {
@@ -430,6 +449,26 @@ export const CompanionServiceSchema = z
     }
   });
 export type CompanionService = z.output<typeof CompanionServiceSchema>;
+
+/**
+ * `app.dependsOn` (#617): the companions that are up and healthy before the release command runs,
+ * with what they depend on themselves. {@link checkCompanions} checks the names.
+ */
+export const AppDependsOnSchema = z
+  .array(ComponentNameSchema)
+  .min(1, { message: "must name at least one companion, or omit dependsOn" })
+  .max(MAX_COMPANIONS, { message: `supports at most ${MAX_COMPANIONS} companions` })
+  .superRefine((names, ctx) => {
+    for (const [i, name] of names.entries()) {
+      if (names.indexOf(name) !== i) {
+        ctx.addIssue({
+          code: "custom",
+          path: [i],
+          message: `names "${name}" twice; list each companion once`,
+        });
+      }
+    }
+  });
 
 /** Companion services list (`companions`, 1–24 unique entries). */
 export const CompanionsSchema = z
@@ -557,10 +596,31 @@ function checkPortCollisions(
   }
 }
 
+/** Refuses each name of `app.dependsOn` that is not an enabled companion. */
+function checkAppDependsOn(
+  names: readonly string[] | undefined,
+  companions: readonly CompanionService[],
+  ctx: z.RefinementCtx,
+): void {
+  for (const [i, name] of (names ?? []).entries()) {
+    const companion = companions.find((each) => each.name === name);
+    if (companion?.enabled === true) continue;
+    ctx.addIssue({
+      code: "custom",
+      path: ["app", "dependsOn", i],
+      message:
+        companion === undefined
+          ? `names "${name}", which is not a companion; list only names from companions (OpsCrew's own services are always ready before the release command)`
+          : `names the disabled companion "${name}"; enable it, or take it out of app.dependsOn`,
+    });
+  }
+}
+
 /** What {@link checkCompanions} reads of a `DeployPlan`. */
 export interface CompanionsPlanFields {
   readonly app: {
     readonly env?: readonly { readonly name: string }[] | undefined;
+    readonly dependsOn?: readonly string[] | undefined;
     readonly publicPorts?: readonly PublicPort[] | undefined;
     readonly servers?: readonly string[] | undefined;
   };
@@ -598,10 +658,26 @@ export interface CompanionsPlanFields {
  */
 export function checkCompanions(plan: CompanionsPlanFields, ctx: z.RefinementCtx): void {
   const companions = allCompanionsOf(plan);
-  if (companions.length === 0) return;
-
   const issue = (path: (string | number)[], message: string) =>
     ctx.addIssue({ code: "custom", path, message });
+  if (plan.app.dependsOn !== undefined) {
+    const { provider } = plan.target;
+    const where = isHostingProvider(provider)
+      ? "a hosting account"
+      : isManagedCloudProvider(provider)
+        ? "a managed cloud target"
+        : isServerlessProvider(provider)
+          ? targetName(provider)
+          : undefined;
+    if (where === undefined) checkAppDependsOn(plan.app.dependsOn, companions, ctx);
+    else {
+      issue(
+        ["app", "dependsOn"],
+        `is refused with ${where}: companions run only on a server, in Portainer or on localhost; take app.dependsOn out, or choose such a target`,
+      );
+    }
+  }
+  if (companions.length === 0) return;
 
   const workerNames = new Set(plan.processes.workers.map((worker) => worker.name));
   const serviceNames = new Map(plan.services.map((service) => [service.name, service.enabled]));
@@ -775,7 +851,12 @@ export function checkCompanions(plan: CompanionsPlanFields, ctx: z.RefinementCtx
 /** Cross-field checks for `companions` inside `DeclaredAppSchema`. */
 export function checkDeclaredCompanions(
   declared: {
-    readonly app?: { readonly publicPorts?: readonly PublicPort[] | undefined } | undefined;
+    readonly app?:
+      | {
+          readonly dependsOn?: readonly string[] | undefined;
+          readonly publicPorts?: readonly PublicPort[] | undefined;
+        }
+      | undefined;
     readonly processes?: { readonly workers?: readonly { readonly name: string }[] | undefined };
     readonly services?: readonly { readonly name?: string | undefined }[] | undefined;
     readonly storage?: { readonly volumes?: readonly { readonly name: string }[] | undefined };
@@ -784,7 +865,9 @@ export function checkDeclaredCompanions(
   ctx: z.RefinementCtx,
 ): void {
   const companions = allCompanionsOf(declared);
+  // Without companions here, the plan's own may have them, and its check follows.
   if (companions.length === 0) return;
+  checkAppDependsOn(declared.app?.dependsOn, companions, ctx);
 
   const workerNames = new Set((declared.processes?.workers ?? []).map((w) => w.name));
   const serviceNames = new Set(

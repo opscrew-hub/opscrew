@@ -14,6 +14,7 @@ import { agentUnavailable } from "../runtime/agent";
 import { cloudflarePlan, pagesPlan, ssrPlan } from "../serverless/__fixtures__/plans";
 import { stampPlan } from "../swarm/__fixtures__/stamp";
 import { nativePlan, nativeServersPlan } from "./__fixtures__/native-servers";
+import { withOwnDatabase } from "./__fixtures__/own-database";
 import {
   inEnvironment,
   localhostPlan,
@@ -81,6 +82,8 @@ const PLANS: Record<string, DeployPlan> = {
   "copies on kept servers": pooled(scalingPlan()),
   "copies on created servers": pooled(poolPlan()),
   "web copies on created servers": poolPlan({ workerPool: false, keptWeb: true }),
+  // What a companion reads through `envFrom` comes from the app's own settings (070).
+  companions: withOwnDatabase(serverPlan()),
   "a native game": nativePlan("own", { postgres: true }),
   "a native game with extra servers": nativeServersPlan({
     host: "hetzner",

@@ -252,6 +252,13 @@ export function keptEdits(
         lines.push(
           `Kept companions (${showCompanions(sharedCompanions)}) from ${file}. To remove them, remove companions in ${file}.`,
         );
+        const { dependsOn } = shared.app;
+        if (dependsOn !== undefined) {
+          app = { ...app, dependsOn };
+          lines.push(
+            `Kept app.dependsOn (${dependsOn.join(", ")}) from ${file}. To remove it, remove app.dependsOn in ${file}.`,
+          );
+        }
       }
     }
   }

@@ -12,6 +12,7 @@ import { DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { readServerAddresses } from "../shared";
+import { withOwnDatabase } from "../snapshot/__fixtures__/own-database";
 import { recordApprovedControllerHash } from "../status/controllers";
 import { ED25519, freshFacts, OLD_IPV4, RSA, targetOf, testPlan } from "../testing";
 import { caught, crashOn, expectGated, trail } from "./__fixtures__/assert";
@@ -31,7 +32,7 @@ import {
 } from "./__fixtures__/lost";
 import { NEW_IPV4 } from "./__fixtures__/pairs";
 import { isServerLostRequest, refuseUnsupportedLost } from "./lost";
-import { dataLines } from "./lost-source";
+import { dataLines, type LostCopy } from "./lost-source";
 import { appliesOf, peersOf } from "./network.fakes";
 import type { RetargetOptions } from "./types";
 
@@ -143,6 +144,27 @@ describe.skipIf(!git)("an app whose own server is lost with its data", () => {
     };
     const lines = dataLines(plan, { empty: kept ? ["db"] : [] }, "");
     expect(lines.join("\n")).toContain("Your self-hosted Gitea was on that server too");
+  });
+
+  it("names the folders no copy holds, whose files are gone for good (#621)", () => {
+    const plan = withOwnDatabase(testPlan({ deployed: true, postgres: false }));
+    const says =
+      'In no copy, as the plan says (storage.volumes[].snapshot: "none"), so its files are lost for good and it starts empty: scratch.';
+    expect(dataLines(plan, { empty: ["app"] }, "")).toContain(says);
+    const copy: LostCopy = {
+      id: "20261226T100000Z",
+      taken: "2026-12-26T10:00:00Z",
+      version: "",
+      sha256: "a".repeat(64),
+      record: {} as LostCopy["record"],
+      parts: [{ owner: "app", parts: [] }],
+      relogins: [],
+      bytes: 1,
+      notes: [],
+    };
+    expect(dataLines(plan, { empty: [], copy }, "")).toContain(says);
+    const live = withOwnDatabase(plan, { scratch: "live" });
+    expect(dataLines(live, { empty: ["app"] }, "").join("\n")).not.toContain("In no copy");
   });
 
   it("names each part it has no source for, and changes nothing", async () => {

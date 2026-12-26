@@ -17,6 +17,7 @@ export {
 } from "./catalogue";
 export {
   AbsContainerPathSchema,
+  AppDependsOnSchema,
   allCompanionsOf,
   COMPANION_CAP_ALLOWLIST,
   type CompanionCapability,
@@ -300,12 +301,16 @@ export {
   hasLocalStorage,
   MAX_STORAGE_VOLUMES,
   RESERVED_STORAGE_VOLUME_NAMES,
+  STORAGE_VOLUME_SNAPSHOTS,
   type StorageVolume,
   StorageVolumeNameSchema,
   StorageVolumeSchema,
+  type StorageVolumeSnapshot,
   StorageVolumesSchema,
   storageDirsOverlap,
   storageVolumeKey,
+  storageVolumeSnapshotOf,
+  storageVolumesCopied,
   storageVolumesOf,
 } from "./storage-volumes";
 export {
