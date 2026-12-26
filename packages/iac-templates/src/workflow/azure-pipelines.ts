@@ -3,6 +3,7 @@ import { OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, isCloudTarget, linuxGsmOf, webProcessOf } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
 import type { RuntimeContext } from "../runtime";
+import { linuxgsmInstallSeconds } from "../runtime/healthcheck";
 import { hasSupportingServices } from "../runtime/linuxgsm";
 import { shellQuote } from "../runtime/services";
 import { homeMode } from "../tunnel";
@@ -444,8 +445,11 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
       labelStep("deploy.env", true),
     ],
     {
-      // A job's own limit is an hour by default, as the release command's.
-      ...(plan.app.releaseCommand === undefined ? {} : { timeoutInMinutes: 120 }),
+      // A job's own limit is an hour by default, as the release command's; LinuxGSM's install may
+      // take longer.
+      ...(plan.app.releaseCommand === undefined && linuxgsmInstallSeconds(plan) === 0
+        ? {}
+        : { timeoutInMinutes: 120 }),
       variables: {
         OPSCREW_BUILT_IMAGE: "$[ stageDependencies.build.build.outputs['image.APP_IMAGE'] ]",
       },

@@ -121,8 +121,10 @@ export {
   parseHeadscaleVersion,
 } from "./headscale";
 export {
+  dockerChecksApp,
   type HealthCheck,
   HealthCheckSchema,
+  LINUXGSM_INSTALL_SECONDS_DEFAULT,
   requireWebProcess,
   type WebProcess,
   webProcessOf,
