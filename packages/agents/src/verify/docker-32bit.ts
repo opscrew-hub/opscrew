@@ -22,7 +22,7 @@ export async function docker32BitChecks(
   flag: string,
 ): Promise<CheckResult[]> {
   if (linuxGsmOf(plan) !== undefined) return [];
-  const remote = await shell();
+  const remote = await shell().catch(() => undefined);
   if (remote === undefined) return [];
   const version = await readDockerVersion(remote);
   await deps.audit.append({

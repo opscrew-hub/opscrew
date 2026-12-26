@@ -151,6 +151,28 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
     expect(handler.requests).toEqual([]);
   });
 
+  it("connects to no server before the first plan of a game in Docker (#653)", async () => {
+    const base = testPlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: { runtime: "docker" },
+    });
+    const connected: string[] = [];
+    const { deps, services } = await setup({
+      plan,
+      services: {
+        remote: (host) => {
+          connected.push(host);
+          return readyRemote(host);
+        },
+      },
+    });
+    const { planHash } = await runProvision(deps, { services, planOnly: true });
+    expect(planHash).toBeDefined();
+    expect(connected).toEqual([]);
+  });
+
   it("renders, plans, applies, waits, stores secrets, commits, pushes and opens a pull request", async () => {
     const { deps, engine, github, handler, services, root, bare, git } = await setup();
     const result = await runProvision(deps, { services });

@@ -4,7 +4,12 @@ import { describe, expect, it } from "vitest";
 import { gamePlan } from "../shares/__fixtures__/first-apps";
 import { createTestPhaseDeps, ownPlan, testPlan } from "../testing";
 import { docker32BitChecks } from "../verify/docker-32bit";
-import { checkDockerFor32Bit, isDockerGame, PORTAINER_DOCKER_HINT } from "./docker-32bit";
+import {
+  checkDockerFor32Bit,
+  dockerVersionOver,
+  isDockerGame,
+  PORTAINER_DOCKER_HINT,
+} from "./docker-32bit";
 
 const asGame = (base: DeployPlan) =>
   DeployPlanSchema.parse({
@@ -12,6 +17,9 @@ const asGame = (base: DeployPlan) =>
     deploy: { ...base.deploy, strategy: "recreate" },
     gameServer: { runtime: "docker" },
   });
+const tunnelDown = async (): Promise<never> => {
+  throw new Error("this computer's tunnel looks down");
+};
 const where = { where: "Your server", command: "opscrew provision" };
 
 function look(plan: DeployPlan, version: string, hint?: string): string[] {
@@ -84,5 +92,19 @@ describe("Docker 29.4.2 (#653)", () => {
     expect(await checks(testPlan(), "29.4.3")).toEqual([]);
     expect(await checks(testPlan(), "29.4.2", 1)).toEqual([]);
     expect(await docker32BitChecks(deps, testPlan(), async () => undefined, "")).toEqual([]);
+    expect(await docker32BitChecks(deps, testPlan(), tunnelDown, "")).toEqual([]);
+  });
+
+  it("reads nothing, and never fails, on a server it can't connect to", async () => {
+    const answers = (run: RemoteExec["run"]) => async () => ({ host: "server", run });
+    const ok = { exitCode: 0, stdout: "29.4.2\n", stderr: "" };
+    expect(await dockerVersionOver(answers(async () => ok))).toBe("29.4.2");
+    expect(await dockerVersionOver(async () => undefined)).toBeUndefined();
+    // Opening it fails, or the first command does.
+    expect(await dockerVersionOver(tunnelDown)).toBeUndefined();
+    expect(await dockerVersionOver(answers(tunnelDown))).toBeUndefined();
+    expect(
+      await dockerVersionOver(answers(async () => ({ ...ok, exitCode: 255 }))),
+    ).toBeUndefined();
   });
 });

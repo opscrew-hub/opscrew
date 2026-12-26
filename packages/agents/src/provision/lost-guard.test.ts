@@ -239,6 +239,65 @@ describe.skipIf(!findExecutable("git"))("opscrew provision after the app's serve
     },
   );
 
+  /** The same app as a game in Docker, whose server's Docker provision reads before the plan (#653). */
+  const dockerGame = () => {
+    const plan = planWith(DEPLOYED);
+    return DeployPlanSchema.parse({
+      ...plan,
+      deploy: { ...plan.deploy, strategy: "recreate" },
+      gameServer: { runtime: "docker" },
+    });
+  };
+  const noAnswer = {
+    "ssh fails": async () => ({ exitCode: 255, stdout: "", stderr: "Connection timed out" }),
+    "the connection throws": async () => {
+      throw new Error("ssh: connect to host: Connection timed out");
+    },
+  };
+
+  it.each(Object.entries(noAnswer))(
+    "says the same for a game in Docker, and plans as before when its server only doesn't answer (%s)",
+    async (_, run) => {
+      const outcome = async (plan: DeployPlan, gone: boolean) => {
+        const { deps, engine, services } = await setup(plan);
+        if (!gone) {
+          engine.scenario.changes = CREATES.changes.map((server) => ({
+            ...server,
+            address: "module.server.hcloud_firewall.this",
+            type: "hcloud_firewall",
+            action: "update" as const,
+          }));
+        }
+        const asked: string[] = [];
+        const result = await runProvision(deps, {
+          services: {
+            ...services,
+            remote: (host) => ({
+              host,
+              run: async (command) => {
+                asked.push(command);
+                return run();
+              },
+            }),
+          },
+          planOnly: true,
+        }).catch((e: unknown) => e as OpsCrewError);
+        const read = asked.some((command) => command.startsWith("docker version"));
+        return result instanceof Error
+          ? { read, message: result.message, hint: (result as OpsCrewError).hint }
+          : { read, planned: result.planHash !== undefined };
+      };
+      const app = await outcome(planWith(DEPLOYED), true);
+      expect(app).toMatchObject({
+        read: false,
+        message: expect.stringContaining("The server shop ran on is gone"),
+      });
+      expect(await outcome(dockerGame(), true)).toEqual({ ...app, read: true });
+      expect(await outcome(planWith(DEPLOYED), false)).toEqual({ read: false, planned: true });
+      expect(await outcome(dockerGame(), false)).toEqual({ read: true, planned: true });
+    },
+  );
+
   it("goes on for an app that move refuses, once its name is typed, and says what starts empty", async () => {
     const { deps, handler, engine, services } = await setup(migrated());
     await mkdir(dirname(generatedValuesFile(deps)), { recursive: true });

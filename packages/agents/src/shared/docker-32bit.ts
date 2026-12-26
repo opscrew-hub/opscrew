@@ -44,6 +44,17 @@ export async function readDockerVersion(remote: RemoteExec): Promise<string | un
   }
 }
 
+/**
+ * {@link readDockerVersion} over the connection `open` makes, or undefined when it can't be made
+ * either (no address yet, a tunnel that is down): what needs the server says so later on.
+ */
+export async function dockerVersionOver(
+  open: () => Promise<RemoteExec | undefined>,
+): Promise<string | undefined> {
+  const remote = await open().catch(() => undefined);
+  return remote === undefined ? undefined : readDockerVersion(remote);
+}
+
 /** Stops a game in Docker on a Docker OpsCrew doesn't upgrade; `hint` says how to update it. */
 export function requireDockerFor32Bit(
   version: string | null | undefined,

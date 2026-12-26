@@ -72,6 +72,31 @@ describe.skipIf(!findExecutable("git"))("runDrift: the kernel settings of the se
   });
 });
 
+describe.skipIf(!findExecutable("git"))("runDrift: Docker 29.4.2 under a game (#653)", () => {
+  it("says what it stops, which provision's host plan repairs", async () => {
+    const base = ownPlan({ postgres: false, proxied: false });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: { runtime: "docker" },
+    });
+    const s = await ownProject({ plan });
+    await provisionOwn(s);
+    expect((await runDrift(s.deps, { services: s.services })).host).toEqual({ differences: [] });
+    edit(s, (f) => {
+      f.docker.version = "29.4.2";
+    });
+    const { host } = await runDrift(s.deps, { services: s.services });
+    expect(host?.differences).toMatchObject([
+      {
+        detail:
+          "Docker Engine 29.4.2 stops 32-bit programs in containers, such as SteamCMD, from using the network.",
+        restoredByProvision: true,
+      },
+    ]);
+  });
+});
+
 describe.skipIf(!findExecutable("git"))("runDrift: the server's tuning (106)", () => {
   const swappiness = { setting: "vm.swappiness", value: 10 } as const;
   const tuning = [swappiness, { setting: "net.core.somaxconn", value: 8192 } as const];
