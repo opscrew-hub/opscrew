@@ -119,6 +119,9 @@ describe("the deploy secrets of a plan", () => {
     const files = renderWorkflowFiles(plan, {
       ...testContext(agentUnavailable(plan) === undefined ? { serverAgent: "on" } : {}),
       ...(plan.dns.domain === undefined ? {} : { originTls: { hostnames: [plan.dns.domain] } }),
+      ...(plan.target.provider === "localhost"
+        ? { localhost: { hostname: "shop.localhost" } }
+        : {}),
     });
     const text = files.map((file) => file.content).join("\n");
     const read = new Set(

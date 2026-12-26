@@ -2626,8 +2626,9 @@ export function deploySecretNamesFor(plan: DeployPlan): string[] {
   });
   if (extra.length > 0 && deploysInPlace(plan)) extra.unshift(DEPLOY_SECRETS.sshKey);
   if (linuxGsmOf(plan) !== undefined) {
-    // The game's login (app.env) whenever it has a service, each service's env file for its own
-    // server's step, and the off-server copy's key for any server that holds data (093).
+    // The game's login (app.env) whenever it has a service, with a PostgreSQL's own logins the
+    // release's and beside its pooler the workers' (the upload reads both), each service's env file
+    // for its own server's step, and the off-server copy's key for any server that holds data (093).
     const offsite = [APP_SERVER, ...servers.map((server) => server.name)].flatMap((server) =>
       offsiteEnvFiles(plan, server).map((env) => env.secret),
     );
@@ -2635,6 +2636,8 @@ export function deploySecretNamesFor(plan: DeployPlan): string[] {
       ...connection,
       ...extra,
       ...(hasSupportingServices(plan) || hasRemoteServices(plan) ? [DEPLOY_SECRETS.appEnv] : []),
+      ...(hasReleaseDbEnv(plan) ? [RELEASE_DB_ENV.secret] : []),
+      ...(hasWorkerDbEnv(plan) ? [WORKER_DB_ENV.secret] : []),
       ...(nativeRconVariable(plan) === undefined ? [] : [GAME_RCON_PASSWORD_SECRET]),
       ...enabledServices(plan).map(({ name }) => serviceEnvSecret(name)),
       ...new Set(offsite),
