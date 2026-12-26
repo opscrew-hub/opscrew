@@ -77,6 +77,7 @@ import {
   shellQuote,
 } from "../runtime/services";
 import { runtimeDir } from "../runtime-dir";
+import { onSwarm } from "../swarm/own";
 import { CONNECTOR_MEMORY_MB } from "../tunnel";
 import type { RenderedFile } from "../types";
 import { DIGEST_REF_PATTERN, hasCronJobs, planFilePath } from "../workflow/shared";
@@ -497,10 +498,12 @@ function appEnvKeys(plan: DeployPlan): string[] {
 }
 
 /**
- * Refuses app variables whose names the stack's one environment keeps for OpsCrew or Compose.
+ * Refuses app variables whose names the stack's one environment keeps for OpsCrew or Compose. A
+ * Swarm stack gives them another name there (`swarm/variables.ts`), so it takes them.
  * @throws OpsCrewError `INVALID_INPUT` naming every such variable.
  */
 function checkAppEnvNames(plan: DeployPlan): void {
+  if (onSwarm(plan)) return;
   for (const { prefix, reason } of RESERVED_PREFIXES) {
     const taken = plan.app.env
       .map((variable) => variable.name)
@@ -550,8 +553,9 @@ function stackOriginTls(plan: DeployPlan, ctx: Pick<RuntimeContext, "originTls">
  * overlap. With `ctx.originTls` in web mode `caddy`, OpsCrew's include
  * {@link PORTAINER_STACK_VARIABLES}' `originTls`. The app's include each of
  * `ctx.previousValues` the stack names bare (`previousValueVariables`): those that hold a value.
- * @throws OpsCrewError `INVALID_INPUT` for an app variable named `OPSCREW_*` or `COMPOSE_*`, or a
- * service that needs a setting of the Docker host (so provision stops before any change).
+ * @throws OpsCrewError `INVALID_INPUT` for an app variable named `OPSCREW_*` or `COMPOSE_*` (not on a
+ * Swarm, whose stack holds it under another name), or a service that needs a setting of the Docker
+ * host (so provision stops before any change).
  */
 export function portainerStackEnvKeys(
   plan: DeployPlan,

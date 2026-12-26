@@ -88,3 +88,22 @@ export function appStopGraceSeconds(plan: DeployPlan): number {
 export function pythonKamalProxyFlags(plan: DeployPlan): string {
   return pythonRuntimeOf(plan) === undefined ? "" : " --forward-headers";
 }
+
+/**
+ * The variables of OpsCrew's own that the image it writes for a Python runtime works with: what the
+ * entrypoint and the worker sizer read, and what they export to the server. Empty for any other app.
+ */
+export function pythonImageVariables(plan: DeployPlan): readonly string[] {
+  return pythonImage(plan) ? PYTHON_IMAGE_VARIABLES : [];
+}
+
+const PYTHON_IMAGE_VARIABLES = [
+  "OPSCREW_PYTHON_CPU_MULTIPLIER",
+  "OPSCREW_PYTHON_DRAIN_SECONDS",
+  "OPSCREW_PYTHON_FALLBACK_CPUS",
+  "OPSCREW_PYTHON_FALLBACK_MEMORY_MB",
+  "OPSCREW_PYTHON_FIXED_WORKERS",
+  "OPSCREW_PYTHON_PER_WORKER_MB",
+  "OPSCREW_PYTHON_RESERVE_MB",
+  "OPSCREW_PYTHON_WORKERS",
+];

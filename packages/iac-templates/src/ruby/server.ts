@@ -60,3 +60,18 @@ export function rubyTmpfs(plan: DeployPlan): { tmpfs?: string[] } {
 export function rubyKamalProxyFlags(plan: DeployPlan): string {
   return rubyRuntimeOf(plan) === undefined ? "" : " --forward-headers";
 }
+
+/**
+ * The variables of OpsCrew's own that the image it writes for a Ruby runtime works with, which the
+ * entrypoint and the worker sizer read. Empty for any other app.
+ */
+export function rubyImageVariables(plan: DeployPlan): readonly string[] {
+  return rubyImage(plan) ? RUBY_IMAGE_VARIABLES : [];
+}
+
+const RUBY_IMAGE_VARIABLES = [
+  "OPSCREW_RUBY_DRAIN_SECONDS",
+  "OPSCREW_RUBY_FALLBACK_CPUS",
+  "OPSCREW_RUBY_FALLBACK_MEMORY_MB",
+  "OPSCREW_RUBY_FIXED_WORKERS",
+];

@@ -877,10 +877,10 @@ describe("renderSwarmStack", () => {
     expect(
       refusal(
         swarmPlan({
-          env: [{ name: "OPSCREW_TOKEN", secret: true, source: "user", optional: false }],
+          env: [{ name: "OPSCREW_RUN", secret: true, source: "user", optional: false }],
         }),
       ),
-    ).toMatch(/the app's variable OPSCREW_TOKEN/);
+    ).toMatch(/the app's variable OPSCREW_RUN, which OpsCrew sets itself/);
     expect(refusal(swarmPlan(), testContext(), { image: "ghcr.io/acme/shop:latest" })).toMatch(
       /the image ghcr\.io\/acme\/shop:latest, which is not a GitHub Container Registry image pinned by digest/,
     );
@@ -1086,6 +1086,21 @@ describe("app.single on Docker Swarm (#623)", () => {
       deploy: { ...base.deploy, strategy: "recreate", drainSeconds },
     });
   }
+
+  it("stops a single worker before its next one starts, and no other (#670)", () => {
+    const base = swarmPlan();
+    const worker = (name: string) => ({ name, command: `bin/${name}`, source: "user" as const });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      processes: { workers: [{ ...worker("scheduler"), single: true }, worker("mail")], cron: [] },
+    });
+    const { doc } = render(plan);
+    const order = (name: string) =>
+      (doc.services[name]?.deploy as { update_config?: { order?: string } } | undefined)
+        ?.update_config?.order;
+    expect(order("scheduler")).toBe("stop-first");
+    expect(order("mail")).toBe("start-first");
+  });
 
   it("pins app to the data node, always renders stop_grace_period, and rolls back with stop-first", () => {
     const { doc } = render(singleSwarmPlan(30));

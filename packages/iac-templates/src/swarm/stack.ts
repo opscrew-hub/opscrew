@@ -30,7 +30,6 @@ import {
   type DeployPlan,
   type PlanService,
   type PortainerWeb,
-  RESERVED_PREFIXES,
   snapshotsOn,
   webProcessOf,
 } from "@opscrew/plan-schema";
@@ -94,6 +93,7 @@ import { CONNECTOR_MEMORY_MB } from "../tunnel";
 import type { RenderedFile } from "../types";
 import { DIGEST_REF_PATTERN, hasCronJobs, planFilePath } from "../workflow/shared";
 import type { ServiceInitStep } from "../workflow/switch";
+import { ignoredByStack, type SwarmRefusal } from "./ignored";
 import {
   SWARM_NEW_COMPANION,
   SWARM_RELEASE_SERVICE,
@@ -109,6 +109,7 @@ import {
   stageServiceNames,
   stageTasksQuery,
 } from "./stage-state";
+import { swarmAppVariable, swarmOwnVariables } from "./variables";
 
 /** Swarm stack file name inside the app's runtime directory. */
 export const SWARM_STACK_FILE = "swarm-stack.yaml";
@@ -362,9 +363,9 @@ function unsupported(
   ctx: Pick<RuntimeContext, "originTls">,
   web: PortainerWeb | { mode: "none" },
   image: string | undefined,
-): { problem: string; fix: string }[] {
+): SwarmRefusal[] {
   const file = planFilePath(plan);
-  const found: { problem: string; fix: string }[] = [];
+  const found: SwarmRefusal[] = [];
   if (
     plan.app.releaseCommand !== undefined &&
     !isOwnSwarmPlan(plan) &&
@@ -423,14 +424,13 @@ function unsupported(
       fix: `back the data up yourself, set deploy.snapshots: false and remove snapshots from ${file}`,
     });
   }
-  for (const { prefix, reason } of RESERVED_PREFIXES) {
-    const taken = plan.app.env
-      .map((variable) => variable.name)
-      .filter((name) => name.toUpperCase().startsWith(prefix));
-    if (taken.length === 0) continue;
+  found.push(...ignoredByStack(plan));
+  const own = swarmOwnVariables(plan);
+  const setTwice = swarmAppEnvKeys(plan).filter((name) => own.includes(name));
+  if (setTwice.length > 0) {
     found.push({
-      problem: `the app's ${taken.length === 1 ? "variable" : "variables"} ${taken.join(", ")}, as ${prefix} names are what ${reason}, and a Swarm stack has one environment for all its services`,
-      fix: `rename ${taken.join(", ")} in the app and in ${file} (app.env)`,
+      problem: `the app's ${setTwice.length === 1 ? "variable" : "variables"} ${listText(setTwice)}, which OpsCrew sets itself in the app's containers on a Swarm`,
+      fix: `rename ${listText(setTwice)} in the app and in ${file} (app.env)`,
     });
   }
   if (plan.app.single !== undefined && appStopGraceSeconds(plan) > 55) {
@@ -879,12 +879,12 @@ function swarmConfig(plan: DeployPlan, key: string, content: string): SwarmConfi
  *
  * Works for both a user's own Docker Swarm (`docker stack deploy -c ... --with-registry-auth --prune`)
  * and Portainer Swarm environments (`POST /api/stacks/create/swarm/*`). Every `${VAR}` it uses is
- * {@link swarmStackEnvKeys} of its content.
+ * {@link swarmStackEnvKeys} of its content; an app variable's name there is {@link swarmAppVariable}.
  * @throws OpsCrewError `PHASE_PRECONDITION` for what a Swarm stack does not do yet
  * ({@link requireSwarmStackSupport}: in Portainer a release command without a site GitHub can reach,
- * a service that needs a kernel setting, extra servers, HTTP Basic Auth, origin TLS, snapshots, an app
- * variable named `OPSCREW_*` or `COMPOSE_*`, an image not pinned by digest); `INVALID_INPUT` for a data node that is not a
- * Swarm node id.
+ * a service that needs a kernel setting, extra servers, HTTP Basic Auth, origin TLS, snapshots, what
+ * `ignored.ts` lists, an app variable that OpsCrew sets itself in the same container, an image not
+ * pinned by digest); `INVALID_INPUT` for a data node that is not a Swarm node id.
  */
 export function renderSwarmStack(
   plan: DeployPlan,
@@ -928,7 +928,9 @@ export function renderSwarmStack(
 
   const appEnv: Record<string, string | null> = {
     ...(appWeb === undefined ? {} : { PORT: String(appWeb.port) }),
-    ...Object.fromEntries(swarmAppEnvKeys(plan).map((name) => [name, `\${${name}}`])),
+    ...Object.fromEntries(
+      swarmAppEnvKeys(plan).map((name) => [name, `\${${swarmAppVariable(name)}}`]),
+    ),
     ...Object.fromEntries(previousValueVariables(plan).map((name) => [name, null])),
     ...imageEnvironment(plan),
     ...pythonRuntimeEnvironment(plan),
@@ -994,7 +996,7 @@ export function renderSwarmStack(
     networks: appNetworks,
   });
 
-  // 2. Workers (each with its count) & cron (one task, never two at once)
+  // 2. Workers (each with its count) & cron (it and a `single` worker: one task, never two at once)
   const processes = renderProcesses(plan, {
     image,
     environment: (kind) => ({
@@ -1008,13 +1010,16 @@ export function renderSwarmStack(
     allowTmpfs: false,
   });
   const counts = new Map(plan.processes.workers.map((worker) => [worker.name, worker.count]));
+  const singles = plan.processes.workers
+    .filter(({ single }) => single)
+    .map((worker) => worker.name);
   for (const [name, raw] of Object.entries(processes)) {
     const isCron = name === "cron";
     services[name] = toSwarmService(raw as Record<string, unknown>, {
       fallbackMemoryMb: plan.app.memoryMb,
       placement: {
         replicas: isCron ? 1 : (counts.get(name) ?? 1),
-        stopFirst: isCron || appHasLocalVolumes,
+        stopFirst: isCron || appHasLocalVolumes || singles.includes(name),
         pinned: appHasLocalVolumes,
         // Never two at once either way, and none stays on a version the app went back from.
         rollback: true,
@@ -1029,6 +1034,7 @@ export function renderSwarmStack(
     kind: "portainer",
     backingDependsOn: {},
     ready: {},
+    stackVariable: swarmAppVariable,
   });
   for (const [name, raw] of Object.entries(companions.services)) {
     const { shm_size: _shm, ...rec } = raw as Record<string, unknown>;
