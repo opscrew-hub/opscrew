@@ -1,11 +1,13 @@
 import { findExecutable } from "@opscrew/core";
 import { writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { APP, DOMAIN } from "../testing";
+import { recordOwnServer } from "../shared";
+import { APP, DOMAIN, ED25519_FINGERPRINT } from "../testing";
 import { caught, crashOn, everythingPrinted, run } from "./__fixtures__/assert";
 import { CLOUD_ADDRESS, CLOUDS, planOf, visits } from "./__fixtures__/cloud";
 import { type BackHarness, type BackHarnessOptions, backHarness } from "./__fixtures__/cloud-back";
 import { abortRetarget, finishRetarget } from "./index";
+import { movingDeps } from "./managed-side";
 import type { RetargetOptions, RetargetResult } from "./types";
 
 const DATA = "orders before the move";
@@ -195,8 +197,17 @@ describe.skipIf(!findExecutable("git"))("a move from AWS to a server (feature 10
       ...plan,
       target: { provider: "own", ...own },
     });
-    await abort(h).catch(() => undefined);
-    expect([...volumes.keys()]).not.toContain(name);
+    await recordOwnServer(movingDeps(h.deps).paths, {
+      host: h.server.ipv4,
+      port: 22,
+      user: "root",
+      agent: true,
+      reachable: true,
+      serve: "dns-only",
+      hostKey: ED25519_FINGERPRINT,
+    });
+    const said = await abort(h).then(() => "", String);
+    expect([...volumes.keys()], said).not.toContain(name);
   });
 
   it("runs the release command once, in the window", async () => {
