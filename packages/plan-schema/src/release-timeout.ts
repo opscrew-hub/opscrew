@@ -3,6 +3,7 @@
  * plan's target and its Git host can hold. Without it each target keeps its own limit.
  */
 import { z } from "zod";
+import { CICD_HOSTS, type CicdProvider } from "./cicd-hosts";
 import { isManagedCloudProvider, onOneServer } from "./enums";
 import { LINUXGSM_INSTALL_SECONDS_DEFAULT } from "./health-check";
 import { targetName } from "./placement";
@@ -10,29 +11,8 @@ import { targetName } from "./placement";
 /** `deploy.releaseTimeoutMinutes`, and `app.releaseTimeoutMinutes` of `opscrew/declared.yaml`. */
 export const ReleaseTimeoutMinutesSchema = z.int().min(5).max(300);
 
-/**
- * How long each Git host's own runners let one job run, in minutes. A runner of the user's may have
- * another limit, which OpsCrew doesn't see.
- * GitHub: https://docs.github.com/en/actions/reference/limits
- * GitLab.com: https://docs.gitlab.com/ci/runners/hosted_runners/ (3 hours, whatever the job says)
- * Forgejo and Gitea: 3 hours unless their administrator set another one
- * Azure DevOps: https://learn.microsoft.com/azure/devops/pipelines/process/phases (a private
- * project's free jobs end after 60 minutes)
- * Bitbucket: https://support.atlassian.com/bitbucket-cloud/docs/step-options/ (`max-time`)
- */
-const HOST_JOB_MINUTES = {
-  "github-actions": { most: 360, name: "GitHub Actions" },
-  "gitlab-ci": { most: 180, name: "GitLab CI" },
-  "forgejo-actions": { most: 180, name: "Forgejo Actions" },
-  "gitea-actions": { most: 180, name: "Gitea Actions" },
-  "azure-pipelines": { most: 360, name: "Azure Pipelines" },
-  "bitbucket-pipelines": { most: 720, name: "Bitbucket Pipelines" },
-} as const;
-
-type GitHostCi = keyof typeof HOST_JOB_MINUTES;
-
 /** The longest a job on `provider`'s own runners may run, in minutes. */
-export const mostJobMinutes = (provider: GitHostCi): number => HOST_JOB_MINUTES[provider].most;
+export const mostJobMinutes = (provider: CicdProvider): number => CICD_HOSTS[provider].jobMinutes;
 
 /**
  * The most for a Portainer: it deploys none of its stacks while the command runs, and the app has
@@ -67,7 +47,7 @@ export function releaseLimitMinutes({
 /** What this file reads of a plan. */
 export interface ReleaseTimeoutPlanFields {
   readonly target: { readonly provider: string };
-  readonly cicd: { readonly provider: GitHostCi };
+  readonly cicd: { readonly provider: CicdProvider };
   readonly deploy: { readonly releaseTimeoutMinutes?: number | undefined };
   readonly app: {
     readonly releaseCommand?: string | undefined;
@@ -93,7 +73,7 @@ export function mostReleaseMinutes({
   if (!portainer && !onOneServer(provider) && provider !== "localhost" && provider !== "hosting") {
     return undefined;
   }
-  const { most, name } = HOST_JOB_MINUTES[cicd.provider];
+  const { jobMinutes: most, pipeline: name } = CICD_HOSTS[cicd.provider];
   const left = Math.min(most - 60, 300);
   return portainer
     ? {
@@ -114,7 +94,7 @@ function checkSharedJob(plan: ReleaseTimeoutPlanFields, ctx: z.RefinementCtx): v
   const release = releaseLimitMinutes(plan);
   const install = Math.ceil((healthCheck.installSeconds ?? LINUXGSM_INSTALL_SECONDS_DEFAULT) / 60);
   const needed = release + install + DEPLOY_REST_MINUTES;
-  const { most, name } = HOST_JOB_MINUTES[plan.cicd.provider];
+  const { jobMinutes: most, pipeline: name } = CICD_HOSTS[plan.cicd.provider];
   if (needed <= most) return;
   const set = plan.deploy.releaseTimeoutMinutes !== undefined;
   ctx.addIssue({
