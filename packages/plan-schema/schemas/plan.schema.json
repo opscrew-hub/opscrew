@@ -2286,12 +2286,12 @@
                       },
                       "scaleOutAbove": {
                         "type": "number",
-                        "minimum": 1e-6,
+                        "minimum": 0.000001,
                         "maximum": 1000000000
                       },
                       "scaleInBelow": {
                         "type": "number",
-                        "minimum": 1e-6
+                        "minimum": 0.000001
                       },
                       "sustainedSeconds": {
                         "default": 60,
@@ -6564,6 +6564,125 @@
                   },
                   "required": ["enabled", "allowedActions"],
                   "additionalProperties": false
+                },
+                "workers": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "pattern": "^[a-z][a-z0-9-]*$"
+                      },
+                      "command": {
+                        "type": "string",
+                        "pattern": "^[^\\r\\n\\0]*\\S[^\\r\\n\\0]*$"
+                      },
+                      "source": {
+                        "type": "string",
+                        "enum": ["procfile", "library", "user"]
+                      },
+                      "count": {
+                        "default": 1,
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 10
+                      },
+                      "single": {
+                        "default": false,
+                        "type": "boolean"
+                      },
+                      "stopGraceSeconds": {
+                        "default": 30,
+                        "type": "integer",
+                        "minimum": 5,
+                        "maximum": 600
+                      },
+                      "memoryMb": {
+                        "default": 256,
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "enabled": {
+                        "default": true,
+                        "type": "boolean"
+                      },
+                      "servers": {
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9-]{0,14}$"
+                        }
+                      }
+                    },
+                    "required": ["name", "command", "source"],
+                    "additionalProperties": false
+                  }
+                },
+                "healthTimeoutSeconds": {
+                  "type": "integer",
+                  "minimum": 60,
+                  "maximum": 900
+                },
+                "healthCheck": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "process",
+                          "description": "Checks that the app container keeps running without restarting."
+                        }
+                      },
+                      "required": ["kind"],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "command",
+                          "description": "Runs a command inside the app container to decide whether it is healthy."
+                        },
+                        "command": {
+                          "type": "string",
+                          "pattern": "^[^\\r\\n\\0]*\\S[^\\r\\n\\0]*$",
+                          "description": "One-line command run inside the app container (exit 0 is healthy); never put a secret in it."
+                        },
+                        "startPeriodSeconds": {
+                          "description": "Seconds Docker allows the container to start before failed checks count toward retries (0–900; default 60 when omitted).",
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 900
+                        }
+                      },
+                      "required": ["kind", "command"],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "linuxgsm",
+                          "description": "Checks that the game runs inside a container of LinuxGSM's image: its tmux session exists."
+                        },
+                        "installSeconds": {
+                          "description": "The longest a deploy waits while LinuxGSM installs, updates or validates the game, in seconds (300–5400; default 1800 when omitted).",
+                          "type": "integer",
+                          "minimum": 300,
+                          "maximum": 5400
+                        }
+                      },
+                      "required": ["kind"],
+                      "additionalProperties": false
+                    }
+                  ],
+                  "description": "Health check for an app without a web process (process, command or linuxgsm); mutually exclusive with app.port and app.healthPath."
                 }
               },
               "required": ["runtime"],
@@ -7008,6 +7127,10 @@
         "provisionedBy": {
           "type": "string",
           "minLength": 1
+        },
+        "gameRuntime": {
+          "type": "string",
+          "enum": ["docker", "linuxgsm"]
         },
         "lastApplyAt": {
           "type": "string",

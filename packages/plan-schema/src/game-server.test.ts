@@ -1255,6 +1255,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       };
       const sharedPorts: unknown[] = [];
       const sharedWeb: unknown[] = [];
+      const gameRuntimeRecords: unknown[] = [];
       const migrations: unknown[] = [];
       const declaredConfigs: unknown[] = [];
       const declaredBuildMarkers: unknown[] = [];
@@ -1309,6 +1310,11 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
             ("lastApplyAt" in node && key === "webPortsOpenTo")
           ) {
             sharedWeb.push(value);
+            continue;
+          }
+          // Issue #632: `deployment.gameRuntime`, recorded for games by provision/migrate.
+          if ("lastApplyAt" in node && key === "gameRuntime") {
+            gameRuntimeRecords.push(value);
             continue;
           }
           if (gameServerProperties && key === "migration") {
@@ -1648,6 +1654,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
         { type: "string", enum: ["any", "cloudflare", "bunny", "gcore", "fastly"] },
         { type: "string", enum: ["cloudflare"] },
       ]);
+      // Issue #632: optional deployment.gameRuntime for games.
+      expect(gameRuntimeRecords).toEqual([{ type: "string", enum: ["docker", "linuxgsm"] }]);
       expect(sharedPorts).toHaveLength(2);
       expect(sharedPorts[1]).toEqual(sharedPorts[0]);
       expect(sharedPorts[0]).toEqual({
@@ -4480,6 +4488,133 @@ describe("gameServer.migration: moving a game server between Docker and native L
         },
       });
       expect(declared.success).toBe(false);
+    });
+
+    it("accepts optional migration.from.workers and preserves exact bytes when omitted (issue #632)", async () => {
+      const withoutWorkers = dockerToNative();
+      expect(await planIssues(withoutWorkers)).toEqual([]);
+      const parsedWithout = GameMigrationFromSchema.parse(withoutWorkers.migration.from);
+      expect("workers" in parsedWithout).toBe(false);
+      expect(JSON.stringify(GameMigrationFromSchema.parse(parsedWithout))).toBe(
+        JSON.stringify(parsedWithout),
+      );
+
+      const withWorkers = dockerToNative({
+        from: {
+          runtime: "docker",
+          agent: DOCKER_AGENT,
+          workers: [
+            {
+              name: "agent",
+              command: "node /game-agent/agent.mjs",
+              source: "user",
+              count: 1,
+              single: false,
+              stopGraceSeconds: 30,
+              memoryMb: 128,
+              enabled: true,
+            },
+          ],
+        },
+      });
+      expect(await planIssues(withWorkers)).toEqual([]);
+      const parsedWith = GameMigrationFromSchema.parse(withWorkers.migration.from);
+      expect(parsedWith.workers).toHaveLength(1);
+      expect(parsedWith.workers?.[0]?.name).toBe("agent");
+
+      const emptyWorkers = nativeToDocker({
+        from: {
+          runtime: "linuxgsm",
+          linuxgsm: { serverScript: "armarserver" },
+          workers: [],
+        },
+      });
+      expect(await planIssues(emptyWorkers)).toEqual([]);
+    });
+
+    it("accepts optional migration.from.healthTimeoutSeconds (Docker source only) and deployment.gameRuntime, keeping exact bytes when omitted (issue #632)", async () => {
+      const withTimeout = dockerToNative({
+        from: {
+          runtime: "docker",
+          agent: DOCKER_AGENT,
+          workers: [],
+          healthTimeoutSeconds: 300,
+        },
+      });
+      expect(await planIssues(withTimeout)).toEqual([]);
+      expect(GameMigrationFromSchema.parse(withTimeout.migration.from).healthTimeoutSeconds).toBe(
+        300,
+      );
+
+      // Native source cannot carry healthTimeoutSeconds.
+      const nativeWithTimeout = nativeToDocker({
+        from: {
+          runtime: "linuxgsm",
+          linuxgsm: { serverScript: "armarserver" },
+          workers: [],
+          healthTimeoutSeconds: 300,
+        },
+      });
+      expect(await planIssues(nativeWithTimeout)).toContainEqual(
+        expect.stringMatching(/gameServer\.migration\.from\.healthTimeoutSeconds/),
+      );
+
+      // Optional migration.from.healthCheck (#650, #632): Docker source accepts `kind: "linuxgsm"`,
+      // native source accepts `kind: "process"` and refuses `kind: "linuxgsm"`.
+      const withLinuxGsmCheck = dockerToNative({
+        from: {
+          runtime: "docker",
+          agent: DOCKER_AGENT,
+          workers: [],
+          healthCheck: { kind: "linuxgsm", installSeconds: 2400 },
+        },
+      });
+      expect(await planIssues(withLinuxGsmCheck)).toEqual([]);
+      expect(GameMigrationFromSchema.parse(withLinuxGsmCheck.migration.from).healthCheck).toEqual({
+        kind: "linuxgsm",
+        installSeconds: 2400,
+      });
+
+      const nativeWithProcessCheck = nativeToDocker({
+        from: {
+          runtime: "linuxgsm",
+          linuxgsm: { serverScript: "armarserver" },
+          workers: [],
+          healthCheck: { kind: "process" },
+        },
+      });
+      expect(await planIssues(nativeWithProcessCheck)).toEqual([]);
+
+      const nativeWithLinuxGsmCheck = nativeToDocker({
+        from: {
+          runtime: "linuxgsm",
+          linuxgsm: { serverScript: "armarserver" },
+          workers: [],
+          healthCheck: { kind: "linuxgsm" },
+        },
+      });
+      expect(await planIssues(nativeWithLinuxGsmCheck)).toContainEqual(
+        expect.stringMatching(/gameServer\.migration\.from\.healthCheck\.kind/),
+      );
+
+      // deployment.gameRuntime accepts "docker" | "linuxgsm" and keeps bytes unchanged when omitted.
+      const base = await basePlan();
+      expect("gameRuntime" in base.deployment).toBe(false);
+      expect(
+        await planIssues(dockerToNative(), {
+          deployment: { ...base.deployment, gameRuntime: "docker" },
+        }),
+      ).toEqual([]);
+      expect(
+        await planIssues(nativeToDocker(), {
+          deployment: { ...base.deployment, gameRuntime: "linuxgsm" },
+        }),
+      ).toEqual([]);
+      expect(
+        await planIssues(dockerToNative(), {
+          deployment: { ...base.deployment, gameRuntime: "other" },
+        }),
+      ).toContainEqual(expect.stringMatching(/deployment\.gameRuntime/));
     });
   });
 });

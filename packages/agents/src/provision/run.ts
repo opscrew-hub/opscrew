@@ -51,6 +51,7 @@ import {
   backupsBucketOf,
   type CloudProvider,
   type DeployPlan,
+  gameServerRuntimeOf,
   isCloudProvider,
   isCloudTarget,
   isHostingTarget,
@@ -131,7 +132,11 @@ import { builderBranch, followsBranch, workflowBranch } from "../environments/br
 import { commandFlags } from "../environments/choice";
 import { requireOwnHostnames } from "../environments/hostnames";
 import { requireSharedParts, sharedPartsSource } from "../environments/shared-parts";
-import { hasGameMigration, requireNoGameMigration } from "../game-migrate";
+import {
+  hasGameMigration,
+  requireNoGameMigration,
+  requireNoUnmigratedRuntimeSwitch,
+} from "../game-migrate";
 import { requireSteamLogin } from "../game-steam/login";
 import { runGcpProvision } from "../gcp";
 import { deleteLeftNames, previewLeftNames } from "../home/left";
@@ -575,6 +580,7 @@ import {
   lostServers,
   markApplyStarted,
   NOTHING_LOST,
+  requireNoEarlierSetup,
   sinceStoppedApply,
   takeoverNotes,
 } from "./takeover";
@@ -849,6 +855,10 @@ async function provisionFlow(
     ...(initialRecovery === undefined ? {} : { recovery: initialRecovery }),
   };
   const services = options.services ?? {};
+  const flagsEarly = await commandFlags(root, deps.paths.environment, deps.paths.app);
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew ${phase}${flagsEarly}`, {
+    flags: flagsEarly,
+  });
   if (linuxGsmOf(plan) !== undefined) checkGameServerAgent(plan);
   // A live service's move stops the app's containers during its window; a native game has none,
   // so it would go on writing to the old copy (093, D7): neither a placement edited by hand nor a
@@ -1092,6 +1102,8 @@ async function provisionFlow(
     const check = services.providers?.[provider];
     await checkProvider(deps, provider, check !== undefined ? { provider: check } : {});
   }
+  // A server of this app's that no state on this computer knows: before any key is made (#663).
+  await requireNoEarlierSetup(deps, { plan, services, command: rerun });
   // A deployed server never moves to a type with a smaller disk: the provider refuses only after
   // switching it off (research R5, S1). The same holds for the server OpsCrew created for an own
   // target, sized from its creator's catalogue as design reads it.
@@ -3743,14 +3755,17 @@ async function provisionFlow(
   }
 
   // What this run provisioned, as it is committed, and with which OpsCrew, which
-  // `opscrew workflows update` compares the plan with.
+  // `opscrew workflows update` compares the plan with. For games, also record the deployed game
+  // runtime so the migration guard can trust it directly without looking at HEAD (#632).
   const provisioned = provisionedPlanSha256(persisted(plan), deps.version);
+  const { gameRuntime: _previousGameRuntime, ...restDeployment } = plan.deployment;
   plan = {
     ...plan,
     deployment: {
-      ...plan.deployment,
+      ...restDeployment,
       provisionedPlanSha256: provisioned,
       provisionedBy: deps.version,
+      ...(plan.gameServer !== undefined ? { gameRuntime: gameServerRuntimeOf(plan) } : {}),
     },
   };
 
@@ -4696,10 +4711,11 @@ export async function runProvision(
     const promotion = await publishPromotionDuringMove(deps, plan, options);
     if (promotion !== undefined) return promotion;
     requireNoMoveInProgress(plan);
+    const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
     if (hasGameMigration(plan)) {
-      const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
       requireNoGameMigration(plan, `opscrew provision${flags}`, { flags });
     }
+    await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew provision${flags}`, { flags });
   }
   const pendingStorageRotation = await readPendingStorageRotation(deps);
   if (pendingStorageRotation !== undefined) {

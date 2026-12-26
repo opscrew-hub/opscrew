@@ -19,6 +19,7 @@ import { networked } from "../network/__fixtures__/plans";
 import { keepPendingRotation } from "../rotate/values-pending";
 import { boundHostAdapter, hostPlanFile, parseDotenv, readServerAddresses } from "../shared";
 import { readPoolRecord, writePoolRecord } from "../shared/pool-record";
+import { provisionedPlanSha256 } from "../shared/provisioned-plan";
 import { hasDeployment } from "../shared/server-address";
 import {
   CF_V4,
@@ -1148,11 +1149,19 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
 
   it("--plan-only previews the LinuxGSM host plan applied on an existing Hetzner server", async () => {
     const base = testPlan({ provider: "hetzner", deployed: true, postgres: false });
-    const plan = DeployPlanSchema.parse({
+    const rawPlan = DeployPlanSchema.parse({
       ...base,
       app: { name: base.app.name, healthCheck: { kind: "process" }, env: [] },
       deploy: { ...base.deploy, strategy: "recreate" },
       gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "armarserver" } },
+    });
+    const plan = DeployPlanSchema.parse({
+      ...rawPlan,
+      deployment: {
+        ...rawPlan.deployment,
+        provisionedPlanSha256: provisionedPlanSha256(rawPlan, "0.2.18"),
+        provisionedBy: "0.2.18",
+      },
     });
     const host = new FakeHostServer();
     let hash = "";
@@ -2285,6 +2294,8 @@ describe.skipIf(!findExecutable("git"))("runProvision on DigitalOcean", () => {
           { status: options.status, headers: { "content-type": "application/json" } },
         );
       }
+      // No Droplet of the app's yet.
+      if (String(input).includes("/v2/droplets")) return Response.json({ droplets: [] });
       return new Response(
         JSON.stringify({
           account: {
@@ -2359,6 +2370,8 @@ describe.skipIf(!findExecutable("git"))("runProvision on DigitalOcean", () => {
 
     expect(api.calls).toEqual([
       { url: "https://api.digitalocean.com/v2/account", authorized: true },
+      // Before a first setup: whether the app has a Droplet already (#663).
+      { url: expect.stringContaining("/v2/droplets?"), authorized: true },
     ]);
     expect(run.handler.requests.map((r) => r.kind)).toEqual([
       "repo-write",

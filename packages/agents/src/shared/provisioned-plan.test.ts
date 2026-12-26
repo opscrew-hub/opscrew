@@ -41,6 +41,13 @@ describe("whom the last apply opened the web ports to (108)", () => {
     expect(provisionedPlanSha256(provisioned(site), "0.2.17")).toBe(
       provisionedPlanSha256(site, "0.2.17"),
     );
+    const withGameRuntime: DeployPlan = {
+      ...site,
+      deployment: { ...site.deployment, gameRuntime: "linuxgsm" },
+    };
+    expect(provisionedPlanSha256(withGameRuntime, "0.2.18")).toBe(
+      provisionedPlanSha256(site, "0.2.18"),
+    );
   });
 
   it("is a change to propose only when the committed plan doesn't say the same", () => {

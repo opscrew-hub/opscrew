@@ -60,6 +60,7 @@ import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { requireNoOtherPause, withDeploysPausedUntilDone } from "../move/deploys";
 import { VPS_PROVIDERS } from "../providers";
 import { cloudflareTokenMissing, type GitHubSetup } from "../provision/credentials";
@@ -592,6 +593,7 @@ export async function rotateAccessToken(
   const { root, environment, app } = deps.paths;
   const flags = await commandFlags(root, environment, app);
   const again = `opscrew rotate access-token${flags}`;
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, again, { flags });
   const address = accessTokenAddress(plan);
   if (address === undefined) {
     throw new OpsCrewError(
@@ -710,6 +712,7 @@ export async function rotateTunnelToken(
   const { root, environment, app } = deps.paths;
   const flags = await commandFlags(root, environment, app);
   const again = `opscrew rotate tunnel-token${flags}`;
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, again, { flags });
   const modules = tunnelModules(plan);
   if (modules.length === 0) {
     throw new OpsCrewError(
@@ -1085,6 +1088,7 @@ export async function rotateStatePassphrase(
   const { root, environment, app } = deps.paths;
   const flags = await commandFlags(root, environment, app);
   const again = `opscrew rotate state-passphrase${flags}`;
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, again, { flags });
   const file = deps.paths.files.statePassphrase;
   if (!plan.infra.stateEncryption) {
     throw new OpsCrewError(
