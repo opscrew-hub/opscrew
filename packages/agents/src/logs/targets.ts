@@ -43,7 +43,7 @@ import {
   remoteFollow,
   remoteRead,
 } from "./commands";
-import { isSwarmPlan, type LogPart, presentSwarmParts } from "./parts";
+import { isSwarmPlan, presentSwarmParts } from "./parts";
 
 /** The fakes `logs` takes in tests. */
 export type LogServices = Pick<
@@ -51,10 +51,14 @@ export type LogServices = Pick<
   "remote" | "own" | "portainer" | "sleep" | "cloudflare" | "sharedCloudflare" | "engine"
 >;
 
-/** The containers of one part of the app: their Compose project and service. */
+/** The containers (or Swarm service) of one part of the app: its Compose project / stack and service. */
 export interface ContainersOf {
   project: string;
   composeService: string;
+  /** Human-readable description of the part (present on `LogPart`, used in Swarm errors). */
+  what?: string;
+  /** True for Swarm one-shot services (`release`, `<service>-init`). */
+  oneShot?: true;
 }
 
 /** A place whose containers' or Swarm services' lines `logs` reads. */
@@ -66,7 +70,7 @@ export interface DockerLogs {
   /** How logs are retained here (replaces the default Compose sentence when set). */
   kept?: string;
   /** The containers (or Swarm service targets) of the part: checked names, or Portainer's ids. */
-  containers(part: LogPart): Promise<string[]>;
+  containers(part: ContainersOf): Promise<string[]>;
   /** One container's or Swarm service's latest lines. */
   read(container: string, query: Omit<LogsQuery, "follow">): Promise<ContainerLogLine[]>;
   /** One container's or Swarm service's new lines, each to `push`, until `signal` aborts. */
@@ -420,17 +424,18 @@ async function serverSsh(
  */
 function missingSwarmService(
   plan: DeployPlan,
-  part: LogPart,
+  part: ContainersOf,
   where: string,
   stackServiceNames: readonly string[],
 ): OpsCrewError {
+  const what = part.what ?? part.composeService;
   const present = presentSwarmParts(plan, part.project, stackServiceNames);
   const message =
     stackServiceNames.length === 0
-      ? `There is no Swarm service for ${part.what} ${where} right now (stack ${part.project} has no services there), so it has no lines.`
+      ? `There is no Swarm service for ${what} ${where} right now (stack ${part.project} has no services there), so it has no lines.`
       : present.length > 0
-        ? `There is no Swarm service for ${part.what} ${where} right now, so it has no lines. The services of ${part.project} there now are ${listText(present)}.`
-        : `There is no Swarm service for ${part.what} ${where} right now, so it has no lines.`;
+        ? `There is no Swarm service for ${what} ${where} right now, so it has no lines. The services of ${part.project} there now are ${listText(present)}.`
+        : `There is no Swarm service for ${what} ${where} right now, so it has no lines.`;
   const hint =
     part.oneShot === true
       ? "One-shot services (release, <service>-init) are only in the stack while a deploy runs or after one fails. `opscrew status` shows what runs."
